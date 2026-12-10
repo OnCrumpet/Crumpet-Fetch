@@ -7,8 +7,8 @@
 //! ended and came back.
 
 use crate::catalog::Catalog;
+use crate::library::Favourite;
 use crate::model::{AppId, Discount, SourceKind};
-use crate::state::Favourite;
 use std::collections::BTreeMap;
 use std::path::Path;
 

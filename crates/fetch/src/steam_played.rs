@@ -132,7 +132,7 @@ impl Words<'_> {
 pub fn keep(file: &Path, played: &[(u32, u64, u64)]) -> crate::error::Result<()> {
     // For the person alone to read, as the settings are: what someone plays and
     // when is theirs.
-    crate::state::write_private(file, serde_json::to_string(played).unwrap_or_default().as_bytes())
+    crate::library::write_private(file, serde_json::to_string(played).unwrap_or_default().as_bytes())
 }
 
 /// What [`keep`] wrote, by game. Nothing where there is no such file, or it is not ours.

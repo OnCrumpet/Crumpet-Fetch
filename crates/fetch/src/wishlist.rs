@@ -13,8 +13,8 @@
 //! sign-in's key answered, with an empty list, for an account whose wishlist was
 //! not seen otherwise.]
 
+use crate::library::Favourite;
 use crate::model::SourceKind;
-use crate::state::Favourite;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
@@ -103,7 +103,7 @@ pub fn note(list: &str, seen_now: &[String], seen_file: &Path) {
         }
     }
     if let Ok(text) = serde_json::to_string(&all) {
-        let _ = crate::state::write_private(seen_file, text.as_bytes());
+        let _ = crate::library::write_private(seen_file, text.as_bytes());
     }
 }
 

@@ -456,7 +456,7 @@ impl Agreed {
     }
 
     pub fn write(&self, file: &Path) -> Result<()> {
-        crate::state::write_private(file, serde_json::to_string(self).unwrap_or_default().as_bytes())
+        crate::library::write_private(file, serde_json::to_string(self).unwrap_or_default().as_bytes())
     }
 }
 

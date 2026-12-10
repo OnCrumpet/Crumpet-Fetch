@@ -145,7 +145,7 @@ pub fn keep_waiting(file: &Path, waiting: &[Session]) -> Result<()> {
     }
     // For the person alone to read, as the settings are: what someone plays and
     // when is theirs.
-    crate::state::write_private(file, serde_json::to_string(waiting)?.as_bytes())
+    crate::library::write_private(file, serde_json::to_string(waiting)?.as_bytes())
 }
 
 #[cfg(test)]

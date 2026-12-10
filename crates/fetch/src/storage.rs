@@ -11,7 +11,7 @@
 //! removal, and nothing is removed without being asked for.
 
 use crate::install::Dirs;
-use crate::state::InstalledApp;
+use crate::library::InstalledApp;
 use std::path::{Path, PathBuf};
 
 /// One thing that takes room: what it is, how much, and where.

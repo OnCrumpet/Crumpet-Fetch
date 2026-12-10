@@ -6,9 +6,10 @@
 //! with one press or "Install them all". Nothing leaves the device but into that folder.
 
 use crate::bundle::{self, Wanted};
+use crate::library::Favourite;
 use crate::model::SourceKind;
 use crate::platform::Platform;
-use crate::state::{Favourite, State};
+use crate::state::State;
 use std::path::{Path, PathBuf};
 
 /// The most a list of apps in the folder may weigh to be read.

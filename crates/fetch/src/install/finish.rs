@@ -6,8 +6,8 @@
 
 use super::{Action, Outcome};
 use crate::catalog::UpdateStatus;
+use crate::library::InstalledApp;
 use crate::model::AppSummary;
-use crate::state::InstalledApp;
 use std::path::PathBuf;
 
 /// Whose the installed thing is now.

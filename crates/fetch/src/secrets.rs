@@ -444,7 +444,7 @@ impl FileVault {
                 _ => Ok(()),
             };
         }
-        crate::state::write_private(&self.path, serde_json::to_string_pretty(kept)?.as_bytes())
+        crate::library::write_private(&self.path, serde_json::to_string_pretty(kept)?.as_bytes())
     }
 }
 

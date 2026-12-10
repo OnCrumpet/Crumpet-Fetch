@@ -47,6 +47,7 @@ pub mod icons;
 pub mod index;
 pub mod indexers;
 pub mod install;
+pub mod library;
 pub mod merge;
 pub mod model;
 pub mod moved;

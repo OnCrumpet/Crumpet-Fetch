@@ -5,9 +5,9 @@
 //! names each by its ids at every store); one with neither is counted, not offered.
 
 use crate::essentials;
+use crate::library::Favourite;
 use crate::model::{AppId, SourceKind};
 use crate::platform::Platform;
-use crate::state::Favourite;
 use serde::Deserialize;
 
 /// One app on a list, as the list names it.

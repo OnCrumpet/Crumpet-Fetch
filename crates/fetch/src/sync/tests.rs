@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::InstalledApp;
+use crate::library::InstalledApp;
 
 fn temp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bilby-sync-{name}-{}", std::process::id()));
