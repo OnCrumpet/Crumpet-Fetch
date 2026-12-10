@@ -1,4 +1,6 @@
-# Crumpet Fetch
+<h1>
+  <img src="docs/logo.png" width="40" alt="Crumpet Fetch logo: a delivery truck carrying an app tile, coming out of a portal on a grey tile"> Crumpet Fetch
+</h1>
 
 The part of [Crumpet](https://github.com/OnCrumpet) that finds software and installs
 it: it knows the device it runs on, asks the stores, package managers, developers'
