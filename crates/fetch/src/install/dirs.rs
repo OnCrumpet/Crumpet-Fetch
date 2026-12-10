@@ -172,7 +172,9 @@ mod tests {
         assert!(dirs.move_from_bilby());
         assert!(!old(&dirs.config).exists() && dirs.downloads.join("game.tar.gz").is_file());
         let now = std::fs::read_to_string(dirs.config.join("state.json")).unwrap();
-        assert!(now.contains(&dirs.downloads.join("game.tar.gz").display().to_string()), "{now}");
+        // As JSON writes it: on Windows, each \ doubled.
+        let moved = serde_json::to_string(&dirs.downloads.join("game.tar.gz").display().to_string()).unwrap();
+        assert!(now.contains(&moved), "{now}");
         // A name that only begins like the old folder is somebody else's.
         assert!(now.contains("bilby-elsewhere"), "{now}");
         // Once: Crumpet's folders are here now.
