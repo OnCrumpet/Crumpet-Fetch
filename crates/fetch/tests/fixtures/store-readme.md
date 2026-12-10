@@ -15,8 +15,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/OnCrumpet/store/releases/latest"><img src="https://img.shields.io/github/v/release/OnCrumpet/store?label=release" alt="Latest release"></a>
-  <a href="https://github.com/OnCrumpet/store/actions/workflows/ci.yml"><img src="https://github.com/OnCrumpet/store/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/OnCrumpet/Crumpet-Store/releases/latest"><img src="https://img.shields.io/github/v/release/OnCrumpet/Crumpet-Store?label=release" alt="Latest release"></a>
+  <a href="https://github.com/OnCrumpet/Crumpet-Store/actions/workflows/ci.yml"><img src="https://github.com/OnCrumpet/Crumpet-Store/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0--only-blue" alt="Licence: GPL-3.0-only"></a>
 </p>
 
@@ -102,7 +102,7 @@ sources has reviewed the wording.
 
 ## Download
 
-Get the newest version from the [releases page](https://github.com/OnCrumpet/store/releases/latest).
+Get the newest version from the [releases page](https://github.com/OnCrumpet/Crumpet-Store/releases/latest).
 One file per system, and each runs as it is:
 
 | Your system | File to download | To start it |
@@ -344,7 +344,7 @@ what those requests carry:
 | Download a torrent | Everyone sharing that torrent, the trackers it names, and the network of torrent clients that finds them (the DHT) | **Your network address, and which torrent you are fetching: in public, to anyone who looks**, which is what copyright holders watch for. Crumpet Store tells the others it is "Crumpet Store" and its version. It never waits for others to connect, tells the local network nothing, and stops sharing when the download ends, unless you choose to keep sharing |
 | Have ratings switched on | The ratings service GNOME and KDE use | That *someone* downloaded the full list of ratings, once a day |
 | Open an app that has reviews | The same service | Which app's reviews were asked for. No user id is sent |
-| Translate a review, the first time for a language | GitHub, where Crumpet Store keeps its copies of Mozilla's translation models (the repository `store-language-packs`) | That this device fetched a language pack, and for which two languages. Asked first. The review itself is translated on your device and goes nowhere |
+| Translate a review, the first time for a language | GitHub, where Crumpet Store keeps its copies of Mozilla's translation models (the repository `Crumpet-Store-Language-Packs`) | That this device fetched a language pack, and for which two languages. Asked first. The review itself is translated on your device and goes nowhere |
 | Write a review | The ratings service GNOME and KDE use, for apps it covers | Your review, the name you chose to sign it with, your language, which system you use and which version of the app, and a random number made on this device, which the service needs to tell reviewers apart. The service keeps your network address in its log for five years ([its privacy page](https://odrs.gnome.org/privacy)); to have your reviews removed, give it that number, which Settings › Privacy shows. For a store that takes reviews only on its own page, Crumpet Store sends nothing: it opens the page |
 | Post a review on Steam or GOG | Steam or GOG, from their own page in Crumpet Store's sign-in window | Your review, posted in public under your account there, as if you had written it on their site. The sign-in stays inside that window's own storage on this device, limited to that store's addresses; Crumpet Store hands the window your words and hears back only "posted" or why not. Sign out removes it |
 | Sign in to Steam | Steam | That this device signed in, as with any browser or app. Optional. With a QR code, Steam gives Crumpet Store a key to the account, which Crumpet Store uses once to read the list (with how long you have played each game) and then discards; in a browser, no key leaves the sign-in window or is kept: the window asks Steam itself and hands on only the list and those times, and about once a day it asks again, unseen, for as long as Steam keeps that window signed in. Either way only the list of what you own and how long you have played each is kept, on this device, and Sign out removes it with the window's own Steam session. After a sign-in in Crumpet Store's window, Crumpet Store offers to keep a Steam Web API key for your account, to keep your hours up to date: only if you say yes, after you accept Steam's terms and approve it in the Steam app; it is kept where your sign-ins are kept (your system's keyring, or where there is none a file only you can read, which Settings then says), cannot buy or sell anything or change your account (whoever holds one can also see and decline your trade offers), and Sign out takes away a key Crumpet Store made |
@@ -463,8 +463,8 @@ only as trustworthy as whoever published it.
 
 Crumpet Store is early and has one maintainer, and the most useful thing anyone can do is
 try it on a real device and say what happened. Questions and ideas go in
-[Discussions](https://github.com/OnCrumpet/store/discussions); problems in
-[Issues](https://github.com/OnCrumpet/store/issues/new/choose). To change the code,
+[Discussions](https://github.com/OnCrumpet/Crumpet-Store/discussions); problems in
+[Issues](https://github.com/OnCrumpet/Crumpet-Store/issues/new/choose). To change the code,
 start with [CONTRIBUTING.md](CONTRIBUTING.md). Everyone taking part is expected to
 follow the [code of conduct](CODE_OF_CONDUCT.md).
 

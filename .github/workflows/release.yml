@@ -7,7 +7,7 @@ name: Release
 #
 # Each archive holds the command, its licence and the notices owed to everything it is
 # built from (scripts/notices.py). Beside them go SHA256SUMS and a signed record of
-# where each file was built (`gh attestation verify --repo OnCrumpet/fetch`).
+# where each file was built (`gh attestation verify --repo OnCrumpet/Crumpet-Fetch`).
 on:
   push:
     tags: ["v*"]

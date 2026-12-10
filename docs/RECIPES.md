@@ -7,7 +7,7 @@ kind of device is. With a recipe the app is searched for, installed and updated 
 any other.
 
 Recipes are shared. They live in a public repository,
-[OnCrumpet/fetch-recipes](https://github.com/OnCrumpet/fetch-recipes), one small
+[OnCrumpet/Crumpet-Fetch-Recipes](https://github.com/OnCrumpet/Crumpet-Fetch-Recipes), one small
 file per app, and anyone can send one. That repository checks every recipe against
 the real website each day and publishes them all as one list. Crumpet Store fetches the list,
 and carries a copy of it for a first start with no internet.

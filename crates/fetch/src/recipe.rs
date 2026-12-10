@@ -3,7 +3,7 @@
 //! A recipe is a small file that says where the maker publishes the app, how to read
 //! which version is current, and where the files for each kind of device are. Anyone
 //! can write one and share it: they are kept in a public repository
-//! (<https://github.com/OnCrumpet/fetch-recipes>), which publishes them all as one
+//! (<https://github.com/OnCrumpet/Crumpet-Fetch-Recipes>), which publishes them all as one
 //! list that Crumpet Store fetches. The format is in `docs/RECIPES.md`.
 //!
 //! A recipe is data and never a program. It can do three things, each of which reads
@@ -30,7 +30,7 @@ pub const FORMAT: u32 = 2;
 pub const FORMAT_WITH_TORRENTS: u32 = 2;
 
 /// Where the shared recipes are published as one list.
-pub const SHARED: &str = "https://raw.githubusercontent.com/OnCrumpet/fetch-recipes/published/index.json";
+pub const SHARED: &str = "https://raw.githubusercontent.com/OnCrumpet/Crumpet-Fetch-Recipes/published/index.json";
 
 fn first_format() -> u32 {
     1

@@ -21,7 +21,7 @@ use sigstore_verify::{verify, VerificationPolicy};
 /// `main` or from a version's tag (`refs/heads/main`, `refs/tags/v0.6.0`). Only where
 /// the repository is now: a repository someone made under Crumpet Store's old name could not
 /// pass for it.
-const WORKFLOWS: [&str; 1] = ["https://github.com/OnCrumpet/store/.github/workflows/release.yml@refs/"]; // (not shown)
+const WORKFLOWS: [&str; 1] = ["https://github.com/OnCrumpet/Crumpet-Store/.github/workflows/release.yml@refs/"]; // (not shown)
 
 /// The service that vouches for which workflow ran: GitHub Actions' own.
 const ISSUER: &str = "https://token.actions.githubusercontent.com"; // (not shown)

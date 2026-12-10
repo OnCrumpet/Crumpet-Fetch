@@ -261,10 +261,10 @@ mod tests {
     #[test]
     fn the_stores_own_readme_gives_its_logo_and_keeps_the_banner_out() {
         let readme = include_str!("../tests/fixtures/store-readme.md");
-        let id = AppId::new(SourceKind::GitHub, "OnCrumpet/store");
+        let id = AppId::new(SourceKind::GitHub, "OnCrumpet/Crumpet-Store");
         assert_eq!(
             logo_from_readme(readme, &id).as_deref(),
-            Some("https://raw.githubusercontent.com/OnCrumpet/store/HEAD/docs/logo.png")
+            Some("https://raw.githubusercontent.com/OnCrumpet/Crumpet-Store/HEAD/docs/logo.png")
         );
         let pictures = from_readme(readme, &id);
         assert!(!pictures.is_empty());

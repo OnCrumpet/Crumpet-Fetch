@@ -8,7 +8,7 @@ edition = "2021"
 # The oldest Rust that builds it: the same as Crumpet Store's, which builds it in.
 rust-version = "1.95"
 license = "GPL-3.0-only"
-repository = "https://github.com/OnCrumpet/fetch"
+repository = "https://github.com/OnCrumpet/Crumpet-Fetch"
 # Taken by clients from a Git tag for now, not yet from crates.io.
 publish = false
 

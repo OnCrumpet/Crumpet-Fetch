@@ -304,7 +304,7 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
 /// The store itself, where it is published. Someone using it already has it: it is
 /// not recommended to them, though a search can still find it.
 /// [Only its GitHub releases: no other source was known to carry it on 2026-12-09.]
-pub const ITSELF: &str = "github:OnCrumpet/store"; // (not shown)
+pub const ITSELF: &str = "github:OnCrumpet/Crumpet-Store"; // (not shown)
 /// Where it was published as Bilby, before it became Crumpet Store.
 pub const ITSELF_AS_BILBY: &str = "github:AndrewGBest/Bilby"; // (not shown)
 

@@ -20,7 +20,7 @@ use crate::model::AppId;
 use serde::Deserialize;
 
 /// Where reports go: the issues of Crumpet Store's own repository.
-pub const ISSUES: &str = "https://api.github.com/repos/OnCrumpet/store/issues";
+pub const ISSUES: &str = "https://api.github.com/repos/OnCrumpet/Crumpet-Store/issues";
 /// The label that tells these issues from the rest. (GitHub drops a label that
 /// someone who cannot label issues asks for, and still files the issue.)
 const LABEL: &str = "same-app"; // (not shown)
@@ -122,7 +122,7 @@ impl Same {
 
 /// Where what people say of run recipes is kept: each recipe has an issue of its own
 /// in the recipes' repository, and a person's word is a comment on it.
-pub const RECIPE_ISSUES: &str = "https://api.github.com/repos/OnCrumpet/fetch-run-recipes/issues";
+pub const RECIPE_ISSUES: &str = "https://api.github.com/repos/OnCrumpet/Crumpet-Fetch-Run-Recipes/issues";
 
 /// A person's word on whether a run recipe got its program working for them. It is
 /// filed under their GitHub name, where anyone can read it, and says the kind of
@@ -217,9 +217,9 @@ mod tests {
     #[test]
     fn a_report_is_filed_under_the_persons_account_and_says_only_the_two_listings() {
         let github =
-            GitHub(Default::default(), r#"{"number": 41, "html_url": "https://github.com/OnCrumpet/store/issues/41"}"#);
+            GitHub(Default::default(), r#"{"number": 41, "html_url": "https://github.com/OnCrumpet/Crumpet-Store/issues/41"}"#);
         let filed = pair().file(&github, " gho_abc\n").unwrap();
-        assert_eq!(filed, Filed { number: 41, url: "https://github.com/OnCrumpet/store/issues/41".into() });
+        assert_eq!(filed, Filed { number: 41, url: "https://github.com/OnCrumpet/Crumpet-Store/issues/41".into() });
         let sent = github.0.lock().unwrap();
         let (url, authorization, body) = &sent[0];
         assert_eq!((url.as_str(), authorization.as_str()), (ISSUES, "Bearer gho_abc"));

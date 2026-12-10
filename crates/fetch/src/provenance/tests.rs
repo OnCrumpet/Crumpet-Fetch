@@ -41,14 +41,14 @@ fn an_update_is_taken_only_when_the_stores_release_workflow_built_it() {
 
 #[test]
 fn only_bilbys_own_workflow_counts() {
-    assert!(ours("https://github.com/OnCrumpet/store/.github/workflows/release.yml@refs/heads/main"));
-    assert!(ours("https://github.com/OnCrumpet/store/.github/workflows/release.yml@refs/tags/v0.3.0"));
+    assert!(ours("https://github.com/OnCrumpet/Crumpet-Store/.github/workflows/release.yml@refs/heads/main"));
+    assert!(ours("https://github.com/OnCrumpet/Crumpet-Store/.github/workflows/release.yml@refs/tags/v0.3.0"));
     // Not where the repository was: someone could make one under that name now.
     assert!(!ours("https://github.com/AndrewGBest/Bilby/.github/workflows/release.yml@refs/tags/v0.6.1"));
     assert!(!ours("https://github.com/AndrewGBest/Bilby/.github/workflows/release.yml@refs/heads/other"));
     assert!(!ours("https://github.com/AndrewGBest/Bilby/.github/workflows/ci.yml@refs/heads/main"));
     assert!(!ours("https://github.com/someone/Bilby/.github/workflows/release.yml@refs/heads/main"));
     assert!(!ours("https://github.com/AndrewGBest/Bilby/.github/workflows/release.yml@refs/tags/v"));
-    assert!(!ours("https://github.com/OnCrumpet/store/.github/workflows/ci.yml@refs/tags/v0.6.0"));
-    assert!(!ours("https://github.com/OnCrumpet/fetch/.github/workflows/release.yml@refs/tags/v0.6.0"));
+    assert!(!ours("https://github.com/OnCrumpet/Crumpet-Store/.github/workflows/ci.yml@refs/tags/v0.6.0"));
+    assert!(!ours("https://github.com/OnCrumpet/Crumpet-Fetch/.github/workflows/release.yml@refs/tags/v0.6.0"));
 }

@@ -43,7 +43,7 @@ use crate::error::{Error, Result};
 use aes_gcm::aead::{Aead, KeyInit};
 
 /// The page that does the sealing, on the web for Crumpet Store.
-pub const PAGE: &str = "https://oncrumpet.github.io/store/signin/"; // (not shown)
+pub const PAGE: &str = "https://oncrumpet.github.io/Crumpet-Store/signin/"; // (not shown)
 
 /// The most that is opened: a sign-in's code is a few hundred letters.
 const MOST: usize = 4096;

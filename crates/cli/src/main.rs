@@ -930,7 +930,7 @@ fn recipe_share(catalog: &Catalog, file: &str) -> Result<(), String> {
     println!();
     println!("It works. To share it, open this address and press \"Propose new file\":");
     println!(
-        "https://github.com/OnCrumpet/fetch-recipes/new/main/recipes?filename={}.json&value={}",
+        "https://github.com/OnCrumpet/Crumpet-Fetch-Recipes/new/main/recipes?filename={}.json&value={}",
         recipe.id,
         crumpet_fetch::http::url_encode(&text)
     );

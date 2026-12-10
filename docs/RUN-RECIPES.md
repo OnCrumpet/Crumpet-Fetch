@@ -6,7 +6,7 @@ build of Proton, a library of Microsoft's put in first, one of their own switche
 off, a setting written before the program first starts. A **run recipe** is that
 knowledge written down once, so that everybody's install does it.
 
-They are shared in [fetch-run-recipes](https://github.com/OnCrumpet/fetch-run-recipes),
+They are shared in [Crumpet-Fetch-Run-Recipes](https://github.com/OnCrumpet/Crumpet-Fetch-Run-Recipes),
 whose README holds the whole format and what is accepted. This page says how Crumpet Store
 uses them. Recipes that say where to *download* an app from are a different thing:
 [RECIPES.md](RECIPES.md).

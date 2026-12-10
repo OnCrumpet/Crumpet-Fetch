@@ -34,7 +34,7 @@ use std::path::Path;
 pub const FORMAT: u32 = 1;
 
 /// Where the shared list is published.
-pub const SHARED: &str = "https://raw.githubusercontent.com/OnCrumpet/fetch-run-recipes/published/index.json";
+pub const SHARED: &str = "https://raw.githubusercontent.com/OnCrumpet/Crumpet-Fetch-Run-Recipes/published/index.json";
 
 fn first_format() -> u32 {
     1
