@@ -1,6 +1,6 @@
 name: Canary
 
-# Every day, the real stores are asked one search each (crates/core/tests/live.rs).
+# Every day, the real stores are asked one search each (crates/fetch/tests/live.rs).
 # The other tests never touch the network, so a store that changes what it answers
 # would break Crumpet Store for everyone while they still pass. When one fails here, an issue
 # says which; while one is open, later failures are added to it, not opened again.

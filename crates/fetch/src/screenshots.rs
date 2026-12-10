@@ -255,12 +255,12 @@ mod tests {
         );
     }
 
-    /// Crumpet Store is a project on GitHub too, so its own README decides what Crumpet Store shows
-    /// for itself. A wide banner once stood where the logo was and would have been
-    /// taken as the icon.
+    /// Crumpet Store is a project on GitHub too, so its own README decides what it shows
+    /// for itself (a copy of it here, as it was when Fetch moved out). A wide banner once
+    /// stood where the logo was and would have been taken as the icon.
     #[test]
-    fn bilbys_own_readme_gives_its_logo_and_keeps_the_banner_out() {
-        let readme = include_str!("../../../README.md");
+    fn the_stores_own_readme_gives_its_logo_and_keeps_the_banner_out() {
+        let readme = include_str!("../tests/fixtures/store-readme.md");
         let id = AppId::new(SourceKind::GitHub, "OnCrumpet/store");
         assert_eq!(
             logo_from_readme(readme, &id).as_deref(),

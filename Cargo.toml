@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = ["crates/fetch", "crates/cli", "crates/signin"]
+
+[workspace.package]
+version = "0.6.0"
+edition = "2021"
+# The oldest Rust that builds it: the same as Crumpet Store's, which builds it in.
+rust-version = "1.95"
+license = "GPL-3.0-only"
+repository = "https://github.com/OnCrumpet/fetch"
+# Taken by clients from a Git tag for now, not yet from crates.io.
+publish = false
+
+# The same few extra checks for every crate. `cargo clippy -- -D warnings` in CI makes
+# them errors.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+# Left-overs from working on something.
+dbg_macro = "warn"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+# The engine that translates reviews: unoptimised it is some hundred times slower, and
+# its tests take longer than anyone waits.
+[profile.dev.package.fxtranslate]
+opt-level = 3

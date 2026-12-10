@@ -175,14 +175,14 @@ mod tests {
         assert_ne!(seal.seal("one-time-code_123", fresh()), sent);
     }
 
-    /// What the page's own script made (`site/signin/seal.js`, run by Node, whose
-    /// sealing is the same a browser's is) with a key and nonce kept in
-    /// `site/signin/vector.json` for this alone: the TV opens it. The page's check
-    /// (`check.mjs`) holds the script to the same file. If the two sides ever stop
-    /// agreeing, this is where it shows.
+    /// What the page's own script made (Crumpet Store's `site/signin/seal.js`, run by
+    /// Node, whose sealing is the same a browser's is) with a key and nonce kept for this
+    /// alone: the TV opens it. `tests/fixtures/signin-vector.json` is a copy of the
+    /// page's `site/signin/vector.json`, which its check (`check.mjs`) holds the script
+    /// to. If the two sides ever stop agreeing, this is where it shows.
     #[test]
     fn what_the_pages_script_seals_is_opened() {
-        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/signin/vector.json");
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signin-vector.json");
         let vector: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
         let said = |name: &str| vector[name].as_str().unwrap().to_string();
         let seal = Seal { key: decode(&said("key")).unwrap().try_into().unwrap() };
