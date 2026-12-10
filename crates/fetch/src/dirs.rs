@@ -1,7 +1,6 @@
 //! The folders and programs an install uses on this device, in one value, so that
 //! tests can point every one of them somewhere harmless.
 
-use super::launch::find_terminal;
 use std::path::{Path, PathBuf};
 
 /// Where the store puts things.
@@ -133,6 +132,25 @@ pub(super) fn desktop_in_user_dirs(text: &str, home: &Path) -> Option<PathBuf> {
         Some(rest) => Some(home.join(rest.trim_start_matches('/'))),
         None => value.starts_with('/').then(|| PathBuf::from(value)),
     }
+}
+
+/// A terminal on this machine and the option that makes it run a command.
+pub fn find_terminal() -> Option<(PathBuf, &'static str)> {
+    const KNOWN: [(&str, &str); 9] = [
+        ("konsole", "-e"),
+        ("gnome-terminal", "--"),
+        ("kgx", "-e"),
+        ("xfce4-terminal", "-x"),
+        ("alacritty", "-e"),
+        ("kitty", "-e"),
+        ("foot", "-e"),
+        ("x-terminal-emulator", "-e"),
+        ("xterm", "-e"),
+    ];
+    let path = std::env::var_os("PATH")?;
+    KNOWN.iter().find_map(|(name, flag)| {
+        std::env::split_paths(&path).map(|dir| dir.join(name)).find(|p| p.is_file()).map(|p| (p, *flag))
+    })
 }
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
 //! The browsers a web app can open in: Longboard on a TV, and on a computer one that
 //! can give a site a window of its own.
 
-use super::dirs::Dirs;
 use super::flatpak::flatpak_app_installed;
+use crate::dirs::Dirs;
 use crate::model::{AppId, SourceKind};
 use crate::platform::Platform;
 use std::path::{Path, PathBuf};

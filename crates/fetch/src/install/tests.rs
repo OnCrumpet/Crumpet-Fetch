@@ -2,7 +2,9 @@
 //! AppImages. Programs are stand-ins written by the tests; nothing real is installed.
 
 use super::*;
+use crate::asset::{AssetInfo, Format};
 use crate::model::{AppId, SourceKind};
+use crate::platform::Platform;
 
 mod planning_and_installing {
     use super::*;

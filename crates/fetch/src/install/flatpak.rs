@@ -1,7 +1,7 @@
 //! Running Flatpak, reading its progress, and knowing which apps it has installed.
 
-use super::dirs::Dirs;
 use super::launch::run_watched;
+use crate::dirs::Dirs;
 use crate::error::Result;
 use std::path::PathBuf;
 

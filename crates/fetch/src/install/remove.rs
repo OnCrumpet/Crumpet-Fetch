@@ -1,7 +1,7 @@
 //! Taking an app off the device with the tool that put it there.
 
-use super::dirs::Dirs;
 use super::launch::run_program;
+use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::model::{AppId, SourceKind};
 use crate::platform::Platform;

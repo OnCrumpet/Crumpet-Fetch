@@ -815,8 +815,8 @@ impl Source for Gog {
                 // Extra content is named with the game it is for; with no game known
                 // for it there is nothing to put it into, and only its page is offered.
                 let name = match (add_on, game) {
-                    (false, _) => Some(crate::install::gog::name_of(product.id, named)),
-                    (true, Some(game)) => Some(crate::install::gog::name_of_add_on(product.id, named, game)),
+                    (false, _) => Some(crate::gog_titles::name_of(product.id, named)),
+                    (true, Some(game)) => Some(crate::gog_titles::name_of_add_on(product.id, named, game)),
                     (true, None) => None,
                 };
                 let installer = name

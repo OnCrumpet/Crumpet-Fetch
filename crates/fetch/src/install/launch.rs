@@ -1,7 +1,9 @@
 //! Starting other programs: an installed app, the system's installer, a terminal, the
 //! browser. Also the notifications and folder dialogs asked of the desktop.
 
+// Which terminal there is belongs with the folders and programs of `Dirs`.
 use super::journal;
+pub use crate::dirs::find_terminal;
 use crate::error::{Error, Result};
 use std::path::{Path, PathBuf};
 
@@ -162,25 +164,6 @@ pub fn pick_folder(start: &Path) -> Option<PathBuf> {
             .arg(format!("--filename={from}")));
     }
     None
-}
-
-/// A terminal on this machine and the option that makes it run a command.
-pub fn find_terminal() -> Option<(PathBuf, &'static str)> {
-    const KNOWN: [(&str, &str); 9] = [
-        ("konsole", "-e"),
-        ("gnome-terminal", "--"),
-        ("kgx", "-e"),
-        ("xfce4-terminal", "-x"),
-        ("alacritty", "-e"),
-        ("kitty", "-e"),
-        ("foot", "-e"),
-        ("x-terminal-emulator", "-e"),
-        ("xterm", "-e"),
-    ];
-    let path = std::env::var_os("PATH")?;
-    KNOWN.iter().find_map(|(name, flag)| {
-        std::env::split_paths(&path).map(|dir| dir.join(name)).find(|p| p.is_file()).map(|p| (p, *flag))
-    })
 }
 
 /// How much of what a program prints is kept for the person to read afterwards.

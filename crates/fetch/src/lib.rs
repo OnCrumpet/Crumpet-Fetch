@@ -31,6 +31,7 @@ pub mod catalog;
 pub mod categories;
 pub mod compat;
 pub mod demo;
+pub mod dirs;
 pub mod error;
 pub mod essentials;
 pub mod found;
@@ -55,6 +56,7 @@ pub mod needs;
 pub mod openh264;
 pub mod os;
 pub mod parental;
+pub mod plan;
 pub mod platform;
 pub mod price_watch;
 #[cfg(all(feature = "net", target_os = "linux"))]

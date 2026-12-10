@@ -170,6 +170,45 @@ pub fn of(http: &dyn Http, kept: &Path, owned: &[u64], going: &dyn Fn() -> bool)
     titles
 }
 
+// The names a game's installer goes by on a store's page (`gog-game://…`): not
+// addresses, only names, read back by installing (see `install::gog`).
+
+/// What the page calls the installer of a game for one system: not an address anyone
+/// can fetch, only a name for it (`gog-game://1207658924/windows`).
+pub fn name_of(id: u64, os: &str) -> String {
+    format!("gog-game://{id}/{os}")
+}
+
+/// The same for a piece of extra content, which is of no use without the game it
+/// is for: that game's number comes last (`gog-game://1191925155/linux/for/1854689188`).
+pub fn name_of_add_on(id: u64, os: &str, game: u64) -> String {
+    format!("gog-game://{id}/{os}/for/{game}")
+}
+
+/// The number at GOG of what is to be fetched (a game, or extra content for one) and
+/// the system the installer is for, from that name.
+pub fn parts_of(name: &str) -> Option<(u64, &str)> {
+    let mut parts = name.strip_prefix("gog-game://")?.split('/');
+    let (id, os) = (number(parts.next()?)?, parts.next()?);
+    let rest: Vec<&str> = parts.collect();
+    let whole = match rest.as_slice() {
+        [] => true,
+        ["for", game] => number(game).is_some(),
+        _ => false,
+    };
+    (whole && matches!(os, "windows" | "linux" | "mac")).then_some((id, os))
+}
+
+/// The game a piece of extra content is for, where the name is of one.
+pub fn game_of(name: &str) -> Option<u64> {
+    parts_of(name)?;
+    number(name.rsplit_once("/for/")?.1)
+}
+
+fn number(text: &str) -> Option<u64> {
+    text.parse().ok().filter(|_| text.len() <= 20 && text.bytes().all(|b| b.is_ascii_digit()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

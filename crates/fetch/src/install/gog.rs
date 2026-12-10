@@ -34,43 +34,9 @@ use crate::error::{Error, Result};
 use crate::gog_account;
 use crate::http::Http;
 use crate::model::Asset;
+// How a game's installer is named, which finding needs too, lives with GOG's titles.
+pub use crate::gog_titles::{game_of, name_of, name_of_add_on, parts_of};
 use std::path::{Path, PathBuf};
-
-/// What the page calls the installer of a game for one system: not an address anyone
-/// can fetch, only a name for it (`gog-game://1207658924/windows`).
-pub fn name_of(id: u64, os: &str) -> String {
-    format!("gog-game://{id}/{os}")
-}
-
-/// The same for a piece of extra content, which is of no use without the game it
-/// is for: that game's number comes last (`gog-game://1191925155/linux/for/1854689188`).
-pub fn name_of_add_on(id: u64, os: &str, game: u64) -> String {
-    format!("gog-game://{id}/{os}/for/{game}")
-}
-
-fn number(text: &str) -> Option<u64> {
-    text.parse().ok().filter(|_| text.len() <= 20 && text.bytes().all(|b| b.is_ascii_digit()))
-}
-
-/// The number at GOG of what is to be fetched (a game, or extra content for one) and
-/// the system the installer is for, from that name.
-pub fn parts_of(name: &str) -> Option<(u64, &str)> {
-    let mut parts = name.strip_prefix("gog-game://")?.split('/');
-    let (id, os) = (number(parts.next()?)?, parts.next()?);
-    let rest: Vec<&str> = parts.collect();
-    let whole = match rest.as_slice() {
-        [] => true,
-        ["for", game] => number(game).is_some(),
-        _ => false,
-    };
-    (whole && matches!(os, "windows" | "linux" | "mac")).then_some((id, os))
-}
-
-/// The game a piece of extra content is for, where the name is of one.
-pub fn game_of(name: &str) -> Option<u64> {
-    parts_of(name)?;
-    number(name.rsplit_once("/for/")?.1)
-}
 
 /// The folder a game unpacked from a Linux installer lives in, if `program` is inside
 /// one: removing the game is removing that folder.

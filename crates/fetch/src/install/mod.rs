@@ -11,17 +11,14 @@
 //! ([`Dirs`]), menu entries, starting programs, Flatpak, AppImages without FUSE, and
 //! removing what was installed.
 
-use crate::asset::{AssetInfo, Format};
 use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::model::Asset;
-use crate::platform::{LinuxFamily, Platform};
 use std::path::{Path, PathBuf};
 
 mod appimage;
 pub mod aur;
 mod browser;
-mod dirs;
 pub mod finish;
 mod flatpak;
 pub mod gog;
@@ -32,299 +29,15 @@ mod remove;
 
 pub use appimage::*;
 pub use browser::*;
-pub use dirs::*;
+// Where things go on this device belongs to finding too (a catalog asks it).
+pub use crate::dirs::*;
+// What a file will be done with is decided in finding (`plan`); carried out here.
+pub use crate::plan::*;
 pub use flatpak::*;
 pub use launch::*;
 pub use menu::*;
 pub use remove::*;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Action {
-    /// Open the downloaded file with the system's handler (installer, package manager UI).
-    OpenFile,
-    /// Make executable and move to the per-user applications folder.
-    PlaceAppImage,
-    /// Nothing to run: show the file in the downloads folder.
-    Reveal,
-    /// Ask Android's package installer to install the APK.
-    AndroidInstaller,
-    /// Nothing is downloaded by the store; the person runs this command. Only a last
-    /// resort now: when there is no way to run it for them.
-    ShowCommand,
-    /// The store runs the plan's command itself. One that starts with `sudo` is run
-    /// through the desktop's own password prompt instead.
-    RunCommand,
-    /// The store builds a package from the AUR and installs it, step by step, with
-    /// nothing to answer on the way but the system's password (see `aur`).
-    BuildFromAur,
-    /// Put a website in the app list, to open in Longboard.
-    WebApp,
-    /// Have Flatpak install the app from Flathub.
-    Flatpak,
-    /// Have Flatpak install a downloaded `.flatpak` bundle.
-    FlatpakBundle,
-    /// Hand over to another store's own app (Steam, the Mac App Store), which does
-    /// the installing. Nothing is downloaded by this store.
-    OpenStore,
-    /// Set a Windows installer up to run on Linux through Proton (see `winrun`).
-    WindowsApp,
-    /// Hand a torrent's link to a torrent client, which does the downloading.
-    Torrent,
-    /// Fetch a game's installer from GOG with the person's sign-in, and set it up
-    /// (see `gog`).
-    GogGame,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstallPlan {
-    pub action: Action,
-    /// Label for the button: "Install", "Download", "Build from AUR".
-    pub verb: String,
-    /// What will happen, one short sentence per step.
-    pub steps: Vec<String>,
-    /// Terminal equivalent, for people who prefer it (and required for [`Action::ShowCommand`]).
-    pub command: Option<String>,
-}
-
-/// Whether a file of this kind ("Portable archive · x86_64", as an option's label
-/// says) is only fetched, not installed: its button says "Download" (see `plan`), and a
-/// list's button for it says the same.
-pub fn only_downloaded(label: &str) -> bool {
-    let kind = label.split(" · ").next().unwrap_or(label);
-    [Format::Ipa, Format::Archive, Format::Binary, Format::ApkBundle, Format::Torrent].iter().any(|f| f.label() == kind)
-}
-
-pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
-    let file = safe_file_name(&asset.name);
-    let mut steps = vec![format!("Download {file}")];
-    if checkable_digest(asset).is_some() {
-        steps.push("Check it against the SHA-256 published with the release".to_string());
-    }
-    let (action, verb, command) = match info.format {
-        Format::Apk => {
-            steps.push("Android asks you to confirm the install".to_string());
-            (Action::AndroidInstaller, "Install", None)
-        }
-        Format::Exe if p.runs_windows() => {
-            steps.push(
-                "The first time, Crumpet Store fetches what Windows programs need to run here (about 700 MB, and 2 GB of space)".to_string(),
-            );
-            steps.push("Crumpet Store runs the installer for you, in a folder of the app's own".to_string());
-            steps.push("The app is added to your apps, and removing it removes everything it brought".to_string());
-            (Action::WindowsApp, "Install", None)
-        }
-        Format::Exe | Format::Msi | Format::Msix => {
-            steps.push("Windows opens the installer".to_string());
-            (Action::OpenFile, "Install", None)
-        }
-        Format::Dmg | Format::MacPkg => {
-            steps.push("macOS opens it; drag the app to Applications or follow the installer".to_string());
-            (Action::OpenFile, "Install", None)
-        }
-        Format::Deb => {
-            steps.push("Your software installer opens the package and asks for your password".to_string());
-            (Action::OpenFile, "Install", Some(format!("sudo apt install ./{file}")))
-        }
-        Format::Rpm => {
-            steps.push("Your software installer opens the package and asks for your password".to_string());
-            let tool = match p.linux.as_ref().map(|l| l.family) {
-                Some(LinuxFamily::Suse) => "zypper",
-                _ => "dnf",
-            };
-            (Action::OpenFile, "Install", Some(format!("sudo {tool} install ./{file}")))
-        }
-        Format::PacmanPkg => {
-            steps.push("Your system asks for your password, and pacman installs the package".to_string());
-            (Action::OpenFile, "Install", Some(format!("sudo pacman -U ./{file}")))
-        }
-        Format::Flatpak => {
-            steps.push("Flatpak installs the bundle for your user account; no password is needed".to_string());
-            (Action::FlatpakBundle, "Install", Some(format!("flatpak install --user ./{file}")))
-        }
-        Format::FlathubApp => {
-            return InstallPlan {
-                action: Action::Flatpak,
-                verb: "Install".to_string(),
-                steps: vec![
-                    "Flatpak downloads it from Flathub and checks it".to_string(),
-                    "Your system may ask you to confirm".to_string(),
-                    "From then on Flatpak keeps it up to date".to_string(),
-                ],
-                command: Some(format!("flatpak install flathub {}", asset.name)),
-            };
-        }
-        Format::Snap => {
-            steps.push("Install the snap".to_string());
-            (Action::OpenFile, "Install", Some(format!("sudo snap install --dangerous ./{file}")))
-        }
-        Format::AppImage => {
-            steps.push("Mark it executable and move it to ~/Applications".to_string());
-            (Action::PlaceAppImage, "Install", None)
-        }
-        Format::Ipa => {
-            steps.push("Hand it to your sideloading app (AltStore, SideStore, ...)".to_string());
-            (Action::OpenFile, "Download", None)
-        }
-        Format::Archive | Format::Binary | Format::ApkBundle => {
-            steps.push("Show it in your downloads folder; unpack and run it from there".to_string());
-            (Action::Reveal, "Download", None)
-        }
-        Format::WebApp => {
-            return InstallPlan {
-                action: Action::WebApp,
-                verb: if info.tv { "Add to this TV" } else { "Add to my apps" }.to_string(),
-                steps: vec![
-                    format!("Put {} among this device's apps", asset.name),
-                    if info.tv {
-                        "It opens in Longboard, a browser made for remotes".to_string()
-                    } else {
-                        "It opens in the browser you already use".to_string()
-                    },
-                    "Nothing is downloaded; remove it from your library at any time".to_string(),
-                ],
-                command: None,
-            };
-        }
-        Format::RepoPackage => {
-            let name = asset.name.split_whitespace().next().unwrap_or(&asset.name).to_string();
-            let linux = p.linux.as_ref();
-            // Each asks no questions: the store cannot answer them.
-            let (manager, command) = if linux.is_some_and(|l| l.pacman) {
-                ("pacman", format!("sudo pacman -S --noconfirm --needed {name}"))
-            } else if linux.is_some_and(|l| l.family == crate::platform::LinuxFamily::Suse) {
-                ("zypper", format!("sudo zypper --non-interactive install {name}"))
-            } else if linux.is_some_and(|l| l.rpm) {
-                ("dnf", format!("sudo dnf install -y {name}"))
-            } else {
-                ("apt", format!("sudo apt-get install -y {name}"))
-            };
-            return InstallPlan {
-                action: Action::RunCommand,
-                verb: "Install".to_string(),
-                steps: vec![
-                    format!("{manager} downloads it from your system's repositories and checks its signature"),
-                    "Your system asks for your password".to_string(),
-                    format!("From then on {manager} keeps it up to date with the rest of the system"),
-                ],
-                command: Some(command),
-            };
-        }
-        Format::GogGame => {
-            let made_for = gog::parts_of(&asset.url).map(|(_, os)| os);
-            let extra = gog::game_of(&asset.url).is_some();
-            let last = match (made_for, p.os) {
-                (Some("windows" | "linux"), crate::platform::Os::Linux) if extra => {
-                    "It is put into the game it is for, which has to be installed here already"
-                }
-                (Some("windows"), crate::platform::Os::Linux) => {
-                    "It is set up to run on Linux through Proton, in a folder of its own"
-                }
-                (Some("linux"), crate::platform::Os::Linux) => {
-                    "It is unpacked into a folder of its own in your Applications folder"
-                }
-                _ => "The installer is opened, and installs the game as it would from GOG's website",
-            };
-            return InstallPlan {
-                action: Action::GogGame,
-                verb: "Install".to_string(),
-                steps: vec![
-                    "Crumpet Store fetches the game's installer from GOG, with your sign-in there".to_string(),
-                    "Each file is checked against what GOG says it should be".to_string(),
-                    last.to_string(),
-                ],
-                command: None,
-            };
-        }
-        Format::StoreApp => {
-            let scheme = asset.url.split("://").next().unwrap_or("");
-            let (store, verb) = match scheme {
-                "steam" if asset.url.starts_with("steam://install/") => ("Steam", "Install with Steam"),
-                "steam" => ("Steam", "See it in Steam"),
-                "macappstore" => ("the App Store", "Get on the App Store"),
-                "ms-windows-store" => ("the Microsoft Store", "Get from the Microsoft Store"),
-                "https" if asset.url.starts_with("https://www.gog.com/") => ("GOG's website", "Get it on GOG"),
-                "https" if asset.url.starts_with("https://play.google.com/") => {
-                    ("Google Play", "Get it on Google Play")
-                }
-                _ => ("its store's page", "Open its store page"),
-            };
-            return InstallPlan {
-                action: Action::OpenStore,
-                verb: verb.to_string(),
-                steps: vec![
-                    format!("Crumpet Store opens {store} on this app"),
-                    "That store asks for anything it needs (an account, a payment) and installs it".to_string(),
-                    "Crumpet Store downloads nothing itself".to_string(),
-                ],
-                command: None,
-            };
-        }
-        Format::SnapStore => {
-            let name = asset.name.split_whitespace().next().unwrap_or(&asset.name).to_string();
-            return InstallPlan {
-                action: Action::RunCommand,
-                verb: "Install".to_string(),
-                steps: vec![
-                    "snapd downloads it from the Snap Store and checks its signature".to_string(),
-                    "Your system asks for your password".to_string(),
-                    "From then on snapd keeps it up to date by itself".to_string(),
-                ],
-                command: Some(format!("sudo snap install {name}")),
-            };
-        }
-        Format::WingetPackage => {
-            let name = asset.name.split_whitespace().next().unwrap_or(&asset.name).to_string();
-            return InstallPlan {
-                action: Action::RunCommand,
-                verb: "Install".to_string(),
-                steps: vec![
-                    "winget downloads the installer from its publisher and checks it".to_string(),
-                    "Windows may ask you to confirm".to_string(),
-                ],
-                command: Some(format!(
-                    "winget install --id {name} --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
-                )),
-            };
-        }
-        Format::Torrent => {
-            return InstallPlan {
-                action: Action::Torrent,
-                verb: "Download".to_string(),
-                steps: vec![
-                    "The torrent client chosen in Settings takes it: Crumpet Store's own, unless you changed that"
-                        .to_string(),
-                    "It is downloaded from other people, and every piece is checked".to_string(),
-                    "Nothing in it is opened or run by Crumpet Store".to_string(),
-                ],
-                command: None,
-            };
-        }
-        Format::AurBuild => {
-            let name = asset.name.split_whitespace().next().unwrap_or(&asset.name).to_string();
-            // What a person would type, for those who would sooner do it themselves.
-            let command = match p.linux.as_ref().and_then(|l| l.aur_helper.clone()) {
-                Some(helper) => format!("{helper} -S {name}"),
-                None => format!("git clone https://aur.archlinux.org/{name}.git && cd {name} && makepkg -si"),
-            };
-            steps = vec![
-                "Crumpet Store fetches the build script, which another user wrote, from the AUR".to_string(),
-                "It installs what the build needs, and your system asks for your password".to_string(),
-                "It builds the package on this computer, which can take a while".to_string(),
-                "It installs the package, and your system asks for your password again".to_string(),
-            ];
-            (Action::BuildFromAur, "Build and install", Some(command))
-        }
-    };
-    InstallPlan { action, verb: verb.to_string(), steps, command }
-}
-
-/// The published SHA-256 for this file, if there is one the store can check.
-pub fn checkable_digest(asset: &Asset) -> Option<&str> {
-    let hex = asset.digest.as_deref()?.strip_prefix("sha256:")?;
-    (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())).then_some(hex)
-}
-
-/// A file name that cannot escape the downloads folder, whatever the release calls it.
 /// Copy a file out of the person's downloads folder to where an install expects
 /// its download, and give its SHA-256. Refused for a file anywhere else: such an
 /// address must never be a way to reach other files on the device.
@@ -357,25 +70,6 @@ fn copy_downloaded(from: &Path, to: &Path, dirs: &Dirs) -> Result<String> {
         }
     }
     Ok(crate::http::hex(&hash.finalize()))
-}
-
-pub fn safe_file_name(name: &str) -> String {
-    let cleaned: String =
-        name.chars()
-            .map(|c| {
-                if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
-                    '_'
-                } else {
-                    c
-                }
-            })
-            .collect();
-    let trimmed = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
-    if trimmed.is_empty() {
-        "download".to_string()
-    } else {
-        trimmed.to_string()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

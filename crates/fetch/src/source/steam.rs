@@ -1996,7 +1996,7 @@ mod tests {
             let asset =
                 Asset { name: url.to_string(), size: 0, url: url.to_string(), digest: None, info: Some(info.clone()) };
             let platform = crate::platform::Platform::preset("linux-x64-arch").unwrap();
-            let plan = crate::install::plan(&asset, &info, &platform);
+            let plan = crate::plan::plan(&asset, &info, &platform);
             let verdict = crate::compat::evaluate(&info, &platform);
             InstallOption { asset, info, verdict, plan }
         };

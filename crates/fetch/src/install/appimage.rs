@@ -1,8 +1,8 @@
 //! AppImages that cannot run as they are (no FUSE 2): unpacking one, and clearing
 //! away what was put in place.
 
-use super::dirs::Dirs;
 use super::launch::not_while_busy;
+use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use std::path::{Path, PathBuf};
 

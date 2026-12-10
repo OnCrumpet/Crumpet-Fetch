@@ -9,8 +9,8 @@
 //! the sources publish about themselves. Nobody at those sources has read them.]
 
 use crate::asset::Format;
-use crate::install::{self, Action};
 use crate::model::{AppSummary, InstallOption, SourceKind};
+use crate::plan::{self, Action};
 
 /// How a fact reads: a protection the person gets, something worth knowing, or a
 /// risk they take on.
@@ -167,7 +167,7 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
     // Whether this very file has a checksum is better than "when one is published".
     let listed = matches!(kind, SourceKind::GitHub | SourceKind::GitLab | SourceKind::Codeberg | SourceKind::Own);
     if let Some(option) = option.filter(|option| listed && option.plan.action != Action::ShowCommand) {
-        facts[2] = match install::checkable_digest(&option.asset) {
+        facts[2] = match plan::checkable_digest(&option.asset) {
             Some(_) => fact(Mark::Good, "Crumpet Store checks that the download is the genuine file."),
             None => fact(Mark::Note, "Crumpet Store cannot check this download. No checksum is published for it."),
         };
@@ -398,7 +398,7 @@ mod tests {
             };
             let asset =
                 Asset { name: name.to_string(), size: 1, url: String::new(), digest: None, info: Some(info.clone()) };
-            let plan = install::plan(&asset, &info, &platform);
+            let plan = plan::plan(&asset, &info, &platform);
             let verdict = crate::compat::evaluate(&info, &platform);
             let option = InstallOption { asset, info, verdict, plan };
             let app = AppSummary::new(AppId::new(source, "owner/app"), "App".to_string());

@@ -2,7 +2,7 @@
 
 use crate::asset::AssetInfo;
 use crate::compat::Verdict;
-use crate::install::InstallPlan;
+use crate::plan::InstallPlan;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SourceKind {

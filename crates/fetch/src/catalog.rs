@@ -7,8 +7,8 @@ use crate::compat::evaluate;
 use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::index::{Index, Section};
-use crate::install;
 use crate::model::{AppDetails, AppId, AppSummary, HiddenAsset, InstallOption, Release, ResolvedRelease, SourceKind};
+use crate::plan;
 use crate::platform::Platform;
 use crate::source::system::{Backend, SystemRepos};
 use crate::source::{aur::Aur, github::GitHub, Source};
@@ -314,13 +314,13 @@ impl Catalog {
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared).in_country(country)));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
-        let (own, _) = crate::recipe::read_folder(&crate::install::Dirs::for_current_user().config.join("recipes"));
+        let (own, _) = crate::recipe::read_folder(&crate::dirs::Dirs::for_current_user().config.join("recipes"));
         catalog.sources.push(Arc::new(crate::source::recipes::Recipes::new(catalog.http.clone()).with_own(own)));
         if has_token {
             catalog.check_limit = 20;
             catalog.github_signed_in = true;
         }
-        catalog.use_flatpak_roots(crate::install::Dirs::for_current_user().flatpak_roots);
+        catalog.use_flatpak_roots(crate::dirs::Dirs::for_current_user().flatpak_roots);
         catalog.appstream_dirs = crate::appstream::system_dirs();
         catalog
     }
@@ -772,7 +772,7 @@ impl Catalog {
                 verdict.score += crate::compat::Prefer::LIFT;
             }
             if verdict.usable() {
-                let plan = install::plan(asset, &info, &self.platform);
+                let plan = plan::plan(asset, &info, &self.platform);
                 options.push(InstallOption { asset: asset.clone(), info, verdict, plan });
             } else {
                 hidden.push(HiddenAsset {

@@ -3,7 +3,7 @@
 
 use super::appimage::unpacked_folder;
 use super::browser::find_app_browser;
-use super::dirs::Dirs;
+use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
