@@ -165,7 +165,8 @@ fn pieces_of(sentence: &str) -> Vec<&str> {
 }
 
 /// The list of packs there are to fetch: Crumpet Store's copies of Mozilla's models.
-pub const PACKS_LIST: &str = "https://raw.githubusercontent.com/OnCrumpet/Crumpet-Store-Language-Packs/published/index.json"; // (not shown)
+pub const PACKS_LIST: &str =
+    "https://raw.githubusercontent.com/OnCrumpet/Crumpet-Store-Language-Packs/published/index.json"; // (not shown)
 
 /// The only place a pack's files are fetched from: that repository's releases, under
 /// the name it had when Crumpet Store was Bilby (the published list still says so;

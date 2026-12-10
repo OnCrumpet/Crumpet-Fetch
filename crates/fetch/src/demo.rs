@@ -1360,7 +1360,9 @@ impl Http for DemoHttp {
     fn post_signed(&self, url: &str, authorization: &str, _body: &str) -> Result<String> {
         // The fictional GitHub files a report for whoever signed in to it.
         if url == crate::report::ISSUES && authorization == "Bearer demo-token" {
-            return Ok(json!({ "number": 7, "html_url": "https://github.com/OnCrumpet/Crumpet-Store/issues/7" }).to_string());
+            return Ok(
+                json!({ "number": 7, "html_url": "https://github.com/OnCrumpet/Crumpet-Store/issues/7" }).to_string()
+            );
         }
         // And takes a word on a run recipe from them.
         if url.starts_with(crate::report::RECIPE_ISSUES)

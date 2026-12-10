@@ -216,8 +216,10 @@ mod tests {
 
     #[test]
     fn a_report_is_filed_under_the_persons_account_and_says_only_the_two_listings() {
-        let github =
-            GitHub(Default::default(), r#"{"number": 41, "html_url": "https://github.com/OnCrumpet/Crumpet-Store/issues/41"}"#);
+        let github = GitHub(
+            Default::default(),
+            r#"{"number": 41, "html_url": "https://github.com/OnCrumpet/Crumpet-Store/issues/41"}"#,
+        );
         let filed = pair().file(&github, " gho_abc\n").unwrap();
         assert_eq!(filed, Filed { number: 41, url: "https://github.com/OnCrumpet/Crumpet-Store/issues/41".into() });
         let sent = github.0.lock().unwrap();
