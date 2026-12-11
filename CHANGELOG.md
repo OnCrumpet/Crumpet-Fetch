@@ -5,6 +5,20 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Store names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
+## Unreleased
+
+- A system update is looked over before it starts (`os::preflight`): not begun on a low
+  battery, with too little room, or beside another updater. An updater runs in a
+  process group of its own and writes to a file, so it outlives its starter.
+- `os::Check` says when a whole-image system's restart did not take the new image in
+  (`restart_failed`, through `os::check_at`) and what a cut-off update left to put right
+  (`repair`, `os::repair`, `crumpet-fetch system repair`). Known failures are told in
+  words. `os::Output` carries what a tool said went wrong.
+- Firmware no longer asks for a restart at every check: the device's update state is
+  read, not the flag that says what kind of device it is.
+- `crumpet-fetch` updating Crumpet Store keeps the store's one menu entry, and websites
+  in a TV's app list follow Crumpet Browser to its new file (`mend_tv_web_entries`).
+
 ## 0.8.1 (2026-12-11)
 
 - Two clients no longer save over each other's library. `Library::save_beside` takes in

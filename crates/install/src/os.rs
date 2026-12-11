@@ -24,7 +24,6 @@ use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::model::human_size;
 use crumpet_fetch::platform::{Os, Platform};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
@@ -33,6 +32,8 @@ use std::sync::Mutex;
 pub struct Output {
     pub code: i32,
     pub stdout: String,
+    /// What it said went wrong: read only to put a failure in words.
+    pub stderr: String,
 }
 
 /// The machine, as far as this module needs it.
@@ -54,6 +55,11 @@ pub trait Host: Send + Sync {
     }
     /// Run a program, passing on each line as it is printed. Returns its exit code.
     fn stream(&self, program: &str, args: &[&str], line: &mut dyn FnMut(&str)) -> Result<i32>;
+    /// The names of what is in a folder. Empty where it cannot be read.
+    fn list(&self, folder: &str) -> Vec<String> {
+        let _ = folder;
+        Vec::new()
+    }
 }
 
 /// The computer the store is running on.
@@ -90,27 +96,64 @@ impl Host for RealHost {
         run_within(program, args, std::time::Duration::from_secs(seconds))
     }
 
+    /// What it prints goes to a file, which is read as it grows, and it runs in a
+    /// group of its own. An updater changing the system must not be cut off because
+    /// the store went away under it: with a pipe to the store, its next line after
+    /// the store died would have ended it in the middle of its work, and a Ctrl-C
+    /// meant for the store would have reached it too. [Seen to go on after its
+    /// starter was killed with a stand-in script; not with a real package manager
+    /// half way through an update.]
     fn stream(&self, program: &str, args: &[&str], line: &mut dyn FnMut(&str)) -> Result<i32> {
-        let mut child = Command::new(program)
-            .args(args)
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        // Errors are read on their own thread so a chatty tool cannot stall on a full pipe.
-        let errors = child.stderr.take().map(|pipe| {
-            std::thread::spawn(move || BufReader::new(pipe).lines().map_while(|l| l.ok()).collect::<Vec<String>>())
-        });
-        if let Some(pipe) = child.stdout.take() {
-            for text in BufReader::new(pipe).lines().map_while(|l| l.ok()) {
-                line(&text);
+        use std::io::Read;
+        static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!("crumpet-run-{}-{run}.log", std::process::id())); // (not shown)
+        let said = std::fs::File::create(&path)?;
+        let mut command = Command::new(program);
+        command.args(args).env("LC_ALL", "C").stdin(Stdio::null()).stdout(said.try_clone()?).stderr(said);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                let _ = std::fs::remove_file(&path);
+                return Err(e.into());
             }
-        }
-        for text in errors.and_then(|thread| thread.join().ok()).unwrap_or_default() {
-            line(&text);
-        }
-        Ok(child.wait()?.code().unwrap_or(-1))
+        };
+        let mut reading = std::fs::File::open(&path)?;
+        let mut held: Vec<u8> = Vec::new();
+        let code = loop {
+            // Asked before reading: once it has ended, this reading is the last of it.
+            let ended = child.try_wait()?;
+            let _ = reading.read_to_end(&mut held);
+            while let Some(end) = held.iter().position(|byte| *byte == b'\n') {
+                let text: Vec<u8> = held.drain(..=end).collect();
+                line(String::from_utf8_lossy(&text).trim_end_matches(['\n', '\r']));
+            }
+            if let Some(status) = ended {
+                if !held.is_empty() {
+                    line(String::from_utf8_lossy(&held).trim_end_matches('\r'));
+                }
+                break status.code().unwrap_or(-1);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        };
+        let _ = std::fs::remove_file(&path);
+        Ok(code)
+    }
+
+    fn list(&self, folder: &str) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
     }
 }
 
@@ -129,10 +172,19 @@ fn run_within(program: &str, args: &[&str], limit: std::time::Duration) -> Resul
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()?;
     // Read as it comes, on a thread of its own, so a long answer cannot fill the pipe
-    // and stall the tool while it is waited for.
+    // and stall the tool while it is waited for. What it says went wrong the same
+    // way: it is how a failure is put in words.
+    let complaints = child.stderr.take();
+    let complained = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(mut pipe) = complaints {
+            let _ = pipe.read_to_end(&mut text);
+        }
+        text
+    });
     let pipe = child.stdout.take();
     let reader = std::thread::spawn(move || {
         let mut text = Vec::new();
@@ -154,7 +206,12 @@ fn run_within(program: &str, args: &[&str], limit: std::time::Duration) -> Resul
         std::thread::sleep(std::time::Duration::from_millis(25));
     };
     let stdout = reader.join().unwrap_or_default();
-    Ok(Output { code: status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&stdout).into_owned() })
+    let stderr = complained.join().unwrap_or_default();
+    Ok(Output {
+        code: status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+    })
 }
 
 /// A made-up machine: files and command results given up front. Used by the demo and by
@@ -188,13 +245,19 @@ impl FakeHost {
     }
 
     pub fn command(mut self, line: &str, code: i32, stdout: &str) -> Self {
-        self.commands.insert(line.to_string(), Output { code, stdout: stdout.to_string() });
+        self.commands.insert(line.to_string(), Output { code, stdout: stdout.to_string(), stderr: String::new() });
+        self
+    }
+
+    /// A command that fails, and what it says went wrong.
+    pub fn failing(mut self, line: &str, code: i32, stderr: &str) -> Self {
+        self.commands.insert(line.to_string(), Output { code, stdout: String::new(), stderr: stderr.to_string() });
         self
     }
 
     /// What `line` answers once an update has been installed.
     pub fn then(mut self, line: &str, code: i32, stdout: &str) -> Self {
-        self.after_update.insert(line.to_string(), Output { code, stdout: stdout.to_string() });
+        self.after_update.insert(line.to_string(), Output { code, stdout: stdout.to_string(), stderr: String::new() });
         self
     }
 
@@ -249,6 +312,20 @@ impl Host for FakeHost {
             line(text);
         }
         Ok(self.install_code)
+    }
+
+    /// What the made-up files say is in the folder.
+    fn list(&self, folder: &str) -> Vec<String> {
+        let inside = format!("{}/", folder.trim_end_matches('/'));
+        let mut names: Vec<String> = self
+            .files
+            .keys()
+            .filter_map(|path| path.strip_prefix(&inside))
+            .map(|rest| rest.split('/').next().unwrap_or(rest).to_string())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 }
 
@@ -549,7 +626,263 @@ pub struct Check {
     /// An update of the system is being installed right now, by whoever started it:
     /// one begun before Crumpet Store was closed and opened again, say.
     pub installing: bool,
+    /// A whole-image system was restarted and the image that was waiting did not take
+    /// over: why, where the system's own record says (it may be empty). Asking for
+    /// another restart would only go round again.
+    pub restart_failed: Option<String>,
+    /// An update was cut off and left the system's packages needing to be put right
+    /// before anything else can be installed.
+    pub repair: Option<Repair>,
 }
+
+/// What an update that was cut off (the power went, the device was switched off) can
+/// leave behind, where one command puts it right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Repair {
+    /// dpkg stopped part way through setting packages up.
+    Dpkg,
+    /// pacman's lock is still there, and no pacman is running to hold it.
+    PacmanLock,
+    /// The rpm database cannot be read.
+    Rpmdb,
+}
+
+impl Repair {
+    /// What is wrong and what Repair does about it, for the system's page.
+    pub fn why(self) -> &'static str {
+        match self {
+            Repair::Dpkg => "An earlier update was cut off before it finished. Repair lets it finish.",
+            Repair::PacmanLock => "An earlier update was cut off and left pacman locked. Repair removes the lock.",
+            Repair::Rpmdb => "The system's list of installed packages is damaged. Repair rebuilds it.",
+        }
+    }
+
+    /// The command that puts it right, through the desktop's password prompt.
+    /// [None has been run on a system in that state. `rm` of a stale lock was run
+    /// for real on Arch, by hand, as the same command.]
+    pub fn command(self) -> (&'static str, Vec<&'static str>) {
+        // Fixed text; nothing is spliced into it.
+        const DPKG: &str = "dpkg --configure -a && DEBIAN_FRONTEND=noninteractive apt-get -y \
+                            -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold -f install";
+        match self {
+            Repair::Dpkg => ("pkexec", vec!["sh", "-c", DPKG]),
+            Repair::PacmanLock => ("pkexec", vec!["rm", "-f", PACMAN_LOCK]),
+            Repair::Rpmdb => ("pkexec", vec!["rpm", "--rebuilddb"]),
+        }
+    }
+}
+
+const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck"; // (not shown)
+
+/// Is a program of this name running? Not known (no `pgrep` here) counts as no.
+fn running(host: &dyn Host, name: &str) -> bool {
+    host.run_briefly("pgrep", &["-x", name], 5).is_ok_and(|out| out.code == 0)
+}
+
+/// pacman's lock is there. Held by something that is running, or left behind?
+fn pacman_lock_is_stale(host: &dyn Host) -> bool {
+    // (PackageKit holds it too, with no pacman of its own to be seen.)
+    host.exists(PACMAN_LOCK) && !["pacman", "packagekitd", "pamac-daemon"].iter().any(|name| running(host, name))
+}
+
+/// What an update that was cut off has left to put right, if anything.
+fn repair_wanted(host: &dyn Host, report: &Report, problems: &[String]) -> Option<Repair> {
+    let has = |manager: Manager| report.managers.contains(&manager);
+    if has(Manager::Apt) {
+        // dpkg writes what it is about to do here and takes it away when done; and
+        // it lists what it left half set up.
+        let journal = host.list("/var/lib/dpkg/updates").iter().any(|name| name.bytes().all(|b| b.is_ascii_digit()));
+        let audit = host.run_briefly("dpkg", &["--audit"], 30).is_ok_and(|out| !out.stdout.trim().is_empty());
+        if journal || audit {
+            return Some(Repair::Dpkg);
+        }
+    }
+    if has(Manager::Pacman) && pacman_lock_is_stale(host) {
+        return Some(Repair::PacmanLock);
+    }
+    if has(Manager::Dnf) && problems.iter().any(|problem| problem == RPMDB_UNREADABLE) {
+        return Some(Repair::Rpmdb);
+    }
+    None
+}
+
+/// Put right what a cut-off update left. `line` receives what the tool prints.
+pub fn repair(host: &dyn Host, repair: Repair, line: &mut dyn FnMut(&str)) -> Result<()> {
+    let (program, args) = repair.command();
+    let (program, args) = match (program, is_root(host)) {
+        ("pkexec", true) => (args[0], args[1..].to_vec()),
+        _ => (program, args),
+    };
+    if program == "pkexec" && !host.has("pkexec") {
+        return Err(Error::Unsupported(NO_PASSWORD_PROMPT.to_string()));
+    }
+    match host.stream(program, &args, line)? {
+        0 => Ok(()),
+        126 | 127 if program == "pkexec" => {
+            Err(Error::Unsupported("Nothing was changed: the password prompt was closed or refused.".to_string()))
+        }
+        code => Err(Error::Unsupported(format!(
+            "The repair stopped with an error (code {code}). The details show what it said."
+        ))),
+    }
+}
+
+const RPMDB_UNREADABLE: &str = "dnf could not read the system's list of installed packages.";
+
+/// A failure a tool explained itself, in a plain sentence: what it printed is looked
+/// through for the few things that go wrong most. `None` where it said none of them.
+fn known_failure(tool: &str, said: &str) -> Option<String> {
+    let said = said.to_ascii_lowercase();
+    let any = |words: &[&str]| words.iter().any(|word| said.contains(word));
+    if any(&["dpkg was interrupted", "dpkg --configure -a"]) {
+        return Some("An earlier update was cut off before it finished, and has to be finished first.".to_string());
+    }
+    if any(&["rpmdb", "rpm database", "packages database"])
+        && any(&["corrupt", "cannot open", "failed to open", "error: db"])
+    {
+        return Some(RPMDB_UNREADABLE.to_string());
+    }
+    if any(&[
+        "could not get lock",
+        "unable to lock database",
+        "unable to acquire the dpkg",
+        "system management is locked",
+        "waiting for process",
+        "another app is currently holding",
+    ]) {
+        return Some(format!("{tool} is busy: another updater is running. Try again when it has finished."));
+    }
+    if any(&["no space left on device", "not enough free disk space", "not enough free space", "insufficient space"]) {
+        return Some("There is not enough room left on this device to install the updates.".to_string());
+    }
+    if any(&[
+        "temporary failure in name resolution",
+        "could not resolve",
+        "network is unreachable",
+        "failed to connect",
+        "connection timed out",
+        "curl error (6)",
+        "curl error (7)",
+    ]) {
+        return Some("The updates could not be fetched: the network could not be reached.".to_string());
+    }
+    None
+}
+
+// ---- before an update ---------------------------------------------------------------
+
+/// Whether the device is running on its battery, and how full that is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Power {
+    pub on_battery: bool,
+    pub percent: Option<u32>,
+}
+
+/// Read from what the kernel says of each power supply. A desktop has no battery; a
+/// mouse's or a controller's is not the device's own and is left out.
+pub fn power(host: &dyn Host) -> Power {
+    const SUPPLIES: &str = "/sys/class/power_supply"; // (not shown)
+    let said = |name: &str, what: &str| first_line(host.read(&format!("{SUPPLIES}/{name}/{what}"))).unwrap_or_default();
+    let supplies = host.list(SUPPLIES);
+    let plugged = supplies.iter().any(|name| said(name, "type") != "Battery" && said(name, "online") == "1");
+    let own: Vec<&String> =
+        supplies.iter().filter(|name| said(name, "type") == "Battery" && said(name, "scope") != "Device").collect();
+    let draining = own.iter().any(|name| said(name, "status") == "Discharging");
+    let percent = own.iter().filter_map(|name| said(name, "capacity").parse::<u32>().ok()).min();
+    Power { on_battery: draining && !plugged, percent: percent.filter(|_| !own.is_empty()) }
+}
+
+/// Free room where `path` is, in megabytes, and whether `path` is a disk of its own
+/// (not just a folder on a bigger one, which is measured as that one).
+fn room_at(host: &dyn Host, path: &str) -> Option<(u64, bool)> {
+    let out = host.run_briefly("df", &["-Pk", path], 10).ok()?;
+    let fields: Vec<&str> = out.stdout.lines().nth(1)?.split_whitespace().collect();
+    let free = fields.get(3)?.parse::<u64>().ok()? / 1024;
+    Some((free, fields.last() == Some(&path)))
+}
+
+/// Look the device over before anything of the system is changed. An update cut off
+/// half way can leave a computer that does not start, so one that looks likely to
+/// be cut off is not begun: the battery is low, there is too little room for it to
+/// finish, or another updater is at work on the same packages. `attended` is whether
+/// a person asked for this update; with nobody there, running on the battery at all
+/// is reason enough to wait.
+///
+/// What comes back is things worth saying before it starts ("running on battery").
+/// Where something cannot be found out (no `df`, no battery to read), it is not a
+/// reason to refuse. [The battery was read on a desktop with none, and from made-up
+/// files; not on a laptop.]
+pub fn preflight(host: &dyn Host, report: &Report, pending: &[Pending], attended: bool) -> Result<Vec<String>> {
+    let wanted = |manager: Manager| {
+        report.managers.contains(&manager) && (pending.is_empty() || pending.iter().any(|p| p.manager == manager))
+    };
+    let refuse = |why: String| Err(Error::Unsupported(why));
+    let mut notes = Vec::new();
+    let power = power(host);
+    if power.on_battery {
+        let percent = power.percent.unwrap_or(100);
+        if !attended {
+            return refuse(
+                "Updates are not installed by themselves while this device runs on its battery.".to_string(),
+            );
+        }
+        if percent < LOW_BATTERY {
+            return refuse(format!(
+                "The battery is at {percent}%. Plug this device in before updating: an update cut off by an empty battery can leave the system unable to start."
+            ));
+        }
+        notes.push(format!(
+            "This device is running on its battery ({percent}%). Keep it on until the update has finished."
+        ));
+    }
+    let packages = [Manager::Pacman, Manager::Apt, Manager::Dnf, Manager::Zypper, Manager::RpmOstree];
+    let system = packages.iter().any(|manager| wanted(*manager));
+    if system || wanted(Manager::Flatpak) {
+        // (`/var` and `/boot` only where they are disks of their own: as folders
+        // they are the system's disk, already measured.)
+        let mut places = vec![("/", ROOM_FOR_SYSTEM, true)];
+        places.push(("/var", ROOM_FOR_SYSTEM, false));
+        if system {
+            places.push(("/boot", ROOM_FOR_BOOT, false));
+        }
+        for (path, least, always) in places {
+            match room_at(host, path) {
+                Some((free, own)) if (always || own) && free < least => {
+                    return refuse(format!(
+                        "There is not enough room to update safely: {path} has {free} MB free, and {least} MB is wanted. Free some room and try again."
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    let busy = |names: &[&str]| names.iter().find(|name| running(host, name)).map(|name| name.to_string());
+    let other = if wanted(Manager::Pacman) && host.exists(PACMAN_LOCK) {
+        if pacman_lock_is_stale(host) {
+            return refuse(Repair::PacmanLock.why().to_string());
+        }
+        Some("pacman".to_string())
+    } else if wanted(Manager::Apt) {
+        busy(&["apt", "apt-get", "dpkg", "unattended-upgr", "aptitude"])
+    } else if wanted(Manager::Dnf) {
+        busy(&["dnf", "dnf5", "yum", "dnf-automatic"])
+    } else if wanted(Manager::Zypper) {
+        busy(&["zypper"])
+    } else {
+        None
+    };
+    if let Some(other) = other {
+        return refuse(format!("Another updater is running ({other}). Wait for it to finish, then try again."));
+    }
+    Ok(notes)
+}
+
+/// Below this, in percent, an update is not begun on the battery.
+const LOW_BATTERY: u32 = 30;
+/// The least free room, in megabytes, for the system's packages to be replaced, and
+/// for a new kernel beside the old one.
+const ROOM_FOR_SYSTEM: u64 = 1024;
+const ROOM_FOR_BOOT: u64 = 150;
 
 /// `name old -> new`, as `checkupdates` and `pacman -Qu` print.
 fn parse_pacman(text: &str) -> Vec<Pending> {
@@ -823,19 +1156,129 @@ pub fn image_changing(host: &dyn Host) -> bool {
 /// Has a newer image been fetched that takes over at the next start? Then the first
 /// of the system's images is not the one that is running.
 fn image_staged(host: &dyn Host) -> bool {
+    images(host).is_some_and(|(waiting, _)| waiting.is_some())
+}
+
+/// A whole-image system's images, by their checksums: the one waiting to take over
+/// at the next start, if there is one, and the one that is running. Waiting is the
+/// one the system itself calls staged; where it does not say, the first of its
+/// images when that is not the running one.
+fn images(host: &dyn Host) -> Option<(Option<String>, Option<String>)> {
     if !host.has("rpm-ostree") || !host.exists("/run/ostree-booted") {
-        return false;
+        return None;
     }
-    let Ok(out) = host.run("rpm-ostree", &["status", "--json"]) else { return false };
-    serde_json::from_str::<serde_json::Value>(&out.stdout)
-        .ok()
-        .and_then(|status| status["deployments"].as_array().and_then(|all| all.first().cloned()))
-        .is_some_and(|first| first["booted"].as_bool() == Some(false))
+    let out = host.run("rpm-ostree", &["status", "--json"]).ok()?;
+    let status = serde_json::from_str::<serde_json::Value>(&out.stdout).ok()?;
+    let all = status["deployments"].as_array()?; // (not shown)
+                                                 // (An image with no checksum to its name still counts, by its version.)
+    let name = |image: &serde_json::Value| {
+        ["checksum", "id", "version"] // (not shown)
+            .iter()
+            .find_map(|key| image[*key].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let is = |image: &serde_json::Value, what: &str| image[what].as_bool() == Some(true);
+    let waiting = all
+        .iter()
+        .find(|image| is(image, "staged")) // (not shown)
+        .or_else(|| all.first().filter(|first| first["booted"].as_bool() == Some(false))); // (not shown)
+    let booted = all.iter().find(|image| is(image, "booted")); // (not shown)
+    Some((waiting.map(name), booted.map(name)))
+}
+
+/// On a whole-image system: was the device restarted, and the image that was waiting
+/// did not take over? Asking for a restart again would go round for good (as it did
+/// on a Fedora Kinoite box, four restarts running), so it is said instead, with the
+/// system's own reason where it kept one.
+///
+/// What was waiting, and during which run of the system, is kept in a small file in
+/// `notes`. The same image still waiting in a later run did not take; so did one
+/// that is gone and not running, once it has failed before. [Worked through with
+/// made-up answers from `rpm-ostree status`; no system whose restart fails was at
+/// hand.]
+fn restart_that_did_not_take(host: &dyn Host, notes: &std::path::Path) -> Option<String> {
+    let (waiting, booted) = images(host)?;
+    let booted = booted.unwrap_or_default();
+    let run = first_line(host.read("/proc/sys/kernel/random/boot_id"))?;
+    let path = notes.join("restart-waiting"); // (not shown)
+                                              // Kept: the run of the system it was written in, the image that was waiting,
+                                              // the image that was running then, and how things stood ("waiting", "failed",
+                                              // or "dropped" once the system has let go of an image that failed).
+    let noted = std::fs::read_to_string(&path).ok().and_then(|text| {
+        let mut lines = text.lines().map(str::to_string);
+        Some((lines.next()?, lines.next()?, lines.next()?, lines.next()?))
+    });
+    let note = |image: &str, stands: &str| {
+        let _ = std::fs::create_dir_all(notes);
+        let _ = std::fs::write(&path, format!("{run}\n{image}\n{booted}\n{stands}\n"));
+    };
+    let forget = || {
+        let _ = std::fs::remove_file(&path);
+    };
+    let failed = match (waiting, noted) {
+        (Some(image), Some((then, was, _, stood))) if was == image => match stood.as_str() {
+            // Put in place again after it failed: a new try, not yet a failure.
+            "dropped" => {
+                note(&image, "waiting"); // (not shown)
+                false
+            }
+            "failed" => true, // (not shown)
+            // It was waiting before this run of the system began, and still is.
+            _ if then != run => {
+                note(&image, "failed"); // (not shown)
+                true
+            }
+            _ => false,
+        },
+        (Some(image), _) => {
+            note(&image, "waiting"); // (not shown)
+            false
+        }
+        (None, Some((then, was, running_then, stood))) => {
+            if booted == was || (then != run && booted != running_then) {
+                // It took over; or the system has moved on some other way.
+                forget();
+                false
+            } else if stood != "waiting" || then != run {
+                // The system restarted into the image it was running before, and
+                // has let go of the one that should have taken over.
+                note(&was, "dropped"); // (not shown)
+                true
+            } else {
+                false
+            }
+        }
+        (None, None) => false,
+    };
+    failed.then(|| {
+        // What the step that puts the image in place at shutdown said last time.
+        let args =
+            ["-b", "-1", "-u", "ostree-finalize-staged.service", "-p", "err", "-o", "cat", "--no-pager", "-n", "5"];
+        host.run_briefly("journalctl", &args, 10)
+            .ok()
+            .and_then(|out| out.stdout.lines().rev().find(|line| !line.trim().is_empty()).map(str::to_string))
+            .map(|line| line.trim().chars().take(240).collect())
+            .unwrap_or_default()
+    })
+}
+
+/// [`check`], and on a whole-image system whether its last restart took the waiting
+/// image in (see `Check::restart_failed`), remembered between runs in `notes`.
+pub fn check_at(host: &dyn Host, report: &Report, notes: &std::path::Path) -> Check {
+    let mut check = check(host, report);
+    if report.managers.contains(&Manager::RpmOstree) {
+        check.restart_failed = restart_that_did_not_take(host, notes);
+    }
+    check
 }
 
 fn pending_for(host: &dyn Host, manager: Manager) -> Result<Vec<Pending>> {
     let failed = |tool: &str, out: &Output| {
-        Error::Unsupported(format!("{tool} could not check for updates (it ended with code {}).", out.code))
+        Error::Unsupported(
+            known_failure(tool, &format!("{}\n{}", out.stdout, out.stderr))
+                .unwrap_or_else(|| format!("{tool} could not check for updates (it ended with code {}).", out.code)),
+        )
     };
     match manager {
         Manager::Pacman if host.has("checkupdates") => {
@@ -979,7 +1422,9 @@ fn restart_needed(host: &dyn Host) -> bool {
         }
     }
     // Inside a container the kernel is the host's, and never has its files here.
-    if host.exists("/run/.containerenv") || host.exists("/.dockerenv") {
+    // And a whole-image system says what waits by its images, above: its kernel's
+    // files are where the running image has them.
+    if host.exists("/run/.containerenv") || host.exists("/.dockerenv") || host.exists("/run/ostree-booted") {
         return false;
     }
     // Elsewhere: the running kernel's own files are gone once a newer one replaced it.
@@ -999,6 +1444,7 @@ pub fn check(host: &dyn Host, report: &Report) -> Check {
         }
     }
     check.restart_needed = restart_needed(host);
+    check.repair = repair_wanted(host, report, &check.problems);
     check.newer_release = newer_ubuntu(host, report);
     check.installing = report.managers.contains(&Manager::RpmOstree) && image_changing(host);
     check.lists_fetched = if report.managers.contains(&Manager::Apt) {
@@ -1018,8 +1464,10 @@ pub fn check(host: &dyn Host, report: &Report) -> Check {
 /// one update waiting. apt's and dnf's have not been run on a real system.]
 pub fn update_commands(report: &Report) -> Vec<(Manager, &'static str, Vec<&'static str>)> {
     // One command, so one password prompt. The text is fixed; nothing is spliced into it.
-    const APT: &str = "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y \
-                       -o Dpkg::Options::=--force-confold --with-new-pkgs upgrade";
+    // (Another apt at work for a moment, as its own timer's is each day, is waited
+    // for, for two minutes, where apt would otherwise stop at once.)
+    const APT: &str = "apt-get -o DPkg::Lock::Timeout=120 update && DEBIAN_FRONTEND=noninteractive apt-get -y \
+                       -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold --with-new-pkgs upgrade";
     let command = |manager: &Manager| match manager {
         Manager::Pacman => (*manager, "pkexec", vec!["pacman", "-Syu", "--noconfirm"]),
         Manager::Apt => (*manager, "pkexec", vec!["sh", "-c", APT]),
@@ -1101,7 +1549,17 @@ fn run_updater(
     args: &[&str],
     line: &mut dyn FnMut(&str),
 ) -> Result<()> {
-    match host.stream(program, args, line)? {
+    // The end of what it says is kept: where it explains its own failure, that is
+    // what is told, in a plain sentence.
+    let mut last: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    let code = host.stream(program, args, &mut |text| {
+        if last.len() == 60 {
+            last.pop_front();
+        }
+        last.push_back(text.to_string());
+        line(text);
+    })?;
+    match code {
         0 => Ok(()),
         // zypper's way of saying it is done and a restart is wanted (102), or that it
         // updated itself (103): not failures.
@@ -1110,10 +1568,12 @@ fn run_updater(
         126 | 127 if program == "pkexec" => {
             Err(Error::Unsupported("Nothing was changed: the password prompt was closed or refused.".to_string()))
         }
-        code => Err(Error::Unsupported(format!(
-            "{} stopped with an error (code {code}). The details show what it said.",
-            manager.label()
-        ))),
+        code => {
+            let said = last.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
+            Err(Error::Unsupported(known_failure(manager.label(), &said).unwrap_or_else(|| {
+                format!("{} stopped with an error (code {code}). The details show what it said.", manager.label())
+            })))
+        }
     }
 }
 
@@ -1728,7 +2188,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         let report = describe(&host, &platform("linux-x64-debian"));
         let commands = update_commands(&report);
         assert_eq!((commands[0].1, commands[0].2[0], commands[0].2[1]), ("pkexec", "sh", "-c"));
-        assert!(commands[0].2[2].starts_with("apt-get update && ") && commands[0].2[2].contains("--force-confold"));
+        assert!(commands[0].2[2].contains(" update && ") && commands[0].2[2].contains("--force-confold"));
         refresh_lists(&host, &report, &mut |_| {}).unwrap();
         assert_eq!(*host.streamed.lock().unwrap(), ["pkexec apt-get update"]);
     }
@@ -1846,6 +2306,223 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         assert!(mac.facts.iter().any(|f| f.name == "Memory" && f.value == "16 GB"));
         let phone = describe(&demo_host(&platform("android-arm64")), &platform("android-arm64"));
         assert!(phone.handoff.is_none() && phone.note.contains("Settings"));
+    }
+
+    #[test]
+    fn a_restart_that_did_not_take_the_new_image_in_is_said_not_asked_for_again() {
+        let notes = std::env::temp_dir().join(format!("crumpet-os-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&notes);
+        let machine = |run: &str, status: &str| {
+            demo_host(&platform("linux-x64-fedora"))
+                .file("/run/ostree-booted", "")
+                .file("/proc/sys/kernel/random/boot_id", run)
+                .program("rpm-ostree")
+                .command("rpm-ostree upgrade --check", 77, "No updates available.\n")
+                .command("rpm-ostree status --json", 0, status)
+                .command(
+                    "journalctl -b -1 -u ostree-finalize-staged.service -p err -o cat --no-pager -n 5",
+                    0,
+                    "error: Bootloader write config: grub2-mkconfig: No space left on device\n\n",
+                )
+        };
+        let look = |run: &str, status: &str| {
+            let host = machine(run, status);
+            check_at(&host, &describe(&host, &platform("linux-x64-fedora")), &notes)
+        };
+        let old = r#"{"deployments":[{"booted":true,"checksum":"old"}]}"#;
+        let staged =
+            r#"{"deployments":[{"booted":false,"staged":true,"checksum":"new"},{"booted":true,"checksum":"old"}]}"#;
+        let took = r#"{"deployments":[{"booted":true,"checksum":"new"},{"booted":false,"checksum":"old"}]}"#;
+
+        // Waiting for a restart: asked for, and nothing has failed.
+        let waiting = look("run-1", staged);
+        assert!(waiting.restart_needed && waiting.restart_failed.is_none());
+        assert!(look("run-1", staged).restart_failed.is_none(), "however often it is looked at");
+        // Restarted, and the new image is the one running: all is well, and forgotten.
+        let fine = look("run-2", took);
+        assert!(!fine.restart_needed && fine.restart_failed.is_none());
+        assert!(!notes.join("restart-waiting").exists());
+
+        // Again, and this time the system came back up on the old image, the new one
+        // gone: said, with the system's own reason.
+        look("run-3", staged);
+        let failed = look("run-4", old);
+        assert_eq!(
+            failed.restart_failed.as_deref(),
+            Some("error: Bootloader write config: grub2-mkconfig: No space left on device")
+        );
+        assert!(look("run-5", old).restart_failed.is_some(), "until something changes");
+        // The person has it put in place again: a new try, asked to restart as before.
+        let again = look("run-5", staged);
+        assert!(again.restart_needed && again.restart_failed.is_none());
+        // And it fails the same way.
+        assert!(look("run-6", old).restart_failed.is_some());
+        // Then it takes.
+        look("run-6", staged);
+        assert!(look("run-7", took).restart_failed.is_none());
+
+        // A boot loader that keeps starting the old image: the new one stays first
+        // and never runs. A system that does not say "staged" is read by that.
+        let stuck = r#"{"deployments":[{"booted":false,"checksum":"next"},{"booted":true,"checksum":"new"}]}"#;
+        assert!(look("run-8", stuck).restart_failed.is_none());
+        let after = look("run-9", stuck);
+        assert!(after.restart_failed.is_some() && after.pending.iter().all(|p| p.manager != Manager::RpmOstree));
+        // The system moved on some other way (another image altogether): old news.
+        let other = r#"{"deployments":[{"booted":true,"checksum":"else"}]}"#;
+        assert!(look("run-10", other).restart_failed.is_none());
+        assert!(!notes.join("restart-waiting").exists());
+        // Its kernel's files are the image's own business: never a reason to restart.
+        let mut bare = machine("run-11", other);
+        bare.files.remove("/usr/lib/modules/6.11.5-demo");
+        assert!(!check(&bare, &describe(&bare, &platform("linux-x64-fedora"))).restart_needed);
+        let _ = std::fs::remove_dir_all(&notes);
+    }
+
+    #[test]
+    fn an_update_is_not_begun_where_it_would_likely_be_cut_off() {
+        let arch = || demo_host(&platform("linux-x64-arch"));
+        let report = describe(&arch(), &platform("linux-x64-arch"));
+        let said = |host: &FakeHost, attended: bool| preflight(host, &report, &[], attended).map_err(|e| e.to_string());
+        // A desktop with nothing to say for itself: go ahead.
+        assert_eq!(said(&arch(), true), Ok(Vec::new()));
+        assert_eq!(power(&arch()), Power::default());
+
+        // A laptop on its battery. A mouse's battery is not the laptop's.
+        let laptop = |percent: &str, status: &str, plugged: &str| {
+            arch()
+                .file("/sys/class/power_supply/AC/type", "Mains\n")
+                .file("/sys/class/power_supply/AC/online", plugged)
+                .file("/sys/class/power_supply/BAT0/type", "Battery\n")
+                .file("/sys/class/power_supply/BAT0/status", status)
+                .file("/sys/class/power_supply/BAT0/capacity", percent)
+                .file("/sys/class/power_supply/hidpp_battery_0/type", "Battery\n")
+                .file("/sys/class/power_supply/hidpp_battery_0/scope", "Device\n")
+                .file("/sys/class/power_supply/hidpp_battery_0/status", "Discharging\n")
+                .file("/sys/class/power_supply/hidpp_battery_0/capacity", "5\n")
+        };
+        let draining = laptop("64\n", "Discharging\n", "0\n");
+        assert_eq!(power(&draining), Power { on_battery: true, percent: Some(64) });
+        assert!(said(&draining, false).unwrap_err().contains("not installed by themselves"), "never with nobody there");
+        assert_eq!(said(&draining, true).unwrap().len(), 1, "asked for: gone ahead with, and said");
+        assert!(said(&laptop("12\n", "Discharging\n", "0\n"), true).unwrap_err().contains("12%"));
+        assert_eq!(said(&laptop("12\n", "Charging\n", "1\n"), false), Ok(Vec::new()), "plugged in");
+
+        // Too little room: on the system's disk, and on a small disk of its own for
+        // what starts the system. A folder on the big disk is not measured twice.
+        let df = |path: &str, free_kb: u64, at: &str| {
+            (
+                format!("df -Pk {path}"),
+                format!("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/x 9 9 {free_kb} 50% {at}\n"),
+            )
+        };
+        let disks = |root: u64, boot: (u64, &str)| {
+            let mut host = arch();
+            for (line, out) in [df("/", root, "/"), df("/var", root, "/"), df("/boot", boot.0, boot.1)] {
+                host = host.command(&line, 0, &out);
+            }
+            host
+        };
+        assert_eq!(said(&disks(9_000_000, (9_000_000, "/")), true), Ok(Vec::new()));
+        let full = said(&disks(300_000, (300_000, "/")), true).unwrap_err();
+        assert!(full.contains("/ has 292 MB free, and 1024 MB is wanted"), "{full}");
+        assert!(said(&disks(9_000_000, (90_000, "/boot")), true).unwrap_err().contains("/boot has 87 MB free"));
+        assert_eq!(said(&disks(9_000_000, (500_000, "/boot")), true), Ok(Vec::new()));
+        // Firmware alone takes no room on these.
+        let firmware =
+            Pending { name: "x".into(), from: "1".into(), to: "2".into(), manager: Manager::Firmware, release: None };
+        assert!(preflight(&disks(1, (1, "/boot")), &report, &[firmware], true).is_ok());
+
+        // Another updater at work on the same packages: waited for, not run beside.
+        let busy = arch().file("/var/lib/pacman/db.lck", "").command("pgrep -x pacman", 0, "4242\n");
+        assert!(said(&busy, true).unwrap_err().contains("Another updater is running (pacman)"));
+        // A lock nobody holds is what a cut-off update left: Repair's business.
+        let stale = arch().file("/var/lib/pacman/db.lck", "").command("pgrep -x pacman", 1, "");
+        assert_eq!(said(&stale, true).unwrap_err(), Repair::PacmanLock.why());
+        assert_eq!(check(&stale, &report).repair, Some(Repair::PacmanLock));
+        assert_eq!(check(&busy, &report).repair, None);
+        assert_eq!(check(&arch(), &report).repair, None);
+    }
+
+    #[test]
+    fn what_a_cut_off_update_left_is_found_and_put_right() {
+        // Debian: dpkg's own note of what it was in the middle of.
+        let debian = || demo_host(&platform("linux-x64-debian"));
+        let report = describe(&debian(), &platform("linux-x64-debian"));
+        assert_eq!(check(&debian(), &report).repair, None);
+        let cut = debian().file("/var/lib/dpkg/updates/0003", "Package: libc6\n").failing(
+            "apt-get -s -o Debug::NoLocking=true --with-new-pkgs upgrade",
+            100,
+            "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem.\n",
+        );
+        let found = check(&cut, &report);
+        assert_eq!(found.repair, Some(Repair::Dpkg));
+        assert_eq!(
+            found.problems,
+            ["An earlier update was cut off before it finished, and has to be finished first."],
+            "in words, not a code"
+        );
+        let audited = debian().command("dpkg --audit", 0, "The following packages are only half configured\n libc6\n");
+        assert_eq!(check(&audited, &report).repair, Some(Repair::Dpkg));
+        repair(&cut, Repair::Dpkg, &mut |_| {}).unwrap();
+        let ran = cut.streamed.lock().unwrap()[0].clone();
+        assert!(ran.starts_with("pkexec sh -c dpkg --configure -a && ") && ran.ends_with("-f install"), "{ran}");
+        // A closed prompt is told from a repair that failed.
+        let mut refused = debian();
+        refused.install_code = 126;
+        assert!(repair(&refused, Repair::Dpkg, &mut |_| {}).unwrap_err().to_string().contains("Nothing was changed"));
+        refused.install_code = 2;
+        assert!(repair(&refused, Repair::Dpkg, &mut |_| {}).unwrap_err().to_string().contains("repair stopped"));
+        // The update itself waits two minutes for another apt before giving up.
+        assert_eq!(update_commands(&report)[0].2[2].matches("DPkg::Lock::Timeout=120").count(), 2);
+
+        // Fedora: a database that cannot be read.
+        let fedora = demo_host(&platform("linux-x64-fedora")).failing(
+            "dnf -q check-update",
+            1,
+            "error: rpmdb: BDB0113 Thread died\nError: Failed to open rpmdb: cannot open Packages database\n",
+        );
+        let report = describe(&fedora, &platform("linux-x64-fedora"));
+        assert_eq!(check(&fedora, &report).repair, Some(Repair::Rpmdb));
+        assert_eq!(Repair::Rpmdb.command(), ("pkexec", vec!["rpm", "--rebuilddb"]));
+
+        // What a failing updater said of itself is what is told.
+        let mut arch = demo_host(&platform("linux-x64-arch"));
+        let report = describe(&arch, &platform("linux-x64-arch"));
+        arch.install_code = 1;
+        arch.install_lines = vec!["error: failed to synchronize all databases (unable to lock database)".into()];
+        assert!(update(&arch, &report, &mut |_| {}).unwrap_err().to_string().contains("pacman is busy"));
+        arch.install_lines =
+            vec!["error: Partition / too full: 1000 blocks needed".into(), "error: not enough free disk space".into()];
+        assert!(update(&arch, &report, &mut |_| {}).unwrap_err().to_string().contains("not enough room"));
+        arch.install_lines = vec!["error: failed retrieving file 'core.db' : Could not resolve host: mirror".into()];
+        assert!(update(&arch, &report, &mut |_| {}).unwrap_err().to_string().contains("network"));
+        arch.install_lines = vec!["something nobody has seen before".into()];
+        assert!(update(&arch, &report, &mut |_| {})
+            .unwrap_err()
+            .to_string()
+            .contains("stopped with an error (code 1)"));
+    }
+
+    /// What a running tool prints is read from a file as it grows, both what it says
+    /// and what it complains of, to its last unfinished line; and the folder it is
+    /// asked about is listed.
+    #[cfg(unix)]
+    #[test]
+    fn a_tool_is_followed_through_a_file_and_runs_in_a_group_of_its_own() {
+        let mut lines = Vec::new();
+        let script = "echo one; echo two >&2; sleep 0.2; ps -o pgid= -p $$ | tr -d ' '; echo $$; printf last; exit 3";
+        let code = RealHost.stream("sh", &["-c", script], &mut |line| lines.push(line.to_string())).unwrap();
+        assert_eq!(code, 3);
+        assert_eq!((lines[0].as_str(), lines[1].as_str(), lines[4].as_str()), ("one", "two", "last"), "{lines:?}");
+        assert_eq!(lines[2], lines[3], "it leads a group of its own: nothing sent to the store's reaches it");
+        assert!(RealHost.stream("no-such-program-here", &[], &mut |_| {}).is_err());
+        let left: Vec<String> = RealHost
+            .list(&std::env::temp_dir().display().to_string())
+            .into_iter()
+            .filter(|name| name.starts_with(&format!("crumpet-run-{}-", std::process::id())))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(RealHost.list("/no/such/folder").is_empty());
     }
 
     #[test]

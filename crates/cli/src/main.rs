@@ -38,6 +38,7 @@ COMMANDS:
                            own tools; asks for the password as the desktop does, or
                            needs none run as root
     system firmware        Install waiting firmware through fwupd (never part of `update`)
+    system repair          Put right what an update that was cut off left behind
     doctor                 Check that the sources answer and that every featured app
                            really has something for this machine
     recipe check <file>... Follow recipes against the real websites and say what was found
@@ -641,18 +642,30 @@ fn system(catalog: &Catalog, what: Option<&str>) -> Result<(), String> {
             false => report.note.clone(),
         });
     }
-    let check = os::check(&host, &report);
+    let check = os::check_at(&host, &report, &Dirs::for_current_user().cache);
     for problem in &check.problems {
         eprintln!("{problem}");
     }
+    // Before anything is changed: is this a moment an update could be cut off in?
+    let ready = |waiting: &[os::Pending]| -> Result<(), String> {
+        for note in os::preflight(&host, &report, waiting, true).map_err(|e| e.to_string())? {
+            println!("{note}");
+        }
+        Ok(())
+    };
     match what {
         None => {
             println!("{}: {} waiting", report.name, check.pending.len());
             for pending in &check.pending {
                 println!("  {:<40} {} → {}  ({})", pending.name, pending.from, pending.to, pending.manager.label());
             }
-            if check.restart_needed {
-                println!("A restart is needed to finish an earlier update.");
+            match &check.restart_failed {
+                Some(why) => println!("The update was not applied when this device restarted. {why}"),
+                None if check.restart_needed => println!("A restart is needed to finish an earlier update."),
+                None => {}
+            }
+            if let Some(repair) = check.repair {
+                println!("{} (`crumpet-fetch system repair`)", repair.why());
             }
             if let Some(newer) = &check.newer_release {
                 println!("A newer release of this system is out: {newer}. Its own upgrader moves to it.");
@@ -669,6 +682,7 @@ fn system(catalog: &Catalog, what: Option<&str>) -> Result<(), String> {
             if packages.managers.is_empty() {
                 return Err("there is nothing here but firmware; see `crumpet-fetch system firmware`".to_string());
             }
+            ready(&[])?;
             os::update(&host, &packages, &mut |line| println!("{line}")).map_err(|e| e.to_string())?;
             said_after(&host, &report);
             Ok(())
@@ -681,7 +695,19 @@ fn system(catalog: &Catalog, what: Option<&str>) -> Result<(), String> {
                 println!("No firmware is waiting.");
                 return Ok(());
             }
+            ready(&waiting)?;
             os::update_waiting(&host, &report, &waiting, &mut |line| println!("{line}")).map_err(|e| e.to_string())?;
+            said_after(&host, &report);
+            Ok(())
+        }
+        // What an update that was cut off left behind, put right.
+        Some("repair") => {
+            let Some(repair) = check.repair else {
+                println!("Nothing needs repairing.");
+                return Ok(());
+            };
+            println!("{}", repair.why());
+            os::repair(&host, repair, &mut |line| println!("{line}")).map_err(|e| e.to_string())?;
             said_after(&host, &report);
             Ok(())
         }
