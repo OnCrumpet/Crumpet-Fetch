@@ -284,6 +284,95 @@ pub(super) fn write_menu_entry(
     Ok(path)
 }
 
+/// Crumpet Browser's id on the desktop: what its window is called, whichever site it
+/// shows.
+use super::browser::{find_tv_browser, TvBrowser};
+
+const BROWSER_WINDOW: &str = "io.github.oncrumpet.browser"; // (not shown)
+
+/// A website in a TV's list of apps: an entry that opens it in Crumpet Browser. It
+/// says whose window will come up, so the launcher that started it knows when it has.
+pub(super) fn tv_web_entry(dirs: &Dirs, id: &str, name: &str, url: &str, browser: &TvBrowser) -> Result<PathBuf> {
+    let args = browser.args(&[format!("--url={url}")]);
+    let path = write_menu_entry(dirs, id, name, &browser.program, &args, "Network;")?;
+    if let Ok(entry) = std::fs::read_to_string(&path) {
+        let _ = std::fs::write(&path, format!("{entry}StartupWMClass={BROWSER_WINDOW}\n"));
+    }
+    // The site's own picture, not Crumpet Browser's, in the TV's list of apps.
+    give_entry_its_picture(dirs, id, &path);
+    Ok(path)
+}
+
+/// One quoted piece of an entry's `Exec`, as it was before `write_menu_entry` quoted
+/// it, and what follows it on the line.
+fn unquoted(rest: &str) -> Option<(String, &str)> {
+    let rest = rest.trim_start().strip_prefix('"')?;
+    let (mut out, mut chars) = (String::new(), rest.char_indices());
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '"' => return Some((out, &rest[at + 1..])),
+            // Escaped twice over when written: `\\\\` is one backslash, `\\x` is x.
+            '\\' => {
+                let mut next = chars.next()?.1;
+                if next == '\\' {
+                    next = chars.next()?.1;
+                    if next == '\\' {
+                        chars.next()?;
+                    }
+                }
+                out.push(next);
+            }
+            '%' => {
+                chars.next();
+                out.push('%');
+            }
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+/// Websites in a TV's list of apps start Crumpet Browser by where its file was when
+/// each was added. The file's name has its version in it and it was called Longboard
+/// once, so an update leaves every such entry starting a file that is gone: the
+/// launcher then waits for a window that never comes. Each entry the store wrote that
+/// no longer starts the Crumpet Browser on this device is written again for the one
+/// that is. Says how many were. [The entries a real Longboard-era install left were
+/// not at hand: made up from what that version wrote.]
+pub fn mend_tv_web_entries(dirs: &Dirs) -> usize {
+    let Some(browser) = find_tv_browser(dirs) else { return 0 };
+    let mut mended = 0;
+    for path in std::fs::read_dir(&dirs.menu).into_iter().flatten().flatten().map(|file| file.path()) {
+        let file = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        if !(file.starts_with("crumpet-web-") || file.starts_with("bilby-web-")) || !file.ends_with(".desktop") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let key = |name: &str| text.lines().find_map(|line| line.strip_prefix(name));
+        let Some(id) = key("X-Crumpet-App=").or(key("X-Bilby-App=")).filter(|id| id.starts_with("web:")) else {
+            continue;
+        };
+        let Some((program, mut rest)) = key("Exec=").and_then(unquoted) else { continue };
+        let mut url = None;
+        while let Some((piece, after)) = unquoted(rest) {
+            url = url.or(piece.strip_prefix("--url=").map(str::to_string));
+            rest = after;
+        }
+        // Only those that open in Crumpet Browser: one in the person's own browser
+        // has no such address, and is theirs to start as it does.
+        let Some(url) = url.filter(|url| url.starts_with("https://")) else { continue };
+        let named_right = file.starts_with("crumpet-") && text.contains(&format!("StartupWMClass={BROWSER_WINDOW}"));
+        if Path::new(&program) == browser.program && named_right {
+            continue;
+        }
+        let name = key("Name=").unwrap_or("App").to_string();
+        if tv_web_entry(dirs, id, &name, &url, &browser).is_ok() {
+            mended += 1;
+        }
+    }
+    mended
+}
+
 /// Put a website among the device's apps as a shortcut that opens it in the person's
 /// own browser: a menu entry on Linux, an Internet shortcut in the Start menu on
 /// Windows, a web-location file in Applications on macOS. The site's own icon is used
@@ -375,6 +464,39 @@ fn bilbys_entry(dirs: &Dirs) {
     if std::fs::read_to_string(&old).is_ok_and(|text| text.contains("X-Bilby-Self=true")) {
         let _ = std::fs::remove_file(old);
     }
+    // And the entry an app gets, written for the store when `crumpet-fetch` updated
+    // it as it would any app (up to 0.8.1): a second Crumpet Store in the list.
+    for id in [crumpet_fetch::model::ITSELF, crumpet_fetch::model::ITSELF_AS_BILBY] {
+        remove_menu_entry(dirs, id);
+    }
+}
+
+/// The store's own entry starts `program` from now on: for whoever put a newer copy
+/// of the store on the device and is not the store (the `crumpet-fetch` command),
+/// so has no picture to write an entry with. Nothing happens where the store has
+/// not written its entry yet: it does at its next start.
+pub fn repoint_self(dirs: &Dirs, program: &Path) -> bool {
+    let path = self_entry_path(dirs);
+    let Ok(text) = std::fs::read_to_string(&path) else { return false };
+    if !text.contains("X-Crumpet-Self=true") {
+        return false;
+    }
+    let mut exec = String::from("\"");
+    for c in program.display().to_string().chars().filter(|c| !c.is_control()) {
+        match c {
+            '"' | '`' | '$' => exec.push_str(&format!("\\\\{c}")),
+            '\\' => exec.push_str("\\\\\\\\"),
+            '%' => exec.push_str("%%"),
+            c => exec.push(c),
+        }
+    }
+    exec.push_str("\" %u");
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| if line.starts_with("Exec=") { format!("Exec={exec}") } else { line.to_string() })
+        .collect();
+    bilbys_entry(dirs);
+    std::fs::write(&path, lines.join("\n") + "\n").is_ok()
 }
 
 /// What the store offers to open, beside whatever program the person already has
@@ -417,7 +539,7 @@ pub fn register_self(dirs: &Dirs, program: &Path, icon: &[u8]) -> Result<bool> {
          Comment=Apps from GitHub Releases, Codeberg and other repositories that run on this device\n\
          Exec={} %u\nIcon={}\nTerminal=false\nCategories=System;PackageManager;\n\
          Keywords=apps;store;install;update;software;torrent;\nMimeType={OPENS}\n\
-         StartupWMClass={SELF_ID}\nX-Crumpet-Self=true\n",
+         StartupWMClass={SELF_ID}\nStartupNotify=true\nX-Crumpet-Self=true\n",
         quoted(&program.display().to_string()),
         icon_path.display().to_string().chars().filter(|c| !c.is_control()).collect::<String>(),
     );

@@ -427,7 +427,8 @@ fn record(
         file_name: &option.asset.name,
         outcome,
         before: before.as_ref(),
-        is_bilby: false,
+        // A newer Crumpet Store is the store, not one more app: its own menu entry.
+        is_bilby: crumpet_fetch::model::is_itself(&details.summary.id),
         kept_at: None,
         seen: None,
         offered: None,
@@ -443,7 +444,9 @@ fn record(
             Step::RemoveOld(old) => {
                 install::remove_placed(dirs, old);
             }
-            Step::BecomeStore(_) => {}
+            Step::BecomeStore(file) => {
+                install::repoint_self(dirs, file);
+            }
         }
     }
     // Extra content for a GOG game went into that game: it leaves the library with it.

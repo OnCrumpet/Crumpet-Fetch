@@ -312,10 +312,7 @@ fn execute_step(
                 "Web apps open in Crumpet Browser, a browser for TVs, which is not on this device.".to_string(),
             )
         })?;
-        let args = browser.args(&[format!("--url={}", asset.url)]);
-        let entry = write_menu_entry(dirs, &format!("web:{host}"), &asset.name, &browser.program, &args, "Network;")?;
-        // The site's own picture, not Crumpet Browser's, in the TV's list of apps.
-        give_entry_its_picture(dirs, &format!("web:{host}"), &entry);
+        let entry = menu::tv_web_entry(dirs, &format!("web:{host}"), &asset.name, &asset.url, &browser)?;
         return Ok(Outcome {
             message: format!("{} is in this TV's app list. It opens in Crumpet Browser.", asset.name),
             file: Some(entry),

@@ -938,6 +938,19 @@ fn pending_for(host: &dyn Host, manager: Manager) -> Result<Vec<Pending>> {
     }
 }
 
+/// Does `fwupdmgr get-devices --json` list a device whose new firmware is written
+/// and takes effect at the next restart or power-off? Its `UpdateState`, as a word
+/// or as the number older versions print.
+fn firmware_waits(text: &str) -> bool {
+    let Some(json) = text.find('{').map(|at| &text[at..]) else { return false };
+    let Ok(answer) = serde_json::from_str::<serde_json::Value>(json) else { return false };
+    let devices = answer["Devices"].as_array().cloned().unwrap_or_default(); // (not shown)
+    devices.iter().any(|device| {
+        let state = &device["UpdateState"]; // (not shown)
+        matches!(state.as_str(), Some("needs-reboot" | "needs-shutdown")) || state.as_u64() == Some(4)
+    })
+}
+
 /// Is the running kernel one that has since been replaced or removed?
 fn restart_needed(host: &dyn Host) -> bool {
     // A whole-image system: a newer image is in place and waiting.
@@ -951,11 +964,16 @@ fn restart_needed(host: &dyn Host) -> bool {
     {
         return true;
     }
-    // Firmware written but not yet in use: fwupd marks the device.
+    // Firmware written but not yet in use: fwupd says so in the device's update
+    // state. (Not in its flags: `needs-reboot` there says what kind of device it is,
+    // one whose firmware always takes a restart, and most computers have such a
+    // device. Read as something waiting, it asked for a restart at every check, for
+    // good, on a Fedora Kinoite box.) [The state was read off fwupd's own header;
+    // no device with firmware waiting was at hand.]
     if host.has("fwupdmgr") {
-        let waits = host.run("fwupdmgr", &["get-devices", "--json", "--no-unreported-check"]).is_ok_and(|out| {
-            out.code == 0 && (out.stdout.contains("\"needs-reboot\"") || out.stdout.contains("\"needs-shutdown\""))
-        });
+        let waits = host
+            .run("fwupdmgr", &["get-devices", "--json", "--no-unreported-check"])
+            .is_ok_and(|out| out.code == 0 && firmware_waits(&out.stdout));
         if waits {
             return true;
         }
@@ -1433,8 +1451,12 @@ mod tests {
             .command(
                 "fwupdmgr get-devices --json --no-unreported-check",
                 0,
-                r#"{"Devices":[{"Flags":["updatable","needs-reboot"]}]}"#,
+                r#"{"Devices":[{"Flags":["updatable","needs-reboot"],"UpdateState":"needs-reboot"}]}"#,
             );
+        // A device that only ever takes firmware at a restart is not one waiting.
+        assert!(!firmware_waits(r#"{"Devices":[{"Flags":["updatable","needs-reboot","needs-shutdown"]}]}"#));
+        assert!(!firmware_waits(r#"{"Devices":[{"Flags":["needs-reboot"],"UpdateState":"success"}]}"#));
+        assert!(firmware_waits(r#"{"Devices":[{"UpdateState":4}]}"#));
         let report = describe(&host, &platform);
         assert!(report.managers.contains(&Manager::Firmware));
         let checked = check(&host, &report);

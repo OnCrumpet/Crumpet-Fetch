@@ -320,6 +320,70 @@ mod planning_and_installing {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn the_store_is_in_the_app_menu_once_whoever_updated_it() {
+        let dirs = temp_dirs("once");
+        let old = dirs.applications.join("crumpet-store-0.8.0.AppImage");
+        assert!(register_self(&dirs, &old, b"png").unwrap());
+        // `crumpet-fetch` up to 0.8.1 gave an updated store the entry any app gets.
+        let stray = add_menu_entry(&dirs, crumpet_fetch::model::ITSELF, "Crumpet Store", &old).unwrap();
+        assert!(stray.exists() && stray != self_entry_path(&dirs));
+        // The command now moves the store's own entry to the new file instead, and
+        // the second entry goes.
+        let new = dirs.applications.join("crumpet-store-0.8.2.AppImage");
+        assert!(repoint_self(&dirs, &new));
+        assert!(!stray.exists(), "one Crumpet Store in the list");
+        let entry = std::fs::read_to_string(self_entry_path(&dirs)).unwrap();
+        assert!(entry.contains(&format!("Exec=\"{}\" %u\n", new.display())), "{entry}");
+        assert!(entry.contains("\nX-Crumpet-Self=true\n") && entry.contains("\nStartupNotify=true\n"));
+        // The store's own start takes a stray away too, and finds nothing to change
+        // in what the command wrote.
+        add_menu_entry(&dirs, crumpet_fetch::model::ITSELF, "Crumpet Store", &old).unwrap();
+        assert!(!register_self(&dirs, &new, b"png").unwrap());
+        assert!(!stray.exists());
+        // Nobody's entry but the store's is pointed anywhere.
+        unregister_self(&dirs);
+        assert!(!repoint_self(&dirs, &new));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_website_on_a_tv_follows_crumpet_browser_to_its_new_file() {
+        let dirs = temp_dirs("webmend");
+        std::fs::create_dir_all(&dirs.menu).unwrap();
+        std::fs::create_dir_all(&dirs.applications).unwrap();
+        // Added when the browser was Longboard: the entry starts that file.
+        let gone = dirs.applications.join("Longboard-0.3.0-x86_64.AppImage");
+        std::fs::write(
+            dirs.menu.join("bilby-web-video-example.desktop"),
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Video 100%\nExec=\"{}\" \"--url=https://video.example/tv?a=1&b=50%%\"\nTerminal=false\nCategories=Network;\nX-Bilby-App=web:video.example\n",
+                gone.display()
+            ),
+        )
+        .unwrap();
+        // One that opens in the person's own browser is theirs, and one nobody here wrote.
+        let own = "[Desktop Entry]\nName=Mail\nExec=\"/usr/bin/chromium\" \"--app=https://mail.example\"\nX-Crumpet-App=web:mail.example\n";
+        std::fs::write(dirs.menu.join("crumpet-web-mail-example.desktop"), own).unwrap();
+        // No Crumpet Browser on the device: nothing to point them at.
+        assert_eq!(mend_tv_web_entries(&dirs), 0);
+        let now = dirs.applications.join("Crumpet-Browser-0.4.2-x86_64.AppImage");
+        std::fs::write(&now, b"x").unwrap();
+        assert_eq!(mend_tv_web_entries(&dirs), 1);
+        let mended = std::fs::read_to_string(dirs.menu.join("crumpet-web-video-example.desktop")).unwrap();
+        assert!(
+            mended.contains(&format!("Exec=\"{}\" \"--url=https://video.example/tv?a=1&b=50%%\"\n", now.display())),
+            "{mended}"
+        );
+        assert!(mended.contains("\nName=Video 100%\n") && mended.contains("\nX-Crumpet-App=web:video.example\n"));
+        assert!(mended.contains("\nStartupWMClass=io.github.oncrumpet.browser\n"));
+        assert!(!dirs.menu.join("bilby-web-video-example.desktop").exists(), "not twice in the list");
+        assert_eq!(std::fs::read_to_string(dirs.menu.join("crumpet-web-mail-example.desktop")).unwrap(), own);
+        // Nothing to do the second time.
+        assert_eq!(mend_tv_web_entries(&dirs), 0);
+    }
+
+    #[test]
     fn a_downloaded_file_is_taken_only_from_the_downloads_folder() {
         let dirs = temp_dirs("downloaded");
         std::fs::create_dir_all(dirs.downloads.join("pack")).unwrap();
