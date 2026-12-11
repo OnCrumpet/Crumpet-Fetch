@@ -5,7 +5,7 @@ use crumpet_fetch::catalog::UpdateStatus;
 use crumpet_fetch::install::{self, Dirs};
 use crumpet_fetch::model::{human_count, human_size, AppId, SourceKind};
 use crumpet_fetch::platform::PRESETS;
-use crumpet_fetch::state::{now_unix, InstalledApp, State};
+use crumpet_fetch::state::{now_unix, Files, InstalledApp, State};
 use crumpet_fetch::{Catalog, Platform};
 use std::path::Path;
 use std::process::ExitCode;
@@ -107,7 +107,9 @@ fn main() -> ExitCode {
     let dirs = Dirs::for_current_user();
     // What is kept about an unfinished download goes where only Crumpet Store writes.
     crumpet_fetch::http::keep_resume_notes_in(&dirs.cache.join("resume")); // (not shown)
-    let state_path = dirs.config.join(if demo { "demo-state.json" } else { "state.json" });
+                                                                           // The command is a client like any other: settings of its own (`fetch`), and the
+                                                                           // library every Crumpet client shares.
+    let state_path = Files::of(&dirs.config, "fetch", demo);
     let mut saved = State::load(&state_path);
     // A sign-in the app has put in the system's keyring is read from there (read
     // only: what the command line saves is the library, never a sign-in).
@@ -333,7 +335,7 @@ fn show(catalog: &Catalog, id: &str) -> Result<(), String> {
 fn install_cmd(
     catalog: &Catalog,
     dirs: &Dirs,
-    state_path: &Path,
+    state_path: &Files,
     id: &str,
     choice: Option<&String>,
 ) -> Result<(), String> {
@@ -385,7 +387,7 @@ fn install_cmd(
 /// taken away.
 fn record(
     dirs: &Dirs,
-    state_path: &Path,
+    state_path: &Files,
     details: &crumpet_fetch::model::AppDetails,
     version: &str,
     option: &crumpet_fetch::model::InstallOption,
@@ -434,7 +436,7 @@ fn record(
 /// Install the updates the library's apps have: every one, or those named. As in the
 /// app: the best file for this computer, and not an app held at its version or an
 /// update the person chose to skip.
-fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Path, named: &[String]) -> Result<(), String> {
+fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String]) -> Result<(), String> {
     let state = State::load(state_path);
     let wanted: Vec<&InstalledApp> = state
         .library
@@ -499,7 +501,7 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Path, named: &[String]) 
 /// for it: a file it placed (in its own Applications folder only), its menu entry, a
 /// Flatpak. What the system's package manager installed is its to remove: that it is
 /// still there is said.
-fn remove(dirs: &Dirs, state_path: &Path, id: &str) -> Result<(), String> {
+fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
     let mut state = state_to_change(state_path)?;
     let entry = state.remove(id).ok_or_else(|| format!("{id} is not in the library; see `crumpet-fetch library`"))?;
     if let (true, Some(path)) = (entry.store_managed, entry.path.as_deref()) {
@@ -530,7 +532,7 @@ fn remove(dirs: &Dirs, state_path: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn library(catalog: &Catalog, state_path: &Path, check: bool) {
+fn library(catalog: &Catalog, state_path: &Files, check: bool) {
     let state = State::load(state_path);
     if state.library.is_empty() {
         println!("Nothing here yet. Apps you install with `crumpet-fetch install` are listed here.");
@@ -558,7 +560,7 @@ fn library(catalog: &Catalog, state_path: &Path, check: bool) {
 }
 
 /// Write the library and favourites to a file (or standard output) to move or share.
-fn export(state_path: &Path, to: Option<&String>) -> Result<(), String> {
+fn export(state_path: &Files, to: Option<&String>) -> Result<(), String> {
     let text = State::load(state_path).backup_json().map_err(|e| e.to_string())?;
     match to {
         Some(file) => {
@@ -572,17 +574,17 @@ fn export(state_path: &Path, to: Option<&String>) -> Result<(), String> {
 
 /// The state, to be changed and saved again: not where the file is there and could
 /// not be read, since saving would replace the library and settings in it.
-fn state_to_change(state_path: &Path) -> Result<State, String> {
+fn state_to_change(state_path: &Files) -> Result<State, String> {
     match State::open(state_path) {
         (_, crumpet_fetch::state::Opened::Unreadable(why)) => {
-            Err(format!("the library could not be saved: {} could not be read ({why})", state_path.display()))
+            Err(format!("the library could not be saved: {} could not be read ({why})", state_path.library.display()))
         }
         (state, _) => Ok(state),
     }
 }
 
 /// Merge an exported file into this device's library and favourites.
-fn import(state_path: &Path, file: &str) -> Result<(), String> {
+fn import(state_path: &Files, file: &str) -> Result<(), String> {
     let mut state = state_to_change(state_path)?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("couldn't read {file}: {e}"))?;
     let (apps, favourites) = state.restore(&text).map_err(|e| e.to_string())?;

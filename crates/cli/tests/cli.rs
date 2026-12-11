@@ -130,7 +130,7 @@ fn install_then_library_then_updates() {
     assert!(current.contains("up to date"));
 
     // Pretend an older version is installed.
-    let state = find(&home, "demo-state.json").expect("the library was saved somewhere under the home directory");
+    let state = find(&home, "demo-library.json").expect("the library was saved somewhere under the home directory");
     let text = std::fs::read_to_string(&state).unwrap().replace("v3.4.0", "v3.0.0");
     std::fs::write(&state, text).unwrap();
     let outdated = String::from_utf8(run_in(&home, &["--demo", "updates"]).stdout).unwrap();
@@ -210,7 +210,7 @@ fn upgrade_then_remove() {
     let installed = run_in(&home, &["--demo", "--as", "linux-x64-arch", "install", "github:tidewave/tidewave"]);
     assert!(installed.status.success(), "{}", String::from_utf8_lossy(&installed.stderr));
     // As if it had been installed a version ago.
-    let state = find(&home, "demo-state.json").expect("the library");
+    let state = find(&home, "demo-library.json").expect("the library");
     let placed = find(&home, "Tidewave-3.4.0-x86_64.AppImage").expect("the placed file");
     let older = placed.with_file_name("Tidewave-3.3.0-x86_64.AppImage");
     std::fs::rename(&placed, &older).unwrap();

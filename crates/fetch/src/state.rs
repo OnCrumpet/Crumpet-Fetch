@@ -1,6 +1,7 @@
-//! Everything the store remembers, kept in one JSON file on the person's own device.
-//! There is no account and no server: settings, the library of installed apps and
-//! recent searches live in `state.json` under the person's config directory.
+//! Everything a store remembers, kept on the person's own device. There is no account
+//! and no server. Two files: the store's own (its settings and recent searches) and
+//! the library every Crumpet client shares (see `library`). In memory they are one
+//! value, as they were one file before each client had settings of its own.
 
 use crate::error::Result;
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 // The library's records live in `library`, apart from the settings; here too, as before.
 pub(crate) use crate::library::write_private;
-pub use crate::library::{now_unix, Favourite, InstalledApp};
+pub use crate::library::{now_unix, Favourite, Files, InstalledApp, Library};
 
 pub const MAX_RECENT_SEARCHES: usize = 6;
 
@@ -212,21 +213,12 @@ pub struct State {
 }
 
 impl State {
-    /// Load from `path`, for reading only: whatever went wrong, a state is returned.
+    /// Load both files, for reading only: whatever went wrong, a state is returned.
     /// Whoever will save it again uses [`State::open`], which says what went wrong.
-    pub fn load(path: &Path) -> State {
-        State::open(path).0
+    pub fn load(files: &Files) -> State {
+        State::open(files).0
     }
 
-    /// Load from `path`, with what went wrong where something did.
-    ///
-    /// Only a missing file is a fresh start with nothing to say. A file that is there
-    /// but cannot be read (no permission, a failing disk) is left alone: the state is
-    /// fresh, and [`Opened::Unreadable`] says it must not be saved over the file, or
-    /// the person's library, PIN and Family mode would be lost for good. A file that
-    /// reads but is not a state is set aside, under a name with the time in it, so
-    /// that a second one does not replace the first; if it cannot be moved, it too
-    /// must not be saved over.
     /// Bilby became Crumpet Store: the store's own entry in the library (and as a
     /// favourite, where someone made it one) goes by Crumpet Store's id and name.
     pub fn follow_bilby(&mut self) {
@@ -243,40 +235,91 @@ impl State {
         }
     }
 
-    pub fn open(path: &Path) -> (State, Opened) {
-        let text = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (State::default(), Opened::Fresh),
-            Err(e) => return (State::default(), Opened::Unreadable(e.to_string())),
+    /// Load the client's settings and the shared library, with what went wrong where something did.
+    ///
+    /// Only a missing file is a fresh start with nothing to say. A file that is there
+    /// but cannot be read (no permission, a failing disk) is left alone: the state is
+    /// fresh, and [`Opened::Unreadable`] says it must not be saved over the file, or
+    /// the person's library, PIN and Family mode would be lost for good. A file that
+    /// reads but is not a state is set aside, under a name with the time in it, so
+    /// that a second one does not replace the first; if it cannot be moved, it too
+    /// must not be saved over.
+    pub fn open(files: &Files) -> (State, Opened) {
+        // The client's own file. One from before the library had a file of its own
+        // holds the library too, which is then taken from it.
+        let (mut state, mut opened) = match read::<State>(&files.settings) {
+            Ok(Some(state)) => (state, Opened::Read),
+            Ok(None) => (State::default(), Opened::Fresh),
+            Err(opened) => (State::default(), opened),
         };
-        match serde_json::from_slice::<State>(&text) {
-            Ok(mut state) => {
-                // At most what a person would ever bring by hand; then known again.
-                state.torrents.truncate(500);
-                for torrent in &state.torrents {
-                    if crate::torrent::valid_hash(&torrent.hash) {
-                        crate::torrent::remember(torrent.clone());
-                    }
-                }
-                state.follow_bilby();
-                state.merge_duplicates();
-                (state, Opened::Read)
-            }
-            Err(_) => {
-                let aside = corrupt_path(path, now_unix());
-                match std::fs::rename(path, &aside) {
-                    Ok(()) => (State::default(), Opened::SetAside(aside)),
-                    Err(e) => (State::default(), Opened::Unreadable(e.to_string())),
+        // The library every client shares: what it says counts over the client's file.
+        match read::<Library>(&files.library) {
+            Ok(Some(shared)) => {
+                state.take(shared);
+                if opened == Opened::Fresh {
+                    opened = Opened::Read;
                 }
             }
+            Ok(None) => {}
+            // Whatever is wrong with the shared file is the more serious: it must
+            // not be saved over either.
+            Err(wrong) => opened = wrong,
+        }
+        // At most what a person would ever bring by hand; then known again.
+        state.torrents.truncate(500);
+        for torrent in &state.torrents {
+            if crate::torrent::valid_hash(&torrent.hash) {
+                crate::torrent::remember(torrent.clone());
+            }
+        }
+        state.follow_bilby();
+        state.merge_duplicates();
+        (state, opened)
+    }
+
+    /// The part every client shares.
+    pub fn shared(&self) -> Library {
+        Library {
+            accepted: self.accepted.clone(),
+            steam: self.steam.clone(),
+            gog: self.gog.clone(),
+            library: self.library.clone(),
+            favourites: self.favourites.clone(),
+            synced: self.synced.clone(),
+            torrents: self.torrents.clone(),
         }
     }
 
-    /// Write atomically: a crash, or the power going, mid-save leaves the previous
-    /// file whole. The file can hold a token, so it is private to the person from
-    /// the moment it exists.
-    pub fn save(&self, path: &Path) -> Result<()> {
-        write_private(path, serde_json::to_string_pretty(self)?.as_bytes())
+    fn take(&mut self, shared: Library) {
+        self.accepted = shared.accepted;
+        self.steam = shared.steam;
+        self.gog = shared.gog;
+        self.library = shared.library;
+        self.favourites = shared.favourites;
+        self.synced = shared.synced;
+        self.torrents = shared.torrents;
+    }
+
+    /// Write both files, each atomically: a crash, or the power going, mid-save
+    /// leaves the previous file whole. The settings can hold a token, so the files
+    /// are private to the person from the moment they exist. The library goes first:
+    /// should only one be written, nothing the person has is missing from either.
+    pub fn save(&self, files: &Files) -> Result<()> {
+        #[derive(Serialize)]
+        struct Own<'a> {
+            settings: &'a Settings,
+            reviewer: &'a str,
+            reviewer_name: &'a str,
+            recent_searches: &'a [String],
+        }
+        let own = Own {
+            settings: &self.settings,
+            reviewer: &self.reviewer,
+            reviewer_name: &self.reviewer_name,
+            recent_searches: &self.recent_searches,
+        };
+        write_private(&files.library, serde_json::to_string_pretty(&self.shared())?.as_bytes())?;
+        write_private(&files.settings, serde_json::to_string_pretty(&own)?.as_bytes())
     }
 
     /// An app's entry. Ids are compared without regard to capitals: the sources do
@@ -464,6 +507,27 @@ pub enum Opened {
     Unreadable(String),
 }
 
+/// Read one of the two files. `Ok(None)` where it is not there. A file that is there
+/// but cannot be read is left alone, and one that reads but is not what it should be
+/// is set aside under a name with the time in it; either way what to say comes back.
+fn read<T: serde::de::DeserializeOwned>(path: &Path) -> std::result::Result<Option<T>, Opened> {
+    let text = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Opened::Unreadable(e.to_string())),
+    };
+    match serde_json::from_slice::<T>(&text) {
+        Ok(read) => Ok(Some(read)),
+        Err(_) => {
+            let aside = corrupt_path(path, now_unix());
+            Err(match std::fs::rename(path, &aside) {
+                Ok(()) => Opened::SetAside(aside),
+                Err(e) => Opened::Unreadable(e.to_string()),
+            })
+        }
+    }
+}
+
 fn corrupt_path(path: &Path, now: u64) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".corrupt-{now}"));
@@ -540,10 +604,10 @@ mod tests {
         assert!(back.settings.welcomed);
     }
 
-    fn temp(tag: &str) -> PathBuf {
+    fn temp(tag: &str) -> Files {
         let dir = std::env::temp_dir().join(format!("bilby-state-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        dir.join("nested").join("state.json")
+        Files::beside(&dir.join("nested").join("state.json"))
     }
 
     /// The store listed itself as `owner/bilby` and recorded its own update as
@@ -656,10 +720,15 @@ mod tests {
         state.add_search("ripgrep");
         state.save(&path).unwrap();
         assert_eq!(State::load(&path), state);
+        // Each in its own file: the library is not in the store's, nor its settings in the library.
+        let (own, shared) =
+            (std::fs::read_to_string(&path.settings).unwrap(), std::fs::read_to_string(&path.library).unwrap());
+        assert!(own.contains("ripgrep") && own.contains("\"light\"") && !own.contains("github:a/b"), "{own}");
+        assert!(shared.contains("github:a/b") && !shared.contains("ripgrep") && !shared.contains("theme"), "{shared}");
         #[cfg(unix)]
-        {
+        for file in [&path.settings, &path.library] {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(file).unwrap().permissions().mode() & 0o777, 0o600);
         }
     }
 
@@ -670,15 +739,25 @@ mod tests {
 
     #[test]
     fn corrupt_file_is_set_aside_not_destroyed() {
-        let path = temp("corrupt");
+        let files = temp("corrupt");
+        let path = files.settings.clone();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{ this is not json").unwrap();
-        let (state, opened) = State::open(&path);
+        let (state, opened) = State::open(&files);
         assert_eq!(state, State::default());
         assert!(!path.exists());
         let Opened::SetAside(aside) = opened else { panic!("{opened:?}") };
         assert!(aside.file_name().unwrap().to_string_lossy().starts_with("state.json.corrupt-"));
         assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{ this is not json");
+
+        // The shared library the same, and the store's own settings are still read.
+        let files = temp("corrupt-library");
+        std::fs::create_dir_all(files.library.parent().unwrap()).unwrap();
+        std::fs::write(&files.settings, r#"{"settings":{"theme":"light"}}"#).unwrap();
+        std::fs::write(&files.library, "[not a library").unwrap();
+        let (state, opened) = State::open(&files);
+        assert_eq!(state.settings.theme, "light");
+        assert!(matches!(opened, Opened::SetAside(_)) && !files.library.exists(), "{opened:?}");
     }
 
     /// A file that is there and cannot be read is not a fresh start: it is left as
@@ -686,10 +765,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_file_that_cannot_be_read_is_left_alone() {
-        let path = temp("unreadable");
+        let files = temp("unreadable");
+        let path = files.settings.clone();
         // A folder where the file should be cannot be read as one, even as root.
         std::fs::create_dir_all(&path).unwrap();
-        let (state, opened) = State::open(&path);
+        let (state, opened) = State::open(&files);
         assert_eq!(state, State::default());
         assert!(matches!(opened, Opened::Unreadable(_)), "{opened:?}");
         assert!(path.is_dir(), "left where it was");
@@ -699,13 +779,44 @@ mod tests {
     #[test]
     fn files_from_older_and_newer_versions_load() {
         let path = temp("compat");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        // Missing fields get defaults; unknown fields are ignored.
-        std::fs::write(&path, r#"{"library":[{"id":"aur:x","name":"x","version":"1"}],"future_field":42}"#).unwrap();
+        std::fs::create_dir_all(path.settings.parent().unwrap()).unwrap();
+        // Missing fields get defaults; unknown fields are ignored. And a file from
+        // before the library had one of its own holds the library too: it is taken
+        // from there, and the next save shares it out.
+        let old =
+            r#"{"settings":{"theme":"light"},"library":[{"id":"aur:x","name":"x","version":"1"}],"future_field":42}"#;
+        std::fs::write(&path.settings, old).unwrap();
         let state = State::load(&path);
         assert_eq!(state.library[0].id, "aur:x");
         assert!(!state.library[0].store_managed);
-        assert_eq!(state.settings, Settings::default());
+        assert_eq!(state.settings.theme, "light");
+        state.save(&path).unwrap();
+        assert!(!std::fs::read_to_string(&path.settings).unwrap().contains("aur:x"));
+        assert!(std::fs::read_to_string(&path.library).unwrap().contains("aur:x"));
+        assert_eq!(State::load(&path), state);
+        // Once the shared library is there, it is what counts.
+        std::fs::write(&path.settings, old.replace("aur:x", "aur:stale")).unwrap();
+        assert_eq!(State::load(&path).library[0].id, "aur:x");
+    }
+
+    #[test]
+    fn each_client_has_its_settings_and_all_share_the_library() {
+        let config = std::env::temp_dir().join(format!("crumpet-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&config);
+        let files = Files::of(&config, "store", false);
+        assert_eq!(files.settings, config.join("store").join("settings.json"));
+        assert_eq!(files.library, config.join("library.json"));
+        assert_eq!(Files::of(&config, "store", true).library, config.join("demo-library.json"));
+        // The one file there was before becomes the store's own, once.
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("state.json"), r#"{"library":[{"id":"aur:x","name":"x","version":"1"}]}"#).unwrap();
+        files.take_over_the_old_file(&config, false);
+        assert!(!config.join("state.json").exists());
+        assert_eq!(State::load(&files).library[0].id, "aur:x");
+        // Another client, with settings of its own, has the same library.
+        State::load(&files).save(&files).unwrap();
+        assert_eq!(State::load(&Files::of(&config, "browser", false)).library[0].id, "aur:x");
+        std::fs::remove_dir_all(&config).unwrap();
     }
 
     #[test]

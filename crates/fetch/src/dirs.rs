@@ -25,7 +25,7 @@ pub struct Dirs {
     /// can show a website in a window of its own.
     pub programs: Vec<PathBuf>,
     pub cache: PathBuf,
-    /// Settings and library (`state.json`).
+    /// Crumpet's settings folder: the shared library, and a folder for each client.
     pub config: PathBuf,
     /// The person's desktop folder, where a web app also gets an icon. `None` where
     /// there is none to be found.

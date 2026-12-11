@@ -6,7 +6,7 @@
 use crate::error::Result;
 use crate::model::AppSummary;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// An app obtained through the store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,4 +194,67 @@ impl InstalledApp {
 
 pub fn now_unix() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// What every Crumpet client on the device shares, kept in one file of its own
+/// (`library.json` in Crumpet's settings folder): what the person has, what they
+/// marked, and what is kept of their accounts at other stores. A client's own
+/// settings are another file, the client's (see [`Files`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Library {
+    /// Licence agreements the person accepted for an install, and when.
+    pub accepted: Vec<crate::agreements::Accepted>,
+    /// The Steam account the person signed in to, and what it owns.
+    pub steam: Option<crate::account::SteamAccount>,
+    /// The GOG account the person signed in to, and what it owns.
+    pub gog: Option<crate::account::GogAccount>,
+    pub library: Vec<InstalledApp>,
+    pub favourites: Vec<Favourite>,
+    /// Apps already brought in from the person's other devices.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub synced: Vec<String>,
+    /// Torrents the person has brought, so that their pages are still there.
+    pub torrents: Vec<crate::torrent::Torrent>,
+}
+
+/// The two files a client keeps: its own settings, and the library it shares with
+/// every other Crumpet client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Files {
+    pub settings: PathBuf,
+    pub library: PathBuf,
+}
+
+impl Files {
+    /// For the client called `client` ("store"), under Crumpet's settings folder:
+    /// `<config>/<client>/settings.json` and `<config>/library.json`. A demo keeps
+    /// files of its own beside them, so that it never touches the real ones.
+    pub fn of(config: &Path, client: &str, demo: bool) -> Files {
+        let named = |name: &str| if demo { format!("demo-{name}") } else { name.to_string() };
+        Files {
+            settings: config.join(client).join(named("settings.json")),
+            library: config.join(named("library.json")),
+        }
+    }
+
+    /// For a settings file somewhere of its own (a test's, or one named on the
+    /// command line): its library is `library.json` in the same folder.
+    pub fn beside(settings: &Path) -> Files {
+        Files { settings: settings.to_path_buf(), library: settings.with_file_name("library.json") }
+    }
+
+    /// Before each client had a file of its own, one file (`state.json`, in Crumpet's
+    /// settings folder) held a store's settings and the library together. It becomes
+    /// this client's settings file; opening it shares the library out (see
+    /// `State::open`). Once: nothing happens where the settings file is there already.
+    pub fn take_over_the_old_file(&self, config: &Path, demo: bool) {
+        let old = config.join(if demo { "demo-state.json" } else { "state.json" });
+        if old.is_file() && !self.settings.exists() {
+            if let Some(folder) = self.settings.parent() {
+                let _ = std::fs::create_dir_all(folder);
+            }
+            let _ = std::fs::rename(old, &self.settings);
+        }
+    }
 }
