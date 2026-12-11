@@ -102,7 +102,7 @@ pub fn start_on(ip: IpAddr, page: Page) -> std::io::Result<Handoff> {
     let port = listener.local_addr()?.port();
     let mut secret = [0u8; 16];
     getrandom::fill(&mut secret).map_err(|e| std::io::Error::other(e.to_string()))?;
-    let secret = crate::http::hex(&secret);
+    let secret = crumpet_fetch::http::hex(&secret);
     let host = match ip {
         IpAddr::V4(v4) => v4.to_string(),
         IpAddr::V6(v6) => format!("[{v6}]"),

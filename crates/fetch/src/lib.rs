@@ -14,7 +14,6 @@
 //! * [`reviewing`] – writing a review, and the places that take one
 //! * [`region`]   – which country's prices to ask a store for
 //! * [`library`]  – what the person has and has marked, shared by every client
-//! * [`state`]    – a store's settings beside that library, stored locally
 //! * [`version`]  – is this release newer than the installed one?
 //! * [`demo`]     – fictional offline catalog for demos and tests
 
@@ -38,7 +37,6 @@ pub mod essentials;
 pub mod found;
 pub mod gog_titles;
 pub mod guard;
-pub mod handoff;
 pub mod http;
 pub mod icons;
 pub mod index;
@@ -50,8 +48,6 @@ pub mod moved;
 pub mod parental;
 pub mod plan;
 pub mod platform;
-#[cfg(all(feature = "net", target_os = "linux"))]
-pub mod provenance;
 pub mod rank;
 pub mod ratings;
 pub mod recipe;
@@ -60,19 +56,15 @@ pub mod region;
 pub mod related;
 pub mod report;
 pub mod reviewing;
-pub mod room;
 pub mod runrecipe;
 pub mod safety;
 pub mod screenshots;
 pub mod similar;
 pub mod source;
 pub mod spelling;
-pub mod state;
 pub mod torrent;
 pub mod torrent_search;
-pub mod translate;
 pub mod version;
-pub mod video;
 
 pub use catalog::Catalog;
 pub use error::{Error, Result};

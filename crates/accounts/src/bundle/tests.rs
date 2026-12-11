@@ -43,7 +43,7 @@ fn a_windows_export_is_read_and_each_app_found_as_this_device_has_it() {
 
 #[test]
 fn bilbys_own_list_is_read_and_anything_else_is_not() {
-    let mut state = crumpet_fetch::state::State::default();
+    let mut state = crumpet_fetch::library::Library::default();
     state.favourites.push(Favourite {
         id: "flathub:org.gimp.GIMP".into(),
         name: "GIMP".into(),

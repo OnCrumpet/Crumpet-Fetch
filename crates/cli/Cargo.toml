@@ -20,5 +20,7 @@ doc = false
 
 [dependencies]
 crumpet-fetch = { path = "../fetch" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 crumpet-fetch-accounts = { path = "../accounts", features = ["keyring"] }
 crumpet-fetch-install = { path = "../install", features = ["torrents"] }

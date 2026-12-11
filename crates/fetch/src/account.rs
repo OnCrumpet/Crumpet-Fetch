@@ -4,6 +4,34 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The sign-ins every Crumpet client shares, as the library file holds them. Where
+/// the system has a keyring the three secrets are kept there and are empty here (see
+/// `crumpet-fetch-accounts`' `secrets`); where it has none, the library file is the
+/// private file they are kept in.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SignIns {
+    /// Which entries in the keyring are this device's: made the first time one is kept.
+    pub keys_id: String,
+    /// Sign-ins the person signed out of while the keyring could not be told: still
+    /// to be forgotten there.
+    pub signed_out: Vec<String>,
+    /// A GitHub token: a higher request allowance, and reports and recipes filed
+    /// under the person's own name.
+    pub github_token: String,
+    /// The password of the person's own qBittorrent.
+    pub qbittorrent_password: String,
+    /// The key of the person's own Prowlarr or Jackett.
+    pub indexers_key: String,
+}
+
+impl SignIns {
+    /// Whether nothing is kept at all (so the file need not say so).
+    pub fn is_empty(&self) -> bool {
+        *self == SignIns::default()
+    }
+}
+
 /// A Steam account, as kept: its number and what it owns (see `steam_account`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]

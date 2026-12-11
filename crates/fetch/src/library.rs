@@ -205,6 +205,9 @@ pub fn now_unix() -> u64 {
 pub struct Library {
     /// Licence agreements the person accepted for an install, and when.
     pub accepted: Vec<crate::agreements::Accepted>,
+    /// What the person is signed in to with a token, key or password (see `SignIns`).
+    #[serde(skip_serializing_if = "crate::account::SignIns::is_empty")]
+    pub sign_ins: crate::account::SignIns,
     /// The Steam account the person signed in to, and what it owns.
     pub steam: Option<crate::account::SteamAccount>,
     /// The GOG account the person signed in to, and what it owns.
@@ -246,8 +249,8 @@ impl Files {
 
     /// Before each client had a file of its own, one file (`state.json`, in Crumpet's
     /// settings folder) held a store's settings and the library together. It becomes
-    /// this client's settings file; opening it shares the library out (see
-    /// `State::open`). Once: nothing happens where the settings file is there already.
+    /// this client's settings file, and the client shares the library out of it when
+    /// it opens it. Once: nothing happens where the settings file is there already.
     pub fn take_over_the_old_file(&self, config: &Path, demo: bool) {
         let old = config.join(if demo { "demo-state.json" } else { "state.json" });
         if old.is_file() && !self.settings.exists() {
@@ -256,5 +259,315 @@ impl Files {
             }
             let _ = std::fs::rename(old, &self.settings);
         }
+    }
+}
+
+/// What `export` writes and `import` reads: the library and favourites, no settings
+/// (the file is meant to be shared or moved, and settings can hold a token).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Backup {
+    pub bilby_backup: u32,
+    pub library: Vec<InstalledApp>,
+    pub favourites: Vec<Favourite>,
+}
+
+/// What became of the file when the state was opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opened {
+    /// It was read.
+    Read,
+    /// There was none: a first start.
+    Fresh,
+    /// It was not a state, and was moved here; the state is fresh.
+    SetAside(PathBuf),
+    /// It is there and could not be read, for this reason. It must not be saved over.
+    Unreadable(String),
+}
+
+fn corrupt_path(path: &Path, now: u64) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".corrupt-{now}"));
+    path.with_file_name(name)
+}
+
+/// Read one of the two files. `Ok(None)` where it is not there. A file that is there
+/// but cannot be read is left alone, and one that reads but is not what it should be
+/// is set aside under a name with the time in it; either way what to say comes back.
+pub fn read<T: serde::de::DeserializeOwned>(path: &Path) -> std::result::Result<Option<T>, Opened> {
+    let text = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Opened::Unreadable(e.to_string())),
+    };
+    match serde_json::from_slice::<T>(&text) {
+        Ok(read) => Ok(Some(read)),
+        Err(_) => {
+            let aside = corrupt_path(path, now_unix());
+            Err(match std::fs::rename(path, &aside) {
+                Ok(()) => Opened::SetAside(aside),
+                Err(e) => Opened::Unreadable(e.to_string()),
+            })
+        }
+    }
+}
+
+impl Library {
+    /// Read the shared library from `path`, with what went wrong where something did
+    /// (see [`Opened`]): a file that cannot be read must not be saved over.
+    pub fn open(path: &Path) -> (Library, Opened) {
+        let (mut library, opened) = match read::<Library>(path) {
+            Ok(Some(library)) => (library, Opened::Read),
+            Ok(None) => (Library::default(), Opened::Fresh),
+            Err(wrong) => (Library::default(), wrong),
+        };
+        library.settle();
+        (library, opened)
+    }
+
+    /// What every opening does to what was read, wherever it was read from: torrents
+    /// known again, entries that moved home following there, and none twice.
+    pub fn settle(&mut self) {
+        // At most what a person would ever bring by hand; then known again.
+        self.torrents.truncate(500);
+        for torrent in &self.torrents {
+            if crate::torrent::valid_hash(&torrent.hash) {
+                crate::torrent::remember(torrent.clone());
+            }
+        }
+        self.follow_moves();
+        self.merge_duplicates();
+    }
+
+    /// Write atomically, private to the person from the moment the file exists.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        write_private(path, serde_json::to_string_pretty(self)?.as_bytes())
+    }
+
+    /// Bilby became Crumpet Store: the store's own entry in the library (and as a
+    /// favourite, where someone made it one) goes by Crumpet Store's id and name.
+    pub fn follow_moves(&mut self) {
+        let old = crate::model::ITSELF_AS_BILBY;
+        for app in self.library.iter_mut().filter(|app| app.id.eq_ignore_ascii_case(old)) {
+            app.id = crate::model::ITSELF.to_string();
+            if app.name == "Bilby" {
+                app.name = "Crumpet Store".to_string();
+            }
+        }
+        for favourite in self.favourites.iter_mut().filter(|one| one.id.eq_ignore_ascii_case(old)) {
+            favourite.id = crate::model::ITSELF.to_string();
+            favourite.name = "Crumpet Store".to_string();
+        }
+        // Longboard became Crumpet Browser, the same way.
+        let (was, is) = ("github:AndrewGBest/Longboard", format!("github:{}", crate::source::web::BROWSER));
+        for app in self.library.iter_mut().filter(|app| app.id.eq_ignore_ascii_case(was)) {
+            app.id = is.clone();
+            if app.name == "Longboard" {
+                app.name = "Crumpet Browser".to_string();
+            }
+        }
+        for favourite in self.favourites.iter_mut().filter(|one| one.id.eq_ignore_ascii_case(was)) {
+            favourite.id = is.clone();
+            favourite.name = "Crumpet Browser".to_string();
+        }
+    }
+
+    /// An app's entry. Ids are compared without regard to capitals: the sources do
+    /// not tell `owner/App` from `owner/app`, and an app must not be in the library
+    /// twice because two places spelt it differently.
+    pub fn installed(&self, id: &str) -> Option<&InstalledApp> {
+        self.library.iter().find(|a| a.id.eq_ignore_ascii_case(id))
+    }
+
+    /// Say whether an app is updated with nobody asked (`None`: as the setting says).
+    pub fn set_auto_update(&mut self, id: &str, auto: Option<bool>) -> bool {
+        match self.library.iter_mut().find(|app| app.id.eq_ignore_ascii_case(id)) {
+            Some(app) => {
+                app.auto_update = auto;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn record_install(&mut self, mut app: InstalledApp) {
+        // A newer version of something that was here is the same thing to whoever
+        // plays it: how long, and when last, stay.
+        if let Some(before) = self.installed(&app.id) {
+            app.played = app.played.max(before.played);
+            app.last_played = app.last_played.max(before.last_played);
+        }
+        self.library.retain(|a| !a.id.eq_ignore_ascii_case(&app.id));
+        self.library.insert(0, app);
+    }
+
+    /// Something in the library was started from the store, or has run `seconds`
+    /// more since: when it was last started and how long it has run are kept.
+    /// Says whether it is in the library.
+    pub fn note_played(&mut self, id: &str, seconds: u64, now: u64) -> bool {
+        let Some(entry) = self.library.iter_mut().find(|a| a.id.eq_ignore_ascii_case(id)) else { return false };
+        entry.played = entry.played.saturating_add(seconds);
+        entry.last_played = entry.last_played.max(now);
+        true
+    }
+
+    /// Forget an app. Returns the entry so the caller can delete a store-managed file.
+    pub fn remove(&mut self, id: &str) -> Option<InstalledApp> {
+        let index = self.library.iter().position(|a| a.id.eq_ignore_ascii_case(id))?;
+        let removed = self.library.remove(index);
+        // What was put into it went with it: no longer in the library either.
+        self.library.retain(|a| a.inside.is_empty() || !a.inside.eq_ignore_ascii_case(id));
+        Some(removed)
+    }
+
+    /// One entry per app. A library written by an earlier version could hold the same
+    /// app twice, under two spellings of its id (the store itself, after updating):
+    /// the copy the store placed is the one kept, else the first.
+    pub fn merge_duplicates(&mut self) {
+        let mut kept: Vec<InstalledApp> = Vec::new();
+        for app in std::mem::take(&mut self.library) {
+            match kept.iter_mut().find(|k| k.id.eq_ignore_ascii_case(&app.id)) {
+                Some(have) => {
+                    let placed = |a: &InstalledApp| a.store_managed && a.path.is_some();
+                    if placed(&app) && !placed(have) {
+                        *have = app;
+                    }
+                }
+                None => kept.push(app),
+            }
+        }
+        self.library = kept;
+    }
+
+    pub fn is_favourite(&self, id: &str) -> bool {
+        self.favourites.iter().any(|f| f.id == id)
+    }
+
+    /// Mark or unmark an app. Returns whether it is a favourite afterwards.
+    pub fn toggle_favourite(&mut self, favourite: Favourite) -> bool {
+        if self.is_favourite(&favourite.id) {
+            self.favourites.retain(|f| f.id != favourite.id);
+            return false;
+        }
+        self.favourites.insert(0, favourite);
+        true
+    }
+
+    /// Stop announcing `version` of a library app. Returns false if it is not installed.
+    /// Stay at the version of an app that is installed, or stop doing so. Says
+    /// whether the app is in the library.
+    pub fn hold(&mut self, id: &str, held: bool) -> bool {
+        match self.library.iter_mut().find(|app| app.id.eq_ignore_ascii_case(id)) {
+            Some(app) => {
+                app.held = held;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn skip_version(&mut self, id: &str, version: &str) -> bool {
+        match self.library.iter_mut().find(|a| a.id.eq_ignore_ascii_case(id)) {
+            Some(app) => {
+                app.skipped_version = version.to_string();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn backup(&self) -> Backup {
+        let mut library = self.library.clone();
+        library.iter_mut().for_each(InstalledApp::forget_this_device);
+        Backup { bilby_backup: 1, library, favourites: self.favourites.clone() }
+    }
+
+    /// The backup as the text of a file.
+    pub fn backup_json(&self) -> Result<String> {
+        Ok(serde_json::to_string_pretty(&self.backup())?)
+    }
+
+    /// Merge a backup in. What is already here wins; returns `(apps, favourites)` added.
+    pub fn restore(&mut self, text: &str) -> Result<(usize, usize)> {
+        let backup: Backup = serde_json::from_str(text)?;
+        if backup.bilby_backup == 0 {
+            return Err(crate::error::Error::Parse("this is not a Crumpet Store backup file".into()));
+        }
+        let ok = |id: &str| crate::model::AppId::parse(id).is_some_and(|i| crate::model::valid_key(i.source, &i.key));
+        let (mut apps, mut favourites) = (0, 0);
+        for mut app in backup.library {
+            // A backup may have been written by anyone: whatever in it says where a
+            // file is, or what to run, would be trusted as this device's own.
+            app.forget_this_device();
+            if ok(&app.id) && self.installed(&app.id).is_none() {
+                self.library.push(app);
+                apps += 1;
+            }
+        }
+        for favourite in backup.favourites {
+            if ok(&favourite.id) && !self.is_favourite(&favourite.id) {
+                // It came by a list: see `Favourite::brought`.
+                let favourite = Favourite { brought: true, ..favourite };
+                self.favourites.push(favourite);
+                favourites += 1;
+            }
+        }
+        Ok((apps, favourites))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("crumpet-library-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn app(id: &str, version: &str) -> InstalledApp {
+        serde_json::from_value(serde_json::json!({"id": id, "name": id, "version": version})).unwrap()
+    }
+
+    #[test]
+    fn the_library_is_kept_whole_private_and_once_per_app() {
+        let path = folder("kept").join("library.json");
+        assert_eq!(Library::open(&path), (Library::default(), Opened::Fresh));
+        let mut library = Library::default();
+        library.record_install(app("github:a/b", "v1"));
+        library.record_install(app("github:A/B", "v2"));
+        library.sign_ins.github_token = "token".into();
+        library.save(&path).unwrap();
+        let (read, opened) = Library::open(&path);
+        assert_eq!((read.library.len(), read.library[0].version.as_str(), opened), (1, "v2", Opened::Read));
+        assert_eq!(read.sign_ins.github_token, "token");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // Nobody signed in: the file does not say so.
+        Library::default().save(&path).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("sign_ins"));
+    }
+
+    #[test]
+    fn a_damaged_library_is_set_aside_and_what_moved_home_follows() {
+        let path = folder("damaged").join("library.json");
+        std::fs::write(&path, "[not a library").unwrap();
+        let (library, opened) = Library::open(&path);
+        assert_eq!(library, Library::default());
+        let Opened::SetAside(aside) = opened else { panic!("{opened:?}") };
+        assert_eq!(std::fs::read_to_string(aside).unwrap(), "[not a library");
+
+        let was = r#"{"library":[{"id":"github:andrewgbest/longboard","name":"Longboard","version":"v0.3.46"},
+            {"id":"github:AndrewGBest/Bilby","name":"Bilby","version":"v0.5.2"}]}"#;
+        std::fs::write(&path, was).unwrap();
+        let ids: Vec<(String, String)> =
+            Library::open(&path).0.library.into_iter().map(|app| (app.id, app.name)).collect();
+        assert!(ids.contains(&("github:OnCrumpet/Crumpet-Browser".into(), "Crumpet Browser".into())), "{ids:?}");
+        assert!(ids.contains(&("github:OnCrumpet/Crumpet-Store".into(), "Crumpet Store".into())), "{ids:?}");
     }
 }

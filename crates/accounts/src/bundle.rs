@@ -17,10 +17,10 @@ pub struct Wanted {
     pub name: String,
 }
 
-/// The apps on a list: Crumpet Store's own (`state::Backup`), or winget's export. `None` for
+/// The apps on a list: Crumpet Store's own (`library::Backup`), or winget's export. `None` for
 /// anything else.
 pub fn read(text: &str) -> Option<Vec<Wanted>> {
-    if let Ok(backup) = serde_json::from_str::<crumpet_fetch::state::Backup>(text) {
+    if let Ok(backup) = serde_json::from_str::<crumpet_fetch::library::Backup>(text) {
         if backup.bilby_backup > 0 {
             let library = backup.library.into_iter().map(|app| Wanted { id: app.id, name: app.name });
             let favourites = backup.favourites.into_iter().map(|app| Wanted { id: app.id, name: app.name });

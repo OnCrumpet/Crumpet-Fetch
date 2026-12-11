@@ -7,6 +7,7 @@ pub mod bundle;
 pub mod github_login;
 pub mod gog_account;
 pub mod gog_played;
+pub mod handoff;
 pub mod price_watch;
 pub mod sealed;
 pub mod secrets;

@@ -16,12 +16,12 @@ fn each_device_keeps_its_list_in_the_folder_and_brings_in_the_others() {
         "GIMP",
     );
     // A Linux computer with GIMP from Flathub.
-    let mut computer = State::default();
+    let mut computer = Library::default();
     computer.record_install(InstalledApp::new(&summary, "3.0", "Flatpak", "", 1));
     write(&folder, "aaaa", &computer).unwrap();
     assert!(own_file(&folder, "aaaa").is_file());
     // A Windows computer, with Firefox from winget as a favourite.
-    let mut windows = State::default();
+    let mut windows = Library::default();
     windows.favourites.push(Favourite {
         id: "winget:Mozilla.Firefox".into(),
         name: "Firefox".into(),
@@ -52,7 +52,7 @@ fn each_device_keeps_its_list_in_the_folder_and_brings_in_the_others() {
 #[test]
 fn what_cannot_be_had_yet_is_offered_later_and_a_folder_that_went_is_not_made_again() {
     let folder = temp("later");
-    let mut windows = State::default();
+    let mut windows = Library::default();
     windows.favourites.push(Favourite {
         id: "winget:Mozilla.Firefox".into(),
         name: "Firefox".into(),
@@ -61,7 +61,7 @@ fn what_cannot_be_had_yet_is_offered_later_and_a_folder_that_went_is_not_made_ag
         brought: false,
     });
     write(&folder, "bbbb", &windows).unwrap();
-    let mut linux = State::default();
+    let mut linux = Library::default();
     let platform = Platform::preset("linux-x64-arch").unwrap();
     // With Flathub switched off there is no Firefox for this device: nothing comes,
     // and nothing is remembered as offered.

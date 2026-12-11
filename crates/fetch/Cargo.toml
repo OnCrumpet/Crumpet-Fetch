@@ -15,7 +15,7 @@ workspace = true
 default = ["net"]
 # Real HTTP (rustls). Without it the crate is pure Rust: classification, compatibility,
 # planning and the demo catalog still work, which is what the cross-target checks use.
-net = ["dep:ureq", "dep:sigstore-verify"]
+net = ["dep:ureq"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -31,25 +31,14 @@ lz4_flex = { version = "0.14", default-features = false, features = ["std", "fra
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 ureq = { version = "3.5", default-features = false, features = ["rustls", "gzip"], optional = true }
 sha1 = "0.11"
-# Translating on the device, with the models Firefox's translator uses. Its scalar
-# kernel only ("portable"): pure Rust, the same on every system, and no instruction a
-# processor might lack. Pinned: it reads one generation of model files.
-fxtranslate = { version = "=0.5.0", default-features = false, features = ["portable", "icu-segmenter"] }
 # GOG says what each of its downloads should add up to as an MD5, and nothing stronger.
 # The same family as the two above.
 md-5 = "0.11"
-# The secret address a phone types to the TV through (see `handoff`).
-getrandom = "0.3"
-# Checking that an update of Crumpet Store itself was built by Crumpet Store's own release workflow
-# (GitHub's build attestation, signed through Sigstore). Linux only: that is where
-# Crumpet Store updates itself, as an AppImage. Its cryptography (aws-lc) is built from C.
 [target.'cfg(target_os = "linux")'.dependencies]
-sigstore-verify = { version = "0.18", default-features = false, features = ["aws-lc-rs"], optional = true }
 libc = "0.2"
 
 [target.'cfg(target_os = "android")'.dependencies]
 libc = "0.2"
 
-# How much room is left on the disk (see `room`).
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

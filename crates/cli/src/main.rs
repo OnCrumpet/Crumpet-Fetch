@@ -2,9 +2,9 @@
 //! what the compatibility engine thinks of a release.
 
 use crumpet_fetch::catalog::UpdateStatus;
+use crumpet_fetch::library::{now_unix, Files, InstalledApp, Library, Opened};
 use crumpet_fetch::model::{human_count, human_size, AppId, SourceKind};
 use crumpet_fetch::platform::PRESETS;
-use crumpet_fetch::state::{now_unix, Files, InstalledApp, State};
 use crumpet_fetch::{Catalog, Platform};
 use crumpet_fetch_install::install::{self, Dirs};
 use std::path::Path;
@@ -65,6 +65,24 @@ ENVIRONMENT:
     GITHUB_TOKEN           Raises GitHub's API limit from 60 to 5,000 requests per hour
 ";
 
+/// The command's own settings (`fetch/settings.json` in Crumpet's settings folder):
+/// the few things it can be told once and for all. What the person has, and what they
+/// are signed in to, is the library every Crumpet client shares.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Own {
+    /// The country whose prices are asked for; the system's where empty.
+    country: String,
+    include_prereleases: bool,
+    hide_windows_apps: bool,
+}
+
+impl Own {
+    fn read(path: &Path) -> Own {
+        std::fs::read(path).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+    }
+}
+
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut demo = false;
@@ -110,28 +128,29 @@ fn main() -> ExitCode {
                                                                            // The command is a client like any other: settings of its own (`fetch`), and the
                                                                            // library every Crumpet client shares.
     let state_path = Files::of(&dirs.config, "fetch", demo);
-    let mut saved = State::load(&state_path);
+    let mut saved = Library::open(&state_path.library).0;
+    let own = Own::read(&state_path.settings);
     // A sign-in the app has put in the system's keyring is read from there (read
     // only: what the command line saves is the library, never a sign-in).
     // Not asked for where the token is given another way, and not waited for long.
-    if !pretending && !demo && !saved.settings.keys_id.is_empty() && std::env::var_os("GITHUB_TOKEN").is_none() {
-        let vault = crumpet_fetch_accounts::secrets::open(&dirs.config, &saved.settings.keys_id);
+    if !pretending && !demo && !saved.sign_ins.keys_id.is_empty() && std::env::var_os("GITHUB_TOKEN").is_none() {
+        let vault = crumpet_fetch_accounts::secrets::open(&dirs.config, &saved.sign_ins.keys_id);
         crumpet_fetch_accounts::secrets::Keeper::new(vault)
-            .fill(&mut saved.settings, std::time::Duration::from_secs(3));
+            .fill(&mut saved.sign_ins, std::time::Duration::from_secs(3));
     }
     // Windows programs, set up to run here through Proton: on the real device only.
     if !pretending && !demo {
-        platform.offer_windows(!saved.settings.hide_windows_apps);
+        platform.offer_windows(!own.hide_windows_apps);
     }
-    let token = std::env::var("GITHUB_TOKEN").ok().or(Some(saved.settings.github_token.clone()));
+    let token = std::env::var("GITHUB_TOKEN").ok().or(Some(saved.sign_ins.github_token.clone()));
     // Prices are those of the country in the settings, else the one the system is set to.
-    let country = crumpet_fetch::region::country(&saved.settings.country)
+    let country = crumpet_fetch::region::country(&own.country)
         .or_else(crumpet_fetch::region::from_env)
         .unwrap_or_else(|| "US".to_string());
     let catalog =
         if demo { Catalog::demo(platform) } else { Catalog::live_in(platform, token, dirs.cache.clone(), &country) };
     let mut catalog = catalog;
-    catalog.include_prereleases = saved.settings.include_prereleases;
+    catalog.include_prereleases = own.include_prereleases;
 
     let result = match args.first().map(String::as_str) {
         Some("device") => {
@@ -431,14 +450,14 @@ fn record(
     // Extra content for a GOG game went into that game: it leaves the library with it.
     finished.entry.inside = install::gog::put_into(&option.asset.url, outcome).unwrap_or_default();
     state.record_install(finished.entry);
-    state.save(state_path).map_err(|e| format!("installed, but the library could not be saved: {e}"))
+    state.save(&state_path.library).map_err(|e| format!("installed, but the library could not be saved: {e}"))
 }
 
 /// Install the updates the library's apps have: every one, or those named. As in the
 /// app: the best file for this computer, and not an app held at its version or an
 /// update the person chose to skip.
 fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String]) -> Result<(), String> {
-    let state = State::load(state_path);
+    let state = Library::open(&state_path.library).0;
     let wanted: Vec<&InstalledApp> = state
         .library
         .iter()
@@ -521,7 +540,7 @@ fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
             _ => eprintln!("Flatpak could not uninstall {app_id}: run `flatpak uninstall {app_id}`."),
         }
     }
-    state.save(state_path).map_err(|e| format!("the library could not be saved: {e}"))?;
+    state.save(&state_path.library).map_err(|e| format!("the library could not be saved: {e}"))?;
     println!("{} is no longer in the library.", entry.name);
     let systems = AppId::parse(&entry.id).is_some_and(|id| {
         use crumpet_fetch::model::SourceKind::*;
@@ -534,7 +553,7 @@ fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
 }
 
 fn library(catalog: &Catalog, state_path: &Files, check: bool) {
-    let state = State::load(state_path);
+    let state = Library::open(&state_path.library).0;
     if state.library.is_empty() {
         println!("Nothing here yet. Apps you install with `crumpet-fetch install` are listed here.");
         return;
@@ -562,7 +581,7 @@ fn library(catalog: &Catalog, state_path: &Files, check: bool) {
 
 /// Write the library and favourites to a file (or standard output) to move or share.
 fn export(state_path: &Files, to: Option<&String>) -> Result<(), String> {
-    let text = State::load(state_path).backup_json().map_err(|e| e.to_string())?;
+    let text = Library::open(&state_path.library).0.backup_json().map_err(|e| e.to_string())?;
     match to {
         Some(file) => {
             std::fs::write(file, text).map_err(|e| format!("couldn't write {file}: {e}"))?;
@@ -575,9 +594,9 @@ fn export(state_path: &Files, to: Option<&String>) -> Result<(), String> {
 
 /// The state, to be changed and saved again: not where the file is there and could
 /// not be read, since saving would replace the library and settings in it.
-fn state_to_change(state_path: &Files) -> Result<State, String> {
-    match State::open(state_path) {
-        (_, crumpet_fetch::state::Opened::Unreadable(why)) => {
+fn state_to_change(state_path: &Files) -> Result<Library, String> {
+    match Library::open(&state_path.library) {
+        (_, Opened::Unreadable(why)) => {
             Err(format!("the library could not be saved: {} could not be read ({why})", state_path.library.display()))
         }
         (state, _) => Ok(state),
@@ -589,7 +608,7 @@ fn import(state_path: &Files, file: &str) -> Result<(), String> {
     let mut state = state_to_change(state_path)?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("couldn't read {file}: {e}"))?;
     let (apps, favourites) = state.restore(&text).map_err(|e| e.to_string())?;
-    state.save(state_path).map_err(|e| e.to_string())?;
+    state.save(&state_path.library).map_err(|e| e.to_string())?;
     println!(
         "Added {apps} to the library and {favourites} to favourites. Run `crumpet-fetch updates` to see what is newer."
     );
@@ -729,7 +748,7 @@ fn doctor(catalog: &Catalog, demo: bool) -> Result<(), String> {
     report(true, format!("checked {checked} featured apps"));
 
     if let Some(quota) = catalog.quota() {
-        report(quota.remaining > 0, quota.describe(crumpet_fetch::state::now_unix()));
+        report(quota.remaining > 0, quota.describe(now_unix()));
     }
     if problems == 0 {
         println!("\nAll checks passed.");

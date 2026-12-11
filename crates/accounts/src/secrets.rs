@@ -20,8 +20,8 @@
 //! set, read back and removed, and a session without a keyring was told apart at once.
 //! Not tried with GNOME Keyring or KeePassXC, nor on Windows or a Mac.]
 
+use crumpet_fetch::account::SignIns;
 use crumpet_fetch::error::Result;
-use crumpet_fetch::state::{Settings, State};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -47,7 +47,7 @@ pub trait Vault: Send + Sync {
 }
 
 /// Where in the settings a sign-in is.
-type Field = fn(&mut Settings) -> &mut String;
+type Field = fn(&mut SignIns) -> &mut String;
 
 /// The sign-ins the settings hold, each with the name it is kept under and what it is
 /// called in the keyring's own list, where the person may look.
@@ -262,7 +262,7 @@ impl Keeper {
     /// longer than `wait`: past that, the person is signed out for this run and
     /// nothing the keyring holds is touched. With a file for a vault nothing moves:
     /// the settings file is that private file.
-    pub fn fill(&self, settings: &mut Settings, wait: std::time::Duration) {
+    pub fn fill(&self, settings: &mut SignIns, wait: std::time::Duration) {
         let named = |name: &str| {
             KEPT.iter()
                 .map(|(kept, _, _)| *kept)
@@ -354,14 +354,14 @@ impl Keeper {
     /// changed one is put there first (and stays in the file if the keyring will not
     /// take it, so that it is never lost), and one the person signed out of is
     /// forgotten there. A sign-in that has not changed costs the keyring nothing.
-    pub fn stow(&self, state: &State) -> State {
-        let mut written = state.clone();
+    pub fn stow(&self, sign_ins: &SignIns) -> SignIns {
+        let mut written = sign_ins.clone();
         let keyring = self.place() == Place::Keyring;
         let mut known = self.known.lock().unwrap();
         let mut owed = self.owed.lock().unwrap();
         let mut seen = self.seen.lock().unwrap();
         for (name, _, field) in KEPT {
-            let value = field(&mut written.settings);
+            let value = field(&mut written);
             let was_there = seen.insert(name, !value.is_empty()).unwrap_or(false);
             if !keyring {
                 // A file for a vault. Signed out of now: a keyring that comes back
@@ -411,7 +411,7 @@ impl Keeper {
             }
         }
         *self.moving.lock().unwrap() = false;
-        written.settings.signed_out = owed.iter().map(|name| name.to_string()).collect();
+        written.signed_out = owed.iter().map(|name| name.to_string()).collect();
         written
     }
 }

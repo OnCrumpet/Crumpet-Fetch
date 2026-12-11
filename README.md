@@ -26,9 +26,9 @@ Take the crates from a tag of this repository:
 
 ```toml
 [dependencies]
-crumpet-fetch = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.7.0" }
-crumpet-fetch-accounts = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.7.0" }
-crumpet-fetch-install = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.7.0" }
+crumpet-fetch = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.8.0" }
+crumpet-fetch-accounts = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.8.0" }
+crumpet-fetch-install = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.8.0" }
 ```
 
 They are not on crates.io yet. Features: `net` on `crumpet-fetch` (on by default; real
@@ -37,9 +37,10 @@ accounts (keeping sign-ins in the system's keyring) and `torrents` on installing
 torrent client).
 
 What a person has is kept where every Crumpet client finds it: `library.json` in
-Crumpet's settings folder (`~/.config/crumpet` on Linux), with their sign-ins in the
-system's keyring. A client keeps its own settings beside it, in a folder of its own
-(`store/settings.json`; `Files::of` names both).
+Crumpet's settings folder (`~/.config/crumpet` on Linux; `library::Library`), with
+their sign-ins in the system's keyring. A client keeps its own settings beside it, in
+a folder of its own (`store/settings.json`), in whatever form it likes; `Files::of`
+names both files.
 
 ## The command
 
@@ -61,9 +62,9 @@ and a source of one's own in [docs/OWN-SOURCES.md](docs/OWN-SOURCES.md). The rec
 themselves are shared in [Crumpet-Fetch-Recipes](https://github.com/OnCrumpet/Crumpet-Fetch-Recipes) and
 [Crumpet-Fetch-Run-Recipes](https://github.com/OnCrumpet/Crumpet-Fetch-Run-Recipes).
 
-Fetch came out of Crumpet Store (once Bilby) and keeps its history from there. Some of
-what finding holds is still the Store's own (its settings, the demo catalog, how the
-Store updates itself); that moves to the Store in time.
+Fetch came out of Crumpet Store (once Bilby) and keeps its history from there. It holds
+nothing of any one client: no settings but the sign-ins every client shares. Its demo
+catalog (made-up apps, no network) is there for every client's tests and `--demo`.
 
 ## Licence
 

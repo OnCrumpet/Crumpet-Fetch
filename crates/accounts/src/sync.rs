@@ -7,9 +7,9 @@
 
 use crate::bundle::{self, Wanted};
 use crumpet_fetch::library::Favourite;
+use crumpet_fetch::library::Library;
 use crumpet_fetch::model::SourceKind;
 use crumpet_fetch::platform::Platform;
-use crumpet_fetch::state::State;
 use std::path::{Path, PathBuf};
 
 /// The most a list of apps in the folder may weigh to be read.
@@ -37,7 +37,7 @@ pub fn new_device_id() -> String {
 /// The folder has to be there: one that has gone (a stick pulled out, a share not
 /// mounted) is not made again, or the list would be written under the empty place
 /// where it was, on this device's own disk.
-pub fn write(folder: &Path, device_id: &str, state: &State) -> crumpet_fetch::Result<()> {
+pub fn write(folder: &Path, device_id: &str, state: &Library) -> crumpet_fetch::Result<()> {
     if !folder.is_dir() {
         return Err(crumpet_fetch::Error::NotFound(format!("{} is not there", folder.display())));
     }
@@ -77,7 +77,7 @@ pub fn others(folder: &Path, device_id: &str) -> Vec<Wanted> {
 /// only those this device has a version of now, so that one it cannot have yet (its
 /// store switched off here) is offered once it can.
 pub fn new_here(
-    state: &State,
+    state: &Library,
     others: Vec<Wanted>,
     sources: &[SourceKind],
     platform: &Platform,
