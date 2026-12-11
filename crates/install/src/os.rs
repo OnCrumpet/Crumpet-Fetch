@@ -727,7 +727,7 @@ pub fn repair(host: &dyn Host, repair: Repair, line: &mut dyn FnMut(&str)) -> Re
     }
 }
 
-const RPMDB_UNREADABLE: &str = "dnf could not read the system's list of installed packages.";
+const RPMDB_UNREADABLE: &str = "The system's list of installed packages could not be read.";
 
 /// A failure a tool explained itself, in a plain sentence: what it printed is looked
 /// through for the few things that go wrong most. `None` where it said none of them.
@@ -737,9 +737,9 @@ fn known_failure(tool: &str, said: &str) -> Option<String> {
     if any(&["dpkg was interrupted", "dpkg --configure -a"]) {
         return Some("An earlier update was cut off before it finished, and has to be finished first.".to_string());
     }
-    if any(&["rpmdb", "rpm database", "packages database"])
-        && any(&["corrupt", "cannot open", "failed to open", "error: db"])
-    {
+    const DATABASE: [&str; 3] = ["rpmdb", "rpm database", "packages database"]; // (not shown)
+    const UNREADABLE: [&str; 4] = ["corrupt", "cannot open", "failed to open", "error: db"]; // (not shown)
+    if any(&DATABASE) && any(&UNREADABLE) {
         return Some(RPMDB_UNREADABLE.to_string());
     }
     if any(&[
@@ -752,7 +752,8 @@ fn known_failure(tool: &str, said: &str) -> Option<String> {
     ]) {
         return Some(format!("{tool} is busy: another updater is running. Try again when it has finished."));
     }
-    if any(&["no space left on device", "not enough free disk space", "not enough free space", "insufficient space"]) {
+    const FULL: [&str; 3] = ["no space left on device", "not enough free", "insufficient space"]; // (not shown)
+    if any(&FULL) {
         return Some("There is not enough room left on this device to install the updates.".to_string());
     }
     if any(&[
@@ -803,10 +804,10 @@ pub fn power(host: &dyn Host) -> Power {
     const SUPPLIES: &str = "/sys/class/power_supply"; // (not shown)
     let said = |name: &str, what: &str| first_line(host.read(&format!("{SUPPLIES}/{name}/{what}"))).unwrap_or_default();
     let supplies = host.list(SUPPLIES);
-    let plugged = supplies.iter().any(|name| said(name, "type") != "Battery" && said(name, "online") == "1");
+    let plugged = supplies.iter().any(|name| said(name, "type") != "Battery" && said(name, "online") == "1"); // (not shown)
     let own: Vec<&String> =
-        supplies.iter().filter(|name| said(name, "type") == "Battery" && said(name, "scope") != "Device").collect();
-    let draining = own.iter().any(|name| said(name, "status") == "Discharging");
+        supplies.iter().filter(|name| said(name, "type") == "Battery" && said(name, "scope") != "Device").collect(); // (not shown)
+    let draining = own.iter().any(|name| said(name, "status") == "Discharging"); // (not shown)
     let percent = own.iter().filter_map(|name| said(name, "capacity").parse::<u32>().ok()).min();
     Power { on_battery: draining && !plugged, percent: percent.filter(|_| !own.is_empty()) }
 }
