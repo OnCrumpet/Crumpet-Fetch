@@ -1261,6 +1261,21 @@ impl Http for DemoHttp {
                 .collect();
             return Ok(json!({ "total": items.len(), "items": items }).to_string());
         }
+        // Where the made-up games' pictures are, asked for many at once. (Only
+        // that: their ages are not answered here, as they never were.)
+        if url.contains("/IStoreBrowseService/GetItems/v1?") && !url.contains("include_ratings") {
+            let asked = url_decode(url);
+            let items: Vec<Value> = STEAM_GAMES
+                .iter()
+                .filter(|game| asked.contains(&format!("\"appid\":{}}}", game.0)))
+                .map(|game| {
+                    json!({ "appid": game.0, "name": game.1, "assets": {
+                        "asset_url_format": format!("steam/apps/{}/${{FILENAME}}", game.0),
+                        "main_capsule": "docs/screenshot-1.png" } })
+                })
+                .collect();
+            return Ok(json!({ "response": { "store_items": items } }).to_string());
+        }
         // What the makers of one made-up game posted for its players.
         if url.contains("/ISteamNews/GetNewsForApp/v2/?appid=4100010&") {
             return Ok(json!({ "appnews": { "appid": 4_100_010, "newsitems": [{
