@@ -1074,7 +1074,7 @@ fn microsoft_store_apps_and_games_are_found_and_handed_to_the_store_app() {
     assert!(pictures.iter().all(|url| url.ends_with("?w=1280&format=jpg")));
     let release = &source.releases("9NCBCSZSJRSB").unwrap()[0];
     assert_eq!(release.assets[0].url, "ms-windows-store://pdp/?ProductId=9NCBCSZSJRSB");
-    assert!(crumpet_fetch::install::store_link_ok(&release.assets[0].url));
+    assert!(crumpet_fetch::plan::store_link_ok(&release.assets[0].url));
     assert!(release.assets[0].size > 1_000_000 && release.published == "2026-11-18");
 
     // What people wrote there, with the Store's bare carriage returns made line breaks.
@@ -1205,7 +1205,7 @@ fn gog_games_are_found_with_what_people_think_of_them_and_handed_to_gogs_website
     assert_eq!(release.assets.len(), 3);
     for asset in &release.assets {
         assert_eq!(asset.url, "https://www.gog.com/en/game/stardew_valley");
-        assert!(crumpet_fetch::install::store_link_ok(&asset.url) && asset.size > 1_000_000);
+        assert!(crumpet_fetch::plan::store_link_ok(&asset.url) && asset.size > 1_000_000);
     }
     assert_eq!(release.published.len(), 10);
 
@@ -1230,8 +1230,8 @@ fn gog_games_are_found_with_what_people_think_of_them_and_handed_to_gogs_website
     // On this Linux computer its plan is to fetch and unpack it, not to open a page.
     let linux = Platform::preset("linux-x64-debian").unwrap();
     let installer = &release.assets[4];
-    let plan = crumpet_fetch::install::plan(installer, installer.info.as_ref().unwrap(), &linux);
-    assert_eq!(plan.action, crumpet_fetch::install::Action::GogGame);
+    let plan = crumpet_fetch::plan::plan(installer, installer.info.as_ref().unwrap(), &linux);
+    assert_eq!(plan.action, crumpet_fetch::plan::Action::GogGame);
     assert!(crumpet_fetch::compat::evaluate(installer.info.as_ref().unwrap(), &linux).usable());
     // A game GOG no longer sells is offered to no one but those who own it: to them,
     // for every system it has an installer for.
@@ -1285,7 +1285,7 @@ fn a_google_play_page_is_read_and_google_play_is_never_searched() {
     assert!(app.icon_url.as_deref().unwrap().starts_with("https://play-lh.googleusercontent.com/"));
     let release = &source.releases("com.mojang.minecraftpe").unwrap()[0];
     assert_eq!(release.assets[0].url, "https://play.google.com/store/apps/details?id=com.mojang.minecraftpe");
-    assert!(crumpet_fetch::install::store_link_ok(&release.assets[0].url));
+    assert!(crumpet_fetch::plan::store_link_ok(&release.assets[0].url));
 
     // A search asks Google nothing: it finds the names everyone knows in Crumpet Store's own list.
     let asked = server.requests().len();

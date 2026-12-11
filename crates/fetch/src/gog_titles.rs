@@ -220,7 +220,7 @@ pub fn pack(bytes: &[u8]) -> (Vec<u8>, String) {
     (packed, sum)
 }
 
-pub(crate) fn md5_hex(bytes: &[u8]) -> String {
+pub fn md5_hex(bytes: &[u8]) -> String {
     use md5::Digest;
     md5::Md5::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }

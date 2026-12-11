@@ -82,6 +82,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check -p crumpet-fetch --no-default-features --target aarch64-linux-android
       - run: cargo check -p crumpet-fetch --no-default-features --target aarch64-apple-ios
+      - run: cargo check -p crumpet-fetch-accounts -p crumpet-fetch-install --target aarch64-linux-android
+      - run: cargo check -p crumpet-fetch-accounts -p crumpet-fetch-install --target aarch64-apple-ios
 
   # Every dependency's licence can be combined with Fetch's, none has a known security
   # problem, and all come from crates.io. The rules are in deny.toml.

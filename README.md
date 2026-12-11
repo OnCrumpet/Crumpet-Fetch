@@ -11,22 +11,35 @@ is one; anyone can write another.
 
 | Crate | What it is |
 |---|---|
-| `crates/fetch` (`crumpet-fetch`) | the library: the device, the sources, which file fits, installing it, sign-ins |
-| `crates/cli` (`crumpet-fetch-cli`) | the `crumpet-fetch` command: the same from a terminal |
+| `crates/fetch` (`crumpet-fetch`) | **finding**: the device, the sources, which file fits it, what would be done with it, and the library every Crumpet client shares |
+| `crates/accounts` (`crumpet-fetch-accounts`) | **accounts**: signing in to other stores, keeping sign-ins in the system's keyring, what is owned, wishlists, the same library on every device |
+| `crates/install` (`crumpet-fetch-install`) | **installing**: carrying a plan out, updating and removing, Windows programs on Linux, the system's own updates, the torrent client |
+| `crates/cli` (`crumpet-fetch-cli`) | the `crumpet-fetch` command: all of it from a terminal |
 | `crates/signin` (`crumpet-fetch-signin`) | the small browser window for signing in to a store on Linux |
+
+Each builds on the ones above it and on nothing below, so a client takes what it needs:
+one that only looks things up needs finding alone.
 
 ## Using it in a client
 
-Take it from a tag of this repository:
+Take the crates from a tag of this repository:
 
 ```toml
 [dependencies]
-crumpet-fetch = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.6.0" }
+crumpet-fetch = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.7.0" }
+crumpet-fetch-accounts = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.7.0" }
+crumpet-fetch-install = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.7.0" }
 ```
 
-It is not on crates.io yet. Features: `net` (on by default; real HTTP), `torrents`
-(its own torrent client) and `keyring` (keeping sign-ins in the system's keyring).
-Without `net` it is pure Rust and builds for phones as it is.
+They are not on crates.io yet. Features: `net` on `crumpet-fetch` (on by default; real
+HTTP, without it finding is pure Rust and builds for phones as it is), `keyring` on
+accounts (keeping sign-ins in the system's keyring) and `torrents` on installing (its own
+torrent client).
+
+What a person has is kept where every Crumpet client finds it: `library.json` in
+Crumpet's settings folder (`~/.config/crumpet` on Linux), with their sign-ins in the
+system's keyring. A client keeps its own settings beside it, in a folder of its own
+(`store/settings.json`; `Files::of` names both).
 
 ## The command
 
@@ -49,8 +62,8 @@ themselves are shared in [Crumpet-Fetch-Recipes](https://github.com/OnCrumpet/Cr
 [Crumpet-Fetch-Run-Recipes](https://github.com/OnCrumpet/Crumpet-Fetch-Run-Recipes).
 
 Fetch came out of Crumpet Store (once Bilby) and keeps its history from there. Some of
-what it holds is still the Store's own, such as how the Store updates itself; that moves
-back to the Store as Fetch is split into layers (finding, installing, accounts).
+what finding holds is still the Store's own (its settings, the demo catalog, how the
+Store updates itself); that moves to the Store in time.
 
 ## Licence
 

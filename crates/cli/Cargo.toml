@@ -16,4 +16,6 @@ name = "crumpet-fetch"
 path = "src/main.rs"
 
 [dependencies]
-crumpet-fetch = { path = "../fetch", features = ["torrents", "keyring"] }
+crumpet-fetch = { path = "../fetch" }
+crumpet-fetch-accounts = { path = "../accounts", features = ["keyring"] }
+crumpet-fetch-install = { path = "../install", features = ["torrents"] }

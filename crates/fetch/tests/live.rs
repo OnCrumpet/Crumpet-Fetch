@@ -99,19 +99,6 @@ fn live_microsoft_store() {
     finds(&crumpet_fetch::source::msstore::MicrosoftStore::new(net()), "whatsapp", "whatsapp");
 }
 
-/// Cisco still publishes the OpenH264 Crumpet Store fetches for trailers, and it is still the
-/// file whose checksum Crumpet Store knows.
-#[test]
-#[ignore]
-fn live_cisco_openh264() {
-    let folder = std::env::temp_dir().join(format!("bilby-live-openh264-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&folder);
-    let kept =
-        crumpet_fetch::openh264::fetch(net().as_ref(), &folder).unwrap_or_else(|e| panic!("Cisco's OpenH264: {e}"));
-    assert!(std::fs::metadata(&kept).unwrap().len() > 100_000);
-    let _ = std::fs::remove_dir_all(&folder);
-}
-
 /// Each store still says what kind of app each is, as Crumpet Store files it.
 #[test]
 #[ignore]

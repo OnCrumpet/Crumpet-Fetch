@@ -1,0 +1,18 @@
+//! Crumpet Fetch's installing: carrying out what finding (`crumpet-fetch`) planned.
+//! Fetching a file and placing it, handing it to the system's package manager,
+//! updating and removing, Windows programs on Linux, the system's own updates, and
+//! the torrent client. Uses the person's sign-ins (`crumpet-fetch-accounts`) where
+//! a store asks for one.
+
+pub mod galaxy;
+pub mod gog_saves;
+pub mod install;
+pub mod needs;
+pub mod openh264;
+pub mod os;
+pub mod qbittorrent;
+pub mod storage;
+#[cfg(feature = "torrents")]
+pub mod torrent_client;
+pub mod umu;
+pub mod winrun;

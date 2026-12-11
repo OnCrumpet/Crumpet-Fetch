@@ -111,7 +111,7 @@ impl Favourite {
 /// Write a file only the person can read, atomically: a crash, or the power going,
 /// mid-write leaves the previous file whole, and the new one is private from the moment
 /// it exists.
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

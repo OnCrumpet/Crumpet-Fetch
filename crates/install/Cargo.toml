@@ -1,0 +1,45 @@
+[package]
+name = "crumpet-fetch-install"
+description = "Crumpet Fetch, installing: carrying out what finding planned, updating, removing, and Windows programs on Linux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Crumpet's own torrent client (the `librqbit` library, which needs an async runtime).
+# A feature of its own so that what only installs stays small. [Not built for Android yet.]
+torrents = ["dep:librqbit", "dep:tokio"]
+
+[dependencies]
+crumpet-fetch = { path = "../fetch", default-features = false }
+crumpet-fetch-accounts = { path = "../accounts" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
+flate2 = "1"
+librqbit = { version = "9.1", default-features = false, features = ["rust-tls"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "time"], optional = true }
+# GOG's installers for Linux are a zip with a script in front: the game is taken out
+# of it without the script being run. Reading only, and only the one way of packing
+# those installers use, through the `flate2` already here.
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+# GOG says what each of its downloads should add up to as an MD5, and nothing stronger.
+md-5 = "0.11"
+getrandom = "0.3"
+# Unpacking Cisco's OpenH264, which Cisco publishes as .bz2. Pure Rust, decoding only.
+bzip2-rs = "0.1"
+
+# A pipe for handing GOG's keys to Comet (see `galaxy`).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The live tests ask the real places, over the real network.
+[dev-dependencies]
+crumpet-fetch = { path = "../fetch" }

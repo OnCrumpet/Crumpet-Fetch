@@ -1,0 +1,37 @@
+[package]
+name = "crumpet-fetch-accounts"
+description = "Crumpet Fetch, accounts: signing in to other stores, keeping the sign-ins, and what follows from them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Keeping sign-ins in the system's keyring (see src/secrets.rs). A feature of its own:
+# a phone has no such keyring, and the cross-target checks build without it.
+keyring = ["dep:keyring"]
+
+[dependencies]
+crumpet-fetch = { path = "../fetch", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Drawing a sign-in code for a phone to scan. Pure Rust, no image code.
+qrcode = { version = "0.15", default-features = false }
+# GOG's own checksums, which are MD5 and nothing stronger.
+md-5 = "0.11"
+# The secret a phone's sealed answer is opened with (see `sealed`).
+getrandom = "0.3"
+# Opening what a phone sealed for the TV (see `sealed`): AES-256-GCM, which is what
+# a browser can seal with by itself.
+aes-gcm = "0.11"
+
+# The system's keyring: the Secret Service on Linux (spoken to with `zbus`, which the
+# interface already brings for screen readers), the Keychain on a Mac, the Credential
+# Manager on Windows. Its simple mode is all that is used: set, get, delete.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+keyring = { version = "4.2", optional = true }

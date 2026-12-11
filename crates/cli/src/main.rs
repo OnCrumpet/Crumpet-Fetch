@@ -2,11 +2,11 @@
 //! what the compatibility engine thinks of a release.
 
 use crumpet_fetch::catalog::UpdateStatus;
-use crumpet_fetch::install::{self, Dirs};
 use crumpet_fetch::model::{human_count, human_size, AppId, SourceKind};
 use crumpet_fetch::platform::PRESETS;
 use crumpet_fetch::state::{now_unix, Files, InstalledApp, State};
 use crumpet_fetch::{Catalog, Platform};
+use crumpet_fetch_install::install::{self, Dirs};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -115,8 +115,9 @@ fn main() -> ExitCode {
     // only: what the command line saves is the library, never a sign-in).
     // Not asked for where the token is given another way, and not waited for long.
     if !pretending && !demo && !saved.settings.keys_id.is_empty() && std::env::var_os("GITHUB_TOKEN").is_none() {
-        let vault = crumpet_fetch::secrets::open(&dirs.config, &saved.settings.keys_id);
-        crumpet_fetch::secrets::Keeper::new(vault).fill(&mut saved.settings, std::time::Duration::from_secs(3));
+        let vault = crumpet_fetch_accounts::secrets::open(&dirs.config, &saved.settings.keys_id);
+        crumpet_fetch_accounts::secrets::Keeper::new(vault)
+            .fill(&mut saved.settings, std::time::Duration::from_secs(3));
     }
     // Windows programs, set up to run here through Proton: on the real device only.
     if !pretending && !demo {
@@ -598,7 +599,7 @@ fn import(state_path: &Files, file: &str) -> Result<(), String> {
 /// What waits for the system itself, and installing it: the same code the app's
 /// device page runs.
 fn system(catalog: &Catalog, what: Option<&str>) -> Result<(), String> {
-    use crumpet_fetch::os;
+    use crumpet_fetch_install::os;
     let host = os::RealHost;
     let report = os::describe(&host, &catalog.platform);
     if report.managers.is_empty() {
@@ -656,8 +657,8 @@ fn system(catalog: &Catalog, what: Option<&str>) -> Result<(), String> {
 }
 
 /// How things stand once the tools have run.
-fn said_after(host: &dyn crumpet_fetch::os::Host, report: &crumpet_fetch::os::Report) {
-    let after = crumpet_fetch::os::check(host, report);
+fn said_after(host: &dyn crumpet_fetch_install::os::Host, report: &crumpet_fetch_install::os::Report) {
+    let after = crumpet_fetch_install::os::check(host, report);
     println!("Done. {} still waiting.", after.pending.len());
     if after.restart_needed {
         println!("Restart this device to finish.");
@@ -851,7 +852,7 @@ fn run_recipe_check(files: &[String]) -> Result<(), String> {
         match read {
             Ok(recipe) => {
                 println!("✓ {}", recipe.name);
-                for (name, value) in crumpet_fetch::winrun::told_by(&recipe) {
+                for (name, value) in crumpet_fetch_install::winrun::told_by(&recipe) {
                     println!("    sets {name}={value}");
                 }
                 if !recipe.winetricks.is_empty() {
@@ -970,7 +971,7 @@ fn scan(folders: &[String]) {
 ///   crumpet-fetch qbittorrent <address> <name> <password> search <words>...
 /// ```
 fn qbittorrent(catalog: &Catalog, args: &[String]) -> Result<(), String> {
-    use crumpet_fetch::qbittorrent::{sign_in, Connection};
+    use crumpet_fetch_install::qbittorrent::{sign_in, Connection};
     let connection = Connection { address: args[0].clone(), name: args[1].clone(), password: args[2].clone() };
     let http = catalog.http();
     let session = sign_in(http.as_ref(), &connection).map_err(|e| e.to_string())?;
@@ -1021,7 +1022,7 @@ fn fetch_torrent(link: &str, folder: &str) -> Result<(), String> {
         Some(torrent) => torrent.hash,
         None => return Err("give a magnet link: the hash in it is what progress is asked by".to_string()),
     };
-    let client = crumpet_fetch::torrent_client::Own::new(folder, &folder.join(".bilby-torrent-notes"));
+    let client = crumpet_fetch_install::torrent_client::Own::new(folder, &folder.join(".bilby-torrent-notes"));
     client.add(&hash, link).map_err(|e| e.to_string())?;
     loop {
         std::thread::sleep(std::time::Duration::from_secs(2));

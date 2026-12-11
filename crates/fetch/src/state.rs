@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 // The library's records live in `library`, apart from the settings; here too, as before.
-pub(crate) use crate::library::write_private;
+pub use crate::library::write_private;
 pub use crate::library::{now_unix, Favourite, Files, InstalledApp, Library};
 
 pub const MAX_RECENT_SEARCHES: usize = 6;

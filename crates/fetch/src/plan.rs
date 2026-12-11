@@ -312,3 +312,30 @@ pub fn safe_file_name(name: &str) -> String {
         trimmed.to_string()
     }
 }
+
+/// The only links handed to another store: its own scheme followed by a number, or its
+/// own website. Built by this store from a checked id; checked again before opening.
+pub fn store_link_ok(url: &str) -> bool {
+    let number = |rest: &str| (1..=12).contains(&rest.len()) && rest.chars().all(|c| c.is_ascii_digit());
+    // The Microsoft Store's ids are capitals and digits, not a number.
+    let product = |rest: &str| crate::model::valid_key(crate::model::SourceKind::MicrosoftStore, rest);
+    [
+        "steam://install/",
+        "steam://store/",
+        "steam://rungameid/",
+        "macappstore://apps.apple.com/app/id",
+        "https://store.steampowered.com/app/",
+        "https://apps.apple.com/app/id",
+    ]
+    .iter()
+    .any(|prefix| url.strip_prefix(prefix).is_some_and(number))
+        || ["ms-windows-store://pdp/?ProductId=", "https://apps.microsoft.com/detail/"]
+            .iter()
+            .any(|prefix| url.strip_prefix(prefix).is_some_and(product))
+        // GOG's pages go by a name in small letters.
+        || url.strip_prefix("https://www.gog.com/en/game/").is_some_and(crate::source::gog::slug_ok)
+        // Google Play's go by the app's Android name.
+        || url
+            .strip_prefix("https://play.google.com/store/apps/details?id=")
+            .is_some_and(|name| crate::model::valid_key(crate::model::SourceKind::GooglePlay, name))
+}
