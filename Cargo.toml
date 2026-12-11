@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/fetch", "crates/accounts", "crates/install", "crates/cli", "crates/signin"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.8.1"
 edition = "2021"
 # The oldest Rust that builds it: the same as Crumpet Store's, which builds it in.
 rust-version = "1.95"

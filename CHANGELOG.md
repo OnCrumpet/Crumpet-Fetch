@@ -5,7 +5,7 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Store names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
-## Unreleased
+## 0.8.1 (2026-12-11)
 
 - Two clients no longer save over each other's library. `Library::save_beside` takes in
   what the file has gained or lost since this client last read or wrote it
