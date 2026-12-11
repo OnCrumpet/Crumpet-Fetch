@@ -5,7 +5,7 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Store names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
-## Unreleased
+## 0.8.0 (2026-12-11)
 
 - Fetch holds nothing of any one client. A store's settings, checking a store's own
   update, translating reviews, room on the device and reading a trailer's stream moved
