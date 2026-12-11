@@ -7,6 +7,10 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- What has been found to be one piece of software at several sources is kept for the
+  whole run (`merge::remember`, `merge::sources_of`, `Catalog::sources_of`), filled by
+  `merge::group` and `Catalog::elsewhere`. A game is the same game at Steam and GOG
+  whichever edition each sells (`merge::game_key`).
 - Each source says what it is in a line (`SourceKind::about`), for where it is shown
   by itself.
 - A picture a server refused for the moment (403, 429, a 5xx) is no longer written

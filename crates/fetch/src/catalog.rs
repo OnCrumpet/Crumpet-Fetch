@@ -416,7 +416,8 @@ impl Catalog {
         if !stores.contains(&app.id.source) || app.name.trim().chars().count() < 2 {
             return Vec::new();
         }
-        self.sources
+        let found = self
+            .sources
             .iter()
             .filter(|source| {
                 stores.contains(&source.kind()) && source.kind() != app.id.source && self.uses(source.as_ref())
@@ -425,7 +426,32 @@ impl Catalog {
                 let hits = source.search(&app.name, 8).ok()?;
                 hits.into_iter().find(|hit| crate::merge::same_app(app, hit))
             })
-            .collect()
+            .collect::<Vec<_>>();
+        // Known to every page from now on, not only to the one that asked.
+        crate::merge::remember(std::iter::once(app).chain(&found));
+        found
+    }
+
+    /// Every source the same piece of software is known at, the one asked about
+    /// among them; empty where it is known at one only. What searches, pages and
+    /// lists have found so far (see `merge::remember`; the store's own lists of
+    /// well-known apps count there, through `merge::known_same`), kept to the
+    /// sources this device uses now: one switched off since is not offered.
+    pub fn sources_of(&self, id: &AppId) -> Vec<crate::merge::Member> {
+        let active = self.active_sources();
+        let text = id.to_string();
+        let found: Vec<crate::merge::Member> = crate::merge::sources_of(&text)
+            .into_iter()
+            .filter(|member| {
+                member.id.eq_ignore_ascii_case(&text)
+                    || AppId::parse(&member.id).is_some_and(|member| active.contains(&member.source))
+            })
+            .collect();
+        if found.len() > 1 {
+            found
+        } else {
+            Vec::new()
+        }
     }
 
     pub fn active_sources(&self) -> Vec<SourceKind> {

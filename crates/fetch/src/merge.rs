@@ -78,6 +78,121 @@ fn names(app: &AppSummary) -> Vec<String> {
     names
 }
 
+/// A game's name as both game stores would have it, squashed. One store sells "The
+/// Witcher 3: Wild Hunt", the other "The Witcher® 3: Wild Hunt - Game of the Year
+/// Edition": the same game, which a plain comparison of names keeps apart. What is
+/// taken off is only what says which printing of the game it is (an edition, the
+/// year in brackets, a trademark sign), and only from the end. What says it is
+/// another thing stays: a number ("Hades II" is not "Hades"), a subtitle after a
+/// colon (extra content is named "Game: Something").
+fn game_stem(name: &str) -> String {
+    // The longer wordings first, so that "game of the year edition" is not left
+    // as "game of the year" by the plain "edition".
+    const EDITIONS: &[&str] = &[
+        "game of the year edition", // (not shown)
+        "game of the year",         // (not shown)
+        "goty edition",             // (not shown)
+        "goty",                     // (not shown)
+        "definitive edition",       // (not shown)
+        "complete edition",         // (not shown)
+        "enhanced edition",         // (not shown)
+        "ultimate edition",         // (not shown)
+        "deluxe edition",           // (not shown)
+        "gold edition",             // (not shown)
+        "special edition",          // (not shown)
+        "anniversary edition",      // (not shown)
+        "standard edition",         // (not shown)
+        "directors cut",            // (not shown)
+        "complete",                 // (not shown)
+        "remastered",               // (not shown)
+    ];
+    let mut text: String = name.chars().filter(|c| !matches!(c, '™' | '®' | '©')).collect::<String>().to_lowercase();
+    text = text.replace(['\'', '’'], "");
+    loop {
+        let trimmed = text.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '–' | '—' | ':' | ','));
+        // A year in brackets at the end: "Game (2019)".
+        let without_year = trimmed.strip_suffix(')').and_then(|rest| {
+            let (before, year) = rest.rsplit_once('(')?;
+            (year.len() == 4 && year.chars().all(|c| c.is_ascii_digit())).then_some(before)
+        });
+        let without_edition = EDITIONS.iter().find_map(|edition| {
+            let before = trimmed.strip_suffix(edition)?;
+            // A whole word or words, not the tail of one ("Incomplete").
+            before.ends_with(|c: char| !c.is_alphanumeric()).then_some(before)
+        });
+        match without_year.or(without_edition) {
+            Some(shorter) if !squash(shorter).is_empty() => text = shorter.to_string(),
+            _ => return squash(trimmed),
+        }
+    }
+}
+
+/// Is this one of the stores that sell games (and so name them with editions)?
+fn game_store(kind: SourceKind) -> bool {
+    matches!(kind, SourceKind::Steam | SourceKind::Gog)
+}
+
+/// What two entries must share to be one game at two stores: the game's name without
+/// its printing. `None` for anything that is not a game store's.
+pub fn game_key(app: &AppSummary) -> Option<String> {
+    game_store(app.id.source).then(|| game_stem(&app.name)).filter(|stem| stem.chars().count() >= 2)
+}
+
+/// One piece of software at one of its sources, as the index below keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub id: String,
+    /// What to call this source beside the others (see [`source_label`]).
+    pub label: String,
+}
+
+/// Which entries have been found to be one piece of software, for as long as the
+/// program runs: by any member's id (lower-cased), every member, in the order they
+/// were found. A search fills it as it groups its results, a page as it asks the
+/// other game stores, a list as it folds its cards. It is kept here, and not with
+/// whichever page did the finding, so that what one page learnt is there for every
+/// other: a game opened from the home page still has its second store after the
+/// search page was drawn again. (That was the fault it was made for: the list was
+/// the search page's own, and each new search threw away what an app's page had
+/// found.)
+static SAME: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<Vec<Member>>>>> =
+    std::sync::Mutex::new(None);
+
+/// These entries are one piece of software. Whatever was known of any of them
+/// before is joined to it, so that a game found at a second store by a search and
+/// at a third by its page has all three.
+pub fn remember<'a>(members: impl IntoIterator<Item = &'a AppSummary>) {
+    let mut joined: Vec<Member> = Vec::new();
+    let mut add = |member: Member| {
+        if !joined.iter().any(|known| known.id.eq_ignore_ascii_case(&member.id)) {
+            joined.push(member);
+        }
+    };
+    let mut index = SAME.lock().unwrap();
+    let index = index.get_or_insert_with(Default::default);
+    for app in members {
+        let id = app.id.to_string();
+        add(Member { label: source_label(app), id: id.clone() });
+        for known in index.get(&id.to_lowercase()).map(|known| known.to_vec()).unwrap_or_default() {
+            add(known);
+        }
+    }
+    if joined.len() < 2 {
+        return;
+    }
+    let joined = std::sync::Arc::new(joined);
+    for member in joined.iter() {
+        index.insert(member.id.to_lowercase(), joined.clone());
+    }
+}
+
+/// Every source this piece of software is known at, itself among them; empty where
+/// it is known at one only.
+pub fn sources_of(id: &str) -> Vec<Member> {
+    let index = SAME.lock().unwrap();
+    index.as_ref().and_then(|index| index.get(&id.to_lowercase())).map(|members| members.to_vec()).unwrap_or_default()
+}
+
 /// What a torrent's title calls the app, squashed: the words before its version,
 /// a bracket, or a word about the build (`VLC.Media.Player.3.0.20.x64 [FileCR]` is
 /// "vlcmediaplayer", "Blender 4.2 Linux" is "blender").
@@ -237,6 +352,11 @@ pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
         let (torrent, other) = if a.id.source == SourceKind::Torrent { (a, b) } else { (b, a) };
         return torrent_names(&torrent.name, other);
     }
+    // Two game stores: one game, whichever printing of it each sells.
+    if game_store(a.id.source) && game_store(b.id.source) {
+        let stem = game_stem(&a.name);
+        return stem.chars().count() >= 2 && stem == game_stem(&b.name);
+    }
     let (names_a, names_b) = (names(a), names(b));
     let Some(shared) = names_a.iter().find(|n| names_b.contains(n)) else { return false };
     match (a.id.source.is_forge(), b.id.source.is_forge()) {
@@ -284,6 +404,10 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
             })
             .collect();
         crate::categories::map::file(&mut group.lead, said);
+    }
+    // What was found to be one piece of software is known to every page from now on.
+    for group in groups.iter().filter(|group| !group.others.is_empty()) {
+        remember(group.members());
     }
     // A Windows build does not lead where the same app is made for this system: GIMP
     // from Flathub, not GIMP's Windows installer through Proton. (On Windows the
@@ -416,6 +540,47 @@ mod tests {
         let mut lazy = app("github:folke/lazy.nvim", "lazy.nvim");
         lazy.popularity = Some(16_000);
         assert_eq!(group(vec![neovim, lazy]).len(), 2);
+    }
+
+    #[test]
+    fn a_game_is_one_game_at_both_stores_whichever_printing_each_sells() {
+        let same = |steam: &str, gog: &str| same_app(&app("steam:1", steam), &app("gog:2", gog));
+        assert!(same("Cyberpunk 2077", "Cyberpunk 2077"));
+        assert!(same("The Witcher® 3: Wild Hunt", "The Witcher 3: Wild Hunt - Game of the Year Edition"));
+        assert!(same("The Witcher 3: Wild Hunt", "The Witcher 3: Wild Hunt - Complete Edition"));
+        assert!(same("Baldur's Gate 3", "Baldur’s Gate 3"));
+        assert!(same("Divinity: Original Sin 2 - Definitive Edition", "Divinity: Original Sin 2"));
+        assert!(same("Mafia (2002)", "Mafia"));
+        assert!(same("Disco Elysium - The Final Cut", "Disco Elysium - The Final Cut"));
+        // Another game, however alike the names: a sequel, extra content, a word
+        // that only ends like an edition.
+        assert!(!same("Hades", "Hades II"));
+        assert!(!same("Cyberpunk 2077", "Cyberpunk 2077: Phantom Liberty"));
+        assert!(!same("The Witcher 3: Wild Hunt", "The Witcher 3: Wild Hunt - Blood and Wine"));
+        assert!(!same("Mafia", "Mafia II: Definitive Edition"));
+        assert!(!same("Incomplete", "In"));
+        assert!(!same("Complete", "Definitive Edition"));
+        // Only between the two game stores: an app elsewhere keeps its whole name.
+        assert!(!same_app(&app("flathub:org.x.Paint", "Krita Gold Edition"), &app("snap:kr", "Krita")));
+    }
+
+    #[test]
+    fn what_was_found_to_be_one_thing_is_kept_for_every_page() {
+        let (steam, gog) = (app("steam:9101", "Tall Tale"), app("gog:9102", "Tall Tale - Gold Edition"));
+        assert!(sources_of("steam:9101").is_empty());
+        // A search groups them, and they are known from then on, by either id.
+        group(vec![steam.clone(), gog.clone()]);
+        let ids = |id: &str| sources_of(id).into_iter().map(|member| member.id).collect::<Vec<_>>();
+        assert_eq!(ids("STEAM:9101"), ["steam:9101", "gog:9102"]);
+        assert_eq!(ids("gog:9102"), ["steam:9101", "gog:9102"]);
+        // A page finds a third source later: it joins the two, and nothing is lost
+        // by a search that finds only one of them since.
+        remember([&gog, &app("flathub:org.tall.Tale", "Tall Tale")]);
+        group(vec![steam]);
+        assert_eq!(ids("steam:9101"), ["gog:9102", "steam:9101", "flathub:org.tall.Tale"]);
+        // One alone is nothing to remember.
+        remember([&app("steam:9109", "Alone")]);
+        assert!(sources_of("steam:9109").is_empty());
     }
 
     #[test]
