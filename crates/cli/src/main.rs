@@ -558,15 +558,22 @@ fn library(catalog: &Catalog, state_path: &Files, check: bool) {
         println!("Nothing here yet. Apps you install with `crumpet-fetch install` are listed here.");
         return;
     }
-    let statuses = if check {
-        let apps: Vec<_> =
-            state.library.iter().filter_map(|a| Some((AppId::parse(&a.id)?, a.version.clone()))).collect();
-        catalog.check_updates(&apps)
-    } else {
-        vec![]
-    };
+    // Each answer beside the entry it is for: an entry whose id cannot be read is not
+    // asked about, and must not shift the others' answers up by one.
+    let mut statuses: Vec<Option<UpdateStatus>> = state.library.iter().map(|_| None).collect();
+    if check {
+        let (places, apps): (Vec<usize>, Vec<_>) = state
+            .library
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| Some((i, (AppId::parse(&a.id)?, a.version.clone()))))
+            .unzip();
+        for (place, status) in places.into_iter().zip(catalog.check_updates(&apps)) {
+            statuses[place] = Some(status);
+        }
+    }
     for (i, app) in state.library.iter().enumerate() {
-        let status = match statuses.get(i) {
+        let status = match statuses[i].as_ref() {
             Some(UpdateStatus::Available { version, .. }) if *version == app.skipped_version => {
                 format!("up to date (skipping {version})")
             }

@@ -1,7 +1,7 @@
 # Lists Crumpet Store carries, and whose they are
 
 Crumpet Store carries a few lists other people made, changed to fit it (cut down, tidied,
-sorted; see `crates/core/data/SOURCES.md`). Their licences ask for this credit.
+sorted; see `crates/fetch/data/SOURCES.md`). Their licences ask for this credit.
 
 - **Games whose anti-cheat keeps them off Linux** (`anticheat.json`): from
   [AreWeAntiCheatYet](https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet),

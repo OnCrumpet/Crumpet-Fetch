@@ -1,6 +1,10 @@
 //! The only place that touches the network. Sources talk to the [`Http`] trait, so tests
 //! and the demo mode can swap in canned responses.
 
+// Built without the network (as for a phone, or a client that only looks things up),
+// the pieces only the real client uses are still here, unused.
+#![cfg_attr(not(feature = "net"), allow(dead_code))]
+
 use crate::error::{Error, Result};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -286,7 +290,7 @@ impl NetHttp {
                 // has stalled: the request fails rather than waiting for ever.
                 .timeout_per_read(Some(Duration::from_secs(30)))
                 .proxy(if proxy && proxy_from_env { ureq::Proxy::try_from_env() } else { None })
-                .user_agent(concat!("bilby/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("crumpet-fetch/", env!("CARGO_PKG_VERSION")))
                 .https_only(https_only)
                 .max_redirects(if follow { 10 } else { 0 })
                 // A refusal's headers say why (GitHub's allowance), so every answer

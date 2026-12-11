@@ -85,6 +85,23 @@ jobs:
       - run: cargo check -p crumpet-fetch-accounts -p crumpet-fetch-install --target aarch64-linux-android
       - run: cargo check -p crumpet-fetch-accounts -p crumpet-fetch-install --target aarch64-apple-ios
 
+  # What clients build is not always what the workspace builds together: each crate by
+  # itself, with and without its features, so that one does not lean on another's.
+  each-crate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo check -p crumpet-fetch --no-default-features
+      - run: cargo check -p crumpet-fetch
+      - run: cargo check -p crumpet-fetch-accounts
+      - run: cargo check -p crumpet-fetch-accounts --features keyring
+      - run: cargo check -p crumpet-fetch-install
+      - run: cargo check -p crumpet-fetch-install --features torrents
+
   # Every dependency's licence can be combined with Fetch's, none has a known security
   # problem, and all come from crates.io. The rules are in deny.toml.
   dependencies:

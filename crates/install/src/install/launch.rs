@@ -144,7 +144,9 @@ pub fn pick_folder(start: &Path) -> Option<PathBuf> {
     };
     if cfg!(target_os = "macos") {
         return ask(Command::new("osascript")
+            // (not shown: AppleScript, whose prompt is in English on every Mac for now)
             .args(["-e", "POSIX path of (choose folder with prompt \"Where should downloads go?\")"]));
+        // (not shown)
     }
     if cfg!(target_os = "windows") {
         let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Where should downloads go?'; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }";

@@ -547,7 +547,7 @@ impl Vault for Keyring {
     }
 
     fn forget(&self, name: &str) -> Result<()> {
-        // Crumpet Store's copy too, where it was never moved.
+        // Bilby's copy too, where it was never moved.
         let _ = self.entry_of(BILBY_SERVICE, name)?.delete_credential();
         match self.entry(name)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),

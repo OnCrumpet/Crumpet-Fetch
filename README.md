@@ -44,10 +44,29 @@ names both files.
 
 ## The command
 
+Each [release](https://github.com/OnCrumpet/Crumpet-Fetch/releases/latest) carries
+`crumpet-fetch` for Linux, Windows and macOS, with checksums and a signed record of
+where it was built (`gh attestation verify <file> --repo OnCrumpet/Crumpet-Fetch`).
+From a checkout:
+
 ```sh
 cargo run -p crumpet-fetch-cli -- search firefox
 cargo run -p crumpet-fetch-cli -- --help
 ```
+
+## Status, and what building on it means
+
+Early: 0.x, one maintainer, and any release may change an interface
+([CHANGELOG.md](CHANGELOG.md) says what did). It is tested on Linux, Windows and
+macOS without touching the network, and against the real stores once a day.
+
+Fetch is under the GPL, version 3 only. A program that links it is a combined work, so
+it must be offered under terms the GPL allows (in practice: GPL-3.0 itself). The
+`crumpet-fetch` command is a separate program and can be run by anything.
+
+A client needs little: a `Platform` (what this device is), a `Catalog` (search, browse,
+details, filtered to it) and, to install, `crumpet_fetch_install::install`. The command
+in `crates/cli` is the smallest complete client and the one to read first.
 
 ## Working on it
 

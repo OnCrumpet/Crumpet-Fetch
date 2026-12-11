@@ -89,8 +89,8 @@ impl Same {
         };
         format!(
             "Someone using Crumpet Store says these two listings are the same app and should be shown as one:\n\n{}\n{}\n\n\
-             Sent from Crumpet Store {} with the \"These are the same app\" button on an app's page. \
-             If they are right, the two ids belong together in `crates/core/data/related.json`.\n",
+             Sent with the \"These are the same app\" button on an app's page (Crumpet Fetch {}). \
+             If they are right, the two ids belong together in Crumpet Fetch's `crates/fetch/data/related.json`.\n",
             line(&self.one),
             line(&self.other),
             env!("CARGO_PKG_VERSION")
@@ -110,7 +110,7 @@ impl Same {
             return Err(Error::Unsupported(problem.to_string()));
         }
         let body = serde_json::json!({ "title": self.title(), "body": self.body(), "labels": [LABEL] }).to_string();
-        let said = crate::moved::post(ISSUES, |to| http.post_signed(to, &format!("Bearer {}", token.trim()), &body))?;
+        let said = crate::moved::post(ISSUES, |to| http.post_signed(to, &format!("Bearer {}", token.trim()), &body))?; // (not shown)
         let answer: Answer = serde_json::from_str(&said)?;
         // Only an address at GitHub is ever shown or opened.
         if answer.number == 0 || !answer.html_url.starts_with("https://github.com/") {
@@ -144,7 +144,7 @@ impl Vote {
     pub fn body(&self) -> String {
         let word = |text: &str| text.chars().filter(|c| c.is_ascii_lowercase()).take(12).collect::<String>();
         format!(
-            "works: {}\nsystem: {}\nproton: {}\n\nSent from Crumpet Store {}.\n",
+            "works: {}\nsystem: {}\nproton: {}\n\nSent by Crumpet Fetch {}.\n",
             if self.works { "yes" } else { "no" }, // (not shown)
             word(&self.system),
             word(&self.proton),
@@ -165,7 +165,7 @@ impl Vote {
         let url = format!("{RECIPE_ISSUES}/{}/comments", self.issue);
         let body = serde_json::json!({ "body": self.body() }).to_string();
         let answer: Answer = serde_json::from_str(&crate::moved::post(&url, |to| {
-            http.post_signed(to, &format!("Bearer {}", token.trim()), &body)
+            http.post_signed(to, &format!("Bearer {}", token.trim()), &body) // (not shown)
         })?)?;
         match answer.id {
             0 => Err(Error::Parse("GitHub's answer was not in the expected form".to_string())),
@@ -249,7 +249,7 @@ mod tests {
         assert!(body["body"]
             .as_str()
             .unwrap()
-            .starts_with("works: no\nsystem: arch\nproton: geworksyes\n\nSent from Crumpet Store "));
+            .starts_with("works: no\nsystem: arch\nproton: geworksyes\n\nSent by Crumpet Fetch "));
         // With no issue to put it on, nothing is sent.
         let nowhere = GitHub(Default::default(), r#"{"id": 1}"#);
         assert!(Vote { issue: 0, ..vote.clone() }.file(&nowhere, "t").is_err() && nowhere.0.lock().unwrap().is_empty());

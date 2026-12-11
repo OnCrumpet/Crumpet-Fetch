@@ -1,7 +1,7 @@
 # Run recipes
 
 On Linux, Crumpet Store sets a Windows program up to run through Proton
-(`crates/core/src/winrun.rs` says how). Many run as they come. Some need more: a newer
+(`crates/install/src/winrun.rs` says how). Many run as they come. Some need more: a newer
 build of Proton, a library of Microsoft's put in first, one of their own switched
 off, a setting written before the program first starts. A **run recipe** is that
 knowledge written down once, so that everybody's install does it.

@@ -21,8 +21,10 @@ use serde::Deserialize;
 pub use crumpet_fetch::account::gog::{OWNED_URL, TOKEN_URL};
 pub use crumpet_fetch::account::GogAccount as Account;
 
-/// The id and secret of GOG's own launcher, which is what GOG offers other launchers
-/// to sign in with. Neither is a secret in practice: both are published.
+/// The id and secret of GOG's own launcher (Galaxy). GOG gives other launchers none of
+/// their own; open launchers (Heroic, Lutris, Minigalaxy) sign in with these, and so
+/// does this. Both are public knowledge, and GOG has let that stand, but it is use on
+/// tolerance, not by agreement. [GOG's terms have not been read for this.]
 const CLIENT_ID: &str = "46899977096215655";
 const CLIENT_SECRET: &str = "9d85c43b1482497dbbce61f6e4aa173a433796eeae2ca8c5f6129f2dc4de46d9";
 const REDIRECT: &str = "https://embed.gog.com/on_login_success?origin=client";
@@ -142,7 +144,7 @@ pub fn library(http: &dyn Http, code: &str) -> Result<(Account, String)> {
     if token.access_token.is_empty() || user.len() > 30 || !user.chars().all(|c| c.is_ascii_digit()) {
         return Err(unreadable());
     }
-    let answer = http.get_signed(OWNED_URL, &format!("Bearer {}", token.access_token))?;
+    let answer = http.get_signed(OWNED_URL, &format!("Bearer {}", token.access_token))?; // (not shown)
     let mut owned = serde_json::from_str::<Owned>(&answer).map_err(|_| unreadable())?.owned;
     owned.sort_unstable();
     owned.dedup();

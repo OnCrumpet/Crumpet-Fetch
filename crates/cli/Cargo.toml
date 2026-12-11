@@ -1,6 +1,6 @@
 [package]
 name = "crumpet-fetch-cli"
-description = "Command-line front end for Crumpet Store"
+description = "The crumpet-fetch command: Crumpet Fetch from a terminal"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

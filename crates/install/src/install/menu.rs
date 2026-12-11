@@ -359,8 +359,14 @@ pub fn register_self(dirs: &Dirs, program: &Path, icon: &[u8]) -> Result<bool> {
     // Earlier logos are not left behind.
     for old in std::fs::read_dir(&icons).into_iter().flatten().flatten().map(|file| file.path()) {
         let name = old.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        // (Bilby's too, from before it became Crumpet Store.)
-        let ours = name.starts_with(&format!("{SELF_ID}-")) || name.starts_with("bilby");
+        // (Bilby's too, from before it became Crumpet Store: its two names, no other
+        // file that happens to begin the same way.)
+        let bilbys = name == "bilby.png"
+            || name
+                .strip_prefix("bilby-")
+                .and_then(|rest| rest.strip_suffix(".png"))
+                .is_some_and(|mark| !mark.is_empty() && mark.bytes().all(|b| b.is_ascii_hexdigit()));
+        let ours = name.starts_with(&format!("{SELF_ID}-")) || bilbys;
         if ours && name.ends_with(".png") && old != icon_path && old != named {
             let _ = std::fs::remove_file(old);
         }

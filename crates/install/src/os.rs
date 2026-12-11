@@ -597,6 +597,7 @@ fn parse_dnf(text: &str) -> Vec<Pending> {
     for line in text.lines() {
         // What follows this heading is a list of replacements, not of updates.
         if line.starts_with("Obsoleting") {
+            // (not shown)
             break;
         }
         let fields: Vec<&str> = line.split_whitespace().collect();
@@ -892,7 +893,7 @@ fn pending_for(host: &dyn Host, manager: Manager) -> Result<Vec<Pending>> {
             match out.code {
                 0 => Ok(parse_rpm_ostree(&out.stdout)),
                 77 => Ok(Vec::new()),
-                _ if out.stdout.contains("No updates") || out.stdout.contains("No upgrade") => Ok(Vec::new()),
+                _ if out.stdout.contains("No updates") || out.stdout.contains("No upgrade") => Ok(Vec::new()), // (not shown)
                 _ => Err(failed("rpm-ostree", &out)),
             }
         }
@@ -1194,6 +1195,7 @@ impl Progress {
             // system's image): that share of the one it is on.
             return self.share_of(self.before + self.now, percent);
         } else if line.starts_with("Setting up ") {
+            // (not shown)
             // apt, one line for each package put in place.
             self.now += 1;
         } else if ["Updating ", "Installing "].iter().any(|start| line.starts_with(start)) && line.contains('/') {

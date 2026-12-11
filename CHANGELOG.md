@@ -1,0 +1,35 @@
+# Changelog
+
+What changed in each release of Crumpet Fetch, for people who build on it or use the
+`crumpet-fetch` command. The newest is first. While Fetch is at 0.x, any release may
+change its interfaces. Crumpet Store names the tag it is built on in its own
+`Cargo.toml`; the two keep version numbers of their own.
+
+## Unreleased
+
+- Fetch holds nothing of any one client. A store's settings, checking a store's own
+  update, translating reviews, room on the device and reading a trailer's stream moved
+  to Crumpet Store; the TV hand-off moved to `crumpet-fetch-accounts`.
+- The library every client shares (`library::Library`, `library.json`) reads and writes
+  its own file and holds the sign-ins all clients share (`account::SignIns`), so the
+  `crumpet-fetch` command uses a sign-in made in Crumpet Store.
+- A run recipe can no longer set a setting that names a command, a library, a folder or
+  a file (`PROTON_REMOTE_DEBUG_CMD`, `SDL_DYNAMIC_API`, anything ending `_CMD`, `_PATH`,
+  `_DIR`, `_FILE` and the like).
+- Requests say they come from `crumpet-fetch/<version>`, not `bilby/<version>`.
+- Bilby's folders are moved to Crumpet's one at a time, so one Crumpet folder being
+  there already no longer strands the others.
+- `crumpet-fetch updates` shows each answer beside the right app when one entry's id
+  cannot be read.
+
+## 0.7.0 (2026-12-11)
+
+- Three crates: `crumpet-fetch` (finding), `crumpet-fetch-accounts` and
+  `crumpet-fetch-install`, each using only those before it.
+- The shared library has a file of its own (`library.json`), apart from each client's
+  settings (`<client>/settings.json`).
+- Longboard is Crumpet Browser: found under either name, fetched from its new home.
+
+## 0.6.0 (2026-12-10)
+
+- Crumpet Fetch stands on its own, out of Crumpet Store (once Bilby), with its history.

@@ -34,19 +34,16 @@ pub struct Dirs {
 
 impl Dirs {
     /// Bilby became Crumpet Store, and its folders (settings and library, cache,
-    /// downloads) are now the shared `crumpet` ones every Crumpet app uses. Where
-    /// Crumpet Store's are here and Crumpet's are not yet, they are moved across once, and
-    /// the settings file's mentions of the old places follow them. `true` when moved.
+    /// downloads) are now the shared `crumpet` ones every Crumpet app uses. Each of
+    /// Bilby's that is here while Crumpet's is not yet is moved across, and what the
+    /// settings and library say of the old places follows. Each folder by itself: one
+    /// Crumpet folder being there already (another Crumpet program made it, or this
+    /// one made its cache) does not strand the others. `true` when anything moved.
     /// Only for folders named the usual way: one a test or a phone gives is its own.
+    /// To be called before anything is made in these folders.
     pub fn move_from_bilby(&self) -> bool {
         let named = |dir: &Path| dir.file_name().is_some_and(|name| name == "crumpet");
-        if !named(&self.config) || self.config.exists() {
-            return false;
-        }
         let old = |dir: &Path| dir.with_file_name("bilby");
-        if !old(&self.config).is_dir() {
-            return false;
-        }
         let pairs: Vec<(PathBuf, PathBuf)> = [&self.config, &self.cache, &self.downloads]
             .into_iter()
             .filter(|dir| named(dir))
@@ -60,8 +57,9 @@ impl Dirs {
         }
         // What the library and settings say of the old places: a downloaded file, a
         // torrent's folder. (As written in the file: on Windows, each \ doubled.)
-        let state = self.config.join("state.json");
-        if let Ok(text) = std::fs::read_to_string(&state) {
+        let files = ["state.json", "library.json"].map(|name| self.config.join(name));
+        for state in files.iter().filter(|_| !moved.is_empty()) {
+            let Ok(text) = std::fs::read_to_string(state) else { continue };
             let in_json = |path: &Path| {
                 let quoted = serde_json::to_string(&path.display().to_string()).unwrap_or_default();
                 quoted.trim_matches('"').to_string()
@@ -73,7 +71,7 @@ impl Dirs {
                     text = text.replace(&format!("{from}{end}"), &format!("{to}{end}"));
                 }
             }
-            let _ = std::fs::write(&state, text);
+            let _ = std::fs::write(state, text);
         }
         !moved.is_empty()
     }

@@ -3,8 +3,11 @@
 //! Steam tells a signed-in browser which games the account owns. The store never
 //! signs in itself: a browser window on Steam's own page does (a small one the store
 //! opens, or Crumpet Browser on a TV), and hands back one line: the account's number and
-//! the ids of what it owns. That line is all that is kept. No password, cookie or
-//! token reaches the store, so there is nothing here that could act as the account.
+//! the ids of what it owns. That line is all the store keeps. No password, cookie or
+//! token reaches the store itself. The sign-in window (`crumpet-fetch-signin`) is a
+//! browser, though, and like one it keeps the site's own cookies in its folder, so the
+//! person stays signed in there; whoever starts the window chooses that folder and
+//! clears it on signing out.
 
 use crumpet_fetch::error::{Error, Result};
 use serde::Deserialize;

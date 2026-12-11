@@ -10,7 +10,9 @@ use crate::index::{Index, Section};
 use crate::model::{AppDetails, AppId, AppSummary, HiddenAsset, InstallOption, Release, ResolvedRelease, SourceKind};
 use crate::plan;
 use crate::platform::Platform;
-use crate::source::system::{Backend, SystemRepos};
+#[cfg(feature = "net")]
+use crate::source::system::Backend;
+use crate::source::system::SystemRepos;
 use crate::source::{aur::Aur, github::GitHub, Source};
 use std::sync::Arc;
 

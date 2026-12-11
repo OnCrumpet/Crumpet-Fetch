@@ -150,7 +150,7 @@ fn get_returns_the_body_and_identifies_itself() {
     let http = client(&server, None);
     assert_eq!(http.get(&server.url("/api/thing")).unwrap(), "{\"ok\":true}");
     let (_, headers) = &server.requests()[0];
-    assert!(headers["user-agent"].starts_with("bilby/"));
+    assert!(headers["user-agent"].starts_with("crumpet-fetch/"));
     assert_eq!(headers["accept"], "application/vnd.github+json");
     assert!(headers.contains_key("x-github-api-version"));
     assert!(!headers.contains_key("authorization"), "no token, no Authorization header");

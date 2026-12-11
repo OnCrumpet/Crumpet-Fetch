@@ -8,7 +8,7 @@
 //! (`winetricks` names them), which overrides and settings, and where the program
 //! ends up. Like the recipes for fetching an app from its maker's website
 //! (`recipe`), they are shared in a repository of their own and checked there, and a
-//! person's own in `~/.config/bilby/run-recipes/` come first.
+//! person's own in `~/.config/crumpet/run-recipes/` come first.
 //!
 //! A run recipe says what, never how: it cannot name a command to run. What it may
 //! set is listed here and checked, each kind against what it may hold, because a
@@ -131,6 +131,23 @@ const SETTINGS: [&str; 9] = ["PROTON_", "DXVK_", "VKD3D_", "WINE_", "STAGING_", 
 /// And the ones that are the store's own to set, whatever their names begin with.
 const KEPT: [&str; 6] = ["WINEPREFIX", "WINEDLLOVERRIDES", "WINESERVER", "WINELOADER", "WINEDLLPATH", "PROTONPATH"]; // (not shown)
 
+/// Settings under those beginnings that say what to run or where to find it, not how
+/// a program behaves: a command Proton starts beside the game, a library SDL loads in
+/// place of its own, a folder or file to read or write. A recipe says what, never
+/// how, so none of these is a recipe's to set. By how the name ends, so that one
+/// added to Proton or the graphics layers tomorrow is refused too.
+const NEVER: [&str; 2] = ["PROTON_REMOTE_DEBUG_CMD", "SDL_DYNAMIC_API"]; // (not shown)
+const NEVER_ENDING: [&str; 9] =
+    ["_CMD", "_COMMAND", "_PATH", "_DIR", "_FILE", "_LIBRARY", "_DRIVER", "_EXE", "_WRAPPER"]; // (not shown)
+
+/// Whether a recipe may give the setting `name` a value.
+fn may_set(name: &str) -> bool {
+    SETTINGS.iter().any(|start| name.starts_with(start))
+        && !KEPT.contains(&name)
+        && !NEVER.contains(&name)
+        && !NEVER_ENDING.iter().any(|end| name.ends_with(end))
+}
+
 fn valid_id(id: &str) -> bool {
     (1..=60).contains(&id.len())
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -225,7 +242,7 @@ impl RunRecipe {
         }
         for (name, value) in &self.environment {
             let shaped = name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-            let allowed = SETTINGS.iter().any(|start| name.starts_with(start)) && !KEPT.contains(&name.as_str());
+            let allowed = may_set(name);
             if !shaped || !allowed || name.len() > 60 {
                 return Some(format!(
                     "\"{name}\" is not a setting of Proton, Wine or the graphics layers that a recipe may set"
@@ -672,7 +689,7 @@ pub fn from_lutris(answer: &str, which: usize) -> std::result::Result<(RunRecipe
     for (name, value) in
         script.get("system").and_then(|s| s.get("env")).and_then(|e| e.as_object()).into_iter().flatten()
     {
-        let allowed = SETTINGS.iter().any(|start| name.starts_with(start)) && !KEPT.contains(&name.as_str());
+        let allowed = may_set(name);
         match (allowed, value.as_str()) {
             (true, Some(value)) => drop(recipe.environment.insert(name.clone(), value.to_string())),
             _ => left_out.push(format!("a setting a run recipe may not set: {name}")),
@@ -779,6 +796,23 @@ mod tests {
             r.addresses.clear();
         })
         .contains("which installer"));
+        // A setting that names something to run, load or write is not one of how a
+        // program behaves, whatever its name begins with.
+        for name in [
+            "PROTON_REMOTE_DEBUG_CMD",
+            "SDL_DYNAMIC_API",
+            "PROTON_LOG_DIR",
+            "DXVK_CONFIG_FILE",
+            "MESA_SHADER_CACHE_DIR",
+            "WINEDLLPATH",
+            "LD_PRELOAD",
+        ] {
+            let said = wrong(&|r| drop(r.environment.insert(name.into(), "x".into())));
+            assert!(said.contains("may set"), "{name}: {said}");
+        }
+        for name in ["PROTON_ENABLE_NVAPI", "DXVK_ASYNC", "WINE_LARGE_ADDRESS_AWARE", "__GL_SHADER_DISK_CACHE"] {
+            assert!(may_set(name), "{name}");
+        }
         assert!(wrong(&|r| r.installers = vec!["*".into()]).contains("file name"));
         assert!(wrong(&|r| r.addresses = vec!["https://".into()]).contains("address"));
         assert!(wrong(&|r| r.format = 9).contains("form 9"));
