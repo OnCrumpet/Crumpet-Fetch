@@ -233,6 +233,18 @@ impl State {
             favourite.id = crate::model::ITSELF.to_string();
             favourite.name = "Crumpet Store".to_string();
         }
+        // Longboard became Crumpet Browser, the same way.
+        let (was, is) = ("github:AndrewGBest/Longboard", format!("github:{}", crate::source::web::BROWSER));
+        for app in self.library.iter_mut().filter(|app| app.id.eq_ignore_ascii_case(was)) {
+            app.id = is.clone();
+            if app.name == "Longboard" {
+                app.name = "Crumpet Browser".to_string();
+            }
+        }
+        for favourite in self.favourites.iter_mut().filter(|one| one.id.eq_ignore_ascii_case(was)) {
+            favourite.id = is.clone();
+            favourite.name = "Crumpet Browser".to_string();
+        }
     }
 
     /// Load the client's settings and the shared library, with what went wrong where something did.
@@ -708,6 +720,19 @@ mod tests {
         assert!(state.remove("GOG:7").is_some());
         let left: Vec<&str> = state.library.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(left, ["gog:10", "gog:8"]);
+    }
+
+    #[test]
+    fn longboard_in_the_library_goes_by_crumpet_browsers_name() {
+        let files = temp("browser");
+        std::fs::create_dir_all(files.library.parent().unwrap()).unwrap();
+        let was = r#"{"library":[{"id":"github:andrewgbest/longboard","name":"Longboard","version":"v0.3.46"}],
+            "favourites":[{"id":"github:AndrewGBest/Longboard","name":"Longboard"}]}"#;
+        std::fs::write(&files.library, was).unwrap();
+        let state = State::load(&files);
+        assert_eq!(state.library[0].id, "github:OnCrumpet/Crumpet-Browser");
+        assert_eq!((state.library[0].name.as_str(), state.library[0].version.as_str()), ("Crumpet Browser", "v0.3.46"));
+        assert_eq!(state.favourites[0].id, "github:OnCrumpet/Crumpet-Browser");
     }
 
     #[test]

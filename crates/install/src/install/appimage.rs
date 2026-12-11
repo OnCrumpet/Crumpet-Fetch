@@ -21,7 +21,7 @@ pub fn unpacked_folder(program: &Path) -> Option<PathBuf> {
 /// that folder starts the app with no FUSE involved, no package to install and no
 /// password. The cost is disk: the app takes its full size rather than its packed one.
 /// The AppImage itself is removed once the folder is in place. [Run for real with
-/// Longboard's AppImage on Debian 13.]
+/// Crumpet Browser's AppImage on Debian 13.]
 pub fn unpack_appimage(appimage: &Path) -> Result<PathBuf> {
     use std::process::{Command, Stdio};
     let cannot = |why: &str| Error::Unsupported(format!("The app could not be unpacked: {why}"));

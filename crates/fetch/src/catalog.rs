@@ -1136,7 +1136,7 @@ impl Catalog {
         if let Some(r) = &release {
             summary.version = Some(r.version.clone());
             summary.install_label = r.options.first().map(|o| o.label());
-            // Made for a TV (an Android TV build, a site in Longboard): a remote works it.
+            // Made for a TV (an Android TV build, a site in Crumpet Browser): a remote works it.
             if r.options.first().is_some_and(|o| o.info.tv) {
                 summary.controls.remote = true;
             }

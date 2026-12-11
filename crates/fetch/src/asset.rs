@@ -32,7 +32,7 @@ pub enum Format {
     AurBuild,
     /// A package in a repository the system's package manager is configured for.
     RepoPackage,
-    /// A website opened like an app (in Longboard, on a Linux TV). Not a file at all.
+    /// A website opened like an app (in Crumpet Browser, on a Linux TV). Not a file at all.
     WebApp,
     /// A snap from the Snap Store, installed by snapd.
     SnapStore,

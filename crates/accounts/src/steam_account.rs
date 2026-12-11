@@ -2,7 +2,7 @@
 //!
 //! Steam tells a signed-in browser which games the account owns. The store never
 //! signs in itself: a browser window on Steam's own page does (a small one the store
-//! opens, or Longboard on a TV), and hands back one line: the account's number and
+//! opens, or Crumpet Browser on a TV), and hands back one line: the account's number and
 //! the ids of what it owns. That line is all that is kept. No password, cookie or
 //! token reaches the store, so there is nothing here that could act as the account.
 
@@ -17,7 +17,7 @@ pub use crumpet_fetch::account::SteamAccount as Account;
 /// Steam's sign-in page. Signed in already, Steam sends the browser on to its store.
 pub const SIGN_IN_PAGE: &str = "https://store.steampowered.com/login/?redir=&redir_ssl=1";
 
-/// What Longboard is asked for, by name. Longboard decides what the name means; the
+/// What Crumpet Browser is asked for, by name. Crumpet Browser decides what the name means; the
 /// store cannot ask it for anything else.
 pub const HAND_BACK: &str = "steam-library";
 
@@ -63,10 +63,10 @@ pub fn parse(line: &str) -> Option<Account> {
     Some(Account { steamid: line.steamid, owned, played, wishlist })
 }
 
-/// What to pass Longboard so it shows Steam's sign-in page and, with the person's
-/// say-so, writes the answer to `to`. A Longboard too old to know how simply opens
+/// What to pass Crumpet Browser so it shows Steam's sign-in page and, with the person's
+/// say-so, writes the answer to `to`. A Crumpet Browser too old to know how simply opens
 /// the page.
-pub fn longboard_args(to: &Path) -> Vec<String> {
+pub fn browser_args(to: &Path) -> Vec<String> {
     vec![
         format!("--hand-back={HAND_BACK}"),
         format!("--hand-back-to={}", to.display()),
@@ -74,7 +74,7 @@ pub fn longboard_args(to: &Path) -> Vec<String> {
     ]
 }
 
-/// Wait for Longboard to write its answer. `going` is asked now and then whether to
+/// Wait for Crumpet Browser to write its answer. `going` is asked now and then whether to
 /// keep waiting.
 pub fn await_hand_back(file: &Path, limit: Duration, going: &dyn Fn() -> bool) -> Result<Option<Account>> {
     let started = Instant::now();
@@ -88,7 +88,7 @@ pub fn await_hand_back(file: &Path, limit: Duration, going: &dyn Fn() -> bool) -
             }
             // Something else was written there: not an answer, and not worth waiting on.
             if !text.trim().is_empty() {
-                return Err(Error::Parse("Longboard's answer could not be read.".into()));
+                return Err(Error::Parse("Crumpet Browser's answer could not be read.".into()));
             }
         }
         if !going() {
@@ -96,7 +96,7 @@ pub fn await_hand_back(file: &Path, limit: Duration, going: &dyn Fn() -> bool) -
         }
         if started.elapsed() >= limit {
             return Err(Error::Unsupported(
-                "Longboard did not answer. Sharing your Steam library needs a newer Longboard; update it and try again.".into(),
+                "Crumpet Browser did not answer. Sharing your Steam library needs a newer Crumpet Browser; update it and try again.".into(),
             ));
         }
         std::thread::sleep(Duration::from_millis(400));
@@ -153,12 +153,12 @@ mod tests {
     }
 
     #[test]
-    fn longboard_is_asked_by_name_and_waited_for() {
+    fn the_browser_is_asked_by_name_and_waited_for() {
         let dir = std::env::temp_dir().join(format!("bilby-steam-account-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("answer.json");
         let _ = std::fs::remove_file(&file);
-        let args = longboard_args(&file);
+        let args = browser_args(&file);
         assert_eq!(args[0], "--hand-back=steam-library");
         assert!(args[1].ends_with("answer.json") && args[2].starts_with("--url=https://store.steampowered.com/login/"));
 
@@ -166,7 +166,7 @@ mod tests {
         assert_eq!(await_hand_back(&file, Duration::from_secs(5), &|| false).unwrap(), None);
         // Nothing written in time: says what is probably wrong.
         let late = await_hand_back(&file, Duration::ZERO, &|| true).unwrap_err().to_string();
-        assert!(late.contains("newer Longboard"), "{late}");
+        assert!(late.contains("newer Crumpet Browser"), "{late}");
         std::fs::write(&file, r#"{"declined":true}"#).unwrap();
         assert_eq!(await_hand_back(&file, Duration::from_secs(5), &|| true).unwrap(), None);
         std::fs::write(&file, r#"{"steamid":"76561198000000001","owned":[440]}"#).unwrap();

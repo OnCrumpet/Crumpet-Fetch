@@ -1,4 +1,6 @@
-//! Core of Crumpet Store: everything that is not UI.
+//! Crumpet Fetch, finding: everything about software on this device that needs no
+//! interface and installs nothing. Accounts (`crumpet-fetch-accounts`) and installing
+//! (`crumpet-fetch-install`) build on it.
 //!
 //! * [`platform`] – what machine are we running on?
 //! * [`asset`]    – what is a release file (`foo-x86_64.AppImage`) built for?
@@ -8,12 +10,11 @@
 //! * [`catalog`]  – glue: browse / search / details, filtered to this machine
 //! * [`categories`] – the kinds of app there are: video, music, games, office, ...
 //! * [`icons`]    – app pictures, fetched from the source and cached
-//! * [`install`]  – what installing a given file means on this machine
+//! * [`plan`]     – what installing a given file would mean on this machine
 //! * [`reviewing`] – writing a review, and the places that take one
 //! * [`region`]   – which country's prices to ask a store for
-//! * [`os`]       – the operating system: what it is, and its own updates
-//! * [`state`]    – settings, library and history, stored locally
-//! * [`winrun`]   – Windows programs on Linux, set up to run through Proton
+//! * [`library`]  – what the person has and has marked, shared by every client
+//! * [`state`]    – a store's settings beside that library, stored locally
 //! * [`version`]  – is this release newer than the installed one?
 //! * [`demo`]     – fictional offline catalog for demos and tests
 

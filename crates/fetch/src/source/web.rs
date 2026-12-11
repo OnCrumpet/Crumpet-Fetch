@@ -1,8 +1,8 @@
 //! Websites as apps.
 //!
 //! A website can be offered like any other app: "installing" one puts an entry among
-//! the device's apps that opens the site. On a Linux TV it opens in Longboard
-//! (<https://github.com/AndrewGBest/Longboard>), a browser driven by a remote; anywhere
+//! the device's apps that opens the site. On a Linux TV it opens in Crumpet Browser
+//! (<https://github.com/OnCrumpet/Crumpet-Browser>), a browser driven by a remote; anywhere
 //! else, in the browser the person already uses.
 //!
 //! Three lists are bundled, and nothing is fetched to consult them:
@@ -22,8 +22,8 @@ use crate::error::{Error, Result};
 use crate::model::{valid_key, AppId, AppSummary, Asset, Release, SourceKind};
 use crate::platform::{FormFactor, Os, Platform};
 
-/// Where Longboard is published; the store installs it like any other app.
-pub const LONGBOARD: &str = "AndrewGBest/Longboard";
+/// Where Crumpet Browser is published; the store installs it like any other app.
+pub const BROWSER: &str = "OnCrumpet/Crumpet-Browser";
 
 /// A well-known site, from the list kept in `data/web.json`.
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -84,7 +84,7 @@ pub fn address(host: &str) -> String {
     format!("https://{host}{}", start.unwrap_or("/"))
 }
 
-/// The source. `tv`: the device is a TV, where sites open in Longboard.
+/// The source. `tv`: the device is a TV, where sites open in Crumpet Browser.
 pub struct Websites {
     pub tv: bool,
     os: Os,
@@ -195,7 +195,7 @@ impl Source for Websites {
         SourceKind::Web
     }
 
-    /// Wherever there is a browser to open them in: Longboard on a Linux TV, the
+    /// Wherever there is a browser to open them in: Crumpet Browser on a Linux TV, the
     /// person's own browser on a computer or a phone.
     fn available_on(&self, platform: &Platform) -> bool {
         matches!(platform.os, Os::Linux | Os::Windows | Os::MacOs | Os::Android)
@@ -242,7 +242,7 @@ impl Source for Websites {
             return Err(Error::NotFound(format!("\"{key}\" is not a website's address")));
         }
         let mut site = summary_of(key);
-        // On a TV it opens in Longboard, which is made to be driven from the sofa.
+        // On a TV it opens in Crumpet Browser, which is made to be driven from the sofa.
         if self.tv {
             site.controls = crate::model::Controls { remote: true, gamepad: true };
         }
@@ -257,10 +257,10 @@ impl Source for Websites {
             published: String::new(),
             prerelease: false,
             downloads: None,
-            // Longboard is only spoken of where it is what opens the site.
+            // Crumpet Browser is only spoken of where it is what opens the site.
             notes: if self.tv {
                 format!(
-                    "This is a website, not a program. Adding it puts {} among this TV's apps; it opens in Longboard, a browser for TVs. Nothing is downloaded, and the site can be removed again from your library.",
+                    "This is a website, not a program. Adding it puts {} among this TV's apps; it opens in Crumpet Browser, a browser for TVs. Nothing is downloaded, and the site can be removed again from your library.",
                     site.name
                 )
             } else {
@@ -281,7 +281,7 @@ impl Source for Websites {
                     os: TargetOs::Known(self.os),
                     arch: TargetArch::Any,
                     libc: None,
-                    // On a TV it opens in Longboard; elsewhere in the usual browser.
+                    // On a TV it opens in Crumpet Browser; elsewhere in the usual browser.
                     tv: self.tv,
                     debug: false,
                 }),
@@ -328,7 +328,7 @@ mod tests {
             let platform = Platform::preset(preset).unwrap();
             let sites = Websites::new(&platform);
             assert!(sites.available_on(&platform), "{preset}");
-            assert!(!sites.tv, "{preset}: its own browser, not Longboard");
+            assert!(!sites.tv, "{preset}: its own browser, not Crumpet Browser");
         }
         assert!(Websites::new(&tv()).tv);
     }
@@ -352,16 +352,16 @@ mod tests {
         assert_eq!((asset.name.as_str(), asset.url.as_str()), ("Lichess", "https://lichess.org/"));
         let info = asset.info.clone().unwrap();
         assert!(crate::compat::evaluate(&info, &tv()).usable());
-        assert!(info.tv, "on a TV it opens in Longboard");
-        // Longboard is spoken of there, where it is what opens the site and what makes
+        assert!(info.tv, "on a TV it opens in Crumpet Browser");
+        // Crumpet Browser is spoken of there, where it is what opens the site and what makes
         // the site work from the sofa. A computer hears of neither.
-        assert!(release.notes.contains("Longboard, a browser for TVs"));
+        assert!(release.notes.contains("Crumpet Browser, a browser for TVs"));
         let on_tv = ON_TV.summary("lichess.org").unwrap().controls;
         assert!(on_tv.remote && on_tv.gamepad);
         // On a computer it is offered too, to open in the browser already there.
         let debian = Platform::preset("linux-x64-debian").unwrap();
         let said = Websites::new(&debian).releases("lichess.org").unwrap().remove(0).notes;
-        assert!(said.contains("opens in your browser") && !said.contains("Longboard"), "{said}");
+        assert!(said.contains("opens in your browser") && !said.contains("Crumpet Browser"), "{said}");
         assert_eq!(Websites::new(&debian).summary("lichess.org").unwrap().controls, Default::default());
         let there = Websites::new(&debian).releases("lichess.org").unwrap()[0].assets[0].info.clone().unwrap();
         assert!(!there.tv && crate::compat::evaluate(&there, &debian).usable());

@@ -1,6 +1,6 @@
 {
   "apps": [
-    {"id": "github:AndrewGBest/Longboard", "name": "Longboard", "author": "AndrewGBest", "summary": "A web browser for the TV, driven with a remote. Websites added from this store open in it.", "category": "Utilities", "os": ["linux"], "tv": true},
+    {"id": "github:OnCrumpet/Crumpet-Browser", "name": "Crumpet Browser", "author": "Crumpet", "summary": "A web browser for the TV, driven with a remote. Websites added from this store open in it.", "category": "Utilities", "os": ["linux"], "tv": true},
     {"id": "flathub:com.valvesoftware.Steam", "name": "Steam", "author": "Valve", "summary": "Your games, with Big Picture mode made for a TV and a controller.", "category": "Games", "os": ["linux"], "tv": true},
     {"id": "winget:Valve.Steam", "name": "Steam", "author": "Valve", "summary": "Your games, with Big Picture mode made for a TV and a controller.", "category": "Games", "os": ["windows"], "tv": true},
     {"id": "brew:steam", "name": "Steam", "author": "Valve", "summary": "Your games, with Big Picture mode made for a TV and a controller.", "category": "Games", "os": ["macos"], "tv": true},

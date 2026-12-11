@@ -38,30 +38,30 @@ pub fn code_of(line: &str) -> Option<String> {
     ((8..=400).contains(&code.len()) && code.chars().all(plain)).then(|| code.to_string())
 }
 
-/// What Longboard is asked for, by name, to sign the person in to GOG on a TV: it
+/// What Crumpet Browser is asked for, by name, to sign the person in to GOG on a TV: it
 /// shows GOG's own sign-in page, which a remote can drive there, and with the
-/// person's say-so hands back the one-time code that page ends with. Longboard
+/// person's say-so hands back the one-time code that page ends with. Crumpet Browser
 /// decides what the name means; the store cannot ask it for anything else.
 pub const HAND_BACK: &str = "gog-sign-in"; // (not shown)
 
-/// What to pass Longboard for that, the answer to be written to `to`.
-pub fn longboard_args(to: &std::path::Path) -> Vec<String> {
+/// What to pass Crumpet Browser for that, the answer to be written to `to`.
+pub fn browser_args(to: &std::path::Path) -> Vec<String> {
     vec![format!("--hand-back={HAND_BACK}"), format!("--hand-back-to={}", to.display())]
 }
 
-/// How asking Longboard for a sign-in ended.
+/// How asking Crumpet Browser for a sign-in ended.
 #[derive(Debug, PartialEq)]
 pub enum HandedBack {
     /// The one-time code GOG's sign-in page ended with.
     Code(String),
-    /// The person said no, closed Longboard, or stopped waiting.
+    /// The person said no, closed Crumpet Browser, or stopped waiting.
     Declined,
-    /// This Longboard never said it had taken the request up: it is one from before
+    /// This Crumpet Browser never said it had taken the request up: it is one from before
     /// it knew how, and is showing a page the store will hear nothing from.
     NotUnderstood,
 }
 
-/// Wait for Longboard's answer in `file`. A Longboard that knows what was asked for
+/// Wait for Crumpet Browser's answer in `file`. A Crumpet Browser that knows what was asked for
 /// says so at once, with an empty file `<file>.asked`: one that has not within
 /// `understood_within` is too old to answer at all, and the store is told so rather
 /// than left waiting. `going` is asked now and then whether to keep waiting.
@@ -83,7 +83,7 @@ pub fn await_hand_back(
                 return Ok(HandedBack::Code(code));
             }
             if !text.trim().is_empty() {
-                return Err(Error::Parse("Longboard's answer could not be read.".into()));
+                return Err(Error::Parse("Crumpet Browser's answer could not be read.".into()));
             }
         }
         if !going() {
@@ -94,7 +94,7 @@ pub fn await_hand_back(
             return Ok(HandedBack::NotUnderstood);
         }
         if started.elapsed() >= limit {
-            return Err(Error::Unsupported("Longboard did not answer. Try signing in to GOG again.".into()));
+            return Err(Error::Unsupported("Crumpet Browser did not answer. Try signing in to GOG again.".into()));
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
@@ -615,7 +615,7 @@ mod tests {
     }
 
     #[test]
-    fn longboards_answer_is_a_code_a_no_or_silence_from_one_too_old() {
+    fn the_browsers_answer_is_a_code_a_no_or_silence_from_one_too_old() {
         use std::time::Duration;
         let dir = std::env::temp_dir().join(format!("bilby-gog-hand-back-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -623,10 +623,10 @@ mod tests {
         let file = dir.join("gog.json");
         let (soon, long) = (Duration::from_millis(40), Duration::from_secs(5));
         assert_eq!(
-            longboard_args(&file),
+            browser_args(&file),
             ["--hand-back=gog-sign-in".to_string(), format!("--hand-back-to={}", file.display())]
         );
-        // Never a word, not even that it was asked: a Longboard from before it knew how.
+        // Never a word, not even that it was asked: a Crumpet Browser from before it knew how.
         assert_eq!(await_hand_back(&file, soon, long, &|| true).unwrap(), HandedBack::NotUnderstood);
         // It said it was asked, and the person is taking their time: waited for, until
         // whoever asked stops waiting.

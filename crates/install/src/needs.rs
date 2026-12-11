@@ -7,7 +7,7 @@
 //! store can tell beforehand, say so, and install the missing piece from the
 //! distribution's own repository.
 //!
-//! [verified 2026-11-21: Longboard's AppImage, built with electron-builder, contains
+//! [verified 2026-11-21: Crumpet Browser's AppImage, built with electron-builder, contains
 //! the text `libfuse.so.2` in its first megabyte; run on a system without that
 //! library it prints "AppImages require FUSE to run" and closes.]
 

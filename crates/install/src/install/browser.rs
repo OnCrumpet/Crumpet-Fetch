@@ -1,4 +1,4 @@
-//! The browsers a web app can open in: Longboard on a TV, and on a computer one that
+//! The browsers a web app can open in: Crumpet Browser on a TV, and on a computer one that
 //! can give a site a window of its own.
 
 use super::flatpak::flatpak_app_installed;
@@ -7,18 +7,20 @@ use crumpet_fetch::model::{AppId, SourceKind};
 use crumpet_fetch::platform::Platform;
 use std::path::{Path, PathBuf};
 
-/// The name Longboard's Flatpak goes by.
-pub const LONGBOARD_FLATPAK: &str = "io.github.andrewgbest.Longboard";
+/// The name Crumpet Browser's Flatpak goes by.
+pub const BROWSER_FLATPAK: &str = "io.github.oncrumpet.browser";
+/// The name it went by as Longboard: a copy from then is still found and used.
+const LONGBOARD_FLATPAK: &str = "io.github.andrewgbest.Longboard";
 
-/// How Longboard is started on this device: the program, and what goes before
+/// How Crumpet Browser is started on this device: the program, and what goes before
 /// anything it is told (nothing for a file of its own; "run" and its name for Flatpak).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Longboard {
+pub struct TvBrowser {
     pub program: PathBuf,
     pub before: Vec<String>,
 }
 
-impl Longboard {
+impl TvBrowser {
     /// The whole argument list for starting it with `args`.
     pub fn args(&self, args: &[String]) -> Vec<String> {
         self.before.iter().chain(args).cloned().collect()
@@ -177,10 +179,10 @@ pub fn app_browser_to_install(platform: &Platform, sources: &[SourceKind]) -> Op
     })
 }
 
-/// Longboard, when it is on this device, however it got there: the AppImage the store
+/// Crumpet Browser, when it is on this device, however it got there: the AppImage the store
 /// placed (or the folder it was unpacked into), its Flatpak, or one on the PATH.
-pub fn find_longboard(dirs: &Dirs) -> Option<Longboard> {
-    let own = |program: PathBuf| Longboard { program, before: Vec::new() };
+pub fn find_tv_browser(dirs: &Dirs) -> Option<TvBrowser> {
+    let own = |program: PathBuf| TvBrowser { program, before: Vec::new() };
     let placed = std::fs::read_dir(&dirs.applications)
         .ok()
         .into_iter()
@@ -189,7 +191,8 @@ pub fn find_longboard(dirs: &Dirs) -> Option<Longboard> {
         .filter_map(|e| {
             let path = e.path();
             let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-            if !name.starts_with("longboard") {
+            // (Named Longboard before it was Crumpet Browser.)
+            if !name.starts_with("crumpet-browser") && !name.starts_with("longboard") {
                 return None;
             }
             if name.ends_with(".appimage") && path.is_file() {
@@ -203,12 +206,14 @@ pub fn find_longboard(dirs: &Dirs) -> Option<Longboard> {
     if let Some(program) = placed {
         return Some(own(program));
     }
-    if flatpak_app_installed(dirs, LONGBOARD_FLATPAK) {
-        return Some(Longboard {
-            program: dirs.flatpak.clone(),
-            before: vec!["run".to_string(), LONGBOARD_FLATPAK.to_string()],
-        });
+    for id in [BROWSER_FLATPAK, LONGBOARD_FLATPAK] {
+        if flatpak_app_installed(dirs, id) {
+            return Some(TvBrowser { program: dirs.flatpak.clone(), before: vec!["run".to_string(), id.to_string()] });
+        }
     }
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|dir| dir.join("longboard")).find(|p| p.is_file()).map(own)
+    ["crumpet-browser", "longboard"]
+        .iter()
+        .find_map(|name| std::env::split_paths(&path).map(|dir| dir.join(name)).find(|p| p.is_file()))
+        .map(own)
 }

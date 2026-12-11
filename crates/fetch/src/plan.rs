@@ -26,7 +26,7 @@ pub enum Action {
     /// The store builds a package from the AUR and installs it, step by step, with
     /// nothing to answer on the way but the system's password (see `aur`).
     BuildFromAur,
-    /// Put a website in the app list, to open in Longboard.
+    /// Put a website in the app list, to open in Crumpet Browser.
     WebApp,
     /// Have Flatpak install the app from Flathub.
     Flatpak,
@@ -145,7 +145,7 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 steps: vec![
                     format!("Put {} among this device's apps", asset.name),
                     if info.tv {
-                        "It opens in Longboard, a browser made for remotes".to_string()
+                        "It opens in Crumpet Browser, a browser made for remotes".to_string()
                     } else {
                         "It opens in the browser you already use".to_string()
                     },
