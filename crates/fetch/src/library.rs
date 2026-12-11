@@ -314,6 +314,28 @@ pub fn read<T: serde::de::DeserializeOwned>(path: &Path) -> std::result::Result<
     }
 }
 
+/// One client's turn at the library file: a lock on `library.json.lock` beside it,
+/// held from before the file is read until after it is written, and let go when
+/// this is dropped.
+struct Turn(#[allow(dead_code)] Option<std::fs::File>);
+
+impl Turn {
+    /// Wait for the turn. Another client holds it for as long as reading and
+    /// writing one small file takes.
+    fn wait(library: &Path) -> Turn {
+        let mut name = library.file_name().unwrap_or_default().to_os_string();
+        name.push(".lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(library.with_file_name(name))
+            .ok()
+            .filter(|file| file.lock().is_ok());
+        Turn(file)
+    }
+}
+
 impl Library {
     /// Read the shared library from `path`, with what went wrong where something did
     /// (see [`Opened`]): a file that cannot be read must not be saved over.
@@ -344,6 +366,131 @@ impl Library {
     /// Write atomically, private to the person from the moment the file exists.
     pub fn save(&self, path: &Path) -> Result<()> {
         write_private(path, serde_json::to_string_pretty(self)?.as_bytes())
+    }
+
+    /// Save, keeping what another Crumpet client wrote to the file meanwhile. `was`
+    /// is the library as this client last read or wrote it: whatever the file now
+    /// has that differs from it is the other client's doing, and is taken in (see
+    /// [`Library::joined`]) before anything is written. Afterwards this library and
+    /// `was` are both what the file holds. Says whether something was taken in, for
+    /// a client that shows the library to show it again.
+    ///
+    /// The two clients take turns through a lock on a file beside the library, so
+    /// that neither reads while the other is between its reading and its writing.
+    /// Where the lock cannot be had (a folder that keeps no locks), the save goes
+    /// ahead without it, as it always did.
+    pub fn save_beside(&mut self, path: &Path, was: &mut Library) -> Result<bool> {
+        let _turn = Turn::wait(path);
+        let took_in = self.take_in(path, was);
+        self.save(path)?;
+        *was = self.clone();
+        Ok(took_in)
+    }
+
+    /// Without saving: what another client wrote to the file since `was`, taken in.
+    /// Says whether there was anything. A file that is gone or cannot be read
+    /// changes nothing: it is not another client's word that the library is empty.
+    pub fn take_in(&mut self, path: &Path, was: &mut Library) -> bool {
+        let Some(mut theirs) = std::fs::read(path).ok().and_then(|text| serde_json::from_slice::<Library>(&text).ok())
+        else {
+            return false;
+        };
+        theirs.settle();
+        if theirs == *was {
+            return false;
+        }
+        *self = Library::joined(was, self, &theirs);
+        *was = theirs;
+        true
+    }
+
+    /// Two clients started from `was`; one now has `mine`, the other wrote `theirs`.
+    /// What each changed is kept: an app either installed is there, one either
+    /// removed is gone, and so for favourites, torrents and the rest. Where both
+    /// changed the same thing, `mine` stands (it is the later word), except that an
+    /// app changed by one and removed by the other stays, since the change says it
+    /// is on the device, and that time played is never less than either says.
+    pub fn joined(was: &Library, mine: &Library, theirs: &Library) -> Library {
+        fn one<T: Clone + PartialEq>(was: &T, mine: &T, theirs: &T) -> T {
+            if mine == was {
+                theirs.clone()
+            } else {
+                mine.clone()
+            }
+        }
+        fn list<T: Clone + PartialEq>(
+            was: &[T],
+            mine: &[T],
+            theirs: &[T],
+            key: impl Fn(&T) -> String,
+            both: impl Fn(&mut T, &T),
+        ) -> Vec<T> {
+            // Only one of the two touched this list: it is that one's, order and all.
+            if mine == was {
+                return theirs.to_vec();
+            }
+            if theirs == was {
+                return mine.to_vec();
+            }
+            let find = |among: &[T], wanted: &str| among.iter().find(|one| key(one) == wanted).cloned();
+            // Theirs that neither had come first, as a new entry does in either
+            // client; then mine, in my order.
+            let mut joined: Vec<T> = Vec::new();
+            for their in theirs {
+                let name = key(their);
+                if find(mine, &name).is_some() {
+                    continue;
+                }
+                match find(was, &name) {
+                    // I removed it. They changed it meanwhile: it stays.
+                    Some(before) if before == *their => {}
+                    _ => joined.push(their.clone()),
+                }
+            }
+            for my in mine {
+                let name = key(my);
+                match (find(was, &name), find(theirs, &name)) {
+                    (Some(before), Some(their)) if *my == before => joined.push(their),
+                    (Some(before), Some(their)) if their != before => {
+                        let mut kept = my.clone();
+                        both(&mut kept, &their);
+                        joined.push(kept);
+                    }
+                    // They removed it, and I had not touched it.
+                    (Some(before), None) if *my == before => {}
+                    (None, Some(their)) if *my != their => {
+                        let mut kept = my.clone();
+                        both(&mut kept, &their);
+                        joined.push(kept);
+                    }
+                    _ => joined.push(my.clone()),
+                }
+            }
+            joined
+        }
+        let mut joined = Library {
+            accepted: list(&was.accepted, &mine.accepted, &theirs.accepted, |a| format!("{a:?}"), |_, _| {}),
+            sign_ins: one(&was.sign_ins, &mine.sign_ins, &theirs.sign_ins),
+            steam: one(&was.steam, &mine.steam, &theirs.steam),
+            gog: one(&was.gog, &mine.gog, &theirs.gog),
+            library: list(
+                &was.library,
+                &mine.library,
+                &theirs.library,
+                |app| app.id.to_ascii_lowercase(),
+                |kept, their| {
+                    kept.played = kept.played.max(their.played);
+                    kept.last_played = kept.last_played.max(their.last_played);
+                },
+            ),
+            favourites: list(&was.favourites, &mine.favourites, &theirs.favourites, |f| f.id.clone(), |_, _| {}),
+            synced: list(&was.synced, &mine.synced, &theirs.synced, |id| id.clone(), |_, _| {}),
+            torrents: list(&was.torrents, &mine.torrents, &theirs.torrents, |t| t.hash.clone(), |_, _| {}),
+        };
+        // What was put into an app either removed went with it (see `remove`).
+        let there: Vec<String> = joined.library.iter().map(|app| app.id.to_ascii_lowercase()).collect();
+        joined.library.retain(|app| app.inside.is_empty() || there.contains(&app.inside.to_ascii_lowercase()));
+        joined
     }
 
     /// Bilby became Crumpet Store: the store's own entry in the library (and as a
@@ -553,6 +700,54 @@ mod tests {
         // Nobody signed in: the file does not say so.
         Library::default().save(&path).unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("sign_ins"));
+    }
+
+    #[test]
+    fn two_clients_saving_keep_what_each_changed() {
+        let path = folder("beside").join("library.json");
+        let mut start = Library::default();
+        for id in ["github:a/kept", "github:a/theirs-removed", "github:a/mine-removed", "github:a/both"] {
+            start.record_install(app(id, "v1"));
+        }
+        start.save(&path).unwrap();
+        // Two clients open it.
+        let (mut mine, mut theirs) = (Library::open(&path).0, Library::open(&path).0);
+        let (mut my_was, mut their_was) = (mine.clone(), theirs.clone());
+        // The other one installs, removes, updates and plays, and saves.
+        theirs.record_install(app("github:t/new", "v1"));
+        theirs.remove("github:a/theirs-removed");
+        theirs.record_install(app("github:a/both", "v2"));
+        theirs.note_played("github:a/both", 90, 5);
+        theirs.note_played("github:a/mine-removed", 60, 5);
+        assert!(!theirs.save_beside(&path, &mut their_was).unwrap());
+        // This one did other things meanwhile, and saves after.
+        mine.record_install(app("github:m/new", "v1"));
+        mine.remove("github:a/mine-removed");
+        mine.hold("github:a/both", true);
+        let favourite = serde_json::json!({"id": "github:m/fav", "name": "fav"});
+        mine.toggle_favourite(serde_json::from_value(favourite).unwrap());
+        assert!(mine.save_beside(&path, &mut my_was).unwrap());
+        let ids: Vec<&str> = mine.library.iter().map(|app| app.id.as_str()).collect();
+        // Theirs and mine are both there; what they removed is gone; what I removed
+        // and they played meanwhile stays, since it was in use.
+        assert_eq!(ids, ["github:t/new", "github:a/mine-removed", "github:m/new", "github:a/both", "github:a/kept"]);
+        // Changed by both: mine stands, with the time they played.
+        let both = mine.installed("github:a/both").unwrap();
+        assert_eq!((both.version.as_str(), both.held, both.played), ("v1", true, 90));
+        assert!(mine.is_favourite("github:m/fav"));
+        // The file, this library and what it remembers of the file are one.
+        assert_eq!((Library::open(&path).0, &my_was), (mine.clone(), &mine));
+        // Nothing new in the file: nothing is taken in, and nothing I do is undone.
+        mine.remove("github:a/kept");
+        assert!(!mine.save_beside(&path, &mut my_was).unwrap());
+        assert!(Library::open(&path).0.installed("github:a/kept").is_none());
+        // The other client, saving last with nothing of its own to say, takes mine in.
+        assert!(theirs.save_beside(&path, &mut their_was).unwrap());
+        assert_eq!(theirs, mine);
+        // A file that is gone or damaged is nobody saying the library is empty.
+        std::fs::write(&path, "[not a library").unwrap();
+        assert!(!mine.take_in(&path, &mut my_was));
+        assert!(mine.installed("github:m/new").is_some());
     }
 
     #[test]

@@ -416,7 +416,7 @@ fn record(
     if finish::keeper(&option.plan.action) != Keeper::Library {
         return Ok(());
     }
-    let mut state = state_to_change(state_path).map_err(|e| format!("installed, but {e}"))?;
+    let (mut state, mut was) = state_to_change(state_path).map_err(|e| format!("installed, but {e}"))?;
     let id = details.summary.id.to_string();
     let before = state.installed(&id).cloned();
     let mut finished = finish::finish(finish::Done {
@@ -449,7 +449,10 @@ fn record(
     // Extra content for a GOG game went into that game: it leaves the library with it.
     finished.entry.inside = install::gog::put_into(&option.asset.url, outcome).unwrap_or_default();
     state.record_install(finished.entry);
-    state.save(&state_path.library).map_err(|e| format!("installed, but the library could not be saved: {e}"))
+    state
+        .save_beside(&state_path.library, &mut was)
+        .map(|_| ())
+        .map_err(|e| format!("installed, but the library could not be saved: {e}"))
 }
 
 /// Install the updates the library's apps have: every one, or those named. As in the
@@ -521,7 +524,7 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String])
 /// Flatpak. What the system's package manager installed is its to remove: that it is
 /// still there is said.
 fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
-    let mut state = state_to_change(state_path)?;
+    let (mut state, mut was) = state_to_change(state_path)?;
     let entry = state.remove(id).ok_or_else(|| format!("{id} is not in the library; see `crumpet-fetch library`"))?;
     if let (true, Some(path)) = (entry.store_managed, entry.path.as_deref()) {
         if install::remove_placed(dirs, Path::new(path)) {
@@ -539,7 +542,7 @@ fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
             _ => eprintln!("Flatpak could not uninstall {app_id}: run `flatpak uninstall {app_id}`."),
         }
     }
-    state.save(&state_path.library).map_err(|e| format!("the library could not be saved: {e}"))?;
+    state.save_beside(&state_path.library, &mut was).map_err(|e| format!("the library could not be saved: {e}"))?;
     println!("{} is no longer in the library.", entry.name);
     let systems = AppId::parse(&entry.id).is_some_and(|id| {
         use crumpet_fetch::model::SourceKind::*;
@@ -599,22 +602,24 @@ fn export(state_path: &Files, to: Option<&String>) -> Result<(), String> {
 }
 
 /// The state, to be changed and saved again: not where the file is there and could
-/// not be read, since saving would replace the library and settings in it.
-fn state_to_change(state_path: &Files) -> Result<Library, String> {
+/// not be read, since saving would replace the library and settings in it. Twice:
+/// the second is kept as it was read, so that what Crumpet Store (or another
+/// `crumpet-fetch`) writes while this one works is still there after the save.
+fn state_to_change(state_path: &Files) -> Result<(Library, Library), String> {
     match Library::open(&state_path.library) {
         (_, Opened::Unreadable(why)) => {
             Err(format!("the library could not be saved: {} could not be read ({why})", state_path.library.display()))
         }
-        (state, _) => Ok(state),
+        (state, _) => Ok((state.clone(), state)),
     }
 }
 
 /// Merge an exported file into this device's library and favourites.
 fn import(state_path: &Files, file: &str) -> Result<(), String> {
-    let mut state = state_to_change(state_path)?;
+    let (mut state, mut was) = state_to_change(state_path)?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("couldn't read {file}: {e}"))?;
     let (apps, favourites) = state.restore(&text).map_err(|e| e.to_string())?;
-    state.save(&state_path.library).map_err(|e| e.to_string())?;
+    state.save_beside(&state_path.library, &mut was).map_err(|e| e.to_string())?;
     println!(
         "Added {apps} to the library and {favourites} to favourites. Run `crumpet-fetch updates` to see what is newer."
     );
