@@ -14,6 +14,11 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
   (`restart_failed`, through `os::check_at`) and what a cut-off update left to put right
   (`repair`, `os::repair`, `crumpet-fetch system repair`). Known failures are told in
   words. `os::Output` carries what a tool said went wrong.
+- A package manager asked to stop is let finish (`install::changes_the_system`), and
+  what a running program prints is read from files, not pipes. Downloads are written
+  through to the disk before they take their name; the store's own new copy is kept
+  with its length and SHA-256 (`InstalledApp::file_is_whole`). On Arch one package is
+  not installed while pacman's lists are ahead of the system (`os::lists_ahead`).
 - Firmware no longer asks for a restart at every check: the device's update state is
   read, not the flag that says what kind of device it is.
 - `crumpet-fetch` updating Crumpet Store keeps the store's one menu entry, and websites

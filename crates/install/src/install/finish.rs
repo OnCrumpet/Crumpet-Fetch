@@ -100,6 +100,8 @@ pub fn finish(done: Done) -> Finished {
     match (&done.kept_at, done.outcome.file.as_ref()) {
         // A newer copy of the store itself: its own menu entry, not a second one.
         (_, Some(file)) if done.is_bilby && done.outcome.store_managed => {
+            // What the file is, kept: the older copy looks before it hands over.
+            entry.remember_file(file);
             steps.push(Step::BecomeStore(file.clone()));
             steps.extend(old(file).map(Step::RemoveOld));
             message = Some(format!(

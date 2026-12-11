@@ -854,8 +854,11 @@ impl Http for NetHttp {
             return Err(Error::Network(format!("{}: the download stopped. Try again.", host_of(url))));
         }
         file.flush()?;
+        // On the disk before it takes its name (see `library::on_disk`).
+        let _ = file.sync_all();
         drop(file);
         std::fs::rename(&partial, dest)?;
+        crate::library::on_disk(dest);
         let _ = std::fs::remove_file(&note_file);
         Ok(hex(&hasher.finalize()))
     }
@@ -909,8 +912,10 @@ impl Http for NetHttp {
             }
         }
         file.flush()?;
+        let _ = file.sync_all();
         drop(file);
         std::fs::rename(&partial, dest)?;
+        crate::library::on_disk(dest);
         Ok(hex(&hasher.finalize()))
     }
 }

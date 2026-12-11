@@ -659,6 +659,43 @@ mod planning_and_installing {
         assert!(!path.exists());
     }
 
+    /// Cancel stops a download or an installer; it does not stop a package manager
+    /// half way through changing the system, which is let finish, and then what it
+    /// did is what is said.
+    #[test]
+    #[cfg(unix)]
+    fn a_package_manager_asked_to_stop_is_let_finish() {
+        use std::os::unix::fs::PermissionsExt;
+        let dirs = temp_dirs("letfinish");
+        std::fs::create_dir_all(&dirs.cache).unwrap();
+        let stand_in = |name: &str| {
+            let path = dirs.cache.join(name);
+            std::fs::write(&path, "#!/bin/sh\nsleep 0.4\necho done > \"$1\"\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        // Asked to stop at once, each of them.
+        let (pacman, other) = (stand_in("pacman"), stand_in("unpacker"));
+        let (did, did_not) = (dirs.cache.join("pacman-did"), dirs.cache.join("unpacker-did"));
+        let ran = run_program(&pacman, &[&did.display().to_string()], "pacman", &mut |_, _| false);
+        assert!(ran.is_ok(), "installed, so not called cancelled: {ran:?}");
+        assert!(did.is_file(), "it went on to its end");
+        let ran = run_program(&other, &[&did_not.display().to_string()], "The unpacker", &mut |_, _| false);
+        assert!(matches!(ran, Err(Error::Cancelled)), "{ran:?}");
+        assert!(!did_not.exists(), "anything else is stopped as before");
+        // Whichever way it is started.
+        use crate::install::changes_the_system as delicate;
+        assert!(delicate(Path::new("pkexec"), &["pacman", "-S", "--needed", "x"]));
+        assert!(delicate(
+            Path::new("/usr/bin/pkexec"),
+            &["sh", "-c", "DEBIAN_FRONTEND=noninteractive apt-get -y install x"]
+        ));
+        assert!(delicate(Path::new("C:\\Windows\\winget.exe"), &["install", "x"]) || cfg!(unix));
+        assert!(delicate(Path::new("winget.exe"), &["install", "x"]));
+        assert!(!delicate(Path::new("flatpak"), &["install", "--user", "flathub", "org.example.App"]));
+        assert!(!delicate(Path::new("sh"), &["-c", "tar xf game.tar"]));
+    }
+
     #[test]
     #[cfg(unix)]
     fn what_a_failed_command_printed_is_kept_for_whoever_asks() {

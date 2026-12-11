@@ -182,6 +182,14 @@ fn execute_step(
             None => return Err(Error::Unsupported("There is nothing to run.".to_string())),
         };
         let what = rest.first().copied().unwrap_or("it");
+        // On Arch, one package brought in while the rest wait is how a system is
+        // broken (see `os::lists_ahead`): the system is updated first.
+        // (Asked where the password prompt is the system's own: a stand-in for it
+        // is a test's, which has no Arch to ask.)
+        let real = program.file_name().is_some_and(|name| name == "pkexec");
+        if real && what == "pacman" && rest.get(1) == Some(&"-S") && crate::os::lists_ahead(&crate::os::RealHost) {
+            return Err(Error::Unsupported(crate::os::UPDATE_FIRST.to_string()));
+        }
         run_program(&program, &rest, if command.starts_with("sudo ") { what } else { "The installer" }, progress)?;
         return Ok(Outcome { message: "Installed.".to_string(), file: None, store_managed: false, flatpak_app: None });
     }
@@ -371,6 +379,8 @@ fn execute_step(
                 std::fs::copy(&dest, &target)?;
                 std::fs::remove_file(&dest)?;
             }
+            // There for good before anything is said to be installed.
+            crumpet_fetch::library::on_disk(&target);
             Ok(Outcome {
                 message: format!("{verified}Installed to {}", target.display()),
                 file: Some(target),

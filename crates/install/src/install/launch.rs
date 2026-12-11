@@ -193,8 +193,29 @@ pub(super) fn run_watched(
 ) -> Result<()> {
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicU64, Ordering};
+    // What it prints goes to two files that are read as they grow, not down pipes
+    // to this program: were this program to die, a pipe would end the other at its
+    // next line, and for a package manager that is the middle of changing the system.
+    static RUNS: AtomicU64 = AtomicU64::new(0);
+    let run = RUNS.fetch_add(1, Ordering::SeqCst);
+    let said_in = |kind: &str| std::env::temp_dir().join(format!("crumpet-run-{}-{run}.{kind}", std::process::id())); // (not shown)
+    let (out_path, err_path) = (said_in("out"), said_in("err")); // (not shown)
+    let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let tidy = |paths: [&std::path::PathBuf; 2]| paths.iter().for_each(|path| drop(std::fs::remove_file(path)));
+    let delicate = changes_the_system(program, args);
     let mut command = Command::new(program);
-    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(std::fs::File::create(&out_path)?)
+        .stderr(std::fs::File::create(&err_path)?);
+    // And one that changes the system leads a group of its own: what is sent to
+    // this program's group (Ctrl-C in a terminal) is not sent to it.
+    #[cfg(unix)]
+    if delicate {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     journal::note(format!("Running {} {}", program.display(), args.join(" "))); // (not shown)
                                                                                 // Thousandths done, plus one; nothing while it has not said.
     let done = std::sync::Arc::new(AtomicU64::new(0));
@@ -204,14 +225,17 @@ pub(super) fn run_watched(
         // Without this a console window flashes up behind the store.
         command.creation_flags(0x0800_0000);
     }
-    let mut child = command
-        .spawn()
-        .map_err(|e| Error::Unsupported(format!("{name} could not be started ({e}). Is it installed?")))?;
+    let mut child = command.spawn().map_err(|e| {
+        tidy([&out_path, &err_path]);
+        Error::Unsupported(format!("{name} could not be started ({e}). Is it installed?"))
+    })?;
+    let following =
+        |path: &std::path::PathBuf| std::fs::File::open(path).ok().map(|file| Following { file, ended: ended.clone() });
     // Both of the things it writes to are read as it goes: a program that is not
     // listened to stops when it has said enough to fill the pipe.
     let printed = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let mut readers = Vec::new();
-    if let Some(mut out) = child.stdout.take() {
+    if let Some(mut out) = following(&out_path) {
         let (done, printed) = (done.clone(), printed.clone());
         // It redraws one line over and over: what ends a line is either kind of return.
         readers.push(std::thread::spawn(move || {
@@ -241,7 +265,7 @@ pub(super) fn run_watched(
         }));
     }
     let errors = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-    if let Some(mut err) = child.stderr.take() {
+    if let Some(mut err) = following(&err_path) {
         let errors = errors.clone();
         readers.push(std::thread::spawn(move || {
             let mut buffer = [0u8; 4096];
@@ -255,6 +279,7 @@ pub(super) fn run_watched(
     }
     // Once it has ended: everything it said, for whoever asks to see it.
     let mut finished = |how: String| -> String {
+        ended.store(true, std::sync::atomic::Ordering::SeqCst);
         for reader in readers.drain(..) {
             let _ = reader.join();
         }
@@ -262,8 +287,12 @@ pub(super) fn run_watched(
         journal::note_said("It printed", &printed.lock().unwrap()); // (not shown)
         journal::note_said("It reported", &said); // (not shown)
         journal::note(how);
+        tidy([&out_path, &err_path]);
         said
     };
+    // Asked to stop while it was changing the system: it is let finish, and what
+    // it did is what is reported.
+    let mut asked_to_stop = false;
     loop {
         match child.try_wait()? {
             Some(status) if status.success() => {
@@ -289,7 +318,17 @@ pub(super) fn run_watched(
                     0 => keep_going(0, None),
                     so_far => keep_going(so_far - 1, Some(1000)),
                 };
-                if !going {
+                // A package manager is not stopped half way: packages half put in
+                // place can leave a system that does not start. It carries on to
+                // its end, and how it ended is told, never "cancelled" for
+                // something that was installed.
+                if !going && delicate {
+                    if !asked_to_stop {
+                        asked_to_stop = true;
+                        journal::note("Asked to stop; it changes the system, so it is let finish");
+                        // (not shown)
+                    }
+                } else if !going {
                     let _ = child.kill();
                     let _ = child.wait();
                     finished("It was stopped before it had finished".to_string()); // (not shown)
@@ -299,6 +338,44 @@ pub(super) fn run_watched(
             }
         }
     }
+}
+
+/// What a running program has written to a file so far, read as a pipe would be:
+/// waits for more while the program runs, and ends once it has ended and all of it
+/// has been read.
+struct Following {
+    file: std::fs::File,
+    ended: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl std::io::Read for Following {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            // Asked before reading: once it has ended, this reading is the last.
+            let ended = self.ended.load(std::sync::atomic::Ordering::SeqCst);
+            let count = self.file.read(buffer)?;
+            if count > 0 || ended {
+                return Ok(count);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+    }
+}
+
+/// Is this a program that changes the system's own packages (through the password
+/// prompt or as it is)? Stopping one half way can leave the system broken, so such
+/// a program is never stopped once started (see `run_watched`).
+pub fn changes_the_system(program: &Path, args: &[&str]) -> bool {
+    const MANAGERS: [&str; 12] =
+        ["pacman", "apt-get", "apt", "dpkg", "dnf", "dnf5", "yum", "zypper", "rpm-ostree", "rpm", "snap", "winget"];
+    let named = |text: &str| {
+        let name = Path::new(text).file_stem().and_then(|stem| stem.to_str()).unwrap_or(text).to_ascii_lowercase();
+        MANAGERS.contains(&name.as_str())
+    };
+    let program = program.to_string_lossy();
+    // Behind the password prompt, or `sudo`, or `env VAR=…`: whatever is run in the end.
+    // (`sh -c "apt-get …"` among them: the words of each are looked through.)
+    named(&program) || args.iter().take(6).any(|arg| arg.split_whitespace().take(8).any(named))
 }
 
 /// [`run_program`], also returning what the program printed. It is written to `log`

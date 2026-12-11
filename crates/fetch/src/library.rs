@@ -74,6 +74,13 @@ pub struct InstalledApp {
     /// the home page as anything for adults is (see `parental`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub adult: bool,
+    /// How long its file was when it was put in place, and its SHA-256: kept for
+    /// the store's own newer copy, which an older copy hands over to and must
+    /// first know to be whole (see [`InstalledApp::file_is_whole`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sha256: String,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -164,6 +171,8 @@ impl InstalledApp {
         // list for another device says what is installed, not what was done.
         self.played = 0;
         self.last_played = 0;
+        self.bytes = 0;
+        self.sha256.clear();
     }
 
     pub fn new(summary: &AppSummary, version: &str, label: &str, file: &str, now: u64) -> InstalledApp {
@@ -188,7 +197,62 @@ impl InstalledApp {
             played: 0,
             last_played: 0,
             adult: summary.adult,
+            bytes: 0,
+            sha256: String::new(),
         }
+    }
+
+    /// Keep how long the file at `path` is and what it sums to, as it is now.
+    pub fn remember_file(&mut self, path: &Path) {
+        if let Some((bytes, sha256)) = measured(path) {
+            (self.bytes, self.sha256) = (bytes, sha256);
+        }
+    }
+
+    /// Is the file still what was put in place? The power going just after a
+    /// download can leave a file of the right name that is cut short or empty,
+    /// though the library, written through to the disk, already names it. Where
+    /// nothing was kept of it (an entry from before this was), it is taken as whole.
+    pub fn file_is_whole(&self) -> bool {
+        if self.sha256.is_empty() {
+            return true;
+        }
+        let Some(path) = self.path.as_deref().map(Path::new) else { return true };
+        // (Its length first: that costs nothing, and a file cut short fails it.)
+        std::fs::metadata(path).is_ok_and(|file| file.len() == self.bytes)
+            && measured(path).is_some_and(|(_, sha256)| sha256 == self.sha256)
+    }
+}
+
+/// A file's length and SHA-256.
+fn measured(path: &Path) -> Option<(u64, String)> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let (mut hasher, mut buffer, mut bytes) = (Sha256::new(), vec![0u8; 1 << 16], 0u64);
+    loop {
+        match file.read(&mut buffer).ok()? {
+            0 => break,
+            count => {
+                hasher.update(&buffer[..count]);
+                bytes += count as u64;
+            }
+        }
+    }
+    Some((bytes, crate::http::hex(&hasher.finalize())))
+}
+
+/// Have a file that was just written, and its place in its folder, on the disk
+/// itself and not only in memory waiting to be written. Without this the power going
+/// a moment after a download "finished" can leave a file of the right name and no
+/// content, which everything written before it (the library, kept this way already)
+/// then points at. As far as the system allows asking; a failure is not one of the
+/// download's.
+pub fn on_disk(path: &Path) {
+    let _ = std::fs::File::open(path).and_then(|file| file.sync_all());
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::File::open(parent).and_then(|folder| folder.sync_all());
     }
 }
 
@@ -700,6 +764,32 @@ mod tests {
         // Nobody signed in: the file does not say so.
         Library::default().save(&path).unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("sign_ins"));
+    }
+
+    #[test]
+    fn a_file_cut_short_since_it_was_put_in_place_is_known() {
+        let file = folder("whole").join("store.AppImage");
+        std::fs::write(&file, b"all of the new store").unwrap();
+        on_disk(&file);
+        let mut entry = app("github:OnCrumpet/Crumpet-Store", "v9");
+        // Nothing kept of it (an entry from before): taken as it is.
+        entry.path = Some(file.display().to_string());
+        assert!(entry.file_is_whole());
+        entry.remember_file(&file);
+        assert_eq!((entry.bytes, entry.sha256.len()), (20, 64));
+        assert!(entry.file_is_whole());
+        // The same length with other content, shorter, empty, gone.
+        std::fs::write(&file, b"all of the old store").unwrap();
+        assert!(!entry.file_is_whole());
+        std::fs::write(&file, b"all of").unwrap();
+        assert!(!entry.file_is_whole());
+        std::fs::write(&file, b"").unwrap();
+        assert!(!entry.file_is_whole());
+        std::fs::remove_file(&file).unwrap();
+        assert!(!entry.file_is_whole());
+        // A backup for another device says nothing of this one's file.
+        entry.forget_this_device();
+        assert_eq!((entry.bytes, entry.sha256.as_str()), (0, ""));
     }
 
     #[test]

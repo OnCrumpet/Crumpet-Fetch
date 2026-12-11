@@ -769,6 +769,25 @@ fn known_failure(tool: &str, said: &str) -> Option<String> {
     None
 }
 
+/// Are pacman's package lists newer than what is installed? Arch's packages are
+/// built against each other as they stand that day. With the lists refreshed and
+/// the system not yet updated (a `pacman -Sy`, or an update that fetched the lists
+/// and then failed), installing one package brings in a version built for
+/// libraries this system does not have yet, and it, or what it replaces a library
+/// of, stops working: Arch calls it a partial upgrade and says never to. Asked of
+/// pacman's own lists, not of `checkupdates`, whose lists are a copy kept apart.
+/// [The answer was read on Arch with nothing ahead; an install was not refused for
+/// real.]
+pub fn lists_ahead(host: &dyn Host) -> bool {
+    host.run_briefly("pacman", &["-Qu"], 30).is_ok_and(|out| {
+        out.stdout.lines().any(|line| line.contains(" -> ") && !line.contains("[ignored]"))
+        // (not shown)
+    })
+}
+
+/// What is said instead of installing, then.
+pub const UPDATE_FIRST: &str = "This system has updates its package lists already know of. Update the system first, then install this: one package brought in ahead of the rest can stop others from working.";
+
 // ---- before an update ---------------------------------------------------------------
 
 /// Whether the device is running on its battery, and how full that is.
@@ -2441,6 +2460,18 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         assert_eq!(check(&stale, &report).repair, Some(Repair::PacmanLock));
         assert_eq!(check(&busy, &report).repair, None);
         assert_eq!(check(&arch(), &report).repair, None);
+    }
+
+    #[test]
+    fn one_package_is_not_installed_ahead_of_an_arch_system_s_waiting_updates() {
+        let arch = |listed: &str, code: i32| FakeHost::default().program("pacman").command("pacman -Qu", code, listed);
+        assert!(lists_ahead(&arch("linux 6.11.5.arch1-1 -> 6.11.6.arch1-1\n", 0)));
+        assert!(!lists_ahead(&arch("", 1)), "nothing newer in its lists");
+        assert!(
+            !lists_ahead(&arch("linux 6.11.5.arch1-1 -> 6.11.6.arch1-1 [ignored]\n", 0)),
+            "held back by the person"
+        );
+        assert!(!lists_ahead(&FakeHost::default()), "not an Arch system");
     }
 
     #[test]
