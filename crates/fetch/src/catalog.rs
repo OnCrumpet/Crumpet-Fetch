@@ -268,6 +268,21 @@ impl Catalog {
         cache_dir: std::path::PathBuf,
         country: &str,
     ) -> Catalog {
+        let dirs = crate::dirs::Dirs { cache: cache_dir, ..crate::dirs::Dirs::for_current_user() };
+        Catalog::live_for(platform, github_token, &dirs, country)
+    }
+
+    /// The same, keeping to the folders its caller uses: a client that has its own
+    /// (a phone, a test, a run told where to keep its files) is not handed the
+    /// recipes and Flatpak places of whoever is signed in to the device.
+    #[cfg(feature = "net")]
+    pub fn live_for(
+        platform: Platform,
+        github_token: Option<String>,
+        dirs: &crate::dirs::Dirs,
+        country: &str,
+    ) -> Catalog {
+        let cache_dir = dirs.cache.clone();
         use crate::http::{CachedHttp, NetHttp};
         use std::time::Duration;
         let has_token = github_token.as_deref().is_some_and(|t| !t.trim().is_empty());
@@ -316,13 +331,13 @@ impl Catalog {
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared).in_country(country)));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
-        let (own, _) = crate::recipe::read_folder(&crate::dirs::Dirs::for_current_user().config.join("recipes"));
+        let (own, _) = crate::recipe::read_folder(&dirs.config.join("recipes"));
         catalog.sources.push(Arc::new(crate::source::recipes::Recipes::new(catalog.http.clone()).with_own(own)));
         if has_token {
             catalog.check_limit = 20;
             catalog.github_signed_in = true;
         }
-        catalog.use_flatpak_roots(crate::dirs::Dirs::for_current_user().flatpak_roots);
+        catalog.use_flatpak_roots(dirs.flatpak_roots.clone());
         catalog.appstream_dirs = crate::appstream::system_dirs();
         catalog
     }
@@ -1177,11 +1192,17 @@ impl Catalog {
 
     /// Check many apps at once, in parallel. The result is in the same order as `apps`.
     pub fn check_updates(&self, apps: &[(AppId, String)]) -> Vec<UpdateStatus> {
-        std::thread::scope(|scope| {
-            let handles: Vec<_> =
-                apps.iter().map(|(id, version)| scope.spawn(move || self.check_update(id, version))).collect();
-            handles.into_iter().map(|h| h.join().expect("update check panicked")).collect()
-        })
+        // A few at a time: a library of hundreds would otherwise start hundreds of
+        // threads and ask one store hundreds of things at once.
+        let mut all = Vec::with_capacity(apps.len());
+        for some in apps.chunks(8) {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> =
+                    some.iter().map(|(id, version)| scope.spawn(move || self.check_update(id, version))).collect();
+                all.extend(handles.into_iter().map(|h| h.join().expect("update check panicked")));
+            });
+        }
+        all
     }
 
     /// The same check, for the other parts of the catalog (see `similar`).

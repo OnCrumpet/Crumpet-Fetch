@@ -95,13 +95,13 @@ pub fn notify(title: &str, body: &str) -> bool {
         let script = "Add-Type -AssemblyName System.Windows.Forms; \
                       $n = New-Object System.Windows.Forms.NotifyIcon; \
                       $n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; \
-                      $n.ShowBalloonTip(10000, $env:BILBY_NOTE_TITLE, $env:BILBY_NOTE_BODY, 'Info'); \
+                      $n.ShowBalloonTip(10000, $env:CRUMPET_NOTE_TITLE, $env:CRUMPET_NOTE_BODY, 'Info'); \
                       Start-Sleep -Seconds 11; $n.Dispose()";
         return quiet(
             Command::new("powershell")
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
-                .env("BILBY_NOTE_TITLE", title) // (not shown)
-                .env("BILBY_NOTE_BODY", body), // (not shown)
+                .env("CRUMPET_NOTE_TITLE", title) // (not shown)
+                .env("CRUMPET_NOTE_BODY", body), // (not shown)
         );
     }
     quiet(Command::new("notify-send").args([

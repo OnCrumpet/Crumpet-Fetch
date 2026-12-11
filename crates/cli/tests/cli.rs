@@ -34,7 +34,7 @@ fn run_in(home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_crumpet-fetch"))
         .args(args)
         .env("HOME", home)
-        .env("BILBY_NO_OPEN", "1")
+        .env("CRUMPET_NO_OPEN", "1")
         .env("USERPROFILE", home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_CACHE_HOME", home.join("cache"))
@@ -187,7 +187,7 @@ fn a_library_moves_between_devices_with_export_and_import() {
     let file = file.to_str().unwrap();
     assert!(run_in(&old, &["--demo", "export", file]).status.success());
     let text = std::fs::read_to_string(file).unwrap();
-    assert!(text.contains("github:kestrel-sh/kestrel") && text.contains("bilby_backup"));
+    assert!(text.contains("github:kestrel-sh/kestrel") && text.contains("crumpet_backup"));
 
     let new = home();
     let imported = run_in(&new, &["--demo", "import", file]);

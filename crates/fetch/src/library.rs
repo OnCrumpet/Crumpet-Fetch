@@ -267,7 +267,9 @@ impl Files {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Backup {
-    pub bilby_backup: u32,
+    /// (Written as `bilby_backup` up to 0.7: such a file is still read.)
+    #[serde(alias = "bilby_backup")]
+    pub crumpet_backup: u32,
     pub library: Vec<InstalledApp>,
     pub favourites: Vec<Favourite>,
 }
@@ -479,7 +481,7 @@ impl Library {
     pub fn backup(&self) -> Backup {
         let mut library = self.library.clone();
         library.iter_mut().for_each(InstalledApp::forget_this_device);
-        Backup { bilby_backup: 1, library, favourites: self.favourites.clone() }
+        Backup { crumpet_backup: 1, library, favourites: self.favourites.clone() }
     }
 
     /// The backup as the text of a file.
@@ -490,7 +492,7 @@ impl Library {
     /// Merge a backup in. What is already here wins; returns `(apps, favourites)` added.
     pub fn restore(&mut self, text: &str) -> Result<(usize, usize)> {
         let backup: Backup = serde_json::from_str(text)?;
-        if backup.bilby_backup == 0 {
+        if backup.crumpet_backup == 0 {
             return Err(crate::error::Error::Parse("this is not a Crumpet Store backup file".into()));
         }
         let ok = |id: &str| crate::model::AppId::parse(id).is_some_and(|i| crate::model::valid_key(i.source, &i.key));

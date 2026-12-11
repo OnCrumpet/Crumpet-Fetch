@@ -245,6 +245,11 @@ fn command(python: &Path, runner: &Path, folder: &Path, stem: &str, words: &[&st
         let mut command = std::process::Command::new(bwrap);
         // The system to read, an empty place for anything it writes, the network,
         // and of the person's own files only the plugins and the runner.
+        // The network is the device's own, whole: a plugin has to reach its site, and
+        // with that it can also reach what listens on this device and on the home
+        // network (a router's page, a media server), though not the sockets under
+        // `/run` or `/tmp`. Shut in from the person's files, then, not from the network.
+        // [A network of its own with only a way out was not built.]
         command.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]); // (not shown)
                                                                                                       // `/run` holds the session's sockets: its message bus (through which a
                                                                                                       // plugin was shown to start a program outside), the sound server and the

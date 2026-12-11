@@ -636,7 +636,7 @@ mod tests {
     /// repository: four megabytes that change daily).
     #[test]
     fn the_real_index_is_read_when_there_is_a_copy_to_read() {
-        let Ok(path) = std::env::var("BILBY_WINGET_INDEX") else { return };
+        let Ok(path) = std::env::var("CRUMPET_WINGET_INDEX") else { return };
         let packages = packages_in(&std::fs::read(path).unwrap()).unwrap();
         assert!(packages.len() > 5000, "{}", packages.len());
         let winmerge = packages.iter().find(|p| p.id == "WinMerge.WinMerge").unwrap();

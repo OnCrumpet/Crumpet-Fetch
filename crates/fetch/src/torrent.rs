@@ -27,7 +27,9 @@ pub struct Torrent {
     pub files: Vec<(String, u64)>,
     pub size: u64,
     /// The address of its `.torrent` file, for one a search found that has not been
-    /// read yet: until then `hash` is a stand-in made from this address.
+    /// read yet: until then `hash` is a stand-in made from this address. Written to
+    /// a file without any key in it (see [`without_key`]).
+    #[serde(serialize_with = "kept_address")]
     pub file: String,
     /// How many people had the whole of it, where a search said.
     pub seeds: Option<u64>,
@@ -63,6 +65,34 @@ impl Torrent {
 /// Is this hash one a torrent can have: 40 hexadecimal digits?
 pub fn valid_hash(hash: &str) -> bool {
     hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// An address as it may be written down: Prowlarr and Jackett give the address of a
+/// torrent's file with the person's key to them in it (`apikey=…`), and a key belongs
+/// with the sign-ins, in the keyring, not in the library's file.
+pub fn without_key(address: &str) -> String {
+    let Some((before, query)) = address.split_once('?') else { return address.to_string() };
+    let (query, rest) = query.split_once('#').map_or((query, None), |(q, r)| (q, Some(r)));
+    let secret = |part: &&str| {
+        let name = part.split('=').next().unwrap_or_default().to_ascii_lowercase();
+        matches!(name.as_str(), "apikey" | "api_key" | "passkey" | "token") // (not shown)
+    };
+    let kept: Vec<&str> = query.split('&').filter(|part| !secret(part)).collect();
+    let mut out = before.to_string();
+    if !kept.is_empty() {
+        out += "?";
+        out += &kept.join("&");
+    }
+    if let Some(rest) = rest {
+        out += "#";
+        out += rest;
+    }
+    out
+}
+
+#[allow(clippy::ptr_arg)] // (the shape serde asks for)
+fn kept_address<S: serde::Serializer>(file: &String, to: S) -> std::result::Result<S::Ok, S::Error> {
+    to.serialize_str(&without_key(file))
 }
 
 /// Where a file handed over by the desktop is: its place as typed, or, given as a
@@ -437,6 +467,18 @@ mod tests {
     use super::*;
 
     const HASH: &str = "c12fe1c06bba254a9dc9f519b335aa7c1367a88a";
+
+    #[test]
+    fn a_key_in_an_address_is_never_written_down() {
+        let with = "http://localhost:9696/1/download?apikey=SECRET&link=abc&file=Thing#x";
+        assert_eq!(without_key(with), "http://localhost:9696/1/download?link=abc&file=Thing#x");
+        assert_eq!(without_key("http://host/dl?apikey=SECRET"), "http://host/dl");
+        assert_eq!(without_key("https://example.org/a.torrent"), "https://example.org/a.torrent");
+        let torrent = Torrent { hash: HASH.into(), file: with.into(), ..Default::default() };
+        let written = serde_json::to_string(&torrent).unwrap();
+        assert!(!written.contains("SECRET"), "{written}");
+        assert!(written.contains("link=abc"));
+    }
 
     #[test]
     fn a_magnet_link_gives_the_hash_the_name_and_where_to_ask() {

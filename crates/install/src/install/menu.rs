@@ -115,6 +115,11 @@ pub(super) fn appimage_icon(dirs: &Dirs, id: &str, appimage: &Path) -> Option<Pa
     let work = dirs.cache.join(format!("icon-of-{slug}"));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).ok()?;
+    // The file is asked to write its own icon out, which runs the small program at
+    // its front: an AppImage is run a first time here, at install, not only when the
+    // person opens it. It was chosen and its source's warning accepted by then; it
+    // is not shut in. [Reading the icon out of the file without running it was not
+    // built.]
     let extract = |what: &str| -> bool {
         Command::new(appimage)
             .arg("--appimage-extract")

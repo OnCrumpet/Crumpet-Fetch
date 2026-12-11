@@ -821,11 +821,11 @@ mod unpack_tests {
 #[cfg(unix)]
 mod unpack_for_real {
     /// Not a check that runs by itself: unpacks a real AppImage named in
-    /// `BILBY_APPIMAGE` and prints the program to start.
+    /// `CRUMPET_APPIMAGE` and prints the program to start.
     #[test]
     #[ignore]
     fn unpack_the_named_appimage() {
-        let Ok(path) = std::env::var("BILBY_APPIMAGE") else { return };
+        let Ok(path) = std::env::var("CRUMPET_APPIMAGE") else { return };
         let program = super::unpack_appimage(std::path::Path::new(&path)).unwrap();
         println!("PROGRAM {}", program.display());
     }

@@ -34,7 +34,9 @@ SOFTWARE.
 - **Websites for adults and gambling sites** (`adult-hosts.txt.gz`,
   `gambling-hosts.txt.gz`): from the "porn" and "gambling" extensions of
   [StevenBlack/hosts](https://github.com/StevenBlack/hosts), which merge lists by
-  Sinfonietta, BigDargon and Clefspeare13 (MIT), and by
+  Sinfonietta (MIT, "Copyright (c) 2016 Sinfonietta"), BigDargon (MIT, "Copyright (c)
+  2026 BigDargon", as its licence reads today) and Clefspeare13 (MIT; that repository can no longer be read, so its
+  own copyright line could not be copied here), and by
   [Tiuxo](https://github.com/tiuxo/hosts) and
   [brijrajparmar27](https://github.com/brijrajparmar27/host-sources) (Creative
   Commons Attribution 4.0, https://creativecommons.org/licenses/by/4.0/). Changed:
@@ -65,7 +67,9 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 - **Sites known for piracy** (`piracy-hosts.txt.gz`): from
-  [The Block List Project](https://github.com/blocklistproject/Lists) (the Unlicense).
+  [The Block List Project](https://github.com/blocklistproject/Lists). The list's own
+  header says MIT; the repository it is in is marked with the Unlicense, which asks
+  for nothing. The credit is given either way.
 
 - **The most visited websites** (`web-top.txt`): from the Chrome UX Report, by
   Google, licensed under Creative Commons Attribution 4.0

@@ -147,8 +147,7 @@ fn main() -> ExitCode {
     let country = crumpet_fetch::region::country(&own.country)
         .or_else(crumpet_fetch::region::from_env)
         .unwrap_or_else(|| "US".to_string());
-    let catalog =
-        if demo { Catalog::demo(platform) } else { Catalog::live_in(platform, token, dirs.cache.clone(), &country) };
+    let catalog = if demo { Catalog::demo(platform) } else { Catalog::live_for(platform, token, &dirs, &country) };
     let mut catalog = catalog;
     catalog.include_prereleases = own.include_prereleases;
 
@@ -382,7 +381,7 @@ fn install_cmd(
         http.as_ref(),
         dirs,
         // Tests of this program must not open a file manager on whoever runs them.
-        &|path: &std::path::Path| match std::env::var_os("BILBY_NO_OPEN") {
+        &|path: &std::path::Path| match std::env::var_os("CRUMPET_NO_OPEN") {
             Some(_) => Ok(()),
             None => install::open_with_system(path),
         },
@@ -490,7 +489,7 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String])
                 &option.asset,
                 http.as_ref(),
                 dirs,
-                &|path: &std::path::Path| match std::env::var_os("BILBY_NO_OPEN") {
+                &|path: &std::path::Path| match std::env::var_os("CRUMPET_NO_OPEN") {
                     Some(_) => Ok(()),
                     None => install::open_with_system(path),
                 },

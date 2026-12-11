@@ -96,8 +96,8 @@ impl Choices {
         }
         match self.gamemode {
             None => {}
-            Some(true) => text.push_str("BILBY_GAMEMODE=1\n"),
-            Some(false) => text.push_str("BILBY_GAMEMODE=\n"),
+            Some(true) => text.push_str("CRUMPET_GAMEMODE=1\n"),
+            Some(false) => text.push_str("CRUMPET_GAMEMODE=\n"),
         }
         text
     }
@@ -111,8 +111,8 @@ impl Choices {
                 "export PROTONPATH=GE-Proton" => choices.proton = Proton::Ge,
                 "export MANGOHUD=1" => choices.overlay = Some(true),
                 "unset MANGOHUD" => choices.overlay = Some(false), // (not shown)
-                "BILBY_GAMEMODE=1" => choices.gamemode = Some(true),
-                "BILBY_GAMEMODE=" => choices.gamemode = Some(false),
+                "CRUMPET_GAMEMODE=1" => choices.gamemode = Some(true),
+                "CRUMPET_GAMEMODE=" => choices.gamemode = Some(false),
                 _ => {}
             }
         }
@@ -611,7 +611,7 @@ pub fn write_launcher_from(
     let quoted = |path: &Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
     let prefix = folder.join("prefix");
     let mut script = String::from("#!/bin/sh\n# Written by Crumpet Store: starts a Windows program through Proton.\n");
-    script.push_str("BILBY_GAMEMODE=\n");
+    script.push_str("CRUMPET_GAMEMODE=\n");
     // Whose Windows this is, first; then which game it is, where that is known;
     // then what its run recipe sets, where it has one; then how it is run: the general choices, and this program's own over
     // them. So the person's choice of Proton stands over a recipe's. Read each time
@@ -628,7 +628,7 @@ pub fn write_launcher_from(
     }
     let told_each_time: String = arguments.iter().map(|word| format!(" {}", quoted(Path::new(word)))).collect();
     let start = format!("{} {}{told_each_time} \"$@\"", quoted(runner), quoted(program));
-    script.push_str("if [ \"$BILBY_GAMEMODE\" = 1 ] && command -v gamemoderun >/dev/null 2>&1; then\n");
+    script.push_str("if [ \"$CRUMPET_GAMEMODE\" = 1 ] && command -v gamemoderun >/dev/null 2>&1; then\n");
     script.push_str(&format!("    exec gamemoderun {start}\nfi\n"));
     script.push_str(&format!("exec {start}\n"));
     let path = folder.join(RUN);

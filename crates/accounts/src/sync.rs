@@ -1,6 +1,6 @@
 //! Keeping one's apps the same across one's devices without any server: a folder the
 //! person keeps in sync themselves (Syncthing, Nextcloud, Dropbox, a USB stick) holds
-//! each device's list of apps, one file each (`bilby-<device>.json`, as Crumpet Store saves a
+//! each device's list of apps, one file each (`crumpet-<device>.json`, as Crumpet Store saves a
 //! list). Each device writes its own, and brings in the apps on the others' it does not
 //! have: as favourites here, each as this device has it (see `bundle`), to install
 //! with one press or "Install them all". Nothing leaves the device but into that folder.
@@ -17,7 +17,7 @@ const LARGEST_LIST: u64 = 4 << 20;
 
 /// This device's file in the folder.
 pub fn own_file(folder: &Path, device_id: &str) -> PathBuf {
-    folder.join(format!("bilby-{device_id}.json"))
+    folder.join(format!("crumpet-{device_id}.json"))
 }
 
 /// A device's name for its file, made up once: random, so two devices never share one.
@@ -42,22 +42,27 @@ pub fn write(folder: &Path, device_id: &str, state: &Library) -> crumpet_fetch::
         return Err(crumpet_fetch::Error::NotFound(format!("{} is not there", folder.display())));
     }
     let file = own_file(folder, device_id);
-    let part = file.with_extension("json.part");
-    std::fs::write(&part, state.backup_json()?)?;
-    std::fs::rename(&part, &file)?;
+    // Private to the person from the moment it exists: it says what they have
+    // installed. (What the syncing service does with it afterwards is its own.)
+    crumpet_fetch::library::write_private(&file, state.backup_json()?.as_bytes())?;
+    // This device's list under its old name would be read by the others as one more device.
+    let _ = std::fs::remove_file(folder.join(format!("bilby-{device_id}.json")));
     Ok(())
 }
 
 /// The apps on the other devices' lists in the folder.
 pub fn others(folder: &Path, device_id: &str) -> Vec<Wanted> {
-    let own = format!("bilby-{device_id}.json");
+    let own = [format!("crumpet-{device_id}.json"), format!("bilby-{device_id}.json")];
     let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
     let mut files: Vec<PathBuf> = entries
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            name.starts_with("bilby-") && name.ends_with(".json") && name != own
+            // (A device still on Bilby writes its list under that name.)
+            (name.starts_with("crumpet-") || name.starts_with("bilby-"))
+                && name.ends_with(".json")
+                && !own.iter().any(|own| *own == name)
         })
         .collect();
     files.sort();

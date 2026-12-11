@@ -19,6 +19,11 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 - Requests say they come from `crumpet-fetch/<version>`, not `bilby/<version>`.
 - Bilby's folders are moved to Crumpet's one at a time, so one Crumpet folder being
   there already no longer strands the others.
+- `Catalog::live_for` makes the live catalog with the folders its caller uses.
+- A backup's mark is `crumpet_backup`, a synced list `crumpet-<device>.json`, and the
+  switches tests use begin `CRUMPET_`; files written under the old names are still read.
+- A key inside a torrent file's address (`apikey=`) is not written to the library file.
+- A synced list is written private to the person. Update checks run eight at a time.
 - `crumpet-fetch updates` shows each answer beside the right app when one entry's id
   cannot be read.
 

@@ -21,7 +21,7 @@ pub struct Wanted {
 /// anything else.
 pub fn read(text: &str) -> Option<Vec<Wanted>> {
     if let Ok(backup) = serde_json::from_str::<crumpet_fetch::library::Backup>(text) {
-        if backup.bilby_backup > 0 {
+        if backup.crumpet_backup > 0 {
             let library = backup.library.into_iter().map(|app| Wanted { id: app.id, name: app.name });
             let favourites = backup.favourites.into_iter().map(|app| Wanted { id: app.id, name: app.name });
             return Some(library.chain(favourites).collect());

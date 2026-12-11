@@ -405,7 +405,7 @@ fn progress_of(torrent: &librqbit::ManagedTorrent, arrived: &std::collections::H
 /// A torrent that could not be added says why where a developer can read it: the
 /// page says only that nothing is arriving.
 fn tracing_note(why: &str) {
-    if std::env::var_os("BILBY_DEBUG").is_some() {
+    if std::env::var_os("CRUMPET_DEBUG").is_some() {
         // (not shown)
         eprintln!("torrent: {why}"); // (not shown)
     }

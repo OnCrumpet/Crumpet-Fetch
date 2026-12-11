@@ -855,14 +855,14 @@ mod site_tests {
     }
 
     /// Over the network, by hand: which of the listed sites still get no picture.
-    /// `BILBY_SITES_DIR=/some/empty/folder cargo test -p crumpet-fetch listed_sites -- --ignored --nocapture`
+    /// `CRUMPET_SITES_DIR=/some/empty/folder cargo test -p crumpet-fetch listed_sites -- --ignored --nocapture`
     #[test]
     #[ignore]
     #[cfg(feature = "net")]
     fn listed_sites_and_their_pictures() {
-        let Ok(dir) = std::env::var("BILBY_SITES_DIR") else { return };
+        let Ok(dir) = std::env::var("CRUMPET_SITES_DIR") else { return };
         let http = crate::http::NetHttp::new(None);
-        if let Ok(one) = std::env::var("BILBY_SITE") {
+        if let Ok(one) = std::env::var("CRUMPET_SITE") {
             let landed = http.get_landed(&format!("https://{one}/")).map(|(html, at)| (html.len(), at));
             println!("{one}: page {landed:?}");
             println!("{one}: {:?}", fetch_site(&http, Path::new(&dir), "one", &one));
