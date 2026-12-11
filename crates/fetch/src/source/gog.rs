@@ -554,9 +554,11 @@ impl Source for Gog {
         let slug = product.slug.as_deref().filter(|slug| slug_ok(slug));
         app.homepage = slug.map(store_page).unwrap_or_else(|| "https://www.gog.com/".to_string());
         let images = product.images.as_ref();
+        // Its logo, which is kept large too (see `icons::larger`), before its
+        // 128-pixel icon: a game is shown as large as a TV's screen is wide.
         app.icon_url = images
-            .and_then(|i| i.icon.as_deref().and_then(own_picture))
-            .or_else(|| images.and_then(|i| i.logo2x.as_deref().and_then(own_picture)));
+            .and_then(|i| i.logo2x.as_deref().and_then(own_picture))
+            .or_else(|| images.and_then(|i| i.icon.as_deref().and_then(own_picture)));
         app.version = product
             .downloads
             .as_ref()
@@ -708,8 +710,8 @@ impl Source for Gog {
                     .unwrap_or_else(|| "https://www.gog.com/".to_string());
                 let images = add_on.images.as_ref();
                 app.icon_url = images
-                    .and_then(|i| i.icon.as_deref().and_then(own_picture))
-                    .or_else(|| images.and_then(|i| i.logo2x.as_deref().and_then(own_picture)));
+                    .and_then(|i| i.logo2x.as_deref().and_then(own_picture))
+                    .or_else(|| images.and_then(|i| i.icon.as_deref().and_then(own_picture)));
                 // Its price is kept elsewhere; an add-on without one is still listed.
                 let prices =
                     self.http.get(&format!("{}/products/{}/prices?countryCode={}", self.api, add_on.id, self.country));

@@ -164,6 +164,14 @@ pub trait Source: Send + Sync {
         keys.iter().filter_map(|key| Some((key.clone(), self.summary(key).ok()?.name))).collect()
     }
 
+    /// Where these apps' pictures are, for a store whose pictures have addresses
+    /// that only it can give (Steam's newer games): each key with its picture's
+    /// address. A key left out has none that is known; most stores give every
+    /// picture's address with the app, and have nothing to add here.
+    fn art(&self, _keys: &[String]) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
     /// Newest first.
     fn releases(&self, key: &str) -> Result<Vec<Release>>;
 

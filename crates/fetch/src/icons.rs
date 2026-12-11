@@ -99,8 +99,9 @@ pub fn fetch_project_logo(http: &dyn Http, dir: &Path, key: &str, id: &AppId) ->
     }
     let readme = match http.get(&format!("https://raw.githubusercontent.com/{}/HEAD/README.md", id.key)) {
         Ok(text) => text,
-        Err(Error::NotFound(_)) | Err(Error::Status { .. }) => String::new(),
-        // Offline, or the like: not remembered, so it is tried again another time.
+        Err(e) if says_missing(&e) => String::new(),
+        // Offline, turned away or the like: not remembered, so it is tried again
+        // another time.
         Err(e) => return Err(e),
     };
     let places =
@@ -131,7 +132,14 @@ fn sniff(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// `Some(Some(path))`: cached picture. `Some(None)`: known to have none. `None`: never asked.
+/// How long "it has no picture" is believed. Sources add pictures and change where
+/// they keep them, and versions up to 0.8.1 wrote that note for any refusal at all
+/// (a busy server's, say): believed for good, one bad minute left a game blank on
+/// that device for ever.
+const NONE_FOR: u64 = 7 * 24 * 3600;
+
+/// `Some(Some(path))`: cached picture. `Some(None)`: known to have none. `None`: never
+/// asked, or told "none" too long ago to go by (see [`NONE_FOR`]).
 pub fn cached(dir: &Path, key: &str) -> Option<Option<PathBuf>> {
     for ext in ["png", "jpg"] {
         let path = dir.join(format!("{key}.{ext}"));
@@ -139,7 +147,90 @@ pub fn cached(dir: &Path, key: &str) -> Option<Option<PathBuf>> {
             return Some(Some(path));
         }
     }
-    dir.join(format!("{key}.none")).is_file().then_some(None)
+    let none = dir.join(format!("{key}.none"));
+    if !none.is_file() {
+        return None;
+    }
+    if fresh_note(&none, NONE_FOR) {
+        return Some(None);
+    }
+    let _ = std::fs::remove_file(none);
+    None
+}
+
+/// Does this failure say the picture is not there (and will not be, asked again),
+/// as against the server or the network having a bad moment? Only the first is
+/// remembered as "has none".
+fn says_missing(error: &Error) -> bool {
+    match error {
+        // Too large to be a picture: stopped by this code itself.
+        Error::NotFound(_) | Error::Cancelled => true,
+        // Turned away (403), told to wait (429, 408) or broken at their end (5xx):
+        // none of that is about the picture.
+        Error::Status { code, .. } => !matches!(code, 401 | 403 | 408 | 425 | 429 | 500..=599),
+        _ => false,
+    }
+}
+
+/// How good a picture of a Steam game an address is: its 616×353 capsule, its
+/// 460×215 header, or the 231×87 strip a search gives. 0 for anything else, which
+/// is never thought better or worse than what is kept.
+fn steam_rank(url: &str) -> u8 {
+    let Some(path) = url.strip_prefix("https://").and_then(|rest| rest.split_once('/')).map(|(_, path)| path) else {
+        return 0;
+    };
+    if !path.starts_with("store_item_assets/steam/") {
+        return 0;
+    }
+    let file = path.split('?').next().unwrap_or(path).rsplit('/').next().unwrap_or_default();
+    if file.starts_with("capsule_616x353") {
+        3
+    } else if file.starts_with("header") {
+        2
+    } else {
+        1
+    }
+}
+
+/// How wide a kept PNG or JPEG is, read from its first few kilobytes.
+fn width_of(path: &Path) -> Option<u32> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path).ok()?.take(256 * 1024).read_to_end(&mut head).ok()?;
+    if head.starts_with(&[0x89, b'P', b'N', b'G']) {
+        return Some(u32::from_be_bytes(head.get(16..20)?.try_into().ok()?));
+    }
+    // A JPEG: pieces, each with its length, until the one that says the size.
+    let mut at = 2;
+    while at + 9 < head.len() {
+        if head[at] != 0xFF {
+            return None;
+        }
+        let kind = head[at + 1];
+        if matches!(kind, 0xC0..=0xCF) && !matches!(kind, 0xC4 | 0xC8 | 0xCC) {
+            return Some(u32::from(u16::from_be_bytes([head[at + 7], head[at + 8]])));
+        }
+        at += 2 + usize::from(u16::from_be_bytes([head[at + 2], head[at + 3]]));
+    }
+    None
+}
+
+/// A kept picture of a Steam game that the address now offered would better: one
+/// first met in a search was kept at 231×87, and stayed so however often a larger
+/// one was offered since. How good the kept one is, is told from how wide it is.
+/// Asked again no more than once a day.
+fn worth_bettering(dir: &Path, key: &str, kept: &Path, url: &str) -> bool {
+    let offered = larger(url).map_or(steam_rank(url), |larger| steam_rank(&larger).max(steam_rank(url)));
+    if offered < 2 || fresh_note(&dir.join(format!("{key}.tried")), 24 * 3600) {
+        return false;
+    }
+    let have = match width_of(kept) {
+        Some(width) if width >= 600 => 3,
+        Some(width) if width >= 400 => 2,
+        Some(_) => 1,
+        None => return false,
+    };
+    offered > have
 }
 
 /// Make sure the app's picture is on disk and say where; `Ok(None)` when it has none.
@@ -155,9 +246,13 @@ pub fn fetch(http: &dyn Http, dir: &Path, id: &AppId) -> Result<Option<PathBuf>>
 /// * Flathub lists most apps' icons at 128 and, beside them, at twice that
 ///   (`128x128@2`, 256 across) for screens that draw at twice the size.
 /// * Steam's pictures of a game are 460×215 (the header) or 231×87 (what a search
-///   gives). Its 616×353 capsule is at an address made from the game's number alone.
+///   gives). Its 616×353 capsule is at an address made from the game's number alone
+///   for older games only: of the 25 newest popular games on 2026-12-11, two had one
+///   there. The rest keep it in a folder named after the file, which only Steam can
+///   say (`Source::art`; a list from Steam carries that address already).
+/// * GOG's logo of a game, 200×120 as listed, is kept at 639×361 beside it.
 ///
-/// [Both measured against the live sources, December 2026.]
+/// [All measured against the live sources, December 2026.]
 pub fn larger(url: &str) -> Option<String> {
     if let Some(rest) = url.strip_prefix("https://dl.flathub.org/media/") {
         return rest.contains("/icons/128x128/").then(|| {
@@ -166,43 +261,84 @@ pub fn larger(url: &str) -> Option<String> {
     }
     let rest = url.strip_prefix("https://")?;
     let (host, path) = rest.split_once('/')?;
+    // GOG names a game's pictures after one number, with the size at the end: the
+    // logo it lists with a game is 200×120, and the same picture is there at 639×361.
+    if host.ends_with(".gog-statics.com") || host == "images.gog.com" {
+        let name = path.strip_suffix("_glx_logo_2x.jpg").or_else(|| path.strip_suffix("_glx_logo.jpg"))?;
+        let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric());
+        return plain.then(|| format!("https://{host}/{name}_product_card_v2_mobile_slider_639.jpg"));
+    }
     if !host.ends_with(".steamstatic.com") {
         return None;
     }
     let game = path.strip_prefix("store_item_assets/steam/apps/")?.split('/').next()?;
     let capsule = format!("https://{host}/store_item_assets/steam/apps/{game}/capsule_616x353.jpg");
-    (!game.is_empty() && game.chars().all(|c| c.is_ascii_digit()) && capsule != url.split('?').next()?)
-        .then_some(capsule)
+    // (Already the capsule, at the address Steam itself gave for it: newer games
+    // keep theirs under a folder of the file's own, and have none at the plain one.)
+    (!game.is_empty() && game.chars().all(|c| c.is_ascii_digit()) && steam_rank(url) < 3).then_some(capsule)
 }
 
 /// Fetch any PNG or JPEG into `dir` under `key`, giving up past `max_bytes`. A larger
 /// picture of it is asked for first, where there is one (see `larger`).
+///
+/// "It has none" is remembered only where every address said the picture is not
+/// there. A server that turned the request away, or was busy, says nothing about the
+/// picture: that is an `Err`, like network trouble, and is asked again another time.
 pub fn fetch_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_bytes: u64) -> Result<Option<PathBuf>> {
-    if let Some(known) = cached(dir, key) {
-        return Ok(known);
-    }
+    let kept = match cached(dir, key) {
+        Some(Some(kept)) if worth_bettering(dir, key, &kept, url) => Some(kept),
+        Some(known) => return Ok(known),
+        None => None,
+    };
     std::fs::create_dir_all(dir)?;
-    for url in larger(url).into_iter().chain([url.to_string()]) {
-        if let Some(path) = download_picture(http, dir, key, &url, max_bytes)? {
-            return Ok(Some(path));
+    if let Some(kept) = kept {
+        // Only what is better than the one kept, and the one kept stays unless it
+        // arrives. Under a name of its own first, so nothing is lost on the way.
+        let _ = std::fs::write(dir.join(format!("{key}.tried")), b"");
+        let better = format!("{key}-better");
+        for url in larger(url).into_iter().chain([url.to_string()]).filter(|url| steam_rank(url) >= 2) {
+            if let Ok(Some(path)) = download_picture(http, dir, &better, &url, max_bytes) {
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("jpg").to_string();
+                let to = dir.join(format!("{key}.{ext}"));
+                let _ = std::fs::remove_file(&kept);
+                std::fs::rename(&path, &to)?;
+                return Ok(Some(to));
+            }
+        }
+        return Ok(Some(kept));
+    }
+    let mut trouble = None;
+    for (n, url) in larger(url).into_iter().chain([url.to_string()]).enumerate() {
+        match download_picture(http, dir, key, &url, max_bytes) {
+            Ok(Some(path)) => {
+                // The larger one was just asked for and did not come: not again today.
+                if n > 0 {
+                    let _ = std::fs::write(dir.join(format!("{key}.tried")), b"");
+                }
+                return Ok(Some(path));
+            }
+            Ok(None) => {}
+            Err(e) => trouble = trouble.or(Some(e)),
         }
     }
-    // No such picture, or something far too large to be one: remembered.
+    if let Some(trouble) = trouble {
+        return Err(trouble);
+    }
+    // No such picture, or something far too large to be one: remembered, for a while.
     std::fs::write(dir.join(format!("{key}.none")), b"")?;
     Ok(None)
 }
 
 /// One address's picture, kept under `key`: `Ok(None)` where it is missing, too large or
-/// not a picture. Network trouble is an `Err`.
+/// not a picture. Network trouble, and a server that would not say, is an `Err`.
 fn download_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_bytes: u64) -> Result<Option<PathBuf>> {
     let download = dir.join(format!("{key}.download"));
     match http.download(url, &download, &mut |done, _| done < max_bytes) {
         Ok(_) => {}
-        Err(Error::NotFound(_)) | Err(Error::Cancelled) | Err(Error::Status { .. }) => {
+        Err(e) => {
             let _ = std::fs::remove_file(&download);
-            return Ok(None);
+            return if says_missing(&e) { Ok(None) } else { Err(e) };
         }
-        Err(e) => return Err(e),
     }
     let mut head = [0u8; 8];
     let read = std::fs::File::open(&download).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
@@ -1168,6 +1304,125 @@ mod tests {
         let none = Only { has: vec![], asked: Default::default() };
         assert_eq!(fetch_picture(&none, &d, "app-flathub-c-d", small, 1024).unwrap(), None);
         assert_eq!(cached(&d, "app-flathub-c-d"), Some(None));
+    }
+
+    /// Answers each address as told: a picture, "not there", or a refusal.
+    struct Answers(std::sync::Mutex<Vec<(&'static str, u16)>>, std::sync::Mutex<Vec<String>>);
+    impl Answers {
+        fn new(answers: &[(&'static str, u16)]) -> Answers {
+            Answers(std::sync::Mutex::new(answers.to_vec()), Default::default())
+        }
+        fn set(&self, answers: &[(&'static str, u16)]) {
+            *self.0.lock().unwrap() = answers.to_vec();
+            self.1.lock().unwrap().clear();
+        }
+        fn asked(&self) -> Vec<String> {
+            self.1.lock().unwrap().clone()
+        }
+    }
+    impl Http for Answers {
+        fn get(&self, _: &str) -> Result<String> {
+            unreachable!()
+        }
+        fn download(&self, url: &str, dest: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            self.1.lock().unwrap().push(url.to_string());
+            let code = self.0.lock().unwrap().iter().find(|(known, _)| *known == url).map_or(404, |(_, code)| *code);
+            match code {
+                // A PNG, as wide as the code is over 200 times a hundred.
+                200..=299 => {
+                    let width = (u32::from(code) - 199) * 100;
+                    let mut png = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+                    png.extend(width.to_be_bytes());
+                    png.extend([0, 0, 0, 1]);
+                    std::fs::write(dest, png)?;
+                    Ok(String::new())
+                }
+                404 => Err(Error::NotFound(url.to_string())),
+                code => Err(Error::Status { code, url: url.to_string() }),
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_having_a_bad_moment_is_not_a_game_without_a_picture() {
+        let small = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/9/ab/capsule_231x87.jpg";
+        let large = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/9/capsule_616x353.jpg";
+        let d = dir("refused");
+        // Told to wait, turned away, broken at their end: an error, and nothing is
+        // written down about the picture.
+        for code in [429, 403, 503] {
+            let http = Answers::new(&[(large, code), (small, code)]);
+            assert!(fetch_picture(&http, &d, "app-steam-9", small, 1024).is_err(), "{code}");
+            assert_eq!(cached(&d, "app-steam-9"), None, "{code}");
+        }
+        // Even where the smaller one would have come: the larger was not said to be
+        // missing, so the smaller is taken for now and bettered another time.
+        let http = Answers::new(&[(large, 429), (small, 200)]);
+        assert!(fetch_picture(&http, &d, "app-steam-9", small, 1024).unwrap().is_some());
+        // Not there at either address: that is remembered...
+        let http = Answers::new(&[]);
+        assert_eq!(fetch_picture(&http, &d, "app-steam-8", small, 1024).unwrap(), None);
+        assert_eq!(cached(&d, "app-steam-8"), Some(None));
+        // ...for a week. A note from longer ago (or from a version that wrote one for
+        // any refusal at all) is not gone by, and the picture is asked for again.
+        let note = d.join("app-steam-8.none");
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 3600);
+        std::fs::File::options().write(true).open(&note).unwrap().set_modified(long_ago).unwrap();
+        assert_eq!(cached(&d, "app-steam-8"), None);
+        assert!(!note.exists());
+    }
+
+    #[test]
+    fn a_better_picture_of_a_game_takes_the_place_of_the_one_kept() {
+        let small = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/9/ab/capsule_231x87.jpg";
+        let header = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/9/cd/header.jpg";
+        let plain = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/9/capsule_616x353.jpg";
+        let capsule = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/9/ef/capsule_616x353.jpg?t=1";
+        let d = dir("better");
+        let width = |d: &Path| width_of(&cached(d, "app-steam-9").unwrap().unwrap()).unwrap();
+        // First met in a search: a new game has nothing at the plain address, so the
+        // strip the search gave is what is kept (200 wide here).
+        let http = Answers::new(&[(small, 201)]);
+        fetch_picture(&http, &d, "app-steam-9", small, 1024).unwrap().unwrap();
+        assert_eq!(width(&d), 200);
+        // Offered the strip again, nothing is asked: there is nothing better to hope for
+        // but the plain address, tried once a day.
+        fetch_picture(&http, &d, "app-steam-9", small, 1024).unwrap().unwrap();
+        assert_eq!(http.asked(), [plain.to_string(), small.to_string()]);
+        // Its page gives the header, then Steam the capsule's real address: each
+        // replaces what was kept. (The once-a-day note is out of the way for the test.)
+        for (offered, code, wide) in [(header, 203, 400), (capsule, 205, 600)] {
+            let _ = std::fs::remove_file(d.join("app-steam-9.tried"));
+            http.set(&[(offered, code)]);
+            fetch_picture(&http, &d, "app-steam-9", offered, 1024).unwrap().unwrap();
+            assert_eq!(width(&d), wide, "{offered}");
+        }
+        assert_eq!(http.asked(), [capsule.to_string()], "the real address is not second-guessed");
+        // The best there is: nothing more is asked, whatever is offered.
+        let _ = std::fs::remove_file(d.join("app-steam-9.tried"));
+        http.set(&[]);
+        for offered in [small, header, capsule] {
+            fetch_picture(&http, &d, "app-steam-9", offered, 1024).unwrap().unwrap();
+        }
+        assert!(http.asked().is_empty());
+        // A better one that does not arrive leaves the one kept.
+        let d = dir("better-not");
+        http.set(&[(small, 201)]);
+        fetch_picture(&http, &d, "app-steam-9", small, 1024).unwrap().unwrap();
+        let _ = std::fs::remove_file(d.join("app-steam-9.tried"));
+        http.set(&[(capsule, 503)]);
+        fetch_picture(&http, &d, "app-steam-9", capsule, 1024).unwrap().unwrap();
+        assert_eq!(width(&d), 200);
+    }
+
+    #[test]
+    fn gogs_logo_of_a_game_is_asked_for_at_its_larger_size() {
+        assert_eq!(
+            larger("https://images-4.gog-statics.com/5a51d9484a39_glx_logo_2x.jpg").as_deref(),
+            Some("https://images-4.gog-statics.com/5a51d9484a39_product_card_v2_mobile_slider_639.jpg")
+        );
+        assert_eq!(larger("https://images-4.gog-statics.com/5a51d9484a39.png"), None);
+        assert_eq!(larger("https://images-4.gog-statics.com/a/../b_glx_logo_2x.jpg"), None);
     }
 
     #[test]

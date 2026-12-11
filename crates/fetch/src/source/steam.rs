@@ -219,7 +219,7 @@ impl Steam {
             // Steam did not say. Where Family mode goes by age, what cannot be
             // vouched for is taken to be for adults, not waved through.
             return match ages_matter {
-                true => ids.iter().map(|id| (*id, Rated { adult: false, age: Some(18) })).collect(),
+                true => ids.iter().map(|id| (*id, Rated { adult: false, age: Some(18), art: None })).collect(),
                 false => Default::default(),
             };
         };
@@ -262,6 +262,7 @@ impl Steam {
             appid: u64,
             content_descriptorids: Vec<u32>,
             game_rating: Option<GameRating>,
+            assets: Option<Assets>,
         }
         // (Each field on its own: one odd value must not lose the rating beside it.)
         #[derive(Deserialize, Default)]
@@ -277,7 +278,7 @@ impl Steam {
         }
         let wanted: Vec<String> = ids.iter().map(|id| format!("{{\"appid\":{id}}}")).collect();
         let input = format!(
-            "{{\"ids\":[{}],\"context\":{{\"language\":\"english\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_basic_info\":true,\"include_ratings\":true}}}}",
+            "{{\"ids\":[{}],\"context\":{{\"language\":\"english\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_basic_info\":true,\"include_ratings\":true,\"include_assets\":true}}}}",
             wanted.join(","),
             country.to_ascii_uppercase()
         );
@@ -299,7 +300,11 @@ impl Steam {
                         .and_then(serde_json::Value::as_str)
                         .and_then(|said| crate::parental::age_of_rating(agency, said));
                     let required = number(&rating.required_age).filter(|age| *age > 0).map(|age| age.min(18) as u8);
-                    (item.appid, Rated { adult: adult_only(&item.content_descriptorids), age: rated.max(required) })
+                    let art = item.assets.as_ref().and_then(Assets::art);
+                    (
+                        item.appid,
+                        Rated { adult: adult_only(&item.content_descriptorids), age: rated.max(required), art },
+                    )
                 })
                 .collect(),
         )
@@ -901,10 +906,52 @@ fn discount_of(price: Option<&Price>) -> Option<Discount> {
 const FALLBACK_RATINGS: &str = "DE"; // (not shown)
 
 /// Whether a game is for adults only, and the youngest age its rating is for.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct Rated {
     adult: bool,
     age: Option<u8>,
+    /// The game's picture, which the same answer carries (see [`Assets`]).
+    art: Option<String>,
+}
+
+/// Where Steam keeps a game's pictures, as `IStoreBrowseService/GetItems` says with
+/// `include_assets`: a pattern for the address, and each picture's file. Newer games
+/// keep each file in a folder named after it, so the address cannot be made from the
+/// game's number. [As Steam answered on 2026-12-11 for Half-Life (plain names),
+/// Cyberpunk 2077, Hades II and Marvel Rivals (folders).]
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Assets {
+    asset_url_format: String,
+    main_capsule: String,
+    header: String,
+    small_capsule: String,
+}
+
+impl Assets {
+    /// The game's picture, the largest of the wide ones there is: its 616×353
+    /// capsule, else its 460×215 header, else the 231×87 strip.
+    fn art(&self) -> Option<String> {
+        let file = [&self.main_capsule, &self.header, &self.small_capsule].into_iter().find(|file| !file.is_empty())?;
+        // Only letters, digits and the few marks Steam's own names have: nothing
+        // that could lead the address anywhere else.
+        let plain = |text: &str| {
+            !text.contains("..") && text.chars().all(|c| c.is_ascii_alphanumeric() || "/._-?=${}".contains(c))
+        };
+        if !plain(&self.asset_url_format) || !plain(file) || !self.asset_url_format.contains("${FILENAME}") {
+            return None;
+        }
+        own_picture(Some(format!("{PICTURES}/{}", self.asset_url_format.replace("${FILENAME}", file))))
+    }
+}
+
+/// Where Steam serves a game's pictures from.
+const PICTURES: &str = "https://shared.akamai.steamstatic.com/store_item_assets"; // (not shown)
+
+/// What a list from Steam shows for a game: the picture Steam named for it when its
+/// rating was asked, else the one the list itself came with (smaller).
+fn art_or(rated: &std::collections::HashMap<u64, Rated>, id: u64, given: Option<String>) -> Option<String> {
+    rated.get(&id).and_then(|rated| rated.art.clone()).or(own_picture(given))
 }
 
 /// One of the games Steam has on sale or has just brought out, as its front page lists them.
@@ -1047,7 +1094,7 @@ impl Source for Steam {
                 app.price = price_text(hit.price.as_ref(), true);
                 app.discount = discount_of(hit.price.as_ref());
                 app.controls = controls_of(hit.controller_support.as_deref());
-                app.icon_url = own_picture(hit.tiny_image);
+                app.icon_url = art_or(&rated, hit.id, hit.tiny_image);
                 if let Some((liked, count)) = thought.get(&hit.id).copied().filter(|(_, count)| *count > 0) {
                     app.popularity = Some(u64::from(count));
                     app.rating = Some(Rating { stars: 5.0 * liked.min(100) as f32 / 100.0, count, spread: [0; 5] });
@@ -1284,6 +1331,48 @@ impl Source for Steam {
         found
     }
 
+    /// Many at once, the same way: each game's picture, at the address only Steam
+    /// can give for it.
+    fn art(&self, keys: &[String]) -> Vec<(String, String)> {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Items {
+            #[serde(deserialize_with = "super::each")]
+            store_items: Vec<Item>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Item {
+            appid: u64,
+            assets: Option<Assets>,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            response: Items,
+        }
+        let keys: Vec<&String> = keys.iter().filter(|key| crate::model::valid_key(SourceKind::Steam, key)).collect();
+        let mut found = Vec::new();
+        for some in keys.chunks(50) {
+            let wanted: Vec<String> = some.iter().map(|key| format!("{{\"appid\":{key}}}")).collect();
+            let input = format!(
+                "{{\"ids\":[{}],\"context\":{{\"language\":\"english\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_assets\":true}}}}",
+                wanted.join(","),
+                self.country.to_ascii_uppercase()
+            );
+            let url = format!("{}/IStoreBrowseService/GetItems/v1?input_json={}", self.browse, url_encode(&input));
+            let Ok(answer) = self.http.get(&url).map(|text| serde_json::from_str::<Answer>(&text)) else { continue };
+            for item in answer.map(|answer| answer.response.store_items).unwrap_or_default() {
+                let key = item.appid.to_string();
+                if let (true, Some(art)) =
+                    (some.iter().any(|asked| **asked == key), item.assets.as_ref().and_then(Assets::art))
+                {
+                    found.push((key, art));
+                }
+            }
+        }
+        found
+    }
+
     fn lists_kind(&self, key: &str) -> bool {
         key == "games"
     }
@@ -1333,7 +1422,7 @@ impl Source for Steam {
                 let mut app = AppSummary::new(AppId::new(SourceKind::Steam, id.to_string()), name);
                 Self::mark_rated(&mut app, id, &rated);
                 app.homepage = format!("https://store.steampowered.com/app/{id}");
-                app.icon_url = own_picture(picture);
+                app.icon_url = art_or(&rated, id, picture);
                 app.categories = vec!["games"];
                 app.game_kind =
                     game.and_then(|kind| crate::categories::GAME_KINDS.iter().find(|k| k.key == kind)).map(|k| k.key);
@@ -1393,7 +1482,7 @@ impl Source for Steam {
             app.discount = discount;
             Self::mark_rated(&mut app, special.id, &rated);
             app.homepage = format!("https://store.steampowered.com/app/{}", special.id);
-            app.icon_url = own_picture(special.header_image);
+            app.icon_url = art_or(&rated, special.id, special.header_image);
             app.author = "Steam".to_string(); // (not shown)
             app.categories = vec!["games"]; // (not shown)
             self.mark_installed(app)
@@ -1767,6 +1856,44 @@ mod tests {
         assert!(new[0].discount.is_none() && new[1].discount.is_some(), "a new game on sale says so");
         assert_eq!(new[2].price.as_deref(), Some("Free"));
         assert_eq!(new[0].id.to_string(), "steam:20");
+    }
+
+    #[test]
+    fn a_games_picture_is_at_the_address_steam_gives_for_it() {
+        // As Steam answered for Hades II and Half-Life on 2026-12-11, shortened.
+        let folders: Assets = serde_json::from_str(
+            r#"{"asset_url_format":"steam/apps/1145350/${FILENAME}?t=1779901265",
+                "main_capsule":"65e1c51cf2950d70209d63e288d1c5ba3f86044b/capsule_616x353.jpg",
+                "small_capsule":"10c9138570a8d7ac9144f601ab0f2ccbc820337e/capsule_231x87.jpg",
+                "header":"91ac334a2c137d08968ccc0bc474a02579602100/header.jpg","community_icon":"621d"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            folders.art().as_deref(),
+            Some("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1145350/65e1c51cf2950d70209d63e288d1c5ba3f86044b/capsule_616x353.jpg?t=1779901265")
+        );
+        // Without a capsule, its header; and nothing made of an answer that would
+        // lead the address somewhere else.
+        let plain: Assets =
+            serde_json::from_str(r#"{"asset_url_format":"steam/apps/70/${FILENAME}?t=1","header":"header.jpg"}"#)
+                .unwrap();
+        assert!(plain.art().unwrap().ends_with("/steam/apps/70/header.jpg?t=1"));
+        for (format, file) in [
+            ("steam/apps/70/${FILENAME}", "../../x.jpg"),
+            ("@evil.example/${FILENAME}", "a.jpg"),
+            ("steam/apps/70/", "a.jpg"),
+        ] {
+            let odd = Assets { asset_url_format: format.into(), main_capsule: file.into(), ..Assets::default() };
+            assert_eq!(odd.art(), None, "{format} {file}");
+        }
+        assert_eq!(Assets::default().art(), None);
+        // A list shows the picture Steam named over the smaller one it came with.
+        let rated = std::collections::HashMap::from([(9, Rated { art: folders.art(), ..Rated::default() })]);
+        let given = Some(
+            "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/9/x/capsule_231x87.jpg".to_string(),
+        );
+        assert!(art_or(&rated, 9, given.clone()).unwrap().contains("capsule_616x353"));
+        assert_eq!(art_or(&rated, 8, given.clone()), given);
     }
 
     #[test]

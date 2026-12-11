@@ -1100,6 +1100,15 @@ impl Catalog {
         self.source(kind).map(|source| source.names(keys)).unwrap_or_default()
     }
 
+    /// Where these apps of one source have their pictures (see `Source::art`):
+    /// nothing from a source that is switched off.
+    pub fn art(&self, kind: SourceKind, keys: &[String]) -> Vec<(String, String)> {
+        if !self.active_sources().contains(&kind) {
+            return Vec::new();
+        }
+        self.source(kind).map(|source| source.art(keys)).unwrap_or_default()
+    }
+
     pub fn source_summary(&self, id: &AppId) -> Result<AppSummary> {
         self.source(id.source)?.summary(&id.key)
     }

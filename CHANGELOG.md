@@ -7,6 +7,14 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- A picture a server refused for the moment (403, 429, a 5xx) is no longer written
+  down as "has none"; such a note is now believed for a week, not for good, and a
+  better picture of a Steam game replaces the smaller one kept (`icons::fetch_picture`).
+- Steam's lists carry each game's 616×353 capsule at the address Steam gives for it
+  (`include_assets`), and `Catalog::art` asks for many games' pictures at once: the
+  address made from a game's number alone has nothing for most newer games.
+- GOG's logo of a game is asked for at 639×361, and a game's page prefers it to the
+  128-pixel icon.
 - A system update is looked over before it starts (`os::preflight`): not begun on a low
   battery, with too little room, or beside another updater. An updater runs in a
   process group of its own and writes to a file, so it outlives its starter.
