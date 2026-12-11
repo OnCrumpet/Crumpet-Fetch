@@ -915,7 +915,7 @@ pub const DEMO_SAVES: &str = "https://cloudstorage.gog.com/v1/48628349957132247/
 
 /// Put a save into the fictional GOG cloud, as another device of the person's would.
 pub fn demo_cloud_put(name: &str, bytes: &[u8]) {
-    let (_, sum) = crate::gog_saves::pack(bytes);
+    let (_, sum) = crate::gog_titles::pack(bytes);
     DEMO_CLOUD.lock().unwrap().insert(name.to_string(), (bytes.to_vec(), sum));
 }
 
@@ -1320,26 +1320,26 @@ impl Http for DemoHttp {
 
     fn post_form(&self, url: &str, _body: &str) -> Result<String> {
         // Signing in to the fictional GitHub: a code, and a yes the first time it is asked.
-        if url == crate::github_login::CODE_URL {
+        if url == crate::account::github::CODE_URL {
             return Ok(json!({
                 "device_code": "demo-device-code", "user_code": "DEMO-1234",
                 "verification_uri": "https://github.com/login/device", "expires_in": 900, "interval": 0,
             })
             .to_string());
         }
-        if url == crate::github_login::TOKEN_URL {
+        if url == crate::account::github::TOKEN_URL {
             return Ok(json!({ "access_token": "demo-token", "token_type": "bearer", "scope": "" }).to_string());
         }
         // Signing in to the fictional Steam with a code: a code, a fresh one the first
         // time it is asked about, and a yes the second.
-        if url == crate::steam_qr::BEGIN_URL {
+        if url == crate::account::steam::BEGIN_URL {
             return Ok(json!({ "response": {
                 "client_id": "1001", "request_id": "ZGVtbw==", "interval": 0,
                 "challenge_url": "https://s.team/q/1/1001",
             }})
             .to_string());
         }
-        if url == crate::steam_qr::POLL_URL {
+        if url == crate::account::steam::POLL_URL {
             if _body.contains("client_id=1001") {
                 return Ok(json!({ "response": {
                     "had_remote_interaction": true, "new_client_id": "1002", "new_challenge_url": "https://s.team/q/1/1002",
@@ -1376,7 +1376,7 @@ impl Http for DemoHttp {
 
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
         // What the fictional GOG account owns, told to whoever shows its key.
-        if url == crate::gog_account::OWNED_URL && authorization == "Bearer demo-gog-key" {
+        if url == crate::account::gog::OWNED_URL && authorization == "Bearer demo-gog-key" {
             return Ok(json!({ "owned": [1207658924u64, 1495134320u64] }).to_string());
         }
         // Its achievements in Starfall Tactics, to the key for that game.
@@ -1512,7 +1512,7 @@ impl Http for DemoHttp {
             };
         }
         // Signing in to the fictional GOG: its one-time code is swapped for a key.
-        if url.starts_with(crate::gog_account::TOKEN_URL) && url.contains("code=one-time-code-1") {
+        if url.starts_with(crate::account::gog::TOKEN_URL) && url.contains("code=one-time-code-1") {
             return Ok(json!({
                 "access_token": "demo-gog-key",
                 // The key that lasts, as GOG gives one with every sign-in.
@@ -1522,7 +1522,7 @@ impl Http for DemoHttp {
             .to_string());
         }
         // And its lasting key for a working one, later on.
-        if url.starts_with(crate::gog_account::TOKEN_URL)
+        if url.starts_with(crate::account::gog::TOKEN_URL)
             && url.contains("grant_type=refresh_token")
             && url.contains("refresh_token=demo-gog-lasting-key")
         {
@@ -1530,7 +1530,7 @@ impl Http for DemoHttp {
         }
         // What the fictional Steam account owns, asked with its own Web API key: one
         // game more, and how long it was played.
-        if url.starts_with(crate::steam_qr::OWNED_URL)
+        if url.starts_with(crate::account::steam::OWNED_URL)
             && url.contains("key=0123456789ABCDEF0123456789ABCDEF&")
             && url.contains("steamid=76561198000000001")
         {
@@ -1540,7 +1540,7 @@ impl Http for DemoHttp {
             ] } })
             .to_string());
         }
-        if url.starts_with(crate::steam_qr::OWNED_URL) && url.contains("steamid=76561198000000001") {
+        if url.starts_with(crate::account::steam::OWNED_URL) && url.contains("steamid=76561198000000001") {
             return Ok(json!({ "response": { "game_count": 2, "games": [
                     { "appid": 620, "playtime_forever": 754, "rtime_last_played": 1_700_000_000u64 },
                     { "appid": 440 },

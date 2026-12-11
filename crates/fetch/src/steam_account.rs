@@ -7,9 +7,12 @@
 //! token reaches the store, so there is nothing here that could act as the account.
 
 use crate::error::{Error, Result};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::path::Path;
 use std::time::{Duration, Instant};
+
+// What is kept of the account is a record finding knows too (`account`).
+pub use crate::account::SteamAccount as Account;
 
 /// Steam's sign-in page. Signed in already, Steam sends the browser on to its store.
 pub const SIGN_IN_PAGE: &str = "https://store.steampowered.com/login/?redir=&redir_ssl=1";
@@ -18,52 +21,8 @@ pub const SIGN_IN_PAGE: &str = "https://store.steampowered.com/login/?redir=&red
 /// store cannot ask it for anything else.
 pub const HAND_BACK: &str = "steam-library";
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Account {
-    /// The account's number, as Steam writes it.
-    pub steamid: String,
-    /// Ids of what the account owns, sorted.
-    pub owned: Vec<u32>,
-    /// How long each was played and when last, where the sign-in learnt it: the
-    /// game's id, minutes, and seconds since the Unix epoch. As of the sign-in, and
-    /// kept apart from the account (see `steam_played`), not in the settings.
-    #[serde(skip)]
-    pub played: Vec<(u32, u64, u64)>,
-    /// The ids on the account's wishlist, where the answer said (see `wishlist`);
-    /// `None` where it did not. Taken into the favourites, never kept with the account.
-    #[serde(skip)]
-    pub wishlist: Option<Vec<u32>>,
-}
-
 /// The most games' times taken from one sign-in: far more than any account has.
 pub const MOST_PLAYED: usize = 50_000;
-
-impl Account {
-    /// This answer, with what the account was known to own before kept as well. Steam's
-    /// interface (asked with a Web API key) names the account's games only; the
-    /// store's own list (from a sign-in) also names its add-ons, soundtracks and other
-    /// things bought, which would otherwise stop showing as owned. Only for the same
-    /// account. \[Seen with the maintainer's account: 2,991 on the store's list, 798
-    /// games from the interface.\]
-    pub fn keeping_what_was_owned(mut self, before: Option<&Account>) -> Account {
-        if let Some(before) = before.filter(|before| before.steamid == self.steamid) {
-            self.owned.extend_from_slice(&before.owned);
-            self.owned.sort_unstable();
-            self.owned.dedup();
-        }
-        self
-    }
-
-    pub fn owns(&self, app: u32) -> bool {
-        self.owned.binary_search(&app).is_ok()
-    }
-
-    /// Does the account own this app? `key` is the app's id at Steam.
-    pub fn owns_key(&self, key: &str) -> bool {
-        key.parse().is_ok_and(|app| self.owns(app))
-    }
-}
 
 /// The browser said no, in so many words.
 pub fn declined(line: &str) -> bool {

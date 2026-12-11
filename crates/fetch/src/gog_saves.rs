@@ -26,7 +26,10 @@
 //! were asked of GOG on 2026-12-06 for 140 games: a game's client and secret are in
 //! its newest build's description, and where its saves are in its settings.]
 
+// How GOG packs a file is known to finding too (its demo keeps a cloud of saves).
 use crate::error::{Error, Result};
+use crate::gog_titles::md5_hex;
+pub use crate::gog_titles::pack;
 use crate::http::{url_encode, Http};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -328,22 +331,6 @@ pub fn fetch(http: &dyn Http, cloud: &Cloud, name: &str) -> Result<(Vec<u8>, Opt
     let wanted = ["x-object-meta-locallastmodified"]; // (not shown)
     let (bytes, headers) = http.get_signed_bytes(&cloud.address(name), &cloud.bearer(), &wanted, MOST_BYTES)?;
     Ok((bytes, headers.into_iter().next().map(|(_, value)| value)))
-}
-
-/// Packed as GOG keeps files (gzip, always the same way, so that the same file
-/// always has the same checksum), and that checksum.
-pub fn pack(bytes: &[u8]) -> (Vec<u8>, String) {
-    use std::io::Write;
-    let mut packer = flate2::GzBuilder::new().mtime(0).write(Vec::new(), flate2::Compression::new(6));
-    let _ = packer.write_all(bytes);
-    let packed = packer.finish().unwrap_or_default();
-    let sum = md5_hex(&packed);
-    (packed, sum)
-}
-
-fn md5_hex(bytes: &[u8]) -> String {
-    use md5::Digest;
-    md5::Md5::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A time as GOG's programs write it, to the second, in UTC (`2026-12-06T12:00:00Z`).

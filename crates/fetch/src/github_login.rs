@@ -15,11 +15,12 @@ use crate::error::{Error, Result};
 use crate::http::Http;
 use serde::Deserialize;
 
+// Where GitHub's sign-in service is, which finding's demo answers for too.
+pub use crate::account::github::{CODE_URL, TOKEN_URL};
+
 /// Identifies the store to GitHub. Not a secret: the device flow has none, and an id
 /// alone can do nothing but start a sign-in that the person must then approve.
 pub const CLIENT_ID: &str = "Ov23litVVGDSwZ9TuJ5m";
-pub const CODE_URL: &str = "https://github.com/login/device/code";
-pub const TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
 
 /// What to show, and what to ask GitHub with.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

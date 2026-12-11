@@ -190,9 +190,9 @@ pub struct State {
     /// again, and always listed in Settings to read.
     pub accepted: Vec<crate::agreements::Accepted>,
     /// The Steam account the person signed in to, and what it owns.
-    pub steam: Option<crate::steam_account::Account>,
+    pub steam: Option<crate::account::SteamAccount>,
     /// The GOG account the person signed in to, and what it owns.
-    pub gog: Option<crate::gog_account::Account>,
+    pub gog: Option<crate::account::GogAccount>,
     /// A made-up id sent with reviews written here, so that the ratings service can
     /// tell one person's reviews together without knowing whose they are. Made the
     /// first time a review is sent.
@@ -522,7 +522,7 @@ mod tests {
                 "favourites":[{"id":"flathub:org.kde.krita","name":"Krita"}]}"#,
         )
         .unwrap();
-        state.steam = Some(crate::steam_account::Account { steamid: "76561198000000001".into(), ..Default::default() });
+        state.steam = Some(crate::account::SteamAccount { steamid: "76561198000000001".into(), ..Default::default() });
         let moved = for_moving(&state);
         let text = moved.strip_prefix(MOVE_MARK).expect("marked as a move");
         for secret in ["_secret", "Rev Iewer", "76561198000000001"] {

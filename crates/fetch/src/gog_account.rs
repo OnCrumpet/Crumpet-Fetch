@@ -15,7 +15,11 @@
 
 use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+
+// What is kept of the account, and where GOG's sign-in service is, finding knows too.
+pub use crate::account::gog::{OWNED_URL, TOKEN_URL};
+pub use crate::account::GogAccount as Account;
 
 /// The id and secret of GOG's own launcher, which is what GOG offers other launchers
 /// to sign in with. Neither is a secret in practice: both are published.
@@ -23,26 +27,8 @@ const CLIENT_ID: &str = "46899977096215655";
 const CLIENT_SECRET: &str = "9d85c43b1482497dbbce61f6e4aa173a433796eeae2ca8c5f6129f2dc4de46d9";
 const REDIRECT: &str = "https://embed.gog.com/on_login_success?origin=client";
 
-pub const TOKEN_URL: &str = "https://auth.gog.com/token";
-pub const OWNED_URL: &str = "https://embed.gog.com/user/data/games";
 /// Where GOG says what is on the account's wishlist.
 pub const WISHLIST_URL: &str = "https://embed.gog.com/user/wishlist.json";
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Account {
-    /// The account's number, as GOG writes it.
-    pub user: String,
-    /// Ids of what the account owns, sorted.
-    pub owned: Vec<u64>,
-}
-
-impl Account {
-    /// Does the account own this game? `key` is the game's id at GOG.
-    pub fn owns_key(&self, key: &str) -> bool {
-        key.parse::<u64>().is_ok_and(|id| self.owned.binary_search(&id).is_ok())
-    }
-}
 
 /// The one-time code in the line the sign-in window handed back.
 pub fn code_of(line: &str) -> Option<String> {

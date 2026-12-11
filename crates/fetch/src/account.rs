@@ -1,0 +1,86 @@
+//! What is kept of the person's accounts at other stores, and where those stores'
+//! sign-in services are: the records and addresses that the settings file, the
+//! catalog and the demo need. The signing in itself is `crumpet-fetch-accounts`.
+
+use serde::{Deserialize, Serialize};
+
+/// A Steam account, as kept: its number and what it owns (see `steam_account`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SteamAccount {
+    /// The account's number, as Steam writes it.
+    pub steamid: String,
+    /// Ids of what the account owns, sorted.
+    pub owned: Vec<u32>,
+    /// How long each was played and when last, where the sign-in learnt it: the
+    /// game's id, minutes, and seconds since the Unix epoch. As of the sign-in, and
+    /// kept apart from the account (see `steam_played`), not in the settings.
+    #[serde(skip)]
+    pub played: Vec<(u32, u64, u64)>,
+    /// The ids on the account's wishlist, where the answer said (see `wishlist`);
+    /// `None` where it did not. Taken into the favourites, never kept with the account.
+    #[serde(skip)]
+    pub wishlist: Option<Vec<u32>>,
+}
+
+impl SteamAccount {
+    /// This answer, with what the account was known to own before kept as well. Steam's
+    /// interface (asked with a Web API key) names the account's games only; the
+    /// store's own list (from a sign-in) also names its add-ons, soundtracks and other
+    /// things bought, which would otherwise stop showing as owned. Only for the same
+    /// account. \[Seen with the maintainer's account: 2,991 on the store's list, 798
+    /// games from the interface.\]
+    pub fn keeping_what_was_owned(mut self, before: Option<&SteamAccount>) -> SteamAccount {
+        if let Some(before) = before.filter(|before| before.steamid == self.steamid) {
+            self.owned.extend_from_slice(&before.owned);
+            self.owned.sort_unstable();
+            self.owned.dedup();
+        }
+        self
+    }
+
+    pub fn owns(&self, app: u32) -> bool {
+        self.owned.binary_search(&app).is_ok()
+    }
+
+    /// Does the account own this app? `key` is the app's id at Steam.
+    pub fn owns_key(&self, key: &str) -> bool {
+        key.parse().is_ok_and(|app| self.owns(app))
+    }
+}
+
+/// A GOG account, as kept: its number and what it owns (see `gog_account`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GogAccount {
+    /// The account's number, as GOG writes it.
+    pub user: String,
+    /// Ids of what the account owns, sorted.
+    pub owned: Vec<u64>,
+}
+
+impl GogAccount {
+    /// Does the account own this game? `key` is the game's id at GOG.
+    pub fn owns_key(&self, key: &str) -> bool {
+        key.parse::<u64>().is_ok_and(|id| self.owned.binary_search(&id).is_ok())
+    }
+}
+
+/// Steam's own interface for signing in with a QR code, and for what an account owns.
+pub mod steam {
+    pub const BEGIN_URL: &str = "https://api.steampowered.com/IAuthenticationService/BeginAuthSessionViaQR/v1/";
+    pub const POLL_URL: &str = "https://api.steampowered.com/IAuthenticationService/PollAuthSessionStatus/v1/";
+    pub const OWNED_URL: &str = "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/";
+}
+
+/// GOG's sign-in service, and where it says what an account owns.
+pub mod gog {
+    pub const TOKEN_URL: &str = "https://auth.gog.com/token";
+    pub const OWNED_URL: &str = "https://embed.gog.com/user/data/games";
+}
+
+/// GitHub's sign-in for a device without a keyboard.
+pub mod github {
+    pub const CODE_URL: &str = "https://github.com/login/device/code";
+    pub const TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
+}

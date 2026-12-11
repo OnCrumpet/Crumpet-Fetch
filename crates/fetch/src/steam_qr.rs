@@ -22,9 +22,9 @@ use crate::http::{url_encode, Http};
 use crate::steam_account::Account;
 use serde::Deserialize;
 
-pub const BEGIN_URL: &str = "https://api.steampowered.com/IAuthenticationService/BeginAuthSessionViaQR/v1/";
-pub const POLL_URL: &str = "https://api.steampowered.com/IAuthenticationService/PollAuthSessionStatus/v1/";
-pub const OWNED_URL: &str = "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/";
+// Where Steam's sign-in service is, which finding's demo answers for too.
+pub use crate::account::steam::{BEGIN_URL, OWNED_URL, POLL_URL};
+
 /// Where Steam says what is on an account's wishlist.
 pub const WISHLIST_URL: &str = "https://api.steampowered.com/IWishlistService/GetWishlist/v1/";
 

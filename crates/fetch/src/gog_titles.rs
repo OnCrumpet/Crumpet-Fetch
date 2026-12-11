@@ -209,6 +209,22 @@ fn number(text: &str) -> Option<u64> {
     text.parse().ok().filter(|_| text.len() <= 20 && text.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Packed as GOG keeps files (gzip, always the same way, so that the same file
+/// always has the same checksum), and that checksum.
+pub fn pack(bytes: &[u8]) -> (Vec<u8>, String) {
+    use std::io::Write;
+    let mut packer = flate2::GzBuilder::new().mtime(0).write(Vec::new(), flate2::Compression::new(6));
+    let _ = packer.write_all(bytes);
+    let packed = packer.finish().unwrap_or_default();
+    let sum = md5_hex(&packed);
+    (packed, sum)
+}
+
+pub(crate) fn md5_hex(bytes: &[u8]) -> String {
+    use md5::Digest;
+    md5::Md5::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
