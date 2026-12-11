@@ -82,6 +82,35 @@ impl SourceKind {
             SourceKind::Torrent => "Torrents",
         }
     }
+    /// What the source is, in a line, for where it is shown by itself with room for
+    /// more than its name (a TV's tiles of the sources to browse, Home's panel of
+    /// them): what a person would want to know before going in.
+    pub fn about(self) -> &'static str {
+        match self {
+            SourceKind::GitHub => "Open-source projects, from their makers' release pages",
+            SourceKind::Flathub => "Linux apps, sandboxed, the same on every distribution",
+            SourceKind::Codeberg => "Open-source projects hosted in Europe",
+            SourceKind::Aur => "Arch Linux's community recipes, built on this device",
+            SourceKind::Pacman => "This system's own packages",
+            SourceKind::Apt => "This system's own packages",
+            SourceKind::Dnf => "This system's own packages",
+            SourceKind::Zypper => "This system's own packages",
+            SourceKind::Web => "Websites that open like apps",
+            SourceKind::GitLab => "Open-source projects, from their makers' release pages",
+            SourceKind::Homebrew => "Mac apps, kept up to date by volunteers",
+            SourceKind::Winget => "Windows apps, from Microsoft's community list",
+            SourceKind::Snap => "Linux apps, sandboxed, from Canonical's store",
+            SourceKind::FDroid => "Free and open-source Android apps",
+            SourceKind::Steam => "Games from Valve's store, played through Steam",
+            SourceKind::MacAppStore => "Apple's own store for the Mac",
+            SourceKind::MicrosoftStore => "Microsoft's own store for Windows",
+            SourceKind::Gog => "Games you own outright, without copy protection",
+            SourceKind::GooglePlay => "Android apps, installed by Google Play",
+            SourceKind::Own => "Lists of apps you added yourself",
+            SourceKind::Recipe => "Apps fetched from the websites of those who make them",
+            SourceKind::Torrent => "Files you brought as torrents",
+        }
+    }
     pub fn prefix(self) -> &'static str {
         match self {
             SourceKind::GitHub => "github",

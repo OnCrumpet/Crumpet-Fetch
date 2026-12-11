@@ -7,6 +7,8 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- Each source says what it is in a line (`SourceKind::about`), for where it is shown
+  by itself.
 - A picture a server refused for the moment (403, 429, a 5xx) is no longer written
   down as "has none"; such a note is now believed for a week, not for good, and a
   better picture of a Steam game replaces the smaller one kept (`icons::fetch_picture`).
