@@ -12,7 +12,7 @@
 //! Everything goes through [`Vault`], so tests and the demo never touch a real
 //! keyring, as everything on the network goes through `Http`.
 //!
-//! Each install of Crumpet Store has an id of its own for its entries (kept in its settings):
+//! Each install of Crumpet Store has an id of its own for its entries (kept with the sign-ins, in the shared library):
 //! a second copy run in another home folder, to try something, neither reads nor
 //! removes the sign-ins of the first.
 //!
@@ -35,7 +35,7 @@ pub enum Place {
     File,
 }
 
-/// Somewhere to keep sign-ins, each under a short name of Crumpet Store's own.
+/// Somewhere to keep sign-ins, each under a short name of Crumpet's own.
 pub trait Vault: Send + Sync {
     fn place(&self) -> Place;
     /// What is kept under `name`: `None` when nothing is, an error when it could not

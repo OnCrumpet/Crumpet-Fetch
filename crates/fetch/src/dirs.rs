@@ -57,7 +57,7 @@ impl Dirs {
         }
         // What the library and settings say of the old places: a downloaded file, a
         // torrent's folder. (As written in the file: on Windows, each \ doubled.)
-        let files = ["state.json", "library.json"].map(|name| self.config.join(name));
+        let files = ["state.json", "library.json", "store/settings.json"].map(|name| self.config.join(name));
         for state in files.iter().filter(|_| !moved.is_empty()) {
             let Ok(text) = std::fs::read_to_string(state) else { continue };
             let in_json = |path: &Path| {
