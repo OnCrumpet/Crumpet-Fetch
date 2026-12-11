@@ -431,7 +431,7 @@ pub fn start(program: &Path, account: &Account, data: &Path, private: &Path) -> 
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    let folder = Gone(private.join(format!("bilby-comet-{unique}"))); // (not shown)
+    let folder = Gone(private.join(format!("crumpet-comet-{unique}"))); // (not shown)
     let keys_in = folder.0.join("heroic").join("gog_store"); // (not shown)
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&keys_in)?;
     let pipe = keys_in.join("auth.json"); // (not shown)

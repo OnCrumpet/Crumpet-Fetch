@@ -573,7 +573,7 @@ mod planning_and_installing {
         let dirs = temp_dirs("menu");
         let file = dirs.applications.join("My $HOME `app` \"x\" 100%.AppImage");
         let path = add_menu_entry(&dirs, "github:Owner/Thing", "Thing\nExec=evil", &file).unwrap();
-        assert_eq!(path, dirs.menu.join("bilby-github-owner-thing.desktop"));
+        assert_eq!(path, dirs.menu.join("crumpet-github-owner-thing.desktop"));
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text.lines().filter(|l| l.starts_with("Exec=")).count(), 1, "a name cannot add keys: {text}");
         assert!(text.contains("Name=ThingExec=evil\n"));

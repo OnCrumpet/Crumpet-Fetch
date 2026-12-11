@@ -39,12 +39,72 @@ pub(super) fn put_on_desktop(dirs: &Dirs, id: &str, entry: &Path) {
     }
 }
 
-/// (Named and marked as Bilby named them, before it became Crumpet Store: entries it
-/// made are still found, replaced and removed by the same names.)
+/// Where an app's entry in the app menu is.
 pub fn menu_entry_path(dirs: &Dirs, id: &str) -> PathBuf {
-    let slug: String =
-        id.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
-    dirs.menu.join(format!("bilby-{slug}.desktop"))
+    dirs.menu.join(format!("crumpet-{}.desktop", slug_of(id)))
+}
+
+/// Where Bilby put it, before it became Crumpet Store: an entry it made is still
+/// found there, and replaced or removed with the app.
+fn bilbys_menu_entry_path(dirs: &Dirs, id: &str) -> PathBuf {
+    dirs.menu.join(format!("bilby-{}.desktop", slug_of(id)))
+}
+
+fn slug_of(id: &str) -> String {
+    id.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect()
+}
+
+/// Whether a menu entry is one the store wrote (under either of its names).
+fn ours(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|text| text.contains("X-Crumpet-App=") || text.contains("X-Bilby-App="))
+}
+
+/// Whether an AppImage says of itself that it runs in a terminal (a text editor, a
+/// command): its own entry, at its root, has `Terminal=true`. Without that the menu
+/// would start it with nowhere to show itself, and nothing would seem to happen.
+fn wants_terminal(dirs: &Dirs, id: &str, appimage: &Path) -> bool {
+    let says = |folder: &Path| {
+        std::fs::read_dir(folder).into_iter().flatten().flatten().map(|file| file.path()).any(|file| {
+            file.extension().is_some_and(|e| e == "desktop")
+                && std::fs::read_to_string(&file)
+                    .is_ok_and(|text| text.lines().any(|line| line.trim().eq_ignore_ascii_case("Terminal=true")))
+        })
+    };
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    if let Some(folder) = unpacked_folder(appimage) {
+        return says(&folder);
+    }
+    // Only a file that is an AppImage by its own first bytes is asked: anything else
+    // that starts a program (a game's script, a Windows program's) would simply run.
+    let mut start = [0u8; 11];
+    let is_appimage = std::fs::File::open(appimage)
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut start))
+        .is_ok_and(|()| start.starts_with(b"\x7fELF") && &start[8..11] == b"AI\x02");
+    if !is_appimage
+        || crate::winrun::folder_of(dirs, appimage).is_some()
+        || super::gog::folder_of(dirs, appimage).is_some()
+    {
+        return false;
+    }
+    let work = dirs.cache.join(format!("entry-of-{}", slug_of(id)));
+    let _ = std::fs::remove_dir_all(&work);
+    if std::fs::create_dir_all(&work).is_err() {
+        return false;
+    }
+    // (Asked of the file itself, as its icon is: see `appimage_icon`.)
+    let _ = std::process::Command::new(appimage)
+        .arg("--appimage-extract")
+        .arg("*.desktop")
+        .current_dir(&work)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    let said = says(&work.join("squashfs-root"));
+    let _ = std::fs::remove_dir_all(&work);
+    said
 }
 
 /// Put an AppImage the store placed into the desktop's app menu, so it starts like any
@@ -60,6 +120,11 @@ pub fn add_menu_entry(dirs: &Dirs, id: &str, name: &str, appimage: &Path) -> Res
         if let Ok(entry) = std::fs::read_to_string(&path) {
             let line = format!("Icon={}\n", icon.display().to_string().replace('\\', "\\\\"));
             let _ = std::fs::write(&path, entry.replacen("Terminal=false\n", &format!("{line}Terminal=false\n"), 1));
+        }
+    }
+    if wants_terminal(dirs, id, appimage) {
+        if let Ok(entry) = std::fs::read_to_string(&path) {
+            let _ = std::fs::write(&path, entry.replacen("Terminal=false\n", "Terminal=true\n", 1));
         }
     }
     Ok(path)
@@ -202,7 +267,7 @@ pub(super) fn write_menu_entry(
     }
     let name = value(name);
     let entry = format!(
-        "[Desktop Entry]\nType=Application\nName={}\nExec={exec}{}\nTerminal=false\nCategories={categories}\nX-Bilby-App={}\n",
+        "[Desktop Entry]\nType=Application\nName={}\nExec={exec}{}\nTerminal=false\nCategories={categories}\nX-Crumpet-App={}\n",
         if name.is_empty() { "App".to_string() } else { name },
         // A program takes files to open; a website launcher takes nothing.
         if args.is_empty() { " %U" } else { "" },
@@ -211,6 +276,11 @@ pub(super) fn write_menu_entry(
     std::fs::create_dir_all(&dirs.menu)?;
     let path = menu_entry_path(dirs, id);
     std::fs::write(&path, entry)?;
+    // One entry per app: the one Bilby wrote for it makes way.
+    let old = bilbys_menu_entry_path(dirs, id);
+    if ours(&old) {
+        let _ = std::fs::remove_file(old);
+    }
     Ok(path)
 }
 
@@ -403,14 +473,15 @@ pub fn unregister_self(dirs: &Dirs) {
 
 /// Take an app's entry out of the app menu, if the store put one there.
 pub fn remove_menu_entry(dirs: &Dirs, id: &str) {
-    let path = menu_entry_path(dirs, id);
     // Only files this store wrote: the name is ours, and so is the marker inside.
-    if std::fs::read_to_string(&path).is_ok_and(|text| text.contains("X-Bilby-App=")) {
-        let _ = std::fs::remove_file(path);
+    for path in [menu_entry_path(dirs, id), bilbys_menu_entry_path(dirs, id)] {
+        if ours(&path) {
+            let _ = std::fs::remove_file(path);
+        }
     }
     // And its icon on the desktop, by the same test.
     if let Some(icon) = desktop_icon_path(dirs, id) {
-        if std::fs::read_to_string(&icon).is_ok_and(|text| text.contains("X-Bilby-App=")) {
+        if ours(&icon) {
             let _ = std::fs::remove_file(icon);
         }
     }
