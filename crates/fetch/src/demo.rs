@@ -821,6 +821,30 @@ impl crate::source::Source for NewOnFDroid {
     fn later_collections(&self, limit: usize) -> Vec<(String, Vec<crate::model::AppSummary>)> {
         self.0.later_collections(limit)
     }
+    /// The made-up F-Droid goes on three times and then ends, as a real source does
+    /// at the end of the home page: what it added lately, then a helping with nothing
+    /// in it, then a row of two more, then no more. The others have nothing to add,
+    /// so that the made-up home page is the same at every start.
+    fn more(&self, step: usize, limit: usize) -> Result<Option<crate::source::Rows>> {
+        use crate::model::{AppId, AppSummary, SourceKind};
+        if self.0.kind() != SourceKind::FDroid {
+            return Ok(None);
+        }
+        Ok(match step {
+            1 => Some(self.0.later_collections(limit)),
+            2 => Some(Vec::new()),
+            3 => Some(vec![(
+                "New on F-Droid".to_string(),
+                ["org.example.later.one", "org.example.later.two"]
+                    .iter()
+                    .map(|key| {
+                        AppSummary::new(AppId::new(SourceKind::FDroid, *key), key.rsplit('.').next().unwrap_or(key))
+                    })
+                    .collect(),
+            )]),
+            _ => None,
+        })
+    }
 }
 
 /// Made-up games on a made-up Steam: four on sale, one new at its full price, so a

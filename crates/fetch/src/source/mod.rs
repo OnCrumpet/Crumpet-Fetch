@@ -81,6 +81,10 @@ pub(crate) fn in_turn<T>(mut lists: Vec<std::vec::IntoIter<T>>) -> impl Iterator
     })
 }
 
+/// A helping of rows for the end of the home page (see [`Source::more`]): each a
+/// title and its apps.
+pub type Rows = Vec<(String, Vec<AppSummary>)>;
+
 /// A source's apps of one kind, and what their order is.
 #[derive(Debug, Clone)]
 pub struct Browsed {
@@ -248,6 +252,24 @@ pub trait Source: Send + Sync {
     /// home page. Nothing by default.
     fn later_collections(&self, _limit: usize) -> Vec<(String, Vec<AppSummary>)> {
         Vec::new()
+    }
+
+    /// The home page goes on for as long as its sources have something to add: this
+    /// is the source's `step`th helping (1, 2, 3 …) of rows for its end, asked for
+    /// each time the person comes to the end of what is there. One request at most.
+    /// `Ok(None)` says there is no more and never will be: the source is not asked
+    /// again. `Err` says it could not be had this time: asked again later. A helping
+    /// may be empty (a page of games none of which run here), and the next is then
+    /// asked for. A row's title may repeat from helping to helping: whoever shows
+    /// the rows tells them apart.
+    ///
+    /// By default: [`Source::later_collections`] once, and then no more.
+    fn more(&self, step: usize, limit: usize) -> Result<Option<Rows>> {
+        if step > 1 {
+            return Ok(None);
+        }
+        let lists = self.later_collections(limit);
+        Ok((!lists.is_empty()).then_some(lists))
     }
 
     /// One of those lists by its title, as long as the source can make it: a category

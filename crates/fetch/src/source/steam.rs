@@ -1436,6 +1436,55 @@ impl Source for Steam {
         (!apps.is_empty()).then(|| super::Browsed { order: "Top sellers on Steam".to_string(), apps })
     }
 
+    /// The end of the home page: Steam's top sellers, fifty at a time, from after
+    /// the hundred the home page's own row was chosen from. Those that do not run
+    /// here are left out, so a helping may be short or empty; the list ends where
+    /// Steam's count of it does. [Run against store.steampowered.com on 2026-12-11:
+    /// `total_count` 6638, and an empty `results_html` past it.]
+    fn more(&self, step: usize, _limit: usize) -> Result<Option<super::Rows>> {
+        let start = 100 + (step.max(1) - 1) * 50;
+        let page = format!(
+            "{}/search/results/?infinite=1&count=50&start={start}&cc={}&l=english&category1=998&filter=topsellers",
+            self.api.strip_suffix("/api").unwrap_or(&self.api),
+            self.country
+        );
+        #[derive(Deserialize)]
+        struct Page {
+            #[serde(default)]
+            results_html: String,
+            #[serde(default)]
+            total_count: usize,
+        }
+        let answer: Page = serde_json::from_str(&self.http.get(&page)?)?;
+        let all = listed_in(&answer.results_html);
+        if all.is_empty() || (answer.total_count > 0 && start >= answer.total_count) {
+            return Ok(None);
+        }
+        let thought = reviewed(&answer.results_html);
+        let listed: Vec<(u64, String, Option<String>)> = all
+            .into_iter()
+            .filter(|(_, _, on, _, _)| self.runs_here(on).is_some())
+            .map(|(id, name, _, picture, _)| (id, name, picture))
+            .collect();
+        let rated = self.rated_among(&listed.iter().map(|(id, ..)| *id).collect::<Vec<u64>>());
+        let apps: Vec<AppSummary> = listed
+            .into_iter()
+            .map(|(id, name, picture)| {
+                let mut app = AppSummary::new(AppId::new(SourceKind::Steam, id.to_string()), name);
+                Self::mark_rated(&mut app, id, &rated);
+                app.homepage = format!("https://store.steampowered.com/app/{id}");
+                app.icon_url = art_or(&rated, id, picture);
+                app.categories = vec!["games"];
+                if let Some((liked, count)) = thought.get(&id).copied().filter(|(_, count)| *count > 0) {
+                    app.popularity = Some(u64::from(count));
+                    app.rating = Some(Rating { stars: 5.0 * liked.min(100) as f32 / 100.0, count, spread: [0; 5] });
+                }
+                self.mark_installed(app)
+            })
+            .collect();
+        Ok(Some(vec![("Top sellers on Steam".to_string(), apps)]))
+    }
+
     /// What Steam has on sale today, and its new games, that run here: from its own
     /// front page, one request for both.
     fn collections(&self, limit: usize) -> Vec<(String, Vec<AppSummary>)> {

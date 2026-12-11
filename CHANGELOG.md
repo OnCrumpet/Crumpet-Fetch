@@ -7,6 +7,10 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- A source can go on at the end of the home page: `Source::more(step, limit)` gives its
+  next helping of rows, `Ok(None)` when it has no more; `Catalog::more_collections`
+  asks one source. Steam (top sellers), GOG (best sellers) and Flathub (popular) page
+  to their ends; the rest give `later_collections` once.
 - What has been found to be one piece of software at several sources is kept for the
   whole run (`merge::remember`, `merge::sources_of`, `Catalog::sources_of`), filled by
   `merge::group` and `Catalog::elsewhere`. A game is the same game at Steam and GOG

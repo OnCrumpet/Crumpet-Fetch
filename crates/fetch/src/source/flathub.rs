@@ -225,6 +225,9 @@ pub fn installed_apps(roots: &[PathBuf]) -> Vec<(String, String)> {
 struct SearchResponse {
     #[serde(default, deserialize_with = "super::each")]
     hits: Vec<Hit>,
+    /// How many pages the list has at the size asked for; 0 where it does not say.
+    #[serde(default, rename = "totalPages")]
+    pages: usize,
 }
 
 #[derive(Deserialize)]
@@ -645,6 +648,21 @@ impl Source for Flathub {
             (done(kinds), done(lists))
         });
         kinds.into_iter().chain(lists).collect()
+    }
+
+    /// The end of the home page: what is popular on Flathub, fifty at a time, from
+    /// where the home page's own row of it left off. That list is every app Flathub
+    /// has, most used first, so its last page is the end of Flathub. [Run against
+    /// flathub.org on 2026-12-11: 69 pages of 50.]
+    fn more(&self, step: usize, _limit: usize) -> Result<Option<super::Rows>> {
+        // (The home page's row was the first page's start; a few of it come again
+        // and are left out by whoever shows the rows.)
+        let url = format!("{}/collection/popular?page={step}&per_page=50&locale={}", self.api, self.locale);
+        let resp: SearchResponse = serde_json::from_str(&self.http.get(&url)?)?;
+        if resp.hits.is_empty() || (resp.pages > 0 && step > resp.pages) {
+            return Ok(None);
+        }
+        Ok(Some(vec![("Popular on Flathub".to_string(), self.summaries_of(resp.hits))]))
     }
 
     /// One list in full: page after page of it, until there is enough or no more.

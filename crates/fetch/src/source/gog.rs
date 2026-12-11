@@ -63,6 +63,9 @@ fn own_picture(url: &str) -> Option<String> {
 struct Found {
     #[serde(default, deserialize_with = "super::each")]
     products: Vec<Listed>,
+    /// How many pages the list has; 0 where the answer does not say.
+    #[serde(default)]
+    pages: usize,
 }
 
 /// A game as the catalog lists it.
@@ -496,6 +499,26 @@ impl Source for Gog {
         };
         let apps = self.bestselling(genres, None, limit);
         (!apps.is_empty()).then(|| super::Browsed { order: "Best sellers on GOG".to_string(), apps })
+    }
+
+    /// The end of the home page: GOG's best sellers, a page of 48 at a time, from
+    /// after the page the home page's own row came from. [Run against
+    /// catalog.gog.com on 2026-12-11: 180 pages.]
+    fn more(&self, step: usize, _limit: usize) -> Result<Option<super::Rows>> {
+        let url = format!(
+            "{}/catalog?limit=48&order=desc:bestselling&productType=in:game,pack&countryCode={}&locale=en-US&currencyCode={}&page={}",
+            self.catalog,
+            self.country,
+            crate::region::currency_of(&self.country),
+            step + 1
+        );
+        let found: Found = serde_json::from_str(&self.http.get(&url)?)?;
+        if found.products.is_empty() || (found.pages > 0 && step + 1 > found.pages) {
+            return Ok(None);
+        }
+        let apps =
+            found.products.iter().filter(|listed| self.made_for_here(listed)).filter_map(Listed::summary).collect();
+        Ok(Some(vec![("Best sellers on GOG".to_string(), apps)]))
     }
 
     /// GOG's best-selling games of the same kind: the first two genres it files

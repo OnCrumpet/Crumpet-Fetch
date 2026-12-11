@@ -612,13 +612,34 @@ impl Catalog {
         self.lists_of(|source| source.later_collections(limit))
     }
 
+    /// One source's next helping of rows for the end of the home page (see
+    /// `Source::more`), kept to the same rules as its other lists. `Ok(None)`: that
+    /// source has no more, or is not in use.
+    pub fn more_collections(&self, kind: SourceKind, step: usize, limit: usize) -> Result<Option<Vec<Section>>> {
+        let Some(source) = self.sources.iter().find(|source| source.kind() == kind && self.uses(source.as_ref()))
+        else {
+            return Ok(None);
+        };
+        let Some(lists) = source.more(step, limit)? else { return Ok(None) };
+        Ok(Some(self.fit_for_home(lists)))
+    }
+
     fn lists_of(&self, lists: impl Fn(&dyn Source) -> Vec<(String, Vec<AppSummary>)>) -> Vec<Section> {
         let mut sections = Vec::new();
         for source in &self.sources {
             if !self.uses(source.as_ref()) {
                 continue;
             }
-            for (title, mut apps) in lists(source.as_ref()) {
+            sections.extend(self.fit_for_home(lists(source.as_ref())));
+        }
+        sections
+    }
+
+    /// A source's lists as the home page may show them.
+    fn fit_for_home(&self, lists: Vec<(String, Vec<AppSummary>)>) -> Vec<Section> {
+        let mut sections = Vec::new();
+        {
+            for (title, mut apps) in lists {
                 // The home page carries adult things only where the person asked for that.
                 if self.parental.family_mode || !self.parental.adult_on_home {
                     apps.retain(|app| !app.adult);
