@@ -32,7 +32,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "time"], optional = true
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 # GOG says what each of its downloads should add up to as an MD5, and nothing stronger.
 md-5 = "0.11"
-getrandom = "0.3"
+getrandom = "0.4"
 # Unpacking Cisco's OpenH264, which Cisco publishes as .bz2. Pure Rust, decoding only.
 bzip2-rs = "0.1"
 
