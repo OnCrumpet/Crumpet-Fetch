@@ -318,6 +318,52 @@ fn winget_app(app: &AppSummary) -> Option<&str> {
     (app.id.source == SourceKind::Winget).then(|| regional_stem(app).unwrap_or(&app.id.key))
 }
 
+/// Where an app's makers keep it, as two listings of it would both say: the host of
+/// its home page, and for a code host (where one host is everybody's) the project
+/// too. `None` where the listing gives no home page.
+fn home(app: &AppSummary) -> Option<String> {
+    let rest = app.homepage.trim().split_once("://").map(|(_, rest)| rest).unwrap_or(app.homepage.trim());
+    let mut parts = rest.trim_end_matches('/').split('/');
+    let host = parts.next()?.trim_start_matches("www.").to_lowercase();
+    if !host.contains('.') {
+        return None;
+    }
+    let shared = ["github.com", "gitlab.com", "codeberg.org", "sourceforge.net", "sr.ht", "bitbucket.org"]; // (not shown)
+    if shared.iter().any(|one| host == *one || host.ends_with(&format!(".{one}"))) {
+        let (owner, project) = (parts.next()?, parts.next()?);
+        return Some(format!("{host}/{}/{}", owner.to_lowercase(), project.to_lowercase()));
+    }
+    Some(host)
+}
+
+/// Is there more than a shared name to say these two are one app: the store's own
+/// lists, the same home page, or the same makers by name? What a page asks before it
+/// offers, unasked, a second source for an app from a place where anyone may take a
+/// name (a snap, an AUR package): a search shows both and lets the person judge, a
+/// page that says "also from the Snap Store" has judged for them.
+pub fn surely_same(a: &AppSummary, b: &AppSummary) -> bool {
+    if !same_app(a, b) {
+        return false;
+    }
+    let open = |kind: SourceKind| matches!(kind, SourceKind::Snap | SourceKind::Aur);
+    if !open(a.id.source) && !open(b.id.source) {
+        return true;
+    }
+    if known_same(&a.id, &b.id) {
+        return true;
+    }
+    if let (Some(one), Some(other)) = (home(a), home(b)) {
+        return one == other;
+    }
+    // No home page to compare on one side: the makers' names, where both give one,
+    // or a publisher the Snap Store itself vouches for.
+    let makers = |app: &AppSummary| squash(&app.author);
+    let (one, other) = (makers(a), makers(b));
+    let agree =
+        one.chars().count() >= 3 && other.chars().count() >= 3 && (one.contains(&other) || other.contains(&one));
+    agree || (a.verified && a.id.source == SourceKind::Snap) || (b.verified && b.id.source == SourceKind::Snap)
+}
+
 /// Could these two entries be one app from two sources?
 pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
     // A source lists each app once; two entries from it are two apps, but for one
@@ -461,9 +507,19 @@ fn runs_here(app: &AppSummary) -> bool {
 /// How to say where an entry comes from when choosing between sources.
 pub fn source_label(app: &AppSummary) -> String {
     match app.id.source {
-        // A repository package says which repository.
+        // A repository package says whose it is and which repository: "extra" alone,
+        // on a tab beside "Flathub", said nothing to anyone who does not know Arch.
         SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper => {
-            app.origin.clone().unwrap_or_else(|| app.id.source.label().to_string())
+            let tool = match app.id.source {
+                SourceKind::Pacman => "pacman", // (not shown)
+                SourceKind::Apt => "apt",       // (not shown)
+                SourceKind::Dnf => "dnf",       // (not shown)
+                _ => "zypper",                  // (not shown)
+            };
+            match app.origin.as_deref().map(str::trim).filter(|origin| !origin.is_empty()) {
+                Some(origin) if !origin.eq_ignore_ascii_case(tool) => format!("{tool} · {origin}"),
+                _ => tool.to_string(),
+            }
         }
         // One of a game's regional packages says which region.
         // One of a game's regional packages says which region; one of an app's version
@@ -506,6 +562,48 @@ mod tests {
 
     fn app(id: &str, name: &str) -> AppSummary {
         AppSummary::new(AppId::parse(id).unwrap(), name)
+    }
+
+    #[test]
+    fn an_apps_page_offers_a_second_source_only_for_the_same_app() {
+        let with = |id: &str, name: &str, author: &str, home: &str| {
+            let mut one = app(id, name);
+            one.author = author.into();
+            one.homepage = home.into();
+            one
+        };
+        // Firefox, wherever it is had: Flathub, the system's own packages, and the
+        // snap its makers publish.
+        let flathub = with("flathub:org.mozilla.firefox", "Firefox", "Mozilla", "https://www.mozilla.org/firefox/");
+        let pacman = with("pacman:firefox", "firefox", "", "https://www.mozilla.org/firefox/");
+        let mut snap = with("snap:firefox", "firefox", "Mozilla", "");
+        snap.verified = true;
+        assert!(surely_same(&flathub, &pacman) && surely_same(&flathub, &snap) && surely_same(&pacman, &snap));
+        // VLC: the names differ in their wording, the ids end alike.
+        let vlc = with("flathub:org.videolan.VLC", "VLC", "VideoLAN et al.", "https://www.videolan.org/vlc/");
+        assert!(surely_same(&vlc, &with("pacman:vlc", "vlc", "", "https://www.videolan.org/vlc/")));
+        assert!(surely_same(&vlc, &with("aur:vlc", "vlc", "", "https://videolan.org/vlc")));
+        // Chromium is not Google Chrome, whoever asks.
+        let chromium =
+            with("flathub:org.chromium.Chromium", "Chromium", "The Chromium Authors", "https://www.chromium.org/");
+        let chrome = with("flathub:com.google.Chrome", "Google Chrome", "Google", "https://www.google.com/chrome/");
+        assert!(
+            !surely_same(&chromium, &chrome) && !surely_same(&with("pacman:chromium", "chromium", "", ""), &chrome)
+        );
+        // Signal is one app at Flathub and in the system's packages; a snap or an AUR
+        // package somebody else named "signal" is not it, and neither is its library.
+        let signal = with("flathub:org.signal.Signal", "Signal", "Signal Foundation", "https://signal.org/");
+        assert!(surely_same(&signal, &with("snap:signal", "signal", "Signal Foundation", "")));
+        assert!(!surely_same(&signal, &with("snap:signal", "signal", "somebody", "https://example.org/signal")));
+        assert!(!surely_same(&signal, &with("aur:signal", "signal", "", "https://github.com/someone/signal")));
+        assert!(!surely_same(
+            &signal,
+            &with("pacman:signal-cli", "signal-cli", "", "https://github.com/AsamK/signal-cli")
+        ));
+        // One code host is everybody's: the project decides, not the host.
+        let hx = with("aur:helix-git", "helix", "", "https://github.com/helix-editor/helix");
+        assert!(surely_same(&hx, &with("pacman:helix", "helix", "", "https://github.com/helix-editor/helix/")));
+        assert!(!surely_same(&hx, &with("flathub:io.example.Helix", "Helix", "", "https://github.com/other/helix")));
     }
 
     #[test]

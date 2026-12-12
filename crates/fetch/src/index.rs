@@ -57,6 +57,14 @@ impl Index {
         Ok(serde_json::from_str(json)?)
     }
 
+    /// Is this app on the list as one made for a TV? Its page says so then, as its
+    /// tile in the "Made for TV" row does: the page asked its source, which knows
+    /// nothing of the list, and called it a desktop program.
+    pub fn made_for_tv(&self, id: &AppId) -> bool {
+        let id = id.to_string();
+        self.apps.iter().any(|entry| entry.tv && entry.id.eq_ignore_ascii_case(&id))
+    }
+
     /// The index compiled into the binary.
     /// The name the index gives an app ("Tidewave" where its repository is called
     /// "tidewave"), where the index lists it.
@@ -138,7 +146,7 @@ impl Index {
                         price: None,
                         discount: None,
                         // What was made for a TV is used with its remote.
-                        controls: crate::model::Controls { remote: e.tv, gamepad: false },
+                        controls: crate::model::Controls { remote: e.tv, ..Default::default() },
                         adult: false,
                         min_age: None,
                         restricted: false,

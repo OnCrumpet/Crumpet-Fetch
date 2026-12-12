@@ -220,6 +220,12 @@ fn width_of(path: &Path) -> Option<u32> {
 /// one was offered since. How good the kept one is, is told from how wide it is.
 /// Asked again no more than once a day.
 fn worth_bettering(dir: &Path, key: &str, kept: &Path, url: &str) -> bool {
+    // A Flathub icon kept at 128 across, where one of 256 can be had: drawn large (a
+    // TV's preview of the app in focus) the small one was a blur.
+    if flathub_listed(url).is_some() || url.starts_with("https://dl.flathub.org/media/") {
+        return width_of(kept).is_some_and(|width| width < 200)
+            && !fresh_note(&dir.join(format!("{key}.tried")), 24 * 3600);
+    }
     let offered = larger(url).map_or(steam_rank(url), |larger| steam_rank(&larger).max(steam_rank(url)));
     if offered < 2 || fresh_note(&dir.join(format!("{key}.tried")), 24 * 3600) {
         return false;
@@ -278,6 +284,42 @@ pub fn larger(url: &str) -> Option<String> {
     (!game.is_empty() && game.chars().all(|c| c.is_ascii_digit()) && steam_rank(url) < 3).then_some(capsule)
 }
 
+/// The app a Flathub icon address made from its id alone is of (see `own_logo_url`).
+fn flathub_listed(url: &str) -> Option<&str> {
+    let id = url
+        .strip_prefix("https://dl.flathub.org/repo/appstream/x86_64/icons/")?
+        .split_once('/')?
+        .1
+        .strip_suffix(".png")?;
+    crate::model::valid_key(SourceKind::Flathub, id).then_some(id)
+}
+
+/// The addresses to try for a picture, best first, the one given last. Flathub keeps
+/// an app's icon at 256 across only in a folder named after the icon itself, which
+/// the address made from the app's id cannot name: Flathub is asked where it is
+/// (one small request, once, since the picture is then kept). [Asked of the live
+/// Flathub 2026-12-12: `icon` in `/api/v2/appstream/<id>` is that folder's 128 icon,
+/// and `128x128@2` beside it is 256 across.]
+fn candidates(http: &dyn Http, url: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    if let Some(id) = flathub_listed(url) {
+        let said = http.get(&format!("https://flathub.org/api/v2/appstream/{id}")).ok();
+        let icon = said
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|about| about["icon"].as_str().map(str::to_string)) // (not shown)
+            .filter(|icon| icon.starts_with("https://dl.flathub.org/media/"));
+        all.extend(icon.as_deref().and_then(larger));
+    }
+    all.extend(larger(url));
+    all.push(url.to_string());
+    all
+}
+
+/// Is this address one of a picture better than the plain one of its kind?
+fn better_kind(url: &str) -> bool {
+    steam_rank(url) >= 2 || (url.starts_with("https://dl.flathub.org/media/") && url.contains("/icons/128x128@2/"))
+}
+
 /// Fetch any PNG or JPEG into `dir` under `key`, giving up past `max_bytes`. A larger
 /// picture of it is asked for first, where there is one (see `larger`).
 ///
@@ -296,7 +338,7 @@ pub fn fetch_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_byte
         // arrives. Under a name of its own first, so nothing is lost on the way.
         let _ = std::fs::write(dir.join(format!("{key}.tried")), b"");
         let better = format!("{key}-better");
-        for url in larger(url).into_iter().chain([url.to_string()]).filter(|url| steam_rank(url) >= 2) {
+        for url in candidates(http, url).into_iter().filter(|url| better_kind(url)) {
             if let Ok(Some(path)) = download_picture(http, dir, &better, &url, max_bytes) {
                 let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("jpg").to_string();
                 let to = dir.join(format!("{key}.{ext}"));
@@ -308,11 +350,11 @@ pub fn fetch_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_byte
         return Ok(Some(kept));
     }
     let mut trouble = None;
-    for (n, url) in larger(url).into_iter().chain([url.to_string()]).enumerate() {
+    for (n, url) in candidates(http, url).into_iter().enumerate() {
         match download_picture(http, dir, key, &url, max_bytes) {
             Ok(Some(path)) => {
                 // The larger one was just asked for and did not come: not again today.
-                if n > 0 {
+                if n > 0 || !better_kind(&url) && flathub_listed(&url).is_some() {
                     let _ = std::fs::write(dir.join(format!("{key}.tried")), b"");
                 }
                 return Ok(Some(path));

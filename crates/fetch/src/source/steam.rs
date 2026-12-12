@@ -888,7 +888,7 @@ fn own_video(url: Option<String>) -> Option<String> {
 
 /// A game Steam says plays fully with a controller is known to work with a gamepad.
 fn controls_of(support: Option<&str>) -> Controls {
-    Controls { remote: false, gamepad: support == Some("full") }
+    Controls { remote: false, gamepad: support == Some("full"), partly: support == Some("partial") }
 }
 
 /// What is off the price right now, where Steam says it is on sale.

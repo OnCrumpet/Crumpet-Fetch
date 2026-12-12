@@ -405,30 +405,61 @@ impl Catalog {
         self.sources.iter().filter(|s| s.available_on(&self.platform)).map(|s| s.kind()).collect()
     }
 
-    /// The same game at the other game stores in use. A search puts a game's stores
-    /// together by itself; this is for a page opened another way (from the home
-    /// page, the library, a link), which would otherwise know of one store only.
-    /// Each other store is asked for the game by its name, and only a listing the
-    /// grouping itself would call the same app is taken. Nothing for anything that
-    /// is not a game from a store.
+    /// The same piece of software at the other sources in use. A search puts an app's
+    /// sources together by itself; this is for a page opened another way (from the
+    /// home page, the library, a link), which would otherwise know of one source only:
+    /// Firefox opened from a row of Flathub's said "From Flathub" on a system whose
+    /// own packages have it too.
+    ///
+    /// A game is asked for at the other game store by its name. Any other app is
+    /// asked for at each catalog this device uses (its system's packages, Flathub,
+    /// the Snap Store, the AUR and the like), and a listing is taken only where there
+    /// is more than a name to say it is the same app (`merge::surely_same`). Code
+    /// hosts are not asked: anyone may call a project anything, and a search finds
+    /// those. Each source is asked once for an app in a run, whatever it answers;
+    /// nothing for a website, a torrent or a list of the person's own.
     pub fn elsewhere(&self, app: &AppSummary) -> Vec<AppSummary> {
-        let stores = [SourceKind::Steam, SourceKind::Gog];
-        if !stores.contains(&app.id.source) || app.name.trim().chars().count() < 2 {
+        use SourceKind::{Gog, Own, Steam, Torrent, Web};
+        static ASKED: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+        let apart = [Web, Torrent, Own];
+        if apart.contains(&app.id.source) || app.name.trim().chars().count() < 2 {
             return Vec::new();
         }
-        let found = self
-            .sources
-            .iter()
-            .filter(|source| {
-                stores.contains(&source.kind()) && source.kind() != app.id.source && self.uses(source.as_ref())
-            })
-            .filter_map(|source| {
-                let hits = source.search(&app.name, 8).ok()?;
-                hits.into_iter().find(|hit| crate::merge::same_app(app, hit))
-            })
-            .collect::<Vec<_>>();
-        // Known to every page from now on, not only to the one that asked.
+        if !ASKED.lock().unwrap().get_or_insert_with(Default::default).insert(app.id.to_string().to_lowercase()) {
+            return Vec::new();
+        }
+        let game = [Steam, Gog].contains(&app.id.source);
+        let mut found: Vec<AppSummary> = Vec::new();
+        for source in self.sources.iter().filter(|source| source.kind() != app.id.source && self.uses(source.as_ref()))
+        {
+            let kind = source.kind();
+            let asked = match game {
+                true => [Steam, Gog].contains(&kind),
+                false => ![Steam, Gog].contains(&kind) && !apart.contains(&kind) && !kind.is_forge(),
+            };
+            if !asked {
+                continue;
+            }
+            let Ok(hits) = source.search(&app.name, 8) else { continue };
+            // The same as the app, and as every other listing taken so far: a chain
+            // of near-misses must not pull unrelated things together.
+            let fits = |hit: &AppSummary| match game {
+                true => crate::merge::same_app(app, hit),
+                false => {
+                    crate::merge::surely_same(app, hit) && found.iter().all(|taken| crate::merge::same_app(taken, hit))
+                }
+            };
+            if let Some(hit) = hits.into_iter().find(|hit| fits(hit)) {
+                found.push(hit);
+            }
+        }
+        // Known to every page from now on, not only to the one that asked; and none
+        // of them is asked about in its turn.
         crate::merge::remember(std::iter::once(app).chain(&found));
+        let mut asked = ASKED.lock().unwrap();
+        for other in &found {
+            asked.get_or_insert_with(Default::default).insert(other.id.to_string().to_lowercase());
+        }
         found
     }
 
@@ -1225,6 +1256,10 @@ impl Catalog {
             if r.options.first().is_some_and(|o| o.info.tv) {
                 summary.controls.remote = true;
             }
+        }
+        // On the store's own list of what is made for a TV: the same as its tile says.
+        if self.index.made_for_tv(&summary.id) {
+            summary.controls.remote = true;
         }
         summary.downloads = downloads_of(&releases).or(summary.downloads);
         summary.rating = summary.rating.or_else(|| self.rating_for(&summary.id));

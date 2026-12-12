@@ -456,15 +456,20 @@ impl AppSummary {
     ///
     /// What each level rests on: `TvReady` on the store's own list of what is made
     /// for a TV and the websites it marks as fit for one (`controls.remote`).
-    /// `TvWorkable` on a gamepad being said to work (Steam's own word, or a game's
-    /// kind), and, as a guess, on its being a game, a film or music app at all, or
-    /// a website, which a TV's browser drives with a pointer. `Phone` on its coming
-    /// from one of Android's stores; `Desk` on nothing but the lack of any of the
-    /// above. [The last three are inferences: no source says "needs a mouse".]
+    /// `TvWorkable` on somebody's word that a controller drives it: Steam's "full" or
+    /// "partial" controller support, the gamepad flag a source or the store's lists
+    /// set; and on its being a website, which a TV's browser drives with a pointer.
+    /// `Phone` on its coming from one of Android's stores. Everything else is `Desk`.
+    ///
+    /// The kind of app it is counts for nothing here: being a game, a video player
+    /// or a music app once made it "workable", and a wine-bottle manager, a crossword
+    /// and a video downloader were all marked as fit for the sofa. (What a TV
+    /// *recommends* still goes by kind: see [`AppSummary::suits_tv`].)
+    /// [`Desk` is an inference: no source says "needs a mouse".]
     pub fn fit_for_tv(&self) -> Fit {
         if self.controls.remote {
             Fit::TvReady
-        } else if self.suits_tv() || self.id.source == SourceKind::Web {
+        } else if self.controls.gamepad || self.controls.partly || self.id.source == SourceKind::Web {
             Fit::TvWorkable
         } else if matches!(self.id.source, SourceKind::GooglePlay | SourceKind::FDroid) {
             Fit::Phone
@@ -534,6 +539,9 @@ impl AppSummary {
 pub struct Controls {
     pub remote: bool,
     pub gamepad: bool,
+    /// A controller does some of it (Steam's "partial" support): enough to say it
+    /// can be used from a sofa, not enough to say it "works with a gamepad".
+    pub partly: bool,
 }
 
 /// A video a store publishes for an app: a trailer.
@@ -873,11 +881,19 @@ mod tests {
         let mut made = at(SourceKind::Web);
         made.controls.remote = true;
         assert_eq!(made.fit_for_tv(), Fit::TvReady);
-        // A gamepad works, or it is a game or something to watch: usable, not made for it.
+        // Somebody says a controller drives it, wholly or partly: usable, not made for it.
         let mut pad = at(SourceKind::Flathub);
         pad.controls.gamepad = true;
         assert_eq!(pad.fit_for_tv(), Fit::TvWorkable);
-        assert_eq!(at(SourceKind::Steam).fit_for_tv(), Fit::TvWorkable);
+        let mut partly = at(SourceKind::Steam);
+        partly.controls.partly = true;
+        assert_eq!(partly.fit_for_tv(), Fit::TvWorkable);
+        // Being a game, or something to watch or listen to, says nothing of how it is
+        // driven: a game no store calls controller-ready is a desktop program.
+        assert_eq!(at(SourceKind::Steam).fit_for_tv(), Fit::Desk);
+        let mut player = at(SourceKind::Flathub);
+        player.categories = vec!["video", "games"];
+        assert_eq!(player.fit_for_tv(), Fit::Desk);
         assert_eq!(at(SourceKind::Web).fit_for_tv(), Fit::TvWorkable, "the TV's browser drives any site");
         // Nothing says so: a desktop program; from Android's stores, a phone app.
         assert_eq!(at(SourceKind::Flathub).fit_for_tv(), Fit::Desk);
