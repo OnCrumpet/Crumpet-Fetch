@@ -329,6 +329,19 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
     })
 }
 
+/// How well an app suits the device it is offered on, where that is worth saying.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    /// Made for a remote and a big screen.
+    TvReady,
+    /// Usable with a remote or a gamepad, though not made for it.
+    TvWorkable,
+    /// Made for a desk: it wants a mouse and a keyboard.
+    Desk,
+    /// Made for phones: it wants a touch screen.
+    Phone,
+}
+
 /// Keys end up in URLs, so they are checked against what the source allows in names.
 /// The store itself, where it is published. Someone using it already has it: it is
 /// not recommended to them, though a search can still find it.
@@ -437,6 +450,46 @@ impl AppSummary {
             SourceKind::GooglePlay | SourceKind::FDroid => "For phones",
             _ => "For desktop",
         })
+    }
+
+    /// How well it suits a TV, from what is known of how it is driven (see [`Fit`]).
+    ///
+    /// What each level rests on: `TvReady` on the store's own list of what is made
+    /// for a TV and the websites it marks as fit for one (`controls.remote`).
+    /// `TvWorkable` on a gamepad being said to work (Steam's own word, or a game's
+    /// kind), and, as a guess, on its being a game, a film or music app at all, or
+    /// a website, which a TV's browser drives with a pointer. `Phone` on its coming
+    /// from one of Android's stores; `Desk` on nothing but the lack of any of the
+    /// above. [The last three are inferences: no source says "needs a mouse".]
+    pub fn fit_for_tv(&self) -> Fit {
+        if self.controls.remote {
+            Fit::TvReady
+        } else if self.suits_tv() || self.id.source == SourceKind::Web {
+            Fit::TvWorkable
+        } else if matches!(self.id.source, SourceKind::GooglePlay | SourceKind::FDroid) {
+            Fit::Phone
+        } else {
+            Fit::Desk
+        }
+    }
+
+    /// The same for whichever device is in hand, said only where the app was made
+    /// for another kind: on a TV always (how well it suits one is what a person
+    /// there wants to know); on a phone, of what was made for a desk. A desk is
+    /// told nothing: what is made for a TV or a phone and runs on a desk at all is
+    /// used there with a mouse as well as anything. [A guess: nothing marks an app
+    /// as for TVs only.]
+    pub fn fit(&self, device: crate::platform::FormFactor) -> Option<Fit> {
+        use crate::platform::FormFactor;
+        match device {
+            FormFactor::Tv => Some(self.fit_for_tv()),
+            FormFactor::Mobile
+                if !matches!(self.id.source, SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Web) =>
+            {
+                Some(Fit::Desk)
+            }
+            _ => None,
+        }
     }
 
     /// An app known only by id and name; the source fills in what else it has.
@@ -770,6 +823,30 @@ pub fn human_count(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_well_an_app_suits_a_tv_is_told_from_how_it_is_driven() {
+        use crate::platform::FormFactor;
+        let at = |source: SourceKind| AppSummary::new(AppId::new(source, "x"), "X");
+        // Marked as made for a TV (the store's own list, a website fit for one).
+        let mut made = at(SourceKind::Web);
+        made.controls.remote = true;
+        assert_eq!(made.fit_for_tv(), Fit::TvReady);
+        // A gamepad works, or it is a game or something to watch: usable, not made for it.
+        let mut pad = at(SourceKind::Flathub);
+        pad.controls.gamepad = true;
+        assert_eq!(pad.fit_for_tv(), Fit::TvWorkable);
+        assert_eq!(at(SourceKind::Steam).fit_for_tv(), Fit::TvWorkable);
+        assert_eq!(at(SourceKind::Web).fit_for_tv(), Fit::TvWorkable, "the TV's browser drives any site");
+        // Nothing says so: a desktop program; from Android's stores, a phone app.
+        assert_eq!(at(SourceKind::Flathub).fit_for_tv(), Fit::Desk);
+        assert_eq!(at(SourceKind::FDroid).fit_for_tv(), Fit::Phone);
+        // On other devices it is said only of what was made for another kind.
+        assert_eq!(at(SourceKind::Flathub).fit(FormFactor::Tv), Some(Fit::Desk));
+        assert_eq!(at(SourceKind::Flathub).fit(FormFactor::Desktop), None);
+        assert_eq!(at(SourceKind::FDroid).fit(FormFactor::Mobile), None);
+        assert_eq!(at(SourceKind::GitHub).fit(FormFactor::Mobile), Some(Fit::Desk));
+    }
 
     #[test]
     fn a_tv_app_is_one_for_a_remote_or_to_watch_listen_or_play() {
