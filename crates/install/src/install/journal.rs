@@ -16,6 +16,18 @@ const MOST: usize = 600;
 
 thread_local! {
     static KEPT: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    /// Whoever wants each line as it is noted, not only all of them at the end.
+    static TOLD: RefCell<Option<Box<dyn Fn(&str)>>> = const { RefCell::new(None) };
+}
+
+/// As [`keep`], and `tell` is given each line the moment it is noted: for a page
+/// that shows what an install is doing while it does it. (A long install's log read
+/// only when it is over is no help to someone wondering whether it has stuck.)
+pub fn keep_telling<T>(tell: impl Fn(&str) + 'static, work: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let before = TOLD.with(|told| told.borrow_mut().replace(Box::new(tell)));
+    let done = keep(work);
+    TOLD.with(|told| *told.borrow_mut() = before);
+    done
 }
 
 /// Do `work`, and return with it everything noted while it ran.
@@ -37,6 +49,11 @@ pub fn note(line: impl AsRef<str>) {
                 lines[MOST / 2] = "[…lines left out…]".to_string(); // (not shown)
                 lines.remove(MOST / 2 + 1);
             }
+            TOLD.with(|told| {
+                if let Some(tell) = told.borrow().as_ref() {
+                    tell(&clean);
+                }
+            });
             lines.push(clean);
         }
     });
@@ -71,6 +88,24 @@ mod tests {
         assert_eq!(lines, ["first", "second [31mred[0m", "It said:", "  one", "    two"]);
         let (_, after) = keep(|| ());
         assert!(after.is_empty(), "each install starts with nothing");
+    }
+
+    #[test]
+    fn each_line_is_told_as_it_is_noted_to_whoever_asked() {
+        let heard = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let to = heard.clone();
+        let (_, lines) = keep_telling(
+            move |line| to.borrow_mut().push(line.to_string()),
+            || {
+                note("first");
+                note("second");
+            },
+        );
+        assert_eq!(*heard.borrow(), ["first", "second"]);
+        assert_eq!(lines, ["first", "second"]);
+        // Afterwards nobody is told any more.
+        let _ = keep(|| note("third"));
+        assert_eq!(heard.borrow().len(), 2);
     }
 
     #[test]
