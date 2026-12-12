@@ -1329,7 +1329,7 @@ fn a_games_own_announcements_are_read_from_steam_as_plain_text() {
         {"gid":"not-a-number","title":"Dropped","contents":"x","date":1},
         {"gid":"12","title":"  ","contents":"x","date":1}]}}"#;
     let routes = vec![(
-        "/st/browse/ISteamNews/GetNewsForApp/v2/?appid=620&count=5&maxlength=700&feeds=steam_community_announcements&format=json",
+        "/st/browse/ISteamNews/GetNewsForApp/v2/?appid=620&count=8&maxlength=0&feeds=steam_community_announcements&format=json",
         Reply::json(feed),
     )];
     let server = Server::start(routes);

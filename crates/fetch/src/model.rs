@@ -547,7 +547,7 @@ pub struct Video {
 
 /// Something an app's makers wrote for the people who use it: an announcement, a
 /// note on what they are working on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct News {
     pub title: String,
     /// The day it was written, as `YYYY-MM-DD`.
@@ -558,6 +558,47 @@ pub struct News {
     pub text: String,
     /// Where the whole of it is.
     pub link: String,
+    /// What sort of post it is, for the word shown on it.
+    pub kind: NewsKind,
+    /// A picture to show with it before it is opened: the first one in the post,
+    /// or the still of a video it carries. Empty where it has neither.
+    pub picture: String,
+    /// That picture stands for a video.
+    pub video: bool,
+    /// How many pictures the post has in all.
+    pub pictures: usize,
+}
+
+/// What sort of thing a post from an app's makers is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NewsKind {
+    /// A new version and what is in it.
+    Update,
+    /// Anything else they wanted to say.
+    #[default]
+    Announcement,
+    /// Something with dates: a sale, a free weekend.
+    Event,
+}
+
+impl NewsKind {
+    /// Told from the post's own marks where the source gives any (`notes`: it is
+    /// marked as release notes), and otherwise from its title. [The title's words
+    /// are a guess: a post titled "Winter Sale" is an event, one titled "Patch 2.3"
+    /// an update, and a post that mentions neither is an announcement.]
+    pub fn of(title: &str, notes: bool) -> NewsKind {
+        let title = title.to_lowercase();
+        let has = |words: &[&str]| words.iter().any(|word| title.contains(word));
+        let update = ["patch", "hotfix", "update ", "changelog", "release notes", "is out"]; // (not shown)
+        let event = ["sale", "% off", "free weekend", "festival", "event", "tournament"]; // (not shown)
+        if notes || has(&update) {
+            NewsKind::Update
+        } else if has(&event) {
+            NewsKind::Event
+        } else {
+            NewsKind::Announcement
+        }
+    }
 }
 
 /// A price cut: how much is off, and what it cost before.

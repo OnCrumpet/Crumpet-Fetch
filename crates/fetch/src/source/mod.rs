@@ -292,6 +292,14 @@ pub trait Source: Send + Sync {
         self.reviews(key)
     }
 
+    /// More of them, after those already given: `mark` is what the last call gave
+    /// back ("" after `reviews_in`). Returns the next reviews and the mark to ask
+    /// with next; an empty mark says there are no more. A source that gives all it
+    /// has at once has no more.
+    fn reviews_after(&self, _key: &str, _language: &str, _mark: &str) -> (Vec<crate::ratings::Review>, String) {
+        (Vec::new(), String::new())
+    }
+
     fn origins(&self) -> Vec<String> {
         Vec::new()
     }

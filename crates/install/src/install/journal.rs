@@ -14,10 +14,13 @@ use std::cell::RefCell;
 /// No more lines than this are kept of one install; the oldest in the middle go.
 const MOST: usize = 600;
 
+/// Whoever is told each line of an install's notes as it is written.
+type Teller = Box<dyn Fn(&str)>;
+
 thread_local! {
     static KEPT: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
     /// Whoever wants each line as it is noted, not only all of them at the end.
-    static TOLD: RefCell<Option<Box<dyn Fn(&str)>>> = const { RefCell::new(None) };
+    static TOLD: RefCell<Option<Teller>> = const { RefCell::new(None) };
 }
 
 /// As [`keep`], and `tell` is given each line the moment it is noted: for a page

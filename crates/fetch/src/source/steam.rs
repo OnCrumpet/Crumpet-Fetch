@@ -1186,12 +1186,16 @@ impl Source for Steam {
             contents: String,
             #[serde(default)]
             date: i64,
+            #[serde(default)]
+            tags: Option<Vec<String>>,
         }
         if key.is_empty() || !key.bytes().all(|b| b.is_ascii_digit()) {
             return Vec::new();
         }
+        // (Asked for whole, not cut at a length: a post's picture or video is named
+        // in its text, often past where a cut would fall. The words are cut here.)
         let url = format!(
-            "{}/ISteamNews/GetNewsForApp/v2/?appid={key}&count=5&maxlength=700&feeds=steam_community_announcements&format=json",
+            "{}/ISteamNews/GetNewsForApp/v2/?appid={key}&count=8&maxlength=0&feeds=steam_community_announcements&format=json",
             self.browse
         );
         let Some(answer) = self.http.get(&url).ok().and_then(|text| serde_json::from_str::<Answer>(&text).ok()) else {
@@ -1204,13 +1208,31 @@ impl Source for Steam {
             .filter(|item| {
                 !item.title.trim().is_empty() && item.gid.bytes().all(|b| b.is_ascii_digit()) && !item.gid.is_empty()
             })
-            .map(|item| crate::model::News {
-                title: item.title.trim().to_string(),
-                date: crate::model::date_from_unix(item.date),
-                by: item.author.trim().to_string(),
+            .map(|item| {
+                let (picture, video, pictures) = news_picture(&item.contents);
+                let notes = item.tags.as_ref().is_some_and(|tags| tags.iter().any(|tag| tag == "patchnotes"));
                 // Written with BBCode, and now and then with HTML.
-                text: crate::bbcode::plain(&super::flathub::strip_html(&item.contents)),
-                link: format!("https://store.steampowered.com/news/app/{key}/view/{}", item.gid),
+                // (A video's mark is not words: `[previewyoutube=…][/previewyoutube]`.)
+                let mut words = item.contents.clone();
+                while let (Some(at), Some(end)) = (words.find("[previewyoutube"), words.find("[/previewyoutube]")) {
+                    if end < at {
+                        break;
+                    }
+                    words.replace_range(at..end + "[/previewyoutube]".len(), "");
+                }
+                let text: String =
+                    crate::bbcode::plain(&super::flathub::strip_html(&words)).chars().take(1500).collect();
+                crate::model::News {
+                    kind: crate::model::NewsKind::of(&item.title, notes),
+                    title: item.title.trim().to_string(),
+                    date: crate::model::date_from_unix(item.date),
+                    by: item.author.trim().to_string(),
+                    text,
+                    link: format!("https://store.steampowered.com/news/app/{key}/view/{}", item.gid),
+                    picture,
+                    video,
+                    pictures,
+                }
             })
             .collect()
     }
@@ -1591,6 +1613,18 @@ impl Source for Steam {
         crate::ratings::own_language_first(language, |code| self.reviews_spoken(key, code))
     }
 
+    /// The reviews after those already shown. With no mark yet, the first page is
+    /// asked for again (it is kept, so it costs nothing) only to learn where the
+    /// second begins.
+    fn reviews_after(&self, key: &str, language: &str, mark: &str) -> (Vec<crate::ratings::Review>, String) {
+        let code = if language_name(language).is_some() { language } else { "en" };
+        let from = if mark.is_empty() { self.reviews_page(key, code, "*").1 } else { mark.to_string() };
+        if from.is_empty() {
+            return (Vec::new(), String::new());
+        }
+        self.reviews_page(key, code, &from)
+    }
+
     /// The game's own description, from the answer its page is already made of.
     fn about(&self, key: &str) -> Result<Option<String>> {
         let d = self.details(key)?;
@@ -1683,10 +1717,19 @@ impl Steam {
     /// The game's reviews written in one language (one of Crumpet Store's, by its code). None
     /// for a language Steam has no reviews in.
     fn reviews_spoken(&self, key: &str, code: &str) -> Vec<crate::ratings::Review> {
+        self.reviews_page(key, code, "*").0
+    }
+
+    /// One page of them, and the mark Steam gives for asking for the page after it
+    /// (`*` asks for the first). An empty mark back: there are no more.
+    /// [The mark was seen to carry on from page to page for one game, 2026-12-11.]
+    fn reviews_page(&self, key: &str, code: &str, mark: &str) -> (Vec<crate::ratings::Review>, String) {
         #[derive(Deserialize)]
         struct Answer {
             #[serde(default)]
             reviews: Vec<Written>,
+            #[serde(default)]
+            cursor: String,
         }
         #[derive(Deserialize)]
         struct Written {
@@ -1709,17 +1752,23 @@ impl Steam {
             playtime_forever: u64,
         }
         if !crate::model::valid_key(SourceKind::Steam, key) {
-            return Vec::new();
+            return (Vec::new(), String::new());
         }
         // Beside the store's other answers, not under "/api".
         let store = self.api.trim_end_matches("/api"); // (not shown)
 
-        let Some(said) = language_name(code) else { return Vec::new() };
-        let url = format!("{store}/ajaxappreviews/{key}?json=1&language={said}&num_per_page=20&filter=all");
+        let Some(said) = language_name(code) else { return (Vec::new(), String::new()) };
+        // (The first page is asked for as it always was, so that an answer kept
+        // from before is still the same question.)
+        let from = if mark == "*" { String::new() } else { format!("&cursor={}", url_encode(mark)) };
+        let url = format!("{store}/ajaxappreviews/{key}?json=1&language={said}&num_per_page=20&filter=all{from}");
         let answer: Option<Answer> = self.http.get(&url).ok().and_then(|body| serde_json::from_str(&body).ok());
-        answer
-            .map(|answer| answer.reviews)
-            .unwrap_or_default()
+        let Some(answer) = answer else { return (Vec::new(), String::new()) };
+        // The same mark back, or none written: that was the last page.
+        let next =
+            if answer.reviews.is_empty() || answer.cursor == mark { String::new() } else { answer.cursor.clone() };
+        let reviews = answer
+            .reviews
             .into_iter()
             .filter(|written| !written.review.trim().is_empty())
             .map(|written| {
@@ -1755,7 +1804,51 @@ impl Steam {
                     language: code.to_string(),
                 }
             })
-            .collect()
+            .collect();
+        (reviews, next)
+    }
+}
+
+/// The picture to show with a Steam post before it is opened, whether it stands
+/// for a video, and how many pictures the post has: a video it carries first (its
+/// still, from YouTube, which is where Steam's posts keep them), else its first
+/// picture. Steam writes a picture as `[img]address[/img]` or `[img src="address"]`,
+/// with `{STEAM_CLAN_IMAGE}` for its own picture server.
+/// [The video form was read from live posts of Cyberpunk 2077 on 2026-12-11; no
+/// post with a picture was among them, so that form is as Steam documents it.]
+fn news_picture(contents: &str) -> (String, bool, usize) {
+    let mut pictures: Vec<String> = Vec::new();
+    let mut rest = contents;
+    while let Some(at) = rest.find("[img") {
+        let after = &rest[at + 4..];
+        let address = if let Some(inside) = after.strip_prefix(']') {
+            inside.split("[/img]").next().unwrap_or_default().trim().to_string()
+        } else {
+            after
+                .split(']')
+                .next()
+                .and_then(|tag| tag.split("src=\"").nth(1))
+                .and_then(|s| s.split('"').next())
+                .unwrap_or_default()
+                .to_string()
+        };
+        let address = address.replace("{STEAM_CLAN_IMAGE}", "https://clan.akamai.steamstatic.com/images");
+        if address.starts_with("https://") && !address.contains(char::is_whitespace) {
+            pictures.push(address);
+        }
+        rest = after;
+    }
+    let video = contents.split("[previewyoutube=").nth(1).and_then(|rest| {
+        let id: String = rest
+            .trim_start_matches('"')
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        (id.len() >= 6).then_some(id)
+    });
+    match video {
+        Some(id) => (format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"), true, pictures.len()),
+        None => (pictures.first().cloned().unwrap_or_default(), false, pictures.len()),
     }
 }
 
@@ -2248,5 +2341,21 @@ mod tests {
         assert_eq!(price_text(Some(&price(0, None)), false).as_deref(), Some("Free"));
         assert_eq!(price_text(None, true).as_deref(), Some("Free"));
         assert_eq!(price_text(None, false), None, "no price given and not free: say nothing");
+    }
+
+    #[test]
+    fn a_posts_picture_is_its_video_or_its_first_picture() {
+        let with_video =
+            "Hello [previewyoutube=mRmIINaUnmg;full][/previewyoutube] [img]{STEAM_CLAN_IMAGE}/1/a.png[/img]";
+        assert_eq!(news_picture(with_video), ("https://i.ytimg.com/vi/mRmIINaUnmg/mqdefault.jpg".to_string(), true, 1));
+        let two = "[img]{STEAM_CLAN_IMAGE}/1/a.png[/img] words [img src=\"https://example.org/b.jpg\"][/img]";
+        assert_eq!(news_picture(two), ("https://clan.akamai.steamstatic.com/images/1/a.png".to_string(), false, 2));
+        // Neither, or an address that is not one: no picture.
+        assert_eq!(news_picture("Only words. [img]javascript:x[/img]"), (String::new(), false, 0));
+        use crate::model::NewsKind;
+        assert_eq!(NewsKind::of("Patch 2.31 is out", false), NewsKind::Update);
+        assert_eq!(NewsKind::of("What is coming", true), NewsKind::Update);
+        assert_eq!(NewsKind::of("Half price in the Winter Sale", false), NewsKind::Event);
+        assert_eq!(NewsKind::of("Five years of the game", false), NewsKind::Announcement);
     }
 }

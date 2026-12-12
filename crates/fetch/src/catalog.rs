@@ -1027,6 +1027,16 @@ impl Catalog {
         }
     }
 
+    /// More of what people wrote, after what `reviews_in` gave: only where they are
+    /// the store's own (the shared ratings service gives all it has at once). See
+    /// `Source::reviews_after` for `mark`.
+    pub fn reviews_after(&self, id: &AppId, language: &str, mark: &str) -> (Vec<crate::ratings::Review>, String) {
+        if self.rated_as(id).is_some() {
+            return (Vec::new(), String::new());
+        }
+        self.source(id.source).map(|source| source.reviews_after(&id.key, language, mark)).unwrap_or_default()
+    }
+
     /// Screenshots the source publishes for the app (Flathub does; release pages do not).
     pub fn pictures(&self, id: &AppId) -> Vec<String> {
         self.source(id.source).map(|s| s.pictures(&id.key)).unwrap_or_default()
@@ -1057,6 +1067,8 @@ impl Catalog {
                     by: String::new(),
                     text: newest.notes,
                     link: String::new(),
+                    kind: crate::model::NewsKind::Update,
+                    ..Default::default()
                 },
             )
         })
