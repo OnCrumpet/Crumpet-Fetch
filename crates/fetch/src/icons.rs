@@ -139,7 +139,7 @@ fn sniff(bytes: &[u8]) -> Option<&'static str> {
 const NONE_FOR: u64 = 7 * 24 * 3600;
 
 /// `Some(Some(path))`: cached picture. `Some(None)`: known to have none. `None`: never
-/// asked, or told "none" too long ago to go by (see [`NONE_FOR`]).
+/// asked, or told "none" too long ago to go by (a week: `NONE_FOR`).
 pub fn cached(dir: &Path, key: &str) -> Option<Option<PathBuf>> {
     for ext in ["png", "jpg"] {
         let path = dir.join(format!("{key}.{ext}"));
@@ -297,9 +297,9 @@ fn flathub_listed(url: &str) -> Option<&str> {
 /// The addresses to try for a picture, best first, the one given last. Flathub keeps
 /// an app's icon at 256 across only in a folder named after the icon itself, which
 /// the address made from the app's id cannot name: Flathub is asked where it is
-/// (one small request, once, since the picture is then kept). [Asked of the live
+/// (one small request, once, since the picture is then kept). \[Asked of the live
 /// Flathub 2026-12-12: `icon` in `/api/v2/appstream/<id>` is that folder's 128 icon,
-/// and `128x128@2` beside it is 256 across.]
+/// and `128x128@2` beside it is 256 across.\]
 fn candidates(http: &dyn Http, url: &str) -> Vec<String> {
     let mut all = Vec::new();
     if let Some(id) = flathub_listed(url) {
