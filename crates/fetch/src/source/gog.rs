@@ -278,17 +278,48 @@ impl Listed {
 }
 
 impl Product {
+    /// GOG's description as lines a person would read. GOG opens many of them with
+    /// the small print of an offer ("*One-time discount is valid only for …", "*
+    /// Exclusive Digital Comic … is available in English only.") and leaves in the
+    /// names of pieces it fills in on its own page ("product_feature_1423049311"):
+    /// neither says what the game is, and the first was shown as the game's summary.
+    /// [Seen on Cyberpunk 2077's two listings, 2026-12-12; other games' small print
+    /// may be worded otherwise and stay.]
+    fn lines(html: &str) -> Vec<String> {
+        // Each block on a line of its own before the tags go, so that a footnote
+        // and the paragraph after it are two lines.
+        let mut spaced = html.to_string();
+        for tag in ["<p", "</p>", "<br", "<hr", "<li", "</li>", "<h1", "<h2", "<h3", "<h4", "</ul>"] {
+            spaced = spaced.replace(tag, &format!("\n{tag}"));
+        }
+        super::flathub::strip_html(&spaced)
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|line| {
+                let said = line.trim_start_matches(['•', '-', ' ']);
+                let key = said.strip_prefix("product_feature_").is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()));
+                !said.is_empty() && !said.starts_with('*') && !key
+            })
+            .collect()
+    }
+
     fn about(&self) -> Option<String> {
         let description = self.description.as_ref()?;
         let html = description.full.as_deref().or(description.lead.as_deref())?;
-        let text = super::flathub::strip_html(html);
+        let text = Self::lines(html).join("\n");
         (!text.trim().is_empty()).then(|| text.trim().to_string())
     }
 
+    /// The game in a line: the first thing its description says that is a sentence
+    /// about it, not small print and not a heading.
     fn lead(&self) -> String {
-        let html = self.description.as_ref().and_then(|d| d.lead.as_deref()).unwrap_or("");
-        let text = super::flathub::strip_html(html);
-        text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect()
+        let description = self.description.as_ref();
+        let from =
+            |html: Option<&str>| Self::lines(html.unwrap_or("")).into_iter().find(|line| line.chars().count() >= 30);
+        let line = from(description.and_then(|d| d.lead.as_deref()))
+            .or_else(|| from(description.and_then(|d| d.full.as_deref())))
+            .unwrap_or_default();
+        line.trim_start_matches(['•', ' ']).chars().take(160).collect()
     }
 
     fn systems(&self) -> Vec<Os> {
@@ -981,6 +1012,23 @@ impl Gog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_games_line_and_its_description_leave_out_gogs_small_print() {
+        let full = "<img alt=\"\" src=\"https://items.gog.com/x.png\">\n<p style=\"font-size: 0.9em;\">*One-time discount is valid only for pre-orders made before 17 June 2019.</p>\n<br>\n<hr>\n<br>\n<b>Cyberpunk 2077</b> is an open-world, action-adventure story set in Night City.<br><ul><li>* Exclusive Digital Comic is available in English only.</li><li>product_feature_2093619782</li><li>Play as a mercenary outlaw</li></ul>";
+        let product = Product {
+            description: Some(Description { lead: Some(full.to_string()), full: Some(full.to_string()) }),
+            ..serde_json::from_str::<Product>(r#"{"id":1,"title":"Cyberpunk 2077"}"#).unwrap()
+        };
+        assert_eq!(product.lead(), "Cyberpunk 2077 is an open-world, action-adventure story set in Night City.");
+        let about = product.about().unwrap();
+        assert!(about.starts_with("Cyberpunk 2077 is an open-world"), "{about}");
+        assert!(about.contains("Play as a mercenary outlaw"), "{about}");
+        assert!(
+            !about.contains("discount") && !about.contains("product_feature") && !about.contains("Digital Comic"),
+            "{about}"
+        );
+    }
 
     #[test]
     fn on_an_arm_linux_computer_gog_has_nothing_that_runs() {
