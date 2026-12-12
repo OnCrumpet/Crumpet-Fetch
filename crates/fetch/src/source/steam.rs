@@ -219,7 +219,10 @@ impl Steam {
             // Steam did not say. Where Family mode goes by age, what cannot be
             // vouched for is taken to be for adults, not waved through.
             return match ages_matter {
-                true => ids.iter().map(|id| (*id, Rated { adult: false, age: Some(18), art: None })).collect(),
+                true => ids
+                    .iter()
+                    .map(|id| (*id, Rated { adult: false, age: Some(18), art: None, controls: Controls::default() }))
+                    .collect(),
                 false => Default::default(),
             };
         };
@@ -263,6 +266,18 @@ impl Steam {
             content_descriptorids: Vec<u32>,
             game_rating: Option<GameRating>,
             assets: Option<Assets>,
+            categories: Categories,
+            platforms: Platforms,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Categories {
+            controller_categoryids: Vec<u32>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Platforms {
+            steam_deck_compat_category: u8,
         }
         // (Each field on its own: one odd value must not lose the rating beside it.)
         #[derive(Deserialize, Default)]
@@ -278,7 +293,7 @@ impl Steam {
         }
         let wanted: Vec<String> = ids.iter().map(|id| format!("{{\"appid\":{id}}}")).collect();
         let input = format!(
-            "{{\"ids\":[{}],\"context\":{{\"language\":\"english\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_basic_info\":true,\"include_ratings\":true,\"include_assets\":true}}}}",
+            "{{\"ids\":[{}],\"context\":{{\"language\":\"english\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_basic_info\":true,\"include_ratings\":true,\"include_assets\":true,\"include_platforms\":true}}}}",
             wanted.join(","),
             country.to_ascii_uppercase()
         );
@@ -301,9 +316,18 @@ impl Steam {
                         .and_then(|said| crate::parental::age_of_rating(agency, said));
                     let required = number(&rating.required_age).filter(|age| *age > 0).map(|age| age.min(18) as u8);
                     let art = item.assets.as_ref().and_then(Assets::art);
+                    let controls = controls_from(
+                        &item.categories.controller_categoryids,
+                        item.platforms.steam_deck_compat_category,
+                    );
                     (
                         item.appid,
-                        Rated { adult: adult_only(&item.content_descriptorids), age: rated.max(required), art },
+                        Rated {
+                            adult: adult_only(&item.content_descriptorids),
+                            age: rated.max(required),
+                            art,
+                            controls,
+                        },
                     )
                 })
                 .collect(),
@@ -315,6 +339,9 @@ impl Steam {
         if let Some(rated) = rated.get(&id) {
             app.adult = rated.adult;
             app.min_age = rated.age;
+            // How it is played, so that a tile in a list says what its page will.
+            app.controls.gamepad |= rated.controls.gamepad;
+            app.controls.partly |= rated.controls.partly && !app.controls.gamepad;
         }
     }
 
@@ -357,13 +384,14 @@ impl Steam {
         (reports.total >= 5).then(|| [verdict.to_string(), format!("{}{REPORTED}", reports.total)])
     }
 
-    /// What Valve found when it tested the game on SteamOS, its own Linux: that it
-    /// works, that its anti-cheat refuses Linux, or that it does not work. Valve's word
-    /// comes before players' (`advice::runs_line`): it is a test, made by those who make
-    /// Proton. Nothing when Valve has not tested it or cannot be reached.
+    /// What Valve found when it tested the game: on SteamOS, its own Linux (that it
+    /// works, that its anti-cheat refuses Linux, or that it does not work), and on the
+    /// Steam Deck. Valve's word comes before players' (`advice::runs_line`): it is a
+    /// test, made by those who make Proton. Nothing when Valve has not tested it or
+    /// cannot be reached.
     /// (`GET /saleaction/ajaxgetdeckappcompatibilityreport`: undocumented, the address
     /// Steam's own store page and other launchers read; read loosely and never needed.)
-    fn by_valve(&self, id: u64) -> Option<&'static str> {
+    fn by_valve(&self, id: u64) -> Option<Tested> {
         #[derive(serde::Deserialize, Default)]
         #[serde(default)]
         struct Answer {
@@ -372,6 +400,7 @@ impl Steam {
         #[derive(serde::Deserialize, Default)]
         #[serde(default)]
         struct Report {
+            resolved_category: u8,
             steamos_resolved_category: u8,
             steamos_resolved_items: Vec<Item>,
         }
@@ -384,12 +413,16 @@ impl Steam {
         let answer: Answer = serde_json::from_str(&self.http.get(&address).ok()?).ok()?;
         let report = answer.results;
         let anticheat = report.steamos_resolved_items.iter().any(|item| item.loc_token.contains("AntiCheat")); // (not shown)
-        match (report.steamos_resolved_category, anticheat) {
+        let on_linux = match (report.steamos_resolved_category, anticheat) {
             (2, _) => Some(VALVE[0]),
             (1, true) => Some(VALVE[1]),
             (1, false) => Some(VALVE[2]),
             _ => None,
-        }
+        };
+        // The Deck is a gamepad: a game Valve verified on it plays with a controller,
+        // whatever its own page says (see [`controls_from`]).
+        let deck = controls_from(&[], report.resolved_category);
+        Some(Tested { on_linux, deck })
     }
 
     /// Does Steam run it on this system? Windows games run on Linux through Proton.
@@ -439,8 +472,17 @@ impl Steam {
         if !self.present {
             notices.push("Steam is not installed on this device.".to_string());
         }
-        if self.runs_here(&d.platforms) == Some(false) {
-            notices.extend(self.by_valve(d.steam_appid).map(str::to_string));
+        // Asked once, where it says something the page has not: how it runs through
+        // Proton, or how it plays where its makers did not say.
+        let through_proton = self.runs_here(&d.platforms) == Some(false);
+        let tested =
+            (through_proton || app.controls == Controls::default()).then(|| self.by_valve(d.steam_appid)).flatten();
+        if let Some(tested) = &tested {
+            app.controls.gamepad |= tested.deck.gamepad;
+            app.controls.partly |= tested.deck.partly && !app.controls.gamepad;
+        }
+        if through_proton {
+            notices.extend(tested.as_ref().and_then(|t| t.on_linux).map(str::to_string));
             match self.on_linux(d.steam_appid) {
                 Some(reported) => notices.extend(reported),
                 None => notices.push(PROTON[5].to_string()),
@@ -886,6 +928,12 @@ fn own_video(url: Option<String>) -> Option<String> {
     })
 }
 
+/// What Valve's own tests found (see `SteamSource::by_valve`).
+struct Tested {
+    on_linux: Option<&'static str>,
+    deck: Controls,
+}
+
 /// A game Steam says plays fully with a controller is known to work with a gamepad.
 fn controls_of(support: Option<&str>) -> Controls {
     Controls { remote: false, gamepad: support == Some("full"), partly: support == Some("partial") }
@@ -912,6 +960,21 @@ struct Rated {
     age: Option<u8>,
     /// The game's picture, which the same answer carries (see [`Assets`]).
     art: Option<String>,
+    /// How it is played, which the same answer carries too (see [`controls_from`]).
+    controls: Controls,
+}
+
+/// How a game is played, from what Steam says of it: the controller support its
+/// makers declared (Steam's categories 28, full, and 18, partial) and Valve's test
+/// on the Steam Deck, where "verified" means it plays with the Deck's controls as
+/// they come. "Playable" is not taken as a word for a controller: Civilization VI
+/// and Cities: Skylines are both "playable" on the Deck, with its trackpads
+/// standing in for a mouse, and a TV has no trackpad. [Category numbers read off
+/// live answers, 2026-12-12: Cyberpunk 2077 and Path of Exile 2 carry 28;
+/// Civilization VI carries none.]
+fn controls_from(controller_categories: &[u32], deck: u8) -> Controls {
+    let full = controller_categories.contains(&28) || deck == 3;
+    Controls { remote: false, gamepad: full, partly: !full && controller_categories.contains(&18) }
 }
 
 /// Where Steam keeps a game's pictures, as `IStoreBrowseService/GetItems` says with
@@ -1854,6 +1917,20 @@ fn news_picture(contents: &str) -> (String, bool, usize) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_game_is_played_with_a_controller_by_its_makers_word_or_valves_test() {
+        let said = |categories: &[u32], deck: u8| {
+            let c = controls_from(categories, deck);
+            (c.gamepad, c.partly)
+        };
+        assert_eq!(said(&[28, 55, 57], 0), (true, false), "full support declared");
+        assert_eq!(said(&[18], 0), (false, true), "partial support declared");
+        assert_eq!(said(&[], 3), (true, false), "verified on the Deck");
+        assert_eq!(said(&[], 2), (false, false), "playable on the Deck: with its trackpads");
+        assert_eq!(said(&[18], 3), (true, false), "the stronger word stands");
+        assert_eq!(said(&[], 0), (false, false));
+    }
+
     use super::*;
 
     #[test]

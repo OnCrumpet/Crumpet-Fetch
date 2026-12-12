@@ -466,10 +466,15 @@ impl AppSummary {
     /// and a video downloader were all marked as fit for the sofa. (What a TV
     /// *recommends* still goes by kind: see [`AppSummary::suits_tv`].)
     /// [`Desk` is an inference: no source says "needs a mouse".]
+    ///
+    /// How it is driven is taken from every source it is known at this run, not
+    /// from this listing alone (see `merge::driven`): a controller that Steam says
+    /// drives a game drives the copy GOG sells too.
     pub fn fit_for_tv(&self) -> Fit {
-        if self.controls.remote {
+        let controls = crate::merge::driven(self);
+        if controls.remote {
             Fit::TvReady
-        } else if self.controls.gamepad || self.controls.partly || self.id.source == SourceKind::Web {
+        } else if controls.gamepad || controls.partly || self.id.source == SourceKind::Web {
             Fit::TvWorkable
         } else if matches!(self.id.source, SourceKind::GooglePlay | SourceKind::FDroid) {
             Fit::Phone
@@ -876,7 +881,13 @@ mod tests {
     #[test]
     fn how_well_an_app_suits_a_tv_is_told_from_how_it_is_driven() {
         use crate::platform::FormFactor;
-        let at = |source: SourceKind| AppSummary::new(AppId::new(source, "x"), "X");
+        // Each its own id: how an app is driven is remembered by id for the run
+        // (`merge::driven`), so two made-up apps must not share one.
+        let made_up = std::sync::atomic::AtomicU32::new(0);
+        let at = |source: SourceKind| {
+            let n = made_up.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            AppSummary::new(AppId::new(source, format!("fit-test-{n}")), "X")
+        };
         // Marked as made for a TV (the store's own list, a website fit for one).
         let mut made = at(SourceKind::Web);
         made.controls.remote = true;

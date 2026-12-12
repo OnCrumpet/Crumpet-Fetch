@@ -7,6 +7,12 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- How an app is driven is known across its sources: `AppSummary::fit_for_tv` (and
+  `fit`) take the best of what any source of the same software has said this run
+  (`merge::driven`), so a controller Steam declares counts for the GOG copy.
+- Steam's games say how they are played in lists as on their pages: the controller
+  support their makers declared, or Valve's "verified" on the Steam Deck ("playable"
+  is not counted: it can mean the Deck's trackpads standing in for a mouse).
 - A source can go on at the end of the home page: `Source::more(step, limit)` gives its
   next helping of rows, `Ok(None)` when it has no more; `Catalog::more_collections`
   asks one source. Steam (top sellers), GOG (best sellers) and Flathub (popular) page

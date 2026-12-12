@@ -975,6 +975,28 @@ fn steam_apps_are_found_and_handed_to_steam() {
         assert!(said.contains("Runs well on Linux, players say."), "{said}");
     }
 
+    // A game whose page says nothing of controllers plays with one where Valve found it
+    // verified on the Deck, and not otherwise.
+    let on_deck = |category: u8| {
+        let server = Server::start(vec![
+            ("/st/appdetails?appids=620&l=english&cc=US", Reply::json(&windows_only)),
+            ("/st/protondb/reports/summaries/620.json", Reply::json(r#"{"tier":"gold","total":2109}"#)),
+            (
+                "/st/store/saleaction/ajaxgetdeckappcompatibilityreport?nAppID=620&l=english",
+                Reply::json(&format!(
+                    r#"{{"results":{{"resolved_category":{category},"steamos_resolved_category":2}}}}"#
+                )),
+            ),
+        ]);
+        let steam = Steam::with_api(Arc::new(client(&server, None)), &server.url("/st"), &linux, vec![], true);
+        let controls = steam.summary("620").unwrap().controls;
+        (controls.gamepad, controls.partly)
+    };
+    assert_eq!(on_deck(3), (true, false), "verified on the Deck");
+    assert_eq!(on_deck(2), (false, false), "playable on the Deck is with its trackpads, which a TV lacks");
+    assert_eq!(on_deck(1), (false, false), "unsupported on the Deck");
+    assert_eq!(on_deck(0), (false, false), "not tested");
+
     assert!(!with_steam.available_on(&Platform::preset("android-arm64").unwrap()));
     assert!(matches!(with_steam.summary("620x"), Err(Error::NotFound(_))));
     for (path, headers) in server.requests() {

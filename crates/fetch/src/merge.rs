@@ -172,6 +172,13 @@ pub fn remember<'a>(members: impl IntoIterator<Item = &'a AppSummary>) {
     let index = index.get_or_insert_with(Default::default);
     for app in members {
         let id = app.id.to_string();
+        if app.controls != crate::model::Controls::default() {
+            let mut noted = DRIVEN.lock().unwrap();
+            let kept = noted.get_or_insert_with(Default::default).entry(id.to_lowercase()).or_default();
+            kept.remote |= app.controls.remote;
+            kept.gamepad |= app.controls.gamepad;
+            kept.partly |= app.controls.partly;
+        }
         add(Member { label: source_label(app), id: id.clone() });
         for known in index.get(&id.to_lowercase()).map(|known| known.to_vec()).unwrap_or_default() {
             add(known);
@@ -184,6 +191,44 @@ pub fn remember<'a>(members: impl IntoIterator<Item = &'a AppSummary>) {
     for member in joined.iter() {
         index.insert(member.id.to_lowercase(), joined.clone());
     }
+}
+
+/// How each entry seen this run is driven, by its id (lower-cased): what its own
+/// source says of remotes and controllers. Kept so that what one shop says of a
+/// piece of software holds for its copy at another (see [`driven`]).
+static DRIVEN: std::sync::Mutex<Option<std::collections::HashMap<String, crate::model::Controls>>> =
+    std::sync::Mutex::new(None);
+
+/// How this piece of software is driven, by the word of any of its sources known
+/// this run. A game is played with a controller or it is not: that is a fact about
+/// the game, not about the shop, and GOG says nothing of controllers where Steam
+/// does. (Cyberpunk 2077 read "TV workable" on its Steam page and "Desktop app" on
+/// its GOG page.) Nothing is asked of anybody: what `app` says of itself is noted,
+/// and joined to what was noted of the others it is one with (see [`remember`]).
+/// A copy whose other source has not been seen yet says less, and catches up once
+/// it has.
+pub fn driven(app: &AppSummary) -> crate::model::Controls {
+    let own = app.id.to_string().to_lowercase();
+    let mut all = app.controls;
+    let members = sources_of(&own);
+    let mut noted = DRIVEN.lock().unwrap();
+    let noted = noted.get_or_insert_with(Default::default);
+    if all != crate::model::Controls::default() {
+        // What was said once stands: a shorter listing of the same entry (a search
+        // result, which carries less than the page) does not take it back.
+        let kept = noted.entry(own.clone()).or_default();
+        kept.remote |= all.remote;
+        kept.gamepad |= all.gamepad;
+        kept.partly |= all.partly;
+    }
+    for id in members.iter().map(|member| member.id.to_lowercase()).chain(std::iter::once(own)) {
+        if let Some(other) = noted.get(&id) {
+            all.remote |= other.remote;
+            all.gamepad |= other.gamepad;
+            all.partly |= other.partly;
+        }
+    }
+    all
 }
 
 /// Every source this piece of software is known at, itself among them; empty where
@@ -679,6 +724,31 @@ mod tests {
         // One alone is nothing to remember.
         remember([&app("steam:9109", "Alone")]);
         assert!(sources_of("steam:9109").is_empty());
+    }
+
+    #[test]
+    fn how_a_game_is_driven_is_known_at_every_shop_that_sells_it() {
+        use crate::model::Fit;
+        let mut steam = app("steam:9201", "Night Drive");
+        let gog = app("gog:9202", "Night Drive");
+        let other = app("gog:9203", "Paper Ledger");
+        // Before the two are known to be one, GOG's copy says nothing of controllers.
+        assert_eq!(gog.fit_for_tv(), Fit::Desk);
+        steam.controls.gamepad = true;
+        remember([&steam, &gog]);
+        // Steam says a controller drives it: so it does the copy from GOG.
+        assert_eq!((steam.fit_for_tv(), gog.fit_for_tv()), (Fit::TvWorkable, Fit::TvWorkable));
+        // A shorter listing of the Steam copy (a search result) does not take it back.
+        assert_eq!(app("steam:9201", "Night Drive").fit_for_tv(), Fit::TvWorkable);
+        // Something else from the same shop is as it was.
+        assert_eq!(other.fit_for_tv(), Fit::Desk);
+        // Found to be one only after its page was read: it catches up.
+        let (mut made, copy) = (app("steam:9204", "Sofa Quiz"), app("gog:9205", "Sofa Quiz"));
+        made.controls.remote = true;
+        assert_eq!(made.fit_for_tv(), Fit::TvReady);
+        assert_eq!(copy.fit_for_tv(), Fit::Desk);
+        remember([&copy, &made]);
+        assert_eq!(copy.fit_for_tv(), Fit::TvReady);
     }
 
     #[test]
