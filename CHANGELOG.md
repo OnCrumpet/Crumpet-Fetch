@@ -5,7 +5,7 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Store names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
-## Unreleased
+## 0.9.0 (2026-12-12)
 
 - How an app is driven is known across its sources: `AppSummary::fit_for_tv` (and
   `fit`) take the best of what any source of the same software has said this run
