@@ -25,10 +25,10 @@ ignore = [
 ]
 
 [licenses]
-# Licences that may be combined with Crumpet Store's own (GPL-3.0-only). A dependency under
-# anything else fails the check until someone has read its licence and added it.
+# Licences that leave Fetch usable under its own (MIT OR Apache-2.0) by a client under any
+# licence. No GPL: a GPL dependency would make every client GPL. A dependency under anything
+# else fails the check until someone has read its licence and added it.
 allow = [
-  "GPL-3.0-only",
   "MIT",
   "MIT-0",
   "Apache-2.0",

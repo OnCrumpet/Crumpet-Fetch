@@ -7,6 +7,11 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- Fetch is now under the MIT licence or the Apache licence 2.0, at your option, in
+  place of GPL-3.0-only, so a client may be under any licence. The lists written for
+  Crumpet (`index`, `essentials`, `related`, `web`, `alike`, `countries`) are CC0;
+  lists made by others keep their own licences. A GPL dependency is no longer allowed.
+  Releases up to 0.9 stay GPL-3.0-only.
 - A GOG game in a list has its wide key art for a picture (the catalogue's
   `coverHorizontal`, at GOG's own 639x361 size of it), as a Steam game has its
   capsule; the upright cover where there is none.

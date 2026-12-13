@@ -89,9 +89,10 @@ def main():
     parts = [
         "# Third-party notices",
         "",
-        "Crumpet Fetch is free software under the GNU General Public License, version 3 only (the",
-        "`LICENSE` file beside this one), and comes with no warranty. It is built from the",
-        "work of many others. Their licences ask for these notices to go with every copy.",
+        "Crumpet Fetch is free software under the MIT licence or the Apache licence 2.0, at your",
+        "option (the `LICENSE-MIT` and `LICENSE-APACHE` files beside this one), and comes with no",
+        "warranty. It is built from the work of many others. Their licences ask for these",
+        "notices to go with every copy.",
         "",
         f"{len(packages)} crates are part of the crumpet-fetch command. Each licence text they carry",
         "is given once, after the crates that carry it.",

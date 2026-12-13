@@ -56,7 +56,7 @@ jobs:
         run: |
           name="crumpet-fetch-${VERSION}-${{ matrix.target }}"
           mkdir "$name"
-          cp README.md LICENSE THIRD-PARTY-NOTICES.md "$name/"
+          cp README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md "$name/"
           if [ "${{ matrix.archive }}" = "zip" ]; then
             cp "target/${{ matrix.target }}/release/crumpet-fetch.exe" "$name/"
             7z a "$name.zip" "$name"
