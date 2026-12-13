@@ -16,6 +16,10 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
   read, their still is the post's picture, and `steam::clan_file` vets their host.
 - GOG gives news: a game's changelog (`expand=changelog`), one `Update` per version,
   dated from the heading or from GOG's list of builds.
+- Steam's lists that carry only names and prices (its new releases, its specials)
+  are filled from the same `IStoreBrowseService/GetItems` request that rates them:
+  each game's one-line description, its developer and players' verdict
+  (`include_reviews`).
 
 ## 0.9.0 (2026-12-12)
 

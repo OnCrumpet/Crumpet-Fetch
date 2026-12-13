@@ -221,7 +221,7 @@ impl Steam {
             return match ages_matter {
                 true => ids
                     .iter()
-                    .map(|id| (*id, Rated { adult: false, age: Some(18), art: None, controls: Controls::default() }))
+                    .map(|id| (*id, Rated { age: Some(18), ..Rated::default() }))
                     .collect(),
                 false => Default::default(),
             };
@@ -268,6 +268,30 @@ impl Steam {
             assets: Option<Assets>,
             categories: Categories,
             platforms: Platforms,
+            basic_info: BasicInfo,
+            reviews: Reviews,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct BasicInfo {
+            short_description: String,
+            developers: Vec<Named>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Named {
+            name: String,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Reviews {
+            summary_filtered: ReviewSummary,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct ReviewSummary {
+            review_count: u32,
+            percent_positive: u32,
         }
         #[derive(Deserialize, Default)]
         #[serde(default)]
@@ -293,7 +317,7 @@ impl Steam {
         }
         let wanted: Vec<String> = ids.iter().map(|id| format!("{{\"appid\":{id}}}")).collect();
         let input = format!(
-            "{{\"ids\":[{}],\"context\":{{\"language\":\"english\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_basic_info\":true,\"include_ratings\":true,\"include_assets\":true,\"include_platforms\":true}}}}",
+            "{{\"ids\":[{}],\"context\":{{\"language\":\"english\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_basic_info\":true,\"include_ratings\":true,\"include_assets\":true,\"include_platforms\":true,\"include_reviews\":true}}}}",
             wanted.join(","),
             country.to_ascii_uppercase()
         );
@@ -320,6 +344,7 @@ impl Steam {
                         &item.categories.controller_categoryids,
                         item.platforms.steam_deck_compat_category,
                     );
+                    let said = &item.reviews.summary_filtered;
                     (
                         item.appid,
                         Rated {
@@ -327,6 +352,13 @@ impl Steam {
                             age: rated.max(required),
                             art,
                             controls,
+                            summary: super::flathub::strip_html(&item.basic_info.short_description),
+                            author: item.basic_info.developers.first().map(|d| d.name.clone()).unwrap_or_default(),
+                            rating: (said.review_count > 0).then(|| Rating {
+                                stars: 5.0 * said.percent_positive.min(100) as f32 / 100.0,
+                                count: said.review_count,
+                                spread: [0; 5],
+                            }),
                         },
                     )
                 })
@@ -342,6 +374,17 @@ impl Steam {
             // How it is played, so that a tile in a list says what its page will.
             app.controls.gamepad |= rated.controls.gamepad;
             app.controls.partly |= rated.controls.partly && !app.controls.gamepad;
+            // And what a list leaves out (Steam's new releases carry only a name and
+            // a price): what it is, who made it, what players think of it.
+            if app.summary.is_empty() {
+                app.summary.clone_from(&rated.summary);
+            }
+            if app.author.is_empty() {
+                app.author.clone_from(&rated.author);
+            }
+            if app.rating.is_none() {
+                app.rating.clone_from(&rated.rating);
+            }
         }
     }
 
@@ -962,6 +1005,11 @@ struct Rated {
     art: Option<String>,
     /// How it is played, which the same answer carries too (see [`controls_from`]).
     controls: Controls,
+    /// What it is, who made it, and what players think of it, for a list that
+    /// carries only names and prices.
+    summary: String,
+    author: String,
+    rating: Option<Rating>,
 }
 
 /// How a game is played, from what Steam says of it: the controller support its
@@ -1620,7 +1668,9 @@ impl Source for Steam {
             Self::mark_rated(&mut app, special.id, &rated);
             app.homepage = format!("https://store.steampowered.com/app/{}", special.id);
             app.icon_url = art_or(&rated, special.id, special.header_image);
-            app.author = "Steam".to_string(); // (not shown)
+            if app.author.is_empty() {
+                app.author = "Steam".to_string(); // (not shown)
+            }
             app.categories = vec!["games"]; // (not shown)
             self.mark_installed(app)
         };
