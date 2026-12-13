@@ -146,6 +146,16 @@ mod tests {
     }
 
     #[test]
+    fn steams_list_of_fixes_has_each_bullet_on_its_items_line() {
+        // [As Subnautica 2's "Tar Trek Hotfix 2" was written, 2026-12-12: an empty
+        // paragraph before the list, each item a paragraph closed with `[/*]`.]
+        let post = "is below.[/p][p][/p][list][*][p]🤿 Fixed the icon.[/p][/*][*][p]Fixed the Chassis.[/p][/*][/list][p]A reminder.[/p]";
+        let said = plain(&super::super::source::flathub::strip_html(post));
+        assert_eq!(said, "is below.\n\n•  🤿 Fixed the icon.\n•  Fixed the Chassis.\n\nA reminder.");
+        assert!(!said.lines().any(|line| line.trim() == "•"), "no bullet alone: {said}");
+    }
+
+    #[test]
     fn a_bracket_steam_escapes_is_a_bracket() {
         assert_eq!(plain("\\[ MAPS ]\n[list][*]Dust II[/list]"), "[ MAPS ]\n\n•  Dust II");
     }
