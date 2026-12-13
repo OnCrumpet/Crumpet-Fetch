@@ -7,6 +7,9 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- Screenshots are fetched exactly as addressed (`icons::fetch_exactly`), under keys
+  starting `shot-`: they went the way of an app's icon, and every Steam screenshot was
+  swapped for the game's cover art. What was kept under the old keys is thrown away.
 - `crumpet-fetch-signin` is built on wry 0.58 and tao 0.38, and so on the GTK 3
   bindings 0.19 and glib 0.22: glib below 0.20 had an unsound iterator over
   string arrays (`glib::VariantStrIter`, a moderate advisory). It still needs WebKitGTK 4.1

@@ -211,14 +211,79 @@ fn resolve(url: &str, key: &str) -> Option<String> {
 
 /// Make sure the picture at `url` is in `dir` and say where. `Ok(None)` when it cannot
 /// be shown (missing, too large, not a PNG or JPEG), which is remembered.
+///
+/// Exactly that picture: an app's icon may be swapped for a larger one of the same
+/// thing (`icons::larger`), a screenshot never. (Up to 0.9.0 they went the icon's
+/// way, and every Steam screenshot was "bettered" into the game's cover art.)
 pub fn fetch(http: &dyn Http, dir: &Path, url: &str) -> Result<Option<PathBuf>> {
-    let key: String = Sha256::digest(url.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect();
-    crate::icons::fetch_picture(http, dir, &key, url, MAX_BYTES)
+    forget_old_keys(dir);
+    let hash: String = Sha256::digest(url.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect();
+    crate::icons::fetch_exactly(http, dir, &format!("{SHOT}{hash}"), url, MAX_BYTES)
+}
+
+/// What every screenshot's key starts with, since 0.9.1: those kept under the
+/// keys before it may hold a game's cover art instead of the screenshot.
+const SHOT: &str = "shot-"; // (not shown)
+
+/// The pictures kept under the keys before [`SHOT`] (24 hex digits and an
+/// ending), thrown away, once a run: never read again.
+fn forget_old_keys(dir: &Path) {
+    static DONE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let mut done = DONE.lock().unwrap();
+    if done.iter().any(|seen| seen == dir) {
+        return;
+    }
+    done.push(dir.to_path_buf());
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let stem = name.split('.').next().unwrap_or_default();
+        if stem.len() == 24 && stem.chars().all(|c| c.is_ascii_hexdigit()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Steam screenshot is fetched as itself, not swapped for the game's cover
+    /// art as an icon would be; and a screenshot kept under the old keys is gone.
+    #[test]
+    fn a_steam_screenshot_is_fetched_as_itself() {
+        struct Shots(std::sync::Mutex<Vec<String>>);
+        impl Http for Shots {
+            fn get(&self, url: &str) -> Result<String> {
+                Err(crate::error::Error::NotFound(url.to_string()))
+            }
+            fn download(&self, url: &str, dest: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                self.0.lock().unwrap().push(url.to_string());
+                let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+                jpeg.extend_from_slice(url.as_bytes());
+                std::fs::write(dest, jpeg)?;
+                Ok(String::new())
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("crumpet-shots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("0123456789abcdef01234567.jpg");
+        std::fs::write(&old, b"cover").unwrap();
+        let http = Shots(Default::default());
+        let shot =
+            "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1286830/ss_6a1b2c.1920x1080.jpg?t=1";
+        let other =
+            "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1286830/ss_9f8e7d.1920x1080.jpg?t=1";
+        let first = fetch(&http, &dir, shot).unwrap().unwrap();
+        let second = fetch(&http, &dir, other).unwrap().unwrap();
+        assert_eq!(*http.0.lock().unwrap(), [shot, other], "each asked as itself, nothing else");
+        assert!(std::fs::read(&first).unwrap().ends_with(shot.as_bytes()));
+        assert!(std::fs::read(&second).unwrap().ends_with(other.as_bytes()));
+        assert!(first.file_name().unwrap().to_string_lossy().starts_with("shot-"));
+        assert!(!old.exists(), "what the old keys held is never read again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn found(markdown: &str) -> Vec<String> {
         from_readme(markdown, &AppId::new(SourceKind::GitHub, "owner/app"))

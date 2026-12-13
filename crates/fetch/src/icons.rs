@@ -490,6 +490,23 @@ pub fn fetch_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_byte
     Ok(None)
 }
 
+/// The picture at this address and no other, kept under `key` (a screenshot, a
+/// video's still): none of an icon's swapping for a larger or better one.
+/// `Ok(None)` where it cannot be shown, which is remembered for a while.
+pub fn fetch_exactly(http: &dyn Http, dir: &Path, key: &str, url: &str, max_bytes: u64) -> Result<Option<PathBuf>> {
+    if let Some(known) = cached(dir, key) {
+        return Ok(known);
+    }
+    std::fs::create_dir_all(dir)?;
+    match download_picture(http, dir, key, url, max_bytes)? {
+        Some(path) => Ok(Some(path)),
+        None => {
+            std::fs::write(dir.join(format!("{key}.none")), b"")?;
+            Ok(None)
+        }
+    }
+}
+
 /// One address's picture, kept under `key`: `Ok(None)` where it is missing, too large or
 /// not a picture. Network trouble, and a server that would not say, is an `Err`.
 fn download_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_bytes: u64) -> Result<Option<PathBuf>> {
