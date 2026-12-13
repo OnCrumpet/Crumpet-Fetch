@@ -1975,10 +1975,18 @@ impl Steam {
         let store = self.api.trim_end_matches("/api"); // (not shown)
 
         let Some(said) = language_name(code) else { return (Vec::new(), String::new()) };
-        // (The first page is asked for as it always was, so that an answer kept
-        // from before is still the same question.)
+        // Every copy's reviews, not only those of copies bought on Steam (Steam's
+        // own default), which for a free game is next to none: SWTOR, with 76,000
+        // reviews, showed two. The most helpful of the last year, as its store page
+        // ranks them. [Measured on 2026-12-13: SWTOR's first page in English, 2
+        // reviews as asked before; 20 with `purchase_type=all`, 239 votes for the
+        // most helpful with `day_range=365`; its cursor pages on, with no repeats.]
+        // (The address is not what it was, so an answer kept from before is not
+        // used for it: it is asked anew.)
         let from = if mark == "*" { String::new() } else { format!("&cursor={}", url_encode(mark)) };
-        let url = format!("{store}/ajaxappreviews/{key}?json=1&language={said}&num_per_page=20&filter=all{from}");
+        let url = format!(
+            "{store}/ajaxappreviews/{key}?json=1&language={said}&num_per_page=20&filter=all&purchase_type=all&day_range=365{from}"
+        );
         let answer: Option<Answer> = self.http.get(&url).ok().and_then(|body| serde_json::from_str(&body).ok());
         let Some(answer) = answer else { return (Vec::new(), String::new()) };
         // The same mark back, or none written: that was the last page.
@@ -2204,6 +2212,9 @@ mod tests {
                 if !url.contains("/ajaxappreviews/620?") {
                     return Err(Error::NotFound(url.to_string()));
                 }
+                // Every copy's reviews, the most helpful of the last year (a free
+                // game's copies are not bought).
+                assert!(url.contains("&purchase_type=all") && url.contains("&day_range=365"), "{url}");
                 let long = "A long one. ".repeat(100);
                 Ok(format!(
                     r#"{{"reviews":[

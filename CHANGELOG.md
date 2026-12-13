@@ -7,6 +7,9 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- A Steam game's reviews are every copy's (`purchase_type=all`), the most helpful of
+  the last year (`day_range=365`): Steam's default counts only copies bought on
+  Steam, and a free game showed two.
 - Screenshots are fetched exactly as addressed (`icons::fetch_exactly`), under keys
   starting `shot-`: they went the way of an app's icon, and every Steam screenshot was
   swapped for the game's cover art. What was kept under the old keys is thrown away.
