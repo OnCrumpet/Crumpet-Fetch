@@ -92,28 +92,66 @@ pub fn own_logo_url(id: &AppId) -> Option<String> {
 /// remembered too.
 pub fn fetch_project_logo(http: &dyn Http, dir: &Path, key: &str, id: &AppId) -> Result<Option<PathBuf>> {
     match cached(dir, key) {
-        // Kept, and looked for within the week: as it is.
-        Some(Some(kept)) if fresh_note(&from_note(dir, key), RECHECK_AFTER) => return Ok(Some(kept)),
-        Some(Some(kept)) if !from_note(dir, key).is_file() && fresh_note(&kept, RECHECK_AFTER) => {
-            return Ok(Some(kept))
+        // Kept from where it was found: asked for there again, now and then.
+        Some(Some(kept)) if from_note(dir, key).is_file() => {
+            return Ok(Some(asked_again(http, dir, key, kept, "", 2 * 1024 * 1024)));
         }
-        // A week on, looked for afresh (its makers may have set a picture of their
-        // own since, or changed it), the one kept staying unless another is found.
+        // Kept before where it was found was noted: looked for afresh once a week,
+        // the one kept staying unless another is found.
+        Some(Some(kept)) if fresh_note(&kept, RECHECK_AFTER) => return Ok(Some(kept)),
         Some(Some(kept)) => {
             let found = find_project_logo(http, dir, key, id).ok().flatten();
             let _ = std::fs::remove_file(dir.join(format!("{key}.none")));
-            // Nothing else found: the one kept, not looked for again for a week.
-            if found.is_none() {
-                let note = from_note(dir, key);
-                let said = std::fs::read_to_string(&note).unwrap_or_default();
-                let _ = std::fs::write(&note, said);
-            }
             return Ok(found.or(Some(kept)));
         }
         Some(None) => return Ok(None),
         None => {}
     }
     find_project_logo(http, dir, key, id)
+}
+
+/// Under which name a project's wide picture (see `fetch_wide_picture`) is kept
+/// beside its logo, kept as `key`. (No app's own name has a dot in it.)
+pub fn wide_key(key: &str) -> String {
+    format!("{key}.wide")
+}
+
+/// A GitHub project's wide picture: its own social preview, where its makers set one
+/// (see `social_preview`), for where a picture is shown wide (a TV's tiles, its
+/// preview of the app in focus, an app page's header), as a game's capsule is. Its
+/// logo stays its icon wherever an icon is square. Kept as `wide_key(key)`, and
+/// looked for again once a week: its makers may set one, change it or take it away.
+/// Trouble asking leaves what is kept as it is.
+pub fn fetch_wide_picture(http: &dyn Http, dir: &Path, key: &str, id: &AppId) -> Option<PathBuf> {
+    if id.source != SourceKind::GitHub {
+        return None;
+    }
+    let wide = wide_key(key);
+    let none = dir.join(format!("{wide}.none"));
+    let kept = cached(dir, &wide);
+    let looked = match &kept {
+        Some(Some(_)) => from_note(dir, &wide),
+        _ => none.clone(),
+    };
+    if kept.is_some() && fresh_note(&looked, RECHECK_AFTER) {
+        return kept.flatten();
+    }
+    let Ok(url) = social_preview(http, &id.key) else { return kept.flatten() };
+    let noted = std::fs::read_to_string(from_note(dir, &wide)).unwrap_or_default();
+    // Another picture than the one kept (or none now): the one kept goes.
+    if url.as_deref() != noted.lines().next().filter(|from| !from.is_empty()) {
+        for end in ["png", "jpg", "from", "none", "tried"] {
+            let _ = std::fs::remove_file(dir.join(format!("{wide}.{end}")));
+        }
+    }
+    match url {
+        Some(url) => fetch_picture(http, dir, &wide, &url, 4 * 1024 * 1024).ok().flatten(),
+        None => {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::write(&none, b"");
+            None
+        }
+    }
 }
 
 /// Where a project's logo is, looked for: the README's picture, else the usual files.
@@ -128,14 +166,8 @@ fn find_project_logo(http: &dyn Http, dir: &Path, key: &str, id: &AppId) -> Resu
         // another time.
         Err(e) => return Err(e),
     };
-    // Its own picture for being shown elsewhere (the "social preview" its makers
-    // set: LocalSend's is its logo and name, 1280x640), first; never the card
-    // GitHub makes up for a project without one (its name and star counts on white).
-    let preview = social_preview(http, &id.key);
-    let places = preview
-        .into_iter()
-        .chain(crate::screenshots::logo_from_readme(&readme, id))
-        .chain(crate::screenshots::usual_logo_places(id));
+    let places =
+        crate::screenshots::logo_from_readme(&readme, id).into_iter().chain(crate::screenshots::usual_logo_places(id));
     for (n, url) in places.enumerate() {
         // Each place is remembered separately, so a miss is not asked again.
         let place = format!("{key}-try{n}");
@@ -165,29 +197,34 @@ fn find_project_logo(http: &dyn Http, dir: &Path, key: &str, id: &AppId) -> Resu
 /// the `og:image` of its page on github.com (some 340 KB, but outside the API's 60
 /// an hour). Either way once a week at most (see `fetch_project_logo`).
 /// [Both read on 2026-12-13: LocalSend's and Obsidian's are their own, Helix's is
-/// GitHub's card.]
-pub fn social_preview(http: &dyn Http, key: &str) -> Option<String> {
+/// GitHub's card.] `Err` where GitHub could not be asked (offline, turned away),
+/// which says nothing about the picture.
+pub fn social_preview(http: &dyn Http, key: &str) -> Result<Option<String>> {
     let own = |url: &str| {
         url.starts_with("https://repository-images.githubusercontent.com/")
             && !url.contains("..")
             && url.chars().all(|c| c.is_ascii_alphanumeric() || "/:.-_".contains(c))
     };
-    let (owner, name) = key.split_once('/')?;
+    let Some((owner, name)) = key.split_once('/') else { return Ok(None) };
     if http.github_signed_in() {
         let query = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){openGraphImageUrl usesCustomOpenGraphImage}}";
         let body = serde_json::json!({ "query": query, "variables": { "owner": owner, "name": name } }); // (not shown)
-        let answer = http.post_json(&format!("{}/graphql", crate::http::github_api()), &body.to_string()).ok()?;
-        let said: serde_json::Value = serde_json::from_str(&answer).ok()?;
+        let answer = http.post_json(&format!("{}/graphql", crate::http::github_api()), &body.to_string())?;
+        let said: serde_json::Value = serde_json::from_str(&answer).unwrap_or_default();
         let repository = &said["data"]["repository"]; // (not shown)
-        let url = repository["openGraphImageUrl"].as_str()?; // (not shown)
-        return (repository["usesCustomOpenGraphImage"].as_bool() == Some(true) && own(url)).then(|| url.to_string());
-        // (not shown)
+        let url = repository["openGraphImageUrl"].as_str().unwrap_or_default(); // (not shown)
+        let custom = repository["usesCustomOpenGraphImage"].as_bool() == Some(true); // (not shown)
+        return Ok((custom && own(url)).then(|| url.to_string()));
     }
-    let page = http.get(&format!("https://github.com/{key}")).ok()?;
-    let at = page.find(r#"<meta property="og:image" content=""#)?;
+    let page = match http.get(&format!("https://github.com/{key}")) {
+        Ok(page) => page,
+        Err(e) if says_missing(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Some(at) = page.find(r#"<meta property="og:image" content=""#) else { return Ok(None) };
     let rest = &page[at + r#"<meta property="og:image" content=""#.len()..];
-    let url = &rest[..rest.find('"')?];
-    own(url).then(|| url.to_string())
+    let url = rest.find('"').map_or("", |end| &rest[..end]);
+    Ok(own(url).then(|| url.to_string()))
 }
 
 /// The kind of image, from its first bytes. The URL's `.png` is not to be trusted:
@@ -1444,11 +1481,43 @@ mod tests {
             }
         }
         assert_eq!(
-            social_preview(&Pages, "localsend/localsend").as_deref(),
+            social_preview(&Pages, "localsend/localsend").unwrap().as_deref(),
             Some("https://repository-images.githubusercontent.com/578822531/6c3c4f46-0ab9-4737-9afe-7fa7f2f929d7")
         );
-        assert_eq!(social_preview(&Pages, "helix-editor/helix"), None);
-        assert_eq!(social_preview(&Pages, "some/where"), None);
+        assert_eq!(social_preview(&Pages, "helix-editor/helix").unwrap(), None);
+        assert_eq!(social_preview(&Pages, "some/where").unwrap(), None);
+    }
+
+    /// A project without a preview of its own has no wide picture, and is not asked
+    /// about again within the week; one GitHub could not be asked about is.
+    #[test]
+    fn a_project_without_its_own_preview_is_asked_about_once_a_week() {
+        struct Card(std::sync::atomic::AtomicUsize, bool);
+        impl Http for Card {
+            fn get(&self, url: &str) -> Result<String> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if self.1 {
+                    return Err(Error::Network(url.to_string()));
+                }
+                Ok(r#"<meta property="og:image" content="https://opengraph.githubassets.com/b7d7cbd1/helix-editor/helix" />"#.to_string())
+            }
+            fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("crumpet-wide-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let id = AppId::new(SourceKind::GitHub, "helix-editor/helix");
+        let key = app_key(&id);
+        let offline = Card(Default::default(), true);
+        assert_eq!(fetch_wide_picture(&offline, &dir, &key, &id), None);
+        assert_eq!(fetch_wide_picture(&offline, &dir, &key, &id), None);
+        assert_eq!(offline.0.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let card = Card(Default::default(), false);
+        assert_eq!(fetch_wide_picture(&card, &dir, &key, &id), None);
+        assert_eq!(fetch_wide_picture(&card, &dir, &key, &id), None);
+        assert_eq!(card.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// With a sign-in, GitHub's GraphQL interface is asked, and its word that the
@@ -1475,10 +1544,10 @@ mod tests {
             }
         }
         assert_eq!(
-            social_preview(&Signed, "localsend/localsend").as_deref(),
+            social_preview(&Signed, "localsend/localsend").unwrap().as_deref(),
             Some("https://repository-images.githubusercontent.com/1/abc")
         );
-        assert_eq!(social_preview(&Signed, "helix-editor/helix"), None);
+        assert_eq!(social_preview(&Signed, "helix-editor/helix").unwrap(), None);
     }
     use std::sync::atomic::{AtomicUsize, Ordering};
 

@@ -7,8 +7,9 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
-- A GitHub project's picture is its own social preview where its makers set one
-  (never the card GitHub draws for a project without one): asked of GitHub's
+- A GitHub project has a wide picture besides its logo: its own social preview,
+  where its makers set one (never the card GitHub draws for a project without one),
+  from `icons::fetch_wide_picture`, kept as `icons::wide_key`. Asked of GitHub's
   GraphQL interface with a sign-in, read from its page without one, and looked for
   again once a week. `Http::github_signed_in` says which; `post_json` sends the
   token to GitHub's API host.
