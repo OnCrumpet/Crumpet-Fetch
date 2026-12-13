@@ -1019,7 +1019,7 @@ struct Tested {
 
 /// A game Steam says plays fully with a controller is known to work with a gamepad.
 fn controls_of(support: Option<&str>) -> Controls {
-    Controls { remote: false, gamepad: support == Some("full"), partly: support == Some("partial") }
+    Controls { remote: false, gamepad: support == Some("full"), partly: support == Some("partial"), touch: false }
 }
 
 /// What is off the price right now, where Steam says it is on sale.
@@ -1064,7 +1064,7 @@ struct Rated {
 /// Civilization VI carries none.]
 fn controls_from(controller_categories: &[u32], deck: u8) -> Controls {
     let full = controller_categories.contains(&28) || deck == 3;
-    Controls { remote: false, gamepad: full, partly: !full && controller_categories.contains(&18) }
+    Controls { remote: false, gamepad: full, partly: !full && controller_categories.contains(&18), touch: false }
 }
 
 /// Where Steam keeps a game's pictures, as `IStoreBrowseService/GetItems` says with

@@ -244,7 +244,7 @@ impl Source for Websites {
         let mut site = summary_of(key);
         // On a TV it opens in Crumpet Browser, which is made to be driven from the sofa.
         if self.tv {
-            site.controls = crate::model::Controls { remote: true, gamepad: true, partly: false };
+            site.controls = crate::model::Controls { remote: true, gamepad: true, partly: false, touch: false };
         }
         Ok(site)
     }

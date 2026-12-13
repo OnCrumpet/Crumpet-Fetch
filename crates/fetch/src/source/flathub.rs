@@ -292,9 +292,48 @@ struct Appstream {
     /// The app's own statement of what is in it, worked out by Flathub into a
     /// youngest suitable age, per language.
     content_rating_details: Option<serde_json::Value>,
+    /// How it can be used, as its makers declare it (AppStream's `<supports>`,
+    /// `<recommends>`, `<requires>`): `{"type": "control", "value": "tv-remote"}`.
+    #[serde(default, deserialize_with = "super::or_nothing")]
+    supports: Vec<Relation>,
+    #[serde(default, deserialize_with = "super::or_nothing")]
+    recommends: Vec<Relation>,
+    #[serde(default, deserialize_with = "super::or_nothing")]
+    requires: Vec<Relation>,
+    /// Flathub's own word that it fits a phone's screen.
+    #[serde(default, rename = "isMobileFriendly", deserialize_with = "super::or_nothing")]
+    mobile_friendly: bool,
+}
+
+/// One of what an app supports, recommends or requires.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Relation {
+    #[serde(rename = "type")]
+    kind: String,
+    value: String,
 }
 
 impl Appstream {
+    /// How it is used, from what its makers declare: a TV remote, a gamepad, a
+    /// phone's screen. [Read from Flathub's answers for Kodi (recommends tv-remote and
+    /// gamepad) and SuperTuxKart (gamepad), saved on 2026-12-13.]
+    fn controls(&self) -> crate::model::Controls {
+        let declared = |value: &str| {
+            self.supports
+                .iter()
+                .chain(&self.recommends)
+                .chain(&self.requires)
+                .any(|r| r.kind == "control" && r.value == value)
+        };
+        crate::model::Controls {
+            remote: declared("tv-remote"),
+            gamepad: declared("gamepad"),
+            partly: false,
+            touch: self.mobile_friendly,
+        }
+    }
+
     /// For people of 18 or over, by the app's own content rating.
     fn adult(&self) -> bool {
         let Some(details) = self.content_rating_details.as_ref().and_then(|d| d.as_object()) else { return false };
@@ -740,7 +779,9 @@ impl Source for Flathub {
         let min_age = a.min_age();
         let ended = a.is_eol;
         let filed = a.categories.clone();
+        let controls = a.controls();
         let mut app = self.summary_from(a.id, a.name, a.summary, a.developer_name);
+        app.controls = controls;
         crate::categories::map::file_freedesktop(&mut app, &filed);
         app.verified = verified;
         app.adult = adult;
@@ -1011,6 +1052,20 @@ mod tests {
         assert_eq!(strip_html("plain"), "plain");
         assert_eq!(strip_html("broken <p"), "broken");
         assert_eq!(strip_html(""), "");
+    }
+
+    /// How an app is used comes from what its makers declare on Flathub: Kodi a TV
+    /// remote and a gamepad, SuperTuxKart a gamepad. (Flathub's own answers.)
+    #[test]
+    fn how_an_app_is_used_is_read_from_what_its_makers_declare() {
+        let kodi: Appstream =
+            serde_json::from_str(include_str!("../../tests/fixtures/flathub_appstream_kodi.json")).unwrap();
+        let controls = kodi.controls();
+        assert!(controls.remote && controls.gamepad && !controls.touch);
+        let kart: Appstream =
+            serde_json::from_str(include_str!("../../tests/fixtures/flathub_appstream_supertuxkart.json")).unwrap();
+        let controls = kart.controls();
+        assert!(!controls.remote && controls.gamepad);
     }
 
     /// Each of Flathub's lists is followed page by page to its last, the home page's

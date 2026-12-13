@@ -200,6 +200,9 @@ struct Listed {
     genres: Vec<Filed>,
     #[serde(default)]
     tags: Vec<Filed>,
+    /// What it offers ("Controller support", "Cloud saves"), by slug.
+    #[serde(default)]
+    features: Vec<Filed>,
 }
 
 #[derive(Deserialize)]
@@ -372,6 +375,9 @@ impl Listed {
         app.categories = vec!["games"];
         // Its kind, from the genres GOG files it under.
         app.game_kind = self.genres.iter().find_map(|genre| crate::categories::map::gog(&genre.slug).game);
+        // Played with a controller, as GOG files it: from a sofa with a gamepad.
+        // [Read from GOG's catalogue answer for Cyberpunk 2077, saved 2026-12-13.]
+        app.controls.gamepad = self.features.iter().any(|feature| feature.slug == "controller_support");
         if let Some(rating) = stars(self.reviews_rating.unwrap_or(0.0) / 10.0, self.reviews_count.unwrap_or(0)) {
             app.rating = Some(rating);
             app.popularity = Some(rating.count as u64);
@@ -1262,6 +1268,15 @@ impl Gog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A game GOG files under "Controller support" is played with a gamepad. (GOG's
+    /// own catalogue answer for Cyberpunk 2077.)
+    #[test]
+    fn a_game_with_controller_support_is_played_with_a_gamepad() {
+        let found: Found = serde_json::from_str(include_str!("../../tests/fixtures/gog_catalog_cp2077.json")).unwrap();
+        let game = found.products.iter().find_map(Listed::summary).unwrap();
+        assert!(game.controls.gamepad, "{}", game.name);
+    }
 
     /// Headings and a little of what is under each, as five games' changelogs on GOG
     /// have them (cut short: Cyberpunk 2077's is 260 KB). [Saved 2026-12-12.]

@@ -7,6 +7,10 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- How an app is used is read from Flathub (AppStream's `supports`, `recommends` and
+  `requires` controls: `tv-remote`, `gamepad`; `isMobileFriendly`) and GOG (the
+  catalogue's "Controller support" feature). `Controls::touch` is new: made for a
+  phone's screen, which a phone shows as a phone's app.
 - A `steam://` address opened while Steam is not running starts Steam, waits for it
   to be ready (its `steam.pid` naming a live process and its `steam.pipe`, or the
   Flatpak's, up to 90 seconds) and is handed over again: Steam dropped it while

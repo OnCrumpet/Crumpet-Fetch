@@ -493,6 +493,8 @@ impl AppSummary {
         use crate::platform::FormFactor;
         match device {
             FormFactor::Tv => Some(self.fit_for_tv()),
+            // What its makers made for a phone is a phone's app wherever it is from.
+            FormFactor::Mobile if crate::merge::driven(self).touch => Some(Fit::Phone),
             FormFactor::Mobile
                 if !matches!(self.id.source, SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Web) =>
             {
@@ -547,6 +549,8 @@ pub struct Controls {
     /// A controller does some of it (Steam's "partial" support): enough to say it
     /// can be used from a sofa, not enough to say it "works with a gamepad".
     pub partly: bool,
+    /// Made to be used on a phone's screen (Flathub's `isMobileFriendly`).
+    pub touch: bool,
 }
 
 /// A video a store publishes for an app: a trailer.

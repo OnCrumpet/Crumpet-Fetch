@@ -220,12 +220,14 @@ pub fn driven(app: &AppSummary) -> crate::model::Controls {
         kept.remote |= all.remote;
         kept.gamepad |= all.gamepad;
         kept.partly |= all.partly;
+        kept.touch |= all.touch;
     }
     for id in members.iter().map(|member| member.id.to_lowercase()).chain(std::iter::once(own)) {
         if let Some(other) = noted.get(&id) {
             all.remote |= other.remote;
             all.gamepad |= other.gamepad;
             all.partly |= other.partly;
+            all.touch |= other.touch;
         }
     }
     all
