@@ -7,6 +7,9 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- Steam's own words (a game's description, its one-line summary in lists) are asked in
+  the person's language: `source::steam::speak`. English stays where Steam has no
+  name for theirs.
 - How an app is used is read from Flathub (AppStream's `supports`, `recommends` and
   `requires` controls: `tv-remote`, `gamepad`; `isMobileFriendly`) and GOG (the
   catalogue's "Controller support" feature). `Controls::touch` is new: made for a

@@ -24,6 +24,15 @@ pub const STEAM_API: &str = "https://store.steampowered.com/api";
 /// A language of Crumpet Store's (`de`) as Steam names it (`german`): `None` for one Steam
 /// has nothing in. \[Each asked of the real service on 2026-12-05; it has none in
 /// Arabic or Hindi.\]
+/// The language Steam's own words (a game's description, its genres) are asked in:
+/// the person's, as Steam names it, English where Steam has no name for theirs.
+static LANGUAGE: std::sync::RwLock<&str> = std::sync::RwLock::new("english");
+
+/// Ask Steam for its own words in this language (one of Crumpet Store's, by its code).
+pub fn speak(code: &str) {
+    *LANGUAGE.write().unwrap() = language_name(code).unwrap_or("english");
+}
+
 pub fn language_name(code: &str) -> Option<&'static str> {
     Some(match code {
         "en" => "english",   // (not shown)
@@ -325,8 +334,10 @@ impl Steam {
             response: Items,
         }
         let wanted: Vec<String> = ids.iter().map(|id| format!("{{\"appid\":{id}}}")).collect();
+        // (In the person's language: the one-line description is shown on tiles.)
+        let language = *LANGUAGE.read().unwrap();
         let input = format!(
-            "{{\"ids\":[{}],\"context\":{{\"language\":\"english\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_basic_info\":true,\"include_ratings\":true,\"include_assets\":true,\"include_platforms\":true,\"include_reviews\":true,\"include_all_purchase_options\":true}}}}",
+            "{{\"ids\":[{}],\"context\":{{\"language\":\"{language}\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_basic_info\":true,\"include_ratings\":true,\"include_assets\":true,\"include_platforms\":true,\"include_reviews\":true,\"include_all_purchase_options\":true}}}}",
             wanted.join(","),
             country.to_ascii_uppercase()
         );
@@ -432,7 +443,8 @@ impl Steam {
         if !crate::model::valid_key(SourceKind::Steam, key) {
             return Err(Error::NotFound(format!("\"{key}\" is not a Steam app number")));
         }
-        let text = self.http.get(&format!("{}/appdetails?appids={key}&l=english&cc={}", self.api, self.country))?;
+        let language = *LANGUAGE.read().unwrap();
+        let text = self.http.get(&format!("{}/appdetails?appids={key}&l={language}&cc={}", self.api, self.country))?;
         let mut answer: std::collections::HashMap<String, Envelope> = serde_json::from_str(&text)?;
         answer
             .remove(key)
