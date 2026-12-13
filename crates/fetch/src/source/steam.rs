@@ -219,10 +219,7 @@ impl Steam {
             // Steam did not say. Where Family mode goes by age, what cannot be
             // vouched for is taken to be for adults, not waved through.
             return match ages_matter {
-                true => ids
-                    .iter()
-                    .map(|id| (*id, Rated { age: Some(18), ..Rated::default() }))
-                    .collect(),
+                true => ids.iter().map(|id| (*id, Rated { age: Some(18), ..Rated::default() })).collect(),
                 false => Default::default(),
             };
         };
@@ -353,7 +350,12 @@ impl Steam {
                             art,
                             controls,
                             summary: super::flathub::strip_html(&item.basic_info.short_description),
-                            author: item.basic_info.developers.first().map(|d| d.name.clone()).unwrap_or_default(),
+                            author: item
+                                .basic_info
+                                .developers
+                                .first()
+                                .map(|d| super::flathub::strip_html(&d.name))
+                                .unwrap_or_default(),
                             rating: (said.review_count > 0).then(|| Rating {
                                 stars: 5.0 * said.percent_positive.min(100) as f32 / 100.0,
                                 count: said.review_count,
@@ -486,7 +488,7 @@ impl Steam {
     /// An app's summary from the details Steam gave for it.
     fn summary_from(&self, key: &str, d: Details) -> Result<AppSummary> {
         let mut app = AppSummary::new(AppId::new(SourceKind::Steam, d.steam_appid.to_string()), d.name.clone());
-        app.author = d.developers.first().cloned().unwrap_or_default();
+        app.author = d.developers.first().map(|name| super::flathub::strip_html(name)).unwrap_or_default();
         app.summary = super::flathub::strip_html(d.short_description.as_deref().unwrap_or(""));
         app.homepage = format!("https://store.steampowered.com/app/{}", d.steam_appid);
         app.popularity = d.recommendations.as_ref().map(|r| r.total).filter(|n| *n > 0);
