@@ -595,6 +595,33 @@ impl Gog {
     }
 }
 
+/// GOG's lists for the end of the home page, each with its order and what its
+/// catalog is asked: its best sellers (after the home page's own row of them), those
+/// of each of its genres, what is new, and what is discounted.
+const SHELVES: [(crate::shelves::Shelf, &str, &str); 11] = {
+    use crate::shelves::Shelf;
+    const fn genre(key: &'static str, title: &'static str, asked: &'static str) -> (Shelf, &'static str, &'static str) {
+        (Shelf { key, title, per: 48, first: 1 }, "desc:bestselling", asked)
+    }
+    [
+        (Shelf { key: "top", title: "Best sellers on GOG", per: 48, first: 2 }, "desc:bestselling", ""),
+        genre("rpg", "Role-playing games selling well on GOG", "&genres=in:rpg"),
+        genre("strategy", "Strategy games selling well on GOG", "&genres=in:strategy"),
+        (Shelf { key: "new", title: "New on GOG", per: 48, first: 1 }, "desc:releaseDate", ""),
+        genre("action", "Action games selling well on GOG", "&genres=in:action"),
+        genre("adventure", "Adventure games selling well on GOG", "&genres=in:adventure"),
+        (
+            Shelf { key: "sale", title: "Discounted on GOG", per: 48, first: 1 },
+            "desc:bestselling",
+            "&discounted=eq:true",
+        ),
+        genre("simulation", "Simulation games selling well on GOG", "&genres=in:simulation"),
+        genre("shooter", "Shooters selling well on GOG", "&genres=in:shooter"),
+        genre("racing", "Racing games selling well on GOG", "&genres=in:racing"),
+        genre("sports", "Sports games selling well on GOG", "&genres=in:sports"),
+    ]
+};
+
 impl Source for Gog {
     fn kind(&self) -> SourceKind {
         SourceKind::Gog
@@ -661,25 +688,39 @@ impl Source for Gog {
         let apps = self.bestselling(genres, None, limit);
         (!apps.is_empty()).then(|| super::Browsed { order: "Best sellers on GOG".to_string(), apps })
     }
+    fn shelves(&self) -> Vec<crate::shelves::Shelf> {
+        SHELVES.iter().map(|(shelf, _, _)| *shelf).collect()
+    }
 
-    /// The end of the home page: GOG's best sellers, a page of 48 at a time, from
-    /// after the page the home page's own row came from. [Run against
-    /// catalog.gog.com on 2026-12-11: 180 pages.]
-    fn more(&self, step: usize, _limit: usize) -> Result<Option<super::Rows>> {
+    /// A page of one of GOG's lists of what runs here, 48 at a time, from its
+    /// catalog. [Run against catalog.gog.com on 2026-12-12: its genres are the eight
+    /// below; 35 pages of role-playing games newest first, 125 of discounted ones.]
+    fn shelf(&self, key: &str, page: usize) -> Result<Option<(Vec<AppSummary>, bool)>> {
+        let Some((shelf, order, asked)) = SHELVES.iter().find(|(shelf, ..)| shelf.key == key) else { return Ok(None) };
         let url = format!(
-            "{}/catalog?limit=48&order=desc:bestselling&productType=in:game,pack&countryCode={}&locale=en-US&currencyCode={}&page={}",
+            "{}/catalog?limit={}&order={order}&productType=in:game,pack&countryCode={}&locale=en-US&currencyCode={}&page={page}{asked}",
             self.catalog,
+            shelf.per,
             self.country,
             crate::region::currency_of(&self.country),
-            step + 1
         );
         let found: Found = serde_json::from_str(&self.http.get(&url)?)?;
-        if found.products.is_empty() || (found.pages > 0 && step + 1 > found.pages) {
+        if found.products.is_empty() || (found.pages > 0 && page > found.pages) {
             return Ok(None);
         }
-        let apps =
-            found.products.iter().filter(|listed| self.made_for_here(listed)).filter_map(Listed::summary).collect();
-        Ok(Some(vec![("Best sellers on GOG".to_string(), apps)]))
+        let last = found.pages > 0 && page >= found.pages;
+        let kind = crate::categories::GAME_KINDS.iter().find(|k| k.key == key).map(|k| k.key);
+        let apps = found
+            .products
+            .iter()
+            .filter(|listed| self.made_for_here(listed))
+            .filter_map(Listed::summary)
+            .map(|mut app| {
+                app.game_kind = app.game_kind.or(kind);
+                app
+            })
+            .collect();
+        Ok(Some((apps, last)))
     }
 
     /// GOG's best-selling games of the same kind: the first two genres it files

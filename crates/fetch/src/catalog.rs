@@ -81,6 +81,13 @@ pub struct Catalog {
     /// The games the person's GOG account owns, shared with the GOG source: for
     /// these it offers the installer itself, not only GOG's page.
     gog_owned: Arc<std::sync::RwLock<Vec<u64>>>,
+    /// How far each source's lists have been followed at the end of the home page,
+    /// and the kinds of app the person has, whose lists come first (see `shelves`).
+    turns: std::sync::Mutex<std::collections::HashMap<SourceKind, crate::shelves::Turns>>,
+    interests: std::sync::RwLock<Vec<String>>,
+    /// How many helpings the other sources have given since the home page started
+    /// over: GitHub without a sign-in waits for a few (see `more_collections`).
+    helpings: std::sync::atomic::AtomicUsize,
     /// Star ratings, once loaded, and the catalog that links packages to rated ids.
     /// Shared, so a rebuilt catalog keeps what an earlier one fetched.
     ratings: Arc<std::sync::RwLock<Option<Rated>>>,
@@ -199,6 +206,9 @@ impl Catalog {
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
             gog_owned: Default::default(),
+            turns: Default::default(),
+            interests: Default::default(),
+            helpings: Default::default(),
             featured_cache: std::sync::Mutex::new(None),
             ratings: Arc::default(),
             appstream_dirs: Vec::new(),
@@ -246,6 +256,9 @@ impl Catalog {
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
             gog_owned: Default::default(),
+            turns: Default::default(),
+            interests: Default::default(),
+            helpings: Default::default(),
             featured_cache: std::sync::Mutex::new(None),
             ratings: Arc::default(),
             appstream_dirs: Vec::new(),
@@ -651,8 +664,74 @@ impl Catalog {
         else {
             return Ok(None);
         };
-        let Some(lists) = source.more(step, limit)? else { return Ok(None) };
-        Ok(Some(self.fit_for_home(lists)))
+        let shelves = source.shelves();
+        if shelves.is_empty() {
+            let Some(lists) = source.more(step, limit)? else { return Ok(None) };
+            return Ok(Some(self.fit_for_home(lists)));
+        }
+        // Its lists in turn: from the start at its first helping.
+        let mut all = self.turns.lock().unwrap();
+        if step <= 1 || !all.contains_key(&kind) {
+            self.helpings.store(0, std::sync::atomic::Ordering::Relaxed);
+            // On a TV, what is watched and played first: the rest has little for it.
+            let tv = self.platform.form_factor == crate::platform::FormFactor::Tv;
+            let first = if tv { ["games", "video", "music"].map(String::from).to_vec() } else { Vec::new() };
+            let interests: Vec<String> =
+                first.into_iter().chain(self.interests.read().unwrap().iter().cloned()).collect();
+            all.insert(kind, crate::shelves::Turns::new(&shelves, &interests));
+        }
+        let Some((at, page)) = all.get(&kind).and_then(crate::shelves::Turns::next) else { return Ok(None) };
+        drop(all);
+        let shelf = shelves[at];
+        // GitHub without a sign-in has sixty requests an hour for everything: its
+        // lists wait until the others have given a few helpings, and stop while
+        // fewer than a third of the hour's are left, kept for pages the person opens.
+        let github = kind == SourceKind::GitHub;
+        if !github {
+            self.helpings.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        } else if !self.github_signed_in {
+            let low = self.http.quota().is_some_and(|quota| quota.remaining < quota.limit / 3);
+            if self.helpings.load(std::sync::atomic::Ordering::Relaxed) < 8 || low {
+                return Err(Error::Unsupported("GitHub's allowance is kept for pages you open".to_string()));
+            }
+        }
+        let got = source.shelf(shelf.key, page)?;
+        // A source whose lists say nothing of files (GitHub's) has each checked for
+        // one for this device before it is shown: a few per helping, one request each.
+        let got = match (got, source.search_hits_are_final()) {
+            (Some((apps, last)), None) => {
+                let most = if github && !self.github_signed_in { 3 } else { 8 };
+                let checked: Vec<AppSummary> = std::thread::scope(|scope| {
+                    let asked: Vec<_> = apps
+                        .into_iter()
+                        .take(most)
+                        .map(|app| scope.spawn(move || self.check(source.as_ref(), app)))
+                        .collect();
+                    asked.into_iter().filter_map(|h| h.join().ok().and_then(|r| r.ok().flatten())).collect()
+                });
+                Some((checked, last))
+            }
+            (got, _) => got,
+        };
+        let mut all = self.turns.lock().unwrap();
+        if let Some(turns) = all.get_mut(&kind) {
+            turns.took(at, got.as_ref().is_none_or(|(_, last)| *last));
+        }
+        // (A page of nothing that runs here is an empty helping: the next is asked for.)
+        let rows = got.map(|(apps, _)| vec![(crate::shelves::titled(&shelf, page), apps)]).unwrap_or_default();
+        Ok(Some(self.fit_for_home(rows)))
+    }
+
+    /// The stores that said to stop asking for a while, and until when (see
+    /// `Http::spent`): what they would have shown is short until then.
+    pub fn spent(&self) -> Vec<crate::http::Spent> {
+        self.http.spent()
+    }
+
+    /// The kinds of app the person has (the store's category keys and kinds of
+    /// game): their lists come first at the end of the home page, from its next start.
+    pub fn set_interests(&self, kinds: Vec<String>) {
+        *self.interests.write().unwrap() = kinds;
     }
 
     fn lists_of(&self, lists: impl Fn(&dyn Source) -> Vec<(String, Vec<AppSummary>)>) -> Vec<Section> {

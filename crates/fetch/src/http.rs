@@ -139,6 +139,18 @@ pub trait Http: Send + Sync {
     fn quota(&self) -> Option<Quota> {
         None
     }
+
+    /// The stores that said to stop asking for a while, and until when: GitHub when
+    /// its allowance is used up, any other that answered 429.
+    fn spent(&self) -> Vec<Spent> {
+        Vec::new()
+    }
+
+    /// Is a fresh answer for this address kept already, so that asking costs no
+    /// request? (Only a cache knows.)
+    fn fresh(&self, _url: &str) -> bool {
+        false
+    }
 }
 
 pub fn url_encode(s: &str) -> String {
@@ -264,9 +276,50 @@ pub struct NetHttp {
     /// Requests to URLs starting with this get GitHub's headers and the token.
     github_api: String,
     quota: std::sync::Mutex<Option<Quota>>,
+    /// Other stores that answered "too many requests", and until when to leave them.
+    held: std::sync::Mutex<Vec<Spent>>,
 }
 
 pub const GITHUB_API: &str = "https://api.github.com";
+
+/// Where GitHub's API is asked: GitHub's own, unless `CRUMPET_GITHUB_API` names a
+/// stand-in (for trying the store against one, such as one that says the hour's
+/// allowance is used up).
+pub fn github_api() -> String {
+    std::env::var("CRUMPET_GITHUB_API")
+        .ok()
+        .filter(|api| !api.trim().is_empty())
+        .unwrap_or_else(|| GITHUB_API.to_string())
+}
+
+/// A store that said to stop asking for a while (its allowance used up, or "too many
+/// requests"), and until when (Unix time).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spent {
+    /// Its name, as the store says it ("GitHub", "Flathub").
+    pub source: String,
+    pub until: u64,
+}
+
+/// The name of the store behind an address, where it is one the store knows.
+fn store_at(url: &str) -> String {
+    let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':', '?']).next().unwrap_or_default();
+    const KNOWN: [(&str, &str); 9] = [
+        ("flathub.org", "Flathub"),
+        ("steampowered.com", "Steam"),
+        ("gog.com", "GOG"),
+        ("snapcraft.io", "Snap Store"),
+        ("f-droid.org", "F-Droid"),
+        ("codeberg.org", "Codeberg"),
+        ("gitlab.com", "GitLab"),
+        ("protondb.com", "ProtonDB"),
+        ("githubusercontent.com", "GitHub"),
+    ];
+    KNOWN
+        .iter()
+        .find(|(domain, _)| host == *domain || host.ends_with(&format!(".{domain}")))
+        .map_or_else(|| host.to_string(), |(_, name)| name.to_string())
+}
 
 /// The longest one request for an answer (not a download) may take in all.
 pub const ANSWER_DEADLINE: Duration = Duration::from_secs(45);
@@ -275,7 +328,7 @@ pub const ANSWER_DEADLINE: Duration = Duration::from_secs(45);
 impl NetHttp {
     /// `github_token` raises GitHub's limit from 60 requests/hour per IP to 5,000/hour.
     pub fn new(github_token: Option<String>) -> NetHttp {
-        NetHttp::with_options(github_token, GITHUB_API, true)
+        NetHttp::with_options(github_token, &github_api(), true)
     }
 
     /// For tests and unusual setups: a different API host (GitHub Enterprise, a local
@@ -316,6 +369,7 @@ impl NetHttp {
             github_token: github_token.filter(|t| !t.trim().is_empty()),
             github_api: format!("{}/", github_api.trim_end_matches('/')),
             quota: std::sync::Mutex::new(None),
+            held: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -470,6 +524,17 @@ impl NetHttp {
                         "Sign in to GitHub in Settings to raise the limit, or try again later."
                     };
                     Err(Error::RateLimited { source: "GitHub", hint: hint.to_string() })
+                } else if code == 429 {
+                    // Another store asking for a rest: kept, so the person can be told
+                    // until when (a minute where it does not say).
+                    let wait = header(&resp, "retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(60);
+                    let now =
+                        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    let source = store_at(url);
+                    let mut held = self.held.lock().unwrap();
+                    held.retain(|spent| spent.source != source);
+                    held.push(Spent { source, until: now + wait.min(3600) });
+                    Err(Error::Status { code, url: url.to_string() })
                 } else if code == 404 {
                     Err(Error::NotFound(format!("Nothing was found at {url}")))
                 } else {
@@ -560,6 +625,19 @@ fn describe_transport_error(url: &str, error: &ureq::Error) -> String {
 impl Http for NetHttp {
     fn quota(&self) -> Option<Quota> {
         *self.quota.lock().unwrap()
+    }
+
+    fn spent(&self) -> Vec<Spent> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let github = self
+            .quota
+            .lock()
+            .unwrap()
+            .filter(|quota| quota.remaining == 0 && quota.resets_at > now)
+            .map(|quota| Spent { source: "GitHub".to_string(), until: quota.resets_at }); // (not shown)
+        let mut held = self.held.lock().unwrap();
+        held.retain(|spent| spent.until > now);
+        github.into_iter().chain(held.iter().cloned()).collect()
     }
 
     fn get(&self, url: &str) -> Result<String> {
@@ -1009,11 +1087,16 @@ pub struct CachedHttp<H> {
     inner: H,
     dir: PathBuf,
     ttl: Duration,
+    /// The addresses being asked just now: a second asking of one waits for the
+    /// first's answer and reads it from the cache, not the network. (At start, two
+    /// parts of the store asked GitHub for the same releases at once: two of its
+    /// sixty requests an hour for one answer.)
+    asking: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>,
 }
 
 impl<H: Http> CachedHttp<H> {
     pub fn new(inner: H, dir: PathBuf, ttl: Duration) -> Self {
-        CachedHttp { inner, dir, ttl }
+        CachedHttp { inner, dir, ttl, asking: Default::default() }
     }
 
     fn path_for(&self, url: &str) -> PathBuf {
@@ -1025,6 +1108,20 @@ impl<H: Http> CachedHttp<H> {
     /// Answer from the cache while it is fresh; otherwise ask, remember, and fall back
     /// to a stale answer when the network or the allowance fails.
     fn cached(&self, key: &str, ask: impl FnOnce() -> Result<String>) -> Result<String> {
+        let turn = self.asking.lock().unwrap().entry(key.to_string()).or_default().clone();
+        let answer = {
+            let _mine = turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.cached_now(key, ask)
+        };
+        let mut asking = self.asking.lock().unwrap();
+        // The last one out takes the address off the list.
+        if std::sync::Arc::strong_count(&turn) == 2 {
+            asking.remove(key);
+        }
+        answer
+    }
+
+    fn cached_now(&self, key: &str, ask: impl FnOnce() -> Result<String>) -> Result<String> {
         let path = self.path_for(key);
         // An empty file is not an answer: it is what a device that lost power in the
         // middle of writing one leaves behind.
@@ -1132,6 +1229,20 @@ impl<H: Http> Http for CachedHttp<H> {
     fn quota(&self) -> Option<Quota> {
         self.inner.quota()
     }
+
+    fn spent(&self) -> Vec<Spent> {
+        self.inner.spent()
+    }
+
+    fn fresh(&self, url: &str) -> bool {
+        let path = self.path_for(url);
+        let young = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .is_some_and(|age| age < self.ttl);
+        young && std::fs::metadata(&path).is_ok_and(|m| m.len() > 0)
+    }
 }
 
 impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
@@ -1141,6 +1252,14 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
 
     fn quota(&self) -> Option<Quota> {
         (**self).quota()
+    }
+
+    fn fresh(&self, url: &str) -> bool {
+        (**self).fresh(url)
+    }
+
+    fn spent(&self) -> Vec<Spent> {
+        (**self).spent()
     }
 
     fn post_json(&self, url: &str, body: &str) -> Result<String> {
@@ -1220,6 +1339,75 @@ mod tests {
             assert!(!bypasses_proxy(&listed, proxied), "{proxied}");
         }
         assert!(bypasses_proxy(&no_proxy_list("*"), "https://anything.example/"));
+    }
+
+    /// The same address asked twice at once is asked of the network once.
+    #[test]
+    fn one_address_asked_twice_at_once_is_one_request() {
+        struct Slow(std::sync::atomic::AtomicUsize);
+        impl Http for Slow {
+            fn get(&self, _: &str) -> Result<String> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(150));
+                Ok("[]".to_string())
+            }
+            fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("crumpet-cache-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let http = CachedHttp::new(Slow(Default::default()), dir.clone(), Duration::from_secs(60));
+        std::thread::scope(|scope| {
+            let asked: Vec<_> =
+                (0..3).map(|_| scope.spawn(|| http.get("https://api.github.com/repos/a/b/releases"))).collect();
+            for answer in asked {
+                assert_eq!(answer.join().unwrap().unwrap(), "[]");
+            }
+        });
+        assert_eq!(http.inner.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(http.asking.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stand-in GitHub that says the hour's allowance is used up, and another
+    /// store that says "too many requests": each is known to be spent, until when.
+    #[test]
+    #[cfg(feature = "net")]
+    fn a_store_that_says_stop_is_known_spent_until_when() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let reset = now + 600;
+        let served = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut talk, _) = listener.accept().unwrap();
+                let mut asked = [0u8; 2048];
+                let read = talk.read(&mut asked).unwrap();
+                let asked = String::from_utf8_lossy(&asked[..read]).to_string();
+                let answer = if asked.starts_with("GET /api/") {
+                    format!("HTTP/1.1 403 Forbidden\r\nx-ratelimit-limit: 60\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: {reset}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}")
+                } else {
+                    "HTTP/1.1 429 Too Many Requests\r\nretry-after: 120\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string()
+                };
+                talk.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let http = NetHttp::with_options(None, &format!("http://127.0.0.1:{port}/api"), false);
+        assert!(http.spent().is_empty());
+        let said = http.get(&format!("http://127.0.0.1:{port}/api/search/repositories?q=x"));
+        assert!(matches!(said, Err(Error::RateLimited { .. })), "{said:?}");
+        let other = http.get(&format!("http://127.0.0.1:{port}/other"));
+        assert!(matches!(other, Err(Error::Status { code: 429, .. })), "{other:?}");
+        served.join().unwrap();
+        let spent = http.spent();
+        assert_eq!(spent[0], Spent { source: "GitHub".to_string(), until: reset });
+        assert_eq!(spent[1].source, "127.0.0.1");
+        assert!((now + 119..=now + 125).contains(&spent[1].until), "{spent:?}");
+        // Asked again meanwhile, GitHub is not bothered: the answer is known.
+        assert!(matches!(http.get(&format!("http://127.0.0.1:{port}/api/x")), Err(Error::RateLimited { .. })));
+        assert_eq!(super::store_at("https://dl.flathub.org/x"), "Flathub");
     }
 
     #[test]

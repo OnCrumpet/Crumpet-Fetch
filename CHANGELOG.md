@@ -30,6 +30,20 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
   why it is not installed (`compat::MSIX_NOT_HERE`).
 - `crumpet-fetch remove` no longer says a Windows program it set up through Proton
   from winget is "still installed".
+- The end of the home page takes each source's many lists in turn (`shelves`):
+  `Source::shelves` names them and `Source::shelf` fetches a page of one; the
+  catalog keeps where each has got to, the person's kinds of app first
+  (`Catalog::set_interests`), until every list has ended. Steam, GOG and Flathub
+  name their kinds of game, categories, new and discounted lists; GitHub its
+  topics (each project's releases checked for a file for this device, a few per
+  helping, waiting for the other sources and keeping a third of the hour's
+  allowance without a sign-in); the Snap Store and F-Droid their sections. A row
+  after a list's first page carries `shelves::PART` and its range.
+- `Http::spent` (and `Catalog::spent`) says which stores said to stop asking, and
+  until when: GitHub with its allowance used up, any other that answered 429.
+  `Http::fresh` says whether an answer is cached and fresh. `http::github_api`
+  reads `CRUMPET_GITHUB_API`, for trying against a stand-in.
+- `CachedHttp` asks the network once for an address asked several times at once.
 
 ## 0.9.0 (2026-12-12)
 

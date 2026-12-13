@@ -209,6 +209,22 @@ fn summary_of(name: &str, snap: &Snap, version: Option<String>) -> AppSummary {
     app
 }
 
+/// This store's own kinds of app, as lists for the end of the home page.
+const KINDS_ON_SNAP: [(&str, &str); 12] = [
+    ("video", "On the Snap Store: Video"),
+    ("music", "On the Snap Store: Music"),
+    ("games", "On the Snap Store: Games"),
+    ("chat", "On the Snap Store: Chat and social"),
+    ("reading", "On the Snap Store: News and reading"),
+    ("browsers", "On the Snap Store: Web browsers"),
+    ("office", "On the Snap Store: Office"),
+    ("graphics", "On the Snap Store: Photos and graphics"),
+    ("learning", "On the Snap Store: Education and science"),
+    ("health", "On the Snap Store: Health and fitness"),
+    ("develop", "On the Snap Store: Developer tools"),
+    ("utilities", "On the Snap Store: Utilities"),
+];
+
 impl Source for SnapStore {
     fn kind(&self) -> SourceKind {
         SourceKind::Snap
@@ -287,6 +303,14 @@ impl Source for SnapStore {
 
     /// The Snap Store's own categories that are this kind, in the store's order.
     /// [Run against api.snapcraft.io: `find?category=games` answered with 100.]
+    fn shelves(&self) -> Vec<crate::shelves::Shelf> {
+        super::kind_shelves(self, &KINDS_ON_SNAP)
+    }
+
+    fn shelf(&self, key: &str, page: usize) -> Result<Option<(Vec<AppSummary>, bool)>> {
+        super::kind_shelf(self, key, page)
+    }
+
     fn lists_kind(&self, key: &str) -> bool {
         !crate::categories::map::names_under(&crate::categories::map::SNAP, crate::categories::map::snap, key, None)
             .is_empty()

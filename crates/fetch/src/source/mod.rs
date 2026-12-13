@@ -93,6 +93,27 @@ pub struct Browsed {
     pub apps: Vec<AppSummary>,
 }
 
+/// A source's lists of each kind of app as lists for the end of the home page (see
+/// [`crate::shelves`]): those of `titles` it lists, one helping each, from
+/// [`Source::browse`].
+pub(crate) fn kind_shelves(source: &dyn Source, titles: &[(&'static str, &'static str)]) -> Vec<crate::shelves::Shelf> {
+    titles
+        .iter()
+        .filter(|(key, _)| source.lists_kind(key))
+        .map(|(key, title)| crate::shelves::Shelf { key, title, per: KIND_SHELF, first: 1 })
+        .collect()
+}
+
+/// One of those, whole: [`Source::browse`] has no pages.
+pub(crate) fn kind_shelf(source: &dyn Source, key: &str, page: usize) -> Result<Option<(Vec<AppSummary>, bool)>> {
+    if page > 1 {
+        return Ok(None);
+    }
+    Ok(source.browse(key, None, KIND_SHELF).map(|browsed| (browsed.apps, true)))
+}
+
+const KIND_SHELF: usize = 24;
+
 pub trait Source: Send + Sync {
     fn kind(&self) -> SourceKind;
 
@@ -263,13 +284,30 @@ pub trait Source: Send + Sync {
     /// asked for. A row's title may repeat from helping to helping: whoever shows
     /// the rows tells them apart.
     ///
-    /// By default: [`Source::later_collections`] once, and then no more.
+    /// By default: [`Source::later_collections`] once, and then no more. A source
+    /// with lists to take in turn names them instead ([`Source::shelves`]), and this
+    /// is not asked.
     fn more(&self, step: usize, limit: usize) -> Result<Option<Rows>> {
         if step > 1 {
             return Ok(None);
         }
         let lists = self.later_collections(limit);
         Ok((!lists.is_empty()).then_some(lists))
+    }
+
+    /// The lists this source has for the end of the home page, taken in turn (see
+    /// [`crate::shelves`]). None by default: then [`Source::more`] is asked.
+    fn shelves(&self) -> Vec<crate::shelves::Shelf> {
+        Vec::new()
+    }
+
+    /// One page (1, 2 …) of one of [`Source::shelves`], named by its key, and
+    /// whether it was that list's last. One request at most. `Ok(None)`: the list
+    /// has no such page (it has ended). A page may hold nothing that runs here, and the
+    /// list goes on. `Err`: it could not be had this time, and is asked for again.
+    fn shelf(&self, key: &str, page: usize) -> Result<Option<(Vec<AppSummary>, bool)>> {
+        let _ = (key, page);
+        Ok(None)
     }
 
     /// One of those lists by its title, as long as the source can make it: a category

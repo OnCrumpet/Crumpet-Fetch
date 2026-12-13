@@ -587,7 +587,8 @@ mod tests {
         // As 1Password is listed: Windows' app packages, and an .msi for the machine.
         // The .msi is run by Windows' own installer inside Proton.
         let password = "PackageIdentifier: AgileBits.1Password\nInstallers:\n- Platform:\n  - Windows.Desktop\n  Architecture: x64\n  InstallerType: msix\n  InstallerUrl: https://c.1password.com/dist/1P/win8/1PasswordSetup-8.12.8.msixbundle\n  InstallerSha256: AD115285C4553C20A1228FA53E41EFD4C9C2D42CCF3A499C0B5E63150A3101F1\n- Architecture: x64\n  InstallerType: msi\n  Scope: machine\n  InstallerUrl: https://c.1password.com/dist/1P/win8/1PasswordSetup-8.12.8.msi\n  InstallerSha256: 35217E6B3BB981E37B7CE3858E686E4EE3AFE5CB7820FF5960258829FEA0BA03\n";
-        let chosen = for_proton(&installers_in(password)).unwrap();
+        let listed = installers_in(password);
+        let chosen = for_proton(&listed).unwrap();
         assert!(chosen.is_msi() && chosen.url.ends_with(".msi"), "{}", chosen.url);
         // Where both are offered, the program of its own.
         let both = "Installers:\n- Architecture: x64\n  InstallerType: wix\n  InstallerUrl: https://example.invalid/a.msi\n  InstallerSha256: 35217E6B3BB981E37B7CE3858E686E4EE3AFE5CB7820FF5960258829FEA0BA03\n- Architecture: x64\n  InstallerType: nullsoft\n  InstallerUrl: https://example.invalid/a.exe\n  InstallerSha256: 35217E6B3BB981E37B7CE3858E686E4EE3AFE5CB7820FF5960258829FEA0BA03\n";

@@ -241,6 +241,22 @@ impl FDroid {
     }
 }
 
+/// This store's own kinds of app, as lists for the end of the home page.
+const KINDS_ON_FDROID: [(&str, &str); 12] = [
+    ("video", "Listed on F-Droid: Video"),
+    ("music", "Listed on F-Droid: Music"),
+    ("games", "Listed on F-Droid: Games"),
+    ("chat", "Listed on F-Droid: Chat and social"),
+    ("reading", "Listed on F-Droid: News and reading"),
+    ("browsers", "Listed on F-Droid: Web browsers"),
+    ("office", "Listed on F-Droid: Office"),
+    ("graphics", "Listed on F-Droid: Photos and graphics"),
+    ("learning", "Listed on F-Droid: Education and science"),
+    ("health", "Listed on F-Droid: Health and fitness"),
+    ("develop", "Listed on F-Droid: Developer tools"),
+    ("utilities", "Listed on F-Droid: Utilities"),
+];
+
 impl Source for FDroid {
     fn kind(&self) -> SourceKind {
         SourceKind::FDroid
@@ -260,6 +276,14 @@ impl Source for FDroid {
     /// F-Droid's own categories of this kind, from the pages of its website that list
     /// them (its search and its package service say nothing of categories, and its
     /// whole index is 76 MB). [Run against f-droid.org/en/categories/multimedia/.]
+    fn shelves(&self) -> Vec<crate::shelves::Shelf> {
+        super::kind_shelves(self, &KINDS_ON_FDROID)
+    }
+
+    fn shelf(&self, key: &str, page: usize) -> Result<Option<(Vec<AppSummary>, bool)>> {
+        super::kind_shelf(self, key, page)
+    }
+
     fn lists_kind(&self, key: &str) -> bool {
         !crate::categories::map::names_under(
             &crate::categories::map::fdroid_names(),

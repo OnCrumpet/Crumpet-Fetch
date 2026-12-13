@@ -1190,6 +1190,38 @@ impl Steam {
     }
 }
 
+/// Steam's lists for the end of the home page, each with what its search is asked:
+/// its top sellers (after the home page's own row of them), those of each kind,
+/// what is new and selling, and what is on sale. A kind is one of Steam's tags, by
+/// its number.
+const SHELVES: [(crate::shelves::Shelf, &str); 19] = {
+    use crate::shelves::Shelf;
+    const fn tag(key: &'static str, title: &'static str, asked: &'static str) -> (Shelf, &'static str) {
+        (Shelf { key, title, per: 50, first: 1 }, asked)
+    }
+    [
+        (Shelf { key: "top", title: "Top sellers on Steam", per: 50, first: 3 }, "filter=topsellers"),
+        tag("rpg", "Role-playing games selling well on Steam", "tags=122&filter=topsellers"),
+        tag("strategy", "Strategy games selling well on Steam", "tags=9&filter=topsellers"),
+        tag("new", "New and trending on Steam", "filter=popularnew"),
+        tag("simulation", "Simulation games selling well on Steam", "tags=599&filter=topsellers"),
+        tag("action", "Action games selling well on Steam", "tags=19&filter=topsellers"),
+        tag("sale", "On sale on Steam", "specials=1"),
+        tag("adventure", "Adventure games selling well on Steam", "tags=21&filter=topsellers"),
+        tag("racing", "Racing games selling well on Steam", "tags=699&filter=topsellers"),
+        tag("puzzle", "Puzzle games selling well on Steam", "tags=1664&filter=topsellers"),
+        tag("indie", "Indie games selling well on Steam", "tags=492&filter=topsellers"),
+        tag("sports", "Sports games selling well on Steam", "tags=701&filter=topsellers"),
+        tag("co-op", "Co-op games selling well on Steam", "tags=1685&filter=topsellers"),
+        tag("shooter", "Shooters selling well on Steam", "tags=1774&filter=topsellers"),
+        tag("casual", "Casual games selling well on Steam", "tags=597&filter=topsellers"),
+        tag("arcade", "Platformers selling well on Steam", "tags=1625&filter=topsellers"),
+        tag("survival", "Survival games selling well on Steam", "tags=1662&filter=topsellers"),
+        tag("horror", "Horror games selling well on Steam", "tags=1667&filter=topsellers"),
+        tag("open-world", "Open-world games selling well on Steam", "tags=1695&filter=topsellers"),
+    ]
+};
+
 impl Source for Steam {
     fn kind(&self) -> SourceKind {
         SourceKind::Steam
@@ -1614,16 +1646,21 @@ impl Source for Steam {
         (!apps.is_empty()).then(|| super::Browsed { order: "Top sellers on Steam".to_string(), apps })
     }
 
-    /// The end of the home page: Steam's top sellers, fifty at a time, from after
-    /// the hundred the home page's own row was chosen from. Those that do not run
-    /// here are left out, so a helping may be short or empty; the list ends where
-    /// Steam's count of it does. [Run against store.steampowered.com on 2026-12-11:
-    /// `total_count` 6638, and an empty `results_html` past it.]
-    fn more(&self, step: usize, _limit: usize) -> Result<Option<super::Rows>> {
-        let start = 100 + (step.max(1) - 1) * 50;
-        let page = format!(
-            "{}/search/results/?infinite=1&count=50&start={start}&cc={}&l=english&category1=998&filter=topsellers",
+    fn shelves(&self) -> Vec<crate::shelves::Shelf> {
+        SHELVES.iter().map(|(shelf, _)| *shelf).collect()
+    }
+
+    /// A page of one of Steam's lists of what runs here, fifty at a time, from its
+    /// store's own search (the same answer the page of a search shows). [Run against
+    /// store.steampowered.com on 2026-12-12: the tags' numbers are its own; 1,731
+    /// strategy games among its top sellers, 383 new and trending, 10,396 on sale.]
+    fn shelf(&self, key: &str, page: usize) -> Result<Option<(Vec<AppSummary>, bool)>> {
+        let Some((shelf, asked)) = SHELVES.iter().find(|(shelf, _)| shelf.key == key) else { return Ok(None) };
+        let start = (page.max(1) - 1) * shelf.per;
+        let url = format!(
+            "{}/search/results/?infinite=1&count={}&start={start}&cc={}&l=english&category1=998&{asked}",
             self.api.strip_suffix("/api").unwrap_or(&self.api),
+            shelf.per,
             self.country
         );
         #[derive(Deserialize)]
@@ -1633,11 +1670,12 @@ impl Source for Steam {
             #[serde(default)]
             total_count: usize,
         }
-        let answer: Page = serde_json::from_str(&self.http.get(&page)?)?;
+        let answer: Page = serde_json::from_str(&self.http.get(&url)?)?;
         let all = listed_in(&answer.results_html);
         if all.is_empty() || (answer.total_count > 0 && start >= answer.total_count) {
             return Ok(None);
         }
+        let last = answer.total_count > 0 && start + shelf.per >= answer.total_count;
         let thought = reviewed(&answer.results_html);
         let listed: Vec<(u64, String, Option<String>)> = all
             .into_iter()
@@ -1645,6 +1683,7 @@ impl Source for Steam {
             .map(|(id, name, _, picture, _)| (id, name, picture))
             .collect();
         let rated = self.rated_among(&listed.iter().map(|(id, ..)| *id).collect::<Vec<u64>>());
+        let kind = crate::categories::GAME_KINDS.iter().find(|k| k.key == key).map(|k| k.key);
         let apps: Vec<AppSummary> = listed
             .into_iter()
             .map(|(id, name, picture)| {
@@ -1653,6 +1692,7 @@ impl Source for Steam {
                 app.homepage = format!("https://store.steampowered.com/app/{id}");
                 app.icon_url = art_or(&rated, id, picture);
                 app.categories = vec!["games"];
+                app.game_kind = kind;
                 if let Some((liked, count)) = thought.get(&id).copied().filter(|(_, count)| *count > 0) {
                     app.popularity = Some(u64::from(count));
                     app.rating = Some(Rating { stars: 5.0 * liked.min(100) as f32 / 100.0, count, spread: [0; 5] });
@@ -1660,7 +1700,7 @@ impl Source for Steam {
                 self.mark_installed(app)
             })
             .collect();
-        Ok(Some(vec![("Top sellers on Steam".to_string(), apps)]))
+        Ok(Some((apps, last)))
     }
 
     /// What Steam has on sale today, and its new games, that run here: from its own

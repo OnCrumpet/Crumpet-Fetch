@@ -27,7 +27,7 @@ pub struct GitHub {
 
 impl GitHub {
     pub fn new(http: Arc<dyn Http>) -> GitHub {
-        GitHub::with_api(http, crate::http::GITHUB_API)
+        GitHub::with_api(http, &crate::http::github_api())
     }
 
     /// Talk to a different API host (GitHub Enterprise, a test server).
@@ -175,6 +175,29 @@ fn valid_key(key: &str) -> bool {
     crate::model::valid_key(SourceKind::GitHub, key)
 }
 
+/// GitHub's lists for the end of the home page: the most starred projects filed
+/// under a topic that plainly names a kind of app (see `categories::map::word`), as
+/// "kind/topic". Each project is shown only once a release of it is found to have a
+/// file for this device (the catalog checks, a few at a time).
+const SHELVES: [(&str, &str); 13] = [
+    ("video/video-player", "Popular on GitHub: Video players"),
+    ("music/music-player", "Popular on GitHub: Music players"),
+    ("utilities/password-manager", "Popular on GitHub: Password managers"),
+    ("develop/terminal-emulator", "Popular on GitHub: Terminals"),
+    ("graphics/image-editor", "Popular on GitHub: Image editors"),
+    ("games/game", "Popular on GitHub: Games"),
+    ("develop/code-editor", "Popular on GitHub: Code editors"),
+    ("chat/messenger", "Popular on GitHub: Messengers"),
+    ("office/note-taking", "Popular on GitHub: Note-taking apps"),
+    ("utilities/file-manager", "Popular on GitHub: File managers"),
+    ("browsers/browser", "Popular on GitHub: Web browsers"),
+    ("reading/rss-reader", "Popular on GitHub: Feed readers"),
+    ("develop/game-engine", "Popular on GitHub: Game engines"),
+];
+
+/// How many projects a page of one of GitHub's lists holds.
+const PER_SHELF: usize = 8;
+
 impl Source for GitHub {
     fn kind(&self) -> SourceKind {
         SourceKind::GitHub
@@ -190,6 +213,39 @@ impl Source for GitHub {
         let url = format!("{}/search/repositories?q={}&per_page={}", self.api, url_encode(&q), limit.clamp(1, 100));
         let resp: SearchResponse = serde_json::from_str(&self.http.get(&url)?)?;
         Ok(resp.items.into_iter().map(AppSummary::from).collect())
+    }
+
+    fn shelves(&self) -> Vec<crate::shelves::Shelf> {
+        SHELVES.iter().map(|(key, title)| crate::shelves::Shelf { key, title, per: PER_SHELF, first: 1 }).collect()
+    }
+
+    /// One search, most starred first. Those whose releases were looked at lately
+    /// come first: checking them costs nothing. [Run against api.github.com with
+    /// `topic:video-player`; a search goes no further than its first thousand.]
+    fn shelf(&self, key: &str, page: usize) -> Result<Option<(Vec<AppSummary>, bool)>> {
+        let Some(topic) = SHELVES.iter().find(|(k, _)| *k == key).and_then(|(k, _)| k.split('/').nth(1)) else {
+            return Ok(None);
+        };
+        if page * PER_SHELF > 1000 {
+            return Ok(None);
+        }
+        let q = format!("topic:{topic} fork:false archived:false"); // (not shown)
+        let url = format!(
+            "{}/search/repositories?q={}&sort=stars&order=desc&per_page={PER_SHELF}&page={page}",
+            self.api,
+            url_encode(&q)
+        );
+        let resp: SearchResponse = serde_json::from_str(&self.http.get(&url)?)?;
+        if resp.items.is_empty() {
+            return Ok(None);
+        }
+        let last = resp.items.len() < PER_SHELF;
+        let mut apps: Vec<AppSummary> = resp.items.into_iter().map(AppSummary::from).collect();
+        let checked = |app: &AppSummary| {
+            self.http.fresh(&format!("{}/repos/{}/releases?per_page={RELEASES_PER_APP}", self.api, app.id.key))
+        };
+        apps.sort_by_key(|app| !checked(app));
+        Ok(Some((apps, last)))
     }
 
     /// The topics its owner filed it under, without the ones that say nothing.

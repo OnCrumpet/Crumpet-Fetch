@@ -510,6 +510,32 @@ const KINDS: [(&str, &[&str]); 7] = [
     ("Developer tools", &["category/Development?"]),
 ];
 
+/// Flathub's lists for the end of the home page, each with its place in Flathub's
+/// collections: what is popular, trending and recently updated (after the home
+/// page's own rows of them), what is new, and what is most used in each category.
+const SHELVES: [(crate::shelves::Shelf, &str); 14] = {
+    use crate::shelves::Shelf;
+    const fn kind(key: &'static str, title: &'static str, path: &'static str) -> (Shelf, &'static str) {
+        (Shelf { key, title, per: 50, first: 1 }, path)
+    }
+    [
+        (Shelf { key: "top", title: "Popular on Flathub", per: 50, first: 2 }, "popular"),
+        kind("video", "Popular on Flathub: Audio and video", "category/AudioVideo"),
+        kind("games", "Popular on Flathub: Games", "category/Game"),
+        kind("new", "New on Flathub", "recently-added"),
+        kind("graphics", "Popular on Flathub: Graphics", "category/Graphics"),
+        (Shelf { key: "trending", title: "Trending on Flathub", per: 50, first: 2 }, "trending"),
+        kind("office", "Popular on Flathub: Office", "category/Office"),
+        kind("develop", "Popular on Flathub: Development", "category/Development"),
+        (Shelf { key: "updated", title: "New and updated on Flathub", per: 50, first: 2 }, "recently-updated"),
+        kind("learning", "Popular on Flathub: Education", "category/Education"),
+        kind("science", "Popular on Flathub: Science", "category/Science"),
+        kind("chat", "Popular on Flathub: Networking", "category/Network"),
+        kind("system", "Popular on Flathub: System", "category/System"),
+        kind("utilities", "Popular on Flathub: Utilities", "category/Utility"),
+    ]
+};
+
 impl Source for Flathub {
     fn kind(&self) -> SourceKind {
         SourceKind::Flathub
@@ -649,20 +675,22 @@ impl Source for Flathub {
         });
         kinds.into_iter().chain(lists).collect()
     }
+    fn shelves(&self) -> Vec<crate::shelves::Shelf> {
+        SHELVES.iter().map(|(shelf, _)| *shelf).collect()
+    }
 
-    /// The end of the home page: what is popular on Flathub, fifty at a time, from
-    /// where the home page's own row of it left off. That list is every app Flathub
-    /// has, most used first, so its last page is the end of Flathub. [Run against
-    /// flathub.org on 2026-12-11: 69 pages of 50.]
-    fn more(&self, step: usize, _limit: usize) -> Result<Option<super::Rows>> {
-        // (The home page's row was the first page's start; a few of it come again
-        // and are left out by whoever shows the rows.)
-        let url = format!("{}/collection/popular?page={step}&per_page=50&locale={}", self.api, self.locale);
+    /// A page of one of Flathub's lists, fifty at a time. [Run against flathub.org
+    /// on 2026-12-12: 69 pages of 50 in its popular, trending and new lists; its
+    /// categories from 2 pages (Science) to 15 (Utility).]
+    fn shelf(&self, key: &str, page: usize) -> Result<Option<(Vec<AppSummary>, bool)>> {
+        let Some((shelf, path)) = SHELVES.iter().find(|(shelf, _)| shelf.key == key) else { return Ok(None) };
+        let url = format!("{}/collection/{path}?page={page}&per_page={}&locale={}", self.api, shelf.per, self.locale);
         let resp: SearchResponse = serde_json::from_str(&self.http.get(&url)?)?;
-        if resp.hits.is_empty() || (resp.pages > 0 && step > resp.pages) {
+        let pages = resp.pages;
+        if resp.hits.is_empty() || (pages > 0 && page > pages) {
             return Ok(None);
         }
-        Ok(Some(vec![("Popular on Flathub".to_string(), self.summaries_of(resp.hits))]))
+        Ok(Some((self.summaries_of(resp.hits), pages > 0 && page >= pages)))
     }
 
     /// One list in full: page after page of it, until there is enough or no more.
@@ -983,6 +1011,43 @@ mod tests {
         assert_eq!(strip_html("plain"), "plain");
         assert_eq!(strip_html("broken <p"), "broken");
         assert_eq!(strip_html(""), "");
+    }
+
+    /// Each of Flathub's lists is followed page by page to its last, the home page's
+    /// own rows from their second page.
+    #[test]
+    fn flathubs_lists_are_followed_to_their_last_page() {
+        struct Pages;
+        impl Http for Pages {
+            fn get(&self, url: &str) -> crate::error::Result<String> {
+                let hit = r#"{"app_id":"org.example.Paint","name":"Paint","summary":"Paints"}"#;
+                let page = |n: usize| url.contains(&format!("?page={n}&"));
+                Ok(match url.rsplit_once("/collection/").map_or("", |(_, rest)| rest.split('?').next().unwrap_or("")) {
+                    "category/Graphics" if page(1) || page(2) => format!(r#"{{"hits":[{hit}],"totalPages":2}}"#),
+                    "category/Graphics" => r#"{"hits":[],"totalPages":2}"#.to_string(),
+                    "popular" if page(2) => format!(r#"{{"hits":[{hit}],"totalPages":69}}"#),
+                    _ => return Err(crate::error::Error::NotFound(url.to_string())),
+                })
+            }
+            fn download(
+                &self,
+                url: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> crate::error::Result<String> {
+                Err(crate::error::Error::NotFound(url.to_string()))
+            }
+        }
+        let flathub = Flathub::with_api(Arc::new(Pages), FLATHUB_API, Vec::new());
+        let shelves = flathub.shelves();
+        assert!(shelves.len() >= 10 && shelves.iter().any(|s| s.title == "Popular on Flathub: Graphics"));
+        let (apps, last) = flathub.shelf("graphics", 1).unwrap().unwrap();
+        assert_eq!((apps[0].name.as_str(), last), ("Paint", false));
+        assert!(flathub.shelf("graphics", 2).unwrap().unwrap().1, "its last page says so");
+        assert!(flathub.shelf("graphics", 3).unwrap().is_none());
+        let popular = shelves.iter().find(|s| s.key == "top").unwrap();
+        assert_eq!((popular.title, popular.first), ("Popular on Flathub", 2), "the home page's row, continued");
+        assert!(flathub.shelf("top", 2).unwrap().is_some());
     }
 
     /// An app's add-ons are listed once each, by name, and an add-on's own details
