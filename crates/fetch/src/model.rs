@@ -578,8 +578,25 @@ pub struct News {
     pub picture: String,
     /// That picture stands for a video.
     pub video: bool,
+    /// Where the post's video is: a short clip Steam keeps (an MP4 file on its own
+    /// servers, which Crumpet Store plays itself), or a YouTube page, which only
+    /// YouTube may play (see [`News::video_is_youtube`]). Empty where it has none.
+    pub video_url: String,
     /// How many pictures the post has in all.
     pub pictures: usize,
+    /// The version it is about, where it is a version's notes and says which
+    /// ("2.51"). The interface titles such a post "Version 2.51" in the person's own
+    /// language when it has no title of its own.
+    pub version: String,
+}
+
+impl News {
+    /// Is its video on YouTube? YouTube's terms let its videos be played only on its
+    /// own pages and player, and it gives nobody an address of the stream itself, so
+    /// such a video is opened where YouTube plays it.
+    pub fn video_is_youtube(&self) -> bool {
+        self.video_url.starts_with("https://www.youtube.com/")
+    }
 }
 
 /// What sort of thing a post from an app's makers is.

@@ -1272,16 +1272,17 @@ impl Source for Steam {
                 !item.title.trim().is_empty() && item.gid.bytes().all(|b| b.is_ascii_digit()) && !item.gid.is_empty()
             })
             .map(|item| {
-                let (picture, video, pictures) = news_picture(&item.contents);
+                let Seen { picture, video, video_url, pictures } = news_picture(&item.contents);
                 let notes = item.tags.as_ref().is_some_and(|tags| tags.iter().any(|tag| tag == "patchnotes"));
                 // Written with BBCode, and now and then with HTML.
-                // (A video's mark is not words: `[previewyoutube=…][/previewyoutube]`.)
+                // (A video's mark is not words: `[previewyoutube=…][/previewyoutube]`,
+                // `[video mp4=… poster=…][/video]`.)
                 let mut words = item.contents.clone();
-                while let (Some(at), Some(end)) = (words.find("[previewyoutube"), words.find("[/previewyoutube]")) {
-                    if end < at {
-                        break;
+                for (open, close) in [("[previewyoutube", "[/previewyoutube]"), ("[video ", "[/video]")] {
+                    while let Some(at) = words.find(open) {
+                        let Some(end) = words[at..].find(close).map(|end| at + end) else { break };
+                        words.replace_range(at..end + close.len(), "");
                     }
-                    words.replace_range(at..end + "[/previewyoutube]".len(), "");
                 }
                 let text: String =
                     crate::bbcode::plain(&super::flathub::strip_html(&words)).chars().take(1500).collect();
@@ -1294,7 +1295,9 @@ impl Source for Steam {
                     link: format!("https://store.steampowered.com/news/app/{key}/view/{}", item.gid),
                     picture,
                     video,
+                    video_url,
                     pictures,
+                    version: String::new(),
                 }
             })
             .collect()
@@ -1879,7 +1882,43 @@ impl Steam {
 /// with `{STEAM_CLAN_IMAGE}` for its own picture server.
 /// [The video form was read from live posts of Cyberpunk 2077 on 2026-12-11; no
 /// post with a picture was among them, so that form is as Steam documents it.]
-fn news_picture(contents: &str) -> (String, bool, usize) {
+/// What a post shows before it is opened (see [`news_picture`]).
+struct Seen {
+    picture: String,
+    video: bool,
+    video_url: String,
+    pictures: usize,
+}
+
+/// A clip a post carries in Steam's own way, `[video webm=… mp4=… poster=…]`: the
+/// MP4 file and its still, where both are on Steam's own servers. (The WebM beside
+/// it is VP9, which Crumpet Store cannot decode; the MP4 is H.264, which it can.)
+/// [Seen in Counter-Strike 2's posts, 2026-12-12: silent clips of 15-20 seconds,
+/// 1280×720, H.264, the index at the front of the file.]
+fn steam_clip(contents: &str) -> Option<(String, String)> {
+    let at = contents.find("[video ")?;
+    let tag = contents[at..].split(']').next()?;
+    let said = |name: &str| -> Option<String> {
+        let value = tag.split(&format!("{name}=\"")).nth(1)?.split('"').next()?;
+        let value = value.replace("{STEAM_CLAN_IMAGE}", "https://clan.akamai.steamstatic.com/images");
+        clan_file(&value)
+    };
+    Some((said("mp4")?, said("poster").unwrap_or_default()))
+}
+
+/// A file a game's makers put on Steam with a post, and only such a file: on one of
+/// the hosts Steam serves those from (`clan.akamai.steamstatic.com`,
+/// `clan.fastly.steamstatic.com`, `clan.cloudflare.steamstatic.com`), whole and
+/// plain.
+pub fn clan_file(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let host = rest.split('/').next()?;
+    let own = host.starts_with("clan.") && host.ends_with(".steamstatic.com") && host.matches('.').count() == 3;
+    (own && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '<' || c == '>'))
+        .then(|| url.to_string())
+}
+
+fn news_picture(contents: &str) -> Seen {
     let mut pictures: Vec<String> = Vec::new();
     let mut rest = contents;
     while let Some(at) = rest.find("[img") {
@@ -1909,9 +1948,25 @@ fn news_picture(contents: &str) -> (String, bool, usize) {
             .collect();
         (id.len() >= 6).then_some(id)
     });
+    let count = pictures.len();
+    // Steam's own clip first: it plays in the store, where a YouTube video cannot.
+    if let Some((clip, poster)) = steam_clip(contents) {
+        let picture = if poster.is_empty() { pictures.first().cloned().unwrap_or_default() } else { poster };
+        return Seen { picture, video: true, video_url: clip, pictures: count };
+    }
     match video {
-        Some(id) => (format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"), true, pictures.len()),
-        None => (pictures.first().cloned().unwrap_or_default(), false, pictures.len()),
+        Some(id) => Seen {
+            picture: format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"),
+            video: true,
+            video_url: format!("https://www.youtube.com/watch?v={id}"),
+            pictures: count,
+        },
+        None => Seen {
+            picture: pictures.first().cloned().unwrap_or_default(),
+            video: false,
+            video_url: String::new(),
+            pictures: count,
+        },
     }
 }
 
@@ -2422,13 +2477,52 @@ mod tests {
 
     #[test]
     fn a_posts_picture_is_its_video_or_its_first_picture() {
+        let seen = |contents: &str| {
+            let s = news_picture(contents);
+            (s.picture, s.video, s.video_url, s.pictures)
+        };
         let with_video =
             "Hello [previewyoutube=mRmIINaUnmg;full][/previewyoutube] [img]{STEAM_CLAN_IMAGE}/1/a.png[/img]";
-        assert_eq!(news_picture(with_video), ("https://i.ytimg.com/vi/mRmIINaUnmg/mqdefault.jpg".to_string(), true, 1));
+        assert_eq!(
+            seen(with_video),
+            (
+                "https://i.ytimg.com/vi/mRmIINaUnmg/mqdefault.jpg".to_string(),
+                true,
+                "https://www.youtube.com/watch?v=mRmIINaUnmg".to_string(),
+                1
+            )
+        );
+        // Quoted, as Steam writes it now.
+        assert_eq!(
+            seen("[previewyoutube=\"EwfX5zjHy5s;full\"][/previewyoutube]").2,
+            "https://www.youtube.com/watch?v=EwfX5zjHy5s"
+        );
         let two = "[img]{STEAM_CLAN_IMAGE}/1/a.png[/img] words [img src=\"https://example.org/b.jpg\"][/img]";
-        assert_eq!(news_picture(two), ("https://clan.akamai.steamstatic.com/images/1/a.png".to_string(), false, 2));
+        assert_eq!(
+            seen(two),
+            ("https://clan.akamai.steamstatic.com/images/1/a.png".to_string(), false, String::new(), 2)
+        );
         // Neither, or an address that is not one: no picture.
-        assert_eq!(news_picture("Only words. [img]javascript:x[/img]"), (String::new(), false, 0));
+        assert_eq!(seen("Only words. [img]javascript:x[/img]"), (String::new(), false, String::new(), 0));
+        // Steam's own clip, as Counter-Strike 2's posts carry it: its MP4 plays, its
+        // still is the picture; the VP9 file beside it is passed over.
+        let clip = "[video webm=\"https://clan.fastly.steamstatic.com/images/3381077/c.webm\" mp4=\"https://clan.fastly.steamstatic.com/images/3381077/d.mp4\" poster=\"https://clan.fastly.steamstatic.com/images/3381077/e.png\" autoplay=\"true\" controls=\"false\"][/video] Today's update";
+        assert_eq!(
+            seen(clip),
+            (
+                "https://clan.fastly.steamstatic.com/images/3381077/e.png".to_string(),
+                true,
+                "https://clan.fastly.steamstatic.com/images/3381077/d.mp4".to_string(),
+                0
+            )
+        );
+        // Anywhere but Steam's own servers, it is not taken.
+        assert_eq!(
+            seen("[video mp4=\"https://example.org/x.mp4\" poster=\"https://example.org/x.png\"][/video]").2,
+            ""
+        );
+        assert!(clan_file("https://clan.evil.example.com/x.mp4").is_none());
+        assert!(clan_file("https://clan.akamai.steamstatic.com.evil.example/x.mp4").is_none());
         use crate::model::NewsKind;
         assert_eq!(NewsKind::of("Patch 2.31 is out", false), NewsKind::Update);
         assert_eq!(NewsKind::of("What is coming", true), NewsKind::Update);

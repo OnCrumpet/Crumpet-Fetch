@@ -1306,6 +1306,14 @@ impl Http for DemoHttp {
                 "gid": "1", "title": "The winter routes are open", "author": "Tarn Studio",
                 "contents": "Four new climbs above the snow line, and a photo mode for the way down. (Fictional news.)",
                 "date": 1_796_000_000i64,
+            }, {
+                "gid": "2", "title": "A look at the summit trail", "author": "Tarn Studio",
+                "contents": "[previewyoutube=\"Tarn0Summit;full\"][/previewyoutube]The new trail, filmed. (Fictional news.)",
+                "date": 1_795_000_000i64,
+            }, {
+                "gid": "3", "title": "Snow that settles", "author": "Tarn Studio",
+                "contents": "[video mp4=\"https://clan.akamai.steamstatic.com/images/4100010/snow.mp4\" poster=\"https://clan.akamai.steamstatic.com/images/4100010/snow.png\"][/video]Snow now settles on your gear. (Fictional news.)",
+                "date": 1_794_000_000i64,
             }] } })
             .to_string());
         }

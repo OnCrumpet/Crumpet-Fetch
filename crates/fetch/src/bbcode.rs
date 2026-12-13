@@ -66,6 +66,8 @@ pub fn plain(text: &str) -> String {
             "img" => skipping_image = !closing,
             // An item starts a line of its own; where it already stands at the
             // start of one, no empty line is put before it.
+            // (Steam closes an item too, `[/*]`: that ends nothing more than a line.)
+            "*" if closing => {}
             "*" => {
                 let at_line_start = out.trim_end_matches(' ').ends_with('\n') || out.is_empty();
                 out.push_str(if at_line_start { "•  " } else { "\n•  " });
@@ -93,6 +95,8 @@ pub fn plain(text: &str) -> String {
             known if LOOKS.contains(&known) => {}
             // A heading stands apart from what follows it, by an empty line.
             "h1" | "h2" | "h3" => out.push_str("\n\n"),
+            // A paragraph that is an item's words stays on the item's line.
+            "p" if out.ends_with("•  ") => {}
             known if BLOCKS.contains(&known) => out.push('\n'),
             // Not a mark this knows: the person's own brackets, put back.
             _ => {
@@ -117,7 +121,9 @@ pub fn plain(text: &str) -> String {
     while lines.last().is_some_and(|last| last.is_empty()) {
         lines.pop();
     }
-    lines.join("\n")
+    // A bracket the writer meant as a bracket, Steam writes `\[`: one is meant.
+    // [Seen in Counter-Strike 2's update notes, "\[ MAPS ]", 2026-12-12.]
+    lines.join("\n").replace("\\[", "[").replace("\\]", "]")
 }
 
 #[cfg(test)]
@@ -131,6 +137,17 @@ mod tests {
             plain(review),
             "Great farm game\n\nPros:\n\n•  Calm music\n•  Lots to do\n\nSee my guide or https://example.com.\n\nIt never ends\n\nThe ending: (spoiler hidden).\n\nDone."
         );
+    }
+
+    #[test]
+    fn an_item_written_as_a_paragraph_stays_on_its_line() {
+        let steam = "[p][b]Gameplay[/b][/p][list][*][p]The knife is Iconic.[/p][/*][*][p]Fixed a bonus.[/p][/*][/list]";
+        assert_eq!(plain(steam), "Gameplay\n\n•  The knife is Iconic.\n•  Fixed a bonus.");
+    }
+
+    #[test]
+    fn a_bracket_steam_escapes_is_a_bracket() {
+        assert_eq!(plain("\\[ MAPS ]\n[list][*]Dust II[/list]"), "[ MAPS ]\n\n•  Dust II");
     }
 
     #[test]

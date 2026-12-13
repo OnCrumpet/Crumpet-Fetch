@@ -31,6 +31,8 @@ pub struct Gog {
     catalog: String,
     api: String,
     reviews: String,
+    /// Where GOG lists each game's builds (see [`Gog::builds`]).
+    content: String,
     /// The games the person's account owns (see `Catalog::set_gog_owned`).
     owned: Arc<std::sync::RwLock<Vec<u64>>>,
 }
@@ -47,6 +49,107 @@ pub fn store_page(slug: &str) -> String {
 /// A name as GOG writes them in addresses: small letters, digits and underscores.
 pub fn slug_ok(slug: &str) -> bool {
     (1..=120).contains(&slug.len()) && slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// One version's notes in a game's changelog on GOG.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Entry {
+    heading: String,
+    version: String,
+    /// `YYYY-MM-DD`, or empty where the heading gives no day.
+    date: String,
+    text: String,
+}
+
+/// A game's changelog as GOG gives it, one HTML text, read as one entry per version,
+/// newest first. Each entry starts at a heading (`<h4>`) that names a version or a
+/// day; a heading that names neither ("Additions", "<strong>Gameplay</strong>") is
+/// part of the entry before it, not one of its own. The same version and day twice
+/// (Cyberpunk 2077's changelog has 2.01 twice) is one entry.
+fn changelog_entries(html: &str) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = Vec::new();
+    for part in html.split("<h4>").skip(1) {
+        let (heading, body) = part.split_once("</h4>").unwrap_or((part, ""));
+        let heading = super::flathub::strip_html(heading).split_whitespace().collect::<Vec<_>>().join(" ");
+        let (version, date) = (version_in(&heading), date_in(&heading));
+        if version.is_empty() && date.is_empty() {
+            if let Some(last) = entries.last_mut() {
+                last.text.push_str(&format!("\n{heading}\n{}", super::flathub::strip_html(body)));
+            }
+            continue;
+        }
+        if entries.iter().any(|seen| seen.version == version && seen.date == date) {
+            continue;
+        }
+        let heading = heading.trim_matches(|c: char| c == ':' || c.is_whitespace()).to_string();
+        entries.push(Entry { heading, version, date, text: super::flathub::strip_html(body) });
+    }
+    for entry in &mut entries {
+        let text: String = entry.text.trim().chars().take(1500).collect();
+        entry.text = text;
+    }
+    entries
+}
+
+/// The version a changelog heading names: its first word of numbers and dots, with
+/// one dot at least ("2.51", "1.6.3", "3.5.0.26"), and not a day written that way
+/// ("26.11.2026").
+fn version_in(heading: &str) -> String {
+    heading
+        .split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == ',')
+        .map(|word| word.trim_start_matches(['v', 'V']))
+        .find(|word| {
+            let parts: Vec<&str> = word.split('.').collect();
+            parts.len() >= 2
+                && parts.iter().all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+                && !(parts.len() == 3 && parts[2].len() == 4)
+        })
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The day a changelog heading names, as `YYYY-MM-DD`; empty where it names none.
+/// Written every way GOG's makers write it: "Dec 8th 2026", "(March 27th, 2024)",
+/// "(December, 24th 2020)", "(28 June 2021)", "OCTOBER 8TH, 2026", "26.11.2026".
+fn date_in(heading: &str) -> String {
+    const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let lower = heading.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| c.is_whitespace() || c == '(' || c == ')' || c == ',')
+        .filter(|w| !w.is_empty())
+        .collect();
+    // "26.11.2026": day, month, year.
+    for word in &words {
+        let parts: Vec<&str> = word.split('.').collect();
+        if let [day, month, year] = parts.as_slice() {
+            if let (Ok(day), Ok(month), Ok(year)) = (day.parse::<u32>(), month.parse::<u32>(), year.parse::<u32>()) {
+                if year.to_string().len() == 4 && (1..=12).contains(&month) && (1..=31).contains(&day) {
+                    return format!("{year:04}-{month:02}-{day:02}");
+                }
+            }
+        }
+    }
+    let year = words.iter().filter_map(|w| w.parse::<u32>().ok()).find(|y| (1990..=2100).contains(y));
+    let month = words.iter().find_map(|w| {
+        let letters: String = w.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+        (letters.len() >= 3 && letters.len() == w.len())
+            .then(|| MONTHS.iter().position(|m| letters.starts_with(m)))
+            .flatten()
+    });
+    let day = words.iter().find_map(|w| {
+        let digits: String = w.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let rest = &w[digits.len()..];
+        let day = digits.parse::<u32>().ok()?;
+        (!digits.is_empty()
+            && digits.len() <= 2
+            && matches!(rest, "" | "st" | "nd" | "rd" | "th")
+            && (1..=31).contains(&day))
+        .then_some(day)
+    });
+    match (year, month, day) {
+        (Some(year), Some(month), Some(day)) => format!("{year:04}-{:02}-{day:02}", month + 1),
+        _ => String::new(),
+    }
 }
 
 /// Only pictures GOG itself serves, with or without the "https:" in front.
@@ -339,6 +442,32 @@ impl Product {
 }
 
 impl Gog {
+    /// Each build of the game GOG publishes for Windows (the system every game has a
+    /// build for), as `(version, YYYY-MM-DD)`. Empty when GOG does not answer.
+    fn builds(&self, key: &str) -> Vec<(String, String)> {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Builds {
+            items: Vec<Build>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Build {
+            version_name: String,
+            date_published: String,
+        }
+        let url = format!("{}/products/{key}/os/windows/builds?generation=2", self.content);
+        let Some(builds) = self.http.get(&url).ok().and_then(|text| serde_json::from_str::<Builds>(&text).ok()) else {
+            return Vec::new();
+        };
+        builds
+            .items
+            .into_iter()
+            .filter(|build| !build.version_name.trim().is_empty() && build.date_published.len() >= 10)
+            .map(|build| (build.version_name.trim().to_string(), build.date_published[..10].to_string()))
+            .collect()
+    }
+
     pub fn new(http: Arc<dyn Http>, platform: &Platform) -> Gog {
         let (catalog, api, reviews) =
             ("https://catalog.gog.com/v1", "https://api.gog.com", "https://reviews.gog.com/v1");
@@ -354,6 +483,7 @@ impl Gog {
             catalog: tidy(catalog),
             api: tidy(api),
             reviews: tidy(reviews),
+            content: "https://content-system.gog.com".to_string(),
             owned: Default::default(),
         }
     }
@@ -686,6 +816,77 @@ impl Source for Gog {
         Some("GOG")
     }
 
+    /// What changed in each version of the game, as its makers wrote it for GOG: the
+    /// game's changelog, newest first, as news of the "Update" sort. GOG has no
+    /// announcements of its own for a game; its changelog is what it says of one.
+    /// Asked for on its own (`expand=changelog` only): Cyberpunk 2077's is 260 KB.
+    /// A version whose heading gives no day is dated from GOG's list of the game's
+    /// builds, asked only then. [Run against api.gog.com and content-system.gog.com,
+    /// 2026-12-12: Cyberpunk 2077, Stardew Valley, Hollow Knight, The Witcher 2 and 3.]
+    fn news(&self, key: &str) -> Vec<crate::model::News> {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Changes {
+            id: u64,
+            slug: Option<String>,
+            changelog: Option<String>,
+            game_type: Option<String>,
+        }
+        if !crate::model::valid_key(SourceKind::Gog, key) {
+            return Vec::new();
+        }
+        let url = format!("{}/products/{key}?expand=changelog", self.api);
+        let Some(changes) = self.http.get(&url).ok().and_then(|text| serde_json::from_str::<Changes>(&text).ok())
+        else {
+            return Vec::new();
+        };
+        if changes.id.to_string() != key {
+            return Vec::new();
+        }
+        // A pack (an edition sold as the game with more) has no changelog: the game
+        // in it has. [Cyberpunk 2077 is two products on GOG, the game 1423049311
+        // and the pack 2093619782 that search finds; seen 2026-12-12.]
+        if changes.changelog.as_deref().is_none_or(|log| log.trim().is_empty())
+            && changes.game_type.as_deref() == Some("pack")
+        {
+            return match self.games_named(key, "includesGames").and_then(|games| games.first().copied()) {
+                Some(game) if game.to_string() != key => {
+                    let url = format!("{}/products/{game}?expand=changelog", self.api);
+                    match self.http.get(&url).ok().and_then(|text| serde_json::from_str::<Changes>(&text).ok()) {
+                        // (Once: a pack inside a pack is not followed further.)
+                        Some(inner) if inner.game_type.as_deref() != Some("pack") => self.news(&game.to_string()),
+                        _ => Vec::new(),
+                    }
+                }
+                _ => Vec::new(),
+            };
+        }
+        let link = changes.slug.filter(|slug| slug_ok(slug)).map(|slug| store_page(&slug)).unwrap_or_default();
+        let mut entries = changelog_entries(changes.changelog.as_deref().unwrap_or_default());
+        // Versions with no day of their own: GOG's builds say when each was published.
+        if entries.iter().any(|entry| entry.date.is_empty() && !entry.version.is_empty()) {
+            let built = self.builds(key);
+            for entry in entries.iter_mut().filter(|entry| entry.date.is_empty()) {
+                if let Some((_, day)) = built.iter().find(|(version, _)| *version == entry.version) {
+                    entry.date = day.clone();
+                }
+            }
+        }
+        entries.truncate(8);
+        entries
+            .into_iter()
+            .map(|entry| crate::model::News {
+                title: if entry.version.is_empty() { entry.heading } else { String::new() },
+                date: entry.date,
+                text: entry.text,
+                link: link.clone(),
+                kind: crate::model::NewsKind::Update,
+                version: entry.version,
+                ..Default::default()
+            })
+            .collect()
+    }
+
     /// The game a piece of extra content is for, to be opened from the content's page.
     fn add_on_to(&self, key: &str) -> Option<AppSummary> {
         if !crate::model::valid_key(SourceKind::Gog, key) {
@@ -903,11 +1104,20 @@ impl Gog {
     /// [Seen for a real one, 2026-12-05: `_links.requiresGames` holds one address,
     /// `https://api.gog.com/v2/games/1854689188?locale=en-US`.]
     fn game_needed(&self, key: &str) -> Option<u64> {
+        let named = self.games_named(key, "requiresGames")?;
+        let owned = self.owned.read().unwrap();
+        named.iter().find(|game| owned.binary_search(game).is_ok()).or(named.first()).copied()
+    }
+
+    /// The games a product names in one of its lists of other products (`_links` in
+    /// `v2/games`): those it needs ("requiresGames"), or those a pack holds
+    /// ("includesGames"). By number, at most fifty.
+    fn games_named(&self, key: &str, list: &str) -> Option<Vec<u64>> {
         let text = self.http.get(&format!("{}/v2/games/{key}", self.api)).ok()?;
         let record: Value = serde_json::from_str(&text).ok()?;
         let named: Vec<u64> = record
             .get("_links")?
-            .get("requiresGames")?
+            .get(list)?
             .as_array()?
             .iter()
             .take(50)
@@ -919,8 +1129,7 @@ impl Gog {
                     .flatten()
             })
             .collect();
-        let owned = self.owned.read().unwrap();
-        named.iter().find(|game| owned.binary_search(game).is_ok()).or(named.first()).copied()
+        Some(named)
     }
 
     /// The game's reviews written in one language (one of Crumpet Store's, by its code).
@@ -1012,6 +1221,87 @@ impl Gog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Headings and a little of what is under each, as five games' changelogs on GOG
+    /// have them (cut short: Cyberpunk 2077's is 260 KB). [Saved 2026-12-12.]
+    const CYBERPUNK: &str = "<h4>Patch 2.51 Dec 8th 2026</h4><p><strong>Gameplay</strong></p><ul><li>The Boar Carver knife is now an Iconic weapon with a unique effect.</li><li>Fixed an issue where some cyberware bonuses were not applied correctly.</li></ul><h4>Patch 2.5 Oct 22nd 2026</h4><ul><li>Added new vehicles.</li></ul><h4>Patch 2.01 Oct 5th 2023</h4><ul><li>Fixed a crash.</li></ul><h4>Patch 2.01 Oct 5th 2023</h4><ul><li>Fixed a crash.</li></ul>";
+    const STARDEW: &str = "<h4>1.6.3 update (March 27th, 2024)</h4><h5>[New content &amp; features]</h5>\n<ul>\n<li>Added scaling edibility to  juice, jellies, wine, and pickles.</li>\n</ul><h4>Changelog (w/ Spoilers):</h4><ul><li>Void egg is now poisonous.</li></ul><h4>Patch 1.5.1 (December, 24th 2020)</h4><ul><li>Fixed a softlock.</li></ul>";
+    const HOLLOW: &str = "<h4>Patch 1.5.75 (28 June 2021)</h4><ul>\n<li>Fixed pantheons getting stuck at end screen when not using a controller</li>\n</ul><hr><h4>Patch 1.3.1.5 Lifeblood (20 April 2018)</h4><ul><li>New boss.</li></ul><h4>Additions</h4><ul><li>New charm.</li></ul><h4>Hollow Knight 1.2.1.0 (The Grimm Troupe) Release Notes</h4><ul><li>Grimm.</li></ul>";
+    const WITCHER: &str = "<h4>5.02 PATCH 26.11.2026</h4><ul><li>Stability fixes.</li></ul><h4>5.01 PATCH OCTOBER 8TH, 2026</h4><h4><strong>Gameplay</strong></h4><ul><li>Fixed Roach.</li></ul>";
+    const MOONLIGHTER: &str = "<h4>BUGFIX - 2 July 2021</h4><ul><li>Fixed a save issue.</li></ul><h4>Update (25 May 2018)</h4><p>Linux build.</p>";
+
+    #[test]
+    fn a_games_changelog_is_read_as_one_note_per_version() {
+        let read = |html: &str| -> Vec<(String, String)> {
+            changelog_entries(html).into_iter().map(|e| (e.version, e.date)).collect()
+        };
+        let owned = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs.iter().map(|(v, d)| (v.to_string(), d.to_string())).collect()
+        };
+        // The same version and day twice is one.
+        assert_eq!(read(CYBERPUNK), owned(&[("2.51", "2026-12-08"), ("2.5", "2026-10-22"), ("2.01", "2023-10-05")]));
+        // A heading that names neither is part of the note before it.
+        assert_eq!(read(STARDEW), owned(&[("1.6.3", "2024-03-27"), ("1.5.1", "2020-12-24")]));
+        let stardew = changelog_entries(STARDEW);
+        assert!(stardew[0].text.contains("Void egg is now poisonous."), "{}", stardew[0].text);
+        assert!(stardew[0].text.contains("Added scaling edibility"), "{}", stardew[0].text);
+        // A version without a day is kept, to be dated from GOG's builds.
+        assert_eq!(read(HOLLOW), owned(&[("1.5.75", "2021-06-28"), ("1.3.1.5", "2018-04-20"), ("1.2.1.0", "")]));
+        // A day written with dots is a day, not a version; capitals are read too.
+        assert_eq!(read(WITCHER), owned(&[("5.02", "2026-11-26"), ("5.01", "2026-10-08")]));
+        // A day and no version: titled by its own heading.
+        let moonlighter = changelog_entries(MOONLIGHTER);
+        assert_eq!(read(MOONLIGHTER), owned(&[("", "2021-07-02"), ("", "2018-05-25")]));
+        assert_eq!(moonlighter[0].heading, "BUGFIX - 2 July 2021");
+        assert_eq!(changelog_entries(""), vec![]);
+        assert_eq!(changelog_entries("<p>No headings at all.</p>"), vec![]);
+    }
+
+    #[test]
+    fn a_changelog_becomes_update_news_linked_to_the_games_page() {
+        struct One(String);
+        impl Http for One {
+            fn get(&self, url: &str) -> Result<String> {
+                if url.contains("/products/1423049311?expand=changelog") {
+                    Ok(self.0.clone())
+                } else if url.contains("/products/2093619782?expand=changelog") {
+                    Ok(r#"{"id":2093619782,"slug":"cyberpunk_2077","game_type":"pack","changelog":null}"#.into())
+                } else if url.ends_with("/v2/games/2093619782") {
+                    Ok(r#"{"_links":{"includesGames":[{"href":"https://api.gog.com/v2/games/1423049311?locale=en-US"}]}}"#.into())
+                } else if url.contains("/builds?generation=2") {
+                    Ok(r#"{"items":[{"version_name":"1.2.1.0","date_published":"2017-10-26T10:00:00+0000"}]}"#.into())
+                } else {
+                    Err(Error::NotFound(url.into()))
+                }
+            }
+            fn download(
+                &self,
+                url: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                Err(Error::NotFound(url.into()))
+            }
+        }
+        let answer = serde_json::json!({"id": 1423049311u64, "slug": "cyberpunk_2077_game", "changelog": format!("{CYBERPUNK}{HOLLOW}")});
+        let gog = Gog::new(Arc::new(One(answer.to_string())), &Platform::preset("linux-x64-arch").unwrap());
+        let news = gog.news("1423049311");
+        assert!(news.iter().all(|n| n.kind == crate::model::NewsKind::Update));
+        assert_eq!(news[0].version, "2.51");
+        assert_eq!(news[0].title, "", "titled by the interface, in the person's language");
+        assert_eq!(news[0].link, "https://www.gog.com/en/game/cyberpunk_2077_game");
+        assert!(news[0].text.contains("Boar Carver"), "{}", news[0].text);
+        // A version with no day of its own is dated by GOG's list of builds.
+        let dated: Vec<(&str, &str)> = news.iter().map(|n| (n.version.as_str(), n.date.as_str())).collect();
+        assert!(dated.contains(&("1.2.1.0", "2017-10-26")), "{dated:?}");
+        assert!(news.len() <= 8);
+        // The pack search finds has the changelog of the game it holds.
+        let packed = gog.news("2093619782");
+        assert_eq!(packed.first().map(|n| n.version.as_str()), Some("2.51"));
+        // Another number, or not a number: nothing.
+        assert!(gog.news("99").is_empty());
+        assert!(gog.news("x").is_empty());
+    }
 
     #[test]
     fn a_games_line_and_its_description_leave_out_gogs_small_print() {

@@ -11,6 +11,11 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
   bindings 0.19 and glib 0.22: glib below 0.20 had an unsound iterator over
   string arrays (`glib::VariantStrIter`, a moderate advisory). It still needs WebKitGTK 4.1
   (2.40 or newer), as before.
+- `News` has `video_url` (a Steam clip's MP4, or a YouTube watch address; see
+  `News::video_is_youtube`) and `version`. Steam's `[video mp4=… poster=…]` clips are
+  read, their still is the post's picture, and `steam::clan_file` vets their host.
+- GOG gives news: a game's changelog (`expand=changelog`), one `Update` per version,
+  dated from the heading or from GOG's list of builds.
 
 ## 0.9.0 (2026-12-12)
 
