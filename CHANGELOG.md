@@ -7,6 +7,11 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- A `steam://` address opened while Steam is not running starts Steam, waits for it
+  to be ready (its `steam.pid` naming a live process and its `steam.pipe`, or the
+  Flatpak's, up to 90 seconds) and is handed over again: Steam dropped it while
+  starting. `install::steam_link::waiting` says it is being waited for. Where no
+  handler for `steam://` is registered and Steam is the Flatpak, `flatpak run` is used.
 - A Steam game's reviews are every copy's (`purchase_type=all`), the most helpful of
   the last year (`day_range=365`): Steam's default counts only copies bought on
   Steam, and a free game showed two.

@@ -572,8 +572,27 @@ pub fn launch_with(path: &Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Open a file or folder with the desktop's default handler.
+/// Open a file or folder with the desktop's default handler. A `steam://` address
+/// waits for Steam to be ready where Steam is not running yet (see [`steam_link`]).
 pub fn open_with_system(path: &Path) -> Result<()> {
+    if let Some(address) = path.to_str().filter(|text| text.starts_with("steam://")) {
+        return steam_link::hand_over(address, &steam_link::open_in_steam);
+    }
+    system_open(path)
+}
+
+/// Steam drops a `steam://` address handed to it while it is starting (signing in,
+/// updating, Big Picture): it starts, and the game's page never opens. So where it is
+/// not running, the address starts it, and once it is ready (its own signs: see
+/// [`steam_link::ready_in`]) it is handed the address again.
+///
+/// [Not tried against a real Steam starting up: that needs a signed-in account, which
+/// is not to be the maintainer's. Steam's signs (`steam.pid`, `steam.pipe`) were read
+/// from its documented layout; the waiting is tested with stand-in files.]
+pub mod steam_link;
+
+/// Open with the desktop's default handler, whatever it is.
+fn system_open(path: &Path) -> Result<()> {
     let mut cmd = if cfg!(target_os = "windows") {
         // Not `cmd /C start`: file names come from release authors, and cmd.exe gives
         // characters such as & and ^ a meaning even inside quotes. Explorer receives the
