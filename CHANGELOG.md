@@ -5,6 +5,13 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Store names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
+## Unreleased
+
+- `crumpet-fetch-signin` is built on wry 0.58 and tao 0.38, and so on the GTK 3
+  bindings 0.19 and glib 0.22: glib below 0.20 had an unsound iterator over
+  string arrays (`glib::VariantStrIter`, a moderate advisory). It still needs WebKitGTK 4.1
+  (2.40 or newer), as before.
+
 ## 0.9.0 (2026-12-12)
 
 - How an app is driven is known across its sources: `AppSummary::fit_for_tv` (and
