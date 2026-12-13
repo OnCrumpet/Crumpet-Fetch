@@ -7,6 +7,9 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- A GOG game in a list has its wide key art for a picture (the catalogue's
+  `coverHorizontal`, at GOG's own 639x361 size of it), as a Steam game has its
+  capsule; the upright cover where there is none.
 - Which websites Crumpet Browser shows in their own TV interface is read from its
   site profiles (`browser_profiles`, `Catalog::load_browser_profiles`): the index and
   each profile it lists, from GitHub's raw host, at most once a day, kept on disk. A

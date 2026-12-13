@@ -153,6 +153,17 @@ fn date_in(heading: &str) -> String {
 }
 
 /// Only pictures GOG itself serves, with or without the "https:" in front.
+/// A picture of GOG's at the 639x361 GOG makes of it for a product card: `<hash>.png`
+/// becomes `<hash>_product_card_v2_mobile_slider_639.jpg`. [Asked of
+/// images.gog-statics.com for Cyberpunk 2077's wide cover on 2026-12-13: 639x361, 25 KB,
+/// against 1600x740 and 2.2 MB as given.]
+fn wide_card(url: &str) -> Option<String> {
+    let (folder, file) = url.rsplit_once('/')?;
+    let hash = file.split('.').next()?;
+    (hash.len() >= 32 && hash.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| format!("{folder}/{hash}_product_card_v2_mobile_slider_639.jpg"))
+}
+
 fn own_picture(url: &str) -> Option<String> {
     let url = if url.starts_with("//") { format!("https:{url}") } else { url.to_string() };
     let host = url.strip_prefix("https://")?.split('/').next()?;
@@ -184,6 +195,10 @@ struct Listed {
     publishers: Option<Vec<String>>,
     #[serde(default)]
     cover_vertical: Option<String>,
+    /// The game's key art, wide (1600x740 for Heroes III): a game's picture as
+    /// Steam's capsule is.
+    #[serde(default)]
+    cover_horizontal: Option<String>,
     #[serde(default)]
     price: Option<ListedPrice>,
     /// Out of fifty.
@@ -370,7 +385,14 @@ impl Listed {
         app.author = first(&self.developers).or_else(|| first(&self.publishers)).unwrap_or_default();
         app.price = self.price.as_ref().and_then(|price| price.now.as_deref()).and_then(price_text);
         app.discount = self.price.as_ref().and_then(listed_discount);
-        app.icon_url = self.cover_vertical.as_deref().and_then(own_picture);
+        // Its wide key art, at the 639 pixels a tile needs (GOG's own size of it),
+        // else its upright cover.
+        app.icon_url = self
+            .cover_horizontal
+            .as_deref()
+            .and_then(own_picture)
+            .and_then(|url| wide_card(&url))
+            .or_else(|| self.cover_vertical.as_deref().and_then(own_picture));
         app.homepage = "https://www.gog.com/".to_string();
         app.categories = vec!["games"];
         // Its kind, from the genres GOG files it under.
@@ -1276,6 +1298,18 @@ mod tests {
         let found: Found = serde_json::from_str(include_str!("../../tests/fixtures/gog_catalog_cp2077.json")).unwrap();
         let game = found.products.iter().find_map(Listed::summary).unwrap();
         assert!(game.controls.gamepad, "{}", game.name);
+    }
+
+    /// A game's picture is its wide key art, at the size a tile needs.
+    #[test]
+    fn a_games_picture_is_its_wide_key_art() {
+        let found: Found = serde_json::from_str(include_str!("../../tests/fixtures/gog_catalog_cp2077.json")).unwrap();
+        let game = found.products.iter().find_map(Listed::summary).unwrap();
+        assert_eq!(
+            game.icon_url.as_deref(),
+            Some("https://images.gog-statics.com/c75e674590b8947542c809924df30bbef2190341163dd08668e243c266be70c5_product_card_v2_mobile_slider_639.jpg")
+        );
+        assert_eq!(wide_card("https://images.gog-statics.com/a/../b.png"), None);
     }
 
     /// Headings and a little of what is under each, as five games' changelogs on GOG
