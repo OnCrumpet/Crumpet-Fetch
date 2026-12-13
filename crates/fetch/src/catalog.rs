@@ -752,6 +752,12 @@ impl Catalog {
         Ok(Some(self.fit_for_home(rows)))
     }
 
+    /// Which websites Crumpet Browser shows in their own TV interface, read from its
+    /// profiles at most once a day and kept in `dir` (see `browser_profiles`).
+    pub fn load_browser_profiles(&self, dir: &std::path::Path) -> usize {
+        crate::browser_profiles::load(self.http.as_ref(), dir, crate::browser_profiles::PROFILES)
+    }
+
     /// The stores that said to stop asking for a while, and until when (see
     /// `Http::spent`): what they would have shown is short until then.
     pub fn spent(&self) -> Vec<crate::http::Spent> {

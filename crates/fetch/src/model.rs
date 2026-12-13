@@ -472,6 +472,14 @@ impl AppSummary {
     /// drives a game drives the copy GOG sells too.
     pub fn fit_for_tv(&self) -> Fit {
         let controls = crate::merge::driven(self);
+        // A website is driven by Crumpet Browser with a remote; made for a TV where
+        // the browser shows it in its own TV interface (see `browser_profiles`).
+        if self.id.source == SourceKind::Web {
+            return match crate::browser_profiles::tv_interface(&self.id.key) {
+                true => Fit::TvReady,
+                false => Fit::TvWorkable,
+            };
+        }
         if controls.remote {
             Fit::TvReady
         } else if controls.gamepad || controls.partly || self.id.source == SourceKind::Web {
@@ -909,10 +917,13 @@ mod tests {
             let n = made_up.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             AppSummary::new(AppId::new(source, format!("fit-test-{n}")), "X")
         };
-        // Marked as made for a TV (the store's own list, a website fit for one).
-        let mut made = at(SourceKind::Web);
+        // Marked as made for a TV (the store's own list, its makers' word).
+        let mut made = at(SourceKind::Flathub);
         made.controls.remote = true;
         assert_eq!(made.fit_for_tv(), Fit::TvReady);
+        // A website is Crumpet Browser's to drive: workable, unless the browser has
+        // a TV interface for it (see `browser_profiles`).
+        assert_eq!(at(SourceKind::Web).fit_for_tv(), Fit::TvWorkable);
         // Somebody says a controller drives it, wholly or partly: usable, not made for it.
         let mut pad = at(SourceKind::Flathub);
         pad.controls.gamepad = true;

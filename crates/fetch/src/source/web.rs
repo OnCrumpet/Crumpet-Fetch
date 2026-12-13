@@ -241,12 +241,8 @@ impl Source for Websites {
         if !valid_key(SourceKind::Web, key) {
             return Err(Error::NotFound(format!("\"{key}\" is not a website's address")));
         }
-        let mut site = summary_of(key);
-        // On a TV it opens in Crumpet Browser, which is made to be driven from the sofa.
-        if self.tv {
-            site.controls = crate::model::Controls { remote: true, gamepad: true, partly: false, touch: false };
-        }
-        Ok(site)
+        // (How it suits a TV is Crumpet Browser's word: see `browser_profiles`.)
+        Ok(summary_of(key))
     }
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
@@ -356,8 +352,10 @@ mod tests {
         // Crumpet Browser is spoken of there, where it is what opens the site and what makes
         // the site work from the sofa. A computer hears of neither.
         assert!(release.notes.contains("Crumpet Browser, a browser for TVs"));
-        let on_tv = ON_TV.summary("lichess.org").unwrap().controls;
-        assert!(on_tv.remote && on_tv.gamepad);
+        // Driven by Crumpet Browser with a remote; not made for a TV, as no profile
+        // of the browser's gives it a TV interface.
+        let on_tv = ON_TV.summary("lichess.org").unwrap();
+        assert_eq!(on_tv.fit_for_tv(), crate::model::Fit::TvWorkable);
         // On a computer it is offered too, to open in the browser already there.
         let debian = Platform::preset("linux-x64-debian").unwrap();
         let said = Websites::new(&debian).releases("lichess.org").unwrap().remove(0).notes;

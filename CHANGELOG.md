@@ -7,6 +7,11 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- Which websites Crumpet Browser shows in their own TV interface is read from its
+  site profiles (`browser_profiles`, `Catalog::load_browser_profiles`): the index and
+  each profile it lists, from GitHub's raw host, at most once a day, kept on disk. A
+  website is TV ready where its profile's view is a TV's (YouTube), else TV
+  workable; a website's summary no longer claims a remote works for every site.
 - Steam's own words (a game's description, its one-line summary in lists) are asked in
   the person's language: `source::steam::speak`. English stays where Steam has no
   name for theirs.
