@@ -463,17 +463,38 @@ impl Catalog {
             if !asked {
                 continue;
             }
-            let Ok(hits) = source.search(&app.name, 8) else { continue };
+            // A project is asked for by its name as words (Flathub finds nothing for
+            // "HeroicGamesLauncher", and Heroic for "Heroic Games Launcher"), then as
+            // it is written, then by its first word (the AUR finds its packages of
+            // Heroic for "heroic" only): each only where the one before found nothing
+            // that fits.
+            let mut asked_for = vec![app.name.clone()];
+            if app.id.source.is_forge() {
+                let spoken = crate::merge::spoken_name(&app.name);
+                let first = spoken.split_whitespace().next().unwrap_or_default().to_string();
+                asked_for = vec![spoken.clone(), app.name.clone()];
+                if first.chars().count() >= 4 && first != spoken {
+                    asked_for.push(first);
+                }
+                asked_for.dedup();
+            }
             // The same as the app, and as every other listing taken so far: a chain
             // of near-misses must not pull unrelated things together.
             let fits = |hit: &AppSummary| match game {
                 true => crate::merge::same_app(app, hit),
                 false => {
-                    crate::merge::surely_same(app, hit) && found.iter().all(|taken| crate::merge::same_app(taken, hit))
+                    crate::merge::surely_same(app, hit)
+                        && found
+                            .iter()
+                            .all(|taken| crate::merge::same_app(taken, hit) || crate::merge::same_project(app, hit))
                 }
             };
-            if let Some(hit) = hits.into_iter().find(|hit| fits(hit)) {
-                found.push(hit);
+            for query in &asked_for {
+                let Ok(hits) = source.search(query, 8) else { break };
+                if let Some(hit) = hits.into_iter().find(|hit| fits(hit)) {
+                    found.push(hit);
+                    break;
+                }
             }
         }
         // Known to every page from now on, not only to the one that asked; and none

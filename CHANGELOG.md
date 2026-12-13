@@ -7,6 +7,15 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- A code host's project and a catalog's listing of it are one app wherever
+  listings are put together (`merge::same_app` and `surely_same` use
+  `same_project`), and a project's page finds its other sources: `elsewhere` asks
+  for it by its name as words (`merge::spoken_name`), as written, then by its first
+  word. `same_project` also takes a listing whose home page or website is the
+  project's own website where their names agree; the AUR's packages keep their
+  upstream address as a `"website"` link, and an AUR name's `-bin` or `-appimage`
+  is how it is packaged, not its name (`-git`, built from the latest code, stays a
+  choice of its own). Similar apps list one app once, from whichever source.
 - Similar apps leave out every listing of the app itself: `merge::same_project`
   ties a code host's project to a catalog's entry for it (the entry names its code;
   Flathub's `io.github.owner.repo`; or Flathub's id from the project's website,

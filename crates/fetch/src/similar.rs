@@ -141,7 +141,12 @@ impl Catalog {
                 || crate::merge::same_project(app, other)
         };
         let add = |list: &mut Vec<AppSummary>, other: AppSummary| {
-            let seen = list.iter().any(|kept| kept.id == other.id || kept.name.eq_ignore_ascii_case(&other.name));
+            // (One app from several sources is one entry: the first of them.)
+            let seen = list.iter().any(|kept| {
+                kept.id == other.id
+                    || kept.name.eq_ignore_ascii_case(&other.name)
+                    || crate::merge::same_app(kept, &other)
+            });
             if !seen && !is_it(&other) {
                 list.push(other);
             }

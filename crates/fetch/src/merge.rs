@@ -72,7 +72,18 @@ fn names(app: &AppSummary) -> Vec<String> {
         false => app.id.key.rsplit(['/', '.']).next(),
     }
     .unwrap_or(&app.id.key);
-    let mut names = vec![squash(&app.name), squash(tail)];
+    // An AUR package is named for how it is packaged as well: "heroic-games-launcher-bin"
+    // is Heroic Games Launcher as its makers built it. (Not "-git": that is built from
+    // their latest code, not the release, and is a choice of its own.)
+    let packaged = |name: &str| -> String {
+        let lower = name.trim().to_lowercase();
+        let ends = ["-bin", "-appimage"]; // (not shown)
+        match app.id.source {
+            SourceKind::Aur => ends.iter().find_map(|end| lower.strip_suffix(end)).unwrap_or(&lower).to_string(),
+            _ => lower,
+        }
+    };
+    let mut names = vec![squash(&packaged(&app.name)), squash(&packaged(tail))];
     names.retain(|n| n.chars().count() >= 3);
     names.dedup();
     names
@@ -389,6 +400,9 @@ fn home(app: &AppSummary) -> Option<String> {
 /// name (a snap, an AUR package): a search shows both and lets the person judge, a
 /// page that says "also from the Snap Store" has judged for them.
 pub fn surely_same(a: &AppSummary, b: &AppSummary) -> bool {
+    if same_project(a, b) {
+        return true;
+    }
     if !same_app(a, b) {
         return false;
     }
@@ -439,6 +453,15 @@ pub fn same_project(a: &AppSummary, b: &AppSummary) -> bool {
     if names_code(&other.homepage) || other.links.iter().any(|(_, url)| names_code(url)) {
         return true;
     }
+    // The entry's home page is the project's own website, and they go by one name
+    // ("heroic-games-launcher-bin", packaged, is "HeroicGamesLauncher").
+    let website = forge.links.iter().find(|(kind, _)| *kind == "website").and_then(|(_, url)| plain(url)); // (not shown)
+    let named_alike = names(forge).iter().any(|name| names(other).contains(name));
+    let theirs = std::iter::once(other.homepage.as_str())
+        .chain(other.links.iter().filter(|(kind, _)| *kind == "website").map(|(_, url)| url.as_str())); // (not shown)
+    if named_alike && website.is_some() && theirs.into_iter().any(|url| plain(url) == website) {
+        return true;
+    }
     if other.id.source != SourceKind::Flathub {
         return false;
     }
@@ -448,7 +471,6 @@ pub fn same_project(a: &AppSummary, b: &AppSummary) -> bool {
     {
         return true;
     }
-    let website = forge.links.iter().find(|(kind, _)| *kind == "website").and_then(|(_, url)| plain(url)); // (not shown)
     let host = website.as_deref().and_then(|site| site.split('/').next()).unwrap_or_default().to_string();
     let parts: Vec<&str> = id.split('.').collect();
     let domain = match parts.as_slice() {
@@ -458,6 +480,32 @@ pub fn same_project(a: &AppSummary, b: &AppSummary) -> bool {
     let (one, two) = (squash(&forge.name), squash(&other.name));
     let agree = one.chars().count() >= 3 && two.chars().count() >= 3 && (one.contains(&two) || two.contains(&one));
     (host == domain || host.ends_with(&format!(".{domain}"))) && agree
+}
+
+/// A project's name as words, as a person would write it: "HeroicGamesLauncher" and
+/// "heroic-games-launcher" are "Heroic Games Launcher" and "heroic games launcher".
+/// A name with spaces already is as it is.
+pub fn spoken_name(name: &str) -> String {
+    let name = name.trim();
+    if name.contains(' ') {
+        return name.to_string();
+    }
+    let mut out = String::new();
+    let mut before: Option<char> = None;
+    for c in name.chars() {
+        match c {
+            '-' | '_' | '.' => {
+                out.push(' ');
+                before = None;
+                continue;
+            }
+            _ if c.is_uppercase() && before.is_some_and(|b| b.is_lowercase() || b.is_ascii_digit()) => out.push(' '),
+            _ => {}
+        }
+        out.push(c);
+        before = Some(c);
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Could these two entries be one app from two sources?
@@ -486,6 +534,10 @@ pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
     // choose between, not one app from two places.
     if a.id.source == SourceKind::Web || b.id.source == SourceKind::Web {
         return false;
+    }
+    // A project and a catalog's entry that is certainly it, whatever each calls it.
+    if same_project(a, b) {
+        return true;
     }
     // A torrent whose title names the app is offered as one more source of it, as the
     // maintainer chose. Only its name ties it to the app: it never leads the card (see
@@ -679,6 +731,37 @@ mod tests {
         assert!(same_project(&localsend, &named));
         // Two projects are not this (that is `same_app`'s to say).
         assert!(!same_project(&localsend, &project));
+    }
+
+    /// Heroic's AUR package is Heroic, by its makers' website and its packaged name;
+    /// its GOG downloader and a build of Legendary for it are not.
+    #[test]
+    fn a_packaged_listing_of_a_project_is_the_project_and_its_parts_are_not() {
+        let mut project = AppSummary::new(
+            AppId::new(SourceKind::GitHub, "Heroic-Games-Launcher/HeroicGamesLauncher"),
+            "HeroicGamesLauncher",
+        );
+        project.homepage = "https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher".into();
+        project.links = vec![("website", "https://heroicgameslauncher.com".into())];
+        project.popularity = Some(10_000);
+        let mut bin =
+            AppSummary::new(AppId::new(SourceKind::Aur, "heroic-games-launcher-bin"), "heroic-games-launcher-bin");
+        bin.homepage = "https://aur.archlinux.org/packages/heroic-games-launcher-bin".into();
+        bin.links = vec![("website", "https://heroicgameslauncher.com/".into())];
+        assert!(same_app(&project, &bin) && surely_same(&project, &bin));
+        let mut gogdl = AppSummary::new(AppId::new(SourceKind::Aur, "heroic-gogdl"), "heroic-gogdl");
+        gogdl.links = vec![("website", "https://github.com/Heroic-Games-Launcher/heroic-gogdl".into())];
+        let mut legendary =
+            AppSummary::new(AppId::new(SourceKind::Aur, "legendary-heroic-bin"), "legendary-heroic-bin");
+        legendary.links = vec![("website", "https://github.com/Heroic-Games-Launcher/legendary".into())];
+        for part in [&gogdl, &legendary] {
+            assert!(!same_app(&project, part) && !surely_same(&project, part), "{}", part.name);
+        }
+        let flathub = AppSummary::new(AppId::new(SourceKind::Flathub, "com.heroicgameslauncher.hgl"), "Heroic");
+        assert!(!same_app(&flathub, &gogdl) && !same_app(&flathub, &legendary));
+        assert_eq!(spoken_name("HeroicGamesLauncher"), "Heroic Games Launcher");
+        assert_eq!(spoken_name("yt-dlp"), "yt dlp");
+        assert_eq!(spoken_name("VLC media player"), "VLC media player");
     }
     use crate::model::AppId;
 

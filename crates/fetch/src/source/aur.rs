@@ -112,7 +112,14 @@ impl Package {
             origin: None,
             installed_version: None,
             installed_size: None,
-            links: Vec::new(),
+            // Where its makers keep it, as the package says: what ties it to their
+            // project elsewhere (see `merge::same_project`).
+            links: self
+                .url
+                .clone()
+                .filter(|url| url.starts_with("https://") && url.len() < 400 && !url.chars().any(char::is_whitespace))
+                .map(|url| vec![("website", url)]) // (not shown)
+                .unwrap_or_default(),
             agreements: Vec::new(),
             rating: None,
             icon_url: None,
