@@ -1269,6 +1269,15 @@ impl Catalog {
         self.source(kind).map(|source| source.names(keys)).unwrap_or_default()
     }
 
+    /// How these apps of one source are played, asked of it and noted (see
+    /// `Source::note_controls`): nothing from a source that is switched off.
+    pub fn note_controls(&self, kind: SourceKind, keys: &[String]) -> usize {
+        if !self.active_sources().contains(&kind) {
+            return 0;
+        }
+        self.source(kind).map(|source| source.note_controls(keys)).unwrap_or(0)
+    }
+
     /// Where these apps of one source have their pictures (see `Source::art`):
     /// nothing from a source that is switched off.
     pub fn art(&self, kind: SourceKind, keys: &[String]) -> Vec<(String, String)> {

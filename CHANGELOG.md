@@ -44,6 +44,13 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
   `Http::fresh` says whether an answer is cached and fresh. `http::github_api`
   reads `CRUMPET_GITHUB_API`, for trying against a stand-in.
 - `CachedHttp` asks the network once for an address asked several times at once.
+- Kept pictures that can change (GitHub files and avatars, Flathub icons) are asked
+  for again after a week with `Http::get_if_changed` (`If-None-Match`,
+  `If-Modified-Since`), and replaced only when they differ; where each came from is
+  noted beside it (`<key>.from`).
+- `Source::note_controls` / `Catalog::note_controls`: how a batch of games is played,
+  asked of Steam in one `GetItems` request per fifty and noted for `merge::driven`,
+  for games known from the person's library alone.
 
 ## 0.9.0 (2026-12-12)
 

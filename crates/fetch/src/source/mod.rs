@@ -193,6 +193,14 @@ pub trait Source: Send + Sync {
     /// that only it can give (Steam's newer games): each key with its picture's
     /// address. A key left out has none that is known; most stores give every
     /// picture's address with the app, and have nothing to add here.
+    /// How these apps are played, asked in as few requests as the source can, and
+    /// noted where every page asks it (see `merge::driven`): for apps known from
+    /// the person's library alone, which no list of the source's has described.
+    /// Says how many were found to have a controller or the like. None by default.
+    fn note_controls(&self, _keys: &[String]) -> usize {
+        0
+    }
+
     fn art(&self, _keys: &[String]) -> Vec<(String, String)> {
         Vec::new()
     }

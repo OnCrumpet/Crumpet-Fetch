@@ -91,9 +91,27 @@ pub fn own_logo_url(id: &AppId) -> Option<String> {
 /// not count against GitHub's hourly allowance. Kept under `key`; "it has none" is
 /// remembered too.
 pub fn fetch_project_logo(http: &dyn Http, dir: &Path, key: &str, id: &AppId) -> Result<Option<PathBuf>> {
-    if let Some(known) = cached(dir, key) {
-        return Ok(known);
+    match cached(dir, key) {
+        // Kept from where it was found: asked for there again, now and then.
+        Some(Some(kept)) if from_note(dir, key).is_file() => {
+            return Ok(Some(asked_again(http, dir, key, kept, "", 2 * 1024 * 1024)));
+        }
+        // Kept before where it was found was noted: looked for afresh once a week,
+        // the one kept staying unless another is found.
+        Some(Some(kept)) if fresh_note(&kept, RECHECK_AFTER) => return Ok(Some(kept)),
+        Some(Some(kept)) => {
+            let found = find_project_logo(http, dir, key, id).ok().flatten();
+            let _ = std::fs::remove_file(dir.join(format!("{key}.none")));
+            return Ok(found.or(Some(kept)));
+        }
+        Some(None) => return Ok(None),
+        None => {}
     }
+    find_project_logo(http, dir, key, id)
+}
+
+/// Where a project's logo is, looked for: the README's picture, else the usual files.
+fn find_project_logo(http: &dyn Http, dir: &Path, key: &str, id: &AppId) -> Result<Option<PathBuf>> {
     if id.source != SourceKind::GitHub {
         return Ok(None);
     }
@@ -108,10 +126,18 @@ pub fn fetch_project_logo(http: &dyn Http, dir: &Path, key: &str, id: &AppId) ->
         crate::screenshots::logo_from_readme(&readme, id).into_iter().chain(crate::screenshots::usual_logo_places(id));
     for (n, url) in places.enumerate() {
         // Each place is remembered separately, so a miss is not asked again.
-        if let Some(path) = fetch_picture(http, dir, &format!("{key}-try{n}"), &url, 2 * 1024 * 1024)? {
+        let place = format!("{key}-try{n}");
+        if let Some(path) = fetch_picture(http, dir, &place, &url, 2 * 1024 * 1024)? {
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("png").to_string();
             let kept = dir.join(format!("{key}.{ext}"));
+            for other in ["png", "jpg"].iter().filter(|other| **other != ext) {
+                let _ = std::fs::remove_file(dir.join(format!("{key}.{other}")));
+            }
             std::fs::copy(&path, &kept)?;
+            // Where it was found, so that is where it is asked for again.
+            let noted = std::fs::read_to_string(from_note(dir, &place)).unwrap_or_default();
+            let mut lines = noted.lines().skip(1);
+            write_from(dir, key, &url, lines.next().filter(|t| !t.is_empty()), lines.next().filter(|t| !t.is_empty()));
             return Ok(Some(kept));
         }
     }
@@ -137,6 +163,97 @@ fn sniff(bytes: &[u8]) -> Option<&'static str> {
 /// (a busy server's, say): believed for good, one bad minute left a game blank on
 /// that device for ever.
 const NONE_FOR: u64 = 7 * 24 * 3600;
+
+/// How long a kept picture that can change (a project's logo, an owner's avatar, a
+/// Flathub icon) is shown before it is asked for again. Projects change their logos
+/// (Crumpet Browser's skateboard became a crumpet): kept for ever, the old one stayed.
+const RECHECK_AFTER: u64 = 7 * 24 * 3600;
+
+/// Pictures that are changed in place at the same address, and whose servers say
+/// whether they have changed (`ETag`, `Last-Modified`): GitHub's files and avatars,
+/// Flathub's icons. (Files read from raw.githubusercontent.com do not count against
+/// GitHub's hourly allowance.)
+fn may_change(url: &str) -> bool {
+    [
+        "https://raw.githubusercontent.com/",
+        "https://avatars.githubusercontent.com/",
+        "https://github.com/",
+        "https://dl.flathub.org/",
+    ]
+    .iter()
+    .any(|start| url.starts_with(start))
+        // (And a picture on the person's own network, which is theirs to change.)
+        || crate::http::is_local(url)
+}
+
+/// Where a kept picture came from and which version of it is kept: its address,
+/// `ETag` and `Last-Modified`, one to a line. Written again at each asking, so its
+/// age says when it was last asked.
+fn from_note(dir: &Path, key: &str) -> PathBuf {
+    dir.join(format!("{key}.from"))
+}
+
+fn write_from(dir: &Path, key: &str, url: &str, etag: Option<&str>, modified: Option<&str>) {
+    let said = format!("{url}\n{}\n{}\n", etag.unwrap_or_default(), modified.unwrap_or_default());
+    let _ = std::fs::write(from_note(dir, key), said);
+}
+
+/// A kept picture asked for again, where it can change and was last asked more than
+/// a week ago (or, kept before that was noted, was kept more than a week ago): only
+/// if it changed, where the server can say. The one kept stays until a new one has
+/// arrived whole, and is replaced only if it differs. Trouble asking leaves it as
+/// it is, to be asked another time. Says where the picture now is.
+fn asked_again(http: &dyn Http, dir: &Path, key: &str, kept: PathBuf, url: &str, max_bytes: u64) -> PathBuf {
+    let note = from_note(dir, key);
+    let noted = std::fs::read_to_string(&note).ok();
+    let mut lines = noted.as_deref().unwrap_or_default().lines();
+    let (from, etag, modified) = (lines.next(), lines.next(), lines.next());
+    // Where it was found, if that was noted; else the address asked for.
+    let url = from.filter(|from| !from.is_empty()).unwrap_or(url).to_string();
+    if !may_change(&url) {
+        return kept;
+    }
+    let due = match noted {
+        Some(_) => !fresh_note(&note, RECHECK_AFTER),
+        None => !fresh_note(&kept, RECHECK_AFTER),
+    };
+    if !due {
+        return kept;
+    }
+    let same_url = from == Some(url.as_str());
+    let some = |text: Option<&str>| text.filter(|t| same_url && !t.is_empty()).map(str::to_string);
+    let (etag, modified) = (some(etag), some(modified));
+    match http.get_if_changed(&url, etag.as_deref(), modified.as_deref(), max_bytes) {
+        Ok(None) => {
+            write_from(dir, key, &url, etag.as_deref(), modified.as_deref());
+            kept
+        }
+        Ok(Some(changed)) => {
+            let Some(ext) = sniff(&changed.bytes) else {
+                // Not a picture any more (an error page): the one kept stays.
+                write_from(dir, key, &url, etag.as_deref(), modified.as_deref());
+                return kept;
+            };
+            let (etag, modified) = (changed.etag.as_deref(), changed.modified.as_deref());
+            if std::fs::read(&kept).is_ok_and(|old| old == changed.bytes) {
+                write_from(dir, key, &url, etag, modified);
+                return kept;
+            }
+            let arriving = dir.join(format!("{key}.download"));
+            let to = dir.join(format!("{key}.{ext}"));
+            if std::fs::write(&arriving, &changed.bytes).is_err() || std::fs::rename(&arriving, &to).is_err() {
+                let _ = std::fs::remove_file(&arriving);
+                return kept;
+            }
+            if to != kept {
+                let _ = std::fs::remove_file(&kept);
+            }
+            write_from(dir, key, &url, etag, modified);
+            to
+        }
+        Err(_) => kept,
+    }
+}
 
 /// `Some(Some(path))`: cached picture. `Some(None)`: known to have none. `None`: never
 /// asked, or told "none" too long ago to go by (a week: `NONE_FOR`).
@@ -329,6 +446,8 @@ fn better_kind(url: &str) -> bool {
 pub fn fetch_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_bytes: u64) -> Result<Option<PathBuf>> {
     let kept = match cached(dir, key) {
         Some(Some(kept)) if worth_bettering(dir, key, &kept, url) => Some(kept),
+        // One that can change, asked for again now and then.
+        Some(Some(kept)) => return Ok(Some(asked_again(http, dir, key, kept, url, max_bytes))),
         Some(known) => return Ok(known),
         None => None,
     };
@@ -388,6 +507,10 @@ fn download_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_bytes
         Some(ext) => {
             let path = dir.join(format!("{key}.{ext}"));
             std::fs::rename(&download, &path)?;
+            // Where it came from, to be asked again there (see `asked_again`). [Its
+            // ETag is not known from a plain download: the first asking again sends
+            // none, and is answered with the whole picture once.]
+            write_from(dir, key, url, None, None);
             Ok(Some(path))
         }
         None => {
@@ -1161,6 +1284,76 @@ mod site_tests {
 
 #[cfg(test)]
 mod tests {
+
+    /// A kept picture is asked for again after a week: unchanged, it costs a 304 and
+    /// stays; changed at the server, the new one replaces it.
+    #[test]
+    #[cfg(feature = "net")]
+    fn a_kept_picture_is_asked_again_after_a_week_and_replaced_if_it_changed() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let version = Arc::new(AtomicUsize::new(1));
+        let (served, whole) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (v, n, w) = (version.clone(), served.clone(), whole.clone());
+        std::thread::spawn(move || {
+            for talk in listener.incoming() {
+                let mut talk = talk.unwrap();
+                let mut asked = [0u8; 4096];
+                let read = talk.read(&mut asked).unwrap_or(0);
+                let asked = String::from_utf8_lossy(&asked[..read]).to_lowercase();
+                n.fetch_add(1, Ordering::SeqCst);
+                let now = v.load(Ordering::SeqCst);
+                let tag = format!("\"v{now}\"");
+                let answer = if asked.contains(&format!("if-none-match: {tag}")) {
+                    format!("HTTP/1.1 304 Not Modified\r\netag: {tag}\r\nconnection: close\r\n\r\n").into_bytes()
+                } else {
+                    w.fetch_add(1, Ordering::SeqCst);
+                    let mut body = b"\x89PNG\r\n\x1a\n".to_vec();
+                    body.push(now as u8);
+                    let mut head = format!(
+                        "HTTP/1.1 200 OK\r\netag: {tag}\r\ncontent-type: image/png\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .into_bytes();
+                    head.extend(body);
+                    head
+                };
+                let _ = talk.write_all(&answer);
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("crumpet-icons-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let http = crate::http::NetHttp::with_options(None, "http://127.0.0.1:9", false);
+        let url = format!("http://127.0.0.1:{port}/assets/icon.png");
+        let a_week_ago = |path: &Path| {
+            let then = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 3600);
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(then).unwrap();
+        };
+        let kept = fetch_picture(&http, &dir, "logo", &url, 1024).unwrap().unwrap();
+        assert_eq!(std::fs::read(&kept).unwrap().last(), Some(&1));
+        // Within the week: not asked.
+        let before = served.load(Ordering::SeqCst);
+        assert_eq!(fetch_picture(&http, &dir, "logo", &url, 1024).unwrap().unwrap(), kept);
+        assert_eq!(served.load(Ordering::SeqCst), before);
+        // A week on: asked, and the same picture comes (no ETag was known yet).
+        a_week_ago(&from_note(&dir, "logo"));
+        assert_eq!(fetch_picture(&http, &dir, "logo", &url, 1024).unwrap().unwrap(), kept);
+        assert!(std::fs::read_to_string(from_note(&dir, "logo")).unwrap().contains("\"v1\""));
+        // Another week on: unchanged costs a 304, not the picture.
+        let whole_before = whole.load(Ordering::SeqCst);
+        a_week_ago(&from_note(&dir, "logo"));
+        assert_eq!(fetch_picture(&http, &dir, "logo", &url, 1024).unwrap().unwrap(), kept);
+        assert_eq!(whole.load(Ordering::SeqCst), whole_before, "a 304");
+        // The project changes its logo: the next asking brings it.
+        version.store(2, Ordering::SeqCst);
+        a_week_ago(&from_note(&dir, "logo"));
+        let now = fetch_picture(&http, &dir, "logo", &url, 1024).unwrap().unwrap();
+        assert_eq!(std::fs::read(&now).unwrap().last(), Some(&2), "the new logo");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn a_page_in_any_language_is_read_without_falling_over() {
         // A tag of a few bytes that starts with a character several bytes long, and a

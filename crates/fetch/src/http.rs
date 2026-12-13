@@ -146,6 +146,19 @@ pub trait Http: Send + Sync {
         Vec::new()
     }
 
+    /// A file (a picture), only if it is not the version `etag` or `modified` names:
+    /// `Ok(None)` where the server says it is unchanged (304), which costs it next to
+    /// nothing. At most `max_bytes`. Never cached here: the caller keeps the file.
+    fn get_if_changed(
+        &self,
+        url: &str,
+        _etag: Option<&str>,
+        _modified: Option<&str>,
+        _max_bytes: u64,
+    ) -> Result<Option<Changed>> {
+        Err(Error::Unsupported(format!("cannot ask again for {url}")))
+    }
+
     /// Is a fresh answer for this address kept already, so that asking costs no
     /// request? (Only a cache knows.)
     fn fresh(&self, _url: &str) -> bool {
@@ -290,6 +303,16 @@ pub fn github_api() -> String {
         .ok()
         .filter(|api| !api.trim().is_empty())
         .unwrap_or_else(|| GITHUB_API.to_string())
+}
+
+/// A file asked for again and found changed: what it is now, and what tells this
+/// version of it from the next (its `ETag` and `Last-Modified`, where the server
+/// gives them).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Changed {
+    pub bytes: Vec<u8>,
+    pub etag: Option<String>,
+    pub modified: Option<String>,
 }
 
 /// A store that said to stop asking for a while (its allowance used up, or "too many
@@ -625,6 +648,39 @@ fn describe_transport_error(url: &str, error: &ureq::Error) -> String {
 impl Http for NetHttp {
     fn quota(&self) -> Option<Quota> {
         *self.quota.lock().unwrap()
+    }
+
+    fn get_if_changed(
+        &self,
+        url: &str,
+        etag: Option<&str>,
+        modified: Option<&str>,
+        max: u64,
+    ) -> Result<Option<Changed>> {
+        if self.github_spent(url) {
+            return Err(Error::RateLimited { source: "GitHub", hint: String::new() });
+        }
+        let mut request = self.request(url);
+        if let Some(etag) = etag {
+            request = request.header("If-None-Match", etag);
+        }
+        if let Some(modified) = modified {
+            request = request.header("If-Modified-Since", modified);
+        }
+        let mut answer = request.call().map_err(|e| Error::Network(describe_transport_error(url, &e)))?;
+        self.note_quota(url, &answer);
+        let code = answer.status().as_u16();
+        if code == 304 {
+            return Ok(None);
+        }
+        if code >= 400 {
+            return Err(Error::Status { code, url: url.to_string() });
+        }
+        let said = |name: &str| header(&answer, name).map(str::to_string);
+        let (etag, modified) = (said("etag"), said("last-modified"));
+        let bytes =
+            answer.body_mut().with_config().limit(max).read_to_vec().map_err(|e| Error::Network(e.to_string()))?;
+        Ok(Some(Changed { bytes, etag, modified }))
     }
 
     fn spent(&self) -> Vec<Spent> {
@@ -1234,6 +1290,16 @@ impl<H: Http> Http for CachedHttp<H> {
         self.inner.spent()
     }
 
+    fn get_if_changed(
+        &self,
+        url: &str,
+        etag: Option<&str>,
+        modified: Option<&str>,
+        max: u64,
+    ) -> Result<Option<Changed>> {
+        self.inner.get_if_changed(url, etag, modified, max)
+    }
+
     fn fresh(&self, url: &str) -> bool {
         let path = self.path_for(url);
         let young = std::fs::metadata(&path)
@@ -1260,6 +1326,16 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
 
     fn spent(&self) -> Vec<Spent> {
         (**self).spent()
+    }
+
+    fn get_if_changed(
+        &self,
+        url: &str,
+        etag: Option<&str>,
+        modified: Option<&str>,
+        max: u64,
+    ) -> Result<Option<Changed>> {
+        (**self).get_if_changed(url, etag, modified, max)
     }
 
     fn post_json(&self, url: &str, body: &str) -> Result<String> {

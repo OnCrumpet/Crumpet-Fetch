@@ -1541,6 +1541,25 @@ impl Source for Steam {
         found
     }
 
+    /// Fifty at a time, in the batch that rates games (its categories 28 and 18, and
+    /// Valve's Deck test: see `controls_from`).
+    fn note_controls(&self, keys: &[String]) -> usize {
+        let ids: Vec<u64> = keys.iter().filter_map(|key| key.parse().ok()).collect();
+        let mut noted = 0;
+        for some in ids.chunks(50) {
+            for (id, rated) in self.rated_among(some) {
+                if rated.controls == Controls::default() {
+                    continue;
+                }
+                let mut app = AppSummary::new(AppId::new(SourceKind::Steam, id.to_string()), "");
+                app.controls = rated.controls;
+                crate::merge::driven(&app);
+                noted += 1;
+            }
+        }
+        noted
+    }
+
     /// Many at once, the same way: each game's picture, at the address only Steam
     /// can give for it.
     fn art(&self, keys: &[String]) -> Vec<(String, String)> {
