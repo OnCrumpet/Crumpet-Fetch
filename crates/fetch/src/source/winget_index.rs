@@ -408,12 +408,21 @@ pub fn installers_in(text: &str) -> Vec<Installer> {
     found
 }
 
+impl Installer {
+    /// Is it a Windows Installer package (an .msi, also as WiX builds one)?
+    pub fn is_msi(&self) -> bool {
+        matches!(self.kind.as_str(), "msi" | "wix")
+    }
+}
+
 /// The installer to use on an x86-64 Linux system running it through Proton: a
-/// program that installs itself or is the app itself, for this kind of processor,
-/// with a checksum to hold it to. Packages in Windows' own formats cannot be used.
+/// program that installs itself or is the app itself, or a Windows Installer package
+/// (run by Windows' own `msiexec` inside Proton), for this kind of processor, with a
+/// checksum to hold it to. Windows' app packages (MSIX, APPX) cannot be used: Proton
+/// has nothing that installs them.
 pub fn for_proton(installers: &[Installer]) -> Option<&Installer> {
     let usable = |i: &&Installer| {
-        matches!(i.kind.as_str(), "nullsoft" | "inno" | "burn" | "exe" | "portable")
+        matches!(i.kind.as_str(), "nullsoft" | "inno" | "burn" | "exe" | "portable" | "msi" | "wix")
             && i.url.starts_with("https://")
             && i.url.len() < 600
             && !i.url.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -429,7 +438,9 @@ pub fn for_proton(installers: &[Installer]) -> Option<&Installer> {
             "neutral" => 4,
             _ => return None,
         };
-        Some(arch + usize::from(i.scope != "user"))
+        // A program of its own before an .msi of the same, which has been run
+        // through Proton longer.
+        Some(2 * (arch + usize::from(i.scope != "user")) + usize::from(i.is_msi()))
     };
     installers.iter().filter(usable).filter_map(|i| rank(&i).map(|r| (r, i))).min_by_key(|(r, _)| *r).map(|(_, i)| i)
 }
@@ -573,6 +584,14 @@ mod tests {
         assert!(for_proton(&installers_in(unchecked)).is_none());
         let plain_http = "InstallerType: exe\nInstallers:\n- Architecture: x64\n  InstallerUrl: http://example.invalid/a.exe\n  InstallerSha256: 35217E6B3BB981E37B7CE3858E686E4EE3AFE5CB7820FF5960258829FEA0BA03\n";
         assert!(for_proton(&installers_in(plain_http)).is_none());
+        // As 1Password is listed: Windows' app packages, and an .msi for the machine.
+        // The .msi is run by Windows' own installer inside Proton.
+        let password = "PackageIdentifier: AgileBits.1Password\nInstallers:\n- Platform:\n  - Windows.Desktop\n  Architecture: x64\n  InstallerType: msix\n  InstallerUrl: https://c.1password.com/dist/1P/win8/1PasswordSetup-8.12.8.msixbundle\n  InstallerSha256: AD115285C4553C20A1228FA53E41EFD4C9C2D42CCF3A499C0B5E63150A3101F1\n- Architecture: x64\n  InstallerType: msi\n  Scope: machine\n  InstallerUrl: https://c.1password.com/dist/1P/win8/1PasswordSetup-8.12.8.msi\n  InstallerSha256: 35217E6B3BB981E37B7CE3858E686E4EE3AFE5CB7820FF5960258829FEA0BA03\n";
+        let chosen = for_proton(&installers_in(password)).unwrap();
+        assert!(chosen.is_msi() && chosen.url.ends_with(".msi"), "{}", chosen.url);
+        // Where both are offered, the program of its own.
+        let both = "Installers:\n- Architecture: x64\n  InstallerType: wix\n  InstallerUrl: https://example.invalid/a.msi\n  InstallerSha256: 35217E6B3BB981E37B7CE3858E686E4EE3AFE5CB7820FF5960258829FEA0BA03\n- Architecture: x64\n  InstallerType: nullsoft\n  InstallerUrl: https://example.invalid/a.exe\n  InstallerSha256: 35217E6B3BB981E37B7CE3858E686E4EE3AFE5CB7820FF5960258829FEA0BA03\n";
+        assert_eq!(for_proton(&installers_in(both)).unwrap().url, "https://example.invalid/a.exe");
     }
 
     #[test]

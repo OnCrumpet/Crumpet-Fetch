@@ -245,6 +245,9 @@ pub enum Installer {
     Nullsoft,
     /// Inno Setup: `/VERYSILENT` and friends.
     Inno,
+    /// A Windows Installer package (.msi), which is not a program: Windows' own
+    /// `msiexec` installs it, told `/qn` (no windows) and `/norestart`.
+    Msi,
     /// Something else: it is run as it is, and may show its own windows.
     Unknown,
 }
@@ -255,10 +258,29 @@ impl Installer {
         match self {
             Installer::Nullsoft => &["/S"],
             Installer::Inno => &["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"],
+            Installer::Msi => &["/qn", "/norestart"],
             Installer::Unknown => &[],
         }
     }
+
+    /// What is run to install `file`, told `words`: the file itself, or for an .msi,
+    /// Windows' own installer given the file where Proton's Windows sees it (its
+    /// drive Z: is this system's `/`; a path starting with `/` would be read as one
+    /// of msiexec's switches).
+    pub fn command(self, file: &Path, words: &[&str]) -> (PathBuf, Vec<String>) {
+        let words = words.iter().map(|word| word.to_string());
+        match self {
+            Installer::Msi => {
+                let seen = format!("Z:{}", file.display()).replace('/', "\\");
+                (PathBuf::from("msiexec"), ["/i".to_string(), seen].into_iter().chain(words).collect())
+            }
+            _ => (file.to_path_buf(), words.collect()),
+        }
+    }
 }
+
+/// How every Windows Installer package starts (the compound file it is kept in).
+const MSI_MARK: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
 const INNO_MARK: &[u8] = b"Inno Setup Setup Data"; // (not shown)
 
@@ -272,7 +294,10 @@ pub fn installer_kind(file: &Path) -> Installer {
         return Installer::Unknown;
     }
     let has = |mark: &[u8]| head.windows(mark.len()).any(|window| window == mark);
-    if has(b"Nullsoft.NSIS") || has(b"NullsoftInst") {
+    let named_msi = file.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("msi"));
+    if head.starts_with(&MSI_MARK) || (named_msi && !head.starts_with(b"MZ")) {
+        Installer::Msi
+    } else if has(b"Nullsoft.NSIS") || has(b"NullsoftInst") {
         Installer::Nullsoft
     } else if has(INNO_MARK) || has(b"JR.Inno.Setup") {
         Installer::Inno
@@ -765,7 +790,9 @@ pub fn install(
         Some(words) => words.iter().map(String::as_str).collect(),
         None => kind.quiet().to_vec(),
     };
-    run_with(&runner, &prefix, installer, &asked, &recipe_says, progress, &mut finished)?;
+    let (program, told) = kind.command(installer, &asked);
+    let told: Vec<&str> = told.iter().map(String::as_str).collect();
+    run_with(&runner, &prefix, &program, &told, &recipe_says, progress, &mut finished)?;
     // Where its recipe says the program is, when it is there; else what appeared.
     let named = recipe.as_ref().and_then(|recipe| recipe.program.as_ref()).map(|path| prefix.join(path));
     let arguments = recipe.as_ref().map(|recipe| recipe.arguments.clone()).unwrap_or_default();
@@ -774,6 +801,13 @@ pub fn install(
         .or_else(|| installed_program(&before, &programs_in(&prefix), &name))
     {
         Some(program) => program,
+        // An .msi is never the program itself: when nothing appeared, it did not install.
+        None if kind == Installer::Msi => {
+            return Err(Error::Unsupported(
+                "Windows' installer finished, but no program appeared. The log of what it said is in the app's folder."
+                    .to_string(),
+            ))
+        }
         // Nothing was installed: the file is the program itself. It is kept in its
         // folder, since the downloads folder is the person's to tidy.
         None => {
@@ -870,7 +904,10 @@ pub fn add_to(
     // Told what the game itself is told each time it starts: which game it is, and
     // what its run recipe sets.
     let recipe_says = kept_beside(folder);
-    run_with(&runner, &prefix, installer, installer_kind(installer).quiet(), &recipe_says, progress, &mut finished)
+    let kind = installer_kind(installer);
+    let (program, told) = kind.command(installer, kind.quiet());
+    let told: Vec<&str> = told.iter().map(String::as_str).collect();
+    run_with(&runner, &prefix, &program, &told, &recipe_says, progress, &mut finished)
 }
 
 #[cfg(test)]
@@ -1013,6 +1050,23 @@ mod tests {
         assert_eq!(installer_kind(&file("b.exe", b"MZ....Inno Setup Setup Data (6.2.0)....")), Installer::Inno);
         assert_eq!(installer_kind(&file("c.exe", b"MZ....just a program....")), Installer::Unknown);
         assert_eq!(installer_kind(&dirs.cache.join("missing.exe")), Installer::Unknown);
+        let mut msi = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+        msi.extend_from_slice(b"....Windows Installer....");
+        assert_eq!(installer_kind(&file("setup.bin", &msi)), Installer::Msi, "by what it is");
+        assert_eq!(installer_kind(&file("1PasswordSetup.msi", b"....")), Installer::Msi, "by its name");
+        assert_eq!(
+            installer_kind(&file("fake.msi", b"MZ....Nullsoft.NSIS....")),
+            Installer::Nullsoft,
+            "a program named so"
+        );
+        let (program, told) =
+            Installer::Msi.command(Path::new("/home/a/dl/1Password Setup.msi"), Installer::Msi.quiet());
+        assert_eq!(program, Path::new("msiexec"));
+        assert_eq!(told, ["/i", "Z:\\home\\a\\dl\\1Password Setup.msi", "/qn", "/norestart"]);
+        assert_eq!(
+            Installer::Inno.command(Path::new("/a/b.exe"), &["/SP-"]),
+            (PathBuf::from("/a/b.exe"), vec!["/SP-".to_string()])
+        );
         assert_eq!(Installer::Nullsoft.quiet(), ["/S"]);
         assert!(Installer::Inno.quiet().contains(&"/VERYSILENT") && Installer::Unknown.quiet().is_empty());
     }

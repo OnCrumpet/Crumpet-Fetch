@@ -21,6 +21,15 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
   each game's one-line description, its developer, players' verdict
   (`include_reviews`) and, where the list gave none (its top sellers), its price
   (`include_all_purchase_options`).
+- Windows Installer packages (.msi, and winget's `msi` and `wix` installers) are
+  set up through Proton like other Windows programs: `winrun::Installer::Msi`, run
+  as `msiexec /i Z:\… /qn /norestart` in the program's own prefix, told apart by
+  the file's first bytes or its name; `Installer::command` says what is run. Such
+  a file is `Format::Msi`, usable where `Platform::runs_windows`, after a program
+  of its own. A winget package only in MSIX or APPX is `Format::Msix`, and says
+  why it is not installed (`compat::MSIX_NOT_HERE`).
+- `crumpet-fetch remove` no longer says a Windows program it set up through Proton
+  from winget is "still installed".
 
 ## 0.9.0 (2026-12-12)
 

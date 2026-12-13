@@ -74,7 +74,7 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
             steps.push("Android asks you to confirm the install".to_string());
             (Action::AndroidInstaller, "Install", None)
         }
-        Format::Exe if p.runs_windows() => {
+        Format::Exe | Format::Msi if p.runs_windows() => {
             steps.push(
                 "The first time, Crumpet Store fetches what Windows programs need to run here (about 700 MB, and 2 GB of space)".to_string(),
             );

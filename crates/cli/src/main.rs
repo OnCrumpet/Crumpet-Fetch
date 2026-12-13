@@ -552,7 +552,8 @@ fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
         use crumpet_fetch::model::SourceKind::*;
         matches!(id.source, Pacman | Apt | Dnf | Zypper | Aur | Snap | Winget | Homebrew)
     });
-    if systems {
+    // (A winget app set up here through Proton was the store's own, and is gone.)
+    if systems && !entry.store_managed {
         println!("It is still installed: your system's own package manager put it there, and removes it.");
     }
     Ok(())

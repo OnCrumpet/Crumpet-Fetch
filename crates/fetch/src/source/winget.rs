@@ -117,13 +117,15 @@ fn fits(package: &super::winget_index::Package, words: &str) -> Option<u8> {
 }
 
 /// The file name at the end of an installer's address, when it has a usable one.
-fn installer_name(url: &str, id: &str, version: &str) -> String {
+fn installer_name(url: &str, id: &str, version: &str, msi: bool) -> String {
     let last = url.split(['?', '#']).next().unwrap_or(url).rsplit('/').next().unwrap_or_default();
     let plain =
         !last.is_empty() && last.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'));
-    match plain && last.to_lowercase().ends_with(".exe") {
+    // Its ending says how it is run (an .msi by Windows' own installer).
+    let ending = if msi { ".msi" } else { ".exe" };
+    match plain && last.to_lowercase().ends_with(ending) {
         true => last.to_string(),
-        false => format!("{id}-{version}-setup.exe"),
+        false => format!("{id}-{version}-setup{ending}"), // (not shown)
     }
 }
 
@@ -451,12 +453,12 @@ impl Source for Winget {
             let asset = match for_proton(&listed) {
                 // An installer that runs under Proton: fetched and checked like any file.
                 Some(installer) => Asset {
-                    name: installer_name(&installer.url, &package.id, &package.version),
+                    name: installer_name(&installer.url, &package.id, &package.version, installer.is_msi()),
                     size: 0,
                     url: installer.url.clone(),
                     digest: Some(format!("sha256:{}", installer.sha256)),
                     info: Some(AssetInfo {
-                        format: Format::Exe,
+                        format: if installer.is_msi() { Format::Msi } else { Format::Exe },
                         os: TargetOs::Known(Os::Windows),
                         arch: match installer.arch.as_str() {
                             "x64" => TargetArch::One(crate::platform::Arch::X86_64),
@@ -468,15 +470,18 @@ impl Source for Winget {
                         debug: false,
                     }),
                 },
-                // Only in one of Windows' own package formats: shown as what it is,
-                // which this device cannot install.
+                // Only in Windows' own app package format, or in none Proton runs:
+                // shown as what it is, which this device cannot install.
                 None => Asset {
                     name: key.to_string(),
                     size: 0,
                     url: format!("https://winget.run/pkg/{}", key.replacen('.', "/", 1)),
                     digest: None,
                     info: Some(AssetInfo {
-                        format: Format::WingetPackage,
+                        format: match listed.iter().any(|i| matches!(i.kind.as_str(), "msix" | "appx")) {
+                            true => Format::Msix,
+                            false => Format::WingetPackage,
+                        },
                         os: TargetOs::Known(Os::Windows),
                         arch: TargetArch::Unknown,
                         libc: None,
@@ -554,11 +559,19 @@ mod tests {
         assert_eq!(fits(&vlc, "paint"), None);
 
         assert_eq!(
-            installer_name("https://example.invalid/a/WinMerge-2.16-Setup.exe?x=1", "A.B", "1"),
+            installer_name("https://example.invalid/a/WinMerge-2.16-Setup.exe?x=1", "A.B", "1", false),
             "WinMerge-2.16-Setup.exe"
         );
-        assert_eq!(installer_name("https://example.invalid/download?product=thing", "A.B", "1.2"), "A.B-1.2-setup.exe");
-        assert_eq!(installer_name("https://example.invalid/a/setup%20x.exe", "A.B", "1.2"), "A.B-1.2-setup.exe");
+        assert_eq!(
+            installer_name("https://example.invalid/download?product=thing", "A.B", "1.2", false),
+            "A.B-1.2-setup.exe"
+        );
+        assert_eq!(installer_name("https://example.invalid/a/setup%20x.exe", "A.B", "1.2", false), "A.B-1.2-setup.exe");
+        assert_eq!(
+            installer_name("https://c.1password.com/dist/1P/win8/1PasswordSetup-8.12.8.msi", "A.B", "1", true),
+            "1PasswordSetup-8.12.8.msi"
+        );
+        assert_eq!(installer_name("https://example.invalid/a.exe", "A.B", "1.2", true), "A.B-1.2-setup.msi");
 
         struct NoWeb;
         impl crate::http::Http for NoWeb {

@@ -32,6 +32,10 @@ impl Verdict {
     }
 }
 
+/// Why an app only in Windows' app package format is not installed here, where
+/// other Windows programs are.
+pub const MSIX_NOT_HERE: &str = "Only in Windows' own app package format (MSIX), which Proton cannot install";
+
 /// What a Windows installer's page says on a Linux that can be made to run it.
 pub const VIA_PROTON: &str =
     "Made for Windows. Crumpet Store sets it up to run here through Proton. Most programs work, not all.";
@@ -52,7 +56,7 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
     }
     // 0. A Windows installer on a Linux where the store can set Windows programs up
     //    (see `winrun`): usable, said plainly, and below anything made for Linux.
-    if p.runs_windows() && info.os == TargetOs::Known(Os::Windows) && info.format == Format::Exe {
+    if p.runs_windows() && info.os == TargetOs::Known(Os::Windows) && matches!(info.format, Format::Exe | Format::Msi) {
         let score = match &info.arch {
             // The one that says it is 64-bit first, then one that does not say.
             TargetArch::One(Arch::X86_64) => 6,
@@ -63,7 +67,12 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
             TargetArch::Foreign(a) => return Verdict::no(format!("Built for {a} processors")),
         };
         let score = if info.debug { score - 3 } else { score };
+        // A program of its own before an .msi of the same.
+        let score = if info.format == Format::Msi { score - 1 } else { score };
         return Verdict { level: Level::Compatible, note: Some(VIA_PROTON.to_string()), score };
+    }
+    if p.runs_windows() && info.os == TargetOs::Known(Os::Windows) && info.format == Format::Msix {
+        return Verdict::no(MSIX_NOT_HERE);
     }
 
     // 1. Operating system.
@@ -426,8 +435,14 @@ mod tests {
         for native in ["app-x86_64.AppImage", "app-linux-x86_64.tar.gz", "app_amd64.deb"] {
             assert!(on(&linux, native).score > exe.score, "{native}");
         }
-        // Other kinds of Windows file, and other devices, are as before.
-        assert_eq!(on(&linux, "app-x64.msi").level, Level::Incompatible);
+        // A Windows Installer package too (run by msiexec in Proton), after a
+        // program of its own; Windows' app packages not, saying why.
+        let msi = on(&linux, "app-x64.msi");
+        assert_eq!((msi.level, msi.note.as_deref()), (Level::Compatible, Some(VIA_PROTON)));
+        assert!(exe.score > msi.score);
+        let msix = on(&linux, "app-x64.msix");
+        assert_eq!((msix.level, msix.note.as_deref()), (Level::Incompatible, Some(MSIX_NOT_HERE)));
+        // Other devices are as before.
         let mut arm = Platform::preset("linux-arm64-debian").unwrap();
         arm.linux.as_mut().unwrap().windows = true;
         assert_eq!(on(&arm, "app-setup-x64.exe").level, Level::Incompatible);
