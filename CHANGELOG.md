@@ -18,8 +18,9 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
   dated from the heading or from GOG's list of builds.
 - Steam's lists that carry only names and prices (its new releases, its specials)
   are filled from the same `IStoreBrowseService/GetItems` request that rates them:
-  each game's one-line description, its developer and players' verdict
-  (`include_reviews`).
+  each game's one-line description, its developer, players' verdict
+  (`include_reviews`) and, where the list gave none (its top sellers), its price
+  (`include_all_purchase_options`).
 
 ## 0.9.0 (2026-12-12)
 

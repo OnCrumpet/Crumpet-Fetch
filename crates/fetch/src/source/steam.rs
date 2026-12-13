@@ -267,6 +267,18 @@ impl Steam {
             platforms: Platforms,
             basic_info: BasicInfo,
             reviews: Reviews,
+            is_free: bool,
+            best_purchase_option: Option<Purchase>,
+        }
+        // (Its prices come as strings of cents.)
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Purchase {
+            formatted_final_price: Option<String>,
+            formatted_original_price: Option<String>,
+            discount_pct: Option<u8>,
+            final_price_in_cents: Option<String>,
+            original_price_in_cents: Option<String>,
         }
         #[derive(Deserialize, Default)]
         #[serde(default)]
@@ -314,7 +326,7 @@ impl Steam {
         }
         let wanted: Vec<String> = ids.iter().map(|id| format!("{{\"appid\":{id}}}")).collect();
         let input = format!(
-            "{{\"ids\":[{}],\"context\":{{\"language\":\"english\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_basic_info\":true,\"include_ratings\":true,\"include_assets\":true,\"include_platforms\":true,\"include_reviews\":true}}}}",
+            "{{\"ids\":[{}],\"context\":{{\"language\":\"english\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_basic_info\":true,\"include_ratings\":true,\"include_assets\":true,\"include_platforms\":true,\"include_reviews\":true,\"include_all_purchase_options\":true}}}}",
             wanted.join(","),
             country.to_ascii_uppercase()
         );
@@ -342,6 +354,22 @@ impl Steam {
                         item.platforms.steam_deck_compat_category,
                     );
                     let said = &item.reviews.summary_filtered;
+                    let bought = item.best_purchase_option.unwrap_or_default();
+                    let cents = |text: &Option<String>| text.as_deref().and_then(|t| t.parse::<u64>().ok());
+                    let price = match (item.is_free, bought.formatted_final_price.clone()) {
+                        (true, _) => Some("Free".to_string()), // (not shown)
+                        (false, Some(price)) if !price.is_empty() => Some(price),
+                        _ => None,
+                    };
+                    let discount = match (cents(&bought.original_price_in_cents), cents(&bought.final_price_in_cents)) {
+                        (Some(usual), Some(now)) => Discount::between(
+                            usual,
+                            now,
+                            bought.discount_pct.unwrap_or(0),
+                            bought.formatted_original_price.clone().unwrap_or_default(),
+                        ),
+                        _ => None,
+                    };
                     (
                         item.appid,
                         Rated {
@@ -356,6 +384,8 @@ impl Steam {
                                 .first()
                                 .map(|d| super::flathub::strip_html(&d.name))
                                 .unwrap_or_default(),
+                            price,
+                            discount,
                             rating: (said.review_count > 0).then(|| Rating {
                                 stars: 5.0 * said.percent_positive.min(100) as f32 / 100.0,
                                 count: said.review_count,
@@ -386,6 +416,14 @@ impl Steam {
             }
             if app.rating.is_none() {
                 app.rating.clone_from(&rated.rating);
+            }
+            // What it costs, where the list did not say (Steam's top sellers page
+            // carries no price we read).
+            if app.price.is_none() {
+                app.price.clone_from(&rated.price);
+                if app.discount.is_none() {
+                    app.discount.clone_from(&rated.discount);
+                }
             }
         }
     }
@@ -1012,6 +1050,8 @@ struct Rated {
     summary: String,
     author: String,
     rating: Option<Rating>,
+    price: Option<String>,
+    discount: Option<Discount>,
 }
 
 /// How a game is played, from what Steam says of it: the controller support its
@@ -2220,6 +2260,58 @@ mod tests {
         );
         assert!(art_or(&rated, 9, given.clone()).unwrap().contains("capsule_616x353"));
         assert_eq!(art_or(&rated, 8, given.clone()), given);
+    }
+
+    #[test]
+    fn a_list_of_names_and_prices_is_filled_from_steams_batch() {
+        struct Batch;
+        impl Http for Batch {
+            fn get(&self, url: &str) -> Result<String> {
+                if !url.contains("GetItems")
+                    || !url.contains("include_reviews")
+                    || !url.contains("include_all_purchase_options")
+                {
+                    return Err(Error::NotFound(url.to_string()));
+                }
+                // As Steam answered on 2026-12-12, shortened.
+                Ok(r#"{"response":{"store_items":[
+                    {"appid":892970,"is_free":false,
+                     "basic_info":{"short_description":"A collaborative exploration and survival game for 1-10 players.","developers":[{"name":"Iron Gate AB"}]},
+                     "reviews":{"summary_filtered":{"review_count":503915,"percent_positive":93,"review_score":8}},
+                     "best_purchase_option":{"formatted_final_price":"$9.99","formatted_original_price":"$19.99","discount_pct":50,"final_price_in_cents":"999","original_price_in_cents":"1999"}},
+                    {"appid":4,"basic_info":{"developers":[{"name":"Kattwinkel IT &amp; Games"}]},
+                     "reviews":{"summary_filtered":{"review_count":0,"percent_positive":0,"review_score":0}},
+                     "best_purchase_option":{"formatted_final_price":"$2.99","final_price_in_cents":"299"}},
+                    {"appid":730,"is_free":true}]}}"#
+                    .to_string())
+            }
+            fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+        }
+        let linux = Platform::preset("linux-x64-arch").unwrap();
+        let steam = Steam::with_api(Arc::new(Batch), STEAM_API, &linux, Vec::new(), false);
+        let rated = steam.rated_among(&[892970, 4, 730]);
+        let filled = |id: u64| {
+            let mut app = AppSummary::new(AppId::new(SourceKind::Steam, id.to_string()), "Listed");
+            Steam::mark_rated(&mut app, id, &rated);
+            app
+        };
+        let valheim = filled(892970);
+        assert_eq!(valheim.author, "Iron Gate AB");
+        assert!(valheim.summary.starts_with("A collaborative exploration"));
+        assert_eq!(valheim.rating.as_ref().map(|r| (r.count, (r.stars * 100.0).round() as u32)), Some((503915, 465)));
+        assert_eq!(valheim.price.as_deref(), Some("$9.99"));
+        assert_eq!(valheim.discount, Some(Discount { percent: 50, was: "$19.99".into() }));
+        let new = filled(4);
+        assert_eq!(new.author, "Kattwinkel IT & Games", "its entities read");
+        assert_eq!((new.rating, new.discount), (None, None), "no reviews yet is no rating, not none in five");
+        assert_eq!(filled(730).price.as_deref(), Some("Free"));
+        // What the list said itself stands.
+        let mut listed = AppSummary::new(AppId::new(SourceKind::Steam, "892970"), "Valheim");
+        listed.price = Some("£7.49".into());
+        Steam::mark_rated(&mut listed, 892970, &rated);
+        assert_eq!((listed.price.as_deref(), listed.discount), (Some("£7.49"), None));
     }
 
     #[test]
