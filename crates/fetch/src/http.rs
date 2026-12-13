@@ -146,6 +146,12 @@ pub trait Http: Send + Sync {
         Vec::new()
     }
 
+    /// Whether GitHub is asked with the person's sign-in (a token), so that its
+    /// GraphQL interface can be used: it answers no one without one.
+    fn github_signed_in(&self) -> bool {
+        false
+    }
+
     /// A file (a picture), only if it is not the version `etag` or `modified` names:
     /// `Ok(None)` where the server says it is unchanged (304), which costs it next to
     /// nothing. At most `max_bytes`. Never cached here: the caller keeps the file.
@@ -742,7 +748,17 @@ impl Http for NetHttp {
     }
 
     fn post_json(&self, url: &str, body: &str) -> Result<String> {
-        text_of(url, self.agent_for(url).post(url).header("Content-Type", "application/json").send(body))
+        let mut request = self.agent_for(url).post(url).header("Content-Type", "application/json");
+        // GitHub's GraphQL interface, which answers only with a sign-in. (As in
+        // `request`: the token goes to the API host and nowhere else.)
+        if let Some(token) = self.github_token.as_ref().filter(|_| url.starts_with(&self.github_api)) {
+            request = request.header("Authorization", &format!("Bearer {token}"));
+        }
+        text_of(url, request.send(body))
+    }
+
+    fn github_signed_in(&self) -> bool {
+        self.github_token.is_some()
     }
 
     fn get_private(&self, url: &str) -> Result<String> {
@@ -1290,6 +1306,10 @@ impl<H: Http> Http for CachedHttp<H> {
         self.inner.spent()
     }
 
+    fn github_signed_in(&self) -> bool {
+        self.inner.github_signed_in()
+    }
+
     fn get_if_changed(
         &self,
         url: &str,
@@ -1326,6 +1346,10 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
 
     fn spent(&self) -> Vec<Spent> {
         (**self).spent()
+    }
+
+    fn github_signed_in(&self) -> bool {
+        (**self).github_signed_in()
     }
 
     fn get_if_changed(
