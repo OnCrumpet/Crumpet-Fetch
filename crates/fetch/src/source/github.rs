@@ -67,6 +67,10 @@ struct Repo {
     /// What the owner files it under: "terminal", "syntax-highlighting".
     #[serde(default)]
     topics: Vec<String>,
+    /// The project's own website, where its owner names one
+    /// ("https://heroicgameslauncher.com").
+    #[serde(default)]
+    homepage: Option<String>,
 }
 
 /// Topics that say nothing of what a project is for: the language it is written
@@ -155,7 +159,13 @@ impl From<Repo> for AppSummary {
             origin: None,
             installed_version: None,
             installed_size: None,
-            links: Vec::new(),
+            // Its own website, which ties it to a catalog's entry for it (see
+            // `merge::same_project`).
+            links: r
+                .homepage
+                .filter(|url| url.starts_with("https://") && url.len() < 400 && !url.chars().any(char::is_whitespace))
+                .map(|url| vec![("website", url)]) // (not shown)
+                .unwrap_or_default(),
             agreements: Vec::new(),
             rating: None,
             icon_url: None,

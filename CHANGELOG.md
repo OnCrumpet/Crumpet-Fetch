@@ -7,6 +7,12 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- Similar apps leave out every listing of the app itself: `merge::same_project`
+  ties a code host's project to a catalog's entry for it (the entry names its code;
+  Flathub's `io.github.owner.repo`; or Flathub's id from the project's website,
+  backwards, where the names agree), and a packager's name is compared without its
+  dashes ("heroic-games-launcher-git" is HeroicGamesLauncher). A GitHub project's
+  own website is kept among its links, as `"website"`.
 - A GitHub project has a wide picture besides its logo: its own social preview,
   where its makers set one (never the card GitHub draws for a project without one),
   from `icons::fetch_wide_picture`, kept as `icons::wide_key`. Asked of GitHub's

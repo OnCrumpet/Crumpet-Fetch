@@ -125,10 +125,20 @@ impl Catalog {
         let bare = |name: &str| -> String {
             let small = name.trim().to_lowercase();
             let ends = ["-git", "-bin", "-appimage", "-nightly", "-beta", "-stable", "-dev", "-qt", "-gtk"]; // (not shown)
-            ends.iter().find_map(|end| small.strip_suffix(end)).unwrap_or(&small).to_string()
+                                                                                                             // And whatever it puts between words: "heroic-games-launcher" is
+                                                                                                             // "HeroicGamesLauncher".
+            ends.iter()
+                .find_map(|end| small.strip_suffix(end))
+                .unwrap_or(&small)
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .collect::<String>()
         };
         let is_it = |other: &AppSummary| {
-            ids.contains(&&other.id) || bare(&other.name) == bare(&app.name) || crate::merge::same_app(app, other)
+            ids.contains(&&other.id)
+                || bare(&other.name) == bare(&app.name)
+                || crate::merge::same_app(app, other)
+                || crate::merge::same_project(app, other)
         };
         let add = |list: &mut Vec<AppSummary>, other: AppSummary| {
             let seen = list.iter().any(|kept| kept.id == other.id || kept.name.eq_ignore_ascii_case(&other.name));

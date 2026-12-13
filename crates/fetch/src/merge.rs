@@ -411,6 +411,55 @@ pub fn surely_same(a: &AppSummary, b: &AppSummary) -> bool {
     agree || (a.verified && a.id.source == SourceKind::Snap) || (b.verified && b.id.source == SourceKind::Snap)
 }
 
+/// Is one of these a code host's project and the other a catalog's entry for that
+/// very project, by something that ties the two for certain, not by their names:
+/// the entry names the project's code as its homepage or among its links; or it is
+/// Flathub's, with the id GitHub's projects are given there (`io.github.owner.repo`),
+/// or with an id made from the project's own website, written backwards
+/// (`com.heroicgameslauncher.hgl` for heroicgameslauncher.com) where their names
+/// agree too. Heroic's project on GitHub, "HeroicGamesLauncher", and Flathub's
+/// "Heroic" share no name.
+pub fn same_project(a: &AppSummary, b: &AppSummary) -> bool {
+    let (forge, other) = match (a.id.source.is_forge(), b.id.source.is_forge()) {
+        (true, false) => (a, b),
+        (false, true) => (b, a),
+        _ => return false,
+    };
+    // An address as plain words to compare: no scheme, "www." or slash at the end.
+    let plain = |url: &str| -> Option<String> {
+        let url = url.trim().to_lowercase();
+        let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+        let rest = rest.strip_prefix("www.").unwrap_or(rest);
+        let rest = rest.split(['?', '#']).next().unwrap_or(rest).trim_end_matches('/');
+        Some(rest.strip_suffix(".git").unwrap_or(rest).to_string())
+    };
+    // Where the project's code is: "github.com/owner/repo".
+    let Some(code) = plain(&forge.homepage).filter(|code| code.matches('/').count() == 2) else { return false };
+    let names_code = |url: &str| plain(url).is_some_and(|url| url == code || url.starts_with(&format!("{code}/")));
+    if names_code(&other.homepage) || other.links.iter().any(|(_, url)| names_code(url)) {
+        return true;
+    }
+    if other.id.source != SourceKind::Flathub {
+        return false;
+    }
+    let id = other.id.key.to_lowercase();
+    if forge.id.source == SourceKind::GitHub
+        && id == format!("io.github.{}", forge.id.key.to_lowercase().replace('/', "."))
+    {
+        return true;
+    }
+    let website = forge.links.iter().find(|(kind, _)| *kind == "website").and_then(|(_, url)| plain(url)); // (not shown)
+    let host = website.as_deref().and_then(|site| site.split('/').next()).unwrap_or_default().to_string();
+    let parts: Vec<&str> = id.split('.').collect();
+    let domain = match parts.as_slice() {
+        [top, name, _, ..] => format!("{name}.{top}"),
+        _ => return false,
+    };
+    let (one, two) = (squash(&forge.name), squash(&other.name));
+    let agree = one.chars().count() >= 3 && two.chars().count() >= 3 && (one.contains(&two) || two.contains(&one));
+    (host == domain || host.ends_with(&format!(".{domain}"))) && agree
+}
+
 /// Could these two entries be one app from two sources?
 pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
     // A source lists each app once; two entries from it are two apps, but for one
@@ -605,6 +654,32 @@ fn torrent_version(title: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Heroic's project on GitHub and Flathub's Heroic are one project, by Flathub's
+    /// id made from Heroic's website; another app at another site is not.
+    #[test]
+    fn a_project_and_a_catalogs_entry_for_it_are_one_project() {
+        let mut project = AppSummary::new(
+            AppId::new(SourceKind::GitHub, "Heroic-Games-Launcher/HeroicGamesLauncher"),
+            "HeroicGamesLauncher",
+        );
+        project.homepage = "https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher".into();
+        project.links = vec![("website", "https://heroicgameslauncher.com/".into())];
+        let flathub = AppSummary::new(AppId::new(SourceKind::Flathub, "com.heroicgameslauncher.hgl"), "Heroic");
+        assert!(same_project(&project, &flathub) && same_project(&flathub, &project));
+        let lutris = AppSummary::new(AppId::new(SourceKind::Flathub, "net.lutris.Lutris"), "Lutris");
+        assert!(!same_project(&project, &lutris));
+        // By Flathub's id for a GitHub project, and by the entry naming its code.
+        let mut localsend = AppSummary::new(AppId::new(SourceKind::GitHub, "localsend/localsend"), "localsend");
+        localsend.homepage = "https://github.com/localsend/localsend".into();
+        let flathub = AppSummary::new(AppId::new(SourceKind::Flathub, "io.github.localsend.localsend"), "LocalSend");
+        assert!(same_project(&localsend, &flathub));
+        let mut named = AppSummary::new(AppId::new(SourceKind::Flathub, "org.localsend.localsend_app"), "Other");
+        named.links = vec![("source", "https://github.com/localsend/localsend.git".into())];
+        assert!(same_project(&localsend, &named));
+        // Two projects are not this (that is `same_app`'s to say).
+        assert!(!same_project(&localsend, &project));
+    }
     use crate::model::AppId;
 
     fn app(id: &str, name: &str) -> AppSummary {
