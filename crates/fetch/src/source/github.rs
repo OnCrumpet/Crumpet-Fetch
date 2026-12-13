@@ -23,6 +23,9 @@ const RAW_HOST: &str = "https://raw.githubusercontent.com/";
 pub struct GitHub {
     http: Arc<dyn Http>,
     api: String,
+    /// Whether it has its topics' lists for the end of the home page (not the
+    /// demo's made-up GitHub, which has no such searches).
+    lists: bool,
 }
 
 impl GitHub {
@@ -32,7 +35,13 @@ impl GitHub {
 
     /// Talk to a different API host (GitHub Enterprise, a test server).
     pub fn with_api(http: Arc<dyn Http>, api: &str) -> GitHub {
-        GitHub { http, api: api.trim_end_matches('/').to_string() }
+        GitHub { http, api: api.trim_end_matches('/').to_string(), lists: true }
+    }
+
+    /// The same, without lists for the end of the home page.
+    pub fn without_lists(mut self) -> GitHub {
+        self.lists = false;
+        self
     }
 }
 
@@ -216,6 +225,9 @@ impl Source for GitHub {
     }
 
     fn shelves(&self) -> Vec<crate::shelves::Shelf> {
+        if !self.lists {
+            return Vec::new();
+        }
         SHELVES.iter().map(|(key, title)| crate::shelves::Shelf { key, title, per: PER_SHELF, first: 1 }).collect()
     }
 

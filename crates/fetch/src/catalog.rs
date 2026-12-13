@@ -88,6 +88,9 @@ pub struct Catalog {
     /// How many helpings the other sources have given since the home page started
     /// over: GitHub without a sign-in waits for a few (see `more_collections`).
     helpings: std::sync::atomic::AtomicUsize,
+    /// The sources that have said they have no more for the end of the home page
+    /// since it started over: once all but GitHub have, GitHub does not wait.
+    ended: std::sync::Mutex<std::collections::HashSet<SourceKind>>,
     /// Star ratings, once loaded, and the catalog that links packages to rated ids.
     /// Shared, so a rebuilt catalog keeps what an earlier one fetched.
     ratings: Arc<std::sync::RwLock<Option<Rated>>>,
@@ -209,6 +212,7 @@ impl Catalog {
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
+            ended: Default::default(),
             featured_cache: std::sync::Mutex::new(None),
             ratings: Arc::default(),
             appstream_dirs: Vec::new(),
@@ -259,6 +263,7 @@ impl Catalog {
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
+            ended: Default::default(),
             featured_cache: std::sync::Mutex::new(None),
             ratings: Arc::default(),
             appstream_dirs: Vec::new(),
@@ -364,9 +369,14 @@ impl Catalog {
         }
         // F-Droid, for its list of what is new and nothing else (see `demo::NewOnFDroid`).
         let shared = catalog.http.clone();
+        let shared_github = shared.clone();
         catalog.sources.push(Arc::new(crate::demo::NewOnFDroid(crate::source::fdroid::FDroid::new(shared.clone()))));
         // A made-up Steam, so that a sale and a game's price are seen as they would be.
         catalog.sources.push(Arc::new(crate::source::steam::Steam::new(shared, &platform)));
+        // Its GitHub has no topics to list at the end of the home page.
+        if let Some(at) = catalog.sources.iter().position(|source| source.kind() == SourceKind::GitHub) {
+            catalog.sources[at] = Arc::new(GitHub::new(shared_github).without_lists());
+        }
         // The list of what everyone expects names real apps; this catalog is made up.
         catalog.essentials = false;
         catalog
@@ -664,6 +674,23 @@ impl Catalog {
         else {
             return Ok(None);
         };
+        if step <= 1 {
+            self.ended.lock().unwrap().remove(&kind);
+        }
+        let answer = self.more_of(source.as_ref(), kind, step, limit);
+        if matches!(answer, Ok(None)) {
+            self.ended.lock().unwrap().insert(kind);
+        }
+        answer
+    }
+
+    fn more_of(
+        &self,
+        source: &dyn Source,
+        kind: SourceKind,
+        step: usize,
+        limit: usize,
+    ) -> Result<Option<Vec<Section>>> {
         let shelves = source.shelves();
         if shelves.is_empty() {
             let Some(lists) = source.more(step, limit)? else { return Ok(None) };
@@ -691,8 +718,14 @@ impl Catalog {
             self.helpings.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         } else if !self.github_signed_in {
             let low = self.http.quota().is_some_and(|quota| quota.remaining < quota.limit / 3);
-            if self.helpings.load(std::sync::atomic::Ordering::Relaxed) < 8 || low {
-                return Err(Error::Unsupported("GitHub's allowance is kept for pages you open".to_string()));
+            let ended = self.ended.lock().unwrap();
+            let others_done =
+                self.active_sources().iter().filter(|other| **other != kind).all(|other| ended.contains(other));
+            drop(ended);
+            // (An empty helping, not a failure: it is asked again at the next end,
+            // without the wait a failed source is given.)
+            if (self.helpings.load(std::sync::atomic::Ordering::Relaxed) < 8 && !others_done) || low {
+                return Ok(Some(Vec::new()));
             }
         }
         let got = source.shelf(shelf.key, page)?;
@@ -702,11 +735,8 @@ impl Catalog {
             (Some((apps, last)), None) => {
                 let most = if github && !self.github_signed_in { 3 } else { 8 };
                 let checked: Vec<AppSummary> = std::thread::scope(|scope| {
-                    let asked: Vec<_> = apps
-                        .into_iter()
-                        .take(most)
-                        .map(|app| scope.spawn(move || self.check(source.as_ref(), app)))
-                        .collect();
+                    let asked: Vec<_> =
+                        apps.into_iter().take(most).map(|app| scope.spawn(move || self.check(source, app))).collect();
                     asked.into_iter().filter_map(|h| h.join().ok().and_then(|r| r.ok().flatten())).collect()
                 });
                 Some((checked, last))
