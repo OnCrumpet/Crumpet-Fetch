@@ -7,6 +7,10 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- `AppSummary::also_needs`: another company's account a game needs as well as its
+  store, and the launcher it plays through with its page (Ubisoft and Ubisoft
+  Connect, EA and the EA app, Rockstar Games, Battle.net), read from Steam's
+  `ext_user_account_notice` and `drm_notice`. It is no longer a line of the warning.
 - A computer's web apps open in the browser chosen for them (`choose_web_browser`),
   else the system's own: `KNOWN_BROWSERS` (Firefox, Chromium, Chrome, Brave, Edge,
   Vivaldi, Crumpet Browser) says how each is found, opens a site (its own window, or

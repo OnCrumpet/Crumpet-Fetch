@@ -115,6 +115,7 @@ impl From<Repo> for AppSummary {
             min_age: None,
             restricted: false,
             space: None,
+            also_needs: None,
         }
     }
 }

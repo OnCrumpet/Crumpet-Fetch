@@ -962,10 +962,8 @@ fn steam_apps_are_found_and_handed_to_steam() {
     );
     assert!(blocked.starts_with(crumpet_fetch::source::steam::VALVE[1]), "{blocked}");
     assert!(blocked.contains("Runs well on Linux, players say."), "players' word stays beside Valve's: {blocked}");
-    assert!(
-        blocked.contains("Steam says it also needs: EA Account.") && !blocked.contains("Supports Linking"),
-        "{blocked}"
-    );
+    // (That it needs another company's account is said of it apart: `also_needs`.)
+    assert!(!blocked.contains("EA Account") && !blocked.contains("Supports Linking"), "{blocked}");
     let works = tested(r#"{"results":{"steamos_resolved_category":2,"steamos_resolved_items":[]}}"#);
     assert!(works.starts_with(crumpet_fetch::source::steam::VALVE[0]), "{works}");
     // Not tested by Valve, or an answer that is not one: players' word alone, as before.

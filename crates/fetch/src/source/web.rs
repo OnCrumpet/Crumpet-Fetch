@@ -182,6 +182,7 @@ pub fn summary_of(host: &str) -> AppSummary {
         min_age: None,
         restricted: restricted_host(host),
         space: None,
+        also_needs: None,
     }
 }
 

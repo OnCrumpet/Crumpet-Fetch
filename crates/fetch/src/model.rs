@@ -544,6 +544,7 @@ impl AppSummary {
             min_age: None,
             restricted: false,
             space: None,
+            also_needs: None,
         }
     }
 }
@@ -732,6 +733,22 @@ pub struct AppSummary {
     /// Flathub's installed size, the disk space a Steam game's page asks for, the
     /// Mac App Store's size. `None` where the store says nothing of it.
     pub space: Option<u64>,
+    /// Another company's account, and the launcher it plays through, that a game
+    /// needs as well as the store it is bought at (Steam says so: "Ubisoft Connect
+    /// account"). `None` where nothing else is needed, or nothing is said.
+    pub also_needs: Option<AlsoNeeds>,
+}
+
+/// An account at another company that a game needs, and where known, the launcher
+/// it is played through and that launcher's page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlsoNeeds {
+    /// Whose account: "Ubisoft", "EA".
+    pub account: String,
+    /// The launcher: "Ubisoft Connect", "EA app".
+    pub launcher: Option<String>,
+    /// Where the launcher is to be had.
+    pub page: Option<String>,
 }
 
 /// An average star rating and how many people gave one.

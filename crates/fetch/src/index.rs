@@ -151,6 +151,7 @@ impl Index {
                         min_age: None,
                         restricted: false,
                         space: None,
+                        also_needs: None,
                     },
                 ))
             })

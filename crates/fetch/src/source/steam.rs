@@ -583,11 +583,9 @@ impl Steam {
                 None => notices.push(PROTON[5].to_string()),
             }
         }
-        // An account at another company, or another launcher, that the game needs as
-        // well as Steam ("EA Account", "Ubisoft Connect launcher"), as Steam says it.
-        if let Some(needs) = d.ext_user_account_notice.as_deref().map(account_named).filter(|n| !n.is_empty()) {
-            notices.push(format!("Steam says it also needs: {needs}."));
-        }
+        // An account at another company, and the launcher it plays through, that the
+        // game needs as well as Steam, as Steam says it.
+        app.also_needs = also_needs(d.ext_user_account_notice.as_deref(), d.drm_notice.as_deref());
         if !notices.is_empty() {
             app.warning = Some(notices.join(" "));
         }
@@ -869,6 +867,10 @@ struct Details {
     /// Steam Account)".
     #[serde(default)]
     ext_user_account_notice: Option<String>,
+    /// What else watches over it: "EA online activation and EA app software
+    /// installation and background use required. Denuvo Anti-tamper".
+    #[serde(default)]
+    drm_notice: Option<String>,
     /// What it needs to run, on Windows and on Linux, as HTML; Steam writes `[]`
     /// for a system it says nothing of, hence read loosely.
     #[serde(default)]
@@ -904,6 +906,36 @@ fn space_asked(d: &Details) -> Option<u64> {
 }
 
 /// The account a notice names, without Steam's remarks in brackets, on one short line.
+/// What Steam's notice of another account says the game needs: whose account, and
+/// for the companies whose launcher is known, that launcher and its page. ("Ubisoft
+/// Connect account (Supports Linking to Steam Account)" is Ubisoft's account and
+/// Ubisoft Connect; "EA Account", with "EA app software installation … required" in
+/// the DRM notice, EA's and the EA app.) [Notices read from Steam on 2026-12-13 for
+/// Assassin's Creed Valhalla, EA SPORTS FC 25, GTA V and Red Dead Redemption 2.]
+fn also_needs(account: Option<&str>, drm: Option<&str>) -> Option<crate::model::AlsoNeeds> {
+    let said = account.map(account_named).unwrap_or_default();
+    let drm = drm.unwrap_or_default().to_lowercase();
+    let lower = said.to_lowercase();
+    // (whose, launcher, its page), by what the notice names. [Pages as of 2026-12-13.]
+    const KNOWN: [(&str, &str, &str, &str); 4] = [
+        ("ubisoft", "Ubisoft", "Ubisoft Connect", "https://www.ubisoft.com/en-us/ubisoft-connect"), // (not shown)
+        ("ea ", "EA", "EA app", "https://www.ea.com/ea-app"),                                       // (not shown)
+        ("rockstar", "Rockstar Games", "Rockstar Games Launcher", "https://www.rockstargames.com/downloads"), // (not shown)
+        ("battle.net", "Battle.net", "Battle.net", "https://download.battle.net/"), // (not shown)
+    ];
+    let named = |key: &str| format!("{lower} ").contains(key) || (key == "ea " && drm.contains("ea app")); // (not shown)
+    if let Some((_, whose, launcher, page)) = KNOWN.iter().find(|(key, ..)| named(key)) {
+        return Some(crate::model::AlsoNeeds {
+            account: whose.to_string(),
+            launcher: Some(launcher.to_string()),
+            page: Some(page.to_string()),
+        });
+    }
+    // Another company's: by the name Steam gives, without "account".
+    let whose = said.trim_end_matches(" Account").trim_end_matches(" account").trim().to_string();
+    (!whose.is_empty()).then_some(crate::model::AlsoNeeds { account: whose, launcher: None, page: None })
+}
+
 fn account_named(notice: &str) -> String {
     let name = notice.split(" (").next().unwrap_or("");
     name.chars().filter(|c| !c.is_control()).take(60).collect::<String>().trim().to_string()
@@ -2158,6 +2190,26 @@ mod tests {
     }
 
     use super::*;
+
+    /// Another company's account, and its launcher, as Steam's notices say them.
+    #[test]
+    fn another_companys_account_and_launcher_are_read_from_steams_notices() {
+        let ubisoft =
+            also_needs(Some("Ubisoft Connect account (Supports Linking to Steam Account)"), Some("Denuvo Anti-tamper"))
+                .unwrap();
+        assert_eq!((ubisoft.account.as_str(), ubisoft.launcher.as_deref()), ("Ubisoft", Some("Ubisoft Connect")));
+        let ea = also_needs(
+            Some("EA Account "),
+            Some("EA online activation and EA app software installation and background use required."),
+        )
+        .unwrap();
+        assert_eq!((ea.account.as_str(), ea.launcher.as_deref()), ("EA", Some("EA app")));
+        let rockstar = also_needs(Some("Rockstar Games (Supports Linking to Steam Account)"), None).unwrap();
+        assert_eq!(rockstar.launcher.as_deref(), Some("Rockstar Games Launcher"));
+        let other = also_needs(Some("2K Account"), None).unwrap();
+        assert_eq!((other.account.as_str(), other.launcher), ("2K", None));
+        assert_eq!(also_needs(None, Some("Denuvo Anti-tamper")), None);
+    }
 
     #[test]
     fn a_games_size_is_the_space_its_requirements_ask_for() {

@@ -338,6 +338,7 @@ mod tests {
             min_age: None,
             restricted: false,
             space: None,
+            also_needs: None,
         }
     }
 

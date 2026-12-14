@@ -462,6 +462,7 @@ impl Flathub {
             min_age: None,
             restricted: false,
             space: None,
+            also_needs: None,
             id: AppId::new(SourceKind::Flathub, id),
         }
     }
