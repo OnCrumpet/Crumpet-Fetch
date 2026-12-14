@@ -28,6 +28,10 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 - Every request names the program with the project's address
   (`crumpet-fetch/<version> (+https://github.com/OnCrumpet/Crumpet-Fetch)`, `http::CLIENT`),
   as Wikimedia and Repology ask; nothing of the person's.
+- `secrets::STEAMGRIDDB_KEY` and `secrets::ITAD_KEY` keep the person's own keys for
+  those two. `price_watch::remember` notes each favourite's price as it is asked, for
+  `meta::prices::seen` (the lowest seen, and a year's history), in `prices-seen.json`.
+
 - `recipe::page_of`: where a shared recipe can be read on GitHub.
 - A website's listing gives its address as its `origin`, and `merge::source_label`
   names a website and an app fetched from its makers' site by address
