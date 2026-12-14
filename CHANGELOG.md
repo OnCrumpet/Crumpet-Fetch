@@ -7,8 +7,12 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
-- A GOG game sold only in a pack has the pack's price (`Source::prices`): Cyberpunk
-  2077's game, 1423049311, had none of its own.
+- A GOG game sold only in a pack has the pack's price and rating (`Source::prices`,
+  `Source::summary`), as its store page and a search have them: Cyberpunk 2077's
+  game, 1423049311, had no price and 4.7 from 34k beside the pack's 3.8 from 20k.
+- A GOG search hit says what GOG's catalogue knows of it ("On GOG for Windows.
+  Plays fully with a controller."), as a Steam one does: it had no line at all.
+- `safety::best_here` never picks a torrent where anything else will do.
 - `safety::best_here`: which of an app's sources is best here (`Candidate`), and why
   (`BestBecause`): installed, owned, then `merit` with the cheaper between two
   alike; or, asked for, the cheapest of those that work here (never a Windows

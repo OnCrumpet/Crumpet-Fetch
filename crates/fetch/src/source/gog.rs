@@ -451,6 +451,27 @@ impl Listed {
         // Played with a controller, as GOG files it: from a sofa with a gamepad.
         // [Read from GOG's catalogue answer for Cyberpunk 2077, saved 2026-12-13.]
         app.controls.gamepad = self.features.iter().any(|feature| feature.slug == "controller_support");
+        // What the catalogue says of it, so its tile is not blank (the catalogue has
+        // no description): as Steam's search says it, in GOG's terms.
+        let on: Vec<&str> = self
+            .operating_systems
+            .iter()
+            .flatten()
+            .filter_map(|os| match os.as_str() {
+                "windows" => Some("Windows"),
+                "osx" => Some("macOS"),
+                "linux" => Some("Linux"),
+                _ => None,
+            })
+            .collect();
+        let mut says = Vec::new();
+        if !on.is_empty() {
+            says.push(format!("On GOG for {}.", on.join(", ")));
+        }
+        if app.controls.gamepad {
+            says.push("Plays fully with a controller.".to_string());
+        }
+        app.summary = says.join(" ");
         if let Some(rating) = stars(self.reviews_rating.unwrap_or(0.0) / 10.0, self.reviews_count.unwrap_or(0)) {
             app.rating = Some(rating);
             app.popularity = Some(rating.count as u64);
@@ -633,7 +654,14 @@ impl Gog {
     /// The price of the pack a game is sold in (see `prices`): the catalogue's entry
     /// for the address its own record says it is bought at.
     fn pack_price(&self, key: &str) -> Option<(String, Option<crate::model::Discount>)> {
-        let product = self.lookup(key).ok()?;
+        let pack = self.pack_of(&self.lookup(key).ok()?)?;
+        let price = pack.price.as_ref()?;
+        Some((price.now.as_deref().and_then(price_text)?, listed_discount(price)))
+    }
+
+    /// The pack a game is sold as, as the catalogue lists it, where it is sold only
+    /// so (see `prices`): `None` for a game sold as itself.
+    fn pack_of(&self, product: &Product) -> Option<Listed> {
         let bought = product.links.as_ref()?.purchase_link.as_deref()?;
         let slug = bought.trim_end_matches('/').rsplit('/').next().filter(|slug| slug_ok(slug))?;
         if product.slug.as_deref() == Some(slug) {
@@ -648,9 +676,7 @@ impl Gog {
             crate::region::currency_of(&self.country)
         );
         let found: Found = serde_json::from_str(&self.http.get(&url).ok()?).ok()?;
-        let pack = found.products.into_iter().find(|listed| listed.slug.as_deref() == Some(slug))?;
-        let price = pack.price.as_ref()?;
-        Some((price.now.as_deref().and_then(price_text)?, listed_discount(price)))
+        found.products.into_iter().find(|listed| listed.slug.as_deref() == Some(slug))
     }
 
     fn lookup(&self, key: &str) -> Result<Product> {
@@ -977,7 +1003,19 @@ impl Source for Gog {
         if let Some(price) = price {
             (app.price, app.discount) = price_and_cut(&price.final_price, &price.base_price);
         }
-        let average = self.http.get(&format!("{}/products/{key}/averageRating", self.reviews));
+        // A game sold only as a pack is rated, and priced, as the pack is on its store
+        // page and in a search: Cyberpunk 2077's game had 4.7 from 34k on its page
+        // where the search said the pack's 3.8 from 20k. [Run against GOG for
+        // Cyberpunk 2077, 1423049311 and 2093619782, on 2026-12-14.]
+        let pack = (product.game_type.as_deref() == Some("game")).then(|| self.pack_of(&product)).flatten();
+        let rated = pack.as_ref().and_then(Listed::key).unwrap_or_else(|| key.to_string());
+        if let Some(pack) = &pack {
+            if app.price.is_none() {
+                app.price = pack.price.as_ref().and_then(|price| price.now.as_deref()).and_then(price_text);
+                app.discount = pack.price.as_ref().and_then(listed_discount);
+            }
+        }
+        let average = self.http.get(&format!("{}/products/{rated}/averageRating", self.reviews));
         if let Some(average) = average.ok().and_then(|text| serde_json::from_str::<Average>(&text).ok()) {
             if let Some(rating) = stars(average.value, average.count) {
                 app.rating = Some(rating);

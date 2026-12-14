@@ -183,10 +183,14 @@ pub fn best_here(candidates: &[Candidate], lowest_price: bool) -> Option<(usize,
     let cheapness = |c: &Candidate| std::cmp::Reverse(cost(c).unwrap_or(u64::MAX));
     let usable: Vec<(usize, &Candidate)> =
         candidates.iter().enumerate().filter(|(_, c)| !c.unusable && c.kind.is_some()).collect();
+    // (A torrent never, where anything else will do: only its name ties it to the
+    // app, and given away it was the cheapest, "Cyberpunk_SFX" of 24.9 MB before the
+    // game Cyberpunk SFX at $0.85.)
     let best = usable.iter().max_by_key(|(at, c)| {
+        let named = c.kind != Some(SourceKind::Torrent);
         let key = match lowest_price {
-            false => (c.installed, c.owned, !c.through_proton, score(c), cheapness(c), 0),
-            true => (c.installed, c.owned, !c.through_proton, 0, cheapness(c), score(c)),
+            false => (c.installed, c.owned, named, !c.through_proton, score(c), cheapness(c), 0),
+            true => (c.installed, c.owned, named, !c.through_proton, 0, cheapness(c), score(c)),
         };
         (key, std::cmp::Reverse(*at))
     })?;
@@ -519,6 +523,11 @@ mod tests {
         let mut nothing = shop(SourceKind::Flathub, "");
         nothing.unusable = true;
         assert_eq!(best_here(&[nothing, made_here], false).unwrap().0, 1);
+        // A torrent is never best, however cheap.
+        let torrent =
+            [shop(SourceKind::Steam, "$11.99"), shop(SourceKind::Torrent, ""), shop(SourceKind::Gog, "$0.85")];
+        assert_eq!(best_here(&torrent, true).unwrap(), (2, BestBecause::LowestPrice));
+        assert_eq!(best_here(&torrent[..2], true).unwrap().0, 0);
         // A free software source asks nothing: cheaper than a shop.
         let free = [shop(SourceKind::Steam, "$4.99"), shop(SourceKind::Flathub, "")];
         assert_eq!(best_here(&free, true).unwrap(), (1, BestBecause::LowestPrice));
