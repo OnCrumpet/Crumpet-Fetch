@@ -594,6 +594,9 @@ impl Steam {
         // An account at another company, and the launcher it plays through, that the
         // game needs as well as Steam, as Steam says it.
         app.also_needs = also_needs(d.ext_user_account_notice.as_deref(), d.drm_notice.as_deref());
+        // Its saves follow the person from one computer to the next: Steam Cloud.
+        // [Read from store.steampowered.com's appdetails for Hades, 2026-12-14.]
+        app.cloud_saves = cloud_saved(&d);
         if !notices.is_empty() {
             app.warning = Some(notices.join(" "));
         }
@@ -865,6 +868,9 @@ struct Details {
     /// What kind of game it is, in Steam's words: "RPG", "Simulation".
     #[serde(default)]
     genres: Vec<Genre>,
+    /// What Steam files it under besides: 23 is "Steam Cloud".
+    #[serde(default)]
+    categories: Vec<Category>,
     /// The numbers of what is sold to add to it.
     #[serde(default)]
     dlc: Vec<u64>,
@@ -964,6 +970,17 @@ const ADD_ONS: usize = 12;
 #[derive(Deserialize)]
 struct Genre {
     description: String,
+}
+
+#[derive(Deserialize, Default)]
+struct Category {
+    #[serde(default)]
+    id: u32,
+}
+
+/// Steam files it under "Steam Cloud" (23): its saves follow the person.
+fn cloud_saved(d: &Details) -> bool {
+    d.categories.iter().any(|category| category.id == 23)
 }
 
 #[derive(Deserialize, Default)]
@@ -1208,6 +1225,49 @@ fn own_picture(url: Option<String>) -> Option<String> {
             && host.ends_with(".steamstatic.com")
             && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
     })
+}
+
+/// The names of Steam's tags by number, for each language asked (see
+/// `Steam::tag_names`): asked once while Crumpet Store runs.
+static TAG_NAMES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::collections::HashMap<u64, String>>>,
+> = std::sync::OnceLock::new();
+
+impl Steam {
+    /// Steam's tags' names in a language, by number (`IStoreService/GetTagList`).
+    /// Empty where Steam did not answer, which is asked again the next time.
+    fn tag_names(&self, language: &str) -> std::collections::HashMap<u64, String> {
+        #[derive(Deserialize)]
+        struct Answer {
+            response: List,
+        }
+        #[derive(Deserialize)]
+        struct List {
+            #[serde(default)]
+            tags: Vec<Named>,
+        }
+        #[derive(Deserialize)]
+        struct Named {
+            tagid: u64,
+            name: String,
+        }
+        let all = TAG_NAMES.get_or_init(Default::default);
+        if let Some(known) = all.lock().unwrap().get(language) {
+            return known.clone();
+        }
+        let url = format!("{}/IStoreService/GetTagList/v1/?language={language}", self.browse);
+        let names: std::collections::HashMap<u64, String> = self
+            .http
+            .get(&url)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Answer>(&text).ok())
+            .map(|answer| answer.response.tags.into_iter().map(|tag| (tag.tagid, tag.name)).collect())
+            .unwrap_or_default();
+        if !names.is_empty() {
+            all.lock().unwrap().insert(language.to_string(), names.clone());
+        }
+        names
+    }
 }
 
 impl Steam {
@@ -1487,6 +1547,61 @@ impl Source for Steam {
 
     fn tags(&self, key: &str) -> Vec<String> {
         self.details(key).map(|d| d.genres.into_iter().map(|genre| genre.description).collect()).unwrap_or_default()
+    }
+
+    /// Its players' tags, most voted first, in the person's language: what says it is a
+    /// roguelike, which no genre of Steam's does. The tags are asked by number
+    /// (`IStoreBrowseService/GetItems`, `include_tag_count`), their names once for each
+    /// language (`IStoreService/GetTagList`); neither needs a sign-in. Its genres where
+    /// either did not answer. [Run against api.steampowered.com for Hades (1145360)
+    /// on 2026-12-14: "Action Roguelike", "Roguelite", "Hack and Slash"…, and in
+    /// German.]
+    fn shown_tags(&self, key: &str) -> Vec<String> {
+        #[derive(Deserialize)]
+        struct Answer {
+            response: Items,
+        }
+        #[derive(Deserialize)]
+        struct Items {
+            #[serde(default)]
+            store_items: Vec<Item>,
+        }
+        #[derive(Deserialize)]
+        struct Item {
+            #[serde(default)]
+            tags: Vec<Tag>,
+        }
+        #[derive(Deserialize)]
+        struct Tag {
+            tagid: u64,
+            #[serde(default)]
+            weight: u64,
+        }
+        if !crate::model::valid_key(SourceKind::Steam, key) {
+            return Vec::new();
+        }
+        let language = *LANGUAGE.read().unwrap();
+        let input = format!(
+            "{{\"ids\":[{{\"appid\":{key}}}],\"context\":{{\"language\":\"{language}\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_tag_count\":20}}}}",
+            self.country.to_ascii_uppercase()
+        );
+        let url = format!("{}/IStoreBrowseService/GetItems/v1?input_json={}", self.browse, url_encode(&input));
+        let tags = self
+            .http
+            .get(&url)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Answer>(&text).ok())
+            .and_then(|answer| answer.response.store_items.into_iter().next())
+            .map(|item| item.tags)
+            .unwrap_or_default();
+        let names = self.tag_names(language);
+        let mut tags = tags;
+        tags.sort_by_key(|tag| std::cmp::Reverse(tag.weight));
+        let named: Vec<String> = tags.iter().filter_map(|tag| names.get(&tag.tagid).cloned()).collect();
+        match named.is_empty() {
+            true => self.tags(key),
+            false => named,
+        }
     }
 
     /// Steam's own "more like this": the games its players tagged most alike. Read
@@ -2243,6 +2358,20 @@ mod tests {
         let other = also_needs(Some("2K Account"), None).unwrap();
         assert_eq!((other.account.as_str(), other.launcher), ("2K", None));
         assert_eq!(also_needs(None, Some("Denuvo Anti-tamper")), None);
+    }
+
+    /// A game Steam files under "Steam Cloud" keeps its saves there; one it does not,
+    /// is not said to. (Hades' categories, as appdetails gave them on 2026-12-14.)
+    #[test]
+    fn steam_cloud_is_read_from_its_categories() {
+        let hades: Details = serde_json::from_str(
+            r#"{"name":"Hades","steam_appid":1145360,"categories":[{"id":2,"description":"Single-player"},{"id":23,"description":"Steam Cloud"},{"id":28,"description":"Full controller support"}]}"#,
+        )
+        .unwrap();
+        assert!(cloud_saved(&hades));
+        let other: Details =
+            serde_json::from_str(r#"{"name":"Other","steam_appid":1,"categories":[{"id":2}]}"#).unwrap();
+        assert!(!cloud_saved(&other));
     }
 
     #[test]

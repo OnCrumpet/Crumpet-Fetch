@@ -25,6 +25,9 @@ fn summary_of(torrent: &Torrent) -> AppSummary {
     // Found by a search: the site it was found on, and how many people have all of it.
     app.author = torrent.site.clone();
     app.popularity = torrent.seeds;
+    // All its files together: what it takes, for telling it from another thing of the
+    // same name (see `torrent_match`).
+    app.space = (torrent.size > 0).then_some(torrent.size);
     // The Archive's: what is and is not known of its rights is said first.
     let note = rights_note(torrent);
     if !note.is_empty() {

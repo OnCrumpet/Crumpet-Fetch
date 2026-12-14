@@ -7,6 +7,29 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- A torrent has no price: `refine::cost` and the price `safety::best_here` weighs
+  are `None` for one, so it is never free, comes after everything priced in either
+  sort by price, and is not among "free only".
+- `AppSummary::cloud_saves`: a game's saves are kept in its store's cloud, by the
+  store's own word: Steam's category 23 ("Steam Cloud") in `appdetails`, GOG's
+  "cloud_saves" feature in its catalogue.
+- `tags::shown_except`: an app's tags without its own name (a project's owner and
+  name among its topics); GOG's tags from the game's own record (`v2/games`), where
+  the catalogue leaves a game out; short words in capitals ("TV", "DVD").
+- `tags::shown` and `Catalog::tags_of`: the few words for what kind of thing an app
+  is, the words for its kind first, none that says nothing of it ("Singleplayer",
+  "Steam Achievements"), at most six. `Source::shown_tags`: Steam's players' tags by
+  votes, named in the person's language (`IStoreService/GetTagList`); GOG's genres
+  and tags as it names them; the others' `tags`.
+- `torrent_match`: whether a torrent holds an app another source lists, on
+  evidence, as Radarr and Sonarr decide it: `parse` reads a release name (title,
+  version, platform, year, who put it together, tags), `joins` takes an id the
+  indexer gave, else a title that names the app with one more fact that agrees (a
+  plausible size, the year, the maker, a platform) and none that disagrees;
+  `likelihood` orders an app's torrents by how likely they are to work here.
+  `merge::same_app` and `merge::group` use it: a torrent joins by one store's entry,
+  not by its name alone. A torrent's summary has its size (`space`), and its button
+  says "Download torrent".
 - A GOG game sold only in a pack has the pack's price and rating (`Source::prices`,
   `Source::summary`), as its store page and a search have them: Cyberpunk 2077's
   game, 1423049311, had no price and 4.7 from 34k beside the pack's 3.8 from 20k.

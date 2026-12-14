@@ -145,6 +145,10 @@ pub fn price_cents(price: &str) -> Option<u64> {
 /// is given away (a free software source says no price at all). `None` where a
 /// shop does not say.
 fn cost(candidate: &Candidate) -> Option<u64> {
+    // (A torrent has no price: never the cheapest, nor free.)
+    if candidate.kind == Some(SourceKind::Torrent) {
+        return None;
+    }
     let shop = matches!(
         candidate.kind,
         Some(
@@ -523,11 +527,11 @@ mod tests {
         let mut nothing = shop(SourceKind::Flathub, "");
         nothing.unusable = true;
         assert_eq!(best_here(&[nothing, made_here], false).unwrap().0, 1);
-        // A torrent is never best, however cheap.
-        let torrent =
-            [shop(SourceKind::Steam, "$11.99"), shop(SourceKind::Torrent, ""), shop(SourceKind::Gog, "$0.85")];
-        assert_eq!(best_here(&torrent, true).unwrap(), (2, BestBecause::LowestPrice));
-        assert_eq!(best_here(&torrent[..2], true).unwrap().0, 0);
+        // A torrent is never best, and has no price to weigh.
+        let torrent = [shop(SourceKind::Torrent, ""), shop(SourceKind::Flathub, "")];
+        assert_eq!(best_here(&torrent, true).unwrap().0, 1);
+        assert_eq!(best_here(&torrent, false).unwrap().0, 1);
+        assert_eq!(cost(&torrent[0]), None);
         // A free software source asks nothing: cheaper than a shop.
         let free = [shop(SourceKind::Steam, "$4.99"), shop(SourceKind::Flathub, "")];
         assert_eq!(best_here(&free, true).unwrap(), (1, BestBecause::LowestPrice));

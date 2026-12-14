@@ -1349,6 +1349,19 @@ impl Catalog {
         self.source(kind).map(|source| source.art(keys)).unwrap_or_default()
     }
 
+    /// The few tags to show for an app at a glance ("Roguelite", "Hack and Slash"):
+    /// what its source files it under, the words for its kind first (see
+    /// `tags::shown`). Nothing from a source that is switched off.
+    pub fn tags_of(&self, id: &AppId) -> Vec<String> {
+        if !self.active_sources().contains(&id.source) {
+            return Vec::new();
+        }
+        let given = self.source(id.source).map(|source| source.shown_tags(&id.key)).unwrap_or_default();
+        // (Not the project's own name among them: its owner's, its own, by its id.)
+        let own: Vec<String> = id.key.split(['/', '.']).map(str::to_string).collect();
+        crate::tags::shown_except(&given, &own)
+    }
+
     pub fn source_summary(&self, id: &AppId) -> Result<AppSummary> {
         self.source(id.source)?.summary(&id.key)
     }

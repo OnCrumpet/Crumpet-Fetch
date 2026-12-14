@@ -39,8 +39,13 @@ fn sells(source: SourceKind) -> bool {
 }
 
 /// What an app costs, in hundredths of whatever money its store named. `None`
-/// where a store that sells things did not say.
+/// where a store that sells things did not say, and for a torrent: a torrent is a
+/// way to download files other people share, not something offered at a price, so
+/// it is never "Free" and has no place in a sort by price.
 pub fn cost(app: &AppSummary) -> Option<u64> {
+    if app.id.source == SourceKind::Torrent {
+        return None;
+    }
     let Some(text) = app.price.as_deref().map(str::trim).filter(|text| !text.is_empty()) else {
         return (!sells(app.id.source)).then_some(0);
     };
@@ -139,5 +144,19 @@ mod tests {
         assert_eq!(following(&rated), 77);
         assert_eq!(Order::from_number(2), Order::Cheapest);
         assert_eq!(Order::from_number(9), Order::Best);
+    }
+
+    /// A torrent has no price: never free, after everything priced in either order,
+    /// and not among the free ones.
+    #[test]
+    fn a_torrent_is_never_free_nor_sorted_by_price() {
+        let torrent = app("torrent:00000000000000000000000000000000000000aa", None, Some(900));
+        assert_eq!(cost(&torrent), None);
+        let found = || vec![torrent.clone(), app("gog:1", Some("$9.99"), None), app("github:a/b", None, None)];
+        let ids = |apps: Vec<AppSummary>| apps.iter().map(|app| app.id.source).collect::<Vec<_>>();
+        use SourceKind::{GitHub, Gog, Torrent};
+        assert_eq!(ids(arrange(found(), Order::Cheapest, false)), [GitHub, Gog, Torrent]);
+        assert_eq!(ids(arrange(found(), Order::Dearest, false)), [Gog, GitHub, Torrent]);
+        assert_eq!(ids(arrange(found(), Order::Best, true)), [GitHub]);
     }
 }

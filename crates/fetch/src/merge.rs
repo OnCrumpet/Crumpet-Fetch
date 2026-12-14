@@ -262,16 +262,46 @@ fn torrent_stem(title: &str) -> String {
     squash(&torrent_words(title).join(" "))
 }
 
-/// Does a torrent's title name this app: its name, perhaps followed only by words that
-/// say what kind of program it is ("VLC media player" for VLC, not "VLC skins pack")?
-fn torrent_names(title: &str, app: &AppSummary) -> bool {
-    const KIND_WORDS: &[&str] =
-        &["media", "player", "browser", "editor", "studio", "app", "desktop", "client", "suite", "launcher"];
-    let words = torrent_words(title);
-    let names = names(app);
-    (1..=words.len()).any(|k| {
-        names.contains(&squash(&words[..k].join(" "))) && words[k..].iter().all(|w| KIND_WORDS.contains(&w.as_str()))
-    })
+/// What a store says of an app, for `torrent_match`.
+fn listed_of(app: &AppSummary) -> crate::torrent_match::Listed {
+    use crate::platform::Os;
+    // A store's search line says which systems it is for: "On Steam for Windows,
+    // macOS." (see the Steam and GOG sources).
+    let systems = app
+        .summary
+        .split_once(" for ")
+        .filter(|(on, _)| on.starts_with("On "))
+        .map(|(_, rest)| rest.split('.').next().unwrap_or(""))
+        .map(|list| {
+            list.split(", ")
+                .filter_map(|os| match os.trim() {
+                    "Windows" => Some(Os::Windows),
+                    "macOS" => Some(Os::MacOs),
+                    "Linux" => Some(Os::Linux),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // (A search hit's maker is sometimes only its store's name: "Steam".)
+    let maker = Some(app.author.clone()).filter(|maker| !maker.is_empty() && maker != app.id.source.label());
+    crate::torrent_match::Listed {
+        names: names(app),
+        makers: maker.into_iter().collect(),
+        size: app.space.or(app.installed_size),
+        year: None,
+        systems,
+        steam_app: (app.id.source == SourceKind::Steam).then(|| app.id.key.clone()),
+    }
+}
+
+/// A torrent as `torrent_match` reads it: its name, and its size where known.
+fn offered_of(torrent: &AppSummary) -> crate::torrent_match::Offered {
+    crate::torrent_match::Offered {
+        name: torrent.name.clone(),
+        size: torrent.space.filter(|size| *size > 0),
+        steam_app: torrent.links.iter().find(|(what, _)| *what == "steam-app").map(|(_, id)| id.clone()),
+    }
 }
 
 /// The words of a torrent's title before its version, a bracket, or a word about the build.
@@ -297,15 +327,10 @@ fn torrent_words(title: &str) -> Vec<String> {
         "macos",
         "osx",
         "final",
-        "repack",
-        "crack",
-        "cracked",
-        "keygen",
         "patch",
         "multilingual",
         "multi",
         "full",
-        "retail",
         "iso",
         "appimage",
         "deb",
@@ -543,12 +568,13 @@ pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
     if same_project(a, b) {
         return true;
     }
-    // A torrent whose title names the app is offered as one more source of it, as the
-    // maintainer chose. Only its name ties it to the app: it never leads the card (see
-    // `group`), and its page says that anyone can name a torrent anything.
+    // A torrent is one more source of an app only on evidence (see `torrent_match`):
+    // its name names the app and one more fact agrees, or its indexer gave the app's
+    // id. By its name alone a 25 MB torrent was offered as a 2 GB app. It never
+    // leads the card (see `group`), and its page says anyone can name one anything.
     if a.id.source == SourceKind::Torrent || b.id.source == SourceKind::Torrent {
         let (torrent, other) = if a.id.source == SourceKind::Torrent { (a, b) } else { (b, a) };
-        return torrent_names(&torrent.name, other);
+        return crate::torrent_match::joins(&listed_of(other), &offered_of(torrent)).is_some();
     }
     // Two game stores: one game, whichever printing of it each sells.
     if game_store(a.id.source) && game_store(b.id.source) {
@@ -584,7 +610,20 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
     for app in apps {
         // The same app must agree with everything already in the group, so a chain of
         // near-misses cannot pull unrelated things together.
-        let home = groups.iter_mut().find(|g| g.members().all(|m| same_app(m, &app)));
+        // (A torrent goes by the stores' entries alone: one store's entry that it is
+        // a copy of, on evidence, is enough, where every other store's entry of the
+        // app would have had to say so too, and none of them says what systems it is
+        // for. And a store's entry goes by the other stores', not by torrents that may
+        // be of only one of them.)
+        let torrent = |m: &AppSummary| m.id.source == SourceKind::Torrent;
+        let home = groups.iter_mut().find(|g| {
+            let stores: Vec<&AppSummary> = g.members().filter(|m| !torrent(m)).collect();
+            match (torrent(&app), stores.is_empty()) {
+                (true, false) => stores.iter().any(|m| same_app(m, &app)),
+                (false, false) => stores.iter().all(|m| same_app(m, &app)),
+                (_, true) => g.members().all(|m| same_app(m, &app)),
+            }
+        });
         match home {
             Some(group) => group.others.push(app),
             None => groups.push(Group { lead: app, others: Vec::new(), why: Why::Ranked }),
@@ -848,23 +887,27 @@ mod tests {
     }
 
     #[test]
-    fn a_torrent_named_for_an_app_is_one_more_source_of_it_and_never_leads() {
+    fn a_torrent_of_an_app_on_evidence_is_one_more_source_of_it_and_never_leads() {
         let mut vlc = app("flathub:org.videolan.VLC", "VLC");
         vlc.install_label = Some("Flathub app".into());
+        vlc.installed_size = Some(80_000_000);
         // The torrent with most people stands first among the results, yet the card is
-        // led by the store's own entry.
-        let torrent = app("torrent:abc", "VLC.Media.Player.3.0.20.x64 [FileCR]");
+        // led by the store's own entry. Its size could be VLC's: it is one more source.
+        let mut torrent = app("torrent:abc", "VLC.Media.Player.3.0.20.x64 [VideoLAN]");
+        torrent.space = Some(45_000_000);
+        // By its name alone, another is a result of its own (see `torrent_match`).
         let another = app("torrent:def", "vlc media player v3.0.21 Linux");
         let skins = app("torrent:ghi", "VLC skins pack 2024");
         let own = app("own:workshop/vlc", "VLC");
         let groups = group(vec![torrent, vlc.clone(), another, skins, own]);
         let ids = |g: &Group| g.members().map(|m| m.id.to_string()).collect::<Vec<_>>();
-        assert_eq!(groups.len(), 3, "{:?}", groups.iter().map(ids).collect::<Vec<_>>());
+        assert_eq!(groups.len(), 4, "{:?}", groups.iter().map(ids).collect::<Vec<_>>());
         assert_eq!(groups[0].lead.id, vlc.id);
-        assert_eq!(ids(&groups[0]), ["flathub:org.videolan.VLC", "torrent:abc", "torrent:def"]);
+        assert_eq!(ids(&groups[0]), ["flathub:org.videolan.VLC", "torrent:abc"]);
         // Something else with the name in it, and one's own list, stand by themselves.
-        assert_eq!(ids(&groups[1]), ["torrent:ghi"]);
-        assert_eq!(ids(&groups[2]), ["own:workshop/vlc"]);
+        assert_eq!(ids(&groups[1]), ["torrent:def"]);
+        assert_eq!(ids(&groups[2]), ["torrent:ghi"]);
+        assert_eq!(ids(&groups[3]), ["own:workshop/vlc"]);
         // What a title calls the app.
         assert_eq!(torrent_stem("Blender 4.2 Linux x64"), "blender");
         assert_eq!(torrent_stem("GIMP_Portable_2.10"), "gimp");

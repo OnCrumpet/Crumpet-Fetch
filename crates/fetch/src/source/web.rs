@@ -183,6 +183,7 @@ pub fn summary_of(host: &str) -> AppSummary {
         restricted: restricted_host(host),
         space: None,
         also_needs: None,
+        cloud_saves: false,
     }
 }
 

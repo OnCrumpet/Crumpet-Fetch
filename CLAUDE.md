@@ -22,3 +22,11 @@ cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && carg
   bottom of a file: the script stops reading at the first `#[cfg(test)]`.
 - A change here reaches Crumpet Store through a new tag. Pushing, tagging and
   releasing need the maintainer's word.
+
+## How things are done here
+
+- **Words are checked for legal trouble.** Text on screen, comments, tests, demo data,
+  commit messages, changelogs and docs never present a source as a way to get paid
+  things free or to get round a shop, and never use pirated release names or groups
+  as examples. Torrents and other people's uploads are described for what they are.
+  Read new wording for this before committing.

@@ -146,6 +146,14 @@ pub trait Source: Send + Sync {
         Vec::new()
     }
 
+    /// The words a person would use for what kind of thing it is, most telling first,
+    /// as many as the source has (see `tags::shown`, which keeps the few to show):
+    /// its `tags` unless the source has better (Steam's players' tags, in the person's
+    /// language).
+    fn shown_tags(&self, key: &str) -> Vec<String> {
+        self.tags(key)
+    }
+
     /// Other apps the source files under the same kind as this one, most used
     /// first: what someone weighing this app might choose instead. Empty for a
     /// source that does not say what kind of thing an app is.

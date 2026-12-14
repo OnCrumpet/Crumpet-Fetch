@@ -545,6 +545,7 @@ impl AppSummary {
             restricted: false,
             space: None,
             also_needs: None,
+            cloud_saves: false,
         }
     }
 }
@@ -737,6 +738,9 @@ pub struct AppSummary {
     /// needs as well as the store it is bought at (Steam says so: "Ubisoft Connect
     /// account"). `None` where nothing else is needed, or nothing is said.
     pub also_needs: Option<AlsoNeeds>,
+    /// Its saves are kept in its store's cloud (Steam Cloud, GOG's cloud saves), by
+    /// the store's own word. `false` where nothing is said.
+    pub cloud_saves: bool,
 }
 
 /// A store's own artwork for the top of an app's page (see `Source::page_art`).

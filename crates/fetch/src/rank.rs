@@ -339,6 +339,7 @@ mod tests {
             restricted: false,
             space: None,
             also_needs: None,
+            cloud_saves: false,
         }
     }
 

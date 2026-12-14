@@ -883,6 +883,7 @@ impl SystemRepos {
             restricted: false,
             space: None,
             also_needs: None,
+            cloud_saves: false,
         };
         // What kind of app it is, as the distribution's catalog files it.
         crate::categories::map::file_freedesktop(&mut app, self.kinds().categories_of_package(&package.name));

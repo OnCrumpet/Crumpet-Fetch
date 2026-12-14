@@ -258,7 +258,8 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
         Format::Torrent => {
             return InstallPlan {
                 action: Action::Torrent,
-                verb: "Download".to_string(),
+                // (It says it is a torrent: the button is never one a store's would be.)
+                verb: "Download torrent".to_string(),
                 steps: vec![
                     "The torrent client chosen in Settings takes it: Crumpet Store's own, unless you changed that"
                         .to_string(),

@@ -116,6 +116,7 @@ impl From<Repo> for AppSummary {
             restricted: false,
             space: None,
             also_needs: None,
+            cloud_saves: false,
         }
     }
 }

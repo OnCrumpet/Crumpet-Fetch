@@ -66,7 +66,9 @@ pub mod shelves;
 pub mod similar;
 pub mod source;
 pub mod spelling;
+pub mod tags;
 pub mod torrent;
+pub mod torrent_match;
 pub mod torrent_search;
 pub mod version;
 

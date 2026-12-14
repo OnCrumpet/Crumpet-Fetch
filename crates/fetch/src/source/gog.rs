@@ -264,6 +264,9 @@ struct Listed {
 #[derive(Deserialize)]
 struct Filed {
     slug: String,
+    /// As GOG shows it, in the catalogue's language ("Roguelite").
+    #[serde(default)]
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -451,6 +454,9 @@ impl Listed {
         // Played with a controller, as GOG files it: from a sofa with a gamepad.
         // [Read from GOG's catalogue answer for Cyberpunk 2077, saved 2026-12-13.]
         app.controls.gamepad = self.features.iter().any(|feature| feature.slug == "controller_support");
+        // Its saves kept in GOG's cloud, as GOG files it.
+        // [Read from GOG's catalogue answer for The Witcher 3, 2026-12-14.]
+        app.cloud_saves = self.features.iter().any(|feature| feature.slug == "cloud_saves");
         // What the catalogue says of it, so its tile is not blank (the catalogue has
         // no description): as Steam's search says it, in GOG's terms.
         let on: Vec<&str> = self
@@ -809,6 +815,59 @@ impl Source for Gog {
     fn tags(&self, key: &str) -> Vec<String> {
         self.listed(key)
             .map(|game| game.genres.iter().chain(&game.tags).map(|f| f.slug.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Its genres and its tags as GOG names them, genres first: from the game's own
+    /// record (`v2/games`), which every product has; else from the catalogue, which
+    /// leaves some out (The Witcher 3's Complete Edition, 1207664663). [Both read on
+    /// 2026-12-14: "Role-playing", "Adventure", "Fantasy", then "Story Rich"…]
+    fn shown_tags(&self, key: &str) -> Vec<String> {
+        #[derive(Deserialize)]
+        struct Game {
+            #[serde(rename = "_embedded", default)]
+            embedded: Embedded,
+        }
+        #[derive(Deserialize, Default)]
+        struct Embedded {
+            #[serde(default)]
+            tags: Vec<Named>,
+            #[serde(default)]
+            properties: Vec<Named>,
+        }
+        #[derive(Deserialize)]
+        struct Named {
+            #[serde(default)]
+            name: String,
+        }
+        if crate::model::valid_key(SourceKind::Gog, key) {
+            let own = self
+                .http
+                .get(&format!("{}/v2/games/{key}?locale=en-US", self.api))
+                .ok()
+                .and_then(|text| serde_json::from_str::<Game>(&text).ok())
+                .map(|game| {
+                    game.embedded
+                        .tags
+                        .into_iter()
+                        .chain(game.embedded.properties)
+                        .map(|named| named.name)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let own: Vec<String> = own.into_iter().filter(|name| !name.trim().is_empty()).collect();
+            if !own.is_empty() {
+                return own;
+            }
+        }
+        self.listed(key)
+            .map(|game| {
+                game.genres
+                    .iter()
+                    .chain(&game.tags)
+                    .map(|f| if f.name.trim().is_empty() { f.slug.clone() } else { f.name.clone() })
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -1504,6 +1563,8 @@ mod tests {
         let found: Found = serde_json::from_str(include_str!("../../tests/fixtures/gog_catalog_cp2077.json")).unwrap();
         let game = found.products.iter().find_map(Listed::summary).unwrap();
         assert!(game.controls.gamepad, "{}", game.name);
+        // And keeps its saves in GOG's cloud, as it is filed.
+        assert!(game.cloud_saves, "{}", game.name);
     }
 
     /// A game's picture is its wide key art, at the size a tile needs.
