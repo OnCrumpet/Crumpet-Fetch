@@ -1062,7 +1062,7 @@ impl Source for Gog {
         let link = |name: &str| {
             record["_links"][name]["href"].as_str().map(|url| url.to_string()).and_then(|url| own_picture(&url))
         };
-        crate::model::Art { hero: link("backgroundImage"), poster: link("boxArtImage") }
+        crate::model::Art { hero: link("backgroundImage"), hero_large: None, poster: link("boxArtImage") }
         // (not shown)
     }
 

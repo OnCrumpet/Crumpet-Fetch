@@ -1907,7 +1907,11 @@ impl Source for Steam {
         }
         let at =
             |file: &str| format!("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{key}/{file}");
-        crate::model::Art { hero: Some(at("library_hero.jpg")), poster: Some(at("library_600x900.jpg")) }
+        crate::model::Art {
+            hero: Some(at("library_hero.jpg")),
+            hero_large: Some(at("library_hero_2x.jpg")),
+            poster: Some(at("library_600x900_2x.jpg")),
+        }
     }
 
     fn pictures(&self, key: &str) -> Vec<String> {

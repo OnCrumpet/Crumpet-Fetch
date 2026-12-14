@@ -744,6 +744,9 @@ pub struct AppSummary {
 pub struct Art {
     /// Wide, to fill the top of the page: about 1920x620 at Steam, 1920x1080 at GOG.
     pub hero: Option<String>,
+    /// The same at twice the size, where the store has one (Steam's 3840x1240), for
+    /// a window wider than the plain one can fill sharply.
+    pub hero_large: Option<String>,
     /// Tall, a game's cover: Steam's 600x900, GOG's box art.
     pub poster: Option<String>,
 }
