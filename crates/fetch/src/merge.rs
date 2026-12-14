@@ -33,6 +33,9 @@ pub enum Why {
     /// It stood lower, but is made for this system, where the one above it is a
     /// Windows build that would run through Proton.
     Native,
+    /// It stood lower, but does more to keep the person safe (see `safety::merit`):
+    /// it reviews what it lists, keeps apps in a sandbox, or is updated with the system.
+    Safer,
 }
 
 impl Why {
@@ -42,6 +45,7 @@ impl Why {
             Why::Ranked => "This source is shown first because it matched your search best: how close its name is, and how many people use it there. That is an order, not a verdict on the others.",
             Why::Easier => "This source is shown first because it installs the app for you. Another came higher in the search, but would have left you a file to unpack and set up yourself.",
             Why::Native => "This source is shown first because it is made for this system. Another came higher in the search, but is made for Windows and would run here through Proton.",
+            Why::Safer => "This source is shown first because it does more to keep you safe: it reviews what it lists, keeps apps in a sandbox, or is updated with your system. Another came higher in the search.",
         }
     }
 }
@@ -629,6 +633,31 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
             }
         }
     }
+    // Then the one that does most to keep the person safe, of those that install the
+    // app here as well as the lead does: Flathub's Heroic before the project's own
+    // AppImage. (A Windows build never leads one made for here; the first found wins a
+    // tie.)
+    for group in &mut groups {
+        let lead = (crate::safety::merit(group.lead.id.source), windows_build(&group.lead));
+        let fits = |other: &AppSummary| {
+            runs_here(other)
+                && !by_hand(other)
+                && other.id.source != SourceKind::Torrent
+                && (!windows_build(other) || lead.1)
+                && crate::safety::merit(other.id.source) > lead.0
+        };
+        let safer = group
+            .others
+            .iter()
+            .enumerate()
+            .filter(|(_, other)| fits(other))
+            .max_by_key(|(at, other)| (crate::safety::merit(other.id.source), std::cmp::Reverse(*at)))
+            .map(|(at, _)| at);
+        if let Some(at) = safer {
+            std::mem::swap(&mut group.lead, &mut group.others[at]);
+            group.why = Why::Safer;
+        }
+    }
     groups
 }
 
@@ -978,9 +1007,12 @@ mod tests {
         ];
         let groups = group(found);
         assert_eq!(groups.len(), 3, "the plugins are their own things");
-        assert_eq!(groups[0].lead.id.to_string(), "apt:vlc", "the best-placed entry leads");
+        // The one that does most to keep the person safe leads (Flathub reviews it and
+        // keeps it in a sandbox), whichever came first; the rest keep their places.
+        assert_eq!(groups[0].lead.id.to_string(), "flathub:org.videolan.VLC");
+        assert_eq!(groups[0].why, Why::Safer);
         let others: Vec<String> = groups[0].others.iter().map(|a| a.id.to_string()).collect();
-        assert_eq!(others, ["flathub:org.videolan.VLC", "snap:vlc", "winget:VideoLAN.VLC"]);
+        assert_eq!(others, ["apt:vlc", "snap:vlc", "winget:VideoLAN.VLC"]);
     }
 
     #[test]
@@ -1000,10 +1032,12 @@ mod tests {
         // Not for one that does not run here, and not when the first entry installs itself.
         let elsewhere = labelled("flathub:org.jellyfin.JellyfinDesktop", "Jellyfin Desktop", crate::catalog::NOT_HERE);
         assert_eq!(group(vec![zip, elsewhere])[0].lead.id.to_string(), "github:jellyfin/jellyfin-desktop");
+        // An AppImage installs itself too; Flathub's still leads, for what it does to
+        // keep the person safe.
         let appimage = labelled("github:jellyfin/jellyfin-desktop", "jellyfin-desktop", "AppImage · x86_64");
         let ranked = group(vec![appimage, flatpak]);
-        assert_eq!(ranked[0].lead.id.to_string(), "github:jellyfin/jellyfin-desktop");
-        assert_eq!(ranked[0].why, Why::Ranked);
+        assert_eq!(ranked[0].lead.id.to_string(), "flathub:org.jellyfin.JellyfinDesktop");
+        assert_eq!(ranked[0].why, Why::Safer);
     }
 
     #[test]

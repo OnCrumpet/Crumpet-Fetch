@@ -67,6 +67,30 @@ fn fact(mark: Mark, text: &str) -> Fact {
 ///
 /// `system` is the name of the system this is ("Arch Linux"), whose own packagers
 /// are the ones spoken of for its repositories.
+/// How much a source does to keep the person safe, as what is said of it here has it:
+/// most for one that reviews what it lists and keeps apps in a sandbox (Flathub, the
+/// phone and Mac stores); then one that reviews it and that the system's own updates
+/// keep up to date (its packages); then one that reviews it; then one that keeps it in
+/// a sandbox; none for one where anyone may publish. What decides which of an app's
+/// sources leads, wherever it is shown once for all of them, and is best here.
+pub fn merit(kind: SourceKind) -> i32 {
+    use SourceKind as S;
+    let facts = of_source(kind, "");
+    let good = |about: About| facts.iter().any(|fact| fact.about == about && fact.mark == Mark::Good);
+    let with_system = matches!(
+        kind,
+        S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Homebrew | S::MicrosoftStore | S::MacAppStore | S::GooglePlay
+    );
+    let kept = match (good(About::Review), good(About::Access)) {
+        (true, true) => 400,
+        (true, false) if with_system => 250,
+        (true, false) => 200,
+        (false, true) => 100,
+        (false, false) => 0,
+    };
+    kept + if with_system { 50 } else { 0 }
+}
+
 pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     use Mark::{Good, Note, Risk};
     use SourceKind as S;

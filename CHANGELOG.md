@@ -7,6 +7,11 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- `safety::merit`: how much a source does to keep the person safe (reviews and a
+  sandbox; reviews and the system's updates; reviews; a sandbox), from what
+  `of_source` says. An app found at several sources is led by the one with the most
+  (`merge::group`, `Why::Safer`) among those that install it here as well, and
+  Similar keeps that one of an app's listings.
 - `strip_html` reads a tag by its name, whatever its classes (Steam's `<p class=…>`, `<h2 class=…>`), and puts a heading on a line of its own.
 - `AppSummary::also_needs`: another company's account a game needs as well as its
   store, and the launcher it plays through with its page (Ubisoft and Ubisoft
