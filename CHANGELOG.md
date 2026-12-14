@@ -18,9 +18,10 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
   Wikipedia in the person's language or English; known vulnerabilities in the version
   on offer (OSV.dev, and a GitHub project's own advisories); OpenSSF Scorecard;
   F-Droid's anti-features; end of support (endoflife.date); the newest version
-  packaged anywhere (Repology); PCGamingWiki's controller, wide-screen, cloud-save and
-  DRM facts; ProtonDB's tier; SteamGridDB's pictures, with the person's own key; and
-  prices from CheapShark, or IsThereAnyDeal with the person's own key. Every fact
+  packaged anywhere (Repology); ProtonDB's tier; SteamGridDB's pictures, with the
+  person's own key; and prices from IsThereAnyDeal, with the person's own key only.
+  CheapShark and PCGamingWiki are not used: CheapShark's terms forbid an app with
+  affiliate links of its own, and PCGamingWiki is for no commercial use. Every fact
   carries a `meta::Credit`: source, link, licence and how it was matched.
   `meta::gather` asks what is due (each part at its own interval) when a page is
   opened, telling a callback as each part comes; `meta::kept` reads what is kept,

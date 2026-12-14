@@ -1,6 +1,6 @@
 //! Wikidata: the item an app is, found by an id the app already has, and what the item
 //! says: who made it and published it, when it came out, its series, its website, its
-//! age ratings, and the ids other places know it by (PCGamingWiki, HowLongToBeat,
+//! age ratings, and the ids other places know it by (HowLongToBeat,
 //! Repology, SteamGridDB, IsThereAnyDeal, its Wikipedia articles).
 //!
 //! * The item holding an id: `api.php?action=query&list=search&srsearch=haswbstatement:P1733=1091500`
@@ -84,8 +84,6 @@ pub struct OtherIds {
     pub repository: Option<String>,
     pub fdroid: Option<String>,
     pub winget: Option<String>,
-    /// The page's name at PCGamingWiki (`Cyberpunk_2077`).
-    pub pcgamingwiki: Option<String>,
     pub how_long_to_beat: Option<String>,
     /// The project's name at Repology.
     pub repology: Option<String>,
@@ -116,7 +114,6 @@ const PUBLISHER: &str = "P123"; // (not shown)
 const RELEASED: &str = "P577"; // (not shown)
 const INCEPTION: &str = "P571"; // (not shown)
 const SERIES: &str = "P179"; // (not shown)
-const PCGW: &str = "P6337"; // (not shown)
 const HLTB: &str = "P2816"; // (not shown)
 const REPOLOGY: &str = "P6931"; // (not shown)
 const STEAMGRIDDB: &str = "P12561"; // (not shown)
@@ -631,7 +628,6 @@ fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Re
         repository: strings(entity, REPOSITORY).iter().find_map(|url| super::code_address(url)),
         fdroid: only(FDROID),
         winget: only(WINGET),
-        pcgamingwiki: only(PCGW),
         how_long_to_beat: only(HLTB).filter(|id| id.chars().all(|c| c.is_ascii_digit())),
         repology: only(REPOLOGY),
         steamgriddb: only(STEAMGRIDDB),

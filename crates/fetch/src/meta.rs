@@ -2,8 +2,8 @@
 //! game and when, a few lines about it from Wikipedia, known vulnerabilities in the
 //! version on offer, how a project keeps its house (OpenSSF Scorecard), F-Droid's
 //! anti-features, when a version stops being supported, the newest version anyone
-//! packages, what PCGamingWiki and ProtonDB say of a game on a PC and on Linux,
-//! pictures for a game whose store has none, and what it has cost.
+//! packages, what ProtonDB says of a game on Linux, pictures for a game whose store
+//! has none, and what it costs and has cost.
 //!
 //! How an app is tied to another place's page is the whole difficulty: a wrong match
 //! shows the person facts about something else. So an app is matched by an id it
@@ -18,8 +18,8 @@
 //!
 //! Every fact carries a [`Credit`]: where it came from, a link to the page, the
 //! licence it is under, and how the app was matched. Several licences ask for this
-//! (Wikipedia's CC BY-SA, PCGamingWiki's CC BY-NC-SA, ProtonDB's ODbL), and a person
-//! should be able to check a fact at its source anyway.
+//! (Wikipedia's CC BY-SA, ProtonDB's ODbL), and a person should be able to check a
+//! fact at its source anyway.
 //!
 //! None of it decides anything about safety: sandboxing, review status, checksums and
 //! Family mode's ages stay with the sources the app comes from. Age ratings here are
@@ -30,10 +30,16 @@
 //! sending nothing about the person; kept on the device ([`kept`]), and each part asked
 //! again only once its own interval has passed ([`Section::every`]) or what it was
 //! asked for has changed (another version on offer, another language).
+//!
+//! Two places are left out on purpose, because Crumpet means to offer optional
+//! affiliate links to stores: CheapShark's terms forbid using its API at all where the
+//! app has its own affiliate links at any store it follows, and PCGamingWiki's content
+//! is CC BY-NC-SA, for no commercial use (its tables also answer only a signed-in
+//! account now). What PCGamingWiki would have said of a controller, cloud saves and
+//! wide screens comes, where it comes at all, from the stores themselves.
 
 pub mod antifeatures;
 pub mod eol;
-pub mod pcgw;
 pub mod prices;
 pub mod protondb;
 pub mod repology;
@@ -105,7 +111,7 @@ impl Matched {
 /// Where a borrowed fact came from, and under what terms it may be shown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Credit {
-    /// The place's name, as it calls itself: "Wikidata", "PCGamingWiki".
+    /// The place's name, as it calls itself: "Wikidata", "OpenSSF Scorecard".
     pub source: String,
     /// The page the fact is on, for the person to read more and check it.
     pub link: String,
@@ -145,9 +151,6 @@ pub const CC_BY_SA_4: Licence =
     Licence { name: "CC BY-SA 4.0", link: "https://creativecommons.org/licenses/by-sa/4.0/" }; // (not shown)
 /// The GitHub Advisory Database and most of what OSV.dev gathers.
 pub const CC_BY_4: Licence = Licence { name: "CC BY 4.0", link: "https://creativecommons.org/licenses/by/4.0/" }; // (not shown)
-/// PCGamingWiki: credited, shared alike, and for no commercial purpose.
-pub const CC_BY_NC_SA_3: Licence =
-    Licence { name: "CC BY-NC-SA 3.0", link: "https://creativecommons.org/licenses/by-nc-sa/3.0/" }; // (not shown)
 /// ProtonDB's reports.
 pub const ODBL: Licence = Licence { name: "ODbL 1.0", link: "https://opendatacommons.org/licenses/odbl/1-0/" }; // (not shown)
 /// OpenSSF Scorecard's results: the agreement's text goes with the data, which a
@@ -318,7 +321,8 @@ pub struct Ask {
     pub country: String,
     /// The person's own SteamGridDB key: without one SteamGridDB is not asked.
     pub steamgriddb_key: Option<String>,
-    /// The person's own IsThereAnyDeal key: without one, CheapShark's prices only.
+    /// The person's own IsThereAnyDeal key: without one, no prices are asked for (the
+    /// record of what favourites cost is the device's own).
     pub itad_key: Option<String>,
     /// The file the person's choices among candidates are kept in, in Crumpet's
     /// settings folder (it is theirs, not a cache to be cleared).
@@ -345,8 +349,6 @@ pub struct Meta {
     pub support: Option<eol::Support>,
     /// The newest version any repository packages.
     pub newest: Option<repology::Newest>,
-    /// PCGamingWiki's facts about a game on a PC.
-    pub game: Option<pcgw::GameFacts>,
     /// ProtonDB's summary of how a game runs on Linux.
     pub proton: Option<protondb::Proton>,
     /// Pictures from SteamGridDB, for a game whose store has none.
@@ -382,7 +384,6 @@ pub enum Section {
     AntiFeatures,
     Support,
     Newest,
-    Game,
     Proton,
     Art,
     Prices,
@@ -392,7 +393,7 @@ const HOUR: u64 = 60 * 60;
 const DAY: u64 = 24 * HOUR;
 
 impl Section {
-    pub const ALL: [Section; 11] = [
+    pub const ALL: [Section; 10] = [
         Section::Identity,
         Section::About,
         Section::Security,
@@ -400,7 +401,6 @@ impl Section {
         Section::AntiFeatures,
         Section::Support,
         Section::Newest,
-        Section::Game,
         Section::Proton,
         Section::Art,
         Section::Prices,
@@ -415,7 +415,6 @@ impl Section {
             Section::AntiFeatures => "anti-features",
             Section::Support => "support",
             Section::Newest => "newest",
-            Section::Game => "game",
             Section::Proton => "proton",
             Section::Art => "art",
             Section::Prices => "prices",
@@ -427,7 +426,7 @@ impl Section {
     /// what Wikipedia says of it seldom do; Scorecard scans once a week.
     pub fn every(self) -> u64 {
         match self {
-            Section::Identity | Section::About | Section::Game => 7 * DAY,
+            Section::Identity | Section::About => 7 * DAY,
             Section::Scorecard | Section::Support => 3 * DAY,
             Section::Security | Section::AntiFeatures | Section::Newest | Section::Proton => DAY,
             Section::Art => 30 * DAY,
@@ -583,7 +582,6 @@ pub struct Ids {
     pub gog: Option<(String, Matched)>,
     pub repository: Option<(String, Matched)>,
     pub fdroid: Option<(String, Matched)>,
-    pub pcgamingwiki: Option<(String, Matched)>,
     pub repology: Option<(String, Matched)>,
     pub steamgriddb: Option<(String, Matched)>,
     pub itad: Option<(String, Matched)>,
@@ -600,7 +598,6 @@ impl Ids {
             repository: own(&known.repository, Matched::Repository)
                 .or_else(|| theirs(ids.and_then(|ids| ids.repository.as_ref()))),
             fdroid: own(&known.fdroid, Matched::Itself),
-            pcgamingwiki: theirs(ids.and_then(|ids| ids.pcgamingwiki.as_ref())),
             repology: theirs(ids.and_then(|ids| ids.repology.as_ref())),
             steamgriddb: theirs(ids.and_then(|ids| ids.steamgriddb.as_ref())),
             itad: theirs(ids.and_then(|ids| ids.itad.as_ref())),
@@ -638,7 +635,6 @@ fn inputs_of(
         Section::Newest => {
             id(&ids.repology).or_else(|| repology::guessable(known).map(|(repo, name)| format!("{repo}/{name}")))
         }
-        Section::Game => id(&ids.pcgamingwiki).or_else(|| id(&ids.steam)).or_else(|| id(&ids.gog)),
         Section::Proton => id(&ids.steam),
         Section::Art => {
             let key = ask.steamgriddb_key.as_deref().filter(|key| !key.trim().is_empty())?;
@@ -647,9 +643,10 @@ fn inputs_of(
             (!known.has_art).then(|| format!("{game}|{}", key.len()))
         }
         Section::Prices => {
+            // Only with the person's own IsThereAnyDeal key.
+            let key = ask.itad_key.as_deref().filter(|key| !key.trim().is_empty())?;
             let game = id(&ids.steam)?;
-            let keyed = ask.itad_key.as_deref().is_some_and(|key| !key.trim().is_empty());
-            Some(format!("{game}|{}|{keyed}", ask.country))
+            Some(format!("{game}|{}|{}", ask.country, key.len()))
         }
     }
 }
@@ -664,7 +661,6 @@ fn clear(meta: &mut Meta, section: Section) {
         Section::AntiFeatures => meta.anti_features = None,
         Section::Support => meta.support = None,
         Section::Newest => meta.newest = None,
-        Section::Game => meta.game = None,
         Section::Proton => meta.proton = None,
         Section::Art => meta.art = None,
         Section::Prices => meta.prices = None,
@@ -679,7 +675,6 @@ enum Found {
     AntiFeatures(Option<antifeatures::AntiFeatures>),
     Support(Option<eol::Support>),
     Newest(Option<repology::Newest>),
-    Game(Option<pcgw::GameFacts>),
     Proton(Option<protondb::Proton>),
     Art(Option<Box<steamgriddb::Art>>),
     Prices(Option<prices::Prices>),
@@ -694,7 +689,6 @@ impl Found {
             Found::AntiFeatures(found) => meta.anti_features = found,
             Found::Support(found) => meta.support = found,
             Found::Newest(found) => meta.newest = found,
-            Found::Game(found) => meta.game = found,
             Found::Proton(found) => meta.proton = found,
             Found::Art(found) => meta.art = found.map(|art| *art),
             Found::Prices(found) => meta.prices = found,
@@ -722,7 +716,6 @@ fn fetch(
         Section::AntiFeatures => Found::AntiFeatures(antifeatures::fetch(http, ids)?),
         Section::Support => Found::Support(eol::support(http, known, ids)?),
         Section::Newest => Found::Newest(repology::newest(http, known, ids)?),
-        Section::Game => Found::Game(pcgw::facts(http, ids)?),
         Section::Proton => Found::Proton(protondb::summary(http, ids)?),
         Section::Art => {
             Found::Art(steamgriddb::art(http, ids, ask.steamgriddb_key.as_deref().unwrap_or(""))?.map(Box::new))

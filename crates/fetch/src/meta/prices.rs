@@ -12,15 +12,15 @@
 //!   It is off until one is given. [Its terms also forbid an app that "could be
 //!   considered a competition" to it: not to be offered to people until the maintainer
 //!   has asked IsThereAnyDeal whether a store's price panel is one.]
-//! * CheapShark, with no key, where the person gave none: `GET https://www.cheapshark.com/api/1.0/games?steamAppID={steam}`,
-//!   then `games?id={its id}`: deals and the cheapest ever, in US dollars only. Its
-//!   rule is that a deal is opened through its own link (`/redirect?dealID=…`). Only
-//!   the stores in [`OFFICIAL`] are kept.
 //! * A record of its own ([`note`], [`seen`]): what each of the person's favourites
 //!   cost each time its store was asked (as the price watch does), kept on the device.
 //!
-//! [CheapShark run on 2026-12-13 for Hades. IsThereAnyDeal written from its published
-//! API description (v2.11.0) and its answer without a key checked; not run with a key.]
+//! CheapShark, which needs no key, is not used: its terms forbid its API to an app
+//! with affiliate links of its own at any store it follows, which Crumpet means to
+//! have (see the module above).
+//!
+//! [IsThereAnyDeal written from its published API description (v2.11.0) and its
+//! answer without a key checked; not run with a key.]
 
 use super::{Credit, Ids, Licence, Matched};
 use crate::error::{Error, Result};
@@ -31,16 +31,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const ITAD: &str = "https://api.isthereanydeal.com";
-pub const CHEAPSHARK: &str = "https://www.cheapshark.com/api/1.0";
 const ITAD_TERMS: Licence = Licence { name: "IsThereAnyDeal's API terms", link: "https://docs.isthereanydeal.com/" };
-const CHEAPSHARK_TERMS: Licence = Licence { name: "CheapShark's API terms", link: "https://apidocs.cheapshark.com/" };
-
-/// CheapShark's stores that are the publisher's own or sell its keys with its leave,
-/// by CheapShark's id: Steam, GamersGate, Green Man Gaming, GOG, Humble Store, Ubisoft,
-/// Fanatical, WinGameStore, GameBillet, Epic Games Store, Gamesplanet, IndieGala,
-/// Blizzard, AllYouPlay, DreamGame. A store it adds later is left out until it is
-/// looked at.
-pub const OFFICIAL: [&str; 15] = ["1", "2", "3", "7", "11", "13", "15", "21", "23", "25", "27", "30", "31", "32", "35"];
 
 /// An amount of money, in hundredths, and its currency (`USD`), or its symbol where
 /// only a store's own words gave it (`$`).
@@ -54,8 +45,7 @@ pub struct Money {
 pub struct Prices {
     /// Each store's price now, cheapest first.
     pub deals: Vec<Deal>,
-    /// The lowest it has ever been, where known; and in the last year and three months
-    /// (IsThereAnyDeal only).
+    /// The lowest it has ever been, where known; and in the last year and three months.
     pub lowest_ever: Option<Low>,
     pub lowest_year: Option<Money>,
     pub lowest_three_months: Option<Money>,
@@ -85,7 +75,7 @@ pub struct Low {
     pub date: String,
 }
 
-/// The game's prices, from IsThereAnyDeal with the person's key, else CheapShark.
+/// The game's prices, from IsThereAnyDeal with the person's key; none without one.
 pub fn prices(http: &dyn Http, ids: &Ids, ask: &super::Ask) -> Result<Option<Prices>> {
     let Some((steam, matched)) = &ids.steam else { return Ok(None) };
     if !steam.chars().all(|c| c.is_ascii_digit()) {
@@ -93,7 +83,7 @@ pub fn prices(http: &dyn Http, ids: &Ids, ask: &super::Ask) -> Result<Option<Pri
     }
     match ask.itad_key.as_deref().map(str::trim).filter(|key| !key.is_empty() && !key.contains(char::is_whitespace)) {
         Some(key) => itad(http, steam, *matched, key, &ask.country),
-        None => cheapshark(http, steam, *matched),
+        None => Ok(None),
     }
 }
 
@@ -160,89 +150,6 @@ pub fn read_itad(answer: &Value, slug: &str, matched: Matched) -> Option<Prices>
         lowest_year: low("y1"),
         lowest_three_months: low("m3"),
         credit: Credit::new("IsThereAnyDeal", page, ITAD_TERMS, matched),
-    })
-}
-
-fn cheapshark(http: &dyn Http, steam: &str, matched: Matched) -> Result<Option<Prices>> {
-    let found: Value = serde_json::from_str(&super::get(http, &format!("{CHEAPSHARK}/games?steamAppID={steam}"))?)?;
-    let Some(game) = found
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|game| game.get("steamAppID").and_then(Value::as_str) == Some(steam))
-        .and_then(|game| game.get("gameID")?.as_str())
-    else {
-        return Ok(None);
-    };
-    if !game.chars().all(|c| c.is_ascii_digit()) {
-        return Ok(None);
-    }
-    let answer: Value = serde_json::from_str(&super::get(http, &format!("{CHEAPSHARK}/games?id={game}"))?)?;
-    let stores: Value =
-        serde_json::from_str(&super::get(http, &format!("{CHEAPSHARK}/stores"))?).unwrap_or(Value::Null);
-    Ok(read_cheapshark(&answer, &stores, game, matched))
-}
-
-/// Dollars written as CheapShark writes them ("24.99") in hundredths.
-fn dollars(text: &str) -> Option<Money> {
-    let (whole, part) = text.trim().split_once('.').unwrap_or((text.trim(), "0"));
-    let part = format!("{part:0<2}");
-    let hundredths = whole.parse::<u64>().ok()? * 100 + part.get(..2)?.parse::<u64>().ok()?;
-    Some(Money { hundredths, currency: "USD".to_string() })
-}
-
-/// CheapShark's answer for one game, with the names of its stores.
-pub fn read_cheapshark(answer: &Value, stores: &Value, game: &str, matched: Matched) -> Option<Prices> {
-    let names: BTreeMap<&str, &str> = stores
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|store| Some((store.get("storeID")?.as_str()?, store.get("storeName")?.as_str()?)))
-        .collect();
-    let mut deals: Vec<Deal> = answer
-        .get("deals")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|deal| {
-            let store = deal.get("storeID")?.as_str()?;
-            if !OFFICIAL.contains(&store) {
-                return None;
-            }
-            let price = dollars(deal.get("price")?.as_str()?)?;
-            let regular = dollars(deal.get("retailPrice")?.as_str()?)?;
-            let cut = if regular.hundredths > price.hundredths && regular.hundredths > 0 {
-                ((regular.hundredths - price.hundredths) * 100 / regular.hundredths).min(100) as u8
-            } else {
-                0
-            };
-            let id = deal.get("dealID")?.as_str()?;
-            Some(Deal {
-                store: names.get(store).map_or_else(|| format!("Store {store}"), |name| name.to_string()), // (not shown)
-                price,
-                regular,
-                cut,
-                store_low: None,
-                // CheapShark's ids come already escaped (`%2F…%3D`).
-                link: format!("https://www.cheapshark.com/redirect?dealID={id}"),
-            })
-        })
-        .collect();
-    deals.sort_by_key(|deal| deal.price.hundredths);
-    let lowest_ever = answer.get("cheapestPriceEver").and_then(|low| {
-        let price = dollars(low.get("price")?.as_str()?)?;
-        let date = low.get("date").and_then(Value::as_u64).map(day_of).unwrap_or_default();
-        Some(Low { price, store: String::new(), date })
-    });
-    if deals.is_empty() && lowest_ever.is_none() {
-        return None;
-    }
-    Some(Prices {
-        deals,
-        lowest_ever,
-        lowest_year: None,
-        lowest_three_months: None,
-        credit: Credit::new("CheapShark", format!("https://www.cheapshark.com/game/{game}"), CHEAPSHARK_TERMS, matched),
     })
 }
 
