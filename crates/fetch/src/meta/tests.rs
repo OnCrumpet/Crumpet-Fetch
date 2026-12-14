@@ -1,8 +1,8 @@
 //! The fixtures in `tests/fixtures/meta` are the real services' answers of
 //! 2026-12-13, cut down to what is read (Wikidata's, Wikipedia's, OSV.dev's, GitHub's,
-//! Scorecard's, F-Droid's, endoflife.date's, Repology's, PCGamingWiki's, ProtonDB's,
-//! CheapShark's). SteamGridDB's and IsThereAnyDeal's are written from their published
-//! API descriptions: no key was at hand to ask them.
+//! Scorecard's, F-Droid's, endoflife.date's, Repology's, ProtonDB's). SteamGridDB's and
+//! IsThereAnyDeal's are written from their published API descriptions: no key was at
+//! hand to ask them.
 
 use super::*;
 use crate::error::{Error, Result};
@@ -106,7 +106,6 @@ fn a_game_is_found_by_its_steam_id_and_read_through() {
     assert_eq!(identity.released, "2020-09-17");
     assert_eq!(identity.series, ["Hades"]);
     assert_eq!(identity.how_long_to_beat, "https://howlongtobeat.com/game/62941");
-    assert_eq!(identity.ids.pcgamingwiki.as_deref(), Some("Hades"));
     assert_eq!(identity.ids.itad.as_deref(), Some("hades"));
     assert!(identity.game);
     let pegi = identity.ratings.iter().find(|rating| rating.board == "PEGI").unwrap();
@@ -295,11 +294,9 @@ fn gathering_asks_each_part_when_due_and_keeps_what_it_had_when_a_place_fails() 
     let dir = temp("gather");
     let mut pages: Vec<(&str, &str)> = HADES_PAGES.to_vec();
     pages.push(("protondb.com/api/v1/reports/summaries/1145360.json", fixture!("protondb_hades.json")));
-    pages.push(("cheapshark.com/api/1.0/games?steamAppID=1145360", fixture!("cheapshark_lookup_hades.json")));
-    pages.push(("cheapshark.com/api/1.0/games?id=196149", fixture!("cheapshark_hades.json")));
-    pages.push(("cheapshark.com/api/1.0/stores", fixture!("cheapshark_stores.json")));
-    let hades_page = r#"{"parse":{"title":"Hades","wikitext":"|steam appid = 1145360\n|controller support = true\n|full controller = true"}}"#;
-    pages.push(("action=parse&page=Hades", hades_page));
+    let found = r#"{"found":true,"game":{"id":"018d937f-33f0-7200-80fc-87f769196c84","slug":"hades","title":"Hades"}}"#;
+    pages.push(("api.isthereanydeal.com/games/lookup/v1?key=the-key&appid=1145360", found));
+    pages.push(("api.isthereanydeal.com/games/prices/v3?key=the-key&country=US", ITAD_PRICES));
     let web = Web::with(&pages);
     let ask = Ask {
         language: "en".into(),
@@ -315,15 +312,11 @@ fn gathering_asks_each_part_when_due_and_keeps_what_it_had_when_a_place_fails() 
     assert!(meta.about.is_some());
     let proton = meta.proton.as_ref().unwrap();
     assert_eq!((proton.tier.as_str(), proton.reports, proton.credit.licence.as_str()), ("platinum", 765, "ODbL 1.0"));
-    let game = meta.game.as_ref().unwrap();
-    assert_eq!((game.controller.as_str(), game.credit.matched), ("full", Matched::Wikidata));
-    let prices = meta.prices.as_ref().unwrap();
-    assert_eq!(prices.deals[0].store, "Steam");
-    assert_eq!(prices.lowest_ever.as_ref().unwrap().date, "2025-09-17");
     // What it has nothing to ask by is not asked: no code, no F-Droid id, no key.
-    assert!(meta.security.is_none() && meta.scorecard.is_none());
-    assert!(meta.anti_features.is_none() && meta.art.is_none());
-    assert!(*told.lock().unwrap() >= 5, "each part is told as it comes");
+    assert!(meta.security.is_none() && meta.scorecard.is_none() && meta.anti_features.is_none());
+    assert!(meta.art.is_none() && meta.prices.is_none());
+    assert_eq!(web.asked("isthereanydeal"), 0, "prices only with the person's own key");
+    assert!(*told.lock().unwrap() >= 3, "each part is told as it comes");
     assert_eq!(kept(&dir, &hades()), Some(meta.clone()));
 
     // An hour on, nothing is due: nothing is asked.
@@ -346,7 +339,14 @@ fn gathering_asks_each_part_when_due_and_keeps_what_it_had_when_a_place_fails() 
     let web = Web::with(&pages);
     gather_at(&web, &dir, &hades(), &german, now + 2 * DAY + 120, &|_| {});
     assert_eq!(web.asked("wikipedia.org"), 1);
-    assert_eq!(web.asked("cheapshark"), 0);
+    assert_eq!(web.asked("protondb"), 0);
+
+    // The person gives an IsThereAnyDeal key: prices are asked at once.
+    let keyed = Ask { itad_key: Some("the-key".into()), ..german };
+    let web = Web::with(&pages);
+    let priced = gather_at(&web, &dir, &hades(), &keyed, now + 2 * DAY + 180, &|_| {});
+    let prices = priced.prices.unwrap();
+    assert_eq!((prices.deals[0].store.as_str(), prices.credit.matched), ("Steam", Matched::SteamId));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -481,36 +481,6 @@ fn repology_says_the_newest_and_whether_the_apps_own_package_is_behind() {
 }
 
 #[test]
-fn pcgamingwiki_facts_are_read_from_the_pages_templates() {
-    let answer: serde_json::Value = serde_json::from_str(fixture!("pcgamingwiki_cyberpunk.json")).unwrap();
-    let text = answer.pointer("/parse/wikitext").unwrap().as_str().unwrap();
-    let facts = pcgw::read(text, "Cyberpunk 2077", Matched::SteamId);
-    assert_eq!(facts.controller, "full");
-    assert_eq!(facts.ultrawide, "limited");
-    assert_eq!(facts.cloud_saves, ["Steam Cloud", "GOG Galaxy", "Epic Games Store", "Xbox"]);
-    assert!(facts.drm.contains(&("Steam".to_string(), "DRM-free".to_string())));
-    assert!(!facts.drm.iter().any(|(store, _)| store == "retail"));
-    assert!(!facts.linux);
-    assert_eq!(facts.credit.link, "https://www.pcgamingwiki.com/wiki/Cyberpunk_2077");
-    assert_eq!(facts.credit.licence, "CC BY-NC-SA 3.0");
-
-    // Found by its Steam id where Wikidata names no page; a page about another game
-    // (another Steam id) is not taken.
-    let web = Web::with(&[
-        ("action=idlookup&field=steamappid&value=1091500", r#"{"idlookup":[{"title":{"Page":"Cyberpunk 2077"}}]}"#),
-        ("action=parse&page=Cyberpunk_2077", fixture!("pcgamingwiki_cyberpunk.json")),
-    ]);
-    let ids = Ids { steam: Some(("1091500".into(), Matched::SteamId)), ..Ids::default() };
-    assert_eq!(pcgw::facts(&web, &ids).unwrap().unwrap().credit.matched, Matched::SteamId);
-    let ids = Ids {
-        steam: Some(("1".into(), Matched::SteamId)),
-        pcgamingwiki: Some(("Cyberpunk_2077".into(), Matched::Wikidata)),
-        ..Ids::default()
-    };
-    assert_eq!(pcgw::facts(&web, &ids).unwrap(), None);
-}
-
-#[test]
 fn steamgriddb_is_asked_only_with_the_persons_key_and_credits_the_uploader() {
     let grids = r#"{"success":true,"page":0,"total":2,"limit":50,"data":[{"id":101,"score":5,"style":"alternate","url":"https://cdn2.steamgriddb.com/grid/a.png","thumb":"https://cdn2.steamgriddb.com/thumb/a.jpg","tags":[],"author":{"name":"Somebody","steam64":"76561198000000000","avatar":"https://example.org/a.png"}}]}"#;
     let web = Web::with(&[("/grids/game/4997889", grids), ("/heroes/game/4997889", r#"{"success":true,"data":[]}"#)]);
@@ -527,47 +497,29 @@ fn steamgriddb_is_asked_only_with_the_persons_key_and_credits_the_uploader() {
     assert!(asked.iter().all(|url| url.ends_with(" Bearer the-key") && url.contains("nsfw=false")));
 }
 
-#[test]
-fn cheapshark_keeps_official_stores_and_its_own_links() {
-    let answer = serde_json::json!({
-        "info": {"title": "Hades"},
-        "cheapestPriceEver": {"price": "6.24", "date": 1758129350},
-        "deals": [
-            {"storeID": "1", "dealID": "a%2Fb%3D", "price": "24.99", "retailPrice": "24.99", "savings": "0"},
-            {"storeID": "99", "dealID": "c", "price": "1.00", "retailPrice": "24.99", "savings": "96"},
-            {"storeID": "7", "dealID": "d", "price": "12.49", "retailPrice": "24.99", "savings": "50"}
-        ]
-    });
-    let stores = serde_json::from_str(fixture!("cheapshark_stores.json")).unwrap();
-    let prices = prices::read_cheapshark(&answer, &stores, "196149", Matched::SteamId).unwrap();
-    let stores: Vec<&str> = prices.deals.iter().map(|deal| deal.store.as_str()).collect();
-    assert_eq!(stores, ["GOG", "Steam"], "a store not known to be official is left out; cheapest first");
-    assert_eq!(prices.deals[0].cut, 50);
-    assert_eq!(prices.deals[1].link, "https://www.cheapshark.com/redirect?dealID=a%2Fb%3D");
-    assert_eq!(prices.deals[0].price, prices::Money { hundredths: 1249, currency: "USD".into() });
-    assert_eq!(prices.lowest_ever.unwrap().price.hundredths, 624);
-}
+/// An answer as IsThereAnyDeal's API description has it.
+const ITAD_PRICES: &str = r#"[{
+    "id": "018d937f-33f0-7200-80fc-87f769196c84",
+    "historyLow": {
+        "all": {"amount": 6.24, "amountInt": 624, "currency": "EUR"},
+        "y1": {"amount": 9.99, "amountInt": 999, "currency": "EUR"},
+        "m3": null
+    },
+    "deals": [{
+        "shop": {"id": 61, "name": "Steam"},
+        "price": {"amount": 24.5, "amountInt": 2450, "currency": "EUR"},
+        "regular": {"amount": 24.5, "amountInt": 2450, "currency": "EUR"},
+        "cut": 0, "voucher": null,
+        "storeLow": {"amount": 6.24, "amountInt": 624, "currency": "EUR"},
+        "flag": null, "drm": [], "platforms": [],
+        "timestamp": "2026-01-01T00:00:00+01:00", "expiry": null,
+        "url": "https://itad.link/abc/"
+    }]
+}]"#;
 
 #[test]
 fn isthereanydeal_answers_are_read_as_its_api_describes_them() {
-    let answer = serde_json::json!([{
-        "id": "018d937f-33f0-7200-80fc-87f769196c84",
-        "historyLow": {
-            "all": {"amount": 6.24, "amountInt": 624, "currency": "EUR"},
-            "y1": {"amount": 9.99, "amountInt": 999, "currency": "EUR"},
-            "m3": null
-        },
-        "deals": [{
-            "shop": {"id": 61, "name": "Steam"},
-            "price": {"amount": 24.5, "amountInt": 2450, "currency": "EUR"},
-            "regular": {"amount": 24.5, "amountInt": 2450, "currency": "EUR"},
-            "cut": 0, "voucher": null,
-            "storeLow": {"amount": 6.24, "amountInt": 624, "currency": "EUR"},
-            "flag": null, "drm": [], "platforms": [],
-            "timestamp": "2026-01-01T00:00:00+01:00", "expiry": null,
-            "url": "https://itad.link/abc/"
-        }]
-    }]);
+    let answer: serde_json::Value = serde_json::from_str(ITAD_PRICES).unwrap();
     let prices = prices::read_itad(&answer, "hades", Matched::SteamId).unwrap();
     assert_eq!(prices.deals[0].link, "https://itad.link/abc/", "its link as it came");
     assert_eq!(prices.deals[0].store_low.as_ref().unwrap().hundredths, 624);

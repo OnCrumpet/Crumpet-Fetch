@@ -52,7 +52,7 @@ COMMANDS:
                            Put a folder of recipes together as the one list Crumpet Store fetches
     meta <id> [--json]     What other places know of an app (Wikidata, Wikipedia, OSV.dev,
                            OpenSSF Scorecard, F-Droid, endoflife.date, Repology,
-                           PCGamingWiki, ProtonDB, SteamGridDB, prices), with sources
+                           ProtonDB, SteamGridDB, IsThereAnyDeal), with sources
     meta <id> choose <Q…|none|forget>
                            Say which of the offered candidates an app is
     scan [folder]...       Find AppImages already on this computer and where each

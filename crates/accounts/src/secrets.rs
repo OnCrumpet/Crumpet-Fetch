@@ -69,7 +69,7 @@ pub const STEAM_KEY: &str = "steam-web-api-key"; // (not shown)
 /// `crumpet_fetch::meta::steamgriddb` asks with. Without one it is not asked.
 pub const STEAMGRIDDB_KEY: &str = "steamgriddb-api-key"; // (not shown)
 /// The person's own IsThereAnyDeal key, which only reads prices: what
-/// `crumpet_fetch::meta::prices` asks with. Without one, CheapShark is asked instead.
+/// `crumpet_fetch::meta::prices` asks with. Without one, no prices are asked for.
 pub const ITAD_KEY: &str = "isthereanydeal-api-key"; // (not shown)
 const STORES: [(&str, &str); 4] = [
     (GOG, "GOG sign-in"),                     // (not shown)

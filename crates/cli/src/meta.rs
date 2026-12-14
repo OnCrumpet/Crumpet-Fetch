@@ -155,17 +155,6 @@ fn print(known: &Known, found: &Meta) {
             credit(&newest.credit)
         );
     }
-    if let Some(game) = &found.game {
-        println!(
-            "\nPCGamingWiki: controller {}, ultrawide {}, cloud saves {:?}, Linux version {}\n  DRM {:?}\n  from {}",
-            game.controller,
-            game.ultrawide,
-            game.cloud_saves,
-            game.linux,
-            game.drm,
-            credit(&game.credit)
-        );
-    }
     if let Some(proton) = &found.proton {
         println!(
             "\nProtonDB: {} ({} reports; trending {})\n  from {}",
