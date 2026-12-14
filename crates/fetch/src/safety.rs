@@ -61,12 +61,6 @@ fn fact(mark: Mark, text: &str) -> Fact {
     Fact { mark, about: About::Other, text: text.to_string(), permissions: Vec::new() }
 }
 
-/// Five things about a source, always in this order: who reviews what it carries,
-/// who builds it, how the download is checked, what an app from it can reach, and
-/// who updates it. Each is a whole sentence that reads by itself.
-///
-/// `system` is the name of the system this is ("Arch Linux"), whose own packagers
-/// are the ones spoken of for its repositories.
 /// How much a source does to keep the person safe, as what is said of it here has it:
 /// most for one that reviews what it lists and keeps apps in a sandbox (Flathub, the
 /// phone and Mac stores); then one that reviews it and that the system's own updates
@@ -91,6 +85,133 @@ pub fn merit(kind: SourceKind) -> i32 {
     kept + if with_system { 50 } else { 0 }
 }
 
+/// One of an app's sources, as far as which is best here goes (see [`best_here`]).
+#[derive(Clone, Debug, Default)]
+pub struct Candidate {
+    pub kind: Option<SourceKind>,
+    /// The app is installed from it.
+    pub installed: bool,
+    /// The person owns the app there (bought it).
+    pub owned: bool,
+    /// Nothing from it installs on this device: never the best.
+    pub unusable: bool,
+    /// A Windows version, run here through Proton, where another is made for here.
+    pub through_proton: bool,
+    /// A search put it first, for a reason of its own (it installs the app for the
+    /// person, it is Crumpet Store's pick).
+    pub picked: bool,
+    /// What it costs, as the source says it ("$17.99", "Free"); empty where it says
+    /// nothing.
+    pub price: String,
+}
+
+/// Why a source is the best here, for the Store to say in its own words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BestBecause {
+    Installed,
+    Owned,
+    /// The cheapest of them, where the person asked for that.
+    LowestPrice,
+    /// It does most to keep the person safe, or a search put it first.
+    Merit,
+}
+
+/// A price as a number of cents (of whatever money it is in): "Free" is nothing,
+/// "$17.99", "17,99 €" and "1.299,00 zł" are 1799, 1799 and 129900. `None` for what
+/// is not a price. [Read from Steam and GOG prices in dollars, euros and złoty.]
+pub fn price_cents(price: &str) -> Option<u64> {
+    let price = price.trim();
+    if price.eq_ignore_ascii_case("free") || price == "0" {
+        return Some(0);
+    }
+    let said: String = price.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == ',').collect();
+    let said = said.trim_matches(['.', ',']);
+    if !said.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    // The last mark with one or two digits after it is the one before cents; any
+    // other only groups thousands.
+    let cents_at = said.rfind(['.', ',']).filter(|at| (1..=2).contains(&(said.len() - at - 1)));
+    let (whole, cents) = match cents_at {
+        Some(at) => (&said[..at], &said[at + 1..]),
+        None => (said, ""),
+    };
+    let whole: u64 = whole.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0);
+    let cents: u64 = format!("{cents:0<2}").parse().ok()?;
+    whole.checked_mul(100)?.checked_add(cents)
+}
+
+/// What one of them costs, for comparing: what a shop says, and nothing for what
+/// is given away (a free software source says no price at all). `None` where a
+/// shop does not say.
+fn cost(candidate: &Candidate) -> Option<u64> {
+    let shop = matches!(
+        candidate.kind,
+        Some(
+            SourceKind::Steam
+                | SourceKind::Gog
+                | SourceKind::MicrosoftStore
+                | SourceKind::MacAppStore
+                | SourceKind::GooglePlay
+        )
+    );
+    match price_cents(&candidate.price) {
+        Some(cents) => Some(cents),
+        None if !shop && candidate.price.trim().is_empty() => Some(0),
+        None => None,
+    }
+}
+
+/// Which of an app's sources is best for this device, and why: the one it is
+/// installed from; then the one the person owns it at (already paid for, so the
+/// cheapest too); then the one that does most to keep them safe ([`merit`]), a
+/// little more for one that updates it by itself or that a search put first; never
+/// a Windows version through Proton where another is made for here. Between those
+/// alike, the cheaper; then the first.
+///
+/// With `lowest_price` (the person's setting), the cheapest of those that work
+/// here, after the one installed and the one owned; still never a Windows version
+/// through Proton before one made for here, however cheap. Said to be for its price
+/// only where another costs more.
+pub fn best_here(candidates: &[Candidate], lowest_price: bool) -> Option<(usize, BestBecause)> {
+    let score = |c: &Candidate| {
+        let Some(kind) = c.kind else { return i32::MIN };
+        let updates = of_source(kind, "").iter().any(|fact| fact.about == About::Updates && fact.mark == Mark::Good);
+        merit(kind) + if updates { 10 } else { 0 } + if c.picked { 20 } else { 0 }
+    };
+    // (Higher is better throughout; a price unknown is dearer than any.)
+    let cheapness = |c: &Candidate| std::cmp::Reverse(cost(c).unwrap_or(u64::MAX));
+    let usable: Vec<(usize, &Candidate)> =
+        candidates.iter().enumerate().filter(|(_, c)| !c.unusable && c.kind.is_some()).collect();
+    let best = usable.iter().max_by_key(|(at, c)| {
+        let key = match lowest_price {
+            false => (c.installed, c.owned, !c.through_proton, score(c), cheapness(c), 0),
+            true => (c.installed, c.owned, !c.through_proton, 0, cheapness(c), score(c)),
+        };
+        (key, std::cmp::Reverse(*at))
+    })?;
+    let (at, chosen) = *best;
+    let because = if chosen.installed {
+        BestBecause::Installed
+    } else if chosen.owned {
+        BestBecause::Owned
+    } else if lowest_price
+        && cost(chosen).is_some()
+        && usable.iter().any(|(_, other)| cost(other).is_none_or(|other| Some(other) > cost(chosen)))
+    {
+        BestBecause::LowestPrice
+    } else {
+        BestBecause::Merit
+    };
+    Some((at, because))
+}
+
+/// Five things about a source, always in this order: who reviews what it carries,
+/// who builds it, how the download is checked, what an app from it can reach, and
+/// who updates it. Each is a whole sentence that reads by itself.
+///
+/// `system` is the name of the system this is ("Arch Linux"), whose own packagers
+/// are the ones spoken of for its repositories.
 pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     use Mark::{Good, Note, Risk};
     use SourceKind as S;
@@ -347,6 +468,61 @@ pub fn before_first_install(kind: SourceKind) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prices_read_as_cents_in_any_money() {
+        assert_eq!(price_cents("$17.99"), Some(1799));
+        assert_eq!(price_cents("17,99 €"), Some(1799));
+        assert_eq!(price_cents("1.299,00 zł"), Some(129_900));
+        assert_eq!(price_cents("$1,299"), Some(129_900));
+        assert_eq!(price_cents("Free"), Some(0));
+        assert_eq!(price_cents("¥ 7,800"), Some(780_000));
+        assert_eq!(price_cents("soon"), None);
+    }
+
+    fn shop(kind: SourceKind, price: &str) -> Candidate {
+        Candidate { kind: Some(kind), price: price.to_string(), ..Candidate::default() }
+    }
+
+    /// Cyberpunk 2077 at $59.99 on Steam, which Valve has tested here, and $17.99 on
+    /// GOG: Steam is best, unless the person asked for the lowest price.
+    #[test]
+    fn the_lowest_price_wins_only_where_the_person_asked_for_it() {
+        let both = [shop(SourceKind::Steam, "$59.99"), shop(SourceKind::Gog, "$17.99")];
+        let steam_first = merit(SourceKind::Steam) >= merit(SourceKind::Gog);
+        let usual = best_here(&both, false).unwrap();
+        assert_eq!(usual, (if steam_first { 0 } else { 1 }, BestBecause::Merit));
+        assert_eq!(best_here(&both, true).unwrap(), (1, BestBecause::LowestPrice));
+        // Owned is already paid for: the cheapest of all, setting or not.
+        let mut owned = both.clone();
+        owned[0].owned = true;
+        assert_eq!(best_here(&owned, true).unwrap(), (0, BestBecause::Owned));
+        // And installed comes before all.
+        let mut installed = both.clone();
+        installed[0].installed = true;
+        assert_eq!(best_here(&installed, true).unwrap(), (0, BestBecause::Installed));
+    }
+
+    /// Between two alike, the cheaper; at the same price, the first; a Windows version
+    /// through Proton never before one made for here, however cheap.
+    #[test]
+    fn price_breaks_a_tie_and_never_beats_a_version_made_for_here() {
+        let tie = [shop(SourceKind::Gog, "$19.99"), shop(SourceKind::Gog, "$9.99")];
+        assert_eq!(best_here(&tie, false).unwrap(), (1, BestBecause::Merit));
+        let same = [shop(SourceKind::Gog, "$9.99"), shop(SourceKind::Gog, "$9.99")];
+        assert_eq!(best_here(&same, true).unwrap(), (0, BestBecause::Merit));
+        let mut proton = shop(SourceKind::Winget, "Free");
+        proton.through_proton = true;
+        let made_here = shop(SourceKind::Gog, "$9.99");
+        assert_eq!(best_here(&[proton.clone(), made_here.clone()], true).unwrap().0, 1);
+        // Nothing that does not install here is ever best.
+        let mut nothing = shop(SourceKind::Flathub, "");
+        nothing.unusable = true;
+        assert_eq!(best_here(&[nothing, made_here], false).unwrap().0, 1);
+        // A free software source asks nothing: cheaper than a shop.
+        let free = [shop(SourceKind::Steam, "$4.99"), shop(SourceKind::Flathub, "")];
+        assert_eq!(best_here(&free, true).unwrap(), (1, BestBecause::LowestPrice));
+    }
 
     const ALL: [SourceKind; 22] = [
         SourceKind::Torrent,

@@ -7,6 +7,11 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- `safety::best_here`: which of an app's sources is best here (`Candidate`), and why
+  (`BestBecause`): installed, owned, then `merit` with the cheaper between two
+  alike; or, asked for, the cheapest of those that work here (never a Windows
+  version through Proton before one made for here). `safety::price_cents` reads a
+  price in any money.
 - A GOG game's summary and description leave out GOG's words about itself (rewards
   for playing through GOG GALAXY, "is available on GOG.com!", offers for
   pre-ordering), and a summary too long for a line is cut at a word.
