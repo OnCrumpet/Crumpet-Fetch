@@ -227,6 +227,9 @@ struct Listed {
     id: Value,
     #[serde(default)]
     title: Option<String>,
+    /// Its name in addresses ("cyberpunk_2077").
+    #[serde(default)]
+    slug: Option<String>,
     #[serde(default)]
     developers: Option<Vec<String>>,
     #[serde(default)]
@@ -305,6 +308,16 @@ struct Product {
     /// `game`, `pack` or `dlc`, as GOG writes them.
     #[serde(default)]
     game_type: Option<String>,
+    #[serde(default)]
+    links: Option<Links>,
+}
+
+#[derive(Deserialize, Default)]
+struct Links {
+    /// Where it is bought: for a game GOG sells only in a pack, the pack's
+    /// checkout ("…/checkout/manual/cyberpunk_2077", for the game 1423049311).
+    #[serde(default)]
+    purchase_link: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -617,6 +630,29 @@ impl Gog {
         found.products.into_iter().find(|listed| listed.key().as_deref() == Some(key))
     }
 
+    /// The price of the pack a game is sold in (see `prices`): the catalogue's entry
+    /// for the address its own record says it is bought at.
+    fn pack_price(&self, key: &str) -> Option<(String, Option<crate::model::Discount>)> {
+        let product = self.lookup(key).ok()?;
+        let bought = product.links.as_ref()?.purchase_link.as_deref()?;
+        let slug = bought.trim_end_matches('/').rsplit('/').next().filter(|slug| slug_ok(slug))?;
+        if product.slug.as_deref() == Some(slug) {
+            return None;
+        }
+        let title = product.title.as_deref()?.trim();
+        let url = format!(
+            "{}/catalog?limit=20&query=like:{}&productType=in:game,pack&countryCode={}&locale=en-US&currencyCode={}",
+            self.catalog,
+            url_encode(title),
+            self.country,
+            crate::region::currency_of(&self.country)
+        );
+        let found: Found = serde_json::from_str(&self.http.get(&url).ok()?).ok()?;
+        let pack = found.products.into_iter().find(|listed| listed.slug.as_deref() == Some(slug))?;
+        let price = pack.price.as_ref()?;
+        Some((price.now.as_deref().and_then(price_text)?, listed_discount(price)))
+    }
+
     fn lookup(&self, key: &str) -> Result<Product> {
         if !crate::model::valid_key(SourceKind::Gog, key) {
             return Err(Error::NotFound(format!("\"{key}\" is not a GOG product number")));
@@ -845,6 +881,22 @@ impl Source for Gog {
                 let said = |name: &str| price.and_then(|price| price.get(name)).and_then(Value::as_str).unwrap_or("");
                 let (shown, cut) = price_and_cut(said("finalPrice"), said("basePrice"));
                 found.push((id, shown, cut));
+            }
+        }
+        // A game GOG sells only as a pack has no price of its own ("PRICES_NOT_FOUND"):
+        // Cyberpunk 2077's game is 1423049311, what is bought is the pack 2093619782.
+        // Its price is the pack's, found in the catalogue by the address it is bought
+        // at. A few at most: each is two more requests. [Run against api.gog.com and
+        // catalog.gog.com for Cyberpunk 2077 on 2026-12-14.]
+        let unpriced: Vec<&String> = keys
+            .iter()
+            .filter(|key| !found.iter().any(|(id, price, _)| id == **key && price.is_some()))
+            .copied()
+            .collect();
+        for key in unpriced.into_iter().take(3) {
+            if let Some((price, cut)) = self.pack_price(key) {
+                found.retain(|(id, ..)| id != key);
+                found.push((key.clone(), Some(price), cut));
             }
         }
         found
@@ -1357,6 +1409,40 @@ impl Gog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A game sold only in a pack takes the pack's price: Cyberpunk 2077's game
+    /// (1423049311) has none of its own, the pack it is bought as (cyberpunk_2077) has.
+    #[test]
+    fn a_game_sold_as_a_pack_has_the_packs_price() {
+        struct Pages;
+        impl crate::http::Http for Pages {
+            fn get(&self, url: &str) -> Result<String> {
+                if url.contains("/products/prices?ids=1423049311") {
+                    return Ok(r#"{"_embedded":{"items":[]},"reason":"PRICES_NOT_FOUND"}"#.to_string());
+                }
+                if url.contains("/products/1423049311?") {
+                    return Ok(r#"{"id":1423049311,"title":"Cyberpunk 2077","slug":"cyberpunk_2077_game","game_type":"game","links":{"purchase_link":"https://www.gog.com/en/checkout/manual/cyberpunk_2077"}}"#.to_string());
+                }
+                if url.contains("/catalog?") && url.contains("query=like:Cyberpunk%202077") {
+                    return Ok(r#"{"products":[{"id":"1274966284","title":"Cyberpunk 2077: Ultimate Edition","slug":"cyberpunk_2077_ultimate_edition","price":{"final":"$31.99","base":"$79.99","discount":"-60%"}},{"id":"2093619782","title":"Cyberpunk 2077","slug":"cyberpunk_2077","price":{"final":"$17.99","base":"$59.99","discount":"-70%"}}]}"#.to_string());
+                }
+                Err(crate::Error::NotFound(url.to_string()))
+            }
+            fn download(
+                &self,
+                url: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                Err(Error::NotFound(url.into()))
+            }
+        }
+        let gog = Gog::new(Arc::new(Pages), &Platform::preset("linux-x64-arch").unwrap());
+        let prices = gog.prices(&["1423049311".to_string()]);
+        assert_eq!(prices.len(), 1, "{prices:?}");
+        assert_eq!(prices[0].1.as_deref(), Some("$17.99"));
+        assert_eq!(prices[0].2.as_ref().map(|d| d.percent), Some(70));
+    }
 
     /// GOG's words about itself (rewards for GOG GALAXY, "available on GOG.com!") are
     /// not the game's summary nor its description.
