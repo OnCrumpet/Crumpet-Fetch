@@ -14,6 +14,7 @@
 //! * [`reviewing`] – writing a review, and the places that take one
 //! * [`region`]   – which country's prices to ask a store for
 //! * [`library`]  – what the person has and has marked, shared by every client
+//! * [`meta`]     – what other places know of an app (Wikidata, Wikipedia, OSV.dev, ...)
 //! * [`version`]  – is this release newer than the installed one?
 //! * [`demo`]     – fictional offline catalog for demos and tests
 
@@ -44,6 +45,7 @@ pub mod index;
 pub mod indexers;
 pub mod library;
 pub mod merge;
+pub mod meta;
 pub mod model;
 pub mod moved;
 pub mod parental;

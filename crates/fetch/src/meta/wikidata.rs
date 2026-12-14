@@ -1,0 +1,668 @@
+//! Wikidata: the item an app is, found by an id the app already has, and what the item
+//! says: who made it and published it, when it came out, its series, its website, its
+//! age ratings, and the ids other places know it by (PCGamingWiki, HowLongToBeat,
+//! Repology, SteamGridDB, IsThereAnyDeal, its Wikipedia articles).
+//!
+//! * The item holding an id: `api.php?action=query&list=search&srsearch=haswbstatement:P1733=1091500`
+//!   (CirrusSearch's statement keyword; `|` between statements is "or").
+//! * The item itself: `api.php?action=wbgetentities&ids=Q…&props=claims|labels|descriptions|aliases|sitelinks`.
+//! * Names of the items it points to: `wbgetentities&props=labels`.
+//! * By name, where no id matched: `api.php?action=wbsearchentities&search=…`.
+//!
+//! Wikidata's data is CC0. Wikimedia asks clients to name themselves with a way to
+//! reach their makers (`http::CLIENT`), to ask one thing at a time, and to keep what
+//! they were told; all three are done.
+//!
+//! HowLongToBeat has no interface for others and is not read: its id gives a link to
+//! its page, nothing more.
+//!
+//! [Run against wikidata.org on 2026-12-13 for Cyberpunk 2077, Heroes of Might and
+//! Magic III's GOG page, Hades, Kodi, Firefox and Heroic Games Launcher.]
+
+use super::{plain_name, Candidate, Choice, Credit, Known, Matched, CC0};
+use crate::error::{Error, Result};
+use crate::http::{url_encode, Http};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub const API: &str = "https://www.wikidata.org/w/api.php";
+const NO_ID: &str = "a Wikidata item without its id"; // (not shown)
+
+/// What Wikidata says of the item an app was matched to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    /// The item, `Q3182559`.
+    pub item: String,
+    /// Its name in the person's language, else in English.
+    pub name: String,
+    /// Wikidata's line about it ("2020 video game"), in the same language.
+    pub description: String,
+    pub developers: Vec<String>,
+    pub publishers: Vec<String>,
+    /// When it first came out: `2020-12-10`, or `2020-12` or `2020` where only that
+    /// much is known. Empty where nothing is.
+    pub released: String,
+    /// The series it is part of ("Cyberpunk").
+    pub series: Vec<String>,
+    /// Its official website.
+    pub website: String,
+    /// What the rating boards say: shown, never used to filter (Family mode goes by the
+    /// app's own store).
+    pub ratings: Vec<AgeRating>,
+    /// A link to its page at HowLongToBeat, which is all that is taken from there.
+    pub how_long_to_beat: String,
+    pub ids: OtherIds,
+    /// Its articles on Wikipedia, by language (`en` → `Cyberpunk 2077`): only the
+    /// person's language and English are asked for.
+    pub wikipedia: BTreeMap<String, String>,
+    /// Wikidata calls it a video game.
+    pub game: bool,
+    pub credit: Credit,
+}
+
+/// One rating board's word on a game.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgeRating {
+    /// "PEGI", "ESRB", "USK".
+    pub board: String,
+    /// The rating as the board writes it: "PEGI 18", "Mature 17+".
+    pub rating: String,
+    /// The youngest age it is for, where the rating says one.
+    pub age: Option<u8>,
+}
+
+/// The ids other places know the item by, as Wikidata holds them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OtherIds {
+    pub steam: Option<String>,
+    /// GOG's product id, where the item says it beside the page.
+    pub gog: Option<String>,
+    pub gog_page: Option<String>,
+    pub flathub: Option<String>,
+    pub repository: Option<String>,
+    pub fdroid: Option<String>,
+    pub winget: Option<String>,
+    /// The page's name at PCGamingWiki (`Cyberpunk_2077`).
+    pub pcgamingwiki: Option<String>,
+    pub how_long_to_beat: Option<String>,
+    /// The project's name at Repology.
+    pub repology: Option<String>,
+    pub steamgriddb: Option<String>,
+    /// IsThereAnyDeal's name for it (`cyberpunk-2077`).
+    pub itad: Option<String>,
+}
+
+/// What identifying an app came to: the item, or else what it might be.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    pub identity: Option<Identity>,
+    pub candidates: Vec<Candidate>,
+}
+
+// The properties read. (Their numbers, not shown.)
+const INSTANCE_OF: &str = "P31"; // (not shown)
+const STEAM: &str = "P1733"; // (not shown)
+const GOG_PAGE: &str = "P2725"; // (not shown)
+const GOG_PRODUCT: &str = "P12727"; // (not shown)
+const FLATHUB: &str = "P4655"; // (not shown)
+const REPOSITORY: &str = "P1324"; // (not shown)
+const FDROID: &str = "P3597"; // (not shown)
+const WINGET: &str = "P12025"; // (not shown)
+const WEBSITE: &str = "P856"; // (not shown)
+const DEVELOPER: &str = "P178"; // (not shown)
+const PUBLISHER: &str = "P123"; // (not shown)
+const RELEASED: &str = "P577"; // (not shown)
+const INCEPTION: &str = "P571"; // (not shown)
+const SERIES: &str = "P179"; // (not shown)
+const PCGW: &str = "P6337"; // (not shown)
+const HLTB: &str = "P2816"; // (not shown)
+const REPOLOGY: &str = "P6931"; // (not shown)
+const STEAMGRIDDB: &str = "P12561"; // (not shown)
+const ITAD: &str = "P12570"; // (not shown)
+/// The boards whose ratings are read, by property: PEGI, ESRB, USK.
+const BOARDS: [(&str, &str); 3] = [("P908", "PEGI"), ("P852", "ESRB"), ("P914", "USK")]; // (not shown)
+/// What makes an item software or a game for matching by name: a developer, a
+/// version, its code, a platform or system it runs on, or a store's id. A person, a
+/// place or a word with the same name has none of these.
+const SOFTWARE_LIKE: [&str; 9] = [DEVELOPER, "P348", REPOSITORY, "P400", "P306", STEAM, GOG_PAGE, FLATHUB, FDROID]; // (not shown)
+/// What is never taken for the game itself when matching by name: downloadable
+/// content, an expansion, a soundtrack, a demo, a mod.
+const NOT_THE_GAME: [&str; 6] = ["Q1066707", "Q209163", "Q4176708", "Q100749465", "Q1755420", "Q865493"]; // (not shown)
+const VIDEO_GAME: &str = "Q7889"; // (not shown)
+
+/// `Q` and digits: a Wikidata item.
+pub fn is_item(text: &str) -> bool {
+    text.len() > 1 && text.starts_with('Q') && text[1..].chars().all(|c| c.is_ascii_digit())
+}
+
+/// What identifying an app depends on, to tell when to do it again.
+pub fn inputs(known: &Known, language: &str, choice: Option<&Choice>) -> String {
+    let choice = match choice {
+        Some(Choice::Item(item)) => item.clone(),
+        Some(Choice::None) => "none".to_string(),
+        None => String::new(),
+    };
+    let ids = [
+        &known.steam,
+        &known.gog_page,
+        &known.flathub,
+        &known.fdroid,
+        &known.winget,
+        &known.repository,
+        &known.website,
+    ];
+    let ids: Vec<&str> = ids.iter().map(|id| id.as_deref().unwrap_or("")).collect();
+    format!("{}|{}|{}|{}|{choice}|{language}", known.name, known.developer, known.year.unwrap_or(0), ids.join(","))
+}
+
+/// The two letters of a language, for Wikidata and Wikipedia (`pt-BR` is `pt`).
+pub fn language_code(language: &str) -> String {
+    let code = language.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
+    if code.len() >= 2 && code.len() <= 3 && code.chars().all(|c| c.is_ascii_lowercase()) {
+        code
+    } else {
+        "en".to_string()
+    }
+}
+
+/// The item an app is, and what it says; or, where nothing could be matched, what it
+/// might be.
+pub fn identify(http: &dyn Http, known: &Known, language: &str, choice: Option<&Choice>) -> Result<Found> {
+    let language = language_code(language);
+    match choice {
+        Some(Choice::None) => return Ok(Found::default()),
+        Some(Choice::Item(item)) => {
+            let entities = entities(http, std::slice::from_ref(item), &language)?;
+            let identity = entities.first().map(|entity| read(http, entity, &language, Matched::Chosen)).transpose()?;
+            return Ok(Found { identity, candidates: Vec::new() });
+        }
+        None => {}
+    }
+    for (statements, how) in hard_ids(known) {
+        let items = holding(http, &statements)?;
+        match items.as_slice() {
+            [] => continue,
+            [item] => {
+                let entities = entities(http, std::slice::from_ref(item), &language)?;
+                let identity = entities.first().map(|entity| read(http, entity, &language, how)).transpose()?;
+                return Ok(Found { identity, candidates: Vec::new() });
+            }
+            // More than one item says it has this id: the one that goes by the app's
+            // name, else none of them, for the person to choose from.
+            several => {
+                let entities = entities(http, several, &language)?;
+                let named: Vec<&Value> = entities.iter().filter(|entity| named_as(entity, &known.name)).collect();
+                if let [only] = named.as_slice() {
+                    return Ok(Found { identity: Some(read(http, only, &language, how)?), candidates: Vec::new() });
+                }
+                let candidates = entities.iter().take(3).map(|entity| candidate(entity, &language)).collect();
+                return Ok(Found { identity: None, candidates });
+            }
+        }
+    }
+    // A package of it, through the project Repology puts it in, which Wikidata's
+    // items name (a package's own name, "supertuxkart-git", is not the app's).
+    if !known.packages.is_empty() {
+        if let Some((project, _)) = super::repology::project(http, known, &super::Ids::default())? {
+            let items = holding(http, &[format!("{REPOLOGY}={project}")])?;
+            if let [item] = items.as_slice() {
+                let entities = entities(http, std::slice::from_ref(item), &language)?;
+                let identity =
+                    entities.first().map(|entity| read(http, entity, &language, Matched::Package)).transpose()?;
+                return Ok(Found { identity, candidates: Vec::new() });
+            }
+        }
+    }
+    // Its website, which more than one thing may share (a maker's site): only an item
+    // that also goes by the app's name.
+    if let Some(website) = &known.website {
+        let items = holding(http, &website_statements(website))?;
+        if !items.is_empty() {
+            let entities = entities(http, &items, &language)?;
+            let named: Vec<&Value> =
+                entities.iter().filter(|entity| named_as(entity, &known.name) && !excluded(entity)).collect();
+            if let [only] = named.as_slice() {
+                return Ok(Found {
+                    identity: Some(read(http, only, &language, Matched::NameAndWebsite)?),
+                    candidates: Vec::new(),
+                });
+            }
+        }
+    }
+    by_name(http, known, &language)
+}
+
+/// The statements to look an app's item up by, each with how a match by it is
+/// described: its stores' ids first, the address of its code last.
+fn hard_ids(known: &Known) -> Vec<(Vec<String>, Matched)> {
+    let mut ids = Vec::new();
+    let one = |property: &str, value: &Option<String>| {
+        value.as_ref().filter(|value| !value.contains(['|', ' ', '"'])).map(|value| vec![format!("{property}={value}")])
+    };
+    let wanted = [
+        (one(STEAM, &known.steam), Matched::SteamId),
+        (one(GOG_PAGE, &known.gog_page), Matched::GogId),
+        (one(FLATHUB, &known.flathub), Matched::FlathubId),
+        (one(FDROID, &known.fdroid), Matched::FDroidId),
+        (one(WINGET, &known.winget), Matched::WingetId),
+    ];
+    for (statements, how) in wanted {
+        if let Some(statements) = statements {
+            ids.push((statements, how));
+        }
+    }
+    if let Some(code) = known.repository.as_deref().and_then(super::code_address) {
+        // As Wikidata's editors write it: with or without `.git` or a slash at the end.
+        let lower = code.to_lowercase();
+        let mut spellings = vec![code.clone(), format!("{code}.git"), format!("{code}/")];
+        if lower != code {
+            spellings.push(lower);
+        }
+        ids.push((spellings.iter().map(|url| format!("{REPOSITORY}={url}")).collect(), Matched::Repository));
+    }
+    ids
+}
+
+/// A website as Wikidata's editors write it: with or without `www.` or a slash at the
+/// end, over https or http.
+fn website_statements(url: &str) -> Vec<String> {
+    let Some(domain) = super::domain(url) else { return Vec::new() };
+    let mut spellings = vec![url.to_string()];
+    for scheme in ["https", "http"] {
+        for host in [domain.clone(), format!("www.{domain}")] {
+            spellings.push(format!("{scheme}://{host}"));
+            spellings.push(format!("{scheme}://{host}/"));
+        }
+    }
+    spellings.dedup();
+    spellings.into_iter().filter(|url| !url.contains(['|', ' ', '"'])).map(|url| format!("{WEBSITE}={url}")).collect()
+}
+
+/// The items holding any of these statements (at most five).
+fn holding(http: &dyn Http, statements: &[String]) -> Result<Vec<String>> {
+    if statements.is_empty() {
+        return Ok(Vec::new());
+    }
+    let query = format!("haswbstatement:{}", statements.join("|"));
+    let url = format!("{API}?action=query&list=search&srsearch={}&srlimit=5&srprop=&format=json", url_encode(&query));
+    let answer: Value = serde_json::from_str(&super::get(http, &url)?)?;
+    let hits = answer.pointer("/query/search").and_then(Value::as_array).ok_or_else(|| not_wikidata(&url))?;
+    Ok(hits
+        .iter()
+        .filter_map(|hit| hit.get("title")?.as_str())
+        .filter(|title| is_item(title))
+        .map(str::to_string)
+        .collect())
+}
+
+fn not_wikidata(url: &str) -> Error {
+    Error::Parse(format!("{url} did not answer as Wikidata does")) // (not shown)
+}
+
+/// The items themselves, with their names in the person's language and English.
+fn entities(http: &dyn Http, items: &[String], language: &str) -> Result<Vec<Value>> {
+    let items: Vec<&String> = items.iter().filter(|item| is_item(item)).take(50).collect();
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let languages = languages(language);
+    let sites = wikis(language).iter().map(|code| format!("{code}wiki")).collect::<Vec<_>>().join("|"); // (not shown)
+    let ids = items.iter().map(|item| item.as_str()).collect::<Vec<_>>().join("|");
+    let url = format!(
+        "{API}?action=wbgetentities&ids={}&props=claims%7Clabels%7Cdescriptions%7Caliases%7Csitelinks&languages={}&sitefilter={}&format=json",
+        url_encode(&ids),
+        url_encode(&languages),
+        url_encode(&sites)
+    );
+    let answer: Value = serde_json::from_str(&super::get(http, &url)?)?;
+    let found = answer.get("entities").and_then(Value::as_object).ok_or_else(|| not_wikidata(&url))?;
+    // In the order asked for, which is the search's.
+    Ok(items
+        .iter()
+        .filter_map(|item| found.get(item.as_str()))
+        .filter(|entity| entity.get("missing").is_none())
+        .cloned()
+        .collect())
+}
+
+/// `de|en|mul`, or `en|mul`: the person's language, English, and the name an item
+/// has in every language (`mul`), which many now have instead of an English one.
+fn languages(language: &str) -> String {
+    if language == "en" {
+        "en|mul".to_string()
+    } else {
+        format!("{language}|en|mul")
+    }
+}
+
+/// The wikis of the person's language and English, for the articles.
+fn wikis(language: &str) -> Vec<String> {
+    let mut codes = vec![language.to_string()];
+    if language != "en" {
+        codes.push("en".to_string());
+    }
+    codes
+}
+
+/// The names of these items, in the person's language where there is one, else
+/// English's.
+fn labels(http: &dyn Http, items: &[String], language: &str) -> Result<BTreeMap<String, String>> {
+    let mut names = BTreeMap::new();
+    let mut wanted: Vec<&String> = items.iter().filter(|item| is_item(item)).collect();
+    wanted.sort();
+    wanted.dedup();
+    for chunk in wanted.chunks(50) {
+        let ids = chunk.iter().map(|item| item.as_str()).collect::<Vec<_>>().join("|");
+        let url = format!(
+            "{API}?action=wbgetentities&ids={}&props=labels&languages={}&format=json",
+            url_encode(&ids),
+            url_encode(&languages(language))
+        );
+        let answer: Value = serde_json::from_str(&super::get(http, &url)?)?;
+        let found = answer.get("entities").and_then(Value::as_object).ok_or_else(|| not_wikidata(&url))?;
+        for (item, entity) in found {
+            if let Some(name) = text_in(entity, "labels", language) {
+                names.insert(item.clone(), name);
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// A label or description, in the person's language, else English.
+fn text_in(entity: &Value, field: &str, language: &str) -> Option<String> {
+    let texts = entity.get(field)?;
+    [language, "en", "mul"]
+        .iter()
+        .find_map(|code| texts.pointer(&format!("/{code}/value"))?.as_str().map(str::to_string))
+}
+
+/// The statements of a property that count: the preferred ones where there are any,
+/// else the normal ones; never the deprecated.
+fn statements<'a>(entity: &'a Value, property: &str) -> Vec<&'a Value> {
+    let all: Vec<&Value> = entity
+        .pointer(&format!("/claims/{property}"))
+        .and_then(Value::as_array)
+        .map(|all| all.iter().collect())
+        .unwrap_or_default();
+    let ranked = |rank: &str| -> Vec<&Value> {
+        all.iter().copied().filter(|s| s.get("rank").and_then(Value::as_str) == Some(rank)).collect()
+    };
+    let preferred = ranked("preferred");
+    if preferred.is_empty() {
+        ranked("normal")
+    } else {
+        preferred
+    }
+}
+
+fn value_of(statement: &Value) -> Option<&Value> {
+    statement.pointer("/mainsnak/datavalue/value")
+}
+
+/// A property's texts (an id, an address).
+fn strings(entity: &Value, property: &str) -> Vec<String> {
+    statements(entity, property).into_iter().filter_map(|s| value_of(s)?.as_str().map(str::to_string)).collect()
+}
+
+/// The items a property points to.
+fn items(entity: &Value, property: &str) -> Vec<String> {
+    statements(entity, property)
+        .into_iter()
+        .filter_map(|s| value_of(s)?.get("id")?.as_str().map(str::to_string))
+        .collect()
+}
+
+/// The earliest date a property gives, written as precisely as it is known:
+/// `2020-12-10`, `2020-12` or `2020`.
+fn earliest(entity: &Value, property: &str) -> Option<String> {
+    let mut dates: Vec<String> = statements(entity, property)
+        .into_iter()
+        .filter_map(|s| {
+            let value = value_of(s)?;
+            let time = value.get("time")?.as_str()?.strip_prefix('+')?;
+            let precision = value.get("precision").and_then(Value::as_u64).unwrap_or(9);
+            let date = time.get(..10)?;
+            let (year, month, day) = (date.get(..4)?, date.get(5..7)?, date.get(8..10)?);
+            if !year.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            Some(match precision {
+                11.. if day != "00" => format!("{year}-{month}-{day}"),
+                10.. if month != "00" => format!("{year}-{month}"),
+                9.. => year.to_string(),
+                _ => return None,
+            })
+        })
+        .collect();
+    dates.sort();
+    dates.into_iter().next()
+}
+
+fn year_of(entity: &Value) -> Option<u16> {
+    earliest(entity, RELEASED).or_else(|| earliest(entity, INCEPTION)).and_then(|date| date.get(..4)?.parse().ok())
+}
+
+/// Whether the item is something matching by name must never take for the app:
+/// downloadable content, a soundtrack, a demo.
+fn excluded(entity: &Value) -> bool {
+    items(entity, INSTANCE_OF).iter().any(|class| NOT_THE_GAME.contains(&class.as_str()))
+}
+
+/// Whether the item is software or a game at all (see [`SOFTWARE_LIKE`]).
+fn software_like(entity: &Value) -> bool {
+    SOFTWARE_LIKE.iter().any(|property| entity.pointer(&format!("/claims/{property}")).is_some())
+}
+
+/// Whether the item goes by the app's name, in any language it was read in, or by
+/// one of its other names.
+fn named_as(entity: &Value, name: &str) -> bool {
+    let wanted = plain_name(name);
+    if wanted.is_empty() {
+        return false;
+    }
+    let labels = entity.get("labels").and_then(Value::as_object).into_iter().flat_map(|all| all.values());
+    let aliases = entity
+        .get("aliases")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|all| all.values())
+        .filter_map(Value::as_array)
+        .flatten();
+    labels.chain(aliases).filter_map(|text| text.get("value")?.as_str()).any(|text| plain_name(text) == wanted)
+}
+
+fn candidate(entity: &Value, language: &str) -> Candidate {
+    let item = entity.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+    Candidate {
+        link: format!("https://www.wikidata.org/wiki/{item}"),
+        name: text_in(entity, "labels", language).unwrap_or_else(|| item.clone()),
+        description: text_in(entity, "descriptions", language).unwrap_or_default(),
+        year: year_of(entity),
+        item,
+    }
+}
+
+/// Matching by name: an item named as the app, of software or games, and that agrees
+/// with it in one other fact (its developer, its website, its year). Exactly one, or
+/// none and the candidates.
+fn by_name(http: &dyn Http, known: &Known, language: &str) -> Result<Found> {
+    if plain_name(&known.name).is_empty() {
+        return Ok(Found::default());
+    }
+    let url = format!(
+        "{API}?action=wbsearchentities&search={}&language={language}&uselang={language}&type=item&limit=7&format=json",
+        url_encode(known.name.trim())
+    );
+    let answer: Value = serde_json::from_str(&super::get(http, &url)?)?;
+    let hits: Vec<String> = answer
+        .get("search")
+        .and_then(Value::as_array)
+        .ok_or_else(|| not_wikidata(&url))?
+        .iter()
+        .filter_map(|hit| hit.get("id")?.as_str().map(str::to_string))
+        .collect();
+    let entities: Vec<Value> = entities(http, &hits, language)?
+        .into_iter()
+        .filter(|entity| software_like(entity) && !excluded(entity))
+        .collect();
+    let named: Vec<&Value> = entities.iter().filter(|entity| named_as(entity, &known.name)).collect();
+    // The second fact, for each named alike.
+    let makers: Vec<String> = named.iter().flat_map(|entity| items(entity, DEVELOPER)).collect();
+    let makers = if named.is_empty() || known.developer.trim().is_empty() {
+        BTreeMap::new()
+    } else {
+        labels(http, &makers, language)?
+    };
+    let agreeing: Vec<(&Value, Matched)> = named
+        .iter()
+        .filter_map(|entity| {
+            let developer = plain_name(&known.developer);
+            let made_by = !developer.is_empty()
+                && items(entity, DEVELOPER)
+                    .iter()
+                    .filter_map(|maker| makers.get(maker))
+                    .any(|maker| plain_name(maker) == developer);
+            let site = known.website.as_deref().and_then(super::domain);
+            let same_site = site.is_some() && strings(entity, WEBSITE).iter().any(|url| super::domain(url) == site);
+            let same_year = known.year.is_some() && year_of(entity) == known.year;
+            let how = if made_by {
+                Matched::NameAndDeveloper
+            } else if same_site {
+                Matched::NameAndWebsite
+            } else if same_year {
+                Matched::NameAndYear
+            } else {
+                return None;
+            };
+            Some((*entity, how))
+        })
+        .collect();
+    if let [(only, how)] = agreeing.as_slice() {
+        return Ok(Found { identity: Some(read(http, only, language, *how)?), candidates: Vec::new() });
+    }
+    // Those named alike first, then the rest the search found.
+    let mut ordered: Vec<&Value> = named.clone();
+    ordered.extend(entities.iter().filter(|entity| !named.iter().any(|seen| std::ptr::eq(*seen, *entity))));
+    Ok(Found {
+        identity: None,
+        candidates: ordered.into_iter().take(3).map(|entity| candidate(entity, language)).collect(),
+    })
+}
+
+/// Everything read from the item, with the names of what it points to.
+fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Result<Identity> {
+    let item = entity
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| is_item(id))
+        .ok_or_else(|| Error::Parse(NO_ID.into()))?
+        .to_string(); // (not shown)
+    let boards: Vec<(String, &str)> = BOARDS
+        .iter()
+        .flat_map(|(property, board)| items(entity, property).into_iter().map(move |rating| (rating, *board)))
+        .collect();
+    let (developers, series) = (items(entity, DEVELOPER), items(entity, SERIES));
+    // Who published it, not who did in one country (a statement with a place).
+    let everywhere: Vec<String> = statements(entity, PUBLISHER)
+        .into_iter()
+        .filter(|s| s.pointer("/qualifiers/P291").is_none()) // (not shown)
+        .filter_map(|s| value_of(s)?.get("id")?.as_str().map(str::to_string))
+        .collect();
+    let publishers = if everywhere.is_empty() { items(entity, PUBLISHER) } else { everywhere };
+    let pointed: Vec<String> = developers
+        .iter()
+        .chain(&publishers)
+        .chain(&series)
+        .chain(boards.iter().map(|(rating, _)| rating))
+        .cloned()
+        .collect();
+    let names = labels(http, &pointed, language)?;
+    // A board's ratings are named the same everywhere ("PEGI 18"): its English name, for
+    // the age in it.
+    let english = if language == "en" || boards.is_empty() {
+        names.clone()
+    } else {
+        let ratings: Vec<String> = boards.iter().map(|(rating, _)| rating.clone()).collect();
+        labels(http, &ratings, "en")?
+    };
+    let named = |ids: &[String]| -> Vec<String> {
+        let mut seen: Vec<String> = Vec::new();
+        for name in ids.iter().filter_map(|id| names.get(id)) {
+            if !seen.contains(name) {
+                seen.push(name.clone());
+            }
+        }
+        seen
+    };
+    let mut ratings: Vec<AgeRating> = Vec::new();
+    for (rating, board) in &boards {
+        let Some(said) = english.get(rating) else { continue };
+        let digits: String = said.chars().filter(char::is_ascii_digit).collect();
+        let rating = AgeRating {
+            board: board.to_string(),
+            rating: said.clone(),
+            age: digits.parse().ok().filter(|age| *age <= 21),
+        };
+        if !ratings.contains(&rating) {
+            ratings.push(rating);
+        }
+    }
+    let first = |property: &str| strings(entity, property).into_iter().next();
+    // Another place's id only where the item has one: an item with two Steam ids (an
+    // original and its remaster, filed together) says nothing sure of either.
+    let only = |property: &str| {
+        let mut all = strings(entity, property);
+        all.sort();
+        all.dedup();
+        (all.len() == 1).then(|| all.remove(0))
+    };
+    // GOG's product id is said beside its page, not as a statement of its own.
+    let gog = statements(entity, GOG_PAGE)
+        .into_iter()
+        .find_map(|s| s.pointer(&format!("/qualifiers/{GOG_PRODUCT}/0/datavalue/value"))?.as_str().map(str::to_string));
+    let ids = OtherIds {
+        steam: only(STEAM),
+        gog,
+        gog_page: only(GOG_PAGE),
+        flathub: only(FLATHUB),
+        repository: strings(entity, REPOSITORY).iter().find_map(|url| super::code_address(url)),
+        fdroid: only(FDROID),
+        winget: only(WINGET),
+        pcgamingwiki: only(PCGW),
+        how_long_to_beat: only(HLTB).filter(|id| id.chars().all(|c| c.is_ascii_digit())),
+        repology: only(REPOLOGY),
+        steamgriddb: only(STEAMGRIDDB),
+        itad: only(ITAD),
+    };
+    let mut wikipedia = BTreeMap::new();
+    for code in wikis(language) {
+        if let Some(title) = entity.pointer(&format!("/sitelinks/{code}wiki/title")).and_then(Value::as_str) {
+            wikipedia.insert(code.to_string(), title.to_string());
+        }
+    }
+    Ok(Identity {
+        name: text_in(entity, "labels", language).unwrap_or_default(),
+        description: text_in(entity, "descriptions", language).unwrap_or_default(),
+        developers: named(&developers),
+        publishers: named(&publishers),
+        released: earliest(entity, RELEASED).or_else(|| earliest(entity, INCEPTION)).unwrap_or_default(),
+        series: named(&series),
+        website: first(WEBSITE)
+            .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+            .unwrap_or_default(),
+        ratings,
+        how_long_to_beat: ids
+            .how_long_to_beat
+            .as_ref()
+            .map(|id| format!("https://howlongtobeat.com/game/{id}"))
+            .unwrap_or_default(),
+        ids,
+        wikipedia,
+        game: items(entity, INSTANCE_OF).iter().any(|class| class == VIDEO_GAME),
+        credit: Credit::new("Wikidata", format!("https://www.wikidata.org/wiki/{item}"), CC0, matched),
+        item,
+    })
+}

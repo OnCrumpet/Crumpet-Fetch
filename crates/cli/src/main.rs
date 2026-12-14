@@ -10,6 +10,8 @@ use crumpet_fetch_install::install::{self, Dirs};
 use std::path::Path;
 use std::process::ExitCode;
 
+mod meta;
+
 const USAGE: &str = "\
 crumpet-fetch - an app store that only shows what runs on your device, without the window
 
@@ -48,6 +50,11 @@ COMMANDS:
     run-recipe from-lutris <name> [n]   Draft a run recipe from Lutris's install script of that name
     recipe index <folder> [file]
                            Put a folder of recipes together as the one list Crumpet Store fetches
+    meta <id> [--json]     What other places know of an app (Wikidata, Wikipedia, OSV.dev,
+                           OpenSSF Scorecard, F-Droid, endoflife.date, Repology,
+                           PCGamingWiki, ProtonDB, SteamGridDB, prices), with sources
+    meta <id> choose <Q…|none|forget>
+                           Say which of the offered candidates an app is
     scan [folder]...       Find AppImages already on this computer and where each
                            says its updates come from
 
@@ -64,6 +71,8 @@ OPTIONS:
 
 ENVIRONMENT:
     GITHUB_TOKEN           Raises GitHub's API limit from 60 to 5,000 requests per hour
+    STEAMGRIDDB_KEY        Your own SteamGridDB key, for `meta` to ask it for pictures
+    ITAD_KEY               Your own IsThereAnyDeal key, for `meta` to ask it for prices
 ";
 
 /// The command's own settings (`fetch/settings.json` in Crumpet's settings folder):
@@ -218,6 +227,7 @@ fn main() -> ExitCode {
         Some("run-recipe") if (3..=4).contains(&args.len()) && args[1] == "from-lutris" => {
             run_recipe_from_lutris(&catalog, &args[2], args.get(3))
         }
+        Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
         Some("classify") if args.len() == 2 => {
             classify(&catalog, &args[1]);
             Ok(())
