@@ -7,6 +7,9 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- Every request names the program with the project's address
+  (`crumpet-fetch/<version> (+https://github.com/OnCrumpet/Crumpet-Fetch)`, `http::CLIENT`),
+  as Wikimedia and Repology ask; nothing of the person's.
 - `recipe::page_of`: where a shared recipe can be read on GitHub.
 - A website's listing gives its address as its `origin`, and `merge::source_label`
   names a website and an app fetched from its makers' site by address
