@@ -164,6 +164,44 @@ fn wide_card(url: &str) -> Option<String> {
         .then(|| format!("{folder}/{hash}_product_card_v2_mobile_slider_639.jpg"))
 }
 
+/// A line that says what the game is and then where it is sold ("The Witcher 3: Wild
+/// Hunt, the RPG epic with …, is available on GOG.com!"): what the game is. The
+/// Witcher 3's was the only line of its description that said so.
+fn about_the_game(line: &str) -> String {
+    const SOLD: &str = "is available on gog.com"; // (not shown)
+    let lower = line.to_lowercase();
+    match lower.rfind(SOLD) {
+        // (Lowered text is cut where the line is: a letter whose lower case is
+        // longer would move it, and the line is then left as it was.)
+        Some(at) if lower.len() == line.len() && lower[at + SOLD.len()..].trim_matches(['!', '.', ' ']).is_empty() => {
+            format!("{}.", line[..at].trim_end_matches([',', ' ']))
+        }
+        _ => line.to_string(),
+    }
+}
+
+/// Is this line of a game's description GOG speaking of itself, not of the game:
+/// rewards for playing through GOG GALAXY, "is available on GOG.com!", "we are part
+/// of the CD PROJEKT family", an offer for pre-ordering? The Witcher 3's opened with
+/// "Rewards for owning The Witcher 3 … in the Royal Palace in Vizima", which was its
+/// summary. [Read from GOG for The Witcher 3, Cyberpunk 2077 and Heroes III on
+/// 2026-12-14.]
+fn promotion(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    const SAID: [&str; 9] = [
+        "gog galaxy",         // (not shown)
+        "gog.com",            // (not shown)
+        "rewards for owning", // (not shown)
+        "your rewards",       // (not shown)
+        "pre-order",          // (not shown)
+        "cd projekt family",  // (not shown)
+        "buying here",        // (not shown)
+        "available on gog",   // (not shown)
+        "also available!",    // (not shown)
+    ];
+    SAID.iter().any(|said| lower.contains(said))
+}
+
 fn own_picture(url: &str) -> Option<String> {
     let url = if url.starts_with("//") { format!("https:{url}") } else { url.to_string() };
     let host = url.strip_prefix("https://")?.split('/').next()?;
@@ -426,10 +464,11 @@ impl Product {
         super::flathub::strip_html(&spaced)
             .lines()
             .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .map(|line| about_the_game(&line))
             .filter(|line| {
                 let said = line.trim_start_matches(['•', '-', ' ']);
                 let key = said.strip_prefix("product_feature_").is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()));
-                !said.is_empty() && !said.starts_with('*') && !key
+                !said.is_empty() && !said.starts_with('*') && !key && !promotion(said)
             })
             .collect()
     }
@@ -450,7 +489,22 @@ impl Product {
         let line = from(description.and_then(|d| d.lead.as_deref()))
             .or_else(|| from(description.and_then(|d| d.full.as_deref())))
             .unwrap_or_default();
-        line.trim_start_matches(['•', ' ']).chars().take(160).collect()
+        let line = line.trim_start_matches(['•', ' ']);
+        if line.chars().count() <= 160 {
+            return line.to_string();
+        }
+        // (Cut at a word, and said to be cut: at a set length it read "dynamic and tac".)
+        let mut cut = String::new();
+        for word in line.split_whitespace() {
+            if cut.chars().count() + word.chars().count() + 1 > 158 {
+                break;
+            }
+            if !cut.is_empty() {
+                cut.push(' ');
+            }
+            cut.push_str(word);
+        }
+        format!("{}…", cut.trim_end_matches([',', ';', ':', '.']))
     }
 
     fn systems(&self) -> Vec<Os> {
@@ -1303,6 +1357,21 @@ impl Gog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GOG's words about itself (rewards for GOG GALAXY, "available on GOG.com!") are
+    /// not the game's summary nor its description.
+    #[test]
+    fn gogs_promotion_is_not_what_a_game_is() {
+        let html = r#"<div><img src="x"></div><hr><div><b>Rewards for owning The Witcher 3: Wild Hunt</b><br><span>Launch The Witcher 3: Wild Hunt via <b>GOG GALAXY 2.0</b> and start playing. Your rewards will be waiting for you in the Royal Palace in Vizima.</span></div><hr><p>The Witcher 3: Wild Hunt, the RPG epic with a mature, non-linear story, is available on GOG.com!&nbsp;<br><br>We are part of the CD PROJEKT family, so buying here also gives you the chance to support us directly!</p><p>The Witcher 3: Wild Hunt - Expansion Pass also available! The Expansion Pass secures your access to two epic adventures.</p><p>Become a professional monster slayer and embark on an adventure of epic proportions!</p>"#;
+        let lines = Product::lines(html);
+        assert_eq!(
+            lines,
+            [
+                "The Witcher 3: Wild Hunt, the RPG epic with a mature, non-linear story.",
+                "Become a professional monster slayer and embark on an adventure of epic proportions!"
+            ]
+        );
+    }
 
     /// A game GOG files under "Controller support" is played with a gamepad. (GOG's
     /// own catalogue answer for Cyberpunk 2077.)
