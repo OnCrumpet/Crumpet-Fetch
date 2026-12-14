@@ -683,6 +683,13 @@ pub fn source_label(app: &AppSummary) -> String {
             (None, "") => "Torrent".to_string(),
             (None, site) => format!("Torrent · {site}"),
         },
+        // A website, and an app fetched from its makers' website, say which: its
+        // address ("netflix.com", "discord.com"), not "Web apps".
+        SourceKind::Web => app.id.key.trim_start_matches("www.").to_string(),
+        SourceKind::Recipe => match app.origin.as_deref().map(str::trim).filter(|origin| !origin.is_empty()) {
+            Some(origin) => origin.to_string(),
+            None => SourceKind::Recipe.label().to_string(),
+        },
         other => other.label().to_string(),
     }
 }

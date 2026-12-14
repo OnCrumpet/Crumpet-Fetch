@@ -163,7 +163,9 @@ pub fn summary_of(host: &str) -> AppSummary {
         version: None,
         install_label: Some(Format::WebApp.label().to_string()),
         warning: None,
-        origin: None,
+        // Where it is: its address stands for its source on a tile and a tab
+        // ("netflix.com", not "Web apps").
+        origin: Some(host.trim_start_matches("www.").to_string()),
         installed_version: None,
         installed_size: None,
         links: Vec::new(),

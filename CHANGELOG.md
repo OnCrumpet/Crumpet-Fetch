@@ -7,6 +7,10 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- A website's listing gives its address as its `origin`, and `merge::source_label`
+  names a website and an app fetched from its makers' site by address
+  ("netflix.com", "discord.com"), not "Web apps" or "Makers' websites". A recipe's
+  listing keeps the hosts it may fetch from among its links, as `"host"`.
 - A code host's project and a catalog's listing of it are one app wherever
   listings are put together (`merge::same_app` and `surely_same` use
   `same_project`), and a project's page finds its other sources: `elsewhere` asks

@@ -118,6 +118,9 @@ pub fn summary_of(recipe: &Recipe) -> AppSummary {
     // The maker's site, for the app's page and its tile: it is where the files
     // come from, which is what the person is trusting.
     summary.origin = recipe::host_of(&recipe.homepage).map(|host| host.trim_start_matches("www.").to_string());
+    // The only addresses its recipe may read or download from (see
+    // `Recipe::allows`), for its page to say where the files come from.
+    summary.links = recipe.hosts.iter().map(|host| ("host", host.trim().to_string())).collect(); // (not shown)
     summary
 }
 
