@@ -7,6 +7,12 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- A GOG game's summary and description leave out GOG's words about itself (rewards
+  for playing through GOG GALAXY, "is available on GOG.com!", offers for
+  pre-ordering), and a summary too long for a line is cut at a word.
+- A Steam game's rating is Steam's own count (`IStoreBrowseService`) on its page and
+  in a search alike: a search read the search page's sentence (reviews in English)
+  and a page every review in every language, bought anywhere.
 - `Source::page_art` and `Catalog::page_art`: a store's own artwork for the top of
   an app's page (`model::Art`): Steam's library hero and 600x900 capsule, GOG's
   background and box art.

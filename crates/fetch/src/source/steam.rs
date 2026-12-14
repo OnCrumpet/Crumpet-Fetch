@@ -542,7 +542,6 @@ impl Steam {
         app.summary = super::flathub::strip_html(d.short_description.as_deref().unwrap_or(""));
         app.homepage = format!("https://store.steampowered.com/app/{}", d.steam_appid);
         app.popularity = d.recommendations.as_ref().map(|r| r.total).filter(|n| *n > 0);
-        app.rating = self.verdict(key);
         app.price = price_text(d.price_overview.as_ref(), d.is_free);
         app.discount = discount_of(d.price_overview.as_ref());
         app.controls = controls_of(d.controller_support.as_deref());
@@ -550,9 +549,18 @@ impl Steam {
         app.icon_url = own_picture(d.header_image.clone());
         app.adult = adult_only(&d.content_descriptors.ids);
         // Its age in the person's country (the page's own details give every country's).
-        if let Some(rated) = self.rated_among(&[d.steam_appid]).get(&d.steam_appid) {
+        // And what players make of it, as a search's tile says it: the page said
+        // 87% of 1.0M (every review, in every language, bought anywhere) where the
+        // tile said 89% of 409k (the search page's, in English). Steam's own count
+        // where it has one, asked for by itself only where not.
+        let rated = self.rated_among(&[d.steam_appid]);
+        if let Some(rated) = rated.get(&d.steam_appid) {
             app.adult |= rated.adult;
             app.min_age = rated.age;
+            app.rating.clone_from(&rated.rating);
+        }
+        if app.rating.is_none() {
+            app.rating = self.verdict(key);
         }
         // A game's kind, or what kind of software it is, from its genres.
         crate::categories::map::file(
@@ -1206,6 +1214,9 @@ impl Steam {
     /// What players make of a game, all told. Steam asks each only whether they
     /// recommend it, so the share who do is put on the five-star scale every other
     /// store uses (nine in ten is four and a half stars), with how many answered.
+    /// Asked only where `rated_among` did not say, and as near to what it says as
+    /// Steam lets it be: by those who bought it on Steam (it counts 919k of
+    /// Cyberpunk 2077's, where with keys bought elsewhere it was 1.0M).
     /// [Read from the same answer the written reviews come from; seen for one game.]
     fn verdict(&self, key: &str) -> Option<Rating> {
         #[derive(Deserialize)]
@@ -1224,7 +1235,7 @@ impl Steam {
         }
         let store = self.api.trim_end_matches("/api"); // (not shown)
         let url =
-            format!("{store}/ajaxappreviews/{key}?json=1&language=all&num_per_page=0&filter=all&purchase_type=all");
+            format!("{store}/ajaxappreviews/{key}?json=1&language=all&num_per_page=0&filter=all&purchase_type=steam");
         let answer: Answer = serde_json::from_str(&self.http.get(&url).ok()?).ok()?;
         let (yes, no) = (answer.query_summary.total_positive, answer.query_summary.total_negative);
         let all = yes.checked_add(no).filter(|all| *all >= 5)?;
@@ -1324,9 +1335,14 @@ impl Source for Steam {
                 app.discount = discount_of(hit.price.as_ref());
                 app.controls = controls_of(hit.controller_support.as_deref());
                 app.icon_url = art_or(&rated, hit.id, hit.tiny_image);
+                // (Its rating from the search page only where Steam's count, as its
+                // page has it, did not come: the page's sentence is of reviews in
+                // English, and said 89% of 409k beside the page's 87% of 918k.)
                 if let Some((liked, count)) = thought.get(&hit.id).copied().filter(|(_, count)| *count > 0) {
                     app.popularity = Some(u64::from(count));
-                    app.rating = Some(Rating { stars: 5.0 * liked.min(100) as f32 / 100.0, count, spread: [0; 5] });
+                    if app.rating.is_none() {
+                        app.rating = Some(Rating { stars: 5.0 * liked.min(100) as f32 / 100.0, count, spread: [0; 5] });
+                    }
                 }
                 // What the search itself says about it, so its tile is not blank.
                 let mut on: Vec<&str> = Vec::new();
