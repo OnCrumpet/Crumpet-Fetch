@@ -331,7 +331,7 @@ pub struct Spent {
 }
 
 /// The name of the store behind an address, where it is one the store knows.
-fn store_at(url: &str) -> String {
+pub(crate) fn store_at(url: &str) -> String {
     let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':', '?']).next().unwrap_or_default();
     const KNOWN: [(&str, &str); 9] = [
         ("flathub.org", "Flathub"),
@@ -349,6 +349,12 @@ fn store_at(url: &str) -> String {
         .find(|(domain, _)| host == *domain || host.ends_with(&format!(".{domain}")))
         .map_or_else(|| host.to_string(), |(_, name)| name.to_string())
 }
+
+/// What every request says it is: the program and where it is made, never anything
+/// of the person's. Wikimedia's and Repology's rules ask a client to name itself with a
+/// way to reach its makers; a website is enough, so no one's name or address is sent.
+pub const CLIENT: &str =
+    concat!("crumpet-fetch/", env!("CARGO_PKG_VERSION"), " (+https://github.com/OnCrumpet/Crumpet-Fetch)"); // (not shown)
 
 /// The longest one request for an answer (not a download) may take in all.
 pub const ANSWER_DEADLINE: Duration = Duration::from_secs(45);
@@ -372,7 +378,7 @@ impl NetHttp {
                 // has stalled: the request fails rather than waiting for ever.
                 .timeout_per_read(Some(Duration::from_secs(30)))
                 .proxy(if proxy && proxy_from_env { ureq::Proxy::try_from_env() } else { None })
-                .user_agent(concat!("crumpet-fetch/", env!("CARGO_PKG_VERSION")))
+                .user_agent(CLIENT)
                 .https_only(https_only)
                 .max_redirects(if follow { 10 } else { 0 })
                 // A refusal's headers say why (GitHub's allowance), so every answer

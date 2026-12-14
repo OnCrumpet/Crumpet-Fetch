@@ -91,6 +91,17 @@ pub fn newly_on_sale(prices: &[Price], favourites: &[String], told: &Path) -> Ve
     new
 }
 
+/// Note each price in the record of what the person's favourites cost (Crumpet's
+/// `prices-seen.json`, see `meta::price_record_file`): asked anyway, so a favourite's
+/// page can say the lowest it was seen at, and when, with nothing more asked of anyone.
+/// A store that gave no price (a free game) adds nothing.
+pub fn remember(prices: &[Price], record: &Path) {
+    let now = crumpet_fetch::library::now_unix();
+    for price in prices {
+        let _ = crumpet_fetch::meta::prices::note(record, &price.id, &price.price, now);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +143,19 @@ mod tests {
         // A file that is not ours: taken as nothing told.
         std::fs::write(&told, "not json").unwrap();
         assert_eq!(new(&[price("gog:7", 10)]), ["gog:7"]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn prices_asked_are_kept_for_the_lowest_seen() {
+        let folder = std::env::temp_dir().join(format!("crumpet-price-seen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let record = crumpet_fetch::meta::price_record_file(&folder);
+        let free = Price { price: String::new(), ..price("steam:2", 0) };
+        remember(&[price("steam:1", 50), free], &record);
+        let seen = crumpet_fetch::meta::prices::seen(&record, "steam:1").unwrap();
+        assert_eq!(seen.lowest, "$5.00");
+        assert_eq!(crumpet_fetch::meta::prices::seen(&record, "steam:2"), None);
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
