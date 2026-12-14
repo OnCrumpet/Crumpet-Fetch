@@ -1896,6 +1896,20 @@ impl Source for Steam {
         Ok((text.chars().count() > short.trim().chars().count() + 40).then(|| text.to_string()))
     }
 
+    /// Steam's library artwork, at the addresses it keeps for every game by its number:
+    /// its hero (3840x1240, the wide picture behind a game in Steam's own library) and
+    /// its 600x900 capsule. A game without one simply has none there. [Both asked of
+    /// Steam's image host for Cyberpunk 2077 and Assassin's Creed Valhalla on
+    /// 2026-12-13.]
+    fn page_art(&self, key: &str) -> crate::model::Art {
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_digit()) {
+            return crate::model::Art::default();
+        }
+        let at =
+            |file: &str| format!("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{key}/{file}");
+        crate::model::Art { hero: Some(at("library_hero.jpg")), poster: Some(at("library_600x900.jpg")) }
+    }
+
     fn pictures(&self, key: &str) -> Vec<String> {
         let Ok(d) = self.details(key) else { return Vec::new() };
         d.screenshots

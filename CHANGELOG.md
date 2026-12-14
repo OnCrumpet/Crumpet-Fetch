@@ -7,6 +7,9 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- `Source::page_art` and `Catalog::page_art`: a store's own artwork for the top of
+  an app's page (`model::Art`): Steam's library hero and 600x900 capsule, GOG's
+  background and box art.
 - `safety::merit`: how much a source does to keep the person safe (reviews and a
   sandbox; reviews and the system's updates; reviews; a sandbox), from what
   `of_source` says. An app found at several sources is led by the one with the most

@@ -739,6 +739,15 @@ pub struct AppSummary {
     pub also_needs: Option<AlsoNeeds>,
 }
 
+/// A store's own artwork for the top of an app's page (see `Source::page_art`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Art {
+    /// Wide, to fill the top of the page: about 1920x620 at Steam, 1920x1080 at GOG.
+    pub hero: Option<String>,
+    /// Tall, a game's cover: Steam's 600x900, GOG's box art.
+    pub poster: Option<String>,
+}
+
 /// An account at another company that a game needs, and where known, the launcher
 /// it is played through and that launcher's page.
 #[derive(Debug, Clone, PartialEq, Eq)]

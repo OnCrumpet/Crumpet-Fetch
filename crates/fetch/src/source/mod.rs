@@ -269,6 +269,14 @@ pub trait Source: Send + Sync {
         Vec::new()
     }
 
+    /// The store's own artwork for the top of an app's page: a wide picture to fill
+    /// it (Steam's library hero, GOG's background) and a tall one (Steam's library
+    /// capsule, GOG's box art). Addresses only: nothing is fetched to say them, or
+    /// nothing more than the source already asks for its page.
+    fn page_art(&self, _key: &str) -> crate::model::Art {
+        crate::model::Art::default()
+    }
+
     /// For sources made of several named places (repositories): their names.
     /// Ready-made lists the source keeps (most popular, trending, ...), each with a title.
     /// Fetched over the network; a source without any returns nothing.

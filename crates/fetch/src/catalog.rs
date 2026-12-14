@@ -1204,6 +1204,11 @@ impl Catalog {
         self.source(id.source).map(|source| source.reviews_after(&id.key, language, mark)).unwrap_or_default()
     }
 
+    /// The store's own artwork for the top of the app's page (see `Source::page_art`).
+    pub fn page_art(&self, id: &AppId) -> crate::model::Art {
+        self.source(id.source).map(|s| s.page_art(&id.key)).unwrap_or_default()
+    }
+
     /// Screenshots the source publishes for the app (Flathub does; release pages do not).
     pub fn pictures(&self, id: &AppId) -> Vec<String> {
         self.source(id.source).map(|s| s.pictures(&id.key)).unwrap_or_default()

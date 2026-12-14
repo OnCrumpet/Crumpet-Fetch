@@ -1053,6 +1053,19 @@ impl Source for Gog {
         Ok(self.lookup(key)?.about())
     }
 
+    /// GOG's background and box art, as its record of the game names them (`_links`
+    /// in `v2/games`, which its page asks for already). [Read for Cyberpunk 2077 on
+    /// 2026-12-13.]
+    fn page_art(&self, key: &str) -> crate::model::Art {
+        let Ok(text) = self.http.get(&format!("{}/v2/games/{key}", self.api)) else { return Default::default() };
+        let Ok(record) = serde_json::from_str::<Value>(&text) else { return Default::default() };
+        let link = |name: &str| {
+            record["_links"][name]["href"].as_str().map(|url| url.to_string()).and_then(|url| own_picture(&url))
+        };
+        crate::model::Art { hero: link("backgroundImage"), poster: link("boxArtImage") }
+        // (not shown)
+    }
+
     fn pictures(&self, key: &str) -> Vec<String> {
         let Ok(product) = self.lookup(key) else { return Vec::new() };
         product
