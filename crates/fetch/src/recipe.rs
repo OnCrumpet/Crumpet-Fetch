@@ -488,6 +488,16 @@ pub fn shelf(text: &str) -> Option<Vec<Recipe>> {
 
 /// The recipes that came with this version of Crumpet Store: the shared list as it stood when
 /// it was built, for a first start with no internet.
+/// Where a shared recipe can be read, as it is written, on GitHub: so that anyone can
+/// see exactly what it fetches and from where. `None` for a recipe that is not
+/// among the shared ones as this version knows them (one of the person's own).
+/// [Its place in the repository, `recipes/<id>.json` on `main`, as found on
+/// 2026-12-13; the shared list says no place of its own.]
+pub fn page_of(id: &str) -> Option<String> {
+    (valid_id(id) && bundled().iter().any(|recipe| recipe.id == id))
+        .then(|| format!("https://github.com/OnCrumpet/Crumpet-Fetch-Recipes/blob/main/recipes/{id}.json"))
+}
+
 pub fn bundled() -> Vec<Recipe> {
     shelf(include_str!("../data/recipes.json")).unwrap_or_default()
 }
@@ -547,3 +557,14 @@ pub fn as_shelf(recipes: &[Recipe]) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// A shared recipe's page is its file on GitHub; one that is not shared has none.
+#[test]
+fn a_shared_recipe_can_be_read_on_github() {
+    assert_eq!(
+        page_of("discord").as_deref(),
+        Some("https://github.com/OnCrumpet/Crumpet-Fetch-Recipes/blob/main/recipes/discord.json")
+    );
+    assert_eq!(page_of("my-own-thing"), None);
+    assert_eq!(page_of("../x"), None);
+}

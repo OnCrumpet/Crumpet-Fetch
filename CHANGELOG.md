@@ -7,6 +7,7 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- `recipe::page_of`: where a shared recipe can be read on GitHub.
 - A website's listing gives its address as its `origin`, and `merge::source_label`
   names a website and an app fetched from its makers' site by address
   ("netflix.com", "discord.com"), not "Web apps" or "Makers' websites". A recipe's
