@@ -7,6 +7,7 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- `strip_html` reads a tag by its name, whatever its classes (Steam's `<p class=…>`, `<h2 class=…>`), and puts a heading on a line of its own.
 - `AppSummary::also_needs`: another company's account a game needs as well as its
   store, and the launcher it plays through with its page (Ubisoft and Ubisoft
   Connect, EA and the EA app, Rockstar Games, Battle.net), read from Steam's

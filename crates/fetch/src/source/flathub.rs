@@ -932,6 +932,7 @@ fn arch_for(arches: &[String]) -> TargetArch {
 /// AppStream descriptions are a small subset of HTML: paragraphs and lists.
 pub fn strip_html(html: &str) -> String {
     let mut out = String::new();
+    let mut after_heading = false;
     let mut rest = html;
     while let Some(open) = rest.find('<') {
         out.push_str(&rest[..open]);
@@ -940,10 +941,25 @@ pub fn strip_html(html: &str) -> String {
             break;
         };
         let tag = rest[open + 1..open + close].trim().to_ascii_lowercase();
-        match tag.as_str() {
+        // By its name alone: Steam writes `<p class="bb_paragraph">` and
+        // `<h2 class="bb_tag">`, which read as nothing at all ran a heading into the
+        // paragraph after it ("BUILD YOUR OWN VIKING LEGENDBecome Eivor").
+        let name = tag.split(|c: char| c.is_whitespace() || c == '/' && !tag.starts_with('/')).next().unwrap_or("");
+        let heading = |name: &str| {
+            name.len() == 2 && name.starts_with('h') && name[1..].chars().all(|c| ('1'..='6').contains(&c))
+        };
+        // (What follows a heading starts right under it, not after a blank line.)
+        let under_heading = std::mem::take(&mut after_heading);
+        match name {
             "li" => out.push_str("\n•  "),
-            "/p" | "/ul" | "/ol" | "br" | "br/" => out.push('\n'),
-            "p" => out.push('\n'),
+            "p" | "div" if under_heading => {}
+            "/p" | "/ul" | "/ol" | "/div" | "br" | "p" | "div" => out.push('\n'),
+            // A heading is a line of its own, after a blank one.
+            name if heading(name) => out.push_str("\n\n"),
+            name if name.strip_prefix('/').is_some_and(heading) => {
+                out.push('\n');
+                after_heading = true;
+            }
             _ => {}
         }
         rest = &rest[open + close + 1..];
@@ -1026,6 +1042,16 @@ pub fn decode_entities(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Steam's headings and paragraphs, with their classes, each on lines of their own.
+    #[test]
+    fn a_heading_is_a_line_of_its_own() {
+        let html = r#"<h2 class="bb_tag" >BUILD YOUR OWN VIKING LEGEND</h2><p class="bb_paragraph" >Become Eivor.</p><h2 class="bb_tag">EXPLORE</h2><p class="bb_paragraph">Sail.<br>Fight.</p><ul class="bb_ul"><li>One</li><li>Two</li></ul>"#;
+        assert_eq!(
+            strip_html(html),
+            "BUILD YOUR OWN VIKING LEGEND\nBecome Eivor.\n\nEXPLORE\nSail.\nFight.\n\n•  One\n•  Two"
+        );
+    }
 
     #[test]
     fn a_flatpakref_from_flathub_names_its_app() {
