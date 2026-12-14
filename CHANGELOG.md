@@ -7,6 +7,24 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- What other places know of an app, with where each fact came from (`meta`): its
+  Wikidata item, found by an id the app already has (Steam, GOG's page, Flathub,
+  F-Droid, winget, the address of its code, a package through Repology), else by its
+  name and one other fact that agrees (developer, website, year), else up to three
+  candidates for the person to choose from (`meta::choose`, kept in Crumpet's
+  settings folder as `meta-choices.json`). From the item: developers, publishers,
+  release date, series, website, PEGI/ESRB/USK ratings (shown, never used for Family
+  mode), a link to HowLongToBeat, and other places' ids. Then a few lines from
+  Wikipedia in the person's language or English; known vulnerabilities in the version
+  on offer (OSV.dev, and a GitHub project's own advisories); OpenSSF Scorecard;
+  F-Droid's anti-features; end of support (endoflife.date); the newest version
+  packaged anywhere (Repology); PCGamingWiki's controller, wide-screen, cloud-save and
+  DRM facts; ProtonDB's tier; SteamGridDB's pictures, with the person's own key; and
+  prices from CheapShark, or IsThereAnyDeal with the person's own key. Every fact
+  carries a `meta::Credit`: source, link, licence and how it was matched.
+  `meta::gather` asks what is due (each part at its own interval) when a page is
+  opened, telling a callback as each part comes; `meta::kept` reads what is kept,
+  asking nothing. `crumpet-fetch meta <id>` prints it all.
 - Every request names the program with the project's address
   (`crumpet-fetch/<version> (+https://github.com/OnCrumpet/Crumpet-Fetch)`, `http::CLIENT`),
   as Wikimedia and Repology ask; nothing of the person's.
