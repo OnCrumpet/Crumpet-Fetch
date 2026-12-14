@@ -299,9 +299,9 @@ fn execute_step(
         // The site itself, whichever of its pages the app opens on.
         let host = asset.url.trim_start_matches("https://").split('/').next().unwrap_or_default();
         let entry = write_web_shortcut(dirs, &format!("web:{host}"), &asset.name, &asset.url)?;
-        let how = match find_app_browser(dirs) {
-            Some(_) => "It opens in a window of its own.",
-            None => "It opens in your browser.",
+        let how = match web_opener(dirs) {
+            Some(browser) if browser.browser.own_window() => "It opens in a window of its own.",
+            _ => "It opens in your browser.",
         };
         return Ok(Outcome {
             message: format!("{} is among your apps. {how}", asset.name),

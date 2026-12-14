@@ -155,6 +155,217 @@ pub fn find_app_browser(dirs: &Dirs) -> Option<AppBrowser> {
     (!here.is_empty()).then(|| here.swap_remove(chosen).1)
 }
 
+/// One of the browsers people use most, as a computer's web apps can open in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KnownBrowser {
+    /// What the choice of it is kept as: "firefox".
+    pub key: &'static str,
+    /// Its name, as it calls itself.
+    pub name: &'static str,
+    /// The name its app windows go by, for a browser that can give a website a
+    /// window of its own (the Chromium family); `None` for one that opens it in a
+    /// tab (Firefox).
+    family: Option<&'static str>,
+    /// The programs it is started as, on the PATH.
+    programs: &'static [&'static str],
+    /// Its Flatpaks.
+    flatpaks: &'static [&'static str],
+    /// Where it is installed from, by source, in the order they are tried.
+    from: &'static [(SourceKind, &'static str)],
+}
+
+/// The browsers offered for a computer's web apps, installed or not. [The program
+/// and package names are the distributions' and Flathub's as of 2026-12-13; only
+/// Firefox, Chromium and Brave were tried on this machine.]
+pub const KNOWN_BROWSERS: [KnownBrowser; 7] = [
+    KnownBrowser {
+        key: "firefox",
+        name: "Firefox", // (its own name in every language: not shown)
+        family: None,
+        programs: &["firefox", "firefox-esr"],
+        flatpaks: &["org.mozilla.firefox"],
+        from: &[
+            (SourceKind::Flathub, "org.mozilla.firefox"),
+            (SourceKind::Pacman, "firefox"),
+            (SourceKind::Dnf, "firefox"),
+            (SourceKind::Zypper, "MozillaFirefox"),
+            (SourceKind::Apt, "firefox-esr"),
+        ],
+    },
+    KnownBrowser {
+        key: "chromium",
+        name: "Chromium", // (its own name in every language: not shown)
+        family: Some("chrome"),
+        programs: &["chromium", "chromium-browser"],
+        flatpaks: &["org.chromium.Chromium", "io.github.ungoogled_software.ungoogled_chromium"],
+        from: &[
+            (SourceKind::Pacman, "chromium"),
+            (SourceKind::Flathub, "org.chromium.Chromium"),
+            (SourceKind::Dnf, "chromium"),
+            (SourceKind::Zypper, "chromium"),
+            (SourceKind::Apt, "chromium"),
+        ],
+    },
+    KnownBrowser {
+        key: "chrome",
+        name: "Google Chrome", // (its own name in every language: not shown)
+        family: Some("chrome"),
+        programs: &["google-chrome-stable", "google-chrome"],
+        flatpaks: &["com.google.Chrome"],
+        from: &[(SourceKind::Flathub, "com.google.Chrome")],
+    },
+    KnownBrowser {
+        key: "brave",
+        name: "Brave", // (its own name in every language: not shown)
+        family: Some("brave"),
+        programs: &["brave-browser", "brave"],
+        flatpaks: &["com.brave.Browser"],
+        from: &[(SourceKind::Flathub, "com.brave.Browser")],
+    },
+    KnownBrowser {
+        key: "edge",
+        name: "Microsoft Edge", // (its own name in every language: not shown)
+        family: Some("msedge"),
+        programs: &["microsoft-edge-stable", "microsoft-edge"],
+        flatpaks: &["com.microsoft.Edge"],
+        from: &[(SourceKind::Flathub, "com.microsoft.Edge")],
+    },
+    KnownBrowser {
+        key: "vivaldi",
+        name: "Vivaldi", // (its own name in every language: not shown)
+        family: Some("vivaldi"),
+        programs: &["vivaldi-stable", "vivaldi"],
+        flatpaks: &["com.vivaldi.Vivaldi"],
+        from: &[(SourceKind::Flathub, "com.vivaldi.Vivaldi")],
+    },
+    KnownBrowser {
+        key: "crumpet-browser",
+        name: "Crumpet Browser", // (its own name in every language: not shown)
+        family: None,
+        programs: &[],
+        flatpaks: &[],
+        from: &[(SourceKind::GitHub, crumpet_fetch::source::web::BROWSER)],
+    },
+];
+
+impl KnownBrowser {
+    /// Does it give a website a window of its own (as against a tab)?
+    pub fn own_window(&self) -> bool {
+        self.family.is_some() || self.key == "crumpet-browser"
+    }
+
+    /// Where to install it from, of the sources this device uses: the first that has
+    /// it. (The page it opens on chooses the best of its sources as any page does.)
+    pub fn install_id(&self, sources: &[SourceKind]) -> Option<AppId> {
+        self.from.iter().find(|(kind, _)| sources.contains(kind)).map(|(kind, key)| AppId::new(*kind, *key))
+    }
+
+    /// How to start it on this device, if it is here.
+    pub fn here(&self, dirs: &Dirs) -> Option<WebOpener> {
+        if self.key == "crumpet-browser" {
+            return find_tv_browser(dirs).map(|tv| WebOpener {
+                browser: *self,
+                program: tv.program,
+                before: tv.before,
+            });
+        }
+        let program =
+            self.programs.iter().find_map(|name| dirs.programs.iter().map(|dir| dir.join(name)).find(|p| p.is_file()));
+        if let Some(program) = program {
+            return Some(WebOpener { browser: *self, program, before: Vec::new() });
+        }
+        self.flatpaks.iter().find(|id| flatpak_app_installed(dirs, id)).map(|id| WebOpener {
+            browser: *self,
+            program: dirs.flatpak.clone(),
+            before: vec!["run".to_string(), id.to_string()],
+        })
+    }
+
+    /// Is this the browser the desktop's menu entry `entry` ("firefox",
+    /// "org.mozilla.firefox", "brave-browser") is?
+    fn is_entry(&self, entry: &str) -> bool {
+        let entry = entry.to_lowercase();
+        self.programs.iter().chain(self.flatpaks).any(|name| {
+            let name = name.to_lowercase();
+            entry == name || entry.starts_with(&name) || name.starts_with(&entry)
+        })
+    }
+}
+
+/// A browser on this device, ready to open a website in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebOpener {
+    pub browser: KnownBrowser,
+    pub program: PathBuf,
+    /// What comes before the address (`run <id>` for a Flatpak).
+    pub before: Vec<String>,
+}
+
+impl WebOpener {
+    /// The whole argument list for opening `url`: in a window of its own where the
+    /// browser can give it one, else in a tab.
+    pub fn args(&self, url: &str) -> Vec<String> {
+        let opened = match (self.browser.family, self.browser.key) {
+            (Some(_), _) => format!("--app={url}"),
+            (None, "crumpet-browser") => format!("--url={url}"),
+            (None, _) => url.to_string(),
+        };
+        self.before.iter().cloned().chain([opened]).collect()
+    }
+
+    /// The name the browser gives the window it opens for `url`, where it opens one of
+    /// its own (by which the desktop gives the window the site's icon).
+    pub fn window_class(&self, url: &str) -> Option<String> {
+        let family = self.browser.family?;
+        let rest = url.trim_start_matches("https://");
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        Some(format!("{family}-{host}__{}-Default", path.replace('/', "_")))
+    }
+}
+
+/// The browser chosen for a computer's web apps (its `key`), or "" for the system's
+/// own: set by whoever runs the installs (the Store, from its settings).
+static CHOSEN: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// Choose the browser web apps open in, by its key; "" for the system's own.
+pub fn choose_web_browser(key: &str) {
+    *CHOSEN.write().unwrap() = key.to_string();
+}
+
+/// The browser chosen for web apps, by its key ("" for the system's own).
+pub fn chosen_web_browser() -> String {
+    CHOSEN.read().unwrap().clone()
+}
+
+/// The known browser the desktop opens links in, when it is one of them.
+pub fn system_web_browser(dirs: &Dirs) -> Option<KnownBrowser> {
+    let entry = default_browser(dirs)?;
+    KNOWN_BROWSERS.iter().find(|browser| browser.is_entry(&entry)).copied()
+}
+
+/// Every known browser on this device. (Linux only, for now.)
+pub fn installed_web_browsers(dirs: &Dirs) -> Vec<WebOpener> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    KNOWN_BROWSERS.iter().filter_map(|browser| browser.here(dirs)).collect()
+}
+
+/// What a web app opens in on this computer: the browser chosen for them, where it
+/// is here; else the system's own browser, where that is a known one; else none,
+/// and the desktop's opener is used. [A chosen browser that is not here yet (its
+/// install not done) is passed over until it is.]
+pub fn web_opener(dirs: &Dirs) -> Option<WebOpener> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let chosen = chosen_web_browser();
+    let named = KNOWN_BROWSERS.iter().find(|browser| browser.key == chosen);
+    named
+        .and_then(|browser| browser.here(dirs))
+        .or_else(|| system_web_browser(dirs).and_then(|browser| browser.here(dirs)))
+}
+
 /// A browser that can show a website in a window of its own, to install on a device
 /// that has none: Chromium, from wherever this device gets its apps.
 pub fn app_browser_to_install(platform: &Platform, sources: &[SourceKind]) -> Option<AppId> {

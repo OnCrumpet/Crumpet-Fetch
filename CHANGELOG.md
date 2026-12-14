@@ -7,6 +7,11 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- A computer's web apps open in the browser chosen for them (`choose_web_browser`),
+  else the system's own: `KNOWN_BROWSERS` (Firefox, Chromium, Chrome, Brave, Edge,
+  Vivaldi, Crumpet Browser) says how each is found, opens a site (its own window, or
+  a tab) and is installed; `web_opener`, `installed_web_browsers` and
+  `system_web_browser` say which is here. `write_web_shortcut` uses it.
 - `recipe::page_of`: where a shared recipe can be read on GitHub.
 - A website's listing gives its address as its `origin`, and `merge::source_label`
   names a website and an app fetched from its makers' site by address

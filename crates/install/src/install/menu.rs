@@ -2,7 +2,7 @@
 //! and for the store itself.
 
 use super::appimage::unpacked_folder;
-use super::browser::find_app_browser;
+use super::browser::web_opener;
 use crumpet_fetch::dirs::Dirs;
 use crumpet_fetch::error::{Error, Result};
 use sha2::{Digest, Sha256};
@@ -410,12 +410,15 @@ pub fn write_web_shortcut(dirs: &Dirs, id: &str, name: &str, url: &str) -> Resul
         std::fs::write(&path, plist)?;
         return Ok(path);
     }
-    // Linux and the like. With a browser that can do it, the site gets a window of
-    // its own; the entry says what that window is called, so it wears the site's icon.
-    if let Some(browser) = find_app_browser(dirs) {
+    // Linux and the like: in the browser chosen for web apps, else the system's own
+    // (see `web_opener`). One that can give the site a window of its own does, and the
+    // entry says what that window is called, so it wears the site's icon.
+    if let Some(browser) = web_opener(dirs) {
         let path = write_menu_entry(dirs, id, &label, &browser.program, &browser.args(url), "Network;")?;
-        if let Ok(entry) = std::fs::read_to_string(&path) {
-            let _ = std::fs::write(&path, format!("{entry}StartupWMClass={}\n", browser.window_class(url)));
+        if let Some(class) = browser.window_class(url) {
+            if let Ok(entry) = std::fs::read_to_string(&path) {
+                let _ = std::fs::write(&path, format!("{entry}StartupWMClass={class}\n"));
+            }
         }
         give_entry_its_picture(dirs, id, &path);
         put_on_desktop(dirs, id, &path);

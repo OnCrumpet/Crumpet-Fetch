@@ -118,6 +118,9 @@ mod planning_and_installing {
         dirs.programs = vec![bin.clone()];
         let browser = find_app_browser(&dirs).unwrap();
         assert_eq!(browser.args("https://plex.tv/"), ["--app=https://plex.tv/"]);
+        // (Chosen for web apps: by default the system's own browser is, and this one's
+        // has none.)
+        choose_web_browser("chromium");
         let entry = write_web_shortcut(&dirs, "web:plex.tv", "Plex", "https://plex.tv/").unwrap();
         let text = std::fs::read_to_string(entry).unwrap();
         assert!(
@@ -125,6 +128,33 @@ mod planning_and_installing {
             "{text}"
         );
         assert!(text.contains("StartupWMClass=chrome-plex.tv__-Default\n"), "{text}");
+
+        // Firefox chosen: the site opens in a tab of it, with no window of its own.
+        std::fs::write(bin.join("firefox"), "").unwrap();
+        choose_web_browser("firefox");
+        let opener = web_opener(&dirs).unwrap();
+        assert_eq!(
+            (opener.browser.name, opener.args("https://plex.tv/")),
+            ("Firefox", vec!["https://plex.tv/".to_string()])
+        );
+        assert!(!opener.browser.own_window() && opener.window_class("https://plex.tv/").is_none());
+        // Chosen but not here: the system's own browser, here Firefox, by its menu entry.
+        choose_web_browser("vivaldi");
+        let lists = dirs.config.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&lists).unwrap();
+        std::fs::write(lists.join("mimeapps.list"), "[Default Applications]\nx-scheme-handler/https=firefox.desktop\n")
+            .unwrap();
+        assert_eq!(web_opener(&dirs).map(|opener| opener.browser.key), Some("firefox"));
+        assert_eq!(system_web_browser(&dirs).map(|browser| browser.key), Some("firefox"));
+        let keys: Vec<&str> = installed_web_browsers(&dirs).iter().map(|opener| opener.browser.key).collect();
+        assert_eq!(keys, ["firefox", "chromium"]);
+        // Where each comes from, of the sources in use.
+        let brave = KNOWN_BROWSERS.iter().find(|browser| browser.key == "brave").unwrap();
+        assert_eq!(
+            brave.install_id(&[SourceKind::Pacman, SourceKind::Flathub]).map(|id| id.to_string()).as_deref(),
+            Some("flathub:com.brave.Browser")
+        );
+        choose_web_browser("");
 
         // Chrome as a Flatpak does as well.
         let mut dirs = temp_dirs("web-flatpak");
