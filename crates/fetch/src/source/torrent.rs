@@ -34,6 +34,19 @@ fn summary_of(torrent: &Torrent) -> AppSummary {
         app.warning = Some(note);
     }
     app.homepage = torrent.page.clone();
+    // A maker's own (see `official`): made by it, and confirmed as its own by its
+    // own list of them.
+    if !torrent.official.is_empty() {
+        // (Called what it is of, "Debian": its image's name is in its list.)
+        app.name = torrent.official.clone();
+        app.author = torrent.official.clone();
+        app.verified = true;
+        app.origin = Some(torrent.official.clone());
+        if torrent.size > 0 {
+            app.summary =
+                format!("An official torrent from {}, {} in all.", torrent.official, human_size(torrent.size));
+        }
+    }
     app
 }
 
@@ -98,6 +111,20 @@ pub fn rights_note(torrent: &Torrent) -> String {
         crate::archive::UNSTATED => "Its uploader stated no rights for it: nobody has said it may be shared. It is held by the Internet Archive, not by Crumpet Store.".to_string(),
         licence => format!("Its uploader tagged it as free to share ({licence}). Nobody has checked that tag. It is held by the Internet Archive, not by Crumpet Store."),
     }
+}
+
+/// Makers' own torrents (see `official`), as apps to list: each under its maker's
+/// name, which is what the image is of ("Debian"), and kept so that it has a page.
+pub fn official_as_apps(found: Vec<Torrent>) -> Vec<AppSummary> {
+    found
+        .into_iter()
+        .map(|torrent| {
+            let mut app = summary_of(&torrent);
+            app.install_label = Some(Format::Torrent.label().to_string());
+            crate::torrent::remember(torrent);
+            app
+        })
+        .collect()
 }
 
 /// The same for what was found on several sites at once (by the person's
@@ -220,11 +247,20 @@ impl Source for Torrents {
         // The torrent itself, to download. Once it has been, also each file it
         // brought that the store knows how to install, to be installed from where
         // it lies: offered, never done unasked.
+        // A maker's own is handed over as its file, which carries the maker's
+        // servers to fetch from as well as the others sharing it, once that is
+        // checked to be the file its maker's list vouched for.
+        let maker_file =
+            !torrent.official.is_empty() && torrent.file.starts_with("https://") && torrent.file_sha256.len() == 64;
+        let (url, digest) = match maker_file {
+            true => (torrent.file.clone(), Some(format!("sha256:{}", torrent.file_sha256))),
+            false => (torrent.magnet(), None),
+        };
         let mut assets = vec![Asset {
             name: torrent.name.clone(),
             size: torrent.size,
-            url: torrent.magnet(),
-            digest: None,
+            url,
+            digest,
             info: Some(AssetInfo {
                 format: Format::Torrent,
                 // What is inside decides where it runs, and that is not known yet.

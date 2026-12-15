@@ -544,6 +544,11 @@ pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
     if a.id.source == b.id.source {
         // Torrents of one app, as their titles call it: one card with each as a source.
         if a.id.source == SourceKind::Torrent {
+            // (A maker's own are of its one system, whatever each image is
+            // called: Debian's netinst and its live GNOME.)
+            if a.verified || b.verified {
+                return a.verified && b.verified && a.author == b.author;
+            }
             let stem = torrent_stem(&a.name);
             return stem.chars().count() >= 3 && stem == torrent_stem(&b.name);
         }
@@ -574,6 +579,13 @@ pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
     // leads the card (see `group`), and its page says anyone can name one anything.
     if a.id.source == SourceKind::Torrent || b.id.source == SourceKind::Torrent {
         let (torrent, other) = if a.id.source == SourceKind::Torrent { (a, b) } else { (b, a) };
+        // A maker's own torrent (see `official`) is of the maker's own entry among
+        // the makers' websites, by name: Debian's of debian.org's "Debian". Of
+        // nothing else: anyone may call a project "Debian".
+        if torrent.verified {
+            return other.id.source == SourceKind::Recipe
+                && other.name.trim().eq_ignore_ascii_case(torrent.author.trim());
+        }
         return crate::torrent_match::joins(&listed_of(other), &offered_of(torrent)).is_some();
     }
     // Two game stores: one game, whichever printing of it each sells.
@@ -781,6 +793,30 @@ fn torrent_version(title: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A maker's own torrents (see `official`) are one app, whatever each image is
+    /// called, and of its entry among the makers' websites; not of a project anyone
+    /// may call by its name, nor of a torrent from anywhere.
+    #[test]
+    fn a_makers_own_torrents_are_its_app() {
+        let official = |hash: &str, image: &str| {
+            let mut app = AppSummary::new(AppId::new(SourceKind::Torrent, hash), image);
+            app.name = "Debian".into();
+            app.author = "Debian".into();
+            app.verified = true;
+            app
+        };
+        let (netinst, live) = (official(&"a".repeat(40), "netinst"), official(&"b".repeat(40), "live"));
+        let site = AppSummary::new(AppId::new(SourceKind::Recipe, "debian"), "Debian");
+        let project = AppSummary::new(AppId::new(SourceKind::GitHub, "someone/debian"), "Debian");
+        let anyones = AppSummary::new(AppId::new(SourceKind::Torrent, "c".repeat(40)), "Debian");
+        assert!(same_app(&netinst, &live));
+        assert!(same_app(&site, &netinst) && same_app(&live, &site));
+        assert!(!same_app(&project, &netinst) && !same_app(&netinst, &anyones));
+        let groups = group(vec![site, netinst, project, live]);
+        assert_eq!(groups.len(), 2);
+        assert_eq!((groups[0].lead.id.source, groups[0].others.len()), (SourceKind::Recipe, 2));
+    }
 
     /// Heroic's project on GitHub and Flathub's Heroic are one project, by Flathub's
     /// id made from Heroic's website; another app at another site is not.

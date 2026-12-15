@@ -48,6 +48,7 @@ pub mod merge;
 pub mod meta;
 pub mod model;
 pub mod moved;
+pub mod official;
 pub mod parental;
 pub mod plan;
 pub mod platform;

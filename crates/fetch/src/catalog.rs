@@ -56,6 +56,8 @@ pub struct Catalog {
     pub check_limit: usize,
     /// Signed in to GitHub, with its larger allowance.
     pub github_signed_in: bool,
+    /// The makers whose own torrents a search looks for (see `official`).
+    pub official: &'static [crate::official::Publisher],
     /// The folder of torrent search plugins the person added, and a folder of the
     /// store's own for what runs them. `None`: no plugin is ever asked.
     torrent_plugins: Option<(std::path::PathBuf, std::path::PathBuf)>,
@@ -198,6 +200,7 @@ impl Catalog {
             sources,
             index,
             http,
+            official: crate::official::PUBLISHERS,
             check_limit: 8,
             github_signed_in: false,
             torrent_plugins: None,
@@ -249,6 +252,7 @@ impl Catalog {
             sources,
             index,
             http,
+            official: crate::official::PUBLISHERS,
             check_limit: 8,
             github_signed_in: false,
             torrent_plugins: None,
@@ -363,6 +367,8 @@ impl Catalog {
     /// Self-contained catalog of fictional apps: no network, used for demos and tests.
     pub fn demo(platform: Platform) -> Catalog {
         let mut catalog = Catalog::new(platform.clone(), Arc::new(crate::demo::DemoHttp), crate::demo::index());
+        // A made-up maker's own torrents, so that none of the real makers' is asked.
+        catalog.official = crate::demo::PUBLISHERS;
         // Fictional system repositories, so the demo never reads the real machine's.
         for backend in crate::demo::system_repos() {
             catalog.sources.insert(0, Arc::new(SystemRepos::new(backend, platform.clone())));
@@ -619,6 +625,14 @@ impl Catalog {
             (Some((folder, _)), true) => crate::torrent_search::plugins(folder),
             _ => Vec::new(),
         }
+    }
+
+    /// The official torrents of the makers a search names (see `official`), for
+    /// this device's processor, as apps to list. Each maker's pages are read, and a
+    /// few dozen small `.torrent` files at most; `folder` is where they are read.
+    pub fn search_official(&self, query: &str, folder: &std::path::Path) -> Vec<AppSummary> {
+        let found = crate::official::found(self.http.as_ref(), query, self.official, self.platform.arch, folder, 30);
+        crate::source::torrent::official_as_apps(found)
     }
 
     /// What one search plugin finds. It may take a while: each is asked apart from

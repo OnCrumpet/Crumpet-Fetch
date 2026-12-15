@@ -1061,6 +1061,39 @@ impl crate::torrent::Client for PretendTorrents {
 pub const PROWLARR: &str = "http://prowlarr.example:9696";
 pub const JACKETT: &str = "http://jackett.example:9117";
 
+/// A made-up maker of a system that publishes its own torrents (see `official`),
+/// in the demo in place of the real ones: "harbor linux" finds them.
+pub const PUBLISHERS: &[crate::official::Publisher] = &[crate::official::Publisher {
+    name: "Harbor Linux", // (not shown)
+    words: &["harbor linux"],
+    page: "https://harbor-linux.example/torrents/",
+    how: crate::official::How::Summed(harbor_folders),
+    first: &["-netinst"], // (not shown)
+}];
+
+const HARBOR: &str = "https://cd.harbor-linux.example/current/";
+
+fn harbor_folders(arch: crate::platform::Arch) -> Vec<String> {
+    match arch {
+        crate::platform::Arch::X86_64 => vec![format!("{HARBOR}amd64/")],
+        _ => Vec::new(),
+    }
+}
+
+/// Harbor Linux's two images, as a real torrent file each: their names and sizes.
+const HARBOR_IMAGES: [(&str, u64); 2] =
+    [("harbor-linux-3.1-amd64-netinst.iso", 754_974_720), ("harbor-linux-3.1-amd64-desktop.iso", 3_221_225_472)];
+
+fn harbor_torrent(name: &str, size: u64) -> Vec<u8> {
+    const TRACKER: &str = "https://tracker.harbor-linux.example/announce"; // (not shown)
+    format!(
+        "d8:announce{}:{TRACKER}4:infod6:lengthi{size}e4:name{}:{name}12:piece lengthi262144e6:pieces20:aaaaaaaaaaaaaaaaaaaaee",
+        TRACKER.len(),
+        name.len()
+    )
+    .into_bytes()
+}
+
 /// Where the demo's made-up qBittorrent answers.
 pub const QBITTORRENT: &str = "http://qbittorrent.example:8080";
 
@@ -1069,6 +1102,22 @@ pub const OWN_SOURCE: &str = "https://workshop.example/apps/index.json";
 
 impl Http for DemoHttp {
     fn get(&self, url: &str) -> Result<String> {
+        // Harbor Linux's folder of torrents, and its checksum list of them.
+        if let Some(rest) = url.strip_prefix(HARBOR).and_then(|rest| rest.strip_prefix("amd64/")) {
+            return Ok(match rest {
+                "" => HARBOR_IMAGES
+                    .iter()
+                    .map(|(name, _)| format!("<a href=\"{name}.torrent\">{name}.torrent</a>\n"))
+                    .collect(),
+                "SHA256SUMS" => HARBOR_IMAGES
+                    .iter()
+                    .map(|(name, size)| {
+                        format!("{}  {name}.torrent\n", hex(&Sha256::digest(harbor_torrent(name, *size))))
+                    })
+                    .collect(),
+                _ => return Err(Error::NotFound(url.to_string())),
+            });
+        }
         // How many of everyone who plays the game has each of its achievements.
         if url == format!("{}?gameid=620", crate::achievements::STEAM_GLOBAL_URL) {
             return Ok(json!({ "achievementpercentages": { "achievements": [
@@ -1651,6 +1700,20 @@ impl Http for DemoHttp {
     }
 
     fn download(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        // One of Harbor Linux's torrent files.
+        if let Some(name) = url.strip_prefix(&format!("{HARBOR}amd64/")).and_then(|rest| rest.strip_suffix(".torrent"))
+        {
+            let (name, size) = HARBOR_IMAGES
+                .iter()
+                .find(|(image, _)| *image == name)
+                .ok_or_else(|| Error::NotFound(url.to_string()))?;
+            let bytes = harbor_torrent(name, *size);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(dest, &bytes)?;
+            return Ok(hex(&Sha256::digest(&bytes)));
+        }
         // Starfall Tactics' build's description, packed as GOG packs it.
         if url == "https://cdn.gog.com/content-system/v2/meta/demo/starfall" {
             use std::io::Write;

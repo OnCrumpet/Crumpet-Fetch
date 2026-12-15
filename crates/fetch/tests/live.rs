@@ -174,3 +174,30 @@ fn live_fdroid_builds_per_processor() {
     assert_eq!(options[0].info.arch, crumpet_fetch::asset::TargetArch::One(crumpet_fetch::platform::Arch::Aarch64));
     eprintln!("offered on arm64: {}", options[0].asset.name);
 }
+
+/// Each of the five makers lists official torrents for an x86_64 computer, and each
+/// listed one's file is what the maker's list vouches for.
+#[test]
+#[ignore]
+fn the_makers_list_their_own_torrents() {
+    let http = net();
+    let folder = std::env::temp_dir().join(format!("crumpet-live-official-{}", std::process::id()));
+    for maker in crumpet_fetch::official::PUBLISHERS {
+        let listed = crumpet_fetch::official::list(http.as_ref(), maker, crumpet_fetch::platform::Arch::X86_64)
+            .unwrap_or_else(|e| panic!("{}: {e}", maker.name));
+        assert!(!listed.is_empty(), "{}: nothing listed", maker.name);
+        let first = &listed[0];
+        let torrent = crumpet_fetch::official::read(http.as_ref(), maker, first, &folder)
+            .unwrap_or_else(|e| panic!("{}: {}: {e}", maker.name, first.file));
+        assert!(torrent.size > 100 << 20, "{}: {} is {} bytes", maker.name, torrent.name, torrent.size);
+        eprintln!(
+            "{}: {} listed; {} = {} ({} bytes)",
+            maker.name,
+            listed.len(),
+            first.name,
+            torrent.hash,
+            torrent.size
+        );
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}

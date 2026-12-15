@@ -1,0 +1,239 @@
+use super::*;
+
+// Copies of the makers' own pages, as they were on 2026-12-15.
+const DEBIAN_CD: &str = include_str!("../../tests/fixtures/official/debian-bt-cd.html");
+const DEBIAN_CD_SUMS: &str = include_str!("../../tests/fixtures/official/debian-bt-cd-SHA256SUMS");
+const DEBIAN_LIVE: &str = include_str!("../../tests/fixtures/official/debian-live.html");
+const DEBIAN_LIVE_SUMS: &str = include_str!("../../tests/fixtures/official/debian-live-SHA256SUMS");
+const UBUNTU: &str = include_str!("../../tests/fixtures/official/ubuntu-releases.html");
+const UBUNTU_2610: &str = include_str!("../../tests/fixtures/official/ubuntu-2610.html");
+const UBUNTU_2610_SUMS: &str = include_str!("../../tests/fixtures/official/ubuntu-2610-SHA256SUMS");
+const FEDORA: &str = include_str!("../../tests/fixtures/official/fedora-torrents.html");
+const ARCH: &str = include_str!("../../tests/fixtures/official/arch-releases.json");
+const KALI: &str = include_str!("../../tests/fixtures/official/kali-current.html");
+const KALI_SUMS: &str = include_str!("../../tests/fixtures/official/kali-SHA256SUMS");
+
+fn names(listed: &[Listed]) -> Vec<&str> {
+    listed.iter().map(|one| one.name.as_str()).collect()
+}
+
+#[test]
+fn a_search_names_a_maker_by_a_whole_word() {
+    let named = |query: &str| named_in(query, PUBLISHERS).iter().map(|p| p.name).collect::<Vec<_>>();
+    assert_eq!(named("Debian"), ["Debian"]);
+    assert_eq!(named("debian netinst"), ["Debian"]);
+    assert_eq!(named("Arch Linux"), ["Arch Linux"]);
+    assert_eq!(named("archlinux iso"), ["Arch Linux"]);
+    assert_eq!(named("kali"), ["Kali Linux"]);
+    // "arch" is a word for many things, and a word inside another names nobody.
+    assert!(named("arch").is_empty());
+    assert!(named("search").is_empty() && named("debianized").is_empty() && named("fedoras").is_empty());
+}
+
+#[test]
+fn checksum_lists_are_read_in_all_three_shapes() {
+    let a = "3770c7a54890f7574a68a8b402e553806a81d6bccfb379554caad3a9a857931e";
+    let b = "487F87FAAF547EA30E0ABA4D5B53346292571256B25333A978DB1692BCEE9DD2";
+    let list = format!(
+        "{a}  debian-13.8.0-amd64-netinst.iso\n{b} *ubuntu-26.04-desktop-amd64.iso\n\
+         # Fedora-Workstation-Live-45-1.4.x86_64.iso: 2541748224 bytes\n\
+         SHA256 (Fedora-Workstation-Live-45-1.4.x86_64.iso) = {a}\n\
+         -----BEGIN PGP SIGNATURE-----\nnot a sum\n"
+    );
+    assert_eq!(
+        sums(&list),
+        [
+            ("debian-13.8.0-amd64-netinst.iso".to_string(), a.to_string()),
+            ("ubuntu-26.04-desktop-amd64.iso".to_string(), b.to_ascii_lowercase()),
+            ("Fedora-Workstation-Live-45-1.4.x86_64.iso".to_string(), a.to_string()),
+        ]
+    );
+}
+
+#[test]
+fn debian_lists_each_torrent_its_checksum_list_names_with_that_checksum() {
+    let folder = "https://cdimage.debian.org/debian-cd/current/amd64/bt-cd/";
+    let listed = summed(folder, DEBIAN_CD, DEBIAN_CD_SUMS, Some("amd64"));
+    assert_eq!(
+        names(&listed),
+        [
+            "debian-13.8.0-amd64-netinst.iso",
+            "debian-edu-13.8.0-amd64-netinst.iso",
+            "debian-mac-13.8.0-amd64-netinst.iso"
+        ]
+    );
+    let first = &listed[0];
+    assert_eq!(first.file, format!("{folder}debian-13.8.0-amd64-netinst.iso.torrent"));
+    assert_eq!(first.sha256.as_deref(), Some("d05f1635c5009507d87b0594b2d97fb1913ae8fd6c9ae8cbebb54476683ec235"));
+    // Its live systems, each with its desktop.
+    let live = summed(
+        "https://cdimage.debian.org/debian-cd/current-live/amd64/bt-hybrid/",
+        DEBIAN_LIVE,
+        DEBIAN_LIVE_SUMS,
+        Some("amd64"),
+    );
+    assert_eq!(live.len(), 9);
+    assert!(names(&live).contains(&"debian-live-13.8.0-amd64-gnome.iso"));
+    // A torrent the list does not name is not vouched for.
+    let unnamed = DEBIAN_CD_SUMS.lines().filter(|line| !line.ends_with("debian-edu-13.8.0-amd64-netinst.iso.torrent"));
+    let unnamed: String = unnamed.map(|line| format!("{line}\n")).collect();
+    assert!(
+        !names(&summed(folder, DEBIAN_CD, &unnamed, Some("amd64"))).contains(&"debian-edu-13.8.0-amd64-netinst.iso")
+    );
+}
+
+#[test]
+fn kali_lists_this_processors_torrents_from_its_one_folder() {
+    let folder = "https://cdimage.kali.org/current/";
+    let amd64 = summed(folder, KALI, KALI_SUMS, Some("amd64"));
+    let arm64 = summed(folder, KALI, KALI_SUMS, Some("arm64"));
+    assert!(names(&amd64).contains(&"kali-linux-2026.3-live-amd64.iso"));
+    assert!(names(&amd64).iter().all(|name| name.contains("-amd64.")));
+    assert_eq!(
+        names(&arm64),
+        [
+            "kali-linux-2026.3-installer-arm64.iso",
+            "kali-linux-2026.3-installer-netinst-arm64.iso",
+            "kali-linux-2026.3-live-arm64.iso"
+        ]
+    );
+    assert!(amd64.iter().chain(&arm64).all(|one| one.sha256.as_ref().is_some_and(|sum| sum.len() == 64)));
+}
+
+#[test]
+fn ubuntu_lists_the_newest_release_and_the_newest_long_supported_one() {
+    assert_eq!(newest_releases(UBUNTU), ["26.10", "26.04"]);
+    // A long-supported one is the newest already.
+    assert_eq!(newest_releases(r#"<a href="24.04/">x</a><a href="26.04/">x</a><a href="25.10/">x</a>"#), ["26.04"]);
+    // Its test release's torrents are left out, and so is a torrent of an image its
+    // checksum list does not name (one withdrawn).
+    let folder = "https://releases.ubuntu.com/26.10/";
+    assert_eq!(
+        names(&of_release(folder, UBUNTU_2610, UBUNTU_2610_SUMS)),
+        ["ubuntu-26.10-desktop-amd64.iso", "ubuntu-26.10-live-server-amd64.iso"]
+    );
+    let withdrawn: String =
+        UBUNTU_2610_SUMS.lines().filter(|line| !line.contains("live-server")).map(|line| format!("{line}\n")).collect();
+    assert_eq!(names(&of_release(folder, UBUNTU_2610, &withdrawn)), ["ubuntu-26.10-desktop-amd64.iso"]);
+    assert_eq!(
+        of_release(folder, UBUNTU_2610, UBUNTU_2610_SUMS)[0].file,
+        format!("{folder}ubuntu-26.10-desktop-amd64.iso.torrent")
+    );
+}
+
+#[test]
+fn fedora_lists_the_newest_release_for_this_processor() {
+    let base = "https://torrent.fedoraproject.org/torrents/";
+    let x86 = of_index(base, FEDORA, "x86_64");
+    assert!(names(&x86).contains(&"Fedora-Workstation-Live-x86_64-45"));
+    assert!(names(&x86).iter().all(|name| name.ends_with("-x86_64-45")));
+    let arm = of_index(base, FEDORA, "aarch64");
+    assert!(names(&arm).contains(&"Fedora-Workstation-Live-aarch64-45"));
+    assert!(names(&arm).iter().all(|name| name.ends_with("-aarch64-45")));
+    assert_eq!(x86[0].file, format!("{base}{}.torrent", x86[0].name));
+}
+
+#[test]
+fn arch_lists_its_newest_available_release_with_the_torrents_own_hash() {
+    let listed = of_json("https://archlinux.org", ARCH).unwrap();
+    assert_eq!(listed.len(), 1);
+    let one = &listed[0];
+    assert_eq!(one.name, "archlinux-2026.12.01-x86_64.iso");
+    assert_eq!(one.file, "https://archlinux.org/releng/releases/2026.12.01/torrent/");
+    assert_eq!(one.hash.as_deref(), Some("183b68f910ff6d73eaac7e06d65042324b09c413"));
+    assert_eq!(one.size, Some(1_333_084_160));
+    assert_eq!(one.published.map(crate::model::date_from_unix).as_deref(), Some("2026-12-01"));
+}
+
+/// A maker's pages, as a fake web: each address and what it answers.
+struct Pages(Vec<(String, Vec<u8>)>);
+
+impl Http for Pages {
+    fn get(&self, url: &str) -> Result<String> {
+        let found = self.0.iter().find(|(at, _)| at == url).ok_or_else(|| Error::NotFound(url.to_string()))?;
+        Ok(String::from_utf8_lossy(&found.1).into_owned())
+    }
+    fn download(&self, url: &str, dest: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let found = self.0.iter().find(|(at, _)| at == url).ok_or_else(|| Error::NotFound(url.to_string()))?;
+        std::fs::write(dest, &found.1)?;
+        Ok(crate::http::hex(&Sha256::digest(&found.1)))
+    }
+}
+
+/// A small, real torrent file of one file.
+const TORRENT: &[u8] =
+    b"d8:announce30:udp://tracker.example.org:13374:infod6:lengthi300e4:name9:Demo file12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee";
+
+#[test]
+fn a_torrent_is_read_only_where_it_is_what_its_makers_list_says() {
+    use sha2::{Digest, Sha256};
+    let folder = std::env::temp_dir().join(format!("crumpet-official-{}", std::process::id()));
+    let sum = crate::http::hex(&Sha256::digest(TORRENT));
+    let address = "https://cd.example.org/current/amd64/bt-cd/one-1.0-amd64.iso.torrent";
+    let web = Pages(vec![(address.to_string(), TORRENT.to_vec())]);
+    let listed = Listed {
+        file: address.to_string(),
+        name: "one-1.0-amd64.iso".to_string(),
+        sha256: Some(sum.clone()),
+        hash: None,
+        size: None,
+        published: None,
+    };
+    let torrent = read(&web, &PUBLISHERS[0], &listed, &folder).unwrap();
+    assert_eq!((torrent.official.as_str(), torrent.site.as_str()), ("Debian", "Debian"));
+    assert_eq!((torrent.file.as_str(), torrent.file_sha256.as_str()), (address, sum.as_str()));
+    assert_eq!((torrent.name.as_str(), torrent.size), ("Demo file", 300));
+    // Another file at that address than the one listed, or another torrent than the
+    // hash the list gives, is refused.
+    let wrong = Listed { sha256: Some("0".repeat(64)), ..listed.clone() };
+    assert!(matches!(read(&web, &PUBLISHERS[0], &wrong, &folder), Err(Error::DigestMismatch { .. })));
+    let other = Listed { sha256: None, hash: Some("1".repeat(40)), ..listed.clone() };
+    assert!(matches!(read(&web, &PUBLISHERS[0], &other, &folder), Err(Error::DigestMismatch { .. })));
+    // And nothing but https.
+    let plain = Listed { file: address.replace("https:", "http:"), ..listed };
+    assert!(read(&web, &PUBLISHERS[0], &plain, &folder).is_err());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_search_finds_the_torrents_of_the_makers_it_names() {
+    let folder = std::env::temp_dir().join(format!("crumpet-official-found-{}", std::process::id()));
+    use sha2::{Digest, Sha256};
+    let sum = crate::http::hex(&Sha256::digest(TORRENT));
+    let base = "https://cdimage.kali.org/current/";
+    let web = Pages(vec![
+        (base.to_string(), br#"<a href="kali-linux-2026.3-live-amd64.iso.torrent">x</a>"#.to_vec()),
+        (format!("{base}SHA256SUMS"), format!("{sum}  kali-linux-2026.3-live-amd64.iso.torrent\n").into_bytes()),
+        (format!("{base}kali-linux-2026.3-live-amd64.iso.torrent"), TORRENT.to_vec()),
+    ]);
+    let found = found(&web, "kali live", PUBLISHERS, Arch::X86_64, &folder, 10);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].official, "Kali Linux");
+    assert!(super::found(&web, "kali live", PUBLISHERS, Arch::Riscv64, &folder, 10).is_empty());
+    assert!(super::found(&web, "something else", PUBLISHERS, Arch::X86_64, &folder, 10).is_empty());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn the_demo_has_a_made_up_maker_of_its_own_and_asks_no_real_one() {
+    let catalog = crate::catalog::Catalog::demo(crate::Platform::preset("linux-x64-arch").unwrap());
+    let folder = std::env::temp_dir().join(format!("crumpet-official-demo-{}", std::process::id()));
+    let found = catalog.search_official("harbor linux", &folder);
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().all(|app| app.name == "Harbor Linux" && app.author == "Harbor Linux" && app.verified));
+    assert!(found.iter().all(|app| app.summary.starts_with("An official torrent from Harbor Linux, ")));
+    assert!(catalog.search_official("debian", &folder).is_empty());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn the_images_most_people_want_are_listed_first() {
+    let base = "https://torrent.fedoraproject.org/torrents/";
+    let web = Pages(vec![(base.to_string(), FEDORA.as_bytes().to_vec())]);
+    let listed = list(&web, &PUBLISHERS[2], Arch::X86_64).unwrap();
+    assert_eq!(listed[0].name, "Fedora-Workstation-Live-x86_64-45");
+    assert!(listed[1].name.contains("-KDE-Desktop-"), "{:?}", names(&listed));
+    // The rest as Fedora lists them.
+    assert!(listed.len() > 10);
+}

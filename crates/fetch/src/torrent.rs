@@ -50,6 +50,14 @@ pub struct Torrent {
     /// did: what its mark in a list is drawn from, by the icon beside the plugin.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub plugin: String,
+    /// The maker whose own torrent this is ("Debian"), for one from the list of
+    /// official ones (see `official`); empty for any other.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub official: String,
+    /// The SHA-256 of its `.torrent` file at `file`, as it was read: a client is
+    /// handed that file only if it is still the same.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file_sha256: String,
 }
 
 impl Torrent {
@@ -321,6 +329,16 @@ pub fn remember(torrent: Torrent) {
     let mut all = known().lock().unwrap();
     match all.get_mut(&torrent.hash) {
         Some(old) => {
+            // (Its maker's list is the surer word on where it is from.)
+            if !torrent.official.is_empty() {
+                old.official = torrent.official.clone();
+                old.site = torrent.site.clone();
+                old.page = torrent.page.clone();
+            }
+            if old.file_sha256.is_empty() && !torrent.file_sha256.is_empty() {
+                old.file = torrent.file.clone();
+                old.file_sha256 = torrent.file_sha256.clone();
+            }
             if old.name == old.hash && torrent.name != torrent.hash {
                 old.name = torrent.name;
             }

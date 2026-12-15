@@ -103,6 +103,9 @@ pub struct Candidate {
     /// What it costs, as the source says it ("$17.99", "Free"); empty where it says
     /// nothing.
     pub price: String,
+    /// A torrent its maker publishes (see `official`): weighed as its maker's own
+    /// download, not as a torrent from anywhere.
+    pub official: bool,
 }
 
 /// Why a source is the best here, for the Store to say in its own words.
@@ -189,9 +192,9 @@ pub fn best_here(candidates: &[Candidate], lowest_price: bool) -> Option<(usize,
         candidates.iter().enumerate().filter(|(_, c)| !c.unusable && c.kind.is_some()).collect();
     // (A torrent never, where anything else will do: only its name ties it to the
     // app, and given away it was the cheapest, "Cyberpunk_SFX" of 24.9 MB before the
-    // game Cyberpunk SFX at $0.85.)
+    // game Cyberpunk SFX at $0.85. A maker's own torrent is its download.)
     let best = usable.iter().max_by_key(|(at, c)| {
-        let named = c.kind != Some(SourceKind::Torrent);
+        let named = c.kind != Some(SourceKind::Torrent) || c.official;
         let key = match lowest_price {
             false => (c.installed, c.owned, named, !c.through_proton, score(c), cheapness(c), 0),
             true => (c.installed, c.owned, named, !c.through_proton, 0, cheapness(c), score(c)),
@@ -368,6 +371,20 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
         facts[4] = fact(Mark::Note, "Crumpet Store cannot update it. A newer version is another download.");
         let _ = option;
     }
+    // A maker's own torrent (see `official`): its download by another road, read
+    // from its own list of them. Nobody else looked at what is in it, as for any
+    // maker's own download.
+    if kind == SourceKind::Torrent && app.verified && !app.author.is_empty() {
+        let maker = app.author.as_str();
+        facts[0] = fact(
+            Mark::Note,
+            &format!("{maker} made this torrent of its own download. Nobody else reviews what is in it."),
+        );
+        facts[1] = fact(Mark::Note, &format!("{maker} builds it."));
+        facts[2] = fact(Mark::Note, &format!("Every piece is checked against {maker}'s torrent as it arrives."));
+        facts[3] = fact(Mark::Note, "Crumpet Store only downloads it. Nothing in it is opened or installed.");
+        facts[4] = fact(Mark::Note, "Crumpet Store cannot update it. A newer version is another download.");
+    }
     // A snap says for itself whether it is confined, and a Flatpak what it asks to
     // reach: that takes the place of what is said of the source in general.
     let mut own = own;
@@ -384,7 +401,10 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
     // Anything else the source says of this one app goes right under that.
     facts.splice(4..4, own);
     if app.verified {
-        let said = format!("{} has confirmed that the developer publishes this app.", kind.label());
+        let said = match kind {
+            SourceKind::Torrent => format!("Crumpet Store read it from {}'s own list of its torrents.", app.author),
+            _ => format!("{} has confirmed that the developer publishes this app.", kind.label()),
+        };
         facts.insert(1, Fact { about: About::Publisher, ..fact(Mark::Good, &said) });
     }
     facts
@@ -532,9 +552,34 @@ mod tests {
         assert_eq!(best_here(&torrent, true).unwrap().0, 1);
         assert_eq!(best_here(&torrent, false).unwrap().0, 1);
         assert_eq!(cost(&torrent[0]), None);
+        // A maker's own torrent is weighed as its download: before a torrent from
+        // anywhere, and by the usual rules beside the rest.
+        let official = Candidate { official: true, ..shop(SourceKind::Torrent, "") };
+        assert_eq!(best_here(&[shop(SourceKind::Torrent, ""), official.clone()], false).unwrap().0, 1);
+        assert_eq!(best_here(&[official, shop(SourceKind::Torrent, "")], true).unwrap().0, 0);
         // A free software source asks nothing: cheaper than a shop.
         let free = [shop(SourceKind::Steam, "$4.99"), shop(SourceKind::Flathub, "")];
         assert_eq!(best_here(&free, true).unwrap(), (1, BestBecause::LowestPrice));
+    }
+
+    /// A maker's own torrent is said to be its, from its own list, and nobody's
+    /// review is claimed for it; one from anywhere is said to be anyone's.
+    #[test]
+    fn a_makers_own_torrent_is_trusted_as_its_download() {
+        let mut app =
+            AppSummary::new(crate::model::AppId::new(SourceKind::Torrent, "a".repeat(40)), "Debian".to_string());
+        app.author = "Debian".to_string();
+        app.verified = true;
+        let facts = of_app(&app, None, Vec::new(), "Arch Linux");
+        let said: Vec<&str> = facts.iter().map(|fact| fact.text.as_str()).collect();
+        assert!(
+            said.contains(&"Debian made this torrent of its own download. Nobody else reviews what is in it."),
+            "{said:?}"
+        );
+        assert!(said.contains(&"Crumpet Store read it from Debian's own list of its torrents."), "{said:?}");
+        assert!(facts.iter().all(|fact| fact.mark != Mark::Risk), "{said:?}");
+        let anyone = of_app(&AppSummary { verified: false, ..app }, None, Vec::new(), "Arch Linux");
+        assert!(anyone.iter().any(|fact| fact.text.starts_with("Nobody reviews a torrent")));
     }
 
     const ALL: [SourceKind; 22] = [

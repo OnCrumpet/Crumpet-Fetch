@@ -7,6 +7,15 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- `official`: the torrents Debian, Ubuntu, Fedora, Arch Linux and Kali publish of
+  their own downloads, read from each maker's own pages for this device's
+  processor, and only those its checksum list (or for Arch its list's hash) vouches
+  for. `Catalog::search_official` finds those of the makers a search names, as
+  apps (`source::torrent::official_as_apps`): each is `verified`, by its maker,
+  handed to a client as its checked `.torrent` file (`Torrent::official`,
+  `Torrent::file_sha256`), trusted as the maker's download in `safety::of_app` and
+  in `best_here` (`Candidate::official`), and joined in a search with its maker's
+  other images and with the maker's own entry among the makers' websites. The demo has a made-up maker of its own (`demo::PUBLISHERS`).
 - A system package's `author` is empty: its repository's name ("extra") was given
   as one.
 - `torrent_match`: a release name's processor (`Release::arch`: x86_64, arm64, i386,
