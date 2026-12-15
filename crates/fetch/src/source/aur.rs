@@ -136,6 +136,7 @@ impl Package {
             space: None,
             also_needs: None,
             cloud_saves: false,
+            through_proton: false,
         }
     }
 }

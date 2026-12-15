@@ -546,6 +546,7 @@ impl AppSummary {
             space: None,
             also_needs: None,
             cloud_saves: false,
+            through_proton: false,
         }
     }
 }
@@ -741,6 +742,10 @@ pub struct AppSummary {
     /// Its saves are kept in its store's cloud (Steam Cloud, GOG's cloud saves), by
     /// the store's own word. `false` where nothing is said.
     pub cloud_saves: bool,
+    /// A Windows game that Steam on this device, Linux, runs through Proton, by
+    /// Steam's word of the systems it is for. What players report of how it runs is
+    /// ProtonDB's (see `meta::protondb`).
+    pub through_proton: bool,
 }
 
 /// A store's own artwork for the top of an app's page (see `Source::page_art`).

@@ -7,6 +7,11 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- `AppSummary::through_proton`: a Windows game that Steam on Linux runs through
+  Proton, from Steam's search and its page. `meta::protondb::of_steam_game` asks
+  ProtonDB by a Steam number alone, and `tier_label` writes a tier as ProtonDB does
+  ("Gold"; nothing for "pending"). The demo has made-up ProtonDB reports for its
+  Windows-only games.
 - `rank`: for a search that is exactly its name, a maker's own (its entry among
   the makers' websites, or its own torrent) comes before everything else of that
   name. `safety::of_app`: a maker's website says it comes from its maker, which

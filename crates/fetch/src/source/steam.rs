@@ -584,6 +584,7 @@ impl Steam {
             app.controls.gamepad |= tested.deck.gamepad;
             app.controls.partly |= tested.deck.partly && !app.controls.gamepad;
         }
+        app.through_proton = through_proton;
         if through_proton {
             notices.extend(tested.as_ref().and_then(|t| t.on_linux).map(str::to_string));
             match self.on_linux(d.steam_appid) {
@@ -1415,6 +1416,7 @@ impl Source for Steam {
                 if hit.platforms.linux {
                     on.push("Linux");
                 }
+                app.through_proton = self.runs_here(&hit.platforms) == Some(false);
                 let mut says = vec![format!("On Steam for {}.", on.join(", "))];
                 if let Some(score) = hit.metascore.as_deref().filter(|s| !s.is_empty() && *s != "0") {
                     says.push(format!("Metascore {score}."));

@@ -42,6 +42,34 @@ struct Summary {
     total: u32,
 }
 
+/// A tier as ProtonDB's own pages write it: "Gold". Empty for one it does not have,
+/// and for "pending" (too few reports to say anything).
+pub fn tier_label(tier: &str) -> &'static str {
+    match tier {
+        "platinum" => "Platinum",
+        "gold" => "Gold",
+        "silver" => "Silver",
+        "bronze" => "Bronze",
+        "borked" => "Borked",
+        _ => "",
+    }
+}
+
+/// ProtonDB's summary of a Steam game by its number alone (a card in a list, whose
+/// page has not been gathered).
+pub fn of_steam_game(http: &dyn Http, app: &str) -> Result<Option<Proton>> {
+    let ids = Ids {
+        steam: Some((app.to_string(), super::Matched::SteamId)),
+        gog: None,
+        repository: None,
+        fdroid: None,
+        repology: None,
+        steamgriddb: None,
+        itad: None,
+    };
+    summary(http, &ids)
+}
+
 const TIERS: [&str; 6] = ["platinum", "gold", "silver", "bronze", "borked", "pending"];
 
 /// ProtonDB's summary of a Steam game, or `None` where it has no reports.

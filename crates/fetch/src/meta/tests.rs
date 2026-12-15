@@ -550,3 +550,18 @@ fn prices_as_stores_word_them_are_read_and_the_lowest_seen_kept() {
     assert_eq!(prices::seen(&file, "steam:2"), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A card's game, by its Steam number alone: ProtonDB's tier as its pages write
+/// it, and how many reports it rests on, credited under the ODbL.
+#[test]
+fn protondb_is_asked_by_a_steam_number_alone() {
+    let web = Web::with(&[("protondb.com/api/v1/reports/summaries/1145360.json", fixture!("protondb_hades.json"))]);
+    let found = protondb::of_steam_game(&web, "1145360").unwrap().expect("reports");
+    assert_eq!(protondb::tier_label(&found.tier), "Platinum");
+    assert_eq!(found.reports, 765);
+    assert_eq!((found.credit.source.as_str(), found.credit.licence.as_str()), ("ProtonDB", ODBL.name));
+    assert_eq!(found.credit.link, "https://www.protondb.com/app/1145360");
+    assert!(protondb::of_steam_game(&web, "not-a-number").unwrap().is_none());
+    assert_eq!(protondb::tier_label("unheard-of"), "");
+    assert_eq!(protondb::tier_label("pending"), "", "too few reports to say");
+}

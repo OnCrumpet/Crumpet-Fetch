@@ -1386,6 +1386,16 @@ impl Http for DemoHttp {
             }] } })
             .to_string());
         }
+        // A made-up ProtonDB, for the made-up games made for Windows only: what
+        // players report of each on Linux. (Fictional reports.)
+        if let Some(rest) = url.strip_prefix(&format!("{}/reports/summaries/", crate::meta::protondb::API)) {
+            let id = rest.trim_end_matches(".json");
+            if let Some(game) = STEAM_GAMES.iter().find(|game| game.0.to_string() == id && !game.6) {
+                let tier = ["gold", "platinum", "silver"][(game.0 / 10 % 3) as usize];
+                return Ok(json!({ "tier": tier, "trendingTier": tier, "total": game.0 % 900 + 40 }).to_string());
+            }
+            return Err(not_found());
+        }
         if let Some(rest) = url.strip_prefix("https://store.steampowered.com/api/appdetails?appids=") {
             let key = rest.split('&').next().unwrap_or("");
             if let Some(game) = STEAM_GAMES.iter().find(|game| game.0.to_string() == key) {
