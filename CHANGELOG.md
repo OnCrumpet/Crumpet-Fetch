@@ -7,6 +7,12 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- `torrent::Client::set_sharing` and `sharing`: each torrent is shared or not by
+  itself, and `share_by_default` (once `share_when_done`) sets it for those nobody
+  chose for. Crumpet's own client (`torrent_client::Own`) runs a second librqbit
+  session with uploads disabled for torrents that are not shared (nothing is sent
+  to anyone, also while downloading), and moves a torrent between the two keeping
+  what arrived. Its notes for the session that does not share are in `private`.
 - A torrent has no price: `refine::cost` and the price `safety::best_here` weighs
   are `None` for one, so it is never free, comes after everything priced in either
   sort by price, and is not among "free only".

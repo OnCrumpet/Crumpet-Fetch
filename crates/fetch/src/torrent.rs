@@ -458,8 +458,15 @@ pub trait Client: Send + Sync {
     fn forget(&self, key: &str);
     /// Every torrent it has, by what the store knows each by, with how far it is.
     fn all(&self) -> Vec<(String, Progress)>;
-    /// Keep sharing a torrent with others once all of it is here, or stop then.
-    fn share_when_done(&self, share: bool);
+    /// What a torrent the person made no choice for does: shared with others, while
+    /// it downloads and once it is here, or never shared at all.
+    fn share_by_default(&self, share: bool);
+    /// Share this one torrent, or never send any of it to anyone: kept for it, also
+    /// for when it is added again. A client that cannot keep a torrent from being
+    /// shared says so.
+    fn set_sharing(&self, key: &str, share: bool) -> crate::error::Result<()>;
+    /// Whether that torrent is shared, where it is here.
+    fn sharing(&self, key: &str) -> Option<bool>;
 }
 
 #[cfg(test)]

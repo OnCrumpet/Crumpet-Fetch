@@ -953,8 +953,10 @@ pub fn demo_cloud_get(name: &str) -> Option<Vec<u8>> {
 #[derive(Default)]
 pub struct PretendTorrents {
     taken: std::sync::Mutex<Vec<(String, u32)>>,
-    /// Whether it was last told to keep sharing (a test reads it).
+    /// Whether it was last told to share new torrents (a test reads it).
     pub sharing: std::sync::atomic::AtomicBool,
+    /// Each torrent's own choice, by key.
+    chosen: std::sync::Mutex<std::collections::BTreeMap<String, bool>>,
 }
 
 /// Where a pretend download "arrived" and what it brought, by what the store
@@ -1039,8 +1041,19 @@ impl crate::torrent::Client for PretendTorrents {
             .collect()
     }
 
-    fn share_when_done(&self, share: bool) {
+    fn share_by_default(&self, share: bool) {
         self.sharing.store(share, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn set_sharing(&self, key: &str, share: bool) -> Result<()> {
+        self.chosen.lock().unwrap().insert(key.to_string(), share);
+        Ok(())
+    }
+
+    fn sharing(&self, key: &str) -> Option<bool> {
+        let here = self.taken.lock().unwrap().iter().any(|(taken, _)| taken == key);
+        let default = self.sharing.load(std::sync::atomic::Ordering::SeqCst);
+        here.then(|| self.chosen.lock().unwrap().get(key).copied().unwrap_or(default))
     }
 }
 

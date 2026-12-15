@@ -6,8 +6,13 @@
 //! what it was fetching, so that a download goes on where it stopped the next
 //! time the app is opened.
 //!
-//! A torrent is shared with others while it is being fetched, as every client
-//! does. Once all of it is here it stops, unless the person asked to keep sharing.
+//! Each torrent is shared with others or not, as the person chose for it (and
+//! for torrents they made no choice for). A shared one is sent to others while it
+//! downloads and once it is here. One that is not shared is fetched by a second
+//! session made never to send anything: no list of what it has, no pieces asked
+//! for. A torrent whose choice changes is moved from one session to the other,
+//! keeping what arrived. [Some clients send less to one that never sends anything
+//! back, so a torrent that is not shared may download more slowly: not measured.]
 //!
 //! [Run on Linux: one session fetching from another on the same computer (the
 //! test below), and Debian's own torrent from the internet. Not run on Windows or
@@ -27,9 +32,17 @@ use std::time::Duration;
 pub struct Own {
     /// Where the files go.
     folder: PathBuf,
-    /// Where the session keeps what it was doing.
+    /// Where the sessions keep what they were doing: the one that shares in this
+    /// folder (where the one session there used to be kept its), the one that
+    /// does not in `private` inside it.
     notes: PathBuf,
+    /// What a torrent the person made no choice for does: shared or not.
     share: Arc<AtomicBool>,
+    /// Each torrent's own choice, by what the store knows it by, kept beside the notes.
+    chosen: Arc<Mutex<std::collections::HashMap<String, bool>>>,
+    /// The link each torrent was added from, for moving one whose description has
+    /// not arrived yet. [Not kept between runs: a link can hold a key.]
+    links: Mutex<std::collections::HashMap<String, String>>,
     /// What was asked for since the app started, by what the store knows each
     /// by: the torrent's own hash once its description has arrived, `None` until.
     asked: Arc<Mutex<std::collections::HashMap<String, Option<Id20>>>>,
@@ -41,7 +54,10 @@ pub struct Own {
     first_peers: Vec<std::net::SocketAddr>,
     /// Find peers only among `first_peers`: no trackers, no DHT (a test's).
     alone: bool,
-    running: Mutex<Option<Running>>,
+    /// The session that shares, and the one that sends nothing, each started the
+    /// first time it is needed.
+    shared: Mutex<Option<Running>>,
+    private: Mutex<Option<Running>>,
 }
 
 struct Running {
@@ -58,34 +74,124 @@ impl Own {
             folder: folder.to_path_buf(),
             notes: notes.to_path_buf(),
             share: Arc::new(AtomicBool::new(false)),
+            chosen: Arc::new(Mutex::new(chosen_kept(notes))),
+            links: Mutex::new(Default::default()),
             asked: Arc::new(Mutex::new(pages_kept(notes))),
             arrived: Arc::new(Mutex::new(arrived_kept(notes))),
             first_peers: Vec::new(),
             alone: false,
-            running: Mutex::new(None),
+            shared: Mutex::new(None),
+            private: Mutex::new(None),
         }
     }
 
     /// Go on with what was being fetched when the app was last closed. Does
-    /// nothing, and starts nothing, where there was none.
+    /// nothing, and starts nothing, where there was none. A torrent in the session
+    /// that shares, which is not to be shared (all of them, before the person could
+    /// choose for each, where sharing was not asked for), moves to the other.
     pub fn resume(&self) {
-        let was_fetching = std::fs::read_to_string(self.notes.join("session.json")) // (not shown)
-            .map(|notes| notes.contains("info_hash")) // (not shown)
-            .unwrap_or(false);
-        if was_fetching {
-            let _ = self.with(|_, _| ());
+        for share in [true, false] {
+            let was_fetching = std::fs::read_to_string(self.notes_of(share).join("session.json")) // (not shown)
+                .map(|notes| notes.contains("info_hash")) // (not shown)
+                .unwrap_or(false);
+            if was_fetching {
+                let _ = self.with(share, |_, _| ());
+            }
+        }
+        let asked = self.asked.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for (key, id) in asked {
+            if let Some(id) = id.filter(|_| !self.wants_shared(&key)) {
+                if self.found_in(true, id) {
+                    let _ = self.move_to(&key, id, false);
+                }
+            }
+        }
+    }
+
+    /// Where the session that shares, or the one that does not, keeps its notes.
+    fn notes_of(&self, share: bool) -> PathBuf {
+        match share {
+            true => self.notes.clone(),
+            false => self.notes.join("private"), // (not shown)
+        }
+    }
+
+    /// Whether the person wants this torrent shared: their choice for it, else the default.
+    fn wants_shared(&self, key: &str) -> bool {
+        let chosen = self.chosen.lock().unwrap_or_else(|e| e.into_inner()).get(key).copied();
+        chosen.unwrap_or_else(|| self.share.load(Ordering::SeqCst))
+    }
+
+    /// Whether the session that shares (or the other) has this torrent.
+    fn found_in(&self, share: bool, id: Id20) -> bool {
+        let running = self.session(share).lock().unwrap_or_else(|e| e.into_inner());
+        running.as_ref().is_some_and(|running| running.session.get(TorrentIdOrHash::Hash(id)).is_some())
+    }
+
+    fn session(&self, share: bool) -> &Mutex<Option<Running>> {
+        if share {
+            &self.shared
+        } else {
+            &self.private
+        }
+    }
+
+    /// Move a torrent into the session that shares (or the other), keeping what has
+    /// arrived: taken out of the one it is in, and added to the other over the same
+    /// folder, which looks over what is there and goes on.
+    fn move_to(&self, key: &str, id: Id20, share: bool) -> Result<()> {
+        let torrent = {
+            let from = self.session(!share).lock().unwrap_or_else(|e| e.into_inner());
+            let Some(from) = from.as_ref() else { return Ok(()) };
+            let Some(torrent) = from.session.get(TorrentIdOrHash::Hash(id)) else { return Ok(()) };
+            let bytes = torrent.with_metadata(|known| known.torrent_bytes.clone()).ok().filter(|b| !b.is_empty());
+            let _ = from.runtime.block_on(from.session.delete(TorrentIdOrHash::Hash(id), false));
+            bytes
+        };
+        let link = self.links.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned();
+        let add = match (torrent, link) {
+            (Some(bytes), _) => AddTorrent::from_bytes(bytes),
+            (None, Some(link)) if !link.starts_with('/') && !link.starts_with("file://") => AddTorrent::from_url(link), // (not shown)
+            // Found again by its hash alone, among those who share it.
+            (None, _) => AddTorrent::from_url(format!("magnet:?xt=urn:btih:{}", id.as_string())), // (not shown)
+        };
+        let options = self.options_for(key);
+        self.with(share, |runtime, session| {
+            runtime
+                .block_on(session.add_torrent(add, Some(options)))
+                .map(|_| ())
+                .map_err(|e| Error::Unsupported(format!("{e:#}")))
+        })?
+    }
+
+    /// How a torrent is added: in a folder of its own in the downloads folder,
+    /// named for what it is (`torrent-<hash>`, `github-<owner>-<repo>`), so that
+    /// what it brings can never take the place of a file the person keeps there;
+    /// within that folder over what is there already, so that a download that was
+    /// begun goes on.
+    fn options_for(&self, key: &str) -> AddTorrentOptions {
+        let own: String = key
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' { c } else { '-' })
+            .take(80)
+            .collect();
+        AddTorrentOptions {
+            overwrite: true,
+            sub_folder: Some(own.trim_start_matches(['.', '-']).to_string()),
+            initial_peers: (!self.first_peers.is_empty()).then(|| self.first_peers.clone()),
+            ..Default::default()
         }
     }
 
     /// Where this client listens for other clients (a test's).
     pub fn listens_at(&self) -> Option<u16> {
-        self.with(|_, session| session.listen_addr().map(|at| at.port())).ok().flatten()
+        self.with(true, |_, session| session.listen_addr().map(|at| at.port())).ok().flatten()
     }
 
     /// Make a torrent of a file or folder and offer it to others: its magnet link.
     /// [Only a test uses this: the store makes no torrents.]
     pub fn offer(&self, what: &Path) -> Result<String> {
-        self.with(|runtime, session| {
+        self.with(true, |runtime, session| {
             let (made, _) = runtime
                 .block_on(session.create_and_serve_torrent(what, Default::default()))
                 .map_err(|e| Error::Unsupported(format!("{e:#}")))?;
@@ -93,19 +199,21 @@ impl Own {
         })?
     }
 
-    /// Do something with the session, starting it first if this is the first time.
-    fn with<T>(&self, work: impl FnOnce(&tokio::runtime::Runtime, &Arc<Session>) -> T) -> Result<T> {
-        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+    /// Do something with the session that shares (or the other), starting it first
+    /// if this is the first time.
+    fn with<T>(&self, share: bool, work: impl FnOnce(&tokio::runtime::Runtime, &Arc<Session>) -> T) -> Result<T> {
+        let mut running = self.session(share).lock().unwrap_or_else(|e| e.into_inner());
         if running.is_none() {
-            *running = Some(self.start()?);
+            *running = Some(self.start(share)?);
         }
         let running = running.as_ref().expect("just started");
         Ok(work(&running.runtime, &running.session))
     }
 
-    fn start(&self) -> Result<Running> {
+    fn start(&self, share: bool) -> Result<Running> {
+        let notes = self.notes_of(share);
         std::fs::create_dir_all(&self.folder)?;
-        std::fs::create_dir_all(&self.notes)?;
+        std::fs::create_dir_all(&notes)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("torrents") // (not shown)
@@ -114,12 +222,12 @@ impl Own {
             .map_err(|e| Error::Unsupported(format!("Crumpet Store's torrent client could not start. ({e:#})")))?;
         let options = SessionOptions {
             // Its notes stay in Crumpet Store's own folder, not one of the library's choosing.
-            persistence: Some(SessionPersistenceConfig::Json { folder: Some(self.notes.clone()) }),
+            persistence: Some(SessionPersistenceConfig::Json { folder: Some(notes.clone()) }),
             fastresume: true,
             dht: (!self.alone).then(|| librqbit::SessionOptions::default().dht).flatten().map(|mut dht| {
                 dht.persistence = Some(librqbit::dht::DhtPersistenceConfig {
                     dump_interval: None,
-                    config_filename: Some(self.notes.join("dht.json")),
+                    config_filename: Some(notes.join("dht.json")),
                 });
                 dht
             }),
@@ -133,20 +241,23 @@ impl Own {
             disable_trackers: self.alone,
             // Never said to the local network which torrents this device has.
             disable_local_service_discovery: true,
+            // The session for what is not to be shared sends nothing to anyone.
+            disable_upload: !share,
             client_name_and_version: Some(format!("Crumpet Store {}", env!("CARGO_PKG_VERSION"))), // (not shown)
             ..Default::default()
         };
         let session = runtime
             .block_on(Session::new_with_opts(self.folder.clone(), options))
             .map_err(|e| Error::Unsupported(format!("Crumpet Store's torrent client could not start. ({e:#})")))?;
-        // Once all of a torrent is here it is no longer shared, unless the person
-        // asked for that: looked at every few seconds, for as long as the app runs.
-        let (watched, share) = (session.clone(), self.share.clone());
+        // In the session that sends nothing, a torrent all of which is here is
+        // stopped: there is nothing more to fetch, and nobody to send it to. Looked
+        // at every few seconds, for as long as the app runs.
+        let watched = session.clone();
         let (arrived, notes) = (self.arrived.clone(), self.notes.clone());
         runtime.spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(3)).await;
-                if share.load(Ordering::SeqCst) {
+                if share {
                     continue;
                 }
                 let done: Vec<_> = watched.with_torrents(|all| {
@@ -185,7 +296,8 @@ impl Client for Own {
     fn add(&self, key: &str, link: &str) -> Result<()> {
         let link = link.trim();
         let remote = ["magnet:", "http://", "https://"].iter().any(|start| link.starts_with(start)); // (not shown)
-        let first_peers = (!self.first_peers.is_empty()).then(|| self.first_peers.clone());
+        self.links.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), link.to_string());
+        let share = self.wants_shared(key);
         // A file on this computer is read now, so that one that cannot be says so.
         let file = match remote {
             true => None,
@@ -196,23 +308,9 @@ impl Client for Own {
         };
         let (key, link, asked) = (key.to_string(), link.to_string(), self.asked.clone());
         let notes = self.notes.clone();
-        self.with(|runtime, session| {
+        let options = self.options_for(&key);
+        self.with(share, |runtime, session| {
             asked.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_insert(None);
-            // Each torrent in a folder of its own in the downloads folder, named for
-            // what it is (`torrent-<hash>`, `github-<owner>-<repo>`): what it brings
-            // can never take the place of a file the person keeps there. Within that
-            // folder, over what is there already: a download that was begun goes on.
-            let own: String = key
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' { c } else { '-' })
-                .take(80)
-                .collect();
-            let options = AddTorrentOptions {
-                overwrite: true,
-                sub_folder: Some(own.trim_start_matches(['.', '-']).to_string()),
-                initial_peers: first_peers,
-                ..Default::default()
-            };
             // Without waiting for the torrent's description to arrive from others,
             // which can take a while: `progress` says how it is going.
             let session = session.clone();
@@ -242,8 +340,12 @@ impl Client for Own {
         let waiting = Progress { waiting: true, ..Progress::default() };
         let asked = self.asked.lock().unwrap_or_else(|e| e.into_inner()).contains_key(key);
         // Asking must not start the client: before anything was added, nothing is here.
-        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        let found = self.id(key).and_then(|id| running.as_ref()?.session.get(TorrentIdOrHash::Hash(id)));
+        let found = self.id(key).and_then(|id| {
+            [true, false].into_iter().find_map(|share| {
+                let running = self.session(share).lock().unwrap_or_else(|e| e.into_inner());
+                running.as_ref()?.session.get(TorrentIdOrHash::Hash(id))
+            })
+        });
         match found {
             Some(torrent) => Some(progress_of(&torrent, &self.arrived.lock().unwrap_or_else(|e| e.into_inner()))),
             // Asked for, and its description has yet to arrive from others.
@@ -254,19 +356,22 @@ impl Client for Own {
     fn all(&self) -> Vec<(String, Progress)> {
         let asked = self.asked.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let arrived = self.arrived.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(running) = running.as_ref() else { return Vec::new() };
-        let mut all: Vec<(String, Progress)> = running.session.with_torrents(|torrents| {
-            torrents
-                .map(|(_, torrent)| {
-                    // By what the store asked for it as, where that was not its own hash.
-                    let own = torrent.info_hash();
-                    let key = asked.iter().find(|(_, id)| **id == Some(own)).map(|(key, _)| key.clone());
-                    (key.unwrap_or_else(|| format!("torrent:{}", own.as_string())), progress_of(torrent, &arrived))
-                    // (not shown)
-                })
-                .collect()
-        });
+        let mut all: Vec<(String, Progress)> = Vec::new();
+        for share in [true, false] {
+            let running = self.session(share).lock().unwrap_or_else(|e| e.into_inner());
+            let Some(running) = running.as_ref() else { continue };
+            all.extend(running.session.with_torrents(|torrents| {
+                torrents
+                    .map(|(_, torrent)| {
+                        // By what the store asked for it as, where that was not its own hash.
+                        let own = torrent.info_hash();
+                        let key = asked.iter().find(|(_, id)| **id == Some(own)).map(|(key, _)| key.clone());
+                        (key.unwrap_or_else(|| format!("torrent:{}", own.as_string())), progress_of(torrent, &arrived))
+                        // (not shown)
+                    })
+                    .collect::<Vec<_>>()
+            }));
+        }
         // And what was asked for and has yet to be found.
         for (key, id) in &asked {
             if id.is_none() {
@@ -290,26 +395,61 @@ impl Client for Own {
             asked.remove(key);
             keep_pages(&self.notes, &asked);
         }
-        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        if let (Some(id), Some(running)) = (id, running.as_ref()) {
-            let _ = running.runtime.block_on(running.session.delete(TorrentIdOrHash::Hash(id), false));
+        self.links.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+        for share in [true, false] {
+            let running = self.session(share).lock().unwrap_or_else(|e| e.into_inner());
+            if let (Some(id), Some(running)) = (id, running.as_ref()) {
+                let _ = running.runtime.block_on(running.session.delete(TorrentIdOrHash::Hash(id), false));
+            }
         }
     }
 
-    fn share_when_done(&self, share: bool) {
+    fn share_by_default(&self, share: bool) {
         self.share.store(share, Ordering::SeqCst);
-        // What had stopped is shared again, where the person now asks for that.
-        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
-        if let (true, Some(running)) = (share, running.as_ref()) {
-            let stopped: Vec<_> = running.session.with_torrents(|all| {
-                all.filter(|(_, torrent)| torrent.stats().finished && torrent.is_paused())
-                    .map(|(_, torrent)| torrent.clone())
-                    .collect()
-            });
-            for torrent in stopped {
-                let _ = running.runtime.block_on(running.session.unpause(&torrent));
+        // Each torrent nobody chose for goes where the default now puts it.
+        let asked = self.asked.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let chosen = self.chosen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for (key, id) in asked {
+            if let Some(id) = id.filter(|_| !chosen.contains_key(&key)) {
+                if self.found_in(!share, id) {
+                    let _ = self.move_to(&key, id, share);
+                }
             }
         }
+    }
+
+    fn set_sharing(&self, key: &str, share: bool) -> Result<()> {
+        {
+            let mut chosen = self.chosen.lock().unwrap_or_else(|e| e.into_inner());
+            chosen.insert(key.to_string(), share);
+            keep_chosen(&self.notes, &chosen);
+        }
+        match self.id(key) {
+            Some(id) if self.found_in(!share, id) => self.move_to(key, id, share),
+            _ => Ok(()),
+        }
+    }
+
+    fn sharing(&self, key: &str) -> Option<bool> {
+        // (What it was chosen to be, which is where it is, or is on its way to.)
+        self.asked.lock().unwrap_or_else(|e| e.into_inner()).contains_key(key).then(|| self.wants_shared(key))
+    }
+}
+
+/// Each torrent's choice to be shared or not, kept beside the notes.
+const CHOSEN: &str = "sharing.json"; // (not shown)
+
+fn chosen_kept(notes: &Path) -> std::collections::HashMap<String, bool> {
+    std::fs::read_to_string(notes.join(CHOSEN))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn keep_chosen(notes: &Path, chosen: &std::collections::HashMap<String, bool>) {
+    if let Ok(text) = serde_json::to_string(chosen) {
+        let _ = std::fs::create_dir_all(notes);
+        let _ = std::fs::write(notes.join(CHOSEN), text);
     }
 }
 
@@ -418,7 +558,7 @@ mod tests {
     /// One client offers a file and another, told only where the first is, fetches
     /// all of it: a whole download, with nothing from outside this computer.
     #[test]
-    fn a_torrent_is_fetched_from_another_client_and_then_no_longer_shared() {
+    fn a_torrent_is_fetched_from_another_client_without_being_shared() {
         let root = std::env::temp_dir().join(format!("bilby-torrent-client-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let offered = root.join("offered");
@@ -428,7 +568,7 @@ mod tests {
 
         let mut giver = Own::new(&offered, &root.join("giver-notes"));
         giver.alone = true;
-        giver.share_when_done(true);
+        giver.share_by_default(true);
         let magnet = giver.offer(&offered.join("harbor.img")).unwrap();
         let hash = crumpet_fetch::torrent::from_magnet(&magnet).unwrap().hash;
         let port = giver.listens_at().expect("it listens");
@@ -457,10 +597,13 @@ mod tests {
         assert_eq!(std::fs::read(&progress.path).unwrap(), contents, "{}", progress.path);
         // In a folder of its own, never straight in the downloads folder.
         assert_eq!(std::path::Path::new(&progress.path).parent(), Some(root.join("fetched").join(&hash).as_path()));
-        // All here, it is soon no longer shared: that is how the store is set.
+        // Not to be shared (as the store is set unless the person says): nothing of
+        // it was sent to anyone, and all here, it is soon stopped.
+        assert_eq!(progress.uploaded, 0);
+        assert_eq!(taker.sharing(&hash), Some(false));
         let stopped = || {
             taker
-                .with(|_, session| session.with_torrents(|all| all.filter(|(_, t)| !t.is_paused()).count() == 0))
+                .with(false, |_, session| session.with_torrents(|all| all.filter(|(_, t)| !t.is_paused()).count() == 0))
                 .unwrap()
         };
         for _ in 0..80 {
@@ -470,6 +613,19 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert!(stopped());
+        // Shared after all: moved to the session that shares, still all here.
+        taker.set_sharing(&hash, true).unwrap();
+        assert_eq!(taker.sharing(&hash), Some(true));
+        let mut moved = None;
+        for _ in 0..100 {
+            moved = taker.progress(&hash);
+            if moved.as_ref().is_some_and(|progress| progress.finished) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(moved.is_some_and(|progress| progress.finished), "what arrived stays");
+        taker.set_sharing(&hash, false).unwrap();
         // Started from an app's page, it is known by that page, also to a client
         // started afresh on the same notes.
         taker.forget(&hash);

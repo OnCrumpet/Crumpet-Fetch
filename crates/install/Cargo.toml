@@ -24,7 +24,9 @@ serde_json = "1"
 sha2 = "0.11"
 tar = { version = "0.4", default-features = false }
 flate2 = "1"
-librqbit = { version = "9.1", default-features = false, features = ["rust-tls"], optional = true }
+# (`disable-upload`: a session that sends nothing to anyone, for a torrent the
+# person chose not to share.)
+librqbit = { version = "9.1", default-features = false, features = ["rust-tls", "disable-upload"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "time"], optional = true }
 # GOG's installers for Linux are a zip with a script in front: the game is taken out
 # of it without the script being run. Reading only, and only the one way of packing
