@@ -576,7 +576,8 @@ impl Library {
         }
         let own = |id: &str| id.eq_ignore_ascii_case(crate::model::ITSELF);
         for app in self.library.iter_mut().filter(|app| own(&app.id)) {
-            if matches!(app.name.as_str(), "Bilby" | "Crumpet Store") {
+            let old_names = ["Bilby", "Crumpet Store"]; // (not shown)
+            if old_names.contains(&app.name.as_str()) {
                 app.name = "Crumpet Market".to_string();
             }
         }
