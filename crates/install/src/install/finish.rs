@@ -35,7 +35,7 @@ pub fn keeper(action: &Action) -> Keeper {
 /// icon) or is best done where the result is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
-    /// A newer copy of Crumpet Store itself: its menu entry is pointed at this file.
+    /// A newer copy of Crumpet Market itself: its menu entry is pointed at this file.
     BecomeStore(PathBuf),
     /// Started from the app menu like anything else installed: an entry for it.
     MenuEntry { id: String, name: String, file: PathBuf },
@@ -56,7 +56,7 @@ pub struct Done<'a> {
     pub outcome: &'a Outcome,
     /// The library's entry for it before this install, if it had one.
     pub before: Option<&'a InstalledApp>,
-    /// This is Crumpet Store itself.
+    /// This is Crumpet Market itself.
     pub is_bilby: bool,
     /// The app was found on the computer, and its new version went where the person
     /// keeps it (see `found`): that place.
@@ -105,7 +105,7 @@ pub fn finish(done: Done) -> Finished {
             steps.push(Step::BecomeStore(file.clone()));
             steps.extend(old(file).map(Step::RemoveOld));
             message = Some(format!(
-                "Crumpet Store {} is on this device. Press Open to restart into it; it also starts next time you open Crumpet Store from your app menu.",
+                "Crumpet Market {} is on this device. Press Open to restart into it; it also starts next time you open Crumpet Market from your app menu.",
                 done.version
             ));
         }

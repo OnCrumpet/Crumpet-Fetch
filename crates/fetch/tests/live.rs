@@ -1,12 +1,12 @@
 //! The real stores, asked for real. Run by hand, or every day by the canary
 //! (`.github/workflows/canary.yml`), which opens an issue when one fails: a store that
-//! changes what it answers otherwise breaks Crumpet Store quietly, for everyone, while every
+//! changes what it answers otherwise breaks Crumpet Market quietly, for everyone, while every
 //! other test (which never touches the network) still passes.
 //!
 //!     cargo test -p crumpet-fetch --test live -- --ignored
 //!
 //! Each asks one store a search a person would make and checks that the answer holds
-//! what Crumpet Store reads from it: the app looked for, with a name and something said of it.
+//! what Crumpet Market reads from it: the app looked for, with a name and something said of it.
 #![cfg(feature = "net")]
 
 use crumpet_fetch::http::{Http, NetHttp};
@@ -99,7 +99,7 @@ fn live_microsoft_store() {
     finds(&crumpet_fetch::source::msstore::MicrosoftStore::new(net()), "whatsapp", "whatsapp");
 }
 
-/// Each store still says what kind of app each is, as Crumpet Store files it.
+/// Each store still says what kind of app each is, as Crumpet Market files it.
 #[test]
 #[ignore]
 fn live_categories() {
@@ -123,7 +123,7 @@ fn live_categories() {
     assert!(!found[0].categories.is_empty(), "Snap: {:?}", found[0].categories);
 }
 
-/// Each store still lists a kind of app as Crumpet Store asks for it, and what it lists is
+/// Each store still lists a kind of app as Crumpet Market asks for it, and what it lists is
 /// filed under that kind.
 #[test]
 #[ignore]

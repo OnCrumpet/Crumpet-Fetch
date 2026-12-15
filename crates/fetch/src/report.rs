@@ -1,11 +1,11 @@
-//! Telling Crumpet Store's makers that two listings are one app, without leaving Crumpet Store.
+//! Telling Crumpet Market's makers that two listings are one app, without leaving Crumpet Market.
 //!
-//! Crumpet Store puts listings of one app together where it can tell they are one (`merge`).
+//! Crumpet Market puts listings of one app together where it can tell they are one (`merge`).
 //! Where it cannot, the person looking at both can, and their word is worth having:
 //! they press a button on one listing's page and pick the other. What they said is
-//! filed as an issue on Crumpet Store's own repository at GitHub, under their own GitHub
-//! account, by Crumpet Store. They are told it was sent, and never have to go to GitHub for
-//! it; the one thing GitHub asks of them, once, is to allow Crumpet Store to write in their
+//! filed as an issue on Crumpet Market's own repository at GitHub, under their own GitHub
+//! account, by Crumpet Market. They are told it was sent, and never have to go to GitHub for
+//! it; the one thing GitHub asks of them, once, is to allow Crumpet Market to write in their
 //! name (see `github_login::WRITES`).
 //!
 //! An issue is public and carries their GitHub name, and the page says so before
@@ -19,7 +19,7 @@ use crate::http::Http;
 use crate::model::AppId;
 use serde::Deserialize;
 
-/// Where reports go: the issues of Crumpet Store's own repository.
+/// Where reports go: the issues of Crumpet Market's own repository.
 pub const ISSUES: &str = "https://api.github.com/repos/OnCrumpet/Crumpet-Store/issues";
 /// The label that tells these issues from the rest. (GitHub drops a label that
 /// someone who cannot label issues asks for, and still files the issue.)
@@ -61,7 +61,7 @@ impl Same {
             return Some("That is this same listing.");
         }
         if crate::merge::known_same(&self.one.id, &self.other.id) {
-            return Some("Crumpet Store already knows these two are the same app.");
+            return Some("Crumpet Market already knows these two are the same app.");
         }
         None
     }
@@ -88,7 +88,7 @@ impl Same {
             format!("- `{}` — {} ({})", plain(&listing.id.to_string()), plain(&listing.name), plain(&listing.source))
         };
         format!(
-            "Someone using Crumpet Store says these two listings are the same app and should be shown as one:\n\n{}\n{}\n\n\
+            "Someone using Crumpet Market says these two listings are the same app and should be shown as one:\n\n{}\n{}\n\n\
              Sent with the \"These are the same app\" button on an app's page (Crumpet Fetch {}). \
              If they are right, the two ids belong together in Crumpet Fetch's `crates/fetch/data/related.json`.\n",
             line(&self.one),
@@ -229,7 +229,7 @@ mod tests {
         assert_eq!(body["title"], "Same app: Kestrel (Flathub) and kestrel-bin (AUR)");
         let text = body["body"].as_str().unwrap();
         assert!(text.contains("`flathub:org.example.Kestrel`") && text.contains("`aur:kestrel-bin`"), "{text}");
-        // Nothing about the device or the person: the two listings and Crumpet Store's version.
+        // Nothing about the device or the person: the two listings and Crumpet Market's version.
         let home = std::env::var("HOME").unwrap_or_else(|_| "/home/".into());
         assert!(!text.contains(&home) && !text.to_lowercase().contains("linux"), "{text}");
         // Said the other way round it is the same report.
@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn what_is_known_or_refused_is_not_sent_as_an_error() {
-        // A listing is not reported as the same as itself, nor a pair Crumpet Store knows.
+        // A listing is not reported as the same as itself, nor a pair Crumpet Market knows.
         let mut itself = pair();
         itself.other = itself.one.clone();
         let github = GitHub(Default::default(), "{}");

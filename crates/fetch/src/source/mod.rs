@@ -346,7 +346,7 @@ pub trait Source: Send + Sync {
         Vec::new()
     }
 
-    /// The same for someone who reads `language` (one of Crumpet Store's, by its code):
+    /// The same for someone who reads `language` (one of Crumpet Market's, by its code):
     /// reviews in that language first, where the source can be asked for them, and
     /// in English to fill up where there are few. A source that cannot tell gives
     /// what it has.

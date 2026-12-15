@@ -320,7 +320,7 @@ mod tests {
         );
     }
 
-    /// Crumpet Store is a project on GitHub too, so its own README decides what it shows
+    /// Crumpet Market is a project on GitHub too, so its own README decides what it shows
     /// for itself (a copy of it here, as it was when Fetch moved out). A wide banner once
     /// stood where the logo was and would have been taken as the icon.
     #[test]

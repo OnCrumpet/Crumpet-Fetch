@@ -49,7 +49,7 @@ COMMANDS:
     run-recipe index <folder> [file]    Put a folder of run recipes together as the one published list
     run-recipe from-lutris <name> [n]   Draft a run recipe from Lutris's install script of that name
     recipe index <folder> [file]
-                           Put a folder of recipes together as the one list Crumpet Store fetches
+                           Put a folder of recipes together as the one list Crumpet Market fetches
     meta <id> [--json]     What other places know of an app (Wikidata, Wikipedia, OSV.dev,
                            OpenSSF Scorecard, F-Droid, endoflife.date, Repology,
                            ProtonDB, SteamGridDB, IsThereAnyDeal), with sources
@@ -61,7 +61,7 @@ COMMANDS:
     <id> is github:owner/repo or aur:package; a repository URL works too
 
     A recipe says how to get an app from its maker's website (docs/RECIPES.md). One
-    in the recipes folder of Crumpet Store's settings folder is used on this device.
+    in the recipes folder of Crumpet Market's settings folder is used on this device.
 
 OPTIONS:
     --as <platform>        Pretend to be another machine (see --list-platforms)
@@ -133,7 +133,7 @@ fn main() -> ExitCode {
     let pretending = platform.is_some();
     let mut platform = platform.unwrap_or_else(Platform::detect);
     let dirs = Dirs::for_current_user();
-    // What is kept about an unfinished download goes where only Crumpet Store writes.
+    // What is kept about an unfinished download goes where only Crumpet Market writes.
     crumpet_fetch::http::keep_resume_notes_in(&dirs.cache.join("resume")); // (not shown)
                                                                            // The command is a client like any other: settings of its own (`fetch`), and the
                                                                            // library every Crumpet client shares.
@@ -438,7 +438,7 @@ fn record(
         file_name: &option.asset.name,
         outcome,
         before: before.as_ref(),
-        // A newer Crumpet Store is the store, not one more app: its own menu entry.
+        // A newer Crumpet Market is the store, not one more app: its own menu entry.
         is_bilby: crumpet_fetch::model::is_itself(&details.summary.id),
         kept_at: None,
         seen: None,
@@ -618,7 +618,7 @@ fn export(state_path: &Files, to: Option<&String>) -> Result<(), String> {
 
 /// The state, to be changed and saved again: not where the file is there and could
 /// not be read, since saving would replace the library and settings in it. Twice:
-/// the second is kept as it was read, so that what Crumpet Store (or another
+/// the second is kept as it was read, so that what Crumpet Market (or another
 /// `crumpet-fetch`) writes while this one works is still there after the save.
 fn state_to_change(state_path: &Files) -> Result<(Library, Library), String> {
     match Library::open(&state_path.library) {
@@ -649,7 +649,7 @@ fn system(catalog: &Catalog, what: Option<&str>) -> Result<(), String> {
     let report = os::describe(&host, &catalog.platform);
     if report.managers.is_empty() {
         return Err(match report.note.is_empty() {
-            true => "there is nothing here that Crumpet Store can update".to_string(),
+            true => "there is nothing here that Crumpet Market can update".to_string(),
             false => report.note.clone(),
         });
     }
@@ -856,7 +856,7 @@ fn recipe_check(catalog: &Catalog, files: &[String]) -> Result<(), String> {
                 for one in &found.files {
                     let what = match crumpet_fetch::asset::classify(&one.name) {
                         Some(info) => format!("{}, {:?}, {:?}", info.format.label(), info.os, info.arch),
-                        None => "not a file Crumpet Store installs".to_string(),
+                        None => "not a file Crumpet Market installs".to_string(),
                     };
                     let here = crumpet_fetch::asset::classify(&one.name)
                         .map(|info| format!("{:?}", crumpet_fetch::compat::evaluate(&info, &catalog.platform).level))
@@ -1079,7 +1079,7 @@ fn qbittorrent(catalog: &Catalog, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Fetch a torrent with Crumpet Store's own client into a folder, saying how far it is
+/// Fetch a torrent with Crumpet Market's own client into a folder, saying how far it is
 /// until all of it is here: to try the client without the app.
 ///
 /// ```text

@@ -91,7 +91,7 @@ fn with_a_keyring_sign_ins_leave_the_settings_file_and_come_back_from_the_keyrin
     assert_eq!(keyring.has("qbittorrent-password").as_deref(), Some("torrent-word"));
     assert_eq!(keyring.has("indexers-key"), None, "one that was never set is not made");
     assert!(keeper.all_in_keyring() && !keeper.moving() && !keeper.in_trouble());
-    // The state in memory is as it was: the rest of Crumpet Store still finds the token.
+    // The state in memory is as it was: the rest of Crumpet Market still finds the token.
     assert_eq!(state.github_token, "gh-token");
 
     // The next start: read from disk without them, filled from the keyring.
@@ -181,7 +181,7 @@ fn signing_in_and_out_again_after_an_unread_start_is_a_real_sign_out() {
     let keyring = Arc::new(Pretend::default());
     let mut state = signed_in();
     started(&keyring, &mut state).stow(&state);
-    // Locked at the start, so unread; unlocked while Crumpet Store runs.
+    // Locked at the start, so unread; unlocked while Crumpet Market runs.
     *keyring.locked.lock().unwrap() = true;
     let mut state = SignIns::default();
     let keeper = started(&keyring, &mut state);

@@ -2,17 +2,17 @@
 //! where there is not.
 //!
 //! A token stands in for the person at a store or a service, so it is worth more than
-//! anything else Crumpet Store remembers. The system's keyring (the Secret Service on Linux,
+//! anything else Crumpet Market remembers. The system's keyring (the Secret Service on Linux,
 //! which GNOME Keyring, KWallet and KeePassXC provide; the Keychain on a Mac; the
 //! Credential Manager on Windows) keeps it encrypted, opens with the person's login,
 //! and is left out of what a backup or a synced folder copies. Where no keyring
-//! answers, the sign-in is kept in a file only the person can read, and Crumpet Store says so
+//! answers, the sign-in is kept in a file only the person can read, and Crumpet Market says so
 //! and offers a keyring to install: silently falling back would be a promise broken.
 //!
 //! Everything goes through [`Vault`], so tests and the demo never touch a real
 //! keyring, as everything on the network goes through `Http`.
 //!
-//! Each install of Crumpet Store has an id of its own for its entries (kept with the sign-ins, in the shared library):
+//! Each install of Crumpet Market has an id of its own for its entries (kept with the sign-ins, in the shared library):
 //! a second copy run in another home folder, to try something, neither reads nor
 //! removes the sign-ins of the first.
 //!
@@ -108,7 +108,7 @@ enum Known {
 
 /// How long the keyring is waited for when the settings are first read, and for each
 /// change after that. A locked keyring asks for its password and waits for as long as
-/// that takes; Crumpet Store does not wait with it.
+/// that takes; Crumpet Market does not wait with it.
 pub const AT_START: std::time::Duration = std::time::Duration::from_secs(5);
 const A_CHANGE: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -271,7 +271,7 @@ impl Keeper {
     /// After the settings are read. With a keyring: a sign-out still owed is carried
     /// out, a sign-in still written in the settings file is noted to be moved (see
     /// [`Keeper::moving`]), and one the keyring holds is brought into the settings in
-    /// memory, where the rest of Crumpet Store looks for it. The keyring is waited for no
+    /// memory, where the rest of Crumpet Market looks for it. The keyring is waited for no
     /// longer than `wait`: past that, the person is signed out for this run and
     /// nothing the keyring holds is touched. With a file for a vault nothing moves:
     /// the settings file is that private file.
@@ -504,7 +504,7 @@ pub struct Keyring {
 #[cfg(all(feature = "keyring", not(any(target_os = "android", target_os = "ios"))))]
 impl Keyring {
     /// The keyring, if one answers. (Asked once for the life of the program: a
-    /// keyring installed meanwhile is found the next time Crumpet Store starts.)
+    /// keyring installed meanwhile is found the next time Crumpet Market starts.)
     pub fn new(id: &str) -> Option<Keyring> {
         let fit = !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
         (fit && keyring::Entry::store_status().is_ok()).then(|| Keyring { id: id.to_string() })
@@ -581,7 +581,7 @@ pub fn open(config: &Path, id: &str) -> std::sync::Arc<dyn Vault> {
     std::sync::Arc::new(FileVault::new(config.join("secrets.json")))
 }
 
-/// A keyring to install, with the ids it goes by where Crumpet Store has checked them.
+/// A keyring to install, with the ids it goes by where Crumpet Market has checked them.
 struct KeyringApp {
     name: &'static str,
     summary: &'static str,

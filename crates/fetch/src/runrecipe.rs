@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// The form run recipes are written in. A Crumpet Store that meets a newer one leaves it out.
+/// The form run recipes are written in. A Crumpet Market that meets a newer one leaves it out.
 pub const FORMAT: u32 = 1;
 
 /// Where the shared list is published.
@@ -173,7 +173,7 @@ impl RunRecipe {
     pub fn problem(&self) -> Option<String> {
         if self.format == 0 || self.format > FORMAT {
             return Some(format!(
-                "it is written in form {}, and this Crumpet Store reads up to form {FORMAT}",
+                "it is written in form {}, and this Crumpet Market reads up to form {FORMAT}",
                 self.format
             ));
         }
@@ -330,7 +330,7 @@ pub struct Tally {
     pub fails: u32,
 }
 
-/// What people have said of a recipe. They say it from Crumpet Store, each under their own
+/// What people have said of a recipe. They say it from Crumpet Market, each under their own
 /// GitHub name, as a comment on the recipe's own issue in the recipes' repository
 /// (see `report::Vote`); one person's latest word is the one that counts. The
 /// repository counts them when it publishes the list.
@@ -391,7 +391,7 @@ pub fn records(text: &str) -> BTreeMap<String, Record> {
 }
 
 /// The usable recipes in a list. One that is broken, or in a newer form than this
-/// Crumpet Store reads, is left out and the rest still count. `None` when the text is no
+/// Crumpet Market reads, is left out and the rest still count. `None` when the text is no
 /// such list at all.
 pub fn shelf(text: &str) -> Option<Vec<RunRecipe>> {
     let shelf: Shelf = serde_json::from_str(text).ok()?;
@@ -406,13 +406,13 @@ pub fn shelf(text: &str) -> Option<Vec<RunRecipe>> {
     )
 }
 
-/// The run recipes that came with this version of Crumpet Store.
+/// The run recipes that came with this version of Crumpet Market.
 pub fn bundled() -> Vec<RunRecipe> {
     shelf(include_str!("../data/run-recipes.json")).unwrap_or_default()
 }
 
 /// The published list, with every bundled recipe it does not have added after it, so
-/// that a recipe shipped in this Crumpet Store is not hidden by a list published before it.
+/// that a recipe shipped in this Crumpet Market is not hidden by a list published before it.
 /// A published recipe wins over a bundled one of the same id.
 pub fn with_bundled(published: Vec<RunRecipe>) -> Vec<RunRecipe> {
     let mut all = published;
@@ -482,7 +482,7 @@ pub struct Offer {
 }
 
 /// Every recipe that fits an installer: the person's own first (in `own`, a
-/// folder), then those of the shared list as published, or of what came with Crumpet Store
+/// folder), then those of the shared list as published, or of what came with Crumpet Market
 /// where that cannot be fetched. One of the person's own stands in for a shared one
 /// of the same id.
 pub fn offers(http: &dyn crate::http::Http, own: &Path, file_name: &str, address: &str) -> Vec<Offer> {
@@ -765,7 +765,7 @@ mod tests {
         assert!(!battle.is_for("battle.net-setup.exe.torrent", "") && !battle.is_for("other-setup.exe", ""));
         // Written out, it reads back the same.
         assert_eq!(shelf(&as_shelf(std::slice::from_ref(&recipe))).unwrap(), [recipe]);
-        // Every recipe that comes with Crumpet Store is usable.
+        // Every recipe that comes with Crumpet Market is usable.
         let raw: Shelf = serde_json::from_str(include_str!("../data/run-recipes.json")).unwrap();
         assert_eq!(bundled().len(), raw.recipes.len());
     }
@@ -790,7 +790,7 @@ mod tests {
         assert!(wrong(&|r| r.files[0].path = "/etc/passwd".into()).contains("inside its Windows"));
         assert!(wrong(&|r| r.program = Some("drive_c/../run.exe".into())).contains("\"program\""));
         assert!(wrong(&|r| r.program = Some("drive_c/x.sh".into())).contains("\"program\""));
-        // It must say what it is for, and in a form this Crumpet Store reads.
+        // It must say what it is for, and in a form this Crumpet Market reads.
         assert!(wrong(&|r| {
             r.installers.clear();
             r.addresses.clear();
@@ -881,7 +881,7 @@ mod tests {
         assert_eq!(said["ubisoft-connect"].on("arch"), (3, 1));
         assert_eq!((said["ubisoft-connect"].issue, said["ubisoft-connect"].everywhere()), (12, (3, 1)));
         assert_eq!(shelf(&list).unwrap().len(), 1);
-        // A list published before a recipe shipped in this Crumpet Store does not hide it.
+        // A list published before a recipe shipped in this Crumpet Market does not hide it.
         let merged = with_bundled(shelf(&list).unwrap());
         assert_eq!(merged.len(), bundled().len());
         assert!(merged.iter().any(|recipe| recipe.id == "battle-net"));

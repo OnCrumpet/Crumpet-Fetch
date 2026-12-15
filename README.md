@@ -2,12 +2,13 @@
   <img src="docs/logo.png" width="40" alt="Crumpet Fetch logo: a delivery truck carrying an app tile, coming out of a portal on a grey tile"> Crumpet Fetch
 </h1>
 
-The part of [Crumpet](https://github.com/OnCrumpet) that finds software and installs
+Crumpet Fetch is the engine behind [Crumpet Market](https://github.com/OnCrumpet/Crumpet-Store),
+an app store that brings Flathub, Steam, GOG, GitHub releases and other stores together.
+It is the part of [Crumpet](https://github.com/OnCrumpet) that finds software and installs
 it: it knows the device it runs on, asks the stores, package managers, developers'
 release pages and torrent indexes what they have, decides which file fits, says how
 far each source can be trusted, and installs, updates and removes what the person
-chose. It has no interface of its own. [Crumpet Store](https://github.com/OnCrumpet/Crumpet-Store)
-is one; anyone can write another.
+chose. It has no interface of its own. Crumpet Market is one; anyone can write another.
 
 | Crate | What it is |
 |---|---|
@@ -61,7 +62,7 @@ Early: 0.x, one maintainer, and any release may change an interface
 macOS without touching the network, and against the real stores once a day.
 
 Fetch is under the MIT licence or the Apache licence 2.0, whichever you prefer, so a
-client may be under any licence, open or closed. Crumpet Store itself stays under the
+client may be under any licence, open or closed. Crumpet Market itself stays under the
 GPL. The lists Fetch carries that were written for Crumpet are public domain (CC0); the
 ones made by others keep their own licences ([data/SOURCES.md](crates/fetch/data/SOURCES.md)).
 
@@ -82,7 +83,7 @@ and a source of one's own in [docs/OWN-SOURCES.md](docs/OWN-SOURCES.md). The rec
 themselves are shared in [Crumpet-Fetch-Recipes](https://github.com/OnCrumpet/Crumpet-Fetch-Recipes) and
 [Crumpet-Fetch-Run-Recipes](https://github.com/OnCrumpet/Crumpet-Fetch-Run-Recipes).
 
-Fetch came out of Crumpet Store (once Bilby) and keeps its history from there. It holds
+Fetch came out of Crumpet Market (once Bilby) and keeps its history from there. It holds
 nothing of any one client: no settings but the sign-ins every client shares. Its demo
 catalog (made-up apps, no network) is there for every client's tests and `--demo`.
 

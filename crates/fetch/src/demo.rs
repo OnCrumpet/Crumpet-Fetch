@@ -495,7 +495,7 @@ const AUR: &[DemoAurPackage] = &[
 
 /// Contents of every demo download.
 const PAYLOAD: &[u8] = b"bilby demo payload\n";
-/// What a fictional `.torrent` file holds: a real torrent file, small, since Crumpet Store
+/// What a fictional `.torrent` file holds: a real torrent file, small, since Crumpet Market
 /// reads one (and checks it against its checksum) before a client is handed it.
 const TORRENT_FILE: &[u8] = b"d8:announce30:udp://tracker.example.org:13374:infod6:lengthi300e4:name9:Demo file12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee";
 

@@ -3,9 +3,9 @@ resolver = "2"
 members = ["crates/fetch", "crates/accounts", "crates/install", "crates/cli", "crates/signin"]
 
 [workspace.package]
-version = "0.9.0"
+version = "0.10.0"
 edition = "2021"
-# The oldest Rust that builds it: the same as Crumpet Store's, which builds it in.
+# The oldest Rust that builds it: the same as Crumpet Market's, which builds it in.
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/OnCrumpet/Crumpet-Fetch"

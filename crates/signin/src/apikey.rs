@@ -1,6 +1,6 @@
 //! A Steam Web API key for the person's own account, read or made on Steam's page.
 //!
-//! The key lets Crumpet Store ask Steam what the account owns, how long each game was
+//! The key lets Crumpet Market ask Steam what the account owns, how long each game was
 //! played and which achievements it has, without the person signing in again. It
 //! cannot buy or sell anything, nor change the account's settings; but whoever holds
 //! one can also see the account's trade offers and decline them, which is why it is
@@ -12,7 +12,7 @@
 //! This window goes to that page signed in from before (unseen), and a few lines run
 //! in the page do what its own form does. What the store that started it hears back
 //! is the key, or one word for why there is none. No cookie or session id leaves the
-//! page. The terms are accepted by the person, in Crumpet Store, before a key is asked for;
+//! page. The terms are accepted by the person, in Crumpet Market, before a key is asked for;
 //! the phone's approval is theirs too: nothing here approves anything.
 //!
 //! [How the page shows a key, and how a key is asked for and confirmed, are as seven
@@ -23,7 +23,7 @@
 /// Steam's page for the account's key, in English, so that its words can be read.
 pub const PAGE: &str = "https://steamcommunity.com/dev/apikey?l=english";
 
-/// What Steam is told the key is for: Crumpet Store's own site.
+/// What Steam is told the key is for: Crumpet Market's own site.
 pub const DOMAIN: &str = "oncrumpet.github.io"; // (not shown)
 
 /// What the window is to do on the page.
@@ -33,7 +33,7 @@ pub enum Task {
     Read,
     /// Read it, or where there is none, ask Steam for one and wait for the phone.
     Make,
-    /// Take the account's key away (one Crumpet Store made), and see that it is gone.
+    /// Take the account's key away (one Crumpet Market made), and see that it is gone.
     Revoke,
 }
 

@@ -14,7 +14,7 @@ Only what ships is listed: what the command depends on to run, not what builds o
 tests it. A release puts the file beside the command.
 
 It needs nothing but cargo and Python: it reads `cargo metadata` and the licence
-files in each crate's own folder. (The same as Crumpet Store's, for one program.)
+files in each crate's own folder. (The same as Crumpet Market's, for one program.)
 """
 import json
 import os

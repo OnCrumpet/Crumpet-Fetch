@@ -105,7 +105,7 @@ pub fn notify(title: &str, body: &str) -> bool {
         );
     }
     quiet(Command::new("notify-send").args([
-        "--app-name=Crumpet Store",
+        "--app-name=Crumpet Market",
         &format!("--icon={}", super::menu::SELF_ID),
         "--",
         title,
@@ -116,7 +116,7 @@ pub fn notify(title: &str, body: &str) -> bool {
         "--dest=org.freedesktop.Notifications",
         "--object-path=/org/freedesktop/Notifications",
         "--method=org.freedesktop.Notifications.Notify",
-        "Crumpet Store",
+        "Crumpet Market",
         "0",
         super::menu::SELF_ID,
         title,

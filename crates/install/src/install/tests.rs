@@ -38,7 +38,7 @@ mod planning_and_installing {
         Asset { name: name.to_string(), size: 4, url: format!("https://example.invalid/{name}"), digest, info: None }
     }
 
-    /// A torrent file published with its checksum is fetched and checked by Crumpet Store,
+    /// A torrent file published with its checksum is fetched and checked by Crumpet Market,
     /// and only then handed on; one that differs is refused; a magnet link or a file
     /// without a checksum has nothing to check.
     #[test]
@@ -302,7 +302,7 @@ mod planning_and_installing {
         let program = Path::new("/home/someone/My Apps/bilby-v0.1.3-x86_64.AppImage");
         assert!(register_self(&dirs, program, b"png").unwrap(), "the first run writes the entry");
         let entry = std::fs::read_to_string(self_entry_path(&dirs)).unwrap();
-        assert!(entry.contains("\nName=Crumpet Store\n"));
+        assert!(entry.contains("\nName=Crumpet Market\n"));
         // What it is asked to open comes after it, and it says it opens torrents and
         // Flathub's install links.
         assert!(entry.contains("\nExec=\"/home/someone/My Apps/bilby-v0.1.3-x86_64.AppImage\" %u\n"), "{entry}");
@@ -349,6 +349,26 @@ mod planning_and_installing {
         assert!(self_entry_path(&dirs).exists());
     }
 
+    /// Crumpet Store's own entry and pictures (0.9, `io.github.oncrumpet.store`) go
+    /// once Crumpet Market writes its own: one in the list, under the new name.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn crumpet_stores_entry_gives_way_to_crumpet_markets() {
+        let dirs = temp_dirs("renamed");
+        let old = dirs.menu.join(format!("{SELF_ID_AS_STORE}.desktop"));
+        std::fs::create_dir_all(&dirs.menu).unwrap();
+        std::fs::write(&old, "[Desktop Entry]\nName=Crumpet Store\nX-Crumpet-Self=true\n").unwrap(); // (not shown)
+        let icons = dirs.menu.parent().unwrap().join("icons").join("hicolor").join("512x512").join("apps");
+        std::fs::create_dir_all(&icons).unwrap();
+        std::fs::write(icons.join(format!("{SELF_ID_AS_STORE}-0a1b2c3d.png")), b"png").unwrap();
+        assert!(register_self(&dirs, Path::new("/opt/crumpet-market.AppImage"), b"png").unwrap());
+        assert!(!old.exists() && !icons.join(format!("{SELF_ID_AS_STORE}-0a1b2c3d.png")).exists());
+        let entry = std::fs::read_to_string(self_entry_path(&dirs)).unwrap();
+        assert!(self_entry_path(&dirs).ends_with("io.github.oncrumpet.market.desktop"));
+        assert!(entry.contains("Name=Crumpet Market\n") && entry.contains("GenericName=App Store\n"), "{entry}");
+        assert!(entry.contains("Keywords=store;app store;"), "{entry}");
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn the_store_is_in_the_app_menu_once_whoever_updated_it() {
@@ -356,19 +376,19 @@ mod planning_and_installing {
         let old = dirs.applications.join("crumpet-store-0.8.0.AppImage");
         assert!(register_self(&dirs, &old, b"png").unwrap());
         // `crumpet-fetch` up to 0.8.1 gave an updated store the entry any app gets.
-        let stray = add_menu_entry(&dirs, crumpet_fetch::model::ITSELF, "Crumpet Store", &old).unwrap();
+        let stray = add_menu_entry(&dirs, crumpet_fetch::model::ITSELF, "Crumpet Market", &old).unwrap();
         assert!(stray.exists() && stray != self_entry_path(&dirs));
         // The command now moves the store's own entry to the new file instead, and
         // the second entry goes.
         let new = dirs.applications.join("crumpet-store-0.8.2.AppImage");
         assert!(repoint_self(&dirs, &new));
-        assert!(!stray.exists(), "one Crumpet Store in the list");
+        assert!(!stray.exists(), "one Crumpet Market in the list");
         let entry = std::fs::read_to_string(self_entry_path(&dirs)).unwrap();
         assert!(entry.contains(&format!("Exec=\"{}\" %u\n", new.display())), "{entry}");
         assert!(entry.contains("\nX-Crumpet-Self=true\n") && entry.contains("\nStartupNotify=true\n"));
         // The store's own start takes a stray away too, and finds nothing to change
         // in what the command wrote.
-        add_menu_entry(&dirs, crumpet_fetch::model::ITSELF, "Crumpet Store", &old).unwrap();
+        add_menu_entry(&dirs, crumpet_fetch::model::ITSELF, "Crumpet Market", &old).unwrap();
         assert!(!register_self(&dirs, &new, b"png").unwrap());
         assert!(!stray.exists());
         // Nobody's entry but the store's is pointed anywhere.

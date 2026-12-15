@@ -305,6 +305,15 @@ impl Files {
         }
     }
 
+    /// A client that was renamed keeps its settings: `<config>/<from>` becomes
+    /// `<config>/<to>`, once, where the new one is not there yet (Crumpet Store's
+    /// `store` became Crumpet Market's `market` in 0.10). `true` when it moved. To
+    /// be called before the client's files are opened.
+    pub fn move_client(config: &Path, from: &str, to: &str) -> bool {
+        let (old, new) = (config.join(from), config.join(to));
+        old.is_dir() && !new.exists() && std::fs::rename(&old, &new).is_ok()
+    }
+
     /// For a settings file somewhere of its own (a test's, or one named on the
     /// command line): its library is `library.json` in the same folder.
     pub fn beside(settings: &Path) -> Files {
@@ -557,19 +566,23 @@ impl Library {
         joined
     }
 
-    /// Bilby became Crumpet Store: the store's own entry in the library (and as a
-    /// favourite, where someone made it one) goes by Crumpet Store's id and name.
+    /// Bilby became Crumpet Store, and Crumpet Store became Crumpet Market: the
+    /// store's own entry in the library (and as a favourite, where someone made it
+    /// one) goes by Crumpet Market's id and name.
     pub fn follow_moves(&mut self) {
         let old = crate::model::ITSELF_AS_BILBY;
         for app in self.library.iter_mut().filter(|app| app.id.eq_ignore_ascii_case(old)) {
             app.id = crate::model::ITSELF.to_string();
-            if app.name == "Bilby" {
-                app.name = "Crumpet Store".to_string();
+        }
+        let own = |id: &str| id.eq_ignore_ascii_case(crate::model::ITSELF);
+        for app in self.library.iter_mut().filter(|app| own(&app.id)) {
+            if matches!(app.name.as_str(), "Bilby" | "Crumpet Store") {
+                app.name = "Crumpet Market".to_string();
             }
         }
         for favourite in self.favourites.iter_mut().filter(|one| one.id.eq_ignore_ascii_case(old)) {
             favourite.id = crate::model::ITSELF.to_string();
-            favourite.name = "Crumpet Store".to_string();
+            favourite.name = "Crumpet Market".to_string();
         }
         // Longboard became Crumpet Browser, the same way.
         let (was, is) = ("github:AndrewGBest/Longboard", format!("github:{}", crate::source::web::BROWSER));
@@ -704,7 +717,7 @@ impl Library {
     pub fn restore(&mut self, text: &str) -> Result<(usize, usize)> {
         let backup: Backup = serde_json::from_str(text)?;
         if backup.crumpet_backup == 0 {
-            return Err(crate::error::Error::Parse("this is not a Crumpet Store backup file".into()));
+            return Err(crate::error::Error::Parse("this is not a Crumpet Market backup file".into()));
         }
         let ok = |id: &str| crate::model::AppId::parse(id).is_some_and(|i| crate::model::valid_key(i.source, &i.key));
         let (mut apps, mut favourites) = (0, 0);
@@ -851,10 +864,32 @@ mod tests {
 
         let was = r#"{"library":[{"id":"github:andrewgbest/longboard","name":"Longboard","version":"v0.3.46"},
             {"id":"github:AndrewGBest/Bilby","name":"Bilby","version":"v0.5.2"}]}"#;
+        // (And as 0.9 named it, once Bilby was Crumpet Store.)
         std::fs::write(&path, was).unwrap();
         let ids: Vec<(String, String)> =
             Library::open(&path).0.library.into_iter().map(|app| (app.id, app.name)).collect();
         assert!(ids.contains(&("github:OnCrumpet/Crumpet-Browser".into(), "Crumpet Browser".into())), "{ids:?}");
-        assert!(ids.contains(&("github:OnCrumpet/Crumpet-Store".into(), "Crumpet Store".into())), "{ids:?}");
+        assert!(ids.contains(&("github:OnCrumpet/Crumpet-Store".into(), "Crumpet Market".into())), "{ids:?}");
+        let was = r#"{"library":[{"id":"github:OnCrumpet/Crumpet-Store","name":"Crumpet Store","version":"v0.9.0"}]}"#; // (not shown)
+        std::fs::write(&path, was).unwrap();
+        assert_eq!(Library::open(&path).0.library[0].name, "Crumpet Market");
+    }
+
+    /// The Market keeps its settings under `market`, where the Store kept them under
+    /// `store`: moved once, and never over a folder the Market made already.
+    #[test]
+    fn a_clients_settings_move_with_its_new_name() {
+        let config = std::env::temp_dir().join(format!("crumpet-client-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&config);
+        std::fs::create_dir_all(config.join("store")).unwrap();
+        std::fs::write(config.join("store").join("settings.json"), "{}").unwrap();
+        assert!(Files::move_client(&config, "store", "market"));
+        assert!(config.join("market").join("settings.json").is_file() && !config.join("store").exists());
+        // Once only: with both there, nothing moves.
+        std::fs::create_dir_all(config.join("store")).unwrap();
+        std::fs::write(config.join("store").join("settings.json"), "{\"old\":1}").unwrap();
+        assert!(!Files::move_client(&config, "store", "market"));
+        assert_eq!(std::fs::read_to_string(config.join("market").join("settings.json")).unwrap(), "{}");
+        let _ = std::fs::remove_dir_all(&config);
     }
 }

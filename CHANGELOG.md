@@ -2,11 +2,20 @@
 
 What changed in each release of Crumpet Fetch, for people who build on it or use the
 `crumpet-fetch` command. The newest is first. While Fetch is at 0.x, any release may
-change its interfaces. Crumpet Store names the tag it is built on in its own
+change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
-## Unreleased
+## 0.10.0 (2026-12-15)
 
+- Crumpet Store is now Crumpet Market, and Fetch is the engine behind it. The
+  store's own id on the desktop is `io.github.oncrumpet.market`
+  (`install::SELF_ID`); `register_self` takes away Crumpet Store's entry and
+  pictures (`SELF_ID_AS_STORE`), and its entry is found by "store" and "app store"
+  as well as its name. `library::Files::move_client` moves a renamed client's
+  settings folder once (the Market's `store` becomes `market`), and the library
+  renames the store's own entry from "Crumpet Store" to "Crumpet Market". The
+  repository addresses stay `OnCrumpet/Crumpet-Store` until the repository is
+  renamed: GitHub sends both to the same place afterwards.
 - Fetch is now under the MIT licence or the Apache licence 2.0, at your option, in
   place of GPL-3.0-only, so a client may be under any licence. The lists written for
   Crumpet (`index`, `essentials`, `related`, `web`, `alike`, `countries`) are CC0;

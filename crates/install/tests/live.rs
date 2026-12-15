@@ -10,8 +10,8 @@ fn net() -> Arc<dyn Http> {
     Arc::new(NetHttp::new(std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty())))
 }
 
-/// Cisco still publishes the OpenH264 Crumpet Store fetches for trailers, and it is still the
-/// file whose checksum Crumpet Store knows.
+/// Cisco still publishes the OpenH264 Crumpet Market fetches for trailers, and it is still the
+/// file whose checksum Crumpet Market knows.
 #[test]
 #[ignore]
 fn live_cisco_openh264() {

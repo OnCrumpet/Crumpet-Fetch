@@ -1,7 +1,7 @@
 # Crumpet Fetch
 
-The engine behind Crumpet Store and any other Crumpet client: no interface code here.
-Written the way Crumpet Store is (see its CONTRIBUTING.md): comments say why, in plain
+The engine behind Crumpet Market (formerly Crumpet Store) and any other Crumpet client: no interface code here.
+Written the way Crumpet Market is (see its CONTRIBUTING.md): comments say why, in plain
 words, and call whoever uses a client "the person".
 
 ## Check before saying something is done
@@ -17,10 +17,10 @@ cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && carg
   other two; what all three need lives in finding.
 - All three must build for phones, finding without default features (CI checks Android
   and iOS).
-- Words a client shows are passed through `l(...)`; Crumpet Store's
+- Words a client shows are passed through `l(...)`; Crumpet Market's
   `scripts/i18n.py` gathers them from the three crates. Keep `#[cfg(test)] mod tests;` at the
   bottom of a file: the script stops reading at the first `#[cfg(test)]`.
-- A change here reaches Crumpet Store through a new tag. Pushing, tagging and
+- A change here reaches Crumpet Market through a new tag. Pushing, tagging and
   releasing need the maintainer's word.
 
 ## How things are done here

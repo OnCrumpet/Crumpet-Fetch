@@ -76,9 +76,9 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
         }
         Format::Exe | Format::Msi if p.runs_windows() => {
             steps.push(
-                "The first time, Crumpet Store fetches what Windows programs need to run here (about 700 MB, and 2 GB of space)".to_string(),
+                "The first time, Crumpet Market fetches what Windows programs need to run here (about 700 MB, and 2 GB of space)".to_string(),
             );
-            steps.push("Crumpet Store runs the installer for you, in a folder of the app's own".to_string());
+            steps.push("Crumpet Market runs the installer for you, in a folder of the app's own".to_string());
             steps.push("The app is added to your apps, and removing it removes everything it brought".to_string());
             (Action::WindowsApp, "Install", None)
         }
@@ -197,7 +197,7 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 action: Action::GogGame,
                 verb: "Install".to_string(),
                 steps: vec![
-                    "Crumpet Store fetches the game's installer from GOG, with your sign-in there".to_string(),
+                    "Crumpet Market fetches the game's installer from GOG, with your sign-in there".to_string(),
                     "Each file is checked against what GOG says it should be".to_string(),
                     last.to_string(),
                 ],
@@ -221,9 +221,9 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 action: Action::OpenStore,
                 verb: verb.to_string(),
                 steps: vec![
-                    format!("Crumpet Store opens {store} on this app"),
+                    format!("Crumpet Market opens {store} on this app"),
                     "That store asks for anything it needs (an account, a payment) and installs it".to_string(),
-                    "Crumpet Store downloads nothing itself".to_string(),
+                    "Crumpet Market downloads nothing itself".to_string(),
                 ],
                 command: None,
             };
@@ -261,10 +261,10 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 // (It says it is a torrent: the button is never one a store's would be.)
                 verb: "Download torrent".to_string(),
                 steps: vec![
-                    "The torrent client chosen in Settings takes it: Crumpet Store's own, unless you changed that"
+                    "The torrent client chosen in Settings takes it: Crumpet Market's own, unless you changed that"
                         .to_string(),
                     "It is downloaded from other people, and every piece is checked".to_string(),
-                    "Nothing in it is opened or run by Crumpet Store".to_string(),
+                    "Nothing in it is opened or run by Crumpet Market".to_string(),
                 ],
                 command: None,
             };
@@ -277,7 +277,7 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 None => format!("git clone https://aur.archlinux.org/{name}.git && cd {name} && makepkg -si"),
             };
             steps = vec![
-                "Crumpet Store fetches the build script, which another user wrote, from the AUR".to_string(),
+                "Crumpet Market fetches the build script, which another user wrote, from the AUR".to_string(),
                 "It installs what the build needs, and your system asks for your password".to_string(),
                 "It builds the package on this computer, which can take a while".to_string(),
                 "It installs the package, and your system asks for your password again".to_string(),

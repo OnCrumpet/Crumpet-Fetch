@@ -68,7 +68,7 @@ pub fn score(query: &str, app: &AppSummary, context: Context) -> f32 {
         + NUDGES * nudges(app, context.featured)
 }
 
-/// From its maker itself, as Crumpet Store knows: a maker's website it lists, or a
+/// From its maker itself, as Crumpet Market knows: a maker's website it lists, or a
 /// maker's own torrent.
 fn makers_own(app: &AppSummary) -> bool {
     app.id.source == SourceKind::Recipe || (app.id.source == SourceKind::Torrent && app.verified)

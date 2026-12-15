@@ -202,7 +202,7 @@ impl AppId {
         // Flathub's own install links, which its website's Install button gives:
         // `appstream://org.gimp.GIMP` and `flatpak+https://dl.flathub.org/repo/appstream/
         // org.gimp.GIMP.flatpakref` (or the same without `flatpak+`). The app's page in
-        // Crumpet Store, not an install: the person installs from there.
+        // Crumpet Market, not an install: the person installs from there.
         if let Some(name) = input.strip_prefix("appstream://").or_else(|| input.strip_prefix("appstream:")) {
             let name = name.trim_end_matches(".desktop");
             return valid_key(SourceKind::Flathub, name).then(|| AppId::new(SourceKind::Flathub, name));
@@ -594,7 +594,7 @@ pub struct News {
     /// That picture stands for a video.
     pub video: bool,
     /// Where the post's video is: a short clip Steam keeps (an MP4 file on its own
-    /// servers, which Crumpet Store plays itself), or a YouTube page, which only
+    /// servers, which Crumpet Market plays itself), or a YouTube page, which only
     /// YouTube may play (see [`News::video_is_youtube`]). Empty where it has none.
     pub video_url: String,
     /// How many pictures the post has in all.

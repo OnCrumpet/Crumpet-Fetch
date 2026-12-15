@@ -1417,7 +1417,7 @@ impl Gog {
         Some(named)
     }
 
-    /// The game's reviews written in one language (one of Crumpet Store's, by its code).
+    /// The game's reviews written in one language (one of Crumpet Market's, by its code).
     fn reviews_spoken(&self, key: &str, code: &str) -> Vec<Review> {
         #[derive(Deserialize)]
         struct Page {

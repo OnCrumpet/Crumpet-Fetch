@@ -21,14 +21,14 @@ use std::sync::Arc;
 
 pub const STEAM_API: &str = "https://store.steampowered.com/api";
 
-/// A language of Crumpet Store's (`de`) as Steam names it (`german`): `None` for one Steam
+/// A language of Crumpet Market's (`de`) as Steam names it (`german`): `None` for one Steam
 /// has nothing in. \[Each asked of the real service on 2026-12-05; it has none in
 /// Arabic or Hindi.\]
 /// The language Steam's own words (a game's description, its genres) are asked in:
 /// the person's, as Steam names it, English where Steam has no name for theirs.
 static LANGUAGE: std::sync::RwLock<&str> = std::sync::RwLock::new("english");
 
-/// Ask Steam for its own words in this language (one of Crumpet Store's, by its code).
+/// Ask Steam for its own words in this language (one of Crumpet Market's, by its code).
 pub fn speak(code: &str) {
     *LANGUAGE.write().unwrap() = language_name(code).unwrap_or("english");
 }
@@ -684,9 +684,9 @@ fn listed_in(html: &str) -> Vec<ListedGame> {
             linux: entry.contains("platform_img linux"), // (not shown)
         };
         // The page names one of Steam's picture hosts, as it pleases; the same picture
-        // is on the one Crumpet Store takes most of Steam's pictures from (tried on
+        // is on the one Crumpet Market takes most of Steam's pictures from (tried on
         // 2026-12-02). Any other of its own hosts is taken as it is (see
-        // `own_picture`): on 2026-12-07 a list came back with a picture Crumpet Store passed
+        // `own_picture`): on 2026-12-07 a list came back with a picture Crumpet Market passed
         // over.
         let picture = entry.split("<img src=\"").nth(1).and_then(|rest| rest.split('"').next()).map(|url| {
             match url.strip_prefix("https://shared.fastly.steamstatic.com/") {
@@ -1229,7 +1229,7 @@ fn own_picture(url: Option<String>) -> Option<String> {
 }
 
 /// The names of Steam's tags by number, for each language asked (see
-/// `Steam::tag_names`): asked once while Crumpet Store runs.
+/// `Steam::tag_names`): asked once while Crumpet Market runs.
 static TAG_NAMES: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, std::collections::HashMap<u64, String>>>,
 > = std::sync::OnceLock::new();
@@ -2126,7 +2126,7 @@ pub fn run_link(id: &str) -> Option<PathBuf> {
 }
 
 impl Steam {
-    /// The game's reviews written in one language (one of Crumpet Store's, by its code). None
+    /// The game's reviews written in one language (one of Crumpet Market's, by its code). None
     /// for a language Steam has no reviews in.
     fn reviews_spoken(&self, key: &str, code: &str) -> Vec<crate::ratings::Review> {
         self.reviews_page(key, code, "*").0
@@ -2246,7 +2246,7 @@ struct Seen {
 
 /// A clip a post carries in Steam's own way, `[video webm=… mp4=… poster=…]`: the
 /// MP4 file and its still, where both are on Steam's own servers. (The WebM beside
-/// it is VP9, which Crumpet Store cannot decode; the MP4 is H.264, which it can.)
+/// it is VP9, which Crumpet Market cannot decode; the MP4 is H.264, which it can.)
 /// [Seen in Counter-Strike 2's posts, 2026-12-12: silent clips of 15-20 seconds,
 /// 1280×720, H.264, the index at the front of the file.]
 fn steam_clip(contents: &str) -> Option<(String, String)> {
@@ -2411,7 +2411,7 @@ mod tests {
         assert_eq!(
             picture.as_deref(),
             Some("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/281990/capsule_231x87.jpg?t=1"),
-            "on the host Crumpet Store takes Steam's pictures from"
+            "on the host Crumpet Market takes Steam's pictures from"
         );
         assert_eq!(tags, &[9, 1676, 1685]);
         assert_eq!(found[1].4.iter().position(|t| *t == 9), Some(3), "Strategy, but far down");

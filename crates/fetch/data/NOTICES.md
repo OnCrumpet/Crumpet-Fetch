@@ -1,11 +1,11 @@
-# Lists Crumpet Store carries, and whose they are
+# Lists Crumpet Market carries, and whose they are
 
-Crumpet Store carries a few lists other people made, changed to fit it (cut down, tidied,
+Crumpet Market carries a few lists other people made, changed to fit it (cut down, tidied,
 sorted; see `crates/fetch/data/SOURCES.md`). Their licences ask for this credit.
 
 - **Games whose anti-cheat keeps them off Linux** (`anticheat.json`): from
   [AreWeAntiCheatYet](https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet),
-  cut down to what Crumpet Store uses. Under the MIT licence:
+  cut down to what Crumpet Market uses. Under the MIT licence:
 
 ```text
 MIT License
@@ -77,8 +77,8 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   [zakird/crux-top-lists](https://github.com/zakird/crux-top-lists). Changed: cut to
   the hosts among the 1,000 most visited, and tidied.
 
-- **How well a game runs on Linux**, where Crumpet Store says so, is asked of
+- **How well a game runs on Linux**, where Crumpet Market says so, is asked of
   [ProtonDB](https://www.protondb.com) each time, and credited where it is shown.
 
 - **Trailers** are decoded by OpenH264 Video Codec provided by Cisco Systems, Inc.,
-  which Crumpet Store fetches from Cisco when one first plays; Crumpet Store does not carry it.
+  which Crumpet Market fetches from Cisco when one first plays; Crumpet Market does not carry it.

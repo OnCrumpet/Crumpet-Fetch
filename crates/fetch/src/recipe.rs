@@ -4,7 +4,7 @@
 //! which version is current, and where the files for each kind of device are. Anyone
 //! can write one and share it: they are kept in a public repository
 //! (<https://github.com/OnCrumpet/Crumpet-Fetch-Recipes>), which publishes them all as one
-//! list that Crumpet Store fetches. The format is in `docs/RECIPES.md`.
+//! list that Crumpet Market fetches. The format is in `docs/RECIPES.md`.
 //!
 //! A recipe is data and never a program. It can do three things, each of which reads
 //! one address: look in a page for a pattern, see where an address redirects to, and
@@ -20,11 +20,11 @@
 use crate::http::Http;
 use serde::{Deserialize, Serialize};
 
-/// The newest form of recipe this version of Crumpet Store reads. A recipe that says it is
+/// The newest form of recipe this version of Crumpet Market reads. A recipe that says it is
 /// newer is left out, so the list can move on without breaking older Bilbys.
 pub const FORMAT: u32 = 2;
 
-/// The form a recipe that offers a torrent is written in at the least. A Crumpet Store from
+/// The form a recipe that offers a torrent is written in at the least. A Crumpet Market from
 /// before torrents reads up to form 1 and took a `.torrent` for a program to run:
 /// in form 2 it leaves the whole recipe out, which is what it should do.
 pub const FORMAT_WITH_TORRENTS: u32 = 2;
@@ -197,7 +197,7 @@ impl Recipe {
     pub fn problem(&self) -> Option<String> {
         if self.format == 0 || self.format > FORMAT {
             return Some(format!(
-                "it is written in form {}, and this Crumpet Store reads up to form {FORMAT}",
+                "it is written in form {}, and this Crumpet Market reads up to form {FORMAT}",
                 self.format
             ));
         }
@@ -247,7 +247,7 @@ impl Recipe {
                 || matches!(&file.url, Where::Fixed(address) if ends_as_torrent(address));
             if torrent && self.format < FORMAT_WITH_TORRENTS {
                 return Some(format!(
-                    "{what} is a torrent, so the recipe must say \"format\": {FORMAT_WITH_TORRENTS}: an older Crumpet Store would take the torrent for a program"
+                    "{what} is a torrent, so the recipe must say \"format\": {FORMAT_WITH_TORRENTS}: an older Crumpet Market would take the torrent for a program"
                 ));
             }
             if let Some(problem) = self.value_problem(&format!("the address of {what}"), &file.url, true) {
@@ -444,7 +444,7 @@ fn pattern_of(pattern: &str) -> std::result::Result<regex::Regex, String> {
     let built = regex::RegexBuilder::new(pattern)
         .size_limit(1 << 20)
         .build()
-        .map_err(|_| "is not a regular expression Crumpet Store can read".to_string())?;
+        .map_err(|_| "is not a regular expression Crumpet Market can read".to_string())?;
     if built.captures_len() < 2 {
         return Err("needs a group in brackets around the part that is wanted".into());
     }
@@ -471,7 +471,7 @@ pub struct Shelf {
 }
 
 /// The usable recipes in a published list. One that is broken, or written in a newer
-/// form than this Crumpet Store reads, is left out and the rest still count. `None` when the
+/// form than this Crumpet Market reads, is left out and the rest still count. `None` when the
 /// text is not such a list at all.
 pub fn shelf(text: &str) -> Option<Vec<Recipe>> {
     let shelf: Shelf = serde_json::from_str(text).ok()?;
@@ -486,7 +486,7 @@ pub fn shelf(text: &str) -> Option<Vec<Recipe>> {
     )
 }
 
-/// The recipes that came with this version of Crumpet Store: the shared list as it stood when
+/// The recipes that came with this version of Crumpet Market: the shared list as it stood when
 /// it was built, for a first start with no internet.
 /// Where a shared recipe can be read, as it is written, on GitHub: so that anyone can
 /// see exactly what it fetches and from where. `None` for a recipe that is not
@@ -503,10 +503,10 @@ pub fn bundled() -> Vec<Recipe> {
 }
 
 /// The published list, with every bundled recipe it does not have added after it.
-/// A recipe written after the list was last published, and shipped in this Crumpet Store,
+/// A recipe written after the list was last published, and shipped in this Crumpet Market,
 /// would otherwise be hidden from everyone until the list caught up. A published
 /// recipe wins over a bundled one of the same id, since it is the newer word. One
-/// taken off the list on purpose comes back from the bundle until the next Crumpet Store.
+/// taken off the list on purpose comes back from the bundle until the next Crumpet Market.
 pub fn with_bundled(published: Vec<Recipe>) -> Vec<Recipe> {
     let mut all = published;
     let missing: Vec<Recipe> = bundled().into_iter().filter(|one| !all.iter().any(|had| had.id == one.id)).collect();
@@ -548,7 +548,7 @@ pub fn read_folder(folder: &std::path::Path) -> (Vec<Recipe>, Vec<(std::path::Pa
 pub fn as_shelf(recipes: &[Recipe]) -> String {
     let shelf = Shelf {
         // The list itself is laid out as it always was: what is newer is said by
-        // each recipe, so that an older Crumpet Store still reads the rest of the list.
+        // each recipe, so that an older Crumpet Market still reads the rest of the list.
         format: first_format(),
         recipes: recipes.iter().filter_map(|recipe| serde_json::to_value(recipe).ok()).collect(),
     };

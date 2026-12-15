@@ -562,7 +562,7 @@ pub fn describe(host: &dyn Host, platform: &Platform) -> Report {
             }
             if ostree {
                 report.note =
-                    "This system updates as one whole image. Crumpet Store fetches the new one; it takes over \
+                    "This system updates as one whole image. Crumpet Market fetches the new one; it takes over \
                                the next time this device starts."
                         .to_string();
             } else if image {
@@ -570,7 +570,7 @@ pub fn describe(host: &dyn Host, platform: &Platform) -> Report {
                                apps from Flathub are updated here."
                     .to_string();
             } else if report.managers.iter().all(|m| matches!(m, Manager::Flatpak | Manager::Firmware)) {
-                report.note = "Crumpet Store does not know how to update this kind of Linux yet. Use its own updater."
+                report.note = "Crumpet Market does not know how to update this kind of Linux yet. Use its own updater."
                     .to_string();
             }
         }
@@ -620,11 +620,11 @@ pub struct Check {
     /// When the list of available packages was last fetched, where checking relies on
     /// it (apt, and pacman without `checkupdates`).
     pub lists_fetched: Option<u64>,
-    /// A whole new release of the system is out, by its own word, where Crumpet Store does not
+    /// A whole new release of the system is out, by its own word, where Crumpet Market does not
     /// move to it itself: its name ("24.04.5 LTS").
     pub newer_release: Option<String>,
     /// An update of the system is being installed right now, by whoever started it:
-    /// one begun before Crumpet Store was closed and opened again, say.
+    /// one begun before Crumpet Market was closed and opened again, say.
     pub installing: bool,
     /// A whole-image system was restarted and the image that was waiting did not take
     /// over: why, where the system's own record says (it may be empty). Asking for
@@ -1535,7 +1535,7 @@ pub fn update(host: &dyn Host, report: &Report, line: &mut dyn FnMut(&str)) -> R
 /// packages. With nothing known to be waiting, every tool is run.
 pub fn update_waiting(host: &dyn Host, report: &Report, pending: &[Pending], line: &mut dyn FnMut(&str)) -> Result<()> {
     if report.managers.is_empty() {
-        return Err(Error::Unsupported("There is nothing here that Crumpet Store can update.".to_string()));
+        return Err(Error::Unsupported("There is nothing here that Crumpet Market can update.".to_string()));
     }
     let wanted = |manager: &Manager| pending.is_empty() || pending.iter().any(|p| p.manager == *manager);
     // Already the administrator (a server's root shell, `sudo crumpet-fetch`): there is
@@ -2013,7 +2013,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
             .command("zypper --non-interactive update --auto-agree-with-licenses", 102, "");
         let report = describe(&done, &platform);
         assert!(update(&done, &report, &mut |_| {}).is_ok(), "run as it is by root, and 102 is success");
-        // A system Crumpet Store cannot update is still said to be one, with fwupd installed.
+        // A system Crumpet Market cannot update is still said to be one, with fwupd installed.
         let unknown = FakeHost::default().program("fwupdmgr");
         assert!(describe(&unknown, &platform).note.contains("does not know how to update"));
     }
@@ -2295,7 +2295,11 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         assert!(!before.restart_needed);
 
         update_waiting(&host, &report, &before.pending, &mut |_| {}).unwrap();
-        assert_eq!(host.streamed.lock().unwrap()[0], "rpm-ostree upgrade", "no password prompt of Crumpet Store's own");
+        assert_eq!(
+            host.streamed.lock().unwrap()[0],
+            "rpm-ostree upgrade",
+            "no password prompt of Crumpet Market's own"
+        );
         // The new image is in place: nothing is waiting but a restart.
         let after = check(&host, &report);
         assert!(after.pending.is_empty(), "{:?}", after.pending);
@@ -2604,7 +2608,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
             Some("ostree-image-signed:docker://quay.io/fedora/fedora-kinoite:45")
         );
 
-        // Still being moved to (started before Crumpet Store was closed, say): it is being
+        // Still being moved to (started before Crumpet Market was closed, say): it is being
         // installed, not waiting, and asking again is not offered.
         let busy = r#"{"transaction":["rebase","client","/run/x"],"deployments":[{"booted":true,"origin":"fedora:fedora/44/x86_64/kinoite"}]}"#;
         let host = machine(busy);
