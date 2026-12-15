@@ -46,6 +46,10 @@ pub struct Torrent {
     /// The name of the site a search found it on, and its page there.
     pub site: String,
     pub page: String,
+    /// The search plugin that found it (its file's name, without `.py`), where one
+    /// did: what its mark in a list is drawn from, by the icon beside the plugin.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plugin: String,
 }
 
 impl Torrent {
@@ -333,6 +337,9 @@ pub fn remember(torrent: Torrent) {
             }
             if old.rights.is_empty() {
                 old.rights = torrent.rights;
+            }
+            if old.plugin.is_empty() {
+                old.plugin = torrent.plugin;
             }
             if old.page.is_empty() {
                 old.page = torrent.page;

@@ -10,7 +10,7 @@
 //! the year it came out, its maker's name, a platform it is made for. Otherwise it
 //! is a search result of its own.
 
-use crate::platform::Os;
+use crate::platform::{Arch, Os};
 
 /// A torrent's name read as a release name: "debian-12.8.0-amd64-netinst.iso",
 /// "Sintel (2010) [Blender Foundation]".
@@ -25,6 +25,8 @@ pub struct Release {
     /// "2.1", "1.0.3", "Build 12345", where the name gives one.
     pub version: Option<String>,
     pub platform: Option<Os>,
+    /// The processor it is built for, where the name says ("x86_64", "win64", "arm64").
+    pub arch: Option<Arch>,
     /// A year written as one: in brackets, or after the title.
     pub year: Option<u16>,
     /// Who put it together, after the last dash or in brackets ("Blender").
@@ -89,12 +91,30 @@ const KIND: &[&str] =
 fn platform_of(word: &str) -> Option<Os> {
     Some(match word {
         "windows" | "win" | "win32" | "win64" | "pc" => Os::Windows,
-        "linux" => Os::Linux,
+        "linux" | "linux64" | "linux32" => Os::Linux,
         "mac" | "macos" | "osx" => Os::MacOs,
         "android" | "apk" => Os::Android,
         "ios" | "ipa" => Os::Ios,
         _ => return None,
     })
+}
+
+fn arch_of(word: &str) -> Option<Arch> {
+    Some(match word {
+        "x86_64" | "amd64" | "x64" | "win64" | "64bit" | "linux64" => Arch::X86_64,
+        "aarch64" | "arm64" | "armv8" => Arch::Aarch64,
+        "i386" | "i686" | "x86" | "win32" | "32bit" | "linux32" => Arch::X86,
+        "armhf" | "armv7" | "armv7l" | "arm32" => Arch::Arm32,
+        "riscv64" => Arch::Riscv64,
+        _ => return None,
+    })
+}
+
+/// A word that marks a version as not final: "rc1", "beta2", "alpha".
+fn prerelease(word: &str) -> bool {
+    ["rc", "beta", "alpha", "pre", "preview"]
+        .iter()
+        .any(|start| word.strip_prefix(start).is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit())))
 }
 
 fn year_of(word: &str) -> Option<u16> {
@@ -117,7 +137,8 @@ fn version_of(word: &str) -> Option<String> {
 /// Read a torrent's name as a release name.
 pub fn parse(name: &str) -> Release {
     let mut release = Release::default();
-    let mut text = name.trim().to_string();
+    // ("x86_64" is one word, though an underscore elsewhere stands for a space.)
+    let mut text = name.trim().replace("x86_64", "amd64").replace("X86_64", "amd64");
     // What is in brackets says how it was made, or its year: never its title.
     let mut bracketed = Vec::new();
     while let (Some(open), Some(close)) = (text.find(['(', '[', '{']), text.find([')', ']', '}'])) {
@@ -130,8 +151,15 @@ pub fn parse(name: &str) -> Release {
     // Who put it together, after the last dash, written as one word: "-Blender".
     if let Some(at) = text.rfind('-') {
         let after = text[at + 1..].trim();
-        let word = !after.is_empty() && after.len() <= 16 && after.chars().all(|c| c.is_ascii_alphanumeric());
-        if word && version_of(&after.to_lowercase()).is_none() && year_of(after).is_none() {
+        let word =
+            !after.is_empty() && after.len() <= 16 && after.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let lower = after.to_lowercase();
+        // ("-win64" is the system it is for, "-rc1" part of its version: no group.)
+        let says_what = platform_of(&lower).is_some()
+            || arch_of(&lower).is_some()
+            || prerelease(&lower)
+            || BUILD.contains(&lower.as_str());
+        if word && !says_what && version_of(&lower).is_none() && year_of(after).is_none() {
             release.group = Some(after.to_string());
             text.truncate(at);
         }
@@ -139,11 +167,14 @@ pub fn parse(name: &str) -> Release {
     for inside in &bracketed {
         for word in inside.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
             let lower = word.to_lowercase();
+            if let Some(arch) = arch_of(&lower) {
+                release.arch.get_or_insert(arch);
+            }
             if let Some(year) = year_of(&lower) {
                 release.year.get_or_insert(year);
             } else if let Some(os) = platform_of(&lower) {
                 release.platform.get_or_insert(os);
-            } else if release.group.is_none() && !BUILD.contains(&lower.as_str()) {
+            } else if release.group.is_none() && !BUILD.contains(&lower.as_str()) && arch_of(&lower).is_none() {
                 release.group = Some(word.to_string());
             } else {
                 release.tags.push(lower);
@@ -155,13 +186,24 @@ pub fn parse(name: &str) -> Release {
     let mut titled = true;
     for word in words {
         let lower = word.to_lowercase();
+        if let Some(arch) = arch_of(&lower) {
+            release.arch.get_or_insert(arch);
+        }
         if let Some(version) = version_of(&lower) {
             release.version.get_or_insert(version);
             titled = false;
+        } else if prerelease(&lower) && release.version.is_some() && !titled {
+            // "0.9.3-rc1": part of the version before it.
+            if let Some(version) = release.version.as_mut() {
+                if !version.contains('-') {
+                    version.push('-');
+                    version.push_str(&lower);
+                }
+            }
         } else if let Some(os) = platform_of(&lower) {
             release.platform.get_or_insert(os);
             titled = false;
-        } else if BUILD.contains(&lower.as_str()) || EDITION.contains(&lower.as_str()) {
+        } else if BUILD.contains(&lower.as_str()) || EDITION.contains(&lower.as_str()) || arch_of(&lower).is_some() {
             release.tags.push(lower);
             titled = false;
         } else if titled {
@@ -310,17 +352,69 @@ pub fn joins(listed: &Listed, offered: &Offered) -> Option<Evidence> {
     None
 }
 
-/// How likely a torrent is to work here, to order them by (more is likelier; between
-/// two alike, the one more people share comes first): made for this system; then a
-/// Windows build where this is Linux (it runs through Proton); then one that names no
-/// system; then one for another system.
-pub fn likelihood(name: &str, here: Os) -> u8 {
-    match parse(name).platform {
-        Some(os) if os == here => 4,
-        Some(Os::Windows) if here == Os::Linux => 3,
-        None => 2,
-        Some(_) => 0,
+/// What a torrent's files say it is for, by their endings, once its file list is
+/// known: a program for Windows (.exe, .msi), a Mac (.dmg, .pkg), Android (.apk), or
+/// Linux (.AppImage, .deb, .rpm, .flatpak, a Linux tarball). `None` where they say
+/// nothing of a system, or more than one.
+pub fn system_of_files(files: &[(String, u64)]) -> Option<Os> {
+    let mut found: Option<Os> = None;
+    for (name, _) in files {
+        let small = name.to_lowercase();
+        let ends = |endings: &[&str]| endings.iter().any(|end| small.ends_with(end));
+        let os = if ends(&[".exe", ".msi", ".msix"]) {
+            Os::Windows
+        } else if ends(&[".dmg", ".pkg"]) {
+            Os::MacOs
+        } else if ends(&[".apk"]) {
+            Os::Android
+        } else if ends(&[".appimage", ".deb", ".rpm", ".flatpak"])
+            || (small.contains("linux") && ends(&[".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst"]))
+        {
+            Os::Linux
+        } else {
+            continue;
+        };
+        match found {
+            None => found = Some(os),
+            Some(other) if other != os => return None,
+            Some(_) => {}
+        }
     }
+    found
+}
+
+/// What a torrent is for: the system and processor its name gives, its files' where
+/// the name says no system.
+pub fn made_for(name: &str, files: &[(String, u64)]) -> (Option<Os>, Option<Arch>) {
+    let release = parse(name);
+    (release.platform.or_else(|| system_of_files(files)), release.arch)
+}
+
+/// How well a torrent fits this device, to order and narrow them by (more fits
+/// better): made for this system and its processor (4); for this system, its
+/// processor not said (3); a Windows build where this is Linux, which runs through
+/// Proton (2, an x86 one only); nothing said (1); for another system or another
+/// processor (0).
+pub fn fit(system: Option<Os>, arch: Option<Arch>, here: Os, here_arch: Arch) -> u8 {
+    let arch_ok = arch.is_none_or(|arch| arch == here_arch);
+    match system {
+        Some(os) if os == here && arch_ok => {
+            if arch.is_some() {
+                4
+            } else {
+                3
+            }
+        }
+        Some(Os::Windows) if here == Os::Linux && arch.is_none_or(|arch| matches!(arch, Arch::X86_64 | Arch::X86)) => 2,
+        None if arch_ok => 1,
+        _ => 0,
+    }
+}
+
+/// How likely a torrent is to work here, by its name alone (see [`fit`]).
+pub fn likelihood(name: &str, here: Os) -> u8 {
+    let release = parse(name);
+    fit(release.platform, release.arch, here, Arch::X86_64)
 }
 
 #[cfg(test)]
@@ -355,6 +449,46 @@ mod tests {
         assert_eq!(r.title, ["vlc", "media", "player"]);
         assert_eq!(r.version.as_deref(), Some("3.0.21"));
         assert_eq!(r.platform, Some(Os::Windows));
+        assert_eq!(r.arch, Some(Arch::X86_64));
+        // Joined by dashes: the system and processor are read, never taken for who
+        // put it together, and a pre-release stays part of its version.
+        let r = parse("SuperTuxKart-1.4-win64");
+        assert_eq!((r.platform, r.arch, r.group.as_deref()), (Some(Os::Windows), Some(Arch::X86_64), None));
+        assert_eq!(r.version.as_deref(), Some("1.4"));
+        let r = parse("supertuxkart-0.9.3-rc1");
+        assert_eq!((r.version.as_deref(), r.group.as_deref()), (Some("0.9.3-rc1"), None));
+        let r = parse("SuperTuxKart 1.4 Linux x86_64");
+        assert_eq!((r.platform, r.arch), (Some(Os::Linux), Some(Arch::X86_64)));
+        let r = parse("SuperTuxKart 1.4 Linux aarch64");
+        assert_eq!((r.platform, r.arch), (Some(Os::Linux), Some(Arch::Aarch64)));
+    }
+
+    /// A torrent's files say what it is for where its name does not.
+    #[test]
+    fn its_files_say_what_system_it_is_for() {
+        let files = |names: &[&str]| names.iter().map(|n| (n.to_string(), 1u64)).collect::<Vec<_>>();
+        assert_eq!(system_of_files(&files(&["SuperTuxKart/setup.exe", "readme.txt"])), Some(Os::Windows));
+        assert_eq!(system_of_files(&files(&["SuperTuxKart-1.4.dmg"])), Some(Os::MacOs));
+        assert_eq!(system_of_files(&files(&["stk.apk"])), Some(Os::Android));
+        assert_eq!(system_of_files(&files(&["SuperTuxKart-1.4-linux-x86_64.tar.xz"])), Some(Os::Linux));
+        assert_eq!(system_of_files(&files(&["a.exe", "b.dmg"])), None, "more than one system says none");
+        assert_eq!(system_of_files(&files(&["data.zip"])), None);
+        assert_eq!(made_for("SuperTuxKart 1.4", &files(&["x.AppImage"])), (Some(Os::Linux), None));
+    }
+
+    /// Made for this system and processor fits best; a Windows build on Linux runs
+    /// through Proton; another processor fits as little as another system.
+    #[test]
+    fn a_build_for_this_device_fits_best() {
+        let here = (Os::Linux, Arch::X86_64);
+        let f = |os, arch| fit(os, arch, here.0, here.1);
+        assert_eq!(f(Some(Os::Linux), Some(Arch::X86_64)), 4);
+        assert_eq!(f(Some(Os::Linux), None), 3);
+        assert_eq!(f(Some(Os::Windows), Some(Arch::X86_64)), 2);
+        assert_eq!(f(None, None), 1);
+        assert_eq!(f(Some(Os::Linux), Some(Arch::Aarch64)), 0);
+        assert_eq!(f(Some(Os::Android), None), 0);
+        assert_eq!(f(Some(Os::Windows), Some(Arch::Aarch64)), 0);
     }
 
     /// A 25 MB torrent named after an app of 700 MB is something else of that name (its

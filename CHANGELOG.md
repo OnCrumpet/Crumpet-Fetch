@@ -7,6 +7,12 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- `torrent_match`: a release name's processor (`Release::arch`: x86_64, arm64, i386,
+  …); a name joined by dashes keeps its system and its pre-release ("-win64" and
+  "0.9.3-rc1" are no group); `system_of_files` reads a system from a torrent's file
+  endings, `made_for` from its name and files, and `fit` says how well it fits this
+  device and processor (a Windows build on Linux through Proton). `Torrent::plugin`
+  names the search plugin that found it.
 - `torrent::Client::set_sharing` and `sharing`: each torrent is shared or not by
   itself, and `share_by_default` (once `share_when_done`) sets it for those nobody
   chose for. Crumpet's own client (`torrent_client::Own`) runs a second librqbit
