@@ -256,7 +256,7 @@ pub fn sources_of(id: &str) -> Vec<Member> {
 }
 
 /// What a torrent's title calls the app, squashed: the words before its version,
-/// a bracket, or a word about the build (`VLC.Media.Player.3.0.20.x64 [FileCR]` is
+/// a bracket, or a word about the build (`VLC.Media.Player.3.0.20.x64 [VideoLAN]` is
 /// "vlcmediaplayer", "Blender 4.2 Linux" is "blender").
 fn torrent_stem(title: &str) -> String {
     squash(&torrent_words(title).join(" "))
