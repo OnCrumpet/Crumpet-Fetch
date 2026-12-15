@@ -60,9 +60,10 @@ Early: 0.x, one maintainer, and any release may change an interface
 ([CHANGELOG.md](CHANGELOG.md) says what did). It is tested on Linux, Windows and
 macOS without touching the network, and against the real stores once a day.
 
-Fetch is under the GPL, version 3 only. A program that links it is a combined work, so
-it must be offered under terms the GPL allows (in practice: GPL-3.0 itself). The
-`crumpet-fetch` command is a separate program and can be run by anything.
+Fetch is under the MIT licence or the Apache licence 2.0, whichever you prefer, so a
+client may be under any licence, open or closed. Crumpet Store itself stays under the
+GPL. The lists Fetch carries that were written for Crumpet are public domain (CC0); the
+ones made by others keep their own licences ([data/SOURCES.md](crates/fetch/data/SOURCES.md)).
 
 A client needs little: a `Platform` (what this device is), a `Catalog` (search, browse,
 details, filtered to it) and, to install, `crumpet_fetch_install::install`. The command
@@ -87,4 +88,16 @@ catalog (made-up apps, no network) is there for every client's tests and `--demo
 
 ## Licence
 
-GPL-3.0-only. See [LICENSE](LICENSE).
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT licence ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+
+at your option. Releases up to and including 0.9 were under GPL-3.0-only; they stay so
+for whoever has them.
+
+Unless you say otherwise, anything you send to be included in Fetch, as defined in the
+Apache-2.0 licence, is licensed as above, without any additional terms or conditions.
+
+The names "Crumpet" and "Crumpet Fetch" and the logos are not covered by these licences;
+see [TRADEMARKS.md](https://github.com/OnCrumpet/.github/blob/main/TRADEMARKS.md).
