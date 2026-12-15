@@ -68,7 +68,7 @@ struct Repo {
     #[serde(default)]
     topics: Vec<String>,
     /// The project's own website, where its owner names one
-    /// ("https://heroicgameslauncher.com").
+    /// (`https://heroicgameslauncher.com`).
     #[serde(default)]
     homepage: Option<String>,
 }
