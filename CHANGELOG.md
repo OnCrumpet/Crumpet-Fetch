@@ -7,6 +7,8 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- `SignIns::steamgriddb_key` and `itad_key`: the person's own keys for
+  SteamGridDB and IsThereAnyDeal, kept in the keyring like the other sign-ins.
 - `AppSummary::through_proton`: a Windows game that Steam on Linux runs through
   Proton, from Steam's search and its page. `meta::protondb::of_steam_game` asks
   ProtonDB by a Steam number alone, and `tier_label` writes a tier as ProtonDB does

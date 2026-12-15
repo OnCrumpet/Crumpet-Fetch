@@ -51,11 +51,13 @@ type Field = fn(&mut SignIns) -> &mut String;
 
 /// The sign-ins the settings hold, each with the name it is kept under and what it is
 /// called in the keyring's own list, where the person may look.
-const KEPT: [(&str, &str, Field); 3] = [
+const KEPT: [(&str, &str, Field); 5] = [
     // The same words in every language: the keyring finds an entry by them.
     ("github-token", "GitHub sign-in", |s| &mut s.github_token), // (not shown)
     ("qbittorrent-password", "qBittorrent password", |s| &mut s.qbittorrent_password), // (not shown)
     ("indexers-key", "Prowlarr or Jackett key", |s| &mut s.indexers_key), // (not shown)
+    ("steamgriddb-key", "SteamGridDB key", |s| &mut s.steamgriddb_key), // (not shown)
+    ("itad-key", "IsThereAnyDeal key", |s| &mut s.itad_key),     // (not shown)
 ];
 
 /// Sign-ins that have no place in the settings, each a store's key to the person's

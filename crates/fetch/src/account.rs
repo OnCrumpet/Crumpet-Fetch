@@ -23,6 +23,11 @@ pub struct SignIns {
     pub qbittorrent_password: String,
     /// The key of the person's own Prowlarr or Jackett.
     pub indexers_key: String,
+    /// The person's own SteamGridDB key: artwork for a game that has none.
+    pub steamgriddb_key: String,
+    /// The person's own IsThereAnyDeal key: every authorised store's price of a
+    /// game, and the lowest it has been.
+    pub itad_key: String,
 }
 
 impl SignIns {
