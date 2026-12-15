@@ -971,6 +971,10 @@ static ARRIVALS: std::sync::Mutex<std::collections::BTreeMap<String, Arrival>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 impl crate::torrent::Client for PretendTorrents {
+    fn pretends(&self) -> bool {
+        true
+    }
+
     fn add(&self, key: &str, link: &str) -> Result<()> {
         if link.contains("unreadable") {
             return Err(Error::Unsupported("That torrent file could not be read.".to_string()));
@@ -1112,7 +1116,10 @@ impl Http for DemoHttp {
                 "SHA256SUMS" => HARBOR_IMAGES
                     .iter()
                     .map(|(name, size)| {
-                        format!("{}  {name}.torrent\n", hex(&Sha256::digest(harbor_torrent(name, *size))))
+                        let torrent = hex(&Sha256::digest(harbor_torrent(name, *size)));
+                        // (The image's is made up: nothing of it is ever downloaded.)
+                        let image = hex(&Sha256::digest(name.as_bytes()));
+                        format!("{image}  {name}\n{torrent}  {name}.torrent\n")
                     })
                     .collect(),
                 _ => return Err(Error::NotFound(url.to_string())),

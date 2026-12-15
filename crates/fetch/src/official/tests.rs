@@ -65,6 +65,9 @@ fn debian_lists_each_torrent_its_checksum_list_names_with_that_checksum() {
     let first = &listed[0];
     assert_eq!(first.file, format!("{folder}debian-13.8.0-amd64-netinst.iso.torrent"));
     assert_eq!(first.sha256.as_deref(), Some("d05f1635c5009507d87b0594b2d97fb1913ae8fd6c9ae8cbebb54476683ec235"));
+    // And the image's own, to check the download against.
+    let netinst = "3770c7a54890f7574a68a8b402e553806a81d6bccfb379554caad3a9a857931e".to_string();
+    assert_eq!(first.image_sums, [("debian-13.8.0-amd64-netinst.iso".to_string(), netinst)]);
     // Its live systems, each with its desktop.
     let live = summed(
         "https://cdimage.debian.org/debian-cd/current-live/amd64/bt-hybrid/",
@@ -142,6 +145,8 @@ fn arch_lists_its_newest_available_release_with_the_torrents_own_hash() {
     assert_eq!(one.file, "https://archlinux.org/releng/releases/2026.12.01/torrent/");
     assert_eq!(one.hash.as_deref(), Some("183b68f910ff6d73eaac7e06d65042324b09c413"));
     assert_eq!(one.size, Some(1_333_084_160));
+    let sum = "f8afaefe7db7f33017f6b510526f565867b4482977c68e8b2d3b6471f274f468".to_string();
+    assert_eq!(one.image_sums, [("archlinux-2026.12.01-x86_64.iso".to_string(), sum)]);
     assert_eq!(one.published.map(crate::model::date_from_unix).as_deref(), Some("2026-12-01"));
 }
 
@@ -179,11 +184,13 @@ fn a_torrent_is_read_only_where_it_is_what_its_makers_list_says() {
         hash: None,
         size: None,
         published: None,
+        image_sums: vec![("Demo file".to_string(), "a".repeat(64))],
     };
     let torrent = read(&web, &PUBLISHERS[0], &listed, &folder).unwrap();
     assert_eq!((torrent.official.as_str(), torrent.site.as_str()), ("Debian", "Debian"));
     assert_eq!((torrent.file.as_str(), torrent.file_sha256.as_str()), (address, sum.as_str()));
     assert_eq!((torrent.name.as_str(), torrent.size), ("Demo file", 300));
+    assert_eq!(torrent.sums, [("Demo file".to_string(), "a".repeat(64))]);
     // Another file at that address than the one listed, or another torrent than the
     // hash the list gives, is refused.
     let wrong = Listed { sha256: Some("0".repeat(64)), ..listed.clone() };
@@ -236,4 +243,44 @@ fn the_images_most_people_want_are_listed_first() {
     assert!(listed[1].name.contains("-KDE-Desktop-"), "{:?}", names(&listed));
     // The rest as Fedora lists them.
     assert!(listed.len() > 10);
+}
+
+#[test]
+fn what_arrived_is_checked_against_what_its_maker_published() {
+    use crate::torrent::{DIFFERS, MATCHES};
+    use sha2::{Digest, Sha256};
+    let folder = std::env::temp_dir().join(format!("crumpet-official-check-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("Fedora")).unwrap();
+    let image = folder.join("one-1.0-amd64.iso");
+    std::fs::write(&image, b"an image").unwrap();
+    let sum = crate::http::hex(&Sha256::digest(b"an image"));
+    // One file, with the sum its maker's list gave.
+    let mut one = Torrent {
+        name: "one-1.0-amd64.iso".into(),
+        files: vec![("one-1.0-amd64.iso".into(), 8)],
+        sums: vec![("one-1.0-amd64.iso".into(), sum.clone())],
+        ..Torrent::default()
+    };
+    assert_eq!(check(&one, &image), Some(MATCHES));
+    one.sums[0].1 = "0".repeat(64);
+    assert_eq!(check(&one, &image), Some(DIFFERS));
+    // Nothing to check against, or nothing there to check: nothing is said.
+    assert_eq!(check(&Torrent { sums: Vec::new(), ..one.clone() }, &image), None);
+    assert_eq!(check(&one, &folder.join("gone.iso")), None);
+    // Fedora's: the checksum list it brought beside its image, in BSD's shape and
+    // signed around, whichever way the client counts the torrent's own folder.
+    std::fs::write(folder.join("Fedora/Fedora-45.iso"), b"an image").unwrap();
+    let list =
+        format!("-----BEGIN PGP SIGNED MESSAGE-----\n# Fedora-45.iso: 8 bytes\nSHA256 (Fedora-45.iso) = {sum}\n");
+    std::fs::write(folder.join("Fedora/Fedora-45-CHECKSUM"), list).unwrap();
+    let fedora = Torrent {
+        name: "Fedora".into(),
+        files: vec![("Fedora/Fedora-45.iso".into(), 8), ("Fedora/Fedora-45-CHECKSUM".into(), 120)],
+        ..Torrent::default()
+    };
+    assert_eq!(check(&fedora, &folder), Some(MATCHES));
+    assert_eq!(check(&fedora, &folder.join("Fedora")), Some(MATCHES));
+    std::fs::write(folder.join("Fedora/Fedora-45.iso"), b"another").unwrap();
+    assert_eq!(check(&fedora, &folder), Some(DIFFERS));
+    let _ = std::fs::remove_dir_all(&folder);
 }

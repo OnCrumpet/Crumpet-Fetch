@@ -58,6 +58,31 @@ pub struct Torrent {
     /// handed that file only if it is still the same.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file_sha256: String,
+    /// For a maker's own: the SHA-256 its maker published for each file in it, by
+    /// the file's name ("debian-13.8.0-amd64-netinst.iso"), from its list of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sums: Vec<(String, String)>,
+    /// What its files were found to be once all of it was here (see
+    /// `official::check`): `MATCHES`, `DIFFERS`, or empty where nothing was checked.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub checked: String,
+}
+
+/// Its files are what their maker published (see `Torrent::checked`).
+pub const MATCHES: &str = "matches"; // (not shown)
+/// One of them is not.
+pub const DIFFERS: &str = "differs"; // (not shown)
+
+/// Note what a torrent's files were found to be (see `official::check`). True when
+/// that was news.
+pub fn note_checked(hash: &str, checked: &str) -> bool {
+    let mut all = known().lock().unwrap();
+    let Some(torrent) = all.get_mut(&hash.to_ascii_lowercase()) else { return false };
+    if torrent.checked == checked {
+        return false;
+    }
+    torrent.checked = checked.to_string();
+    true
 }
 
 impl Torrent {
@@ -339,6 +364,12 @@ pub fn remember(torrent: Torrent) {
                 old.file = torrent.file.clone();
                 old.file_sha256 = torrent.file_sha256.clone();
             }
+            if old.sums.is_empty() {
+                old.sums = torrent.sums.clone();
+            }
+            if old.checked.is_empty() {
+                old.checked = torrent.checked.clone();
+            }
             if old.name == old.hash && torrent.name != torrent.hash {
                 old.name = torrent.name;
             }
@@ -477,6 +508,11 @@ pub trait Client: Send + Sync {
     /// asked with: the id of the page it was started from (`torrent:<hash>` for a
     /// torrent's own page, `github:owner/project` for a torrent a project offers).
     fn add(&self, key: &str, link: &str) -> crate::error::Result<()>;
+    /// It fetches nothing and only says it did (the demo's): what it "brought" is
+    /// taken to be what its maker published, there being no file to check.
+    fn pretends(&self) -> bool {
+        false
+    }
     /// How far that torrent has got; `None` when it is not here.
     fn progress(&self, key: &str) -> Option<Progress>;
     /// Let a torrent go: no more is fetched or shared. What has arrived stays.

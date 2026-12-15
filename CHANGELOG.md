@@ -7,6 +7,13 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- `official::check`: what a maker's own torrent brought, against the SHA-256 its
+  maker published for the image (`Torrent::sums`, from the same list as the
+  torrent; Fedora's from the `-CHECKSUM` that comes inside its torrent), once all
+  of it is here: `torrent::MATCHES` or `torrent::DIFFERS`, kept as
+  `Torrent::checked` (`torrent::note_checked`). The makers' signatures over their
+  lists are not checked yet. `torrent::Client::pretends` says a client fetches
+  nothing (the demo's).
 - `official`: the torrents Debian, Ubuntu, Fedora, Arch Linux and Kali publish of
   their own downloads, read from each maker's own pages for this device's
   processor, and only those its checksum list (or for Arch its list's hash) vouches

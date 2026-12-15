@@ -178,6 +178,10 @@ pub struct Listed {
     /// since 1970).
     pub size: Option<u64>,
     pub published: Option<i64>,
+    /// The SHA-256 its maker published for the image itself, where its list gives
+    /// one, by the image's name: what the download is checked against once it is
+    /// here (see `check`).
+    pub image_sums: Vec<(String, String)>,
 }
 
 /// The files a web server's index of a folder links to that end in `ending`: the
@@ -233,13 +237,15 @@ pub fn summed(folder: &str, index: &str, list: &str, arch: Option<&str>) -> Vec<
         })
         .filter_map(|name| {
             let sum = sums.iter().find(|(listed, _)| *listed == name)?.1.clone();
+            let image = name.trim_end_matches(".torrent").to_string();
             Some(Listed {
                 file: format!("{folder}{name}"),
-                name: name.trim_end_matches(".torrent").to_string(),
                 sha256: Some(sum),
                 hash: None,
                 size: None,
                 published: None,
+                image_sums: sums.iter().filter(|(listed, _)| *listed == image).cloned().collect(),
+                name: image,
             })
         })
         .collect()
@@ -291,13 +297,17 @@ pub fn of_release(folder: &str, index: &str, list: &str) -> Vec<Listed> {
             let test = ["-beta", "-rc", "-snapshot"].iter().any(|word| image.contains(word));
             !test && sums.iter().any(|(listed, _)| listed == image)
         })
-        .map(|name| Listed {
-            file: format!("{folder}{name}"),
-            name: name.trim_end_matches(".torrent").to_string(),
-            sha256: None,
-            hash: None,
-            size: None,
-            published: None,
+        .map(|name| {
+            let image = name.trim_end_matches(".torrent").to_string();
+            Listed {
+                file: format!("{folder}{name}"),
+                sha256: None,
+                hash: None,
+                size: None,
+                published: None,
+                image_sums: sums.iter().filter(|(listed, _)| *listed == image).cloned().collect(),
+                name: image,
+            }
         })
         .collect()
 }
@@ -325,6 +335,8 @@ pub fn of_index(base: &str, index: &str, arch: &str) -> Vec<Listed> {
             hash: None,
             size: None,
             published: None,
+            // (Fedora's checksum list comes inside each torrent: see `check`.)
+            image_sums: Vec::new(),
         })
         .collect()
 }
@@ -342,6 +354,8 @@ struct Release {
     release_date: String,
     #[serde(default)]
     torrent_url: Option<String>,
+    #[serde(default)]
+    sha256_sum: Option<String>,
     #[serde(default)]
     torrent: Option<ReleaseTorrent>,
 }
@@ -368,11 +382,17 @@ pub fn of_json(site: &str, list: &str) -> Result<Vec<Listed>> {
             let hash = torrent.info_hash.filter(|hash| crate::torrent::valid_hash(hash))?;
             Some(Listed {
                 file: format!("{site}{address}"),
-                name: torrent.file_name,
                 sha256: None,
                 hash: Some(hash.to_ascii_lowercase()),
                 size: torrent.file_length,
                 published: crate::indexers::unix_of_date(&release.release_date),
+                image_sums: release
+                    .sha256_sum
+                    .filter(|sum| sum.len() == 64 && sum.chars().all(|c| c.is_ascii_hexdigit()))
+                    .map(|sum| (torrent.file_name.clone(), sum.to_ascii_lowercase()))
+                    .into_iter()
+                    .collect(),
+                name: torrent.file_name,
             })
         })
         .into_iter()
@@ -452,7 +472,74 @@ pub fn read(http: &dyn Http, publisher: &Publisher, listed: &Listed, folder: &Pa
         torrent.size = listed.size.unwrap_or(0);
     }
     torrent.published = listed.published;
+    torrent.sums = listed.image_sums.clone();
     Ok(torrent)
+}
+
+/// What a maker's own torrent brought, against the checksums its maker published,
+/// once all of it is here at `place` (the file itself for a torrent of one file,
+/// else the folder its files are in): `Some(MATCHES)`, `Some(DIFFERS)`, or `None`
+/// where there is nothing to check against or a file is not there to check. Each
+/// sum is the maker's list's (`Torrent::sums`), else the checksum list the torrent
+/// brought beside its image (Fedora's `-CHECKSUM`), which its maker made with it.
+/// [The makers' signatures over those lists are not checked.]
+pub fn check(torrent: &Torrent, place: &Path) -> Option<&'static str> {
+    use crate::torrent::{DIFFERS, MATCHES};
+    let single = place.is_file();
+    let base = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
+    let on_disk = |path: &str| -> std::path::PathBuf {
+        if single {
+            return place.to_path_buf();
+        }
+        let direct = place.join(path);
+        // (A client may count the torrent's own folder in a file's path, or not.)
+        match (direct.exists(), path.split_once(['/', '\\'])) {
+            (false, Some((_, rest))) => place.join(rest),
+            _ => direct,
+        }
+    };
+    let mut expected = torrent.sums.clone();
+    if expected.is_empty() {
+        for (path, size) in torrent.files.iter().filter(|(_, size)| *size < 1 << 20) {
+            let name = base(path);
+            let list = name.ends_with("-CHECKSUM") || name == "SHA256SUMS" || name.ends_with(".sha256"); // (not shown)
+            if let (true, Ok(text)) = (list && *size > 0, std::fs::read_to_string(on_disk(path))) {
+                expected.extend(sums(&text));
+            }
+        }
+    }
+    let wanted: Vec<(&String, &String)> = torrent
+        .files
+        .iter()
+        .filter_map(|(path, _)| expected.iter().find(|(name, _)| *name == base(path)).map(|(_, sum)| (path, sum)))
+        .collect();
+    if wanted.is_empty() {
+        return None;
+    }
+    for (path, sum) in wanted {
+        let actual = sha256_of(&on_disk(path))?;
+        if !actual.eq_ignore_ascii_case(sum) {
+            return Some(DIFFERS);
+        }
+    }
+    Some(MATCHES)
+}
+
+/// A file's SHA-256, read a little at a time (an image is gigabytes).
+fn sha256_of(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Some(crate::http::hex(&hasher.finalize()))
 }
 
 /// Every official torrent of the makers a search names, for this processor, read:
