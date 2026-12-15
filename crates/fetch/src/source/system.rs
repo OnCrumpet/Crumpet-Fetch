@@ -855,7 +855,9 @@ impl SystemRepos {
         let mut app = AppSummary {
             id: AppId::new(self.backend.kind(), package.name.clone()),
             name: package.name.clone(),
-            author: package.repo.clone(),
+            // (A repository is no maker: "extra" or "fedora" was read as one. The
+            // repository is the package's `origin`.)
+            author: String::new(),
             summary: package.summary.clone(),
             popularity: None,
             homepage: package.homepage.clone(),

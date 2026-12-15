@@ -7,6 +7,8 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- A system package's `author` is empty: its repository's name ("extra") was given
+  as one.
 - `torrent_match`: a release name's processor (`Release::arch`: x86_64, arm64, i386,
   …); a name joined by dashes keeps its system and its pre-release ("-win64" and
   "0.9.3-rc1" are no group); `system_of_files` reads a system from a torrent's file
