@@ -7,6 +7,10 @@ change its interfaces. Crumpet Store names the tag it is built on in its own
 
 ## Unreleased
 
+- `rank`: for a search that is exactly its name, a maker's own (its entry among
+  the makers' websites, or its own torrent) comes before everything else of that
+  name. `safety::of_app`: a maker's website says it comes from its maker, which
+  counts as the publisher confirmed.
 - `official::check`: what a maker's own torrent brought, against the SHA-256 its
   maker published for the image (`Torrent::sums`, from the same list as the
   torrent; Fedora's from the `-CHECKSUM` that comes inside its torrent), once all

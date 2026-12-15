@@ -400,6 +400,12 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
     }
     // Anything else the source says of this one app goes right under that.
     facts.splice(4..4, own);
+    // A maker's website Crumpet Store lists, fetched only from the addresses its recipe
+    // names: from its maker, whoever that is said to be.
+    if kind == SourceKind::Recipe && !app.verified && !app.author.is_empty() {
+        let said = format!("Crumpet Store fetches it from {}'s own website.", app.author);
+        facts.insert(1, Fact { about: About::Publisher, ..fact(Mark::Good, &said) });
+    }
     if app.verified {
         let said = match kind {
             SourceKind::Torrent => format!("Crumpet Store read it from {}'s own list of its torrents.", app.author),

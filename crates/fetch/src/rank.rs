@@ -25,6 +25,11 @@ const NUDGES: f32 = 0.10;
 /// Added for the app whose name is exactly what was typed: that one is first.
 const EXACT_NAME: f32 = 0.20;
 
+/// Added, beside an exact name, for its maker's own: its entry among the makers'
+/// websites, or a torrent its maker publishes (see `official`). "debian" is Debian's
+/// own before a project anyone may call "Debian", however many download that.
+const MAKERS_OWN: f32 = 0.30;
+
 /// Added for an app on the hand-kept list of what nearly everyone expects: enough to
 /// lift the real Firefox above its look-alikes, not enough to beat an exact name.
 const ESSENTIAL: f32 = 0.12;
@@ -56,10 +61,17 @@ pub fn score(query: &str, app: &AppSummary, context: Context) -> f32 {
     let close = if context.related { close.max(0.85) } else { close };
     CLOSENESS * close
         + if close >= 1.0 { EXACT_NAME } else { 0.0 }
+        + if close >= 1.0 && makers_own(app) { MAKERS_OWN } else { 0.0 }
         + if context.essential { ESSENTIAL } else { 0.0 }
         + POPULARITY * popularity(app)
         + POSITION * position
         + NUDGES * nudges(app, context.featured)
+}
+
+/// From its maker itself, as Crumpet Store knows: a maker's website it lists, or a
+/// maker's own torrent.
+fn makers_own(app: &AppSummary) -> bool {
+    app.id.source == SourceKind::Recipe || (app.id.source == SourceKind::Torrent && app.verified)
 }
 
 /// Sort hits, best first. Ties keep the order they came in.
@@ -286,6 +298,27 @@ pub fn why(query: &str, app: &AppSummary, family: Option<&str>) -> Option<Matche
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "debian": Debian's own website's entry before a project called "Debian" that
+    /// many download; and a maker's own torrent before it too, but not one from anyone.
+    #[test]
+    fn a_makers_own_comes_first_for_its_exact_name() {
+        use crate::model::AppId;
+        let mut project = AppSummary::new(AppId::new(SourceKind::GitHub, "someone/debian"), "Debian");
+        project.downloads = Some(18_000);
+        project.popularity = Some(900);
+        let site = AppSummary::new(AppId::new(SourceKind::Recipe, "debian"), "Debian");
+        let at = |n| Context { position: n, of: 3, ..Context::default() };
+        assert!(score("debian", &site, at(1)) > score("debian", &project, at(0)));
+        let mut official = AppSummary::new(AppId::new(SourceKind::Torrent, "a".repeat(40)), "Debian");
+        official.verified = true;
+        let anyones = AppSummary { verified: false, ..official.clone() };
+        assert!(score("debian", &official, at(2)) > score("debian", &project, at(0)));
+        assert!(score("debian", &anyones, at(2)) < score("debian", &project, at(0)));
+        // Not for a name that is only close.
+        let other = AppSummary::new(AppId::new(SourceKind::Recipe, "debian-edu"), "Debian Edu Tools");
+        assert!(score("debian", &other, at(1)) < score("debian", &project, at(0)));
+    }
     use crate::model::AppId;
 
     #[test]
