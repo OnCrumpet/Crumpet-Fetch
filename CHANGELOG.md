@@ -7,6 +7,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- The demo's Arch machine prints what a run of pacman does, and every demo Linux what
+  Flatpak does (the last line of each still says that nothing was changed):
+  `FakeHost::tool_lines` gives one tool lines of its own.
 - On Linux a `steam://` address is handed to Steam itself: its own program (`steam`
   on the PATH, `/usr/games`, `/snap/bin`), else the Flatpak (`flatpak run
   com.valvesoftware.Steam`), and to `xdg-open` only where `xdg-mime` names a handler
