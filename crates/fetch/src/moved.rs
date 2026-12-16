@@ -1,5 +1,5 @@
 //! Where Bilby's repositories went when Bilby became Crumpet Store: the OnCrumpet
-//! organisation on GitHub. Until they move, the new addresses are not there and the
+//! organisation on GitHub (and the store's two, since, to their Crumpet Market names). Until they move, the new addresses are not there and the
 //! old ones answer; after, the new ones answer, and GitHub's redirects keep the old
 //! ones working for the requests that follow them. Asked new first, then old.
 //! [Written before the move: the new addresses were not there yet to try.]
@@ -9,8 +9,8 @@ use crate::http::Http;
 
 /// Each repository's old place and its new one, as both appear in addresses.
 const MOVES: [(&str, &str); 5] = [
-    ("AndrewGBest/Bilby/", "OnCrumpet/Crumpet-Store/"),
-    ("AndrewGBest/bilby-language-packs/", "OnCrumpet/Crumpet-Store-Language-Packs/"),
+    ("AndrewGBest/Bilby/", "OnCrumpet/Crumpet-Market/"),
+    ("AndrewGBest/bilby-language-packs/", "OnCrumpet/Crumpet-Market-Language-Packs/"),
     ("AndrewGBest/bilby-recipes/", "OnCrumpet/Crumpet-Fetch-Recipes/"),
     ("AndrewGBest/bilby-run-recipes/", "OnCrumpet/Crumpet-Fetch-Run-Recipes/"),
     ("AndrewGBest/Longboard/", "OnCrumpet/Crumpet-Browser/"),
@@ -63,7 +63,7 @@ mod tests {
         );
         assert_eq!(
             new_home("https://api.github.com/repos/AndrewGBest/Bilby/issues").as_deref(),
-            Some("https://api.github.com/repos/OnCrumpet/Crumpet-Store/issues")
+            Some("https://api.github.com/repos/OnCrumpet/Crumpet-Market/issues")
         );
         // Not the start of another repository's name.
         assert_eq!(new_home("https://api.github.com/repos/AndrewGBest/Bilby-Web/issues"), None);

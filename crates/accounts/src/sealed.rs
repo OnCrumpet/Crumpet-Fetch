@@ -43,7 +43,7 @@ use aes_gcm::aead::{Aead, KeyInit};
 use crumpet_fetch::error::{Error, Result};
 
 /// The page that does the sealing, on the web for Crumpet Market.
-pub const PAGE: &str = "https://oncrumpet.github.io/Crumpet-Store/signin/"; // (not shown)
+pub const PAGE: &str = "https://oncrumpet.github.io/Crumpet-Market/signin/"; // (not shown)
 
 /// The most that is opened: a sign-in's code is a few hundred letters.
 const MOST: usize = 4096;

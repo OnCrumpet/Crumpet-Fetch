@@ -20,7 +20,7 @@ use crate::model::AppId;
 use serde::Deserialize;
 
 /// Where reports go: the issues of Crumpet Market's own repository.
-pub const ISSUES: &str = "https://api.github.com/repos/OnCrumpet/Crumpet-Store/issues";
+pub const ISSUES: &str = "https://api.github.com/repos/OnCrumpet/Crumpet-Market/issues";
 /// The label that tells these issues from the rest. (GitHub drops a label that
 /// someone who cannot label issues asks for, and still files the issue.)
 const LABEL: &str = "same-app"; // (not shown)
@@ -218,10 +218,10 @@ mod tests {
     fn a_report_is_filed_under_the_persons_account_and_says_only_the_two_listings() {
         let github = GitHub(
             Default::default(),
-            r#"{"number": 41, "html_url": "https://github.com/OnCrumpet/Crumpet-Store/issues/41"}"#,
+            r#"{"number": 41, "html_url": "https://github.com/OnCrumpet/Crumpet-Market/issues/41"}"#,
         );
         let filed = pair().file(&github, " gho_abc\n").unwrap();
-        assert_eq!(filed, Filed { number: 41, url: "https://github.com/OnCrumpet/Crumpet-Store/issues/41".into() });
+        assert_eq!(filed, Filed { number: 41, url: "https://github.com/OnCrumpet/Crumpet-Market/issues/41".into() });
         let sent = github.0.lock().unwrap();
         let (url, authorization, body) = &sent[0];
         assert_eq!((url.as_str(), authorization.as_str()), (ISSUES, "Bearer gho_abc"));
