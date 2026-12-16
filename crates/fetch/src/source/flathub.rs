@@ -935,6 +935,7 @@ fn arch_for(arches: &[String]) -> TargetArch {
 pub fn strip_html(html: &str) -> String {
     let mut out = String::new();
     let mut after_heading = false;
+    let mut item_opened = false;
     let mut rest = html;
     while let Some(open) = rest.find('<') {
         out.push_str(&rest[..open]);
@@ -952,9 +953,15 @@ pub fn strip_html(html: &str) -> String {
         };
         // (What follows a heading starts right under it, not after a blank line.)
         let under_heading = std::mem::take(&mut after_heading);
+        // (And an item's own paragraph starts beside its bullet: Steam writes
+        // `<li><p class="bb_paragraph">`, which left the "•" alone on its line.)
+        let in_item = std::mem::take(&mut item_opened);
         match name {
-            "li" => out.push_str("\n•  "),
-            "p" | "div" if under_heading => {}
+            "li" => {
+                out.push_str("\n•  ");
+                item_opened = true;
+            }
+            "p" | "div" if under_heading || in_item => {}
             "/p" | "/ul" | "/ol" | "/div" | "br" | "p" | "div" => out.push('\n'),
             // A heading is a line of its own, after a blank one.
             name if heading(name) => out.push_str("\n\n"),
@@ -1052,6 +1059,17 @@ mod tests {
         assert_eq!(
             strip_html(html),
             "BUILD YOUR OWN VIKING LEGEND\nBecome Eivor.\n\nEXPLORE\nSail.\nFight.\n\n•  One\n•  Two"
+        );
+    }
+
+    /// Steam's list items, each a paragraph with a title: the title beside its bullet,
+    /// not on a line under a bullet alone (as Path of Exile 2's page has them).
+    #[test]
+    fn an_items_paragraph_starts_beside_its_bullet() {
+        let html = r#"<h2 class="bb_tag" >Key Features</h2><ul class="bb_ul"><li><p class="bb_paragraph" ><strong>Ten Character Classes</strong><br>Two for each pair.</p></li><li><p class="bb_paragraph" ><strong>New Skill Gems</strong><br>Socket them.</p></li></ul><p>After.</p>"#;
+        assert_eq!(
+            strip_html(html),
+            "Key Features\n\n•  Ten Character Classes\nTwo for each pair.\n\n•  New Skill Gems\nSocket them.\n\nAfter."
         );
     }
 

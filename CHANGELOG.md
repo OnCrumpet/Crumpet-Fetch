@@ -7,6 +7,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- `strip_html` keeps a list item's own paragraph beside its bullet: Steam writes
+  `<li><p class="bb_paragraph">`, which left the "•" alone on a line above the
+  item's title.
 - The addresses Fetch gives for Crumpet Market are its repositories' new names: the
   TV's sign-in page (`sealed::PAGE`, now `oncrumpet.github.io/Crumpet-Market/signin/`),
   where reports are filed (`report::ISSUES`), and where Bilby's old addresses lead
