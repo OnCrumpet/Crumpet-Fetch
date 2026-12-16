@@ -229,6 +229,9 @@ pub struct FakeHost {
     /// What an install prints, and the code it ends with.
     pub install_lines: Vec<String>,
     pub install_code: i32,
+    /// What one tool prints instead (`pacman`: the demo's transcript), by a word of
+    /// its command line; the rest print `install_lines`.
+    pub tool_lines: Vec<(String, Vec<String>)>,
     /// Every command line that was streamed, in order.
     pub streamed: Mutex<Vec<String>>,
 }
@@ -307,8 +310,10 @@ impl Host for FakeHost {
     }
 
     fn stream(&self, program: &str, args: &[&str], line: &mut dyn FnMut(&str)) -> Result<i32> {
-        self.streamed.lock().unwrap().push(command_line(program, args));
-        for text in &self.install_lines {
+        let ran = command_line(program, args);
+        self.streamed.lock().unwrap().push(ran.clone());
+        let own = self.tool_lines.iter().find(|(tool, _)| ran.split_whitespace().any(|word| word == tool));
+        for text in own.map_or(&self.install_lines, |(_, lines)| lines) {
             line(text);
         }
         Ok(self.install_code)
@@ -1803,6 +1808,66 @@ pub fn demo_host(platform: &Platform) -> FakeHost {
         .var("XDG_CURRENT_DESKTOP", "KDE")
         .var("XDG_SESSION_TYPE", "wayland")
         .program("pkexec");
+    // On the demo's Arch, what a run of pacman prints, so that a log looks as one does
+    // (its last line still says that nothing was changed).
+    if family == Some(LinuxFamily::Arch) {
+        let pacman = [
+            ":: Synchronizing package databases...", // (not shown)
+            " core is up to date", // (not shown)
+            " extra downloading...", // (not shown)
+            ":: Starting full system upgrade...", // (not shown)
+            "resolving dependencies...", // (not shown)
+            "looking for conflicting packages...", // (not shown)
+            "", // (not shown)
+            "Packages (6) firefox-132.0-1  harbor-5.3.1-1  linux-6.11.6.arch1-1  mesa-1:24.2.6-1  openssl-3.4.0-1  systemd-256.8-1", // (not shown)
+            "", // (not shown)
+            "Total Download Size:   214.73 MiB", // (not shown)
+            "Total Installed Size:  612.40 MiB", // (not shown)
+            "Net Upgrade Size:        3.12 MiB", // (not shown)
+            "", // (not shown)
+            ":: Proceed with installation? [Y/n] ", // (not shown)
+            ":: Retrieving packages...", // (not shown)
+            " linux-6.11.6.arch1-1-x86_64 downloading...", // (not shown)
+            " firefox-132.0-1-x86_64 downloading...", // (not shown)
+            " mesa-1:24.2.6-1-x86_64 downloading...", // (not shown)
+            "checking keyring...", // (not shown)
+            "checking package integrity...", // (not shown)
+            "loading package files...", // (not shown)
+            "checking for file conflicts...", // (not shown)
+            "checking available disk space...", // (not shown)
+            ":: Processing package changes...", // (not shown)
+            "(1/6) upgrading firefox", // (not shown)
+            "(2/6) upgrading harbor", // (not shown)
+            "(3/6) upgrading linux", // (not shown)
+            "(4/6) upgrading mesa", // (not shown)
+            "(5/6) upgrading openssl", // (not shown)
+            "(6/6) upgrading systemd", // (not shown)
+            ":: Running post-transaction hooks...", // (not shown)
+            "(1/4) Creating system user accounts...", // (not shown)
+            "(2/4) Updating module dependencies...", // (not shown)
+            "(3/4) Updating linux initcpios...", // (not shown)
+            "(4/4) Arming ConditionNeedsUpdate...", // (not shown)
+            "Done. (Nothing was changed: this is the demo.)", // (not shown)
+        ]
+        .map(String::from)
+        .to_vec();
+        host.tool_lines.push(("pacman".to_string(), pacman));
+    }
+    // And what Flatpak prints for the demo's apps, on every Linux.
+    let flatpak = [
+        "Looking for updates…", // (not shown)
+        "",                     // (not shown)
+        "        ID                                     Branch    Op    Remote     Download", // (not shown)
+        " 1. [✓] org.mozilla.firefox                    stable    u     flathub    92.4 MB / 104.1 MB", // (not shown)
+        " 2. [✓] org.freedesktop.Platform.GL.default    24.08     u     flathub    61.0 MB / 158.3 MB", // (not shown)
+        " 3. [✓] org.gnome.Platform                     47        u     flathub    23.7 MB / 381.2 MB", // (not shown)
+        "",                     // (not shown)
+        "Updates complete.",    // (not shown)
+        "Done. (Nothing was changed: this is the demo.)",
+    ]
+    .map(String::from)
+    .to_vec();
+    host.tool_lines.push(("flatpak".to_string(), flatpak));
     host = match family {
         Some(LinuxFamily::Arch) => host
             .program("pacman")
@@ -2524,6 +2589,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         // What a failing updater said of itself is what is told.
         let mut arch = demo_host(&platform("linux-x64-arch"));
         let report = describe(&arch, &platform("linux-x64-arch"));
+        arch.tool_lines.clear();
         arch.install_code = 1;
         arch.install_lines = vec!["error: failed to synchronize all databases (unable to lock database)".into()];
         assert!(update(&arch, &report, &mut |_| {}).unwrap_err().to_string().contains("pacman is busy"));
