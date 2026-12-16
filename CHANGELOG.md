@@ -5,6 +5,15 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
+## Unreleased
+
+- The addresses Fetch gives for Crumpet Market are its repositories' new names: the
+  TV's sign-in page (`sealed::PAGE`, now `oncrumpet.github.io/Crumpet-Market/signin/`),
+  where reports are filed (`report::ISSUES`), and where Bilby's old addresses lead
+  (`moved`). The store's own id, `model::ITSELF` and `catalog::STORE_REPOSITORY`,
+  still says `OnCrumpet/Crumpet-Store`: every library already keeps the store under
+  it, and GitHub answers for the renamed repository there.
+
 ## 0.10.1 (2026-12-19)
 
 - What says of itself that it gets round a licence or a check that something was
