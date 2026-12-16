@@ -591,8 +591,33 @@ pub fn open_with_system(path: &Path) -> Result<()> {
 /// from its documented layout; the waiting is tested with stand-in files.]
 pub mod steam_link;
 
+/// A link of a kind nothing on this desktop opens (a scheme with no handler named for
+/// it): handed to the opener, it is taken for a file, and KDE puts up its own error
+/// dialog ("Could not read file …") over the store. Said here instead.
+const NOTHING_OPENS: &str = "Nothing on this computer opens links of this kind.";
+
+/// The scheme of `text` where it is a link of its own kind: not a file, not the web.
+pub(crate) fn custom_scheme(text: &str) -> Option<&str> {
+    let (scheme, _) = text.split_once(':')?;
+    let plain = scheme.len() > 1
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    (plain && !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "file")).then_some(scheme)
+}
+
 /// Open with the desktop's default handler, whatever it is.
 fn system_open(path: &Path) -> Result<()> {
+    if cfg!(target_os = "linux") {
+        if let Some(scheme) = path.to_str().and_then(custom_scheme) {
+            let named = std::process::Command::new("xdg-mime")
+                .args(["query", "default", &format!("x-scheme-handler/{scheme}")])
+                .output()
+                .is_ok_and(|said| !String::from_utf8_lossy(&said.stdout).trim().is_empty());
+            if !named {
+                return Err(Error::Unsupported(NOTHING_OPENS.to_string()));
+            }
+        }
+    }
     let mut cmd = if cfg!(target_os = "windows") {
         // Not `cmd /C start`: file names come from release authors, and cmd.exe gives
         // characters such as & and ^ a meaning even inside quotes. Explorer receives the

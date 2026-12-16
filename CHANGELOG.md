@@ -7,6 +7,14 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- On Linux a `steam://` address is handed to Steam itself: its own program (`steam`
+  on the PATH, `/usr/games`, `/snap/bin`), else the Flatpak (`flatpak run
+  com.valvesoftware.Steam`), and to `xdg-open` only where `xdg-mime` names a handler
+  for `steam://` (`launch::steam_link::command_for`, a rule from what is installed to
+  the command). A start that could not happen or ended at once with an error is an
+  error, so `install::execute` no longer says "Steam is taking it from here" when it
+  did not. `open_with_system` hands no link of its own scheme to `xdg-open` where
+  nothing opens that scheme: KDE took such a link for a file and showed its own error.
 - `strip_html` keeps a list item's own paragraph beside its bullet: Steam writes
   `<li><p class="bb_paragraph">`, which left the "•" alone on a line above the
   item's title.
