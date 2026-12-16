@@ -1,7 +1,7 @@
 //! Handing Steam a `steam://` address, waiting for it to be ready where it was not
 //! running (see `open_with_system`).
 
-use crumpet_fetch::error::Result;
+use crumpet_fetch::error::{Error, Result};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -52,41 +52,109 @@ fn alive(_: u32) -> bool {
     true
 }
 
-/// Hand an address to whichever Steam is here: the desktop's handler for
-/// `steam://`, or, where none is registered and Steam is the Flatpak, that.
-pub fn open_in_steam(address: &Path) -> Result<()> {
-    if cfg!(target_os = "linux") && !handled() && flatpak_steam() {
-        std::process::Command::new("flatpak")
-            .args(["run", "com.valvesoftware.Steam"])
-            .arg(address)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| crumpet_fetch::error::Error::Unsupported(format!("Could not start Steam: {e}")))
-    } else {
-        super::system_open(address)
-    }
+/// The Flathub build of Steam.
+const FLATPAK_ID: &str = "com.valvesoftware.Steam"; // (not shown)
+
+/// Where nothing here can take a `steam://` address.
+const NOT_HERE: &str = "Steam could not be started from here: it is not installed as a program or as a Flatpak, and nothing on this computer opens Steam links. Install Steam, or start it yourself and find the game there.";
+
+/// Where it was started and ended at once with an error.
+const STOPPED: &str =
+    "Steam could not be started from here: it stopped straight away. Start Steam yourself, then try again.";
+
+/// What there is on this computer to hand a `steam://` address to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SteamHere {
+    /// Steam's own program: `steam` on the PATH, as a system's package, Valve's own
+    /// installer or the Snap put it.
+    pub program: Option<PathBuf>,
+    /// The Flathub build, installed for everyone or for the person alone.
+    pub flatpak: bool,
+    /// What the desktop names as the opener of `steam://` addresses, if anything.
+    pub handler: Option<String>,
 }
 
-/// Does the desktop know what opens `steam://`?
-fn handled() -> bool {
+/// How to hand `address` to Steam: to its own program, else to the Flatpak, else to
+/// the desktop's opener, but only where the desktop names something that opens
+/// `steam://`. With no such handler the opener takes the address for a file, and KDE
+/// shows its own error ("Could not read file steam://install/…") while the store
+/// would have said that Steam had it: so `None` then, and the store says what to do.
+pub fn command_for(here: &SteamHere, address: &str) -> Option<(PathBuf, Vec<String>)> {
+    if let Some(program) = &here.program {
+        return Some((program.clone(), vec![address.to_string()]));
+    }
+    if here.flatpak {
+        return Some((PathBuf::from("flatpak"), vec!["run".into(), FLATPAK_ID.into(), address.to_string()]));
+    }
+    here.handler.as_ref().map(|_| (PathBuf::from("xdg-open"), vec![address.to_string()]))
+}
+
+/// What is here, looked up now.
+pub fn here() -> SteamHere {
+    SteamHere { program: steam_program(), flatpak: flatpak_steam(), handler: handler() }
+}
+
+/// Hand an address to whichever Steam is here (see [`command_for`]). Elsewhere than
+/// Linux, Steam's installer registers `steam://` with the system, which opens it.
+/// [The Linux choice tested as a rule; started for real only with stand-in programs:
+/// there is no Steam on the machine this was written on.]
+pub fn open_in_steam(address: &Path) -> Result<()> {
+    if !cfg!(target_os = "linux") {
+        return super::system_open(address);
+    }
+    let text = address.to_string_lossy();
+    let (program, args) = command_for(&here(), &text).ok_or_else(|| Error::Unsupported(NOT_HERE.to_string()))?;
+    start(&program, &args, Duration::from_millis(500))
+}
+
+/// Start `program`, and say whether it took: one that could not be started, or that
+/// ends at once with an error (a Flatpak that is not there after all), did not. One
+/// still running after `watch`, or done well (Steam passing the address on to the
+/// Steam that is already running), did.
+fn start(program: &Path, args: &[String], watch: Duration) -> Result<()> {
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|_| Error::Unsupported(STOPPED.to_string()))?;
+    let began = Instant::now();
+    while began.elapsed() < watch {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) | Err(_) => return Err(Error::Unsupported(STOPPED.to_string())),
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+        }
+    }
+    Ok(())
+}
+
+/// Steam's own program, on the PATH or where Debian and the Snap put it.
+fn steam_program() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .chain([PathBuf::from("/usr/games"), PathBuf::from("/snap/bin")])
+        .map(|folder| folder.join("steam"))
+        .find(|program| program.is_file())
+}
+
+/// What the desktop names as the opener of `steam://`, if anything.
+fn handler() -> Option<String> {
     std::process::Command::new("xdg-mime")
         .args(["query", "default", "x-scheme-handler/steam"])
         .output()
-        .is_ok_and(|said| !String::from_utf8_lossy(&said.stdout).trim().is_empty())
+        .ok()
+        .map(|said| String::from_utf8_lossy(&said.stdout).trim().to_string())
+        .filter(|name| !name.is_empty())
 }
 
 /// Is Steam here as the Flatpak?
 fn flatpak_steam() -> bool {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    [
-        home.join(".local/share/flatpak/app/com.valvesoftware.Steam"),
-        PathBuf::from("/var/lib/flatpak/app/com.valvesoftware.Steam"),
-    ]
-    .iter()
-    .any(|place| place.is_dir())
+    [home.join(".local/share/flatpak/app").join(FLATPAK_ID), Path::new("/var/lib/flatpak/app").join(FLATPAK_ID)]
+        .iter()
+        .any(|place| place.is_dir())
 }
 
 /// Wait until Steam is ready, looking every `step`, for at most `longest`.
@@ -130,6 +198,40 @@ pub fn hand_over(address: &str, open: &(dyn Fn(&Path) -> Result<()> + Sync)) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Steam's own program first, then the Flatpak, then the desktop's opener, and the
+    /// opener only where the desktop names a handler: never the opener with none,
+    /// which is what put KDE's "Could not read file steam://install/…" on a TV.
+    #[test]
+    fn steam_is_handed_its_address_the_way_it_is_installed() {
+        let address = "steam://install/2694490";
+        let native = SteamHere { program: Some(PathBuf::from("/usr/bin/steam")), ..SteamHere::default() };
+        assert_eq!(command_for(&native, address), Some((PathBuf::from("/usr/bin/steam"), vec![address.to_string()])));
+        let both = SteamHere { flatpak: true, handler: Some("steam.desktop".into()), ..native.clone() };
+        assert_eq!(command_for(&both, address).unwrap().0, PathBuf::from("/usr/bin/steam"), "its own program first");
+        let flatpak = SteamHere { flatpak: true, ..SteamHere::default() };
+        assert_eq!(
+            command_for(&flatpak, address),
+            Some((PathBuf::from("flatpak"), vec!["run".into(), "com.valvesoftware.Steam".into(), address.into()]))
+        );
+        let registered = SteamHere { handler: Some("steam.desktop".into()), ..SteamHere::default() };
+        assert_eq!(command_for(&registered, address), Some((PathBuf::from("xdg-open"), vec![address.to_string()])));
+        assert_eq!(command_for(&SteamHere::default(), address), None, "nothing here: the opener is not asked");
+    }
+
+    /// Only a start that took is said to have: not one that could not be started, nor
+    /// one that ended at once with an error.
+    #[cfg(unix)]
+    #[test]
+    fn a_hand_over_counts_only_when_steam_took_it() {
+        let watch = Duration::from_millis(400);
+        assert!(start(Path::new("true"), &[], watch).is_ok(), "passed on to a Steam already running");
+        assert!(start(Path::new("sh"), &["-c".into(), "sleep 2".into()], watch).is_ok(), "still starting");
+        let ended = start(Path::new("false"), &[], watch).unwrap_err().to_string();
+        assert!(ended.contains("stopped straight away"), "{ended}");
+        let missing = start(Path::new("/nowhere/steam"), &[], watch).unwrap_err().to_string();
+        assert!(missing.starts_with("Steam could not be started from here"), "{missing}");
+    }
 
     #[test]
     fn steam_is_ready_when_its_pid_is_alive_and_its_pipe_is_there() {

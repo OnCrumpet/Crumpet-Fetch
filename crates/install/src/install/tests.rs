@@ -1537,3 +1537,29 @@ mod gog_games {
         assert!(dirs.downloads.join("GOG").join("7").join("a_game_1_0.sh").is_file());
     }
 }
+
+/// A link of its own kind (a launcher's, a store's) is told from a file and the web:
+/// only those are checked for something that opens them before the desktop is asked.
+#[test]
+fn a_link_of_its_own_kind_is_told_from_a_file_and_the_web() {
+    use super::launch::custom_scheme;
+    for (link, scheme) in [
+        ("steam://install/2694490", "steam"),
+        ("heroic://launch/legendary/x", "heroic"),
+        ("lutris:rungame/x", "lutris"),
+        ("com.epicgames.launcher://apps/x", "com.epicgames.launcher"),
+        ("magnet:?xt=urn:btih:00", "magnet"),
+    ] {
+        assert_eq!(custom_scheme(link), Some(scheme), "{link}");
+    }
+    for plain in [
+        "https://example.org",
+        "http://example.org",
+        "file:///tmp/a",
+        "/home/a/Game.AppImage",
+        "C:\\Games\\a.exe",
+        "notes.txt",
+    ] {
+        assert_eq!(custom_scheme(plain), None, "{plain}");
+    }
+}
