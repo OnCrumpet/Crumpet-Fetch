@@ -1,0 +1,200 @@
+//! What to tell the person when something did not work: a line, the rest, and what
+//! would put it right.
+//!
+//! An error used to be one sentence that had to do all three: say what happened,
+//! say why, and say what to do about it, in words that fit beside a button and in a
+//! message that is gone after seven seconds. "This system has updates its package
+//! lists already know of. Update the system first, then install this: one package
+//! brought in ahead of the rest can stop others from working." is all three at
+//! once, with the one thing to do in the middle, beside a "Try again" that fails
+//! again.
+//!
+//! A [`Told`] keeps them apart. `summary` is one short sentence that starts with
+//! what to do or with what happened to the person's thing, and reads right with
+//! nothing in front of it. `detail` is the reason, the code, the tool's own words:
+//! what a client shows under "More info". `action` is what would put it right, as
+//! something a client can put on a button, so that nobody has to guess it from the
+//! words. `log` says there is a log worth reading.
+//!
+//! Fetch decides all of it; a client only draws it. `Error::told` gives one for
+//! every error, also for those not yet written this way: their sentence is the
+//! summary, with nothing under it.
+
+use crate::model::AppId;
+use std::path::PathBuf;
+
+/// Where the name of the thing concerned goes in a summary or a detail: the app
+/// being installed, as its page calls it. The place that makes the error seldom
+/// knows that name; whoever shows it does ([`Told::about`]).
+pub const NAME: &str = "{name}";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    /// "Update your system before installing Steam."
+    pub summary: String,
+    /// The reason, the cause, what the tool printed. Empty where there is no more.
+    pub detail: String,
+    /// What would put it right.
+    pub action: Action,
+    /// There is a log worth reading.
+    pub log: bool,
+}
+
+/// What would put it right, for a client to offer as its main button.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Nothing the person can do from here.
+    None,
+    TryAgain,
+    /// Install the system's waiting updates.
+    UpdateSystem,
+    /// Finish an update that was cut off.
+    Repair,
+    /// Restart the device.
+    Restart,
+    /// Install something this needs first.
+    Install(Helper),
+    SignIn(Account),
+    /// Android's "install unknown apps", for this app.
+    AllowInstalls,
+    /// Make room on the disk.
+    FreeRoom,
+    OpenPage(AppId),
+    OpenFolder(PathBuf),
+    OpenAddress(String),
+    Settings(Section),
+}
+
+/// Something another thing needs before it can be installed or started. Which
+/// package or app that is on this device is the client's to work out: the place
+/// that finds it missing knows only what is missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Helper {
+    Steam,
+    Fuse,
+    /// A browser that gives a web app a window of its own.
+    Browser,
+    Python,
+    Flatpak,
+    /// A program that downloads torrents.
+    TorrentApp,
+    /// A way to ask for the system's password (pkexec, from polkit).
+    PasswordPrompt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Account {
+    GitHub,
+    Gog,
+    Steam,
+}
+
+/// A part of a client's settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Sources,
+    Torrents,
+    Accounts,
+    Updates,
+    Storage,
+}
+
+impl Told {
+    /// A line, with nothing under it and nothing to do about it.
+    pub fn new(summary: impl Into<String>) -> Told {
+        Told { summary: summary.into(), detail: String::new(), action: Action::None, log: false }
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Told {
+        self.detail = detail.into();
+        self
+    }
+
+    pub fn action(mut self, action: Action) -> Told {
+        self.action = action;
+        self
+    }
+
+    pub fn with_log(mut self) -> Told {
+        self.log = true;
+        self
+    }
+
+    /// Is the thing's name still to be filled in?
+    pub fn names_it(&self) -> bool {
+        self.summary.contains(NAME) || self.detail.contains(NAME)
+    }
+
+    /// The same, about `name`: "Update your system before installing Steam."
+    pub fn about(mut self, name: &str) -> Told {
+        self.summary = self.summary.replace(NAME, name);
+        self.detail = self.detail.replace(NAME, name);
+        self
+    }
+
+    /// The summary where nobody knows what it is about: "it", so that the sentence
+    /// still stands ("Update your system before installing it.").
+    pub fn plainly(&self) -> String {
+        match self.summary.strip_prefix(NAME) {
+            Some(rest) => format!("It{}", rest.replace(NAME, "it")),
+            None => self.summary.replace(NAME, "it"),
+        }
+    }
+}
+
+impl From<Told> for crate::error::Error {
+    fn from(told: Told) -> Self {
+        crate::error::Error::Told(Box::new(told))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::Error;
+
+    #[test]
+    fn a_told_error_is_a_line_the_rest_and_what_to_do() {
+        let told = Told::new("Update your system before installing {name}.")
+            .detail("This system already knows of newer packages than it has installed.")
+            .action(Action::UpdateSystem);
+        assert!(told.names_it());
+        // Whoever shows it knows the name; printed bare, the sentence still stands.
+        let error: Error = told.clone().into();
+        assert_eq!(error.to_string(), "Update your system before installing it.");
+        let said = error.told("Steam");
+        assert_eq!(said.summary, "Update your system before installing Steam.");
+        assert_eq!(said.action, Action::UpdateSystem);
+        assert!(!said.names_it() && !said.log);
+        assert_eq!(Told::new("{name} was not installed.").plainly(), "It was not installed.");
+    }
+
+    #[test]
+    fn every_other_error_is_told_too() {
+        // One not yet written this way: its sentence, and nothing more.
+        let old = Error::Unsupported("That is not a torrent file.".to_string()).told("Harbor");
+        assert_eq!((old.summary.as_str(), old.detail.as_str()), ("That is not a torrent file.", ""));
+        assert_eq!(old.action, Action::None);
+        // The ones Fetch makes itself say what happened first, and keep the figures
+        // for whoever asks.
+        let sums = Error::DigestMismatch { expected: "aa11".into(), actual: "bb22".into() }.told("Harbor");
+        assert_eq!(sums.summary, "The download didn't match its checksum, so it was deleted.");
+        assert!(sums.detail.contains("aa11") && sums.detail.contains("bb22"));
+        assert_eq!(sums.action, Action::TryAgain);
+        let busy = Error::Status { code: 503, url: "https://files.example/a".into() }.told("Harbor");
+        assert_eq!(busy.action, Action::TryAgain);
+        assert!(busy.summary.starts_with("files.example"), "{}", busy.summary);
+        let limit = Error::RateLimited { source: "GitHub", hint: "Signing in raises it.".into() }.told("Harbor");
+        assert_eq!(limit.action, Action::SignIn(Account::GitHub));
+        // A whole sentence each, with a capital: none is glued after another.
+        for error in [
+            Error::Parse("eof".into()),
+            Error::Io(std::io::Error::other("disk")),
+            Error::Cancelled,
+            Error::Network("No connection to files.example. Check your internet connection.".into()),
+        ] {
+            let said = error.told("Harbor").summary;
+            assert!(said.starts_with(char::is_uppercase) && said.ends_with('.'), "{said}");
+        }
+    }
+}

@@ -7,6 +7,13 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- An error can say what to tell the person as three things kept apart: `told::Told`
+  has a `summary` (one short sentence), a `detail` (the reason, the code, the
+  tool's own words) and an `action` (what would put it right: `told::Action`), and
+  says whether there is a log. `Error::Told` carries one, and `Error::told(about)`
+  gives one for every error, with the name of what it concerns filled in. What
+  `Display` prints is the summary. `DigestMismatch`, `Io`, `Parse` and `Cancelled`
+  print a whole sentence now and keep their figures for `detail`.
 - Only a maker's own torrent (`official`) is one app with another source's entry
   (`merge::same_app`). A torrent whose name names the app, with a size, a year, a
   maker or a system that agrees, or with a number its indexer gave, no longer is:
