@@ -151,7 +151,8 @@ impl Told {
             return if self.plain.is_empty() { self.summary.clone() } else { self.plain.clone() };
         }
         match self.summary.strip_prefix(NAME) {
-            Some(rest) => format!("This{}", rest.replace(NAME, "this")),
+            // Kept out of the catalogue: as a key, "This{}" would match every line starting "This".
+            Some(rest) => format!("This{}", rest.replace(NAME, "this")), // (not shown)
             None => self.summary.replace(NAME, "this"),
         }
     }
