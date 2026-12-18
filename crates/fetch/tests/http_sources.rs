@@ -222,7 +222,7 @@ fn errors_are_told_apart() {
     let dead = NetHttp::with_options(None, "http://127.0.0.1:1", false);
     match dead.get("http://127.0.0.1:1/x?secret=1").unwrap_err() {
         Error::Network(message) => {
-            assert_eq!(message, "couldn't connect to 127.0.0.1:1. Check your internet connection.");
+            assert_eq!(message, "No connection to 127.0.0.1:1. Check your internet connection.");
         }
         other => panic!("{other:?}"),
     }

@@ -188,7 +188,7 @@ fn execute_step(
         // is a test's, which has no Arch to ask.)
         let real = program.file_name().is_some_and(|name| name == "pkexec");
         if real && what == "pacman" && rest.get(1) == Some(&"-S") && crate::os::lists_ahead(&crate::os::RealHost) {
-            return Err(Error::Unsupported(crate::os::UPDATE_FIRST.to_string()));
+            return Err(crate::said::update_first());
         }
         run_program(&program, &rest, if command.starts_with("sudo ") { what } else { "The installer" }, progress)?;
         return Ok(Outcome { message: "Installed.".to_string(), file: None, store_managed: false, flatpak_app: None });
@@ -263,7 +263,9 @@ fn execute_step(
         // name. [The first one tried for real, in six versions, failed without this.]
         let mut what = id.to_string();
         let asked_which = "No ref chosen"; // (not shown)
-        if matches!(&done, Err(Error::Unsupported(why)) if why.contains(asked_which)) {
+                                           // (What the tool said is under the line the person is told: `said::not_installed`.)
+        let tool_said = |done: &Result<()>, what: &str| done.as_ref().is_err_and(|e| e.told("").detail.contains(what));
+        if tool_said(&done, asked_which) {
             if let Some(version) = flatpak::add_on_to_install(dirs, id) {
                 journal::note(format!("Flathub has several versions of it. Installing {version}.")); // (not shown)
                 what = version;
@@ -276,7 +278,7 @@ fn execute_step(
             // alone (installing a Flatpak file for one person adds the second), and
             // Flatpak will not choose between them unasked. For this person, then:
             // that never needs a password.
-            Err(Error::Unsupported(why)) if why.contains(twice) => install(&["--user"], &what, progress)?, // (not shown)
+            done if tool_said(&done, twice) => install(&["--user"], &what, progress)?, // (not shown)
             done => done?,
         }
         // An add-on is not an app with an entry in the menu: its app uses it.

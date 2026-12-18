@@ -7,6 +7,16 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- The errors people met most are told the new way (`install::said`, and at their
+  own places): the system needing its updates first (`Action::UpdateSystem`), a
+  password not given, a system with nothing to ask for the password with (told
+  apart from a closed prompt: a shell's "not found" with code 127, or the prompt's
+  program missing), a tool that failed ("{name} could not be installed.", with what
+  it said last as the detail and the log named), Steam not installed
+  (`Action::Install(Helper::Steam)`) and Steam that did not start (`TryAgain`), an
+  AUR build that failed or met an unknown key (`Action::OpenAddress` of its page).
+  "couldn't connect to …", "couldn't find …" and "…: the download stopped" are
+  whole sentences. `os::UPDATE_FIRST` is gone: `said::update_first()`.
 - An error can say what to tell the person as three things kept apart: `told::Told`
   has a `summary` (one short sentence), a `detail` (the reason, the code, the
   tool's own words) and an `action` (what would put it right: `told::Action`), and

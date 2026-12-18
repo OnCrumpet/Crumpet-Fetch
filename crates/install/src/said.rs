@@ -1,0 +1,99 @@
+//! The things installing and updating tell the person, each written once: a short
+//! line, the rest for whoever asks, and what would put it right (see
+//! `crumpet_fetch::told`). Kept together so that the same thing is said in the same
+//! words wherever it happens.
+
+use crumpet_fetch::error::Error;
+use crumpet_fetch::told::{Action, Told, NAME};
+
+/// The password was asked for and not given: the prompt was closed, or the system
+/// said no. Nobody is blamed; the way on is to try again.
+pub fn password_not_given() -> Error {
+    Told::new(PASSWORD_NOT_GIVEN).action(Action::TryAgain).into()
+}
+
+pub const PASSWORD_NOT_GIVEN: &str = "Not installed: the password wasn't given.";
+
+/// The same, where it was the system that was to be changed, not an app installed.
+pub fn password_not_given_for_system() -> Error {
+    Told::new("Nothing was changed: the password wasn't given.").action(Action::TryAgain).into()
+}
+
+/// There is nothing on this system to ask for the password with. (Seen on a Debian
+/// image without `pkexec`: every install said the prompt "was closed or refused",
+/// and no prompt had been shown.)
+pub fn no_password_prompt() -> Error {
+    Told::new("This system can't ask for your password yet.")
+        .detail(
+            "Installing and updating need pkexec (from polkit), which isn't installed. Install the package \"polkit\" (on some systems \"pkexec\"), then try again.",
+        )
+        .into()
+}
+
+/// Was a program not there to be run, by what the shell or the system said of it?
+pub fn was_not_found(said: &str) -> bool {
+    let small = said.to_lowercase();
+    small.contains("not found") || small.contains("no such file")
+}
+
+/// The system has updates waiting that must go in before one more package does.
+pub fn update_first() -> Error {
+    Told::new(format!("Update your system before installing {NAME}."))
+        .detail(
+            "This system already knows of newer packages than it has installed. Installing one app ahead of the rest can stop others from working, so Crumpet Market updates everything first.",
+        )
+        .action(Action::UpdateSystem)
+        .into()
+}
+
+/// The tool that was to install it ended with an error. What it said last is for
+/// "More info"; all of it is in the log.
+pub fn not_installed(tool: &str, last_line: &str) -> Error {
+    Told::new(format!("{NAME} could not be installed."))
+        .detail(format!("{tool} said: {last_line}"))
+        .action(Action::TryAgain)
+        .with_log()
+        .into()
+}
+
+/// The same error, where what was being done was taking an app off the device:
+/// the tools are run the same way, and "not installed" would be the wrong word.
+pub fn for_removal(error: Error) -> Error {
+    match error {
+        Error::Told(mut told) => {
+            if told.summary == PASSWORD_NOT_GIVEN {
+                told.summary = "Not uninstalled: the password wasn't given.".to_string();
+            } else if told.summary == format!("{NAME} could not be installed.") {
+                told.summary = format!("{NAME} could not be uninstalled.");
+            }
+            Error::Told(told)
+        }
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_is_a_short_line_with_the_rest_under_it() {
+        let told = |error: Error| error.told("Harbor");
+        let first = told(update_first());
+        assert_eq!(first.summary, "Update your system before installing Harbor.");
+        assert_eq!(first.action, Action::UpdateSystem);
+        assert!(first.detail.contains("newer packages"));
+        let failed = told(not_installed("pacman", "error: target not found"));
+        assert_eq!(failed.summary, "Harbor could not be installed.");
+        assert_eq!(failed.detail, "pacman said: error: target not found");
+        assert!(failed.log && failed.action == Action::TryAgain);
+        // The technical words are under "More info", never in the line.
+        let prompt = told(no_password_prompt());
+        assert!(!prompt.summary.contains("pkexec") && prompt.detail.contains("pkexec"));
+        assert_eq!(told(password_not_given()).action, Action::TryAgain);
+        assert!(was_not_found("sh: 1: pkexec: not found") && !was_not_found("Request dismissed"));
+        // Taking an app off the device says so, not "installed".
+        assert_eq!(told(for_removal(not_installed("pacman", "why"))).summary, "Harbor could not be uninstalled.");
+        assert_eq!(told(for_removal(password_not_given())).summary, "Not uninstalled: the password wasn't given.");
+    }
+}

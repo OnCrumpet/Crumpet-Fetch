@@ -249,7 +249,7 @@ mod tests {
         struct Offline;
         impl Http for Offline {
             fn get(&self, url: &str) -> Result<String> {
-                Err(Error::Network(format!("couldn't find {url}. Check your internet connection.")))
+                Err(Error::Network(format!("No connection to {url}. Check your internet connection.")))
             }
             fn download(
                 &self,
