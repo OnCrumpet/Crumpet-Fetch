@@ -7,6 +7,40 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- F-Droid-format repositories are a source (`fdroid`, `source::repos`,
+  `SourceKind::Repo`, ids `repo:<repository>/<package>`): IzzyOnDroid, the Guardian
+  Project's, microG's, and makers' own (Bitwarden, Threema, Briar, Molly, FUTO,
+  Session, KDE, NewPipe, Brave, IronFox, Collabora Office, SimpleX Chat, Fedilab),
+  and F-Droid's archive. Each is searched and shown under its own name, with who
+  runs it in a line (`fdroid::listed`). IzzyOnDroid is on; the others are there to
+  switch on (`fdroid::Settings`, `Catalog::use_repositories`).
+- A repository's list is only believed when its `entry.jar` is signed by the key
+  whose fingerprint is kept for it (`fdroid::jar::verify`). One signed by another
+  key, or changed after signing, is refused in one short line with the detail apart
+  (`fdroid::Refusal`), and what was kept stays as it was.
+- A repository is asked at most every four hours, with a conditional request; it
+  is caught up from its list of changes where it has one, and otherwise read whole
+  as it streams by, into a small file of what Crumpet uses (`fdroid::cache`). A
+  search of the repositories reads that file. F-Droid's own search stays its search
+  service: its 78 MB index is never fetched for a search.
+- F-Droid's downloads are checked. On Android, an F-Droid app's versions and files
+  now come from F-Droid's signed index, so each has its SHA-256 (`Asset::digest`),
+  its size, and what it asks of the device. A build without a folder for the index
+  (`FDroid::new` alone) reads the lighter endpoints as before, without a checksum.
+- An APK that this device cannot run is not offered: `AssetInfo::android` carries
+  the Android version it needs, the one it was made for, and its required features;
+  `Platform::android` carries the device's API level (read from the system) and
+  its features (for the Android client to set); `compat::android_refuses` says why
+  not ("Needs Android 10 or newer"). **Breaking:** both structs have a new field.
+- A repository can be added by link (`fdroidrepos://…`, `https://…?fingerprint=…`,
+  `https://fdroid.link/#…`): `fdroid::link::parse`, then
+  `Catalog::look_at_repository`, which answers with the repository's own name,
+  address, fingerprint and the line to show before the person decides. Nothing is
+  added until the client adds it.
+- An app from a repository says who built its file (F-Droid from source; its own
+  developer, passed on by IzzyOnDroid; the maker who runs the repository) and its
+  anti-features in plain words (`fdroid::who_built`, `fdroid::anti_features`).
+  `fdroid::signer_matches` says whether a file is signed like the installed copy.
 - The errors people met most are told the new way (`install::said`, and at their
   own places): the system needing its updates first (`Action::UpdateSystem`), a
   password not given, a system with nothing to ask for the password with (told

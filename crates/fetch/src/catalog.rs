@@ -102,6 +102,16 @@ pub struct Catalog {
     /// (the sources in use, and whether the essentials are shown). The page is redrawn
     /// often and a search looks at it too; the rows only change when those do.
     featured_cache: std::sync::Mutex<Option<FeaturedRows>>,
+    /// The person's language, shared with the sources that have texts in several
+    /// (F-Droid-format repositories). Set with [`Catalog::set_language`].
+    language: Arc<std::sync::RwLock<String>>,
+    /// Where repositories' lists are kept. `None` in the demo and in tests, which
+    /// read no repository.
+    repos_cache: Option<std::path::PathBuf>,
+    /// F-Droid's own signed index, where this device reads it (see `source::fdroid`).
+    fdroid_index: Option<Arc<crate::fdroid::cache::Repo>>,
+    /// The person's other repositories (see `source::repos`).
+    repositories: Option<Arc<crate::fdroid::Set>>,
 }
 
 /// The home page's rows, and what they were worked out from.
@@ -217,6 +227,10 @@ impl Catalog {
             helpings: Default::default(),
             ended: Default::default(),
             featured_cache: std::sync::Mutex::new(None),
+            language: Default::default(),
+            repos_cache: None,
+            fdroid_index: None,
+            repositories: None,
             ratings: Arc::default(),
             appstream_dirs: Vec::new(),
         }
@@ -269,6 +283,10 @@ impl Catalog {
             helpings: Default::default(),
             ended: Default::default(),
             featured_cache: std::sync::Mutex::new(None),
+            language: Default::default(),
+            repos_cache: None,
+            fdroid_index: None,
+            repositories: None,
             ratings: Arc::default(),
             appstream_dirs: Vec::new(),
         }
@@ -325,7 +343,19 @@ impl Catalog {
         catalog.sources.push(Arc::new(crate::source::gitlab::GitLab::new(shared.clone())));
         catalog.sources.push(Arc::new(crate::source::homebrew::Homebrew::new(shared.clone(), &platform)));
         catalog.sources.push(Arc::new(crate::source::snap::SnapStore::new(shared.clone()).for_arch(platform.arch)));
-        catalog.sources.push(Arc::new(crate::source::fdroid::FDroid::new(shared)));
+        // F-Droid's signed index is 78 MB the first time: read only where its apps
+        // can be installed. Anywhere else F-Droid is only looked at.
+        let fdroid = crate::source::fdroid::FDroid::new(shared);
+        let fdroid = match platform.os {
+            crate::platform::Os::Android => fdroid.with_index(&cache_dir, catalog.language.clone()),
+            _ => fdroid,
+        };
+        catalog.fdroid_index = fdroid.index();
+        catalog.sources.push(Arc::new(fdroid));
+        // The other F-Droid-format repositories, as built in until the client says
+        // what the person chose (`use_repositories`).
+        catalog.repos_cache = Some(cache_dir.clone());
+        catalog.use_repositories(&crate::fdroid::Settings::default());
         // Windows asks its own winget; a Linux system that can run Windows programs
         // reads winget's catalog itself.
         catalog.sources.push(Arc::new(match platform.os {
@@ -420,7 +450,8 @@ impl Catalog {
     /// answer over the network, not through a program only their own system has).
     fn searched(&self, source: &dyn Source) -> bool {
         use SourceKind::*;
-        let anywhere = matches!(source.kind(), Flathub | Snap | Aur | FDroid | MacAppStore | MicrosoftStore | Homebrew);
+        let anywhere =
+            matches!(source.kind(), Flathub | Snap | Aur | FDroid | Repo | MacAppStore | MicrosoftStore | Homebrew);
         self.uses(source) || (self.show_everything && anywhere && !self.disabled.contains(&source.kind()))
     }
 
@@ -651,6 +682,74 @@ impl Catalog {
         if !added.is_empty() {
             self.sources.push(Arc::new(crate::source::own::OwnSources::new(self.http.clone(), added)));
         }
+    }
+
+    /// Say which language the person reads (one of the client's, by its code:
+    /// "de", "pt-BR"), for the sources whose texts come in several.
+    pub fn set_language(&self, language: &str) {
+        if let Ok(mut held) = self.language.write() {
+            *held = language.to_string();
+        }
+    }
+
+    /// Use the F-Droid-format repositories the person chose (see `crate::fdroid`):
+    /// the built-in ones as switched, and the ones they added. Each is searched
+    /// and shown under its own name. Nothing is fetched by this.
+    pub fn use_repositories(&mut self, settings: &crate::fdroid::Settings) {
+        self.sources.retain(|source| source.kind() != SourceKind::Repo);
+        let Some(cache) = &self.repos_cache else { return };
+        let set = Arc::new(crate::fdroid::Set::new(settings, cache, self.http.clone(), self.language.clone()));
+        self.repositories = Some(set.clone());
+        self.sources.push(Arc::new(crate::source::repos::Repositories::new(
+            set,
+            self.language.clone(),
+            &self.platform,
+        )));
+    }
+
+    /// Fetch and check the repository a pasted or opened link names, and say what
+    /// adding it would add, for the client to ask the person. Nothing is added by
+    /// this (see `crate::fdroid` for the steps).
+    pub fn look_at_repository(&self, link: &str) -> std::result::Result<crate::fdroid::Offer, crate::fdroid::Refusal> {
+        let cache = self.repos_cache.as_ref().ok_or_else(|| {
+            crate::fdroid::Refusal::from(Error::Unsupported("Repositories can't be added here.".into()))
+        })?;
+        crate::fdroid::look_at(link, cache, self.http.clone(), self.language.clone())
+    }
+
+    /// Drop what was fetched to look at a repository the person then did not add.
+    pub fn forget_repository(&self, offer: &crate::fdroid::Offer) {
+        if let Some(cache) = &self.repos_cache {
+            crate::fdroid::forget(offer, cache, self.http.clone());
+        }
+    }
+
+    /// Ask F-Droid and every repository that is switched on whether it changed,
+    /// now (`force`) or only where that is due, and say what each came to, by
+    /// name. On a device that does not read F-Droid's index, F-Droid is not named.
+    pub fn refresh_repositories(
+        &self,
+        force: bool,
+    ) -> Vec<(String, std::result::Result<crate::fdroid::cache::Refreshed, crate::fdroid::Refusal>)> {
+        let mut all: Vec<(String, Arc<crate::fdroid::cache::Repo>)> = Vec::new();
+        if let Some(index) = self.fdroid_index.clone().filter(|_| !self.disabled.contains(&SourceKind::FDroid)) {
+            all.push((SourceKind::FDroid.label().to_string(), index));
+        }
+        if let Some(set) = self.repositories.as_ref().filter(|_| !self.disabled.contains(&SourceKind::Repo)) {
+            all.extend(set.on().map(|(listed, repo)| (listed.name.clone(), repo.clone())));
+        }
+        std::thread::scope(|scope| {
+            let asked: Vec<_> =
+                all.iter().map(|(name, repo)| (name.clone(), scope.spawn(move || repo.refresh(force)))).collect();
+            asked
+                .into_iter()
+                .map(|(name, done)| {
+                    let done =
+                        done.join().unwrap_or_else(|_| Err(Error::Unsupported("It could not be read.".into()).into()));
+                    (name, done)
+                })
+                .collect()
+        })
     }
 
     /// Names of the packages the system's own package manager has installed.
