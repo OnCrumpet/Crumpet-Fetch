@@ -7,6 +7,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- `steam_link::installed` says whether Steam is on the computer by what can start it
+  (its program or its Flatpak), not by a folder of its name, which a Steam never
+  started lacks and Proton makes.
 - The demo's Arch machine prints what a run of pacman does, and every demo Linux what
   Flatpak does (the last line of each still says that nothing was changed):
   `FakeHost::tool_lines` gives one tool lines of its own.
