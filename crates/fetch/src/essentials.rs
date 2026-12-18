@@ -26,6 +26,13 @@ pub struct Essential {
     pub category: String,
     /// The ids it goes by, best first.
     pub ids: Vec<String>,
+    /// The names it goes by in Linux distributions' own repositories (`firefox`,
+    /// `firefox-esr`, `MozillaFirefox`): whichever of them the device's package
+    /// manager really has is offered, before a Windows build run through Proton.
+    /// (Not ids: which manager a device has, and what its lists hold, is only known
+    /// on the device.)
+    #[serde(default)]
+    pub pkg: Vec<String>,
     /// The kinds of device it suits (`desktop`, `tv`, `mobile`). Empty for all of them.
     #[serde(default, rename = "for")]
     pub suits: Vec<String>,
@@ -66,11 +73,24 @@ pub fn all() -> &'static [Essential] {
 /// Is this app one of them, at any of its sources, and one that suits this kind of
 /// device? An office suite is not lifted in a search on a TV.
 pub fn is_essential(id: &AppId, platform: &Platform) -> bool {
-    let text = id.to_string();
-    all().iter().any(|app| app.suits_device(platform) && app.ids.iter().any(|known| known.eq_ignore_ascii_case(&text)))
+    all().iter().any(|app| app.suits_device(platform) && app.goes_by(id))
+}
+
+/// A Linux distribution's own package manager, whichever the device has.
+pub(crate) fn distribution(kind: SourceKind) -> bool {
+    matches!(kind, SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper)
 }
 
 impl Essential {
+    /// Is `id` this app at one of its sources: one of its ids, or a distribution's
+    /// package of it by one of the names the list has (`pkg`)? Debian's `firefox-esr`
+    /// is Firefox, which no comparing of names with "Mozilla Firefox" finds out.
+    pub fn goes_by(&self, id: &AppId) -> bool {
+        let text = id.to_string();
+        self.ids.iter().any(|known| known.eq_ignore_ascii_case(&text))
+            || (distribution(id.source) && self.pkg.contains(&id.key))
+    }
+
     pub fn suits_device(&self, platform: &Platform) -> bool {
         self.suits.is_empty() || self.suits.iter().any(|kind| kind == form(platform))
     }
@@ -99,15 +119,51 @@ impl Essential {
     /// A service that has an app of its own for this kind of device is shown as that
     /// app and not as its website: Plex HTPC on a TV, Plex's desktop app on a computer.
     pub fn here(&self, sources: &[SourceKind], platform: &Platform) -> Option<AppSummary> {
+        self.here_with(sources, platform, &|_| false)
+    }
+
+    /// The same, where the device can say what its own package manager has (`has`):
+    /// then a distribution's own package of it is offered where the list's first
+    /// choices are not to be had.
+    ///
+    /// On Linux a program made for this system comes before a Windows one run through
+    /// Proton, whatever the order of the list: where the list's first choice here is
+    /// the Windows build from winget, the distribution's package is offered instead
+    /// (`pkg`, where `has` finds one), else the service's own Linux program, else
+    /// another native form the list has (a snap), and the Windows build only where
+    /// there is none of those. (On a Debian without Flatpak, Firefox, VLC and
+    /// LibreOffice were all offered as Windows programs, beside the distribution's
+    /// own packages of them.)
+    pub fn here_with(
+        &self,
+        sources: &[SourceKind],
+        platform: &Platform,
+        has: &dyn Fn(&AppId) -> bool,
+    ) -> Option<AppSummary> {
         // An Android TV's build of an app often goes by another name on Google Play
         // than the phone's, which is the one the list has: a TV is not offered those.
         let on_tv = platform.form_factor == FormFactor::Tv;
-        let listed = self
+        let usable: Vec<AppId> = self
             .ids
             .iter()
             .filter_map(|id| AppId::parse(id))
             .filter(|id| !(on_tv && id.source == SourceKind::GooglePlay))
-            .find(|id| sources.contains(&id.source))?;
+            .filter(|id| sources.contains(&id.source))
+            .collect();
+        let linux = platform.os == crate::platform::Os::Linux;
+        let foreign = |id: &AppId| linux && id.source == SourceKind::Winget;
+        // The distribution's own package, by whichever of its names the device has.
+        let manager = sources.iter().copied().find(|kind| linux && distribution(*kind));
+        let packaged = || {
+            let manager = manager?;
+            self.pkg.iter().map(|name| AppId::new(manager, name)).find(|id| has(id))
+        };
+        // The list's first choice stands, unless it is a Windows build on Linux.
+        let first = usable.first().cloned()?;
+        let listed = match foreign(&first) {
+            true => packaged().unwrap_or(first),
+            false => first,
+        };
         let families = crate::related::families();
         // Only where the list names the service by its website: an app the list
         // names itself is the one meant.
@@ -139,6 +195,12 @@ impl Essential {
                 .unwrap_or_else(|| native.note.clone());
             return Some(app);
         }
+        // Or the list itself has another form of it made for this system, further
+        // down: its snap.
+        let listed = match foreign(&listed) {
+            true => usable.iter().find(|id| !foreign(id) && id.source != SourceKind::Web).cloned().unwrap_or(listed),
+            false => listed,
+        };
         let made_for_tv = for_tv.is_some();
         let mut app = AppSummary::new(for_tv.unwrap_or(listed), self.name.clone());
         app.summary = self.summary.clone();
@@ -177,13 +239,23 @@ fn kind_of_site(site: &crate::source::web::Site) -> &'static str {
 /// what this device can use; a row with a single thing in it is left out. Nothing is
 /// in two rows: what leads is not repeated in the row of its kind beside it.
 pub fn rows(sources: &[SourceKind], platform: &Platform) -> Vec<(String, Vec<AppSummary>)> {
+    rows_with(sources, platform, &|_| false)
+}
+
+/// The rows, where the device can say what its package manager has (see
+/// [`Essential::here_with`]).
+pub fn rows_with(
+    sources: &[SourceKind],
+    platform: &Platform,
+    has: &dyn Fn(&AppId) -> bool,
+) -> Vec<(String, Vec<AppSummary>)> {
     // Only what suits this kind of device: a TV is for watching and playing, not for
     // spreadsheets.
     let pick = |wanted: &dyn Fn(&Essential) -> bool| -> Vec<AppSummary> {
         all()
             .iter()
             .filter(|app| app.suits_device(platform) && wanted(app))
-            .filter_map(|app| app.here(sources, platform))
+            .filter_map(|app| app.here_with(sources, platform, has))
             // (Two entries can come to the same app, where one stood in for
             // another: it is listed once.)
             .fold(Vec::new(), |mut kept: Vec<AppSummary>, app| {
@@ -257,6 +329,47 @@ mod tests {
         let mut p = device("linux-x64-debian");
         p.form_factor = FormFactor::Mobile;
         p
+    }
+
+    /// Found on a Debian without Flatpak: Firefox, VLC and LibreOffice were offered
+    /// as Windows programs from winget, on a machine whose own package manager has
+    /// all three (Firefox as `firefox-esr`, and installed).
+    #[test]
+    fn a_distributions_own_package_is_offered_before_a_windows_build() {
+        let debian = device("linux-x64-debian");
+        let sources = [SourceKind::Apt, SourceKind::Winget, SourceKind::Web];
+        let has = |id: &AppId| ["firefox-esr", "vlc", "libreoffice"].contains(&id.key.as_str());
+        let offered = |name: &str, sources: &[SourceKind], platform: &Platform, has: &dyn Fn(&AppId) -> bool| {
+            let app = all().iter().find(|app| app.name == name).unwrap();
+            app.here_with(sources, platform, has).map(|app| (app.id.to_string(), app.name))
+        };
+        for (name, id) in [("Firefox", "apt:firefox-esr"), ("VLC", "apt:vlc"), ("LibreOffice", "apt:libreoffice")] {
+            // By the name everyone knows it by, not the package's.
+            assert_eq!(offered(name, &sources, &debian, &has), Some((id.to_string(), name.to_string())));
+        }
+        // Each is in the rows once, as that package.
+        let rows = rows_with(&sources, &debian, &has);
+        let ids: Vec<String> = rows.iter().flat_map(|(_, apps)| apps).map(|app| app.id.to_string()).collect();
+        assert!(ids.contains(&"apt:firefox-esr".to_string()) && !ids.contains(&"winget:Mozilla.Firefox".to_string()));
+
+        // Its Flatpak still leads where the device has Flathub.
+        let with_flathub = [SourceKind::Flathub, SourceKind::Apt, SourceKind::Winget];
+        assert_eq!(offered("Firefox", &with_flathub, &debian, &has).unwrap().0, "flathub:org.mozilla.firefox");
+        // What the package manager does not have, and nothing else is made for Linux:
+        // the Windows build, which is then the only way.
+        assert_eq!(offered("Zoom", &sources, &debian, &has).unwrap().0, "winget:Zoom.Zoom");
+        assert_eq!(offered("Firefox", &sources, &debian, &|_| false).unwrap().0, "winget:Mozilla.Firefox");
+        // Windows is offered what it was: nothing there is asked of a package manager.
+        let windows = device("windows-x64");
+        let all_has = |_: &AppId| true;
+        assert_eq!(offered("Firefox", &[SourceKind::Winget], &windows, &all_has).unwrap().0, "winget:Mozilla.Firefox");
+
+        // And the package is that app wherever the two meet: one card, one page.
+        let (esr, winget) = (AppId::parse("apt:firefox-esr").unwrap(), AppId::parse("winget:Mozilla.Firefox").unwrap());
+        assert!(crate::merge::known_same(&esr, &winget));
+        assert!(is_essential(&esr, &debian));
+        // (Only a package manager's: someone's project called that is not it.)
+        assert!(!is_essential(&AppId::parse("flathub:firefox-esr").unwrap(), &debian));
     }
 
     #[test]
