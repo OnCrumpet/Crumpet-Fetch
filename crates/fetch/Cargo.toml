@@ -15,7 +15,7 @@ workspace = true
 default = ["net"]
 # Real HTTP (rustls). Without it the crate is pure Rust: classification, compatibility,
 # planning and the demo catalog still work, which is what the cross-target checks use.
-net = ["dep:ureq"]
+net = ["dep:ureq", "dep:aws-lc-rs"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -30,6 +30,10 @@ lz4_flex = { version = "0.14", default-features = false, features = ["std", "fra
 # text however the pattern is written, which matters for patterns other people wrote.
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 ureq = { version = "3.5", default-features = false, features = ["rustls", "gzip"], optional = true }
+# The signature on an F-Droid-format repository's list (RSA, see `fdroid::jar`). The
+# library that already checks servers' certificates for `ureq`, so nothing new is
+# built; and only with the network, without which no repository is read.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"], optional = true }
 sha1 = "0.11"
 # GOG says what each of its downloads should add up to as an MD5, and nothing stronger.
 # The same family as the two above.

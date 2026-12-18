@@ -7,6 +7,7 @@
 //! * [`compat`]   – does that file work on this machine, and how well?
 //! * [`source`]   – where apps come from (GitHub Releases, the AUR, ...)
 //! * [`index`]    – the starter list bundled for the Discover page
+//! * [`fdroid`]   – F-Droid-format repositories: the signed list, read and kept
 //! * [`catalog`]  – glue: browse / search / details, filtered to this machine
 //! * [`categories`] – the kinds of app there are: video, music, games, office, ...
 //! * [`icons`]    – app pictures, fetched from the source and cached
@@ -37,6 +38,7 @@ pub mod demo;
 pub mod dirs;
 pub mod error;
 pub mod essentials;
+pub mod fdroid;
 pub mod found;
 pub mod gog_titles;
 pub mod guard;

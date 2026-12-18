@@ -1165,6 +1165,7 @@ impl Catalog {
             | SourceKind::Gog
             | SourceKind::GooglePlay
             | SourceKind::Own
+            | SourceKind::Repo
             | SourceKind::Recipe => return None,
         };
         Some(appstream_id.to_string())
