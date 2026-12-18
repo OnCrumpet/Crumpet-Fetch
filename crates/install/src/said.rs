@@ -33,7 +33,8 @@ pub fn no_password_prompt() -> Error {
 /// Was a program not there to be run, by what the shell or the system said of it?
 pub fn was_not_found(said: &str) -> bool {
     let small = said.to_lowercase();
-    small.contains("not found") || small.contains("no such file")
+    let (shell, system) = ("not found", "no such file"); // (not shown)
+    small.contains(shell) || small.contains(system)
 }
 
 /// The system has updates waiting that must go in before one more package does.
