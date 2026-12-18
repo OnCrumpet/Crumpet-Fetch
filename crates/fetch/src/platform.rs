@@ -132,6 +132,52 @@ pub struct Platform {
     /// On a Mac, which macOS (major, minor): what a Mac's apps may require, and which
     /// of Homebrew's downloads is for it. None elsewhere, or where it could not be read.
     pub macos: Option<(u32, u32)>,
+    /// On Android, what is known of the device beyond its processor. None elsewhere.
+    pub android: Option<AndroidDevice>,
+}
+
+/// What an Android device is, as far as an app's own requirements go (see
+/// `compat::android_refuses`). Each is `None` where it is not known, and then
+/// nothing is held against an app on its account.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AndroidDevice {
+    /// The API level (`Build.VERSION.SDK_INT`): 34 for Android 14. Read from the
+    /// system's `ro.build.version.sdk`, which needs no Java.
+    pub sdk: Option<u32>,
+    /// The names of the features the device has, as
+    /// `PackageManager.getSystemAvailableFeatures()` lists them
+    /// ("android.hardware.camera", "android.software.leanback"). Only Java can
+    /// ask that: a client on Android sets this once at start, before it builds its
+    /// catalog. [Nothing sets it yet.]
+    pub features: Option<Vec<String>>,
+}
+
+impl AndroidDevice {
+    /// Android's own name for an API level, as people know it: 34 is "Android 14".
+    pub fn version_name(sdk: u32) -> String {
+        let name = match sdk {
+            0..=20 => "4.4 or older", // (not shown)
+            21 => "5.0",
+            22 => "5.1",
+            23 => "6",
+            24 => "7.0",
+            25 => "7.1",
+            26 => "8.0",
+            27 => "8.1",
+            28 => "9",
+            29 => "10",
+            30 => "11",
+            31 | 32 => "12",
+            33 => "13",
+            34 => "14",
+            35 => "15",
+            36 => "16",
+            37 => "17",
+            // A level newer than this list: said as the number it is.
+            _ => return format!("Android with API level {sdk}"),
+        };
+        format!("Android {name}")
+    }
 }
 
 pub const PRESETS: &[&str] = &[
@@ -287,6 +333,9 @@ impl Platform {
             form_factor: ff,
             // A made-up Mac runs a current macOS.
             macos: (os == Os::MacOs).then_some((15, 0)),
+            // A made-up Android device says nothing of its version or features,
+            // so nothing is held against an app on their account.
+            android: (os == Os::Android).then(AndroidDevice::default),
         };
         use Arch::*;
         use FormFactor::*;
@@ -344,7 +393,11 @@ impl Platform {
             (None, _) => os.label().to_string(),
         };
         let macos = (os == Os::MacOs).then(macos_here).flatten();
-        Platform { os, arch, also_runs, linux, form_factor: detect_form_factor(os), os_name, macos }
+        let android = (os == Os::Android).then(|| AndroidDevice {
+            sdk: android::prop("ro.build.version.sdk").and_then(|sdk| sdk.trim().parse().ok()),
+            features: None,
+        });
+        Platform { os, arch, also_runs, linux, form_factor: detect_form_factor(os), os_name, macos, android }
     }
 }
 

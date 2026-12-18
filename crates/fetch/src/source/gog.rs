@@ -1352,6 +1352,7 @@ impl Source for Gog {
                         libc: None,
                         tv: false,
                         debug: false,
+                        android: None,
                     }),
                 };
                 // Extra content is named with the game it is for; with no game known

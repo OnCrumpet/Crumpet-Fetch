@@ -429,6 +429,7 @@ impl Source for SnapStore {
                     libc: None,
                     tv: false,
                     debug: false,
+                    android: None,
                 }),
             }],
         }])

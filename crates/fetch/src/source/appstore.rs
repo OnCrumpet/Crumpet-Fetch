@@ -283,6 +283,7 @@ impl Source for MacAppStore {
                     libc: None,
                     tv: false,
                     debug: false,
+                    android: None,
                 }),
             }],
         }])

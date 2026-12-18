@@ -286,6 +286,7 @@ impl Source for Homebrew {
                     libc: None,
                     tv: false,
                     debug: false,
+                    android: None,
                 }),
             }],
         }])

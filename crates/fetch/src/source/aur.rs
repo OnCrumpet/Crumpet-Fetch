@@ -250,6 +250,7 @@ impl Source for Aur {
                     libc: None,
                     tv: false,
                     debug: false,
+                    android: None,
                 }),
             }],
         }])

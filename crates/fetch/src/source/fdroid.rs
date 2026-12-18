@@ -373,6 +373,7 @@ impl Source for FDroid {
                     libc: None,
                     tv: false,
                     debug: false,
+                    android: None,
                 }),
             });
             let count = releases.len();

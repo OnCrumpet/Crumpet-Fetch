@@ -468,6 +468,7 @@ impl Source for Winget {
                         libc: None,
                         tv: false,
                         debug: false,
+                        android: None,
                     }),
                 },
                 // Only in Windows' own app package format, or in none Proton runs:
@@ -487,6 +488,7 @@ impl Source for Winget {
                         libc: None,
                         tv: false,
                         debug: false,
+                        android: None,
                     }),
                 },
             };
@@ -519,6 +521,7 @@ impl Source for Winget {
                     libc: None,
                     tv: false,
                     debug: false,
+                    android: None,
                 }),
             }],
         }])

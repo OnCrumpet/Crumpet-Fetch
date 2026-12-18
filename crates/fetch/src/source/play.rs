@@ -319,6 +319,7 @@ impl Source for GooglePlay {
                     libc: None,
                     tv: false,
                     debug: false,
+                    android: None,
                 }),
             }],
         }])
