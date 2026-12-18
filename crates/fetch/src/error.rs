@@ -117,7 +117,7 @@ impl Error {
             Error::Io(what) => Told::new(line).detail(what.to_string()).action(Action::TryAgain),
             Error::DigestMismatch { expected, actual } => Told::new(line)
                 .detail(format!(
-                    "Expected {expected}, got {actual}. It may have been damaged on the way, or it is not the file its source published."
+                    "Expected checksum {expected}, got {actual}. The file may have been damaged on the way, or it isn't the file its source published."
                 ))
                 .action(Action::TryAgain),
             Error::PlainHttp { url, .. } => Told::new(line).detail(url.clone()),
