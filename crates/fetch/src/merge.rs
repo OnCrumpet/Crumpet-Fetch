@@ -365,6 +365,11 @@ fn owner(app: &AppSummary) -> String {
 /// which no likeness of names is needed for: "heroic-games-launcher-bin" on the
 /// AUR and "Heroic" on Flathub.
 pub fn known_same(a: &crate::model::AppId, b: &crate::model::AppId) -> bool {
+    // (A distribution's package of a well-known app, by the names the list has for
+    // it: Debian's `firefox-esr` and winget's "Mozilla Firefox" are one app.)
+    if crate::essentials::all().iter().any(|app| app.goes_by(a) && app.goes_by(b)) {
+        return true;
+    }
     let (a, b) = (a.to_string(), b.to_string());
     let both = |ids: &mut dyn Iterator<Item = &String>| {
         let mut found = (false, false);
@@ -374,8 +379,7 @@ pub fn known_same(a: &crate::model::AppId, b: &crate::model::AppId) -> bool {
         }
         found.0 && found.1
     };
-    crate::essentials::all().iter().any(|app| both(&mut app.ids.iter()))
-        || crate::alike::groups().iter().flat_map(|group| &group.members).any(|member| both(&mut member.ids.iter()))
+    crate::alike::groups().iter().flat_map(|group| &group.members).any(|member| both(&mut member.ids.iter()))
         || crate::related::families().iter().any(|family| {
             let label_of = |id: &str| family.members.iter().find(|m| m.id.eq_ignore_ascii_case(id)).map(|m| &m.label);
             matches!((label_of(&a), label_of(&b)), (Some(one), Some(other)) if one == other)
@@ -1071,6 +1075,20 @@ mod tests {
         let groups = group(vec![windows, flathub]);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].lead.id.to_string(), "flathub:org.gimp.GIMP");
+        assert_eq!(groups[0].why, Why::Native);
+    }
+
+    /// Debian's Firefox is `firefox-esr`, which no comparing of names joins to
+    /// winget's "Mozilla Firefox": the list of what everyone expects says it is.
+    #[test]
+    fn a_distributions_package_under_another_name_leads_the_windows_build() {
+        let mut windows = app("winget:Mozilla.Firefox", "Mozilla Firefox");
+        windows.install_label = Some("winget package".into());
+        let mut apt = app("apt:firefox-esr", "firefox-esr");
+        apt.install_label = Some("apt package".into());
+        let groups = group(vec![windows, apt]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].lead.id.to_string(), "apt:firefox-esr");
         assert_eq!(groups[0].why, Why::Native);
     }
 

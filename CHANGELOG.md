@@ -7,6 +7,16 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- On Linux, a Windows build from winget no longer comes before the same program
+  made for Linux. The list of what everyone expects has the names each program goes
+  by in distributions' own repositories (`pkg` in `data/essentials.json`); where its
+  first choice on a device is the Windows build, the package the device's manager
+  really has is offered (`essentials::rows_with`, `Essential::here_with`, which are
+  told what it has), then another native form, and the Windows build last. Such a
+  package is one app with the list's other ids (`Essential::goes_by`, used by
+  `merge::known_same`): Debian's `firefox-esr` shares a card with winget's "Mozilla
+  Firefox" and leads it. In a search a Windows build on Linux loses a little
+  (`rank::Context::foreign`), unless it is the way to use a service there.
 - Whether Steam is on the device is asked each time, by what can start it:
   `source::steam::installed_here(os)` (Linux: its program or its Flatpak; Windows:
   `steam.exe` where its installer puts it; macOS: `Steam.app`), not once at start by a

@@ -34,6 +34,14 @@ const MAKERS_OWN: f32 = 0.30;
 /// lift the real Firefox above its look-alikes, not enough to beat an exact name.
 const ESSENTIAL: f32 = 0.12;
 
+/// Taken off a Windows program on a Linux device: what is made for this system comes
+/// before what is only run here through Proton. As much as being on the list of what
+/// everyone expects adds and a little more, so that a well-known program's Windows
+/// build stands below a distribution's package that is as close a match; less than
+/// an exact name adds, so that a program made only for Windows is still first when it
+/// is named outright.
+const FOREIGN: f32 = 0.15;
+
 /// What a hit with no popularity figure is assumed to have: a little under the middle,
 /// so that an app known to be widely used is not outranked by one nothing is known of.
 const UNKNOWN_POPULARITY: f32 = 0.4;
@@ -51,6 +59,9 @@ pub struct Context {
     pub related: bool,
     /// It is one of the apps nearly everyone expects (`essentials`), at this source.
     pub essential: bool,
+    /// It is a program for another system, run on this one through a translation: a
+    /// Windows build from winget, on Linux.
+    pub foreign: bool,
 }
 
 /// 0.0 (unlikely) to 1.0 (certainly what was meant).
@@ -63,6 +74,7 @@ pub fn score(query: &str, app: &AppSummary, context: Context) -> f32 {
         + if close >= 1.0 { EXACT_NAME } else { 0.0 }
         + if close >= 1.0 && makers_own(app) { MAKERS_OWN } else { 0.0 }
         + if context.essential { ESSENTIAL } else { 0.0 }
+        - if context.foreign { FOREIGN } else { 0.0 }
         + POPULARITY * popularity(app)
         + POSITION * position
         + NUDGES * nudges(app, context.featured)
@@ -379,11 +391,43 @@ mod tests {
 
     fn order(query: &str, apps: Vec<AppSummary>) -> Vec<String> {
         let of = apps.len();
-        let hits = apps
-            .into_iter()
-            .enumerate()
-            .map(|(position, a)| (a, Context { position, of, featured: false, related: false, essential: false }));
+        let hits = apps.into_iter().enumerate().map(|(position, a)| {
+            (a, Context { position, of, featured: false, related: false, essential: false, foreign: false })
+        });
         sort(query, hits.collect()).into_iter().map(|a| a.id.to_string()).collect()
+    }
+
+    /// Found on a Debian without Flatpak: a search for "firefox" listed seven Windows
+    /// builds from winget before the distribution's own Firefox.
+    #[test]
+    fn a_windows_build_on_linux_stands_below_a_package_made_for_it() {
+        let apps = vec![
+            app("winget:Mozilla.Firefox", "Mozilla Firefox", "Mozilla Firefox is free software", None),
+            app("winget:Mozilla.Firefox.DeveloperEdition", "Firefox Developer Edition", "For developers", None),
+            app("apt:firefox-esr", "firefox-esr", "Mozilla Firefox web browser - Extended Support Release", None),
+        ];
+        let of = apps.len();
+        let hits = apps.into_iter().enumerate().map(|(position, a)| {
+            // Both of the real Firefox are on the list of what everyone expects.
+            let essential = !a.id.key.contains("Developer");
+            let foreign = a.id.source == SourceKind::Winget;
+            (a, Context { position, of, essential, foreign, ..Context::default() })
+        });
+        let got: Vec<String> = sort("firefox", hits.collect()).into_iter().map(|a| a.id.to_string()).collect();
+        assert_eq!(got[0], "apt:firefox-esr", "{got:?}");
+
+        // A program made only for Windows is still first when it is named outright.
+        let apps = vec![
+            app("winget:dotPDN.PaintDotNet", "Paint.NET", "Image and photo editing", None),
+            app("apt:paintown", "paintown", "2D fighting game", None),
+            app("apt:netpbm", "netpbm", "Graphics conversion tools; paint and net formats", None),
+        ];
+        let hits = apps.into_iter().enumerate().map(|(position, a)| {
+            let foreign = a.id.source == SourceKind::Winget;
+            (a, Context { position, of: 3, foreign, ..Context::default() })
+        });
+        let got: Vec<String> = sort("paint.net", hits.collect()).into_iter().map(|a| a.id.to_string()).collect();
+        assert_eq!(got[0], "winget:dotPDN.PaintDotNet", "{got:?}");
     }
 
     #[test]

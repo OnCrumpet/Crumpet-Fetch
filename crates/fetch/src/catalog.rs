@@ -561,7 +561,10 @@ impl Catalog {
         sections.retain(|s| !s.apps.is_empty());
         // The names everyone knows come first, in the version this device can use.
         if self.essentials {
-            let rows = crate::essentials::rows(active, &self.platform);
+            // (What the system's own package manager has is asked of its lists, which
+            // are read once: a distribution's package of Firefox before a Windows one.)
+            let has = |id: &AppId| self.source_summary(id).is_ok();
+            let rows = crate::essentials::rows_with(active, &self.platform, &has);
             let picked: Vec<Section> = rows.into_iter().map(|(title, apps)| Section { title, apps }).collect();
             // On a TV, what was made for TVs stays on top.
             let at = usize::from(sections.first().is_some_and(|s| s.title == "Made for TV"));
@@ -1683,8 +1686,15 @@ impl Catalog {
                 let related =
                     family.is_some_and(|f| f.members.iter().any(|m| m.id.eq_ignore_ascii_case(&app.id.to_string())));
                 let essential = self.essentials && crate::essentials::is_essential(&app.id, &self.platform);
-                let context =
-                    crate::rank::Context { position, of, featured: featured.contains(&app.id), related, essential };
+                // A Windows build on Linux, unless it is the way to use the service here
+                // (Battle.net, which Blizzard makes for Windows only).
+                let foreign = self.platform.os == crate::platform::Os::Linux
+                    && app.id.source == SourceKind::Winget
+                    && !crate::related::family_of(crate::related::families(), &app.id.to_string()).is_some_and(|f| {
+                        f.members.iter().any(|m| m.proton && m.id.eq_ignore_ascii_case(&app.id.to_string()))
+                    });
+                let featured = featured.contains(&app.id);
+                let context = crate::rank::Context { position, of, featured, related, essential, foreign };
                 hits.push((app, context));
             }
         }
