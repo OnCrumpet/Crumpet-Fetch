@@ -38,6 +38,11 @@ pub struct Told {
     pub action: Action,
     /// There is a log worth reading.
     pub log: bool,
+    /// The summary where nobody knows the name of what it is about: a whole
+    /// sentence of its own ("Update your system before installing this."), since a
+    /// stand-in word put where the name goes would stay in English inside a
+    /// translated sentence. Empty for a summary that names nothing.
+    pub plain: String,
 }
 
 /// What would put it right, for a client to offer as its main button.
@@ -102,7 +107,7 @@ pub enum Section {
 impl Told {
     /// A line, with nothing under it and nothing to do about it.
     pub fn new(summary: impl Into<String>) -> Told {
-        Told { summary: summary.into(), detail: String::new(), action: Action::None, log: false }
+        Told { summary: summary.into(), detail: String::new(), action: Action::None, log: false, plain: String::new() }
     }
 
     pub fn detail(mut self, detail: impl Into<String>) -> Told {
@@ -112,6 +117,12 @@ impl Told {
 
     pub fn action(mut self, action: Action) -> Told {
         self.action = action;
+        self
+    }
+
+    /// What to say where the name is not known (see `plain`).
+    pub fn plain(mut self, sentence: impl Into<String>) -> Told {
+        self.plain = sentence.into();
         self
     }
 
@@ -132,12 +143,16 @@ impl Told {
         self
     }
 
-    /// The summary where nobody knows what it is about: "it", so that the sentence
-    /// still stands ("Update your system before installing it.").
+    /// The summary where nobody knows what it is about: the sentence written for
+    /// that (`plain`). [One that names something and was given no such sentence
+    /// falls back to "this" in the name's place, which reads right in English only.]
     pub fn plainly(&self) -> String {
+        if !self.plain.is_empty() || !self.summary.contains(NAME) {
+            return if self.plain.is_empty() { self.summary.clone() } else { self.plain.clone() };
+        }
         match self.summary.strip_prefix(NAME) {
-            Some(rest) => format!("It{}", rest.replace(NAME, "it")),
-            None => self.summary.replace(NAME, "it"),
+            Some(rest) => format!("This{}", rest.replace(NAME, "this")),
+            None => self.summary.replace(NAME, "this"),
         }
     }
 }
@@ -156,17 +171,18 @@ mod tests {
     #[test]
     fn a_told_error_is_a_line_the_rest_and_what_to_do() {
         let told = Told::new("Update your system before installing {name}.")
+            .plain("Update your system before installing this.")
             .detail("This system already knows of newer packages than it has installed.")
             .action(Action::UpdateSystem);
         assert!(told.names_it());
         // Whoever shows it knows the name; printed bare, the sentence still stands.
         let error: Error = told.clone().into();
-        assert_eq!(error.to_string(), "Update your system before installing it.");
+        assert_eq!(error.to_string(), "Update your system before installing this.");
         let said = error.told("Steam");
         assert_eq!(said.summary, "Update your system before installing Steam.");
         assert_eq!(said.action, Action::UpdateSystem);
         assert!(!said.names_it() && !said.log);
-        assert_eq!(Told::new("{name} was not installed.").plainly(), "It was not installed.");
+        assert_eq!(Told::new("{name} was not installed.").plainly(), "This was not installed.");
     }
 
     #[test]

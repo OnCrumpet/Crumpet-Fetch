@@ -608,7 +608,7 @@ mod planning_and_installing {
             // A failure passes on what the package manager said.
             std::fs::write(&dirs.elevate, script(1)).unwrap();
             let failed = execute(&arch, &a, &Fake(b""), &dirs, &|_| unreachable!(), &mut |_, _| true).unwrap_err();
-            assert_eq!(failed.to_string(), "It could not be installed.");
+            assert_eq!(failed.to_string(), "This could not be installed.");
             let told = failed.told("Harbor");
             assert_eq!(
                 (told.summary.as_str(), told.detail.as_str()),

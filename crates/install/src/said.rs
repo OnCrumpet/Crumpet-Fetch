@@ -23,10 +23,11 @@ pub fn password_not_given_for_system() -> Error {
 /// image without `pkexec`: every install said the prompt "was closed or refused",
 /// and no prompt had been shown.)
 pub fn no_password_prompt() -> Error {
-    Told::new("This system can't ask for your password yet.")
+    Told::new("Install polkit so this system can ask for your password.")
         .detail(
             "Installing and updating need pkexec (from polkit), which isn't installed. Install the package \"polkit\" (on some systems \"pkexec\"), then try again.",
         )
+        .action(Action::Install(crumpet_fetch::told::Helper::PasswordPrompt))
         .into()
 }
 
@@ -40,6 +41,7 @@ pub fn was_not_found(said: &str) -> bool {
 /// The system has updates waiting that must go in before one more package does.
 pub fn update_first() -> Error {
     Told::new(format!("Update your system before installing {NAME}."))
+        .plain("Update your system before installing this.")
         .detail(
             "This system already knows of newer packages than it has installed. Installing one app ahead of the rest can stop others from working, so Crumpet Market updates everything first.",
         )
@@ -51,6 +53,7 @@ pub fn update_first() -> Error {
 /// "More info"; all of it is in the log.
 pub fn not_installed(tool: &str, last_line: &str) -> Error {
     Told::new(format!("{NAME} could not be installed."))
+        .plain("This could not be installed.")
         .detail(format!("{tool} said: {last_line}"))
         .action(Action::TryAgain)
         .with_log()
@@ -94,6 +97,7 @@ pub fn for_removal(error: Error) -> Error {
                 told.summary = "Not uninstalled: the password wasn't given.".to_string();
             } else if told.summary == format!("{NAME} could not be installed.") {
                 told.summary = format!("{NAME} could not be uninstalled.");
+                told.plain = "This could not be uninstalled.".to_string();
             }
             Error::Told(told)
         }
@@ -118,7 +122,12 @@ mod tests {
         assert!(failed.log && failed.action == Action::TryAgain);
         // The technical words are under "More info", never in the line.
         let prompt = told(no_password_prompt());
+        assert_eq!(prompt.summary, "Install polkit so this system can ask for your password.");
         assert!(!prompt.summary.contains("pkexec") && prompt.detail.contains("pkexec"));
+        // Where the name is not known, a sentence of its own, never a stand-in word
+        // in the name's place.
+        assert_eq!(update_first().to_string(), "Update your system before installing this.");
+        assert_eq!(not_installed("pacman", "why").to_string(), "This could not be installed.");
         assert_eq!(told(password_not_given()).action, Action::TryAgain);
         assert!(was_not_found("sh: 1: pkexec: not found") && !was_not_found("Request dismissed"));
         // Taking an app off the device says so, not "installed".

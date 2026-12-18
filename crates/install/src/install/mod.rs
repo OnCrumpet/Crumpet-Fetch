@@ -211,9 +211,11 @@ fn execute_step(
             return Err(Error::Unsupported("That is not a torrent's link.".to_string()));
         }
         open(Path::new(&asset.url)).map_err(|e| {
+            // (What the system said of it is for the log, in its own words.)
+            journal::note(format!("No torrent app took the link: {e}")); // (not shown)
             crate::said::needs(
                 "Install a torrent app to download this.",
-                &format!("No torrent app on this device took the link ({e})."),
+                "No torrent app on this device took the link.",
                 crumpet_fetch::told::Helper::TorrentApp,
             )
         })?;

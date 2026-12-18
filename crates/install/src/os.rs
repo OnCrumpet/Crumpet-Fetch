@@ -879,11 +879,18 @@ pub fn preflight(host: &dyn Host, report: &Report, pending: &[Pending], attended
         for (path, least, always) in places {
             match room_at(host, path) {
                 Some((free, own)) if (always || own) && free < least => {
-                    return told(
-                        "Free some room before updating.",
-                        format!("{path} has {free} MB free, and {least} MB is wanted to update safely."),
-                        crumpet_fetch::told::Action::FreeRoom,
-                    );
+                    // (Which disk, in words: "/ has 292 MB free" is no sentence, and a
+                    // path in the middle of one cannot be put into another language.)
+                    let rest = match path {
+                        "/boot" => format!(
+                            "The disk the system starts from has {free} MB free, and {least} MB is wanted to update safely."
+                        ),
+                        "/var" => format!(
+                            "The disk that holds the system's own data has {free} MB free, and {least} MB is wanted to update safely."
+                        ),
+                        _ => format!("The system disk has {free} MB free, and {least} MB is wanted to update safely."),
+                    };
+                    return told("Free some room before updating.", rest, crumpet_fetch::told::Action::FreeRoom);
                 }
                 _ => {}
             }
@@ -2249,7 +2256,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         // No way to ask for the password: said, and nothing run. A closed prompt likewise.
         let bare = FakeHost::default();
         let error = update_one(&bare, &waiting("vlc", Manager::Apt), &mut |_| {}).unwrap_err().to_string();
-        assert_eq!(error, "This system can't ask for your password yet.");
+        assert_eq!(error, "Install polkit so this system can ask for your password.");
         let closed = FakeHost { install_code: 126, ..FakeHost::default() }.program("pkexec");
         let error = update_one(&closed, &waiting("vlc", Manager::Apt), &mut |_| {}).unwrap_err().to_string();
         assert_eq!(error, "Nothing was changed: the password wasn't given.");
@@ -2296,7 +2303,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         host.programs.retain(|p| p != "pkexec");
         host.streamed.lock().unwrap().clear();
         let none = update(&host, &report, &mut |_| {}).unwrap_err().told("");
-        assert_eq!(none.summary, "This system can't ask for your password yet.");
+        assert_eq!(none.summary, "Install polkit so this system can ask for your password.");
         assert!(none.detail.contains("pkexec"), "what is missing is said under it");
         assert!(host.streamed.lock().unwrap().is_empty());
     }
@@ -2524,8 +2531,10 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         };
         assert_eq!(said(&disks(9_000_000, (9_000_000, "/")), true), Ok(Vec::new()));
         let full = said(&disks(300_000, (300_000, "/")), true).unwrap_err();
-        assert!(full.contains("/ has 292 MB free, and 1024 MB is wanted"), "{full}");
-        assert!(said(&disks(9_000_000, (90_000, "/boot")), true).unwrap_err().contains("/boot has 87 MB free"));
+        assert!(full.contains("The system disk has 292 MB free, and 1024 MB is wanted"), "{full}");
+        assert!(said(&disks(9_000_000, (90_000, "/boot")), true)
+            .unwrap_err()
+            .contains("The disk the system starts from has 87 MB free"));
         assert_eq!(said(&disks(9_000_000, (500_000, "/boot")), true), Ok(Vec::new()));
         // Firmware alone takes no room on these.
         let firmware =
