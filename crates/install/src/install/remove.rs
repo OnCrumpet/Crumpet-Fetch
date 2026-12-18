@@ -16,6 +16,18 @@ pub struct Removal {
     /// Run first, where the tool would otherwise take other things away with it:
     /// see [`removed_with`].
     pub rehearsal: Option<String>,
+    /// Two more rehearsals, where the tool leaves on the device what it brought
+    /// with the app: see [`brought_along`].
+    pub sweep: Option<Sweep>,
+}
+
+/// What says which packages came with an app and are needed by nothing else now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sweep {
+    /// What the tool would clear away today, with the app still there.
+    pub before: String,
+    /// What it would clear away together with the app.
+    pub with: String,
 }
 
 /// The removal of one package and nothing else. Each tool is asked in the way that
@@ -30,6 +42,13 @@ pub fn removal(id: &AppId, p: &Platform) -> Option<Removal> {
         return None;
     }
     let image = p.linux.as_ref().is_some_and(|l| l.image);
+    // apt's VLC is a package of 100 KB that only asks for the others: removing it
+    // alone left `/usr/bin/vlc` and 107 packages on a Debian, and the page said VLC
+    // was gone. So apt is asked what would go unused with it.
+    let sweep = (id.source == SourceKind::Apt).then(|| Sweep {
+        before: "apt-get -s autoremove".to_string(),
+        with: format!("apt-get -s remove --auto-remove {name}"),
+    });
     let (command, rehearsal) = match id.source {
         SourceKind::Pacman | SourceKind::Aur => (format!("sudo pacman -R --noconfirm {name}"), None),
         // On a system that is one image, only what was added on top can come off.
@@ -40,7 +59,7 @@ pub fn removal(id: &AppId, p: &Platform) -> Option<Removal> {
         SourceKind::Winget => (format!("winget uninstall --id {name} --exact --silent --disable-interactivity"), None),
         _ => return None,
     };
-    Some(Removal { command, rehearsal })
+    Some(Removal { command, rehearsal, sweep })
 }
 
 /// What else a rehearsed removal (`apt-get -s remove`) would take away besides the
@@ -52,6 +71,30 @@ pub fn removed_with(rehearsal: &str, name: &str) -> Vec<String> {
         .filter_map(|rest| rest.split_whitespace().next())
         .map(|package| package.split(':').next().unwrap_or(package).to_string())
         .filter(|package| package != name)
+        .collect()
+}
+
+/// The packages that came with `name` and that nothing else needs once it is gone,
+/// from two rehearsals of apt's clearing away: `with` the app removed, and `before`,
+/// as things stand. Only the difference: what was unused already is not this app's,
+/// and the person did not ask for it to go. (Named as apt names them, `libx:i386`
+/// with its architecture, so that the same package for another one is left alone.)
+pub fn brought_along(before: &str, with: &str, name: &str) -> Vec<String> {
+    let listed = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(|line| line.strip_prefix("Remv "))
+            .filter_map(|rest| rest.split_whitespace().next())
+            .map(str::to_string)
+            .collect()
+    };
+    let already = listed(before);
+    let safe = |package: &String| {
+        !package.starts_with('-') && package.chars().all(|c| c.is_ascii_alphanumeric() || "+-._:".contains(c))
+    };
+    listed(with)
+        .into_iter()
+        .filter(|package| package.split(':').next() != Some(name) && !already.contains(package))
+        .filter(safe)
         .collect()
 }
 
@@ -81,5 +124,25 @@ pub fn remove_with(removal: &Removal, dirs: &Dirs) -> Result<()> {
             }));
         }
     }
-    run_program(&program, &rest, rest.first().copied().unwrap_or("it"), &mut |_, _| true)
+    // What came with it goes in the same run, so the password is asked for once.
+    // (A rehearsal that fails takes nothing more away: the app itself still goes.)
+    let mut also: Vec<String> = Vec::new();
+    if let Some(sweep) = &removal.sweep {
+        let say = |command: &str| -> Option<String> {
+            let mut words = command.split_whitespace();
+            let said = std::process::Command::new(words.next()?)
+                .args(words)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .ok()
+                .filter(|said| said.status.success())?;
+            Some(String::from_utf8_lossy(&said.stdout).into_owned())
+        };
+        if let (Some(before), Some(with)) = (say(&sweep.before), say(&sweep.with)) {
+            also = brought_along(&before, &with, rest.last().copied().unwrap_or_default());
+        }
+    }
+    let mut args = rest.clone();
+    args.extend(also.iter().map(String::as_str));
+    run_program(&program, &args, rest.first().copied().unwrap_or("it"), &mut |_, _| true)
 }

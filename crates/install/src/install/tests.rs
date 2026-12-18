@@ -227,6 +227,29 @@ mod planning_and_installing {
         assert!(removed_with("Remv vlc:amd64 [3.0]\n", "vlc").is_empty());
     }
 
+    /// Found on a Debian: "Uninstall" on apt's VLC removed the package `vlc` alone,
+    /// which only asks for the others. `/usr/bin/vlc` and 107 packages stayed, and
+    /// the page said it was gone.
+    #[test]
+    fn what_came_with_an_apt_app_goes_with_it_and_nothing_else_does() {
+        let apt = removal(&AppId::parse("apt:vlc").unwrap(), &Platform::preset("linux-x64-debian").unwrap()).unwrap();
+        let sweep = apt.sweep.expect("apt is asked what would go unused");
+        assert_eq!(sweep.before, "apt-get -s autoremove");
+        assert_eq!(sweep.with, "apt-get -s remove --auto-remove vlc");
+        // Unused already, before VLC is touched: not VLC's, and not asked for.
+        let before = "Reading package lists...\nRemv linux-image-6.12.1-amd64 [6.12.1-1]\nRemv libold1 [1.0]\n";
+        let with = "Reading package lists...\nThe following packages will be REMOVED:\n  vlc vlc-bin\n\
+                    Remv vlc [3.0.21-10]\nRemv vlc-bin [3.0.21-10]\nRemv vlc-plugin-qt:amd64 [3.0.21-10]\n\
+                    Remv libvlc5:i386 [3.0.21-10]\nRemv libold1 [1.0]\nRemv linux-image-6.12.1-amd64 [6.12.1-1]\n";
+        assert_eq!(brought_along(before, with, "vlc"), ["vlc-bin", "vlc-plugin-qt:amd64", "libvlc5:i386"]);
+        // Nothing apt could say, nothing more taken.
+        assert!(brought_along("", "", "vlc").is_empty());
+        // The other tools remove the one package, as before.
+        let pacman =
+            removal(&AppId::parse("pacman:vlc").unwrap(), &Platform::preset("linux-x64-arch").unwrap()).unwrap();
+        assert_eq!(pacman.sweep, None);
+    }
+
     #[test]
     fn handing_over_to_another_store_opens_its_link_and_downloads_nothing() {
         let dirs = temp_dirs("handoff");
