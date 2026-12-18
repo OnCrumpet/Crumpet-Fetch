@@ -1492,6 +1492,9 @@ impl Catalog {
 
     /// Check one search hit against this machine. `Ok(None)` means "nothing for you here".
     fn check(&self, source: &dyn Source, mut app: AppSummary) -> Result<Option<AppSummary>> {
+        if (app.id.source.is_forge() || app.id.source == SourceKind::Aur) && crate::declined::declined(&app) {
+            return Ok(None);
+        }
         let releases = source.releases(&app.id.key)?;
         let (release, reason) = self.pick_release(&releases);
         match (release, reason) {
@@ -1622,6 +1625,11 @@ impl Catalog {
             Ok(hits) => hits,
             Err(e) => return Answer { kind, hits: Vec::new(), hidden: 0, error: Some(e) },
         };
+        // Where anyone can publish, what says of itself that it gets round a licence
+        // or a check of ownership is not listed (see `declined`), and not counted.
+        let open_to_all = kind.is_forge() || kind == SourceKind::Aur;
+        let hits: Vec<AppSummary> =
+            hits.into_iter().filter(|app| !(open_to_all && crate::declined::declined(app))).collect();
         // Another system's store: everything it has is for that system.
         let here = source.available_on(&self.platform);
         if let Some(label) = source.search_hits_are_final().or((!here).then_some(NOT_HERE)) {

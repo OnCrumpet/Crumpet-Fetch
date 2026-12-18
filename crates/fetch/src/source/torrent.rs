@@ -96,6 +96,10 @@ pub fn archive_as_apps(found: &[(crate::torrent_search::Found, String)], limit: 
         let Some(mut torrent) = crate::torrent_search::torrent_of(one, crate::archive::SITE) else { continue };
         torrent.rights = rights.clone();
         let mut app = summary_of(&torrent);
+        // (What says of itself that it gets round a licence is not listed.)
+        if crate::declined::declined(&app) {
+            continue;
+        }
         app.install_label = Some(Format::Torrent.label().to_string());
         crate::torrent::remember(torrent);
         apps.push(app);
@@ -109,7 +113,7 @@ pub fn rights_note(torrent: &Torrent) -> String {
     match torrent.rights.as_str() {
         "" => String::new(),
         crate::archive::UNSTATED => "Its uploader stated no rights for it: nobody has said it may be shared. It is held by the Internet Archive, not by Crumpet Market.".to_string(),
-        licence => format!("Its uploader tagged it as free to share ({licence}). Nobody has checked that tag. It is held by the Internet Archive, not by Crumpet Market."),
+        tag => format!("Its uploader marked it “{tag}”. Nobody has checked that, and it may not be the uploader's to share. It is held by the Internet Archive, not by Crumpet Market."),
     }
 }
 

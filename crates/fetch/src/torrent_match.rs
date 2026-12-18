@@ -9,6 +9,12 @@
 //! app and one more fact agrees with the app's own listing: a size that could be it,
 //! the year it came out, its maker's name, a platform it is made for. Otherwise it
 //! is a search result of its own.
+//!
+//! [Since 0.10.1 nothing joins a torrent to an app by this reading: a size that
+//! could fit turned out to be no evidence that an app's maker offers it this way,
+//! and only a maker's own torrent is a source of an app (see `merge::same_app`).
+//! The reading is kept for what it still does: naming a result made of torrents,
+//! and saying what system one is for.]
 
 use crate::platform::{Arch, Os};
 
