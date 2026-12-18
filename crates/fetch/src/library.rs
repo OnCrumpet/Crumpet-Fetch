@@ -41,6 +41,10 @@ pub struct InstalledApp {
     /// off are that package's.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub package: String,
+    /// The software source that package set up for itself (`dl.google.com`): looked
+    /// for once it is taken off, to say if any of it is left.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
     /// Seconds since the Unix epoch.
     #[serde(default)]
     pub installed_at: u64,
@@ -194,6 +198,7 @@ impl InstalledApp {
             store_managed: false,
             flatpak: String::new(),
             package: String::new(),
+            source: String::new(),
             installed_at: now,
             skipped_version: String::new(),
             found_at: String::new(),

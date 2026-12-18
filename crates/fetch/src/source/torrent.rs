@@ -191,6 +191,7 @@ fn brought(torrent: &Torrent) -> Vec<Asset> {
             url: format!("{}{}", crate::torrent::DOWNLOADED, path.display()),
             digest: None,
             info: Some(info),
+            adds_source: None,
         });
         if assets.len() >= 12 {
             break;
@@ -276,6 +277,7 @@ impl Source for Torrents {
                 debug: false,
                 android: None,
             }),
+            adds_source: None,
         }];
         assets.extend(brought(&torrent));
         Ok(vec![Release {

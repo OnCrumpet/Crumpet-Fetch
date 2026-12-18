@@ -1060,6 +1060,7 @@ impl Source for SystemRepos {
                     debug: false,
                     android: None,
                 }),
+                adds_source: None,
             }],
         }])
     }

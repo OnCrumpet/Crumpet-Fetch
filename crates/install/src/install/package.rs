@@ -30,6 +30,10 @@ pub struct Installed {
     pub version: String,
     /// It is there only after the next start (rpm-ostree).
     pub after_restart: bool,
+    /// The software source its package set up for itself (`dl.google.com`), which
+    /// its page said it would. Kept so that what is left of it after it is taken off
+    /// can be looked for.
+    pub source: Option<String>,
 }
 
 /// What a package file says it is.
@@ -43,12 +47,14 @@ pub(crate) struct Header {
 }
 
 /// Install `file` with `tool`, asking for the password through `dirs.elevate`.
-/// `host` answers the questions that need no password.
+/// `host` answers the questions that need no password. `announced` is the software
+/// source the page said the package sets up (see `Asset::adds_source`).
 pub fn carry_out(
     host: &dyn Host,
     dirs: &Dirs,
     tool: PackageTool,
     file: &Path,
+    announced: Option<&str>,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Installed> {
     // The package managers take a file only by a path that is plainly one:
@@ -58,6 +64,7 @@ pub fn carry_out(
     let header = read(host, tool, &path)?;
     journal::note(format!("The file is {} {} ({})", header.name, header.version, header.arch)); // (not shown)
     fits_here(host, tool, &header)?;
+    let source = source_allowed(sets_up(host, tool, &path)?, announced)?;
     match tool {
         PackageTool::Apt => rehearse(host, &path)?,
         PackageTool::Zypper => signed(host, &path)?,
@@ -93,12 +100,107 @@ pub fn carry_out(
     run_program(&dirs.elevate, &args, manager, progress)?;
     let id = AppId::new(tool.source(), header.name.clone());
     if tool == PackageTool::RpmOstree {
-        return Ok(Installed { id, version: String::new(), after_restart: true });
+        return Ok(Installed { id, version: String::new(), after_restart: true, source });
     }
     // The manager said it went through; it is believed only once it lists it.
     let version =
         installed_version(host, tool, &header.name).ok_or_else(|| -> Error { not_there(manager, &header.name) })?;
-    Ok(Installed { id, version, after_restart: false })
+    Ok(Installed { id, version, after_restart: false, source })
+}
+
+/// What its scripts and files say of a software source: `Some` where installing it
+/// sets one up, with its host where they name one (`dl.google.com`) and empty where
+/// they do not. Read from the file, without the password. A package that cannot be
+/// looked into is not installed: what it would set up is not known.
+pub(crate) fn sets_up(host: &dyn Host, tool: PackageTool, path: &str) -> Result<Option<String>> {
+    let ask = |program: &str, args: &[&str]| -> Result<String> {
+        let said = host.run(program, args).map_err(|_| missing(program))?;
+        match said.code {
+            0 => Ok(said.stdout),
+            _ => Err(not_installed(format!(
+                "The package file could not be read. {program} said: {}",
+                last_line(&said.stderr, &said.stdout)
+            ))),
+        }
+    };
+    let (scripts, files) = match tool {
+        // Each script by itself: dpkg-deb ends with 2 for one the package does not
+        // have, which most do not. (The file itself was read already.)
+        PackageTool::Apt => {
+            let mut scripts = String::new();
+            for script in ["preinst", "postinst", "config"] {
+                if let Ok(said) = host.run("dpkg-deb", &["-I", path, script]) {
+                    if said.code == 0 {
+                        scripts.push_str(&said.stdout);
+                        scripts.push('\n');
+                    }
+                }
+            }
+            (scripts, ask("dpkg-deb", &["-c", path])?)
+        }
+        PackageTool::Dnf | PackageTool::Zypper | PackageTool::RpmOstree => {
+            (ask("rpm", &["-qp", "--scripts", path])?, ask("rpm", &["-qpl", path])?)
+        }
+        // A package for Arch is a project's own build; none of the ones looked at
+        // sets up a repository for pacman. [Not looked for.]
+        PackageTool::Pacman => return Ok(None),
+    };
+    Ok(source_named(&scripts, &files))
+}
+
+/// The software source a package's scripts or files set up, if any (see `sets_up`).
+pub(crate) fn source_named(scripts: &str, files: &str) -> Option<String> {
+    // Where the package managers keep their sources and the keys they trust, as a
+    // script names them (Chrome's asks apt for `Dir::Etc::sourceparts`).
+    const IN_SCRIPTS: [&str; 10] = [
+        "sources.list",
+        "sourceparts",
+        "trusted.gpg",
+        "/etc/apt/keyrings",
+        "apt-key add",
+        "add-apt-repository",
+        "yum.repos.d",
+        "zypp/repos.d",
+        "config-manager",
+        "rpm --import",
+    ]; // (not shown)
+       // And as a package ships one among its files.
+    const AMONG_FILES: [&str; 4] =
+        ["etc/apt/sources.list", "etc/apt/trusted.gpg", "etc/yum.repos.d/", "etc/zypp/repos.d/"]; // (not shown)
+    let touched = IN_SCRIPTS.iter().any(|mark| scripts.contains(mark))
+        || files.lines().any(|line| AMONG_FILES.iter().any(|mark| line.contains(mark)));
+    if !touched {
+        return None;
+    }
+    // The address a source line gives: `deb [arch=amd64] https://dl.google.com/…`,
+    // `URIs: https://…`, `baseurl=https://…`.
+    let host = scripts
+        .lines()
+        .filter(|line| ["deb ", "URIs:", "baseurl"].iter().any(|mark| line.contains(mark))) // (not shown)
+        .find_map(|line| {
+            let rest = &line[line.find("://")? + 3..];
+            let host: String =
+                rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-').collect();
+            (host.contains('.') && !host.starts_with('.')).then(|| host.to_ascii_lowercase())
+        });
+    Some(host.unwrap_or_default())
+}
+
+/// A package may set up the software source its page named, and no other.
+fn source_allowed(found: Option<String>, announced: Option<&str>) -> Result<Option<String>> {
+    let Some(found) = found else { return Ok(None) };
+    let same = |said: &str| found.is_empty() || found == said || found.ends_with(&format!(".{said}"));
+    if let Some(said) = announced.filter(|said| same(said)) {
+        return Ok(Some(said.to_string()));
+    }
+    let detail = match found.is_empty() {
+        true => "Its package sets up a place this system installs and updates software from. Crumpet Market installs such a package only when its page says so first.".to_string(),
+        false => format!("Its package sets up {found} as a place this system installs and updates software from. Crumpet Market installs such a package only when its page says so first."),
+    };
+    Err(Told::new(format!("{NAME} wasn't installed: it would add a software source."))
+        .plain("This wasn't installed: it would add a software source.")
+        .detail(detail)
+        .into())
 }
 
 /// Which package the file holds, read without the password.

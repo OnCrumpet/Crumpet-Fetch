@@ -197,6 +197,7 @@ impl Source for GitLab {
                             .unwrap_or_else(|| l.url.clone()),
                         digest: None,
                         info: None,
+                        adds_source: None,
                     })
                     .collect(),
             })

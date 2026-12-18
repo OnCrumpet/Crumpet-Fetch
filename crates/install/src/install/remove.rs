@@ -167,3 +167,35 @@ pub fn remove_with(removal: &Removal, dirs: &Dirs) -> Result<()> {
     run_program(&program, &args, rest.first().copied().unwrap_or("it"), &mut |_, _| true)
         .map_err(crate::said::for_removal)
 }
+
+/// Where the package managers keep the software sources the system installs from:
+/// apt's (both forms), dnf's and zypper's.
+pub const SOURCE_PLACES: [&str; 4] =
+    ["/etc/apt/sources.list", "/etc/apt/sources.list.d", "/etc/yum.repos.d", "/etc/zypp/repos.d"]; // (not shown)
+
+/// The files among `places` (each a file or a folder of them) that still name
+/// `host` as a software source, on a line that is not put out of use with `#`.
+/// Asked once a package that set one up for itself is taken off: what is left of it
+/// is said, never quietly left.
+pub fn sources_naming(host: &str, places: &[PathBuf]) -> Vec<PathBuf> {
+    let host = host.to_ascii_lowercase();
+    let names = |text: &str| {
+        text.lines().filter(|line| !line.trim_start().starts_with('#')).any(|line| {
+            let line = line.to_ascii_lowercase();
+            line.match_indices(&format!("://{host}")).any(|(at, found)| {
+                // The host itself, not one whose name only begins the same.
+                !line[at + found.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+            })
+        })
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    for place in places {
+        if place.is_file() {
+            files.push(place.clone());
+        } else {
+            files.extend(std::fs::read_dir(place).into_iter().flatten().flatten().map(|entry| entry.path()));
+        }
+    }
+    files.sort();
+    files.into_iter().filter(|file| std::fs::read_to_string(file).is_ok_and(|text| names(&text))).collect()
+}

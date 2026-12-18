@@ -470,6 +470,7 @@ impl Source for Winget {
                         debug: false,
                         android: None,
                     }),
+                    adds_source: None,
                 },
                 // Only in Windows' own app package format, or in none Proton runs:
                 // shown as what it is, which this device cannot install.
@@ -490,6 +491,7 @@ impl Source for Winget {
                         debug: false,
                         android: None,
                     }),
+                    adds_source: None,
                 },
             };
             return Ok(vec![Release {
@@ -523,6 +525,7 @@ impl Source for Winget {
                     debug: false,
                     android: None,
                 }),
+                adds_source: None,
             }],
         }])
     }

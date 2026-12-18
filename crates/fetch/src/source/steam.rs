@@ -2127,6 +2127,7 @@ impl Source for Steam {
                 debug: false,
                 android: None,
             }),
+            adds_source: None,
         };
         // With Steam here, ask it to install; its store page is the second choice.
         // Without it, the page on the web says how to get Steam.
@@ -2888,8 +2889,14 @@ mod tests {
                 debug: false,
                 android: None,
             };
-            let asset =
-                Asset { name: url.to_string(), size: 0, url: url.to_string(), digest: None, info: Some(info.clone()) };
+            let asset = Asset {
+                name: url.to_string(),
+                size: 0,
+                url: url.to_string(),
+                digest: None,
+                info: Some(info.clone()),
+                adds_source: None,
+            };
             let platform = crate::platform::Platform::preset("linux-x64-arch").unwrap();
             let plan = crate::plan::plan(&asset, &info, &platform);
             let verdict = crate::compat::evaluate(&info, &platform);

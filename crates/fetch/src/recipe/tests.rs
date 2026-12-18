@@ -239,3 +239,20 @@ fn a_page_that_lists_every_release_gives_the_newest() {
     let odd = TIDE.replacen(r#""find": "Version ([0-9.]+) is out""#, r#""find": "(x)", "pick": "best""#, 1);
     assert!(serde_json::from_str::<Recipe>(&odd).unwrap().problem().unwrap().contains("pick"));
 }
+
+#[test]
+fn a_software_source_a_recipe_names_is_one_of_its_own_hosts() {
+    let mut recipe = tide();
+    // Carried through to the file it is for, and passed by where it is not given.
+    recipe.files[2].adds_source = Some("tide.example".into());
+    assert_eq!(recipe.problem(), None);
+    let found = recipe.run(&tide_web()).unwrap();
+    let deb = found.files.iter().find(|file| file.name.ends_with(".deb")).unwrap();
+    assert_eq!(deb.adds_source.as_deref(), Some("tide.example"));
+    assert!(found.files.iter().filter(|file| !file.name.ends_with(".deb")).all(|file| file.adds_source.is_none()));
+    // Anywhere else, or not plainly a host, it is refused.
+    for wrong in ["elsewhere.example", "tide.example/apt", "https://tide.example", "TIDE.example"] {
+        recipe.files[2].adds_source = Some(wrong.into());
+        assert!(recipe.problem().is_some_and(|problem| problem.contains("software source")), "{wrong}");
+    }
+}

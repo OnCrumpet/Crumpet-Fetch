@@ -287,6 +287,7 @@ impl Source for Websites {
                     debug: false,
                     android: None,
                 }),
+                adds_source: None,
             }],
         }])
     }

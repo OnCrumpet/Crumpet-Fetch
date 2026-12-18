@@ -372,6 +372,29 @@ mod tests {
         assert!(!is_essential(&AppId::parse("flathub:firefox-esr").unwrap(), &debian));
     }
 
+    /// Chrome on a Debian with no Flatpak was offered only as its Windows build.
+    /// Google's own package, by its recipe, comes first there now; each other system
+    /// keeps what it had, and Flathub's still leads where there is Flatpak.
+    #[test]
+    fn a_makers_own_package_is_offered_before_a_windows_build() {
+        let chrome = |sources: &[SourceKind], platform: &str| {
+            let app = all().iter().find(|app| app.name == "Google Chrome").unwrap();
+            app.here_with(sources, &device(platform), &|_| false).map(|app| app.id.to_string())
+        };
+        let debian = [SourceKind::Apt, SourceKind::Recipe, SourceKind::Winget, SourceKind::Web];
+        assert_eq!(chrome(&debian, "linux-x64-debian").as_deref(), Some("recipe:google-chrome"));
+        let with_flathub = [SourceKind::Flathub, SourceKind::Apt, SourceKind::Recipe, SourceKind::Winget];
+        assert_eq!(chrome(&with_flathub, "linux-x64-debian").as_deref(), Some("flathub:com.google.Chrome"));
+        assert_eq!(
+            chrome(&[SourceKind::Recipe, SourceKind::Winget], "windows-x64").as_deref(),
+            Some("winget:Google.Chrome")
+        );
+        assert_eq!(
+            chrome(&[SourceKind::Recipe, SourceKind::Homebrew], "macos-arm64").as_deref(),
+            Some("brew:google-chrome")
+        );
+    }
+
     #[test]
     fn a_services_own_app_is_shown_before_its_website_on_a_computer() {
         let desktop = device("linux-x64-debian");

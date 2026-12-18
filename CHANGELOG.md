@@ -20,6 +20,19 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   has no command. pacman's file no longer goes through `OpenFile`. On openSUSE, a
   file whose signature rpm cannot check with a key this system has (or that is not
   signed) is refused before the password: zypper is never told to skip its check.
+- A package file that sets up its maker's own software source says so: a recipe's
+  file may name it (`adds_source`, one of the recipe's hosts; `docs/RECIPES.md`), it
+  travels as `Asset::adds_source` (`Asset` derives `Default`), the plan has a step
+  for it, and the Safety card says it updates with the system from there. Before
+  the password, `install::package` reads the package's scripts and files
+  (`dpkg-deb -I`, `-c`; `rpm -qp --scripts`, `-qpl`) and refuses one that sets up a
+  source its page did not name. What it set up is kept (`Outcome::source`,
+  `InstalledApp::source`), and `install::sources_naming` finds what is left of it
+  after it is taken off. A recipe's file with a checksum is said to be checked on
+  the Safety card, as a release's is.
+- Google Chrome's recipe reads its version and each file's SHA-256 from Google's own
+  package index, has an arm64 package, and names `dl.google.com`. The home page's
+  list offers it on Linux where no Flathub is set up, before the Windows build.
 - `install::Outcome` has `package` (`apt:google-chrome-stable`: the system package
   a file became) and derives `Default`. `library::InstalledApp` keeps it as
   `package`, and `install::finish` copies it there.

@@ -294,7 +294,14 @@ impl Source for OwnSources {
                             .map(|hex| hex.trim().to_lowercase())
                             .filter(|hex| hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()))
                             .map(|hex| format!("sha256:{hex}"));
-                        (!name.is_empty()).then_some(Asset { name, size: file.size, url, digest, info: None })
+                        (!name.is_empty()).then_some(Asset {
+                            name,
+                            size: file.size,
+                            url,
+                            digest,
+                            info: None,
+                            adds_source: None,
+                        })
                     })
                     .collect(),
             })

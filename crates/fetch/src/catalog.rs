@@ -2035,6 +2035,7 @@ mod tests {
             url: String::new(),
             digest: None,
             info: None,
+            adds_source: None,
         };
         let release = Release {
             version: "1.0".to_string(),
@@ -2208,7 +2209,14 @@ mod tests {
             notes: String::new(),
             assets: names
                 .iter()
-                .map(|n| Asset { name: n.to_string(), size: 1, url: String::new(), digest: None, info: None })
+                .map(|n| Asset {
+                    name: n.to_string(),
+                    size: 1,
+                    url: String::new(),
+                    digest: None,
+                    info: None,
+                    adds_source: None,
+                })
                 .collect(),
         };
         let offered = |preset: &str| -> Vec<String> {
@@ -2315,6 +2323,7 @@ mod tests {
                 url: String::new(),
                 digest: None,
                 info: None,
+                adds_source: None,
             }],
         };
         let releases = [release("v2.0.0-beta.1", true), release("v1.9.0", false)];
@@ -2342,6 +2351,7 @@ mod tests {
                 url: String::new(),
                 digest: None,
                 info: None,
+                adds_source: None,
             }],
         };
         // A fix for the old line, published after the new one, comes first in the list.

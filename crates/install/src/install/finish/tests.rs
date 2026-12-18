@@ -12,6 +12,7 @@ fn placed(file: &str) -> Outcome {
         store_managed: true,
         flatpak_app: None,
         package: None,
+        source: None,
     }
 }
 

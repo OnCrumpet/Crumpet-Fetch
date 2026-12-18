@@ -173,6 +173,13 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
             let tool = package_tool(info.format, p).unwrap_or(PackageTool::Apt);
             let manager = tool.name();
             steps.push(format!("Your system asks for your password, and {manager} installs it with what it needs"));
+            // Said before anything is fetched: from then on the system trusts that
+            // place for its updates.
+            if let Some(source) = &asset.adds_source {
+                steps.push(format!(
+                    "It sets up {source} as a software source, so it updates with the rest of the system"
+                ));
+            }
             if tool == PackageTool::RpmOstree {
                 steps.push("It is there once the computer has restarted".to_string());
             }
