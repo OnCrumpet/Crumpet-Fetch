@@ -553,7 +553,8 @@ pub fn why_it_closed(said: &str) -> String {
     if lower.contains("sandbox") {
         return "It closed straight away: its built-in browser could not start its sandbox on this system. This is a known limit of some Linux setups for apps built this way; its developer's page usually says how to allow it.".to_string();
     }
-    if lower.contains("error while loading shared libraries") {
+    let lacks_library = "error while loading shared libraries"; // (not shown)
+    if lower.contains(lacks_library) {
         let library = said
             .lines()
             .find(|l| l.contains("shared libraries")) // (not shown)

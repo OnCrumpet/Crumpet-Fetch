@@ -225,7 +225,7 @@ fn text_or_number<'de, D: serde::Deserializer<'de>>(said: D) -> std::result::Res
     match serde_json::Value::deserialize(said)? {
         serde_json::Value::String(text) => Ok(text),
         serde_json::Value::Number(number) => Ok(number.to_string()),
-        _ => Err(serde::de::Error::custom("neither a text nor a number")),
+        _ => Err(serde::de::Error::custom("neither a text nor a number")), // (not shown)
     }
 }
 
