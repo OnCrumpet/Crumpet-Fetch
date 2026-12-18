@@ -49,6 +49,10 @@ pub enum SourceKind {
     Recipe,
     /// Torrents the person brought: a pasted magnet link, an opened `.torrent` file.
     Torrent,
+    /// F-Droid-format repositories other than F-Droid's own: IzzyOnDroid, the
+    /// Guardian Project's, a maker's own, one the person added (see `crate::fdroid`).
+    /// Each is shown under its own name, never as "F-Droid".
+    Repo,
 }
 
 impl SourceKind {
@@ -80,6 +84,7 @@ impl SourceKind {
             SourceKind::Own => "Your own sources",
             SourceKind::Recipe => "Makers' websites",
             SourceKind::Torrent => "Torrents",
+            SourceKind::Repo => "App repositories",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -109,6 +114,7 @@ impl SourceKind {
             SourceKind::Own => "Lists of apps you added yourself",
             SourceKind::Recipe => "Apps fetched from the websites of those who make them",
             SourceKind::Torrent => "Files you brought as torrents",
+            SourceKind::Repo => "Android apps from IzzyOnDroid and makers' own repositories",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -135,6 +141,7 @@ impl SourceKind {
             SourceKind::Own => "own",
             SourceKind::Recipe => "recipe",
             SourceKind::Torrent => "torrent",
+            SourceKind::Repo => "repo",
         }
     }
 }
@@ -176,6 +183,7 @@ impl AppId {
             "own" => SourceKind::Own,
             "recipe" => SourceKind::Recipe,
             "torrent" => SourceKind::Torrent,
+            "repo" => SourceKind::Repo,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -325,7 +333,8 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         // added themselves has no page. An app from its maker's website has that
         // website, which its entry carries as its homepage.
         // A torrent has no page anywhere: it is only its own description.
-        SourceKind::Gog | SourceKind::Own | SourceKind::Recipe | SourceKind::Torrent => return None,
+        // A repository's apps have no pages of their own that go by the key.
+        SourceKind::Gog | SourceKind::Own | SourceKind::Recipe | SourceKind::Torrent | SourceKind::Repo => return None,
     })
 }
 
@@ -403,6 +412,9 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         SourceKind::FDroid | SourceKind::GooglePlay => {
             key.len() <= 255 && key.split('.').count() >= 2 && key.split('.').all(|part| ok(part, &[]))
         }
+        // The repository's short name, then the app's package name in it.
+        SourceKind::Repo => matches!(key.split_once('/'), Some((repo, package))
+            if ok(repo, &[]) && repo.len() <= 40 && valid_key(SourceKind::FDroid, package)),
         // A reverse-DNS application id: at least three dotted parts.
         SourceKind::Flathub => {
             key.len() <= 255 && key.split('.').count() >= 3 && key.split('.').all(|part| ok(part, &[]))
@@ -447,7 +459,7 @@ impl AppSummary {
             return None;
         }
         Some(match self.id.source {
-            SourceKind::GooglePlay | SourceKind::FDroid => "For phones",
+            SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo => "For phones",
             _ => "For desktop",
         })
     }
@@ -484,7 +496,7 @@ impl AppSummary {
             Fit::TvReady
         } else if controls.gamepad || controls.partly || self.id.source == SourceKind::Web {
             Fit::TvWorkable
-        } else if matches!(self.id.source, SourceKind::GooglePlay | SourceKind::FDroid) {
+        } else if matches!(self.id.source, SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo) {
             Fit::Phone
         } else {
             Fit::Desk
@@ -504,7 +516,10 @@ impl AppSummary {
             // What its makers made for a phone is a phone's app wherever it is from.
             FormFactor::Mobile if crate::merge::driven(self).touch => Some(Fit::Phone),
             FormFactor::Mobile
-                if !matches!(self.id.source, SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Web) =>
+                if !matches!(
+                    self.id.source,
+                    SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo | SourceKind::Web
+                ) =>
             {
                 Some(Fit::Desk)
             }

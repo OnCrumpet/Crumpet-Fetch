@@ -50,6 +50,7 @@ pub fn icon_key(id: &AppId) -> Option<String> {
         | SourceKind::Gog
         | SourceKind::GooglePlay
         | SourceKind::Own
+        | SourceKind::Repo
         | SourceKind::Recipe => None,
     }
 }

@@ -1,0 +1,18 @@
+{"repo": {"timestamp": 2000, "description": {"en-US": "Apps for the tests, a day later."}},
+ "packages": {
+  "org.example.old": null,
+  "org.example.radio": {
+   "metadata": {"lastUpdated": 1900, "summary": {"de": null, "en-US": "Listen to more stations"}},
+   "versions": {
+    "4444444444444444444444444444444444444444444444444444444444444444": null,
+    "9999999999999999999999999999999999999999999999999999999999999999": {
+     "added": 1900, "file": {"name": "/org.example.radio_40.apk", "sha256": "9999999999999999999999999999999999999999999999999999999999999999", "size": 4000},
+     "manifest": {"versionName": "4.0", "versionCode": 40, "usesSdk": {"minSdkVersion": 24, "targetSdkVersion": 35},
+      "signer": {"sha256": ["dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"]}}}}},
+  "org.example.fresh": {
+   "metadata": {"name": {"en-US": "Fresh"}, "summary": {"en-US": "Brand new"}, "added": 1950, "lastUpdated": 1950},
+   "versions": {
+    "abababababababababababababababababababababababababababababababab": {
+     "added": 1950, "file": {"name": "/org.example.fresh_1.apk", "sha256": "abababababababababababababababababababababababababababababababab", "size": 500},
+     "manifest": {"versionName": "1", "versionCode": 1, "usesSdk": {"minSdkVersion": 21, "targetSdkVersion": 35}}}}}
+ }}

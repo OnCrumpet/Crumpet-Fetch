@@ -219,6 +219,7 @@ fn liked(app: &AppSummary) -> f32 {
         | SourceKind::Snap
         | SourceKind::FDroid
         | SourceKind::Own
+        | SourceKind::Repo
         | SourceKind::Recipe => return UNKNOWN_POPULARITY,
     };
     match app.popularity {

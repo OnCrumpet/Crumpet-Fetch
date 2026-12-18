@@ -1,0 +1,62 @@
+{"repo": {"name": {"en-US": "Example Repo", "de": "Beispiel-Repo"}, "description": {"en-US": "Apps for the tests."},
+  "address": "https://repo.example/fdroid/repo", "timestamp": 1000,
+  "mirrors": [{"url": "https://repo.example/fdroid/repo", "isPrimary": true}],
+  "antiFeatures": {"Tracking": {"name": {"en-US": "Tracking"}}, "Clumsy": {"name": {"en-US": "Hard to use with one hand", "de": "Einhändig schwer zu bedienen"}}},
+  "categories": {"Writing": {"name": {"en-US": "Writing"}}, "Multimedia": {"name": {"en-US": "Multimedia"}}}},
+ "packages": {
+  "org.example.notes": {
+   "metadata": {"name": {"en-US": "Example Notes"}, "summary": {"en-US": "Write things down"},
+    "description": {"en-US": "<p>Keeps notes.</p><p>Nothing else.</p>"},
+    "icon": {"en-US": {"name": "/org.example.notes/en-US/icon.png", "sha256": "aa", "size": 10}},
+    "categories": ["Writing"], "added": 100, "lastUpdated": 900, "license": "GPL-3.0-only",
+    "authorName": "Example Makers", "webSite": "https://notes.example/", "sourceCode": "https://code.example/notes",
+    "issueTracker": "https://code.example/notes/issues", "donate": ["https://notes.example/donate"],
+    "bitcoin": "not-kept", "authorEmail": "not-kept@example.org",
+    "screenshots": {"phone": {"en-US": [{"name": "/org.example.notes/en-US/phoneScreenshots/1.png", "sha256": "bb", "size": 5}]},
+                    "sevenInch": {"en-US": [{"name": "/org.example.notes/en-US/sevenInchScreenshots/1.png"}]}}},
+   "versions": {
+    "1111111111111111111111111111111111111111111111111111111111111111": {
+     "added": 100, "file": {"name": "/org.example.notes_1.apk", "sha256": "1111111111111111111111111111111111111111111111111111111111111111", "size": 1000},
+     "manifest": {"versionName": "1.0", "versionCode": 1, "usesSdk": {"minSdkVersion": 21, "targetSdkVersion": 34},
+      "signer": {"sha256": ["cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"]},
+      "usesPermission": [{"name": "android.permission.INTERNET"}]}},
+    "2222222222222222222222222222222222222222222222222222222222222222": {
+     "added": 1796000000000, "file": {"name": "/org.example.notes_2.apk", "sha256": "2222222222222222222222222222222222222222222222222222222222222222", "size": 2000},
+     "manifest": {"versionName": "2.0", "versionCode": 2, "usesSdk": {"minSdkVersion": 26, "targetSdkVersion": 35},
+      "nativecode": ["arm64-v8a"], "features": [{"name": "android.hardware.camera"}],
+      "signer": {"sha256": ["cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"]}},
+     "whatsNew": {"en-US": "Takes pictures of notes.", "de": "Fotografiert Notizen.", "fr": "Photographie les notes."}}}},
+  "org.example.radio": {
+   "metadata": {"name": {"en-US": "Example Radio", "de": "Beispielradio", "fr": "Radio Exemple", "pt-BR": "Rádio Exemplo"},
+    "summary": {"en-US": "Listen to stations", "de": "Sender hören", "fr": "Écoutez des stations"},
+    "categories": ["Multimedia"], "added": 200, "lastUpdated": 800, "preferredSigner": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},
+   "versions": {
+    "3333333333333333333333333333333333333333333333333333333333333333": {
+     "added": 800, "file": {"name": "/org.example.radio_30.apk", "sha256": "3333333333333333333333333333333333333333333333333333333333333333", "size": 3000},
+     "manifest": {"versionName": "3.0", "versionCode": 30, "usesSdk": {"minSdkVersion": 23, "targetSdkVersion": 34},
+      "signer": {"sha256": ["dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"]}},
+     "antiFeatures": {"Tracking": {"en-US": "Counts how long you listen."}, "Clumsy": {}}},
+    "4444444444444444444444444444444444444444444444444444444444444444": {
+     "added": 850, "file": {"name": "/org.example.radio_31.apk", "sha256": "4444444444444444444444444444444444444444444444444444444444444444", "size": 3100},
+     "manifest": {"versionName": "3.1-beta", "versionCode": 31, "usesSdk": {"minSdkVersion": 23, "targetSdkVersion": 34},
+      "signer": {"sha256": ["dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"]}},
+     "releaseChannels": ["Beta"]},
+    "5555555555555555555555555555555555555555555555555555555555555555": {
+     "added": 860, "file": {"name": "/org.example.radio_32.apk", "sha256": "5555555555555555555555555555555555555555555555555555555555555555", "size": 3200},
+     "manifest": {"versionName": "3.2-other-key", "versionCode": 32, "usesSdk": {"minSdkVersion": 23, "targetSdkVersion": 34},
+      "signer": {"sha256": ["eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"]}}},
+    "6666666666666666666666666666666666666666666666666666666666666666": {
+     "added": 870, "file": {"name": "/../outside.apk", "sha256": "6666666666666666666666666666666666666666666666666666666666666666", "size": 1},
+     "manifest": {"versionName": "9.9", "versionCode": 99}},
+    "7777777777777777777777777777777777777777777777777777777777777777": {
+     "added": 880, "file": {"name": "/org.example.radio_98.apk", "sha256": "not-a-checksum", "size": 1},
+     "manifest": {"versionName": "9.8", "versionCode": 98}}}},
+  "org.example.old": {
+   "metadata": {"name": {"fr": "Vieux"}, "summary": {"fr": "Une vieille application"}, "added": 50, "lastUpdated": 60, "categories": "not-a-list"},
+   "versions": {
+    "8888888888888888888888888888888888888888888888888888888888888888": {
+     "added": 60, "file": {"name": "/org.example.old_7.apk", "sha256": "8888888888888888888888888888888888888888888888888888888888888888", "size": 700},
+     "manifest": {"versionName": "0.7", "versionCode": 7, "usesSdk": {"minSdkVersion": 4, "targetSdkVersion": 19}, "maxSdkVersion": 28},
+     "antiFeatures": {"KnownVuln": {}}}}},
+  "not a package name": {"metadata": {"name": {"en-US": "Bad"}}, "versions": {}}
+ }}

@@ -845,6 +845,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 name = "crumpet-fetch"
 version = "0.10.0"
 dependencies = [
+ "aws-lc-rs",
  "flate2",
  "libc",
  "lz4_flex",

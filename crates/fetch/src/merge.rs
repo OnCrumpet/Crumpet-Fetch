@@ -732,6 +732,11 @@ pub fn source_label(app: &AppSummary) -> String {
             Some(origin) => origin.to_string(),
             None => SourceKind::Recipe.label().to_string(),
         },
+        // A repository says which: "IzzyOnDroid", "Guardian Project".
+        SourceKind::Repo => match app.origin.as_deref().map(str::trim).filter(|origin| !origin.is_empty()) {
+            Some(origin) => origin.to_string(),
+            None => SourceKind::Repo.label().to_string(),
+        },
         other => other.label().to_string(),
     }
 }
