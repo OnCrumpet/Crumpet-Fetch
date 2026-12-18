@@ -58,8 +58,10 @@ pub fn carry_out(
     let header = read(host, tool, &path)?;
     journal::note(format!("The file is {} {} ({})", header.name, header.version, header.arch)); // (not shown)
     fits_here(host, tool, &header)?;
-    if tool == PackageTool::Apt {
-        rehearse(host, &path)?;
+    match tool {
+        PackageTool::Apt => rehearse(host, &path)?,
+        PackageTool::Zypper => signed(host, &path)?,
+        _ => {}
     }
     let manager = tool.name();
     let args: Vec<&str> = match tool {
@@ -80,8 +82,7 @@ pub fn carry_out(
         // `--allowerasing`, and refuses an older version than the one installed.
         PackageTool::Dnf => vec!["dnf", "install", "-y", &path],
         // With nobody to answer, zypper takes the answer it offers first to a
-        // conflict, which is to cancel. [Not tried: whether it takes a package signed
-        // with a key it has not been given, as Chrome's would be.]
+        // conflict, which is to cancel. Its signature check stays on: see `signed`.
         PackageTool::Zypper => vec!["zypper", "--non-interactive", "install", &path],
         // [Not tried on a real image system.]
         PackageTool::RpmOstree => vec!["rpm-ostree", "install", "--idempotent", &path],
@@ -214,6 +215,32 @@ fn rehearse(host: &dyn Host, path: &str) -> Result<()> {
     Err(Told::new(format!("{NAME} wasn't installed: it would remove other software."))
         .plain("This wasn't installed: it would remove other software.")
         .detail(format!("Installing it would take these off the system: {list}"))
+        .into())
+}
+
+/// zypper installs a package file only once its signature checks out, and asks
+/// what to do when it cannot be checked; with nobody to answer, it gives up. The
+/// way round is to tell it not to check (`--no-gpg-checks`, `--allow-unsigned-rpm`),
+/// which Crumpet Market never does. So rpm is asked first, without the password,
+/// and a file signed with a key this system has not been given, or not signed at
+/// all, is refused in words that say why. rpm says "digests signatures OK" only
+/// when there is a signature and the key that made it is known here. [Not tried on
+/// openSUSE: read in rpm's own documentation of `--checksig`.]
+fn signed(host: &dyn Host, path: &str) -> Result<()> {
+    let said = host.run("rpm", &["--checksig", path]).map_err(|_| missing("rpm"))?;
+    let answer = said.stdout.trim().rsplit(": ").next().unwrap_or_default();
+    if said.code == 0 && answer.contains("signatures OK") {
+        return Ok(());
+    }
+    let why = match answer.contains("signatures") || answer.contains("SIGNATURES") {
+        true => "It is signed with a key this system hasn't been given, so zypper can't check it.",
+        false => "It isn't signed, so zypper can't check it.",
+    };
+    Err(Told::new(format!("{NAME} wasn't installed: its signature can't be checked here."))
+        .plain("This wasn't installed: its signature can't be checked here.")
+        .detail(format!(
+            "{why} Crumpet Market doesn't install it with the check switched off. Its maker's site says how to add their signing key."
+        ))
         .into())
 }
 

@@ -17,7 +17,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   `cache/packages` (only the person can open it) and deleted afterwards, never left
   in Downloads. Where no manager can take it (a `.deb` on a system that is one
   image), it is still handed to the system's installer (`OpenFile`), and the plan
-  has no command. pacman's file no longer goes through `OpenFile`.
+  has no command. pacman's file no longer goes through `OpenFile`. On openSUSE, a
+  file whose signature rpm cannot check with a key this system has (or that is not
+  signed) is refused before the password: zypper is never told to skip its check.
 - `install::Outcome` has `package` (`apt:google-chrome-stable`: the system package
   a file became) and derives `Default`. `library::InstalledApp` keeps it as
   `package`, and `install::finish` copies it there.
