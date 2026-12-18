@@ -7,6 +7,11 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- Removing an apt package takes with it what came with it and nothing else needs
+  now: `Removal::sweep` names two rehearsals (`apt-get -s autoremove`, and the same
+  with the package removed) and `brought_along` gives their difference, which
+  `remove_with` removes in the same run. What was unused before stays. (apt's `vlc`
+  only asks for the packages that are VLC: removed alone, it left the program.)
 - On Linux, a Windows build from winget no longer comes before the same program
   made for Linux. The list of what everyone expects has the names each program goes
   by in distributions' own repositories (`pkg` in `data/essentials.json`); where its
