@@ -7,12 +7,14 @@
 //! are found marked "public domain". [Seen in a real search: a commercial
 //! operating system and a commercial game, each marked with a licence.]
 //!
-//! So the store never says of anything there that it is free to share: it says
-//! "Uploader-tagged free to share", and on the page which licence the uploader
-//! named and that nobody has checked the tag. What is tagged this way is searched
-//! unless the person switches that off. What names no licence is searched too,
-//! each marked "Uploader stated no rights", unless the person switches that part
-//! off (both are the maintainer's choices, 2026-11-29). Every
+//! So the store never passes an uploader's mark on as a licence, and never says
+//! of anything there that it is free to share: each result is marked as somebody's
+//! upload that nobody checked, and its page says what its uploader marked it with
+//! and that this is only the uploader's word. Nothing there is searched unless the
+//! person switches that on (the client decides; see Crumpet Market's settings):
+//! with the search on for everyone, copies of paid programs, each marked with a
+//! licence by whoever uploaded it, stood among ordinary results. What names no
+//! licence is searched only where the person switches that on as well. Every
 //! result's page leads to the Archive's own page for having something removed. The
 //! store hosts none of it: the files are the Archive's.
 //!

@@ -7,6 +7,20 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- Only a maker's own torrent (`official`) is one app with another source's entry
+  (`merge::same_app`). A torrent whose name names the app, with a size, a year, a
+  maker or a system that agrees, or with a number its indexer gave, no longer is:
+  it is a result of its own.
+- What says of itself that it gets round a licence or a check that something was
+  bought is not listed: `declined::declined` reads an entry's name, id and summary
+  for a short list of words. Search hits from GitHub, GitLab, Codeberg and the AUR
+  go through it (and are not counted as hidden), and so does what
+  `source::torrent::archive_as_apps` makes of the Internet Archive's answer.
+- `source::torrent::rights_note` no longer calls what an Internet Archive uploader
+  marked an item with "free to share": it says what the mark is, that nobody
+  checked it, and that it may not be the uploader's to share. The client decides
+  whether the Archive is asked at all; Crumpet Market now asks only when the
+  person switched that on.
 - Removing an apt package takes with it what came with it and nothing else needs
   now: `Removal::sweep` names two rehearsals (`apt-get -s autoremove`, and the same
   with the package removed) and `brought_along` gives their difference, which

@@ -32,6 +32,7 @@ pub mod browser_profiles;
 pub mod catalog;
 pub mod categories;
 pub mod compat;
+pub mod declined;
 pub mod demo;
 pub mod dirs;
 pub mod error;
