@@ -496,16 +496,24 @@ fn repos(catalog: &mut Catalog, chosen: &Repositories, settings: &Path, args: &[
                     Ok(Refreshed::Unchanged) => println!("{name}: unchanged"),
                     Ok(Refreshed::CaughtUp) => println!("{name}: caught up from its list of changes"),
                     Ok(Refreshed::ReadWhole) => println!("{name}: read whole"),
-                    Err(refusal) if refusal.detail.is_empty() => println!("{name}: {}", refusal.line),
-                    Err(refusal) => println!("{name}: {}\n    {}", refusal.line, refusal.detail),
+                    Err(error) => {
+                        let told = error.told(&name);
+                        println!("{name}: {}", told.summary);
+                        if !told.detail.is_empty() {
+                            println!("    {}", told.detail);
+                        }
+                    }
                 }
             }
             Ok(())
         }
         (Some(what @ ("look" | "add")), Some(link)) => {
-            let offer = catalog.look_at_repository(link).map_err(|refusal| match refusal.detail.is_empty() {
-                true => refusal.line,
-                false => format!("{}\n{}", refusal.line, refusal.detail),
+            let offer = catalog.look_at_repository(link).map_err(|error| {
+                let told = error.told("the repository");
+                match told.detail.is_empty() {
+                    true => told.summary,
+                    false => format!("{}\n{}", told.summary, told.detail),
+                }
             })?;
             println!("{}\n{}", offer.name, offer.description.trim());
             println!("Address:     {}\nFingerprint: {}\nApps:        {}", offer.address, offer.fingerprint, offer.apps);

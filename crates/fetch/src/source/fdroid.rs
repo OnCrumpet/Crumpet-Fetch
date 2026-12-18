@@ -99,7 +99,7 @@ impl FDroid {
         if repo.due() {
             if let Err(refusal) = repo.refresh(false) {
                 if !repo.kept() {
-                    return Err(refusal.into());
+                    return Err(refusal);
                 }
             }
         }

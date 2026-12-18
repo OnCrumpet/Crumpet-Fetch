@@ -709,11 +709,13 @@ impl Catalog {
 
     /// Fetch and check the repository a pasted or opened link names, and say what
     /// adding it would add, for the client to ask the person. Nothing is added by
-    /// this (see `crate::fdroid` for the steps).
-    pub fn look_at_repository(&self, link: &str) -> std::result::Result<crate::fdroid::Offer, crate::fdroid::Refusal> {
-        let cache = self.repos_cache.as_ref().ok_or_else(|| {
-            crate::fdroid::Refusal::from(Error::Unsupported("Repositories can't be added here.".into()))
-        })?;
+    /// this (see `crate::fdroid` for the steps). A refusal is told: `error.told(..)`
+    /// has its short line, the fingerprints under it, and what would put it right.
+    pub fn look_at_repository(&self, link: &str) -> Result<crate::fdroid::Offer> {
+        let cache = self
+            .repos_cache
+            .as_ref()
+            .ok_or_else(|| Error::from(crate::told::Told::new("Repositories can't be added here.")))?;
         crate::fdroid::look_at(link, cache, self.http.clone(), self.language.clone())
     }
 
@@ -727,10 +729,7 @@ impl Catalog {
     /// Ask F-Droid and every repository that is switched on whether it changed,
     /// now (`force`) or only where that is due, and say what each came to, by
     /// name. On a device that does not read F-Droid's index, F-Droid is not named.
-    pub fn refresh_repositories(
-        &self,
-        force: bool,
-    ) -> Vec<(String, std::result::Result<crate::fdroid::cache::Refreshed, crate::fdroid::Refusal>)> {
+    pub fn refresh_repositories(&self, force: bool) -> Vec<(String, Result<crate::fdroid::cache::Refreshed>)> {
         let mut all: Vec<(String, Arc<crate::fdroid::cache::Repo>)> = Vec::new();
         if let Some(index) = self.fdroid_index.clone().filter(|_| !self.disabled.contains(&SourceKind::FDroid)) {
             all.push((SourceKind::FDroid.label().to_string(), index));
@@ -744,8 +743,9 @@ impl Catalog {
             asked
                 .into_iter()
                 .map(|(name, done)| {
-                    let done =
-                        done.join().unwrap_or_else(|_| Err(Error::Unsupported("It could not be read.".into()).into()));
+                    let done = done
+                        .join()
+                        .unwrap_or_else(|_| Err(crate::told::Told::new(format!("{name} could not be read.")).into()));
                     (name, done)
                 })
                 .collect()
@@ -1595,7 +1595,9 @@ impl Catalog {
 
     /// Check one search hit against this machine. `Ok(None)` means "nothing for you here".
     fn check(&self, source: &dyn Source, mut app: AppSummary) -> Result<Option<AppSummary>> {
-        if (app.id.source.is_forge() || app.id.source == SourceKind::Aur) && crate::declined::declined(&app) {
+        if (app.id.source.is_forge() || matches!(app.id.source, SourceKind::Aur | SourceKind::Repo))
+            && crate::declined::declined(&app)
+        {
             return Ok(None);
         }
         let releases = source.releases(&app.id.key)?;
@@ -1730,7 +1732,8 @@ impl Catalog {
         };
         // Where anyone can publish, what says of itself that it gets round a licence
         // or a check of ownership is not listed (see `declined`), and not counted.
-        let open_to_all = kind.is_forge() || kind == SourceKind::Aur;
+        // (A repository in F-Droid's format holds whatever its keeper puts in it.)
+        let open_to_all = kind.is_forge() || matches!(kind, SourceKind::Aur | SourceKind::Repo);
         let hits: Vec<AppSummary> =
             hits.into_iter().filter(|app| !(open_to_all && crate::declined::declined(app))).collect();
         // Another system's store: everything it has is for that system.

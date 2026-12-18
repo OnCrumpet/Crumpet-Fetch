@@ -17,7 +17,8 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - A repository's list is only believed when its `entry.jar` is signed by the key
   whose fingerprint is kept for it (`fdroid::jar::verify`). One signed by another
   key, or changed after signing, is refused in one short line with the detail apart
-  (`fdroid::Refusal`), and what was kept stays as it was.
+  (`fdroid::refused`, a `told::Told`: "IzzyOnDroid's key doesn't match.", with
+  both fingerprints under it), and what was kept stays as it was.
 - A repository is asked at most every four hours, with a conditional request; it
   is caught up from its list of changes where it has one, and otherwise read whole
   as it streams by, into a small file of what Crumpet uses (`fdroid::cache`). A
