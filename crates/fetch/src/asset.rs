@@ -134,6 +134,28 @@ pub struct AssetInfo {
     pub tv: bool,
     /// A debug build (only kept for APKs).
     pub debug: bool,
+    /// For an APK whose source says what its manifest asks of the device (an
+    /// F-Droid-format repository does): that. `None` where only the name is known.
+    pub android: Option<AndroidNeeds>,
+}
+
+/// What an APK's own manifest asks of the device, and what it is signed with, as
+/// the list of the repository it comes from gives them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AndroidNeeds {
+    /// The lowest API level it installs on (`minSdkVersion`). 0: not said.
+    pub min_sdk: u32,
+    /// The highest, where it sets one (`maxSdkVersion`, which few do).
+    pub max_sdk: Option<u32>,
+    /// The API level it was made for (`targetSdkVersion`). Newer Androids refuse
+    /// apps made for very old ones.
+    pub target_sdk: Option<u32>,
+    /// The features the device must have ("android.hardware.camera").
+    pub features: Vec<String>,
+    /// Its `versionCode`, which is what Android compares to tell newer from older.
+    pub version_code: u64,
+    /// The SHA-256 of each certificate it is signed with, as lower-case hex.
+    pub signers: Vec<String>,
 }
 
 impl AssetInfo {
@@ -511,6 +533,7 @@ pub fn classify(name: &str) -> Option<AssetInfo> {
             libc: None,
             tv: false,
             debug: false,
+            android: None,
         });
     }
     let norm = normalize(name);
@@ -555,7 +578,7 @@ pub fn classify(name: &str) -> Option<AssetInfo> {
     };
     let tv = any(&norm, &["_tv_", "_androidtv_", "_leanback_", "_firetv_", "_atv_", "_googletv_"]);
 
-    Some(AssetInfo { format, os, arch: detect_arch(&norm), libc, tv, debug })
+    Some(AssetInfo { format, os, arch: detect_arch(&norm), libc, tv, debug, android: None })
 }
 
 #[cfg(test)]

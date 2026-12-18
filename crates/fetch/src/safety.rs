@@ -659,6 +659,7 @@ mod tests {
                 libc: None,
                 tv: false,
                 debug: false,
+                android: None,
             };
             let asset =
                 Asset { name: name.to_string(), size: 1, url: String::new(), digest: None, info: Some(info.clone()) };

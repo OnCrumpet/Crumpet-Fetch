@@ -265,6 +265,7 @@ mod planning_and_installing {
                 libc: None,
                 tv: false,
                 debug: false,
+                android: None,
             }),
         };
         let platform = Platform::preset("linux-x64-debian").unwrap();
@@ -577,6 +578,7 @@ mod planning_and_installing {
             libc: None,
             tv: false,
             debug: false,
+            android: None,
         };
         let a = asset("linux-cachyos (cachyos-v3)", None);
         let arch = plan(&a, &info, &Platform::preset("linux-x64-arch").unwrap());
@@ -1358,6 +1360,7 @@ mod gog_games {
                 libc: None,
                 tv: false,
                 debug: false,
+                android: None,
             }),
         }
     }

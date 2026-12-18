@@ -881,6 +881,7 @@ impl Source for Flathub {
                     libc: None,
                     tv: false,
                     debug: false,
+                    android: None,
                 }),
             }],
         }];

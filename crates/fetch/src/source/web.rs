@@ -285,6 +285,7 @@ impl Source for Websites {
                     // On a TV it opens in Crumpet Browser; elsewhere in the usual browser.
                     tv: self.tv,
                     debug: false,
+                    android: None,
                 }),
             }],
         }])

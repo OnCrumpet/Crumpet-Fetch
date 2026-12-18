@@ -40,6 +40,54 @@ pub const MSIX_NOT_HERE: &str = "Only in Windows' own app package format (MSIX),
 pub const VIA_PROTON: &str =
     "Made for Windows. Crumpet Market sets it up to run here through Proton. Most programs work, not all.";
 
+/// Why Android would not install this APK on this device, going by what the file's
+/// manifest asks and what is known of the device. `None`: nothing known stands in
+/// the way. The same checks as F-Droid's client makes (`CompatibilityChecker.kt`):
+/// the Android version it needs at least and at most, the version it was made for
+/// (Android 14 and newer refuse apps made for very old ones), and the features it
+/// requires. What is not known of the device (see `platform::AndroidDevice`) is not
+/// held against the app.
+/// [Worked out on Linux from made-up devices. Not compared with what a real
+/// device's installer says.]
+pub fn android_refuses(needs: &crate::asset::AndroidNeeds, device: &crate::platform::AndroidDevice) -> Option<String> {
+    use crate::platform::AndroidDevice;
+    if let Some(sdk) = device.sdk {
+        if needs.min_sdk > sdk {
+            return Some(format!("Needs {} or newer", AndroidDevice::version_name(needs.min_sdk)));
+        }
+        if let Some(max) = needs.max_sdk.filter(|max| sdk > *max) {
+            return Some(format!("Only for {} or older", AndroidDevice::version_name(max)));
+        }
+        // PackageManagerService's MIN_INSTALLABLE_TARGET_SDK, by Android version.
+        let oldest_target = match sdk {
+            0..=33 => 1,
+            34 => 23,
+            _ => 24,
+        };
+        if needs.target_sdk.is_some_and(|target| target < oldest_target) {
+            return Some(format!("Made for an Android too old for {} to install", AndroidDevice::version_name(sdk)));
+        }
+    }
+    let have = device.features.as_ref()?;
+    let missing = needs.features.iter().find(|feature| !have.contains(feature))?;
+    let what = match missing.as_str() {
+        "android.hardware.touchscreen" | "android.hardware.faketouch" => "a touch screen",
+        "android.hardware.camera" | "android.hardware.camera.any" => "a camera",
+        "android.hardware.camera.autofocus" => "a camera that can focus",
+        "android.hardware.camera.flash" => "a camera flash",
+        "android.hardware.telephony" => "a phone connection",
+        "android.hardware.bluetooth" | "android.hardware.bluetooth_le" => "Bluetooth",
+        "android.hardware.nfc" => "NFC",
+        "android.hardware.location.gps" => "GPS",
+        "android.hardware.microphone" => "a microphone",
+        "android.hardware.usb.host" => "a USB port for accessories",
+        "android.hardware.wifi" => "Wi-Fi",
+        "android.software.leanback" => "Android TV",
+        other => return Some(format!("Needs a feature this device doesn't have ({other})")),
+    };
+    Some(format!("Needs {what}, which this device doesn't have"))
+}
+
 pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
     // A torrent can be downloaded on any system. Whether what is in it runs here is
     // not something its link says.
@@ -90,6 +138,12 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
     }
     if info.format == Format::ApkBundle {
         return Verdict::no("Split APK bundles need a dedicated installer (not supported yet)");
+    }
+    // What the APK's own manifest asks of the device, where its source says.
+    if let (Os::Android, Some(needs), Some(device)) = (p.os, &info.android, &p.android) {
+        if let Some(reason) = android_refuses(needs, device) {
+            return Verdict::no(reason);
+        }
     }
     if let Some(linux) = &p.linux {
         let missing = match info.format {

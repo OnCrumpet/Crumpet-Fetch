@@ -2125,6 +2125,7 @@ impl Source for Steam {
                 libc: None,
                 tv: false,
                 debug: false,
+                android: None,
             }),
         };
         // With Steam here, ask it to install; its store page is the second choice.
@@ -2885,6 +2886,7 @@ mod tests {
                 libc: None,
                 tv: false,
                 debug: false,
+                android: None,
             };
             let asset =
                 Asset { name: url.to_string(), size: 0, url: url.to_string(), digest: None, info: Some(info.clone()) };

@@ -273,6 +273,7 @@ impl Source for Torrents {
                 libc: None,
                 tv: false,
                 debug: false,
+                android: None,
             }),
         }];
         assets.extend(brought(&torrent));

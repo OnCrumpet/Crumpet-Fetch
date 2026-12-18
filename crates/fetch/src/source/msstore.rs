@@ -412,6 +412,7 @@ impl Source for MicrosoftStore {
                     libc: None,
                     tv: false,
                     debug: false,
+                    android: None,
                 }),
             }],
         }])

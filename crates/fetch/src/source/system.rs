@@ -1046,6 +1046,7 @@ impl Source for SystemRepos {
                     libc: None,
                     tv: false,
                     debug: false,
+                    android: None,
                 }),
             }],
         }])
