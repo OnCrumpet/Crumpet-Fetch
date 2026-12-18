@@ -608,7 +608,13 @@ mod planning_and_installing {
             // A failure passes on what the package manager said.
             std::fs::write(&dirs.elevate, script(1)).unwrap();
             let failed = execute(&arch, &a, &Fake(b""), &dirs, &|_| unreachable!(), &mut |_, _| true).unwrap_err();
-            assert_eq!(failed.to_string(), "pacman could not do it: it said why");
+            assert_eq!(failed.to_string(), "It could not be installed.");
+            let told = failed.told("Harbor");
+            assert_eq!(
+                (told.summary.as_str(), told.detail.as_str()),
+                ("Harbor could not be installed.", "pacman said: it said why")
+            );
+            assert!(told.log);
         }
         // Without a way to ask for the password, it says so instead of pretending.
         let nowhere = Dirs { elevate: dirs.elevate.with_extension("missing"), ..temp_dirs("repo2") };
@@ -780,8 +786,9 @@ mod planning_and_installing {
                 &mut |_, _| true,
             )
         });
-        // The person is told the program's own last word, as before.
-        assert_eq!(result.unwrap_err().to_string(), "The installer could not do it: no space left");
+        // The person is told that it was not installed; the program's own last word
+        // is there for whoever asks.
+        assert_eq!(result.unwrap_err().told("Harbor").detail, "The installer said: no space left");
         // And everything else is there to be read: what was run, both things it wrote
         // to, and how it ended. A line it drew over ("half") is not something it said.
         let all = lines.join("\n");

@@ -637,8 +637,9 @@ fn describe_transport_error(url: &str, error: &ureq::Error) -> String {
                 "{host} was asked for over plain http, which Crumpet Market uses only for devices on your own network."
             )
         }
-        ureq::Error::HostNotFound => format!("couldn't find {host}. Check your internet connection."),
-        ureq::Error::ConnectionFailed => format!("couldn't connect to {host}. Check your internet connection."),
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => {
+            format!("No connection to {host}. Check your internet connection.")
+        }
         ureq::Error::Timeout(_) => format!("{host} took too long to answer. Try again."),
         ureq::Error::Io(e)
             if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock =>
@@ -646,7 +647,7 @@ fn describe_transport_error(url: &str, error: &ureq::Error) -> String {
             format!("{host} took too long to answer. Try again.")
         }
         ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-            format!("couldn't connect to {host}. Check your internet connection.")
+            format!("No connection to {host}. Check your internet connection.")
         }
         ureq::Error::Io(_) => format!("{host}: the connection was interrupted. Try again."),
         ureq::Error::ConnectProxyFailed(_) | ureq::Error::InvalidProxyUrl => {
@@ -980,7 +981,7 @@ impl Http for NetHttp {
                 Ok(n) => n,
                 Err(_) => {
                     keep(file, &hasher, done);
-                    return Err(Error::Network(format!("{}: the download stopped. Try again.", host_of(url))));
+                    return Err(Error::Network(format!("The download from {} stopped. Try again.", host_of(url))));
                 }
             };
             if n == 0 {
@@ -1007,7 +1008,7 @@ impl Http for NetHttp {
         // Shorter than the server said it would be: cut off, not finished.
         if total.is_some_and(|total| done < total) {
             keep(file, &hasher, done);
-            return Err(Error::Network(format!("{}: the download stopped. Try again.", host_of(url))));
+            return Err(Error::Network(format!("The download from {} stopped. Try again.", host_of(url))));
         }
         file.flush()?;
         // On the disk before it takes its name (see `library::on_disk`).
@@ -1045,7 +1046,7 @@ impl Http for NetHttp {
                     // Gone quiet for half a minute, or cut off: what was written is no use.
                     drop(file);
                     let _ = std::fs::remove_file(&partial);
-                    return Err(Error::Network(format!("{}: the download stopped. Try again.", host_of(url))));
+                    return Err(Error::Network(format!("The download from {} stopped. Try again.", host_of(url))));
                 }
             };
             if n == 0 {

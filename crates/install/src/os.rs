@@ -719,13 +719,11 @@ pub fn repair(host: &dyn Host, repair: Repair, line: &mut dyn FnMut(&str)) -> Re
         _ => (program, args),
     };
     if program == "pkexec" && !host.has("pkexec") {
-        return Err(Error::Unsupported(NO_PASSWORD_PROMPT.to_string()));
+        return Err(crate::said::no_password_prompt());
     }
     match host.stream(program, &args, line)? {
         0 => Ok(()),
-        126 | 127 if program == "pkexec" => {
-            Err(Error::Unsupported("Nothing was changed: the password prompt was closed or refused.".to_string()))
-        }
+        126 | 127 if program == "pkexec" => Err(crate::said::password_not_given_for_system()),
         code => Err(Error::Unsupported(format!(
             "The repair stopped with an error (code {code}). The details show what it said."
         ))),
@@ -791,8 +789,7 @@ pub fn lists_ahead(host: &dyn Host) -> bool {
     })
 }
 
-/// What is said instead of installing, then.
-pub const UPDATE_FIRST: &str = "This system has updates its package lists already know of. Update the system first, then install this: one package brought in ahead of the rest can stop others from working.";
+// (What is said instead of installing, then: `said::update_first`.)
 
 // ---- before an update ---------------------------------------------------------------
 
@@ -1526,9 +1523,6 @@ fn is_root(host: &dyn Host) -> bool {
     })
 }
 
-const NO_PASSWORD_PROMPT: &str =
-    "Updating the system needs a way to ask for your password (pkexec, from polkit), which is not installed.";
-
 /// Install every waiting update. `line` receives what the tools print. Stops at the
 /// first tool that fails.
 pub fn update(host: &dyn Host, report: &Report, line: &mut dyn FnMut(&str)) -> Result<()> {
@@ -1552,7 +1546,7 @@ pub fn update_waiting(host: &dyn Host, report: &Report, pending: &[Pending], lin
             _ => (program, args),
         };
         if program == "pkexec" && !host.has("pkexec") {
-            return Err(Error::Unsupported(NO_PASSWORD_PROMPT.to_string()));
+            return Err(crate::said::no_password_prompt());
         }
         // A new release of a whole-image system is moved to, not upgraded within.
         let release = pending.iter().filter(|p| p.manager == manager).find_map(|p| p.release.as_deref());
@@ -1590,9 +1584,7 @@ fn run_updater(
         // updated itself (103): not failures.
         102 | 103 if manager == Manager::Zypper => Ok(()),
         // pkexec's own codes: the prompt was closed, or permission was refused.
-        126 | 127 if program == "pkexec" => {
-            Err(Error::Unsupported("Nothing was changed: the password prompt was closed or refused.".to_string()))
-        }
+        126 | 127 if program == "pkexec" => Err(crate::said::password_not_given_for_system()),
         code => {
             let said = last.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
             Err(Error::Unsupported(known_failure(manager.label(), &said).unwrap_or_else(|| {
@@ -1651,7 +1643,7 @@ pub fn update_one(host: &dyn Host, pending: &Pending, line: &mut dyn FnMut(&str)
         )));
     };
     if program == "pkexec" && !host.has("pkexec") {
-        return Err(Error::Unsupported(NO_PASSWORD_PROMPT.to_string()));
+        return Err(crate::said::no_password_prompt());
     }
     line(&format!("Updating through {}…", pending.manager.label()));
     run_updater(host, pending.manager, program, &args, line)
@@ -2246,10 +2238,10 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         // No way to ask for the password: said, and nothing run. A closed prompt likewise.
         let bare = FakeHost::default();
         let error = update_one(&bare, &waiting("vlc", Manager::Apt), &mut |_| {}).unwrap_err().to_string();
-        assert!(error.contains("pkexec"), "{error}");
+        assert_eq!(error, "This system can't ask for your password yet.");
         let closed = FakeHost { install_code: 126, ..FakeHost::default() }.program("pkexec");
         let error = update_one(&closed, &waiting("vlc", Manager::Apt), &mut |_| {}).unwrap_err().to_string();
-        assert!(error.contains("password prompt was closed"), "{error}");
+        assert_eq!(error, "Nothing was changed: the password wasn't given.");
     }
 
     #[test]
@@ -2292,7 +2284,9 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         // Without a way to ask for a password nothing is attempted.
         host.programs.retain(|p| p != "pkexec");
         host.streamed.lock().unwrap().clear();
-        assert!(update(&host, &report, &mut |_| {}).unwrap_err().to_string().contains("pkexec"));
+        let none = update(&host, &report, &mut |_| {}).unwrap_err().told("");
+        assert_eq!(none.summary, "This system can't ask for your password yet.");
+        assert!(none.detail.contains("pkexec"), "what is missing is said under it");
         assert!(host.streamed.lock().unwrap().is_empty());
     }
 

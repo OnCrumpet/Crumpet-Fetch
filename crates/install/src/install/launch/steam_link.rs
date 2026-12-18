@@ -56,11 +56,24 @@ fn alive(_: u32) -> bool {
 const FLATPAK_ID: &str = "com.valvesoftware.Steam"; // (not shown)
 
 /// Where nothing here can take a `steam://` address.
-const NOT_HERE: &str = "Steam could not be started from here: it is not installed as a program or as a Flatpak, and nothing on this computer opens Steam links. Install Steam, or start it yourself and find the game there.";
+fn not_here() -> Error {
+    use crumpet_fetch::told::{Action, Helper, Told};
+    Told::new("Install Steam first.")
+        .detail("Steam isn't installed as a program or as a Flatpak, and nothing on this computer opens Steam links. Install Steam, or start it yourself and find the game there.")
+        .action(Action::Install(Helper::Steam))
+        .into()
+}
 
-/// Where it was started and ended at once with an error.
-const STOPPED: &str =
-    "Steam could not be started from here: it stopped straight away. Start Steam yourself, then try again.";
+/// Where it was started and ended at once with an error. (Steam is here: the way
+/// on is to try again, not to install it.)
+fn stopped() -> Error {
+    use crumpet_fetch::told::{Action, Told};
+    Told::new("Steam didn't start.")
+        .detail("It stopped straight away. Start Steam yourself, then try again.")
+        .action(Action::TryAgain)
+        .with_log()
+        .into()
+}
 
 /// What there is on this computer to hand a `steam://` address to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -111,7 +124,7 @@ pub fn open_in_steam(address: &Path) -> Result<()> {
         return super::system_open(address);
     }
     let text = address.to_string_lossy();
-    let (program, args) = command_for(&here(), &text).ok_or_else(|| Error::Unsupported(NOT_HERE.to_string()))?;
+    let (program, args) = command_for(&here(), &text).ok_or_else(not_here)?;
     start(&program, &args, Duration::from_millis(2500))
 }
 
@@ -153,12 +166,12 @@ fn start(program: &Path, args: &[String], watch: Duration) -> Result<()> {
         .stdout(stdout)
         .stderr(stderr)
         .spawn()
-        .map_err(|_| Error::Unsupported(STOPPED.to_string()))?;
+        .map_err(|_| stopped())?;
     let began = Instant::now();
     while began.elapsed() < watch {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(_)) | Err(_) => return Err(Error::Unsupported(STOPPED.to_string())),
+            Ok(Some(_)) | Err(_) => return Err(stopped()),
             Ok(None) => std::thread::sleep(Duration::from_millis(25)),
         }
     }
@@ -262,10 +275,13 @@ mod tests {
         let watch = Duration::from_millis(400);
         assert!(start(Path::new("true"), &[], watch).is_ok(), "passed on to a Steam already running");
         assert!(start(Path::new("sh"), &["-c".into(), "sleep 2".into()], watch).is_ok(), "still starting");
-        let ended = start(Path::new("false"), &[], watch).unwrap_err().to_string();
-        assert!(ended.contains("stopped straight away"), "{ended}");
+        let ended = start(Path::new("false"), &[], watch).unwrap_err().told("Harbor");
+        assert_eq!(ended.summary, "Steam didn't start.");
+        assert!(ended.detail.contains("stopped straight away") && ended.log, "{ended:?}");
+        // (Steam is there: trying again is the way on, not installing it.)
+        assert_eq!(ended.action, crumpet_fetch::told::Action::TryAgain);
         let missing = start(Path::new("/nowhere/steam"), &[], watch).unwrap_err().to_string();
-        assert!(missing.starts_with("Steam could not be started from here"), "{missing}");
+        assert_eq!(missing, "Steam didn't start.");
     }
 
     #[test]

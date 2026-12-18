@@ -145,4 +145,5 @@ pub fn remove_with(removal: &Removal, dirs: &Dirs) -> Result<()> {
     let mut args = rest.clone();
     args.extend(also.iter().map(String::as_str));
     run_program(&program, &args, rest.first().copied().unwrap_or("it"), &mut |_, _| true)
+        .map_err(crate::said::for_removal)
 }

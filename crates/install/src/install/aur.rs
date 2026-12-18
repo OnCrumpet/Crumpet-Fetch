@@ -239,12 +239,19 @@ impl<'a> Build<'a> {
             }
         })?;
         if built != 0 {
-            return Err(Error::Unsupported(match unknown_key {
-                Some(key) => format!(
-                    "{name} could not be built: its files are signed with a key this computer does not know ({key}). Crumpet Market adds no signing keys by itself. The package's page on the AUR usually says how to add it."
-                ),
-                None => format!("{name} could not be built. The install log shows what the build said."),
-            }));
+            use crumpet_fetch::told::{Action, Told};
+            return Err(match unknown_key {
+                Some(key) => Told::new(format!(
+                    "{name} could not be built: its files are signed with a key this computer doesn't know."
+                ))
+                .detail(format!(
+                    "Key {key}. Crumpet Market adds no signing keys by itself. The package's page on the AUR usually says how to add it."
+                ))
+                .action(Action::OpenAddress(format!("https://aur.archlinux.org/packages/{name}")))
+                .with_log(),
+                None => Told::new(format!("{name} could not be built.")).action(Action::TryAgain).with_log(),
+            }
+            .into());
         }
         // 4. What it made. One script can make several packages; only the one asked
         //    for is installed, and never the ones that only help find faults.
@@ -414,8 +421,15 @@ mod tests {
             FakeHost { install_code: 1, install_lines: vec![signed], ..FakeHost::default().command(&tar, 0, "") };
         let build =
             Build { host: &host, http: &Hands, work: &dir, elevate: "pkexec", aur: "https://aur.test", arch: "x86_64" };
-        let said = build.package("lumen", &mut |_, _| true).unwrap_err().to_string();
-        assert!(said.contains("a key this computer does not know (3FEF9748469ADBE1)"), "{said}");
+        let said = build.package("lumen", &mut |_, _| true).unwrap_err().told("lumen");
+        assert_eq!(
+            said.summary,
+            "lumen could not be built: its files are signed with a key this computer doesn't know."
+        );
+        assert!(said.detail.starts_with("Key 3FEF9748469ADBE1."), "{}", said.detail);
+        // Its page, which usually says how to add the key, is one press away.
+        let page = crumpet_fetch::told::Action::OpenAddress("https://aur.archlinux.org/packages/lumen".into());
+        assert!(said.action == page && said.log);
         assert!(build.package("../etc", &mut |_, _| true).is_err(), "only a package's name is ever put in a path");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -227,6 +227,10 @@ pub(super) fn run_watched(
     }
     let mut child = command.spawn().map_err(|e| {
         tidy([&out_path, &err_path]);
+        // The password prompt itself is what is missing.
+        if e.kind() == std::io::ErrorKind::NotFound && program.ends_with("pkexec") {
+            return crate::said::no_password_prompt();
+        }
         Error::Unsupported(format!("{name} could not be started ({e}). Is it installed?"))
     })?;
     let following =
@@ -300,18 +304,21 @@ pub(super) fn run_watched(
                 return Ok(());
             }
             // The password prompt's own codes: it was closed, or permission was refused.
+            // (Or there is no prompt on this system at all, and a shell said so with
+            // the second of them: that is another thing to tell the person.)
             Some(status) if matches!(status.code(), Some(126 | 127)) && program.ends_with("pkexec") => {
-                finished(format!("It ended with {status}")); // (not shown)
-                return Err(Error::Unsupported(
-                    "Nothing was installed: the password prompt was closed or refused.".to_string(),
-                ));
+                let said = finished(format!("It ended with {status}")); // (not shown)
+                return Err(match status.code() == Some(127) && crate::said::was_not_found(&said) {
+                    true => crate::said::no_password_prompt(),
+                    false => crate::said::password_not_given(),
+                });
             }
             Some(status) => {
                 let said = finished(format!("It ended with {status}")); // (not shown)
                                                                         // The program's own last line is the most useful thing to show.
                 let why =
                     said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it gave no reason").trim().to_string();
-                return Err(Error::Unsupported(format!("{name} could not do it: {why}")));
+                return Err(crate::said::not_installed(name, &why));
             }
             None => {
                 let going = match done.load(Ordering::Relaxed) {
@@ -416,7 +423,7 @@ pub(super) fn run_program_said(
                 }
                 let why =
                     said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it gave no reason").trim().to_string();
-                return finish(Err(Error::Unsupported(format!("{name} could not do it: {why}"))));
+                return finish(Err(crate::said::not_installed(name, &why)));
             }
             Ok(None) => {
                 if !keep_going(0, None) {
