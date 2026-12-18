@@ -252,6 +252,7 @@ impl Source for Aur {
                     debug: false,
                     android: None,
                 }),
+                adds_source: None,
             }],
         }])
     }

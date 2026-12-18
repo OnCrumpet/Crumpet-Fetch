@@ -431,6 +431,7 @@ impl Source for SnapStore {
                     debug: false,
                     android: None,
                 }),
+                adds_source: None,
             }],
         }])
     }

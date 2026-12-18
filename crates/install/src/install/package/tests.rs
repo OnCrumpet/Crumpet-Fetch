@@ -52,6 +52,7 @@ impl Trial {
             )
             .command("dpkg --print-architecture", 0, "amd64\n")
             .command("dpkg --print-foreign-architectures", 0, "i386\n")
+            .command(&format!("dpkg-deb -c {path}"), 0, LISTED)
             .command(
                 &format!("apt-get -s install {path}"),
                 0,
@@ -60,7 +61,12 @@ impl Trial {
     }
 
     fn go(&self, host: &dyn Host, tool: PackageTool) -> Result<Installed> {
-        carry_out(host, &self.dirs, tool, &self.file, &mut |_, _| true)
+        self.go_saying(host, tool, None)
+    }
+
+    /// The same, where its page said it sets up `announced` as a software source.
+    fn go_saying(&self, host: &dyn Host, tool: PackageTool, announced: Option<&str>) -> Result<Installed> {
+        carry_out(host, &self.dirs, tool, &self.file, announced, &mut |_, _| true)
     }
 }
 
@@ -72,7 +78,12 @@ fn a_deb_is_installed_by_apt_and_believed_once_dpkg_lists_it() {
     let done = t.go(&host, PackageTool::Apt).unwrap();
     assert_eq!(
         done,
-        Installed { id: AppId::parse("apt:kestrel").unwrap(), version: "2.1-1".into(), after_restart: false }
+        Installed {
+            id: AppId::parse("apt:kestrel").unwrap(),
+            version: "2.1-1".into(),
+            after_restart: false,
+            source: None
+        }
     );
     // apt, with what the package needs, nothing to answer, and the path as one
     // argument, space and all.
@@ -121,6 +132,7 @@ fn nothing_is_asked_for_a_package_that_cannot_go_in_as_it_is() {
             "Package: kestrel\nVersion: 2.1-1\nArchitecture: all\n",
         )
         .command("dpkg --print-architecture", 0, "amd64\n")
+        .command(&format!("dpkg-deb -c {}", t.path), 0, LISTED)
         .failing(&format!("apt-get -s install {}", t.path), 100, APT3_UNMET);
     let unmet = t.go(&host, PackageTool::Apt).unwrap_err().told("Kestrel");
     assert_eq!(unmet.summary, "Kestrel could not be installed.");
@@ -174,11 +186,14 @@ fn what_the_package_manager_does_not_list_is_not_said_to_be_installed() {
 #[test]
 fn an_rpm_is_installed_by_dnf_zypper_or_rpm_ostree_and_a_pacman_file_by_pacman() {
     let rpm = |t: &Trial, arch: &str| {
-        FakeHost::default().command(
-            &format!("rpm -qp --queryformat %{{NAME}} %{{VERSION}}-%{{RELEASE}} %{{ARCH}} {}", t.path),
-            0,
-            &format!("kestrel 2.1-1.fc41 {arch}"),
-        )
+        FakeHost::default()
+            .command(
+                &format!("rpm -qp --queryformat %{{NAME}} %{{VERSION}}-%{{RELEASE}} %{{ARCH}} {}", t.path),
+                0,
+                &format!("kestrel 2.1-1.fc41 {arch}"),
+            )
+            .command(&format!("rpm -qp --scripts {}", t.path), 0, "")
+            .command(&format!("rpm -qpl {}", t.path), 0, "/usr/bin/kestrel\n")
     };
     let listed = "rpm -q --queryformat %{VERSION}-%{RELEASE} kestrel";
     let t = trial("dnf", "kestrel-2.1-1.noarch.rpm", 0);
@@ -229,6 +244,84 @@ fn an_rpm_is_installed_by_dnf_zypper_or_rpm_ostree_and_a_pacman_file_by_pacman()
     let done = t.go(&host, PackageTool::Pacman).unwrap();
     assert_eq!((done.id.to_string(), done.version.as_str()), ("pacman:kestrel".to_string(), "2.1-1"));
     assert_eq!(t.asked(), ["pacman", "-U", "--noconfirm", &t.path]);
+}
+
+/// A package's files, as `dpkg-deb -c` lists them.
+const LISTED: &str = "drwxr-xr-x root/root         0 2026-12-01 10:00 ./usr/bin/\n-rwxr-xr-x root/root   4000000 2026-12-01 10:00 ./usr/bin/kestrel\n";
+
+/// From Chrome's own `postinst` (google-chrome-stable 159, a few of its lines): it
+/// asks apt where sources go, and writes Google's there.
+const CHROME_LIKE: &str = r#"REPOCONFIG="deb [arch=amd64] https://dl.google.com/linux/chrome/deb/ stable main"
+find_apt_sources() {
+  eval $("$APT_CONFIG" shell APT_SOURCESDIR 'Dir::Etc::sourceparts/d')
+  SOURCES_FILE="$APT_SOURCESDIR/google-chrome.sources"
+}
+gen_sources_content() {
+  cat <<END
+Types: deb
+URIs: https://dl.google.com/linux/chrome-stable/deb/
+END
+}"#;
+
+#[test]
+fn a_software_source_a_package_sets_up_is_found_in_its_scripts_or_its_files() {
+    assert_eq!(source_named(CHROME_LIKE, LISTED).as_deref(), Some("dl.google.com"));
+    // One written as a file among its own: found, though which is not said.
+    let shipped = "-rw-r--r-- root/root 120 2026-12-01 ./etc/apt/sources.list.d/kestrel.list\n";
+    assert_eq!(source_named("", shipped).as_deref(), Some(""));
+    // dnf's and zypper's.
+    let yum = "postinstall scriptlet (using /bin/sh):\ncat > /etc/yum.repos.d/kestrel.repo <<END\nbaseurl=https://rpm.kestrel.example/stable\nEND\n";
+    assert_eq!(source_named(yum, "").as_deref(), Some("rpm.kestrel.example"));
+    // A package that only puts its program in place sets up nothing.
+    assert_eq!(source_named("#!/bin/sh\nupdate-desktop-database -q\n", LISTED), None);
+}
+
+#[test]
+fn a_package_sets_up_only_the_software_source_its_page_named() {
+    let t = trial("source", "google-chrome-stable_159_amd64.deb", 0);
+    let chrome = |t: &Trial| {
+        t.debian("amd64").command(&format!("dpkg-deb -I {} postinst", t.path), 0, CHROME_LIKE).command(
+            "dpkg-query -W -f ${Status} ${Version} kestrel",
+            0,
+            "install ok installed 2.1-1",
+        )
+    };
+    // Not said on its page: refused before the password.
+    let told = t.go(&chrome(&t), PackageTool::Apt).unwrap_err().told("Chrome");
+    assert_eq!(told.summary, "Chrome wasn't installed: it would add a software source.");
+    assert!(told.detail.contains("dl.google.com"), "{}", told.detail);
+    // Its page named another: refused too.
+    assert!(t.go_saying(&chrome(&t), PackageTool::Apt, Some("example.com")).is_err());
+    assert!(t.asked().is_empty(), "never asked for the password: {:?}", t.asked());
+    // Said: installed, and the source is kept to be looked for later.
+    let done = t.go_saying(&chrome(&t), PackageTool::Apt, Some("dl.google.com")).unwrap();
+    assert_eq!(done.source.as_deref(), Some("dl.google.com"));
+    // Said, and the package sets up nothing: nothing to keep.
+    let t = trial("no-source", "kestrel_2.1_amd64.deb", 0);
+    let plain =
+        t.debian("amd64").command("dpkg-query -W -f ${Status} ${Version} kestrel", 0, "install ok installed 2.1-1");
+    assert_eq!(t.go_saying(&plain, PackageTool::Apt, Some("dl.google.com")).unwrap().source, None);
+}
+
+#[test]
+fn what_is_left_of_a_software_source_is_found() {
+    let root = std::env::temp_dir().join(format!("crumpet-sources-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let parts = root.join("sources.list.d");
+    std::fs::create_dir_all(&parts).unwrap();
+    std::fs::write(root.join("sources.list"), "deb http://deb.debian.org/debian trixie main\n").unwrap();
+    std::fs::write(
+        parts.join("google-chrome.sources"),
+        "Types: deb\nURIs: https://dl.google.com/linux/chrome-stable/deb/\n",
+    )
+    .unwrap();
+    std::fs::write(parts.join("old.list"), "# deb https://dl.google.com/linux/chrome/deb/ stable main\n").unwrap();
+    std::fs::write(parts.join("other.list"), "deb https://dl.google.com.example/ x main\n").unwrap();
+    let places = [root.join("sources.list"), parts.clone()];
+    assert_eq!(crate::install::sources_naming("dl.google.com", &places), [parts.join("google-chrome.sources")]);
+    std::fs::remove_file(parts.join("google-chrome.sources")).unwrap();
+    assert!(crate::install::sources_naming("dl.google.com", &places).is_empty(), "a line put out of use is not one");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// What apt 3.0 said on Debian 13 of Lutris's package (shortened): the reason first,

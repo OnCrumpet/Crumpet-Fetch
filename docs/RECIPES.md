@@ -81,6 +81,23 @@ Which device a file suits is worked out from its name, as for any release file:
 a `name` where the address does not end in a telling one (`…/latest/deb`,
 `Discord.deb`). `crumpet-fetch classify <file name>` says how a name is read.
 
+A package file (`.deb`, `.rpm`) that sets up its maker's own software source when it
+is installed says so with `adds_source`, the source's host, which must be one of the
+recipe's `hosts`. Chrome's package writes Google's source into apt's list, so that
+Chrome updates with the rest of the system:
+
+```json
+{ "url": "https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_{version}-1_amd64.deb",
+  "sha256": { "page": "https://dl.google.com/linux/chrome/deb/dists/stable/main/binary-amd64/Packages",
+              "find": "google-chrome-stable_{version}-1_amd64\\.deb\\nSize: [0-9]+\\nSHA256: ([0-9a-f]{64})" },
+  "adds_source": "dl.google.com" }
+```
+
+Crumpet Market says so on the app's page and asks before installing it. It looks into
+every package file before the password is asked for, and does not install one that
+sets up a software source its recipe did not name. An older Crumpet Market passes the
+field by.
+
 A file whose name ends in `.torrent` is a torrent the maker publishes, of the file
 it is named after: `tide-3.2.1-x86_64.AppImage.torrent`, or a whole system's image,
 `tide-os-3.2-amd64.iso.torrent`. Crumpet Market fetches it with the torrent client the person

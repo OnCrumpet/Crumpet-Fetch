@@ -88,6 +88,8 @@ pub struct Outcome {
     /// package manager keeps it from here on, and it is opened, updated and removed
     /// as that package.
     pub package: Option<String>,
+    /// The software source that package set up for itself (`dl.google.com`).
+    pub source: Option<String>,
 }
 
 /// Does this step fetch a file into the downloads folder? Package managers, Flatpak,
@@ -180,6 +182,7 @@ pub(crate) fn execute_on(
             store_managed: false,
             flatpak_app: None,
             package: None,
+            source: None,
         });
     }
     if plan.action == Action::RunCommand {
@@ -208,6 +211,7 @@ pub(crate) fn execute_on(
             store_managed: false,
             flatpak_app: None,
             package: None,
+            source: None,
         });
     }
     if plan.action == Action::BuildFromAur {
@@ -242,6 +246,7 @@ pub(crate) fn execute_on(
             store_managed: false,
             flatpak_app: None,
             package: None,
+            source: None,
         });
     }
 
@@ -267,6 +272,7 @@ pub(crate) fn execute_on(
             store_managed: false,
             flatpak_app: None,
             package: None,
+            source: None,
         });
     }
 
@@ -318,6 +324,7 @@ pub(crate) fn execute_on(
             store_managed: false,
             flatpak_app: None,
             package: None,
+            source: None,
         });
     }
     // On a computer or phone a web app is a shortcut to the site in the usual browser.
@@ -335,6 +342,7 @@ pub(crate) fn execute_on(
             store_managed: false,
             flatpak_app: None,
             package: None,
+            source: None,
         });
     }
     if plan.action == Action::WebApp {
@@ -356,6 +364,7 @@ pub(crate) fn execute_on(
             store_managed: false,
             flatpak_app: None,
             package: None,
+            source: None,
         });
     }
 
@@ -423,12 +432,13 @@ pub(crate) fn execute_on(
                 store_managed: true,
                 flatpak_app: None,
                 package: None,
+                source: None,
             })
         }
         Action::SystemPackage => {
             let tool =
                 PackageTool::of(plan).ok_or_else(|| Error::Unsupported("There is nothing to run.".to_string()))?;
-            let done = package::carry_out(host, dirs, tool, &dest, progress);
+            let done = package::carry_out(host, dirs, tool, &dest, asset.adds_source.as_deref(), progress);
             // The package manager has its own copy now, or will not take it: either
             // way the file has done its work.
             let _ = std::fs::remove_file(&dest);
@@ -443,6 +453,7 @@ pub(crate) fn execute_on(
                 store_managed: false,
                 flatpak_app: None,
                 package: Some(done.id.to_string()),
+                source: done.source,
             })
         }
         Action::OpenFile => {
@@ -451,7 +462,14 @@ pub(crate) fn execute_on(
                 Ok(()) => format!("{verified}Opened {} with your system installer", dest.display()),
                 Err(_) => format!("{verified}Saved to {}. Open it to finish installing.", dest.display()),
             };
-            Ok(Outcome { message, file: Some(dest), store_managed: false, flatpak_app: None, package: None })
+            Ok(Outcome {
+                message,
+                file: Some(dest),
+                store_managed: false,
+                flatpak_app: None,
+                package: None,
+                source: None,
+            })
         }
         Action::Reveal => {
             // Failing to open a file manager is not a failed download.
@@ -462,6 +480,7 @@ pub(crate) fn execute_on(
                 store_managed: false,
                 flatpak_app: None,
                 package: None,
+                source: None,
             })
         }
         // On Android, opening an APK installs it through Android's own installer, which
@@ -479,6 +498,7 @@ pub(crate) fn execute_on(
                 store_managed: false,
                 flatpak_app: None,
                 package: None,
+                source: None,
             })
         }
         Action::AndroidInstaller => Err(Error::Unsupported(format!(
@@ -518,6 +538,7 @@ pub(crate) fn execute_on(
                 store_managed: false,
                 flatpak_app,
                 package: None,
+                source: None,
             })
         }
         Action::WindowsApp => {
@@ -530,6 +551,7 @@ pub(crate) fn execute_on(
                 store_managed: true,
                 flatpak_app: None,
                 package: None,
+                source: None,
             })
         }
         Action::ShowCommand

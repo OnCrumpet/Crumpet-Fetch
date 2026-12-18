@@ -453,6 +453,7 @@ pub fn releases_of(repo: &Repo, package: &Package, language: &str) -> Vec<Releas
                 debug: false,
                 android: Some(needs.clone()),
             }),
+            adds_source: None,
         });
         let count = releases.len();
         match releases.iter_mut().find(|release| release.version == manifest.name) {

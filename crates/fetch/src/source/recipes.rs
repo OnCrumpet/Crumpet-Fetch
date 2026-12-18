@@ -190,6 +190,7 @@ impl Source for Recipes {
                     url: file.url,
                     digest: file.sha256.map(|hex| format!("sha256:{hex}")),
                     info: None,
+                    adds_source: file.adds_source,
                 })
                 .collect(),
         }])

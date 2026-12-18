@@ -797,7 +797,7 @@ pub struct Rating {
     pub spread: [u32; 5],
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Asset {
     pub name: String,
     pub size: u64,
@@ -807,6 +807,11 @@ pub struct Asset {
     /// Set by sources that know exactly what the asset is (the AUR); otherwise the
     /// file name is classified.
     pub info: Option<AssetInfo>,
+    /// The software source a package file sets up for itself when it is installed,
+    /// as its maker's recipe says (`dl.google.com`): said on the page before it is
+    /// installed. A package that sets one up unannounced is not installed (see
+    /// `install::package`).
+    pub adds_source: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

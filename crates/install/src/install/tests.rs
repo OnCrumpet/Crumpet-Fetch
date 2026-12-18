@@ -35,7 +35,14 @@ mod planning_and_installing {
     }
 
     fn asset(name: &str, digest: Option<String>) -> Asset {
-        Asset { name: name.to_string(), size: 4, url: format!("https://example.invalid/{name}"), digest, info: None }
+        Asset {
+            name: name.to_string(),
+            size: 4,
+            url: format!("https://example.invalid/{name}"),
+            digest,
+            info: None,
+            adds_source: None,
+        }
     }
 
     /// A torrent file published with its checksum is fetched and checked by Crumpet Market,
@@ -276,6 +283,7 @@ mod planning_and_installing {
                 debug: false,
                 android: None,
             }),
+            adds_source: None,
         };
         let platform = Platform::preset("linux-x64-debian").unwrap();
         let asset = link("steam://install/620");
@@ -590,6 +598,14 @@ mod planning_and_installing {
         assert_eq!(tool("a-1.0.x86_64.rpm", &kinoite), Some(PackageTool::RpmOstree));
         let layered = plan(&asset("a-1.0.x86_64.rpm", None), &classify("a-1.0.x86_64.rpm").unwrap(), &kinoite);
         assert!(layered.steps.iter().any(|step| step.contains("restarted")), "{:?}", layered.steps);
+        // A software source the package sets up is said before anything is fetched.
+        let chrome = Asset {
+            adds_source: Some("dl.google.com".into()),
+            ..asset("google-chrome-stable_current_amd64.deb", None)
+        };
+        let said = plan(&chrome, &classify(&chrome.name).unwrap(), &preset("linux-x64-debian"));
+        let step = "It sets up dl.google.com as a software source, so it updates with the rest of the system";
+        assert!(said.steps.iter().any(|said| said == step), "{:?}", said.steps);
         let mut image = preset("linux-x64-debian");
         image.linux.as_mut().unwrap().image = true;
         let opened = plan(&asset("a_1.0_amd64.deb", None), &classify("a_1.0_amd64.deb").unwrap(), &image);
@@ -626,6 +642,7 @@ mod planning_and_installing {
                 "Package: kestrel\nVersion: 2.1-1\nArchitecture: amd64\n",
             )
             .command("dpkg --print-architecture", 0, "amd64\n")
+            .command(&format!("dpkg-deb -c {path}"), 0, "-rwxr-xr-x root/root 4 2026-12-01 ./usr/bin/kestrel\n")
             .command(&format!("apt-get -s install {path}"), 0, "Inst kestrel (2.1-1 local-deb [amd64])\n")
             .command("dpkg-query -W -f ${Status} ${Version} kestrel", 0, "install ok installed 2.1-1");
         let open = |_: &Path| -> Result<()> { unreachable!("nothing is opened: apt is asked") };
@@ -1450,6 +1467,7 @@ mod gog_games {
                 debug: false,
                 android: None,
             }),
+            adds_source: None,
         }
     }
 
@@ -1558,6 +1576,7 @@ mod gog_games {
             store_managed: false,
             flatpak_app: None,
             package: None,
+            source: None,
         };
         assert_eq!(gog::put_into("gog-game://9/linux/for/7", &outcome(None)), Some("gog:7".to_string()));
         assert_eq!(gog::put_into("gog-game://9/mac/for/7", &outcome(Some("setup.pkg"))), None);

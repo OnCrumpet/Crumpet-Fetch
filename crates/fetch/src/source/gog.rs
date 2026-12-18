@@ -1354,6 +1354,7 @@ impl Source for Gog {
                         debug: false,
                         android: None,
                     }),
+                    adds_source: None,
                 };
                 // Extra content is named with the game it is for; with no game known
                 // for it there is nothing to put it into, and only its page is offered.

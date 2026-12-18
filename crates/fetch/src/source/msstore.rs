@@ -414,6 +414,7 @@ impl Source for MicrosoftStore {
                     debug: false,
                     android: None,
                 }),
+                adds_source: None,
             }],
         }])
     }

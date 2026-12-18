@@ -325,7 +325,12 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
     let kind = app.id.source;
     let mut facts = of_source(kind, system);
     // Whether this very file has a checksum is better than "when one is published".
-    let listed = matches!(kind, SourceKind::GitHub | SourceKind::GitLab | SourceKind::Codeberg | SourceKind::Own);
+    // (A maker's website, through its recipe, the same: the recipe says where the
+    // checksum is published, or that there is none.)
+    let listed = matches!(
+        kind,
+        SourceKind::GitHub | SourceKind::GitLab | SourceKind::Codeberg | SourceKind::Own | SourceKind::Recipe
+    );
     if let Some(option) = option.filter(|option| listed && option.plan.action != Action::ShowCommand) {
         facts[2] = match plan::checkable_digest(&option.asset) {
             Some(_) => fact(Mark::Good, "Crumpet Market checks that the download is the genuine file."),
@@ -356,6 +361,13 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
             );
         } else if matches!(format, Format::Apk | Format::ApkBundle) {
             facts[3] = fact(Mark::Good, "Sandboxed by Android. It can only access what you allow.");
+        }
+        // A package that sets up its maker's own software source is updated by the
+        // system from there, as the rest of the system's packages are.
+        if let Some(source) =
+            option.asset.adds_source.as_deref().filter(|_| option.plan.action == Action::SystemPackage)
+        {
+            facts[4] = fact(Mark::Good, &format!("Updates with your system, from {source}."));
         }
         // Only fetched, never installed: the next version is fetched the same way.
         if option.plan.action == Action::Reveal {
@@ -665,7 +677,7 @@ mod tests {
         use crate::model::{AppId, Asset};
         use crate::platform::{Os, Platform};
         let platform = Platform::preset("linux-x64-debian").unwrap();
-        let said = |name: &str, format: Format, own: Vec<Fact>, source: SourceKind| -> Vec<String> {
+        let with = |name: &str, format: Format, own: Vec<Fact>, source: SourceKind, sets_up: Option<&str>| {
             let info = AssetInfo {
                 format,
                 os: TargetOs::Known(Os::Linux),
@@ -675,18 +687,30 @@ mod tests {
                 debug: false,
                 android: None,
             };
-            let asset =
-                Asset { name: name.to_string(), size: 1, url: String::new(), digest: None, info: Some(info.clone()) };
+            let asset = Asset {
+                name: name.to_string(),
+                size: 1,
+                url: String::new(),
+                digest: None,
+                info: Some(info.clone()),
+                adds_source: sets_up.map(str::to_string),
+            };
             let plan = plan::plan(&asset, &info, &platform);
             let verdict = crate::compat::evaluate(&info, &platform);
             let option = InstallOption { asset, info, verdict, plan };
             let app = AppSummary::new(AppId::new(source, "owner/app"), "App".to_string());
-            of_app(&app, Some(&option), own, "Debian").into_iter().map(|fact| fact.text).collect()
+            of_app(&app, Some(&option), own, "Debian").into_iter().map(|fact| fact.text).collect::<Vec<String>>()
         };
+        let said =
+            |name: &str, format: Format, own: Vec<Fact>, source: SourceKind| with(name, format, own, source, None);
         // A package for the system, from GitHub: administrator rights, the whole system.
         let deb = said("app.deb", Format::Deb, Vec::new(), SourceKind::GitHub);
         assert!(deb[3].starts_with("Not sandboxed. Installing it needs administrator rights"), "{deb:?}");
         assert_eq!(deb[4], "Crumpet Market updates it, based on your settings.");
+        // A maker's package that sets up the maker's own software source: updated by
+        // the system, from there.
+        let chrome = with("chrome.deb", Format::Deb, Vec::new(), SourceKind::Recipe, Some("dl.google.com"));
+        assert_eq!(chrome[4], "Updates with your system, from dl.google.com.");
         // An archive is only fetched.
         let archive = said("app.tar.gz", Format::Archive, Vec::new(), SourceKind::GitHub);
         assert_eq!(archive[3], "Not sandboxed. It can access your files and anything else you can.");

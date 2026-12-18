@@ -122,6 +122,7 @@ pub fn carry_out(
         store_managed: false,
         flatpak_app: None,
         package: None,
+        source: None,
     })
 }
 

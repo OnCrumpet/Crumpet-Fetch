@@ -186,6 +186,7 @@ impl Source for Forgejo {
                         url: a.browser_download_url,
                         digest: None,
                         info: None,
+                        adds_source: None,
                     })
                     .collect(),
             })

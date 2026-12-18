@@ -347,6 +347,7 @@ impl Source for GitHub {
                         url: a.browser_download_url,
                         digest: a.digest,
                         info: None,
+                        adds_source: None,
                     })
                     .collect(),
             })

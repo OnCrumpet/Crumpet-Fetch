@@ -73,6 +73,13 @@ pub struct File {
     /// The file's SHA-256, where the maker publishes one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<Where>,
+    /// A package file that sets up its maker's own software source when installed
+    /// (Chrome's adds `dl.google.com`, so that it updates with the system): that
+    /// source's host, one of the recipe's own. Said on the page before it is
+    /// installed; a package that sets one up unannounced is not installed. (An older
+    /// Crumpet Market reads a recipe with it and passes it by.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adds_source: Option<String>,
 }
 
 /// A value: written out, or looked up.
@@ -124,6 +131,8 @@ pub struct FoundFile {
     pub name: String,
     pub url: String,
     pub sha256: Option<String>,
+    /// See [`File::adds_source`].
+    pub adds_source: Option<String>,
 }
 
 /// The host of an https address, in lower case. `None` for anything else: another
@@ -265,6 +274,16 @@ impl Recipe {
             {
                 return Some(format!("the name of {what} must be a plain file name"));
             }
+            // A software source is trusted by the whole system from then on: only one
+            // of the hosts this recipe already names, written plainly.
+            if let Some(source) = &file.adds_source {
+                let plain = host_of(&format!("https://{source}/")).is_some_and(|host| host == *source);
+                if !plain || !self.allows(&format!("https://{source}/")) {
+                    return Some(format!(
+                        "the software source of {what} must be one of its hosts, such as example.com"
+                    ));
+                }
+            }
         }
         None
     }
@@ -359,7 +378,7 @@ impl Recipe {
                 Some(hex)
             }
         };
-        Ok(FoundFile { name, url, sha256 })
+        Ok(FoundFile { name, url, sha256, adds_source: file.adds_source.clone() })
     }
 
     /// One value. `is_address`: what is found is a link, to be made whole against the
