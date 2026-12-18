@@ -34,6 +34,22 @@ pub struct Sweep {
 /// refuses when something else needs the package (pacman, rpm), or is rehearsed
 /// first (apt), so that removing one app never quietly takes others with it.
 pub fn removal(id: &AppId, p: &Platform) -> Option<Removal> {
+    removal_of(id, p, false)
+}
+
+/// The same, for a package Crumpet Market installed from a package file: on apt, its
+/// settings under `/etc` go with it (`purge`). A maker's package can set up its own
+/// software source there, and take it away only when purged: Chrome's `postrm`
+/// leaves Google's source and key behind on a plain removal. The person asked for
+/// the app to go, and what it set up for itself is part of it. (What the rehearsal
+/// and the sweep find is the same either way: purging takes the same packages.)
+/// [Purging was tried by hand on Debian 13 with ripgrep's package; that Chrome's
+/// source goes with it was only read in its scripts.]
+pub fn removal_purging(id: &AppId, p: &Platform) -> Option<Removal> {
+    removal_of(id, p, true)
+}
+
+fn removal_of(id: &AppId, p: &Platform, purge: bool) -> Option<Removal> {
     let name = id.key.as_str();
     let plain = !name.is_empty()
         && !name.starts_with('-')
@@ -54,7 +70,11 @@ pub fn removal(id: &AppId, p: &Platform) -> Option<Removal> {
         // On a system that is one image, only what was added on top can come off.
         SourceKind::Dnf if image => (format!("sudo rpm-ostree uninstall {name}"), None), // (not shown)
         SourceKind::Dnf | SourceKind::Zypper => (format!("sudo rpm -e {name}"), None),   // (not shown)
-        SourceKind::Apt => (format!("sudo apt-get remove -y {name}"), Some(format!("apt-get -s remove {name}"))), // (not shown)
+        SourceKind::Apt => {
+            let how = if purge { "purge" } else { "remove" }; // (not shown)
+            (format!("sudo apt-get {how} -y {name}"), Some(format!("apt-get -s remove {name}")))
+            // (not shown)
+        }
         SourceKind::Snap => (format!("sudo snap remove {name}"), None), // (not shown)
         SourceKind::Winget => (format!("winget uninstall --id {name} --exact --silent --disable-interactivity"), None),
         _ => return None,

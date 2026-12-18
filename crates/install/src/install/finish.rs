@@ -87,6 +87,7 @@ pub fn finish(done: Done) -> Finished {
     entry.path = done.outcome.file.as_ref().map(|path| path.display().to_string());
     entry.store_managed = done.outcome.store_managed;
     entry.flatpak = done.outcome.flatpak_app.clone().unwrap_or_default();
+    entry.package = done.outcome.package.clone().unwrap_or_default();
     let mut steps = Vec::new();
     let mut message = None;
     // The file of the version before, where the store placed it and this one is another.

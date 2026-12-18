@@ -3,9 +3,10 @@
 //! [`plan`] is pure: it describes the steps, so the UI can show them before anything is
 //! downloaded. [`execute`] carries the plan out.
 //!
-//! The store deliberately does not run anything as root itself. Native packages are
-//! handed to the system's own installer (which asks for the password); AUR builds are
-//! shown as a command for the person to run after reading the PKGBUILD.
+//! The store does not run anything as root itself. What needs it is the system's own
+//! package manager, run through the system's password prompt: a package from the
+//! system's repositories, a downloaded package file (see `package`), a build from
+//! the AUR.
 //!
 //! The rest of the module is what an install is made of: the folders it uses
 //! ([`Dirs`]), menu entries, starting programs, Flatpak, AppImages without FUSE, and
@@ -25,6 +26,7 @@ pub mod gog;
 pub mod journal;
 mod launch;
 mod menu;
+pub mod package;
 mod remove;
 
 pub use appimage::*;
@@ -72,7 +74,7 @@ fn copy_downloaded(from: &Path, to: &Path, dirs: &Dirs) -> Result<String> {
     Ok(crumpet_fetch::http::hex(&hash.finalize()))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Outcome {
     /// One sentence for the UI.
     pub message: String,
@@ -82,6 +84,10 @@ pub struct Outcome {
     /// The Flatpak app a downloaded bundle became (`org.example.App`): Flatpak keeps it
     /// from here on, and this is the name it is started and removed by.
     pub flatpak_app: Option<String>,
+    /// The system package a package file became (`apt:google-chrome-stable`): its
+    /// package manager keeps it from here on, and it is opened, updated and removed
+    /// as that package.
+    pub package: Option<String>,
 }
 
 /// Does this step fetch a file into the downloads folder? Package managers, Flatpak,
@@ -145,7 +151,7 @@ pub fn execute_accepting(
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Outcome> {
     journal::note(format!("Installing {} ({:?})", asset.name, plan.action)); // (not shown)
-    let done = execute_step(plan, asset, http, dirs, open, accepted, progress);
+    let done = execute_on(&crate::os::RealHost, plan, asset, http, dirs, open, accepted, progress);
     match &done {
         Ok(outcome) => journal::note(format!("Done: {}", outcome.message)), // (not shown)
         Err(e) => journal::note(format!("Failed: {e}")),                    // (not shown)
@@ -153,7 +159,11 @@ pub fn execute_accepting(
     done
 }
 
-fn execute_step(
+/// [`execute_accepting`] on the computer `host` is: the questions a package file's
+/// install asks without the password go to it. (A test's made-up computer.)
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_on(
+    host: &dyn crate::os::Host,
     plan: &InstallPlan,
     asset: &Asset,
     http: &dyn Http,
@@ -169,6 +179,7 @@ fn execute_step(
             file: None,
             store_managed: false,
             flatpak_app: None,
+            package: None,
         });
     }
     if plan.action == Action::RunCommand {
@@ -191,7 +202,13 @@ fn execute_step(
             return Err(crate::said::update_first());
         }
         run_program(&program, &rest, if command.starts_with("sudo ") { what } else { "The installer" }, progress)?;
-        return Ok(Outcome { message: "Installed.".to_string(), file: None, store_managed: false, flatpak_app: None });
+        return Ok(Outcome {
+            message: "Installed.".to_string(),
+            file: None,
+            store_managed: false,
+            flatpak_app: None,
+            package: None,
+        });
     }
     if plan.action == Action::BuildFromAur {
         let name = asset.name.split_whitespace().next().unwrap_or(&asset.name);
@@ -224,6 +241,7 @@ fn execute_step(
             file: None,
             store_managed: false,
             flatpak_app: None,
+            package: None,
         });
     }
 
@@ -248,6 +266,7 @@ fn execute_step(
             file: None,
             store_managed: false,
             flatpak_app: None,
+            package: None,
         });
     }
 
@@ -298,6 +317,7 @@ fn execute_step(
             file: None,
             store_managed: false,
             flatpak_app: None,
+            package: None,
         });
     }
     // On a computer or phone a web app is a shortcut to the site in the usual browser.
@@ -314,6 +334,7 @@ fn execute_step(
             file: Some(entry),
             store_managed: false,
             flatpak_app: None,
+            package: None,
         });
     }
     if plan.action == Action::WebApp {
@@ -334,10 +355,17 @@ fn execute_step(
             file: Some(entry),
             store_managed: false,
             flatpak_app: None,
+            package: None,
         });
     }
 
     let folder = parcel_folder(plan, dirs);
+    #[cfg(unix)]
+    if plan.action == Action::SystemPackage {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(&folder)?;
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
+    }
     // Fetched under a name of its own, and given its real one only once it has been
     // checked: a file in the downloads folder is never one that failed its check,
     // and never takes the place of one the person already has there.
@@ -394,21 +422,27 @@ fn execute_step(
                 file: Some(target),
                 store_managed: true,
                 flatpak_app: None,
+                package: None,
             })
         }
-        // A package for pacman: Arch has no installer that opens one, so pacman is
-        // asked directly, through the password prompt. It brings in what the
-        // package needs from the repositories.
-        Action::OpenFile if dest.to_string_lossy().contains(".pkg.tar") => {
-            // (not shown)
-            let file = dest.to_string_lossy().into_owned();
-            journal::note(format!("Installing {file} with pacman"));
-            run_program(&dirs.elevate, &["pacman", "-U", "--noconfirm", &file], "pacman", progress)?;
+        Action::SystemPackage => {
+            let tool =
+                PackageTool::of(plan).ok_or_else(|| Error::Unsupported("There is nothing to run.".to_string()))?;
+            let done = package::carry_out(host, dirs, tool, &dest, progress);
+            // The package manager has its own copy now, or will not take it: either
+            // way the file has done its work.
+            let _ = std::fs::remove_file(&dest);
+            let done = done?;
+            journal::note(format!("{} is installed, version {}", done.id, done.version)); // (not shown)
             Ok(Outcome {
-                message: format!("{verified}Installed."),
-                file: Some(dest),
+                message: match done.after_restart {
+                    true => format!("{verified}Restart the computer to finish installing it."),
+                    false => format!("{verified}Installed."),
+                },
+                file: None,
                 store_managed: false,
                 flatpak_app: None,
+                package: Some(done.id.to_string()),
             })
         }
         Action::OpenFile => {
@@ -417,7 +451,7 @@ fn execute_step(
                 Ok(()) => format!("{verified}Opened {} with your system installer", dest.display()),
                 Err(_) => format!("{verified}Saved to {}. Open it to finish installing.", dest.display()),
             };
-            Ok(Outcome { message, file: Some(dest), store_managed: false, flatpak_app: None })
+            Ok(Outcome { message, file: Some(dest), store_managed: false, flatpak_app: None, package: None })
         }
         Action::Reveal => {
             // Failing to open a file manager is not a failed download.
@@ -427,6 +461,7 @@ fn execute_step(
                 file: Some(dest),
                 store_managed: false,
                 flatpak_app: None,
+                package: None,
             })
         }
         // On Android, opening an APK installs it through Android's own installer, which
@@ -443,6 +478,7 @@ fn execute_step(
                 file: None,
                 store_managed: false,
                 flatpak_app: None,
+                package: None,
             })
         }
         Action::AndroidInstaller => Err(Error::Unsupported(format!(
@@ -481,6 +517,7 @@ fn execute_step(
                 file: None,
                 store_managed: false,
                 flatpak_app,
+                package: None,
             })
         }
         Action::WindowsApp => {
@@ -492,6 +529,7 @@ fn execute_step(
                 file: Some(launcher?),
                 store_managed: true,
                 flatpak_app: None,
+                package: None,
             })
         }
         Action::ShowCommand
@@ -544,15 +582,18 @@ fn staged_for(folder: &Path, asset: &Asset) -> PathBuf {
 }
 
 /// Where the file for this install is fetched to. Most go to the downloads folder,
-/// where the person finds them. Two are only parcels, kept in Crumpet Market's own folder and
-/// thrown away afterwards: a Flatpak bundle (Flatpak copies the app out of it), and on
-/// Android an APK about to be installed. The downloads folder there is storage other
-/// apps may write to (on Android 7 to 10, any app allowed at shared storage), and a
-/// file swapped between its check and Android's installer would be installed in its
-/// place; nothing else can write where Crumpet Market keeps its own.
+/// where the person finds them. Three are only parcels, kept in Crumpet Market's own folder and
+/// thrown away afterwards: a Flatpak bundle (Flatpak copies the app out of it), a
+/// package file for the system's package manager, and on Android an APK about to be
+/// installed. The downloads folder there is storage other apps may write to (on
+/// Android 7 to 10, any app allowed at shared storage), and a file swapped between
+/// its check and Android's installer would be installed in its place; nothing else
+/// can write where Crumpet Market keeps its own. A package file is installed as
+/// root, so its folder is one only the person can open.
 fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
     match plan.action {
         Action::FlatpakBundle => dirs.cache.join("bundles"),
+        Action::SystemPackage => dirs.cache.join("packages"),
         Action::AndroidInstaller if cfg!(target_os = "android") => dirs.cache.join("apks"), // (not shown)
         _ => dirs.downloads.clone(),
     }
@@ -560,9 +601,9 @@ fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
 
 /// Throw away the parcels left from before: Crumpet Market closed (or was closed) while one was
 /// being fetched or installed, and nothing carries those on. Done once, at the start,
-/// before anything is fetched. Only Crumpet Market's own two folders for them, and only files.
+/// before anything is fetched. Only Crumpet Market's own folders for them, and only files.
 pub fn sweep_parcels(dirs: &Dirs) {
-    for folder in [dirs.cache.join("bundles"), dirs.cache.join("apks")] {
+    for folder in [dirs.cache.join("bundles"), dirs.cache.join("apks"), dirs.cache.join("packages")] {
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             if entry.file_type().is_ok_and(|kind| kind.is_file()) {
                 let _ = std::fs::remove_file(entry.path());

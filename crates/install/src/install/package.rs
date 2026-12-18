@@ -1,0 +1,274 @@
+//! A package file (`.deb`, `.rpm`, pacman's), installed by the system's own package
+//! manager, as a person would in a terminal: `apt-get install ./file.deb`.
+//!
+//! Before the password is asked for, the file is read without it: which package it
+//! is, and that it is for this computer's processor. On apt, a rehearsal says what
+//! installing it would do, and it is refused if that takes anything else away.
+//! Afterwards the package manager itself is asked whether the package is there, and
+//! only then is it said to be installed. From then on it is that manager's package:
+//! it is opened, updated and taken off as one ([`Installed::id`]).
+//!
+//! Every program is given its arguments one by one, never as one line: a file's
+//! path may hold spaces.
+
+use super::launch::run_program;
+use super::{journal, PackageTool};
+use crate::os::Host;
+use crumpet_fetch::dirs::Dirs;
+use crumpet_fetch::error::{Error, Result};
+use crumpet_fetch::model::AppId;
+use crumpet_fetch::told::{Told, NAME};
+use std::path::Path;
+
+/// What went in, as the package manager knows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installed {
+    /// The package, as the system's source knows it: `apt:google-chrome-stable`.
+    pub id: AppId,
+    /// As the package manager reports it once installed (`159.0.8154.112-1`). Empty
+    /// on a system that is one image, until the computer has restarted.
+    pub version: String,
+    /// It is there only after the next start (rpm-ostree).
+    pub after_restart: bool,
+}
+
+/// What a package file says it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Header {
+    pub name: String,
+    pub version: String,
+    /// As the package names it: `amd64`, `all`, `x86_64`, `noarch`. Empty where the
+    /// package manager checks it itself (pacman).
+    pub arch: String,
+}
+
+/// Install `file` with `tool`, asking for the password through `dirs.elevate`.
+/// `host` answers the questions that need no password.
+pub fn carry_out(
+    host: &dyn Host,
+    dirs: &Dirs,
+    tool: PackageTool,
+    file: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<Installed> {
+    // The package managers take a file only by a path that is plainly one:
+    // `apt-get install name.deb` looks for a package of that name.
+    let file = file.canonicalize()?;
+    let path = file.to_string_lossy().into_owned();
+    let header = read(host, tool, &path)?;
+    journal::note(format!("The file is {} {} ({})", header.name, header.version, header.arch)); // (not shown)
+    fits_here(host, tool, &header)?;
+    if tool == PackageTool::Apt {
+        rehearse(host, &path)?;
+    }
+    let manager = tool.name();
+    let args: Vec<&str> = match tool {
+        // Nothing to answer: a question would wait for nobody. A package that asks
+        // one through debconf gets its default answer. (Another apt at work for a
+        // moment, as its own timer's is each day, is waited for.)
+        PackageTool::Apt => vec![
+            "env",
+            "DEBIAN_FRONTEND=noninteractive",
+            "apt-get",
+            "install",
+            "-y",
+            "-o",
+            "DPkg::Lock::Timeout=120",
+            &path,
+        ],
+        // dnf never takes another package away to make room unless told
+        // `--allowerasing`, and refuses an older version than the one installed.
+        PackageTool::Dnf => vec!["dnf", "install", "-y", &path],
+        // With nobody to answer, zypper takes the answer it offers first to a
+        // conflict, which is to cancel. [Not tried: whether it takes a package signed
+        // with a key it has not been given, as Chrome's would be.]
+        PackageTool::Zypper => vec!["zypper", "--non-interactive", "install", &path],
+        // [Not tried on a real image system.]
+        PackageTool::RpmOstree => vec!["rpm-ostree", "install", "--idempotent", &path],
+        // Asked of pacman, a conflict's default answer is no. (Its two questions,
+        // `-Qp` and `-Q`, were asked for real on Arch; the install was not.)
+        PackageTool::Pacman => vec!["pacman", "-U", "--noconfirm", &path],
+    };
+    run_program(&dirs.elevate, &args, manager, progress)?;
+    let id = AppId::new(tool.source(), header.name.clone());
+    if tool == PackageTool::RpmOstree {
+        return Ok(Installed { id, version: String::new(), after_restart: true });
+    }
+    // The manager said it went through; it is believed only once it lists it.
+    let version =
+        installed_version(host, tool, &header.name).ok_or_else(|| -> Error { not_there(manager, &header.name) })?;
+    Ok(Installed { id, version, after_restart: false })
+}
+
+/// Which package the file holds, read without the password.
+pub(crate) fn read(host: &dyn Host, tool: PackageTool, path: &str) -> Result<Header> {
+    let (program, args): (&str, Vec<&str>) = match tool {
+        PackageTool::Apt => ("dpkg-deb", vec!["-f", path, "Package", "Version", "Architecture"]),
+        PackageTool::Dnf | PackageTool::Zypper | PackageTool::RpmOstree => {
+            ("rpm", vec!["-qp", "--queryformat", "%{NAME} %{VERSION}-%{RELEASE} %{ARCH}", path])
+        }
+        PackageTool::Pacman => ("pacman", vec!["-Qp", path]),
+    };
+    // (Not there to be run at all: the system's own tool for its packages is missing.)
+    let said = host.run(program, &args).map_err(|_| missing(program))?;
+    if said.code != 0 {
+        // What the tool said is its own words, after a sentence of ours.
+        let why = last_line(&said.stderr, &said.stdout);
+        return Err(not_installed(format!("The package file could not be read. {program} said: {why}")));
+    }
+    let header = match tool {
+        PackageTool::Apt => {
+            let field = |name: &str| {
+                said.stdout
+                    .lines()
+                    .find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
+                    .map(|value| value.trim().to_string())
+                    .unwrap_or_default()
+            };
+            Header { name: field("Package"), version: field("Version"), arch: field("Architecture") }
+        }
+        _ => {
+            // rpm may warn about the signature's key before it answers: the answer is
+            // the last line.
+            let line = said.stdout.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or_default();
+            let mut words = line.split_whitespace();
+            let (name, version) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+            Header {
+                name: name.to_string(),
+                version: version.to_string(),
+                arch: words.next().unwrap_or_default().to_string(),
+            }
+        }
+    };
+    // The name goes on to the package manager, as root, and into the library: only
+    // a plain package name will do.
+    if !plain_name(&header.name) || header.version.is_empty() {
+        return Err(not_installed("The package file doesn't name a package that can be installed.".to_string()));
+    }
+    Ok(header)
+}
+
+/// A package's name as package managers write them, and nothing that could be read
+/// as an option or a path.
+pub(crate) fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(['-', '.'])
+        && name.len() <= 200
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "+-._".contains(c))
+}
+
+/// Is the package made for this computer's processor? (Offered files are chosen by
+/// their names; this is what the file itself says.)
+fn fits_here(host: &dyn Host, tool: PackageTool, header: &Header) -> Result<()> {
+    let ok = match tool {
+        // dpkg's own names (`amd64`), and those it was told this computer also runs.
+        PackageTool::Apt => {
+            let ask = |args: &[&str]| host.run("dpkg", args).map(|said| said.stdout).unwrap_or_default();
+            let native = ask(&["--print-architecture"]);
+            let foreign = ask(&["--print-foreign-architectures"]);
+            header.arch == "all"
+                || native.split_whitespace().chain(foreign.split_whitespace()).any(|a| a == header.arch)
+        }
+        // pacman refuses another processor's package itself, in its own words.
+        PackageTool::Pacman => true,
+        // rpm names processors as the kernel does (`x86_64`, `aarch64`).
+        _ => {
+            let native = std::env::consts::ARCH;
+            let thirty_two = matches!(header.arch.as_str(), "i386" | "i486" | "i586" | "i686");
+            header.arch == "noarch" || header.arch == native || (native == "x86_64" && thirty_two)
+        }
+    };
+    if ok {
+        return Ok(());
+    }
+    Err(Told::new("This package isn't made for this computer.")
+        .detail(format!("It is for {} processors.", header.arch))
+        .into())
+}
+
+/// What apt would do: refused if it takes anything else off the system, which
+/// `apt-get -y` would do without asking. [The commands of this file were run by hand
+/// on Debian 13, with ripgrep's and Lutris's packages from their releases, as the
+/// person (the rehearsal and the questions) and through pkexec (the install), and
+/// they answered as read here; this code itself was not run there.]
+fn rehearse(host: &dyn Host, path: &str) -> Result<()> {
+    let said = host.run("apt-get", &["-s", "install", path]).map_err(|_| missing("apt-get"))?;
+    if said.code != 0 {
+        // What it cannot resolve (a dependency this system does not have) is apt's to
+        // say: all of it in the log, and its first complaint under the line. apt 3
+        // follows that with a long account of its solver, whose last line is a
+        // fragment ("xdg-desktop-portal-kde but it is not installable", seen with
+        // Lutris's package on Debian 13).
+        journal::note_said("apt's rehearsal said", &format!("{}{}", said.stdout, said.stderr)); // (not shown)
+        let first = said.stderr.lines().map(str::trim).find(|line| line.starts_with("E: "));
+        return Err(crate::said::not_installed("apt", first.unwrap_or(last_line(&said.stderr, &said.stdout))));
+    }
+    let removed = super::removed_with(&said.stdout, "");
+    if removed.is_empty() {
+        return Ok(());
+    }
+    let mut list = removed.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+    if removed.len() > 4 {
+        list.push_str(", …");
+    }
+    Err(Told::new(format!("{NAME} wasn't installed: it would remove other software."))
+        .plain("This wasn't installed: it would remove other software.")
+        .detail(format!("Installing it would take these off the system: {list}"))
+        .into())
+}
+
+/// The version of `name` its package manager has installed, if it has.
+pub fn installed_version(host: &dyn Host, tool: PackageTool, name: &str) -> Option<String> {
+    let said = match tool {
+        PackageTool::Apt => host.run("dpkg-query", &["-W", "-f", "${Status} ${Version}", name]).ok()?,
+        PackageTool::Dnf | PackageTool::Zypper | PackageTool::RpmOstree => {
+            host.run("rpm", &["-q", "--queryformat", "%{VERSION}-%{RELEASE}", name]).ok()?
+        }
+        PackageTool::Pacman => host.run("pacman", &["-Q", name]).ok()?,
+    };
+    if said.code != 0 {
+        return None;
+    }
+    let text = said.stdout.trim();
+    let version = match tool {
+        // "install ok installed 1.2-1": one taken off but with its settings kept is
+        // "deinstall ok config-files".
+        PackageTool::Apt => text.strip_prefix("install ok installed ")?,
+        // "name 1.2-1"
+        PackageTool::Pacman => text.split_whitespace().nth(1)?,
+        _ => text,
+    };
+    (!version.is_empty() && !version.contains(' ')).then(|| version.to_string())
+}
+
+/// It could not be installed, for the reason in `detail`: a whole sentence (with a
+/// tool's own words after it, where they say more).
+fn not_installed(detail: String) -> Error {
+    Told::new(format!("{NAME} could not be installed."))
+        .plain("This could not be installed.")
+        .detail(detail)
+        .action(crumpet_fetch::told::Action::TryAgain)
+        .into()
+}
+
+/// The system's own tool for its packages is not there to be run.
+fn missing(program: &str) -> Error {
+    not_installed(format!("{program} could not be started. It reads package files on this system."))
+}
+
+fn not_there(manager: &str, name: &str) -> Error {
+    Told::new(format!("{NAME} could not be installed."))
+        .plain("This could not be installed.")
+        .detail(format!("{manager} finished, but does not list {name} as installed."))
+        .with_log()
+        .into()
+}
+
+/// The last thing a tool said, where it says why it stopped.
+fn last_line<'a>(stderr: &'a str, stdout: &'a str) -> &'a str {
+    let last = |text: &'a str| text.lines().rev().map(str::trim).find(|line| !line.is_empty());
+    last(stderr).or_else(|| last(stdout)).unwrap_or("it did not say why")
+}
+
+#[cfg(test)]
+mod tests;
