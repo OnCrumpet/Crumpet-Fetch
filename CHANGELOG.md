@@ -7,9 +7,14 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
-- `steam_link::installed` says whether Steam is on the computer by what can start it
-  (its program or its Flatpak), not by a folder of its name, which a Steam never
-  started lacks and Proton makes.
+- Whether Steam is on the device is asked each time, by what can start it:
+  `source::steam::installed_here(os)` (Linux: its program or its Flatpak; Windows:
+  `steam.exe` where its installer puts it; macOS: `Steam.app`), not once at start by a
+  folder of its name, which a Steam never started lacks and Proton makes. The Steam
+  source and `steam_link::installed` both go by it.
+- A start of Steam is watched for 2.5 seconds, not half of one, before it is said to
+  have taken, and what Steam prints is kept in the file the client names
+  (`steam_link::keep_start_output`), for when it does not come up.
 - The demo's Arch machine prints what a run of pacman does, and every demo Linux what
   Flatpak does (the last line of each still says that nothing was changed):
   `FakeHost::tool_lines` gives one tool lines of its own.

@@ -94,7 +94,7 @@ pub fn command_for(here: &SteamHere, address: &str) -> Option<(PathBuf, Vec<Stri
 /// run a Windows program, makes one of Steam's name, and a Steam installed but not
 /// yet started has none.
 pub fn installed() -> bool {
-    steam_program().is_some() || flatpak_steam()
+    crumpet_fetch::source::steam::installed_here(crumpet_fetch::platform::Os::Linux)
 }
 
 /// What is here, looked up now.
@@ -112,19 +112,46 @@ pub fn open_in_steam(address: &Path) -> Result<()> {
     }
     let text = address.to_string_lossy();
     let (program, args) = command_for(&here(), &text).ok_or_else(|| Error::Unsupported(NOT_HERE.to_string()))?;
-    start(&program, &args, Duration::from_millis(500))
+    start(&program, &args, Duration::from_millis(2500))
+}
+
+/// Where what Steam says as it is started is written, for when it does not come up.
+/// The client says where (a file of its own, among its logs: see `keep_start_output`);
+/// said nowhere, nothing is kept.
+static START_OUTPUT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Keep what Steam prints as it is started in `file` (written over at each start),
+/// for the client to read when a start fails, and to put with its own logs.
+pub fn keep_start_output(file: PathBuf) {
+    *START_OUTPUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+}
+
+/// The file of the last start's output, where one is kept.
+pub fn start_output() -> Option<PathBuf> {
+    START_OUTPUT.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Start `program`, and say whether it took: one that could not be started, or that
-/// ends at once with an error (a Flatpak that is not there after all), did not. One
-/// still running after `watch`, or done well (Steam passing the address on to the
-/// Steam that is already running), did.
+/// ends within `watch` with an error (a Flatpak that is not there after all, a Steam
+/// that cannot open a window), did not. One still running after `watch`, or done
+/// well (Steam passing the address on to the Steam that is already running), did.
+/// What it prints goes to the file the client named ([`keep_start_output`]), where
+/// it named one: a start that failed says why there.
 fn start(program: &Path, args: &[String], watch: Duration) -> Result<()> {
+    let out = |file: &std::fs::File| file.try_clone().map_or_else(|_| std::process::Stdio::null(), Into::into);
+    let kept = start_output().and_then(|path| {
+        let _ = path.parent().map(std::fs::create_dir_all);
+        std::fs::File::create(path).ok()
+    });
+    let (stdout, stderr) = match kept {
+        Some(file) => (out(&file), out(&file)),
+        None => (std::process::Stdio::null(), std::process::Stdio::null()),
+    };
     let mut child = std::process::Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
         .spawn()
         .map_err(|_| Error::Unsupported(STOPPED.to_string()))?;
     let began = Instant::now();
