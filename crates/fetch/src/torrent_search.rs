@@ -314,7 +314,14 @@ pub fn search(folder: &Path, helpers: &Path, stem: &str, query: &str) -> Result<
     if !valid_name(stem) {
         return Err(Error::Unsupported("That is not a search plugin.".to_string()));
     }
-    let python = python().ok_or_else(|| Error::Unsupported("Python is not installed on this device.".to_string()))?;
+    let python = python().ok_or_else(|| {
+        use crate::told::{Action, Helper, Told};
+        Error::from(
+            Told::new("Install Python to use search plugins.")
+                .detail("Plugins are small Python programs, and Python isn't on this device.")
+                .action(Action::Install(Helper::Python)),
+        )
+    })?;
     let runner = helpers_in(helpers)?;
     // Words only: nothing in a search is ever read as an option.
     let words: Vec<&str> = query.split_whitespace().filter(|word| !word.starts_with('-')).take(12).collect();

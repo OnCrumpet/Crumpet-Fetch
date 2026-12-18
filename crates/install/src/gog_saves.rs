@@ -238,9 +238,7 @@ pub fn game_key(http: &dyn Http, client: &Client, lasting: &str) -> Result<(Stri
         url_encode(lasting)
     );
     let answer = http.get_private(&asked).map_err(|e| match e {
-        Error::Status { code: 400 | 401, .. } => {
-            Error::Unsupported("GOG no longer knows this sign-in. Sign in to GOG again in Settings.".into())
-        }
+        Error::Status { code: 400 | 401, .. } => crate::said::sign_in_to_gog_again(),
         Error::Status { code, .. } => Error::Status { code, url: TOKEN.to_string() },
         other @ (Error::Network(_) | Error::RateLimited { .. } | Error::Cancelled) => other,
         _ => unreadable(),

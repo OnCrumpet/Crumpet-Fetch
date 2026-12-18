@@ -700,8 +700,10 @@ pub fn install(
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<PathBuf> {
     if python(dirs).is_none() && find_runner(dirs).is_none() {
-        return Err(Error::Unsupported(
-            "Windows programs need Python 3 to be set up here, and it is not on this device.".to_string(),
+        return Err(crate::said::needs(
+            "Install Python 3 to set up Windows programs.",
+            "Windows programs need Python 3 to be set up here, and it isn't on this device.",
+            crumpet_fetch::told::Helper::Python,
         ));
     }
     let runner = match find_runner(dirs) {
@@ -871,11 +873,7 @@ pub fn add_to(
     seen: &dyn Fn(&Path) -> bool,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<()> {
-    let not_here = || {
-        Error::Unsupported(
-            "This is extra content for a game that is not installed here. Install the game first.".to_string(),
-        )
-    };
+    let not_here = crate::said::game_first;
     if !is_set_up(folder) {
         return Err(not_here());
     }

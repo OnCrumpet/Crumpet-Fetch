@@ -57,6 +57,34 @@ pub fn not_installed(tool: &str, last_line: &str) -> Error {
         .into()
 }
 
+/// A game from GOG can only be fetched by the account that owns it.
+pub fn sign_in_to_gog() -> Error {
+    use crumpet_fetch::told::Account;
+    Told::new("Sign in to GOG to install this game.")
+        .detail("GOG gives the installer only to the account that owns the game.")
+        .action(Action::SignIn(Account::Gog))
+        .into()
+}
+
+/// GOG has forgotten the sign-in that was kept.
+pub fn sign_in_to_gog_again() -> Error {
+    use crumpet_fetch::told::Account;
+    Told::new("Sign in to GOG again.")
+        .detail("GOG no longer knows this sign-in.")
+        .action(Action::SignIn(Account::Gog))
+        .into()
+}
+
+/// Extra content, and the game it goes into is not on the device.
+pub fn game_first() -> Error {
+    Told::new("Install the game first.").detail("This is extra content for a game that isn't installed here.").into()
+}
+
+/// Something this needs is not on the device, and can be put there.
+pub fn needs(summary: &str, detail: &str, helper: crumpet_fetch::told::Helper) -> Error {
+    Told::new(summary).detail(detail).action(Action::Install(helper)).into()
+}
+
 /// The same error, where what was being done was taking an app off the device:
 /// the tools are run the same way, and "not installed" would be the wrong word.
 pub fn for_removal(error: Error) -> Error {

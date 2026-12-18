@@ -101,9 +101,7 @@ pub fn carry_out(
 ) -> Result<Outcome> {
     let (id, os) =
         parts_of(&asset.url).ok_or_else(|| Error::Unsupported("That is not a game from a GOG library.".to_string()))?;
-    let access = gog_account::lent().ok_or_else(|| {
-        Error::Unsupported("Sign in to GOG in Settings to install the games you own there.".to_string())
-    })?;
+    let access = gog_account::lent().ok_or_else(crate::said::sign_in_to_gog)?;
     // Extra content goes into the game it is for, which has to be here already:
     // said before anything is fetched, not after.
     let game = game_of(&asset.url);
@@ -116,9 +114,7 @@ pub fn carry_out(
             _ => true,
         };
         if !here {
-            return Err(Error::Unsupported(
-                "This is extra content for a game that is not installed here. Install the game first.".to_string(),
-            ));
+            return Err(crate::said::game_first());
         }
     }
     let all = gog_account::installers(id, &http.get(&gog_account::product_url(id))?)?;
@@ -467,9 +463,7 @@ fn take_out(installer: &Path, fresh: &Path, progress: &mut dyn FnMut(u64, Option
 /// (see `carry_over`), unless the game itself has a file by the same name.
 pub fn unpack_over(installer: &Path, game: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<()> {
     if !game.join("start.sh").is_file() {
-        return Err(Error::Unsupported(
-            "This is extra content for a game that is not installed here. Install the game first.".to_string(),
-        ));
+        return Err(crate::said::game_first());
     }
     let fresh = game.with_extension("adding");
     take_out(installer, &fresh, progress)?;

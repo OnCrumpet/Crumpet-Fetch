@@ -190,9 +190,11 @@ pub fn renew(http: &dyn Http, lasting: &str) -> Result<Keys> {
     // (Said without the address, which holds the key.)
     let answer = http.get_private(&asked).map_err(|e| match e {
         // GOG no longer takes the key: signed out there, or the key was used elsewhere.
-        Error::Status { code: 400 | 401, .. } => {
-            Error::Unsupported("GOG no longer knows this sign-in. Sign in to GOG again in Settings.".into())
-        }
+        Error::Status { code: 400 | 401, .. } => Error::from(
+            crumpet_fetch::told::Told::new("Sign in to GOG again.")
+                .detail("GOG no longer knows this sign-in.")
+                .action(crumpet_fetch::told::Action::SignIn(crumpet_fetch::told::Account::Gog)),
+        ),
         Error::Status { code, .. } => Error::Status { code, url: TOKEN_URL.to_string() },
         Error::PlainHttp { host, .. } => Error::PlainHttp { url: TOKEN_URL.to_string(), host },
         other @ (Error::Network(_) | Error::RateLimited { .. } | Error::Cancelled) => other,
