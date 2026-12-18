@@ -137,6 +137,7 @@ pub fn carry_out(
             file: Some(first.clone()),
             store_managed: false,
             flatpak_app: None,
+            package: None,
         });
     }
     // Extra content: put where its own installer would put it, into the game. The
@@ -155,6 +156,7 @@ pub fn carry_out(
             file: None,
             store_managed: false,
             flatpak_app: None,
+            package: None,
         });
     }
     if os == "linux" && cfg!(target_os = "linux") {
@@ -165,6 +167,7 @@ pub fn carry_out(
             file: Some(start),
             store_managed: true,
             flatpak_app: None,
+            package: None,
         });
     }
     if os == "windows" && cfg!(target_os = "linux") {
@@ -201,6 +204,7 @@ pub fn carry_out(
             file: Some(launcher),
             store_managed: true,
             flatpak_app: None,
+            package: None,
         });
     }
     open(first)?;
@@ -209,6 +213,7 @@ pub fn carry_out(
         file: Some(first.clone()),
         store_managed: false,
         flatpak_app: None,
+        package: None,
     })
 }
 

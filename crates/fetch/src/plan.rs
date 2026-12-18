@@ -42,6 +42,82 @@ pub enum Action {
     /// Fetch a game's installer from GOG with the person's sign-in, and set it up
     /// (see `gog`).
     GogGame,
+    /// Hand a downloaded package file (`.deb`, `.rpm`, pacman's) to the system's own
+    /// package manager, which installs it with what it needs, through the password
+    /// prompt. From then on it is that manager's package: see [`PackageTool`].
+    SystemPackage,
+}
+
+/// Which package manager installs a package file here, as the plan's command names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageTool {
+    /// Debian, Ubuntu and what is built on them: `apt-get`, which brings what the
+    /// package depends on (`dpkg -i` would not).
+    Apt,
+    /// Fedora and its relatives.
+    Dnf,
+    /// openSUSE.
+    Zypper,
+    /// A Fedora system that is one image (Silverblue, Kinoite, Bazzite): the package is
+    /// added on top of the image, and is there from the next start.
+    RpmOstree,
+    Pacman,
+}
+
+impl PackageTool {
+    /// The tool a [`Action::SystemPackage`] plan's command names (`sudo apt install ./x.deb`).
+    pub fn of(plan: &InstallPlan) -> Option<PackageTool> {
+        let mut words = plan.command.as_deref()?.split_whitespace();
+        (words.next()? == "sudo").then_some(())?;
+        Some(match words.next()? {
+            "apt" => PackageTool::Apt,
+            "dnf" => PackageTool::Dnf,
+            "zypper" => PackageTool::Zypper,
+            "rpm-ostree" => PackageTool::RpmOstree,
+            "pacman" => PackageTool::Pacman,
+            _ => return None,
+        })
+    }
+
+    /// The source a package it installed is known by afterwards: the one that lists
+    /// the system's packages, and takes them off again (see `install::removal`).
+    pub fn source(self) -> crate::model::SourceKind {
+        use crate::model::SourceKind;
+        match self {
+            PackageTool::Apt => SourceKind::Apt,
+            // On one image too: its packages are rpm's, and `removal` knows to ask
+            // rpm-ostree for one added on top.
+            PackageTool::Dnf | PackageTool::RpmOstree => SourceKind::Dnf,
+            PackageTool::Zypper => SourceKind::Zypper,
+            PackageTool::Pacman => SourceKind::Pacman,
+        }
+    }
+
+    /// Its name, as the person would type it.
+    pub fn name(self) -> &'static str {
+        match self {
+            PackageTool::Apt => "apt",
+            PackageTool::Dnf => "dnf",
+            PackageTool::Zypper => "zypper",
+            PackageTool::RpmOstree => "rpm-ostree",
+            PackageTool::Pacman => "pacman",
+        }
+    }
+}
+
+/// The package manager that installs a file of this kind here, where there is one
+/// that can. A `.deb` on a system that is one image has none: its root cannot be
+/// changed that way.
+pub fn package_tool(format: Format, p: &Platform) -> Option<PackageTool> {
+    let linux = p.linux.as_ref()?;
+    match format {
+        Format::Deb if linux.dpkg && !linux.image => Some(PackageTool::Apt),
+        Format::Rpm if linux.rpm && linux.family == LinuxFamily::Suse && !linux.image => Some(PackageTool::Zypper),
+        Format::Rpm if linux.rpm && linux.image => Some(PackageTool::RpmOstree),
+        Format::Rpm if linux.rpm => Some(PackageTool::Dnf),
+        Format::PacmanPkg if linux.pacman && !linux.image => Some(PackageTool::Pacman),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,21 +166,27 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
             steps.push("macOS opens it; drag the app to Applications or follow the installer".to_string());
             (Action::OpenFile, "Install", None)
         }
-        Format::Deb => {
-            steps.push("Your software installer opens the package and asks for your password".to_string());
-            (Action::OpenFile, "Install", Some(format!("sudo apt install ./{file}")))
-        }
-        Format::Rpm => {
-            steps.push("Your software installer opens the package and asks for your password".to_string());
-            let tool = match p.linux.as_ref().map(|l| l.family) {
-                Some(LinuxFamily::Suse) => "zypper",
-                _ => "dnf",
+        // The package manager is asked directly: a desktop without a program that opens
+        // a package file (a TV, a tiling desktop, XFCE on Debian) left the person with a
+        // file in Downloads, and the library saying it was installed.
+        Format::Deb | Format::Rpm | Format::PacmanPkg if package_tool(info.format, p).is_some() => {
+            let tool = package_tool(info.format, p).unwrap_or(PackageTool::Apt);
+            let manager = tool.name();
+            steps.push(format!("Your system asks for your password, and {manager} installs it with what it needs"));
+            if tool == PackageTool::RpmOstree {
+                steps.push("It is there once the computer has restarted".to_string());
+            }
+            let typed = match tool {
+                PackageTool::Pacman => format!("sudo pacman -U ./{file}"),
+                _ => format!("sudo {manager} install ./{file}"),
             };
-            (Action::OpenFile, "Install", Some(format!("sudo {tool} install ./{file}")))
+            (Action::SystemPackage, "Install", Some(typed))
         }
-        Format::PacmanPkg => {
-            steps.push("Your system asks for your password, and pacman installs the package".to_string());
-            (Action::OpenFile, "Install", Some(format!("sudo pacman -U ./{file}")))
+        // Where its manager cannot be asked (a `.deb` on a system that is one image),
+        // the system's own installer may still know what to do with it.
+        Format::Deb | Format::Rpm | Format::PacmanPkg => {
+            steps.push("Your software installer opens the package and asks for your password".to_string());
+            (Action::OpenFile, "Install", None)
         }
         Format::Flatpak => {
             steps.push("Flatpak installs the bundle for your user account; no password is needed".to_string());

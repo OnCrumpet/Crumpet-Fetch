@@ -35,6 +35,12 @@ pub struct InstalledApp {
     /// Flatpak runs and removes it by this name.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub flatpak: String,
+    /// The system package it became, when it was installed from a package file
+    /// (`apt:google-chrome-stable`): the package manager keeps it from then on, and
+    /// whether it is still there, its version, how it is started and how it is taken
+    /// off are that package's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub package: String,
     /// Seconds since the Unix epoch.
     #[serde(default)]
     pub installed_at: u64,
@@ -187,6 +193,7 @@ impl InstalledApp {
             path: None,
             store_managed: false,
             flatpak: String::new(),
+            package: String::new(),
             installed_at: now,
             skipped_version: String::new(),
             found_at: String::new(),
