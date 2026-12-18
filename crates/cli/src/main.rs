@@ -35,6 +35,15 @@ COMMANDS:
     export [file]          Write the library and favourites to a file (no settings, no token)
     import <file>          Add an exported library and favourites to this device
     classify <file name>   Explain how a release file name is interpreted
+    repos                  The Android app repositories there are (F-Droid's format),
+                           which are on, and what is kept of each
+    repos refresh [--now]  Ask F-Droid and each repository that is on whether it changed;
+                           only those due for it, or with --now all of them
+    repos look <link>      Fetch and check the repository a link names, and say what
+                           adding it would add (fdroidrepos://… or https://…?fingerprint=…)
+    repos add <link>       The same, and add it
+    repos on|off <id>      Switch a repository on or off
+    repos remove <id>      Take out a repository that was added
     system                 Say what updates wait for the system itself (its packages, Flatpaks)
     system update          Install the system's packages and Flatpaks, through the system's
                            own tools; asks for the password as the desktop does, or
@@ -65,6 +74,8 @@ COMMANDS:
 
 OPTIONS:
     --as <platform>        Pretend to be another machine (see --list-platforms)
+    --sdk <level>          With an Android platform: its API level (34 is Android 14),
+                           so that apps needing a newer Android are left out
     --demo                 Use the built-in fictional catalog instead of the network
     --list-platforms       Print the platform names accepted by --as
     -V, --version          Print the version
@@ -85,6 +96,56 @@ struct Own {
     country: String,
     include_prereleases: bool,
     hide_windows_apps: bool,
+    /// The Android app repositories switched on or off, and those added (`repos`).
+    repositories: Repositories,
+}
+
+#[derive(Default, Clone, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+struct Repositories {
+    /// Built-in ones by id, with whether each was switched on or off.
+    switched: Vec<(String, bool)>,
+    added: Vec<AddedRepository>,
+}
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+struct AddedRepository {
+    name: String,
+    address: String,
+    fingerprint: String,
+    on: bool,
+}
+
+impl Repositories {
+    fn settings(&self) -> crumpet_fetch::fdroid::Settings {
+        crumpet_fetch::fdroid::Settings {
+            switched: self.switched.clone(),
+            added: self
+                .added
+                .iter()
+                .map(|added| crumpet_fetch::fdroid::Added {
+                    name: added.name.clone(),
+                    address: added.address.clone(),
+                    fingerprint: added.fingerprint.clone(),
+                    on: added.on,
+                })
+                .collect(),
+        }
+    }
+
+    /// Written into the command's settings file, leaving the rest of it as it is.
+    fn save(&self, path: &Path) -> Result<(), String> {
+        let mut all: serde_json::Value =
+            std::fs::read(path).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+        if !all.is_object() {
+            all = serde_json::json!({});
+        }
+        all["repositories"] = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(path, serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    }
 }
 
 impl Own {
@@ -97,6 +158,7 @@ fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut demo = false;
     let mut platform = None;
+    let mut sdk = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -119,6 +181,17 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            "--sdk" if i + 1 < args.len() => {
+                let level = args.remove(i + 1);
+                args.remove(i);
+                match level.parse::<u32>() {
+                    Ok(level) => sdk = Some(level),
+                    Err(_) => {
+                        eprintln!("\"{level}\" is not an API level (34 is Android 14).");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -132,6 +205,9 @@ fn main() -> ExitCode {
     }
     let pretending = platform.is_some();
     let mut platform = platform.unwrap_or_else(Platform::detect);
+    if let (Some(device), Some(level)) = (platform.android.as_mut(), sdk) {
+        device.sdk = Some(level);
+    }
     let dirs = Dirs::for_current_user();
     // What is kept about an unfinished download goes where only Crumpet Market writes.
     crumpet_fetch::http::keep_resume_notes_in(&dirs.cache.join("resume")); // (not shown)
@@ -160,6 +236,11 @@ fn main() -> ExitCode {
     let catalog = if demo { Catalog::demo(platform) } else { Catalog::live_for(platform, token, &dirs, &country) };
     let mut catalog = catalog;
     catalog.include_prereleases = own.include_prereleases;
+    // The language texts are wanted in where a source has several: the system's.
+    let language = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok());
+    let language = language.as_deref().and_then(|said| said.split(['.', '@']).next()).unwrap_or("en");
+    catalog.set_language(if matches!(language, "C" | "POSIX" | "") { "en" } else { language });
+    catalog.use_repositories(&own.repositories.settings());
 
     let result = match args.first().map(String::as_str) {
         Some("device") => {
@@ -228,6 +309,7 @@ fn main() -> ExitCode {
             run_recipe_from_lutris(&catalog, &args[2], args.get(3))
         }
         Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
+        Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
         Some("classify") if args.len() == 2 => {
             classify(&catalog, &args[1]);
             Ok(())
@@ -319,7 +401,7 @@ fn parse_id(id: &str) -> Result<AppId, String> {
 fn show(catalog: &Catalog, id: &str) -> Result<(), String> {
     let details = catalog.details(&parse_id(id)?).map_err(|e| e.to_string())?;
     let s = &details.summary;
-    println!("{} by {}  ({})", s.name, s.author, s.id.source.label());
+    println!("{} by {}  ({})", s.name, s.author, crumpet_fetch::merge::source_label(s));
     if !s.summary.is_empty() {
         println!("{}", s.summary);
     }
@@ -349,6 +431,17 @@ fn show(catalog: &Catalog, id: &str) -> Result<(), String> {
         if let Some(note) = &o.verdict.note {
             println!("       note: {note}");
         }
+        if let Some(digest) = &o.asset.digest {
+            println!("       {digest}");
+        }
+        if let Some(needs) = &o.info.android {
+            let mut asks = vec![format!("API level {} or newer", needs.min_sdk)];
+            asks.extend(needs.features.iter().cloned());
+            println!("       asks for: {}", asks.join(", "));
+            if !needs.signers.is_empty() {
+                println!("       signed with: {}", needs.signers.join(", "));
+            }
+        }
         if let Some(cmd) = &o.plan.command {
             println!("       $ {cmd}");
         }
@@ -359,7 +452,110 @@ fn show(catalog: &Catalog, id: &str) -> Result<(), String> {
             println!("    {:<46} {}", h.name, h.reason);
         }
     }
+    // What is said of its safety: the source's five things, and the app's own.
+    let own = catalog.safety(&s.id);
+    let facts = crumpet_fetch::safety::of_app(s, release.options.first(), own, &catalog.platform.os_name);
+    println!("\nSafety:");
+    for fact in facts {
+        let mark = match fact.mark {
+            crumpet_fetch::safety::Mark::Good => "+",
+            crumpet_fetch::safety::Mark::Note => "-",
+            crumpet_fetch::safety::Mark::Risk => "!",
+        };
+        println!("  {mark} {}", fact.text);
+    }
     Ok(())
+}
+
+/// `repos …`: the F-Droid-format repositories, as a client's Settings would have them.
+fn repos(catalog: &mut Catalog, chosen: &Repositories, settings: &Path, args: &[String]) -> Result<(), String> {
+    use crumpet_fetch::fdroid::{self, cache::Refreshed};
+    let mut chosen = chosen.clone();
+    let word = |n: usize| args.get(n).map(String::as_str);
+    match (word(0), word(1)) {
+        (None, _) => {
+            let kept = |id: &str| {
+                let state = std::fs::read(Dirs::for_current_user().cache.join("repos").join(id).join("state.json"));
+                let state: Option<fdroid::cache::State> = state.ok().and_then(|text| serde_json::from_slice(&text).ok());
+                state.filter(|state| state.timestamp > 0).map_or("nothing kept".to_string(), |state| {
+                    format!("{} apps kept, as of {}", state.apps, crumpet_fetch::model::date_from_unix((state.timestamp / 1000) as i64))
+                })
+            };
+            let known = &fdroid::known::FDROID;
+            println!("on   {:<18} {}\n     {:<18} {}  ({})", known.id, known.about, "", known.address, kept(known.id));
+            for listed in fdroid::listed(&chosen.settings()) {
+                let on = if listed.on { "on " } else { "off" };
+                println!("{on}  {:<18} {}\n     {:<18} {}  ({})", listed.id, listed.about, listed.name, listed.address, kept(&listed.id));
+            }
+            Ok(())
+        }
+        (Some("refresh"), flag) => {
+            for (name, done) in catalog.refresh_repositories(flag == Some("--now")) {
+                match done {
+                    Ok(Refreshed::NotDue) => println!("{name}: asked recently, not asked again"),
+                    Ok(Refreshed::Unchanged) => println!("{name}: unchanged"),
+                    Ok(Refreshed::CaughtUp) => println!("{name}: caught up from its list of changes"),
+                    Ok(Refreshed::ReadWhole) => println!("{name}: read whole"),
+                    Err(refusal) if refusal.detail.is_empty() => println!("{name}: {}", refusal.line),
+                    Err(refusal) => println!("{name}: {}\n    {}", refusal.line, refusal.detail),
+                }
+            }
+            Ok(())
+        }
+        (Some(what @ ("look" | "add")), Some(link)) => {
+            let offer = catalog.look_at_repository(link).map_err(|refusal| match refusal.detail.is_empty() {
+                true => refusal.line,
+                false => format!("{}\n{}", refusal.line, refusal.detail),
+            })?;
+            println!("{}\n{}", offer.name, offer.description.trim());
+            println!("Address:     {}\nFingerprint: {}\nApps:        {}", offer.address, offer.fingerprint, offer.apps);
+            println!("\n{}\n{}", offer.warning, offer.detail);
+            match (what, offer.built_in) {
+                ("add", Some(id)) => {
+                    chosen.switched.retain(|(known, _)| known != id);
+                    chosen.switched.push((id.to_string(), true));
+                    chosen.save(settings)?;
+                    println!("\nIt is one of the built-in repositories ({id}): switched on.");
+                }
+                ("add", None) => {
+                    let added = offer.accept();
+                    chosen.added.retain(|seen| seen.address != added.address);
+                    chosen.added.push(AddedRepository {
+                        name: added.name,
+                        address: added.address,
+                        fingerprint: added.fingerprint,
+                        on: true,
+                    });
+                    chosen.save(settings)?;
+                    println!("\nAdded as {}.", offer.id);
+                }
+                // Only looked at: what was fetched to look is not kept.
+                _ => catalog.forget_repository(&offer),
+            }
+            Ok(())
+        }
+        (Some(what @ ("on" | "off" | "remove")), Some(id)) => {
+            let all = fdroid::listed(&chosen.settings());
+            let listed = all.iter().find(|listed| listed.id == id).ok_or(format!("there is no repository \"{id}\"; see `crumpet-fetch repos`"))?;
+            match (what, listed.built_in) {
+                ("remove", true) => return Err(format!("{} is built in: it can be switched off, not removed", listed.name)),
+                ("remove", false) => chosen.added.retain(|added| added.address.trim_end_matches('/') != listed.address),
+                (_, true) => {
+                    chosen.switched.retain(|(known, _)| known != id);
+                    chosen.switched.push((id.to_string(), what == "on"));
+                }
+                (_, false) => {
+                    for added in chosen.added.iter_mut().filter(|added| added.address.trim_end_matches('/') == listed.address) {
+                        added.on = what == "on";
+                    }
+                }
+            }
+            chosen.save(settings)?;
+            println!("{}: {}", listed.name, match what { "on" => "on", "off" => "off", _ => "removed" });
+            Ok(())
+        }
+        _ => Err("usage: crumpet-fetch repos [refresh [--now] | look <link> | add <link> | on <id> | off <id> | remove <id>]".to_string()),
+    }
 }
 
 fn install_cmd(

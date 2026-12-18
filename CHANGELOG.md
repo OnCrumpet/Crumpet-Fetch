@@ -41,6 +41,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   developer, passed on by IzzyOnDroid; the maker who runs the repository) and its
   anti-features in plain words (`fdroid::who_built`, `fdroid::anti_features`).
   `fdroid::signer_matches` says whether a file is signed like the installed copy.
+- `crumpet-fetch repos` lists, refreshes, looks at, adds and switches repositories;
+  `--sdk <level>` gives a pretended Android device its version; `show` prints each
+  file's checksum and what is said of the app's safety.
 - The errors people met most are told the new way (`install::said`, and at their
   own places): the system needing its updates first (`Action::UpdateSystem`), a
   password not given, a system with nothing to ask for the password with (told
