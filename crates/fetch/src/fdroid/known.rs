@@ -3,8 +3,7 @@
 //!
 //! Every fingerprint here was read on 2026-12-18 from the page named beside it (the
 //! repository's own, in its raw text) and is the one the repository's live
-//! `entry.jar` was signed under that day, with one exception, said at its entry:
-//! IzzyOnDroid, which did not answer from the network this was written on.
+//! `entry.jar` was signed under that day.
 //!
 //! F-Droid's own repository is not in this list: it is the source "F-Droid" (see
 //! `source::fdroid`), read with the same reader under [`FDROID`].
@@ -75,11 +74,9 @@ const fn maker(
 }
 
 pub const KNOWN: &[Known] = &[
-    // [Not confirmed from IzzyOnDroid's own page: apt.izzysoft.de refused every
-    // connection from the VPN this was written behind, and izzyondroid.org prints
-    // no fingerprint. This one is from F-Droid's own client, which pins it for the
-    // same address. It was not held against a live entry.jar either. A wrong
-    // fingerprint here could only make the repository be refused, never trusted.]
+    // (apt.izzysoft.de turns some VPN addresses away: it refused every connection
+    // on the morning this was written and answered that evening, when its page
+    // and its live entry.jar were held against this fingerprint.)
     Known {
         id: "izzyondroid",
         name: "IzzyOnDroid",
@@ -89,7 +86,7 @@ pub const KNOWN: &[Known] = &[
         fingerprint: "3bf0d6abfeae2f401707b6d966be743bf0eee49c2561b9ba39073711f628937a",
         built: Built::ByDeveloper,
         on: true,
-        confirmed: "https://gitlab.com/fdroid/fdroidclient/-/blob/master/libs/database/src/main/java/org/fdroid/repo/KnownRepos.kt",
+        confirmed: "https://apt.izzysoft.de/fdroid/index/info",
     },
     Known {
         id: "f-droid-archive",
