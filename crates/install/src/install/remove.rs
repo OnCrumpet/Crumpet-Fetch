@@ -52,10 +52,10 @@ pub fn removal(id: &AppId, p: &Platform) -> Option<Removal> {
     let (command, rehearsal) = match id.source {
         SourceKind::Pacman | SourceKind::Aur => (format!("sudo pacman -R --noconfirm {name}"), None),
         // On a system that is one image, only what was added on top can come off.
-        SourceKind::Dnf if image => (format!("sudo rpm-ostree uninstall {name}"), None),
-        SourceKind::Dnf | SourceKind::Zypper => (format!("sudo rpm -e {name}"), None),
-        SourceKind::Apt => (format!("sudo apt-get remove -y {name}"), Some(format!("apt-get -s remove {name}"))),
-        SourceKind::Snap => (format!("sudo snap remove {name}"), None),
+        SourceKind::Dnf if image => (format!("sudo rpm-ostree uninstall {name}"), None), // (not shown)
+        SourceKind::Dnf | SourceKind::Zypper => (format!("sudo rpm -e {name}"), None),   // (not shown)
+        SourceKind::Apt => (format!("sudo apt-get remove -y {name}"), Some(format!("apt-get -s remove {name}"))), // (not shown)
+        SourceKind::Snap => (format!("sudo snap remove {name}"), None), // (not shown)
         SourceKind::Winget => (format!("winget uninstall --id {name} --exact --silent --disable-interactivity"), None),
         _ => return None,
     };

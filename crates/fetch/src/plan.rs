@@ -119,7 +119,7 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                     "Your system may ask you to confirm".to_string(),
                     "From then on Flatpak keeps it up to date".to_string(),
                 ],
-                command: Some(format!("flatpak install flathub {}", asset.name)),
+                command: Some(format!("flatpak install flathub {}", asset.name)), // (not shown)
             };
         }
         Format::Snap => {
@@ -163,9 +163,9 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
             } else if linux.is_some_and(|l| l.family == crate::platform::LinuxFamily::Suse) {
                 ("zypper", format!("sudo zypper --non-interactive install {name}"))
             } else if linux.is_some_and(|l| l.rpm) {
-                ("dnf", format!("sudo dnf install -y {name}"))
+                ("dnf", format!("sudo dnf install -y {name}")) // (not shown)
             } else {
-                ("apt", format!("sudo apt-get install -y {name}"))
+                ("apt", format!("sudo apt-get install -y {name}")) // (not shown)
             };
             return InstallPlan {
                 action: Action::RunCommand,
@@ -238,7 +238,7 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                     "Your system asks for your password".to_string(),
                     "From then on snapd keeps it up to date by itself".to_string(),
                 ],
-                command: Some(format!("sudo snap install {name}")),
+                command: Some(format!("sudo snap install {name}")), // (not shown)
             };
         }
         Format::WingetPackage => {
@@ -274,7 +274,7 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
             // What a person would type, for those who would sooner do it themselves.
             let command = match p.linux.as_ref().and_then(|l| l.aur_helper.clone()) {
                 Some(helper) => format!("{helper} -S {name}"),
-                None => format!("git clone https://aur.archlinux.org/{name}.git && cd {name} && makepkg -si"),
+                None => format!("git clone https://aur.archlinux.org/{name}.git && cd {name} && makepkg -si"), // (not shown)
             };
             steps = vec![
                 "Crumpet Market fetches the build script, which another user wrote, from the AUR".to_string(),

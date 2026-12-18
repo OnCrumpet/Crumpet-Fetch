@@ -232,7 +232,8 @@ impl<'a> Build<'a> {
         let built = self.host.stream("env", &["-C", &dir, &out, "makepkg", "-f", "--noconfirm"], &mut |line| {
             journal::note(line);
             // "... FAILED (unknown public key 3FEF9748469ADBE15DA7CA80AC2D62742012EA22)"
-            if let Some((_, rest)) = line.split_once("unknown public key ") {
+            let unknown = "unknown public key "; // (not shown)
+            if let Some((_, rest)) = line.split_once(unknown) {
                 // (not shown)
                 let key: String = rest.chars().take_while(char::is_ascii_hexdigit).take(40).collect();
                 unknown_key = Some(key);

@@ -312,11 +312,13 @@ pub fn send(http: &dyn Http, appstream_id: &str, draft: &Draft, writer: &Writer)
         return Ok(());
     }
     let why = said.get("msg").and_then(|msg| msg.as_str()).unwrap_or_default();
+    // (The service's own words for the two it is known to say, matched and never
+    // shown: what the person is told for each is beside it.)
+    const ALREADY: &str = "already reviewed this app"; // (not shown)
+    const DISABLED: &str = "account has been disabled due to abuse"; // (not shown)
     Err(Error::Unsupported(match why {
-        "already reviewed this app" => "You have already reviewed this app there.".to_string(),
-        "account has been disabled due to abuse" => {
-            "The ratings service no longer takes reviews from this device.".to_string()
-        }
+        ALREADY => "You have already reviewed this app there.".to_string(),
+        DISABLED => "The ratings service no longer takes reviews from this device.".to_string(),
         "" => "The ratings service did not take the review.".to_string(),
         other => format!("The ratings service did not take the review: {other}"),
     }))

@@ -737,7 +737,8 @@ const RPMDB_UNREADABLE: &str = "The system's list of installed packages could no
 fn known_failure(tool: &str, said: &str) -> Option<String> {
     let said = said.to_ascii_lowercase();
     let any = |words: &[&str]| words.iter().any(|word| said.contains(word));
-    if any(&["dpkg was interrupted", "dpkg --configure -a"]) {
+    let cut_off = ["dpkg was interrupted", "dpkg --configure -a"]; // (not shown)
+    if any(&cut_off) {
         return Some("An earlier update was cut off before it finished, and has to be finished first.".to_string());
     }
     const DATABASE: [&str; 3] = ["rpmdb", "rpm database", "packages database"]; // (not shown)
@@ -746,12 +747,12 @@ fn known_failure(tool: &str, said: &str) -> Option<String> {
         return Some(RPMDB_UNREADABLE.to_string());
     }
     if any(&[
-        "could not get lock",
-        "unable to lock database",
-        "unable to acquire the dpkg",
-        "system management is locked",
-        "waiting for process",
-        "another app is currently holding",
+        "could not get lock",               // (not shown)
+        "unable to lock database",          // (not shown)
+        "unable to acquire the dpkg",       // (not shown)
+        "system management is locked",      // (not shown)
+        "waiting for process",              // (not shown)
+        "another app is currently holding", // (not shown)
     ]) {
         return Some(format!("{tool} is busy: another updater is running. Try again when it has finished."));
     }
@@ -760,13 +761,13 @@ fn known_failure(tool: &str, said: &str) -> Option<String> {
         return Some("There is not enough room left on this device to install the updates.".to_string());
     }
     if any(&[
-        "temporary failure in name resolution",
-        "could not resolve",
-        "network is unreachable",
-        "failed to connect",
-        "connection timed out",
-        "curl error (6)",
-        "curl error (7)",
+        "temporary failure in name resolution", // (not shown)
+        "could not resolve",                    // (not shown)
+        "network is unreachable",               // (not shown)
+        "failed to connect",                    // (not shown)
+        "connection timed out",                 // (not shown)
+        "curl error (6)",                       // (not shown)
+        "curl error (7)",                       // (not shown)
     ]) {
         return Some("The updates could not be fetched: the network could not be reached.".to_string());
     }
