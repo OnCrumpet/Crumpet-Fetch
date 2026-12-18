@@ -34,9 +34,10 @@
 
 use super::index::{self, Entry, EntryFile, Package, RepoInfo};
 use super::jar;
-use super::Refusal;
+use super::refused;
 use crate::error::{Error, Result};
 use crate::http::Http;
+use crate::told::{Action, Told};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -125,7 +126,7 @@ pub struct Repo {
     /// Held while it is being asked or rewritten, so that two at once do not.
     busy: Mutex<()>,
     /// Why it was last refused, for a client to show.
-    problem: Mutex<Option<Refusal>>,
+    problem: Mutex<Option<Told>>,
 }
 
 fn now() -> u64 {
@@ -206,8 +207,9 @@ impl Repo {
         state.timestamp == 0 || now().saturating_sub(state.asked) >= ASK_EVERY.as_secs()
     }
 
-    /// Why it was last refused, if it was and has not been read properly since.
-    pub fn problem(&self) -> Option<Refusal> {
+    /// Why it was last refused, if it was and has not been read properly since: as
+    /// it is told, for a client's list of repositories.
+    pub fn problem(&self) -> Option<Told> {
         self.problem.lock().ok()?.clone()
     }
 
@@ -228,19 +230,19 @@ impl Repo {
     /// Ask the repository whether it changed, and take in what did. Unless `force`,
     /// not more often than [`ASK_EVERY`]. What is kept stays as it was whenever
     /// this fails: a refused signature changes nothing on the device.
-    pub fn refresh(&self, force: bool) -> std::result::Result<Refreshed, Refusal> {
+    pub fn refresh(&self, force: bool) -> Result<Refreshed> {
         let _busy = self.busy.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if !force && !self.due() {
             return Ok(Refreshed::NotDue);
         }
         let done = self.refresh_now();
         if let Ok(mut problem) = self.problem.lock() {
-            *problem = done.as_ref().err().cloned();
+            *problem = done.as_ref().err().map(|error| error.told(&self.name));
         }
         done
     }
 
-    fn refresh_now(&self) -> std::result::Result<Refreshed, Refusal> {
+    fn refresh_now(&self) -> Result<Refreshed> {
         let mut state = self.state();
         let language = self.language();
         // What the server gave last time is only shown to it while what it stood
@@ -258,21 +260,16 @@ impl Repo {
             }
             // Unchanged, but kept for another language: asked for in full.
             let again = self.http.get_if_changed(&url, None, None, jar::JAR_AT_MOST)?;
-            let again = again.ok_or_else(|| Error::Network(format!("{} did not send its list.", self.name)))?;
+            let again = again
+                .ok_or_else(|| Error::Network(format!("The list from {} did not arrive. Try again.", self.name)))?;
             return self.take(again, state, &language);
         };
         self.take(answer, state, &language)
     }
 
     /// A newly fetched `entry.jar`: check it, and bring what is kept up to it.
-    fn take(
-        &self,
-        answer: crate::http::Changed,
-        mut state: State,
-        language: &str,
-    ) -> std::result::Result<Refreshed, Refusal> {
-        let signed =
-            jar::verify(&answer.bytes, Some(&self.fingerprint)).map_err(|why| Refusal::of(&self.name, &why))?;
+    fn take(&self, answer: crate::http::Changed, mut state: State, language: &str) -> Result<Refreshed> {
+        let signed = jar::verify(&answer.bytes, Some(&self.fingerprint)).map_err(|why| refused(&self.name, &why))?;
         let entry = Entry::read(&signed.entry)?;
         let kept = self.kept() && state.fingerprint == self.fingerprint;
         let same_language = plain(&state.language) == plain(language);
@@ -316,31 +313,40 @@ impl Repo {
     /// Download an index or a list of changes, hold it against the checksum the
     /// signed entry gives, and write `apps.jsonl` and `repo.json` anew from it.
     /// Says how many apps are kept after.
-    fn read(&self, file: &EntryFile, language: &str, changes: bool) -> std::result::Result<u64, Refusal> {
+    fn read(&self, file: &EntryFile, language: &str, changes: bool) -> Result<u64> {
         if file.size > INDEX_AT_MOST {
-            return Err(Error::Unsupported(format!("{}'s list of apps is too large to read.", self.name)).into());
+            return Err(Told::new(format!("{}'s list of apps is too large to read.", self.name))
+                .detail(format!(
+                    "Its signed entry gives {} as {} bytes. Crumpet Market reads at most {INDEX_AT_MOST}.",
+                    file.name, file.size
+                ))
+                .into());
         }
         std::fs::create_dir_all(&self.dir)?;
         let download = self.dir.join("index.download");
         let url = format!("{}{}", self.address, file.name);
         let fetched = self.http.download(&url, &download, &mut |so_far, _| so_far <= file.size.max(1 << 20) * 2);
-        let checked = fetched.map_err(Refusal::from).and_then(|sha256| {
+        let checked = fetched.and_then(|sha256| {
             if sha256.eq_ignore_ascii_case(&file.sha256) {
                 Ok(())
             } else {
-                Err(Refusal {
-                    line: format!("{}'s list of apps arrived damaged. Try again later.", self.name),
-                    detail: format!(
+                Err(Told::new(format!("{}'s list of apps arrived damaged.", self.name))
+                    .detail(format!(
                         "{url} should have the SHA-256 {}, as the repository's signed entry says, and has {sha256}. \
                          Nothing was changed.",
                         file.sha256
-                    ),
-                })
+                    ))
+                    .action(Action::TryAgain)
+                    .into())
             }
         });
         let done = checked.and_then(|()| {
             let from = std::fs::File::open(&download)?;
-            if changes { self.apply(from, language) } else { self.write_whole(from, language) }.map_err(Refusal::from)
+            if changes {
+                self.apply(from, language)
+            } else {
+                self.write_whole(from, language)
+            }
         });
         let _ = std::fs::remove_file(&download);
         done

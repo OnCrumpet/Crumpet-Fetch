@@ -7,6 +7,7 @@ use super::*;
 use crate::error::Result;
 use crate::http::{Changed, Http};
 use crate::platform::{AndroidDevice, Platform};
+use crate::told::{Action, Section};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -140,10 +141,11 @@ fn another_key_is_refused_and_said_in_one_short_line() {
     let jar::Refused::WrongSigner { expected, found } = &refused else { panic!("{refused:?}") };
     assert_eq!(*expected, key());
     assert_eq!(*found, jar::verify(OTHER, None).unwrap().fingerprint);
-    let refusal = Refusal::of("Example", &refused);
-    assert_eq!(refusal.line, "Example is signed with a different key than expected.");
-    assert!(refusal.detail.contains(&key()) && refusal.detail.contains(found.as_str()), "{}", refusal.detail);
-    assert!(!refusal.line.contains('\n') && refusal.line.len() < 80);
+    let told = super::refused("Example", &refused);
+    assert_eq!(told.summary, "Example's key doesn't match.");
+    assert!(told.detail.contains(&key()) && told.detail.contains(found.as_str()), "{}", told.detail);
+    assert!(!told.summary.contains('\n') && told.summary.len() < 60);
+    assert_eq!(told.action, Action::Settings(Section::Sources));
 }
 
 /// The same bytes with the first `from` turned into `to`.
@@ -172,8 +174,9 @@ fn anything_changed_after_signing_is_refused() {
     // Not a signed file at all.
     assert!(matches!(jar::verify(b"<html>Not found</html>", None), Err(jar::Refused::NotSigned(_))));
     assert!(matches!(jar::verify(&[], None), Err(jar::Refused::NotSigned(_))));
-    let refusal = Refusal::of("Example", &jar::verify(&entry, Some(&key())).unwrap_err());
-    assert_eq!(refusal.line, "Example's list of apps failed its signature check.");
+    let told = super::refused("Example", &jar::verify(&entry, Some(&key())).unwrap_err());
+    assert_eq!(told.summary, "Example's list of apps failed its signature check.");
+    assert_eq!(told.action, Action::TryAgain);
 }
 
 #[test]
@@ -195,7 +198,7 @@ fn a_fingerprint_is_read_however_it_is_written() {
 fn an_index_is_read_into_a_list_that_keeps_only_what_is_used() {
     let (server, cache) = (Server::at(1), folder("read"));
     let repo = repo(&server, &cache, "de-DE");
-    assert_eq!(repo.refresh(false), Ok(Refreshed::ReadWhole));
+    assert_eq!(repo.refresh(false).unwrap(), Refreshed::ReadWhole);
     assert_eq!(server.asked(), ["/entry.jar", "/index-v2.json"]);
     assert_eq!(repo.state().apps, 3, "what is not a package name is not kept");
     assert_eq!(repo.own_name().as_deref(), Some("Beispiel-Repo"));
@@ -348,21 +351,21 @@ fn a_repository_is_asked_seldom_and_caught_up_by_its_list_of_changes() {
     let (server, cache) = (Server::at(1), folder("refresh"));
     let repo = repo(&server, &cache, "en");
     assert!(repo.due() && !repo.kept());
-    assert_eq!(repo.refresh(false), Ok(Refreshed::ReadWhole));
+    assert_eq!(repo.refresh(false).unwrap(), Refreshed::ReadWhole);
     server.asked();
 
     // Asked a moment ago: no request at all.
     assert!(!repo.due());
-    assert_eq!(repo.refresh(false), Ok(Refreshed::NotDue));
+    assert_eq!(repo.refresh(false).unwrap(), Refreshed::NotDue);
     assert!(server.asked().is_empty());
 
     // Asked on purpose, and nothing changed: one request, answered "not modified".
-    assert_eq!(repo.refresh(true), Ok(Refreshed::Unchanged));
+    assert_eq!(repo.refresh(true).unwrap(), Refreshed::Unchanged);
     assert_eq!(server.asked(), ["/entry.jar (not modified)"]);
 
     // A day later: the list of changes is fetched, not the index.
     server.becomes(2);
-    assert_eq!(repo.refresh(true), Ok(Refreshed::CaughtUp));
+    assert_eq!(repo.refresh(true).unwrap(), Refreshed::CaughtUp);
     assert_eq!(server.asked(), ["/entry.jar", "/diff/1000.json"]);
     assert_eq!(repo.state().timestamp, 2000);
     assert_eq!(repo.state().apps, 3);
@@ -377,7 +380,7 @@ fn a_repository_is_asked_seldom_and_caught_up_by_its_list_of_changes() {
     // The same as reading the newer index whole.
     let whole =
         Repo::new("whole", "Example", ADDRESS, &key(), &folder("refresh-whole"), server.clone(), speaking("en"));
-    assert_eq!(whole.refresh(false), Ok(Refreshed::ReadWhole));
+    assert_eq!(whole.refresh(false).unwrap(), Refreshed::ReadWhole);
     let mut ids: Vec<String> = whole.listing().rows.iter().map(|row| row.id.clone()).collect();
     ids.sort();
     assert_eq!(ids, ["org.example.fresh", "org.example.notes", "org.example.radio"]);
@@ -391,7 +394,7 @@ fn a_repository_is_asked_seldom_and_caught_up_by_its_list_of_changes() {
     // here stays.
     server.asked();
     server.becomes(1);
-    assert_eq!(repo.refresh(true), Ok(Refreshed::Unchanged));
+    assert_eq!(repo.refresh(true).unwrap(), Refreshed::Unchanged);
     assert_eq!(server.asked(), ["/entry.jar"]);
     assert_eq!(repo.state().timestamp, 2000);
     assert!(repo.listing().get("org.example.fresh").is_some());
@@ -407,12 +410,12 @@ fn another_language_or_a_state_with_no_list_of_changes_reads_the_index_whole() {
     server.asked();
     // The person switches to French: the texts kept were chosen for English.
     *language.write().unwrap() = "fr".to_string();
-    assert_eq!(repo.refresh(true), Ok(Refreshed::ReadWhole));
+    assert_eq!(repo.refresh(true).unwrap(), Refreshed::ReadWhole);
     assert_eq!(server.asked(), ["/entry.jar (not modified)", "/entry.jar", "/index-v2.json"]);
     assert_eq!(repo.listing().get("org.example.radio").unwrap().name, "Radio Exemple");
     // The same language from another country is no reason to.
     *language.write().unwrap() = "fr-CA".to_string();
-    assert_eq!(repo.refresh(true), Ok(Refreshed::Unchanged));
+    assert_eq!(repo.refresh(true).unwrap(), Refreshed::Unchanged);
 
     // Kept from a state the repository lists no changes from: whole again.
     let mut state = repo.state();
@@ -420,7 +423,7 @@ fn another_language_or_a_state_with_no_list_of_changes_reads_the_index_whole() {
     std::fs::write(cache.join("repos/example/state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
     server.becomes(2);
     server.asked();
-    assert_eq!(repo.refresh(true), Ok(Refreshed::ReadWhole));
+    assert_eq!(repo.refresh(true).unwrap(), Refreshed::ReadWhole);
     assert_eq!(server.asked(), ["/entry.jar", "/index-v2.json"]);
 }
 
@@ -433,9 +436,10 @@ fn a_refused_or_damaged_answer_changes_nothing_that_is_kept() {
 
     // Someone else's signature where the repository's should be.
     server.put("entry.jar", OTHER);
-    let refusal = repo.refresh(true).unwrap_err();
-    assert_eq!(refusal.line, "Example is signed with a different key than expected.");
-    assert_eq!(repo.problem(), Some(refusal));
+    let told = repo.refresh(true).unwrap_err().told("Example");
+    assert_eq!(told.summary, "Example's key doesn't match.");
+    assert!(told.detail.contains(&key()), "{}", told.detail);
+    assert_eq!(repo.problem(), Some(told));
     assert_eq!(repo.state().timestamp, 1000);
     assert_eq!(repo.listing().rows.len(), 3);
     assert!(repo.app("org.example.notes").is_some());
@@ -443,15 +447,16 @@ fn a_refused_or_damaged_answer_changes_nothing_that_is_kept() {
     // The right signature, and an index that is not the one it names.
     server.becomes(2);
     server.put("diff/1000.json", b"{\"packages\": {\"org.example.notes\": null}}");
-    let refusal = repo.refresh(true).unwrap_err();
-    assert_eq!(refusal.line, "Example's list of apps arrived damaged. Try again later.");
-    assert!(refusal.detail.contains("SHA-256"), "{}", refusal.detail);
+    let told = repo.refresh(true).unwrap_err().told("Example");
+    assert_eq!(told.summary, "Example's list of apps arrived damaged.");
+    assert!(told.detail.contains("SHA-256"), "{}", told.detail);
+    assert_eq!(told.action, Action::TryAgain);
     assert_eq!(repo.state().timestamp, 1000);
     assert!(repo.app("org.example.notes").is_some());
 
     // Put right, it is read, and the problem is gone.
     server.becomes(2);
-    assert_eq!(repo.refresh(true), Ok(Refreshed::CaughtUp));
+    assert_eq!(repo.refresh(true).unwrap(), Refreshed::CaughtUp);
     assert!(repo.problem().is_none());
 
     // A first read that is refused keeps nothing at all.
@@ -595,16 +600,18 @@ fn a_repository_is_looked_at_before_it_is_added() {
 
     // A link with another key than the repository signs with.
     let wrong = format!("https://repo.example/fdroid/repo?fingerprint={}", "ab".repeat(32));
-    let refusal = look_at(&wrong, &folder("offer-wrong"), http.clone(), speaking("en")).unwrap_err();
-    assert_eq!(refusal.line, "repo.example is signed with a different key than expected.");
+    let told = look_at(&wrong, &folder("offer-wrong"), http.clone(), speaking("en")).unwrap_err().told("");
+    assert_eq!(told.summary, "repo.example's key doesn't match.");
+    assert!(told.detail.contains(&"ab".repeat(32)) && told.detail.contains(&key()), "{}", told.detail);
     // Not a link; and a built-in repository under a key that is not its own.
     assert_eq!(
-        look_at("newpipe", &cache, http.clone(), speaking("en")).unwrap_err().line,
+        look_at("newpipe", &cache, http.clone(), speaking("en")).unwrap_err().to_string(),
         "That isn't a link to a repository."
     );
     let forged = format!("https://apt.izzysoft.de/fdroid/repo?fingerprint={}", "ab".repeat(32));
-    let refusal = look_at(&forged, &cache, http, speaking("en")).unwrap_err();
-    assert_eq!(refusal.line, "This link gives a different key for IzzyOnDroid than the one Crumpet Market knows.");
+    let told = look_at(&forged, &cache, http, speaking("en")).unwrap_err().told("");
+    assert_eq!(told.summary, "This link's key doesn't match IzzyOnDroid's.");
+    assert!(told.detail.contains(&"ab".repeat(32)), "{}", told.detail);
     assert!(server.asked().iter().all(|asked| !asked.contains("izzysoft")), "refused before anything is fetched");
 }
 

@@ -29,7 +29,8 @@
 //!    [`Offer`]: the repository's own name, address and fingerprint, how many apps
 //!    it has, and [`Offer::warning`], one plain line to show before the person
 //!    decides (with [`Offer::detail`] for "More info"). Nothing is added yet. A
-//!    refusal comes back as a [`Refusal`]: one short line, and the detail apart.
+//!    refusal comes back as an `Error` made with `told::Told`: `error.told(name)`
+//!    gives its one short line, the detail apart, and what would put it right.
 //! 3. If the person agrees: push [`Offer::accept`]'s value onto
 //!    `Settings::added`, save, and call `Catalog::use_repositories` again. If they
 //!    do not: `Catalog::forget_repository(&offer)` drops what was fetched to look.
@@ -55,69 +56,33 @@ use crate::http::Http;
 use crate::model::{AppId, AppSummary, Asset, Release, SourceKind};
 use crate::platform::Os;
 use crate::safety::{About, Fact, Mark};
+use crate::told::{Action, Section, Told};
 use cache::{Repo, Row};
 use index::{Package, RepoInfo, Version};
 pub use known::{Built, Known};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
-/// Why something about a repository was refused: one short line for the person,
-/// and the detail for whoever asks for more.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refusal {
-    pub line: String,
-    pub detail: String,
-}
-
-impl Refusal {
-    /// A refused `entry.jar`, in words.
-    pub fn of(name: &str, why: &jar::Refused) -> Refusal {
-        let unchanged = "Nothing from it was read, and what Crumpet Market already had is unchanged.";
-        match why {
-            jar::Refused::WrongSigner { expected, found } => Refusal {
-                line: format!("{name} is signed with a different key than expected."),
-                detail: format!(
-                    "Expected the key with fingerprint {expected}, found {found}. Either the repository changed \
-                     its key, or something between this device and it answered in its place. {unchanged}"
-                ),
-            },
-            jar::Refused::BadSignature(what) => Refusal {
-                line: format!("{name}'s list of apps failed its signature check."),
-                detail: format!("In its entry.jar, {what}. {unchanged}"),
-            },
-            jar::Refused::NotSigned(what) => Refusal {
-                line: format!("{name} didn't send a signed list of apps."),
-                detail: format!("What came as its entry.jar could not be used: {what}. {unchanged}"),
-            },
-            jar::Refused::CannotCheck(what) => Refusal {
-                line: format!("{name} is signed in a way Crumpet Market can't check."),
-                detail: format!("In its entry.jar, {what}. {unchanged}"),
-            },
-        }
-    }
-}
-
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.line)
-    }
-}
-
-impl From<Error> for Refusal {
-    fn from(error: Error) -> Refusal {
-        Refusal { line: error.to_string(), detail: String::new() }
-    }
-}
-
-impl From<std::io::Error> for Refusal {
-    fn from(error: std::io::Error) -> Refusal {
-        Error::from(error).into()
-    }
-}
-
-impl From<Refusal> for Error {
-    fn from(refusal: Refusal) -> Error {
-        Error::Unsupported(refusal.line)
+/// A refused `entry.jar`, as it is told (see `crate::told`): one short line, with
+/// the fingerprints and the rest under it. `name` is the repository's own name.
+pub fn refused(name: &str, why: &jar::Refused) -> Told {
+    let unchanged = "Nothing from it was read, and what Crumpet Market already had is unchanged.";
+    match why {
+        jar::Refused::WrongSigner { expected, found } => Told::new(format!("{name}'s key doesn't match."))
+            .detail(format!(
+                "Crumpet Market expected the key with fingerprint {expected}. What {name} sent is signed with \
+                 {found}. Either the repository changed its key, or something between this device and it \
+                 answered in its place. {unchanged}"
+            ))
+            .action(Action::Settings(Section::Sources)),
+        jar::Refused::BadSignature(what) => Told::new(format!("{name}'s list of apps failed its signature check."))
+            .detail(format!("In its entry.jar, {what}. {unchanged}"))
+            .action(Action::TryAgain),
+        jar::Refused::NotSigned(what) => Told::new(format!("{name} didn't send a signed list of apps."))
+            .detail(format!("What came as its entry.jar could not be used: {what}. {unchanged}"))
+            .action(Action::TryAgain),
+        jar::Refused::CannotCheck(what) => Told::new(format!("{name} is signed in a way Crumpet Market can't check."))
+            .detail(format!("In its entry.jar, {what}. {unchanged}")),
     }
 }
 
@@ -276,12 +241,12 @@ impl Offer {
 
 /// Fetch and check the repository a link names, and say what adding it would add.
 /// What is fetched is kept, so that agreeing costs nothing more; `forget` drops it.
-pub fn look_at(text: &str, cache: &Path, http: Arc<dyn Http>, language: Arc<RwLock<String>>) -> Result<Offer, Refusal> {
-    let link = link::parse(text).ok_or_else(|| Refusal {
-        line: "That isn't a link to a repository.".to_string(),
-        detail: "A repository's link looks like https://example.org/fdroid/repo?fingerprint=… or starts with \
-                 fdroidrepos://."
-            .to_string(),
+pub fn look_at(text: &str, cache: &Path, http: Arc<dyn Http>, language: Arc<RwLock<String>>) -> Result<Offer, Error> {
+    let link = link::parse(text).ok_or_else(|| {
+        Told::new("That isn't a link to a repository.").detail(
+            "A repository's link looks like https://example.org/fdroid/repo?fingerprint=… or starts with \
+             fdroidrepos://.",
+        )
     })?;
     let host = link.address.split_once("://").map_or("", |(_, rest)| rest).split('/').next().unwrap_or("").to_string();
     let built_in = known::at(&link.address);
@@ -290,13 +255,12 @@ pub fn look_at(text: &str, cache: &Path, http: Arc<dyn Http>, language: Arc<RwLo
     let pinned = built_in.map(|known| known.fingerprint.to_string()).or(link.fingerprint.clone());
     if let (Some(known), Some(said)) = (built_in, &link.fingerprint) {
         if known.fingerprint != said {
-            return Err(Refusal {
-                line: format!("This link gives a different key for {} than the one Crumpet Market knows.", known.name),
-                detail: format!(
-                    "The link says {said}. Crumpet Market has {}, from {}.",
-                    known.fingerprint, known.confirmed
-                ),
-            });
+            return Err(Told::new(format!("This link's key doesn't match {}'s.", known.name))
+                .detail(format!(
+                    "The link says {said}. Crumpet Market has {} for {}, from {}. Nothing was fetched.",
+                    known.fingerprint, known.name, known.confirmed
+                ))
+                .into());
         }
     }
     let fingerprint = match pinned {
@@ -305,8 +269,8 @@ pub fn look_at(text: &str, cache: &Path, http: Arc<dyn Http>, language: Arc<RwLo
         None => {
             let url = format!("{}/entry.jar", link.address);
             let jar = http.get_if_changed(&url, None, None, jar::JAR_AT_MOST)?;
-            let jar = jar.ok_or_else(|| Error::Network(format!("{host} did not send its list.")))?;
-            jar::verify(&jar.bytes, None).map_err(|why| Refusal::of(&host, &why))?.fingerprint
+            let jar = jar.ok_or_else(|| Error::Network(format!("The list from {host} did not arrive. Try again.")))?;
+            jar::verify(&jar.bytes, None).map_err(|why| refused(&host, &why))?.fingerprint
         }
     };
     let id = built_in.map_or_else(|| link::id_for(&link.address, &fingerprint), |known| known.id.to_string());
