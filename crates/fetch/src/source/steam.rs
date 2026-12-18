@@ -67,7 +67,8 @@ pub struct Steam {
     /// Steam's `steamapps` folders on this machine.
     libraries: Vec<PathBuf>,
     /// Whether the Steam app is there to hand over to.
-    present: bool,
+    /// Is Steam on this device? `None`: looked up each time it is asked.
+    present: Option<bool>,
 }
 
 /// The folders the Steam app itself may live in, for the person running the store:
@@ -117,6 +118,47 @@ fn other_libraries(vdf: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Is Steam on this device, by what can start it? Not by a folder of its name: Proton,
+/// fetched to run a Windows program, makes one on Linux, and a Steam installed but
+/// never started has no library yet (it stayed "Install Steam" on Windows and Linux
+/// until it had been run once).
+/// - Linux: its own program (`steam` on the PATH, in `/usr/games` as Debian puts it,
+///   or the Snap's), or its Flatpak, for everyone or for the person.
+/// - Windows: `steam.exe` where its installer puts it. macOS: `Steam.app`.
+///
+/// [The Windows and macOS places are those their installers use by default; not
+/// tried on either. A Steam installed elsewhere is still found by its library.]
+pub fn installed_here(os: Os) -> bool {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    match os {
+        Os::Linux => {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let program = std::env::split_paths(&path)
+                .chain([PathBuf::from("/usr/games"), PathBuf::from("/snap/bin")])
+                .any(|folder| folder.join("steam").is_file()); // (not shown)
+            let flatpak = "app/com.valvesoftware.Steam"; // (not shown)
+            let user = home.map(|home| home.join(".local/share/flatpak").join(flatpak));
+            program || Path::new("/var/lib/flatpak").join(flatpak).is_dir() || user.is_some_and(|place| place.is_dir())
+        }
+        Os::Windows => {
+            let folders = ["ProgramFiles(x86)", "ProgramFiles"]; // (not shown)
+            folders
+                .iter()
+                .filter_map(std::env::var_os)
+                .map(PathBuf::from)
+                .chain([PathBuf::from(r"C:\Program Files (x86)"), PathBuf::from(r"C:\Program Files")])
+                .any(|folder| folder.join("Steam").join("steam.exe").is_file()) // (not shown)
+                || !default_libraries(os).is_empty()
+        }
+        Os::MacOs => {
+            Path::new("/Applications/Steam.app").exists()
+                || home.is_some_and(|home| home.join("Applications/Steam.app").exists())
+                || !default_libraries(os).is_empty()
+        }
+        _ => false,
+    }
+}
+
 /// Steam writes `appmanifest_<id>.acf` for everything it has installed.
 pub fn is_installed(libraries: &[PathBuf], id: &str) -> bool {
     crate::model::valid_key(SourceKind::Steam, id)
@@ -161,9 +203,16 @@ pub fn installed_games(libraries: &[PathBuf]) -> Vec<(String, String)> {
 impl Steam {
     pub fn new(http: Arc<dyn Http>, platform: &Platform) -> Steam {
         let libraries = default_libraries(platform.os);
-        // A library folder means Steam is installed, however it was installed.
-        let present = !libraries.is_empty();
-        Steam::with_api(http, STEAM_API, platform, libraries, present)
+        let mut steam = Steam::with_api(http, STEAM_API, platform, libraries, false);
+        // Whether Steam is here is looked up each time it is asked (see
+        // `installed_here`): installed while the store is open, it is here at once.
+        steam.present = None;
+        steam
+    }
+
+    /// Is Steam on this device? As given (a test, a made-up device), else as found now.
+    fn present(&self) -> bool {
+        self.present.unwrap_or_else(|| installed_here(self.os))
     }
 
     pub fn with_api(
@@ -194,7 +243,7 @@ impl Steam {
             os: platform.os,
             arch: platform.arch,
             libraries,
-            present,
+            present: Some(present),
         }
     }
 
@@ -528,7 +577,7 @@ impl Steam {
             // Steam's games for Linux and for Windows alike are built for x86 processors.
             // On another (arm64), only a Steam that is installed there can run them, by
             // translating them as it goes, so none is offered without one.
-            Os::Linux if self.arch != crate::platform::Arch::X86_64 && !self.present => None,
+            Os::Linux if self.arch != crate::platform::Arch::X86_64 && !self.present() => None,
             // `true` is native; `false` is "through Proton".
             Os::Linux => (on.linux || on.windows).then_some(on.linux),
             _ => None,
@@ -572,7 +621,7 @@ impl Steam {
         if d.release_date.as_ref().is_some_and(|r| r.coming_soon) {
             notices.push("Not released yet.".to_string());
         }
-        if !self.present {
+        if !self.present() {
             notices.push("Steam is not installed on this device.".to_string());
         }
         // Asked once, where it says something the page has not: how it runs through
@@ -2080,7 +2129,7 @@ impl Source for Steam {
         };
         // With Steam here, ask it to install; its store page is the second choice.
         // Without it, the page on the web says how to get Steam.
-        let assets = if self.present {
+        let assets = if self.present() {
             vec![
                 link("Install with Steam", format!("steam://install/{id}")),
                 link("Its page in Steam", format!("steam://store/{id}")),
