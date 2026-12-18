@@ -180,6 +180,14 @@ impl Backend {
         }
     }
 
+    /// One installed package: its version, and the menu entry that starts it where it
+    /// has one. `None` where the package manager does not have it installed.
+    fn on_device(&self, name: &str, menu: &Path) -> Option<(String, Option<PathBuf>)> {
+        let version = self.installed().remove(name)?;
+        let entry = self.installed_entries(menu).into_iter().find(|(package, _, _)| package == name);
+        Some((version, entry.and_then(|(_, _, entry)| entry)))
+    }
+
     /// The installed packages that are apps a person would open: the ones that put an
     /// entry in the system's app menu. Each comes with the name its entry gives it.
     /// `menu` is where those entries are (`/usr/share/applications`).
@@ -903,6 +911,10 @@ impl Source for SystemRepos {
         self.backend.installed().into_keys().collect()
     }
 
+    fn on_device(&self, key: &str) -> Option<(String, Option<PathBuf>)> {
+        self.backend.on_device(key, Path::new("/usr/share/applications"))
+    }
+
     fn installed_apps(&self) -> Vec<OnDevice> {
         let offered: std::collections::HashSet<String> = self.packages().iter().map(|p| p.name.clone()).collect();
         self.backend
@@ -1556,6 +1568,18 @@ mod tests {
         assert_eq!(apps(&apt), [("vlc".to_string(), "VLC media player".to_string())]);
         // Each comes with the entry that says how it is started.
         assert_eq!(apt.installed_entries(&menu)[0].2, Some(menu.join("vlc.desktop")));
+        // One package by its name, as a package file the store installed is found
+        // again: installed, with its version and entry; taken off with its settings
+        // kept is not installed.
+        std::fs::write(
+            dir.join("dpkg").join("status"),
+            "Package: vlc\nStatus: install ok installed\nVersion: 3.0.21-10\n\n\
+             Package: google-chrome-stable\nStatus: deinstall ok config-files\nVersion: 159.0-1\n",
+        )
+        .unwrap();
+        assert_eq!(apt.on_device("vlc", &menu), Some(("3.0.21-10".to_string(), Some(menu.join("vlc.desktop")))));
+        assert_eq!(apt.on_device("google-chrome-stable", &menu), None);
+        assert_eq!(apt.on_device("libc6", &menu), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

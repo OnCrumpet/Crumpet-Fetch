@@ -129,6 +129,13 @@ pub trait Source: Send + Sync {
         Vec::new()
     }
 
+    /// One of its installed things, by its key: the version that is installed, and the
+    /// app-menu entry that starts it where it has one. `None` where it is not
+    /// installed, or the source cannot tell.
+    fn on_device(&self, _key: &str) -> Option<(String, Option<std::path::PathBuf>)> {
+        None
+    }
+
     /// Is this source relevant on that machine at all? (The AUR only on Arch.)
     fn available_on(&self, platform: &Platform) -> bool;
 

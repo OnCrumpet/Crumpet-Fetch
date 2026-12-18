@@ -638,6 +638,16 @@ impl Catalog {
         crate::source::torrent::official_as_apps(found)
     }
 
+    /// A package the system's package manager has installed, by its id
+    /// (`apt:google-chrome-stable`): the version it has, and the app-menu entry that
+    /// starts it. A package file the store installed is the package manager's from
+    /// then on, and found again this way (see `InstalledApp::package`). Asked of the
+    /// system's source even where the person switched it off for finding apps: the
+    /// package is on the device all the same.
+    pub fn package_on_device(&self, id: &AppId) -> Option<(String, Option<std::path::PathBuf>)> {
+        self.sources.iter().filter(|source| source.kind() == id.source).find_map(|source| source.on_device(&id.key))
+    }
+
     /// What one search plugin finds. It may take a while: each is asked apart from
     /// the search of everything else, and shown when it answers.
     pub fn search_torrents_with(&self, plugin: &str, query: &str) -> Vec<AppSummary> {

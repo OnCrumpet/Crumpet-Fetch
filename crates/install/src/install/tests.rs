@@ -225,6 +225,15 @@ mod planning_and_installing {
         let rehearsal = "Reading package lists...\nRemv python3 [3.11.2-1]\nRemv gnome-shell:amd64 [43.9]\nRemv ubuntu-desktop [1.5]\n";
         assert_eq!(removed_with(rehearsal, "python3"), ["gnome-shell", "ubuntu-desktop"]);
         assert!(removed_with("Remv vlc:amd64 [3.0]\n", "vlc").is_empty());
+        // A package installed from a maker's file goes with what it set up for itself
+        // under /etc (Chrome's software source), rehearsed and swept the same way.
+        let debian = Platform::preset("linux-x64-debian").unwrap();
+        let chrome = removal_purging(&AppId::parse("apt:google-chrome-stable").unwrap(), &debian).unwrap();
+        assert_eq!(chrome.command, "sudo apt-get purge -y google-chrome-stable");
+        assert_eq!(chrome.rehearsal.as_deref(), Some("apt-get -s remove google-chrome-stable"));
+        assert!(chrome.sweep.is_some());
+        let fedora = Platform::preset("linux-x64-fedora").unwrap();
+        assert_eq!(removal_purging(&AppId::parse("dnf:vlc").unwrap(), &fedora).unwrap().command, "sudo rpm -e vlc");
     }
 
     /// Found on a Debian: "Uninstall" on apt's VLC removed the package `vlc` alone,
@@ -551,10 +560,84 @@ mod planning_and_installing {
             plan_for("a-1.0.x86_64.rpm", "linux-x64-fedora").command.as_deref(),
             Some("sudo dnf install ./a-1.0.x86_64.rpm")
         );
+        assert_eq!(plan_for("a_1.0_amd64.deb", "linux-x64-debian").action, Action::SystemPackage);
+        assert_eq!(plan_for("a-1.0-1-x86_64.pkg.tar.zst", "linux-x64-arch").action, Action::SystemPackage);
         assert_eq!(plan_for("A-x86_64.AppImage", "linux-x64-fedora").action, Action::PlaceAppImage);
         assert_eq!(plan_for("a-arm64-v8a.apk", "android-arm64").action, Action::AndroidInstaller);
         assert_eq!(plan_for("a-x64.msi", "windows-x64").action, Action::OpenFile);
         assert_eq!(plan_for("a-linux-x86_64.tar.gz", "linux-x64-debian").verb, "Download");
+    }
+
+    /// Each package file goes to its own system's package manager: zypper on
+    /// openSUSE, rpm-ostree on a Fedora that is one image. A `.deb` on a system that
+    /// is one image has none, and is left to the system's own installer.
+    #[test]
+    fn a_package_file_goes_to_the_package_manager_of_its_system() {
+        let tool = |name: &str, platform: &Platform| {
+            let made = plan(&asset(name, None), &classify(name).unwrap(), platform);
+            (made.action == Action::SystemPackage).then(|| PackageTool::of(&made)).flatten()
+        };
+        let preset = |name: &str| Platform::preset(name).unwrap();
+        assert_eq!(tool("a_1.0_amd64.deb", &preset("linux-x64-debian")), Some(PackageTool::Apt));
+        assert_eq!(tool("a-1.0.x86_64.rpm", &preset("linux-x64-fedora")), Some(PackageTool::Dnf));
+        assert_eq!(tool("a-1.0-1-x86_64.pkg.tar.zst", &preset("linux-x64-arch")), Some(PackageTool::Pacman));
+        let mut suse = preset("linux-x64-fedora");
+        suse.linux.as_mut().unwrap().family = crumpet_fetch::platform::LinuxFamily::Suse;
+        assert_eq!(tool("a-1.0.x86_64.rpm", &suse), Some(PackageTool::Zypper));
+        let mut kinoite = preset("linux-x64-fedora");
+        kinoite.linux.as_mut().unwrap().image = true;
+        assert_eq!(tool("a-1.0.x86_64.rpm", &kinoite), Some(PackageTool::RpmOstree));
+        let layered = plan(&asset("a-1.0.x86_64.rpm", None), &classify("a-1.0.x86_64.rpm").unwrap(), &kinoite);
+        assert!(layered.steps.iter().any(|step| step.contains("restarted")), "{:?}", layered.steps);
+        let mut image = preset("linux-x64-debian");
+        image.linux.as_mut().unwrap().image = true;
+        let opened = plan(&asset("a_1.0_amd64.deb", None), &classify("a_1.0_amd64.deb").unwrap(), &image);
+        assert_eq!((opened.action, opened.command), (Action::OpenFile, None));
+        // It asks for the password, so nobody-there updates leave it alone; and it is
+        // a parcel, never left among the person's downloads.
+        let debian = plan_for("a_1.0_amd64.deb", "linux-x64-debian");
+        assert!(!unattended(&debian) && !saves_a_file(&debian.action));
+    }
+
+    /// The whole of it on a made-up Debian: fetched into Crumpet Market's own folder,
+    /// which only the person can open, checked, handed to apt, and gone afterwards;
+    /// the outcome names the package apt has now.
+    #[test]
+    #[cfg(unix)]
+    fn a_deb_from_a_release_becomes_the_package_apt_has() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut dirs = temp_dirs("deb-file");
+        let bin = dirs.cache.parent().unwrap().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        dirs.elevate = bin.join("pkexec");
+        std::fs::write(&dirs.elevate, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&dirs.elevate, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let digest = format!("sha256:{}", hex(&Sha256::digest(b"deb")));
+        let deb = asset("kestrel_2.1_amd64.deb", Some(digest));
+        let made = plan(&deb, &classify(&deb.name).unwrap(), &Platform::preset("linux-x64-debian").unwrap());
+        let folder = dirs.cache.join("packages");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.canonicalize().unwrap().join("kestrel_2.1_amd64.deb").display().to_string();
+        let host = crate::os::FakeHost::default()
+            .command(
+                &format!("dpkg-deb -f {path} Package Version Architecture"),
+                0,
+                "Package: kestrel\nVersion: 2.1-1\nArchitecture: amd64\n",
+            )
+            .command("dpkg --print-architecture", 0, "amd64\n")
+            .command(&format!("apt-get -s install {path}"), 0, "Inst kestrel (2.1-1 local-deb [amd64])\n")
+            .command("dpkg-query -W -f ${Status} ${Version} kestrel", 0, "install ok installed 2.1-1");
+        let open = |_: &Path| -> Result<()> { unreachable!("nothing is opened: apt is asked") };
+        let outcome = execute_on(&host, &made, &deb, &Fake(b"deb"), &dirs, &open, &[], &mut |_, _| true).unwrap();
+        assert_eq!(outcome.message, "Checksum verified. Installed.");
+        assert_eq!((outcome.package.as_deref(), outcome.file.as_ref()), (Some("apt:kestrel"), None));
+        assert!(!Path::new(&path).exists(), "the parcel is gone");
+        assert!(!dirs.downloads.join("kestrel_2.1_amd64.deb").exists(), "nothing left in Downloads");
+        assert_eq!(std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
+        // A refusal before the password leaves nothing behind either.
+        let host = crate::os::FakeHost::default();
+        assert!(execute_on(&host, &made, &deb, &Fake(b"deb"), &dirs, &open, &[], &mut |_, _| true).is_err());
+        assert!(!Path::new(&path).exists());
     }
 
     #[test]
@@ -688,13 +771,18 @@ mod planning_and_installing {
         assert!(matches!(err, Error::DigestMismatch { .. }));
         assert!(opened.borrow().is_empty(), "a file that fails verification is never opened");
         assert!(!dirs.downloads.join("a_1.0_amd64.deb").exists());
+        assert!(!dirs.cache.join("packages").join("a_1.0_amd64.deb").exists(), "nor kept to be installed");
     }
 
+    /// Where the package manager cannot be asked (a `.deb` on a system that is one
+    /// image), the file is handed to the system's own installer.
     #[test]
-    fn native_packages_are_handed_to_the_system() {
+    fn a_package_file_no_manager_can_take_is_handed_to_the_system() {
         let dirs = temp_dirs("deb");
         let a = asset("a_1.0_amd64.deb", None);
-        let p = plan_for("a_1.0_amd64.deb", "linux-x64-debian");
+        let mut image = Platform::preset("linux-x64-debian").unwrap();
+        image.linux.as_mut().unwrap().image = true;
+        let p = plan(&a, &classify(&a.name).unwrap(), &image);
         let opened = RefCell::new(Vec::new());
         execute(
             &p,
@@ -1466,6 +1554,7 @@ mod gog_games {
             file: file.map(std::path::PathBuf::from),
             store_managed: false,
             flatpak_app: None,
+            package: None,
         };
         assert_eq!(gog::put_into("gog-game://9/linux/for/7", &outcome(None)), Some("gog:7".to_string()));
         assert_eq!(gog::put_into("gog-game://9/mac/for/7", &outcome(Some("setup.pkg"))), None);

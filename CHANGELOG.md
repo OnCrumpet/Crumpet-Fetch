@@ -7,6 +7,24 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- A package file (`.deb`, `.rpm`, pacman's) is installed by the system's own package
+  manager: `plan::Action::SystemPackage`, with `plan::PackageTool` (apt, dnf, zypper,
+  rpm-ostree on a system that is one image, pacman) named by the plan's command.
+  `install::package` reads which package the file is and checks its processor
+  before the password is asked for, rehearses apt and refuses an install that
+  would take other packages away, passes the path as one argument, and believes it
+  installed only once the package manager lists it. The file is fetched into
+  `cache/packages` (only the person can open it) and deleted afterwards, never left
+  in Downloads. Where no manager can take it (a `.deb` on a system that is one
+  image), it is still handed to the system's installer (`OpenFile`), and the plan
+  has no command. pacman's file no longer goes through `OpenFile`.
+- `install::Outcome` has `package` (`apt:google-chrome-stable`: the system package
+  a file became) and derives `Default`. `library::InstalledApp` keeps it as
+  `package`, and `install::finish` copies it there.
+- `Catalog::package_on_device(&AppId)` gives an installed system package's version
+  and its menu entry (`Source::on_device`, answered by the system's own source).
+  `install::removal_purging` takes such a package off with `apt-get purge`, so a
+  maker's package goes with what it set up for itself under `/etc`.
 - The errors people met most are told the new way (`install::said`, and at their
   own places): the system needing its updates first (`Action::UpdateSystem`), a
   password not given, a system with nothing to ask for the password with (told

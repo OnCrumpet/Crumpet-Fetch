@@ -11,6 +11,7 @@ fn placed(file: &str) -> Outcome {
         file: Some(PathBuf::from(file)),
         store_managed: true,
         flatpak_app: None,
+        package: None,
     }
 }
 
@@ -107,4 +108,20 @@ fn who_published_it_is_kept_when_nothing_new_was_found_out() {
     before.seen = Some(crumpet_fetch::guard::Seen::default());
     let finished = finish(Done { before: Some(&before), seen: None, ..done(&summary, &outcome) });
     assert_eq!(finished.entry.seen, before.seen);
+}
+
+#[test]
+fn a_package_file_is_kept_as_the_system_package_it_became() {
+    let summary = summary();
+    let outcome = Outcome { message: "Installed.".into(), package: Some("apt:kestrel".into()), ..Outcome::default() };
+    assert_eq!(keeper(&Action::SystemPackage), Keeper::Library);
+    let finished = finish(Done { label: "Debian package · x86_64", ..done(&summary, &outcome) });
+    // The library keeps it under its page's id, and knows which package it is: apt
+    // has it from now on, and nothing on disk is the store's to remove.
+    assert_eq!(
+        (finished.entry.id.as_str(), finished.entry.package.as_str()),
+        ("github:kestrel-sh/kestrel", "apt:kestrel")
+    );
+    assert!(!finished.entry.store_managed && finished.entry.path.is_none() && finished.steps.is_empty());
+    assert_eq!(finished.message, None, "the install's own words stand");
 }

@@ -116,7 +116,13 @@ pub fn carry_out(
 ) -> Result<Outcome> {
     let elevate = dirs.elevate.to_string_lossy();
     Build::on(host, http, &dirs.cache.join("aur"), &elevate).package(name, keep_going)?;
-    Ok(Outcome { message: "Built and installed.".to_string(), file: None, store_managed: false, flatpak_app: None })
+    Ok(Outcome {
+        message: "Built and installed.".to_string(),
+        file: None,
+        store_managed: false,
+        flatpak_app: None,
+        package: None,
+    })
 }
 
 impl<'a> Build<'a> {
