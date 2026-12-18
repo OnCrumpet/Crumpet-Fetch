@@ -1,19 +1,33 @@
 //! F-Droid, the catalog of free Android apps.
 //!
-//! * Search: `GET https://search.f-droid.org/api/search_apps?q=...`
-//! * Versions: `GET https://f-droid.org/api/v1/packages/{id}`
-//! * The file itself: `https://f-droid.org/repo/{id}_{versionCode}.apk`
+//! * Search: `GET https://search.f-droid.org/api/search_apps?q=...`. F-Droid's own
+//!   search service stays the search: it knows every app, ranks them, and costs one
+//!   small request, where the repository's list is 78 MB.
+//! * What gets installed comes from that list, F-Droid's signed index (see
+//!   `crate::fdroid`), on a device that installs APKs: an app's versions, each
+//!   file's address, size and sha256, the certificate it is signed with and what it
+//!   asks of the device. Nothing is offered that the signed list does not name, and
+//!   every download is held to the sha256 it gives. The list is read whole once (in
+//!   the background, from when the app starts) and kept up by its lists of changes
+//!   after that.
+//! * Without the index (a client that gave no folder to keep it in; a computer that
+//!   only looks at what F-Droid has): versions from
+//!   `GET https://f-droid.org/api/v1/packages/{id}` and processors from the app's
+//!   page, as before, with no checksum to hold a download to.
 //!
 //! F-Droid builds and signs every app itself, so each version is one APK.
 
 use super::Source;
 use crate::asset::{AssetInfo, Format, TargetArch, TargetOs};
 use crate::error::{Error, Result};
+use crate::fdroid::arch_of_abi;
+use crate::fdroid::cache::Repo;
+use crate::fdroid::index::Package as Indexed;
 use crate::http::{url_encode, Http};
 use crate::model::{AppId, AppSummary, Asset, Release, SourceKind};
 use crate::platform::{Os, Platform};
 use serde::Deserialize;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 pub const FDROID_SEARCH: &str = "https://search.f-droid.org/api";
 pub const FDROID_SITE: &str = "https://f-droid.org";
@@ -24,6 +38,10 @@ pub struct FDroid {
     http: Arc<dyn Http>,
     search: String,
     site: String,
+    /// F-Droid's signed index, kept on the device: what versions and files come
+    /// from, where a client gave a folder to keep it in.
+    index: Option<Arc<Repo>>,
+    language: Arc<RwLock<String>>,
 }
 
 impl FDroid {
@@ -32,7 +50,71 @@ impl FDroid {
     }
 
     pub fn with_api(http: Arc<dyn Http>, search: &str, site: &str) -> FDroid {
-        FDroid { http, search: search.trim_end_matches('/').to_string(), site: site.trim_end_matches('/').to_string() }
+        FDroid {
+            http,
+            search: search.trim_end_matches('/').to_string(),
+            site: site.trim_end_matches('/').to_string(),
+            index: None,
+            language: Default::default(),
+        }
+    }
+
+    /// Read versions and files from F-Droid's signed index, kept under `cache`, in
+    /// the person's language where the index has it.
+    pub fn with_index(self, cache: &std::path::Path, language: Arc<RwLock<String>>) -> FDroid {
+        let known = &crate::fdroid::known::FDROID;
+        let address = format!("{}/repo", self.site);
+        self.with_index_at(&address, known.fingerprint, cache, language)
+    }
+
+    /// The same for a repository at another address, signed under another key.
+    pub fn with_index_at(
+        mut self,
+        address: &str,
+        fingerprint: &str,
+        cache: &std::path::Path,
+        language: Arc<RwLock<String>>,
+    ) -> FDroid {
+        let known = &crate::fdroid::known::FDROID;
+        let repo = Repo::new(known.id, known.name, address, fingerprint, cache, self.http.clone(), language.clone());
+        self.index = Some(Arc::new(repo));
+        self.language = language;
+        self
+    }
+
+    /// The index it reads, if it reads one.
+    pub fn index(&self) -> Option<Arc<Repo>> {
+        self.index.clone()
+    }
+
+    fn language(&self) -> String {
+        self.language.read().map(|language| language.clone()).unwrap_or_default()
+    }
+
+    /// One app from the index, once the index is here. Waits for the index the
+    /// first time (78 MB to fetch and read), and asks for what changed when that is
+    /// due. A refusal is said only where nothing is kept to fall back on.
+    fn indexed(&self, key: &str) -> Result<Option<(&Arc<Repo>, crate::fdroid::cache::Row, Indexed)>> {
+        let Some(repo) = &self.index else { return Ok(None) };
+        if repo.due() {
+            if let Err(refusal) = repo.refresh(false) {
+                if !repo.kept() {
+                    return Err(refusal.into());
+                }
+            }
+        }
+        let row = repo.listing().get(key).cloned();
+        match row.and_then(|row| Some((row, repo.app(key)?))) {
+            Some((row, app)) => Ok(Some((repo, row, app))),
+            None => Err(Error::NotFound(format!("F-Droid has no app called “{key}”."))),
+        }
+    }
+
+    /// The same without waiting: only what is already kept.
+    fn kept(&self, key: &str) -> Option<(&Arc<Repo>, crate::fdroid::cache::Row, Indexed)> {
+        let repo = self.index.as_ref().filter(|repo| repo.kept())?;
+        let row = repo.listing().get(key).cloned()?;
+        Some((repo, row, repo.app(key)?))
     }
 
     fn find(&self, query: &str) -> Result<Vec<AppSummary>> {
@@ -325,8 +407,46 @@ impl Source for FDroid {
         vec![("New on F-Droid".to_string(), new)]
     }
 
+    /// The index is fetched apart from any search or page, so that the first page
+    /// opened does not wait for all of it.
+    fn warm_up(&self) {
+        if let Some(repo) = self.index.clone().filter(|repo| repo.due()) {
+            std::thread::spawn(move || {
+                let _ = repo.refresh(false);
+            });
+        }
+    }
+
+    fn about(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.kept(key).and_then(|(_, _, app)| crate::fdroid::description_of(&app, &self.language())))
+    }
+
+    fn tags(&self, key: &str) -> Vec<String> {
+        self.kept(key).map(|(_, row, _)| row.categories).unwrap_or_default()
+    }
+
+    fn pictures(&self, key: &str) -> Vec<String> {
+        let Some((repo, _, app)) = self.kept(key) else { return Vec::new() };
+        crate::fdroid::pictures_of(repo, &app, &self.language(), false)
+    }
+
+    /// The app's anti-features, in plain words, from the index.
+    fn safety(&self, key: &str) -> Vec<crate::safety::Fact> {
+        let Some((repo, _, app)) = self.kept(key) else { return Vec::new() };
+        crate::fdroid::anti_features(&app, &repo.info(), &self.language())
+    }
+
     fn summary(&self, key: &str) -> Result<AppSummary> {
         check(key)?;
+        // From the index where it is here already: no request at all.
+        if let Some((repo, row, app)) = self.kept(key) {
+            let id = AppId::new(SourceKind::FDroid, key);
+            let mut summary = crate::fdroid::summary_of(repo, id, &row, &app, None);
+            if summary.homepage.is_empty() {
+                summary.homepage = format!("https://f-droid.org/packages/{key}");
+            }
+            return Ok(summary);
+        }
         // There is no "one app" address that answers with its name; searching for the
         // id finds it. If it does not, the id itself has to do.
         let found = self.find(key).unwrap_or_default().into_iter().find(|app| app.id.key == key);
@@ -339,6 +459,10 @@ impl Source for FDroid {
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         check(key)?;
+        // The signed index is what says which files there are, with their checksums.
+        if let Some((repo, _, app)) = self.indexed(key)? {
+            return Ok(crate::fdroid::releases_of(repo, &app, &self.language()));
+        }
         let package: Package = serde_json::from_str(&self.http.get(&format!("{}/api/v1/packages/{key}", self.site))?)?;
         let mut versions = package.packages;
         versions.dedup_by_key(|v| v.code);
@@ -420,18 +544,6 @@ fn native_code(html: &str) -> std::collections::HashMap<u64, Vec<String>> {
         found.insert(code, abis);
     }
     found
-}
-
-/// Android's name for a processor, as Crumpet Market's.
-fn arch_of_abi(abi: &str) -> TargetArch {
-    use crate::platform::Arch;
-    match abi {
-        "arm64-v8a" => TargetArch::One(Arch::Aarch64),
-        "armeabi-v7a" | "armeabi" => TargetArch::One(Arch::Arm32),
-        "x86_64" => TargetArch::One(Arch::X86_64),
-        "x86" => TargetArch::One(Arch::X86),
-        _ => TargetArch::Foreign("a processor Android rarely runs on"),
-    }
 }
 
 #[cfg(test)]

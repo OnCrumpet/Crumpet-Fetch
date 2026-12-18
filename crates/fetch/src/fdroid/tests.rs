@@ -733,3 +733,84 @@ fn a_file_is_held_against_the_installed_copys_certificate() {
     let unsigned = AndroidNeeds::default();
     assert_eq!(signer_matches(&"c".repeat(64), &unsigned), SignerMatch::NotKnown);
 }
+
+#[test]
+fn the_persons_repositories_are_one_source_with_many_names() {
+    use crate::source::Source;
+    let (server, cache) = (Server::at(1), folder("source"));
+    let settings = Settings {
+        switched: vec![("izzyondroid".into(), false)],
+        added: vec![Added { name: "Example Repo".into(), address: ADDRESS.into(), fingerprint: key(), on: true }],
+    };
+    let language = speaking("en");
+    let set = Arc::new(Set::new(&settings, &cache, server.clone(), language.clone()));
+    let phone = Platform::preset("android-arm64").unwrap();
+    let source = crate::source::repos::Repositories::new(set, language, &phone);
+    assert!(source.available_on(&phone));
+    assert!(!source.available_on(&Platform::preset("linux-x64-debian").unwrap()));
+    assert_eq!(source.origins(), ["Example Repo"]);
+
+    let found = source.search("radio", 10).unwrap();
+    assert_eq!(found.len(), 1);
+    let id = link::id_for(ADDRESS, &key());
+    assert_eq!(found[0].id.to_string(), format!("repo:{id}/org.example.radio"));
+    assert_eq!(found[0].origin.as_deref(), Some("Example Repo"));
+    assert_eq!(server.asked(), ["/entry.jar", "/index-v2.json"]);
+    source.search("notes", 10).unwrap();
+    assert!(server.asked().is_empty(), "a second search asks nothing");
+
+    let key_of_notes = key_in(&id, "org.example.notes");
+    let summary = source.summary(&key_of_notes).unwrap();
+    assert_eq!((summary.name.as_str(), summary.license.as_deref()), ("Example Notes", Some("GPL-3.0-only")));
+    let releases = source.releases(&key_of_notes).unwrap();
+    assert!(releases.iter().all(|release| release.assets.iter().all(|file| file.digest.is_some())));
+    assert_eq!(source.about(&key_of_notes).unwrap().as_deref(), Some("Keeps notes.\n\nNothing else."));
+    assert_eq!(
+        source.safety(&key_of_notes)[0].text,
+        "You added this repository. Whoever runs it decides what is in it."
+    );
+    // Not there, or not a key at all.
+    assert!(matches!(source.summary(&key_in(&id, "org.example.none")), Err(Error::NotFound(_))));
+    assert!(matches!(source.summary("nowhere/org.example.notes"), Err(Error::NotFound(_))));
+    assert!(matches!(source.releases("../etc/passwd"), Err(Error::NotFound(_))));
+}
+
+#[test]
+fn f_droid_installs_from_its_signed_index_and_searches_its_search_service() {
+    use crate::source::fdroid::FDroid;
+    use crate::source::Source;
+    let (server, cache) = (Server::at(1), folder("fdroid"));
+    let search = r#"{"apps": [{"name": "Example Radio", "summary": "Listen to stations",
+        "icon": "https://repo.example/fdroid/repo/org.example.radio/en-US/icon.png",
+        "url": "https://f-droid.org/en/packages/org.example.radio"}]}"#;
+    server
+        .files
+        .lock()
+        .unwrap()
+        .insert("https://search.example/search_apps?q=radio".into(), search.as_bytes().to_vec());
+    let source = FDroid::with_api(server.clone(), "https://search.example", "https://f-droid.example").with_index_at(
+        ADDRESS,
+        &key(),
+        &cache,
+        speaking("en"),
+    );
+    // A search is the search service's, and fetches nothing of the index.
+    let found = source.search("radio", 5).unwrap();
+    assert_eq!(found[0].id.to_string(), "fdroid:org.example.radio");
+    assert_eq!(server.asked(), ["https://search.example/search_apps?q=radio"]);
+    // What would be installed comes from the signed index, with its checksum.
+    let releases = source.releases("org.example.radio").unwrap();
+    assert_eq!(server.asked(), ["/entry.jar", "/index-v2.json"]);
+    let stable = releases.iter().find(|release| !release.prerelease).unwrap();
+    assert_eq!(stable.version, "3.0");
+    assert_eq!(stable.assets[0].digest.as_deref(), Some(format!("sha256:{}", "3".repeat(64)).as_str()));
+    assert_eq!(stable.assets[0].info.as_ref().unwrap().android.as_ref().unwrap().min_sdk, 23);
+    // Once the index is here, an app's summary and its anti-features cost no request.
+    let summary = source.summary("org.example.radio").unwrap();
+    assert_eq!((summary.name.as_str(), summary.version.as_deref()), ("Example Radio", Some("3.0")));
+    assert_eq!(summary.homepage, "https://f-droid.org/packages/org.example.radio");
+    assert_eq!(source.safety("org.example.radio").len(), 2);
+    assert!(server.asked().is_empty());
+    // What the index does not have is not offered from anywhere else.
+    assert!(matches!(source.releases("org.example.elsewhere"), Err(Error::NotFound(_))));
+}
