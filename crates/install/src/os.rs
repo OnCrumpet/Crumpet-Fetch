@@ -840,6 +840,10 @@ pub fn preflight(host: &dyn Host, report: &Report, pending: &[Pending], attended
         report.managers.contains(&manager) && (pending.is_empty() || pending.iter().any(|p| p.manager == manager))
     };
     let refuse = |why: String| Err(Error::Unsupported(why));
+    // (A line, and the figures under it.)
+    let told = |line: &str, rest: String, action| {
+        Err(Error::from(crumpet_fetch::told::Told::new(line).detail(rest).action(action)))
+    };
     let mut notes = Vec::new();
     let power = power(host);
     if power.on_battery {
@@ -850,9 +854,13 @@ pub fn preflight(host: &dyn Host, report: &Report, pending: &[Pending], attended
             );
         }
         if percent < LOW_BATTERY {
-            return refuse(format!(
-                "The battery is at {percent}%. Plug this device in before updating: an update cut off by an empty battery can leave the system unable to start."
-            ));
+            return told(
+                "Plug this device in before updating.",
+                format!(
+                    "The battery is at {percent}%. An update cut off by an empty battery can leave the system unable to start."
+                ),
+                crumpet_fetch::told::Action::None,
+            );
         }
         notes.push(format!(
             "This device is running on its battery ({percent}%). Keep it on until the update has finished."
@@ -871,9 +879,11 @@ pub fn preflight(host: &dyn Host, report: &Report, pending: &[Pending], attended
         for (path, least, always) in places {
             match room_at(host, path) {
                 Some((free, own)) if (always || own) && free < least => {
-                    return refuse(format!(
-                        "There is not enough room to update safely: {path} has {free} MB free, and {least} MB is wanted. Free some room and try again."
-                    ));
+                    return told(
+                        "Free some room before updating.",
+                        format!("{path} has {free} MB free, and {least} MB is wanted to update safely."),
+                        crumpet_fetch::told::Action::FreeRoom,
+                    );
                 }
                 _ => {}
             }
@@ -2466,7 +2476,13 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
     fn an_update_is_not_begun_where_it_would_likely_be_cut_off() {
         let arch = || demo_host(&platform("linux-x64-arch"));
         let report = describe(&arch(), &platform("linux-x64-arch"));
-        let said = |host: &FakeHost, attended: bool| preflight(host, &report, &[], attended).map_err(|e| e.to_string());
+        // (The line and what is under it, as one text to look in.)
+        let said = |host: &FakeHost, attended: bool| {
+            preflight(host, &report, &[], attended).map_err(|e| {
+                let told = e.told("");
+                format!("{} {}", told.summary, told.detail).trim().to_string()
+            })
+        };
         // A desktop with nothing to say for itself: go ahead.
         assert_eq!(said(&arch(), true), Ok(Vec::new()));
         assert_eq!(power(&arch()), Power::default());

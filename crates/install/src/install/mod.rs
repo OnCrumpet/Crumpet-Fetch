@@ -211,9 +211,11 @@ fn execute_step(
             return Err(Error::Unsupported("That is not a torrent's link.".to_string()));
         }
         open(Path::new(&asset.url)).map_err(|e| {
-            Error::Unsupported(format!(
-                "No torrent client on this device took the link ({e}). Install one, then try again."
-            ))
+            crate::said::needs(
+                "Install a torrent app to download this.",
+                &format!("No torrent app on this device took the link ({e})."),
+                crumpet_fetch::told::Helper::TorrentApp,
+            )
         })?;
         return Ok(Outcome {
             message: "Your torrent client is taking it from here.".to_string(),
@@ -318,8 +320,10 @@ fn execute_step(
         // The store installs Crumpet Browser itself before it gets here; this is for a caller
         // that did not.
         let browser = find_tv_browser(dirs).ok_or_else(|| {
-            Error::Unsupported(
-                "Web apps open in Crumpet Browser, a browser for TVs, which is not on this device.".to_string(),
+            crate::said::needs(
+                "Install Crumpet Browser to open web apps on this TV.",
+                "Web apps open in Crumpet Browser, a browser for TVs, which isn't on this device.",
+                crumpet_fetch::told::Helper::Browser,
             )
         })?;
         let entry = menu::tv_web_entry(dirs, &format!("web:{host}"), &asset.name, &asset.url, &browser)?;
