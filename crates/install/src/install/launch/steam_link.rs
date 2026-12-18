@@ -89,6 +89,14 @@ pub fn command_for(here: &SteamHere, address: &str) -> Option<(PathBuf, Vec<Stri
     here.handler.as_ref().map(|_| (PathBuf::from("xdg-open"), vec![address.to_string()]))
 }
 
+/// Is Steam on this computer, by what can start it: its own program, or its
+/// Flatpak (by the same rule as [`command_for`]). Not by a folder: Proton, fetched to
+/// run a Windows program, makes one of Steam's name, and a Steam installed but not
+/// yet started has none.
+pub fn installed() -> bool {
+    steam_program().is_some() || flatpak_steam()
+}
+
 /// What is here, looked up now.
 pub fn here() -> SteamHere {
     SteamHere { program: steam_program(), flatpak: flatpak_steam(), handler: handler() }
