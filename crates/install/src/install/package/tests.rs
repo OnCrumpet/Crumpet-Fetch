@@ -187,9 +187,28 @@ fn an_rpm_is_installed_by_dnf_zypper_or_rpm_ostree_and_a_pacman_file_by_pacman()
     assert_eq!(t.asked(), ["dnf", "install", "-y", &t.path]);
 
     let t = trial("zypper", "kestrel-2.1-1.noarch.rpm", 0);
-    let done = t.go(&rpm(&t, "noarch").command(listed, 0, "2.1-1.fc41"), PackageTool::Zypper).unwrap();
+    let checked = format!("rpm --checksig {}", t.path);
+    let ok = format!("{}: digests signatures OK\n", t.path);
+    let done = t
+        .go(&rpm(&t, "noarch").command(listed, 0, "2.1-1.fc41").command(&checked, 0, &ok), PackageTool::Zypper)
+        .unwrap();
     assert_eq!(done.id.to_string(), "zypper:kestrel");
     assert_eq!(t.asked(), ["zypper", "--non-interactive", "install", &t.path]);
+
+    // zypper is never told to skip its check: a file it could not check is refused
+    // before the password, signed with a key it lacks, or not signed at all.
+    let t = trial("zypper-key", "kestrel-2.1-1.noarch.rpm", 0);
+    let checked = format!("rpm --checksig {}", t.path);
+    for (code, answer, why) in [
+        (1, "digests SIGNATURES NOT OK", "signed with a key this system hasn't been given"),
+        (0, "digests OK", "isn't signed"),
+    ] {
+        let host = rpm(&t, "noarch").command(&checked, code, &format!("{}: {answer}\n", t.path));
+        let told = t.go(&host, PackageTool::Zypper).unwrap_err().told("Kestrel");
+        assert_eq!(told.summary, "Kestrel wasn't installed: its signature can't be checked here.");
+        assert!(told.detail.contains(why) && told.detail.contains("switched off"), "{}", told.detail);
+    }
+    assert!(t.asked().is_empty(), "never asked for the password: {:?}", t.asked());
 
     // Added to the image: there after a restart, so not looked for now.
     let t = trial("ostree", "kestrel-2.1-1.noarch.rpm", 0);
