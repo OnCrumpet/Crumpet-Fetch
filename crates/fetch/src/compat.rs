@@ -23,6 +23,12 @@ pub struct Verdict {
     pub score: i32,
 }
 
+/// Why a Flatpak is not for this device: it has no Flatpak. A client offers to set
+/// it up where it can (`needs::set_up_package` in Crumpet Fetch's installer).
+pub const NO_FLATPAK: &str = "Install Flatpak to get this.";
+/// The same for a snap.
+pub const NO_SNAPD: &str = "Install snapd to get this.";
+
 impl Verdict {
     fn no(reason: impl Into<String>) -> Verdict {
         Verdict { level: Level::Incompatible, note: Some(reason.into()), score: 0 }
@@ -160,8 +166,8 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
             Format::RepoPackage if !(linux.pacman || linux.dpkg || linux.rpm) => {
                 Some("No supported package manager on this system")
             }
-            Format::Flatpak | Format::FlathubApp if !linux.flatpak => Some("Install Flatpak to get this."),
-            Format::Snap | Format::SnapStore if !linux.snap => Some("Install snapd to get this."),
+            Format::Flatpak | Format::FlathubApp if !linux.flatpak => Some(NO_FLATPAK),
+            Format::Snap | Format::SnapStore if !linux.snap => Some(NO_SNAPD),
             Format::AppImage if linux.libc == Libc::Musl => Some("AppImages need glibc; this system uses musl"),
             _ => None,
         };

@@ -113,6 +113,37 @@ pub fn fuse3_packages(platform: &Platform) -> Vec<AppId> {
     vec![AppId::new(source, "fuse3")]
 }
 
+/// The package in this system's own repositories that sets up `helper`, where it is
+/// one that is set up that way: Flatpak on any Linux with a package manager, snapd
+/// on Ubuntu (whose own it is; Debian and the rest offer the Snap Store nowhere by
+/// default). None on a read-only image, which comes with Flatpak and takes packages
+/// only on top of itself, and for anything else.
+pub fn set_up_package(platform: &Platform, helper: crumpet_fetch::told::Helper) -> Option<AppId> {
+    use crumpet_fetch::told::Helper;
+    let linux = platform.linux.as_ref().filter(|linux| platform.os == Os::Linux && !linux.image)?;
+    let source = match linux.family {
+        LinuxFamily::Debian => SourceKind::Apt,
+        LinuxFamily::Arch => SourceKind::Pacman,
+        LinuxFamily::Fedora => SourceKind::Dnf,
+        LinuxFamily::Suse => SourceKind::Zypper,
+        LinuxFamily::Alpine | LinuxFamily::Other => return None,
+    };
+    match helper {
+        Helper::Flatpak if !linux.flatpak => Some(AppId::new(source, "flatpak")),
+        Helper::Snapd if !linux.snap && source == SourceKind::Apt && is_ubuntu(&linux.distro) => {
+            Some(AppId::new(source, "snapd"))
+        }
+        _ => None,
+    }
+}
+
+/// Is this Ubuntu, or one of its official flavours, by the name the system gives?
+fn is_ubuntu(distro: &str) -> bool {
+    let distro = distro.to_lowercase();
+    ["ubuntu", "kubuntu", "xubuntu", "lubuntu"].iter().any(|name| distro.contains(name))
+    // (not shown)
+}
+
 /// Will an AppImage start here? `file` is the AppImage when it is already on the
 /// device (then its own start-up code is looked at); before that, the answer goes by
 /// what most AppImages need. `offered` says whether the system's repositories have a
@@ -217,6 +248,31 @@ pub fn layer_fuse(rpm_ostree: &Path) -> crumpet_fetch::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flatpak_is_set_up_from_the_systems_own_package_and_snapd_only_on_ubuntu() {
+        use crumpet_fetch::told::Helper;
+        let without = |preset: &str| {
+            let mut platform = Platform::preset(preset).unwrap();
+            if let Some(linux) = platform.linux.as_mut() {
+                linux.flatpak = false;
+            }
+            platform
+        };
+        let ubuntu = without("linux-x64-debian");
+        assert_eq!(set_up_package(&ubuntu, Helper::Flatpak).unwrap().to_string(), "apt:flatpak");
+        assert_eq!(set_up_package(&ubuntu, Helper::Snapd).unwrap().to_string(), "apt:snapd");
+        let debian = without("linux-arm64-debian");
+        assert_eq!(set_up_package(&debian, Helper::Snapd), None, "not Debian's own: not offered");
+        assert_eq!(set_up_package(&without("linux-x64-fedora"), Helper::Flatpak).unwrap().to_string(), "dnf:flatpak");
+        assert_eq!(set_up_package(&without("linux-x64-arch"), Helper::Flatpak).unwrap().to_string(), "pacman:flatpak");
+        // Nothing to set up where it is there already, on a read-only image, or off Linux.
+        assert_eq!(set_up_package(&Platform::preset("linux-x64-debian").unwrap(), Helper::Flatpak), None);
+        let mut image = without("linux-x64-fedora");
+        image.linux.as_mut().unwrap().image = true;
+        assert_eq!(set_up_package(&image, Helper::Flatpak), None);
+        assert_eq!(set_up_package(&Platform::preset("windows-x64").unwrap(), Helper::Flatpak), None);
+    }
 
     fn all(_: &AppId) -> bool {
         true
