@@ -264,6 +264,13 @@ fn a_software_source_a_package_sets_up_is_found_in_its_scripts_or_its_files() {
     // dnf's and zypper's.
     let yum = "postinstall scriptlet (using /bin/sh):\ncat > /etc/yum.repos.d/kestrel.repo <<END\nbaseurl=https://rpm.kestrel.example/stable\nEND\n";
     assert_eq!(source_named(yum, "").as_deref(), Some("rpm.kestrel.example"));
+    // Slack's daily script puts packagecloud.io back as a source after the install.
+    let cron = "-rwxr-xr-x root/root 9120 2026-12-01 ./etc/cron.daily/slack\n";
+    assert_eq!(source_named("", cron).as_deref(), Some(""));
+    // Taking an old source file away is not setting one up (Steam's package).
+    let steam =
+        "dpkg-maintscript-helper rm_conffile /etc/apt/sources.list.d/steam.list 1:1.0.0.76~ steam-launcher -- \"$@\"\n";
+    assert_eq!(source_named(steam, LISTED), None);
     // A package that only puts its program in place sets up nothing.
     assert_eq!(source_named("#!/bin/sh\nupdate-desktop-database -q\n", LISTED), None);
 }

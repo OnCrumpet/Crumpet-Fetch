@@ -300,6 +300,7 @@
       "author": "Dropbox",
       "files": [
         {
+          "adds_source": "linux.dropbox.com",
           "url": "https://linux.dropbox.com/packages/ubuntu/dropbox_{version}_amd64.deb"
         }
       ],
@@ -678,9 +679,11 @@
       "author": "Microsoft",
       "files": [
         {
+          "adds_source": "packages.microsoft.com",
           "url": "https://packages.microsoft.com/repos/edge/pool/main/m/microsoft-edge-stable/microsoft-edge-stable_{version}-1_amd64.deb"
         },
         {
+          "adds_source": "packages.microsoft.com",
           "url": "https://packages.microsoft.com/yumrepos/edge/Packages/m/microsoft-edge-stable-{version}-1.x86_64.rpm"
         }
       ],
@@ -779,9 +782,11 @@
       "author": "Opera",
       "files": [
         {
+          "adds_source": "deb.opera.com",
           "url": "https://get.opera.com/pub/opera/desktop/{version}/linux/opera-stable_{version}_amd64.deb"
         },
         {
+          "adds_source": "deb.opera.com",
           "url": "https://get.opera.com/pub/opera/desktop/{version}/linux/opera-stable_{version}_amd64.rpm"
         }
       ],
@@ -1135,12 +1140,14 @@
       "author": "Slack Technologies",
       "files": [
         {
+          "adds_source": "packagecloud.io",
           "url": {
             "at": "download_url",
             "json": "https://slack.com/api/desktop.latestRelease?arch=x64&variant=deb"
           }
         },
         {
+          "adds_source": "packagecloud.io",
           "url": {
             "at": "download_url",
             "json": "https://slack.com/api/desktop.latestRelease?arch=x64&variant=rpm"
@@ -1151,7 +1158,8 @@
       "homepage": "https://slack.com/downloads/linux",
       "hosts": [
         "slack.com",
-        "slack-edge.com"
+        "slack-edge.com",
+        "packagecloud.io"
       ],
       "id": "slack",
       "name": "Slack",
@@ -1165,10 +1173,8 @@
       "author": "Spotify",
       "files": [
         {
-          "url": {
-            "find": "href=\"(spotify-client_{version}\\.g[0-9a-f]+(?:-[0-9]+)?_amd64\\.deb)\"",
-            "page": "https://repository.spotify.com/pool/non-free/s/spotify-client/"
-          }
+          "adds_source": "repository.spotify.com",
+          "url": "https://repository.spotify.com/pool/non-free/s/spotify-client/spotify-client_{version}_amd64.deb"
         }
       ],
       "format": 1,
@@ -1180,15 +1186,15 @@
       "name": "Spotify",
       "summary": "Music and podcasts by subscription or with adverts, as the package Spotify itself publishes.",
       "version": {
-        "find": "spotify-client_([0-9.]+)\\.g[0-9a-f]+(?:-[0-9]+)?_amd64\\.deb",
-        "page": "https://repository.spotify.com/pool/non-free/s/spotify-client/",
-        "pick": "newest"
+        "find": "Version: 1:([0-9.]+\\.g[0-9a-f]+)",
+        "page": "https://repository.spotify.com/dists/testing/non-free/binary-amd64/Packages"
       }
     },
     {
       "author": "Valve",
       "files": [
         {
+          "adds_source": "repo.steampowered.com",
           "url": "https://repo.steampowered.com/steam/archive/stable/steam-launcher_{version}_all.deb"
         }
       ],
@@ -1357,6 +1363,7 @@
       "author": "Microsoft",
       "files": [
         {
+          "adds_source": "packages.microsoft.com",
           "sha256": {
             "at": "sha256hash",
             "json": "https://update.code.visualstudio.com/api/update/linux-deb-x64/stable/latest"
@@ -1367,6 +1374,7 @@
           }
         },
         {
+          "adds_source": "packages.microsoft.com",
           "sha256": {
             "at": "sha256hash",
             "json": "https://update.code.visualstudio.com/api/update/linux-rpm-x64/stable/latest"
@@ -1388,6 +1396,7 @@
           }
         },
         {
+          "adds_source": "packages.microsoft.com",
           "sha256": {
             "at": "sha256hash",
             "json": "https://update.code.visualstudio.com/api/update/linux-deb-arm64/stable/latest"
@@ -1398,6 +1407,7 @@
           }
         },
         {
+          "adds_source": "packages.microsoft.com",
           "sha256": {
             "at": "sha256hash",
             "json": "https://update.code.visualstudio.com/api/update/linux-rpm-arm64/stable/latest"
@@ -1464,15 +1474,19 @@
       "author": "Vivaldi Technologies",
       "files": [
         {
+          "adds_source": "repo.vivaldi.com",
           "url": "https://downloads.vivaldi.com/stable/vivaldi-stable_{version}-1_amd64.deb"
         },
         {
+          "adds_source": "repo.vivaldi.com",
           "url": "https://downloads.vivaldi.com/stable/vivaldi-stable_{version}-1_arm64.deb"
         },
         {
+          "adds_source": "repo.vivaldi.com",
           "url": "https://downloads.vivaldi.com/stable/vivaldi-stable-{version}-1.x86_64.rpm"
         },
         {
+          "adds_source": "repo.vivaldi.com",
           "url": "https://downloads.vivaldi.com/stable/vivaldi-stable-{version}-1.aarch64.rpm"
         }
       ],

@@ -7,6 +7,17 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- The makers' packages that set up their own software source say so in their
+  recipes: Edge and VS Code (packages.microsoft.com), Vivaldi, Spotify, Opera,
+  Dropbox, Steam, and Slack (packagecloud.io, now among its hosts). A package that
+  ships a script the system runs each day or week (Slack's, Chrome's, Edge's put
+  their source back that way) counts as one that may set one up; a line that only
+  takes an old source away (Steam's `rm_conffile`) does not. The home page's list
+  offers Zoom, Slack, Edge, Opera, Vivaldi, VS Code, Sublime Text, Dropbox, Discord,
+  Spotify, Steam, Element, NordVPN and Proton Mail by their makers' recipes, after
+  what it named before. `os::FakeHost::package_sources` says which made-up package
+  sets up a source (the demo's Larkspur).
+
 - A package file (`.deb`, `.rpm`, pacman's) is installed by the system's own package
   manager: `plan::Action::SystemPackage`, with `plan::PackageTool` (apt, dnf, zypper,
   rpm-ostree on a system that is one image, pacman) named by the plan's command.
