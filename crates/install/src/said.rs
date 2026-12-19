@@ -88,6 +88,41 @@ pub fn offline(tool: &str, last_line: &str) -> Error {
         .into()
 }
 
+/// An earlier update was cut off part way, and has to be finished first: Repair does.
+pub fn cut_off() -> Error {
+    Told::new("An earlier update did not finish.")
+        .detail("It has to be finished before anything else is installed or updated. Repair finishes it.")
+        .action(Action::Repair)
+        .into()
+}
+
+/// An update stopped part way and left `count` packages half set up: said, with what
+/// stopped it (`cause`, apt's own line), and Repair.
+pub fn left_half_installed(count: usize, cause: &str) -> Error {
+    let summary = match count {
+        1 => "1 update was left half-installed.".to_string(),
+        n => format!("{n} updates were left half-installed."),
+    };
+    let detail = match cause.is_empty() {
+        true => "Repair finishes what can be finished.".to_string(),
+        false => format!("What stopped it: {cause} Repair finishes what can be finished."),
+    };
+    Told::new(summary).detail(detail).action(Action::Repair).with_log().into()
+}
+
+/// A software source the system's updates come from could not be read, and stops
+/// them all: named, with the way to switch it off (`file`, where apt named it).
+pub fn broken_source(named: &str, file: Option<&str>) -> Error {
+    let told = Told::new("A software source could not be read, and stops every update.")
+        .detail(format!("The source: {named}. It may have moved or ended. Switch it off to update the rest."))
+        .with_log();
+    // (Only one of its own file can be switched off: the system's main list is not.)
+    match file.filter(|file| file.starts_with("/etc/apt/sources.list.d/") && !file.contains("..")) {
+        Some(file) => told.action(Action::SwitchOffSource(file.to_string())).into(),
+        None => told.into(),
+    }
+}
+
 /// Windows asked for permission to install it (its own prompt), and it was not given.
 pub fn permission_not_given() -> Error {
     Told::new("Not installed: Windows' permission wasn't given.")

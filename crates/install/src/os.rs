@@ -745,7 +745,12 @@ impl Repair {
     /// for real on Arch, by hand, as the same command.]
     pub fn command(self) -> (&'static str, Vec<&'static str>) {
         // Fixed text; nothing is spliced into it.
-        const DPKG: &str = "dpkg --configure -a && DEBIAN_FRONTEND=noninteractive apt-get -y \
+        // (First what dpkg can finish; then whatever it must install again, which is
+        // named after the text; then all of it set up, and what is missing fetched.)
+        const DPKG: &str = "dpkg --configure -a; \
+                            if [ $# -gt 0 ]; then DEBIAN_FRONTEND=noninteractive apt-get -y \
+                            -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold install --reinstall -- \"$@\"; fi; \
+                            dpkg --configure -a && DEBIAN_FRONTEND=noninteractive apt-get -y \
                             -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold -f install";
         match self {
             Repair::Dpkg => ("pkexec", vec!["sh", "-c", DPKG]),
@@ -762,6 +767,45 @@ fn running(host: &dyn Host, name: &str) -> bool {
     host.run_briefly("pgrep", &["-x", name], 5).is_ok_and(|out| out.code == 0)
 }
 
+/// The locks dpkg and apt take while they change anything.
+const APT_LOCKS: [&str; 3] = ["/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock", "/var/lib/apt/lists/lock"]; // (not shown)
+
+/// Is one of apt's and dpkg's locks held right now? By the kernel's list of locks
+/// (`/proc/locks`, which anybody may read), for the files' own numbers on the disk:
+/// they are root's, so the person cannot try to take them to see.
+/// [The format of /proc/locks as Linux documents it; tested with stand-in files.]
+fn apt_lock_held(host: &dyn Host) -> bool {
+    let Some(locks) = host.read("/proc/locks") else { return false };
+    let held: Vec<&str> = locks.lines().filter_map(|line| line.split_whitespace().nth(5)).collect();
+    APT_LOCKS.iter().any(|path| {
+        let Ok(said) = host.run_briefly("stat", &["-c", "%i", path], 5) else { return false };
+        let inode = said.stdout.trim().to_string();
+        !inode.is_empty() && held.iter().any(|at| at.rsplit(':').next() == Some(inode.as_str()))
+    })
+}
+
+/// What dpkg's own list of packages says was left part way: those it must have
+/// installed again ("reinstall required"), and those left unpacked or half set up.
+/// Read from `/var/lib/dpkg/status`, which anybody may read (`dpkg --audit` needs
+/// dpkg's lock, which only root may check).
+pub fn dpkg_left(host: &dyn Host) -> (Vec<String>, Vec<String>) {
+    let Some(status) = host.read("/var/lib/dpkg/status") else { return (Vec::new(), Vec::new()) };
+    let (mut reinstall, mut unfinished) = (Vec::new(), Vec::new());
+    for entry in status.split("\n\n") {
+        let field = |name: &str| entry.lines().find_map(|line| line.strip_prefix(name)).map(str::trim);
+        let (Some(package), Some(state)) = (field("Package:"), field("Status:")) else { continue };
+        let words: Vec<&str> = state.split_whitespace().collect();
+        if words.get(1) == Some(&"reinstreq") {
+            reinstall.push(package.to_string());
+        } else if words.get(2).is_some_and(|now| {
+            ["half-installed", "unpacked", "half-configured", "triggers-awaited", "triggers-pending"].contains(now)
+        }) {
+            unfinished.push(package.to_string());
+        }
+    }
+    (reinstall, unfinished)
+}
+
 /// pacman's lock is there. Held by something that is running, or left behind?
 fn pacman_lock_is_stale(host: &dyn Host) -> bool {
     // (PackageKit holds it too, with no pacman of its own to be seen.)
@@ -775,8 +819,10 @@ fn repair_wanted(host: &dyn Host, report: &Report, problems: &[String]) -> Optio
         // dpkg writes what it is about to do here and takes it away when done; and
         // it lists what it left half set up.
         let journal = host.list("/var/lib/dpkg/updates").iter().any(|name| name.bytes().all(|b| b.is_ascii_digit()));
-        let audit = host.run_briefly("dpkg", &["--audit"], 30).is_ok_and(|out| !out.stdout.trim().is_empty());
-        if journal || audit {
+        let (reinstall, unfinished) = dpkg_left(host);
+        // (And dpkg's own audit, where it may look: as root, or a stand-in.)
+        let audit = || host.run_briefly("dpkg", &["--audit"], 30).is_ok_and(|out| !out.stdout.trim().is_empty());
+        if journal || !reinstall.is_empty() || !unfinished.is_empty() || audit() {
             return Some(Repair::Dpkg);
         }
     }
@@ -791,7 +837,18 @@ fn repair_wanted(host: &dyn Host, report: &Report, problems: &[String]) -> Optio
 
 /// Put right what a cut-off update left. `line` receives what the tool prints.
 pub fn repair(host: &dyn Host, repair: Repair, line: &mut dyn FnMut(&str)) -> Result<()> {
-    let (program, args) = repair.command();
+    let (program, mut args) = repair.command();
+    // Packages dpkg must have installed again: given to the repair by name, as
+    // arguments of its own (never spliced into its text). `dpkg --configure -a`
+    // stops at them, and `apt-get -f install` cannot mend them either.
+    let reinstall = match repair {
+        Repair::Dpkg => dpkg_left(host).0,
+        _ => Vec::new(),
+    };
+    if !reinstall.is_empty() {
+        args.push("sh");
+        args.extend(reinstall.iter().map(String::as_str));
+    }
     let (program, args) = match (program, is_root(host)) {
         ("pkexec", true) => (args[0], args[1..].to_vec()),
         _ => (program, args),
@@ -810,6 +867,63 @@ pub fn repair(host: &dyn Host, repair: Repair, line: &mut dyn FnMut(&str)) -> Re
 
 const RPMDB_UNREADABLE: &str = "The system's list of installed packages could not be read.";
 
+/// Switch off a software source that stops every update, by its own file: renamed
+/// `….disabled`, which apt passes over and the person can rename back. Only a file in
+/// `/etc/apt/sources.list.d` (see `said::broken_source`).
+pub fn switch_off_source(host: &dyn Host, file: &str) -> Result<()> {
+    if !file.starts_with("/etc/apt/sources.list.d/") || file.contains("..") || file.contains(char::is_whitespace) {
+        return Err(Error::Unsupported("That is not a software source that can be switched off here.".to_string()));
+    }
+    let off = format!("{file}.disabled");
+    let (program, args): (&str, Vec<&str>) = match is_root(host) {
+        true => ("mv", vec!["--", file, &off]),
+        false => ("pkexec", vec!["mv", "--", file, &off]),
+    };
+    match host.stream(program, &args, &mut |_| {})? {
+        0 => Ok(()),
+        126 | 127 if program == "pkexec" => Err(crate::said::password_not_given_for_system()),
+        code => Err(Error::Unsupported(format!("The source could not be switched off (code {code})."))),
+    }
+}
+
+/// The line of what apt said that says why it stopped: a file two packages both
+/// have ("trying to overwrite '/usr/bin/nano', which is also in package nano"), no
+/// room, a package it could not set up; else its last error line.
+fn apt_cause(said: &str) -> String {
+    let lines: Vec<&str> = said.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let marks = ["trying to overwrite", "no space left", "error processing", "dependency problems"]; // (not shown)
+    lines
+        .iter()
+        .find(|line| marks.iter().any(|mark| line.to_lowercase().contains(mark)))
+        .or_else(|| lines.iter().rev().find(|line| line.starts_with("E:")))
+        .map(|line| line.to_string())
+        .unwrap_or_default()
+}
+
+/// A software source apt could not read, which stops every update: named by its
+/// file where apt says it ("…/sources.list.d/zena.sources"), else by its address.
+/// [apt's own wording ("does not have a Release file", "404  Not Found", "Malformed
+/// entry") as seen on Mint 22.3; tested with that output.]
+fn apt_source_broken(said: &str) -> Option<Error> {
+    let lower = said.to_lowercase();
+    let broken = ["does not have a release file", "404  not found", "404 not found", "malformed entry"] // (not shown)
+        .iter()
+        .any(|mark| lower.contains(mark));
+    if !broken {
+        return None;
+    }
+    let file = said
+        .split_whitespace()
+        .find(|word| word.contains("/etc/apt/sources.list"))
+        .map(|word| word.trim_matches(|c: char| !(c.is_alphanumeric() || "/._-".contains(c))).to_string());
+    let address = said
+        .split_whitespace()
+        .find(|word| word.starts_with("http://") || word.starts_with("https://"))
+        .map(|word| word.trim_end_matches(|c: char| "'\",.:".contains(c)).to_string());
+    let named = file.clone().or(address).unwrap_or_default();
+    Some(crate::said::broken_source(&named, file.as_deref()))
+}
+
 /// A failure a tool explained itself, in a plain sentence: what it printed is looked
 /// through for the few things that go wrong most. `None` where it said none of them.
 fn known_failure(tool: &str, said: &str) -> Option<Error> {
@@ -818,7 +932,7 @@ fn known_failure(tool: &str, said: &str) -> Option<Error> {
     let any = |words: &[&str]| words.iter().any(|word| said.contains(word));
     let cut_off = ["dpkg was interrupted", "dpkg --configure -a"]; // (not shown)
     if any(&cut_off) {
-        return plain("An earlier update was cut off before it finished, and has to be finished first.".to_string());
+        return Some(crate::said::cut_off());
     }
     const DATABASE: [&str; 3] = ["rpmdb", "rpm database", "packages database"]; // (not shown)
     const UNREADABLE: [&str; 4] = ["corrupt", "cannot open", "failed to open", "error: db"]; // (not shown)
@@ -982,7 +1096,12 @@ pub fn preflight(host: &dyn Host, report: &Report, pending: &[Pending], attended
         }
         Some("pacman".to_string())
     } else if wanted(Manager::Apt) {
-        busy(&["apt", "apt-get", "dpkg", "unattended-upgr", "aptitude"])
+        // unattended-upgrades' service runs all the time on Debian and Ubuntu, waiting
+        // for a shutdown signal ("unattended-upgr" too): it is at work only while it
+        // holds dpkg's or apt's lock. Counted as running, no update was ever begun.
+        busy(&["apt", "apt-get", "dpkg", "aptitude"]).or_else(|| {
+            (running(host, "unattended-upgr") && apt_lock_held(host)).then(|| "unattended-upgr".to_string())
+        })
     } else if wanted(Manager::Dnf) {
         busy(&["dnf", "dnf5", "yum", "dnf-automatic"])
     } else if wanted(Manager::Zypper) {
@@ -1675,6 +1794,15 @@ fn run_updater(
         line(text);
     })?;
     match code {
+        // apt done, but dpkg's own list says something was left part way: never
+        // "System updated" over that.
+        0 if manager == Manager::Apt => {
+            let (reinstall, unfinished) = dpkg_left(host);
+            match reinstall.len() + unfinished.len() {
+                0 => Ok(()),
+                left => Err(crate::said::left_half_installed(left, "")),
+            }
+        }
         0 => Ok(()),
         // zypper's way of saying it is done and a restart is wanted (102), or that it
         // updated itself (103): not failures.
@@ -1683,6 +1811,19 @@ fn run_updater(
         126 | 127 if program == "pkexec" => Err(crate::said::password_not_given_for_system()),
         code => {
             let said = last.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
+            // A source that could not be read stops apt for everything: named, with
+            // the way to switch it off.
+            if manager == Manager::Apt {
+                if let Some(error) = apt_source_broken(&said) {
+                    return Err(error);
+                }
+                // What apt left part way is said, with what stopped it, and Repair.
+                let (reinstall, unfinished) = dpkg_left(host);
+                let left = reinstall.len() + unfinished.len();
+                if left > 0 {
+                    return Err(crate::said::left_half_installed(left, &apt_cause(&said)));
+                }
+            }
             Err(known_failure(manager.label(), &said).unwrap_or_else(|| {
                 Error::Unsupported(format!(
                     "{} stopped with an error (code {code}). The details show what it said.",
@@ -2680,16 +2821,44 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         );
         let found = check(&cut, &report);
         assert_eq!(found.repair, Some(Repair::Dpkg));
-        assert_eq!(
-            found.problems,
-            ["An earlier update was cut off before it finished, and has to be finished first."],
-            "in words, not a code"
-        );
-        let audited = debian().command("dpkg --audit", 0, "The following packages are only half configured\n libc6\n");
-        assert_eq!(check(&audited, &report).repair, Some(Repair::Dpkg));
+        assert_eq!(found.problems, ["An earlier update did not finish."], "in words, not a code");
+        // dpkg's own list of packages says what was left part way, which anybody may
+        // read (`dpkg --audit`, run as the person, only says it may not look).
+        let status = "Package: nano\nStatus: install ok installed\n\nPackage: openssl\nStatus: install reinstreq half-installed\n\nPackage: lightdm\nStatus: install ok unpacked\n";
+        let left = debian().file("/var/lib/dpkg/status", status);
+        assert_eq!(dpkg_left(&left), (vec!["openssl".to_string()], vec!["lightdm".to_string()]));
+        assert_eq!(check(&left, &report).repair, Some(Repair::Dpkg));
+        // Repair installs again what dpkg cannot finish, named as arguments of their own.
+        repair(&left, Repair::Dpkg, &mut |_| {}).unwrap();
+        let ran = left.streamed.lock().unwrap()[0].clone();
+        assert!(ran.starts_with("pkexec sh -c dpkg --configure -a; "), "{ran}");
+        assert!(ran.contains("install --reinstall -- \"$@\"") && ran.ends_with(" sh openssl"), "{ran}");
         repair(&cut, Repair::Dpkg, &mut |_| {}).unwrap();
         let ran = cut.streamed.lock().unwrap()[0].clone();
-        assert!(ran.starts_with("pkexec sh -c dpkg --configure -a && ") && ran.ends_with("-f install"), "{ran}");
+        assert!(ran.ends_with("-f install"), "nothing to install again: nothing named: {ran}");
+        // The idle unattended-upgrades service is not an updater at work; holding
+        // dpkg's lock, it is.
+        let idle = debian().command("pgrep -x unattended-upgr", 0, "812\n");
+        assert!(!apt_lock_held(&idle));
+        let working = debian()
+            .command("pgrep -x unattended-upgr", 0, "812\n")
+            .file("/proc/locks", "1: POSIX  ADVISORY  WRITE 812 08:01:131090 0 EOF\n")
+            .command("stat -c %i /var/lib/dpkg/lock-frontend", 0, "131090\n");
+        assert!(apt_lock_held(&working));
+        // An apt that stopped on a file two packages have is said with that line.
+        let said = "Unpacking crumpet-demo-tool (2.0) ...\ndpkg: error processing archive /var/cache/apt/archives/crumpet-demo-tool_2.0_all.deb (--unpack):\n trying to overwrite '/usr/bin/nano', which is also in package nano 8.4-1\nE: Sub-process /usr/bin/dpkg returned an error code (1)";
+        assert!(apt_cause(said).starts_with("dpkg: error processing archive"), "{}", apt_cause(said));
+        let told = crate::said::left_half_installed(4, &apt_cause(said)).told("");
+        assert_eq!(told.summary, "4 updates were left half-installed.");
+        assert_eq!(told.action, crumpet_fetch::told::Action::Repair);
+        // A source that cannot be read is named, and can be switched off.
+        let broken = "E: The repository 'http://archive.ubuntu.com/ubuntu zena Release' does not have a Release file.\nN: See /etc/apt/sources.list.d/ubuntu.sources for the source.";
+        let told = apt_source_broken(broken).unwrap().told("");
+        assert_eq!(
+            told.action,
+            crumpet_fetch::told::Action::SwitchOffSource("/etc/apt/sources.list.d/ubuntu.sources".into())
+        );
+        assert!(told.detail.contains("ubuntu.sources"), "{}", told.detail);
         // A closed prompt is told from a repair that failed.
         let mut refused = debian();
         refused.install_code = 126;

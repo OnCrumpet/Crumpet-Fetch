@@ -331,7 +331,8 @@ pub(super) fn run_watched(
             Some(status) if program.ends_with("winget") || program.ends_with("winget.exe") => {
                 let said = finished(format!("It ended with {status}")); // (not shown)
                 let code = status.code().map(|code| code as u32);
-                let lower = said.to_lowercase();
+                // (winget says it on its own output, not among its errors.)
+                let lower = format!("{}\n{said}", printed.lock().unwrap()).to_lowercase();
                 if code == Some(WINGET_ALREADY_INSTALLED) || lower.contains("0x8a15002b") {
                     return Ok(());
                 }
@@ -354,6 +355,11 @@ pub(super) fn run_watched(
                 // ("Unable to load summary… Could not resolve hostname").
                 if crate::said::sounds_offline(&said) {
                     return Err(crate::said::offline(name, &why));
+                }
+                // An earlier update left dpkg part way: Repair, not "could not be
+                // installed" with apt's own instruction to run a command.
+                if said.contains("dpkg was interrupted") {
+                    return Err(crate::said::cut_off());
                 }
                 return Err(crate::said::not_installed(name, &why));
             }

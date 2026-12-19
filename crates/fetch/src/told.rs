@@ -77,6 +77,9 @@ pub enum Action {
     AllowSource(String),
     /// Turn on a source that is set up here but off.
     TurnOn(Switched),
+    /// Switch off one of the system's software sources (its file under
+    /// `/etc/apt/sources.list.d`), which could not be read and stops every update.
+    SwitchOffSource(String),
 }
 
 /// A source that is set up on the device but turned off, which can be turned on.
