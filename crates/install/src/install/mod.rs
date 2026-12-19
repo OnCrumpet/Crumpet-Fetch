@@ -282,8 +282,13 @@ fn execute_step(
         } else {
             "Your browser"
         };
+        // Only its page there, to buy it or look at it: nothing is being installed.
+        let message = match asset.url.starts_with("steam://store/") {
+            true => "Its page is open in Steam.".to_string(),
+            false => format!("{store} is taking it from here. Come back when it has finished."),
+        };
         return Ok(Outcome {
-            message: format!("{store} is taking it from here. Come back when it has finished."),
+            message,
             file: None,
             store_managed: false,
             flatpak_app: None,
