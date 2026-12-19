@@ -239,6 +239,9 @@ pub struct FakeHost {
     /// files are named only when they are downloaded. (A command given its own answer
     /// gets that.)
     pub package_files: bool,
+    /// Of those, the packages whose scripts set up their maker's software source,
+    /// and its host: (`larkspur`, `apt.larkspur.example`).
+    pub package_sources: Vec<(String, String)>,
 }
 
 impl FakeHost {
@@ -359,6 +362,20 @@ impl Host for FakeHost {
         }
         if let Some(said) = self.commands.get(&line) {
             return Ok(said.clone());
+        }
+        // A package that sets up its maker's source says so in its script, as
+        // Chrome's does.
+        if self.package_files
+            && program == "dpkg-deb"
+            && args.first() == Some(&"-I")
+            && args.get(2) == Some(&"postinst")
+        {
+            let file = args.get(1).copied().unwrap_or_default().rsplit('/').next().unwrap_or_default();
+            if let Some((_, host)) = self.package_sources.iter().find(|(name, _)| file.starts_with(&format!("{name}_")))
+            {
+                let script = format!("echo 'deb https://{host}/ stable main' > /etc/apt/sources.list.d/{host}.list\n"); // (not shown)
+                return Ok(Output { code: 0, stdout: script, stderr: String::new() });
+            }
         }
         match self.package_files.then(|| package_answer(program, args)).flatten() {
             Some(said) => Ok(said),
@@ -1831,8 +1848,10 @@ pub fn demo_host(platform: &Platform) -> FakeHost {
             "Installing updates…".to_string(),
             "Done. (Nothing was changed: this is the demo.)".to_string(),
         ],
-        // A package file the demo "installs" is read as if it were one.
+        // A package file the demo "installs" is read as if it were one; the made-up
+        // maker Larkspur's sets up its own source.
         package_files: true,
+        package_sources: vec![("larkspur".to_string(), "apt.larkspur.example".to_string())],
         ..FakeHost::default()
     };
     match platform.os {

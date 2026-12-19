@@ -193,21 +193,34 @@ pub(crate) fn source_named(scripts: &str, files: &str) -> Option<String> {
     // Where the package managers keep their sources and the keys they trust, as a
     // script names them (Chrome's asks apt for `Dir::Etc::sourceparts`).
     const IN_SCRIPTS: [&str; 10] = [
-        "sources.list",
-        "sourceparts",
-        "trusted.gpg",
-        "/etc/apt/keyrings",
+        "sources.list",       // (not shown)
+        "sourceparts",        // (not shown)
+        "trusted.gpg",        // (not shown)
+        "/etc/apt/keyrings",  // (not shown)
         "apt-key add",        // (not shown)
         "add-apt-repository", // (not shown)
-        "yum.repos.d",
-        "zypp/repos.d",
-        "config-manager",
-        "rpm --import", // (not shown)
-    ]; // (not shown)
-       // And as a package ships one among its files.
-    const AMONG_FILES: [&str; 4] =
-        ["etc/apt/sources.list", "etc/apt/trusted.gpg", "etc/yum.repos.d/", "etc/zypp/repos.d/"]; // (not shown)
-    let touched = IN_SCRIPTS.iter().any(|mark| scripts.contains(mark))
+        "yum.repos.d",        // (not shown)
+        "zypp/repos.d",       // (not shown)
+        "config-manager",     // (not shown)
+        "rpm --import",       // (not shown)
+    ];
+    // And as a package ships one among its files; or a script the system runs each
+    // day or week: Slack's, Chrome's and Edge's put their maker's source back if it has
+    // gone, after the install, where no script of the package's own shows it. [Any such
+    // script is taken for one: read in Slack's, Edge's and Vivaldi's packages, it is
+    // what theirs do; another package's may not.]
+    const AMONG_FILES: [&str; 6] = [
+        "etc/apt/sources.list", // (not shown)
+        "etc/apt/trusted.gpg",  // (not shown)
+        "etc/yum.repos.d/",     // (not shown)
+        "etc/zypp/repos.d/",    // (not shown)
+        "etc/cron.daily/",      // (not shown)
+        "etc/cron.weekly/",     // (not shown)
+    ];
+    // A line that takes an old one away is not one that sets one up: Steam's package
+    // has `dpkg-maintscript-helper rm_conffile /etc/apt/sources.list.d/steam.list`.
+    let setting_up: Vec<&str> = scripts.lines().filter(|line| !line.contains("rm_conffile")).collect(); // (not shown)
+    let touched = IN_SCRIPTS.iter().any(|mark| setting_up.iter().any(|line| line.contains(mark)))
         || files.lines().any(|line| AMONG_FILES.iter().any(|mark| line.contains(mark)));
     if !touched {
         return None;

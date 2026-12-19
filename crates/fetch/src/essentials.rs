@@ -393,6 +393,21 @@ mod tests {
             chrome(&[SourceKind::Recipe, SourceKind::Homebrew], "macos-arm64").as_deref(),
             Some("brew:google-chrome")
         );
+        // So do the other makers' own packages, where the list has nothing else made for Linux.
+        let on_debian = |name: &str| {
+            let app = all().iter().find(|app| app.name == name).unwrap();
+            app.here_with(&debian, &device("linux-x64-debian"), &|_| false).map(|app| app.id.to_string())
+        };
+        for (name, id) in [
+            ("Zoom", "recipe:zoom"),
+            ("Slack", "recipe:slack"),
+            ("Microsoft Edge", "recipe:microsoft-edge"),
+            ("Visual Studio Code", "recipe:visual-studio-code"),
+            ("Sublime Text", "recipe:sublime-text"),
+            ("Steam", "recipe:steam"),
+        ] {
+            assert_eq!(on_debian(name).as_deref(), Some(id), "{name}");
+        }
     }
 
     #[test]
