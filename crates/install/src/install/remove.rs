@@ -69,7 +69,10 @@ fn removal_of(id: &AppId, p: &Platform, purge: bool) -> Option<Removal> {
         SourceKind::Pacman | SourceKind::Aur => (format!("sudo pacman -R --noconfirm {name}"), None),
         // On a system that is one image, only what was added on top can come off.
         SourceKind::Dnf if image => (format!("sudo rpm-ostree uninstall {name}"), None), // (not shown)
-        SourceKind::Dnf | SourceKind::Zypper => (format!("sudo rpm -e {name}"), None),   // (not shown)
+        // dnf takes away with it what nothing else needs once it has gone (`rpm -e`
+        // left every dependency); asked first, without doing it, what else would go.
+        SourceKind::Dnf => (format!("sudo dnf remove -y {name}"), Some(format!("dnf remove --assumeno {name}"))), // (not shown)
+        SourceKind::Zypper => (format!("sudo rpm -e {name}"), None), // (not shown)
         SourceKind::Apt => {
             let how = if purge { "purge" } else { "remove" }; // (not shown)
             let command = format!("sudo apt-get {how} -y {name}"); // (not shown)
@@ -84,14 +87,29 @@ fn removal_of(id: &AppId, p: &Platform, purge: bool) -> Option<Removal> {
 
 /// What else a rehearsed removal (`apt-get -s remove`) would take away besides the
 /// package itself.
+/// (Or `dnf remove --assumeno`: what it lists under "Removing dependent packages",
+/// the ones that need it. What it lists as unused dependencies goes gladly.)
 pub fn removed_with(rehearsal: &str, name: &str) -> Vec<String> {
-    rehearsal
+    let mut found: Vec<String> = rehearsal
         .lines()
         .filter_map(|line| line.strip_prefix("Remv "))
         .filter_map(|rest| rest.split_whitespace().next())
         .map(|package| package.split(':').next().unwrap_or(package).to_string())
         .filter(|package| package != name)
-        .collect()
+        .collect();
+    let mut dependents = false;
+    for line in rehearsal.lines() {
+        if !line.starts_with(' ') {
+            dependents = line.trim_start().starts_with("Removing dependent packages"); // (not shown)
+            continue;
+        }
+        if let Some(package) = line.split_whitespace().next().filter(|_| dependents) {
+            if package != name {
+                found.push(package.to_string());
+            }
+        }
+    }
+    found
 }
 
 /// The packages that came with `name` and that nothing else needs once it is gone,
@@ -131,8 +149,11 @@ pub fn remove_with(removal: &Removal, dirs: &Dirs) -> Result<()> {
         let tool = words.next().unwrap_or_default();
         let said = std::process::Command::new(tool).args(words).stdin(std::process::Stdio::null()).output()?;
         let name = rest.last().copied().unwrap_or_default();
-        let others = removed_with(&String::from_utf8_lossy(&said.stdout), name);
-        if !said.status.success() || !others.is_empty() {
+        let printed = String::from_utf8_lossy(&said.stdout);
+        let others = removed_with(&printed, name);
+        // (dnf told "no" ends with an error by design: what it printed is the answer.)
+        let answered = said.status.success() || (tool == "dnf" && printed.contains("Removing"));
+        if !answered || !others.is_empty() {
             let mut list = others.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
             if others.len() > 4 {
                 list.push_str(", …");
@@ -190,7 +211,10 @@ pub fn remove_on(host: &dyn crate::os::Host, removal: &Removal) -> Result<()> {
         let tool = rehearsal.split_whitespace().next().unwrap_or_default();
         let said = ask(rehearsal);
         let others = said.as_ref().map(|said| removed_with(&said.stdout, name)).unwrap_or_default();
-        if said.as_ref().is_none_or(|said| said.code != 0) || !others.is_empty() {
+        // (dnf told "no" ends with an error by design: what it printed is the answer.)
+        let answered =
+            said.as_ref().is_some_and(|said| said.code == 0 || (tool == "dnf" && said.stdout.contains("Removing")));
+        if !answered || !others.is_empty() {
             let mut list = others.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
             if others.len() > 4 {
                 list.push_str(", …");

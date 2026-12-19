@@ -217,7 +217,7 @@ mod planning_and_installing {
             removal(&AppId::parse(id).unwrap(), &Platform::preset(preset).unwrap()).map(|r| r.command)
         };
         assert_eq!(said("pacman:vlc", "linux-x64-arch").as_deref(), Some("sudo pacman -R --noconfirm vlc"));
-        assert_eq!(said("dnf:vlc", "linux-x64-fedora").as_deref(), Some("sudo rpm -e vlc"));
+        assert_eq!(said("dnf:vlc", "linux-x64-fedora").as_deref(), Some("sudo dnf remove -y vlc"));
         assert_eq!(said("apt:vlc", "linux-x64-debian").as_deref(), Some("sudo apt-get remove -y vlc"));
         assert_eq!(said("snap:vlc", "linux-x64-debian").as_deref(), Some("sudo snap remove vlc"));
         // Nothing the store cannot name plainly, and nothing it does not know how to remove.
@@ -241,7 +241,15 @@ mod planning_and_installing {
         assert_eq!(chrome.rehearsal.as_deref(), Some("apt-get -s remove google-chrome-stable"));
         assert!(chrome.sweep.is_some());
         let fedora = Platform::preset("linux-x64-fedora").unwrap();
-        assert_eq!(removal_purging(&AppId::parse("dnf:vlc").unwrap(), &fedora).unwrap().command, "sudo rpm -e vlc");
+        let dnf = removal_purging(&AppId::parse("dnf:vlc").unwrap(), &fedora).unwrap();
+        assert_eq!(dnf.command, "sudo dnf remove -y vlc");
+        // dnf is rehearsed too: what it would take away because it needs the package
+        // stops the removal; what nothing needs once it is gone goes with it.
+        assert_eq!(dnf.rehearsal.as_deref(), Some("dnf remove --assumeno vlc"));
+        let alone = "Package   Arch   Version   Repository   Size\nRemoving:\n vlc   x86_64   1:3.0.24   fedora   1 KiB\nRemoving unused dependencies:\n vlc-libs   x86_64   1:3.0.24   fedora   9 MiB\n\nOperation aborted by the user.\n";
+        assert!(removed_with(alone, "vlc").is_empty());
+        let needed = "Removing:\n gtk3   x86_64   3.24   fedora   1 MiB\nRemoving dependent packages:\n gnome-shell   x86_64   47   fedora   9 MiB\n";
+        assert_eq!(removed_with(needed, "gtk3"), ["gnome-shell"]);
     }
 
     /// Found on a Debian: "Uninstall" on apt's VLC removed the package `vlc` alone,
