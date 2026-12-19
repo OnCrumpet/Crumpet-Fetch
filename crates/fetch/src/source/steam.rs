@@ -159,10 +159,64 @@ pub fn installed_here(os: Os) -> bool {
     }
 }
 
-/// Steam writes `appmanifest_<id>.acf` for everything it has installed.
+/// A value of Steam's manifest of an app (`"StateFlags" "4"`), by its key.
+fn manifest_value(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let mut parts = line.split('"').skip(1).step_by(2);
+        (parts.next()?.eq_ignore_ascii_case(key)).then(|| parts.next().map(str::to_string))?
+    })
+}
+
+/// What Steam's manifest of an app says of it: whether it is wholly installed, and
+/// how much of what it is fetching has come (bytes done, of bytes to come; nothing
+/// to come is `(0, 0)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ManifestState {
+    pub installed: bool,
+    pub downloaded: u64,
+    pub to_download: u64,
+}
+
+impl ManifestState {
+    /// From the text of `appmanifest_<id>.acf`. Steam writes the manifest when an
+    /// install begins, with `StateFlags` saying how far it is: 4 is "fully installed"
+    /// (with 2, an update waiting, still installed); 1026 is an install begun and
+    /// nothing of it there yet. A manifest without the flags is taken as installed,
+    /// as before it was read.
+    /// [Read from manifests Steam wrote on a Debian VM (1026 mid-download, 4 done);
+    /// the other flags are not relied on.]
+    pub fn read(text: &str) -> ManifestState {
+        let number = |key| manifest_value(text, key).and_then(|v| v.trim().parse::<u64>().ok());
+        let installed = number("StateFlags").is_none_or(|flags| flags & 4 != 0);
+        ManifestState {
+            installed,
+            downloaded: number("BytesDownloaded").unwrap_or(0),
+            to_download: number("BytesToDownload").unwrap_or(0),
+        }
+    }
+
+    /// How far its download has come, in thousandths, where Steam is fetching it.
+    pub fn progress(&self) -> Option<u64> {
+        (!self.installed && self.to_download > 0)
+            .then(|| (self.downloaded.min(self.to_download) * 1000) / self.to_download)
+    }
+}
+
+/// What Steam's manifest says of app `id`, in the first library that has one.
+pub fn manifest_state(libraries: &[PathBuf], id: &str) -> Option<ManifestState> {
+    if !crate::model::valid_key(SourceKind::Steam, id) {
+        return None;
+    }
+    libraries
+        .iter()
+        .find_map(|library| std::fs::read_to_string(library.join(format!("appmanifest_{id}.acf"))).ok())
+        .map(|text| ManifestState::read(&text))
+}
+
+/// Has Steam wholly installed `id`? It writes `appmanifest_<id>.acf` as soon as an
+/// install begins: a manifest alone is a game still coming (see `ManifestState`).
 pub fn is_installed(libraries: &[PathBuf], id: &str) -> bool {
-    crate::model::valid_key(SourceKind::Steam, id)
-        && libraries.iter().any(|library| library.join(format!("appmanifest_{id}.acf")).is_file())
+    manifest_state(libraries, id).is_some_and(|state| state.installed)
 }
 
 /// Everything Steam has installed: its number at Steam and its name, read from the
@@ -186,6 +240,10 @@ pub fn installed_games(libraries: &[PathBuf]) -> Vec<(String, String)> {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
+            // Begun, not yet there: not among what is installed.
+            if !ManifestState::read(&text).installed {
+                continue;
+            }
             let Some(name) = quoted(&text, "name").filter(|n| !n.is_empty()) else { continue };
             let lower = name.to_lowercase();
             // Names of Steam's own tools, not of games.
@@ -2825,7 +2883,22 @@ mod tests {
         std::fs::write(root.join("appmanifest_620.acf"), "\"AppState\"{}").unwrap();
         assert!(is_installed(std::slice::from_ref(&root), "620"));
         assert!(!is_installed(std::slice::from_ref(&root), "400"));
-        assert!(!is_installed(&[root], "../620"), "only numbers are looked up");
+        assert!(!is_installed(std::slice::from_ref(&root), "../620"), "only numbers are looked up");
+        // Begun but not yet there, as Steam writes it the moment an install starts.
+        let coming = "\"AppState\"\n{\n\t\"appid\"\t\t\"380840\"\n\t\"name\"\t\t\"Teeworlds\"\n\t\"StateFlags\"\t\t\"1026\"\n\t\"BytesToDownload\"\t\t\"84000000\"\n\t\"BytesDownloaded\"\t\t\"21000000\"\n}\n";
+        std::fs::write(root.join("appmanifest_380840.acf"), coming).unwrap();
+        assert!(!is_installed(std::slice::from_ref(&root), "380840"));
+        assert!(installed_games(std::slice::from_ref(&root)).is_empty(), "not listed while it comes");
+        let state = manifest_state(std::slice::from_ref(&root), "380840").unwrap();
+        assert_eq!(state.progress(), Some(250));
+        // Done: Steam says 4.
+        std::fs::write(root.join("appmanifest_380840.acf"), coming.replace("1026", "4")).unwrap();
+        assert!(is_installed(std::slice::from_ref(&root), "380840"));
+        assert_eq!(installed_games(std::slice::from_ref(&root)), [("380840".to_string(), "Teeworlds".to_string())]);
+        assert_eq!(manifest_state(std::slice::from_ref(&root), "380840").unwrap().progress(), None);
+        // With an update waiting (2), still installed.
+        std::fs::write(root.join("appmanifest_380840.acf"), coming.replace("1026", "6")).unwrap();
+        assert!(is_installed(&[root], "380840"));
         assert_eq!(run_link("620").unwrap().to_str(), Some("steam://rungameid/620"));
         assert_eq!(run_link("620; rm"), None);
     }
