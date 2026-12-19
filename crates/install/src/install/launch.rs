@@ -184,6 +184,11 @@ pub fn run_program(
 
 /// [`run_program`], reading how far the program has got from what it prints: `read`
 /// turns a line into thousandths done, and `keep_going` is told the latest.
+/// winget's exit code where what it was asked to install is installed already.
+const WINGET_ALREADY_INSTALLED: u32 = 0x8A15_002B;
+/// Windows' code for a question the person said no to (the permission prompt).
+const WINDOWS_CANCELLED: u32 = 0x8007_04C7;
+
 pub(super) fn run_watched(
     program: &Path,
     args: &[&str],
@@ -318,6 +323,27 @@ pub(super) fn run_watched(
                     true => crate::said::no_password_prompt(),
                     false => crate::said::password_not_given(),
                 });
+            }
+            // winget's own codes: what it was asked to install is there already
+            // (0x8A15002B), which is what was wanted; Windows' permission was not
+            // given at its question (0x800704C7, ERROR_CANCELLED).
+            // [The codes winget 1.9 gave on Windows 11 in a test run; not run here.]
+            Some(status) if program.ends_with("winget") || program.ends_with("winget.exe") => {
+                let said = finished(format!("It ended with {status}")); // (not shown)
+                let code = status.code().map(|code| code as u32);
+                let lower = said.to_lowercase();
+                if code == Some(WINGET_ALREADY_INSTALLED) || lower.contains("0x8a15002b") {
+                    return Ok(());
+                }
+                if code == Some(WINDOWS_CANCELLED) || lower.contains("0x800704c7") {
+                    return Err(crate::said::permission_not_given());
+                }
+                let why =
+                    said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it gave no reason").trim().to_string();
+                if crate::said::sounds_offline(&said) || crumpet_fetch::source::winget::offline(&said) {
+                    return Err(crate::said::offline(name, &why));
+                }
+                return Err(crate::said::not_installed(name, &why));
             }
             Some(status) => {
                 let said = finished(format!("It ended with {status}")); // (not shown)

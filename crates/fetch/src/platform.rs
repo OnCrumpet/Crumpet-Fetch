@@ -457,11 +457,30 @@ fn detect_also_runs(os: Os, arch: Arch) -> Vec<Arch> {
     }
 }
 
+/// What Android itself said of the device, where the client asked it (its Java side:
+/// a leanback or television feature, or a television UI mode): 0 not asked, 1 a TV,
+/// 2 not one. See [`android_says_tv`].
+static ANDROID_TV: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The client asked Android whether this is a TV (PackageManager's
+/// `android.software.leanback` or `android.hardware.type.television`, or
+/// UiModeManager's television mode), and says so before the platform is detected.
+/// Google TV and Android TV images need not carry "tv" in `ro.build.characteristics`,
+/// which is all that was looked at, so a TV got the phone's layout.
+pub fn android_says_tv(tv: bool) {
+    ANDROID_TV.store(if tv { 1 } else { 2 }, std::sync::atomic::Ordering::SeqCst);
+}
+
 fn detect_form_factor(os: Os) -> FormFactor {
     match os {
         Os::Android => {
-            // Android TV / Google TV / Fire TV images carry "tv" in ro.build.characteristics.
-            // UiModeManager is the authoritative API; this property needs no JNI.
+            match ANDROID_TV.load(std::sync::atomic::Ordering::SeqCst) {
+                1 => return FormFactor::Tv,
+                2 => return FormFactor::Mobile,
+                _ => {}
+            }
+            // Not asked: Android TV / Fire TV images that carry "tv" in
+            // ro.build.characteristics (this property needs no Java).
             let ch = android::prop("ro.build.characteristics").unwrap_or_default();
             if ch.split(',').any(|c| c.trim() == "tv") {
                 FormFactor::Tv

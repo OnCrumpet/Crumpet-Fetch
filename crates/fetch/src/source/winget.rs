@@ -158,8 +158,24 @@ impl Winget {
         }
         let args = ["show", "--id", key, "--exact", "--source", "winget", "--accept-source-agreements"];
         let text = (self.run)(&args.map(String::from))?;
+        // winget that could not reach its source says so, and then nothing of the
+        // package: that is no internet, not a package it does not have.
+        if offline(&text) {
+            return Err(Error::Network(crate::told::NO_INTERNET.to_string()));
+        }
         parse_show(&text, key).ok_or_else(|| Error::NotFound(format!("winget has no package called “{key}”.")))
     }
+}
+
+/// Did winget fail to reach its source, by what it printed? ("Failed when searching
+/// source", or Windows' 0x80072ee7, "The server name or address could not be
+/// resolved".)
+/// [The messages of winget 1.9 on Windows 11 as reported; not run offline here.]
+pub fn offline(said: &str) -> bool {
+    let said = said.to_lowercase();
+    ["failed when searching source", "0x80072ee7", "0x80072efd", "could not be resolved", "no internet"] // (not shown)
+        .iter()
+        .any(|mark| said.contains(mark))
 }
 
 fn run_winget(args: &[String]) -> Result<String> {
@@ -685,6 +701,18 @@ mod tests {
         );
         assert!(source.available_on(&Platform::preset("windows-x64").unwrap()));
         assert!(!source.available_on(&Platform::preset("linux-x64-debian").unwrap()));
+    }
+
+    /// Offline, winget says it could not search its source: that is no internet,
+    /// never "winget has no package called …".
+    #[test]
+    fn winget_that_could_not_reach_its_source_is_offline() {
+        let source = Winget::with_runner(Arc::new(|_: &[String]| {
+            Ok("Failed when searching source: winget\nAn unexpected error occurred while executing the command:\n0x80072ee7 : The server name or address could not be resolved\n".into())
+        }));
+        let error = source.summary("VideoLAN.VLC").unwrap_err();
+        assert_eq!(error.to_string(), crate::told::NO_INTERNET);
+        assert!(!offline(SHOW));
     }
 
     #[test]

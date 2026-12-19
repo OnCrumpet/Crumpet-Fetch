@@ -1968,7 +1968,7 @@ mod tests {
         let platform = Platform::preset("linux-x64-arch").unwrap();
         let quick: Arc<dyn Source> = Arc::new(Slow(SourceKind::Web, "quick.example", std::time::Duration::ZERO));
         let slow: Arc<dyn Source> =
-            Arc::new(Slow(SourceKind::Recipe, "slow-one", std::time::Duration::from_millis(400)));
+            Arc::new(Slow(SourceKind::Recipe, "slow-one", std::time::Duration::from_millis(2000)));
         let mut catalog =
             Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), vec![slow, quick], Index::default());
         catalog.essentials = false;
@@ -1981,7 +1981,9 @@ mod tests {
         let seen = seen.into_inner().unwrap();
         assert_eq!(seen.len(), 1, "one source answered while the other was still asked");
         assert_eq!(seen[0].0, ["web:quick.example"]);
-        assert!(seen[0].1.duration_since(started) < std::time::Duration::from_millis(300), "before the slow one");
+        // (Far apart, so that a busy machine running many tests at once does not
+        // make the quick one look late: it failed on a loaded build machine.)
+        assert!(seen[0].1.duration_since(started) < std::time::Duration::from_millis(1500), "before the slow one");
         let mut all: Vec<String> = last.apps.iter().map(|app| app.id.to_string()).collect();
         all.sort();
         assert_eq!(all, ["recipe:slow-one", "web:quick.example"]);

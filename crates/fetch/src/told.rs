@@ -46,6 +46,9 @@ pub struct Told {
 }
 
 /// What would put it right, for a client to offer as its main button.
+/// What is said where this device could not reach the internet, whatever found it out.
+pub const NO_INTERNET: &str = "No internet connection.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Nothing the person can do from here.

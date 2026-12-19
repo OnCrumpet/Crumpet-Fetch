@@ -859,6 +859,27 @@ mod planning_and_installing {
     /// Cancel stops a download or an installer; it does not stop a package manager
     /// half way through changing the system, which is let finish, and then what it
     /// did is what is said.
+    /// winget saying the app is installed already is a success; Windows' permission
+    /// refused is said as that, not as "it gave no reason".
+    #[test]
+    #[cfg(unix)]
+    fn wingets_already_installed_is_installed_and_a_refusal_is_said() {
+        use std::os::unix::fs::PermissionsExt;
+        let dirs = temp_dirs("wingetcodes");
+        std::fs::create_dir_all(&dirs.cache).unwrap();
+        let winget = dirs.cache.join("winget");
+        let says = |text: &str| {
+            std::fs::write(&winget, format!("#!/bin/sh\necho '{text}'\nexit 1\n")).unwrap();
+            std::fs::set_permissions(&winget, std::fs::Permissions::from_mode(0o755)).unwrap();
+            run_program(&winget, &["install"], "The installer", &mut |_, _| true)
+        };
+        assert!(says("Found an existing package already installed. 0x8A15002B").is_ok());
+        let refused = says("Installer failed with exit code: 0x800704c7").unwrap_err().told("Zoom");
+        assert_eq!(refused.summary, "Not installed: Windows' permission wasn't given.");
+        let other = says("Installer failed with exit code: 1603").unwrap_err().told("Zoom");
+        assert_ne!(other.summary, refused.summary);
+    }
+
     #[test]
     #[cfg(unix)]
     fn a_package_manager_asked_to_stop_is_let_finish() {

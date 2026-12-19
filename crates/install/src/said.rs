@@ -81,10 +81,18 @@ pub fn sounds_offline(said: &str) -> bool {
 /// The device is not on the internet: said as that, whatever tool found it out,
 /// with the tool's own words behind More info.
 pub fn offline(tool: &str, last_line: &str) -> Error {
-    Told::new("No internet connection.")
+    Told::new(crumpet_fetch::told::NO_INTERNET)
         .detail(format!("Connect this device to the internet, then try again. {tool} said: {last_line}"))
         .action(Action::TryAgain)
         .with_log()
+        .into()
+}
+
+/// Windows asked for permission to install it (its own prompt), and it was not given.
+pub fn permission_not_given() -> Error {
+    Told::new("Not installed: Windows' permission wasn't given.")
+        .detail("Windows asked whether to allow the install, and it was not allowed. Try again, and say yes when Windows asks.")
+        .action(Action::TryAgain)
         .into()
 }
 
