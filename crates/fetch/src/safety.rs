@@ -173,8 +173,9 @@ fn cost(candidate: &Candidate) -> Option<u64> {
 /// installed from; then the one the person owns it at (already paid for, so the
 /// cheapest too); then the one that does most to keep them safe ([`merit`]), a
 /// little more for one that updates it by itself or that a search put first; never
-/// a Windows version through Proton where another is made for here. Between those
-/// alike, the cheaper; then the first.
+/// a Windows version through Proton where another is made for here, and never one
+/// that costs money where another gives the same app away. Between those alike, the
+/// cheaper; then the first.
 ///
 /// With `lowest_price` (the person's setting), the cheapest of those that work
 /// here, after the one installed and the one owned; still never a Windows version
@@ -193,11 +194,18 @@ pub fn best_here(candidates: &[Candidate], lowest_price: bool) -> Option<(usize,
     // (A torrent never, where anything else will do: only its name ties it to the
     // app, and given away it was the cheapest, "Cyberpunk_SFX" of 24.9 MB before the
     // game Cyberpunk SFX at $0.85. A maker's own torrent is its download.)
+    let named = |c: &Candidate| c.kind != Some(SourceKind::Torrent) || c.official;
+    // A paid copy never leads where the same app is given away by a source that
+    // names it: LibreOffice at $4.59 from the Microsoft Store was best here over the
+    // free one from winget, Krita at $14.99 likewise. (Not where it is installed or
+    // owned: those come first.)
+    let free_elsewhere = usable.iter().any(|(_, c)| named(c) && cost(c) == Some(0));
+    let unpaid = |c: &Candidate| !(free_elsewhere && cost(c).is_some_and(|cents| cents > 0));
     let best = usable.iter().max_by_key(|(at, c)| {
-        let named = c.kind != Some(SourceKind::Torrent) || c.official;
+        let named = named(c);
         let key = match lowest_price {
-            false => (c.installed, c.owned, named, !c.through_proton, score(c), cheapness(c), 0),
-            true => (c.installed, c.owned, named, !c.through_proton, 0, cheapness(c), score(c)),
+            false => (c.installed, c.owned, named, !c.through_proton, unpaid(c), score(c), cheapness(c), 0),
+            true => (c.installed, c.owned, named, !c.through_proton, unpaid(c), 0, cheapness(c), score(c)),
         };
         (key, std::cmp::Reverse(*at))
     })?;
@@ -560,6 +568,28 @@ mod tests {
         let mut installed = both.clone();
         installed[0].installed = true;
         assert_eq!(best_here(&installed, true).unwrap(), (0, BestBecause::Installed));
+    }
+
+    /// LibreOffice at $4.59 in the Microsoft Store and free from winget, as a Windows
+    /// test run found it: the free one is best, though the Store does more to keep
+    /// the person safe. Installed or owned, the paid one still comes first.
+    #[test]
+    fn a_paid_copy_never_leads_over_the_same_app_given_away() {
+        let both = [shop(SourceKind::MicrosoftStore, "$4.59"), shop(SourceKind::Winget, "")];
+        assert!(merit(SourceKind::MicrosoftStore) > merit(SourceKind::Winget), "the rule is what decides here");
+        assert_eq!(best_here(&both, false).unwrap(), (1, BestBecause::Merit));
+        assert_eq!(best_here(&both, true).unwrap().0, 1);
+        let krita = [shop(SourceKind::MicrosoftStore, "$14.99"), shop(SourceKind::Winget, "Free")];
+        assert_eq!(best_here(&krita, false).unwrap().0, 1);
+        let mut owned = both.clone();
+        owned[0].owned = true;
+        assert_eq!(best_here(&owned, false).unwrap(), (0, BestBecause::Owned));
+        // A torrent given away is no reason: only its name ties it to the app.
+        let torrent = [shop(SourceKind::Steam, "$9.99"), shop(SourceKind::Torrent, "")];
+        assert_eq!(best_here(&torrent, false).unwrap().0, 0);
+        // Where a shop does not say its price, it is not taken for a paid one.
+        let unsaid = [shop(SourceKind::MicrosoftStore, ""), shop(SourceKind::Winget, "")];
+        assert_eq!(best_here(&unsaid, false).unwrap().0, 0);
     }
 
     /// Between two alike, the cheaper; at the same price, the first; a Windows version
