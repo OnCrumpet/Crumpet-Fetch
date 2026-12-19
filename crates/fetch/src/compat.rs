@@ -70,22 +70,28 @@ pub fn android_refuses(needs: &crate::asset::AndroidNeeds, device: &crate::platf
     }
     let have = device.features.as_ref()?;
     let missing = needs.features.iter().find(|feature| !have.contains(feature))?;
-    let what = match missing.as_str() {
-        "android.hardware.touchscreen" | "android.hardware.faketouch" => "a touch screen",
-        "android.hardware.camera" | "android.hardware.camera.any" => "a camera",
-        "android.hardware.camera.autofocus" => "a camera that can focus",
-        "android.hardware.camera.flash" => "a camera flash",
-        "android.hardware.telephony" => "a phone connection",
-        "android.hardware.bluetooth" | "android.hardware.bluetooth_le" => "Bluetooth",
-        "android.hardware.nfc" => "NFC",
-        "android.hardware.location.gps" => "GPS",
-        "android.hardware.microphone" => "a microphone",
-        "android.hardware.usb.host" => "a USB port for accessories",
-        "android.hardware.wifi" => "Wi-Fi",
-        "android.software.leanback" => "Android TV",
+    // A whole sentence for each: a feature's name put into one would stay in English
+    // inside a translated line.
+    let said = match missing.as_str() {
+        "android.hardware.touchscreen" | "android.hardware.faketouch" => {
+            "Needs a touch screen, which this device doesn't have"
+        }
+        "android.hardware.camera" | "android.hardware.camera.any" => "Needs a camera, which this device doesn't have",
+        "android.hardware.camera.autofocus" => "Needs a camera that can focus, which this device doesn't have",
+        "android.hardware.camera.flash" => "Needs a camera flash, which this device doesn't have",
+        "android.hardware.telephony" => "Needs a phone connection, which this device doesn't have",
+        "android.hardware.bluetooth" | "android.hardware.bluetooth_le" => {
+            "Needs Bluetooth, which this device doesn't have"
+        }
+        "android.hardware.nfc" => "Needs NFC, which this device doesn't have",
+        "android.hardware.location.gps" => "Needs GPS, which this device doesn't have",
+        "android.hardware.microphone" => "Needs a microphone, which this device doesn't have",
+        "android.hardware.usb.host" => "Needs a USB port for accessories, which this device doesn't have",
+        "android.hardware.wifi" => "Needs Wi-Fi, which this device doesn't have",
+        "android.software.leanback" => "Needs Android TV, which this device doesn't have",
         other => return Some(format!("Needs a feature this device doesn't have ({other})")),
     };
-    Some(format!("Needs {what}, which this device doesn't have"))
+    Some(said.to_string())
 }
 
 pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {

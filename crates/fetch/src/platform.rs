@@ -156,7 +156,9 @@ impl AndroidDevice {
     /// Android's own name for an API level, as people know it: 34 is "Android 14".
     pub fn version_name(sdk: u32) -> String {
         let name = match sdk {
-            0..=20 => "4.4 or older", // (not shown)
+            // Older than any list goes back: said by the number, which "Needs … or
+            // newer" and "Only for … or older" can both be put round.
+            0..=20 => return format!("Android with API level {sdk}"),
             21 => "5.0",
             22 => "5.1",
             23 => "6",
@@ -176,7 +178,7 @@ impl AndroidDevice {
             // A level newer than this list: said as the number it is.
             _ => return format!("Android with API level {sdk}"),
         };
-        format!("Android {name}")
+        format!("Android {name}") // (not shown)
     }
 }
 

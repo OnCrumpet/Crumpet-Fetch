@@ -11,14 +11,18 @@
 //! Every program is given its arguments one by one, never as one line: a file's
 //! path may hold spaces.
 
-use super::launch::run_program;
 use super::{journal, PackageTool};
 use crate::os::Host;
-use crumpet_fetch::dirs::Dirs;
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::model::AppId;
 use crumpet_fetch::told::{Told, NAME};
 use std::path::Path;
+
+/// What rpm is asked to say of a package file, of an installed package, and what it
+/// says of a file whose signature it checked with a key the system has.
+const RPM_HEADER: &str = "%{NAME} %{VERSION}-%{RELEASE} %{ARCH}"; // (not shown)
+const RPM_VERSION: &str = "%{VERSION}-%{RELEASE}"; // (not shown)
+const RPM_VERIFIED: &str = "signatures OK"; // (not shown)
 
 /// What went in, as the package manager knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,12 +50,13 @@ pub(crate) struct Header {
     pub arch: String,
 }
 
-/// Install `file` with `tool`, asking for the password through `dirs.elevate`.
-/// `host` answers the questions that need no password. `announced` is the software
-/// source the page said the package sets up (see `Asset::adds_source`).
+/// Install `file` with `tool` on the computer `host` is: it answers the questions
+/// that need no password, and runs the package manager through the system's
+/// password prompt (`pkexec`; on a TV, Crumpet Market's own stand-in for it, which
+/// `host` knows). `announced` is the software source the page said the package sets
+/// up (see `Asset::adds_source`).
 pub fn carry_out(
     host: &dyn Host,
-    dirs: &Dirs,
     tool: PackageTool,
     file: &Path,
     announced: Option<&str>,
@@ -97,7 +102,7 @@ pub fn carry_out(
         // `-Qp` and `-Q`, were asked for real on Arch; the install was not.)
         PackageTool::Pacman => vec!["pacman", "-U", "--noconfirm", &path],
     };
-    run_program(&dirs.elevate, &args, manager, progress)?;
+    run_as_administrator(host, manager, &args, progress)?;
     let id = AppId::new(tool.source(), header.name.clone());
     if tool == PackageTool::RpmOstree {
         return Ok(Installed { id, version: String::new(), after_restart: true, source });
@@ -106,6 +111,41 @@ pub fn carry_out(
     let version =
         installed_version(host, tool, &header.name).ok_or_else(|| -> Error { not_there(manager, &header.name) })?;
     Ok(Installed { id, version, after_restart: false, source })
+}
+
+/// Run the package manager as administrator, through the password prompt, telling
+/// `progress` it is still going as it prints. It is never stopped half way (a
+/// package manager stopped there can leave a system that does not start): it runs to
+/// its end, and how it ended is told. What it printed goes to the install's log.
+fn run_as_administrator(
+    host: &dyn Host,
+    manager: &str,
+    args: &[&str],
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<()> {
+    journal::note(format!("Running pkexec {}", args.join(" "))); // (not shown)
+    let mut said: Vec<String> = Vec::new();
+    let code = host.stream("pkexec", args, &mut |line| {
+        let _ = progress(0, None);
+        if said.len() < 400 {
+            said.push(line.to_string());
+        }
+    });
+    journal::note_said("It printed", &said.join("\n")); // (not shown)
+                                                        // There is no password prompt to start at all.
+    let code = code.map_err(|_| crate::said::no_password_prompt())?;
+    let printed = said.join("\n");
+    match code {
+        0 => Ok(()),
+        // The prompt's own codes: closed, or permission refused; or, from a shell, no
+        // prompt on this system at all.
+        127 if crate::said::was_not_found(&printed) => Err(crate::said::no_password_prompt()),
+        126 | 127 => Err(crate::said::password_not_given()),
+        _ => {
+            let why = said.iter().rev().map(|line| line.trim()).find(|line| !line.is_empty());
+            Err(crate::said::not_installed(manager, why.unwrap_or("it gave no reason")))
+        }
+    }
 }
 
 /// What its scripts and files say of a software source: `Some` where installing it
@@ -157,12 +197,12 @@ pub(crate) fn source_named(scripts: &str, files: &str) -> Option<String> {
         "sourceparts",
         "trusted.gpg",
         "/etc/apt/keyrings",
-        "apt-key add",
-        "add-apt-repository",
+        "apt-key add",        // (not shown)
+        "add-apt-repository", // (not shown)
         "yum.repos.d",
         "zypp/repos.d",
         "config-manager",
-        "rpm --import",
+        "rpm --import", // (not shown)
     ]; // (not shown)
        // And as a package ships one among its files.
     const AMONG_FILES: [&str; 4] =
@@ -208,7 +248,7 @@ pub(crate) fn read(host: &dyn Host, tool: PackageTool, path: &str) -> Result<Hea
     let (program, args): (&str, Vec<&str>) = match tool {
         PackageTool::Apt => ("dpkg-deb", vec!["-f", path, "Package", "Version", "Architecture"]),
         PackageTool::Dnf | PackageTool::Zypper | PackageTool::RpmOstree => {
-            ("rpm", vec!["-qp", "--queryformat", "%{NAME} %{VERSION}-%{RELEASE} %{ARCH}", path])
+            ("rpm", vec!["-qp", "--queryformat", RPM_HEADER, path])
         }
         PackageTool::Pacman => ("pacman", vec!["-Qp", path]),
     };
@@ -331,27 +371,25 @@ fn rehearse(host: &dyn Host, path: &str) -> Result<()> {
 fn signed(host: &dyn Host, path: &str) -> Result<()> {
     let said = host.run("rpm", &["--checksig", path]).map_err(|_| missing("rpm"))?;
     let answer = said.stdout.trim().rsplit(": ").next().unwrap_or_default();
-    if said.code == 0 && answer.contains("signatures OK") {
+    if said.code == 0 && answer.contains(RPM_VERIFIED) {
         return Ok(());
     }
-    let why = match answer.contains("signatures") || answer.contains("SIGNATURES") {
-        true => "It is signed with a key this system hasn't been given, so zypper can't check it.",
-        false => "It isn't signed, so zypper can't check it.",
+    let detail = match answer.contains("signatures") || answer.contains("SIGNATURES") {
+        true => "It is signed with a key this system hasn't been given, so zypper can't check it, and Crumpet Market doesn't install it with the check switched off. Its maker's site says how to add their signing key.",
+        false => "It isn't signed, so zypper can't check it, and Crumpet Market doesn't install it with the check switched off.",
     };
     Err(Told::new(format!("{NAME} wasn't installed: its signature can't be checked here."))
         .plain("This wasn't installed: its signature can't be checked here.")
-        .detail(format!(
-            "{why} Crumpet Market doesn't install it with the check switched off. Its maker's site says how to add their signing key."
-        ))
+        .detail(detail)
         .into())
 }
 
 /// The version of `name` its package manager has installed, if it has.
 pub fn installed_version(host: &dyn Host, tool: PackageTool, name: &str) -> Option<String> {
     let said = match tool {
-        PackageTool::Apt => host.run("dpkg-query", &["-W", "-f", "${Status} ${Version}", name]).ok()?,
+        PackageTool::Apt => host.run("dpkg-query", &["-W", "-f", "${Status} ${Version}", name]).ok()?, // (not shown)
         PackageTool::Dnf | PackageTool::Zypper | PackageTool::RpmOstree => {
-            host.run("rpm", &["-q", "--queryformat", "%{VERSION}-%{RELEASE}", name]).ok()?
+            host.run("rpm", &["-q", "--queryformat", RPM_VERSION, name]).ok()?
         }
         PackageTool::Pacman => host.run("pacman", &["-Q", name]).ok()?,
     };

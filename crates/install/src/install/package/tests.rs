@@ -1,50 +1,39 @@
-// The password prompt is a stand-in shell script: these run where there is a shell.
-#![cfg(unix)]
-
 use super::*;
 use crate::os::FakeHost;
+use std::cell::RefCell;
 use std::path::PathBuf;
 
-/// A made-up home: a package file at a path with a space in it, and a password
-/// prompt (named as the real one is, so that its "not given" is understood) that
-/// writes each argument it is given on a line of its own, and ends with `code`.
+/// A made-up home: a package file at a path with a space in it, and what the
+/// password prompt was asked to run, which ends with `code`.
 struct Trial {
-    dirs: Dirs,
     file: PathBuf,
     path: String,
-    asked: PathBuf,
+    code: i32,
+    asked: RefCell<Vec<String>>,
 }
 
-fn trial(tag: &str, file_name: &str, code: u8) -> Trial {
-    use std::os::unix::fs::PermissionsExt;
+fn trial(tag: &str, file_name: &str, code: i32) -> Trial {
     let root = std::env::temp_dir().join(format!("crumpet-package-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let folder = root.join("my parcels");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::create_dir_all(root.join("bin")).unwrap();
     let file = folder.join(file_name);
     std::fs::write(&file, b"package").unwrap();
-    let asked = root.join("asked");
-    let prompt = root.join("bin").join("pkexec");
-    let script = format!("#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done >> '{}'\nexit {code}\n", asked.display());
-    std::fs::write(&prompt, script).unwrap();
-    std::fs::set_permissions(&prompt, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let dirs = Dirs { elevate: prompt, cache: root.join("cache"), ..Dirs::for_current_user() };
     let path = file.canonicalize().unwrap().to_string_lossy().into_owned();
-    Trial { dirs, file, path, asked }
+    Trial { file, path, code, asked: RefCell::default() }
 }
 
 impl Trial {
-    /// What the password prompt was asked to run, one argument a line; empty if it
-    /// was never asked.
+    /// What the password prompt was asked to run, one command line each time; empty
+    /// if it was never asked.
     fn asked(&self) -> Vec<String> {
-        std::fs::read_to_string(&self.asked).unwrap_or_default().lines().map(str::to_string).collect()
+        self.asked.borrow().clone()
     }
 
     /// A Debian computer on which the file is the package `kestrel`, made for `arch`.
     fn debian(&self, arch: &str) -> FakeHost {
         let path = &self.path;
-        FakeHost::default()
+        FakeHost { install_code: self.code, ..FakeHost::default() }
             .command(
                 &format!("dpkg-deb -f {path} Package Version Architecture"),
                 0,
@@ -60,13 +49,15 @@ impl Trial {
             )
     }
 
-    fn go(&self, host: &dyn Host, tool: PackageTool) -> Result<Installed> {
+    fn go(&self, host: &FakeHost, tool: PackageTool) -> Result<Installed> {
         self.go_saying(host, tool, None)
     }
 
     /// The same, where its page said it sets up `announced` as a software source.
-    fn go_saying(&self, host: &dyn Host, tool: PackageTool, announced: Option<&str>) -> Result<Installed> {
-        carry_out(host, &self.dirs, tool, &self.file, announced, &mut |_, _| true)
+    fn go_saying(&self, host: &FakeHost, tool: PackageTool, announced: Option<&str>) -> Result<Installed> {
+        let done = carry_out(host, tool, &self.file, announced, &mut |_, _| true);
+        self.asked.borrow_mut().extend(host.streamed.lock().unwrap().drain(..));
+        done
     }
 }
 
@@ -85,11 +76,12 @@ fn a_deb_is_installed_by_apt_and_believed_once_dpkg_lists_it() {
             source: None
         }
     );
-    // apt, with what the package needs, nothing to answer, and the path as one
-    // argument, space and all.
+    // apt, with what the package needs, nothing to answer, through the password
+    // prompt. (That the path, space and all, goes as one argument is the real
+    // program's to show: the made-up one only joins what it is given.)
     assert_eq!(
         t.asked(),
-        ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-o", "DPkg::Lock::Timeout=120", &t.path]
+        [format!("pkexec env DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=120 {}", t.path)]
     );
     // One for a processor this computer also runs, and one for any.
     for arch in ["i386", "all"] {
@@ -199,7 +191,7 @@ fn an_rpm_is_installed_by_dnf_zypper_or_rpm_ostree_and_a_pacman_file_by_pacman()
     let t = trial("dnf", "kestrel-2.1-1.noarch.rpm", 0);
     let done = t.go(&rpm(&t, "noarch").command(listed, 0, "2.1-1.fc41"), PackageTool::Dnf).unwrap();
     assert_eq!((done.id.to_string(), done.version.as_str()), ("dnf:kestrel".to_string(), "2.1-1.fc41"));
-    assert_eq!(t.asked(), ["dnf", "install", "-y", &t.path]);
+    assert_eq!(t.asked(), [format!("pkexec dnf install -y {}", t.path)]);
 
     let t = trial("zypper", "kestrel-2.1-1.noarch.rpm", 0);
     let checked = format!("rpm --checksig {}", t.path);
@@ -208,7 +200,7 @@ fn an_rpm_is_installed_by_dnf_zypper_or_rpm_ostree_and_a_pacman_file_by_pacman()
         .go(&rpm(&t, "noarch").command(listed, 0, "2.1-1.fc41").command(&checked, 0, &ok), PackageTool::Zypper)
         .unwrap();
     assert_eq!(done.id.to_string(), "zypper:kestrel");
-    assert_eq!(t.asked(), ["zypper", "--non-interactive", "install", &t.path]);
+    assert_eq!(t.asked(), [format!("pkexec zypper --non-interactive install {}", t.path)]);
 
     // zypper is never told to skip its check: a file it could not check is refused
     // before the password, signed with a key it lacks, or not signed at all.
@@ -229,7 +221,7 @@ fn an_rpm_is_installed_by_dnf_zypper_or_rpm_ostree_and_a_pacman_file_by_pacman()
     let t = trial("ostree", "kestrel-2.1-1.noarch.rpm", 0);
     let done = t.go(&rpm(&t, "noarch"), PackageTool::RpmOstree).unwrap();
     assert!(done.after_restart && done.version.is_empty() && done.id.to_string() == "dnf:kestrel");
-    assert_eq!(t.asked(), ["rpm-ostree", "install", "--idempotent", &t.path]);
+    assert_eq!(t.asked(), [format!("pkexec rpm-ostree install --idempotent {}", t.path)]);
 
     // An rpm for a processor no test computer has.
     let t = trial("rpm-arch", "kestrel-2.1-1.s390x.rpm", 0);
@@ -243,7 +235,7 @@ fn an_rpm_is_installed_by_dnf_zypper_or_rpm_ostree_and_a_pacman_file_by_pacman()
     );
     let done = t.go(&host, PackageTool::Pacman).unwrap();
     assert_eq!((done.id.to_string(), done.version.as_str()), ("pacman:kestrel".to_string(), "2.1-1"));
-    assert_eq!(t.asked(), ["pacman", "-U", "--noconfirm", &t.path]);
+    assert_eq!(t.asked(), [format!("pkexec pacman -U --noconfirm {}", t.path)]);
 }
 
 /// A package's files, as `dpkg-deb -c` lists them.
@@ -345,4 +337,55 @@ fn package_names_are_plain() {
     for bad in ["", "-y", ".hidden", "a b", "a/b", "a;b", "a:b", "$(x)"] {
         assert!(!plain_name(bad), "{bad}");
     }
+}
+
+/// The demo's made-up machine takes any package file for the package its name
+/// says, so that installing one in the demo goes all the way through.
+#[test]
+fn the_demos_machine_installs_any_package_file_by_its_name() {
+    let demo = || FakeHost { package_files: true, ..FakeHost::default() };
+    for (file, tool, id) in [
+        ("lumen_0.19.2_amd64.deb", PackageTool::Apt, "apt:lumen"),
+        ("lumen-0.19.2-1.x86_64.rpm", PackageTool::Dnf, "dnf:lumen"),
+        ("lumen-0.19.2-1.x86_64.rpm", PackageTool::Zypper, "zypper:lumen"),
+        ("lumen-0.19.2-1-x86_64.pkg.tar.zst", PackageTool::Pacman, "pacman:lumen"),
+    ] {
+        let t = trial("demo", file, 0);
+        let done = t.go(&demo(), tool).unwrap();
+        assert_eq!(done.id.to_string(), id, "{file}");
+        assert_eq!(t.asked().len(), 1, "{file}");
+    }
+}
+
+/// What a package file became is taken off through the same made-up machine: the
+/// rehearsal stops a removal that would take others with it, what came with it goes
+/// in the same run, and a password not given is said as that.
+#[test]
+fn a_package_is_taken_off_through_the_host_it_was_installed_with() {
+    let debian = crumpet_fetch::platform::Platform::preset("linux-x64-debian").unwrap();
+    let chrome = AppId::parse("apt:google-chrome-stable").unwrap();
+    let removal = crate::install::removal_purging(&chrome, &debian).unwrap();
+    let host = |code: i32, rehearsal: &str| {
+        FakeHost { install_code: code, ..FakeHost::default() }
+            .command("apt-get -s remove google-chrome-stable", 0, rehearsal)
+            .command("apt-get -s autoremove", 0, "")
+            .command(
+                "apt-get -s remove --auto-remove google-chrome-stable",
+                0,
+                "Remv google-chrome-stable [159]\nRemv fonts-liberation [1:2.1]\n",
+            )
+    };
+    let clean = host(0, "Remv google-chrome-stable [159]\n");
+    crate::install::remove_on(&clean, &removal).unwrap();
+    assert_eq!(
+        *clean.streamed.lock().unwrap(),
+        ["pkexec apt-get purge -y google-chrome-stable fonts-liberation"],
+        "purged, with what came with it, in one run"
+    );
+    let needed = host(0, "Remv google-chrome-stable [159]\nRemv chrome-helper [1]\n");
+    let refused = crate::install::remove_on(&needed, &removal).unwrap_err();
+    assert!(refused.to_string().contains("chrome-helper"), "{refused}");
+    assert!(needed.streamed.lock().unwrap().is_empty(), "nothing was run");
+    let not_given = crate::install::remove_on(&host(126, "Remv google-chrome-stable [159]\n"), &removal);
+    assert_eq!(not_given.unwrap_err().told("Chrome").summary, "Not uninstalled: the password wasn't given.");
 }

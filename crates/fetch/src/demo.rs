@@ -1152,6 +1152,24 @@ impl Http for DemoHttp {
             ])
             .to_string());
         }
+        // The fictional shared list of makers' recipes: one maker whose package sets
+        // up its own software source, as Chrome's does. (With it, what came with
+        // Crumpet Market, whose websites the demo does not have.)
+        let recipes_moved = crate::moved::new_home(crate::recipe::SHARED);
+        if url == crate::recipe::SHARED || recipes_moved.as_deref() == Some(url) {
+            return Ok(json!({ "format": 1, "recipes": [
+                { "format": 1, "id": "larkspur", "name": "Larkspur", "author": "Larkspur Software",
+                  "summary": "A quiet web browser for reading, as the package its maker publishes.",
+                  "homepage": "https://larkspur.example/", "hosts": ["larkspur.example"],
+                  "version": { "page": "https://larkspur.example/download", "find": "Larkspur ([0-9.]+) for Linux" },
+                  "files": [ { "url": "https://dl.larkspur.example/larkspur_{version}_amd64.deb",
+                               "adds_source": "apt.larkspur.example" } ] },
+            ] })
+            .to_string());
+        }
+        if url == "https://larkspur.example/download" {
+            return Ok("<h1>Larkspur 4.2.0 for Linux</h1>".to_string());
+        }
         // The fictional list of run recipes: two that fit Winspect's installer, one
         // that people on Arch say works and one hardly anybody has spoken of.
         if url == crate::runrecipe::SHARED {

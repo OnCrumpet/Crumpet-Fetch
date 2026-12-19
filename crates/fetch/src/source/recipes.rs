@@ -19,11 +19,20 @@ pub struct Recipes {
     /// Where the shared list is fetched from. `None` to use only what is bundled.
     shared: Option<String>,
     own: Vec<Recipe>,
+    /// What came with Crumpet Market is added to the shared list (see `all`).
+    bundled: bool,
 }
 
 impl Recipes {
     pub fn new(http: Arc<dyn Http>) -> Recipes {
-        Recipes { http, shared: Some(recipe::SHARED.to_string()), own: Vec::new() }
+        Recipes { http, shared: Some(recipe::SHARED.to_string()), own: Vec::new(), bundled: true }
+    }
+
+    /// The shared list alone, without what came with Crumpet Market: for the demo,
+    /// whose made-up web has none of those makers' websites.
+    pub fn without_bundled(mut self) -> Recipes {
+        self.bundled = false;
+        self
     }
 
     /// Fetch the shared list from another address, or not at all.
@@ -47,8 +56,8 @@ impl Recipes {
             .as_deref()
             .and_then(|address| crate::moved::get(self.http.as_ref(), address).ok())
             .and_then(|text| recipe::shelf(&text))
-            .map(recipe::with_bundled)
-            .unwrap_or_else(recipe::bundled);
+            .map(|shared| if self.bundled { recipe::with_bundled(shared) } else { shared })
+            .unwrap_or_else(|| if self.bundled { recipe::bundled() } else { Vec::new() });
         let mut all = self.own.clone();
         all.extend(shared.into_iter().filter(|one| !self.own.iter().any(|mine| mine.id == one.id)));
         all

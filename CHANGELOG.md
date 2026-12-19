@@ -33,6 +33,21 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - Google Chrome's recipe reads its version and each file's SHA-256 from Google's own
   package index, has an arm64 package, and names `dl.google.com`. The home page's
   list offers it on Linux where no Flathub is set up, before the Windows build.
+- A package file's install asks its questions of, and runs its package manager
+  through, a `Host` (`pkexec` by `Host::stream`), so that a client's own host (one
+  that asks for the password on a TV's screen, or a made-up one) is used for it:
+  `install::execute_on(host, …)`, public now, which `execute` and
+  `execute_accepting` call with the real computer. `install::package::carry_out`
+  no longer takes `Dirs`. `os::FakeHost::package_files` answers for any package file
+  from its name; `os::demo_host` sets it.
+- A package file's removal goes the same way: `install::remove_on(host, removal)`.
+  The demo catalog has a made-up maker's recipe (Larkspur, whose package sets up its
+  own source) and a recipe source of its own (`Recipes::without_bundled`); its
+  home page no longer lists the real systems' recipes.
+- What the Android repositories say is whole sentences in every language: one for
+  each device feature an app needs, the repository's detail with its key warning as
+  one text, sizes in MB, and a level older than Android 5 named by its API level
+  (not "Android 4.4 or older or newer").
 - `install::Outcome` has `package` (`apt:google-chrome-stable`: the system package
   a file became) and derives `Default`. `library::InstalledApp` keeps it as
   `package`, and `install::finish` copies it there.

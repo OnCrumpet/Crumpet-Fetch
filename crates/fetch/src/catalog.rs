@@ -407,6 +407,8 @@ impl Catalog {
         let shared = catalog.http.clone();
         let shared_github = shared.clone();
         catalog.sources.push(Arc::new(crate::demo::NewOnFDroid(crate::source::fdroid::FDroid::new(shared.clone()))));
+        // A made-up maker's website, by its recipe (see `demo`: Larkspur).
+        catalog.sources.push(Arc::new(crate::source::recipes::Recipes::new(shared.clone()).without_bundled()));
         // A made-up Steam, so that a sale and a game's price are seen as they would be.
         catalog.sources.push(Arc::new(crate::source::steam::Steam::new(shared, &platform)));
         // Its GitHub has no topics to list at the end of the home page.
@@ -602,8 +604,11 @@ impl Catalog {
             sections.splice(at..at, picked);
         }
         // Whole systems to put on a computer, which their makers give away: a row
-        // of its own on a computer, from the recipes that came with the store.
-        if active.contains(&SourceKind::Recipe) && self.platform.form_factor == crate::platform::FormFactor::Desktop {
+        // of its own on a computer, from the recipes that came with the store. (Real
+        // systems: not in a made-up catalog, which keeps to its own, as for the list
+        // of what everyone expects.)
+        let desktop = self.platform.form_factor == crate::platform::FormFactor::Desktop;
+        if active.contains(&SourceKind::Recipe) && desktop && self.essentials {
             let systems: Vec<AppSummary> = crate::recipe::bundled()
                 .iter()
                 .filter(|recipe| recipe.category.as_deref() == Some(OPERATING_SYSTEMS))
@@ -722,10 +727,12 @@ impl Catalog {
     /// this (see `crate::fdroid` for the steps). A refusal is told: `error.told(..)`
     /// has its short line, the fingerprints under it, and what would put it right.
     pub fn look_at_repository(&self, link: &str) -> Result<crate::fdroid::Offer> {
-        let cache = self
-            .repos_cache
-            .as_ref()
-            .ok_or_else(|| Error::from(crate::told::Told::new("Repositories can't be added here.")))?;
+        let cache = self.repos_cache.as_ref().ok_or_else(|| {
+            Error::from(
+                crate::told::Told::new("Add repositories in Crumpet Market on your own device.")
+                    .detail("This is a demonstration, or a preview of another device, which keeps no repositories."),
+            )
+        })?;
         crate::fdroid::look_at(link, cache, self.http.clone(), self.language.clone())
     }
 
