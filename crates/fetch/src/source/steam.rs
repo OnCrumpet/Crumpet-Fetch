@@ -129,6 +129,9 @@ fn other_libraries(vdf: &str) -> Vec<PathBuf> {
 /// [The Windows and macOS places are those their installers use by default; not
 /// tried on either. A Steam installed elsewhere is still found by its library.]
 pub fn installed_here(os: Os) -> bool {
+    if let Some(said) = ASSUMED.with(std::cell::Cell::get) {
+        return said;
+    }
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
     match os {
         Os::Linux => {
@@ -157,6 +160,19 @@ pub fn installed_here(os: Os) -> bool {
         }
         _ => false,
     }
+}
+
+thread_local! {
+    /// Whether Steam is on this device, as a caller on this thread said it is (a
+    /// test's stand-in Steam), in place of looking (see [`assume_installed`]).
+    static ASSUMED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Take Steam to be on this device, or not, for what this thread asks from now on;
+/// `None` looks again. For a test with a Steam library of its own, which must not
+/// depend on whether the computer it runs on has Steam.
+pub fn assume_installed(here: Option<bool>) {
+    ASSUMED.with(|assumed| assumed.set(here));
 }
 
 /// A value of Steam's manifest of an app (`"StateFlags" "4"`), by its key.

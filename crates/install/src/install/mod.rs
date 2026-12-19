@@ -299,12 +299,17 @@ fn execute_step(
 
     if plan.action == Action::Flatpak {
         let id = asset.name.as_str();
+        // Fedora's own remote, where it has the app and Flathub is off; else Flathub.
+        let remote = match asset.url.starts_with(crumpet_fetch::source::flathub::FEDORA_REMOTE) {
+            true => "fedora",
+            false => "flathub",
+        };
         let install = |place: &[&str], what: &str, progress: &mut dyn FnMut(u64, Option<u64>) -> bool| {
             let mut args = vec!["install"];
             args.extend_from_slice(place);
             // Not "--noninteractive": that also silences how far it has got. Nothing
             // is asked all the same: every question is answered with yes.
-            args.extend_from_slice(&["--assumeyes", "--or-update", "flathub", what]);
+            args.extend_from_slice(&["--assumeyes", "--or-update", remote, what]);
             run_flatpak(dirs, &args, progress)
         };
         let mut done = install(&[], id, progress);

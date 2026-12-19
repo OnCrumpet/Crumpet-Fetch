@@ -570,6 +570,26 @@ mod tests {
         assert_eq!(best_here(&installed, true).unwrap(), (0, BestBecause::Installed));
     }
 
+    /// Andrew's rule (2026-12-19): Flathub leads over a maker's own package (Chrome's
+    /// .deb from its recipe), which stays offered beside it: Flathub is kept working,
+    /// a recipe may break when its maker's site changes. Installed, the maker's comes
+    /// first all the same. And a Windows build through Proton is last of all.
+    #[test]
+    fn flathub_leads_over_a_makers_own_package_and_windows_builds_come_last() {
+        let both = [shop(SourceKind::Recipe, ""), shop(SourceKind::Flathub, "")];
+        assert_eq!(best_here(&both, false).unwrap(), (1, BestBecause::Merit));
+        assert_eq!(best_here(&both, true).unwrap().0, 1, "with the lowest price asked for too");
+        let mut installed = both.clone();
+        installed[0].installed = true;
+        assert_eq!(best_here(&installed, false).unwrap(), (0, BestBecause::Installed));
+        let mut proton = shop(SourceKind::Winget, "");
+        proton.through_proton = true;
+        for native in [SourceKind::Recipe, SourceKind::Flathub, SourceKind::Apt, SourceKind::GitHub] {
+            let pair = [proton.clone(), shop(native, "")];
+            assert_eq!(best_here(&pair, false).unwrap().0, 1, "{native:?} before a Windows build");
+        }
+    }
+
     /// LibreOffice at $4.59 in the Microsoft Store and free from winget, as a Windows
     /// test run found it: the free one is best, though the Store does more to keep
     /// the person safe. Installed or owned, the paid one still comes first.

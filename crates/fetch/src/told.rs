@@ -72,6 +72,15 @@ pub enum Action {
     /// that its page did not name: the person is asked whether to add it, and the
     /// install goes ahead with their yes.
     AllowSource(String),
+    /// Turn on a source that is set up here but off.
+    TurnOn(Switched),
+}
+
+/// A source that is set up on the device but turned off, which can be turned on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switched {
+    /// Flathub in Flatpak (see `platform::LinuxInfo::flathub_off`).
+    Flathub,
 }
 
 /// Something another thing needs before it can be installed or started. Which

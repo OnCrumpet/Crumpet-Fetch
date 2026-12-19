@@ -1135,6 +1135,13 @@ impl Catalog {
             if verdict.usable() && self.prefer.wants(info.format) {
                 verdict.score += crate::compat::Prefer::LIFT;
             }
+            // Flathub is off, but Fedora's own Flatpak remote has the app: it is
+            // installed from there, and nothing needs turning on.
+            if verdict.note.as_deref() == Some(crate::compat::NO_FLATHUB)
+                && asset.url.starts_with(crate::source::flathub::FEDORA_REMOTE)
+            {
+                verdict = crate::compat::Verdict::from_fedora();
+            }
             // A classic snap: said before the password, in a line of its own.
             if asset.classic && verdict.usable() && verdict.note.is_none() {
                 verdict.note = Some("It runs outside the snap sandbox.".to_string());
@@ -1201,11 +1208,14 @@ impl Catalog {
         let newest = self.resolve_release(ordered[0]);
         // Where one of them would work once Flatpak or snapd is set up, that is the
         // reason given: a client offers to set it up (see `compat::NO_FLATPAK`).
-        let fixable = [crate::compat::NO_FLATPAK, crate::compat::NO_SNAPD]
-            .into_iter()
-            .find(|said| newest.hidden.iter().any(|file| file.reason == *said));
+        let fixable = newest
+            .hidden
+            .iter()
+            .map(|file| file.reason.as_str())
+            .find(|said| crate::compat::fix_for(said).is_some())
+            .map(str::to_string);
         let reason = match fixable {
-            Some(said) => said.to_string(),
+            Some(said) => said,
             None => format!("None of the files in recent releases work on {}.", self.platform.title()),
         };
         (Some(newest), Some(reason))
