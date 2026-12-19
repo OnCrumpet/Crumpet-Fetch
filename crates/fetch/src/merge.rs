@@ -154,7 +154,7 @@ pub fn game_key(app: &AppSummary) -> Option<String> {
 }
 
 /// One piece of software at one of its sources, as the index below keeps it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Member {
     pub id: String,
     /// What to call this source beside the others (see [`source_label`]).
@@ -246,6 +246,36 @@ pub fn driven(app: &AppSummary) -> crate::model::Controls {
         }
     }
     all
+}
+
+/// Everything found to be one piece of software so far, each once: for a client to
+/// keep, so that a page opened after a restart (from the Library, where no search
+/// has run) still has every source it was found at. See [`restore`].
+pub fn known() -> Vec<Vec<Member>> {
+    let index = SAME.lock().unwrap();
+    let mut groups: Vec<std::sync::Arc<Vec<Member>>> = Vec::new();
+    for group in index.iter().flat_map(|index| index.values()) {
+        if !groups.iter().any(|kept| std::sync::Arc::ptr_eq(kept, group)) {
+            groups.push(group.clone());
+        }
+    }
+    groups.into_iter().map(|group| group.to_vec()).collect()
+}
+
+/// Take back what [`known`] gave, from before a restart. What was found this run
+/// stands: a kept group joins nothing that is already known.
+pub fn restore(groups: Vec<Vec<Member>>) {
+    let mut index = SAME.lock().unwrap();
+    let index = index.get_or_insert_with(Default::default);
+    for group in groups.into_iter().filter(|group| group.len() > 1) {
+        if group.iter().any(|member| index.contains_key(&member.id.to_lowercase())) {
+            continue;
+        }
+        let group = std::sync::Arc::new(group);
+        for member in group.iter() {
+            index.insert(member.id.to_lowercase(), group.clone());
+        }
+    }
 }
 
 /// Every source this piece of software is known at, itself among them; empty where
@@ -997,6 +1027,20 @@ mod tests {
         assert!(!same("Complete", "Definitive Edition"));
         // Only between the two game stores: an app elsewhere keeps its whole name.
         assert!(!same_app(&app("flathub:org.x.Paint", "Krita Gold Edition"), &app("snap:kr", "Krita")));
+    }
+
+    #[test]
+    fn what_was_found_to_be_one_app_can_be_kept_and_taken_back() {
+        let member = |id: &str, label: &str| Member { id: id.to_string(), label: label.to_string() };
+        let kept = vec![member("steam:77001", "Steam"), member("flathub:org.example.Kept", "Flathub")];
+        restore(vec![kept.clone(), vec![member("steam:77002", "Steam")]]);
+        assert_eq!(sources_of("STEAM:77001"), kept, "by any member, in any case");
+        assert!(sources_of("steam:77002").is_empty(), "one source alone is nothing to keep");
+        assert!(known().contains(&kept));
+        // What is known this run is not joined to or overwritten by what was kept.
+        restore(vec![vec![member("steam:77001", "Steam"), member("gog:9", "GOG")]]);
+        assert_eq!(sources_of("steam:77001"), kept);
+        assert!(sources_of("gog:9").is_empty());
     }
 
     #[test]

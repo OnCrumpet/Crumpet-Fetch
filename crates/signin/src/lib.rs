@@ -351,9 +351,18 @@ pub fn run(site: Site, data_dir: &Path, unseen: bool) -> ! {
         use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
         event_loop.set_activation_policy(ActivationPolicy::Accessory);
     }
+    // Tall enough for Steam's page to show its QR code under the form (at 760 it was
+    // cut off), but never taller than the screen leaves room for.
+    // [Height of Steam's page read from a picture of it at 1920×1080; not tried on a
+    // smaller screen.]
+    let room = event_loop
+        .primary_monitor()
+        .map(|screen| screen.size().to_logical::<f64>(screen.scale_factor()).height - 80.0)
+        .unwrap_or(760.0);
+    let height = 980.0_f64.min(room).max(600.0);
     let window = match WindowBuilder::new()
         .with_title(format!("Sign in to {}", site.name()))
-        .with_inner_size(LogicalSize::new(520.0, 760.0))
+        .with_inner_size(LogicalSize::new(520.0, height))
         .with_visible(!unseen)
         .build(&event_loop)
     {

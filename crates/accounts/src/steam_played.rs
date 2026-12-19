@@ -69,7 +69,17 @@ pub fn read(text: &str) -> HashMap<u32, Played> {
             },
         }
     }
-    found.retain(|_, played| played.seconds > 0 || played.last > 0);
+    // A time but no minutes: Steam writes `LastPlayed` when it installs a game too, and
+    // a game installed today and never started said "Last played today". Without a
+    // minute played, it is taken as never played.
+    // [Seen on a Debian VM: a game just installed and never run had "Last played
+    // today"; that it was this field is inferred, the file was not read there.]
+    for played in found.values_mut() {
+        if played.seconds == 0 {
+            played.last = 0;
+        }
+    }
+    found.retain(|_, played| played.seconds > 0);
     found
 }
 
@@ -258,11 +268,12 @@ mod tests {
         // Minutes become seconds. Only a game's own values count, not a block inside
         // it, another block of the same name elsewhere, or a line beside the games.
         assert_eq!(found.get(&440), Some(&Played { seconds: 125 * 60, last: 1_700_000_000 }));
-        // Names in small letters, a time below nothing, and words that hold braces
-        // and quotes without being either.
-        assert_eq!(found.get(&620), Some(&Played { seconds: 0, last: 1_600_000_000 }));
+        // Names in small letters, a time below nothing (none), and words that hold
+        // braces and quotes without being either: a time with no minutes played is
+        // when Steam installed it, not when it was played.
+        assert_eq!(found.get(&620), None);
         // Never played, a mod of a game, something that is no game, a block elsewhere.
-        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found.len(), 1, "{found:?}");
         // Anything else is passed over without harm.
         for odd in ["", "{", "}}}}", "\"never closed", "\"a\" \"b\" \"c\"", "{{{{\"440\"{\"Playtime\"\"1\"}}}}}"] {
             assert!(read(odd).is_empty(), "{odd}");
