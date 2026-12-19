@@ -938,9 +938,11 @@ mod launch_tests {
 
     #[test]
     fn a_program_that_closes_at_once_gives_its_reason() {
-        assert!(
-            why_it_closed("dlopen(): error loading libfuse.so.2\nAppImages require FUSE to run.").contains("libfuse2")
-        );
+        // Without FUSE: one line saying what to install, with the button to do it.
+        let fuse = closed("dlopen(): error loading libfuse.so.2\nAppImages require FUSE to run.").told("Pixel Tool");
+        assert_eq!(fuse.summary, "Install FUSE to run Pixel Tool.");
+        assert!(fuse.detail.contains("libfuse2"), "{fuse:?}");
+        assert_eq!(fuse.action, crumpet_fetch::told::Action::Install(crumpet_fetch::told::Helper::Fuse));
         assert!(why_it_closed("FATAL:setuid_sandbox_host.cc(163)] The SUID sandbox helper binary was found, but is not configured correctly.").contains("sandbox"));
         let missing = why_it_closed(
             "app: error while loading shared libraries: libwebkit2gtk-4.1.so.0: cannot open shared object file",

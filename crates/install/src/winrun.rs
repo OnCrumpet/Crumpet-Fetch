@@ -739,10 +739,16 @@ pub fn install(
             .map(|agreement| agreement.name)
             .collect();
         if !owed.is_empty() {
-            return Err(Error::Unsupported(format!(
-                "What this program needs comes with licences you have not accepted yet: {}. Install it from its page, where they are shown to read first.",
+            // [The button to open its page is owed: what is set up here knows the
+            // installer's address, not the app's id.]
+            return Err(crumpet_fetch::told::Told::new(
+                "Open its page to install it: its licences are shown there first.",
+            )
+            .detail(format!(
+                "What this program needs comes with licences you have not accepted yet: {}.",
                 owed.join("; ")
-            )));
+            ))
+            .into());
         }
     }
     match &recipe {
@@ -1302,8 +1308,9 @@ mod tests {
         }
         let url = "https://ubistatic3-a.akamaihd.net/orbit/launcher_installer/UbisoftConnectInstaller.exe";
         // Their licences not accepted: nothing is put in, and it says which.
-        let owed = install(&NoNet, &dirs, url, &installer, &[], &mut |_, _| true).unwrap_err().to_string();
-        assert!(owed.contains("DirectX") && owed.contains("core fonts"), "{owed}");
+        let owed = install(&NoNet, &dirs, url, &installer, &[], &mut |_, _| true).unwrap_err().told("");
+        assert_eq!(owed.summary, "Open its page to install it: its licences are shown there first.");
+        assert!(owed.detail.contains("DirectX") && owed.detail.contains("core fonts"), "{owed:?}");
         assert!(!folder_for(&dirs, url).join("told").exists(), "nothing was run");
         let launcher = install(&NoNet, &dirs, url, &installer, &every_piece_accepted(), &mut |_, _| true).unwrap();
         let folder = folder_for(&dirs, url);

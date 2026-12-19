@@ -49,6 +49,14 @@ pub fn update_first() -> Error {
         .into()
 }
 
+/// The system's updates do not fit on the disk.
+pub fn no_room_for_updates() -> Error {
+    Told::new("Free some room to install the updates.")
+        .detail("There is not enough room left on this device.")
+        .action(Action::FreeRoom)
+        .into()
+}
+
 /// The tool that was to install it ended with an error. What it said last is for
 /// "More info"; all of it is in the log.
 pub fn not_installed(tool: &str, last_line: &str) -> Error {

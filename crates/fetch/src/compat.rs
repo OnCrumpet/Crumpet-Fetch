@@ -160,8 +160,8 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
             Format::RepoPackage if !(linux.pacman || linux.dpkg || linux.rpm) => {
                 Some("No supported package manager on this system")
             }
-            Format::Flatpak | Format::FlathubApp if !linux.flatpak => Some("Flatpak is not installed"),
-            Format::Snap | Format::SnapStore if !linux.snap => Some("snapd is not installed"),
+            Format::Flatpak | Format::FlathubApp if !linux.flatpak => Some("Install Flatpak to get this."),
+            Format::Snap | Format::SnapStore if !linux.snap => Some("Install snapd to get this."),
             Format::AppImage if linux.libc == Libc::Musl => Some("AppImages need glibc; this system uses musl"),
             _ => None,
         };

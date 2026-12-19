@@ -808,17 +808,18 @@ const RPMDB_UNREADABLE: &str = "The system's list of installed packages could no
 
 /// A failure a tool explained itself, in a plain sentence: what it printed is looked
 /// through for the few things that go wrong most. `None` where it said none of them.
-fn known_failure(tool: &str, said: &str) -> Option<String> {
+fn known_failure(tool: &str, said: &str) -> Option<Error> {
+    let plain = |text: String| Some(Error::Unsupported(text));
     let said = said.to_ascii_lowercase();
     let any = |words: &[&str]| words.iter().any(|word| said.contains(word));
     let cut_off = ["dpkg was interrupted", "dpkg --configure -a"]; // (not shown)
     if any(&cut_off) {
-        return Some("An earlier update was cut off before it finished, and has to be finished first.".to_string());
+        return plain("An earlier update was cut off before it finished, and has to be finished first.".to_string());
     }
     const DATABASE: [&str; 3] = ["rpmdb", "rpm database", "packages database"]; // (not shown)
     const UNREADABLE: [&str; 4] = ["corrupt", "cannot open", "failed to open", "error: db"]; // (not shown)
     if any(&DATABASE) && any(&UNREADABLE) {
-        return Some(RPMDB_UNREADABLE.to_string());
+        return plain(RPMDB_UNREADABLE.to_string());
     }
     if any(&[
         "could not get lock",               // (not shown)
@@ -828,11 +829,11 @@ fn known_failure(tool: &str, said: &str) -> Option<String> {
         "waiting for process",              // (not shown)
         "another app is currently holding", // (not shown)
     ]) {
-        return Some(format!("{tool} is busy: another updater is running. Try again when it has finished."));
+        return plain(format!("{tool} is busy: another updater is running. Try again when it has finished."));
     }
     const FULL: [&str; 3] = ["no space left on device", "not enough free", "insufficient space"]; // (not shown)
     if any(&FULL) {
-        return Some("There is not enough room left on this device to install the updates.".to_string());
+        return Some(crate::said::no_room_for_updates());
     }
     if any(&[
         "temporary failure in name resolution", // (not shown)
@@ -843,7 +844,7 @@ fn known_failure(tool: &str, said: &str) -> Option<String> {
         "curl error (6)",                       // (not shown)
         "curl error (7)",                       // (not shown)
     ]) {
-        return Some("The updates could not be fetched: the network could not be reached.".to_string());
+        return plain("The updates could not be fetched: the network could not be reached.".to_string());
     }
     None
 }
@@ -1389,10 +1390,9 @@ pub fn check_at(host: &dyn Host, report: &Report, notes: &std::path::Path) -> Ch
 
 fn pending_for(host: &dyn Host, manager: Manager) -> Result<Vec<Pending>> {
     let failed = |tool: &str, out: &Output| {
-        Error::Unsupported(
-            known_failure(tool, &format!("{}\n{}", out.stdout, out.stderr))
-                .unwrap_or_else(|| format!("{tool} could not check for updates (it ended with code {}).", out.code)),
-        )
+        known_failure(tool, &format!("{}\n{}", out.stdout, out.stderr)).unwrap_or_else(|| {
+            Error::Unsupported(format!("{tool} could not check for updates (it ended with code {}).", out.code))
+        })
     };
     match manager {
         Manager::Pacman if host.has("checkupdates") => {
@@ -1679,9 +1679,12 @@ fn run_updater(
         126 | 127 if program == "pkexec" => Err(crate::said::password_not_given_for_system()),
         code => {
             let said = last.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
-            Err(Error::Unsupported(known_failure(manager.label(), &said).unwrap_or_else(|| {
-                format!("{} stopped with an error (code {code}). The details show what it said.", manager.label())
-            })))
+            Err(known_failure(manager.label(), &said).unwrap_or_else(|| {
+                Error::Unsupported(format!(
+                    "{} stopped with an error (code {code}). The details show what it said.",
+                    manager.label()
+                ))
+            }))
         }
     }
 }
@@ -2693,7 +2696,9 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         assert!(update(&arch, &report, &mut |_| {}).unwrap_err().to_string().contains("pacman is busy"));
         arch.install_lines =
             vec!["error: Partition / too full: 1000 blocks needed".into(), "error: not enough free disk space".into()];
-        assert!(update(&arch, &report, &mut |_| {}).unwrap_err().to_string().contains("not enough room"));
+        let full = update(&arch, &report, &mut |_| {}).unwrap_err().told("");
+        assert_eq!(full.summary, "Free some room to install the updates.");
+        assert_eq!(full.action, crumpet_fetch::told::Action::FreeRoom);
         arch.install_lines = vec!["error: failed retrieving file 'core.db' : Could not resolve host: mirror".into()];
         assert!(update(&arch, &report, &mut |_| {}).unwrap_err().to_string().contains("network"));
         arch.install_lines = vec!["something nobody has seen before".into()];

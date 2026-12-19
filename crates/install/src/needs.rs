@@ -20,11 +20,20 @@ use std::path::{Path, PathBuf};
 pub struct Need {
     /// Short, for a button: "Install FUSE".
     pub action: String,
-    /// A sentence for the person.
+    /// The line for the person, with [`NAME`] where the app's name goes. Empty
+    /// where there is nothing for them to know before installing: the app is
+    /// unpacked to run without it ([`UNPACKED`] says so among the steps).
     pub why: String,
+    /// What "More info" says, with [`NAME`] where the app's name goes.
+    pub detail: String,
     /// The package in the system's repositories that provides it.
     pub package: Option<AppId>,
 }
+
+pub use crumpet_fetch::told::NAME;
+
+/// The step an AppImage's install shows when it is unpacked to run without FUSE.
+pub const UNPACKED: &str = "Unpacked, so it runs without FUSE";
 
 /// What this system has of FUSE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,87 +137,31 @@ pub fn for_appimage(
         return None;
     }
     // One with the newer start-up code needs only FUSE 3's mounting tool.
-    if wants_library == Some(false) {
-        let package = fuse3_packages(platform).into_iter().find(|id| offered(id));
-        let why = match &package {
-            Some(_) => "This app needs FUSE 3 to run, which this system does not have. Crumpet Market will install it for you along with the app. Your system will ask for your password. If that cannot be done, Crumpet Market unpacks the app so that it runs without it.",
-            None => "This app needs FUSE 3 to run, which this system does not have. Crumpet Market will unpack it instead, so that it runs without it. Nothing for you to do.",
-        };
-        return Some(Need { action: "Install FUSE".to_string(), why: why.to_string(), package });
-    }
-    let package = fuse_packages(platform).into_iter().find(|id| offered(id));
-    let _ = sure;
-    let why = match &package {
-        // The store takes care of it: say what will happen, not what to go and do.
-        Some(_) => "This app needs FUSE 2 to run, which this system does not have. Crumpet Market will install it for you along with the app. Your system will ask for your password. If that cannot be done, Crumpet Market unpacks the app so that it runs without it.".to_string(),
-        // No package to be had: the app is unpacked instead, which needs no FUSE at all.
-        None => "This app usually needs FUSE 2 to run, which this system does not have. Crumpet Market will unpack it instead, so that it runs without it. Nothing for you to do.".to_string(),
+    let (version, package) = match wants_library {
+        Some(false) => (3, fuse3_packages(platform).into_iter().find(|id| offered(id))),
+        _ => (2, fuse_packages(platform).into_iter().find(|id| offered(id))),
     };
-    Some(Need { action: "Install FUSE".to_string(), why, package })
+    let _ = sure;
+    // The store takes care of it: say what will happen, not what to go and do. With
+    // no package to be had the app is unpacked instead, which needs no FUSE at all,
+    // and there is nothing to say before installing.
+    let (why, detail) = match &package {
+        Some(_) => (
+            format!("{NAME} needs FUSE. Crumpet Market installs it along with the app."),
+            match version {
+                3 => "It needs FUSE 3 to run, which this system does not have. Your system will ask for your password. If FUSE cannot be installed, Crumpet Market unpacks the app so that it runs without it.",
+                _ => "It needs FUSE 2 to run, which this system does not have. Your system will ask for your password. If FUSE cannot be installed, Crumpet Market unpacks the app so that it runs without it.",
+            }
+            .to_string(),
+        ),
+        None => (String::new(), String::new()),
+    };
+    Some(Need { action: "Install FUSE".to_string(), why, detail, package })
 }
 
 /// The AppImage the store placed for an app, when its path says it is one.
 pub fn as_appimage(path: &Path) -> Option<PathBuf> {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("appimage")).then(|| path.to_path_buf())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn all(_: &AppId) -> bool {
-        true
-    }
-
-    #[test]
-    fn a_system_without_fuse_two_is_told_before_and_after_downloading() {
-        let debian = Platform::preset("linux-x64-debian").unwrap();
-        let modern = Fuse { library: false, mounter: true };
-        // Before downloading: a warning in "most of those" words, with the package to install.
-        let before = for_appimage(&debian, modern, None, &all).unwrap();
-        assert!(before.why.contains("needs FUSE 2") && before.why.contains("Crumpet Market will install it for you"));
-        assert_eq!(before.package.unwrap().to_string(), "apt:libfuse2t64");
-        // An older Debian has it under the plain name.
-        let older = for_appimage(&debian, modern, None, &|id| id.key == "libfuse2").unwrap();
-        assert_eq!(older.package.unwrap().to_string(), "apt:libfuse2");
-        // No package to be had: say what to look for instead of offering a button.
-        let none = for_appimage(&debian, modern, None, &|_| false).unwrap();
-        assert!(
-            none.package.is_none() && none.why.contains("Crumpet Market will unpack it"),
-            "nothing is left to the person: {}",
-            none.why
-        );
-
-        // With the library, nothing is said; nor on Windows.
-        assert!(for_appimage(&debian, Fuse { library: true, mounter: false }, None, &all).is_none());
-        assert!(for_appimage(&Platform::preset("windows-x64").unwrap(), modern, None, &all).is_none());
-        assert_eq!(fuse_packages(&Platform::preset("linux-x64-arch").unwrap())[0].to_string(), "pacman:fuse2");
-        assert_eq!(fuse_packages(&Platform::preset("linux-x64-fedora").unwrap())[0].to_string(), "dnf:fuse-libs");
-    }
-
-    #[test]
-    fn a_downloaded_appimage_is_looked_at_for_what_it_really_needs() {
-        let dir = std::env::temp_dir().join(format!("bilby-needs-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let old = dir.join("Old.AppImage");
-        std::fs::write(&old, [b"\x7fELF....".as_slice(), b"dlopen libfuse.so.2 failed", &[0u8; 64]].concat()).unwrap();
-        let new = dir.join("New.AppImage");
-        std::fs::write(&new, b"\x7fELF.... fusermount3 static runtime").unwrap();
-        assert_eq!((wants_fuse_library(&old), wants_fuse_library(&new)), (Some(true), Some(false)));
-        assert_eq!(wants_fuse_library(&dir.join("gone")), None);
-
-        let debian = Platform::preset("linux-x64-debian").unwrap();
-        let modern = Fuse { library: false, mounter: true };
-        let need = for_appimage(&debian, modern, Some(&old), &all).unwrap();
-        assert!(need.why.contains("needs FUSE 2"), "{}", need.why);
-        assert!(for_appimage(&debian, modern, Some(&new), &all).is_none(), "the newer kind runs on FUSE 3");
-        // Without the mounting tool either: FUSE 3 is what it needs, and what is offered.
-        let bare = for_appimage(&debian, Fuse { library: false, mounter: false }, Some(&new), &all).unwrap();
-        assert!(bare.why.contains("needs FUSE 3"), "{}", bare.why);
-        assert_eq!(bare.package.map(|id| id.to_string()).as_deref(), Some("apt:fuse3"));
-        assert!(as_appimage(&old).is_some() && as_appimage(&dir.join("app.deb")).is_none());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
 
 /// `rpm-ostree`, on a system that is one read-only image (Fedora Kinoite, Silverblue
@@ -256,7 +209,67 @@ pub fn layer_fuse(rpm_ostree: &Path) -> crumpet_fetch::Result<()> {
             Err(e) => said = e.to_string(),
         }
     }
-    Err(crumpet_fetch::Error::Unsupported(format!("FUSE could not be added to this system. {said}")))
+    Err(crumpet_fetch::told::Told::new("FUSE could not be added to this system.")
+        .detail(format!("rpm-ostree said: {said}"))
+        .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all(_: &AppId) -> bool {
+        true
+    }
+
+    #[test]
+    fn a_system_without_fuse_two_is_told_before_and_after_downloading() {
+        let debian = Platform::preset("linux-x64-debian").unwrap();
+        let modern = Fuse { library: false, mounter: true };
+        // Before downloading: one line saying it is installed along with the app, the
+        // version and the password for More info, and the package to install.
+        let before = for_appimage(&debian, modern, None, &all).unwrap();
+        assert_eq!(before.why, "{name} needs FUSE. Crumpet Market installs it along with the app.");
+        assert!(before.detail.contains("FUSE 2") && before.detail.contains("password"), "{}", before.detail);
+        assert_eq!(before.package.unwrap().to_string(), "apt:libfuse2t64");
+        // An older Debian has it under the plain name.
+        let older = for_appimage(&debian, modern, None, &|id| id.key == "libfuse2").unwrap();
+        assert_eq!(older.package.unwrap().to_string(), "apt:libfuse2");
+        // No package to be had: it is unpacked, which is one of its steps, and there is
+        // nothing to warn of.
+        let none = for_appimage(&debian, modern, None, &|_| false).unwrap();
+        assert!(none.package.is_none() && none.why.is_empty() && none.detail.is_empty(), "{none:?}");
+
+        // With the library, nothing is said; nor on Windows.
+        assert!(for_appimage(&debian, Fuse { library: true, mounter: false }, None, &all).is_none());
+        assert!(for_appimage(&Platform::preset("windows-x64").unwrap(), modern, None, &all).is_none());
+        assert_eq!(fuse_packages(&Platform::preset("linux-x64-arch").unwrap())[0].to_string(), "pacman:fuse2");
+        assert_eq!(fuse_packages(&Platform::preset("linux-x64-fedora").unwrap())[0].to_string(), "dnf:fuse-libs");
+    }
+
+    #[test]
+    fn a_downloaded_appimage_is_looked_at_for_what_it_really_needs() {
+        let dir = std::env::temp_dir().join(format!("bilby-needs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("Old.AppImage");
+        std::fs::write(&old, [b"\x7fELF....".as_slice(), b"dlopen libfuse.so.2 failed", &[0u8; 64]].concat()).unwrap();
+        let new = dir.join("New.AppImage");
+        std::fs::write(&new, b"\x7fELF.... fusermount3 static runtime").unwrap();
+        assert_eq!((wants_fuse_library(&old), wants_fuse_library(&new)), (Some(true), Some(false)));
+        assert_eq!(wants_fuse_library(&dir.join("gone")), None);
+
+        let debian = Platform::preset("linux-x64-debian").unwrap();
+        let modern = Fuse { library: false, mounter: true };
+        let need = for_appimage(&debian, modern, Some(&old), &all).unwrap();
+        assert!(need.detail.contains("needs FUSE 2"), "{}", need.detail);
+        assert!(for_appimage(&debian, modern, Some(&new), &all).is_none(), "the newer kind runs on FUSE 3");
+        // Without the mounting tool either: FUSE 3 is what it needs, and what is offered.
+        let bare = for_appimage(&debian, Fuse { library: false, mounter: false }, Some(&new), &all).unwrap();
+        assert!(bare.detail.contains("needs FUSE 3"), "{}", bare.detail);
+        assert_eq!(bare.package.map(|id| id.to_string()).as_deref(), Some("apt:fuse3"));
+        assert!(as_appimage(&old).is_some() && as_appimage(&dir.join("app.deb")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -280,7 +293,7 @@ mod layering_tests {
         let run = |tool: &Path| {
             (0..40)
                 .find_map(|_| match layer_fuse(tool) {
-                    Err(e) if e.to_string().contains("busy") => {
+                    Err(e) if e.told("").detail.contains("busy") => {
                         std::thread::sleep(std::time::Duration::from_millis(25));
                         None
                     }
@@ -300,8 +313,10 @@ mod layering_tests {
             std::fs::read_to_string(dir.join("asked")).unwrap().lines().last(),
             Some("install -y --idempotent fuse-libs")
         );
-        let refused = run(&tool("refuses", "echo 'error: Not authorized' >&2; exit 1")).unwrap_err().to_string();
-        assert!(refused.contains("could not be added") && refused.contains("Not authorized"), "{refused}");
+        // One line, and what rpm-ostree said for More info.
+        let refused = run(&tool("refuses", "echo 'error: Not authorized' >&2; exit 1")).unwrap_err().told("");
+        assert_eq!(refused.summary, "FUSE could not be added to this system.");
+        assert!(refused.detail.contains("Not authorized"), "{refused:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
