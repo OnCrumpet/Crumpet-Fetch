@@ -615,13 +615,11 @@ impl Source for Flathub {
         SourceKind::Flathub
     }
 
-    /// Wherever Flatpak is set up, and Flathub is not turned off in it (see
-    /// `turned_off`): what it lists could not be installed, and "Best here" pointed
-    /// at it all the same.
+    /// Wherever Flatpak is set up. (Where Flathub is turned off in it, its apps are
+    /// still shown, each with the way to turn it on: see `compat::NO_FLATHUB`. They
+    /// are no option to install, so never "Best here" either.)
     fn available_on(&self, platform: &Platform) -> bool {
-        platform.os == Os::Linux
-            && platform.linux.as_ref().is_some_and(|l| l.flatpak)
-            && !Flathub::turned_off(&self.roots)
+        platform.os == Os::Linux && platform.linux.as_ref().is_some_and(|l| l.flatpak)
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {

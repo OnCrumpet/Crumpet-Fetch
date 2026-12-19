@@ -28,6 +28,22 @@ pub struct Verdict {
 pub const NO_FLATPAK: &str = "Install Flatpak to get this.";
 /// The same for a snap.
 pub const NO_SNAPD: &str = "Install snapd to get this.";
+/// The same for an app of Flathub's, where Flatpak has Flathub turned off.
+pub const NO_FLATHUB: &str = "Turn on Flathub to get this.";
+
+/// What would make something that is not for this device so, by the reason its
+/// verdict gives: one of the sources an app needs being set up or turned on. The one
+/// place a client learns which reasons have a way out, and which way (see
+/// `told::Action`). `None` for every other reason.
+pub fn fix_for(reason: &str) -> Option<crate::told::Action> {
+    use crate::told::{Action, Helper, Switched};
+    match reason {
+        NO_FLATPAK => Some(Action::Install(Helper::Flatpak)),
+        NO_SNAPD => Some(Action::Install(Helper::Snapd)),
+        NO_FLATHUB => Some(Action::TurnOn(Switched::Flathub)),
+        _ => None,
+    }
+}
 
 impl Verdict {
     fn no(reason: impl Into<String>) -> Verdict {
@@ -167,6 +183,7 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
                 Some("No supported package manager on this system")
             }
             Format::Flatpak | Format::FlathubApp if !linux.flatpak => Some(NO_FLATPAK),
+            Format::FlathubApp if linux.flathub_off => Some(NO_FLATHUB),
             Format::Snap | Format::SnapStore if !linux.snap => Some(NO_SNAPD),
             Format::AppImage if linux.libc == Libc::Musl => Some("AppImages need glibc; this system uses musl"),
             _ => None,
@@ -416,6 +433,34 @@ mod tests {
     }
     fn level(name: &str, preset: &str) -> Level {
         verdict(name, preset).level
+    }
+
+    /// What a source that is missing or off stands in the way of says so, and has
+    /// the way to set it up or turn it on, one kind each.
+    #[test]
+    fn a_missing_or_switched_off_source_has_its_way_out() {
+        use crate::told::{Action, Helper, Switched};
+        let flathub = AssetInfo {
+            format: Format::FlathubApp,
+            os: TargetOs::Known(Os::Linux),
+            arch: TargetArch::Unknown,
+            libc: None,
+            tv: false,
+            debug: false,
+            android: None,
+        };
+        let mut fedora = Platform::preset("linux-x64-fedora").unwrap();
+        assert!(evaluate(&flathub, &fedora).usable());
+        fedora.linux.as_mut().unwrap().flathub_off = true;
+        let off = evaluate(&flathub, &fedora);
+        assert!(!off.usable(), "no option to install while it is off");
+        assert_eq!(off.note.as_deref(), Some(NO_FLATHUB));
+        assert_eq!(fix_for(NO_FLATHUB), Some(Action::TurnOn(Switched::Flathub)));
+        fedora.linux.as_mut().unwrap().flatpak = false;
+        assert_eq!(evaluate(&flathub, &fedora).note.as_deref(), Some(NO_FLATPAK), "Flatpak first");
+        assert_eq!(fix_for(NO_FLATPAK), Some(Action::Install(Helper::Flatpak)));
+        assert_eq!(fix_for(NO_SNAPD), Some(Action::Install(Helper::Snapd)));
+        assert_eq!(fix_for("None of the files work here."), None);
     }
 
     #[test]

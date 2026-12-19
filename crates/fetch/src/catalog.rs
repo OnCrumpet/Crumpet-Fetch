@@ -1201,11 +1201,14 @@ impl Catalog {
         let newest = self.resolve_release(ordered[0]);
         // Where one of them would work once Flatpak or snapd is set up, that is the
         // reason given: a client offers to set it up (see `compat::NO_FLATPAK`).
-        let fixable = [crate::compat::NO_FLATPAK, crate::compat::NO_SNAPD]
-            .into_iter()
-            .find(|said| newest.hidden.iter().any(|file| file.reason == *said));
+        let fixable = newest
+            .hidden
+            .iter()
+            .map(|file| file.reason.as_str())
+            .find(|said| crate::compat::fix_for(said).is_some())
+            .map(str::to_string);
         let reason = match fixable {
-            Some(said) => said.to_string(),
+            Some(said) => said,
             None => format!("None of the files in recent releases work on {}.", self.platform.title()),
         };
         (Some(newest), Some(reason))
