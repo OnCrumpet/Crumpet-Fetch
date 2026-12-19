@@ -9,14 +9,13 @@
 //!
 //! So the store never passes an uploader's mark on as a licence, and never says
 //! of anything there that it is free to share: each result is marked as somebody's
-//! upload that nobody checked, and its page says what its uploader marked it with
-//! and that this is only the uploader's word. Nothing there is searched unless the
-//! person switches that on (the client decides; see Crumpet Market's settings):
-//! with the search on for everyone, copies of paid programs, each marked with a
-//! licence by whoever uploaded it, stood among ordinary results. What names no
-//! licence is searched only where the person switches that on as well. Every
-//! result's page leads to the Archive's own page for having something removed. The
-//! store hosts none of it: the files are the Archive's.
+//! upload, and its page says what it was marked with by the uploader, and that this
+//! is only the uploader's word. It is searched unless the person switches that off
+//! (the client decides; see Crumpet Market's settings), and what names no licence
+//! only where the person switches that on. The store hosts none of it: the files
+//! are the Archive's, a non-profit library, and whoever owns something there has
+//! it taken down by the Archive (see `COPYRIGHT_POLICY`), as every such result's
+//! page says.
 //!
 //! [Run against archive.org: searches with and without a stated licence, and a
 //! result opened by its torrent.]
@@ -31,6 +30,14 @@ pub const SITE: &str = "Internet Archive"; // (not shown)
 
 /// Where the Archive says how to have something taken down.
 pub const REMOVAL: &str = "https://help.archive.org/help/how-do-i-request-to-remove-something-from-archive-org/";
+
+/// The Archive's Copyright Policy, where a rights holder sends a notice to its
+/// Copyright Agent: the page both of its help pages on removal and on rights
+/// (`REMOVAL`, and https://help.archive.org/help/rights/) link as its "Copyright
+/// Policy". [Read on archive.org on 2026-12-19: it redirects to
+/// https://archive.org/about/terms, whose "Copyright Policy" section names the agent
+/// and what a notice must hold.]
+pub const COPYRIGHT_POLICY: &str = "https://archive.org/about/terms.php";
 
 /// What a torrent with no stated rights is marked with (see `Torrent::rights`).
 pub const UNSTATED: &str = "?"; // (not shown)

@@ -1175,7 +1175,16 @@ impl Http for DemoHttp {
         // one that names none, which is only given where it was asked for.
         if url.starts_with("https://archive.org/advancedsearch.php") {
             // (Only for one word, so that the demo's other searches are not all
-            // joined by the same two results.)
+            // joined by the same two results. And for Sundial, an upload of an app
+            // that is on Flathub too, naming its maker: it joins Sundial's page, under
+            // its Torrents.)
+            if url.contains("sundial") {
+                return Ok(json!({ "response": { "numFound": 1, "docs": [{
+                    "identifier": "sundial-2-9-1-linux", "title": "Sundial 2.9.1 Linux x86_64 (Sundial project)", "item_size": 20_400_000,
+                    "licenseurl": "http://creativecommons.org/licenses/by/4.0/", "publicdate": "2026-10-02T10:00:00Z",
+                }] } })
+                .to_string());
+            }
             if !url.contains("almanac") {
                 return Ok(json!({ "response": { "numFound": 0, "docs": [] } }).to_string());
             }

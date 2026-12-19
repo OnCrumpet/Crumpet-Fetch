@@ -113,7 +113,8 @@ pub fn rights_note(torrent: &Torrent) -> String {
     match torrent.rights.as_str() {
         "" => String::new(),
         crate::archive::UNSTATED => "Its uploader stated no rights for it: nobody has said it may be shared. It is held by the Internet Archive, not by Crumpet Market.".to_string(),
-        tag => format!("Its uploader marked it “{tag}”. Nobody has checked that, and it may not be the uploader's to share. It is held by the Internet Archive, not by Crumpet Market."),
+        // (The mark is the uploader's word, never passed on as a licence.)
+        tag => format!("Marked by the uploader as “{tag}”. Nobody has checked that, and it may not be the uploader's to share. It is held by the Internet Archive, not by Crumpet Market."),
     }
 }
 
