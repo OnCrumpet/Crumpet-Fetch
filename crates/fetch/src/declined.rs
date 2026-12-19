@@ -171,5 +171,17 @@ mod tests {
         assert!(declined(&entry("github:someone/ExampleLauncher-Cracked", "ExampleLauncher", "A launcher")));
         assert!(declined(&entry("github:someone/example", "Example", "Example Suite activator")));
         assert!(!declined(&entry("github:example/launcher", "Example Launcher", "A launcher for a game")));
+        // Downloaders are listed like anything else: only getting round a licence
+        // or an ownership check is declined.
+        assert!(!declined(&entry(
+            "github:yt-dlp/yt-dlp",
+            "yt-dlp",
+            "A feature-rich command-line audio/video downloader"
+        )));
+        assert!(!declined(&entry(
+            "github:spotDL/spotify-downloader",
+            "spotDL",
+            "Download your Spotify playlists and songs along with album art and metadata"
+        )));
     }
 }

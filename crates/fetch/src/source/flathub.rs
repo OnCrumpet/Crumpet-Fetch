@@ -23,6 +23,11 @@ use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// An app of Flathub's that Fedora's own Flatpak remote has too, on a Fedora where
+/// Flathub is off: its asset's address is this and its id, and it is installed from
+/// the `fedora` remote ("Fedora Flatpaks"), which needs nothing turned on.
+pub const FEDORA_REMOTE: &str = "flatpak-remote:fedora/"; // (not shown)
+
 pub const FLATHUB_API: &str = "https://flathub.org/api/v2";
 
 pub struct Flathub {
@@ -174,6 +179,21 @@ impl Flathub {
             }
         }
         off
+    }
+
+    /// Does Fedora's own Flatpak remote (`fedora`, which a stock Fedora has on) list
+    /// the app, by its catalog on this computer?
+    /// [Where Flatpak keeps a remote's catalog, as for Flathub's; not read on Fedora.]
+    fn in_fedora_remote(&self, key: &str) -> bool {
+        let arch = self.arch.unwrap_or("x86_64");
+        self.roots.iter().any(|root| {
+            let file = root.join("appstream").join("fedora").join(arch).join("active").join("appstream.xml");
+            let text = crate::appstream::read_maybe_gz(&file)
+                .or_else(|| crate::appstream::read_maybe_gz(&file.with_extension("xml.gz")));
+            text.is_some_and(|text| {
+                text.contains(&format!("<id>{key}</id>")) || text.contains(&format!("<id>{key}.desktop</id>"))
+            })
+        })
     }
 
     pub fn new(http: Arc<dyn Http>, roots: Vec<PathBuf>) -> Flathub {
@@ -615,13 +635,11 @@ impl Source for Flathub {
         SourceKind::Flathub
     }
 
-    /// Wherever Flatpak is set up, and Flathub is not turned off in it (see
-    /// `turned_off`): what it lists could not be installed, and "Best here" pointed
-    /// at it all the same.
+    /// Wherever Flatpak is set up. (Where Flathub is turned off in it, its apps are
+    /// still shown, each with the way to turn it on: see `compat::NO_FLATHUB`. They
+    /// are no option to install, so never "Best here" either.)
     fn available_on(&self, platform: &Platform) -> bool {
-        platform.os == Os::Linux
-            && platform.linux.as_ref().is_some_and(|l| l.flatpak)
-            && !Flathub::turned_off(&self.roots)
+        platform.os == Os::Linux && platform.linux.as_ref().is_some_and(|l| l.flatpak)
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
@@ -908,7 +926,12 @@ impl Source for Flathub {
             assets: vec![Asset {
                 name: key.to_string(),
                 size,
-                url: String::new(),
+                // From Fedora's own Flatpak remote where Flathub is off here and that
+                // has the app: nothing needs turning on (see `FEDORA_REMOTE`).
+                url: match Flathub::turned_off(&self.roots) && self.in_fedora_remote(key) {
+                    true => format!("{FEDORA_REMOTE}{key}"),
+                    false => String::new(),
+                },
                 digest: None,
                 info: Some(AssetInfo {
                     format: Format::FlathubApp,
@@ -1106,6 +1129,43 @@ mod tests {
         // Not there at all: not "turned off" (it is set up by other means).
         config("[core]\nrepo_version=1\n");
         assert!(!Flathub::turned_off(&roots));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Fedora with Flathub off: an app its own remote has too is installed from there
+    /// ("Fedora Flatpaks"), with nothing to turn on.
+    #[test]
+    fn an_app_fedoras_own_remote_has_is_installed_from_it() {
+        let root = std::env::temp_dir().join(format!("bilby-fedora-remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let catalog = root.join("appstream/fedora/x86_64/active");
+        std::fs::create_dir_all(&catalog).unwrap();
+        std::fs::write(
+            catalog.join("appstream.xml"),
+            "<components><component type=\"desktop-application\"><id>org.gnome.Calculator</id></component></components>",
+        )
+        .unwrap();
+        let flathub =
+            Flathub::new(Arc::new(crate::demo::DemoHttp), vec![root.clone()]).for_arch(crate::platform::Arch::X86_64);
+        assert!(flathub.in_fedora_remote("org.gnome.Calculator"));
+        assert!(!flathub.in_fedora_remote("com.spotify.Client"));
+        let asset = Asset {
+            name: "org.gnome.Calculator".into(),
+            url: format!("{FEDORA_REMOTE}org.gnome.Calculator"),
+            info: Some(AssetInfo {
+                format: Format::FlathubApp,
+                os: TargetOs::Known(Os::Linux),
+                arch: TargetArch::Unknown,
+                libc: None,
+                tv: false,
+                debug: false,
+                android: None,
+            }),
+            ..Asset::default()
+        };
+        let plan =
+            crate::plan::plan(&asset, asset.info.as_ref().unwrap(), &Platform::preset("linux-x64-fedora").unwrap());
+        assert_eq!(plan.command.as_deref(), Some("flatpak install fedora org.gnome.Calculator"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

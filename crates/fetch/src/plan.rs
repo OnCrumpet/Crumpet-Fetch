@@ -199,6 +199,18 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
             steps.push("Flatpak installs the bundle for your user account; no password is needed".to_string());
             (Action::FlatpakBundle, "Install", Some(format!("flatpak install --user ./{file}")))
         }
+        Format::FlathubApp if asset.url.starts_with(crate::source::flathub::FEDORA_REMOTE) => {
+            return InstallPlan {
+                action: Action::Flatpak,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "Flatpak downloads it from Fedora Flatpaks and checks it".to_string(),
+                    "Your system may ask you to confirm".to_string(),
+                    "From then on Flatpak keeps it up to date".to_string(),
+                ],
+                command: Some(format!("flatpak install fedora {}", asset.name)), // (not shown)
+            };
+        }
         Format::FlathubApp => {
             return InstallPlan {
                 action: Action::Flatpak,

@@ -116,6 +116,9 @@ pub struct LinuxInfo {
     /// Windows programs can be set up to run here through Proton (see `winrun`): the
     /// store was told to offer them, and what that needs is on the device.
     pub windows: bool,
+    /// Flathub is set up in Flatpak but turned off (stock Fedora, until its
+    /// third-party sources are on): its apps are shown with a way to turn it on.
+    pub flathub_off: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -324,6 +327,7 @@ impl Platform {
                 aur_helper: (family == LinuxFamily::Arch).then(|| "paru".to_string()),
                 image: false,
                 windows: false,
+                flathub_off: false,
             })
         };
         let p = |os, arch, also_runs: &[Arch], linux: Option<LinuxInfo>, ff, os_name: &str| Platform {
@@ -695,6 +699,13 @@ fn detect_linux() -> LinuxInfo {
         image: Path::new("/run/ostree-booted").exists() || on_path("steamos-update"),
         // Off until the settings say otherwise; see `Platform::offer_windows`.
         windows: false,
+        flathub_off: {
+            let mut roots = vec![std::path::PathBuf::from("/var/lib/flatpak")];
+            if let Some(home) = std::env::var_os("HOME") {
+                roots.push(std::path::PathBuf::from(home).join(".local/share/flatpak"));
+            }
+            crate::source::flathub::Flathub::turned_off(&roots)
+        },
     }
 }
 
