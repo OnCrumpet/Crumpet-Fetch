@@ -231,6 +231,12 @@ pub(super) fn run_watched(
         if e.kind() == std::io::ErrorKind::NotFound && program.ends_with("pkexec") {
             return crate::said::no_password_prompt();
         }
+        // Flatpak itself is missing (taken off since the device was looked at): the
+        // person is offered to set it up, as on a Flatpak's page.
+        if e.kind() == std::io::ErrorKind::NotFound && name == "Flatpak" {
+            use crumpet_fetch::told::{Action, Helper, Told};
+            return Told::new(crumpet_fetch::compat::NO_FLATPAK).action(Action::Install(Helper::Flatpak)).into();
+        }
         Error::Unsupported(format!("{name} could not be started ({e}). Is it installed?"))
     })?;
     let following =

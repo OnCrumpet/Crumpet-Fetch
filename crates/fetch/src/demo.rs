@@ -1873,6 +1873,14 @@ pub fn system_repos() -> Vec<crate::source::system::Backend> {
                 package("mistral-fonts", "4.1-1", "A family of clear interface typefaces.", "extra", "any"),
                 // What AppImages need to start, for a system that lacks it.
                 package("fuse2", "2.9.9-5", "Lets programs mount their own file systems.", "extra", "x86_64"),
+                // What sets up Flatpak, for a system that lacks it.
+                package(
+                    "flatpak",
+                    "1.16.1-1",
+                    "Linux application sandboxing and distribution framework.",
+                    "extra",
+                    "x86_64",
+                ),
                 package("coreshell", "5.3-1", "The standard command interpreter.", "core", "x86_64"),
             ],
             // One current, one with a newer version waiting in the repository.
@@ -1890,6 +1898,20 @@ pub fn system_repos() -> Vec<crate::source::system::Backend> {
                 ),
                 package("pinecone", "0.44.1-1", "Fast fuzzy finder for the terminal.", "noble/universe", "amd64"),
                 package("fonts-mistral", "4.1-1", "A family of clear interface typefaces.", "noble/main", "all"),
+                package(
+                    "flatpak",
+                    "1.14.6-1ubuntu0.1",
+                    "Application deployment framework for desktop apps.",
+                    "noble-updates/universe",
+                    "amd64",
+                ),
+                package(
+                    "snapd",
+                    "2.66.1+24.04",
+                    "Daemon and tooling that enable snap packages.",
+                    "noble-updates/main",
+                    "amd64",
+                ),
             ],
             installed: vec![("harbor".into(), "5.0.3+ds1-2ubuntu1".into())],
         },

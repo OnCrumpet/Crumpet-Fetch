@@ -81,6 +81,8 @@ pub enum Helper {
     Browser,
     Python,
     Flatpak,
+    /// Snap's service, for the Snap Store (offered on Ubuntu, whose own it is).
+    Snapd,
     /// A program that downloads torrents.
     TorrentApp,
     /// A way to ask for the system's password (pkexec, from polkit).

@@ -11,6 +11,35 @@ pub fn run_flatpak(dirs: &Dirs, args: &[&str], keep_going: &mut dyn FnMut(u64, O
     run_watched(&dirs.flatpak, args, "Flatpak", Some(flatpak_progress), keep_going)
 }
 
+/// Where Flathub's own description of itself is, which `flatpak remote-add` reads.
+pub const FLATHUB_REPO: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
+
+/// Add Flathub for everyone on this device, as Flathub's own set-up page says to:
+/// where Flatpak was just installed it has no source of apps at all (Debian's has
+/// none; Fedora's has only Fedora's own). Asking twice changes nothing. Flatpak asks
+/// for the password itself, through polkit, where one is needed.
+pub fn add_flathub(dirs: &Dirs) -> Result<()> {
+    let said = std::process::Command::new(&dirs.flatpak)
+        .args(["remote-add", "--if-not-exists", "flathub", FLATHUB_REPO])
+        .stdin(std::process::Stdio::null())
+        .output();
+    match said {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => {
+            let tool = String::from_utf8_lossy(&out.stderr);
+            let last = tool.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_string();
+            Err(crumpet_fetch::told::Told::new("Flathub could not be added.")
+                .detail(format!("Flatpak said: {last}"))
+                .action(crumpet_fetch::told::Action::TryAgain)
+                .into())
+        }
+        Err(e) => Err(crumpet_fetch::told::Told::new("Flathub could not be added.")
+            .detail(format!("Flatpak could not be started: {e}"))
+            .action(crumpet_fetch::told::Action::TryAgain)
+            .into()),
+    }
+}
+
 /// How far a Flatpak install has got, in thousandths, from a line it prints as it
 /// goes: "Installing 2/5… ████  47%  30.9 MB/s" is the second of five things (the
 /// app and what it needs), 47% fetched.
