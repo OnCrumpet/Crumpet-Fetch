@@ -538,18 +538,29 @@ fn start_watched(
     }
     let said = String::from_utf8_lossy(&said.lock().unwrap_or_else(|e| e.into_inner())).to_string();
     if failed {
-        return Err(Error::Unsupported(why_it_closed(&said)));
+        return Err(closed(&said));
     }
     Ok(running.then_some((child, started)))
+}
+
+/// A program closed as soon as it started, and said `said`. Without FUSE an AppImage
+/// cannot start: the way on is to install it, one press away. Anything else is
+/// [`why_it_closed`].
+pub fn closed(said: &str) -> Error {
+    if said.to_lowercase().contains("fuse") {
+        return crate::said::needs(
+            &format!("Install FUSE to run {}.", crumpet_fetch::told::NAME),
+            "It is an AppImage, which needs FUSE, and this system does not have it. The package is libfuse2 (libfuse2t64 on newer systems, fuse2 on Arch).",
+            crumpet_fetch::told::Helper::Fuse,
+        );
+    }
+    Error::Unsupported(why_it_closed(said))
 }
 
 /// The reason a program gave for not starting, for a person. Known causes get advice;
 /// anything else is the program's own last words.
 pub fn why_it_closed(said: &str) -> String {
     let lower = said.to_lowercase();
-    if lower.contains("fuse") {
-        return "It closed straight away: this kind of app (an AppImage) needs FUSE, which this system does not have. Install the package libfuse2 (on newer systems libfuse2t64, or fuse2 on Arch), then open it again.".to_string();
-    }
     if lower.contains("sandbox") {
         return "It closed straight away: its built-in browser could not start its sandbox on this system. This is a known limit of some Linux setups for apps built this way; its developer's page usually says how to allow it.".to_string();
     }
