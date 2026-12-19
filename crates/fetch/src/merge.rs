@@ -597,6 +597,14 @@ pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
         let stem = game_stem(&a.name);
         return stem.chars().count() >= 2 && stem == game_stem(&b.name);
     }
+    // A game at a game store and a program filed as something else that is not a
+    // game: one name, two things (Steam's game "Audacity" and the sound editor).
+    // Steam's own programs (Blender, OBS) are not filed as games, and still go by name.
+    let game = |app: &AppSummary| app.categories.contains(&"games") || app.game_kind.is_some(); // (not shown)
+    let not_a_game = |app: &AppSummary| !app.categories.is_empty() && !game(app);
+    if (game_store(a.id.source) && game(a) && not_a_game(b)) || (game_store(b.id.source) && game(b) && not_a_game(a)) {
+        return false;
+    }
     let (names_a, names_b) = (names(a), names(b));
     let Some(shared) = names_a.iter().find(|n| names_b.contains(n)) else { return false };
     match (a.id.source.is_forge(), b.id.source.is_forge()) {
@@ -989,6 +997,27 @@ mod tests {
         assert!(!same("Complete", "Definitive Edition"));
         // Only between the two game stores: an app elsewhere keeps its whole name.
         assert!(!same_app(&app("flathub:org.x.Paint", "Krita Gold Edition"), &app("snap:kr", "Krita")));
+    }
+
+    #[test]
+    fn a_game_at_a_game_store_is_not_a_program_of_the_same_name() {
+        let mut game = app("steam:3", "Audacity");
+        game.categories = vec!["games"];
+        let mut editor = app("winget:Audacity.Audacity", "Audacity");
+        editor.categories = vec!["music"];
+        assert!(!same_app(&game, &editor), "a game and a sound editor");
+        assert!(!same_app(&editor, &game));
+        // Steam's copy of a program is filed as that program, and is the same app.
+        let mut blender = app("steam:365670", "Blender");
+        blender.categories = vec!["graphics"];
+        let mut theirs = app("winget:BlenderFoundation.Blender", "Blender");
+        theirs.categories = vec!["graphics"];
+        assert!(same_app(&blender, &theirs));
+        // And a game filed as a game elsewhere too, or not filed at all, still goes by name.
+        let mut flathub = app("flathub:com.example.Audacity", "Audacity");
+        flathub.categories = vec!["games"];
+        assert!(same_app(&game, &flathub));
+        assert!(same_app(&game, &app("winget:Some.Audacity", "Audacity")));
     }
 
     #[test]
