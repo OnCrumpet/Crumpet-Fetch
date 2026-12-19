@@ -317,8 +317,10 @@ impl Repo {
         if file.size > INDEX_AT_MOST {
             return Err(Told::new(format!("{}'s list of apps is too large to read.", self.name))
                 .detail(format!(
-                    "Its signed entry gives {} as {} bytes. Crumpet Market reads at most {INDEX_AT_MOST}.",
-                    file.name, file.size
+                    "Its signed entry gives {} as {} MB. Crumpet Market reads at most {} MB.",
+                    file.name,
+                    file.size.div_ceil(1 << 20),
+                    INDEX_AT_MOST >> 20
                 ))
                 .into());
         }

@@ -72,8 +72,8 @@ fn removal_of(id: &AppId, p: &Platform, purge: bool) -> Option<Removal> {
         SourceKind::Dnf | SourceKind::Zypper => (format!("sudo rpm -e {name}"), None),   // (not shown)
         SourceKind::Apt => {
             let how = if purge { "purge" } else { "remove" }; // (not shown)
-            (format!("sudo apt-get {how} -y {name}"), Some(format!("apt-get -s remove {name}")))
-            // (not shown)
+            let command = format!("sudo apt-get {how} -y {name}"); // (not shown)
+            (command, Some(format!("apt-get -s remove {name}"))) // (not shown)
         }
         SourceKind::Snap => (format!("sudo snap remove {name}"), None), // (not shown)
         SourceKind::Winget => (format!("winget uninstall --id {name} --exact --silent --disable-interactivity"), None),
@@ -166,6 +166,65 @@ pub fn remove_with(removal: &Removal, dirs: &Dirs) -> Result<()> {
     args.extend(also.iter().map(String::as_str));
     run_program(&program, &args, rest.first().copied().unwrap_or("it"), &mut |_, _| true)
         .map_err(crate::said::for_removal)
+}
+
+/// [`remove_with`] on the computer `host` is: what the removal is rehearsed with
+/// and the removal itself go to it, the removal through the system's password
+/// prompt (`pkexec`, which on a TV a client's host answers on screen). A client
+/// gives the host it installs package files with; a demonstration or a test, a
+/// made-up one.
+pub fn remove_on(host: &dyn crate::os::Host, removal: &Removal) -> Result<()> {
+    let words: Vec<&str> = removal.command.split_whitespace().collect();
+    let (program, rest): (&str, Vec<&str>) = match words.split_first() {
+        Some((&"sudo", rest)) => ("pkexec", rest.to_vec()),
+        Some((program, rest)) => (program, rest.to_vec()),
+        None => return Err(Error::Unsupported("There is nothing to run.".to_string())),
+    };
+    let name = rest.last().copied().unwrap_or_default();
+    let ask = |command: &str| -> Option<crate::os::Output> {
+        let mut words = command.split_whitespace();
+        let tool = words.next()?;
+        host.run(tool, &words.collect::<Vec<_>>()).ok()
+    };
+    if let Some(rehearsal) = &removal.rehearsal {
+        let tool = rehearsal.split_whitespace().next().unwrap_or_default();
+        let said = ask(rehearsal);
+        let others = said.as_ref().map(|said| removed_with(&said.stdout, name)).unwrap_or_default();
+        if said.as_ref().is_none_or(|said| said.code != 0) || !others.is_empty() {
+            let mut list = others.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+            if others.len() > 4 {
+                list.push_str(", …");
+            }
+            return Err(Error::Unsupported(if others.is_empty() {
+                format!("{tool} could not say what removing it would do")
+            } else {
+                format!("other things on this device need it ({list})")
+            }));
+        }
+    }
+    // What came with it goes in the same run, so the password is asked for once.
+    let mut also: Vec<String> = Vec::new();
+    if let Some(sweep) = &removal.sweep {
+        let said = |command: &str| ask(command).filter(|said| said.code == 0).map(|said| said.stdout);
+        if let (Some(before), Some(with)) = (said(&sweep.before), said(&sweep.with)) {
+            also = brought_along(&before, &with, name);
+        }
+    }
+    let mut args = rest.clone();
+    args.extend(also.iter().map(String::as_str));
+    let tool = rest.first().copied().unwrap_or("it");
+    let mut printed: Vec<String> = Vec::new();
+    let code = host
+        .stream(program, &args, &mut |line| printed.push(line.to_string()))
+        .map_err(|_| crate::said::no_password_prompt())?;
+    match code {
+        0 => Ok(()),
+        126 | 127 if program == "pkexec" => Err(crate::said::for_removal(crate::said::password_not_given())),
+        _ => {
+            let why = printed.iter().rev().map(|line| line.trim()).find(|line| !line.is_empty());
+            Err(crate::said::for_removal(crate::said::not_installed(tool, why.unwrap_or("it gave no reason"))))
+        }
+    }
 }
 
 /// Where the package managers keep the software sources the system installs from:

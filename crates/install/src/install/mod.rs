@@ -152,8 +152,26 @@ pub fn execute_accepting(
     accepted: &[String],
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Outcome> {
+    execute_on(&crate::os::RealHost, plan, asset, http, dirs, open, accepted, progress)
+}
+
+/// [`execute_accepting`] on the computer `host` is: a package file's install asks
+/// it what the file is and runs its package manager through it (see `package`).
+/// A client gives the one it uses for system updates, which on a TV asks for the
+/// password on screen; a demonstration or a test gives a made-up one.
+#[allow(clippy::too_many_arguments)]
+pub fn execute_on(
+    host: &dyn crate::os::Host,
+    plan: &InstallPlan,
+    asset: &Asset,
+    http: &dyn Http,
+    dirs: &Dirs,
+    open: &dyn Fn(&Path) -> Result<()>,
+    accepted: &[String],
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<Outcome> {
     journal::note(format!("Installing {} ({:?})", asset.name, plan.action)); // (not shown)
-    let done = execute_on(&crate::os::RealHost, plan, asset, http, dirs, open, accepted, progress);
+    let done = execute_step(host, plan, asset, http, dirs, open, accepted, progress);
     match &done {
         Ok(outcome) => journal::note(format!("Done: {}", outcome.message)), // (not shown)
         Err(e) => journal::note(format!("Failed: {e}")),                    // (not shown)
@@ -161,10 +179,8 @@ pub fn execute_accepting(
     done
 }
 
-/// [`execute_accepting`] on the computer `host` is: the questions a package file's
-/// install asks without the password go to it. (A test's made-up computer.)
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn execute_on(
+fn execute_step(
     host: &dyn crate::os::Host,
     plan: &InstallPlan,
     asset: &Asset,
@@ -438,7 +454,7 @@ pub(crate) fn execute_on(
         Action::SystemPackage => {
             let tool =
                 PackageTool::of(plan).ok_or_else(|| Error::Unsupported("There is nothing to run.".to_string()))?;
-            let done = package::carry_out(host, dirs, tool, &dest, asset.adds_source.as_deref(), progress);
+            let done = package::carry_out(host, tool, &dest, asset.adds_source.as_deref(), progress);
             // The package manager has its own copy now, or will not take it: either
             // way the file has done its work.
             let _ = std::fs::remove_file(&dest);

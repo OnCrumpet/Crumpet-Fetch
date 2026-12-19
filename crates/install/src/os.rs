@@ -234,6 +234,11 @@ pub struct FakeHost {
     pub tool_lines: Vec<(String, Vec<String>)>,
     /// Every command line that was streamed, in order.
     pub streamed: Mutex<Vec<String>>,
+    /// Questions about a package file, and about the package it holds, are answered
+    /// from the file's name, for any file: the demo's packages are made up, and their
+    /// files are named only when they are downloaded. (A command given its own answer
+    /// gets that.)
+    pub package_files: bool,
 }
 
 impl FakeHost {
@@ -267,6 +272,52 @@ impl FakeHost {
     pub fn var(mut self, name: &str, value: &str) -> Self {
         self.env.insert(name.to_string(), value.to_string());
         self
+    }
+}
+
+/// What a package manager says of a made-up package file and its package, from the
+/// file's name: `lumen_0.19.2_amd64.deb` is the package `lumen`, version 0.19.2, for
+/// any processor. (See `FakeHost::package_files`.)
+fn package_answer(program: &str, args: &[&str]) -> Option<Output> {
+    let said = |stdout: String| Some(Output { code: 0, stdout, stderr: String::new() });
+    // A file's name, as the name of its package and its version.
+    let of_file = |path: &str| -> (String, String) {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        let stem = file.trim_end_matches(".deb").trim_end_matches(".rpm");
+        let stem = stem.split(".pkg.tar").next().unwrap_or(stem);
+        // Only a `.deb` is named with underscores (`x86_64` has one of its own).
+        let mut parts = stem.splitn(3, '_');
+        if let (true, Some(name), Some(version)) = (file.ends_with(".deb"), parts.next(), parts.next()) {
+            return (name.to_lowercase(), version.to_string());
+        }
+        // `name-1.2-1.noarch`, `name-1.2-1-x86_64`: the name ends where a number begins.
+        let at = stem.match_indices('-').find(|(at, _)| stem[at + 1..].starts_with(|c: char| c.is_ascii_digit()));
+        match at {
+            Some((at, _)) => (stem[..at].to_lowercase(), "1.0-1".to_string()),
+            None => (stem.to_lowercase(), "1.0-1".to_string()),
+        }
+    };
+    let last = args.last().copied().unwrap_or_default();
+    match (program, args.first().copied().unwrap_or_default()) {
+        ("dpkg-deb", "-f") => {
+            let (name, version) = of_file(args.get(1)?);
+            let fields = format!("Package: {name}\nVersion: {version}\nArchitecture: all\n"); // (not shown)
+            said(fields)
+        }
+        ("dpkg-deb", "-c") => said(String::new()), // (not shown)
+        // Installing the file brings it alone; taking it off takes it alone.
+        ("apt-get", "-s") if args.get(1) == Some(&"install") => {
+            said(format!("Inst {} (1.0 local-deb [all])\n", of_file(last).0)) // (not shown)
+        }
+        ("apt-get", "-s") => said(String::new()),
+        ("dpkg-query", "-W") => said("install ok installed 1.0".to_string()), // (not shown)
+        ("rpm", "-qp") if args.get(1) == Some(&"--queryformat") => said(format!("{} 1.0-1 noarch", of_file(last).0)), // (not shown)
+        ("rpm", "-qp" | "-qpl") => said(String::new()), // (not shown)
+        ("rpm", "--checksig") => said(format!("{last}: digests signatures OK\n")), // (not shown)
+        ("rpm", "-q") => said("1.0-1".to_string()),     // (not shown)
+        ("pacman", "-Qp") => said(format!("{} 1.0-1\n", of_file(last).0)), // (not shown)
+        ("pacman", "-Q") => said(format!("{last} 1.0-1\n")), // (not shown)
+        _ => None,
     }
 }
 
@@ -306,7 +357,13 @@ impl Host for FakeHost {
                 return Ok(out.clone());
             }
         }
-        self.commands.get(&line).cloned().ok_or_else(|| Error::NotFound(format!("{line}: no such command here")))
+        if let Some(said) = self.commands.get(&line) {
+            return Ok(said.clone());
+        }
+        match self.package_files.then(|| package_answer(program, args)).flatten() {
+            Some(said) => Ok(said),
+            None => Err(Error::NotFound(format!("{line}: no such command here"))),
+        }
     }
 
     fn stream(&self, program: &str, args: &[&str], line: &mut dyn FnMut(&str)) -> Result<i32> {
@@ -1774,6 +1831,8 @@ pub fn demo_host(platform: &Platform) -> FakeHost {
             "Installing updates…".to_string(),
             "Done. (Nothing was changed: this is the demo.)".to_string(),
         ],
+        // A package file the demo "installs" is read as if it were one.
+        package_files: true,
         ..FakeHost::default()
     };
     match platform.os {

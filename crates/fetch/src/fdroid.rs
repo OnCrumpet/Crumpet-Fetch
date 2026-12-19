@@ -284,17 +284,21 @@ pub fn look_at(text: &str, cache: &Path, http: Arc<dyn Http>, language: Arc<RwLo
         None => Some(text(&info.name)).filter(|name| !name.is_empty()).unwrap_or(host),
     };
     let pinned_by_link = link.fingerprint.is_some();
-    let mut detail = format!(
-        "Whoever runs {name} decides what is in it. Crumpet Market checks that each download is the file the \
-         repository's signed list names, and nothing about the apps themselves. Its key's fingerprint is \
-         {fingerprint}."
-    );
-    if !pinned_by_link && built_in.is_none() {
-        detail.push_str(
-            " The link named no key, so this is the one the repository showed just now. Compare it with the \
-             one on the repository's own page before you add it.",
-        );
-    }
+    // Each a whole text of its own: one sentence glued after another would stay in
+    // English after a translated first.
+    let detail = match !pinned_by_link && built_in.is_none() {
+        false => format!(
+            "Whoever runs {name} decides what is in it. Crumpet Market checks that each download is the file the \
+             repository's signed list names, and nothing about the apps themselves. Its key's fingerprint is \
+             {fingerprint}."
+        ),
+        true => format!(
+            "Whoever runs {name} decides what is in it. Crumpet Market checks that each download is the file the \
+             repository's signed list names, and nothing about the apps themselves. Its key's fingerprint is \
+             {fingerprint}. The link named no key, so this is the one the repository showed just now. Compare it \
+             with the one on the repository's own page before you add it."
+        ),
+    };
     Ok(Offer {
         id,
         description: text(&info.description),
