@@ -2186,6 +2186,7 @@ impl Source for Steam {
                 android: None,
             }),
             adds_source: None,
+            classic: false,
         };
         // With Steam here, ask it to install; its store page is the second choice.
         // Without it, the page on the web says how to get Steam.
@@ -2969,6 +2970,7 @@ mod tests {
                 digest: None,
                 info: Some(info.clone()),
                 adds_source: None,
+                classic: false,
             };
             let platform = crate::platform::Platform::preset("linux-x64-arch").unwrap();
             let plan = crate::plan::plan(&asset, &info, &platform);

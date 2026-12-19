@@ -288,6 +288,7 @@ impl Source for Websites {
                     android: None,
                 }),
                 adds_source: None,
+                classic: false,
             }],
         }])
     }

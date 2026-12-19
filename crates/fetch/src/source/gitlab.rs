@@ -198,6 +198,7 @@ impl Source for GitLab {
                         digest: None,
                         info: None,
                         adds_source: None,
+                        classic: false,
                     })
                     .collect(),
             })

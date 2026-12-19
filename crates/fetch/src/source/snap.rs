@@ -432,6 +432,7 @@ impl Source for SnapStore {
                     android: None,
                 }),
                 adds_source: None,
+                classic: channel.confinement.as_deref() == Some("classic"),
             }],
         }])
     }

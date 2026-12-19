@@ -68,6 +68,10 @@ pub enum Action {
     OpenFolder(PathBuf),
     OpenAddress(String),
     Settings(Section),
+    /// A maker's package sets up its maker's own software source (`dl.google.com`)
+    /// that its page did not name: the person is asked whether to add it, and the
+    /// install goes ahead with their yes.
+    AllowSource(String),
 }
 
 /// Something another thing needs before it can be installed or started. Which

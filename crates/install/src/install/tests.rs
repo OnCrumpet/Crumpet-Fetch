@@ -42,6 +42,7 @@ mod planning_and_installing {
             digest,
             info: None,
             adds_source: None,
+            classic: false,
         }
     }
 
@@ -284,6 +285,7 @@ mod planning_and_installing {
                 android: None,
             }),
             adds_source: None,
+            classic: false,
         };
         let platform = Platform::preset("linux-x64-debian").unwrap();
         let asset = link("steam://install/620");
@@ -601,6 +603,7 @@ mod planning_and_installing {
         // A software source the package sets up is said before anything is fetched.
         let chrome = Asset {
             adds_source: Some("dl.google.com".into()),
+            classic: false,
             ..asset("google-chrome-stable_current_amd64.deb", None)
         };
         let said = plan(&chrome, &classify(&chrome.name).unwrap(), &preset("linux-x64-debian"));
@@ -1470,6 +1473,7 @@ mod gog_games {
                 android: None,
             }),
             adds_source: None,
+            classic: false,
         }
     }
 

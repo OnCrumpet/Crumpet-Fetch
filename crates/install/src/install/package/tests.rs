@@ -55,7 +55,12 @@ impl Trial {
 
     /// The same, where its page said it sets up `announced` as a software source.
     fn go_saying(&self, host: &FakeHost, tool: PackageTool, announced: Option<&str>) -> Result<Installed> {
-        let done = carry_out(host, tool, &self.file, announced, &mut |_, _| true);
+        self.go_from(host, tool, announced, "https://downloads.example.org/kestrel.deb")
+    }
+
+    /// The same, downloaded from `from`.
+    fn go_from(&self, host: &FakeHost, tool: PackageTool, announced: Option<&str>, from: &str) -> Result<Installed> {
+        let done = carry_out(host, tool, &self.file, announced, from, &mut |_, _| true);
         self.asked.borrow_mut().extend(host.streamed.lock().unwrap().drain(..));
         done
     }
@@ -276,6 +281,15 @@ fn a_software_source_a_package_sets_up_is_found_in_its_scripts_or_its_files() {
 }
 
 #[test]
+fn hosts_are_one_owners_by_the_name_it_registered() {
+    assert_eq!(registered("dl.google.com"), "google.com");
+    assert_eq!(registered("packages.microsoft.com"), "microsoft.com");
+    assert_eq!(registered("www.example.co.uk"), "example.co.uk");
+    assert_eq!(registered("example.de"), "example.de");
+    assert_ne!(registered("packagecloud.io"), registered("downloads.slack-edge.com"));
+}
+
+#[test]
 fn a_package_sets_up_only_the_software_source_its_page_named() {
     let t = trial("source", "google-chrome-stable_159_amd64.deb", 0);
     let chrome = |t: &Trial| {
@@ -291,6 +305,12 @@ fn a_package_sets_up_only_the_software_source_its_page_named() {
     assert!(told.detail.contains("dl.google.com"), "{}", told.detail);
     // Its page named another: refused too.
     assert!(t.go_saying(&chrome(&t), PackageTool::Apt, Some("example.com")).is_err());
+    // Not said on its page, but its maker's own, where the file came from (a recipe
+    // from before recipes said so): asked about, by name.
+    let asked = t.go_from(&chrome(&t), PackageTool::Apt, None, "https://dl.google.com/linux/direct/chrome.deb");
+    let told = asked.unwrap_err().told("Chrome");
+    assert_eq!(told.summary, "Chrome would add dl.google.com as a software source.");
+    assert_eq!(told.action, crumpet_fetch::told::Action::AllowSource("dl.google.com".into()));
     assert!(t.asked().is_empty(), "never asked for the password: {:?}", t.asked());
     // Said: installed, and the source is kept to be looked for later.
     let done = t.go_saying(&chrome(&t), PackageTool::Apt, Some("dl.google.com")).unwrap();
