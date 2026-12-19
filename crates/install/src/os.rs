@@ -1854,7 +1854,10 @@ pub fn demo_host(platform: &Platform) -> FakeHost {
         // A package file the demo "installs" is read as if it were one; the made-up
         // maker Larkspur's sets up its own source.
         package_files: true,
-        package_sources: vec![("larkspur".to_string(), "apt.larkspur.example".to_string())],
+        package_sources: vec![
+            ("larkspur".to_string(), "apt.larkspur.example".to_string()),
+            ("bramble".to_string(), "apt.bramble.example".to_string()),
+        ],
         ..FakeHost::default()
     };
     match platform.os {

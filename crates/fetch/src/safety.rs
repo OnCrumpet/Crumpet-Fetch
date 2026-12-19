@@ -724,6 +724,7 @@ mod tests {
                 digest: None,
                 info: Some(info.clone()),
                 adds_source: sets_up.map(str::to_string),
+                classic: false,
             };
             let plan = plan::plan(&asset, &info, &platform);
             let verdict = crate::compat::evaluate(&info, &platform);

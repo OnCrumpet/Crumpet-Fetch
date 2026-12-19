@@ -400,8 +400,14 @@ fn execute_step(
     // checked: a file in the downloads folder is never one that failed its check,
     // and never takes the place of one the person already has there.
     let staged = staged_for(&folder, asset);
-    journal::note(format!("Fetching {}", asset.url)); // (not shown)
+    // A package kept a moment ago for the person's answer (see `keep_package`): used,
+    // not fetched again. Its checksum is checked as a fetched one is.
+    let reused = plan.action == Action::SystemPackage && take_kept_package(&folder, asset, &staged);
+    if !reused {
+        journal::note(format!("Fetching {}", asset.url)); // (not shown)
+    }
     let actual = match asset.url.strip_prefix(crumpet_fetch::torrent::DOWNLOADED) {
+        _ if reused => sha256_of(&staged)?,
         // A file a torrent brought, already on this device: copied from where it
         // lies, which must be the person's downloads folder and nowhere else.
         Some(lying) => copy_downloaded(Path::new(lying), &staged, dirs)?,
@@ -459,10 +465,16 @@ fn execute_step(
         Action::SystemPackage => {
             let tool =
                 PackageTool::of(plan).ok_or_else(|| Error::Unsupported("There is nothing to run.".to_string()))?;
-            let done = package::carry_out(host, tool, &dest, asset.adds_source.as_deref(), progress);
+            let done = package::carry_out(host, tool, &dest, asset.adds_source.as_deref(), &asset.url, progress);
             // The package manager has its own copy now, or will not take it: either
-            // way the file has done its work.
-            let _ = std::fs::remove_file(&dest);
+            // way the file has done its work. Unless the person is to be asked about
+            // the source it sets up: then it is kept for their answer, and not
+            // downloaded a second time (see `kept_package`).
+            let asking = matches!(&done, Err(Error::Told(told)) if matches!(told.action, crumpet_fetch::told::Action::AllowSource(_)));
+            match asking {
+                true => keep_package(&folder, asset, &dest),
+                false => drop(std::fs::remove_file(&dest)),
+            }
             let done = done?;
             journal::note(format!("{} is installed, version {}", done.id, done.version)); // (not shown)
             Ok(Outcome {
@@ -715,3 +727,58 @@ pub(crate) fn bundle_runtime_repo(bundle: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+/// How long a package kept for the person's answer is used instead of a new download.
+const KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Where a package downloaded from `asset`'s address is kept while the person is asked
+/// about it: in its own folder (only the person may read it), by its address.
+fn kept_package(folder: &Path, asset: &Asset) -> PathBuf {
+    use sha2::Digest;
+    let named = hex(&sha2::Sha256::digest(asset.url.as_bytes()));
+    folder.join(format!(".kept-{}", &named[..16])) // (not shown)
+}
+
+/// Bytes as lower-case hexadecimal, as checksums are written.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The SHA-256 of a file on the disk, as a download's is given.
+fn sha256_of(file: &Path) -> Result<String> {
+    use sha2::Digest;
+    use std::io::Read;
+    let mut hasher = sha2::Sha256::new();
+    let mut reading = std::fs::File::open(file)?;
+    let mut buffer = vec![0u8; 1 << 16];
+    loop {
+        let n = reading.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+/// Keep the downloaded package `file` for the person's answer.
+fn keep_package(folder: &Path, asset: &Asset, file: &Path) {
+    let kept = kept_package(folder, asset);
+    if std::fs::rename(file, &kept).is_err() {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// Put a package kept for `asset` where its download would go, if one was kept within
+/// the hour. Whether it was.
+fn take_kept_package(folder: &Path, asset: &Asset, staged: &Path) -> bool {
+    let kept = kept_package(folder, asset);
+    let fresh = std::fs::metadata(&kept)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|when| when.elapsed().is_ok_and(|age| age < KEPT_FOR));
+    if !fresh {
+        let _ = std::fs::remove_file(&kept);
+        return false;
+    }
+    std::fs::rename(&kept, staged).is_ok()
+}

@@ -54,12 +54,13 @@ pub(crate) struct Header {
 /// that need no password, and runs the package manager through the system's
 /// password prompt (`pkexec`; on a TV, Crumpet Market's own stand-in for it, which
 /// `host` knows). `announced` is the software source the page said the package sets
-/// up (see `Asset::adds_source`).
+/// up (see `Asset::adds_source`); `from`, the address the file was downloaded from.
 pub fn carry_out(
     host: &dyn Host,
     tool: PackageTool,
     file: &Path,
     announced: Option<&str>,
+    from: &str,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Installed> {
     // The package managers take a file only by a path that is plainly one:
@@ -69,7 +70,7 @@ pub fn carry_out(
     let header = read(host, tool, &path)?;
     journal::note(format!("The file is {} {} ({})", header.name, header.version, header.arch)); // (not shown)
     fits_here(host, tool, &header)?;
-    let source = source_allowed(sets_up(host, tool, &path)?, announced)?;
+    let source = source_allowed(sets_up(host, tool, &path)?, announced, from)?;
     match tool {
         PackageTool::Apt => rehearse(host, &path)?,
         PackageTool::Zypper => signed(host, &path)?,
@@ -239,12 +240,41 @@ pub(crate) fn source_named(scripts: &str, files: &str) -> Option<String> {
     Some(host.unwrap_or_default())
 }
 
-/// A package may set up the software source its page named, and no other.
-fn source_allowed(found: Option<String>, announced: Option<&str>) -> Result<Option<String>> {
+/// The part of a host its owner registered: `dl.google.com` is `google.com`, and
+/// `www.example.co.uk` is `example.co.uk` (a short second-level name under a
+/// two-letter country is taken as part of the suffix).
+/// [A rule of thumb, not the public suffix list: it errs towards two hosts not
+/// being one owner's, which ends in a refusal, never in a question it should not ask.]
+pub(crate) fn registered(host: &str) -> String {
+    let labels: Vec<&str> = host.trim_end_matches('.').split('.').filter(|label| !label.is_empty()).collect();
+    let under_country = labels.len() >= 3
+        && labels[labels.len() - 1].len() == 2
+        && ["co", "com", "org", "net", "ac", "gov", "edu"].contains(&labels[labels.len() - 2]); // (not shown)
+    let keep = if under_country { 3 } else { 2 };
+    labels[labels.len().saturating_sub(keep)..].join(".").to_ascii_lowercase()
+}
+
+/// A package may set up the software source its page named. One its page did not
+/// name, on the same owner's site as the file came from (Chrome's `dl.google.com`,
+/// downloaded from `dl.google.com`), is asked about: the person is shown which, and
+/// says yes or no (`Action::AllowSource`). Any other is refused: one on someone
+/// else's site, or one whose address the package does not say, cannot be shown to
+/// the person for what it is.
+fn source_allowed(found: Option<String>, announced: Option<&str>, from: &str) -> Result<Option<String>> {
     let Some(found) = found else { return Ok(None) };
     let same = |said: &str| found.is_empty() || found == said || found.ends_with(&format!(".{said}"));
     if let Some(said) = announced.filter(|said| same(said)) {
         return Ok(Some(said.to_string()));
+    }
+    let came_from = from.split("://").nth(1).and_then(|rest| rest.split(['/', ':']).next()).unwrap_or_default();
+    if !found.is_empty() && !came_from.is_empty() && registered(&found) == registered(came_from) {
+        return Err(Told::new(format!("{NAME} would add {found} as a software source."))
+            .plain(format!("This would add {found} as a software source."))
+            .detail(format!(
+                "Its package sets up {found}, its maker's own, as a place this system installs and updates software from. Its page did not say so, so Crumpet Market asks first."
+            ))
+            .action(crumpet_fetch::told::Action::AllowSource(found))
+            .into());
     }
     let detail = match found.is_empty() {
         true => "Its package sets up a place this system installs and updates software from. Crumpet Market installs such a package only when its page says so first.".to_string(),

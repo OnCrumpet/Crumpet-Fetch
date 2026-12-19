@@ -286,6 +286,7 @@ impl Source for MacAppStore {
                     android: None,
                 }),
                 adds_source: None,
+                classic: false,
             }],
         }])
     }

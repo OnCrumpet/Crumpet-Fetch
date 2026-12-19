@@ -805,6 +805,23 @@ fn the_snap_store_is_searched_and_installs_are_left_to_snapd() {
     // Whether this snap is held in, as the store lists it for the stable channel.
     let safety = source.safety("vlc");
     assert_eq!(safety[0].text, "Sandboxed. This snap is confined to the access it declares.");
+    assert!(!release.assets[0].classic);
+    let plan = |asset: &crumpet_fetch::model::Asset| {
+        let info = asset.info.clone().unwrap();
+        crumpet_fetch::plan::plan(asset, &info, &Platform::preset("linux-x64-debian").unwrap())
+    };
+    assert_eq!(plan(&release.assets[0]).command.as_deref(), Some("sudo snap install vlc"));
+    // A classic snap (Obsidian's): installed with `--classic`, and said beforehand that
+    // it is not held in.
+    let classic = fixture("snap_info.json").replace("\"strict\"", "\"classic\"");
+    let info = format!("/snap/info/obsidian?fields={fields}");
+    let server = Server::start(vec![(info.as_str(), Reply::json(&classic.replace("\"vlc\"", "\"obsidian\"")))]);
+    let source = SnapStore::with_api(Arc::new(client(&server, None)), &server.url("/snap"));
+    let asset = source.releases("obsidian").unwrap()[0].assets[0].clone();
+    assert!(asset.classic);
+    let made = plan(&asset);
+    assert_eq!(made.command.as_deref(), Some("sudo snap install obsidian --classic"));
+    assert!(made.steps.iter().any(|step| step.starts_with("It runs outside the snap sandbox")), "{:?}", made.steps);
 }
 
 #[test]

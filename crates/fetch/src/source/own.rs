@@ -301,6 +301,7 @@ impl Source for OwnSources {
                             digest,
                             info: None,
                             adds_source: None,
+                            classic: false,
                         })
                     })
                     .collect(),

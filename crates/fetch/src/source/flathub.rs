@@ -884,6 +884,7 @@ impl Source for Flathub {
                     android: None,
                 }),
                 adds_source: None,
+                classic: false,
             }],
         }];
         releases.extend(earlier);

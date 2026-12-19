@@ -812,6 +812,9 @@ pub struct Asset {
     /// installed. A package that sets one up unannounced is not installed (see
     /// `install::package`).
     pub adds_source: Option<String>,
+    /// A snap with classic confinement: installed with `--classic`, outside the snap
+    /// sandbox, and said so before the password.
+    pub classic: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -191,6 +191,7 @@ fn brought(torrent: &Torrent) -> Vec<Asset> {
             digest: None,
             info: Some(info),
             adds_source: None,
+            classic: false,
         });
         if assets.len() >= 12 {
             break;
@@ -277,6 +278,7 @@ impl Source for Torrents {
                 android: None,
             }),
             adds_source: None,
+            classic: false,
         }];
         assets.extend(brought(&torrent));
         Ok(vec![Release {

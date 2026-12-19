@@ -187,6 +187,7 @@ impl Source for Forgejo {
                         digest: None,
                         info: None,
                         adds_source: None,
+                        classic: false,
                     })
                     .collect(),
             })

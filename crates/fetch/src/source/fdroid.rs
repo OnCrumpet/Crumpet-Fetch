@@ -500,6 +500,7 @@ impl Source for FDroid {
                     android: None,
                 }),
                 adds_source: None,
+                classic: false,
             });
             let count = releases.len();
             match releases.iter_mut().find(|release| release.version == v.name) {

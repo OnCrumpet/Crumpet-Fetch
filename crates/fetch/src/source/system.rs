@@ -1061,6 +1061,7 @@ impl Source for SystemRepos {
                     android: None,
                 }),
                 adds_source: None,
+                classic: false,
             }],
         }])
     }

@@ -1135,6 +1135,10 @@ impl Catalog {
             if verdict.usable() && self.prefer.wants(info.format) {
                 verdict.score += crate::compat::Prefer::LIFT;
             }
+            // A classic snap: said before the password, in a line of its own.
+            if asset.classic && verdict.usable() && verdict.note.is_none() {
+                verdict.note = Some("It runs outside the snap sandbox.".to_string());
+            }
             if verdict.usable() {
                 let plan = plan::plan(asset, &info, &self.platform);
                 options.push(InstallOption { asset: asset.clone(), info, verdict, plan });
@@ -2051,6 +2055,7 @@ mod tests {
             digest: None,
             info: None,
             adds_source: None,
+            classic: false,
         };
         let release = Release {
             version: "1.0".to_string(),
@@ -2231,6 +2236,7 @@ mod tests {
                     digest: None,
                     info: None,
                     adds_source: None,
+                    classic: false,
                 })
                 .collect(),
         };
@@ -2339,6 +2345,7 @@ mod tests {
                 digest: None,
                 info: None,
                 adds_source: None,
+                classic: false,
             }],
         };
         let releases = [release("v2.0.0-beta.1", true), release("v1.9.0", false)];
@@ -2367,6 +2374,7 @@ mod tests {
                 digest: None,
                 info: None,
                 adds_source: None,
+                classic: false,
             }],
         };
         // A fix for the old line, published after the new one, comes first in the list.

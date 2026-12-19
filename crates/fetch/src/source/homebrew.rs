@@ -289,6 +289,7 @@ impl Source for Homebrew {
                     android: None,
                 }),
                 adds_source: None,
+                classic: false,
             }],
         }])
     }

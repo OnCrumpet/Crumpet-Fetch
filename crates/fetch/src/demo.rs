@@ -1164,11 +1164,20 @@ impl Http for DemoHttp {
                   "version": { "page": "https://larkspur.example/download", "find": "Larkspur ([0-9.]+) for Linux" },
                   "files": [ { "url": "https://dl.larkspur.example/larkspur_{version}_amd64.deb",
                                "adds_source": "apt.larkspur.example" } ] },
+                // One whose recipe does not say it: its package says so itself.
+                { "format": 1, "id": "bramble", "name": "Bramble", "author": "Bramble Software",
+                  "summary": "A small notebook for lists, as the package its maker publishes.",
+                  "homepage": "https://bramble.example/", "hosts": ["bramble.example"],
+                  "version": { "page": "https://bramble.example/download", "find": "Bramble ([0-9.]+) for Linux" },
+                  "files": [ { "url": "https://dl.bramble.example/bramble_{version}_amd64.deb" } ] },
             ] })
             .to_string());
         }
         if url == "https://larkspur.example/download" {
             return Ok("<h1>Larkspur 4.2.0 for Linux</h1>".to_string());
+        }
+        if url == "https://bramble.example/download" {
+            return Ok("<h1>Bramble 1.3.0 for Linux</h1>".to_string());
         }
         // The fictional list of run recipes: two that fit Winspect's installer, one
         // that people on Arch say works and one hardly anybody has spoken of.

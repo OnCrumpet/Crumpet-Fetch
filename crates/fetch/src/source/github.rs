@@ -348,6 +348,7 @@ impl Source for GitHub {
                         digest: a.digest,
                         info: None,
                         adds_source: None,
+                        classic: false,
                     })
                     .collect(),
             })

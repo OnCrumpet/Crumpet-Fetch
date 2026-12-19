@@ -322,6 +322,7 @@ impl Source for GooglePlay {
                     android: None,
                 }),
                 adds_source: None,
+                classic: false,
             }],
         }])
     }

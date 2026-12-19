@@ -319,15 +319,20 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
         }
         Format::SnapStore => {
             let name = asset.name.split_whitespace().next().unwrap_or(&asset.name).to_string();
+            let mut steps = vec!["snapd downloads it from the Snap Store and checks its signature".to_string()];
+            // Classic confinement: snapd refuses it without being told, and it is
+            // not held in.
+            if asset.classic {
+                steps.push("It runs outside the snap sandbox, with the access you have".to_string());
+            }
+            steps.push("Your system asks for your password".to_string());
+            steps.push("From then on snapd keeps it up to date by itself".to_string());
+            let classic = if asset.classic { " --classic" } else { "" };
             return InstallPlan {
                 action: Action::RunCommand,
                 verb: "Install".to_string(),
-                steps: vec![
-                    "snapd downloads it from the Snap Store and checks its signature".to_string(),
-                    "Your system asks for your password".to_string(),
-                    "From then on snapd keeps it up to date by itself".to_string(),
-                ],
-                command: Some(format!("sudo snap install {name}")), // (not shown)
+                steps,
+                command: Some(format!("sudo snap install {name}{classic}")), // (not shown)
             };
         }
         Format::WingetPackage => {
