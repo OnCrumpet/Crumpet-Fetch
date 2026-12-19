@@ -33,9 +33,9 @@ pub const REMOVAL: &str = "https://help.archive.org/help/how-do-i-request-to-rem
 
 /// The Archive's Copyright Policy, where a rights holder sends a notice to its
 /// Copyright Agent: the page both of its help pages on removal and on rights
-/// (`REMOVAL`, and https://help.archive.org/help/rights/) link as its "Copyright
+/// (`REMOVAL`, and <https://help.archive.org/help/rights/>) link as its "Copyright
 /// Policy". [Read on archive.org on 2026-12-19: it redirects to
-/// https://archive.org/about/terms, whose "Copyright Policy" section names the agent
+/// <https://archive.org/about/terms>, whose "Copyright Policy" section names the agent
 /// and what a notice must hold.]
 pub const COPYRIGHT_POLICY: &str = "https://archive.org/about/terms.php";
 
