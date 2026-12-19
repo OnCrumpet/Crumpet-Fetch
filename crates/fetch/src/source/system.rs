@@ -85,11 +85,16 @@ impl Backend {
     }
 
     pub fn system_dnf() -> Backend {
-        Backend::Dnf {
-            dnf: "dnf".into(),
-            rpm: "rpm".into(),
-            cache_dirs: vec!["/var/cache/libdnf5".into(), "/var/cache/dnf".into()],
-        }
+        // dnf5 run by the person (not as root) keeps lists of its own in their cache
+        // folder, which they can read; the system's are root's alone once made, and
+        // on a fresh install not made at all.
+        let own = std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+            .map(|cache| cache.join("libdnf5"));
+        let mut cache_dirs: Vec<PathBuf> = own.into_iter().collect();
+        cache_dirs.extend(["/var/cache/libdnf5".into(), "/var/cache/dnf".into()]);
+        Backend::Dnf { dnf: "dnf".into(), rpm: "rpm".into(), cache_dirs }
     }
     pub fn system_zypper() -> Backend {
         Backend::Zypper { raw_dir: "/var/cache/zypp/raw".into(), rpm: "rpm".into() }
@@ -269,7 +274,13 @@ impl Backend {
     }
 
     fn exists(&self) -> bool {
-        matches!(self, Backend::Fixed { .. }) || !self.files().is_empty()
+        match self {
+            Backend::Fixed { .. } => true,
+            // dnf itself makes the lists it is asked for (see `dnf_available`): a
+            // fresh Fedora has none until then, and had no dnf source at all.
+            Backend::Dnf { dnf, .. } => !self.files().is_empty() || on_path(dnf),
+            _ => !self.files().is_empty(),
+        }
     }
 
     fn load(&self, platform: &Platform) -> Vec<SystemPackage> {
@@ -482,6 +493,22 @@ fn without_zero_epoch(version: &str) -> String {
 
 /// Everything dnf could install, from its own cache (`-C`: no network, no root).
 /// dnf does not expand `\t` in its format, so the fields are separated by real tabs.
+/// Is `program` there to be run: a path that is a file, or a name found on the PATH?
+fn on_path(program: &Path) -> bool {
+    if program.components().count() > 1 {
+        return program.is_file();
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|folder| folder.join(program).is_file())
+}
+
+/// What dnf can install, asked of dnf run as the person: from the lists it has
+/// (`-C`), and where it has none yet, by having it fetch them into the person's own
+/// cache (`~/.cache/libdnf5`), which takes a moment once.
+/// [dnf5's per-user cache, rather than its D-Bus daemon: the daemon is a package of
+/// its own (dnf5daemon-server) that a stock Fedora Workstation need not have, and
+/// asking it needs polkit's leave; `dnf5 repoquery` as the person needs neither.
+/// Read from Fedora 45's dnf5 as documented; run here only with a stand-in.]
 fn dnf_available(dnf: &Path, platform: &Platform) -> Vec<SystemPackage> {
     let arch = match platform.arch {
         Arch::Aarch64 => "aarch64",
@@ -489,22 +516,24 @@ fn dnf_available(dnf: &Path, platform: &Platform) -> Vec<SystemPackage> {
         _ => return Vec::new(),
     };
     let format = "%{name}\t%{evr}\t%{arch}\t%{repoid}\t%{downloadsize}\t%{license}\t%{url}\t%{summary}\n";
-    let output = std::process::Command::new(dnf)
-        .args([
-            "-q",
-            "-C",
-            "repoquery",
-            "--available",
-            "--latest-limit",
-            "1",
-            "--arch",
-            &format!("{arch},noarch"),
-            "--qf",
-            format,
-        ])
-        .stdin(std::process::Stdio::null())
-        .output();
-    let text = output.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let archs = format!("{arch},noarch");
+    let ask = |cached: bool| {
+        let mut args = vec!["-q"];
+        if cached {
+            args.push("-C");
+        }
+        args.extend(["repoquery", "--available", "--latest-limit", "1", "--arch", &archs, "--qf", format]);
+        std::process::Command::new(dnf)
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    };
+    let mut text = ask(true);
+    if text.trim().is_empty() {
+        text = ask(false);
+    }
     let mut packages = parse_dnf_list(&text);
     packages.sort_by(|a, b| a.name.cmp(&b.name));
     // The same name in "fedora" and "updates": keep the newer.
@@ -1274,6 +1303,26 @@ mod tests {
         };
         assert!(on(Backend::system_dnf(), "linux-x64-fedora"));
         assert!(!on(Backend::system_dnf(), "linux-x64-debian") && !on(Backend::system_zypper(), "linux-x64-fedora"));
+    }
+
+    /// A fresh Fedora: dnf has no lists yet, so it is asked again without `-C`, and
+    /// fetches them into the person's own cache. Its source is there all the same.
+    #[test]
+    #[cfg(unix)]
+    fn dnf_is_asked_to_fetch_its_lists_where_it_has_none_yet() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("bilby-dnf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dnf = root.join("dnf");
+        let line = "vlc\t1:3.0.24-3.fc45\tx86_64\tfedora\t1000\tGPLv2\thttps://www.videolan.org\tA player";
+        std::fs::write(&dnf, format!("#!/bin/sh\ncase \"$*\" in *-C*) exit 0 ;; esac\nprintf '{line}\\n'\n")).unwrap();
+        std::fs::set_permissions(&dnf, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let backend = Backend::Dnf { dnf: dnf.clone(), rpm: "rpm".into(), cache_dirs: vec![root.join("nothing")] };
+        assert!(backend.exists(), "no lists yet, but dnf is there");
+        let found = dnf_available(&dnf, &Platform::preset("linux-x64-fedora").unwrap());
+        assert_eq!(found.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["vlc"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

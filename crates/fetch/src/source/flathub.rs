@@ -144,6 +144,38 @@ impl Flathub {
         apps
     }
 
+    /// Is Flathub set up here but turned off? Stock Fedora ships it so, until its
+    /// third-party sources are turned on: installing from it then fails ("Can't fetch
+    /// summary from disabled remote"). Read from each installation's own settings
+    /// (`<root>/repo/config`, `xa.disable=true` under `[remote "flathub"]`), which
+    /// anybody may read. Off only where no installation has it on.
+    /// [The setting as Flatpak writes it; read here from stand-in files, not on Fedora.]
+    pub fn turned_off(roots: &[PathBuf]) -> bool {
+        let mut off = false;
+        for root in roots {
+            let Ok(config) = std::fs::read_to_string(root.join("repo").join("config")) else { continue };
+            let mut inside = false;
+            let mut disabled = false;
+            let mut seen = false;
+            for line in config.lines().map(str::trim) {
+                if line.starts_with('[') {
+                    inside = line == "[remote \"flathub\"]"; // (not shown)
+                    seen |= inside;
+                    continue;
+                }
+                if inside && line.replace(' ', "") == "xa.disable=true" {
+                    disabled = true;
+                }
+            }
+            match (seen, disabled) {
+                (true, false) => return false,
+                (true, true) => off = true,
+                _ => {}
+            }
+        }
+        off
+    }
+
     pub fn new(http: Arc<dyn Http>, roots: Vec<PathBuf>) -> Flathub {
         Flathub::with_api(http, FLATHUB_API, roots)
     }
@@ -583,9 +615,13 @@ impl Source for Flathub {
         SourceKind::Flathub
     }
 
-    /// Wherever Flatpak is set up.
+    /// Wherever Flatpak is set up, and Flathub is not turned off in it (see
+    /// `turned_off`): what it lists could not be installed, and "Best here" pointed
+    /// at it all the same.
     fn available_on(&self, platform: &Platform) -> bool {
-        platform.os == Os::Linux && platform.linux.as_ref().is_some_and(|l| l.flatpak)
+        platform.os == Os::Linux
+            && platform.linux.as_ref().is_some_and(|l| l.flatpak)
+            && !Flathub::turned_off(&self.roots)
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
@@ -1054,6 +1090,24 @@ pub fn decode_entities(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flathub_turned_off_in_flatpak_is_known() {
+        let root = std::env::temp_dir().join(format!("bilby-flathub-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("repo")).unwrap();
+        let config = |text: &str| std::fs::write(root.join("repo/config"), text).unwrap();
+        let roots = vec![root.clone()];
+        // Fedora's, before its third-party sources are on.
+        config("[core]\nrepo_version=1\n\n[remote \"fedora\"]\nurl=oci+https://registry.fedoraproject.org\n\n[remote \"flathub\"]\nurl=https://dl.flathub.org/repo/\nxa.disable=true\n");
+        assert!(Flathub::turned_off(&roots));
+        config("[remote \"flathub\"]\nurl=https://dl.flathub.org/repo/\n");
+        assert!(!Flathub::turned_off(&roots));
+        // Not there at all: not "turned off" (it is set up by other means).
+        config("[core]\nrepo_version=1\n");
+        assert!(!Flathub::turned_off(&roots));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// Steam's headings and paragraphs, with their classes, each on lines of their own.
     #[test]

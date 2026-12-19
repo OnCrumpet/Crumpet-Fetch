@@ -40,6 +40,21 @@ pub fn add_flathub(dirs: &Dirs) -> Result<()> {
     }
 }
 
+/// Turn Flathub on where the system ships it turned off (Fedora), as its own
+/// settings do: `fedora-third-party enable`, which turns on the rest of its
+/// third-party sources too, where the system has it; else Flatpak is told to. Both
+/// with the system's password.
+/// [The two commands as Fedora documents them; run here only with stand-ins.]
+pub fn turn_on_flathub(dirs: &Dirs) -> Result<()> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let fedora = std::env::split_paths(&path).any(|folder| folder.join("fedora-third-party").is_file());
+    let args: Vec<&str> = match fedora {
+        true => vec!["fedora-third-party", "enable"],
+        false => vec!["flatpak", "remote-modify", "--enable", "flathub"],
+    };
+    super::launch::run_program(&dirs.elevate, &args, args[0], &mut |_, _| true)
+}
+
 /// How far a Flatpak install has got, in thousandths, from a line it prints as it
 /// goes: "Installing 2/5… ████  47%  30.9 MB/s" is the second of five things (the
 /// app and what it needs), 47% fetched.
