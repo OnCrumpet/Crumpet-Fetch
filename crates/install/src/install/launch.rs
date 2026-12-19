@@ -324,6 +324,11 @@ pub(super) fn run_watched(
                                                                         // The program's own last line is the most useful thing to show.
                 let why =
                     said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it gave no reason").trim().to_string();
+                // Not on the internet: said as that, not as the tool's own words
+                // ("Unable to load summary… Could not resolve hostname").
+                if crate::said::sounds_offline(&said) {
+                    return Err(crate::said::offline(name, &why));
+                }
                 return Err(crate::said::not_installed(name, &why));
             }
             None => {

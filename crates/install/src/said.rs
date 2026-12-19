@@ -59,6 +59,35 @@ pub fn no_room_for_updates() -> Error {
 
 /// The tool that was to install it ended with an error. What it said last is for
 /// "More info"; all of it is in the log.
+/// Words in what a tool prints that mean this device could not reach the internet
+/// (flatpak's "Could not resolve hostname", apt's "Temporary failure resolving",
+/// curl's and snapd's).
+const OFFLINE: [&str; 7] = [
+    "could not resolve host",               // (not shown)
+    "couldn't resolve host",                // (not shown)
+    "temporary failure resolving",          // (not shown)
+    "temporary failure in name resolution", // (not shown)
+    "network is unreachable",               // (not shown)
+    "no route to host",                     // (not shown)
+    "name or service not known",            // (not shown)
+];
+
+/// Did the tool fail for want of the internet, by what it printed?
+pub fn sounds_offline(said: &str) -> bool {
+    let said = said.to_lowercase();
+    OFFLINE.iter().any(|words| said.contains(words))
+}
+
+/// The device is not on the internet: said as that, whatever tool found it out,
+/// with the tool's own words behind More info.
+pub fn offline(tool: &str, last_line: &str) -> Error {
+    Told::new("No internet connection.")
+        .detail(format!("Connect this device to the internet, then try again. {tool} said: {last_line}"))
+        .action(Action::TryAgain)
+        .with_log()
+        .into()
+}
+
 pub fn not_installed(tool: &str, last_line: &str) -> Error {
     Told::new(format!("{NAME} could not be installed."))
         .plain("This could not be installed.")
@@ -141,5 +170,16 @@ mod tests {
         // Taking an app off the device says so, not "installed".
         assert_eq!(told(for_removal(not_installed("pacman", "why"))).summary, "Harbor could not be uninstalled.");
         assert_eq!(told(for_removal(password_not_given())).summary, "Not uninstalled: the password wasn't given.");
+    }
+
+    #[test]
+    fn a_tool_that_could_not_reach_the_internet_is_said_to_be_offline() {
+        let flatpak = "error: Unable to load summary from remote flathub: While fetching https://dl.flathub.org/repo/summary.idx: [6] Could not resolve hostname";
+        assert!(sounds_offline(flatpak));
+        assert!(sounds_offline("E: Temporary failure resolving 'archive.ubuntu.com'"));
+        assert!(!sounds_offline("error: No remote refs found for 'tv.kodi.Kodi'"));
+        let told = offline("Flatpak", flatpak).told("Kodi");
+        assert_eq!(told.summary, "No internet connection.");
+        assert!(told.detail.contains("Could not resolve hostname"));
     }
 }
