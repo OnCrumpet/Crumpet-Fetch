@@ -508,7 +508,7 @@ fn memory(meminfo: &str) -> Option<String> {
     Some(if gb >= 1.0 { format!("{} GB", gb.ceil() as u64) } else { format!("{} MB", kb / 1024) })
 }
 
-/// "212.4 GB free of 465.6 GB" from `df -Pk /`.
+/// "212.4 GB free of 465.6 GB" from `df -Pk <folder>`.
 fn storage(df: &str) -> Option<String> {
     let fields: Vec<&str> = df.lines().nth(1)?.split_whitespace().collect();
     let (total, free): (u64, u64) = (fields.get(1)?.parse().ok()?, fields.get(3)?.parse().ok()?);
@@ -552,7 +552,11 @@ pub fn describe(host: &dyn Host, platform: &Platform) -> Report {
             fact("Desktop", desktop(host));
             fact("Processor", host.read("/proc/cpuinfo").as_deref().and_then(processor));
             fact("Memory", host.read("/proc/meminfo").as_deref().and_then(memory));
-            fact("Storage", host.run("df", &["-Pk", "/"]).ok().and_then(|out| storage(&out.stdout)));
+            // Of where the person's things go: the home folder's disk. On a system that
+            // is one image the root is a small read-only one ("765 MB free of 766 MB"),
+            // and everything else is on /var, which holds the home folders.
+            let home = host.env("HOME").filter(|home| home.starts_with('/')).unwrap_or_else(|| "/".to_string());
+            fact("Storage", host.run("df", &["-Pk", &home]).ok().and_then(|out| storage(&out.stdout)));
             fact("Device name", first_line(host.read("/proc/sys/kernel/hostname")));
             if let Some(pretty) = pretty {
                 report.name = pretty;
@@ -2250,6 +2254,21 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         dnf.line("Updating through dnf…");
         assert_eq!(dnf.line("[2/8] Upgrading kernel-0:6.11.6-300.fc41.x86_64"), 0.25, "of the steps dnf itself counts");
         assert_eq!(Progress::new(0).line("anything"), 0.0);
+    }
+
+    #[test]
+    fn storage_is_of_the_disk_the_home_folder_is_on() {
+        // A system that is one image: a small read-only root, the rest on /var.
+        let host = demo_host(&platform("linux-x64-fedora"))
+            .var("HOME", "/var/home/me")
+            .command(
+                "df -Pk /var/home/me",
+                0,
+                "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda3 41943040 20000000 21943040 48% /var\n",
+            );
+        let report = describe(&host, &platform("linux-x64-fedora"));
+        let storage = report.facts.iter().find(|f| f.name == "Storage").map(|f| f.value.clone());
+        assert_eq!(storage.as_deref(), Some("20.9 GB free of 40.0 GB"));
     }
 
     #[test]
