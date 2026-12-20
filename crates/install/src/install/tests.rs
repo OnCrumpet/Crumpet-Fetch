@@ -18,9 +18,11 @@ mod planning_and_installing {
         // Nothing is read but the list of run recipes, which a Windows install
         // asks for, and which is not to be had here.
         fn get(&self, url: &str) -> Result<String> {
-            // (At its new home first, then where it was: see `moved`.)
+            // (The newer list, then the one older releases read; each at its new home
+            // first, then where it was: see `moved`.)
             assert!(
                 url == crumpet_fetch::runrecipe::SHARED
+                    || url == crumpet_fetch::runrecipe::SHARED_BEFORE
                     || crumpet_fetch::moved::new_home(crumpet_fetch::runrecipe::SHARED).as_deref() == Some(url),
                 "{url}"
             );

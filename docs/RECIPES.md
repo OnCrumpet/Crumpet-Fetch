@@ -68,6 +68,7 @@ A recipe is a JSON file named after its id, `tide.json`:
 |---|---|
 | `format` | `1`, or `2` for a recipe that offers a torrent (see below). A Crumpet Market that meets a recipe in a newer form than it reads leaves it out |
 | `id` | Lower-case letters, digits and hyphens. The app is `recipe:<id>` |
+| `fetch` | Optional. The versions of Crumpet Fetch this copy is for, `">=0.11.0"` (see below) |
 | `name`, `summary`, `author` | As the store shows them. The summary is one plain sentence |
 | `homepage` | The maker's page for the app, at one of the hosts |
 | `license`, `icon` | Optional. The icon is at one of the hosts |
@@ -109,6 +110,13 @@ nothing of torrents and took such a file for a program to run; it reads up to fo
 so it leaves a form 2 recipe out, and the rest of the list still works for it.
 `crumpet-fetch recipe check` refuses a torrent in a form 1 recipe. Give each torrent a
 `name` ending in `.torrent` where its address does not end that way.
+
+A recipe that needs something only newer copies of Crumpet Fetch read can have a
+copy for them beside the one older copies use. Each says which versions it is for
+with `fetch`, and the two must not overlap: `"fetch": "<0.12.0"` in `tide.json`,
+`"fetch": ">=0.12.0"` in `tide@0.12.json` (another copy's file adds `@` and a word to
+the id). Each copy of Crumpet Fetch uses the one for it. How the lists are kept
+readable by every supported release is in [VERSIONING.md](VERSIONING.md).
 
 `{version}` in an address, a name or a pattern stands for the version that was found.
 

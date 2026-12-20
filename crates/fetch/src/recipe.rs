@@ -29,8 +29,16 @@ pub const FORMAT: u32 = 2;
 /// in form 2 it leaves the whole recipe out, which is what it should do.
 pub const FORMAT_WITH_TORRENTS: u32 = 2;
 
-/// Where the shared recipes are published as one list.
-pub const SHARED: &str = "https://raw.githubusercontent.com/OnCrumpet/Crumpet-Fetch-Recipes/published/index.json";
+/// Where the shared recipes are published as one list, in the form this copy reads
+/// (see `crate::published`): entries may say which versions of Crumpet Fetch they are
+/// for, and stand side by side.
+pub const SHARED: &str = "https://raw.githubusercontent.com/OnCrumpet/Crumpet-Fetch-Recipes/published/index-v2.json";
+
+/// The list as releases before 0.11 read it: one entry for each id, each one for
+/// them. Read here only where the newer cannot be had, so that a copy reaching the
+/// repository before it publishes the newer list still has the shared recipes.
+pub const SHARED_BEFORE: &str =
+    "https://raw.githubusercontent.com/OnCrumpet/Crumpet-Fetch-Recipes/published/index.json";
 
 fn first_format() -> u32 {
     1
@@ -40,6 +48,12 @@ fn first_format() -> u32 {
 pub struct Recipe {
     #[serde(default = "first_format")]
     pub format: u32,
+    /// The versions of Crumpet Fetch this copy of the recipe is for (`>=0.11.0`), so
+    /// that another copy for other versions can stand beside it. Every version where
+    /// it says none. (Releases before 0.11 do not look at it: what they read is put
+    /// together for them, see `docs/VERSIONING.md`.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch: Option<String>,
     /// What the app is called in ids (`recipe:<id>`), and what its file is named.
     pub id: String,
     pub name: String,
@@ -212,6 +226,9 @@ impl Recipe {
         }
         if !valid_id(&self.id) {
             return Some("its id must be lower-case letters, digits and hyphens, sixty at most".into());
+        }
+        if self.fetch.as_deref().is_some_and(|range| crate::published::Range::parse(range).is_none()) {
+            return Some("its \"fetch\" must be a range of versions such as \">=0.11.0\"".into());
         }
         if self.name.trim().is_empty() || self.name.len() > 80 {
             return Some("it needs a name of at most eighty characters".into());
@@ -489,20 +506,32 @@ pub struct Shelf {
     pub recipes: Vec<serde_json::Value>,
 }
 
-/// The usable recipes in a published list. One that is broken, or written in a newer
-/// form than this Crumpet Market reads, is left out and the rest still count. `None` when the
-/// text is not such a list at all.
+/// The usable recipes in a published list, for this version of Crumpet Fetch. One that
+/// is broken, or written in a newer form than this copy reads, is left out and the
+/// rest still count. `None` when the text is not such a list at all.
 pub fn shelf(text: &str) -> Option<Vec<Recipe>> {
-    let shelf: Shelf = serde_json::from_str(text).ok()?;
-    let mut seen = std::collections::HashSet::new();
-    Some(
-        shelf
-            .recipes
-            .into_iter()
-            .filter_map(|one| serde_json::from_value::<Recipe>(one).ok())
-            .filter(|recipe| recipe.problem().is_none() && seen.insert(recipe.id.clone()))
-            .collect(),
-    )
+    listed(text, crate::published::VERSION).map(|listed| listed.chosen)
+}
+
+/// A published list as a copy of `version` reads it: for each id the newest entry
+/// for that version it can use, and which ids it cannot (see
+/// [`crate::published::choose`]).
+pub fn listed(text: &str, version: &str) -> Option<crate::published::Chosen<Recipe>> {
+    let entries = crate::published::entries(text, "recipes")?;
+    Some(crate::published::choose(entries, version, |entry| {
+        serde_json::from_value::<Recipe>(entry).ok().filter(|recipe| recipe.problem().is_none())
+    }))
+}
+
+/// What is wrong with a published list as a copy of `version` would read it: for
+/// the checks where it is published (see [`crate::published::problems`]).
+pub fn list_problems(text: &str, version: &str) -> Vec<String> {
+    crate::published::problems(text, "recipes", version, |entry| {
+        match serde_json::from_value::<Recipe>(entry.clone()) {
+            Err(e) => Some(format!("it is not a recipe: {e}")),
+            Ok(recipe) => recipe.problem(),
+        }
+    })
 }
 
 /// The recipes that came with this version of Crumpet Market: the shared list as it stood when
@@ -527,20 +556,34 @@ pub fn bundled() -> Vec<Recipe> {
 /// recipe wins over a bundled one of the same id, since it is the newer word. One
 /// taken off the list on purpose comes back from the bundle until the next Crumpet Market.
 pub fn with_bundled(published: Vec<Recipe>) -> Vec<Recipe> {
+    with_bundled_but(published, &[])
+}
+
+/// The same, leaving out the bundled copies of `left_out`: ids the list has entries
+/// for, none of them for this version, so that this copy does not offer them.
+pub fn with_bundled_but(published: Vec<Recipe>, left_out: &[String]) -> Vec<Recipe> {
     let mut all = published;
-    let missing: Vec<Recipe> = bundled().into_iter().filter(|one| !all.iter().any(|had| had.id == one.id)).collect();
+    let missing: Vec<Recipe> = bundled()
+        .into_iter()
+        .filter(|one| !all.iter().any(|had| had.id == one.id) && !left_out.contains(&one.id))
+        .collect();
     all.extend(missing);
     all
 }
 
-/// One recipe from its file. The file's name must be the recipe's id.
+/// One recipe from its file. The file's name must be the recipe's id, or, for another
+/// copy of it for other versions of Crumpet Fetch, the id, `@` and a word of letters,
+/// digits, dots and hyphens: `google-chrome@0.11.json`.
 pub fn read_file(path: &std::path::Path) -> std::result::Result<Recipe, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("it could not be read ({e})"))?;
     let recipe: Recipe = serde_json::from_str(&text).map_err(|e| format!("it is not a recipe: {e}"))?;
     if let Some(problem) = recipe.problem() {
         return Err(problem);
     }
-    if path.file_stem().and_then(|stem| stem.to_str()) != Some(recipe.id.as_str()) {
+    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("");
+    let (named, word) = stem.split_once('@').unwrap_or((stem, "x"));
+    let word_fits = !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
+    if named != recipe.id || !word_fits {
         return Err(format!("it should be named {}.json, after its id", recipe.id));
     }
     Ok(recipe)
@@ -566,9 +609,10 @@ pub fn read_folder(folder: &std::path::Path) -> (Vec<Recipe>, Vec<(std::path::Pa
 /// Recipes as the one list that is published.
 pub fn as_shelf(recipes: &[Recipe]) -> String {
     let shelf = Shelf {
-        // The list itself is laid out as it always was: what is newer is said by
-        // each recipe, so that an older Crumpet Market still reads the rest of the list.
-        format: first_format(),
+        // In the form this copy reads, where an entry may be one of several copies
+        // of a recipe. What releases before 0.11 read is put together where the
+        // lists are published, for them alone (see `docs/VERSIONING.md`).
+        format: crate::published::LIST_FORMAT,
         recipes: recipes.iter().filter_map(|recipe| serde_json::to_value(recipe).ok()).collect(),
     };
     serde_json::to_string_pretty(&shelf).unwrap_or_default() + "\n"

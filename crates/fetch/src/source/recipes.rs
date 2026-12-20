@@ -1,8 +1,10 @@
 //! Apps fetched from their makers' websites, each by following a recipe.
 //!
 //! The recipes come from three places. The shared list is fetched from the public
-//! repository where people send theirs (see [`crate::recipe`]). The list bundled with
-//! this version of Crumpet Market stands in when that cannot be fetched. And the person's own
+//! repository where people send theirs (see [`crate::recipe`]); the copy of each
+//! recipe in it that last worked is kept, for when one comes in a form this copy
+//! cannot use, or the list cannot be fetched. The list bundled with this version of
+//! Crumpet Market stands in for what was never fetched. And the person's own
 //! folder holds recipes they are writing or keep to themselves, which win over a
 //! shared one of the same id so that a mended recipe can be tried before it is sent.
 
@@ -21,11 +23,28 @@ pub struct Recipes {
     own: Vec<Recipe>,
     /// What came with Crumpet Market is added to the shared list (see `all`).
     bundled: bool,
+    /// The file that keeps the shared recipes as they last worked, where there is one.
+    kept: Option<std::path::PathBuf>,
+    /// What that file holds, read once.
+    last_good: std::sync::Mutex<Option<Vec<Recipe>>>,
 }
 
 impl Recipes {
     pub fn new(http: Arc<dyn Http>) -> Recipes {
-        Recipes { http, shared: Some(recipe::SHARED.to_string()), own: Vec::new(), bundled: true }
+        Recipes {
+            http,
+            shared: Some(recipe::SHARED.to_string()),
+            own: Vec::new(),
+            bundled: true,
+            kept: None,
+            last_good: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Keep the shared recipes that last worked in this file (in the cache folder).
+    pub fn kept_in(mut self, file: std::path::PathBuf) -> Recipes {
+        self.kept = Some(file);
+        self
     }
 
     /// The shared list alone, without what came with Crumpet Market: for the demo,
@@ -47,17 +66,43 @@ impl Recipes {
         self
     }
 
+    /// The shared list as this copy reads it. The newer list first, then, where that
+    /// cannot be had (a repository that has not published it yet), the one releases
+    /// before 0.11 read.
+    fn listed(&self) -> Option<crate::published::Chosen<Recipe>> {
+        let address = self.shared.as_deref()?;
+        let before = (address == recipe::SHARED).then_some(recipe::SHARED_BEFORE);
+        [Some(address), before].into_iter().flatten().find_map(|at| {
+            let text = crate::moved::get(self.http.as_ref(), at).ok()?;
+            recipe::listed(&text, crate::published::VERSION)
+        })
+    }
+
     /// Every recipe in use: the person's own, then the shared ones they do not replace.
     pub fn all(&self) -> Vec<Recipe> {
         // A list that cannot be fetched, or that is not a list, must not empty the
-        // store: what came with Crumpet Market is used instead, and is added to one that is.
-        let shared = self
-            .shared
-            .as_deref()
-            .and_then(|address| crate::moved::get(self.http.as_ref(), address).ok())
-            .and_then(|text| recipe::shelf(&text))
-            .map(|shared| if self.bundled { recipe::with_bundled(shared) } else { shared })
-            .unwrap_or_else(|| if self.bundled { recipe::bundled() } else { Vec::new() });
+        // store, nor must an entry this copy cannot read take away the recipe: the
+        // copy that last worked stands in, and where there never was one, what came
+        // with Crumpet Market, which is added to the list as well.
+        let listed = self.listed();
+        let mut last_good = self.last_good.lock().unwrap();
+        let kept = last_good.get_or_insert_with(|| {
+            self.kept
+                .as_deref()
+                .and_then(|file| std::fs::read_to_string(file).ok())
+                .and_then(|text| recipe::shelf(&text))
+                .unwrap_or_default()
+        });
+        let used = crate::published::with_last_good(listed.as_ref(), kept, |one| &one.id);
+        if listed.is_some() && used != *kept {
+            if let Some(file) = &self.kept {
+                let _ = crate::published::keep(file, &recipe::as_shelf(&used));
+            }
+            *kept = used.clone();
+        }
+        drop(last_good);
+        let left_out = listed.map(|listed| listed.left_out).unwrap_or_default();
+        let shared = if self.bundled { recipe::with_bundled_but(used, &left_out) } else { used };
         let mut all = self.own.clone();
         all.extend(shared.into_iter().filter(|one| !self.own.iter().any(|mine| mine.id == one.id)));
         all
@@ -302,5 +347,62 @@ mod tests {
             Some("Published since")
         );
         assert!(bundled[1..].iter().all(|one| all.iter().any(|had| had.id == one.id)));
+    }
+
+    fn leak(text: String) -> &'static str {
+        Box::leak(text.into_boxed_str())
+    }
+
+    /// A recipe that stops being readable keeps its last good copy; one taken off the
+    /// list goes; and with no list at all, every last good copy is used.
+    #[test]
+    fn the_copy_of_a_recipe_that_last_worked_stands_in() {
+        let ebb = TIDE.replacen(r#""id": "tide", "name": "Tide""#, r#""id": "ebb", "name": "Ebb""#, 1);
+        let dir = std::env::temp_dir().join(format!("crumpet-kept-recipes-{}", std::process::id()));
+        let file = dir.join("recipes-kept.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        let reading = |list: Option<String>| {
+            let mut web = tide_web();
+            if let Some(list) = list {
+                web.pages.insert(SHARED, leak(list));
+            }
+            let recipes =
+                Recipes::new(Arc::new(web)).shared_at(Some(SHARED.into())).without_bundled().kept_in(file.clone());
+            let mut names: Vec<String> = recipes.all().into_iter().map(|one| one.name).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(reading(Some(format!(r#"{{ "format": 2, "recipes": [ {TIDE}, {ebb} ] }}"#))), ["Ebb", "Tide"]);
+        assert!(file.exists());
+        // Ebb comes in a form this copy does not read, and a lookup it does not know.
+        let unreadable = ebb.replacen(r#""id": "ebb""#, r#""id": "ebb", "format": 9"#, 1);
+        assert_eq!(
+            reading(Some(format!(r#"{{ "format": 2, "recipes": [ {TIDE}, {unreadable} ] }}"#))),
+            ["Ebb", "Tide"]
+        );
+        let odd = ebb.replacen(r#""at": "files.1.url""#, r#""at": "files.1.url", "xpath": "//a""#, 1);
+        assert_ne!(odd, ebb);
+        assert_eq!(reading(Some(format!(r#"{{ "format": 2, "recipes": [ {TIDE}, {odd} ] }}"#))), ["Ebb", "Tide"]);
+        // The list cannot be had, or is in a newer form: what last worked.
+        assert_eq!(reading(None), ["Ebb", "Tide"]);
+        assert_eq!(reading(Some(format!(r#"{{ "format": 3, "recipes": [ {TIDE} ] }}"#))), ["Ebb", "Tide"]);
+        // Ebb is taken off the list: it is not brought back.
+        assert_eq!(reading(Some(format!(r#"{{ "format": 2, "recipes": [ {TIDE} ] }}"#))), ["Tide"]);
+        assert_eq!(reading(None), ["Tide"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Until the repository publishes the newer list, the one older releases read is.
+    #[test]
+    fn where_the_newer_list_is_not_there_the_older_one_is_read() {
+        let mut web = tide_web();
+        web.pages.insert(recipe::SHARED_BEFORE, leak(format!(r#"{{ "format": 1, "recipes": [ {TIDE} ] }}"#)));
+        let recipes = Recipes::new(Arc::new(web)).without_bundled();
+        assert_eq!(recipes.all().into_iter().map(|one| one.id).collect::<Vec<_>>(), ["tide"]);
+        // And once it is there, it is what counts.
+        let mut web = tide_web();
+        web.pages.insert(recipe::SHARED_BEFORE, leak(format!(r#"{{ "format": 1, "recipes": [ {TIDE} ] }}"#)));
+        web.pages.insert(recipe::SHARED, r#"{ "format": 2, "recipes": [] }"#);
+        assert!(Recipes::new(Arc::new(web)).without_bundled().all().is_empty());
     }
 }
