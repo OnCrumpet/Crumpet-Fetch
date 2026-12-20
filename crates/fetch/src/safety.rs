@@ -270,7 +270,8 @@ pub fn best_here_on(candidates: &[Candidate], lowest_price: bool, image: bool) -
 /// who updates it. Each is a whole sentence that reads by itself.
 ///
 /// `system` is the name of the system this is ("Arch Linux"), whose own packagers
-/// are the ones spoken of for its repositories.
+/// are the ones spoken of for its repositories; on Android ("Android", "Android TV"),
+/// every app is held apart by Android.
 pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     use Mark::{Good, Note, Risk};
     use SourceKind as S;
@@ -350,6 +351,12 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         }
         S::Homebrew | S::Steam | S::Gog => (Note, LOOSE),
         S::Winget => (Note, "Not sandboxed. Many installers ask for administrator rights."),
+        // On Android each app is kept apart from the rest by Android itself, wherever
+        // its file came from: a GitHub project's APK on a phone was said to "access
+        // your files" beside the page's own "Sandboxed by Android".
+        S::GitHub | S::GitLab | S::Codeberg if on_android(system) => {
+            (Good, "Sandboxed by Android. It can only access what you allow.")
+        }
         S::GitHub | S::GitLab | S::Codeberg | S::Own | S::Recipe | S::Torrent => (Risk, LOOSE),
         S::Aur => (Risk, "Not sandboxed. The build script can change the whole system while it installs."),
     };
@@ -618,11 +625,21 @@ pub fn of_snap(confinement: &str) -> Vec<Fact> {
     }]
 }
 
+/// Is `system` (a platform's `os_name`) Android, on a phone or a TV?
+fn on_android(system: &str) -> bool {
+    system.starts_with("Android") // (not shown)
+}
+
 /// What to say before the first install from a source where nobody checks what is
-/// published and nothing holds the app in: a title and the explanation. `None` for
-/// the sources that need no such word.
-pub fn before_first_install(kind: SourceKind) -> Option<(String, String)> {
+/// published: a title and the explanation. `None` for the sources that need no such
+/// word. On Android (`system` as for [`of_source`]) Android holds every app apart,
+/// which is said rather than "runs without a sandbox".
+pub fn before_first_install(kind: SourceKind, system: &str) -> Option<(String, String)> {
     let text = match kind {
+        SourceKind::GitHub | SourceKind::GitLab | SourceKind::Codeberg if on_android(system) => format!(
+            "{} has no review process. The app comes straight from the developer. Android keeps it apart from your other apps, and it can use only what you allow, but install only what you trust.",
+            kind.label()
+        ),
         SourceKind::Aur => "The AUR is not a store. It holds build scripts that Arch users share with each other, and nobody reviews them before they appear. The script runs on this computer and installs with administrator rights. Install only what you trust.".to_string(),
         SourceKind::GitHub | SourceKind::GitLab | SourceKind::Codeberg => format!(
             "{} has no review process. The file comes straight from the developer and runs without a sandbox, so it can do whatever you can. Install only what you trust.",
@@ -832,9 +849,17 @@ mod tests {
             let facts = of_source(kind, "Arch Linux");
             let unchecked = facts[0].mark == Mark::Risk || kind == SourceKind::Recipe;
             let loose = facts[3].mark == Mark::Risk;
-            assert_eq!(before_first_install(kind).is_some(), unchecked && loose, "{kind:?}");
+            assert_eq!(before_first_install(kind, "Arch Linux").is_some(), unchecked && loose, "{kind:?}");
         }
-        assert!(before_first_install(SourceKind::GitLab).unwrap().1.starts_with("GitLab has no review process."));
+        assert!(before_first_install(SourceKind::GitLab, "Arch Linux")
+            .unwrap()
+            .1
+            .starts_with("GitLab has no review process."));
+        // On Android, Android holds the app apart: never "without a sandbox" there.
+        let android = before_first_install(SourceKind::GitHub, "Android TV").unwrap().1;
+        assert!(android.contains("Android keeps it apart") && !android.contains("without a sandbox"), "{android}");
+        let reach = &of_source(SourceKind::GitHub, "Android")[3];
+        assert!(reach.text.starts_with("Sandboxed by Android"), "{}", reach.text);
     }
 
     #[test]

@@ -42,6 +42,15 @@ const ESSENTIAL: f32 = 0.12;
 /// is named outright.
 const FOREIGN: f32 = 0.15;
 
+/// Added on a TV for an app made for one (a TV build), whose name matches what was
+/// typed: "jellyfin" on Google TV listed the phone app from Google Play first and
+/// Jellyfin for Android TV third (an exact name, a place on the list of what
+/// everyone expects and Google Play's numbers all lifted the phone's). As much as
+/// everything else together, so that on a TV its own builds lead whenever their name
+/// is what was typed; given only where every word typed is in its name, so that a TV
+/// app that merely mentions it does not jump ahead of the app named.
+const MADE_FOR_TV: f32 = 1.0;
+
 /// What a hit with no popularity figure is assumed to have: a little under the middle,
 /// so that an app known to be widely used is not outranked by one nothing is known of.
 const UNKNOWN_POPULARITY: f32 = 0.4;
@@ -60,8 +69,11 @@ pub struct Context {
     /// It is one of the apps nearly everyone expects (`essentials`), at this source.
     pub essential: bool,
     /// It is a program for another system, run on this one through a translation: a
-    /// Windows build from winget, on Linux.
+    /// Windows build from winget, on Linux. Or one made for another kind of device:
+    /// a phone's app, on a TV.
     pub foreign: bool,
+    /// The device is a TV, and this is made for one (see `AppSummary::fit_for_tv`).
+    pub made_for_tv: bool,
 }
 
 /// 0.0 (unlikely) to 1.0 (certainly what was meant).
@@ -75,6 +87,7 @@ pub fn score(query: &str, app: &AppSummary, context: Context) -> f32 {
         + if close >= 1.0 && makers_own(app) { MAKERS_OWN } else { 0.0 }
         + if context.essential { ESSENTIAL } else { 0.0 }
         - if context.foreign { FOREIGN } else { 0.0 }
+        + if context.made_for_tv && close >= 0.6 { MADE_FOR_TV } else { 0.0 }
         + POPULARITY * popularity(app)
         + POSITION * position
         + NUDGES * nudges(app, context.featured)
@@ -401,9 +414,8 @@ mod tests {
 
     fn order(query: &str, apps: Vec<AppSummary>) -> Vec<String> {
         let of = apps.len();
-        let hits = apps.into_iter().enumerate().map(|(position, a)| {
-            (a, Context { position, of, featured: false, related: false, essential: false, foreign: false })
-        });
+        let hits =
+            apps.into_iter().enumerate().map(|(position, a)| (a, Context { position, of, ..Context::default() }));
         sort(query, hits.collect()).into_iter().map(|a| a.id.to_string()).collect()
     }
 
@@ -438,6 +450,29 @@ mod tests {
         });
         let got: Vec<String> = sort("paint.net", hits.collect()).into_iter().map(|a| a.id.to_string()).collect();
         assert_eq!(got[0], "winget:dotPDN.PaintDotNet", "{got:?}");
+    }
+
+    /// Found on Google TV: the phone's Jellyfin from Google Play came first, the TV's
+    /// own build third.
+    #[test]
+    fn on_a_tv_the_tv_build_comes_before_the_phone_app_of_that_name() {
+        let apps = vec![
+            app("play:org.jellyfin.mobile", "Jellyfin", "Media client", Some(50_000_000)),
+            app("web:app.plex.tv", "Plex", "Stream your media, jellyfin alternative", None),
+            app("fdroid:org.jellyfin.androidtv", "Jellyfin for Android TV", "Jellyfin client for TVs", Some(50_000)),
+            app("fdroid:org.example.tvremote", "TV Remote", "Works with jellyfin and others", Some(50_000)),
+        ];
+        let hits = apps.into_iter().enumerate().map(|(position, a)| {
+            let made_for_tv = a.name.contains("TV");
+            // A phone's app on a TV stands back as a Windows build does on Linux.
+            let foreign = a.id.source == SourceKind::GooglePlay;
+            // (And the phone's is on the list of what everyone expects, as it is.)
+            let essential = foreign;
+            (a, Context { position, of: 4, made_for_tv, foreign, essential, ..Context::default() })
+        });
+        let got: Vec<String> = sort("jellyfin", hits.collect()).into_iter().map(|a| a.id.to_string()).collect();
+        assert_eq!(got[0], "fdroid:org.jellyfin.androidtv", "{got:?}");
+        assert_eq!(got[1], "play:org.jellyfin.mobile", "a TV app that only mentions it stays behind: {got:?}");
     }
 
     #[test]

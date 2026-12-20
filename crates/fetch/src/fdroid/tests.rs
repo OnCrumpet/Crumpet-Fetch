@@ -291,8 +291,11 @@ fn only_files_the_signed_list_names_with_a_checksum_are_offered() {
 
 fn device(preset: &str, sdk: Option<u32>, features: Option<&[&str]>) -> Platform {
     let mut platform = Platform::preset(preset).unwrap();
-    platform.android =
-        Some(AndroidDevice { sdk, features: features.map(|all| all.iter().map(|f| f.to_string()).collect()) });
+    platform.android = Some(AndroidDevice {
+        sdk,
+        features: features.map(|all| all.iter().map(|f| f.to_string()).collect()),
+        play: None,
+    });
     platform
 }
 

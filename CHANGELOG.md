@@ -7,6 +7,15 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- Android: `platform::android_says_device(features, play)` lets a client say what
+  Android reported (its features, and whether Google Play is installed and switched
+  on); `AndroidDevice` gains `play`, and Google Play is not a source where it is
+  `Some(false)`. On a TV, search puts an app made for TVs whose name matches ahead
+  of the rest (`rank::Context::made_for_tv`), and a phone's app stands back as a
+  Windows build does on Linux. `safety::before_first_install` takes the system's
+  name: on Android a GitHub, GitLab or Codeberg app is said to be kept apart by
+  Android (and `of_source` says "Sandboxed by Android" for them there).
+
 - apt: a software source that could not be read is found by the entry apt's
   errors name (not the first address it printed), in `sources.list`, `*.list` or
   deb822 `*.sources`; `told::Action::SwitchOffSource` now carries that file, address

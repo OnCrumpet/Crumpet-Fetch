@@ -1862,7 +1862,14 @@ impl Catalog {
                         f.members.iter().any(|m| m.proton && m.id.eq_ignore_ascii_case(&app.id.to_string()))
                     });
                 let featured = featured.contains(&app.id);
-                let context = crate::rank::Context { position, of, featured, related, essential, foreign };
+                // On a TV, what is made for one comes before the phone's of that name,
+                // and a phone's app (made for a touch screen) stands back as a Windows
+                // build does on Linux.
+                let on_tv = self.platform.form_factor == crate::platform::FormFactor::Tv;
+                let fit = if on_tv { Some(app.fit_for_tv()) } else { None };
+                let made_for_tv = fit == Some(crate::model::Fit::TvReady);
+                let foreign = foreign || fit == Some(crate::model::Fit::Phone);
+                let context = crate::rank::Context { position, of, featured, related, essential, foreign, made_for_tv };
                 hits.push((app, context));
             }
         }

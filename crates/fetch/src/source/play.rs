@@ -206,8 +206,9 @@ impl Source for GooglePlay {
         SourceKind::GooglePlay
     }
 
+    /// On Android, unless it is known to have no Google Play (or one switched off).
     fn available_on(&self, platform: &Platform) -> bool {
-        platform.os == Os::Android
+        platform.os == Os::Android && platform.android.as_ref().and_then(|device| device.play) != Some(false)
     }
 
     /// Never asks Google: its search is closed to programs. The names everyone knows
@@ -343,6 +344,17 @@ mod tests {
         assert_eq!(apps[0].icon_url.as_deref(), Some("https://play-lh.googleusercontent.com/M78H=s512"));
         assert_eq!(apps[1].icon_url, None, "only Google Play's own pictures");
         assert_eq!(apps[0].rating, None, "stars without how many gave them wait for the app's page");
+    }
+
+    #[test]
+    fn a_device_without_google_play_is_offered_none_of_its_apps() {
+        let play = GooglePlay::new(std::sync::Arc::new(crate::demo::DemoHttp));
+        let mut phone = Platform::preset("android-arm64").unwrap();
+        assert!(play.available_on(&phone), "where it was not asked, as before");
+        phone.android = Some(crate::platform::AndroidDevice { play: Some(false), ..Default::default() });
+        assert!(!play.available_on(&phone), "a plain Android, with no Google Play");
+        phone.android = Some(crate::platform::AndroidDevice { play: Some(true), ..Default::default() });
+        assert!(play.available_on(&phone));
     }
 
     #[test]

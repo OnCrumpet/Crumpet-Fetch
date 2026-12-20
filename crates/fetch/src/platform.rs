@@ -159,8 +159,12 @@ pub struct AndroidDevice {
     /// `PackageManager.getSystemAvailableFeatures()` lists them
     /// ("android.hardware.camera", "android.software.leanback"). Only Java can
     /// ask that: a client on Android sets this once at start, before it builds its
-    /// catalog. [Nothing sets it yet.]
+    /// catalog (see [`android_says_device`]).
     pub features: Option<Vec<String>>,
+    /// Google Play is on the device and switched on: without it (a plain Android, a
+    /// phone without Google's apps) nothing can be handed to it, and its apps are not
+    /// offered. `None` where it was not asked.
+    pub play: Option<bool>,
 }
 
 impl AndroidDevice {
@@ -416,9 +420,13 @@ impl Platform {
             (None, _) => os.label().to_string(),
         };
         let macos = (os == Os::MacOs).then(macos_here).flatten();
-        let android = (os == Os::Android).then(|| AndroidDevice {
-            sdk: android::prop("ro.build.version.sdk").and_then(|sdk| sdk.trim().parse().ok()),
-            features: None,
+        let android = (os == Os::Android).then(|| {
+            let said = ANDROID_DEVICE.lock().unwrap().clone();
+            AndroidDevice {
+                sdk: android::prop("ro.build.version.sdk").and_then(|sdk| sdk.trim().parse().ok()),
+                features: said.as_ref().map(|(features, _)| features.clone()),
+                play: said.map(|(_, play)| play),
+            }
         });
         let windows_store = os == Os::Windows && crate::source::msstore::store_here();
         Platform {
@@ -497,6 +505,19 @@ static ANDROID_TV: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::ne
 /// which is all that was looked at, so a TV got the phone's layout.
 pub fn android_says_tv(tv: bool) {
     ANDROID_TV.store(if tv { 1 } else { 2 }, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// What Android itself said of the device, where the client asked it (its Java side):
+/// its features, and whether Google Play is there. See [`android_says_device`].
+static ANDROID_DEVICE: std::sync::Mutex<Option<(Vec<String>, bool)>> = std::sync::Mutex::new(None);
+
+/// The client asked Android for the device's features
+/// (`PackageManager.getSystemAvailableFeatures()`) and whether Google Play
+/// (`com.android.vending`) is installed and switched on, and says so before the
+/// platform is detected. A plain Android with no Google Play was offered Google Play's
+/// apps, which opened Google Play's website, where nothing installs.
+pub fn android_says_device(features: Vec<String>, play: bool) {
+    *ANDROID_DEVICE.lock().unwrap() = Some((features, play));
 }
 
 /// A Linux phone: its desktop is a phone's (Plasma Mobile says `PLASMA_PLATFORM=phone:…`,
