@@ -785,16 +785,8 @@ impl Repair {
     /// [None has been run on a system in that state. `rm` of a stale lock was run
     /// for real on Arch, by hand, as the same command.]
     pub fn command(self) -> (&'static str, Vec<&'static str>) {
-        // Fixed text; nothing is spliced into it.
-        // (First what dpkg can finish; then whatever it must install again, which is
-        // named after the text; then all of it set up, and what is missing fetched.)
-        const DPKG: &str = "dpkg --configure -a; \
-                            if [ $# -gt 0 ]; then DEBIAN_FRONTEND=noninteractive apt-get -y \
-                            -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold install --reinstall -- \"$@\"; fi; \
-                            dpkg --configure -a && DEBIAN_FRONTEND=noninteractive apt-get -y \
-                            -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold -f install";
         match self {
-            Repair::Dpkg => ("pkexec", vec!["sh", "-c", DPKG]),
+            Repair::Dpkg => ("pkexec", vec!["sh", "-c", DPKG_REPAIR]),
             // (Each Arch repair does all of it: the lock, the update finished, what
             // lost its files installed again, the kernels and their start-up images.)
             Repair::PacmanLock | Repair::ArchKernels | Repair::PacmanUnfinished => {
@@ -808,6 +800,42 @@ impl Repair {
 }
 
 const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck"; // (not shown)
+
+/// Exit code of `DPKG_REPAIR` when three rounds left dpkg or apt still unsound.
+const DPKG_NOT_SOUND: i32 = 3;
+
+/// Debian's repair after a cut-off update, run as root, with one password. Every step
+/// runs even where the one before failed, in rounds until dpkg's audit and apt's own
+/// check are both clean (at most three):
+/// what dpkg can finish (`dpkg --configure -a`); what is missing fetched and set up
+/// (`apt-get -f install`, given no names: apt refuses names while anything is broken,
+/// "Try 'apt --fix-broken install' with no packages"); what dpkg says must be installed
+/// again (reinstall required, or half-installed: `--configure` cannot finish those),
+/// read before the round and again after `-f install`, plus any the caller names
+/// after the text (`$@`, never spliced in), installed again together, else one by
+/// one; then set up again. A power cut while a kernel's modules are unpacked leaves
+/// both kinds at once: the modules half there, and packages waiting for the kernel.
+/// [Run against stand-in dpkg, dpkg-query and apt-get that answer as the real ones did
+/// on Ubuntu 26.04, Mint 22.3 and Debian 13 after such cuts; not yet on a real cut.]
+const DPKG_REPAIR: &str = "set -f; export DEBIAN_FRONTEND=noninteractive; \
+    aptget() { apt-get -y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold \"$@\"; }; \
+    left() { dpkg-query -W -f='${binary:Package} ${db:Status-Eflag} ${db:Status-Status}\\n' \"$@\" 2>/dev/null \
+        | awk '$2 == \"reinstreq\" || $3 == \"half-installed\" { print $1 }' | sort -u; }; \
+    sound() { [ -z \"$(dpkg --audit 2>&1)\" ] && apt-get check >/dev/null 2>&1; }; \
+    named=\"$*\"; round=1; \
+    while :; do \
+        before=$(left; [ -n \"$named\" ] && left $named); \
+        dpkg --configure -a; \
+        aptget -f install; \
+        again=$( { left; [ -n \"$before\" ] && left $before; } | sort -u); \
+        if [ -n \"$again\" ]; then \
+            aptget install --reinstall -- $again || for one in $again; do aptget install --reinstall -- \"$one\"; done; \
+        fi; \
+        dpkg --configure -a; \
+        sound && exit 0; \
+        [ $round -ge 3 ] && exit 3; \
+        round=$((round + 1)); \
+    done"; // (not shown)
 
 /// Arch's repair after a cut-off update, run as root: pacman's lock taken away where
 /// no pacman holds it; the update finished; every package whose files are missing
@@ -1019,20 +1047,49 @@ fn apt_lock_held(host: &dyn Host) -> bool {
 /// What dpkg's own list of packages says was left part way: those it must have
 /// installed again ("reinstall required"), and those left unpacked or half set up.
 /// Read from `/var/lib/dpkg/status`, which anybody may read (`dpkg --audit` needs
-/// dpkg's lock, which only root may check).
+/// dpkg's lock, which only root may check), with dpkg's journal over it
+/// (`/var/lib/dpkg/updates/0001`…): dpkg writes each change there first and folds them
+/// into the status file only later, so after a power cut the package it was unpacking
+/// is often marked only there. (The status file alone said nothing was left after
+/// such cuts on Debian, Ubuntu and Mint, and the first Repair named nothing.)
 pub fn dpkg_left(host: &dyn Host) -> (Vec<String>, Vec<String>) {
-    let Some(status) = host.read("/var/lib/dpkg/status") else { return (Vec::new(), Vec::new()) };
+    const STATUS: &str = "/var/lib/dpkg/status"; // (not shown)
+    const JOURNAL: &str = "/var/lib/dpkg/updates"; // (not shown)
+    let mut journal: Vec<String> = host
+        .list(JOURNAL)
+        .into_iter()
+        .filter(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()))
+        .collect();
+    journal.sort();
+    let texts =
+        host.read(STATUS).into_iter().chain(journal.iter().filter_map(|name| host.read(&format!("{JOURNAL}/{name}"))));
+    // (Each package and architecture once: a later word on it stands over an earlier.)
+    let mut states: Vec<((String, String), String)> = Vec::new();
+    for text in texts {
+        for entry in text.split("\n\n") {
+            let field = |name: &str| entry.lines().find_map(|line| line.strip_prefix(name)).map(str::trim);
+            let (Some(package), Some(state)) = (field("Package:"), field("Status:")) else { continue };
+            let key = (package.to_string(), field("Architecture:").unwrap_or_default().to_string());
+            match states.iter_mut().find(|(known, _)| *known == key) {
+                Some((_, known)) => *known = state.to_string(),
+                None => states.push((key, state.to_string())),
+            }
+        }
+    }
     let (mut reinstall, mut unfinished) = (Vec::new(), Vec::new());
-    for entry in status.split("\n\n") {
-        let field = |name: &str| entry.lines().find_map(|line| line.strip_prefix(name)).map(str::trim);
-        let (Some(package), Some(state)) = (field("Package:"), field("Status:")) else { continue };
+    for ((package, _), state) in &states {
         let words: Vec<&str> = state.split_whitespace().collect();
-        if words.get(1) == Some(&"reinstreq") {
-            reinstall.push(package.to_string());
+        let list = if words.get(1) == Some(&"reinstreq") {
+            &mut reinstall
         } else if words.get(2).is_some_and(|now| {
             ["half-installed", "unpacked", "half-configured", "triggers-awaited", "triggers-pending"].contains(now)
         }) {
-            unfinished.push(package.to_string());
+            &mut unfinished
+        } else {
+            continue;
+        };
+        if !list.contains(package) {
+            list.push(package.clone());
         }
     }
     (reinstall, unfinished)
@@ -1117,6 +1174,11 @@ pub fn repair(host: &dyn Host, repair: Repair, line: &mut dyn FnMut(&str)) -> Re
         // over among them, which "wasn't given" misreported.)
         126 if program == "pkexec" => Err(crate::said::password_not_given_for_system()),
         127 if program == "pkexec" => Err(crate::said::password_refused_for_system()),
+        // (Every step ran, three times over, and dpkg or apt still finds something
+        // wrong: said as that, not as a code.)
+        DPKG_NOT_SOUND if repair == Repair::Dpkg => {
+            Err(Error::Unsupported("The repair did not put it right. The log shows what it said.".to_string()))
+        }
         code => Err(Error::Unsupported(format!(
             "The repair stopped with an error (code {code}). The details show what it said."
         ))),
@@ -3790,6 +3852,157 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
             .file("/var/log/pacman.log", log)
     }
 
+    /// Stand-ins for dpkg, dpkg-query and apt-get, over a folder of package states
+    /// (`$STATE/<package>` holds "<flag> <status>"), that answer as the real ones did on
+    /// Ubuntu 26.04, Mint 22.3 and Debian 13 after a power cut: `--configure` cannot
+    /// finish a half-installed package, nor a kernel's modules package while the kernel
+    /// is not installed; `-f install` fetches the kernel but does not mend a
+    /// half-installed package; a reinstall is refused while anything is unmet, and
+    /// for what cannot be downloaded (`$STATE.gone`).
+    #[cfg(unix)]
+    const FAKE_DPKG: [(&str, &str); 4] = [
+        (
+            "fake-configure",
+            r#"#!/bin/sh
+fail=0
+kernel=0
+for f in "$STATE"/linux-image-*; do [ -f "$f" ] && [ "$(cat "$f")" = "ok installed" ] && kernel=1; done
+for f in "$STATE"/*; do
+  p=$(basename "$f"); s=$(cat "$f")
+  case "$s" in
+    "reinstreq half-installed")
+      printf "dpkg: error processing package %s (--configure):\n package %s is not ready for configuration\n cannot configure (current status 'half-installed')\n" "$p" "$p"; fail=1 ;;
+    "ok unpacked")
+      case "$p" in linux-main-modules-*) if [ $kernel = 0 ]; then
+        printf "dpkg: dependency problems prevent configuration of %s:\n %s depends on linux-image-7.0.0-44-generic; however:\n  Package linux-image-7.0.0-44-generic is not installed.\n" "$p" "$p"; fail=1; continue; fi ;; esac
+      echo "Setting up $p ..."; echo "ok installed" > "$f" ;;
+  esac
+done
+[ $fail = 0 ] || echo "Errors were encountered while processing:"
+exit $fail
+"#,
+        ),
+        (
+            "dpkg",
+            r#"#!/bin/sh
+case "$1" in
+  --configure) echo configure >> "$STATE.calls"; exec fake-configure ;;
+  --audit) for f in "$STATE"/*; do case "$(cat "$f")" in "ok installed"|"ok not-installed") ;; *) echo "The following packages are only half installed: $(basename "$f")";; esac; done ;;
+esac
+"#,
+        ),
+        (
+            "dpkg-query",
+            r#"#!/bin/sh
+shift; shift
+if [ $# -eq 0 ]; then set -- $(ls "$STATE"); fi
+for p in "$@"; do [ -f "$STATE/$p" ] && echo "$p $(cat "$STATE/$p")"; done
+exit 0
+"#,
+        ),
+        (
+            "apt-get",
+            r#"#!/bin/sh
+echo "apt-get $*" >> "$STATE.calls"
+unmet() { for f in "$STATE"/linux-main-modules-*; do [ -f "$f" ] || continue; for k in "$STATE"/linux-image-*; do [ "$(cat "$k")" = "ok installed" ] && return 1; done; return 0; done; return 1; }
+case " $* " in
+  *" check "*) unmet && exit 100; exit 0 ;;
+  *" --reinstall "*)
+    if unmet; then echo "E: Unmet dependencies. Try 'apt --fix-broken install' with no packages (or specify a solution)."; exit 100; fi
+    names=$(echo "$*" | sed 's/.* -- //')
+    for p in $names; do grep -qx "$p" "$STATE.gone" 2>/dev/null && { echo "E: Reinstallation of $p is not possible, it cannot be downloaded."; exit 100; }; done
+    for p in $names; do echo "Setting up $p ..."; echo "ok installed" > "$STATE/$p"; done; exit 0 ;;
+  *" -f install "*)
+    for k in "$STATE"/linux-image-*; do [ -f "$k" ] && [ "$(cat "$k")" = "ok not-installed" ] && { echo "Setting up $(basename "$k") ..."; echo "ok installed" > "$k"; }; done
+    fake-configure || exit 100 ;;
+esac
+"#,
+        ),
+    ];
+
+    /// Run Debian's repair script against the stand-ins above, from these package
+    /// states. What it printed, its exit code, the states after, and the calls made.
+    #[cfg(unix)]
+    fn run_dpkg_repair(
+        tag: &str,
+        states: &[(&str, &str)],
+        gone: &[&str],
+    ) -> (String, i32, Vec<(String, String)>, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("crumpet-dpkg-repair-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (bin, state) = (root.join("bin"), root.join("state"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        for (name, text) in FAKE_DPKG {
+            let file = bin.join(name);
+            std::fs::write(&file, text).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for (package, now) in states {
+            std::fs::write(state.join(package), format!("{now}\n")).unwrap();
+        }
+        let lines: String = gone.iter().map(|p| format!("{p}\n")).collect();
+        std::fs::write(root.join("state.gone"), lines).unwrap();
+        let (_, args) = Repair::Dpkg.command();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let out = std::process::Command::new(args[0])
+            .args(&args[1..])
+            .arg("sh")
+            .env("PATH", path)
+            .env("STATE", &state)
+            .output()
+            .unwrap();
+        let mut after: Vec<(String, String)> = std::fs::read_dir(&state)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let now = std::fs::read_to_string(entry.path()).unwrap().trim().to_string();
+                (entry.file_name().to_string_lossy().into_owned(), now)
+            })
+            .collect();
+        after.sort();
+        let calls = std::fs::read_to_string(root.join("state.calls")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&root);
+        (String::from_utf8_lossy(&out.stdout).into_owned(), out.status.code().unwrap_or(-1), after, calls)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_mends_a_power_cut_while_a_kernel_or_a_library_was_unpacked() {
+        // Ubuntu and Mint: cut while the kernel's modules were unpacked. The kernel
+        // itself never came; what depends on it waits; the modules are half there.
+        let kernel = [
+            ("gdb", "ok unpacked"),
+            ("linux-image-7.0.0-44-generic", "ok not-installed"),
+            ("linux-main-modules-zfs-7.0.0-44-generic", "ok unpacked"),
+            ("linux-modules-7.0.0-44-generic", "reinstreq half-installed"),
+        ];
+        let (said, code, after, calls) = run_dpkg_repair("kernel", &kernel, &[]);
+        assert_eq!(code, 0, "{said}\n{calls}");
+        assert!(after.iter().all(|(_, now)| now == "ok installed"), "{after:?}\n{said}");
+        // -f install was given no names, and ran although --configure had failed
+        // first; the reinstall came after it, so apt did not refuse it.
+        assert!(calls.contains("-f install\n"), "{calls}");
+        assert!(calls.contains("install --reinstall -- linux-modules-7.0.0-44-generic\n"), "{calls}");
+        assert!(!said.contains("Unmet dependencies"), "{said}");
+
+        // Debian: cut while a library was unpacked (and a full disk, freed since, the
+        // same): `-f install` alone failed "not ready for configuration".
+        let library = [("libzstd1:amd64", "reinstreq half-installed"), ("zstd", "ok unpacked")];
+        let (said, code, after, calls) = run_dpkg_repair("library", &library, &[]);
+        assert_eq!(code, 0, "{said}\n{calls}");
+        assert!(after.iter().all(|(_, now)| now == "ok installed"), "{after:?}");
+
+        // What cannot be put right is tried three rounds, every step each time, and
+        // ends with the code that says so (not apt's own 100).
+        let (said, code, after, calls) = run_dpkg_repair("gone", &library, &["libzstd1:amd64"]);
+        assert_eq!(code, DPKG_NOT_SOUND, "{said}");
+        assert_eq!(calls.matches("configure\n").count(), 6, "{calls}");
+        assert_eq!(calls.matches("-f install\n").count(), 3, "{calls}");
+        assert!(after.contains(&("libzstd1:amd64".to_string(), "reinstreq half-installed".to_string())));
+    }
+
     #[test]
     fn what_a_cut_off_update_left_is_found_and_put_right() {
         // Debian: dpkg's own note of what it was in the middle of.
@@ -3813,11 +4026,26 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         // Repair installs again what dpkg cannot finish, named as arguments of their own.
         repair(&left, Repair::Dpkg, &mut |_| {}).unwrap();
         let ran = left.streamed.lock().unwrap()[0].clone();
-        assert!(ran.starts_with("pkexec sh -c dpkg --configure -a; "), "{ran}");
-        assert!(ran.contains("install --reinstall -- \"$@\"") && ran.ends_with(" sh openssl"), "{ran}");
+        assert!(ran.starts_with("pkexec sh -c set -f; "), "{ran}");
+        assert!(ran.ends_with(" sh openssl"), "{ran}");
         repair(&cut, Repair::Dpkg, &mut |_| {}).unwrap();
         let ran = cut.streamed.lock().unwrap()[0].clone();
-        assert!(ran.ends_with("-f install"), "nothing to install again: nothing named: {ran}");
+        assert!(ran.ends_with("done"), "nothing to install again: nothing named: {ran}");
+        // What dpkg was unpacking when the power went is often marked only in its
+        // journal, over the status file: read there too.
+        let journal = debian()
+            .file("/var/lib/dpkg/status", status)
+            .file("/var/lib/dpkg/updates/0004", "Package: lightdm\nStatus: install ok installed\n")
+            .file("/var/lib/dpkg/updates/0005", "Package: linux-modules-7.0.0-48-generic\nStatus: install reinstreq half-installed\nArchitecture: amd64\n")
+            .file("/var/lib/dpkg/updates/tmp.i", "Package: nano\nStatus: install reinstreq half-installed\n");
+        assert_eq!(
+            dpkg_left(&journal),
+            (vec!["openssl".to_string(), "linux-modules-7.0.0-48-generic".to_string()], Vec::new())
+        );
+        let mut unsound = debian();
+        unsound.install_code = DPKG_NOT_SOUND;
+        let said = repair(&unsound, Repair::Dpkg, &mut |_| {}).unwrap_err().to_string();
+        assert!(said.contains("did not put it right"), "{said}");
         // The idle unattended-upgrades service is not an updater at work; holding
         // dpkg's lock, it is.
         let idle = debian().command("pgrep -x unattended-upgr", 0, "812\n");
