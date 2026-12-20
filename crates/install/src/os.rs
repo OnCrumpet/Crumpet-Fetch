@@ -1113,7 +1113,10 @@ pub fn repair(host: &dyn Host, repair: Repair, line: &mut dyn FnMut(&str)) -> Re
     }
     match host.stream(program, &args, line)? {
         0 => Ok(()),
-        126 | 127 if program == "pkexec" => Err(crate::said::password_not_given_for_system()),
+        // (126: its prompt was closed; 127: not allowed, the password refused three times
+        // over among them, which "wasn't given" misreported.)
+        126 if program == "pkexec" => Err(crate::said::password_not_given_for_system()),
+        127 if program == "pkexec" => Err(crate::said::password_refused_for_system()),
         code => Err(Error::Unsupported(format!(
             "The repair stopped with an error (code {code}). The details show what it said."
         ))),
@@ -1136,7 +1139,10 @@ pub fn switch_off_source(host: &dyn Host, file: &str) -> Result<()> {
     };
     match host.stream(program, &args, &mut |_| {})? {
         0 => Ok(()),
-        126 | 127 if program == "pkexec" => Err(crate::said::password_not_given_for_system()),
+        // (126: its prompt was closed; 127: not allowed, the password refused three times
+        // over among them, which "wasn't given" misreported.)
+        126 if program == "pkexec" => Err(crate::said::password_not_given_for_system()),
+        127 if program == "pkexec" => Err(crate::said::password_refused_for_system()),
         code => Err(Error::Unsupported(format!("The source could not be switched off (code {code})."))),
     }
 }
@@ -2188,12 +2194,15 @@ pub fn update_commands(report: &Report) -> Vec<(Manager, &'static str, Vec<&'sta
     // One command, so one password prompt. The text is fixed; nothing is spliced into it.
     // (Another apt at work for a moment, as its own timer's is each day, is waited
     // for, for two minutes, where apt would otherwise stop at once.)
+    // (After an upgrade that failed, apt's downloads are cleared: on a full disk
+    // the 84 MB it left there were the room the person needed, and nothing said so.)
     // (`umask 022` in each: files root writes as it updates are readable by the
     // person, whose own checks read them. Under a umask of 077 dnf's state files
     // came out 0600, and every later check by the person failed with "code 1".)
     const APT: &str =
         "umask 022; apt-get -o DPkg::Lock::Timeout=120 update && DEBIAN_FRONTEND=noninteractive apt-get -y \
-                       -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold --with-new-pkgs upgrade";
+                       -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold --with-new-pkgs upgrade; \
+                       code=$?; [ $code -eq 0 ] || apt-get clean; exit $code";
     const DNF: &str = "umask 022; exec dnf -y upgrade --refresh"; // (not shown)
     let command = |manager: &Manager| match manager {
         Manager::Pacman => (*manager, "pkexec", vec!["sh", "-c", PACMAN_UPDATE]),
@@ -2351,7 +2360,10 @@ fn run_updater(
         // updated itself (103): not failures.
         102 | 103 if manager == Manager::Zypper => Ok(()),
         // pkexec's own codes: the prompt was closed, or permission was refused.
-        126 | 127 if program == "pkexec" => Err(crate::said::password_not_given_for_system()),
+        // (126: its prompt was closed; 127: not allowed, the password refused three times
+        // over among them, which "wasn't given" misreported.)
+        126 if program == "pkexec" => Err(crate::said::password_not_given_for_system()),
+        127 if program == "pkexec" => Err(crate::said::password_refused_for_system()),
         code => {
             let said = last.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
             // A source that could not be read stops apt for everything: named, with
@@ -3389,6 +3401,18 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
     }
 
     #[test]
+    fn a_password_refused_is_said_apart_from_one_not_given() {
+        let summary = |code: i32| {
+            let mut host = demo_host(&platform("linux-x64-arch"));
+            host.install_code = code;
+            let report = describe(&host, &platform("linux-x64-arch"));
+            update(&host, &report, &mut |_| {}).unwrap_err().told("").summary
+        };
+        assert_eq!(summary(126), "Nothing was changed: the password wasn't given.");
+        assert_eq!(summary(127), "Nothing was changed: the password wasn't accepted.");
+    }
+
+    #[test]
     fn updates_apt_keeps_back_are_named() {
         let debian = platform("linux-x64-debian");
         let said = "Reading package lists...\nThe following packages have been kept back:\n  firefox-esr libfoo1\n\
@@ -3825,6 +3849,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         assert!(repair(&refused, Repair::Dpkg, &mut |_| {}).unwrap_err().to_string().contains("repair stopped"));
         // The update itself waits two minutes for another apt before giving up.
         assert_eq!(update_commands(&report)[0].2[2].matches("DPkg::Lock::Timeout=120").count(), 2);
+        assert!(update_commands(&report)[0].2[2].ends_with("[ $code -eq 0 ] || apt-get clean; exit $code"));
 
         // Fedora: a database that cannot be read.
         let fedora = demo_host(&platform("linux-x64-fedora")).failing(

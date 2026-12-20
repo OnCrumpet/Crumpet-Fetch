@@ -19,6 +19,12 @@ pub fn password_not_given_for_system() -> Error {
     Told::new("Nothing was changed: the password wasn't given.").action(Action::TryAgain).into()
 }
 
+/// The system's password prompt did not allow it (a wrong password, given more than
+/// once, or the account may not do this).
+pub fn password_refused_for_system() -> Error {
+    Told::new("Nothing was changed: the password wasn't accepted.").action(Action::TryAgain).into()
+}
+
 /// There is nothing on this system to ask for the password with. (Seen on a Debian
 /// image without `pkexec`: every install said the prompt "was closed or refused",
 /// and no prompt had been shown.)
