@@ -30,6 +30,9 @@ pub const NO_FLATPAK: &str = "Install Flatpak to get this.";
 pub const NO_SNAPD: &str = "Install snapd to get this.";
 /// The same for an app of Flathub's, where Flatpak has Flathub turned off.
 pub const NO_FLATHUB: &str = "Turn on Flathub to get this.";
+/// The same for a package of Arch's multilib repository, where pacman.conf has it
+/// commented out (a fresh Arch: Steam is there).
+pub const NO_MULTILIB: &str = "Turn on multilib to get this.";
 
 /// What would make something that is not for this device so, by the reason its
 /// verdict gives: one of the sources an app needs being set up or turned on. The one
@@ -41,6 +44,7 @@ pub fn fix_for(reason: &str) -> Option<crate::told::Action> {
         NO_FLATPAK => Some(Action::Install(Helper::Flatpak)),
         NO_SNAPD => Some(Action::Install(Helper::Snapd)),
         NO_FLATHUB => Some(Action::TurnOn(Switched::Flathub)),
+        NO_MULTILIB => Some(Action::TurnOn(Switched::Multilib)),
         _ => None,
     }
 }
@@ -51,6 +55,12 @@ impl Verdict {
     }
     /// An app of Flathub's installed from Fedora's own Flatpak remote, where Flathub
     /// is off (see `source::flathub::FEDORA_REMOTE`).
+    /// Not for this device until a source it needs is turned on: `reason` is one
+    /// [`fix_for`] knows.
+    pub fn waits_for(reason: &str) -> Verdict {
+        Verdict::no(reason)
+    }
+
     pub fn from_fedora() -> Verdict {
         Verdict {
             level: Level::Native,

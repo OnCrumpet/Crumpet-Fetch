@@ -106,6 +106,8 @@ pub enum Action {
 pub enum Switched {
     /// Flathub in Flatpak (see `platform::LinuxInfo::flathub_off`).
     Flathub,
+    /// Arch's multilib repository in pacman.conf (see `platform::LinuxInfo::multilib_off`).
+    Multilib,
 }
 
 /// Something another thing needs before it can be installed or started. Which

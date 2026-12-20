@@ -597,6 +597,16 @@ pub fn describe(host: &dyn Host, platform: &Platform) -> Report {
             let version = os_release_value(&release, "VERSION")
                 .or_else(|| os_release_value(&release, "VERSION_ID"))
                 .or_else(|| rolling.then(|| "Rolling release: always the newest".to_string()));
+            // Built on a Fedora Atomic desktop, a system names that base in its version
+            // ("45.20261203 (Kinoite)" on Bazzite): the version is its own, the name not.
+            let fedora = os_release_value(&release, "ID").as_deref() == Some("fedora");
+            let version = version.map(|version| {
+                const BASES: [&str; 5] = [" (Kinoite)", " (Silverblue)", " (Sericea)", " (Onyx)", " (Cosmic Atomic)"]; // (not shown)
+                match BASES.iter().find(|base| version.ends_with(**base)).filter(|_| !fedora) {
+                    Some(base) => version.trim_end_matches(*base).to_string(),
+                    None => version,
+                }
+            });
             kernel = first_line(host.read("/proc/sys/kernel/osrelease"));
             fact("Operating system", pretty.clone().or_else(|| Some(platform.os_name.clone())));
             fact("Version", version);
@@ -802,6 +812,9 @@ pub struct Check {
     /// second kernel to choose in the boot menu, and whether snapshots are there too
     /// (see [`way_back`]). None with one kernel.
     pub way_back: Option<(String, bool)>,
+    /// On a whole-image system: the image waiting for the restart is older than the
+    /// running one (going back, not an update; see `staged_is_older`).
+    pub goes_back: bool,
 }
 
 /// What an update that was cut off (the power went, the device was switched off) can
@@ -1427,6 +1440,39 @@ pub fn switch_off_source(host: &dyn Host, words: &str) -> Result<()> {
         code => Err(Error::Unsupported(format!("The source could not be switched off (code {code})."))),
     }
 }
+
+/// Turn on Arch's multilib repository, with one password: its two lines in
+/// pacman.conf uncommented (`[multilib]` and its `Include`, nothing else; the file as
+/// it was kept beside it as `pacman.conf.crumpet-old`), then pacman's lists fetched
+/// again so that it knows the packages. Installing one afterwards updates the system
+/// first, as any install does where the lists are ahead (`os::lists_ahead`).
+pub fn turn_on_multilib(host: &dyn Host) -> Result<()> {
+    let (program, args): (&str, Vec<&str>) = match is_root(host) {
+        true => ("sh", vec!["-c", MULTILIB_ON]),
+        false => ("pkexec", vec!["sh", "-c", MULTILIB_ON]),
+    };
+    if program == "pkexec" && !host.has("pkexec") {
+        return Err(crate::said::no_password_prompt());
+    }
+    match host.stream(program, &args, &mut |_| {})? {
+        0 => Ok(()),
+        126 if program == "pkexec" => Err(crate::said::password_not_given_for_system()),
+        127 if program == "pkexec" => Err(crate::said::password_refused_for_system()),
+        code => Err(Error::Unsupported(format!("Multilib could not be turned on (code {code})."))),
+    }
+}
+
+/// Run as root by `turn_on_multilib`. Its paths start at `$CRUMPET_TEST_ROOT` (unset as
+/// root) for tests. Fixed text.
+const MULTILIB_ON: &str = "R=${CRUMPET_TEST_ROOT:-}; c=\"$R/etc/pacman.conf\"; \
+    awk 'BEGIN { m = 0 } \
+        /^[[:space:]]*#[[:space:]]*\\[multilib\\][[:space:]]*$/ { print \"[multilib]\"; m = 1; next } \
+        /^[[:space:]]*#?[[:space:]]*\\[/ { m = 0 } \
+        m && /^[[:space:]]*#[[:space:]]*Include[[:space:]]*=/ { sub(/^[[:space:]]*#[[:space:]]*/, \"\"); print; m = 0; next } \
+        { print }' \"$c\" > \"$c.crumpet-new\" || exit 1; \
+    grep -qx '\\[multilib\\]' \"$c.crumpet-new\" || { rm -f \"$c.crumpet-new\"; exit 1; }; \
+    cp -p \"$c\" \"$c.crumpet-old\" && mv -f \"$c.crumpet-new\" \"$c\" || exit 1; \
+    pacman -Sy --noconfirm"; // (not shown)
 
 /// Run as root by `switch_off_source`, with its steps after the text in threes:
 /// `write <file> <its new text>` (written beside it, then moved over it, so apt never
@@ -2055,6 +2101,24 @@ fn image_staged(host: &dyn Host) -> bool {
     images(host).is_some_and(|(waiting, _)| waiting.is_some())
 }
 
+/// Is the image waiting for the next start older than the running one, by their
+/// versions ("45.20261201.0" before "45.20261220.0")? Then the restart goes back
+/// (a rollback, or an older image put there by hand), and is said as that.
+fn staged_is_older(host: &dyn Host) -> bool {
+    let Ok(out) = host.run("rpm-ostree", &["status", "--json"]) else { return false };
+    let Ok(status) = serde_json::from_str::<serde_json::Value>(&out.stdout) else { return false };
+    let all = status["deployments"].as_array().cloned().unwrap_or_default(); // (not shown)
+    let version = |image: &serde_json::Value| image["version"].as_str().map(str::to_string); // (not shown)
+    let is = |image: &serde_json::Value, what: &str| image[what].as_bool() == Some(true);
+    let waiting =
+        all.iter().find(|image| is(image, "staged")).or_else(|| all.first().filter(|first| !is(first, "booted"))); // (not shown)
+    let booted = all.iter().find(|image| is(image, "booted")); // (not shown)
+    match (waiting.and_then(version), booted.and_then(version)) {
+        (Some(waiting), Some(booted)) => crumpet_fetch::version::compare_rpm(&waiting, &booted).is_lt(),
+        _ => false,
+    }
+}
+
 /// A whole-image system's images, by their checksums: the one waiting to take over
 /// at the next start, if there is one, and the one that is running. Waiting is the
 /// one the system itself calls staged; where it does not say, the first of its
@@ -2484,6 +2548,7 @@ pub fn check(host: &dyn Host, report: &Report) -> Check {
     if report.managers.contains(&Manager::Pacman) {
         check.way_back = way_back(host);
     }
+    check.goes_back = check.restart_needed && staged_is_older(host);
     check.repair = repair_wanted(host, report, &check.problems);
     check.newer_release = newer_ubuntu(host, report);
     check.installing |= report.managers.contains(&Manager::RpmOstree) && image_changing(host);
@@ -3485,6 +3550,22 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         assert_eq!(report.tagline, "Linux 6.11.5-demo  ·  x86_64");
         let fact = |name: &str| report.facts.iter().find(|f| f.name == name).map(|f| f.value.as_str());
         assert_eq!(fact("Version"), Some("24.04.1 LTS (Noble Numbat)"));
+        // Bazzite names the Fedora desktop it is built on in its version: not shown;
+        // Fedora Kinoite itself keeps it.
+        let version_of = |about: &str| {
+            let host = demo_host(&platform("linux-x64-fedora")).file("/etc/os-release", about);
+            let report = describe(&host, &platform("linux-x64-fedora"));
+            report.facts.iter().find(|f| f.name == "Version").map(|f| f.value.clone())
+        };
+        assert_eq!(
+            version_of("NAME=\"Bazzite\"\nID=bazzite\nID_LIKE=\"fedora\"\nVERSION=\"45.20261203 (Kinoite)\"\n")
+                .as_deref(),
+            Some("45.20261203")
+        );
+        assert_eq!(
+            version_of("NAME=\"Fedora Linux\"\nID=fedora\nVERSION=\"45.20261220.0 (Kinoite)\"\n").as_deref(),
+            Some("45.20261220.0 (Kinoite)")
+        );
         assert_eq!(fact("Processor"), Some("8 × Example Processor 5600"));
         assert_eq!(fact("Memory"), Some("16 GB"));
         assert_eq!(fact("Storage"), Some("213 GB free of 466 GB"));
@@ -4121,6 +4202,27 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         assert!(mac.facts.iter().any(|f| f.name == "Memory" && f.value == "16 GB"));
         let phone = describe(&demo_host(&platform("android-arm64")), &platform("android-arm64"));
         assert!(phone.handoff.is_none() && phone.note.contains("Settings"));
+    }
+
+    #[test]
+    fn an_older_image_waiting_for_the_restart_is_going_back_not_an_update() {
+        let kinoite = |json: &str| {
+            demo_host(&platform("linux-x64-fedora"))
+                .file("/run/ostree-booted", "")
+                .program("rpm-ostree")
+                .command("rpm-ostree upgrade --check", 77, "No updates available.\n")
+                .command("rpm-ostree status --json", 0, json)
+        };
+        let back = kinoite(
+            r#"{"deployments":[{"booted":false,"version":"45.20261201.0","checksum":"aa"},{"booted":true,"version":"45.20261220.0","checksum":"bb"}]}"#,
+        );
+        let found = check(&back, &describe(&back, &platform("linux-x64-fedora")));
+        assert!(found.restart_needed && found.goes_back);
+        let ahead = kinoite(
+            r#"{"deployments":[{"booted":false,"staged":true,"version":"45.20261222.0","checksum":"cc"},{"booted":true,"version":"45.20261220.0","checksum":"bb"}]}"#,
+        );
+        let found = check(&ahead, &describe(&ahead, &platform("linux-x64-fedora")));
+        assert!(found.restart_needed && !found.goes_back);
     }
 
     #[test]
@@ -4959,6 +5061,49 @@ esac
         assert_eq!(arch_root("well", &whole, 9_000_000, "", PACMAN_REPAIR, &groups).0, 0);
         let (code, _) = arch_root("failing", &whole, 9_000_000, "[ \"$1\" = -U ] && exit 1", PACMAN_REPAIR, &groups);
         assert_eq!(code, 1, "its own failures in its code");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn multilib_is_turned_on_by_its_own_two_lines_only() {
+        let conf = "[options]\nArchitecture = auto\n\n[core]\nInclude = /etc/pacman.d/mirrorlist\n\n#[multilib-testing]\n#Include = /etc/pacman.d/mirrorlist\n\n#[multilib]\n#Include = /etc/pacman.d/mirrorlist\n\n# A comment the person wrote\n#[custom]\n#Server = file:///home/custompkgs\n";
+        let files = [&*format!("/etc/pacman.conf={conf}")];
+        let dir = std::env::temp_dir().join(format!("crumpet-multilib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("root");
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join("etc/pacman.conf"), conf).unwrap();
+        let _ = files;
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let pacman = bin.join("pacman");
+            std::fs::write(&pacman, format!("#!/bin/sh\necho \"$*\" > '{}'\n", dir.join("ran").display())).unwrap();
+            std::fs::set_permissions(&pacman, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let status = Command::new("sh")
+            .args(["-c", MULTILIB_ON])
+            .env("PATH", path)
+            .env("CRUMPET_TEST_ROOT", &root)
+            .status()
+            .unwrap();
+        let now = std::fs::read_to_string(root.join("etc/pacman.conf")).unwrap();
+        let old = std::fs::read_to_string(root.join("etc/pacman.conf.crumpet-old")).unwrap();
+        let ran = std::fs::read_to_string(dir.join("ran")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(status.success());
+        assert_eq!(old, conf, "the file as it was, kept");
+        assert_eq!(
+            now,
+            conf.replace("#[multilib]\n#Include", "[multilib]\nInclude"),
+            "multilib's two lines and nothing else (not multilib-testing, not custom)"
+        );
+        assert_eq!(ran.trim(), "-Sy --noconfirm");
+        assert!(
+            crumpet_fetch::source::system::multilib_off(conf) && !crumpet_fetch::source::system::multilib_off(&now)
+        );
     }
 
     #[test]

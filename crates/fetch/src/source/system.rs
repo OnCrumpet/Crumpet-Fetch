@@ -55,7 +55,9 @@ pub struct SystemPackage {
 pub enum Backend {
     /// `sync_dir` holds `<repo>.db`; `conf` gives the repositories' priority order;
     /// `local_dir` has one `name-version` directory per installed package.
-    Pacman { sync_dir: PathBuf, conf: PathBuf, local_dir: PathBuf },
+    /// `off_dir` holds the lists of repositories pacman.conf has switched off, fetched
+    /// by the store itself (Arch's multilib: see `fetch_multilib_list`).
+    Pacman { sync_dir: PathBuf, conf: PathBuf, local_dir: PathBuf, off_dir: Option<PathBuf> },
     /// `status` is dpkg's record of what is installed.
     /// `etc` holds apt's own settings: the person's pins in `preferences`.
     Apt { lists_dir: PathBuf, status: PathBuf, etc: PathBuf },
@@ -79,6 +81,18 @@ impl Backend {
             sync_dir: "/var/lib/pacman/sync".into(),
             conf: "/etc/pacman.conf".into(),
             local_dir: "/var/lib/pacman/local".into(),
+            off_dir: None,
+        }
+    }
+
+    /// The system's pacman, with the lists of its switched-off repositories that the
+    /// store fetched into `off_dir` (see `fetch_multilib_list`).
+    pub fn system_pacman_with_off(off_dir: PathBuf) -> Backend {
+        match Backend::system_pacman() {
+            Backend::Pacman { sync_dir, conf, local_dir, .. } => {
+                Backend::Pacman { sync_dir, conf, local_dir, off_dir: Some(off_dir) }
+            }
+            other => other,
         }
     }
     pub fn system_apt() -> Backend {
@@ -393,8 +407,9 @@ impl Backend {
                 out.sort_by(|a, b| a.name.cmp(&b.name));
                 out
             }
-            Backend::Pacman { conf, .. } => {
-                let order = pacman_repo_order(&std::fs::read_to_string(conf).unwrap_or_default());
+            Backend::Pacman { conf, off_dir, .. } => {
+                let conf_text = std::fs::read_to_string(conf).unwrap_or_default();
+                let order = pacman_repo_order(&conf_text);
                 let mut by_repo: Vec<(String, Vec<SystemPackage>)> = self
                     .files()
                     .into_iter()
@@ -404,6 +419,16 @@ impl Backend {
                         Some((repo, packages))
                     })
                     .collect();
+                // multilib while it is switched off: its list as the store fetched it,
+                // after the rest (shown with the way to turn it on; see `compat`).
+                let off = off_dir.as_ref().map(|dir| dir.join("multilib.db")).filter(|db| db.is_file());
+                if let (Some(db), true) = (off, multilib_off(&conf_text)) {
+                    if let Ok(packages) = read_pacman_db(&db, "multilib") {
+                        if !by_repo.iter().any(|(repo, _)| repo == "multilib") {
+                            by_repo.push(("multilib".to_string(), packages));
+                        }
+                    }
+                }
                 // pacman installs a name from the first repository in pacman.conf that
                 // has it. List them the same way, so what is shown is what is installed.
                 let rank = |repo: &str| order.iter().position(|r| r == repo).unwrap_or(usize::MAX);
@@ -752,6 +777,75 @@ fn read_maybe_compressed(path: &Path) -> Result<String> {
     let mut bytes = Vec::new();
     open_maybe_compressed(path)?.read_to_end(&mut bytes)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The folder in the cache where the store keeps the lists of pacman's switched-off
+/// repositories it fetched itself (see `fetch_multilib_list`).
+pub const OFF_LISTS: &str = "pacman-off"; // (not shown)
+
+/// Is Arch's multilib in this pacman.conf but commented out, as a fresh Arch has it
+/// (`#[multilib]`, `#Include = /etc/pacman.d/mirrorlist`)? Not where it is on.
+pub fn multilib_off(conf: &str) -> bool {
+    let on = conf.lines().any(|line| line.trim() == "[multilib]");
+    let commented =
+        conf.lines().any(|line| line.trim().strip_prefix('#').is_some_and(|rest| rest.trim() == "[multilib]"));
+    commented && !on
+}
+
+/// Where multilib's list comes from while it is off: the first server of the mirror
+/// list its commented-out section names (else Arch's own list), for this processor.
+/// `multilib.db` is fetched only to show what multilib has; turning multilib on lets
+/// pacman fetch and check it itself. [Read as pacman.conf and mirrorlist are written;
+/// tried only with made-up files.]
+pub fn multilib_list_address(conf: &str, mirrors: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let mut inside = false;
+    let mut include = None;
+    for line in conf.lines() {
+        let plain = line.trim().trim_start_matches('#').trim();
+        if plain.starts_with('[') {
+            inside = plain == "[multilib]";
+            continue;
+        }
+        if inside {
+            if let Some(path) = plain.strip_prefix("Include").map(|rest| rest.trim_start_matches([' ', '=']).trim()) {
+                include = Some(path.to_string());
+                break;
+            }
+        }
+    }
+    let list = mirrors(include.as_deref().unwrap_or("/etc/pacman.d/mirrorlist"))?; // (not shown)
+    let server = list.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("Server")?.trim_start().strip_prefix('=')?;
+        Some(rest.trim().to_string())
+    })?;
+    let base = server.replace("$repo", "multilib").replace("$arch", "x86_64"); // (not shown)
+    (base.starts_with("https://") || base.starts_with("http://"))
+        .then(|| format!("{}/multilib.db", base.trim_end_matches('/')))
+}
+
+/// Fetch multilib's list into `into` (as `multilib.db`) while pacman.conf has it off,
+/// so that its packages (Steam) can be shown with the way to turn it on. Nothing
+/// where it is on, or no mirror is named. Again only once a day.
+pub fn fetch_multilib_list(http: &dyn crate::http::Http, into: &Path) -> Result<bool> {
+    let conf = std::fs::read_to_string("/etc/pacman.conf").unwrap_or_default(); // (not shown)
+    if !multilib_off(&conf) {
+        return Ok(false);
+    }
+    let db = into.join("multilib.db");
+    let fresh = std::fs::metadata(&db)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|when| when.elapsed().is_ok_and(|age| age.as_secs() < 24 * 3600));
+    if fresh {
+        return Ok(false);
+    }
+    let Some(url) = multilib_list_address(&conf, &|path| std::fs::read_to_string(path).ok()) else { return Ok(false) };
+    std::fs::create_dir_all(into)?;
+    let part = into.join("multilib.db.part");
+    http.download(&url, &part, &mut |_, _| true)?;
+    // (Only a list pacman can read takes the place of the one before.)
+    read_pacman_db(&part, "multilib")?;
+    std::fs::rename(&part, &db)?;
+    Ok(true)
 }
 
 /// A pacman sync database: a (compressed) tar with one `name-version/desc` per package.
@@ -1311,7 +1405,12 @@ mod tests {
         }
         std::fs::write(d.join("pacman.conf"), conf).unwrap();
         SystemRepos::new(
-            Backend::Pacman { sync_dir: d.clone(), conf: d.join("pacman.conf"), local_dir: d.join("local") },
+            Backend::Pacman {
+                sync_dir: d.clone(),
+                conf: d.join("pacman.conf"),
+                local_dir: d.join("local"),
+                off_dir: None,
+            },
             Platform::preset("linux-x64-arch").unwrap(),
         )
     }
@@ -1371,6 +1470,54 @@ mod tests {
             &platform,
         );
         assert_eq!(plan.command.as_deref(), Some("sudo apk add --no-interactive htop"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn multilib_switched_off_is_listed_from_the_mirror_it_names() {
+        let off = "[core]\nInclude = /etc/pacman.d/mirrorlist\n\n#[multilib]\n#Include = /etc/pacman.d/mirrorlist\n";
+        assert!(multilib_off(off));
+        assert!(!multilib_off(&off.replace("#[multilib]\n#Include", "[multilib]\nInclude")));
+        assert!(!multilib_off("[core]\n"), "not on a system that has no multilib at all (not x86_64)");
+        let mirrors = |path: &str| {
+            (path == "/etc/pacman.d/mirrorlist")
+                .then(|| "## Worldwide\n#Server = https://old.example/$repo/os/$arch\nServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n".to_string())
+        };
+        assert_eq!(
+            multilib_list_address(off, &mirrors).as_deref(),
+            Some("https://geo.mirror.pkgbuild.com/multilib/os/x86_64/multilib.db")
+        );
+        // Read beside the system's own lists, as multilib, while it is off.
+        let d = dir("multilib-off");
+        let offdir = d.join("off");
+        std::fs::create_dir_all(&offdir).unwrap();
+        std::fs::write(
+            offdir.join("multilib.db"),
+            gz(&tarball(&[("steam", "1.0.0.87-3", "Valve's digital software delivery system", "x86_64")])),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("core.db"),
+            gz(&tarball(&[("pacman", "7.0.0-1", "A library-based package manager", "x86_64")])),
+        )
+        .unwrap();
+        std::fs::write(d.join("pacman.conf"), off).unwrap();
+        let backend = Backend::Pacman {
+            sync_dir: d.clone(),
+            conf: d.join("pacman.conf"),
+            local_dir: d.join("local"),
+            off_dir: Some(offdir),
+        };
+        let packages = backend.load(&Platform::preset("linux-x64-arch").unwrap());
+        let steam = packages.iter().find(|p| p.name == "steam").expect("multilib's Steam is listed");
+        assert_eq!(steam.repo, "multilib");
+        // Once it is on, pacman's own copy is what counts: the store's is not read.
+        std::fs::write(d.join("pacman.conf"), off.replace("#[multilib]\n#Include", "[multilib]\nInclude")).unwrap();
+        assert!(backend.load(&Platform::preset("linux-x64-arch").unwrap()).iter().all(|p| p.name != "steam"));
+        assert_eq!(
+            crate::compat::fix_for(crate::compat::NO_MULTILIB),
+            Some(crate::told::Action::TurnOn(crate::told::Switched::Multilib))
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1727,7 +1874,12 @@ mod tests {
     fn a_machine_without_the_package_manager_has_no_such_source() {
         let empty = dir("empty");
         let repos = SystemRepos::new(
-            Backend::Pacman { sync_dir: empty.clone(), conf: empty.join("none"), local_dir: empty.join("none") },
+            Backend::Pacman {
+                sync_dir: empty.clone(),
+                conf: empty.join("none"),
+                local_dir: empty.join("none"),
+                off_dir: None,
+            },
             Platform::preset("linux-x64-arch").unwrap(),
         );
         assert!(!repos.available_on(&Platform::preset("linux-x64-arch").unwrap()), "pacman but no databases yet");
@@ -1801,7 +1953,12 @@ mod tests {
         .unwrap();
         std::fs::write(menu.join("designer.desktop"), "[Desktop Entry]\nName=Qt Designer\nType=Application\n").unwrap();
 
-        let pacman = Backend::Pacman { sync_dir: dir.join("sync"), conf: dir.join("pacman.conf"), local_dir: local };
+        let pacman = Backend::Pacman {
+            sync_dir: dir.join("sync"),
+            conf: dir.join("pacman.conf"),
+            local_dir: local,
+            off_dir: None,
+        };
         let apps = |backend: &Backend| -> Vec<(String, String)> {
             backend.installed_entries(&menu).into_iter().map(|(package, name, _)| (package, name)).collect()
         };

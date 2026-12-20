@@ -119,6 +119,10 @@ pub struct LinuxInfo {
     /// Flathub is set up in Flatpak but turned off (stock Fedora, until its
     /// third-party sources are on): its apps are shown with a way to turn it on.
     pub flathub_off: bool,
+    /// Arch's multilib repository (32-bit libraries, and Steam with them) is in
+    /// pacman.conf but commented out, as a fresh Arch has it: its packages are shown
+    /// with a way to turn it on (see `source::system::multilib_off`).
+    pub multilib_off: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,6 +341,7 @@ impl Platform {
                 image: false,
                 windows: false,
                 flathub_off: false,
+                multilib_off: false,
             })
         };
         let p = |os, arch, also_runs: &[Arch], linux: Option<LinuxInfo>, ff, os_name: &str| Platform {
@@ -359,7 +364,7 @@ impl Platform {
         Some(match name {
             "windows-x64" => p(Os::Windows, X86_64, &[X86], None, Desktop, "Windows 11"),
             "windows-arm64" => p(Os::Windows, Aarch64, &[X86_64, X86], None, Desktop, "Windows 11 on Arm"),
-            "windows-server-x64" => p(Os::Windows, X86_64, &[X86], None, Desktop, "Windows Server 2025"),
+            "windows-server-x64" => p(Os::Windows, X86_64, &[X86], None, Desktop, "Windows Server 2025"), // (not shown)
             "linux-x64-debian" => {
                 p(Os::Linux, X86_64, &[], linux("Ubuntu 24.04", LinuxFamily::Debian, Libc::Gnu), Desktop, "")
             }
@@ -769,6 +774,8 @@ fn detect_linux() -> LinuxInfo {
             }
             crate::source::flathub::Flathub::turned_off(&roots)
         },
+        multilib_off: pacman
+            && crate::source::system::multilib_off(&std::fs::read_to_string("/etc/pacman.conf").unwrap_or_default()),
     }
 }
 

@@ -1896,6 +1896,9 @@ pub fn system_repos() -> Vec<crate::source::system::Backend> {
                     "x86_64",
                 ),
                 package("coreshell", "5.3-1", "The standard command interpreter.", "core", "x86_64"),
+                // A game launcher that needs 32-bit libraries: in multilib, which a fresh
+                // Arch has switched off (see `compat::NO_MULTILIB`).
+                package("lanternplay", "3.2.0-1", "Launch and keep your games up to date.", "multilib", "x86_64"),
             ],
             // One current, one with a newer version waiting in the repository.
             installed: vec![("coreshell".into(), "5.3-1".into()), ("harbor".into(), "5.2.0-1".into())],

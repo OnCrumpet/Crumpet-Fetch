@@ -336,7 +336,7 @@ impl Catalog {
         // The repositories this machine's own package manager is set up for come first:
         // they are maintained, signed and kept up to date by the distribution.
         for backend in [
-            Backend::system_pacman(),
+            Backend::system_pacman_with_off(cache_dir.join(crate::source::system::OFF_LISTS)),
             Backend::system_apt(),
             Backend::system_dnf(),
             Backend::system_zypper(),
@@ -1152,6 +1152,13 @@ impl Catalog {
                 && asset.url.starts_with(crate::source::flathub::FEDORA_REMOTE)
             {
                 verdict = crate::compat::Verdict::from_fedora();
+            }
+            // A package of Arch's multilib while pacman.conf has it off: shown, with
+            // the way to turn it on, and ranked as the system's own (Steam on a fresh
+            // Arch led with a Windows build through Proton).
+            let multilib_off = self.platform.linux.as_ref().is_some_and(|linux| linux.multilib_off);
+            if multilib_off && info.format == crate::asset::Format::RepoPackage && asset.name.ends_with(" (multilib)") {
+                verdict = crate::compat::Verdict::waits_for(crate::compat::NO_MULTILIB);
             }
             // A classic snap: said before the password, in a line of its own.
             if asset.classic && verdict.usable() && verdict.note.is_none() {
