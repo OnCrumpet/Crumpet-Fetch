@@ -340,7 +340,9 @@ pub fn chosen_web_browser() -> String {
 /// The known browser the desktop opens links in, when it is one of them.
 pub fn system_web_browser(dirs: &Dirs) -> Option<KnownBrowser> {
     let entry = default_browser(dirs)?;
-    KNOWN_BROWSERS.iter().find(|browser| browser.is_entry(&entry)).copied()
+    // Only one that is here: Bazzite's own list names Firefox, which it does not have
+    // until it is installed, and Settings said "Firefox" of the system's browser.
+    KNOWN_BROWSERS.iter().find(|browser| browser.is_entry(&entry) && browser.here(dirs).is_some()).copied()
 }
 
 /// Every known browser on this device. (Linux only, for now.)

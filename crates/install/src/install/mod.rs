@@ -26,6 +26,7 @@ pub mod gog;
 pub mod journal;
 mod launch;
 mod menu;
+pub mod msi;
 pub mod package;
 pub mod providers;
 mod remove;

@@ -29,7 +29,35 @@ pub struct Winget {
     run: Run,
     /// Where there is no `winget` command: the catalog itself, read over the network.
     web: Option<Web>,
+    /// Whether the command is here and new enough, asked once (see [`ready`]).
+    ready: std::sync::OnceLock<bool>,
 }
+
+/// The oldest winget that does what Crumpet Market asks of it (`--accept-source-agreements`,
+/// `--disable-interactivity`). Windows 10 comes with App Installer 1.0 from 2020.
+/// [Taken from winget's release notes; not tried against each version.]
+const OLDEST: (u32, u32) = (1, 6);
+
+/// Is `winget --version`'s answer ("v1.9.25200") one new enough?
+pub fn new_enough(said: &str) -> bool {
+    let version = said.trim().trim_start_matches('v');
+    let mut parts = version.split('.').map(|part| part.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) >= OLDEST,
+        _ => false,
+    }
+}
+
+/// Is a winget that is new enough on this computer? Asked once for the run. (Off
+/// Windows this is only asked of a device being played, a demo's or a test's
+/// Windows, which is taken to have one.)
+pub fn ready() -> bool {
+    static READY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *READY.get_or_init(|| !cfg!(windows) || run_winget(&["--version".to_string()]).is_ok_and(|said| new_enough(&said)))
+}
+
+/// Where App Installer, which brings winget, is set up: its page in the Microsoft Store.
+pub const APP_INSTALLER: &str = "ms-windows-store://pdp/?productid=9NBLGGH4NNS1"; // (not shown)
 
 struct Web {
     http: Arc<dyn crate::http::Http>,
@@ -137,19 +165,19 @@ impl Default for Winget {
 
 impl Winget {
     pub fn new() -> Winget {
-        Winget { run: Arc::new(run_winget), web: None }
+        Winget { run: Arc::new(run_winget), web: None, ready: Default::default() }
     }
 
-    /// With a stand-in for the command, for tests.
+    /// With a stand-in for the command, for tests: taken to be new enough.
     pub fn with_runner(run: Run) -> Winget {
-        Winget { run, web: None }
+        Winget { run, web: None, ready: std::sync::OnceLock::from(true) }
     }
 
     /// Without the command: the catalog read over the network, its index kept in `dir`.
     /// For a Linux system that runs Windows programs through Proton.
     pub fn from_the_catalog(http: Arc<dyn crate::http::Http>, dir: std::path::PathBuf) -> Winget {
         let web = Web { http, dir, packages: Default::default(), fetching: Default::default() };
-        Winget { run: Arc::new(run_winget), web: Some(web) }
+        Winget { run: Arc::new(run_winget), web: Some(web), ready: Default::default() }
     }
 
     fn show(&self, key: &str) -> Result<Shown> {
@@ -371,7 +399,9 @@ impl Source for Winget {
         match self.web {
             // Read from the catalog: only where its Windows programs can be run.
             Some(_) => platform.os == Os::Linux && platform.runs_windows(),
-            None => platform.os == Os::Windows,
+            // Not where winget is missing or too old to answer (Windows 10's own):
+            // its packages are not offered, and Settings offers to set it up.
+            None => platform.os == Os::Windows && *self.ready.get_or_init(ready),
         }
     }
 
@@ -552,6 +582,14 @@ impl Source for Winget {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_winget_too_old_to_answer_is_not_used() {
+        assert!(super::new_enough("v1.9.25200\n"));
+        assert!(super::new_enough("v1.6.2771"));
+        assert!(!super::new_enough("v1.0.11692"), "Windows 10's own, from 2020");
+        assert!(!super::new_enough("'winget' is not recognized"));
+    }
+
     use super::*;
 
     const SEARCH: &str = "   -\r   \\\r                                                             \rName                                  Id                           Version   Match          Source\n--------------------------------------------------------------------------------------------------\nVLC media player                      VideoLAN.VLC                 3.0.21    Moniker: vlc   winget\nVLC media player nightly              VideoLAN.VLC.Nightly         4.0.0     Tag: vlc       winget\nA very long name that gets cut sho…   SomePublisher.AVeryLongIde…  1.0                      winget\nPart of the footer, not a row\n";

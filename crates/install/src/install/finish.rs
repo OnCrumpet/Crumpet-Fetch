@@ -31,6 +31,19 @@ pub fn keeper(action: &Action) -> Keeper {
     }
 }
 
+/// The same, knowing where it came from: what winget installed (a command run, as
+/// a system package is) is kept in the library, which is how it is known to be
+/// there afterwards. Asked of the system instead, it was not: winget's list did not
+/// name it, and the installed app was forgotten, its page offering Install again
+/// (Windows Server, the same session; Windows 11, after a restart). Its removal
+/// from the library has winget uninstall it.
+pub fn keeper_of(action: &Action, source: crumpet_fetch::model::SourceKind) -> Keeper {
+    match (keeper(action), source) {
+        (Keeper::System, crumpet_fetch::model::SourceKind::Winget) => Keeper::Library,
+        (keeper, _) => keeper,
+    }
+}
+
 /// Something to do on disk, which needs what only the interface has (the store's own
 /// icon) or is best done where the result is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]

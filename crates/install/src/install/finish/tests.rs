@@ -126,3 +126,11 @@ fn a_package_file_is_kept_as_the_system_package_it_became() {
     assert!(!finished.entry.store_managed && finished.entry.path.is_none() && finished.steps.is_empty());
     assert_eq!(finished.message, None, "the install's own words stand");
 }
+
+#[test]
+fn what_winget_installed_is_kept_in_the_library_and_a_system_package_is_not() {
+    use crumpet_fetch::model::SourceKind;
+    assert_eq!(keeper_of(&Action::RunCommand, SourceKind::Winget), Keeper::Library);
+    assert_eq!(keeper_of(&Action::RunCommand, SourceKind::Pacman), Keeper::System);
+    assert_eq!(keeper_of(&Action::OpenStore, SourceKind::Winget), Keeper::Nobody);
+}

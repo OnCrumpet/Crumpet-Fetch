@@ -44,6 +44,29 @@ pub fn store_link(id: &str) -> String {
     format!("ms-windows-store://pdp/?ProductId={id}")
 }
 
+/// Has this Windows the Microsoft Store, by a handler for its links being registered
+/// (`HKEY_CLASSES_ROOT\ms-windows-store`, which Windows Server lacks)? Asked once.
+/// (Off Windows, only a played Windows asks, and it is taken to have one.)
+/// [The key as Windows registers it; not looked at on a Server here.]
+pub fn store_here() -> bool {
+    static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HERE.get_or_init(|| {
+        if !cfg!(windows) {
+            return true;
+        }
+        let mut command = std::process::Command::new("reg");
+        command.args(["query", "HKCR\\ms-windows-store"]).stdin(std::process::Stdio::null()); // (not shown)
+        command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // Without this a console window flashes up behind the store.
+            command.creation_flags(0x0800_0000);
+        }
+        command.status().is_ok_and(|status| status.success())
+    })
+}
+
 impl MicrosoftStore {
     pub fn new(http: Arc<dyn Http>) -> MicrosoftStore {
         MicrosoftStore::with_api(http, STORE_API)
@@ -269,8 +292,10 @@ impl Source for MicrosoftStore {
 
     /// Where the Store app is. Elsewhere the catalog can still be looked through (see
     /// `Catalog::searched`), and what it finds is marked as not for this device.
+    /// Where the Store is there to hand over to: not on Windows Server, which has
+    /// none (its "Get from the Microsoft Store" led nowhere, and it was Best here).
     fn available_on(&self, platform: &Platform) -> bool {
-        platform.os == Os::Windows
+        platform.os == Os::Windows && store_here()
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {

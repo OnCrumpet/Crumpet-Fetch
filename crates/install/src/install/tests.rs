@@ -156,6 +156,10 @@ mod planning_and_installing {
         assert_eq!(system_web_browser(&dirs).map(|browser| browser.key), Some("firefox"));
         let keys: Vec<&str> = installed_web_browsers(&dirs).iter().map(|opener| opener.browser.key).collect();
         assert_eq!(keys, ["firefox", "chromium"]);
+        // Named by the list but not on the device (Bazzite's list names Firefox): none.
+        std::fs::remove_file(bin.join("firefox")).unwrap();
+        assert_eq!(system_web_browser(&dirs).map(|browser| browser.key), None);
+        std::fs::write(bin.join("firefox"), "").unwrap();
         // Where each comes from, of the sources in use.
         let brave = KNOWN_BROWSERS.iter().find(|browser| browser.key == "brave").unwrap();
         assert_eq!(
