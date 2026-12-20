@@ -57,6 +57,20 @@ pub fn no_room_for_updates() -> Error {
         .into()
 }
 
+/// The updates were downloaded, and the room to install them went meanwhile (on the
+/// disk the system starts from, where `boot`): nothing was replaced yet.
+pub fn room_went(boot: bool, free: u64, least: u64) -> Error {
+    let disk = match boot {
+        true => format!("The disk the system starts from now has {free} MB free, and {least} MB is wanted."),
+        false => format!("The system disk now has {free} MB free, and {least} MB is wanted."),
+    };
+    Told::new("Free some room to finish updating.")
+        .detail(format!("{disk} The updates were downloaded, and nothing was changed yet. Free some room, then update again: what was downloaded is kept."))
+        .action(Action::FreeRoom)
+        .with_log()
+        .into()
+}
+
 /// The tool that was to install it ended with an error. What it said last is for
 /// "More info"; all of it is in the log.
 /// Words in what a tool prints that mean this device could not reach the internet

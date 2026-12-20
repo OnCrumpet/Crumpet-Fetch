@@ -9,7 +9,7 @@
 //!
 //! | System | Check | Install |
 //! | --- | --- | --- |
-//! | pacman | `checkupdates` if installed, else `pacman -Qu` | `pacman -Syu --noconfirm` |
+//! | pacman | `checkupdates` if installed, else `pacman -Qu` | `pacman -Syuw`, room checked again, `pacman -Su` |
 //! | apt | `apt-get -s --with-new-pkgs upgrade` | `apt-get update`, then `apt-get -y upgrade` |
 //! | dnf | `dnf check-update` | `dnf -y upgrade --refresh` |
 //! | zypper | `zypper -x list-updates` | `zypper update`; `dist-upgrade` on Tumbleweed |
@@ -1800,7 +1800,7 @@ pub fn update_commands(report: &Report) -> Vec<(Manager, &'static str, Vec<&'sta
     const APT: &str = "apt-get -o DPkg::Lock::Timeout=120 update && DEBIAN_FRONTEND=noninteractive apt-get -y \
                        -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold --with-new-pkgs upgrade";
     let command = |manager: &Manager| match manager {
-        Manager::Pacman => (*manager, "pkexec", vec!["pacman", "-Syu", "--noconfirm"]),
+        Manager::Pacman => (*manager, "pkexec", vec!["sh", "-c", PACMAN_UPDATE]),
         Manager::Apt => (*manager, "pkexec", vec!["sh", "-c", APT]),
         Manager::Dnf => (*manager, "pkexec", vec!["dnf", "-y", "upgrade", "--refresh"]),
         // A rolling openSUSE is moved on as a whole ("dist-upgrade", as its makers say
@@ -1822,6 +1822,29 @@ pub fn update_commands(report: &Report) -> Vec<(Manager, &'static str, Vec<&'sta
     };
     report.managers.iter().map(command).collect()
 }
+
+/// Arch's update, run as root in one go (one password): everything downloaded first
+/// (`-Syuw`), then the room on the system's disk and on a `/boot` of its own measured
+/// again, then installed from what was downloaded (`-Su`). A disk that filled while
+/// the packages came in stops it before anything is replaced, with [`ROOM_DROPPED`]:
+/// a disk filling during the install is what left Arch without a kernel. The room
+/// wanted after the download is less than before it, which the download itself took
+/// some of; pacman's own check (CheckSpace) still weighs what the packages unpack to.
+/// Fixed text; the figures are `ROOM_TO_INSTALL` and `ROOM_FOR_BOOT`.
+/// [Each step as Arch documents it; the whole script not yet run on a real Arch.]
+const PACMAN_UPDATE: &str = "pacman -Syuw --noconfirm || exit $?; \
+    room() { df -Pk \"$1\" 2>/dev/null | awk 'NR==2 { print int($4 / 1024) }'; }; \
+    r=$(room /); if [ -n \"$r\" ] && [ \"$r\" -lt 512 ]; then exit 75; fi; \
+    if [ \"$(df -Pk /boot 2>/dev/null | awk 'NR==2 { print $6 }')\" = /boot ]; then \
+    r=$(room /boot); if [ -n \"$r\" ] && [ \"$r\" -lt 150 ]; then exit 75; fi; fi; \
+    exec pacman -Su --noconfirm"; // (not shown)
+
+/// The code [`PACMAN_UPDATE`] ends with when the room went between downloading and
+/// installing. (pacman's own codes are 0 and 1.)
+const ROOM_DROPPED: i32 = 75;
+/// The least free room, in megabytes, on the system's disk once the updates are
+/// downloaded, for them to be unpacked.
+const ROOM_TO_INSTALL: u64 = 512;
 
 /// Is this running as the administrator? (By the process's own word on Linux.)
 fn is_root(host: &dyn Host) -> bool {
@@ -1920,6 +1943,14 @@ fn run_updater(
             }
         }
         0 => Ok(()),
+        // (Which disk ran short: a `/boot` of its own, else the system's.)
+        ROOM_DROPPED if manager == Manager::Pacman => {
+            let boot = room_at(host, "/boot").filter(|(free, own)| *own && *free < ROOM_FOR_BOOT);
+            Err(match boot {
+                Some((free, _)) => crate::said::room_went(true, free, ROOM_FOR_BOOT),
+                None => crate::said::room_went(false, room_at(host, "/").map_or(0, |(free, _)| free), ROOM_TO_INSTALL),
+            })
+        }
         // zypper's way of saying it is done and a restart is wanted (102), or that it
         // updated itself (103): not failures.
         102 | 103 if manager == Manager::Zypper => Ok(()),
@@ -2567,7 +2598,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
     fn updates_are_found_installed_and_then_gone() {
         // (The Fedora one also has a keyboard's firmware waiting, updated last.)
         for (preset, command, waiting) in [
-            ("linux-x64-arch", "pkexec pacman -Syu --noconfirm", 7),
+            ("linux-x64-arch", &*format!("pkexec sh -c {PACMAN_UPDATE}"), 7),
             ("linux-x64-fedora", "pkexec dnf -y upgrade --refresh", 7),
         ] {
             let host = demo_host(&platform(preset));
@@ -3167,5 +3198,85 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         assert!(system(&machine(other)).is_empty());
         let newest = r#"{"deployments":[{"booted":true,"origin":"fedora:fedora/45/x86_64/kinoite"}]}"#;
         assert!(system(&machine(newest).file("/etc/os-release", &about.replace("=44", "=45"))).is_empty());
+    }
+
+    #[test]
+    fn an_arch_update_stops_before_installing_when_the_room_went_while_downloading() {
+        // The script's own code: said with the disk and the figures, and FreeRoom.
+        let mut host = demo_host(&platform("linux-x64-arch"));
+        host.install_code = ROOM_DROPPED;
+        let host = host.command(
+            "df -Pk /",
+            0,
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/demo 40000000 39700000 307200 99% /\n",
+        );
+        let report = describe(&host, &platform("linux-x64-arch"));
+        let told = update(&host, &report, &mut |_| {}).unwrap_err().told("");
+        assert_eq!(told.summary, "Free some room to finish updating.");
+        assert!(
+            told.detail.starts_with("The system disk now has 300 MB free, and 512 MB is wanted."),
+            "{}",
+            told.detail
+        );
+        assert!(told.detail.contains("nothing was changed yet"));
+        assert_eq!(told.action, crumpet_fetch::told::Action::FreeRoom);
+        // A /boot of its own that ran short is named as that.
+        let mut host = demo_host(&platform("linux-x64-arch"));
+        host.install_code = ROOM_DROPPED;
+        let host = host.command(
+            "df -Pk /boot",
+            0,
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/boot 1000000 960000 40960 96% /boot\n",
+        );
+        let told = update(&host, &report, &mut |_| {}).unwrap_err().told("");
+        assert!(told.detail.starts_with("The disk the system starts from now has 40 MB free, and 150 MB is wanted."));
+        assert!(
+            PACMAN_UPDATE.contains(&format!("-lt {ROOM_TO_INSTALL} "))
+                && PACMAN_UPDATE.contains(&format!("-lt {ROOM_FOR_BOOT} "))
+        );
+    }
+
+    /// The script itself, run by a real shell against a stand-in `pacman` and `df`:
+    /// downloaded first, installed only while there is room.
+    #[cfg(unix)]
+    #[test]
+    fn the_arch_update_script_downloads_then_measures_then_installs() {
+        use std::os::unix::fs::PermissionsExt;
+        let run = |root_free_kb: u64, boot_own: bool, download_code: i32| {
+            let dir = std::env::temp_dir()
+                .join(format!("crumpet-archupdate-{root_free_kb}-{boot_own}-{download_code}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let bin = dir.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let log = dir.join("ran");
+            let boot = if boot_own { "/boot" } else { "/" };
+            let tools = [
+                ("pacman", format!("#!/bin/sh\necho \"pacman $*\" >> '{}'\n[ \"$1\" = -Syuw ] && exit {download_code}\nexit 0\n", log.display())),
+                ("df", format!("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\nif [ \"$2\" = /boot ]; then echo \"/dev/b 1 1 102400 1% {boot}\"; else echo \"/dev/r 1 1 {root_free_kb} 1% /\"; fi\n")),
+            ];
+            for (name, text) in tools {
+                let path = bin.join(name);
+                std::fs::write(&path, text).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+            let status = Command::new("sh").args(["-c", PACMAN_UPDATE]).env("PATH", path).status().unwrap();
+            let ran = std::fs::read_to_string(&log).unwrap_or_default();
+            let _ = std::fs::remove_dir_all(&dir);
+            (status.code(), ran)
+        };
+        // Room enough: downloaded, then installed from what was downloaded.
+        assert_eq!(
+            run(4_000_000, false, 0),
+            (Some(0), "pacman -Syuw --noconfirm\npacman -Su --noconfirm\n".to_string())
+        );
+        // The system disk filled meanwhile: stopped before installing.
+        assert_eq!(run(300_000, false, 0), (Some(ROOM_DROPPED), "pacman -Syuw --noconfirm\n".to_string()));
+        // A /boot of its own with 100 MB: too little for a new kernel.
+        assert_eq!(run(4_000_000, true, 0).0, Some(ROOM_DROPPED));
+        // /boot as a folder of the system's disk is not measured twice.
+        assert_eq!(run(4_000_000, false, 0).0, Some(0));
+        // The download failing ends it with pacman's own code.
+        assert_eq!(run(4_000_000, false, 1), (Some(1), "pacman -Syuw --noconfirm\n".to_string()));
     }
 }
