@@ -137,6 +137,10 @@ pub struct Platform {
     pub macos: Option<(u32, u32)>,
     /// On Android, what is known of the device beyond its processor. None elsewhere.
     pub android: Option<AndroidDevice>,
+    /// On Windows: has it the Microsoft Store? A desktop Windows has; Windows Server
+    /// has not (`msstore::store_here` asks the real machine). Always false elsewhere.
+    /// A fact of its own so that a preset says it, never the machine a test runs on.
+    pub windows_store: bool,
 }
 
 /// What an Android device is, as far as an app's own requirements go (see
@@ -188,6 +192,7 @@ impl AndroidDevice {
 pub const PRESETS: &[&str] = &[
     "windows-x64",
     "windows-arm64",
+    "windows-server-x64",
     "linux-x64-debian",
     "linux-x64-fedora",
     "linux-x64-arch",
@@ -346,12 +351,15 @@ impl Platform {
             // A made-up Android device says nothing of its version or features,
             // so nothing is held against an app on their account.
             android: (os == Os::Android).then(AndroidDevice::default),
+            // A made-up Windows is a desktop one, with the Store, but for the server's.
+            windows_store: os == Os::Windows && !os_name.contains("Server"),
         };
         use Arch::*;
         use FormFactor::*;
         Some(match name {
             "windows-x64" => p(Os::Windows, X86_64, &[X86], None, Desktop, "Windows 11"),
             "windows-arm64" => p(Os::Windows, Aarch64, &[X86_64, X86], None, Desktop, "Windows 11 on Arm"),
+            "windows-server-x64" => p(Os::Windows, X86_64, &[X86], None, Desktop, "Windows Server 2025"),
             "linux-x64-debian" => {
                 p(Os::Linux, X86_64, &[], linux("Ubuntu 24.04", LinuxFamily::Debian, Libc::Gnu), Desktop, "")
             }
@@ -407,7 +415,18 @@ impl Platform {
             sdk: android::prop("ro.build.version.sdk").and_then(|sdk| sdk.trim().parse().ok()),
             features: None,
         });
-        Platform { os, arch, also_runs, linux, form_factor: detect_form_factor(os), os_name, macos, android }
+        let windows_store = os == Os::Windows && crate::source::msstore::store_here();
+        Platform {
+            os,
+            arch,
+            also_runs,
+            linux,
+            form_factor: detect_form_factor(os),
+            os_name,
+            macos,
+            android,
+            windows_store,
+        }
     }
 }
 

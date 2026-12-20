@@ -1076,6 +1076,8 @@ fn microsoft_store_apps_and_games_are_found_and_handed_to_the_store_app() {
     ]);
     let source = MicrosoftStore::with_api(Arc::new(client(&server, None)), &server.url("/ms"));
     assert!(source.available_on(&Platform::preset("windows-x64").unwrap()));
+    // Windows Server has no Store: not offered there, whatever machine runs this.
+    assert!(!source.available_on(&Platform::preset("windows-server-x64").unwrap()));
     assert!(!source.available_on(&Platform::preset("macos-arm64").unwrap()));
     assert!(!source.available_on(&Platform::preset("linux-x64-debian").unwrap()));
 

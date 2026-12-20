@@ -295,7 +295,8 @@ impl Source for MicrosoftStore {
     /// Where the Store is there to hand over to: not on Windows Server, which has
     /// none (its "Get from the Microsoft Store" led nowhere, and it was Best here).
     fn available_on(&self, platform: &Platform) -> bool {
-        platform.os == Os::Windows && store_here()
+        // (Asked of the device once, when it was described: see `Platform::windows_store`.)
+        platform.os == Os::Windows && platform.windows_store
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
