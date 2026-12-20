@@ -7,6 +7,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- `os::Check::storage` (and `os::storage_now`): the room on the home folder's disk,
+  measured at each check, not only when the report was made.
+
 - apk: a repository whose description is only its version is named "apk", and its
   split-off parts (`-doc`, `-lang`, `-dbg`, `-openrc`, shell completions) are not
   listed as apps. Arch: `Check::started_from` (see `os::started_from_fallback`) names

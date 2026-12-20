@@ -594,6 +594,15 @@ fn memory(meminfo: &str) -> Option<String> {
 }
 
 /// "212.4 GB free of 465.6 GB" from `df -Pk <folder>`.
+/// The room on the home folder's disk, in words ("213 GB free of 466 GB"). Of where
+/// the person's things go: on a system that is one image the root is a small
+/// read-only one ("765 MB free of 766 MB"), and everything else is on /var, which
+/// holds the home folders.
+pub fn storage_now(host: &dyn Host) -> Option<String> {
+    let home = host.env("HOME").filter(|home| home.starts_with('/')).unwrap_or_else(|| "/".to_string());
+    host.run("df", &["-Pk", &home]).ok().and_then(|out| storage(&out.stdout))
+}
+
 fn storage(df: &str) -> Option<String> {
     let fields: Vec<&str> = df.lines().nth(1)?.split_whitespace().collect();
     let (total, free): (u64, u64) = (fields.get(1)?.parse().ok()?, fields.get(3)?.parse().ok()?);
@@ -650,8 +659,7 @@ pub fn describe(host: &dyn Host, platform: &Platform) -> Report {
             // Of where the person's things go: the home folder's disk. On a system that
             // is one image the root is a small read-only one ("765 MB free of 766 MB"),
             // and everything else is on /var, which holds the home folders.
-            let home = host.env("HOME").filter(|home| home.starts_with('/')).unwrap_or_else(|| "/".to_string());
-            fact("Storage", host.run("df", &["-Pk", &home]).ok().and_then(|out| storage(&out.stdout)));
+            fact("Storage", storage_now(host));
             fact("Device name", first_line(host.read("/proc/sys/kernel/hostname")));
             if let Some(pretty) = pretty {
                 report.name = pretty;
@@ -851,6 +859,10 @@ pub struct Check {
     /// menu after the usual one failed, and the boot loader may go on starting it
     /// (Limine remembers the last). See [`started_from_fallback`].
     pub started_from: Option<String>,
+    /// The room on the home folder's disk as of this check ("2.7 GB free of 40 GB"),
+    /// the same as the report's "Storage" when it was made: the page went on showing
+    /// the figure from the start while an update filled the disk (A17).
+    pub storage: Option<String>,
 }
 
 /// What an update that was cut off (the power went, the device was switched off) can
@@ -2674,6 +2686,9 @@ pub fn check(host: &dyn Host, report: &Report) -> Check {
         }
     }
     check.restart_needed = restart_needed(host);
+    if report.facts.iter().any(|fact| fact.name == "Storage") {
+        check.storage = storage_now(host);
+    }
     if report.managers.contains(&Manager::Pacman) {
         check.way_back = way_back(host);
         check.started_from = started_from_fallback(host);
@@ -3819,6 +3834,8 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         assert_eq!(fact("Processor"), Some("8 × Example Processor 5600"));
         assert_eq!(fact("Memory"), Some("16 GB"));
         assert_eq!(fact("Storage"), Some("213 GB free of 466 GB"));
+        // And measured again at each check, as an update fills the disk.
+        assert_eq!(check(&host, &report).storage.as_deref(), Some("213 GB free of 466 GB"));
         assert_eq!(fact("Desktop"), Some("KDE (Wayland)"));
         assert_eq!(fact("Updates through"), Some("apt, Flatpak"));
         assert_eq!(report.managers, [Manager::Apt, Manager::Flatpak]);
