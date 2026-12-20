@@ -9,6 +9,8 @@
 //!   personal repo.
 //! * **apt**: `/var/lib/apt/lists/*_Packages`, one per configured archive, suite and
 //!   component, including PPAs and vendor repositories.
+//! * **apk** (Alpine, postmarketOS): `/var/cache/apk/APKINDEX.*.tar.gz`, one per
+//!   repository in `/etc/apk/repositories`; what is installed in `/lib/apk/db/installed`.
 //!
 //! This costs no network requests, needs no per-distribution code, and is exact: it
 //! lists precisely what `pacman -S` or `apt install` can install here, because it is the
@@ -64,6 +66,9 @@ pub enum Backend {
     /// openSUSE. `raw_dir` holds one folder per repository, each with a
     /// `repodata/*-primary.xml` list; `rpm` says what is installed.
     Zypper { raw_dir: PathBuf, rpm: PathBuf },
+    /// Alpine and postmarketOS. `cache_dir` holds one `APKINDEX.<id>.tar.gz` per
+    /// repository; `installed` is apk's record of what is installed.
+    Apk { cache_dir: PathBuf, installed: PathBuf },
     /// A fixed list, for the demo catalog and tests. `installed` is name -> version.
     Fixed { kind: SourceKind, packages: Vec<SystemPackage>, installed: Vec<(String, String)> },
 }
@@ -99,6 +104,9 @@ impl Backend {
     pub fn system_zypper() -> Backend {
         Backend::Zypper { raw_dir: "/var/cache/zypp/raw".into(), rpm: "rpm".into() }
     }
+    pub fn system_apk() -> Backend {
+        Backend::Apk { cache_dir: "/var/cache/apk".into(), installed: "/lib/apk/db/installed".into() }
+    }
 
     fn kind(&self) -> SourceKind {
         match self {
@@ -106,6 +114,7 @@ impl Backend {
             Backend::Apt { .. } => SourceKind::Apt,
             Backend::Dnf { .. } => SourceKind::Dnf,
             Backend::Zypper { .. } => SourceKind::Zypper,
+            Backend::Apk { .. } => SourceKind::Apk,
             Backend::Fixed { kind, .. } => *kind,
         }
     }
@@ -135,6 +144,9 @@ impl Backend {
                 let base = name.trim_end_matches(".lz4").trim_end_matches(".gz").trim_end_matches(".zst");
                 base.ends_with("_Packages")
             }),
+            Backend::Apk { cache_dir, .. } => {
+                (cache_dir, |name| name.starts_with("APKINDEX.") && name.ends_with(".tar.gz"))
+            }
             Backend::Fixed { .. } => return Vec::new(),
         };
         let mut files: Vec<_> = std::fs::read_dir(dir)
@@ -169,6 +181,10 @@ impl Backend {
                     Some((name.to_string(), format!("{version}-{release}")))
                 })
                 .collect(),
+            Backend::Apk { installed, .. } => {
+                let text = std::fs::read_to_string(installed).unwrap_or_default();
+                parse_apk_index(&text, "").into_iter().map(|package| (package.name, package.version)).collect()
+            }
             Backend::Apt { status, .. } => {
                 let text = std::fs::read_to_string(status).unwrap_or_default();
                 text.split("\n\n")
@@ -229,6 +245,27 @@ impl Backend {
                     let package = package.split(':').next().unwrap_or(package).to_string();
                     let Ok(files) = std::fs::read_to_string(entry.path()) else { continue };
                     owners.extend(files.lines().filter_map(entry_in).map(|file| (file, package.clone())));
+                }
+            }
+            // apk's record of each package lists its files: a folder (`F:`), then the
+            // files in it (`R:`).
+            Backend::Apk { installed, .. } => {
+                let text = std::fs::read_to_string(installed).unwrap_or_default();
+                for record in text.split("\n\n") {
+                    let mut package = "";
+                    let mut folder = "";
+                    for line in record.lines() {
+                        match line.split_once(':') {
+                            Some(("P", name)) => package = name,
+                            Some(("F", path)) => folder = path,
+                            Some(("R", file)) if folder == "usr/share/applications" && !package.is_empty() => {
+                                if let Some(file) = entry_in(&format!("usr/share/applications/{file}")) {
+                                    owners.push((file, package.to_string()));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                 }
             }
             // rpm is asked once, for all the entries together: a line for each.
@@ -323,6 +360,29 @@ impl Backend {
                             Some(have)
                                 if crate::version::compare_rpm(&package.version, &have.version)
                                     != std::cmp::Ordering::Greater => {}
+                            _ => {
+                                newest.insert(package.name.clone(), package);
+                            }
+                        }
+                    }
+                }
+                let mut out: Vec<_> = newest.into_values().collect();
+                out.sort_by(|a, b| a.name.cmp(&b.name));
+                out
+            }
+            Backend::Apk { .. } => {
+                // apk installs the newest it is offered, from whichever repository.
+                let mut newest: HashMap<String, SystemPackage> = HashMap::new();
+                for (path, _, _) in self.files() {
+                    let Ok(packages) = read_apk_index(&path) else { continue };
+                    for package in packages {
+                        if !matches!(arch_of(&package.arch), TargetArch::Any)
+                            && arch_of(&package.arch) != TargetArch::One(platform.arch)
+                        {
+                            continue;
+                        }
+                        match newest.get(&package.name) {
+                            Some(have) if !crate::version::compare_apk(&package.version, &have.version).is_gt() => {}
                             _ => {
                                 newest.insert(package.name.clone(), package);
                             }
@@ -749,6 +809,68 @@ pub fn parse_pacman_desc(text: &str, repo: &str) -> Option<SystemPackage> {
     })
 }
 
+/// An apk repository's index (`APKINDEX.tar.gz`): gzip streams one after another (its
+/// signature, then the index), which make one tar holding `DESCRIPTION` (the
+/// repository's own line, "v3.23.0-123-gabcdef") and `APKINDEX`. The repository is
+/// named by its description.
+pub fn read_apk_index(path: &Path) -> Result<Vec<SystemPackage>> {
+    let mut archive = tar::Archive::new(open_maybe_compressed(path)?);
+    archive.set_ignore_zeros(true);
+    let (mut description, mut index) = (String::new(), String::new());
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let name = entry.path()?.to_string_lossy().into_owned();
+        let into = match name.as_str() {
+            "DESCRIPTION" => &mut description, // (not shown)
+            "APKINDEX" => &mut index,          // (not shown)
+            _ => continue,
+        };
+        let _ = entry.read_to_string(into);
+    }
+    if index.is_empty() {
+        return Err(Error::Parse(format!("{}: no APKINDEX in it", path.display())));
+    }
+    let repo = match description.trim() {
+        "" => "apk".to_string(), // (not shown)
+        said => said.to_string(),
+    };
+    Ok(parse_apk_index(&index, &repo))
+}
+
+/// apk's own list format, of an index or of what is installed: one record per
+/// package, its lines `X:value` by a letter (`P` name, `V` version, `A` processor, `T`
+/// description, `U` homepage, `L` licence, `S` size, `I` size installed, `t` built,
+/// as seconds since 1970), records apart by a blank line.
+pub fn parse_apk_index(text: &str, repo: &str) -> Vec<SystemPackage> {
+    let mut packages = Vec::new();
+    for record in text.split("\n\n") {
+        let mut package = SystemPackage { repo: repo.to_string(), ..Default::default() };
+        for line in record.lines() {
+            let Some((letter, value)) = line.split_once(':') else { continue };
+            match letter {
+                "P" => package.name = value.to_string(),
+                "V" => package.version = value.to_string(),
+                "A" => package.arch = value.to_string(),
+                "T" => package.summary = value.to_string(),
+                "U" => package.homepage = value.to_string(),
+                "L" => package.license = value.to_string(),
+                "S" => package.size = value.parse().unwrap_or(0),
+                "I" => package.installed = value.parse().unwrap_or(0),
+                "t" => package.built = value.parse::<i64>().map(date_from_unix).unwrap_or_default(),
+                _ => {}
+            }
+        }
+        // ("noarch" is apk's word for any processor.)
+        if package.arch == "noarch" {
+            package.arch = "any".to_string(); // (not shown)
+        }
+        if !package.name.is_empty() && !package.version.is_empty() {
+            packages.push(package);
+        }
+    }
+    packages
+}
+
 /// An apt `Packages` index: stanzas of `Field: value` separated by blank lines.
 pub fn parse_apt_packages(text: &str, repo: &str) -> Vec<SystemPackage> {
     let mut packages = Vec::new();
@@ -973,6 +1095,7 @@ impl Source for SystemRepos {
             SourceKind::Apt => linux.dpkg,
             // Both use rpm; which one is this system's is a matter of family.
             SourceKind::Zypper => linux.rpm && linux.family == crate::platform::LinuxFamily::Suse,
+            SourceKind::Apk => linux.family == crate::platform::LinuxFamily::Alpine,
             SourceKind::Dnf => linux.rpm && linux.family != crate::platform::LinuxFamily::Suse,
             _ => false,
         };
@@ -1073,6 +1196,7 @@ impl Source for SystemRepos {
             SourceKind::Pacman => "pacman",
             SourceKind::Dnf => "dnf",
             SourceKind::Zypper => "zypper",
+            SourceKind::Apk => "apk",
             _ => "apt",
         };
         let mut notes = format!(
@@ -1192,6 +1316,62 @@ mod tests {
     }
 
     const CACHY_CONF: &str = "[options]\nArchitecture = x86_64 x86_64_v3\n\n[cachyos-v3]\nInclude = /etc/pacman.d/cachyos-v3-mirrorlist\n\n[cachyos-core-v3]\nInclude = /etc/pacman.d/cachyos-v3-mirrorlist\n\n[cachyos]\nInclude = /etc/pacman.d/cachyos-mirrorlist\n\n[core]\nInclude = /etc/pacman.d/mirrorlist\n\n[extra]\nInclude = /etc/pacman.d/mirrorlist\n";
+
+    /// One tar of these files, as apk writes each part of an index.
+    fn tar_of(files: &[(&str, &str)]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (name, body) in files {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            builder.append_data(&mut header, name, body.as_bytes()).unwrap();
+        }
+        builder.into_inner().unwrap()
+    }
+
+    const APKINDEX: &str = "C:Q1abc=\nP:mines\nV:4.0.1-r0\nA:x86_64\nS:812345\nI:2345678\nT:Classic mine sweeping game\nU:https://apps.gnome.org/Mines\nL:GPL-3.0-or-later\no:gnome-mines\nt:1765000000\n\nC:Q1def=\nP:htop\nV:3.4.1-r1\nA:x86_64\nT:Interactive process viewer\nU:https://htop.dev/\nL:GPL-2.0-or-later\n\nP:htop\nV:3.4.0-r0\nA:x86_64\nT:Interactive process viewer\n\nP:htop-doc\nV:3.4.1-r1\nA:noarch\nT:Interactive process viewer (documentation)\n\nP:armonly\nV:1.0-r0\nA:aarch64\nT:Built for ARM only\n\n";
+
+    #[test]
+    fn apk_indexes_and_what_apk_installed_are_read_as_alpine_writes_them() {
+        let d = dir("apk");
+        // Two gzip streams: the signature's tar, then the index's.
+        let mut index = gz(&tar_of(&[(".SIGN.RSA.alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub", "sig")]));
+        index.extend(gz(&tar_of(&[("DESCRIPTION", "v3.23.0-206-g0123abcd"), ("APKINDEX", APKINDEX)])));
+        std::fs::write(d.join("APKINDEX.0a1b2c3d.tar.gz"), &index).unwrap();
+        std::fs::write(d.join("installed"), "C:Q1x=\nP:mines\nV:4.0.0-r0\nA:x86_64\nF:usr/bin\nR:gnome-mines\nF:usr/share/applications\nR:org.gnome.Mines.desktop\n\nP:musl\nV:1.2.5-r10\nF:lib\nR:ld-musl-x86_64.so.1\n\n").unwrap();
+        let menu = d.join("applications");
+        std::fs::create_dir_all(&menu).unwrap();
+        std::fs::write(
+            menu.join("org.gnome.Mines.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Mines\nExec=gnome-mines\n",
+        )
+        .unwrap();
+        let backend = Backend::Apk { cache_dir: d.clone(), installed: d.join("installed") };
+        let platform = Platform::preset("linux-x64-alpine").unwrap();
+        let packages = backend.load(&platform);
+        let names: Vec<&str> = packages.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["htop", "htop-doc", "mines"], "not what is built for another processor");
+        let htop = packages.iter().find(|p| p.name == "htop").unwrap();
+        assert_eq!(htop.version, "3.4.1-r1", "the newer of the two");
+        assert_eq!(htop.repo, "v3.23.0-206-g0123abcd");
+        let mines = packages.iter().find(|p| p.name == "mines").unwrap();
+        assert_eq!((mines.size, mines.installed, mines.license.as_str()), (812345, 2345678, "GPL-3.0-or-later"));
+        assert_eq!(packages.iter().find(|p| p.name == "htop-doc").unwrap().arch, "any");
+        assert_eq!(backend.installed().get("mines").map(String::as_str), Some("4.0.0-r0"));
+        let apps = backend.installed_entries(&menu);
+        assert_eq!(apps.len(), 1, "{apps:?}");
+        assert_eq!((apps[0].0.as_str(), apps[0].1.as_str()), ("mines", "Mines"));
+        let repos = SystemRepos::new(backend, platform.clone());
+        assert!(repos.available_on(&platform));
+        assert!(!repos.available_on(&Platform::preset("linux-x64-debian").unwrap()));
+        let plan = crate::plan::plan(
+            &repos.releases("htop").unwrap()[0].assets[0],
+            repos.releases("htop").unwrap()[0].assets[0].info.as_ref().unwrap(),
+            &platform,
+        );
+        assert_eq!(plan.command.as_deref(), Some("sudo apk add --no-interactive htop"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn a_desc_file_is_understood() {

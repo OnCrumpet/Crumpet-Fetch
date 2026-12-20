@@ -475,6 +475,8 @@ pub enum Manager {
     Dnf,
     /// openSUSE's.
     Zypper,
+    /// Alpine's and postmarketOS's.
+    Apk,
     /// A system that is one whole image (Fedora Atomic and those built on it).
     RpmOstree,
     Flatpak,
@@ -488,7 +490,10 @@ impl Manager {
     pub fn asks_for_password(self) -> bool {
         // (fwupd asks through the desktop's prompt itself, and firmware is never
         // changed while nobody is there: it may restart the device.)
-        matches!(self, Manager::Pacman | Manager::Apt | Manager::Dnf | Manager::Zypper | Manager::Firmware)
+        matches!(
+            self,
+            Manager::Pacman | Manager::Apt | Manager::Dnf | Manager::Zypper | Manager::Apk | Manager::Firmware
+        )
     }
 
     pub fn label(self) -> &'static str {
@@ -497,11 +502,33 @@ impl Manager {
             Manager::Apt => "apt",
             Manager::Dnf => "dnf",
             Manager::Zypper => "zypper",
+            Manager::Apk => "apk",
             Manager::RpmOstree => "rpm-ostree",
             Manager::Flatpak => "Flatpak",
             Manager::Firmware => "fwupd",
         }
     }
+}
+
+/// What `apk version -l '<'` lists: each installed package older than what the lists
+/// offer, as "<name>-<version>  <  <newer>", under a heading line.
+fn parse_apk_version(text: &str) -> Vec<Pending> {
+    text.lines()
+        .filter_map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let [installed, "<", newer] = words.as_slice() else { return None };
+            // apk's versions end "-r<n>": the name is what comes before the last two parts.
+            let mut parts = installed.rsplitn(3, '-');
+            let (release, version, name) = (parts.next()?, parts.next()?, parts.next()?);
+            release.starts_with('r').then(|| Pending {
+                name: name.to_string(),
+                from: format!("{version}-{release}"),
+                to: newer.to_string(),
+                manager: Manager::Apk,
+                release: None,
+            })
+        })
+        .collect()
 }
 
 /// A value from an `os-release` file, without its quotes.
@@ -650,6 +677,9 @@ pub fn describe(host: &dyn Host, platform: &Platform) -> Report {
                 }
                 if linux.is_some_and(|l| l.rpm) && host.has("dnf") {
                     report.managers.push(Manager::Dnf);
+                }
+                if linux.is_some_and(|l| l.family == crumpet_fetch::platform::LinuxFamily::Alpine) && host.has("apk") {
+                    report.managers.push(Manager::Apk);
                 }
                 // openSUSE (which may have dnf beside it, but is looked after with zypper).
                 // Only where the system says it is one: zypper can be installed on
@@ -1050,6 +1080,7 @@ fn updating_now(host: &dyn Host, manager: Manager) -> bool {
         }
         Manager::Dnf => ["dnf", "dnf5", "dnf-automatic"].iter().any(|name| running(host, name)),
         Manager::Zypper => running(host, "zypper"),
+        Manager::Apk => running(host, "apk"),
         _ => false,
     }
 }
@@ -2100,6 +2131,16 @@ fn pending_for(host: &dyn Host, manager: Manager) -> Result<Vec<Pending>> {
                 _ => Err(failed("zypper", &out)),
             }
         }
+        Manager::Apk => {
+            // From the lists already on disk, as the person: what is installed older
+            // than what the lists offer ("htop-3.4.0-r0   <   3.4.1-r1").
+            // [apk's output as its manual shows it; not yet read on a real Alpine.]
+            let out = host.run("apk", &["version", "-l", "<"])?;
+            match out.code {
+                0 => Ok(parse_apk_version(&out.stdout)),
+                _ => Err(failed("apk", &out)),
+            }
+        }
         Manager::RpmOstree => {
             // A newer image already fetched and waiting for a restart is not waiting
             // to be installed again.
@@ -2330,10 +2371,14 @@ pub fn check(host: &dyn Host, report: &Report) -> Check {
             .iter()
             .any(|file| file.ends_with("_Packages") || file.contains("_Packages."))
         || report.managers.contains(&Manager::Apt) && apt_sources::unfetched(host);
-    if no_apt_lists {
+    // apk's lists, fetched into its cache by `apk update`: none there on a fresh
+    // postmarketOS. [Seen on postmarketOS v26.06.]
+    let no_apk_lists = report.managers.contains(&Manager::Apk)
+        && !host.list("/var/cache/apk").iter().any(|file| file.starts_with("APKINDEX.") && file.ends_with(".tar.gz"));
+    if no_apt_lists || no_apk_lists {
         check.problems.push(APT_NO_LISTS.to_string());
     }
-    check.lists_fetched = if no_apt_lists {
+    check.lists_fetched = if no_apt_lists || no_apk_lists {
         Some(0)
     } else if report.managers.contains(&Manager::Apt) {
         host.modified("/var/lib/apt/periodic/update-success-stamp").or_else(|| host.modified("/var/lib/apt/lists"))
@@ -2364,10 +2409,13 @@ pub fn update_commands(report: &Report) -> Vec<(Manager, &'static str, Vec<&'sta
                        -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold --with-new-pkgs upgrade; \
                        code=$?; [ $code -eq 0 ] || apt-get clean; exit $code";
     const DNF: &str = "umask 022; exec dnf -y upgrade --refresh"; // (not shown)
+                                                                  // (Fresh lists first, then everything; never a question, which nobody sees.)
+    const APK: &str = "umask 022; apk update && exec apk upgrade --no-interactive"; // (not shown)
     let command = |manager: &Manager| match manager {
         Manager::Pacman => (*manager, "pkexec", vec!["sh", "-c", PACMAN_UPDATE]),
         Manager::Apt => (*manager, "pkexec", vec!["sh", "-c", APT]),
         Manager::Dnf => (*manager, "pkexec", vec!["sh", "-c", DNF]),
+        Manager::Apk => (*manager, "pkexec", vec!["sh", "-c", APK]),
         // A rolling openSUSE is moved on as a whole ("dist-upgrade", as its makers say
         // to: a plain update can leave it half way between two snapshots); a Leap
         // release takes its updates.
@@ -2616,7 +2664,8 @@ pub fn update_one_command(pending: &Pending) -> Option<(&'static str, Vec<&str>)
         Manager::Dnf => Some(("pkexec", vec!["dnf", "-y", "upgrade", name])),
         // (zypper's too are only updated together: on a rolling openSUSE one package
         // moved alone can break what it shares libraries with.)
-        Manager::Pacman | Manager::Zypper | Manager::RpmOstree | Manager::Firmware => None,
+        // (apk the same: Alpine updates its packages together.)
+        Manager::Pacman | Manager::Zypper | Manager::Apk | Manager::RpmOstree | Manager::Firmware => None,
     }
 }
 
@@ -2715,19 +2764,26 @@ fn percent_in(line: &str) -> Option<f32> {
 /// password. Other systems fetch what they need while checking, or must not refresh
 /// without updating (pacman).
 pub fn refresh_lists(host: &dyn Host, report: &Report, line: &mut dyn FnMut(&str)) -> Result<()> {
-    if !report.managers.contains(&Manager::Apt) {
-        return Ok(());
-    }
+    // (apk the same way: a fresh postmarketOS had none of its lists, so neither its
+    // packages nor its updates were seen.)
+    let tool = match () {
+        _ if report.managers.contains(&Manager::Apt) => "apt-get",
+        _ if report.managers.contains(&Manager::Apk) => "apk",
+        _ => return Ok(()),
+    };
     let ran = match is_root(host) {
-        true => host.stream("apt-get", &["update"], line)?,
-        false => host.stream("pkexec", &["apt-get", "update"], line)?,
+        true => host.stream(tool, &["update"], line)?,
+        false => host.stream("pkexec", &[tool, "update"], line)?,
     };
     match ran {
         0 => Ok(()),
         126 | 127 => Err(Error::Unsupported(
             "The password prompt was closed, so the list of updates was not refreshed.".to_string(),
         )),
-        code => Err(Error::Unsupported(format!("apt could not refresh its lists (code {code})."))),
+        code => Err(Error::Unsupported(format!(
+            "{} could not refresh its lists (code {code}).",
+            if tool == "apk" { "apk" } else { "apt" }
+        ))),
     }
 }
 
@@ -2914,6 +2970,32 @@ pub fn demo_host(platform: &Platform) -> FakeHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alpine_and_postmarketos_are_checked_and_updated_with_apk() {
+        let platform = Platform::preset("linux-x64-alpine").unwrap();
+        let said = "Installed:                                Available:\nhtop-3.4.0-r0                           <  3.4.1-r1\npy3-gobject3-3.50.0-r1                  <  3.50.1-r0\n";
+        let host = FakeHost::default()
+            .file("/etc/os-release", "NAME=\"postmarketOS\"\nID=postmarketos\nID_LIKE=alpine\n")
+            .program("apk")
+            .command("apk version -l <", 0, said)
+            .file("/var/cache/apk", "");
+        let report = describe(&host, &platform);
+        assert_eq!(report.managers, [Manager::Apk]);
+        assert!(report.note.is_empty(), "it knows how: {}", report.note);
+        let found = check(&host, &report);
+        let names: Vec<(&str, &str, &str)> =
+            found.pending.iter().map(|p| (p.name.as_str(), p.from.as_str(), p.to.as_str())).collect();
+        assert_eq!(names, [("htop", "3.4.0-r0", "3.4.1-r1"), ("py3-gobject3", "3.50.0-r1", "3.50.1-r0")]);
+        assert_eq!(found.problems, [APT_NO_LISTS], "no lists fetched yet, as on a fresh postmarketOS");
+        let fetched = host.file("/var/cache/apk/APKINDEX.133dc2a0.tar.gz", "");
+        assert!(check(&fetched, &report).problems.is_empty());
+        refresh_lists(&fetched, &report, &mut |_| {}).unwrap();
+        assert_eq!(*fetched.streamed.lock().unwrap(), ["pkexec apk update"]);
+        let commands = update_commands(&report);
+        assert_eq!(commands[0].1, "pkexec");
+        assert!(commands[0].2[2].ends_with("apk update && exec apk upgrade --no-interactive"), "{:?}", commands[0]);
+    }
 
     #[test]
     fn ubuntu_says_when_a_newer_release_is_out() {

@@ -36,6 +36,7 @@ pub fn icon_key(id: &AppId) -> Option<String> {
         | SourceKind::Apt
         | SourceKind::Dnf
         | SourceKind::Zypper
+        | SourceKind::Apk
         | SourceKind::Web
         | SourceKind::Flathub
         | SourceKind::GitLab

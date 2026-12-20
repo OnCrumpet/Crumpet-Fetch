@@ -20,6 +20,8 @@ pub enum SourceKind {
     Dnf,
     /// Repositories configured for zypper on this machine (openSUSE).
     Zypper,
+    /// Repositories configured for apk on this machine (Alpine, postmarketOS).
+    Apk,
     /// Websites opened like apps on a Linux TV.
     Web,
     /// GitLab.com projects that publish files with their releases.
@@ -70,6 +72,7 @@ impl SourceKind {
             SourceKind::Apt => "apt repositories",
             SourceKind::Dnf => "dnf repositories",
             SourceKind::Zypper => "zypper repositories",
+            SourceKind::Apk => "apk repositories",
             SourceKind::Web => "Web apps",
             SourceKind::GitLab => "GitLab",
             SourceKind::Homebrew => "Homebrew",
@@ -100,6 +103,7 @@ impl SourceKind {
             SourceKind::Apt => "This system's own packages",
             SourceKind::Dnf => "This system's own packages",
             SourceKind::Zypper => "This system's own packages",
+            SourceKind::Apk => "This system's own packages",
             SourceKind::Web => "Websites that open like apps",
             SourceKind::GitLab => "Open-source projects, from their makers' release pages",
             SourceKind::Homebrew => "Mac apps, kept up to date by volunteers",
@@ -127,6 +131,7 @@ impl SourceKind {
             SourceKind::Apt => "apt",
             SourceKind::Dnf => "dnf",
             SourceKind::Zypper => "zypper",
+            SourceKind::Apk => "apk",
             SourceKind::Web => "web",
             SourceKind::GitLab => "gitlab",
             SourceKind::Homebrew => "brew",
@@ -169,6 +174,7 @@ impl AppId {
             "apt" => SourceKind::Apt,
             "dnf" => SourceKind::Dnf,
             "zypper" => SourceKind::Zypper,
+            "apk" => SourceKind::Apk,
             "web" => SourceKind::Web,
             "gitlab" => SourceKind::GitLab,
             "brew" => SourceKind::Homebrew,
@@ -329,6 +335,9 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         SourceKind::Apt => format!("https://packages.debian.org/search?keywords={key}&exact=1"),
         SourceKind::Dnf => format!("https://packages.fedoraproject.org/search?query={key}"),
         SourceKind::Zypper => format!("https://software.opensuse.org/package/{key}"),
+        // (postmarketOS's own packages are not on it; [its own list's address was not
+        // checked, so it is not linked].)
+        SourceKind::Apk => format!("https://pkgs.alpinelinux.org/packages?name={key}"),
         // GOG's pages go by a name, which the game's entry carries; a list someone
         // added themselves has no page. An app from its maker's website has that
         // website, which its entry carries as its homepage.
@@ -395,6 +404,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         | SourceKind::Apt
         | SourceKind::Dnf
         | SourceKind::Zypper
+        | SourceKind::Apk
         | SourceKind::Homebrew => ok(key, &['+', '@']) && !key.starts_with('-'),
         SourceKind::Snap => key.len() <= 40 && ok(key, &[]) && !key.starts_with('-'),
         // A number the store gave the app.

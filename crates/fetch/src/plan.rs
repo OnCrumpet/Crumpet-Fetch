@@ -259,7 +259,9 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
             let name = asset.name.split_whitespace().next().unwrap_or(&asset.name).to_string();
             let linux = p.linux.as_ref();
             // Each asks no questions: the store cannot answer them.
-            let (manager, command) = if linux.is_some_and(|l| l.pacman) {
+            let (manager, command) = if linux.is_some_and(|l| l.family == crate::platform::LinuxFamily::Alpine) {
+                ("apk", format!("sudo apk add --no-interactive {name}")) // (not shown)
+            } else if linux.is_some_and(|l| l.pacman) {
                 ("pacman", format!("sudo pacman -S --noconfirm --needed {name}"))
             } else if linux.is_some_and(|l| l.family == crate::platform::LinuxFamily::Suse) {
                 ("zypper", format!("sudo zypper --non-interactive install {name}"))

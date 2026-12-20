@@ -154,6 +154,7 @@ pub fn offers_newer(source: crate::model::SourceKind, offered: &str, installed: 
     match source {
         SourceKind::Apt => compare_deb(offered, installed) == Ordering::Greater,
         SourceKind::Dnf | SourceKind::Zypper => compare_rpm(offered, installed) == Ordering::Greater,
+        SourceKind::Apk => compare_apk(offered, installed) == Ordering::Greater,
         _ => is_newer(offered, installed),
     }
 }
@@ -225,6 +226,19 @@ fn dpkg_part(a: &str, b: &str) -> Ordering {
         }
     }
     Ordering::Equal
+}
+
+/// Compare two apk versions ("1.2.3-r4", "1.2.3_rc1-r0", "1.2.3_p2-r1"), as Alpine
+/// orders them: `_alpha`, `_beta`, `_pre` and `_rc` come before the release itself,
+/// `_p` (a patch) after it. Through dpkg's ordering, where `~` sorts before anything.
+/// [The suffixes as Alpine's packaging guide lists them; checked only with examples.]
+pub fn compare_apk(a: &str, b: &str) -> Ordering {
+    let plain = |version: &str| {
+        ["_alpha", "_beta", "_pre", "_rc"]
+            .iter()
+            .fold(version.to_string(), |v, early| v.replace(early, &early.replace('_', "~")))
+    };
+    compare_deb(&plain(a), &plain(b))
 }
 
 /// Two rpm package versions (`[epoch:]version[-release]`) as rpm orders them: the
@@ -330,6 +344,15 @@ fn rpmvercmp(a: &str, b: &str) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apk_versions_are_ordered_as_alpine_orders_them() {
+        assert_eq!(compare_apk("1.2.3-r10", "1.2.3-r4"), Ordering::Greater);
+        assert_eq!(compare_apk("1.2.3_rc1-r0", "1.2.3-r0"), Ordering::Less, "a release candidate comes first");
+        assert_eq!(compare_apk("1.2.3_p2-r0", "1.2.3-r0"), Ordering::Greater, "a patch after");
+        assert_eq!(compare_apk("2.0_alpha1-r0", "2.0_beta1-r0"), Ordering::Less);
+        assert!(offers_newer(crate::model::SourceKind::Apk, "3.4.1-r1", "3.4.0-r0"));
+    }
 
     #[test]
     fn a_major_step_is_a_larger_first_number_and_not_a_date() {

@@ -78,7 +78,7 @@ pub fn is_essential(id: &AppId, platform: &Platform) -> bool {
 
 /// A Linux distribution's own package manager, whichever the device has.
 pub(crate) fn distribution(kind: SourceKind) -> bool {
-    matches!(kind, SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper)
+    matches!(kind, SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper | SourceKind::Apk)
 }
 
 impl Essential {

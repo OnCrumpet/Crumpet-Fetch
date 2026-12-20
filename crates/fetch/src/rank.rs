@@ -173,7 +173,12 @@ fn has_usage(app: &AppSummary) -> bool {
     app.popularity.is_some()
         && !matches!(
             app.id.source,
-            SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper | SourceKind::Web
+            SourceKind::Pacman
+                | SourceKind::Apt
+                | SourceKind::Dnf
+                | SourceKind::Zypper
+                | SourceKind::Apk
+                | SourceKind::Web
         )
 }
 
@@ -214,6 +219,7 @@ fn liked(app: &AppSummary) -> f32 {
         | SourceKind::Apt
         | SourceKind::Dnf
         | SourceKind::Zypper
+        | SourceKind::Apk
         | SourceKind::Web
         | SourceKind::Winget
         | SourceKind::Snap
@@ -239,7 +245,10 @@ fn nudges(app: &AppSummary, featured: bool) -> f32 {
         value += 0.2;
     }
     // A distribution's own repository: maintained, signed and already trusted here.
-    if matches!(app.id.source, SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper) {
+    if matches!(
+        app.id.source,
+        SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper | SourceKind::Apk
+    ) {
         value += 0.2;
     }
     // The source itself flags a problem (an AUR package marked out of date).

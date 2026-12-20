@@ -36,7 +36,7 @@ pub fn sandboxed(fact: &Fact) -> Option<bool> {
 /// for the details, so that the line is short and amber means something.
 pub fn verdict(facts: &[Fact], kind: SourceKind, system: &str) -> Vec<Brief> {
     let reviewer = match kind {
-        SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper => system,
+        SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper | SourceKind::Apk => system,
         other => other.label(),
     };
     let mut said = Vec::new();
@@ -318,7 +318,7 @@ pub fn differs(chosen: &[Fact], chosen_app: &AppSummary, other: &[Fact], other_a
 /// and what Debian marks a repacked source with (`+ds1`, `~bpo12`).
 fn upstream(version: &str, kind: crate::model::SourceKind) -> &str {
     use crate::model::SourceKind as S;
-    if !matches!(kind, S::Pacman | S::Aur | S::Apt | S::Dnf | S::Zypper) {
+    if !matches!(kind, S::Pacman | S::Aur | S::Apt | S::Dnf | S::Zypper | S::Apk) {
         return version;
     }
     let version = version

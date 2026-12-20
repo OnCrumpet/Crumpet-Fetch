@@ -126,7 +126,8 @@ pub fn set_up_package(platform: &Platform, helper: crumpet_fetch::told::Helper) 
         LinuxFamily::Arch => SourceKind::Pacman,
         LinuxFamily::Fedora => SourceKind::Dnf,
         LinuxFamily::Suse => SourceKind::Zypper,
-        LinuxFamily::Alpine | LinuxFamily::Other => return None,
+        LinuxFamily::Alpine => SourceKind::Apk,
+        LinuxFamily::Other => return None,
     };
     match helper {
         Helper::Flatpak if !linux.flatpak => Some(AppId::new(source, "flatpak")),

@@ -783,9 +783,10 @@ pub fn source_label(app: &AppSummary) -> String {
     match app.id.source {
         // A repository package says whose it is and which repository: "extra" alone,
         // on a tab beside "Flathub", said nothing to anyone who does not know Arch.
-        SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper => {
+        SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper | SourceKind::Apk => {
             let tool = match app.id.source {
                 SourceKind::Pacman => "pacman", // (not shown)
+                SourceKind::Apk => "apk",       // (not shown)
                 SourceKind::Apt => "apt",       // (not shown)
                 SourceKind::Dnf => "dnf",       // (not shown)
                 _ => "zypper",                  // (not shown)

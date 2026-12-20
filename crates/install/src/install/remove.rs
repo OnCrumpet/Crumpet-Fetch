@@ -215,6 +215,9 @@ fn removal_of(id: &AppId, p: &Platform, purge: bool) -> Option<Removal> {
         // left every dependency); asked first, without doing it, what else would go.
         SourceKind::Dnf => (format!("sudo dnf remove -y {name}"), Some(format!("dnf remove --assumeno {name}"))), // (not shown)
         SourceKind::Zypper => (format!("sudo rpm -e {name}"), None), // (not shown)
+        // (apk takes away with it what nothing else needs: it keeps only what was
+        // asked for, its "world".)
+        SourceKind::Apk => (format!("sudo apk del --no-interactive {name}"), None), // (not shown)
         SourceKind::Apt => {
             let how = if purge { "purge" } else { "remove" }; // (not shown)
             let command = format!("sudo apt-get {how} -y {name}"); // (not shown)

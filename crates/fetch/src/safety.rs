@@ -73,7 +73,15 @@ pub fn merit(kind: SourceKind) -> i32 {
     let good = |about: About| facts.iter().any(|fact| fact.about == about && fact.mark == Mark::Good);
     let with_system = matches!(
         kind,
-        S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Homebrew | S::MicrosoftStore | S::MacAppStore | S::GooglePlay
+        S::Pacman
+            | S::Apt
+            | S::Dnf
+            | S::Zypper
+            | S::Apk
+            | S::Homebrew
+            | S::MicrosoftStore
+            | S::MacAppStore
+            | S::GooglePlay
     );
     let kept = match (good(About::Review), good(About::Access)) {
         (true, true) => 400,
@@ -198,8 +206,8 @@ pub fn best_here(candidates: &[Candidate], lowest_price: bool) -> Option<(usize,
 pub fn tier(kind: SourceKind, image: bool) -> i32 {
     use SourceKind as S;
     match kind {
-        S::Pacman | S::Apt | S::Dnf | S::Zypper if image => 350,
-        S::Pacman | S::Apt | S::Dnf | S::Zypper => 500,
+        S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk if image => 350,
+        S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => 500,
         S::Flathub => 400,
         // A maker's own: its package from its site, or its project's own releases.
         S::Recipe | S::GitHub | S::GitLab | S::Codeberg => 300,
@@ -273,14 +281,14 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     let from_source = format!("{system} builds it from source code.");
     let unbuilt = format!("{name} does not build it. The file comes straight from the developer.");
     let signer = match kind {
-        S::Pacman | S::Apt | S::Dnf | S::Zypper => system,
+        S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => system,
         _ => name,
     };
     let signed = format!("Signed by {signer} and checked before it is installed.");
     let by_store = format!("The download is verified by {name}.");
     let store_updates = format!("{name} updates it.");
     let checks = match kind {
-        S::Pacman | S::Apt | S::Dnf | S::Zypper => (Good, packagers.as_str()),
+        S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => (Good, packagers.as_str()),
         S::Flathub => (Good, "Flathub reviews each app when it is first submitted."),
         S::FDroid => (Good, "F-Droid's volunteers read the source code of every app."),
         S::Homebrew => (Good, "Homebrew's maintainers review every change."),
@@ -301,7 +309,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Torrent => (Risk, "Nobody reviews a torrent. Anyone can make one and name it anything."),
     };
     let builds = match kind {
-        S::Pacman | S::Apt | S::Dnf | S::Zypper => (Good, from_source.as_str()),
+        S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => (Good, from_source.as_str()),
         S::FDroid => (Good, "F-Droid builds it from source code."),
         S::Flathub => (Note, "Flathub builds it, sometimes by repackaging the developer's own build."),
         S::Aur => (Note, "Your computer builds it, using a script written by a volunteer."),
@@ -313,7 +321,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         _ => (Note, "The developer builds it."),
     };
     let download = match kind {
-        S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Flathub | S::Snap | S::FDroid => (Good, signed.as_str()),
+        S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Flathub | S::Snap | S::FDroid => (Good, signed.as_str()),
         S::Homebrew | S::Winget => (Good, "Crumpet Market checks that the download matches its listing."),
         S::Repo => (Good, "Crumpet Market checks that the download matches the repository's signed list."),
         S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Gog => (Good, by_store.as_str()),
@@ -334,7 +342,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Web => (Good, "It can only do what a browser lets a website do."),
         S::Snap => (Note, "Usually sandboxed. Some apps ask for full access."),
         S::MicrosoftStore => (Note, "Some apps are sandboxed. Others are ordinary programs."),
-        S::Pacman | S::Apt | S::Dnf | S::Zypper => {
+        S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => {
             (
             Note,
             "Not sandboxed. It can access your files and anything else you can, and installing needs administrator rights.",
@@ -346,7 +354,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Aur => (Risk, "Not sandboxed. The build script can change the whole system while it installs."),
     };
     let updates = match kind {
-        S::Pacman | S::Apt | S::Dnf | S::Zypper => (Good, "Updated together with the rest of your system."),
+        S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => (Good, "Updated together with the rest of your system."),
         S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay => (Good, store_updates.as_str()),
         S::Web => (Good, "Always current. A website needs no updates."),
         S::Gog => (Note, "You update it yourself, from GOG."),
@@ -456,6 +464,7 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
                 | SourceKind::Apt
                 | SourceKind::Dnf
                 | SourceKind::Zypper
+                | SourceKind::Apk
                 | SourceKind::Aur
                 | SourceKind::Snap
         )
@@ -769,7 +778,7 @@ mod tests {
         assert!(anyone.iter().any(|fact| fact.text.starts_with("Nobody reviews a torrent")));
     }
 
-    const ALL: [SourceKind; 23] = [
+    const ALL: [SourceKind; 24] = [
         SourceKind::Torrent,
         SourceKind::GitHub,
         SourceKind::Flathub,
@@ -779,6 +788,7 @@ mod tests {
         SourceKind::Apt,
         SourceKind::Dnf,
         SourceKind::Zypper,
+        SourceKind::Apk,
         SourceKind::Web,
         SourceKind::GitLab,
         SourceKind::Homebrew,

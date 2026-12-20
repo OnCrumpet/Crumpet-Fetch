@@ -189,6 +189,7 @@ pub const KNOWN_BROWSERS: [KnownBrowser; 7] = [
             (SourceKind::Pacman, "firefox"),
             (SourceKind::Dnf, "firefox"),
             (SourceKind::Zypper, "MozillaFirefox"),
+            (SourceKind::Apk, "firefox"),
             (SourceKind::Apt, "firefox-esr"),
         ],
     },
@@ -203,6 +204,7 @@ pub const KNOWN_BROWSERS: [KnownBrowser; 7] = [
             (SourceKind::Flathub, "org.chromium.Chromium"),
             (SourceKind::Dnf, "chromium"),
             (SourceKind::Zypper, "chromium"),
+            (SourceKind::Apk, "chromium"),
             (SourceKind::Apt, "chromium"),
         ],
     },
@@ -387,6 +389,8 @@ pub fn app_browser_to_install(platform: &Platform, sources: &[SourceKind]) -> Op
         AppId::new(SourceKind::Zypper, "chromium")
     } else if has(SourceKind::Apt) {
         AppId::new(SourceKind::Apt, "chromium")
+    } else if has(SourceKind::Apk) {
+        AppId::new(SourceKind::Apk, "chromium")
     } else {
         return None;
     })

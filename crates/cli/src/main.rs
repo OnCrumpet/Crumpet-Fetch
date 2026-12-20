@@ -764,7 +764,7 @@ fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
     println!("{} is no longer in the library.", entry.name);
     let systems = AppId::parse(&entry.id).is_some_and(|id| {
         use crumpet_fetch::model::SourceKind::*;
-        matches!(id.source, Pacman | Apt | Dnf | Zypper | Aur | Snap | Winget | Homebrew)
+        matches!(id.source, Pacman | Apt | Dnf | Zypper | Apk | Aur | Snap | Winget | Homebrew)
     });
     // (A winget app set up here through Proton was the store's own, and is gone.)
     if systems && !entry.store_managed {
