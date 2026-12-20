@@ -312,7 +312,7 @@ fn package_answer(program: &str, args: &[&str]) -> Option<Output> {
     let said = |stdout: String| Some(Output { code: 0, stdout, stderr: String::new() });
     // A file's name, as the name of its package and its version.
     let of_file = |path: &str| -> (String, String) {
-        let file = path.rsplit('/').next().unwrap_or(path);
+        let file = path.rsplit(['/', '\\']).next().unwrap_or(path); // (`\` between folders on Windows.)
         let stem = file.trim_end_matches(".deb").trim_end_matches(".rpm");
         let stem = stem.split(".pkg.tar").next().unwrap_or(stem);
         // Only a `.deb` is named with underscores (`x86_64` has one of its own).
@@ -397,7 +397,7 @@ impl Host for FakeHost {
             && args.first() == Some(&"-I")
             && args.get(2) == Some(&"postinst")
         {
-            let file = args.get(1).copied().unwrap_or_default().rsplit('/').next().unwrap_or_default();
+            let file = args.get(1).copied().unwrap_or_default().rsplit(['/', '\\']).next().unwrap_or_default();
             if let Some((_, host)) = self.package_sources.iter().find(|(name, _)| file.starts_with(&format!("{name}_")))
             {
                 let script = format!("echo 'deb https://{host}/ stable main' > /etc/apt/sources.list.d/{host}.list\n"); // (not shown)
@@ -3387,6 +3387,13 @@ mod tests {
         let ran =
             host.streamed.lock().unwrap().iter().find(|line| line.contains("apt-get")).cloned().unwrap_or_default();
         assert!(ran.contains("install --only-upgrade") && ran.ends_with(" sh gdb"), "{ran}");
+    }
+
+    #[test]
+    fn the_demo_reads_a_package_file_s_name_from_a_windows_path_too() {
+        let said =
+            package_answer("dpkg-deb", &["-f", r"C:\Users\lab\Downloads\crumpet\lumen_0.19.2_amd64.deb", "Package"]);
+        assert!(said.unwrap().stdout.starts_with("Package: lumen\n"));
     }
 
     #[test]
