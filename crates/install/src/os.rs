@@ -2535,7 +2535,7 @@ const PACMAN_FRESH_LISTS: &str = "db=\"${TMPDIR:-/tmp}/crumpet-checkup-db-$(id -
     exec pacman -Qu --dbpath \"$db\""; // (not shown)
 
 /// apt has never fetched its lists of packages here.
-const APT_NO_LISTS: &str = "The list of updates has not been fetched yet. Check again fetches it.";
+pub const APT_NO_LISTS: &str = "The list of updates has not been fetched yet. Check again fetches it.";
 
 /// pacman's updates could not be looked for: neither `checkupdates` nor `fakeroot`
 /// is here to fetch fresh lists without a password, or fetching them failed.
@@ -3258,10 +3258,24 @@ pub fn refresh_lists(host: &dyn Host, report: &Report, line: &mut dyn FnMut(&str
         _ if report.managers.contains(&Manager::Apk) => "apk",
         _ => return Ok(()),
     };
-    let ran = match is_root(host) {
-        true => host.stream(tool, &["update"], line)?,
-        false => host.stream("pkexec", &[tool, "update"], line)?,
+    // What it says is kept: a source it could not read is named from it, with the
+    // way to switch it off (Check again said only, and for ever, that the lists had
+    // not been fetched yet).
+    let mut said = String::new();
+    let mut hear = |text: &str| {
+        said.push_str(text);
+        said.push('\n');
+        line(text);
     };
+    let ran = match is_root(host) {
+        true => host.stream(tool, &["update"], &mut hear)?,
+        false => host.stream("pkexec", &[tool, "update"], &mut hear)?,
+    };
+    if tool == "apt-get" && !matches!(ran, 126 | 127) {
+        if let Some(broken) = apt_source_broken(host, &said) {
+            return Err(broken);
+        }
+    }
     match ran {
         0 => Ok(()),
         126 | 127 => Err(Error::Unsupported(
@@ -5384,6 +5398,26 @@ esac
         // And linux not whole: nothing to choose but the one running.
         let broken = two().file("/proc/sys/kernel/osrelease", "6.12.60-1-lts\n").file("/boot/initramfs-linux.img", "");
         assert_eq!(way_back(&broken), None);
+    }
+
+    /// Check again on a system whose source is broken said "the list has not been
+    /// fetched yet" for ever, and never which source: the refresh names it, with the
+    /// way to switch it off.
+    #[test]
+    fn a_refresh_that_stops_at_a_broken_source_names_it() {
+        let mut host = demo_host(&platform("linux-x64-debian"))
+            .file("/etc/apt/sources.list.d/extra-tools.list", "deb http://archive.ubuntu.com/ubuntu zena main\n");
+        host.install_lines = vec![
+            "Err:6 http://archive.ubuntu.com/ubuntu zena Release".to_string(),
+            "  404  Not Found [IP: 185.125.190.83 80]".to_string(),
+            "E: The repository 'http://archive.ubuntu.com/ubuntu zena Release' does not have a Release file."
+                .to_string(),
+        ];
+        host.install_code = 100;
+        let report = describe(&host, &platform("linux-x64-debian"));
+        let told = refresh_lists(&host, &report, &mut |_| {}).unwrap_err().told("");
+        assert!(told.detail.contains("extra-tools.list"), "{}", told.detail);
+        assert!(matches!(told.action, crumpet_fetch::told::Action::SwitchOffSource(_)), "{told:?}");
     }
 
     #[test]

@@ -7,6 +7,11 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- apk: a repository package is installable where apk is the package manager
+  (Alpine, postmarketOS); `compat` refused them all there. apt: `os::refresh_lists`
+  names a source it could not read (`said::broken_source`, with
+  `Action::SwitchOffSource`) instead of a bare code; `os::APT_NO_LISTS` is public.
+
 - Arch and CachyOS (third retest): `os::Check::restart_needed` is false while a
   kernel's files are missing; a package with no files of its own (`base`) no longer
   counts as a record a cut emptied (only a missing or empty `desc`, or an empty

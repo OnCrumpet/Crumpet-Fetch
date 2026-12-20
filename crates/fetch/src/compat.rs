@@ -198,7 +198,11 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
             Format::Rpm if !linux.rpm => Some("RPM packages need a Fedora/openSUSE based system"),
             Format::PacmanPkg if !linux.pacman => Some("Pacman packages need an Arch based system"),
             Format::AurBuild if linux.family != LinuxFamily::Arch => Some("The AUR is for Arch based systems"),
-            Format::RepoPackage if !(linux.pacman || linux.dpkg || linux.rpm) => {
+            // (apk, Alpine's and postmarketOS's, counts too: its packages were
+            // listed there and none could be installed.)
+            Format::RepoPackage
+                if !(linux.pacman || linux.dpkg || linux.rpm || linux.family == LinuxFamily::Alpine) =>
+            {
                 Some("No supported package manager on this system")
             }
             Format::Flatpak | Format::FlathubApp if !linux.flatpak => Some(NO_FLATPAK),
@@ -452,6 +456,22 @@ mod tests {
     }
     fn level(name: &str, preset: &str) -> Level {
         verdict(name, preset).level
+    }
+
+    /// postmarketOS (Alpine's apk) listed its packages and installed none of them.
+    #[test]
+    fn a_repository_package_installs_where_apk_is_the_package_manager() {
+        let package = AssetInfo {
+            format: Format::RepoPackage,
+            os: TargetOs::Known(Os::Linux),
+            arch: TargetArch::Unknown,
+            libc: None,
+            tv: false,
+            debug: false,
+            android: None,
+        };
+        assert!(evaluate(&package, &Platform::preset("linux-x64-alpine").unwrap()).usable());
+        assert!(evaluate(&package, &Platform::preset("linux-x64-arch").unwrap()).usable());
     }
 
     /// What a source that is missing or off stands in the way of says so, and has
