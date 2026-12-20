@@ -165,14 +165,14 @@ pub fn left_half_installed(count: usize, cause: &str) -> Error {
 }
 
 /// A software source the system's updates come from could not be read, and stops
-/// them all: named, with the way to switch it off (`file`, where apt named it).
-pub fn broken_source(named: &str, file: Option<&str>) -> Error {
+/// them all: named, with the way to switch it off (`off`, what
+/// `os::switch_off_source` takes, where the entry's file was found).
+pub fn broken_source(named: &str, off: Option<&str>) -> Error {
     let told = Told::new("A software source could not be read, and stops every update.")
         .detail(format!("The source: {named}. It may have moved or ended. Switch it off to update the rest."))
         .with_log();
-    // (Only one of its own file can be switched off: the system's main list is not.)
-    match file.filter(|file| file.starts_with("/etc/apt/sources.list.d/") && !file.contains("..")) {
-        Some(file) => told.action(Action::SwitchOffSource(file.to_string())).into(),
+    match off {
+        Some(off) => told.action(Action::SwitchOffSource(off.to_string())).into(),
         None => told.into(),
     }
 }

@@ -1,0 +1,365 @@
+//! apt's software sources: which of them apt could not read, the file that declares
+//! each, and that one entry switched off.
+//!
+//! apt 2.8 to 3.2 (Debian 13, Ubuntu 24.04 to 26.04, Mint 22) name only the address and
+//! suite of a source that failed ("E: The repository 'http://archive.ubuntu.com/ubuntu
+//! zena Release' does not have a Release file."), never the file it is in, so the
+//! files are read to find it: `/etc/apt/sources.list`, and in `sources.list.d` the
+//! one-line `*.list` and the deb822 `*.sources`.
+
+use super::Host;
+
+/// The system's main list, and the folder of the others.
+const MAIN_LIST: &str = "/etc/apt/sources.list"; // (not shown)
+const LIST_FOLDER: &str = "/etc/apt/sources.list.d"; // (not shown)
+
+/// One source apt could not read, as it named it: its address (without a slash at
+/// the end) and suite ("zena", "./" for a flat one).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Failed {
+    pub address: String,
+    pub suite: String,
+}
+
+/// Where a failed source is declared, to be switched off: its file, and that entry.
+/// `whole` where apt named the file itself as unreadable ("Malformed entry"), so the
+/// file as a whole is set aside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Declared {
+    pub file: String,
+    pub failed: Option<Failed>,
+}
+
+impl Declared {
+    /// As one word for `told::Action::SwitchOffSource`: the file, then the address and
+    /// suite, or `*` for the whole file. (None of the three has a space: see `plain`.)
+    pub fn word(&self) -> String {
+        match &self.failed {
+            Some(failed) => format!("{} {} {}", self.file, failed.address, failed.suite),
+            None => format!("{} *", self.file),
+        }
+    }
+
+    /// Back from `word`, one per line. None for anything that is not one of the
+    /// system's source files, or is not as `word` writes it.
+    pub fn from_words(words: &str) -> Option<Vec<Declared>> {
+        let mut all = Vec::new();
+        for line in words.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            let parts: Vec<&str> = line.split(' ').collect();
+            let declared = match parts.as_slice() {
+                [file, "*"] => Declared { file: file.to_string(), failed: None },
+                [file, address, suite] => Declared {
+                    file: file.to_string(),
+                    failed: Some(Failed { address: address.to_string(), suite: suite.to_string() }),
+                },
+                _ => return None,
+            };
+            if !source_file(&declared.file) || (declared.failed.is_none() && declared.file == MAIN_LIST) {
+                return None;
+            }
+            all.push(declared);
+        }
+        (!all.is_empty()).then_some(all)
+    }
+}
+
+/// Is this one of the files apt reads its sources from? (Nothing else is ever
+/// written.)
+pub(crate) fn source_file(file: &str) -> bool {
+    let in_folder = file
+        .strip_prefix(LIST_FOLDER)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|name| !name.contains('/') && (name.ends_with(".list") || name.ends_with(".sources")));
+    (file == MAIN_LIST || in_folder) && plain(file) && !file.contains("..")
+}
+
+/// No spaces or anything a shell or the word above could misread.
+fn plain(word: &str) -> bool {
+    !word.is_empty() && !word.starts_with('-') && !word.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn trimmed(address: &str) -> String {
+    address.trim_end_matches('/').to_string()
+}
+
+/// The sources apt said it could not read, each once, in the order said. From its
+/// error lines (`E: The repository '<address> <suite> Release' does not have a
+/// Release file.`, `… is not signed.`, `E: Failed to fetch <address>/dists/<suite>/…
+/// 404  Not Found`), its `Err:` lines followed by a 404, and a missing key
+/// (`W: GPG error: <address> <suite> InRelease: … NO_PUBKEY …`).
+/// [The first two and the 404s as apt printed them on Debian 13, Ubuntu 26.04 and Mint
+/// 22.3; the key and "Failed to fetch" lines as apt's own source writes them.]
+pub(crate) fn failed(said: &str) -> Vec<Failed> {
+    let mut found: Vec<Failed> = Vec::new();
+    let mut add = |address: &str, suite: &str| {
+        let failed = Failed { address: trimmed(address), suite: suite.to_string() };
+        if plain(&failed.address) && plain(&failed.suite) && failed.address.contains(':') && !found.contains(&failed) {
+            found.push(failed);
+        }
+    };
+    let lines: Vec<&str> = said.lines().collect();
+    for (at, line) in lines.iter().enumerate() {
+        let line = line.trim();
+        // "E: The repository 'http://… zena Release' does not have a Release file."
+        if let Some(rest) = line.strip_prefix("E: The repository '") {
+            if let Some((named, why)) = rest.split_once('\'') {
+                let why = why.to_lowercase();
+                let unreadable = ["release file", "is not signed"].iter().any(|mark| why.contains(mark)); // (not shown)
+                let words: Vec<&str> = named.split_whitespace().collect();
+                if let (true, [address, suite, ..]) = (unreadable, words.as_slice()) {
+                    add(address, suite);
+                }
+            }
+            continue;
+        }
+        // "E: Failed to fetch http://…/dists/zena/InRelease  404  Not Found [IP: …]"
+        if let Some(rest) = line.strip_prefix("E: Failed to fetch ") {
+            let lost = ["404", "403", "410"].iter().any(|code| rest.contains(&format!(" {code} "))); // (not shown)
+            let url = rest.split_whitespace().next().unwrap_or_default();
+            if let (true, Some((address, path))) = (lost, url.split_once("/dists/")) {
+                add(address, path.split('/').next().unwrap_or_default());
+            }
+            continue;
+        }
+        // "W: GPG error: http://… zena InRelease: … NO_PUBKEY 0123ABCD"
+        if let Some(rest) = line.strip_prefix("W: GPG error: ").filter(|rest| rest.contains("NO_PUBKEY")) {
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            if let [address, suite, ..] = words.as_slice() {
+                add(address, suite);
+            }
+            continue;
+        }
+        // "Err:8 https://… zena Release" and, under it, "  404  Not Found [IP: …]"
+        if line.starts_with("Err:") {
+            let next = lines.get(at + 1).map(|next| next.trim()).unwrap_or_default();
+            let lost = ["404", "403", "410"].iter().any(|code| next.starts_with(code)) || next.contains("NO_PUBKEY");
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if let (true, [_, address, suite, ..]) = (lost, words.as_slice()) {
+                add(address, suite);
+            }
+        }
+    }
+    found
+}
+
+/// A file apt named as one it could not read at all ("E: Malformed entry 3 in list
+/// file /etc/apt/sources.list.d/extra.list (Component)", "E: Malformed stanza 1 in
+/// source list /etc/apt/sources.list.d/extra.sources (URI)").
+pub(crate) fn malformed(said: &str) -> Option<String> {
+    said.lines()
+        .map(str::trim)
+        .filter(|line| line.to_lowercase().contains("malformed"))
+        .flat_map(str::split_whitespace)
+        .find(|word| word.starts_with(LIST_FOLDER) || word.starts_with(MAIN_LIST))
+        .map(|word| word.trim_end_matches(|c: char| "'\",.:;)".contains(c)).to_string())
+        .filter(|file| source_file(file))
+}
+
+/// The files apt reads its sources from, here: the main list, then the folder's.
+fn files(host: &dyn Host) -> Vec<String> {
+    let mut names: Vec<String> = host
+        .list(LIST_FOLDER)
+        .into_iter()
+        .map(|name| format!("{LIST_FOLDER}/{name}"))
+        .filter(|f| source_file(f))
+        .collect();
+    names.sort();
+    std::iter::once(MAIN_LIST.to_string()).chain(names).collect()
+}
+
+/// A one-line entry ("deb [signed-by=/x arch=amd64] http://… zena main"): its address
+/// and suite. None for a comment, a `deb-src` (only `deb` lines are fetched for
+/// updates, and a broken `deb-src` is said the same way) included.
+fn one_line(line: &str) -> Option<(String, String)> {
+    let line = line.trim();
+    let rest = line.strip_prefix("deb-src").or_else(|| line.strip_prefix("deb"))?;
+    if !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    // (Options in brackets may hold spaces.)
+    let rest = match rest.strip_prefix('[') {
+        Some(options) => options.split_once(']')?.1,
+        None => rest,
+    };
+    let mut words = rest.split_whitespace();
+    Some((trimmed(words.next()?), words.next()?.to_string()))
+}
+
+/// A deb822 stanza's value for a field ("URIs", "Suites"), its words.
+fn values<'a>(stanza: &'a str, field: &str) -> Vec<&'a str> {
+    stanza
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim().eq_ignore_ascii_case(field).then_some(value)
+        })
+        .map(|value| value.split_whitespace().collect())
+        .unwrap_or_default()
+}
+
+fn switched_off(stanza: &str) -> bool {
+    values(stanza, "Enabled").first().is_some_and(|value| value.eq_ignore_ascii_case("no"))
+}
+
+/// The stanzas of a deb822 file, as the text between blank lines, kept exactly.
+fn stanzas(text: &str) -> Vec<&str> {
+    text.split("\n\n").collect()
+}
+
+/// Does a file's text declare this source, where it is still switched on? `loose`:
+/// by its suite alone, for a stanza whose address is a list of mirrors
+/// (`mirror+file:/etc/apt/mirrors/debian.list`, as Debian's own images have it),
+/// which apt names by the mirror it used.
+fn declares(file: &str, text: &str, failed: &Failed, loose: bool) -> bool {
+    let address = |uri: &str| match loose {
+        true => uri.starts_with("mirror"),
+        false => trimmed(uri) == failed.address,
+    };
+    match file.ends_with(".sources") {
+        true => stanzas(text).iter().any(|stanza| {
+            !switched_off(stanza)
+                && values(stanza, "URIs").iter().any(|uri| address(uri))
+                && values(stanza, "Suites").contains(&failed.suite.as_str())
+        }),
+        false => text.lines().filter_map(one_line).any(|(uri, suite)| address(&uri) && suite == failed.suite),
+    }
+}
+
+/// Where each failed source is declared. Those found in no file are left out.
+pub(crate) fn declared(host: &dyn Host, failed: &[Failed]) -> Vec<Declared> {
+    let texts: Vec<(String, String)> =
+        files(host).into_iter().filter_map(|file| Some((file.clone(), host.read(&file)?))).collect();
+    failed
+        .iter()
+        .filter_map(|failed| {
+            let find = |loose| texts.iter().find(|(file, text)| declares(file, text, failed, loose));
+            let (file, _) = find(false).or_else(|| find(true))?;
+            Some(Declared { file: file.clone(), failed: Some(failed.clone()) })
+        })
+        .collect()
+}
+
+/// A file's text with these failed sources switched off, and nothing else changed:
+/// in a deb822 file, `Enabled: no` in each stanza that declares one (written over an
+/// `Enabled:` line already there, else added as its last line); in a one-line file,
+/// the entry's line made a comment. None where none of them is in it.
+pub(crate) fn switch_off(file: &str, text: &str, failed: &[Failed]) -> Option<String> {
+    // (By its address where an entry has it; by its suite under a list of mirrors
+    // only where none has.)
+    let wanted: Vec<(&Failed, bool)> = failed.iter().map(|f| (f, !declares(file, text, f, false))).collect();
+    let mut changed = false;
+    let new = match file.ends_with(".sources") {
+        true => {
+            let out: Vec<String> = stanzas(text)
+                .into_iter()
+                .map(|stanza| {
+                    if !wanted.iter().any(|(f, loose)| declares(file, stanza, f, *loose)) {
+                        return stanza.to_string();
+                    }
+                    changed = true;
+                    let mut lines: Vec<String> = stanza.lines().map(str::to_string).collect();
+                    let enabled = lines.iter().position(|line| {
+                        line.split_once(':').is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("Enabled"))
+                    });
+                    match enabled {
+                        Some(at) => lines[at] = "Enabled: no".to_string(), // (not shown)
+                        None => lines.push("Enabled: no".to_string()),     // (not shown)
+                    }
+                    let mut new = lines.join("\n");
+                    if stanza.ends_with('\n') {
+                        new.push('\n');
+                    }
+                    new
+                })
+                .collect();
+            out.join("\n\n")
+        }
+        false => {
+            let out: Vec<String> = text
+                .lines()
+                .map(|line| {
+                    let hit = one_line(line).is_some_and(|(uri, suite)| {
+                        wanted.iter().any(|(f, loose)| {
+                            suite == f.suite && if *loose { uri.starts_with("mirror") } else { uri == f.address }
+                        })
+                    });
+                    changed |= hit;
+                    match hit {
+                        true => format!("# {line}"),
+                        false => line.to_string(),
+                    }
+                })
+                .collect();
+            let mut new = out.join("\n");
+            if text.ends_with('\n') {
+                new.push('\n');
+            }
+            new
+        }
+    };
+    changed.then_some(new)
+}
+
+/// The sources here that updates are fetched from (`deb`, switched on), as address
+/// and suite, from every file apt reads.
+fn switched_on(host: &dyn Host) -> Vec<(String, String)> {
+    let mut all = Vec::new();
+    for file in files(host) {
+        let Some(text) = host.read(&file) else { continue };
+        if file.ends_with(".sources") {
+            for stanza in stanzas(&text) {
+                if switched_off(stanza) || !values(stanza, "Types").contains(&"deb") {
+                    continue;
+                }
+                for uri in values(stanza, "URIs") {
+                    for suite in values(stanza, "Suites") {
+                        all.push((trimmed(uri), suite.to_string()));
+                    }
+                }
+            }
+        } else {
+            let fetched = text.lines().filter(|line| !line.trim_start().starts_with("deb-src"));
+            all.extend(fetched.filter_map(one_line));
+        }
+    }
+    all
+}
+
+/// The name apt gives what it fetched for a source in `/var/lib/apt/lists`, without
+/// its last part ("archive.ubuntu.com_ubuntu_dists_zena_"): the address without its
+/// scheme, a few characters written as `%xx`, and every `/` as `_` (apt's
+/// `URItoFileName`). None for what is not a plain web address with a suite.
+fn list_name(address: &str, suite: &str) -> Option<String> {
+    let rest = address.strip_prefix("http://").or_else(|| address.strip_prefix("https://"))?;
+    if suite.ends_with('/') || rest.contains('@') {
+        return None;
+    }
+    let quote = |text: &str| -> String {
+        text.chars()
+            .map(|c| match "\\|{}[]<>\"^~_=!@#$%^&*".contains(c) {
+                true => format!("%{:02x}", c as u32),
+                false => c.to_string(),
+            })
+            .collect()
+    };
+    Some(format!("{}_dists_{}_", quote(rest), quote(suite)).replace('/', "_"))
+}
+
+/// Is a source switched on here whose list apt has never fetched (no `InRelease` or
+/// `Release` of it in `/var/lib/apt/lists`)? Then apt knows of nothing newer from it,
+/// which is not "up to date". (Mint's template came with its Ubuntu sources never
+/// fetched, beside its own that were; the folder's time said "within the last
+/// hour".) Only plain web addresses are looked at: a list of mirrors or a flat
+/// source is named another way.
+pub(crate) fn unfetched(host: &dyn Host) -> bool {
+    const LISTS: &str = "/var/lib/apt/lists"; // (not shown)
+    let have = host.list(LISTS);
+    switched_on(host)
+        .iter()
+        .filter_map(|(address, suite)| list_name(address, suite))
+        .any(|name| !have.iter().any(|file| file == &format!("{name}InRelease") || file == &format!("{name}Release")))
+}
+
+#[cfg(test)]
+mod tests;

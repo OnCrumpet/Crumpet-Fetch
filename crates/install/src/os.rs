@@ -27,6 +27,8 @@ use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
+mod apt_sources;
+
 /// What a command printed and how it ended.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Output {
@@ -107,6 +109,9 @@ impl Host for RealHost {
         use std::io::Read;
         static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if run == 0 {
+            sweep_run_files(&std::env::temp_dir(), &|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
+        }
         let path = std::env::temp_dir().join(format!("crumpet-run-{}-{run}.log", std::process::id())); // (not shown)
         let said = std::fs::File::create(&path)?;
         let mut command = Command::new(program);
@@ -154,6 +159,28 @@ impl Host for RealHost {
             .collect();
         names.sort();
         names
+    }
+}
+
+/// Take away the files `RealHost::stream` left in `folder` (`crumpet-run-<pid>-<n>.log`)
+/// when the store that ran them was ended before they were (killed mid-update): those
+/// of a store no longer running, by its process number. (A tool still writing to one
+/// goes on writing; the file is only taken out of the folder.) Linux only, where
+/// `/proc` says what runs.
+fn sweep_run_files(folder: &std::path::Path, running: &dyn Fn(u32) -> bool) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let pid = name
+            .strip_prefix("crumpet-run-") // (not shown)
+            .filter(|_| name.ends_with(".log"))
+            .and_then(|rest| rest.split('-').next())
+            .and_then(|pid| pid.parse::<u32>().ok());
+        if pid.is_some_and(|pid| pid != std::process::id() && !running(pid)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -1187,17 +1214,39 @@ pub fn repair(host: &dyn Host, repair: Repair, line: &mut dyn FnMut(&str)) -> Re
 
 const RPMDB_UNREADABLE: &str = "The system's list of installed packages could not be read.";
 
-/// Switch off a software source that stops every update, by its own file: renamed
-/// `….disabled`, which apt passes over and the person can rename back. Only a file in
-/// `/etc/apt/sources.list.d` (see `said::broken_source`).
-pub fn switch_off_source(host: &dyn Host, file: &str) -> Result<()> {
-    if !file.starts_with("/etc/apt/sources.list.d/") || file.contains("..") || file.contains(char::is_whitespace) {
-        return Err(Error::Unsupported("That is not a software source that can be switched off here.".to_string()));
+/// Switch off the software sources that stop every update, as
+/// `said::broken_source` named them (`apt_sources::Declared::word`, one per line):
+/// each entry alone, in its own file (`Enabled: no` on its deb822 stanza, a one-line
+/// entry made a comment), which the person can switch on again; a file apt could
+/// not read at all renamed `….disabled`, which apt passes over. One password for all
+/// of them. The files are read here, as the person, and written whole as root.
+pub fn switch_off_source(host: &dyn Host, words: &str) -> Result<()> {
+    let not_here = || Error::Unsupported("That is not a software source that can be switched off here.".to_string());
+    let all = apt_sources::Declared::from_words(words).ok_or_else(not_here)?;
+    let mut files: Vec<&str> = all.iter().map(|declared| declared.file.as_str()).collect();
+    files.dedup();
+    let mut steps: Vec<String> = Vec::new();
+    for file in files {
+        let here: Vec<&apt_sources::Declared> = all.iter().filter(|declared| declared.file == file).collect();
+        if here.iter().any(|declared| declared.failed.is_none()) {
+            steps.extend(["off".to_string(), file.to_string(), String::new()]);
+            continue;
+        }
+        let failed: Vec<apt_sources::Failed> = here.iter().filter_map(|declared| declared.failed.clone()).collect();
+        let text = host.read(file).ok_or_else(not_here)?;
+        // (Already off, by the person or an earlier press: nothing to write.)
+        if let Some(new) = apt_sources::switch_off(file, &text, &failed) {
+            steps.extend(["write".to_string(), file.to_string(), new]);
+        }
     }
-    let off = format!("{file}.disabled");
-    let (program, args): (&str, Vec<&str>) = match is_root(host) {
-        true => ("mv", vec!["--", file, &off]),
-        false => ("pkexec", vec!["mv", "--", file, &off]),
+    if steps.is_empty() {
+        return Ok(());
+    }
+    let mut args: Vec<&str> = vec!["sh", "-c", SWITCH_OFF_SOURCES, "sh"];
+    args.extend(steps.iter().map(String::as_str));
+    let (program, args) = match is_root(host) {
+        true => ("sh", args[1..].to_vec()),
+        false => ("pkexec", args),
     };
     match host.stream(program, &args, &mut |_| {})? {
         0 => Ok(()),
@@ -1209,42 +1258,65 @@ pub fn switch_off_source(host: &dyn Host, file: &str) -> Result<()> {
     }
 }
 
+/// Run as root by `switch_off_source`, with its steps after the text in threes:
+/// `write <file> <its new text>` (written beside it, then moved over it, so apt never
+/// reads half a file) or `off <file> ""`. Fixed text; nothing is spliced into it.
+const SWITCH_OFF_SOURCES: &str = "while [ $# -ge 3 ]; do \
+    case \"$1\" in \
+        write) printf '%s' \"$3\" > \"$2.crumpet-new\" && chmod 644 \"$2.crumpet-new\" && mv -f -- \"$2.crumpet-new\" \"$2\" || exit 1 ;; \
+        off) mv -f -- \"$2\" \"$2.disabled\" || exit 1 ;; \
+    esac; shift 3; done"; // (not shown)
+
 /// The line of what apt said that says why it stopped: a file two packages both
 /// have ("trying to overwrite '/usr/bin/nano', which is also in package nano"), no
 /// room, a package it could not set up; else its last error line.
 fn apt_cause(said: &str) -> String {
     let lines: Vec<&str> = said.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
     let marks = ["trying to overwrite", "no space left", "error processing", "dependency problems"]; // (not shown)
-    lines
+    let at = lines
         .iter()
-        .find(|line| marks.iter().any(|mark| line.to_lowercase().contains(mark)))
-        .or_else(|| lines.iter().rev().find(|line| line.starts_with("E:") || line.starts_with("error:")))
-        .map(|line| line.to_string())
-        .unwrap_or_default()
+        .position(|line| marks.iter().any(|mark| line.to_lowercase().contains(mark)))
+        .or_else(|| lines.iter().rposition(|line| line.starts_with("E:") || line.starts_with("error:")));
+    let Some(at) = at else { return String::new() };
+    // dpkg says what went wrong on the line under one that ends with a colon
+    // ("…crumpet-demo-tool_2.0.deb (--unpack):", then "trying to overwrite
+    // '/usr/bin/nano', which is also in package nano"): the two as one.
+    match lines.get(at + 1) {
+        Some(next) if lines[at].ends_with(':') && !next.starts_with("E:") && !next.starts_with("W:") => {
+            format!("{} {next}", lines[at])
+        }
+        _ => lines[at].to_string(),
+    }
 }
 
 /// A software source apt could not read, which stops every update: named by its
-/// file where apt says it ("…/sources.list.d/zena.sources"), else by its address.
-/// [apt's own wording ("does not have a Release file", "404  Not Found", "Malformed
-/// entry") as seen on Mint 22.3; tested with that output.]
-fn apt_source_broken(said: &str) -> Option<Error> {
-    let lower = said.to_lowercase();
-    let broken = ["does not have a release file", "404  not found", "404 not found", "malformed entry"] // (not shown)
-        .iter()
-        .any(|mark| lower.contains(mark));
-    if !broken {
+/// address and suite as apt said them, and by the file that declares it, which is
+/// looked for (apt 2.8 to 3.2 never name it), with the way to switch that entry off.
+/// A file apt could not read at all ("Malformed entry") is named itself.
+fn apt_source_broken(host: &dyn Host, said: &str) -> Option<Error> {
+    if let Some(file) = apt_sources::malformed(said) {
+        let whole = apt_sources::Declared { file: file.clone(), failed: None };
+        let off = apt_sources::Declared::from_words(&whole.word()).map(|_| whole.word());
+        return Some(crate::said::broken_source(&file, off.as_deref()));
+    }
+    let failed = apt_sources::failed(said);
+    if failed.is_empty() {
         return None;
     }
-    let file = said
-        .split_whitespace()
-        .find(|word| word.contains("/etc/apt/sources.list"))
-        .map(|word| word.trim_matches(|c: char| !(c.is_alphanumeric() || "/._-".contains(c))).to_string());
-    let address = said
-        .split_whitespace()
-        .find(|word| word.starts_with("http://") || word.starts_with("https://"))
-        .map(|word| word.trim_end_matches(|c: char| "'\",.:".contains(c)).to_string());
-    let named = file.clone().or(address).unwrap_or_default();
-    Some(crate::said::broken_source(&named, file.as_deref()))
+    let declared = apt_sources::declared(host, &failed);
+    let named: Vec<String> = failed
+        .iter()
+        .map(|f| {
+            let file = declared.iter().find(|d| d.failed.as_ref() == Some(f)).map(|d| d.file.as_str());
+            match file {
+                Some(file) => format!("{} {} ({file})", f.address, f.suite),
+                None => format!("{} {}", f.address, f.suite),
+            }
+        })
+        .collect();
+    let words: Vec<String> = declared.iter().map(apt_sources::Declared::word).collect();
+    let off = (!words.is_empty()).then(|| words.join("\n"));
+    Some(crate::said::broken_source(&named.join("; "), off.as_deref()))
 }
 
 /// A failure a tool explained itself, in a plain sentence: what it printed is looked
@@ -2166,7 +2238,32 @@ fn restart_needed(host: &dyn Host) -> bool {
     // one installed than the one running waits for a restart. (Only of the same
     // kind: "6.11.6-300.fc41.x86_64" beside "6.11.5-300.fc41.x86_64".)
     // [The names as Fedora's kernels are installed; tried only with made-up folders.]
-    host.exists("/etc/fedora-release") && newer_kernel_installed(&kernel, &host.list("/usr/lib/modules"))
+    if host.exists("/etc/fedora-release") && newer_kernel_installed(&kernel, &host.list("/usr/lib/modules")) {
+        return true;
+    }
+    // Debian, Ubuntu and Mint keep the kernel that is running too, and start the
+    // newest: Mint leaves no reboot-required note and has no needrestart, so a newer
+    // kernel there in /boot is what says a restart waits. (Of the same flavour:
+    // "7.0.0-44-generic" over "6.14.0-37-generic", "6.12.122+deb13-amd64" over
+    // "6.12.117+deb13-amd64".) [The names as seen on Mint 22.3 and Debian 13; tried
+    // only with made-up files.]
+    host.exists("/var/lib/dpkg/status") && newer_deb_kernel_installed(&kernel, &host.list("/boot"))
+}
+
+/// Is one of `/boot`'s kernels (`vmlinuz-<release>`) a newer one of the same flavour
+/// as `running`, by Debian's way of comparing versions?
+fn newer_deb_kernel_installed(running: &str, boot: &[String]) -> bool {
+    // "7.0.0-44-generic": its version ("7.0.0-44") and flavour ("generic").
+    let split = |release: &str| -> Option<(String, String)> {
+        let (version, flavour) = release.rsplit_once('-')?;
+        let flavour_only = !flavour.is_empty() && flavour.chars().all(|c| c.is_ascii_alphanumeric());
+        flavour_only.then(|| (version.to_string(), flavour.to_string()))
+    };
+    let Some((mine, flavour)) = split(running) else { return false };
+    boot.iter()
+        .filter_map(|name| name.strip_prefix("vmlinuz-"))
+        .filter_map(split)
+        .any(|(version, other)| other == flavour && crumpet_fetch::version::compare_deb(&version, &mine).is_gt())
 }
 
 /// Is one of `installed` (kernel releases, as `/usr/lib/modules` names them) a newer
@@ -2223,15 +2320,16 @@ pub fn check(host: &dyn Host, report: &Report) -> Check {
         held.dedup();
         check.held = held;
     }
-    // apt with no lists at all (a fresh image, Mint's template) knows of nothing
-    // newer, which is no "up to date": said, and Check again fetches them (an age of
-    // 0, older than any).
+    // apt with no lists at all (a fresh image), or none for a source it reads (Mint's
+    // template), knows of nothing newer, which is no "up to date": said, and Check
+    // again fetches them (an age of 0, older than any).
     let no_apt_lists = report.managers.contains(&Manager::Apt)
         && host.exists("/var/lib/apt/lists")
         && !host
             .list("/var/lib/apt/lists")
             .iter()
-            .any(|file| file.ends_with("_Packages") || file.contains("_Packages."));
+            .any(|file| file.ends_with("_Packages") || file.contains("_Packages."))
+        || report.managers.contains(&Manager::Apt) && apt_sources::unfetched(host);
     if no_apt_lists {
         check.problems.push(APT_NO_LISTS.to_string());
     }
@@ -2374,15 +2472,29 @@ fn run_updater(
     // "Restart now" pressed elsewhere waits for it, and cannot cut it part way.
     // (Its own code is the updater's: what follows reads it as before.)
     let mut inhibited: Vec<&str> = Vec::new();
-    let (run, run_args): (&str, &[&str]) = match host.has("systemd-inhibit") {
+    const INHIBIT: [&str; 4] =
+        ["--what=shutdown:sleep:idle", "--mode=block", "--who=Crumpet Market", "--why=Updating the system"]; // (not shown)
+                                                                                                             // Asked first, for a moment: outside a desktop session (started by a service)
+                                                                                                             // polkit refuses it ("Interactive authentication required"), and the update,
+                                                                                                             // behind it, never ran. Then it goes ahead without, and the log says so.
+    let inhibit = host.has("systemd-inhibit") && {
+        let mut probe = INHIBIT.to_vec();
+        probe.push("true");
+        match host.run_briefly("systemd-inhibit", &probe, 10) {
+            Ok(out) if out.code != 0 => {
+                let said = format!("{}\n{}", out.stderr, out.stdout);
+                let why = said.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().to_string();
+                line(&format!("Shutdown and sleep are not held off during this update: {why}"));
+                false
+            }
+            // (Not known: tried as before.)
+            _ => true,
+        }
+    };
+    let (run, run_args): (&str, &[&str]) = match inhibit {
         true => {
-            inhibited.extend([
-                "--what=shutdown:sleep:idle",
-                "--mode=block",
-                "--who=Crumpet Market",
-                "--why=Updating the system",
-                program,
-            ]); // (not shown)
+            inhibited.extend(INHIBIT);
+            inhibited.push(program);
             inhibited.extend_from_slice(args);
             ("systemd-inhibit", &inhibited)
         }
@@ -2443,7 +2555,7 @@ fn run_updater(
                 }
             }
             if manager == Manager::Apt {
-                if let Some(error) = apt_source_broken(&said) {
+                if let Some(error) = apt_source_broken(host, &said) {
                     return Err(error);
                 }
                 // What apt left part way is said, with what stopped it, and Repair.
@@ -3288,6 +3400,30 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
     }
 
     #[test]
+    fn mint_and_debian_want_a_restart_once_a_newer_kernel_is_in_boot() {
+        let boot = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let mint = "6.14.0-37-generic";
+        assert!(newer_deb_kernel_installed(mint, &boot(&["vmlinuz-6.14.0-37-generic", "vmlinuz-7.0.0-44-generic"])));
+        assert!(!newer_deb_kernel_installed(mint, &boot(&["vmlinuz-6.14.0-37-generic", "vmlinuz-6.8.0-31-generic"])));
+        assert!(!newer_deb_kernel_installed(mint, &boot(&["vmlinuz-7.0.0-44-lowlatency", "vmlinuz", "vmlinuz.old"])));
+        let debian = "6.12.117+deb13-amd64";
+        assert!(newer_deb_kernel_installed(
+            debian,
+            &boot(&["vmlinuz-6.12.122+deb13-amd64", "initrd.img-6.12.122+deb13-amd64"])
+        ));
+        assert!(!newer_deb_kernel_installed(debian, &boot(&["vmlinuz-6.12.117+deb13-amd64"])));
+        // Through the check, on a Mint whose update brought a kernel and left no note.
+        let host = demo_host(&platform("linux-x64-debian"))
+            .file("/var/lib/dpkg/status", "Package: nano\nStatus: install ok installed\n")
+            .file("/proc/sys/kernel/osrelease", &format!("{mint}\n"))
+            .file(&format!("/usr/lib/modules/{mint}"), "")
+            .file(&format!("/boot/vmlinuz-{mint}"), "")
+            .file("/boot/vmlinuz-7.0.0-44-generic", "");
+        let report = describe(&host, &platform("linux-x64-debian"));
+        assert!(check(&host, &report).restart_needed);
+    }
+
+    #[test]
     fn fedora_wants_a_restart_once_a_newer_kernel_is_installed_beside_the_running_one() {
         let installed = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         let running = "6.11.5-300.fc41.x86_64";
@@ -3421,6 +3557,20 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         assert_eq!(found.lists_fetched, Some(0), "older than any: an asked check fetches them");
         let listed = empty.file("/var/lib/apt/lists/deb.debian.org_debian_dists_trixie_main_binary-amd64_Packages", "");
         assert!(check(&listed, &report).problems.is_empty());
+        // Mint: its own lists fetched, its Ubuntu sources never (apt could not read
+        // them): not up to date either, whatever the folder's time says.
+        let sources = "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: zena zena-updates\nComponents: main\n\nTypes: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: zena-backports\nComponents: main\nEnabled: no\n";
+        let mint = listed
+            .file(
+                "/etc/apt/sources.list",
+                "deb http://packages.linuxmint.com zena main\n# deb https://gone.example.org/apt zena main\n",
+            )
+            .file("/var/lib/apt/lists/packages.linuxmint.com_dists_zena_InRelease", "")
+            .file("/etc/apt/sources.list.d/ubuntu.sources", sources)
+            .file("/var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_zena_InRelease", "");
+        assert_eq!(check(&mint, &report).problems, [APT_NO_LISTS], "zena-updates never fetched");
+        let fetched = mint.file("/var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_zena-updates_Release", "");
+        assert!(check(&fetched, &report).problems.is_empty(), "switched off and commented out are not looked for");
     }
 
     #[test]
@@ -3837,6 +3987,26 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
             ran.iter().any(|line| line.starts_with("systemd-inhibit --what=shutdown:sleep:idle --mode=block")),
             "{ran:?}"
         );
+        // Outside a desktop session polkit refuses it: the update goes ahead without,
+        // and the log says why.
+        let refused = arch()
+            .file("/boot/vmlinuz-linux", "")
+            .file("/boot/initramfs-linux.img", "")
+            .program("systemd-inhibit")
+            .failing(
+                "systemd-inhibit --what=shutdown:sleep:idle --mode=block --who=Crumpet Market --why=Updating the system true",
+                1,
+                "Failed to inhibit: Interactive authentication required.\n",
+            );
+        let mut said = Vec::new();
+        let _ = update(&refused, &report, &mut |line| said.push(line.to_string()));
+        let ran = refused.streamed.lock().unwrap().clone();
+        assert!(!ran.is_empty() && ran.iter().all(|line| !line.starts_with("systemd-inhibit")), "{ran:?}");
+        assert!(
+            said.iter().any(|line| line
+                .ends_with("held off during this update: Failed to inhibit: Interactive authentication required.")),
+            "{said:?}"
+        );
         // And a stopped one is said as that, with Repair.
         let told = crate::said::stopped_partway("error: failed to commit transaction (conflicting files)").told("");
         assert_eq!(told.summary, "The update stopped partway.");
@@ -3967,6 +4137,32 @@ esac
         (String::from_utf8_lossy(&out.stdout).into_owned(), out.status.code().unwrap_or(-1), after, calls)
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_a_killed_store_left_in_the_temporary_folder_is_taken_away() {
+        let folder = std::env::temp_dir().join(format!("crumpet-sweep-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mine = format!("crumpet-run-{}-0.log", std::process::id());
+        for name in ["crumpet-run-1411-0.log", "crumpet-run-2000-3.log", "crumpet-run-1411-x.txt", "notes.log", &mine] {
+            std::fs::write(folder.join(name), "").unwrap();
+        }
+        sweep_run_files(&folder, &|pid| pid == 2000);
+        let mut left: Vec<String> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut wanted = vec![
+            "crumpet-run-1411-x.txt".to_string(),
+            "crumpet-run-2000-3.log".to_string(),
+            "notes.log".to_string(),
+            mine,
+        ];
+        wanted.sort();
+        assert_eq!(left, wanted, "only the one of a store that is not running");
+    }
+
     #[cfg(unix)]
     #[test]
     fn repair_mends_a_power_cut_while_a_kernel_or_a_library_was_unpacked() {
@@ -4058,17 +4254,41 @@ esac
         // An apt that stopped on a file two packages have is said with that line.
         let said = "Unpacking crumpet-demo-tool (2.0) ...\ndpkg: error processing archive /var/cache/apt/archives/crumpet-demo-tool_2.0_all.deb (--unpack):\n trying to overwrite '/usr/bin/nano', which is also in package nano 8.4-1\nE: Sub-process /usr/bin/dpkg returned an error code (1)";
         assert!(apt_cause(said).starts_with("dpkg: error processing archive"), "{}", apt_cause(said));
+        assert!(
+            apt_cause(said)
+                .ends_with("(--unpack): trying to overwrite '/usr/bin/nano', which is also in package nano 8.4-1"),
+            "the line under it, which says what: {}",
+            apt_cause(said)
+        );
         let told = crate::said::left_half_installed(4, &apt_cause(said)).told("");
         assert_eq!(told.summary, "4 updates were left half-installed.");
         assert_eq!(told.action, crumpet_fetch::told::Action::Repair);
-        // A source that cannot be read is named, and can be switched off.
-        let broken = "E: The repository 'http://archive.ubuntu.com/ubuntu zena Release' does not have a Release file.\nN: See /etc/apt/sources.list.d/ubuntu.sources for the source.";
-        let told = apt_source_broken(broken).unwrap().told("");
-        assert_eq!(
-            told.action,
-            crumpet_fetch::told::Action::SwitchOffSource("/etc/apt/sources.list.d/ubuntu.sources".into())
+        // A source that cannot be read is named by its file, found among the
+        // system's sources (apt does not say it), and can be switched off: that
+        // stanza alone, with one password.
+        let broken = "Hit:1 http://packages.linuxmint.com zena InRelease\nErr:6 http://archive.ubuntu.com/ubuntu zena Release\n  404  Not Found [IP: 185.125.190.83 80]\nE: The repository 'http://archive.ubuntu.com/ubuntu zena Release' does not have a Release file.";
+        let sources = "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: zena\nComponents: main\n\nTypes: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: noble\nComponents: main\n";
+        let mint = debian().file("/etc/apt/sources.list.d/ubuntu.sources", sources);
+        let told = apt_source_broken(&mint, broken).unwrap().told("");
+        let crumpet_fetch::told::Action::SwitchOffSource(off) = told.action.clone() else { panic!("{told:?}") };
+        assert_eq!(off, "/etc/apt/sources.list.d/ubuntu.sources http://archive.ubuntu.com/ubuntu zena");
+        assert!(
+            told.detail.contains("http://archive.ubuntu.com/ubuntu zena (/etc/apt/sources.list.d/ubuntu.sources)"),
+            "{}",
+            told.detail
         );
-        assert!(told.detail.contains("ubuntu.sources"), "{}", told.detail);
+        assert!(!told.detail.contains("linuxmint"), "{}", told.detail);
+        switch_off_source(&mint, &off).unwrap();
+        let ran = mint.streamed.lock().unwrap()[0].clone();
+        assert!(ran.starts_with("pkexec sh -c while "), "{ran}");
+        assert!(ran.contains(" sh write /etc/apt/sources.list.d/ubuntu.sources Types: deb"), "{ran}");
+        assert_eq!(ran.matches("Enabled: no").count(), 1, "{ran}");
+        // Where no file declares it, it is named by what apt said, with nothing to
+        // switch off.
+        let told = apt_source_broken(&debian(), broken).unwrap().told("");
+        assert_eq!(told.action, crumpet_fetch::told::Action::None);
+        assert!(told.detail.contains("The source: http://archive.ubuntu.com/ubuntu zena."), "{}", told.detail);
+        assert!(switch_off_source(&debian(), "/etc/shadow *").is_err());
         // A closed prompt is told from a repair that failed.
         let mut refused = debian();
         refused.install_code = 126;

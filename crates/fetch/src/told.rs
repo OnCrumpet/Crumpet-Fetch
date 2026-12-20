@@ -95,8 +95,9 @@ pub enum Action {
     AllowSource(String),
     /// Turn on a source that is set up here but off.
     TurnOn(Switched),
-    /// Switch off one of the system's software sources (its file under
-    /// `/etc/apt/sources.list.d`), which could not be read and stops every update.
+    /// Switch off the system's software sources that could not be read and stop
+    /// every update: each entry in its own file, as `os::switch_off_source` takes
+    /// them (the file, the address and the suite; one per line).
     SwitchOffSource(String),
 }
 

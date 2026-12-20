@@ -7,6 +7,17 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- apt: a software source that could not be read is found by the entry apt's
+  errors name (not the first address it printed), in `sources.list`, `*.list` or
+  deb822 `*.sources`; `told::Action::SwitchOffSource` now carries that file, address
+  and suite (one per line), and `os::switch_off_source` switches off that entry
+  alone (`Enabled: no` on its stanza, or its line made a comment), with one
+  password. A source whose list was never fetched is no longer "up to date"; a newer
+  kernel in `/boot` asks for a restart on Mint too; dpkg's cause line keeps the line
+  under it ("trying to overwrite …"); a refused `systemd-inhibit` (outside a
+  session) no longer stops the update; `os::repair` runs every step in rounds and
+  reads dpkg's journal; `crumpet-run-*.log` files left by a killed store are swept.
+
 - The makers' packages that set up their own software source say so in their
   recipes: Edge and VS Code (packages.microsoft.com), Vivaldi, Spotify, Opera,
   Dropbox, Steam, and Slack (packagecloud.io, now among its hosts). A package that
