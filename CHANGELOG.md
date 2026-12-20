@@ -7,6 +7,11 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- apk: a repository whose description is only its version is named "apk", and its
+  split-off parts (`-doc`, `-lang`, `-dbg`, `-openrc`, shell completions) are not
+  listed as apps. Arch: `Check::started_from` (see `os::started_from_fallback`) names
+  the kernel the computer was started from when another kernel's files are missing.
+
 - apk: a repository package is installable where apk is the package manager
   (Alpine, postmarketOS); `compat` refused them all there. apt: `os::refresh_lists`
   names a source it could not read (`said::broken_source`, with

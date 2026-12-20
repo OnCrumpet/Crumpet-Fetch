@@ -925,8 +925,14 @@ pub fn read_apk_index(path: &Path) -> Result<Vec<SystemPackage>> {
         let said = format!("{}: no APKINDEX in it", path.display()); // (not shown)
         return Err(Error::Parse(said));
     }
+    // (A description that is only the repository's version, "v3.24.4-370-g0bac0979b35"
+    // as postmarketOS's and Alpine's are, says nothing a person can tell a source by:
+    // the page read "From v3.24.4-370-g0bac0979b35".)
+    let versioned =
+        description.trim().strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
     let repo = match description.trim() {
-        "" => "apk".to_string(), // (not shown)
+        _ if versioned => "apk".to_string(), // (not shown)
+        "" => "apk".to_string(),             // (not shown)
         said => said.to_string(),
     };
     Ok(parse_apk_index(&index, &repo))
@@ -959,11 +965,28 @@ pub fn parse_apk_index(text: &str, repo: &str) -> Vec<SystemPackage> {
         if package.arch == "noarch" {
             package.arch = "any".to_string(); // (not shown)
         }
-        if !package.name.is_empty() && !package.version.is_empty() {
+        if !package.name.is_empty() && !package.version.is_empty() && !apk_part(&package.name) {
             packages.push(package);
         }
     }
     packages
+}
+
+/// A piece split off a package for its own sake (its manual, its translations, its
+/// shell completions, its service script): not an app, and each was listed as one.
+fn apk_part(name: &str) -> bool {
+    const PARTS: [&str; 9] = [
+        "-doc",
+        "-lang",
+        "-dbg",
+        "-openrc",
+        "-pyc",
+        "-bash-completion",
+        "-zsh-completion",
+        "-fish-completion",
+        "-systemd",
+    ]; // (not shown)
+    PARTS.iter().any(|part| name.ends_with(part))
 }
 
 /// An apt `Packages` index: stanzas of `Field: value` separated by blank lines.
@@ -1429,7 +1452,7 @@ mod tests {
         builder.into_inner().unwrap()
     }
 
-    const APKINDEX: &str = "C:Q1abc=\nP:mines\nV:4.0.1-r0\nA:x86_64\nS:812345\nI:2345678\nT:Classic mine sweeping game\nU:https://apps.gnome.org/Mines\nL:GPL-3.0-or-later\no:gnome-mines\nt:1765000000\n\nC:Q1def=\nP:htop\nV:3.4.1-r1\nA:x86_64\nT:Interactive process viewer\nU:https://htop.dev/\nL:GPL-2.0-or-later\n\nP:htop\nV:3.4.0-r0\nA:x86_64\nT:Interactive process viewer\n\nP:htop-doc\nV:3.4.1-r1\nA:noarch\nT:Interactive process viewer (documentation)\n\nP:armonly\nV:1.0-r0\nA:aarch64\nT:Built for ARM only\n\n";
+    const APKINDEX: &str = "C:Q1abc=\nP:mines\nV:4.0.1-r0\nA:x86_64\nS:812345\nI:2345678\nT:Classic mine sweeping game\nU:https://apps.gnome.org/Mines\nL:GPL-3.0-or-later\no:gnome-mines\nt:1765000000\n\nC:Q1def=\nP:htop\nV:3.4.1-r1\nA:x86_64\nT:Interactive process viewer\nU:https://htop.dev/\nL:GPL-2.0-or-later\n\nP:htop\nV:3.4.0-r0\nA:x86_64\nT:Interactive process viewer\n\nP:htop-doc\nV:3.4.1-r1\nA:noarch\nT:Interactive process viewer (documentation)\n\nP:htop-themes\nV:1.0-r0\nA:noarch\nT:Colour themes for htop\n\nP:armonly\nV:1.0-r0\nA:aarch64\nT:Built for ARM only\n\n";
 
     #[test]
     fn apk_indexes_and_what_apk_installed_are_read_as_alpine_writes_them() {
@@ -1450,13 +1473,17 @@ mod tests {
         let platform = Platform::preset("linux-x64-alpine").unwrap();
         let packages = backend.load(&platform);
         let names: Vec<&str> = packages.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["htop", "htop-doc", "mines"], "not what is built for another processor");
+        assert_eq!(
+            names,
+            ["htop", "htop-themes", "mines"],
+            "not what is built for another processor, nor htop's manual"
+        );
         let htop = packages.iter().find(|p| p.name == "htop").unwrap();
         assert_eq!(htop.version, "3.4.1-r1", "the newer of the two");
-        assert_eq!(htop.repo, "v3.23.0-206-g0123abcd");
+        assert_eq!(htop.repo, "apk", "not the repository's version as its name");
         let mines = packages.iter().find(|p| p.name == "mines").unwrap();
         assert_eq!((mines.size, mines.installed, mines.license.as_str()), (812345, 2345678, "GPL-3.0-or-later"));
-        assert_eq!(packages.iter().find(|p| p.name == "htop-doc").unwrap().arch, "any");
+        assert_eq!(packages.iter().find(|p| p.name == "htop-themes").unwrap().arch, "any");
         assert_eq!(backend.installed().get("mines").map(String::as_str), Some("4.0.0-r0"));
         let apps = backend.installed_entries(&menu);
         assert_eq!(apps.len(), 1, "{apps:?}");

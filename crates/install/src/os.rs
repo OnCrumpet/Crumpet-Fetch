@@ -846,6 +846,11 @@ pub struct Check {
     /// On a whole-image system: the image waiting for the restart is older than the
     /// running one (going back, not an update; see `staged_is_older`).
     pub goes_back: bool,
+    /// On Arch: the kernel this computer was started from, where another kernel's
+    /// files are missing and this one is not among them: it was chosen in the boot
+    /// menu after the usual one failed, and the boot loader may go on starting it
+    /// (Limine remembers the last). See [`started_from_fallback`].
+    pub started_from: Option<String>,
 }
 
 /// What an update that was cut off (the power went, the device was switched off) can
@@ -1079,6 +1084,17 @@ pub fn way_back(host: &dyn Host) -> Option<(String, bool)> {
         kernels.iter().filter(|k| Some(k.as_str()) != running.as_deref() && !missing.contains(k)).collect();
     let other = usable.iter().find(|k| k.contains("lts")).or(usable.first())?;
     Some(((*other).clone(), host.has("limine-snapper-sync")))
+}
+
+/// The kernel running now, where another kernel's files are missing and its own are
+/// not: the computer was started from the second kernel after the first failed
+/// (CachyOS's Limine then goes on starting it, and nothing said so).
+pub fn started_from_fallback(host: &dyn Host) -> Option<String> {
+    let release = host.read("/proc/sys/kernel/osrelease")?;
+    let running = host.read(&format!("/usr/lib/modules/{}/pkgbase", release.trim()))?;
+    let running = running.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string();
+    let missing = arch_kernels_missing(host);
+    (!missing.is_empty() && !missing.contains(&running)).then_some(running)
 }
 
 /// The kernel groups as the Arch scripts take them: each group's names, then `--`.
@@ -2660,6 +2676,7 @@ pub fn check(host: &dyn Host, report: &Report) -> Check {
     check.restart_needed = restart_needed(host);
     if report.managers.contains(&Manager::Pacman) {
         check.way_back = way_back(host);
+        check.started_from = started_from_fallback(host);
     }
     check.goes_back = check.restart_needed && staged_is_older(host);
     check.repair = repair_wanted(host, report, &check.problems);
@@ -5395,9 +5412,11 @@ esac
         // Started from linux-lts after linux failed (A05): not "choose linux-lts".
         let on_lts = two().file("/proc/sys/kernel/osrelease", "6.12.60-1-lts\n");
         assert_eq!(way_back(&on_lts), Some(("linux".to_string(), false)));
-        // And linux not whole: nothing to choose but the one running.
+        // And linux not whole: nothing to choose but the one running, which is said.
         let broken = two().file("/proc/sys/kernel/osrelease", "6.12.60-1-lts\n").file("/boot/initramfs-linux.img", "");
         assert_eq!(way_back(&broken), None);
+        assert_eq!(started_from_fallback(&broken).as_deref(), Some("linux-lts"));
+        assert_eq!(started_from_fallback(&on_lts), None, "nothing missing: nothing to say");
     }
 
     /// Check again on a system whose source is broken said "the list has not been
