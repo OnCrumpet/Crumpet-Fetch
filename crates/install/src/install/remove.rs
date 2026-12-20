@@ -205,7 +205,10 @@ fn removal_of(id: &AppId, p: &Platform, purge: bool) -> Option<Removal> {
         with: format!("apt-get -s remove --auto-remove {name}"),
     });
     let (command, rehearsal) = match id.source {
-        SourceKind::Pacman | SourceKind::Aur => (format!("sudo pacman -R --noconfirm {name}"), None),
+        // With what came along for it and nothing else needs (`-s`: never what the
+        // person installed themselves), and its settings files (`-n`), as Arch's
+        // own guide removes a package. pacman still refuses where something needs it.
+        SourceKind::Pacman | SourceKind::Aur => (format!("sudo pacman -Rns --noconfirm {name}"), None),
         // On a system that is one image, only what was added on top can come off.
         SourceKind::Dnf if image => (format!("sudo rpm-ostree uninstall {name}"), None), // (not shown)
         // dnf takes away with it what nothing else needs once it has gone (`rpm -e`

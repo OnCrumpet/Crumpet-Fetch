@@ -216,7 +216,7 @@ mod planning_and_installing {
         let said = |id: &str, preset: &str| {
             removal(&AppId::parse(id).unwrap(), &Platform::preset(preset).unwrap()).map(|r| r.command)
         };
-        assert_eq!(said("pacman:vlc", "linux-x64-arch").as_deref(), Some("sudo pacman -R --noconfirm vlc"));
+        assert_eq!(said("pacman:vlc", "linux-x64-arch").as_deref(), Some("sudo pacman -Rns --noconfirm vlc"));
         assert_eq!(said("dnf:vlc", "linux-x64-fedora").as_deref(), Some("sudo dnf remove -y vlc"));
         assert_eq!(said("apt:vlc", "linux-x64-debian").as_deref(), Some("sudo apt-get remove -y vlc"));
         assert_eq!(said("snap:vlc", "linux-x64-debian").as_deref(), Some("sudo snap remove vlc"));

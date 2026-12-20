@@ -27,6 +27,7 @@ pub mod journal;
 mod launch;
 mod menu;
 pub mod package;
+pub mod providers;
 mod remove;
 
 pub use appimage::*;
@@ -220,6 +221,16 @@ fn execute_step(
         if real && what == "pacman" && rest.get(1) == Some(&"-S") && crate::os::lists_ahead(&crate::os::RealHost) {
             return Err(crate::said::update_first());
         }
+        // A graphics driver it needs is named, not left to pacman's first pick.
+        let chosen = match (real, what, rest.get(1), rest.last()) {
+            (true, "pacman", Some(&"-S"), Some(package)) => providers::gpu_providers(&crate::os::RealHost, package),
+            _ => Vec::new(),
+        };
+        if !chosen.is_empty() {
+            let said = format!("Graphics drivers chosen for this device: {}", chosen.join(" ")); // (not shown)
+            journal::note(said);
+        }
+        let rest: Vec<&str> = rest.into_iter().chain(chosen.iter().map(String::as_str)).collect();
         run_program(&program, &rest, if command.starts_with("sudo ") { what } else { "The installer" }, progress)?;
         return Ok(Outcome {
             message: "Installed.".to_string(),
