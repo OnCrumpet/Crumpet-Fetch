@@ -2,8 +2,8 @@
 //! each, and that one entry switched off.
 //!
 //! apt 2.8 to 3.2 (Debian 13, Ubuntu 24.04 to 26.04, Mint 22) name only the address and
-//! suite of a source that failed ("E: The repository 'http://archive.ubuntu.com/ubuntu
-//! zena Release' does not have a Release file."), never the file it is in, so the
+//! suite of a source that failed (`E: The repository 'http://archive.ubuntu.com/ubuntu
+//! zena Release' does not have a Release file.`), never the file it is in, so the
 //! files are read to find it: `/etc/apt/sources.list`, and in `sources.list.d` the
 //! one-line `*.list` and the deb822 `*.sources`.
 

@@ -511,7 +511,7 @@ impl Manager {
 }
 
 /// What `apk version -l '<'` lists: each installed package older than what the lists
-/// offer, as "<name>-<version>  <  <newer>", under a heading line.
+/// offer, as `<name>-<version>  <  <newer>`, under a heading line.
 fn parse_apk_version(text: &str) -> Vec<Pending> {
     text.lines()
         .filter_map(|line| {
@@ -901,7 +901,7 @@ const DPKG_REPAIR: &str = "set -f; export DEBIAN_FRONTEND=noninteractive; \
 /// The Arch kernel packages whose kernel or start-up image is not where the boot
 /// loader takes it from. Each kernel names its package beside its modules
 /// (`/usr/lib/modules/<release>/pkgbase`); it is whole where any of the layouts in
-/// use has it (see [`arch_root_sh`]'s `whole`): mkinitcpio's preset paths, else GRUB's
+/// use has it (see `arch_root_sh!`'s `whole`): mkinitcpio's preset paths, else GRUB's
 /// `/boot/vmlinuz-<name>` with `initramfs-<name>.img`; limine-mkinitcpio-hook's
 /// `/boot/<machine-id>/<name>/`; kernel-install's `<ESP>/<token>/<release>/`; a unified
 /// image in `EFI/Linux`. Where `/boot` cannot be read (CachyOS mounts its ESP there for
@@ -995,7 +995,7 @@ fn kernel_group_args(host: &dyn Host) -> Vec<String> {
 /// packages of its pkgbase (linux, linux-headers) and those that depend on it by name
 /// (nvidia, zfs-linux, linux-cachyos-nvidia), from pacman's own records. Given to the
 /// update and Repair as arguments, each group ended by `--`: they are installed one
-/// group at a time (see [`arch_root_sh`]).
+/// group at a time (see `arch_root_sh!`).
 pub fn kernel_groups(host: &dyn Host) -> Vec<Vec<String>> {
     let plain = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "+-._@".contains(c));
     let mut kernels: Vec<String> = host
@@ -1174,8 +1174,8 @@ fn windows_name(host: &dyn Host, ver: Option<&str>) -> (Option<String>, Option<S
 }
 
 /// When this Arch system's last whole update that went through began, by pacman's log
-/// ("[2026-12-08T15:42:33+0100] [PACMAN] starting full system upgrade", then "[ALPM]
-/// transaction completed"), in seconds since 1970: news published since then is news
+/// (`[2026-12-08T15:42:33+0100] [PACMAN] starting full system upgrade`, then `[ALPM]
+/// transaction completed`), in seconds since 1970: news published since then is news
 /// to the person. One that stopped, or only downloaded (`-Syuw` logs the same start),
 /// does not count: the news it should have shown is still news. None where the log
 /// has none.
@@ -2581,7 +2581,7 @@ pub fn update_commands(report: &Report) -> Vec<(Manager, &'static str, Vec<&'sta
 
 /// The shell pieces Arch's update and repair share, run as root (where `/boot`, an
 /// ESP mounted for root alone, can be read):
-/// - `kernels`: each installed kernel, "<pkgbase> <release>", from `/usr/lib/modules`;
+/// - `kernels`: each installed kernel, `<pkgbase> <release>`, from `/usr/lib/modules`;
 /// - `whole <pkgbase> <release>`: are its kernel and start-up image where a boot loader
 ///   takes them from? GRUB's `/boot/vmlinuz-<pkgbase>` + `initramfs-<pkgbase>.img`;
 ///   limine-mkinitcpio-hook's `/boot/<machine-id>/<pkgbase>/` (CachyOS's default, which
@@ -2646,7 +2646,7 @@ macro_rules! arch_root_sh {
 }
 
 /// Arch's update, run as root in one go (one password), with the kernel groups after
-/// the text (`kernel_groups`, each ended by `--`): see [`arch_root_sh`]. A disk that
+/// the text (`kernel_groups`, each ended by `--`): see `arch_root_sh!`. A disk that
 /// filled while the packages came in stops it before anything is replaced, with
 /// [`ROOM_DROPPED`]: a disk filling during the install is what left Arch without a
 /// kernel. A kernel not whole afterwards ends it with [`KERNEL_NOT_WHOLE`]. Fixed text.
