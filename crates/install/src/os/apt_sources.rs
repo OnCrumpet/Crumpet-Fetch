@@ -90,6 +90,9 @@ fn trimmed(address: &str) -> String {
 /// [The first two and the 404s as apt printed them on Debian 13, Ubuntu 26.04 and Mint
 /// 22.3; the key and "Failed to fetch" lines as apt's own source writes them.]
 pub(crate) fn failed(said: &str) -> Vec<Failed> {
+    const REPOSITORY: &str = "E: The repository '"; // (not shown)
+    const FETCH_FAILED: &str = "E: Failed to fetch "; // (not shown)
+    const KEY_FAILED: &str = "W: GPG error: "; // (not shown)
     let mut found: Vec<Failed> = Vec::new();
     let mut add = |address: &str, suite: &str| {
         let failed = Failed { address: trimmed(address), suite: suite.to_string() };
@@ -101,7 +104,7 @@ pub(crate) fn failed(said: &str) -> Vec<Failed> {
     for (at, line) in lines.iter().enumerate() {
         let line = line.trim();
         // "E: The repository 'http://… zena Release' does not have a Release file."
-        if let Some(rest) = line.strip_prefix("E: The repository '") {
+        if let Some(rest) = line.strip_prefix(REPOSITORY) {
             if let Some((named, why)) = rest.split_once('\'') {
                 let why = why.to_lowercase();
                 let unreadable = ["release file", "is not signed"].iter().any(|mark| why.contains(mark)); // (not shown)
@@ -113,7 +116,7 @@ pub(crate) fn failed(said: &str) -> Vec<Failed> {
             continue;
         }
         // "E: Failed to fetch http://…/dists/zena/InRelease  404  Not Found [IP: …]"
-        if let Some(rest) = line.strip_prefix("E: Failed to fetch ") {
+        if let Some(rest) = line.strip_prefix(FETCH_FAILED) {
             let lost = ["404", "403", "410"].iter().any(|code| rest.contains(&format!(" {code} "))); // (not shown)
             let url = rest.split_whitespace().next().unwrap_or_default();
             if let (true, Some((address, path))) = (lost, url.split_once("/dists/")) {
@@ -122,7 +125,7 @@ pub(crate) fn failed(said: &str) -> Vec<Failed> {
             continue;
         }
         // "W: GPG error: http://… zena InRelease: … NO_PUBKEY 0123ABCD"
-        if let Some(rest) = line.strip_prefix("W: GPG error: ").filter(|rest| rest.contains("NO_PUBKEY")) {
+        if let Some(rest) = line.strip_prefix(KEY_FAILED).filter(|rest| rest.contains("NO_PUBKEY")) {
             let words: Vec<&str> = rest.split_whitespace().collect();
             if let [address, suite, ..] = words.as_slice() {
                 add(address, suite);
@@ -354,11 +357,13 @@ fn list_name(address: &str, suite: &str) -> Option<String> {
 /// source is named another way.
 pub(crate) fn unfetched(host: &dyn Host) -> bool {
     const LISTS: &str = "/var/lib/apt/lists"; // (not shown)
+    const IN_RELEASE: &str = "InRelease"; // (not shown)
+    const RELEASE: &str = "Release"; // (not shown)
     let have = host.list(LISTS);
     switched_on(host)
         .iter()
         .filter_map(|(address, suite)| list_name(address, suite))
-        .any(|name| !have.iter().any(|file| file == &format!("{name}InRelease") || file == &format!("{name}Release")))
+        .any(|name| !have.iter().any(|file| [IN_RELEASE, RELEASE].iter().any(|last| *file == format!("{name}{last}"))))
 }
 
 #[cfg(test)]
