@@ -1125,6 +1125,11 @@ impl Http for DemoHttp {
                 _ => return Err(Error::NotFound(url.to_string())),
             });
         }
+        // Arch's news: one item, about a made-up package nothing on the demo's Arch
+        // waits on unless a test says so.
+        if url == crate::news::ARCH_NEWS {
+            return Ok(DEMO_ARCH_NEWS.to_string());
+        }
         // How many of everyone who plays the game has each of its achievements.
         if url == format!("{}?gameid=620", crate::achievements::STEAM_GLOBAL_URL) {
             return Ok(json!({ "achievementpercentages": { "achievements": [
@@ -1957,3 +1962,10 @@ pub fn index() -> Index {
     }));
     Index { apps }
 }
+
+/// Arch's news feed in the demo (see `news`).
+const DEMO_ARCH_NEWS: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?><rss version=\"2.0\"><channel>\
+<title>Arch Linux: Recent news updates</title><item><title>lantern-server 2.0 needs its settings moved by hand</title>\
+<link>https://archlinux.org/news/lantern-server-2-settings/</link>\
+<description>&lt;p&gt;Move /etc/lantern.conf to /etc/lantern/server.conf before updating.&lt;/p&gt;</description>\
+<pubDate>Tue, 01 Dec 2026 12:00:00 +0000</pubDate></item></channel></rss>"; // (not shown)

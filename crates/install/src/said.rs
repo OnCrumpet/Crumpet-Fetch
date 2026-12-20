@@ -57,6 +57,21 @@ pub fn no_room_for_updates() -> Error {
         .into()
 }
 
+/// Two packages want the same file, or will not go together: found before anything
+/// was changed. `line` is the tool's own.
+pub fn conflict(tool: &str, line: &str) -> Error {
+    let detail = match line.is_empty() {
+        true => format!("{tool} found two packages that cannot be installed together. Nothing was changed."),
+        false => format!("{tool} said: {line} Nothing was changed."),
+    };
+    Told::new("A package conflict stopped the update.").detail(detail).action(Action::None).with_log().into()
+}
+
+/// An update stopped, and its tool said why (`cause`, its own words).
+pub fn update_stopped(tool: &str, cause: &str) -> Error {
+    Told::new("The update stopped.").detail(format!("{tool} said: {cause}")).action(Action::TryAgain).with_log().into()
+}
+
 /// The updates were downloaded, and the room to install them went meanwhile (on the
 /// disk the system starts from, where `boot`): nothing was replaced yet.
 pub fn room_went(boot: bool, free: u64, least: u64) -> Error {

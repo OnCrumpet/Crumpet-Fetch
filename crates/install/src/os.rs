@@ -9,7 +9,7 @@
 //!
 //! | System | Check | Install |
 //! | --- | --- | --- |
-//! | pacman | `checkupdates` if installed, else `pacman -Qu` | `pacman -Syuw`, room checked again, `pacman -Su` |
+//! | pacman | `checkupdates`, else the same done with `fakeroot`, else `pacman -Qu` | `pacman -Syuw`, room checked again, `pacman -Su` |
 //! | apt | `apt-get -s --with-new-pkgs upgrade` | `apt-get update`, then `apt-get -y upgrade` |
 //! | dnf | `dnf check-update` | `dnf -y upgrade --refresh` |
 //! | zypper | `zypper -x list-updates` | `zypper update`; `dist-upgrade` on Tumbleweed |
@@ -716,6 +716,16 @@ pub struct Check {
     /// An update was cut off and left the system's packages needing to be put right
     /// before anything else can be installed.
     pub repair: Option<Repair>,
+    /// Settings files an update could not replace because the person had changed
+    /// them, and left the new one beside (Arch's `.pacnew`): until merged, the old
+    /// settings stay in use.
+    pub pacnew: Vec<String>,
+    /// Updates apt keeps back and does not install: held on purpose (`apt-mark
+    /// hold`), or Ubuntu bringing an update to everyone in stages.
+    pub held: Vec<String>,
+    /// On a whole-image system: the image before this one, kept to go back to, by
+    /// its version ("45.20261201.0"). None where there is none, or one is waiting.
+    pub rollback: Option<String>,
 }
 
 /// What an update that was cut off (the power went, the device was switched off) can
@@ -734,6 +744,9 @@ pub enum Repair {
     ArchKernels,
     /// pacman began changing the system and did not finish (its log says so).
     PacmanUnfinished,
+    /// dnf was cut off and left the old and the new of packages both recorded as
+    /// installed (`dnf check --duplicates`): 455 of them after one power cut.
+    DnfDuplicates,
 }
 
 impl Repair {
@@ -747,6 +760,9 @@ impl Repair {
                 "Your computer may not start: the system's kernel files are missing. Repair puts them back."
             }
             Repair::PacmanUnfinished => "An earlier update stopped partway. Repair finishes it.",
+            Repair::DnfDuplicates => {
+                "An earlier update was cut off and left packages recorded twice. Repair removes the old copies."
+            }
         }
     }
 
@@ -770,6 +786,8 @@ impl Repair {
                 ("pkexec", vec!["sh", "-c", PACMAN_REPAIR])
             }
             Repair::Rpmdb => ("pkexec", vec!["rpm", "--rebuilddb"]),
+            // (dnf keeps the newer of each and takes the older's record away.)
+            Repair::DnfDuplicates => ("pkexec", vec!["dnf", "remove", "--duplicates", "-y"]),
         }
     }
 }
@@ -846,9 +864,105 @@ fn pacman_unfinished(host: &dyn Host) -> bool {
     open
 }
 
+/// The second kernel worth having on this Arch system, where it has only one: if an
+/// update leaves the usual kernel unable to start, the computer's start-up menu still
+/// offers this one. Arch's long-term kernel, CachyOS's own on CachyOS. None where a
+/// second is already there, or off Arch. (Each installed kernel names its package
+/// beside its modules: `/usr/lib/modules/<release>/pkgbase`.)
+pub fn fallback_kernel(host: &dyn Host, platform: &Platform) -> Option<&'static str> {
+    let linux = platform.linux.as_ref().filter(|l| l.family == crumpet_fetch::platform::LinuxFamily::Arch)?;
+    let mut kernels: Vec<String> = host
+        .list("/usr/lib/modules")
+        .iter()
+        .filter_map(|release| host.read(&format!("/usr/lib/modules/{release}/pkgbase")))
+        .map(|name| name.trim().to_string())
+        .collect();
+    kernels.sort();
+    kernels.dedup();
+    let cachyos = linux.distro.to_lowercase().contains("cachyos");
+    let (lts, usual) = match cachyos {
+        true => ("linux-cachyos-lts", "linux-cachyos"), // (not shown)
+        false => ("linux-lts", "linux"),                // (not shown)
+    };
+    match kernels.as_slice() {
+        [only] if only == lts => Some(usual),
+        [_] => Some(lts),
+        _ => None,
+    }
+}
+
+/// What installing `name` with pacman would bring: how many other packages, and how
+/// much comes down for all of them, in bytes (`pacman -Sp`, which only prints what it
+/// would do: no password, nothing changed). `--needed`: what is already here is not
+/// counted. None where pacman could not say, or would install nothing.
+pub fn pacman_brings(host: &dyn Host, name: &str) -> Option<(usize, u64)> {
+    let plain = !name.is_empty()
+        && !name.starts_with('-')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "+-._@".contains(c));
+    if !plain {
+        return None;
+    }
+    let out = host.run_briefly("pacman", &["-Sp", "--needed", "--print-format", "%n %s", "--", name], 30).ok()?;
+    if out.code != 0 {
+        return None;
+    }
+    let listed: Vec<(&str, u64)> = out
+        .stdout
+        .lines()
+        .filter_map(|line| {
+            let (package, size) = line.trim().split_once(' ')?;
+            Some((package, size.trim().parse().ok()?))
+        })
+        .collect();
+    if listed.is_empty() {
+        return None;
+    }
+    let others = listed.iter().filter(|(package, _)| *package != name).count();
+    Some((others, listed.iter().map(|(_, size)| size).sum()))
+}
+
+/// The `.pacnew` files under `/etc`: new settings an update left beside the ones the
+/// person changed. (What `find` could not read is passed over; it still lists what it
+/// could, as `pacdiff` does.)
+fn pacnew_files(host: &dyn Host) -> Vec<String> {
+    let Ok(out) = host.run_briefly("find", &["/etc", "-xdev", "-name", "*.pacnew"], 20) else { return Vec::new() };
+    let mut files: Vec<String> =
+        out.stdout.lines().map(str::trim).filter(|line| line.ends_with(".pacnew")).map(str::to_string).collect();
+    files.sort();
+    files
+}
+
+/// When this Arch system's last whole update began, by pacman's log ("[2026-12-08T15:42:33+0100]
+/// [PACMAN] starting full system upgrade"), in seconds since 1970: news published since
+/// then is news to the person. None where the log has no such line.
+pub fn last_full_update(host: &dyn Host) -> Option<i64> {
+    let log = host.read("/var/log/pacman.log")?;
+    const STARTED: &str = "starting full system upgrade"; // (not shown)
+    log.lines()
+        .rev()
+        .find(|line| line.contains(STARTED))
+        .and_then(|line| line.strip_prefix('[')?.split(']').next())
+        .and_then(crumpet_fetch::news::moment)
+}
+
 /// Is a program of this name running? Not known (no `pgrep` here) counts as no.
 fn running(host: &dyn Host, name: &str) -> bool {
     host.run_briefly("pgrep", &["-x", name], 5).is_ok_and(|out| out.code == 0)
+}
+
+/// Is this tool installing something right now, by its lock and its process? (A
+/// lock without its tool running is one left by a cut, which Repair is for.)
+fn updating_now(host: &dyn Host, manager: Manager) -> bool {
+    match manager {
+        Manager::Pacman => host.exists(PACMAN_LOCK) && running(host, "pacman"),
+        Manager::Apt => {
+            apt_lock_held(host)
+                && ["apt", "apt-get", "dpkg", "aptitude", "unattended-upgr"].iter().any(|name| running(host, name))
+        }
+        Manager::Dnf => ["dnf", "dnf5", "dnf-automatic"].iter().any(|name| running(host, name)),
+        Manager::Zypper => running(host, "zypper"),
+        _ => false,
+    }
 }
 
 /// The locks dpkg and apt take while they change anything.
@@ -924,6 +1038,19 @@ fn repair_wanted(host: &dyn Host, report: &Report, problems: &[String]) -> Optio
     }
     if has(Manager::Dnf) && problems.iter().any(|problem| problem == RPMDB_UNREADABLE) {
         return Some(Repair::Rpmdb);
+    }
+    // (dnf's own check of what it has installed: it ends with an error and names
+    // them where packages are recorded twice.) [dnf5's output read from its manual;
+    // the 455 duplicates were seen by hand on Fedora 45, not through this code.]
+    if has(Manager::Dnf) && !running(host, "dnf") && !running(host, "dnf5") {
+        const DUPLICATE: &str = "duplicate"; // (not shown)
+        let said = |out: &Output| format!("{}{}", out.stdout, out.stderr).to_lowercase();
+        let duplicates = host
+            .run_briefly("dnf", &["check", "--duplicates"], 60)
+            .is_ok_and(|out| out.code != 0 && said(&out).contains(DUPLICATE));
+        if duplicates {
+            return Some(Repair::DnfDuplicates);
+        }
     }
     None
 }
@@ -1022,6 +1149,7 @@ fn apt_source_broken(said: &str) -> Option<Error> {
 /// through for the few things that go wrong most. `None` where it said none of them.
 fn known_failure(tool: &str, said: &str) -> Option<Error> {
     let plain = |text: String| Some(Error::Unsupported(text));
+    let said_as_written = said;
     let said = said.to_ascii_lowercase();
     let any = |words: &[&str]| words.iter().any(|word| said.contains(word));
     let cut_off = ["dpkg was interrupted", "dpkg --configure -a"]; // (not shown)
@@ -1043,7 +1171,10 @@ fn known_failure(tool: &str, said: &str) -> Option<Error> {
     ]) {
         return plain(format!("{tool} is busy: another updater is running. Try again when it has finished."));
     }
-    const FULL: [&str; 3] = ["no space left on device", "not enough free", "insufficient space"]; // (not shown)
+    // (pacman's "could not extract … (Write failed)" and dnf's "Curl error (23)",
+    // a download that could not be written, are a full disk too.)
+    const FULL: [&str; 5] =
+        ["no space left on device", "not enough free", "insufficient space", "(write failed)", "curl error (23)"]; // (not shown)
     if any(&FULL) {
         return Some(crate::said::no_room_for_updates());
     }
@@ -1055,8 +1186,27 @@ fn known_failure(tool: &str, said: &str) -> Option<Error> {
         "connection timed out",                 // (not shown)
         "curl error (6)",                       // (not shown)
         "curl error (7)",                       // (not shown)
+        "all mirrors were tried",               // (not shown)
+        "failed retrieving file",               // (not shown)
     ]) {
         return plain("The updates could not be fetched: the network could not be reached.".to_string());
+    }
+    // Two packages that want the same file, or will not be installed together:
+    // found before anything is changed (pacman, dnf). Said, with the tool's line.
+    const CONFLICT: [&str; 5] = [
+        "exists in filesystem",             // (not shown)
+        "conflicting files",                // (not shown)
+        "conflicts with file from package", // (not shown)
+        "conflicting dependencies",         // (not shown)
+        "are in conflict",                  // (not shown)
+    ];
+    if any(&CONFLICT) {
+        // (The last such line: pacman names the files after its summary line.)
+        let original = said_as_written.lines().map(str::trim).rev().find(|line| {
+            let small = line.to_ascii_lowercase();
+            CONFLICT.iter().any(|word| small.contains(word))
+        });
+        return Some(crate::said::conflict(tool, original.unwrap_or_default()));
     }
     None
 }
@@ -1158,7 +1308,11 @@ pub fn preflight(host: &dyn Host, report: &Report, pending: &[Pending], attended
     if system || wanted(Manager::Flatpak) {
         // (`/var` and `/boot` only where they are disks of their own: as folders
         // they are the system's disk, already measured.)
-        let mut places = vec![("/", ROOM_FOR_SYSTEM, true)];
+        // On a system that is one image (Kinoite, Bazzite), `/` is the image itself,
+        // read-only and always full (767 MB of 767 MB on Kinoite): its updates are
+        // written beside it, on the disk at `/sysroot`.
+        let root = if host.exists("/run/ostree-booted") { "/sysroot" } else { "/" }; // (not shown)
+        let mut places = vec![(root, ROOM_FOR_SYSTEM, true)];
         places.push(("/var", ROOM_FOR_SYSTEM, false));
         if system {
             places.push(("/boot", ROOM_FOR_BOOT, false));
@@ -1254,6 +1408,28 @@ fn parse_apt(text: &str) -> Vec<Pending> {
         })
     };
     text.lines().filter_map(parse).collect()
+}
+
+/// apt asked what its update would do, without doing it.
+const APT_SIMULATION: [&str; 5] = ["-s", "-o", "Debug::NoLocking=true", "--with-new-pkgs", "upgrade"]; // (not shown)
+
+/// The packages apt's simulation says it keeps back: the names indented under
+/// "The following packages have been kept back:" (or "...upgrades have been
+/// deferred due to phasing:", Ubuntu's).
+fn parse_apt_kept_back(text: &str) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut inside = false;
+    for line in text.lines() {
+        if !line.starts_with(' ') {
+            let line = line.trim();
+            inside = line.ends_with("kept back:") || line.ends_with("deferred due to phasing:"); // (not shown)
+            continue;
+        }
+        if inside {
+            kept.extend(line.split_whitespace().map(str::to_string));
+        }
+    }
+    kept
 }
 
 /// `name.arch  version  repository`, as `dnf check-update` prints.
@@ -1485,6 +1661,31 @@ pub fn image_changing(host: &dyn Host) -> bool {
         .is_ok_and(|status| status.get("transaction").is_some_and(|t| !t.is_null()))
 }
 
+/// The image kept from before this one, to go back to: the one listed after the
+/// running image, where the running one is also the one the next start takes and
+/// nothing is waiting. By its version, else its checksum.
+fn previous_image(host: &dyn Host) -> Option<String> {
+    if !host.has("rpm-ostree") || !host.exists("/run/ostree-booted") || image_staged(host) {
+        return None;
+    }
+    let out = host.run("rpm-ostree", &["status", "--json"]).ok()?;
+    let status = serde_json::from_str::<serde_json::Value>(&out.stdout).ok()?;
+    let all = status["deployments"].as_array()?; // (not shown)
+    if all.first()?["booted"].as_bool() != Some(true) {
+        return None;
+    }
+    let before = all.get(1)?;
+    ["version", "checksum"].iter().find_map(|key| before[*key].as_str()).map(str::to_string)
+    // (not shown)
+}
+
+/// Go back to the image before this one, from the next start: `rpm-ostree rollback`,
+/// which asks for the password itself where the system wants one. What it says
+/// goes to `line`. [Command as rpm-ostree documents it; run only against stand-ins.]
+pub fn roll_back(host: &dyn Host, line: &mut dyn FnMut(&str)) -> Result<()> {
+    run_updater(host, Manager::RpmOstree, "rpm-ostree", &["rollback"], line)
+}
+
 /// Has a newer image been fetched that takes over at the next start? Then the first
 /// of the system's images is not the one that is running.
 fn image_staged(host: &dyn Host) -> bool {
@@ -1517,6 +1718,45 @@ fn images(host: &dyn Host) -> Option<(Option<String>, Option<String>)> {
         .or_else(|| all.first().filter(|first| first["booted"].as_bool() == Some(false))); // (not shown)
     let booted = all.iter().find(|image| is(image, "booted")); // (not shown)
     Some((waiting.map(name), booted.map(name)))
+}
+
+/// A system that follows a container image: is the image published under the name
+/// it follows (`ghcr.io/ublue-os/bazzite:stable`) another than the one running, by
+/// its digest? Asked of the registry with `skopeo inspect`, which needs no password.
+/// None where that cannot be told (no skopeo, no digest kept, no answer).
+/// [The fields as rpm-ostree 2025 writes them and skopeo's --format; tried only with
+/// made-up answers.]
+fn newer_image_by_digest(host: &dyn Host) -> Option<Pending> {
+    if !host.has("skopeo") {
+        return None;
+    }
+    let out = host.run("rpm-ostree", &["status", "--json"]).ok()?;
+    let status = serde_json::from_str::<serde_json::Value>(&out.stdout).ok()?;
+    let booted = status["deployments"].as_array()?.iter().find(|image| image["booted"].as_bool() == Some(true))?;
+    let reference = booted["container-image-reference"].as_str()?; // (not shown)
+    let running = booted["container-image-reference-digest"].as_str()?; // (not shown)
+                                                                        // "ostree-image-signed:docker://ghcr.io/..." or "ostree-unverified-registry:ghcr.io/...":
+                                                                        // the registry's address, as skopeo takes it.
+    let image = reference
+        .rsplit_once("docker://")
+        .map(|(_, image)| image)
+        .or_else(|| reference.split_once(':').map(|(_, image)| image))?;
+    let plain = !image.is_empty()
+        && !image.starts_with('-')
+        && image.chars().all(|c| c.is_ascii_alphanumeric() || "./:-_@".contains(c));
+    if !plain {
+        return None;
+    }
+    let address = format!("docker://{image}");
+    let said = host.run("skopeo", &["inspect", "--no-tags", "--format", "{{.Digest}}", &address]).ok()?; // (not shown)
+    let published = said.stdout.trim();
+    (said.code == 0 && published.starts_with("sha256:") && published != running).then(|| Pending {
+        name: "The system (a newer image)".to_string(),
+        from: booted["version"].as_str().unwrap_or_default().to_string(),
+        to: published.chars().take(19).collect(),
+        manager: Manager::RpmOstree,
+        release: None,
+    })
 }
 
 /// On a whole-image system: was the device restarted, and the image that was waiting
@@ -1620,13 +1860,31 @@ fn pending_for(host: &dyn Host, manager: Manager) -> Result<Vec<Pending>> {
                 _ => Err(failed("checkupdates", &out)),
             }
         }
-        // Prints what is newer in the package lists already on disk; ends with 1 when
-        // nothing is.
-        Manager::Pacman => Ok(parse_pacman(&host.run("pacman", &["-Qu"])?.stdout)),
+        // Without it, what it does: fresh lists fetched into a copy of pacman's
+        // database of its own, never into the system's (that would be a partial
+        // upgrade waiting to happen), and read against what is installed.
+        Manager::Pacman if host.has("fakeroot") => {
+            let out = host.run("sh", &["-c", PACMAN_FRESH_LISTS])?;
+            match out.code {
+                // (pacman -Qu ends with 1 when nothing is newer.)
+                0 | 1 => Ok(parse_pacman(&out.stdout)),
+                _ => Err(Error::Unsupported(PACMAN_UNCHECKED.to_string())),
+            }
+        }
+        // Neither: the package lists already on disk, which may be weeks old, are all
+        // there is. What they show is shown, with their age; "up to date" is never
+        // said from them.
+        Manager::Pacman => {
+            let found = parse_pacman(&host.run("pacman", &["-Qu"])?.stdout);
+            match found.is_empty() {
+                true => Err(Error::Unsupported(PACMAN_UNCHECKED.to_string())),
+                false => Ok(found),
+            }
+        }
         Manager::Apt => {
             // As the install runs it (`--with-new-pkgs`): an update that brings a new
             // package along, as a new kernel does, is not held back and left unsaid.
-            let out = host.run("apt-get", &["-s", "-o", "Debug::NoLocking=true", "--with-new-pkgs", "upgrade"])?;
+            let out = host.run("apt-get", &APT_SIMULATION)?;
             if out.code != 0 {
                 return Err(failed("apt", &out));
             }
@@ -1664,10 +1922,13 @@ fn pending_for(host: &dyn Host, manager: Manager) -> Result<Vec<Pending>> {
             }
             // 0: a newer image is described. 77: there is none.
             let out = host.run("rpm-ostree", &["upgrade", "--check"])?;
+            let none = out.code == 77 || out.stdout.contains("No updates") || out.stdout.contains("No upgrade"); // (not shown)
             match out.code {
-                0 => Ok(parse_rpm_ostree(&out.stdout)),
-                77 => Ok(Vec::new()),
-                _ if out.stdout.contains("No updates") || out.stdout.contains("No upgrade") => Ok(Vec::new()), // (not shown)
+                0 if !none => Ok(parse_rpm_ostree(&out.stdout)),
+                // A system that follows a container image (Bazzite, Bluefin): its
+                // check said nothing was new while one two weeks newer was published.
+                // The image's own digest where it is published is the answer.
+                _ if none => Ok(newer_image_by_digest(host).into_iter().collect()),
                 _ => Err(failed("rpm-ostree", &out)),
             }
         }
@@ -1711,6 +1972,23 @@ fn pending_for(host: &dyn Host, manager: Manager) -> Result<Vec<Pending>> {
         }
     }
 }
+
+/// What `checkupdates` (pacman-contrib) does, for where it is not installed: the
+/// package lists fetched afresh into a database of this person's own beside the
+/// system's, with the system's record of what is installed linked in, and what is
+/// newer printed. Ends with 3 where the lists could not be fetched. Fixed text.
+/// [Learnt from checkupdates' own script; run here only against stand-ins.]
+const PACMAN_FRESH_LISTS: &str = "db=\"${TMPDIR:-/tmp}/crumpet-checkup-db-$(id -u)\"; \
+    mkdir -p \"$db\" && ln -sfn /var/lib/pacman/local \"$db/local\" || exit 3; \
+    fakeroot -- pacman -Sy --dbpath \"$db\" --logfile /dev/null >/dev/null 2>&1 || exit 3; \
+    exec pacman -Qu --dbpath \"$db\""; // (not shown)
+
+/// apt has never fetched its lists of packages here.
+const APT_NO_LISTS: &str = "The list of updates has not been fetched yet. Check again fetches it.";
+
+/// pacman's updates could not be looked for: neither `checkupdates` nor `fakeroot`
+/// is here to fetch fresh lists without a password, or fetching them failed.
+const PACMAN_UNCHECKED: &str = "Install pacman-contrib so Crumpet Market can check for updates.";
 
 /// Does `fwupdmgr get-devices --json` list a device whose new firmware is written
 /// and takes effect at the next restart or power-off? Its `UpdateState`, as a word
@@ -1759,16 +2037,45 @@ fn restart_needed(host: &dyn Host) -> bool {
         return false;
     }
     // Elsewhere: the running kernel's own files are gone once a newer one replaced it.
-    match first_line(host.read("/proc/sys/kernel/osrelease")) {
-        Some(kernel) => host.exists("/usr/lib/modules") && !host.exists(&format!("/usr/lib/modules/{kernel}")),
-        None => false,
+    let Some(kernel) = first_line(host.read("/proc/sys/kernel/osrelease")) else { return false };
+    if host.exists("/usr/lib/modules") && !host.exists(&format!("/usr/lib/modules/{kernel}")) {
+        return true;
     }
+    // Fedora keeps the old kernels beside the new one, and starts the newest: a newer
+    // one installed than the one running waits for a restart. (Only of the same
+    // kind: "6.11.6-300.fc41.x86_64" beside "6.11.5-300.fc41.x86_64".)
+    // [The names as Fedora's kernels are installed; tried only with made-up folders.]
+    host.exists("/etc/fedora-release") && newer_kernel_installed(&kernel, &host.list("/usr/lib/modules"))
+}
+
+/// Is one of `installed` (kernel releases, as `/usr/lib/modules` names them) a newer
+/// one of the same build as `running`?
+fn newer_kernel_installed(running: &str, installed: &[String]) -> bool {
+    // "6.11.5-300.fc41.x86_64": its version, and what it is built as (".fc41.x86_64").
+    let split = |release: &str| -> Option<(String, String)> {
+        let (version, rest) = release.split_once('-')?;
+        let build = rest.split_once('.').map(|(_, build)| build).unwrap_or_default();
+        let number = rest.split('.').next().unwrap_or_default();
+        Some((format!("{version}-{number}"), build.to_string()))
+    };
+    let Some((mine, build)) = split(running) else { return false };
+    installed.iter().filter_map(|release| split(release)).any(|(version, other)| {
+        other == build && crumpet_fetch::version::compare_rpm(&version, &mine) == std::cmp::Ordering::Greater
+    })
 }
 
 /// Look for updates. Never asks for a password and never changes the system.
 pub fn check(host: &dyn Host, report: &Report) -> Check {
     let mut check = Check::default();
     for manager in &report.managers {
+        // Another updater at work on it right now (begun before Crumpet Market was
+        // opened, or by the system's own timer): it is being installed, and asking
+        // the tool now would only wait behind it. ("Checking for updates…" for as
+        // long as someone else's dnf ran, on Fedora.)
+        if updating_now(host, *manager) {
+            check.installing = true;
+            continue;
+        }
         match pending_for(host, *manager) {
             Ok(found) => check.pending.extend(found),
             Err(e) => check.problems.push(e.to_string()),
@@ -1777,10 +2084,41 @@ pub fn check(host: &dyn Host, report: &Report) -> Check {
     check.restart_needed = restart_needed(host);
     check.repair = repair_wanted(host, report, &check.problems);
     check.newer_release = newer_ubuntu(host, report);
-    check.installing = report.managers.contains(&Manager::RpmOstree) && image_changing(host);
-    check.lists_fetched = if report.managers.contains(&Manager::Apt) {
+    check.installing |= report.managers.contains(&Manager::RpmOstree) && image_changing(host);
+    if report.managers.contains(&Manager::RpmOstree) && !check.installing {
+        check.rollback = previous_image(host);
+    }
+    if report.managers.contains(&Manager::Pacman) {
+        check.pacnew = pacnew_files(host);
+    }
+    if report.managers.contains(&Manager::Apt) {
+        // (The check's simulation asked again, for what it keeps back: a second run
+        // of a second or two, kept apart so that each manager's check stays one call.)
+        let simulated = host.run("apt-get", &APT_SIMULATION).ok().filter(|out| out.code == 0);
+        let mut held = simulated.map(|out| parse_apt_kept_back(&out.stdout)).unwrap_or_default();
+        // What is held on purpose, even where nothing newer has come for it yet, is
+        // not news; only what is held and waiting is.
+        held.sort();
+        held.dedup();
+        check.held = held;
+    }
+    // apt with no lists at all (a fresh image, Mint's template) knows of nothing
+    // newer, which is no "up to date": said, and Check again fetches them (an age of
+    // 0, older than any).
+    let no_apt_lists = report.managers.contains(&Manager::Apt)
+        && host.exists("/var/lib/apt/lists")
+        && !host
+            .list("/var/lib/apt/lists")
+            .iter()
+            .any(|file| file.ends_with("_Packages") || file.contains("_Packages."));
+    if no_apt_lists {
+        check.problems.push(APT_NO_LISTS.to_string());
+    }
+    check.lists_fetched = if no_apt_lists {
+        Some(0)
+    } else if report.managers.contains(&Manager::Apt) {
         host.modified("/var/lib/apt/periodic/update-success-stamp").or_else(|| host.modified("/var/lib/apt/lists"))
-    } else if report.managers.contains(&Manager::Pacman) && !host.has("checkupdates") {
+    } else if report.managers.contains(&Manager::Pacman) && !host.has("checkupdates") && !host.has("fakeroot") {
         host.modified("/var/lib/pacman/sync")
     } else {
         None
@@ -1797,12 +2135,17 @@ pub fn update_commands(report: &Report) -> Vec<(Manager, &'static str, Vec<&'sta
     // One command, so one password prompt. The text is fixed; nothing is spliced into it.
     // (Another apt at work for a moment, as its own timer's is each day, is waited
     // for, for two minutes, where apt would otherwise stop at once.)
-    const APT: &str = "apt-get -o DPkg::Lock::Timeout=120 update && DEBIAN_FRONTEND=noninteractive apt-get -y \
+    // (`umask 022` in each: files root writes as it updates are readable by the
+    // person, whose own checks read them. Under a umask of 077 dnf's state files
+    // came out 0600, and every later check by the person failed with "code 1".)
+    const APT: &str =
+        "umask 022; apt-get -o DPkg::Lock::Timeout=120 update && DEBIAN_FRONTEND=noninteractive apt-get -y \
                        -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold --with-new-pkgs upgrade";
+    const DNF: &str = "umask 022; exec dnf -y upgrade --refresh"; // (not shown)
     let command = |manager: &Manager| match manager {
         Manager::Pacman => (*manager, "pkexec", vec!["sh", "-c", PACMAN_UPDATE]),
         Manager::Apt => (*manager, "pkexec", vec!["sh", "-c", APT]),
-        Manager::Dnf => (*manager, "pkexec", vec!["dnf", "-y", "upgrade", "--refresh"]),
+        Manager::Dnf => (*manager, "pkexec", vec!["sh", "-c", DNF]),
         // A rolling openSUSE is moved on as a whole ("dist-upgrade", as its makers say
         // to: a plain update can leave it half way between two snapshots); a Leap
         // release takes its updates.
@@ -1832,7 +2175,7 @@ pub fn update_commands(report: &Report) -> Vec<(Manager, &'static str, Vec<&'sta
 /// some of; pacman's own check (CheckSpace) still weighs what the packages unpack to.
 /// Fixed text; the figures are `ROOM_TO_INSTALL` and `ROOM_FOR_BOOT`.
 /// [Each step as Arch documents it; the whole script not yet run on a real Arch.]
-const PACMAN_UPDATE: &str = "pacman -Syuw --noconfirm || exit $?; \
+const PACMAN_UPDATE: &str = "umask 022; pacman -Syuw --noconfirm || exit $?; \
     room() { df -Pk \"$1\" 2>/dev/null | awk 'NR==2 { print int($4 / 1024) }'; }; \
     r=$(room /); if [ -n \"$r\" ] && [ \"$r\" -lt 512 ]; then exit 75; fi; \
     if [ \"$(df -Pk /boot 2>/dev/null | awk 'NR==2 { print $6 }')\" = /boot ]; then \
@@ -1984,10 +2327,15 @@ fn run_updater(
                 }
             }
             Err(known_failure(manager.label(), &said).unwrap_or_else(|| {
-                Error::Unsupported(format!(
-                    "{} stopped with an error (code {code}). The details show what it said.",
-                    manager.label()
-                ))
+                // Its own last word on what went wrong, where it said one: never
+                // "code 1" alone.
+                match apt_cause(&said) {
+                    cause if !cause.is_empty() => crate::said::update_stopped(manager.label(), &cause),
+                    _ => Error::Unsupported(format!(
+                        "{} stopped with an error (code {code}). The details show what it said.",
+                        manager.label()
+                    )),
+                }
             }))
         }
     }
@@ -2599,7 +2947,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         // (The Fedora one also has a keyboard's firmware waiting, updated last.)
         for (preset, command, waiting) in [
             ("linux-x64-arch", &*format!("pkexec sh -c {PACMAN_UPDATE}"), 7),
-            ("linux-x64-fedora", "pkexec dnf -y upgrade --refresh", 7),
+            ("linux-x64-fedora", "pkexec sh -c umask 022; exec dnf -y upgrade --refresh", 7),
         ] {
             let host = demo_host(&platform(preset));
             let report = describe(&host, &platform(preset));
@@ -2719,12 +3067,316 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         assert_eq!(found.pending.len(), 1, "Flatpak still answered");
         assert_eq!(found.problems.len(), 1);
 
-        // Without checkupdates, pacman's own lists are used and their age is given.
-        let mut host = demo_host(&platform("linux-x64-arch")).command("pacman -Qu", 1, "");
-        host.programs.retain(|p| p != "checkupdates");
-        host.modified.insert("/var/lib/pacman/sync".to_string(), 1_700_000_000);
+        // Without checkupdates or fakeroot, pacman's own lists are used and their age
+        // is given; finding nothing in them is not "up to date" but a check that
+        // could not be made.
+        let old_lists = |listed: &str| {
+            let mut host = demo_host(&platform("linux-x64-arch")).command("pacman -Qu", 0, listed);
+            host.programs.retain(|p| p != "checkupdates");
+            host.modified.insert("/var/lib/pacman/sync".to_string(), 1_700_000_000);
+            check(&host, &report)
+        };
+        let found = old_lists("harbor 5.2.0-1 -> 5.3.1-1\n");
+        assert_eq!((found.pending.len(), found.lists_fetched), (2, Some(1_700_000_000)));
+        assert!(found.problems.is_empty());
+        let found = old_lists("");
+        assert_eq!(found.pending.len(), 1, "Flatpak's only");
+        assert_eq!(found.problems, [PACMAN_UNCHECKED]);
+    }
+
+    #[test]
+    fn what_a_pacman_install_brings_is_counted_with_its_size() {
+        let arch = platform("linux-x64-arch");
+        let host = demo_host(&arch).command(
+            "pacman -Sp --needed --print-format %n %s -- kmines",
+            0,
+            "libkdegames 1048576\nkmines 524288\nkf6-kio 2097152\n",
+        );
+        assert_eq!(pacman_brings(&host, "kmines"), Some((2, 3_670_016)));
+        assert_eq!(pacman_brings(&host, "-kmines"), None, "never passed as an option");
+        assert_eq!(pacman_brings(&demo_host(&arch), "kmines"), None, "pacman could not say");
+    }
+
+    #[test]
+    fn a_whole_image_system_s_room_is_measured_where_its_updates_are_written() {
+        // Kinoite: `/` is the read-only image, full by design; `/sysroot` has the room.
+        let df = |free_kb: u64, at: &str| {
+            format!("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/x 1 1 {free_kb} 1% {at}\n")
+        };
+        let image = |sysroot_free_kb: u64| {
+            demo_host(&platform("linux-x64-fedora"))
+                .file("/run/ostree-booted", "")
+                .program("rpm-ostree")
+                .command("df -Pk /", 0, &df(2_000, "/"))
+                .command("df -Pk /sysroot", 0, &df(sysroot_free_kb, "/sysroot"))
+        };
+        let host = image(20_000_000);
+        let report = describe(&host, &platform("linux-x64-fedora"));
+        assert!(preflight(&host, &report, &[], true).is_ok(), "21 GB free where the image is written");
+        let full = image(300_000);
+        let told = preflight(&full, &report, &[], true).unwrap_err().told("");
+        assert_eq!(told.summary, "Free some room before updating.");
+        assert!(told.detail.starts_with("The system disk has 292 MB free"), "{}", told.detail);
+    }
+
+    #[test]
+    fn a_container_image_system_finds_a_newer_image_by_its_digest() {
+        let status = |digest: &str| {
+            format!(
+                r#"{{"deployments":[{{"booted":true,"version":"45.20261203","container-image-reference":"ostree-image-signed:docker://ghcr.io/ublue-os/bazzite:stable","container-image-reference-digest":"{digest}"}}]}}"#
+            )
+        };
+        let bazzite = |running: &str, published: &str| {
+            demo_host(&platform("linux-x64-fedora"))
+                .file("/run/ostree-booted", "")
+                .program("rpm-ostree")
+                .program("skopeo")
+                .command("rpm-ostree upgrade --check", 77, "No updates available.\n")
+                .command("rpm-ostree status --json", 0, &status(running))
+                .command(
+                    "skopeo inspect --no-tags --format {{.Digest}} docker://ghcr.io/ublue-os/bazzite:stable",
+                    0,
+                    published,
+                )
+        };
+        let system = |host: &FakeHost| -> Vec<Pending> {
+            let report = describe(host, &platform("linux-x64-fedora"));
+            check(host, &report).pending.into_iter().filter(|p| p.manager == Manager::RpmOstree).collect()
+        };
+        // rpm-ostree said none; the registry has another image: that is waiting.
+        let behind = bazzite("sha256:aaaa1111", "sha256:bbbb2222\n");
+        let found = system(&behind);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].name.as_str(), found[0].from.as_str()), ("The system (a newer image)", "45.20261203"));
+        // The same image: truly up to date.
+        assert!(system(&bazzite("sha256:aaaa1111", "sha256:aaaa1111\n")).is_empty());
+        // No skopeo to ask: as rpm-ostree said.
+        let mut without = bazzite("sha256:aaaa1111", "sha256:bbbb2222\n");
+        without.programs.retain(|p| p != "skopeo");
+        assert!(system(&without).is_empty());
+        // And updating moves to it with rpm-ostree, as any other image.
+        let report = describe(&behind, &platform("linux-x64-fedora"));
+        update_waiting(&behind, &report, &found, &mut |_| {}).unwrap();
+        assert_eq!(behind.streamed.lock().unwrap()[0], "rpm-ostree upgrade");
+    }
+
+    #[test]
+    fn fedora_wants_a_restart_once_a_newer_kernel_is_installed_beside_the_running_one() {
+        let installed = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let running = "6.11.5-300.fc41.x86_64";
+        assert!(newer_kernel_installed(running, &installed(&[running, "6.11.6-300.fc41.x86_64"])));
+        assert!(newer_kernel_installed(running, &installed(&[running, "6.11.5-301.fc41.x86_64"])));
+        assert!(!newer_kernel_installed(running, &installed(&[running, "6.10.9-200.fc41.x86_64"])), "only older");
+        assert!(!newer_kernel_installed(running, &installed(&[running])));
+        // Through the check, on a Fedora that has just installed one.
+        let host = demo_host(&platform("linux-x64-fedora"))
+            .file("/etc/fedora-release", "Fedora release 41\n")
+            .file("/proc/sys/kernel/osrelease", &format!("{running}\n"))
+            .file(&format!("/usr/lib/modules/{running}"), "")
+            .file("/usr/lib/modules/6.11.6-300.fc41.x86_64", "");
+        let report = describe(&host, &platform("linux-x64-fedora"));
+        assert!(check(&host, &report).restart_needed);
+    }
+
+    #[test]
+    fn packages_dnf_recorded_twice_are_found_and_repaired() {
+        let said =
+            "package kernel-core-6.11.5-300.fc41.x86_64 is a duplicate with kernel-core-6.11.6-300.fc41.x86_64\n";
+        let host = demo_host(&platform("linux-x64-fedora")).command("dnf check --duplicates", 1, said);
+        let report = describe(&host, &platform("linux-x64-fedora"));
+        assert_eq!(check(&host, &report).repair, Some(Repair::DnfDuplicates));
+        assert!(Repair::DnfDuplicates.why().contains("recorded twice"));
+        repair(&host, Repair::DnfDuplicates, &mut |_| {}).unwrap();
+        assert_eq!(host.streamed.lock().unwrap()[0], "pkexec dnf remove --duplicates -y");
+        // A clean check: nothing to repair.
+        let clean = demo_host(&platform("linux-x64-fedora")).command("dnf check --duplicates", 0, "");
+        assert_eq!(check(&clean, &report).repair, None);
+    }
+
+    #[test]
+    fn a_stopped_update_says_why_in_plain_words() {
+        let summary = |tool: &str, said: &str| {
+            known_failure(tool, said).map(|e| e.told("").summary).unwrap_or_else(|| "none".to_string())
+        };
+        // A full disk, as pacman and dnf say it.
+        assert_eq!(
+            summary("pacman", "error: could not extract /usr/lib/x.so (Write failed)"),
+            "Free some room to install the updates."
+        );
+        assert_eq!(
+            summary("dnf", "Curl error (23): Failed writing received data to disk"),
+            "Free some room to install the updates."
+        );
+        // The network, as dnf and pacman say it.
+        assert!(summary("dnf", "Error: All mirrors were tried").contains("network could not be reached"));
+        assert!(
+            summary("pacman", "error: failed retrieving file 'x.pkg.tar.zst'").contains("network could not be reached")
+        );
+        // A conflict, with the tool's own line behind it.
+        let told = known_failure(
+            "pacman",
+            "error: failed to commit transaction (conflicting files)\nfoo: /usr/bin/foo exists in filesystem\n",
+        )
+        .unwrap()
+        .told("");
+        assert_eq!(told.summary, "A package conflict stopped the update.");
+        assert!(
+            told.detail.contains("foo: /usr/bin/foo exists in filesystem")
+                && told.detail.contains("Nothing was changed"),
+            "{}",
+            told.detail
+        );
+        // Anything else: its own last error line, not "code 1".
+        let mut host = demo_host(&platform("linux-x64-arch"));
+        host.install_code = 1;
+        host.install_lines = vec!["error: something else went wrong".to_string()];
+        host.tool_lines.clear();
+        let report = describe(&host, &platform("linux-x64-arch"));
+        let told = update(&host, &report, &mut |_| {}).unwrap_err().told("");
+        assert_eq!(told.summary, "The update stopped.");
+        assert!(told.detail.contains("error: something else went wrong"), "{}", told.detail);
+    }
+
+    #[test]
+    fn an_update_someone_else_is_running_is_said_as_installing_not_checked_behind() {
+        // dnf at work already: not asked (it would wait behind the other), and said
+        // to be installing.
+        let host = demo_host(&platform("linux-x64-fedora")).command("pgrep -x dnf5", 0, "4242\n");
+        let report = describe(&host, &platform("linux-x64-fedora"));
         let found = check(&host, &report);
-        assert_eq!((found.pending.len(), found.lists_fetched), (1, Some(1_700_000_000)));
+        assert!(found.installing);
+        assert!(found.pending.iter().all(|p| p.manager != Manager::Dnf));
+        // pacman's lock with pacman running; a lock alone is a cut, not an update.
+        let arch = platform("linux-x64-arch");
+        let busy = demo_host(&arch).file(PACMAN_LOCK, "").command("pgrep -x pacman", 0, "77\n");
+        assert!(check(&busy, &describe(&busy, &arch)).installing);
+        let left = demo_host(&arch).file(PACMAN_LOCK, "");
+        let found = check(&left, &describe(&left, &arch));
+        assert!(!found.installing && found.repair == Some(Repair::PacmanLock));
+    }
+
+    #[test]
+    fn a_whole_image_system_can_go_back_to_its_previous_image() {
+        let two =
+            r#"{"deployments":[{"booted":true,"version":"45.20261219.0"},{"booted":false,"version":"45.20261201.0"}]}"#;
+        let rolled =
+            r#"{"deployments":[{"booted":false,"version":"45.20261201.0"},{"booted":true,"version":"45.20261219.0"}]}"#;
+        let host = demo_host(&platform("linux-x64-fedora"))
+            .file("/run/ostree-booted", "")
+            .program("rpm-ostree")
+            .command("rpm-ostree upgrade --check", 77, "No updates available.\n")
+            .command("rpm-ostree status --json", 0, two)
+            .then("rpm-ostree status --json", 0, rolled);
+        let report = describe(&host, &platform("linux-x64-fedora"));
+        assert_eq!(check(&host, &report).rollback.as_deref(), Some("45.20261201.0"));
+        roll_back(&host, &mut |_| {}).unwrap();
+        assert_eq!(host.streamed.lock().unwrap()[0], "rpm-ostree rollback");
+        // Afterwards the old image waits for the next start: a restart, nothing more
+        // to go back to.
+        let after = check(&host, &report);
+        assert!(after.restart_needed && after.rollback.is_none());
+        // One image only: nothing to go back to.
+        let one = demo_host(&platform("linux-x64-fedora"))
+            .file("/run/ostree-booted", "")
+            .program("rpm-ostree")
+            .command("rpm-ostree upgrade --check", 77, "No updates available.\n")
+            .command("rpm-ostree status --json", 0, r#"{"deployments":[{"booted":true,"version":"45.20261219.0"}]}"#);
+        assert_eq!(check(&one, &describe(&one, &platform("linux-x64-fedora"))).rollback, None);
+    }
+
+    #[test]
+    fn apt_with_no_lists_at_all_is_not_up_to_date() {
+        let debian = platform("linux-x64-debian");
+        let empty = demo_host(&debian).file("/var/lib/apt/lists", "").file("/var/lib/apt/lists/lock", "");
+        let report = describe(&empty, &debian);
+        let found = check(&empty, &report);
+        assert_eq!(found.problems, [APT_NO_LISTS]);
+        assert_eq!(found.lists_fetched, Some(0), "older than any: an asked check fetches them");
+        let listed = empty.file("/var/lib/apt/lists/deb.debian.org_debian_dists_trixie_main_binary-amd64_Packages", "");
+        assert!(check(&listed, &report).problems.is_empty());
+    }
+
+    #[test]
+    fn updates_apt_keeps_back_are_named() {
+        let debian = platform("linux-x64-debian");
+        let said = "Reading package lists...\nThe following packages have been kept back:\n  firefox-esr libfoo1\n\
+                    The following upgrades have been deferred due to phasing:\n  mesa-vulkan-drivers\n\
+                    Inst openssl [3.0.13-1] (3.0.15-1 Debian:13/stable [amd64])\n";
+        let host = demo_host(&debian).command("apt-get -s -o Debug::NoLocking=true --with-new-pkgs upgrade", 0, said);
+        let report = describe(&host, &debian);
+        let found = check(&host, &report);
+        assert_eq!(found.held, ["firefox-esr", "libfoo1", "mesa-vulkan-drivers"]);
+        assert!(found.pending.iter().any(|p| p.name == "openssl"));
+        assert!(check(&demo_host(&debian), &report).held.is_empty());
+    }
+
+    #[test]
+    fn settings_files_an_update_left_beside_the_old_ones_are_found() {
+        let arch = platform("linux-x64-arch");
+        let host = demo_host(&arch).command(
+            "find /etc -xdev -name *.pacnew",
+            1,
+            "/etc/pacman.d/mirrorlist.pacnew\n/etc/locale.gen.pacnew\n",
+        );
+        let report = describe(&host, &arch);
+        assert_eq!(check(&host, &report).pacnew, ["/etc/locale.gen.pacnew", "/etc/pacman.d/mirrorlist.pacnew"]);
+        assert!(check(&demo_host(&arch), &report).pacnew.is_empty());
+    }
+
+    #[test]
+    fn a_second_kernel_is_offered_where_arch_has_only_one() {
+        let arch = platform("linux-x64-arch");
+        let one = demo_host(&arch).file("/usr/lib/modules/6.11.5-demo/pkgbase", "linux\n");
+        assert_eq!(fallback_kernel(&one, &arch), Some("linux-lts"));
+        let two = demo_host(&arch)
+            .file("/usr/lib/modules/6.11.5-demo/pkgbase", "linux\n")
+            .file("/usr/lib/modules/6.6.60-1-lts/pkgbase", "linux-lts\n");
+        assert_eq!(fallback_kernel(&two, &arch), None);
+        let lts_only = demo_host(&arch).file("/usr/lib/modules/6.11.5-demo/pkgbase", "linux-lts\n");
+        assert_eq!(fallback_kernel(&lts_only, &arch), Some("linux"));
+        let mut cachyos = arch.clone();
+        cachyos.linux.as_mut().unwrap().distro = "CachyOS Linux".to_string();
+        let one = demo_host(&cachyos).file("/usr/lib/modules/6.11.5-demo/pkgbase", "linux-cachyos\n");
+        assert_eq!(fallback_kernel(&one, &cachyos), Some("linux-cachyos-lts"));
+        // Nothing known of its kernels, or not Arch: nothing offered.
+        assert_eq!(fallback_kernel(&demo_host(&arch), &arch), None);
+        let debian = platform("linux-x64-debian");
+        let host = demo_host(&debian).file("/usr/lib/modules/6.11.5-demo/pkgbase", "linux\n");
+        assert_eq!(fallback_kernel(&host, &debian), None);
+    }
+
+    #[test]
+    fn the_last_whole_arch_update_is_read_from_pacman_s_log() {
+        let log = "[2026-11-01T09:00:00+0000] [PACMAN] starting full system upgrade\n\
+                   [2026-12-08T16:42:33+0100] [PACMAN] starting full system upgrade\n\
+                   [2026-12-09T10:00:00+0000] [PACMAN] Running 'pacman -S kmines'\n";
+        let host = demo_host(&platform("linux-x64-arch")).file("/var/log/pacman.log", log);
+        assert_eq!(last_full_update(&host), crumpet_fetch::news::moment("2026-12-08T15:42:33+0000"));
+        assert_eq!(last_full_update(&demo_host(&platform("linux-x64-arch"))), None);
+    }
+
+    #[test]
+    fn without_checkupdates_fresh_lists_are_fetched_into_a_copy_of_pacman_s_own() {
+        let report = describe(&demo_host(&platform("linux-x64-arch")), &platform("linux-x64-arch"));
+        let fresh = |code: i32, listed: &str| {
+            let mut host = demo_host(&platform("linux-x64-arch")).program("fakeroot").command(
+                &format!("sh -c {PACMAN_FRESH_LISTS}"),
+                code,
+                listed,
+            );
+            host.programs.retain(|p| p != "checkupdates");
+            check(&host, &report)
+        };
+        let found = fresh(0, "linux 6.11.5.arch1-1 -> 6.11.6.arch1-1\nharbor 5.2.0-1 -> 5.3.1-1\n");
+        assert_eq!(found.pending.iter().filter(|p| p.manager == Manager::Pacman).count(), 2);
+        assert_eq!(found.lists_fetched, None, "the lists are fresh: no age to give");
+        // Nothing newer in fresh lists is truly up to date.
+        let found = fresh(1, "");
+        assert!(found.problems.is_empty() && found.pending.iter().all(|p| p.manager != Manager::Pacman));
+        // The lists could not be fetched: said, never "up to date".
+        assert_eq!(fresh(3, "").problems, [PACMAN_UNCHECKED]);
+        // The system's own database is never synced into.
+        assert_eq!(PACMAN_FRESH_LISTS.matches("-Sy").count(), PACMAN_FRESH_LISTS.matches("-Sy --dbpath").count());
     }
 
     #[test]
