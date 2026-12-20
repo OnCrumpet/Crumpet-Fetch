@@ -208,6 +208,12 @@ fn removal_of(id: &AppId, p: &Platform, purge: bool) -> Option<Removal> {
         // With what came along for it and nothing else needs (`-s`: never what the
         // person installed themselves), and its settings files (`-n`), as Arch's
         // own guide removes a package. pacman still refuses where something needs it.
+        // A kernel takes what depends on it along (`-c`): its headers and modules,
+        // which nothing else needs. Alone, pacman refused, "required by
+        // linux-cachyos-lts-headers", and the person heard only that it failed (C08).
+        SourceKind::Pacman if crate::install::is_kernel_package(name) => {
+            (format!("sudo pacman -Rnsc --noconfirm {name}"), None) // (not shown)
+        }
         SourceKind::Pacman | SourceKind::Aur => (format!("sudo pacman -Rns --noconfirm {name}"), None),
         // On a system that is one image, only what was added on top can come off.
         SourceKind::Dnf if image => (format!("sudo rpm-ostree uninstall {name}"), None), // (not shown)

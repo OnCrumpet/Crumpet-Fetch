@@ -721,7 +721,15 @@ mod planning_and_installing {
             std::fs::set_permissions(&dirs.elevate, std::fs::Permissions::from_mode(0o755)).unwrap();
             let out = execute(&arch, &a, &Fake(b""), &dirs, &|_| unreachable!(), &mut |_, _| true).unwrap();
             assert_eq!(out.message, "Installed.");
-            assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), "pacman -S --noconfirm --needed linux-cachyos");
+            // (A kernel: GRUB's menu is written again after it, in the same run.)
+            let ran = std::fs::read_to_string(&log).unwrap();
+            assert!(ran.trim().starts_with("sh -c \"$@\" || exit $?;"), "{ran}");
+            assert!(
+                ran.trim().ends_with(
+                    "grub-mkconfig -o /boot/grub/grub.cfg; fi sh pacman -S --noconfirm --needed linux-cachyos"
+                ),
+                "{ran}"
+            );
             // A failure passes on what the package manager said.
             std::fs::write(&dirs.elevate, script(1)).unwrap();
             let failed = execute(&arch, &a, &Fake(b""), &dirs, &|_| unreachable!(), &mut |_, _| true).unwrap_err();

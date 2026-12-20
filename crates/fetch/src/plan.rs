@@ -46,6 +46,11 @@ pub enum Action {
     /// package manager, which installs it with what it needs, through the password
     /// prompt. From then on it is that manager's package: see [`PackageTool`].
     SystemPackage,
+    /// Run a downloaded installer with no questions asked (`/S`): Crumpet Market's own
+    /// on Windows, over the copy that installer put in place, which moves the running
+    /// program aside, puts the new one there and starts it (see the store's
+    /// `packaging/windows/installer.nsi`). Chosen by the store for its own update only.
+    RunSilently,
 }
 
 /// Which package manager installs a package file here, as the plan's command names it.

@@ -828,7 +828,8 @@ pub fn read_apk_index(path: &Path) -> Result<Vec<SystemPackage>> {
         let _ = entry.read_to_string(into);
     }
     if index.is_empty() {
-        return Err(Error::Parse(format!("{}: no APKINDEX in it", path.display())));
+        let said = format!("{}: no APKINDEX in it", path.display()); // (not shown)
+        return Err(Error::Parse(said));
     }
     let repo = match description.trim() {
         "" => "apk".to_string(), // (not shown)

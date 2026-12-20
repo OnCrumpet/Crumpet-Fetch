@@ -125,6 +125,17 @@ pub fn offline(tool: &str, last_line: &str) -> Error {
 
 /// A kernel's files are missing from where the computer starts it (Arch, after an
 /// update that stopped): it may not start. Repair puts them back.
+/// Repair was asked for on a disk too full for it: nothing was changed. (A repair on a
+/// full disk reinstalled a healthy kernel and left its modules broken.)
+pub fn disk_full_for_repair() -> Error {
+    Told::new("The disk is full. Free some room, then Repair.")
+        .detail("Repair needs 512 MB free on the system's disk, and 150 MB on a /boot of its own. Nothing was changed.")
+        .action(Action::FreeRoom)
+        .into()
+}
+
+/// (The way back, the second kernel to start from, is said beside it on the
+/// system's page: `os::Check::way_back`.)
 pub fn kernel_files_missing() -> Error {
     Told::new("Your computer may not start: the system's kernel files are missing.")
         .detail("An update stopped after taking the kernel's files away and before putting them back. Repair installs the kernel again and builds its start-up image. Keep the computer on until it has finished.")

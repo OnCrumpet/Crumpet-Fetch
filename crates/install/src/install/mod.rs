@@ -101,9 +101,19 @@ pub fn saves_a_file(action: &Action) -> bool {
         // On Android an APK to install is a parcel in Crumpet Market's own folder (see
         // `parcel_folder`): there is no place to choose for it.
         Action::AndroidInstaller => !cfg!(target_os = "android"),
-        Action::OpenFile | Action::PlaceAppImage | Action::Reveal | Action::WindowsApp => true,
+        Action::OpenFile | Action::PlaceAppImage | Action::Reveal | Action::WindowsApp | Action::RunSilently => true,
         _ => false,
     }
+}
+
+/// Run as root: the command after the text, then GRUB's menu written again where GRUB
+/// is what starts the computer. Fixed text.
+const WITH_GRUB_MENU: &str = "\"$@\" || exit $?; if [ -f /boot/grub/grub.cfg ] && command -v grub-mkconfig >/dev/null; then grub-mkconfig -o /boot/grub/grub.cfg; fi"; // (not shown)
+
+/// Is this one of Arch's kernel packages (linux, linux-lts, linux-zen, CachyOS's)?
+pub fn is_kernel_package(name: &str) -> bool {
+    matches!(name, "linux" | "linux-lts" | "linux-zen" | "linux-hardened" | "linux-rt" | "linux-rt-lts") // (not shown)
+        || (name.starts_with("linux-cachyos") && !name.ends_with("-headers") && !name.contains("nvidia") && !name.contains("zfs"))
 }
 
 /// Can this step finish with nobody there? Putting an AppImage in place, Flatpak, a
@@ -111,7 +121,7 @@ pub fn saves_a_file(action: &Action) -> bool {
 /// terminal, another store and anything run as administrator need the person.
 pub fn unattended(plan: &InstallPlan) -> bool {
     match plan.action {
-        Action::PlaceAppImage | Action::Flatpak | Action::FlatpakBundle | Action::WebApp => true,
+        Action::PlaceAppImage | Action::Flatpak | Action::FlatpakBundle | Action::WebApp | Action::RunSilently => true,
         Action::RunCommand => {
             plan.command.as_deref().is_some_and(|command| command.split_whitespace().next() != Some("sudo"))
         }
@@ -232,6 +242,21 @@ fn execute_step(
             journal::note(said);
         }
         let rest: Vec<&str> = rest.into_iter().chain(chosen.iter().map(String::as_str)).collect();
+        // A kernel (the second one Crumpet Market offers to keep) is put in GRUB's menu
+        // with the same password: installed alone it was not there to choose (A23).
+        // Limine's hook and kernel-install add their own entries. [Not yet run on a
+        // real GRUB.]
+        let kernel = rest.first() == Some(&"pacman")
+            && rest.get(1) == Some(&"-S")
+            && rest.last().is_some_and(|name| is_kernel_package(name));
+        let with_menu: Vec<&str>;
+        let rest = match kernel && command.starts_with("sudo ") {
+            true => {
+                with_menu = [&["sh", "-c", WITH_GRUB_MENU, "sh"][..], &rest[..]].concat();
+                with_menu.clone()
+            }
+            false => rest,
+        };
         run_program(&program, &rest, if command.starts_with("sudo ") { what } else { "The installer" }, progress)?;
         return Ok(Outcome {
             message: "Installed.".to_string(),
@@ -514,6 +539,20 @@ fn execute_step(
             };
             Ok(Outcome {
                 message,
+                file: Some(dest),
+                store_managed: false,
+                flatpak_app: None,
+                package: None,
+                source: None,
+            })
+        }
+        Action::RunSilently => {
+            // Started, not waited for: it starts the new copy itself once it is done,
+            // and this one leaves first. ("/S" is NSIS's word for asking nothing.)
+            // [Not yet run on a real Windows.]
+            std::process::Command::new(&dest).arg("/S").stdin(std::process::Stdio::null()).spawn()?;
+            Ok(Outcome {
+                message: format!("{verified}Updating Crumpet Market…"),
                 file: Some(dest),
                 store_managed: false,
                 flatpak_app: None,
