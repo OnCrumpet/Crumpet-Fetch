@@ -33,8 +33,16 @@ use std::path::Path;
 /// The form run recipes are written in. A Crumpet Market that meets a newer one leaves it out.
 pub const FORMAT: u32 = 1;
 
-/// Where the shared list is published.
-pub const SHARED: &str = "https://raw.githubusercontent.com/OnCrumpet/Crumpet-Fetch-Run-Recipes/published/index.json";
+/// Where the shared list is published, in the form this copy reads (see
+/// `crate::published`): entries may say which versions of Crumpet Fetch they are for.
+pub const SHARED: &str =
+    "https://raw.githubusercontent.com/OnCrumpet/Crumpet-Fetch-Run-Recipes/published/index-v2.json";
+
+/// The list as releases before 0.11 read it, read here only where the newer cannot
+/// be had. (Those releases refuse a run recipe with a field they do not know, so
+/// what is put in it for them carries no `fetch`.)
+pub const SHARED_BEFORE: &str =
+    "https://raw.githubusercontent.com/OnCrumpet/Crumpet-Fetch-Run-Recipes/published/index.json";
 
 fn first_format() -> u32 {
     1
@@ -45,6 +53,10 @@ fn first_format() -> u32 {
 pub struct RunRecipe {
     #[serde(default = "first_format")]
     pub format: u32,
+    /// The versions of Crumpet Fetch this copy of the recipe is for (`>=0.11.0`);
+    /// every version where it says none. See `docs/VERSIONING.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch: Option<String>,
     /// Lower-case letters, digits and hyphens: `ubisoft-connect`.
     pub id: String,
     /// The program, as people call it.
@@ -179,6 +191,9 @@ impl RunRecipe {
         }
         if !valid_id(&self.id) {
             return Some("its id must be lower-case letters, digits and hyphens, sixty at most".into());
+        }
+        if self.fetch.as_deref().is_some_and(|range| crate::published::Range::parse(range).is_none()) {
+            return Some("its \"fetch\" must be a range of versions such as \">=0.11.0\"".into());
         }
         if self.name.trim().is_empty() || self.name.len() > 80 {
             return Some("it needs a name of at most eighty characters".into());
@@ -394,16 +409,26 @@ pub fn records(text: &str) -> BTreeMap<String, Record> {
 /// Crumpet Market reads, is left out and the rest still count. `None` when the text is no
 /// such list at all.
 pub fn shelf(text: &str) -> Option<Vec<RunRecipe>> {
-    let shelf: Shelf = serde_json::from_str(text).ok()?;
-    let mut seen = std::collections::HashSet::new();
-    Some(
-        shelf
-            .recipes
-            .into_iter()
-            .filter_map(|one| serde_json::from_value::<RunRecipe>(one).ok())
-            .filter(|recipe| recipe.problem().is_none() && seen.insert(recipe.id.clone()))
-            .collect(),
-    )
+    listed(text, crate::published::VERSION).map(|listed| listed.chosen)
+}
+
+/// A published list as a copy of `version` reads it (see [`crate::published::choose`]).
+pub fn listed(text: &str, version: &str) -> Option<crate::published::Chosen<RunRecipe>> {
+    let entries = crate::published::entries(text, "recipes")?;
+    Some(crate::published::choose(entries, version, |entry| {
+        serde_json::from_value::<RunRecipe>(entry).ok().filter(|recipe| recipe.problem().is_none())
+    }))
+}
+
+/// What is wrong with a published list as a copy of `version` would read it, for
+/// the checks where it is published.
+pub fn list_problems(text: &str, version: &str) -> Vec<String> {
+    crate::published::problems(text, "recipes", version, |entry| {
+        match serde_json::from_value::<RunRecipe>(entry.clone()) {
+            Err(e) => Some(format!("it is not a run recipe: {e}")), // (not shown)
+            Ok(recipe) => recipe.problem(),
+        }
+    })
 }
 
 /// The run recipes that came with this version of Crumpet Market.
@@ -415,8 +440,17 @@ pub fn bundled() -> Vec<RunRecipe> {
 /// that a recipe shipped in this Crumpet Market is not hidden by a list published before it.
 /// A published recipe wins over a bundled one of the same id.
 pub fn with_bundled(published: Vec<RunRecipe>) -> Vec<RunRecipe> {
+    with_bundled_but(published, &[])
+}
+
+/// The same, leaving out the bundled copies of `left_out`: ids the list has entries
+/// for, none of them for this version.
+pub fn with_bundled_but(published: Vec<RunRecipe>, left_out: &[String]) -> Vec<RunRecipe> {
     let mut all = published;
-    let missing: Vec<RunRecipe> = bundled().into_iter().filter(|one| !all.iter().any(|had| had.id == one.id)).collect();
+    let missing: Vec<RunRecipe> = bundled()
+        .into_iter()
+        .filter(|one| !all.iter().any(|had| had.id == one.id) && !left_out.contains(&one.id))
+        .collect();
     all.extend(missing);
     all
 }
@@ -427,7 +461,11 @@ pub fn read(text: &str, file_name: &str) -> std::result::Result<RunRecipe, Strin
     if let Some(problem) = recipe.problem() {
         return Err(problem);
     }
-    if file_name.strip_suffix(".json") != Some(recipe.id.as_str()) {
+    // Another copy of a recipe, for other versions, adds `@` and a word: `x@0.11.json`.
+    let stem = file_name.strip_suffix(".json").unwrap_or("");
+    let (named, word) = stem.split_once('@').unwrap_or((stem, "x"));
+    let word_fits = !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'));
+    if named != recipe.id || !word_fits {
         return Err(format!("its file must be named after its id: {}.json", recipe.id));
     }
     Ok(recipe)
@@ -445,14 +483,27 @@ pub fn read_folder(folder: &Path) -> (Vec<RunRecipe>, Vec<(std::path::PathBuf, S
         let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
         let said = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| read(&text, &name));
         match said {
-            Ok(recipe) if good.iter().any(|seen: &RunRecipe| seen.id == recipe.id) => {
-                bad.push((path, "another file has the same id".to_string()));
+            // Copies of one recipe stand side by side only for versions apart.
+            Ok(recipe) if good.iter().any(|seen: &RunRecipe| seen.id == recipe.id && overlap(seen, &recipe)) => {
+                bad.push((path, "another file has the same id, for some of the same versions".to_string()));
             }
             Ok(recipe) => good.push(recipe),
             Err(why) => bad.push((path, why)),
         }
     }
     (good, bad)
+}
+
+/// Are two copies of a recipe for some of the same versions? (One whose range cannot
+/// be read is refused by `problem` before this is asked.)
+fn overlap(one: &RunRecipe, other: &RunRecipe) -> bool {
+    let range = |recipe: &RunRecipe| {
+        recipe.fetch.as_deref().map_or(Some(crate::published::Range::ANY), crate::published::Range::parse)
+    };
+    match (range(one), range(other)) {
+        (Some(a), Some(b)) => a.overlaps(&b),
+        _ => true,
+    }
 }
 
 /// One recipe as the text of its file.
@@ -463,7 +514,9 @@ pub fn as_text(recipe: &RunRecipe) -> String {
 /// Recipes as the one list that is published.
 pub fn as_shelf(recipes: &[RunRecipe]) -> String {
     let shelf = Shelf {
-        format: first_format(),
+        // In the form this copy reads; what releases before 0.11 read is put together
+        // where the lists are published (see `docs/VERSIONING.md`).
+        format: crate::published::LIST_FORMAT,
         recipes: recipes.iter().filter_map(|recipe| serde_json::to_value(recipe).ok()).collect(),
         records: BTreeMap::new(),
     };
@@ -486,16 +539,43 @@ pub struct Offer {
 /// where that cannot be fetched. One of the person's own stands in for a shared one
 /// of the same id.
 pub fn offers(http: &dyn crate::http::Http, own: &Path, file_name: &str, address: &str) -> Vec<Offer> {
+    offers_kept(http, own, None, file_name, address)
+}
+
+/// [`offers`], keeping in `kept` the run recipes of the shared list that last worked:
+/// one the list now holds in a form this copy cannot use is taken from there, and so
+/// is the whole list where it cannot be fetched (before what came with Crumpet Market).
+pub fn offers_kept(
+    http: &dyn crate::http::Http,
+    own: &Path,
+    kept: Option<&Path>,
+    file_name: &str,
+    address: &str,
+) -> Vec<Offer> {
     let (mine, _) = read_folder(own);
     let mut found: Vec<Offer> = mine
         .into_iter()
         .filter(|recipe| recipe.is_for(file_name, address))
         .map(|recipe| Offer { recipe, own: true, record: None })
         .collect();
-    let published =
-        crate::moved::get(http, SHARED).ok().filter(|text| shelf(text).is_some_and(|list| !list.is_empty()));
+    // The newer list, else the one releases before 0.11 read: an empty one counts as
+    // none, as a list published by mistake.
+    let published = [SHARED, SHARED_BEFORE].into_iter().find_map(|at| {
+        let text = crate::moved::get(http, at).ok()?;
+        let read = listed(&text, crate::published::VERSION)?;
+        (!read.chosen.is_empty() || !read.unreadable.is_empty()).then_some((text, read))
+    });
+    let last_good: Vec<RunRecipe> =
+        kept.and_then(|path| std::fs::read_to_string(path).ok()).and_then(|text| shelf(&text)).unwrap_or_default();
     let (shared, mut said) = match &published {
-        Some(text) => (with_bundled(shelf(text).unwrap_or_default()), records(text)),
+        Some((text, read)) => {
+            let used = crate::published::with_last_good(Some(read), &last_good, |one| &one.id);
+            if let Some(path) = kept.filter(|_| used != last_good) {
+                let _ = crate::published::keep(path, &as_shelf(&used));
+            }
+            (with_bundled_but(used, &read.left_out), records(text))
+        }
+        None if !last_good.is_empty() => (with_bundled(last_good), BTreeMap::new()),
         None => (bundled(), BTreeMap::new()),
     };
     for recipe in shared.into_iter().filter(|recipe| recipe.is_for(file_name, address)) {
@@ -769,6 +849,47 @@ mod tests {
         let raw: Shelf = serde_json::from_str(include_str!("../data/run-recipes.json")).unwrap();
         assert_eq!(bundled().len(), raw.recipes.len());
     }
+
+    /// A copy for other versions stands beside one for this; a copy this version
+    /// cannot read leaves the one that last worked in use; and the list older
+    /// releases read is fetched where the newer is not there.
+    #[test]
+    fn run_recipes_are_read_by_version_and_the_last_good_copy_stands() {
+        let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+        let newer =
+            UBISOFT.replacen(r#""format": 1,"#, r#""format": 1, "fetch": ">=99.0.0", "proton": "standard","#, 1);
+        let newer = newer.replacen(r#""proton": "ge","#, "", 1);
+        let older = UBISOFT.replacen(r#""format": 1,"#, r#""format": 1, "fetch": "<99.0.0","#, 1);
+        let list = format!(r#"{{ "format": 2, "recipes": [ {newer}, {older} ] }}"#);
+        let read = listed(&list, VERSION_HERE).unwrap();
+        assert_eq!(read.chosen.iter().map(|r| r.proton.as_deref()).collect::<Vec<_>>(), [Some("ge")]);
+        assert_eq!(listed(&list, "99.1.0").unwrap().chosen[0].proton.as_deref(), Some("standard"));
+        assert!(list_problems(&list, VERSION_HERE).is_empty());
+        // Two copies for every version are a mistake the checks name.
+        let both = format!(r#"{{ "format": 2, "recipes": [ {newer}, {UBISOFT} ] }}"#);
+        assert_eq!(list_problems(&both, VERSION_HERE).len(), 1);
+
+        let dir = std::env::temp_dir().join(format!("crumpet-kept-run-{}", std::process::id()));
+        let (own, kept) = (dir.join("own"), dir.join("run-recipes-kept.json"));
+        let offered = |at: &'static str, list: String| {
+            let mut web = crate::recipe::tests::Web::default();
+            web.pages.insert(at, leak(list));
+            let offers = offers_kept(&web, &own, Some(&kept), "UbisoftConnectInstaller.exe", "https://example.com/");
+            offers.into_iter().find(|offer| offer.recipe.id == "ubisoft-connect").map(|offer| offer.recipe)
+        };
+        let mended = UBISOFT.replacen(r#""proton": "ge","#, r#""proton": "standard","#, 1);
+        let first = offered(SHARED_BEFORE, format!(r#"{{ "format": 1, "recipes": [ {mended} ] }}"#)).unwrap();
+        assert_eq!(first.proton.as_deref(), Some("standard"));
+        // Then in a form this copy does not read: the mended copy that last worked, not
+        // the one that came with Crumpet Market.
+        let unreadable = UBISOFT.replacen(r#""format": 1,"#, r#""format": 9,"#, 1);
+        let then = offered(SHARED, format!(r#"{{ "format": 2, "recipes": [ {unreadable} ] }}"#)).unwrap();
+        assert_eq!(then.proton.as_deref(), Some("standard"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The version these tests read lists as: this one.
+    const VERSION_HERE: &str = crate::published::VERSION;
 
     #[test]
     fn a_run_recipe_can_say_what_but_never_how() {

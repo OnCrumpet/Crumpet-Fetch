@@ -1104,6 +1104,11 @@ fn recipe_index(folder: &str, to: Option<&String>) -> Result<(), String> {
         return Err(format!("there are no recipes in {folder}"));
     }
     let text = crumpet_fetch::recipe::as_shelf(&recipes);
+    // Two copies of a recipe for the same version, which no reader could choose between.
+    let version = crumpet_fetch::published::VERSION;
+    if let Some(problem) = crumpet_fetch::recipe::list_problems(&text, version).first() {
+        return Err(problem.clone());
+    }
     match to {
         Some(file) => {
             std::fs::write(file, text).map_err(|e| format!("cannot write {file}: {e}"))?;
@@ -1162,6 +1167,10 @@ fn run_recipe_index(folder: &str, to: Option<&String>) -> Result<(), String> {
         return Err(format!("{}: {why}", path.display()));
     }
     let text = crumpet_fetch::runrecipe::as_shelf(&recipes);
+    let version = crumpet_fetch::published::VERSION;
+    if let Some(problem) = crumpet_fetch::runrecipe::list_problems(&text, version).first() {
+        return Err(problem.clone());
+    }
     match to {
         Some(file) => {
             std::fs::write(file, text).map_err(|e| format!("cannot write {file}: {e}"))?;

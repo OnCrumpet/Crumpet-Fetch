@@ -56,6 +56,7 @@ pub mod official;
 pub mod parental;
 pub mod plan;
 pub mod platform;
+pub mod published;
 pub mod rank;
 pub mod ratings;
 pub mod recipe;

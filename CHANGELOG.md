@@ -7,6 +7,18 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- The shared recipes and run recipes are read from `index-v2.json`, where each
+  entry may say which versions of Crumpet Fetch it is for (`"fetch": ">=0.11.0"`)
+  and copies of one recipe for different versions stand side by side; `index.json`,
+  which releases before 0.11 read, only where the newer cannot be had. An entry this
+  copy cannot use is skipped alone and the copy of it that last worked stands in
+  (kept in the cache as `recipes-kept.json`, or where `runrecipe::offers_kept` is
+  told), as it does for the whole list when that cannot be fetched. New:
+  `published` (`Range`, `choose`, `problems`), `recipe::listed` and
+  `recipe::list_problems` (and the same in `runrecipe`), `Recipes::kept_in`, and
+  `recipe::SHARED_BEFORE`. A recipe's other copy is a file named `<id>@<word>.json`.
+  `as_shelf` writes form 2. The promise is in `docs/VERSIONING.md`.
+
 - The makers' packages that set up their own software source say so in their
   recipes: Edge and VS Code (packages.microsoft.com), Vivaldi, Spotify, Opera,
   Dropbox, Steam, and Slack (packagecloud.io, now among its hosts). A package that

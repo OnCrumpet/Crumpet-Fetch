@@ -387,7 +387,11 @@ impl Catalog {
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
         let (own, _) = crate::recipe::read_folder(&dirs.config.join("recipes"));
-        catalog.sources.push(Arc::new(crate::source::recipes::Recipes::new(catalog.http.clone()).with_own(own)));
+        catalog.sources.push(Arc::new(
+            crate::source::recipes::Recipes::new(catalog.http.clone())
+                .with_own(own)
+                .kept_in(cache_dir.join("recipes-kept.json")),
+        ));
         if has_token {
             catalog.check_limit = 20;
             catalog.github_signed_in = true;

@@ -184,9 +184,9 @@ fn a_published_list_keeps_what_this_bilby_can_read_and_drops_the_rest() {
     assert!(shelf("<html>Not found</html>").is_none());
     // What is written out is read back the same.
     assert_eq!(shelf(&as_shelf(&read)).unwrap(), read);
-    // The list's own layout is the first one still, whatever its recipes say, so
-    // that a Crumpet Market from before form 2 reads everything in it that it can.
-    assert!(as_shelf(&read).starts_with("{\n  \"format\": 1,"));
+    // Written in the list's form of now; the form older copies read is put together
+    // where the lists are published, and is still read here (see `published`).
+    assert!(as_shelf(&read).starts_with("{\n  \"format\": 2,"));
     // The list that comes with Crumpet Market is all usable, and each id is there once.
     let bundled = bundled();
     let raw: Shelf = serde_json::from_str(include_str!("../../data/recipes.json")).unwrap();
@@ -255,4 +255,67 @@ fn a_software_source_a_recipe_names_is_one_of_its_own_hosts() {
         recipe.files[2].adds_source = Some(wrong.into());
         assert!(recipe.problem().is_some_and(|problem| problem.contains("software source")), "{wrong}");
     }
+}
+
+/// Fields this copy does not know, on the recipe and on a file, are passed by: a
+/// newer copy may add something optional without older ones dropping the recipe.
+#[test]
+fn unknown_optional_fields_are_passed_by() {
+    let more = TIDE
+        .replacen(r#""id": "tide""#, r#""id": "tide", "rating": 5, "screenshots": ["https://tide.example/a.png"]"#, 1)
+        .replacen(
+            r#"{ "name": "tide_{version}_amd64.deb","#,
+            r#"{ "mirror": "elsewhere", "name": "tide_{version}_amd64.deb","#,
+            1,
+        );
+    assert_ne!(more, TIDE);
+    let list = format!(r#"{{ "format": 2, "said": "by a newer copy", "recipes": [ {more} ] }}"#);
+    let read = shelf(&list).unwrap();
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0], tide());
+}
+
+#[test]
+fn copies_of_a_recipe_for_different_versions_stand_side_by_side() {
+    let older = TIDE.replacen(r#""name": "Tide""#, r#""fetch": "<0.11.0", "name": "Tide (older)""#, 1);
+    let newer = TIDE.replacen(r#""id": "tide""#, r#""id": "tide", "fetch": ">=0.11.0", "format": 3"#, 1);
+    let mended = TIDE.replacen(r#""name": "Tide""#, r#""fetch": ">=0.11.0, <0.12.0", "name": "Tide (0.11)""#, 1);
+    let list = format!(r#"{{ "format": 2, "recipes": [ {older}, {newer}, {mended} ] }}"#);
+    let name =
+        |version: &str| listed(&list, version).unwrap().chosen.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+    assert_eq!(name("0.10.1"), ["Tide (older)"]);
+    assert_eq!(name("0.11.2"), ["Tide (0.11)"]);
+    // For 0.12 there is only the copy in a form this one cannot read: it stays out,
+    // and is said to be unreadable, so that the copy that last worked stands.
+    let later = listed(&list, "0.12.0").unwrap();
+    assert!(later.chosen.is_empty());
+    assert_eq!(later.unreadable, ["tide"]);
+    // A range that cannot be read is a problem of the recipe's own.
+    let odd = TIDE.replacen(r#""id": "tide""#, r#""id": "tide", "fetch": "soon""#, 1);
+    assert!(serde_json::from_str::<Recipe>(&odd).unwrap().problem().unwrap().contains("range"));
+    // What the checks say of it: the copy in form 3 and the one for 0.11 are both for
+    // 0.11, whichever version reads; and 0.11 refuses the one in form 3.
+    let said = list_problems(&list, "0.11.0");
+    assert_eq!(said.len(), 2, "{said:#?}");
+    assert!(said.iter().any(|one| one.contains("refuses it")) && said.iter().any(|one| one.contains("same versions")));
+    assert_eq!(list_problems(&list, "0.10.0").len(), 1);
+    let apart = format!(r#"{{ "format": 2, "recipes": [ {older}, {mended} ] }}"#);
+    assert!(list_problems(&apart, "0.10.0").is_empty() && list_problems(&apart, "0.11.0").is_empty());
+}
+
+#[test]
+fn another_copy_of_a_recipe_is_named_after_its_id_with_a_word_after_an_at() {
+    let dir = std::env::temp_dir().join(format!("crumpet-recipe-names-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, fine) in [
+        ("tide.json", true),
+        ("tide@0.11.json", true),
+        ("tide@.json", false),
+        ("tide@a b.json", false),
+        ("ebb.json", false),
+    ] {
+        std::fs::write(dir.join(name), TIDE).unwrap();
+        assert_eq!(read_file(&dir.join(name)).is_ok(), fine, "{name}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -1129,9 +1129,11 @@ mod tests {
         impl Http for NoNet {
             // Only the list of run recipes is asked for, and there is none to be had.
             fn get(&self, url: &str) -> Result<String> {
-                // (At its new home first, then where it was: see `moved`.)
+                // (The newer list, then the one older releases read; each at its new home
+                // first, then where it was: see `moved`.)
                 assert!(
                     url == crumpet_fetch::runrecipe::SHARED
+                        || url == crumpet_fetch::runrecipe::SHARED_BEFORE
                         || crumpet_fetch::moved::new_home(crumpet_fetch::runrecipe::SHARED).as_deref() == Some(url),
                     "{url}"
                 );
@@ -1294,9 +1296,11 @@ mod tests {
         impl Http for NoNet {
             // The shared list is asked for (others may fit too) and is not to be had.
             fn get(&self, url: &str) -> Result<String> {
-                // (At its new home first, then where it was: see `moved`.)
+                // (The newer list, then the one older releases read; each at its new home
+                // first, then where it was: see `moved`.)
                 assert!(
                     url == crumpet_fetch::runrecipe::SHARED
+                        || url == crumpet_fetch::runrecipe::SHARED_BEFORE
                         || crumpet_fetch::moved::new_home(crumpet_fetch::runrecipe::SHARED).as_deref() == Some(url),
                     "{url}"
                 );

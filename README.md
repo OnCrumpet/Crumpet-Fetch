@@ -82,6 +82,8 @@ On Linux the sign-in window needs WebKitGTK's development files
 and a source of one's own in [docs/OWN-SOURCES.md](docs/OWN-SOURCES.md). The recipes
 themselves are shared in [Crumpet-Fetch-Recipes](https://github.com/OnCrumpet/Crumpet-Fetch-Recipes) and
 [Crumpet-Fetch-Run-Recipes](https://github.com/OnCrumpet/Crumpet-Fetch-Run-Recipes).
+How the lists published there stay readable by every supported release is in
+[docs/VERSIONING.md](docs/VERSIONING.md).
 
 Fetch came out of Crumpet Market (once Bilby) and keeps its history from there. It holds
 nothing of any one client: no settings but the sign-ins every client shares. Its demo
