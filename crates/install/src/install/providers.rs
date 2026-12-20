@@ -107,7 +107,14 @@ pub fn gpu_providers(host: &dyn Host, package: &str) -> Vec<String> {
     for (virtual_name, by_kind) in WANTED {
         // `pacman -T` prints what is missing and ends with 127; 0 when it is there.
         let missing = host.run("pacman", &["-T", virtual_name]).is_ok_and(|out| out.code == 127);
-        if !missing || would_install(Some(virtual_name)).is_none_or(|without| without == plain) {
+        // Or pacman's own plan already holds a provider of it that does not fit the
+        // graphics here: on an Arch VM, Steam's brought nvidia-utils though the 32-bit
+        // driver was named, and assuming the driver there changed nothing to see (A29).
+        let fitting: Vec<&str> = kinds.iter().map(|kind| by_kind[*kind as usize]).collect();
+        let wrong =
+            by_kind.iter().any(|provider| !fitting.contains(provider) && plain.iter().any(|name| name == provider));
+        let brought = missing && would_install(Some(virtual_name)).is_some_and(|without| without != plain);
+        if !wrong && !brought {
             continue;
         }
         for kind in &kinds {
@@ -178,6 +185,22 @@ mod tests {
         );
         // Nothing known of the graphics: drawn by the processor, as chwd falls back to.
         assert_eq!(gpu_providers(&steam_machine(&[]), "steam"), ["vulkan-swrast", "lib32-vulkan-swrast"]);
+    }
+
+    #[test]
+    fn a_driver_pacman_would_pick_that_does_not_fit_is_replaced_by_one_that_does() {
+        // On a VM (virtio): pacman's plan for Steam holds nvidia-utils, with the driver
+        // seen as there and assuming it changing nothing.
+        let vm = FakeHost::default()
+            .file("/sys/class/drm/card0", "")
+            .file("/sys/class/drm/card0/device/vendor", "0x1af4\n")
+            .command("pacman -Sp --print-format %n -- steam", 0, "steam\nnvidia-utils\nlib32-vulkan-virtio\n")
+            .command("pacman -T vulkan-driver", 0, "")
+            .command("pacman -T lib32-vulkan-driver", 0, "")
+            .command("pacman -T lib32-opengl-driver", 0, "");
+        // (nvidia-utils stands in for the OpenGL driver too: mesa is named for that,
+        // which `--needed` leaves alone where it is installed.)
+        assert_eq!(gpu_providers(&vm, "steam"), ["vulkan-virtio", "mesa"]);
     }
 
     #[test]
