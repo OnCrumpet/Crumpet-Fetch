@@ -107,8 +107,16 @@ pub fn saves_a_file(action: &Action) -> bool {
 }
 
 /// Run as root: the command after the text, then GRUB's menu written again where GRUB
-/// is what starts the computer. Fixed text.
-const WITH_GRUB_MENU: &str = "\"$@\" || exit $?; if [ -f /boot/grub/grub.cfg ] && command -v grub-mkconfig >/dev/null; then grub-mkconfig -o /boot/grub/grub.cfg; fi"; // (not shown)
+/// is what starts the computer. The kernel the computer had stays the one GRUB starts
+/// first (`GRUB_TOP_LEVEL`, GRUB 2.12's): a second kernel, linux-lts, sorted ahead of
+/// it and became the default, the usual one moved into "Advanced options" (A04).
+/// Where the person set `GRUB_TOP_LEVEL` themselves it is left alone. Fixed text.
+/// [Written to GRUB 2.12's documentation; not yet run on the Lab's arch-desktop.]
+const WITH_GRUB_MENU: &str = "before=$(ls /boot/vmlinuz-* 2>/dev/null | head -n 1); \"$@\" || exit $?; \
+    if [ -f /boot/grub/grub.cfg ] && command -v grub-mkconfig >/dev/null; then \
+    if [ -n \"$before\" ] && [ -f /etc/default/grub ] && ! grep -q '^GRUB_TOP_LEVEL=' /etc/default/grub; then \
+    printf '\\n# Crumpet Market: the kernel this computer had stays the one it starts first.\\nGRUB_TOP_LEVEL=\"%s\"\\n' \"$before\" >> /etc/default/grub; fi; \
+    grub-mkconfig -o /boot/grub/grub.cfg; fi"; // (not shown)
 
 /// Is this one of Arch's kernel packages (linux, linux-lts, linux-zen, CachyOS's)?
 pub fn is_kernel_package(name: &str) -> bool {

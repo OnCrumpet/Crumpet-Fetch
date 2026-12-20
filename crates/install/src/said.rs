@@ -79,17 +79,19 @@ pub fn update_stopped(tool: &str, cause: &str) -> Error {
 }
 
 /// The updates were downloaded, and the room to install them went meanwhile (on the
-/// disk the system starts from, where `boot`): nothing was replaced yet.
-pub fn room_went(boot: bool, free: u64, least: u64) -> Error {
+/// disk the system starts from, where `boot`): nothing was replaced yet, or (`part`)
+/// only what came before the kernels' turn.
+pub fn room_went(boot: bool, free: u64, least: u64, part: bool) -> Error {
     let disk = match boot {
         true => format!("The disk the system starts from now has {free} MB free, and {least} MB is wanted."),
         false => format!("The system disk now has {free} MB free, and {least} MB is wanted."),
     };
-    Told::new("Free some room to finish updating.")
-        .detail(format!("{disk} The updates were downloaded, and nothing was changed yet. Free some room, then update again: what was downloaded is kept."))
-        .action(Action::FreeRoom)
-        .with_log()
-        .into()
+    // (Some of it already in: the kernels wait, each kept whole until its turn.)
+    let detail = match part {
+        true => format!("{disk} Some of the updates are installed, and the kernels still waiting are kept as they were. Free some room, then update again to finish."),
+        false => format!("{disk} The updates were downloaded, and nothing was changed yet. Free some room, then update again: what was downloaded is kept."),
+    };
+    Told::new("Free some room to finish updating.").detail(detail).action(Action::FreeRoom).with_log().into()
 }
 
 /// The tool that was to install it ended with an error. What it said last is for

@@ -725,7 +725,8 @@ mod planning_and_installing {
             assert_eq!(out.message, "Installed.");
             // (A kernel: GRUB's menu is written again after it, in the same run.)
             let ran = std::fs::read_to_string(&log).unwrap();
-            assert!(ran.trim().starts_with("sh -c \"$@\" || exit $?;"), "{ran}");
+            assert!(ran.trim().starts_with("sh -c before=$(ls /boot/vmlinuz-*"), "{ran}");
+            assert!(ran.contains("GRUB_TOP_LEVEL"), "the kernel it had stays GRUB's first: {ran}");
             assert!(
                 ran.trim().ends_with(
                     "grub-mkconfig -o /boot/grub/grub.cfg; fi sh pacman -S --noconfirm --needed linux-cachyos"

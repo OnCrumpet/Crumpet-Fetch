@@ -7,6 +7,20 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- Arch and CachyOS (third retest): `os::Check::restart_needed` is false while a
+  kernel's files are missing; a package with no files of its own (`base`) no longer
+  counts as a record a cut emptied (only a missing or empty `desc`, or an empty
+  `files` whose `mtree` lists files); the mend moves an unreadable record aside
+  (`/var/lib/pacman/crumpet-aside`) before installing the package again; a kernel is
+  whole only with non-empty images, no empty preset, and (an x86 bzImage) the release
+  of its modules; a kernel package whose `pkgbase` was lost is still a kernel
+  (`kernel_groups`, `arch_kernels_missing`); Repair takes empty presets away for the
+  kernel's install to write again, and GRUB's menu is written only when every kernel
+  is whole; code 76 (`room_went(.., part)`) when the room went after some packages
+  were installed; `way_back` never names the running kernel or a broken one; a second
+  kernel keeps the first as GRUB's top entry (`GRUB_TOP_LEVEL`); the room check names
+  snapper's snapshots; `Host::size`.
+
 - Android: `platform::android_says_device(features, play)` lets a client say what
   Android reported (its features, and whether Google Play is installed and switched
   on); `AndroidDevice` gains `play`, and Google Play is not a source where it is

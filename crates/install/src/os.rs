@@ -62,6 +62,10 @@ pub trait Host: Send + Sync {
         let _ = folder;
         Vec::new()
     }
+    /// How many bytes a file has; `None` where it is not there or cannot be read.
+    fn size(&self, path: &str) -> Option<u64> {
+        self.read(path).map(|text| text.len() as u64)
+    }
 }
 
 /// The computer the store is running on.
@@ -74,6 +78,10 @@ impl Host for RealHost {
 
     fn exists(&self, path: &str) -> bool {
         std::path::Path::new(path).exists()
+    }
+
+    fn size(&self, path: &str) -> Option<u64> {
+        std::fs::metadata(path).ok().filter(|meta| meta.is_file()).map(|meta| meta.len())
     }
 
     fn modified(&self, path: &str) -> Option<u64> {
@@ -960,14 +968,53 @@ pub fn arch_kernels_missing(host: &dyn Host) -> Vec<String> {
             missing.push(name);
         }
     }
+    // A kernel package whose modules no longer name it (a cut or a full disk took
+    // its `pkgbase` away, with the rest of its files): its record is all that is left.
+    missing.extend(lost_kernels(host));
     missing.sort();
     missing.dedup();
     missing
 }
 
+/// Kernel packages pacman still has a record of (by its folder's name, as only
+/// `mtree` may be left in it) whose modules name no `pkgbase`: what a cut during the
+/// kernel's own step leaves. (Their kernels went unseen, and Repair upgraded the only
+/// kernel still working beside them, C11.)
+fn lost_kernels(host: &dyn Host) -> Vec<String> {
+    let named: Vec<String> = host
+        .list("/usr/lib/modules")
+        .iter()
+        .filter_map(|release| host.read(&format!("/usr/lib/modules/{release}/pkgbase")))
+        .map(|name| name.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string())
+        .collect();
+    let mut lost: Vec<String> = host
+        .list("/var/lib/pacman/local")
+        .iter()
+        .filter_map(|folder| {
+            let mut parts = folder.rsplitn(3, '-');
+            let (_, _, name) = (parts.next()?, parts.next()?, parts.next()?);
+            Some(name.to_string())
+        })
+        .filter(|name| crate::install::is_kernel_package(name) && !named.contains(name))
+        .collect();
+    lost.sort();
+    lost.dedup();
+    lost
+}
+
 /// Is this kernel's image and start-up image where a boot loader takes them from?
 fn arch_kernel_whole(host: &dyn Host, name: &str, release: &str) -> bool {
-    let preset = host.read(&format!("/etc/mkinitcpio.d/{name}.preset")).unwrap_or_default();
+    // An empty preset, as a full disk leaves it: mkinitcpio then builds nothing for
+    // this kernel, and the next start has no start-up image (A19).
+    let preset_path = format!("/etc/mkinitcpio.d/{name}.preset");
+    if host.size(&preset_path) == Some(0) {
+        return false;
+    }
+    // A file that is there with something in it: a full disk left a 0-byte
+    // initramfs that passed for one (A15).
+    let filled =
+        |path: &str| host.size(path).is_some_and(|size| size > 0) || (host.exists(path) && host.size(path).is_none());
+    let preset = host.read(&preset_path).unwrap_or_default();
     let value = |key: &str| {
         preset.lines().find_map(|line| {
             let rest = line.trim().strip_prefix(key)?.strip_prefix('=')?;
@@ -981,10 +1028,12 @@ fn arch_kernel_whole(host: &dyn Host, name: &str, release: &str) -> bool {
     }
     let kernel = value("ALL_kver").unwrap_or_else(|| format!("/boot/vmlinuz-{name}"));
     let image = value("default_image").unwrap_or_else(|| format!("/boot/initramfs-{name}.img"));
-    if host.exists(&kernel) && host.exists(&image) {
+    if filled(&kernel) && filled(&image) {
         return true;
     }
-    let starts = |folder: &str, file: &str| host.list(folder).iter().any(|f| f.starts_with(file));
+    let starts = |folder: &str, file: &str| {
+        host.list(folder).iter().any(|f| f.starts_with(file) && filled(&format!("{folder}/{f}")))
+    };
     // limine-mkinitcpio-hook: /boot/<machine-id>/<name>/vmlinuz…, initramfs…
     for token in host.list("/boot") {
         let folder = format!("/boot/{token}/{name}");
@@ -996,7 +1045,7 @@ fn arch_kernel_whole(host: &dyn Host, name: &str, release: &str) -> bool {
     for esp in ["/boot", "/efi", "/boot/efi"] {
         for token in host.list(esp) {
             let folder = format!("{esp}/{token}/{release}");
-            if host.exists(&format!("{folder}/linux")) && host.exists(&format!("{folder}/initrd")) {
+            if filled(&format!("{folder}/linux")) && filled(&format!("{folder}/initrd")) {
                 return true;
             }
         }
@@ -1013,13 +1062,23 @@ fn arch_kernel_whole(host: &dyn Host, name: &str, release: &str) -> bool {
 /// the second kernel (the long-term one where there is one), and whether
 /// limine-snapper-sync puts snapshots in that menu too (CachyOS). None with only one
 /// kernel. Said in one line on the system's page.
+///
+/// Never the kernel running now (on linux-lts it said "choose linux-lts"), and never
+/// one whose own files are missing: the one to choose is one that starts.
 pub fn way_back(host: &dyn Host) -> Option<(String, bool)> {
     let kernels: Vec<String> = kernel_groups(host).into_iter().filter_map(|group| group.into_iter().next()).collect();
     if kernels.len() < 2 {
         return None;
     }
-    let other = kernels.iter().find(|k| k.contains("lts")).unwrap_or(&kernels[1]).clone();
-    Some((other, host.has("limine-snapper-sync")))
+    let running = host
+        .read("/proc/sys/kernel/osrelease")
+        .and_then(|release| host.read(&format!("/usr/lib/modules/{}/pkgbase", release.trim())))
+        .map(|name| name.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string());
+    let missing = arch_kernels_missing(host);
+    let usable: Vec<&String> =
+        kernels.iter().filter(|k| Some(k.as_str()) != running.as_deref() && !missing.contains(k)).collect();
+    let other = usable.iter().find(|k| k.contains("lts")).or(usable.first())?;
+    Some(((*other).clone(), host.has("limine-snapper-sync")))
 }
 
 /// The kernel groups as the Arch scripts take them: each group's names, then `--`.
@@ -1041,6 +1100,7 @@ pub fn kernel_groups(host: &dyn Host) -> Vec<Vec<String>> {
         .map(|name| name.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string())
         .filter(|name| plain(name) && !name.starts_with('-'))
         .collect();
+    kernels.extend(lost_kernels(host));
     kernels.sort();
     kernels.dedup();
     if kernels.is_empty() {
@@ -1085,22 +1145,43 @@ pub fn kernel_groups(host: &dyn Host) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// Has a cut or a full disk left a package's record empty (`desc` or `files` of 0
-/// bytes, or not there)? pacman's own checks (`-Dk`, `-Qk`) call such a system clean,
-/// and the next update then stops at thousands of "exists in filesystem" conflicts.
-/// (By `find`, once, for the empty ones: the `files` lists are too many to read.)
+/// Has a cut or a full disk left a package's record empty? Its `desc` is missing or of
+/// 0 bytes, or its `files` is empty while its `mtree` lists files. (A package with no
+/// files of its own, as `base`, `gcc-libs` or `linux-firmware` are, always has an
+/// empty `files`: counting those, every Arch said "An earlier update did not finish"
+/// and was never offered its update.) pacman's own checks (`-Dk`, `-Qk`) call such
+/// a system clean, and the next update then stops at thousands of "exists in
+/// filesystem" conflicts. (By `find`, once, for the empty ones: the `files` lists are
+/// too many to read.)
 fn pacman_records_emptied(host: &dyn Host) -> bool {
     const LOCAL: &str = "/var/lib/pacman/local"; // (not shown)
     let folders: Vec<String> = host.list(LOCAL).into_iter().filter(|name| name.matches('-').count() >= 2).collect();
-    if folders
-        .iter()
-        .any(|name| !host.exists(&format!("{LOCAL}/{name}/desc")) || !host.exists(&format!("{LOCAL}/{name}/files")))
-    {
+    if folders.iter().any(|name| !host.exists(&format!("{LOCAL}/{name}/desc"))) {
         return true;
     }
     let args =
         [LOCAL, "-mindepth", "2", "-maxdepth", "2", "(", "-name", "desc", "-o", "-name", "files", ")", "-size", "0"];
-    host.run_briefly("find", &args, 20).is_ok_and(|out| out.code == 0 && !out.stdout.trim().is_empty())
+    let Ok(out) = host.run_briefly("find", &args, 20) else { return false };
+    if out.code != 0 {
+        return false;
+    }
+    out.stdout.lines().map(str::trim).filter(|line| !line.is_empty()).any(|path| match path.strip_suffix("/files") {
+        Some(folder) => mtree_lists_files(host, &format!("{folder}/mtree")),
+        None => true,
+    })
+}
+
+/// Does a package's `mtree` (gzip'd) list a file of its own, beyond the archive's
+/// `.PKGINFO` and the like?
+fn mtree_lists_files(host: &dyn Host, mtree: &str) -> bool {
+    const LISTS: &str = "gzip -dc \"$1\" 2>/dev/null | grep -q '^[.]/[^.]'"; // (not shown)
+    host.run_briefly("sh", &["-c", LISTS, "sh", mtree], 20).is_ok_and(|out| out.code == 0)
+}
+
+/// Does snapper keep snapshots of the system here (CachyOS, openSUSE, and Arch where it
+/// was set up)? Its snapshots of `/` are in `/.snapshots`.
+fn snapshots_kept(host: &dyn Host) -> bool {
+    host.has("snapper") && !host.list("/.snapshots").is_empty()
 }
 
 /// Did pacman begin changing the system and not finish? Its own log says each
@@ -1407,6 +1488,9 @@ pub fn repair(host: &dyn Host, repair: Repair, line: &mut dyn FnMut(&str)) -> Re
         // Arch's: stopped before anything on a nearly full disk, or a kernel still not
         // whole (checked as root, where /boot can be read).
         ROOM_DROPPED if program_is_arch(repair) => Err(crate::said::disk_full_for_repair()),
+        ROOM_WENT_PART if program_is_arch(repair) => {
+            Err(crate::said::room_went(false, room_at(host, "/").map_or(0, |(free, _)| free), ROOM_TO_INSTALL, true))
+        }
         KERNEL_NOT_WHOLE if program_is_arch(repair) => Err(crate::said::kernel_files_missing()),
         code => Err(Error::Unsupported(format!(
             "The repair stopped with an error (code {code}). The details show what it said."
@@ -1743,6 +1827,12 @@ pub fn preflight(host: &dyn Host, report: &Report, pending: &[Pending], attended
                             "The disk that holds the system's own data has {free} MB free, and {least} MB is wanted to update safely."
                         ),
                         _ => format!("The system disk has {free} MB free, and {least} MB is wanted to update safely."),
+                    };
+                    // Snapper's snapshots keep what was deleted on the disk: the
+                    // room a person freed stayed taken (C09). Said where it keeps them.
+                    let rest = match snapshots_kept(host) {
+                        true => format!("{rest} Snapshots of the system (snapper's) may be holding room too: deleting old ones in your snapshot tool frees it."),
+                        false => rest,
                     };
                     return told("Free some room before updating.", rest, crumpet_fetch::told::Action::FreeRoom);
                 }
@@ -2573,6 +2663,12 @@ pub fn check(host: &dyn Host, report: &Report) -> Check {
     }
     check.goes_back = check.restart_needed && staged_is_older(host);
     check.repair = repair_wanted(host, report, &check.problems);
+    // Never "Restart to finish updating" while a kernel's files are missing: the
+    // restart would start a computer with no kernel or no start-up image (A15-A20).
+    if check.repair == Some(Repair::ArchKernels) {
+        check.restart_needed = false;
+        check.goes_back = false;
+    }
     check.newer_release = newer_ubuntu(host, report);
     check.installing |= report.managers.contains(&Manager::RpmOstree) && image_changing(host);
     if report.managers.contains(&Manager::RpmOstree) && !check.installing {
@@ -2689,8 +2785,12 @@ pub fn update_commands(report: &Report) -> Vec<(Manager, &'static str, Vec<&'sta
 ///   mkinitcpio's presets, dracut, kernel-install), and GRUB's menu written again;
 /// - `roomy`: 512 MB free on the system's disk, 150 on a `/boot` of its own;
 /// - `emptied` / `mend`: packages whose record a cut or a full disk left empty (a 0-byte
-///   or missing `desc` or `files`), installed again from their own archive with
-///   `--overwrite` for that package's own paths only (read with `bsdtar -tf`);
+///   or missing `desc`, or a 0-byte `files` where its `mtree` lists files: a package
+///   with no files of its own, as `base` is, always has an empty `files`), installed
+///   again from their own archive with `--overwrite` for that package's own paths only
+///   (read with `bsdtar -tf`). The broken record is moved aside first, to
+///   `/var/lib/pacman/crumpet-aside`: pacman refuses to install over a record it cannot
+///   read ("invalid or corrupted package"), which a cut leaves as often as not;
 /// - `upgrade <kernel groups>`: everything downloaded (`-Syuw`), the room measured,
 ///   everything but the kernels installed (`-Su --ignore`), then each kernel with its own
 ///   modules in a transaction of its own, its files checked before the next begins.
@@ -2707,10 +2807,19 @@ pub fn update_commands(report: &Report) -> Vec<(Manager, &'static str, Vec<&'sta
 /// stand-ins only. The layouts are those seen on the Lab's CachyOS and Arch.]
 macro_rules! arch_root_sh {
     () => {
-        "R=${CRUMPET_TEST_ROOT:-}; kernels() { for m in $R/usr/lib/modules/*/pkgbase; do [ -s \"$m\" ] && printf '%s %s\\n' \"$(tr -d '\\000' < \"$m\")\" \"$(basename \"$(dirname \"$m\")\")\"; done; }; \
-        whole() { [ -e \"$R/boot/vmlinuz-$1\" ] && [ -e \"$R/boot/initramfs-$1.img\" ] && return 0; \
-            for d in $R/boot/*/\"$1\"; do ls \"$d\"/vmlinuz* \"$d\"/initramfs* >/dev/null 2>&1 && return 0; done; \
-            for d in $R/boot/*/\"$2\" $R/efi/*/\"$2\" $R/boot$R/efi/*/\"$2\"; do [ -e \"$d/linux\" ] && [ -e \"$d/initrd\" ] && return 0; done; \
+        "R=${CRUMPET_TEST_ROOT:-}; iskernel() { case \"$1\" in linux|linux-lts|linux-zen|linux-hardened|linux-rt|linux-rt-lts) return 0;; \
+            linux-cachyos*) case \"$1\" in *-headers|*nvidia*|*zfs*) return 1;; esac; return 0;; esac; return 1; }; \
+        kernels() { for m in $R/usr/lib/modules/*/pkgbase; do [ -s \"$m\" ] && printf '%s %s\\n' \"$(tr -d '\\000' < \"$m\")\" \"$(basename \"$(dirname \"$m\")\")\"; done; \
+            for d in $R/var/lib/pacman/local/*-*-*/; do [ -d \"$d\" ] || continue; n=$(basename \"$d\"); n=${n%-*-*}; iskernel \"$n\" || continue; \
+                cat $R/usr/lib/modules/*/pkgbase 2>/dev/null | tr -d '\\000' | grep -qx \"$n\" || printf '%s -\\n' \"$n\"; done; }; \
+        release() { [ \"$(dd if=\"$1\" bs=1 skip=514 count=4 2>/dev/null)\" = HdrS ] || return 0; \
+            p=$(od -An -tu2 -j526 -N2 \"$1\" 2>/dev/null | tr -d ' '); [ -n \"$p\" ] && [ \"$p\" -gt 0 ] || return 0; \
+            dd if=\"$1\" bs=1 skip=$((p + 512)) count=80 2>/dev/null | tr '\\000' '\\n' | head -n 1 | cut -d' ' -f1; }; \
+        fits() { [ -s \"$1\" ] || return 1; [ \"$2\" = - ] && return 0; v=$(release \"$1\"); [ -z \"$v\" ] || [ \"$v\" = \"$2\" ]; }; \
+        whole() { [ \"$2\" = - ] && return 1; p=$R/etc/mkinitcpio.d/$1.preset; [ -e \"$p\" ] && [ ! -s \"$p\" ] && return 1; \
+            fits \"$R/boot/vmlinuz-$1\" \"$2\" && [ -s \"$R/boot/initramfs-$1.img\" ] && return 0; \
+            for d in $R/boot/*/\"$1\"; do for k in \"$d\"/vmlinuz*; do fits \"$k\" \"$2\" || continue; for i in \"$d\"/initramfs*; do [ -s \"$i\" ] && return 0; done; done; done; \
+            for d in $R/boot/*/\"$2\" $R/efi/*/\"$2\" $R/boot$R/efi/*/\"$2\"; do [ -s \"$d/linux\" ] && [ -s \"$d/initrd\" ] && return 0; done; \
             ls $R/boot/EFI/Linux/*\"$2\"*.efi $R/efi/EFI/Linux/*\"$2\"*.efi $R/boot$R/efi/EFI/Linux/*\"$2\"*.efi $R/boot/EFI/Linux/*\"$1\"*.efi 2>/dev/null | grep -q . && return 0; \
             return 1; }; \
         all_whole() { kernels | { ok=0; while read -r pb kv; do whole \"$pb\" \"$kv\" || { echo \"Kernel files missing: $pb $kv\"; ok=77; }; done; return $ok; }; }; \
@@ -2719,12 +2828,17 @@ macro_rules! arch_root_sh {
             elif ls $R/etc/mkinitcpio.d/*.preset >/dev/null 2>&1; then mkinitcpio -P; \
             elif command -v dracut >/dev/null; then dracut --regenerate-all --force; \
             elif command -v kernel-install >/dev/null; then for m in $R/usr/lib/modules/*/vmlinuz; do kernel-install add \"$(basename \"$(dirname \"$m\")\")\" \"$m\"; done; fi; \
-            r=$?; if [ -f $R/boot/grub/grub.cfg ] && command -v grub-mkconfig >/dev/null; then grub-mkconfig -o $R/boot/grub/grub.cfg || r=1; fi; return $r; }; \
+            r=$?; if [ -f $R/boot/grub/grub.cfg ] && command -v grub-mkconfig >/dev/null; then \
+                if all_whole >/dev/null; then grub-mkconfig -o $R/boot/grub/grub.cfg || r=1; else echo \"GRUB's menu is left as it was: a kernel has no start-up image yet.\"; r=1; fi; fi; return $r; }; \
         room() { df -Pk \"$1\" 2>/dev/null | awk 'NR==2 { print int($4 / 1024) }'; }; \
         roomy() { r=$(room /); [ -z \"$r\" ] || [ \"$r\" -ge 512 ] || return 1; \
             if [ \"$(df -Pk /boot 2>/dev/null | awk 'NR==2 { print $6 }')\" = /boot ]; then r=$(room /boot); [ -z \"$r\" ] || [ \"$r\" -ge 150 ] || return 1; fi; return 0; }; \
-        emptied() { for d in $R/var/lib/pacman/local/*-*-*/; do [ -d \"$d\" ] || continue; { [ -s \"$d/desc\" ] && [ -s \"$d/files\" ]; } || basename \"$d\"; done; }; \
-        mend() { n=$1; name=${n%-*-*}; a=$(ls $R/var/cache/pacman/pkg/\"$n\"-*.pkg.tar.* 2>/dev/null | grep -v '[.]sig$' | head -n 1); \
+        paths() { gzip -dc \"$1\" 2>/dev/null | grep -q '^[.]/[^.]'; }; \
+        emptied() { for d in $R/var/lib/pacman/local/*-*-*/; do [ -d \"$d\" ] || continue; \
+            { [ -s \"$d/desc\" ] && { [ -s \"$d/files\" ] || ! paths \"$d/mtree\"; }; } || basename \"$d\"; done; }; \
+        mend() { n=$1; name=${n%-*-*}; \
+            aside=$R/var/lib/pacman/crumpet-aside; mkdir -p \"$aside\" && rm -rf \"$aside/$n\" && mv $R/var/lib/pacman/local/\"$n\" \"$aside/\" || return 1; \
+            a=$(ls $R/var/cache/pacman/pkg/\"$n\"-*.pkg.tar.* 2>/dev/null | grep -v '[.]sig$' | head -n 1); \
             if [ -z \"$a\" ]; then pacman -Sw --noconfirm \"$name\" || return 1; a=$(ls -t $R/var/cache/pacman/pkg/\"$name\"-[0-9]*.pkg.tar.* 2>/dev/null | grep -v '[.]sig$' | head -n 1); fi; \
             [ -n \"$a\" ] || return 1; \
             set --; while IFS= read -r f; do case \"$f\" in .*|*/|'') ;; *) set -- \"$@\" --overwrite \"/$f\";; esac; done <<EOF\n$(bsdtar -tf \"$a\" | sed 's/[][*?]/?/g')\nEOF\n\
@@ -2735,7 +2849,7 @@ macro_rules! arch_root_sh {
             pacman -Su --noconfirm --ignore \"$ign\" || return $?; \
             group=; for a in \"$@\" --; do \
                 if [ \"$a\" != -- ]; then group=\"$group $a\"; continue; fi; \
-                [ -n \"$group\" ] || continue; roomy || return 75; \
+                [ -n \"$group\" ] || continue; roomy || return 76; \
                 pacman -S --noconfirm --needed $group || return $?; pb=${group# }; pb=${pb%% *}; \
                 kernels | while read -r k kv; do if [ \"$k\" = \"$pb\" ] && ! whole \"$k\" \"$kv\"; then exit 77; fi; done || return 77; \
                 group=; done; \
@@ -2770,8 +2884,10 @@ const PACMAN_REPAIR: &str = concat!(
     arch_root_sh!(),
     "pgrep -x pacman >/dev/null || rm -f /var/lib/pacman/db.lck; fail=0; \
     roomy || exit 75; \
+    for p in $R/etc/mkinitcpio.d/*.preset; do [ -e \"$p\" ] && [ ! -s \"$p\" ] || continue; \
+        echo \"Taking away the empty $p, for the kernel's install to write it again\"; rm -f \"$p\"; done; \
     for n in $(emptied); do echo \"Mending the empty record of $n\"; mend \"$n\" || fail=1; done; \
-    upgrade \"$@\"; c=$?; [ $c -eq 75 ] && exit 75; [ $c -eq 0 ] || [ $c -eq 77 ] || fail=1; \
+    upgrade \"$@\"; c=$?; [ $c -eq 75 ] || [ $c -eq 76 ] && exit $c; [ $c -eq 0 ] || [ $c -eq 77 ] || fail=1; \
     kin=$(for a in \"$@\"; do [ \"$a\" = -- ] || echo \"$a\"; done); \
     broken=$(pacman -Qkq 2>/dev/null | cut -d' ' -f1 | sort -u | grep -vxF \"$kin\"); \
     if [ -n \"$broken\" ]; then pacman -S --noconfirm $broken || fail=1; fi; \
@@ -2790,6 +2906,9 @@ const KERNEL_NOT_WHOLE: i32 = 77;
 /// The code [`PACMAN_UPDATE`] ends with when the room went between downloading and
 /// installing. (pacman's own codes are 0 and 1.)
 const ROOM_DROPPED: i32 = 75;
+/// The same, once some of it was installed (everything but the kernels, or some of
+/// them): it must not be said that nothing was changed (A06).
+const ROOM_WENT_PART: i32 = 76;
 /// The least free room, in megabytes, on the system's disk once the updates are
 /// downloaded, for them to be unpacked.
 const ROOM_TO_INSTALL: u64 = 512;
@@ -2936,11 +3055,14 @@ fn run_updater(
         0 => Ok(()),
         // (Which disk ran short: a `/boot` of its own, else the system's.)
         KERNEL_NOT_WHOLE if manager == Manager::Pacman => Err(crate::said::kernel_files_missing()),
-        ROOM_DROPPED if manager == Manager::Pacman => {
+        code @ (ROOM_DROPPED | ROOM_WENT_PART) if manager == Manager::Pacman => {
+            let part = code == ROOM_WENT_PART;
             let boot = room_at(host, "/boot").filter(|(free, own)| *own && *free < ROOM_FOR_BOOT);
             Err(match boot {
-                Some((free, _)) => crate::said::room_went(true, free, ROOM_FOR_BOOT),
-                None => crate::said::room_went(false, room_at(host, "/").map_or(0, |(free, _)| free), ROOM_TO_INSTALL),
+                Some((free, _)) => crate::said::room_went(true, free, ROOM_FOR_BOOT, part),
+                None => {
+                    crate::said::room_went(false, room_at(host, "/").map_or(0, |(free, _)| free), ROOM_TO_INSTALL, part)
+                }
             })
         }
         // zypper's way of saying it is done and a restart is wanted (102), or that it
@@ -3853,6 +3975,11 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         let told = preflight(&full, &report, &[], true).unwrap_err().told("");
         assert_eq!(told.summary, "Free some room before updating.");
         assert!(told.detail.starts_with("The system disk has 292 MB free"), "{}", told.detail);
+        assert!(!told.detail.contains("snapper"), "{}", told.detail);
+        // With snapper keeping snapshots, they are named as what may hold the room (C09).
+        let snapped = image(300_000).program("snapper").file("/.snapshots/35/info.xml", "x");
+        let told = preflight(&snapped, &report, &[], true).unwrap_err().told("");
+        assert!(told.detail.contains("Snapshots of the system (snapper's)"), "{}", told.detail);
     }
 
     #[test]
@@ -3914,8 +4041,8 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
             .file("/var/lib/dpkg/status", "Package: nano\nStatus: install ok installed\n")
             .file("/proc/sys/kernel/osrelease", &format!("{mint}\n"))
             .file(&format!("/usr/lib/modules/{mint}"), "")
-            .file(&format!("/boot/vmlinuz-{mint}"), "")
-            .file("/boot/vmlinuz-7.0.0-44-generic", "");
+            .file(&format!("/boot/vmlinuz-{mint}"), "x")
+            .file("/boot/vmlinuz-7.0.0-44-generic", "x");
         let report = describe(&host, &platform("linux-x64-debian"));
         assert!(check(&host, &report).restart_needed);
     }
@@ -4489,13 +4616,32 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
                 "ALL_kver=\"/boot/vmlinuz-linux\"\ndefault_image=\"/boot/initramfs-linux.img\"\n",
             )
         };
-        let whole = arch().file("/boot/vmlinuz-linux", "").file("/boot/initramfs-linux.img", "");
+        let whole = arch().file("/boot/vmlinuz-linux", "x").file("/boot/initramfs-linux.img", "x");
         assert!(arch_kernels_missing(&whole).is_empty());
         let report = describe(&whole, &platform("linux-x64-arch"));
         assert_eq!(check(&whole, &report).repair, None);
-        let gone = arch().file("/boot/initramfs-linux.img", "");
+        let gone = arch().file("/boot/initramfs-linux.img", "x");
         assert_eq!(arch_kernels_missing(&gone), ["linux"]);
         assert_eq!(check(&gone, &report).repair, Some(Repair::ArchKernels));
+        // Never a restart offered over it, whatever else would ask for one (A15-A20).
+        let waiting = arch().file("/boot/initramfs-linux.img", "x").file("/run/reboot-required", "");
+        assert!(!check(&waiting, &report).restart_needed, "no restart while the kernel's files are missing");
+        // A 0-byte image, as a full disk leaves it, or an empty preset: not whole.
+        assert_eq!(
+            arch_kernels_missing(&arch().file("/boot/vmlinuz-linux", "x").file("/boot/initramfs-linux.img", "")),
+            ["linux"]
+        );
+        let emptied = demo_host(&platform("linux-x64-arch"))
+            .file("/usr/lib/modules/6.18.2-arch1-1/pkgbase", "linux\n")
+            .file("/etc/mkinitcpio.d/linux.preset", "")
+            .file("/boot/vmlinuz-linux", "x")
+            .file("/boot/initramfs-linux.img", "x");
+        assert_eq!(arch_kernels_missing(&emptied), ["linux"]);
+        // A kernel whose modules no longer name it, its record all that is left: still
+        // a kernel, missing, and in the groups (so Repair puts it back by itself).
+        let lost = whole_log("").file("/var/lib/pacman/local/linux-lts-6.12.60-1/mtree", "x");
+        assert_eq!(arch_kernels_missing(&lost), ["linux-lts"]);
+        assert!(kernel_groups(&lost).iter().any(|group| group[0] == "linux-lts"));
         assert!(Repair::ArchKernels.why().starts_with("Your computer may not start"));
         repair(&gone, Repair::ArchKernels, &mut |_| {}).unwrap();
         let ran = gone.streamed.lock().unwrap()[0].clone();
@@ -4509,7 +4655,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         assert!(!pacman_unfinished(&done));
         // The update is held against suspend and shutdown where systemd is.
         let held =
-            arch().file("/boot/vmlinuz-linux", "").file("/boot/initramfs-linux.img", "").program("systemd-inhibit");
+            arch().file("/boot/vmlinuz-linux", "x").file("/boot/initramfs-linux.img", "x").program("systemd-inhibit");
         let report = describe(&held, &platform("linux-x64-arch"));
         let _ = update(&held, &report, &mut |_| {});
         let ran = held.streamed.lock().unwrap().clone();
@@ -4520,8 +4666,8 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         // Outside a desktop session polkit refuses it: the update goes ahead without,
         // and the log says why.
         let refused = arch()
-            .file("/boot/vmlinuz-linux", "")
-            .file("/boot/initramfs-linux.img", "")
+            .file("/boot/vmlinuz-linux", "x")
+            .file("/boot/initramfs-linux.img", "x")
             .program("systemd-inhibit")
             .failing(
                 "systemd-inhibit --what=shutdown:sleep:idle --mode=block --who=Crumpet Market --why=Updating the system true",
@@ -4547,8 +4693,8 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
     fn whole_log(log: &str) -> FakeHost {
         demo_host(&platform("linux-x64-arch"))
             .file("/usr/lib/modules/6.18.2-arch1-1/pkgbase", "linux\n")
-            .file("/boot/vmlinuz-linux", "")
-            .file("/boot/initramfs-linux.img", "")
+            .file("/boot/vmlinuz-linux", "x")
+            .file("/boot/initramfs-linux.img", "x")
             .file("/var/log/pacman.log", log)
     }
 
@@ -4967,6 +5113,13 @@ esac
         );
         assert!(told.detail.contains("nothing was changed yet"));
         assert_eq!(told.action, crumpet_fetch::told::Action::FreeRoom);
+        // Once the kernels' turn had begun, it is not said that nothing changed (A06).
+        let mut part = demo_host(&platform("linux-x64-arch"));
+        part.install_code = ROOM_WENT_PART;
+        let told = update(&part, &report, &mut |_| {}).unwrap_err().told("");
+        assert!(
+            told.detail.contains("Some of the updates are installed") && !told.detail.contains("nothing was changed")
+        );
         // A /boot of its own that ran short is named as that.
         let mut host = demo_host(&platform("linux-x64-arch"));
         host.install_code = ROOM_DROPPED;
@@ -5007,6 +5160,8 @@ esac
             ("bsdtar", "#!/bin/sh\nprintf '.PKGINFO\\n.MTREE\\nusr/\\nusr/bin/foo\\nusr/share/foo/a b.txt\\n'\n".to_string()),
             ("limine-mkinitcpio", format!("#!/bin/sh\necho limine-mkinitcpio >> '{}'\n", log.display())),
             ("pgrep", "#!/bin/sh\nexit 1\n".to_string()),
+            // (An mtree here is plain text: "gzip -dc" reads it as it is.)
+            ("gzip", "#!/bin/sh\nshift\ncat \"$1\"\n".to_string()),
         ];
         for (name, text) in tools {
             let path = bin.join(name);
@@ -5034,17 +5189,17 @@ esac
     fn every_boot_layout_counts_as_whole_where_its_kernel_is() {
         let check = concat!(arch_root_sh!(), "all_whole");
         let grub =
-            ["/usr/lib/modules/6.18.2-arch1-1/pkgbase=linux\n", "/boot/vmlinuz-linux", "/boot/initramfs-linux.img"];
+            ["/usr/lib/modules/6.18.2-arch1-1/pkgbase=linux\n", "/boot/vmlinuz-linux=x", "/boot/initramfs-linux.img=x"];
         assert_eq!(arch_root("grub", &grub, 9_000_000, "", check, &[]).0, 0);
         // CachyOS's installer: Limine, the hook's own folders, no presets, no /boot/vmlinuz-*.
         let mid = "4f1c0d2e9a7b4c3d8e6f5a4b3c2d1e0f";
         let cachy = [
             "/usr/lib/modules/7.3.9-1-cachyos/pkgbase=linux-cachyos\n".to_string(),
             "/usr/lib/modules/6.18.68-1-cachyos-lts/pkgbase=linux-cachyos-lts\n".to_string(),
-            format!("/boot/{mid}/linux-cachyos/vmlinuz-linux-cachyos"),
-            format!("/boot/{mid}/linux-cachyos/initramfs-linux-cachyos.img"),
-            format!("/boot/{mid}/linux-cachyos-lts/vmlinuz-linux-cachyos-lts"),
-            format!("/boot/{mid}/linux-cachyos-lts/initramfs-linux-cachyos-lts.img"),
+            format!("/boot/{mid}/linux-cachyos/vmlinuz-linux-cachyos=x"),
+            format!("/boot/{mid}/linux-cachyos/initramfs-linux-cachyos.img=x"),
+            format!("/boot/{mid}/linux-cachyos-lts/vmlinuz-linux-cachyos-lts=x"),
+            format!("/boot/{mid}/linux-cachyos-lts/initramfs-linux-cachyos-lts.img=x"),
             "/boot/limine.conf".to_string(),
         ];
         let files: Vec<&str> = cachy.iter().map(String::as_str).collect();
@@ -5056,11 +5211,11 @@ esac
         // systemd-boot through kernel-install, and a unified image.
         let bls = [
             "/usr/lib/modules/6.18.2-arch1-1/pkgbase=linux\n",
-            "/efi/a1b2c3/6.18.2-arch1-1/linux",
-            "/efi/a1b2c3/6.18.2-arch1-1/initrd",
+            "/efi/a1b2c3/6.18.2-arch1-1/linux=x",
+            "/efi/a1b2c3/6.18.2-arch1-1/initrd=x",
         ];
         assert_eq!(arch_root("bls", &bls, 9_000_000, "", check, &[]).0, 0);
-        let uki = ["/usr/lib/modules/6.18.2-arch1-1/pkgbase=linux\n", "/boot/EFI/Linux/arch-linux.efi"];
+        let uki = ["/usr/lib/modules/6.18.2-arch1-1/pkgbase=linux\n", "/boot/EFI/Linux/arch-linux.efi=x"];
         assert_eq!(arch_root("uki", &uki, 9_000_000, "", check, &[]).0, 0);
         // A kernel image without its start-up image is not whole.
         assert_eq!(arch_root("half", &grub[..2], 9_000_000, "", check, &[]).0, KERNEL_NOT_WHOLE);
@@ -5087,10 +5242,10 @@ esac
         let grub = [
             "/usr/lib/modules/6.18.2-arch1-1/pkgbase=linux\n",
             "/usr/lib/modules/6.12.60-1-lts/pkgbase=linux-lts\n",
-            "/boot/vmlinuz-linux",
-            "/boot/initramfs-linux.img",
-            "/boot/vmlinuz-linux-lts",
-            "/boot/initramfs-linux-lts.img",
+            "/boot/vmlinuz-linux=x",
+            "/boot/initramfs-linux.img=x",
+            "/boot/vmlinuz-linux-lts=x",
+            "/boot/initramfs-linux-lts.img=x",
         ];
         let groups = ["linux", "linux-headers", "nvidia", "--", "linux-lts", "--"];
         let (code, calls) = arch_root("split", &grub, 9_000_000, "", PACMAN_UPDATE, &groups);
@@ -5126,9 +5281,9 @@ esac
         let base = [
             "/usr/lib/modules/6.18.2-arch1-1/pkgbase=linux\n",
             "/usr/lib/modules/6.12.60-1-lts/pkgbase=linux-lts\n",
-            "/boot/vmlinuz-linux-lts",
-            "/boot/initramfs-linux-lts.img",
-            "/boot/vmlinuz-linux",
+            "/boot/vmlinuz-linux-lts=x",
+            "/boot/initramfs-linux-lts.img=x",
+            "/boot/vmlinuz-linux=x",
             "/var/lib/pacman/local/foo-1.0-1/desc",
             "/var/lib/pacman/local/foo-1.0-1/files=%FILES%\n",
             "/var/lib/pacman/local/bar-2.0-1/desc=%NAME%\nbar\n",
@@ -5154,10 +5309,102 @@ esac
         assert!(calls.contains("limine-mkinitcpio"), "the layout's own tool, not mkinitcpio -P: {calls}");
         // All well, and a pacman that failed is not reported as success.
         let mut whole = base.to_vec();
-        whole.push("/boot/initramfs-linux.img");
+        whole.push("/boot/initramfs-linux.img=x");
         assert_eq!(arch_root("well", &whole, 9_000_000, "", PACMAN_REPAIR, &groups).0, 0);
         let (code, _) = arch_root("failing", &whole, 9_000_000, "[ \"$1\" = -U ] && exit 1", PACMAN_REPAIR, &groups);
         assert_eq!(code, 1, "its own failures in its code");
+    }
+
+    /// The third retest on Arch and CachyOS, by its logs: what a full disk or a cut
+    /// during a kernel's own step left, and what was taken for it.
+    #[cfg(unix)]
+    #[test]
+    fn arch_repair_finds_what_a_full_disk_or_a_cut_left_of_a_kernel() {
+        let groups = ["linux", "--"];
+        let mtree = "#mtree\n/set type=file\n./.BUILDINFO time=1\n./.PKGINFO time=1\n";
+        let base = [
+            "/usr/lib/modules/7.3.9-arch1-1/pkgbase=linux\n",
+            "/boot/vmlinuz-linux=x",
+            // A package with no files of its own: an empty `files` is how it always is.
+            "/var/lib/pacman/local/base-3-2/desc=%NAME%\nbase\n".to_string().leak(),
+            "/var/lib/pacman/local/base-3-2/files",
+            format!("/var/lib/pacman/local/base-3-2/mtree={mtree}").leak(),
+        ];
+        // A0x: a healthy Arch with metapackages is not "an earlier update did not finish".
+        let mut healthy = base.to_vec();
+        healthy.push("/boot/initramfs-linux.img=x");
+        let (code, calls) = arch_root("meta", &healthy, 9_000_000, "", PACMAN_REPAIR, &groups);
+        assert_eq!(code, 0, "{calls}");
+        assert!(!calls.contains("Mending") && !calls.contains("|-U|"), "base is not mended: {calls}");
+        // A15: the disk filled while linux's image was written: a 0-byte initramfs and an
+        // empty preset. Not whole; Repair takes the empty preset away, for linux's
+        // install to write it again, and GRUB's menu is not written with no image.
+        let mut full = base.to_vec();
+        full.extend(["/boot/initramfs-linux.img", "/etc/mkinitcpio.d/linux.preset", "/boot/grub/grub.cfg=menu"]);
+        let check = concat!(arch_root_sh!(), "all_whole");
+        assert_eq!(arch_root("zero", &full, 9_000_000, "", check, &[]).0, KERNEL_NOT_WHOLE);
+        let (code, calls) = arch_root("zero-repair", &full, 9_000_000, "", PACMAN_REPAIR, &groups);
+        assert_eq!(code, KERNEL_NOT_WHOLE, "{calls}");
+        assert!(calls.contains("Taking away the empty") && calls.contains("linux.preset"), "{calls}");
+        assert!(calls.contains("-S|--noconfirm|linux|\n"), "linux installed again: {calls}");
+        assert!(calls.contains("GRUB's menu is left as it was"), "{calls}");
+        // A10/C11: a cut during linux's own step: its modules and pkgbase gone, its
+        // record only an mtree. Still a kernel, and not whole; Repair moves the record
+        // aside before installing it again (pacman refuses an unreadable one).
+        let cut = [
+            "/usr/lib/modules/6.12.60-1-lts/pkgbase=linux-lts\n",
+            "/boot/vmlinuz-linux-lts=x",
+            "/boot/initramfs-linux-lts.img=x",
+            format!("/var/lib/pacman/local/linux-7.3.9.arch1-1/mtree={mtree}./usr/lib/modules/x time=1\n").leak(),
+            "/var/cache/pacman/pkg/linux-7.3.9.arch1-1-x86_64.pkg.tar.zst",
+        ];
+        let (code, said) = arch_root("lost", &cut, 9_000_000, "", check, &[]);
+        assert_eq!(code, KERNEL_NOT_WHOLE, "{said}");
+        assert!(said.contains("Kernel files missing: linux -"), "{said}");
+        let groups = ["linux", "--", "linux-lts", "--"];
+        let (_, calls) = arch_root("lost-repair", &cut, 9_000_000, "", PACMAN_REPAIR, &groups);
+        assert!(calls.contains("Mending the empty record of linux-7.3.9.arch1-1"), "{calls}");
+        assert!(calls.contains("-U|--noconfirm|--overwrite|"), "{calls}");
+        assert!(!calls.contains("-S|--noconfirm|linux-lts|"), "the working kernel is left alone: {calls}");
+    }
+
+    #[test]
+    fn the_way_back_is_a_kernel_that_starts_and_not_the_one_running() {
+        let two = || {
+            whole_log("")
+                .file("/usr/lib/modules/6.12.60-1-lts/pkgbase", "linux-lts\n")
+                .file("/boot/vmlinuz-linux-lts", "x")
+                .file("/boot/initramfs-linux-lts.img", "x")
+        };
+        let on_linux = two().file("/proc/sys/kernel/osrelease", "6.18.2-arch1-1\n");
+        assert_eq!(way_back(&on_linux), Some(("linux-lts".to_string(), false)));
+        // Started from linux-lts after linux failed (A05): not "choose linux-lts".
+        let on_lts = two().file("/proc/sys/kernel/osrelease", "6.12.60-1-lts\n");
+        assert_eq!(way_back(&on_lts), Some(("linux".to_string(), false)));
+        // And linux not whole: nothing to choose but the one running.
+        let broken = two().file("/proc/sys/kernel/osrelease", "6.12.60-1-lts\n").file("/boot/initramfs-linux.img", "");
+        assert_eq!(way_back(&broken), None);
+    }
+
+    #[test]
+    fn the_records_of_packages_with_no_files_are_not_a_cut() {
+        const FIND: &str = "find /var/lib/pacman/local -mindepth 2 -maxdepth 2 ( -name desc -o -name files ) -size 0";
+        let lists = |path: &str| format!("sh -c gzip -dc \"$1\" 2>/dev/null | grep -q '^[.]/[^.]' sh {path}");
+        let arch = |found: &str| {
+            FakeHost::default()
+                .file("/var/lib/pacman/local/base-3-2/desc", "%NAME%\nbase\n")
+                .file("/var/lib/pacman/local/glibc-2.42-1/desc", "%NAME%\nglibc\n")
+                .command(FIND, 0, found)
+        };
+        let base = "/var/lib/pacman/local/base-3-2";
+        let meta = arch(&format!("{base}/files\n")).command(&lists(&format!("{base}/mtree")), 1, "");
+        assert!(!pacman_records_emptied(&meta), "base has no files: its empty list is how it is");
+        let glibc = "/var/lib/pacman/local/glibc-2.42-1";
+        let cut = arch(&format!("{glibc}/files\n")).command(&lists(&format!("{glibc}/mtree")), 0, "");
+        assert!(pacman_records_emptied(&cut), "glibc's list emptied while its mtree has files");
+        assert!(pacman_records_emptied(&arch(&format!("{glibc}/desc\n"))), "an empty desc");
+        let no_desc = FakeHost::default().file("/var/lib/pacman/local/linux-7.3.9.arch1-1/mtree", "x");
+        assert!(pacman_records_emptied(&no_desc), "only an mtree left");
     }
 
     #[cfg(unix)]
