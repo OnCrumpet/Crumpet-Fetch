@@ -2212,19 +2212,19 @@ fn previous_image(host: &dyn Host) -> Option<String> {
 
 /// On a whole-image system: the packages layered onto the image (`rpm-ostree
 /// install`), which are all that can be taken off it. Empty elsewhere, or where it
-/// cannot be told.
+/// cannot be told. Read from the image the next start takes (the first in rpm-ostree's
+/// list), not the running one: a package added with `--apply-live` is in use already
+/// and had no Uninstall until a restart, and one taken off kept its Uninstall.
 pub fn layered_packages(host: &dyn Host) -> Vec<String> {
     if !host.has("rpm-ostree") || !host.exists("/run/ostree-booted") {
         return Vec::new();
     }
     let Ok(out) = host.run("rpm-ostree", &["status", "--json"]) else { return Vec::new() };
     let Ok(status) = serde_json::from_str::<serde_json::Value>(&out.stdout) else { return Vec::new() };
-    let booted =
-        status["deployments"].as_array().and_then(|all| all.iter().find(|d| d["booted"].as_bool() == Some(true)));
-    let Some(booted) = booted else { return Vec::new() };
+    let Some(next) = status["deployments"].as_array().and_then(|all| all.first()) else { return Vec::new() };
     ["requested-packages", "requested-local-packages"] // (not shown)
         .iter()
-        .flat_map(|key| booted[*key].as_array().cloned().unwrap_or_default())
+        .flat_map(|key| next[*key].as_array().cloned().unwrap_or_default())
         .filter_map(|name| name.as_str().map(str::to_string))
         .collect()
 }
@@ -4282,6 +4282,14 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
             .command("rpm-ostree status --json", 0, status);
         assert_eq!(layered_packages(&host), ["htop", "lumen"]);
         assert!(layered_packages(&demo_host(&platform("linux-x64-fedora"))).is_empty());
+        // Added with --apply-live (Bazzite): in the image the next start takes, in use
+        // already, and removable now; and one taken off is not offered again.
+        let live = r#"{"deployments":[{"booted":false,"requested-packages":["htop","btop"]},{"booted":true,"requested-packages":["htop","nano"]}]}"#;
+        let host = demo_host(&platform("linux-x64-fedora"))
+            .file("/run/ostree-booted", "")
+            .program("rpm-ostree")
+            .command("rpm-ostree status --json", 0, live);
+        assert_eq!(layered_packages(&host), ["htop", "btop"]);
     }
 
     #[test]

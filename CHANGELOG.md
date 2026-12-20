@@ -7,6 +7,10 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- rpm-ostree: `os::layered_packages` reads the image the next start takes, so a
+  package added with `--apply-live` can be taken off at once, and one taken off is
+  not offered again.
+
 - `os::Check::storage` (and `os::storage_now`): the room on the home folder's disk,
   measured at each check, not only when the report was made.
 
