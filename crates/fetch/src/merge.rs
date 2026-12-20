@@ -78,12 +78,16 @@ fn names(app: &AppSummary) -> Vec<String> {
     .unwrap_or(&app.id.key);
     // An AUR package is named for how it is packaged as well: "heroic-games-launcher-bin"
     // is Heroic Games Launcher as its makers built it. (Not "-git": that is built from
-    // their latest code, not the release, and is a choice of its own.)
+    // their latest code, not the release, and is a choice of its own.) So is one of
+    // a repository's built from the same: CachyOS's "brave-bin" is Brave.
+    // [Not looked into: whether a repository names a package "-bin" for anything else.]
     let packaged = |name: &str| -> String {
         let lower = name.trim().to_lowercase();
         let ends = ["-bin", "-appimage"]; // (not shown)
         match app.id.source {
-            SourceKind::Aur => ends.iter().find_map(|end| lower.strip_suffix(end)).unwrap_or(&lower).to_string(),
+            SourceKind::Aur | SourceKind::Pacman => {
+                ends.iter().find_map(|end| lower.strip_suffix(end)).unwrap_or(&lower).to_string()
+            }
             _ => lower,
         }
     };
@@ -1225,6 +1229,14 @@ mod tests {
         assert_eq!(groups[0].others.len(), 1);
         // Two apps of one service that are not the same app stay two.
         assert!(!same_app(&app("aur:rare", "rare"), &app("flathub:com.heroicgameslauncher.hgl", "Heroic")));
+    }
+
+    #[test]
+    fn a_repositorys_bin_package_is_the_app_it_packages() {
+        // CachyOS's "brave-bin" and Flathub's Brave; never a "-git" build.
+        let bin = app("pacman:brave-bin", "brave-bin");
+        assert!(same_app(&bin, &app("flathub:com.brave.Browser", "Brave")));
+        assert!(!same_app(&app("pacman:brave-git", "brave-git"), &app("flathub:com.brave.Browser", "Brave")));
     }
 
     #[test]

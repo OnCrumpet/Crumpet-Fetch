@@ -250,7 +250,9 @@ impl Platform {
             if l.dpkg {
                 formats.push(".deb");
             }
-            if l.rpm {
+            // (Not on a system that is one image: a package is layered onto it with
+            // rpm-ostree and a restart, which Crumpet Market does not offer.)
+            if l.rpm && !l.image {
                 formats.push(".rpm");
             }
             if l.libc == Libc::Gnu {
@@ -851,6 +853,15 @@ mod tests {
         );
         assert_eq!(couch_session(&with(&[("XDG_CURRENT_DESKTOP", "GNOME"), ("SteamTenfoot", "0")]), none), None);
         assert_eq!(couch_session(&with(&[]), none), None);
+    }
+
+    #[test]
+    fn an_image_system_does_not_say_it_installs_rpm_files() {
+        let formats = |p: &Platform| p.facts().into_iter().find(|(name, _)| name == "Installable formats").unwrap().1;
+        let mut fedora = Platform::preset("linux-x64-fedora").unwrap();
+        assert!(formats(&fedora).contains(".rpm"));
+        fedora.linux.as_mut().unwrap().image = true;
+        assert!(!formats(&fedora).contains(".rpm"), "{}", formats(&fedora));
     }
 
     #[test]

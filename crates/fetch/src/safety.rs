@@ -106,6 +106,10 @@ pub struct Candidate {
     /// A torrent its maker publishes (see `official`): weighed as its maker's own
     /// download, not as a torrent from anywhere.
     pub official: bool,
+    /// A package from a repository the system's makers do not run (Chaotic-AUR, a
+    /// person's own; see [`repo_keeper`]): weighed as a maker's own source, not as
+    /// the system's.
+    pub third_party: bool,
 }
 
 /// Why a source is the best here, for the Store to say in its own words.
@@ -209,7 +213,11 @@ pub fn best_here_on(candidates: &[Candidate], lowest_price: bool, image: bool) -
     let score = |c: &Candidate| {
         let Some(kind) = c.kind else { return i32::MIN };
         let updates = of_source(kind, "").iter().any(|fact| fact.about == About::Updates && fact.mark == Mark::Good);
-        tier(kind, image) + if updates { 10 } else { 0 } + if c.picked { 20 } else { 0 }
+        let tier = match c.third_party {
+            true => tier(SourceKind::Recipe, image),
+            false => tier(kind, image),
+        };
+        tier + if updates { 10 } else { 0 } + if c.picked { 20 } else { 0 }
     };
     // (Higher is better throughout; a price unknown is dearer than any.)
     let cheapness = |c: &Candidate| std::cmp::Reverse(cost(c).unwrap_or(u64::MAX));
@@ -351,11 +359,78 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     five.into_iter().zip(IN_ORDER).map(|((mark, text), about)| Fact { about, ..fact(mark, text) }).collect()
 }
 
+/// Who runs an Arch-family repository, by its name, as said in "Reviewed by ...":
+/// Arch's own (`core`, `extra`, `multilib` and their testing ones), CachyOS's
+/// (`cachyos`, `cachyos-v3`, `cachyos-extra-znver4`, ...), EndeavourOS's. None for
+/// any other: Chaotic-AUR, a person's own, anyone's. (Manjaro builds its own
+/// `core` and `extra`: there they are the system's, `system`.)
+pub fn repo_keeper(repo: &str, system: &str) -> Option<String> {
+    const ARCH: [&str; 12] = [
+        "core",
+        "extra",
+        "multilib",
+        "core-testing",
+        "extra-testing",
+        "multilib-testing",
+        "testing",
+        "community",
+        "community-testing",
+        "gnome-unstable",
+        "kde-unstable",
+        "staging",
+    ]; // (not shown)
+    if ARCH.contains(&repo) {
+        return Some(if system.starts_with("Manjaro") { system.to_string() } else { "Arch Linux".to_string() });
+    }
+    if repo.starts_with("cachyos") {
+        return Some("CachyOS".to_string());
+    }
+    (repo == "endeavouros").then(|| "EndeavourOS".to_string())
+}
+
+/// Who an app's source has review it, for the few words on its page ("Reviewed by
+/// Arch Linux"): for a pacman package, the keeper of its repository; for the
+/// system's other packages, the system; else the source itself.
+pub fn reviewer(app: &AppSummary, system: &str) -> String {
+    match (app.id.source, app.origin.as_deref()) {
+        (SourceKind::Pacman, Some(repo)) if !repo.is_empty() => {
+            repo_keeper(repo, system).unwrap_or_else(|| repo.to_string())
+        }
+        _ => system.to_string(),
+    }
+}
+
+/// Is this an Arch package from a repository its system's makers do not run?
+pub fn third_party(app: &AppSummary, system: &str) -> bool {
+    app.id.source == SourceKind::Pacman
+        && app.origin.as_deref().is_some_and(|repo| !repo.is_empty() && repo_keeper(repo, system).is_none())
+}
+
 /// The answers for one app and the file that would be installed: its source's, made
 /// more exact where more is known, with what the source says of this app alone.
 pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, system: &str) -> Vec<Fact> {
     let kind = app.id.source;
-    let mut facts = of_source(kind, system);
+    // An Arch package is reviewed, built and signed by whoever runs its repository:
+    // Arch's packagers for multilib on CachyOS, nobody of the system's for
+    // Chaotic-AUR (which builds the AUR's scripts on its own machines).
+    let keeper = reviewer(app, system);
+    let mut facts = of_source(kind, &keeper);
+    if third_party(app, system) {
+        let repo = keeper.as_str();
+        facts[0] = fact(
+            Mark::Risk,
+            &format!("Nobody at {system} reviews the {repo} repository. Whoever runs it decides what is in it."),
+        );
+        let chaotic = repo == "chaotic-aur"; // (not shown)
+        facts[1] = match chaotic {
+            true => fact(Mark::Note, "Chaotic-AUR builds it from the AUR's script, written by a volunteer."),
+            false => fact(Mark::Note, &format!("The {repo} repository builds it.")),
+        };
+        facts[2] = fact(
+            Mark::Note,
+            &format!("Checked against the {repo} repository's key before it is installed, where pacman is set up to."),
+        );
+    }
     // Whether this very file has a checksum is better than "when one is published".
     // (A maker's website, through its recipe, the same: the recipe says where the
     // checksum is published, or that there is none.)
@@ -837,5 +912,50 @@ mod tests {
         assert_eq!(some[1], (Mark::Good, "Network", "It cannot use the network.".to_string()));
         // Its own settings folder is not one of the person's.
         assert_eq!(asks(&["xdg-config/app:create"], &["dri"], &[]).1[0].2, "It can only open the files you choose.");
+    }
+
+    #[test]
+    fn an_arch_package_is_reviewed_by_whoever_runs_its_repository() {
+        use crate::model::AppId;
+        let from = |repo: &str| {
+            let mut app = AppSummary::new(AppId::new(SourceKind::Pacman, "steam"), "Steam".to_string());
+            app.origin = Some(repo.to_string());
+            app
+        };
+        // Arch's multilib on CachyOS is Arch's; CachyOS's own is CachyOS's.
+        assert_eq!(reviewer(&from("multilib"), "CachyOS"), "Arch Linux");
+        assert_eq!(reviewer(&from("cachyos-extra-v3"), "CachyOS"), "CachyOS");
+        let facts = of_app(&from("multilib"), None, Vec::new(), "CachyOS");
+        assert_eq!(facts[0].text, "Arch Linux's packagers review every package.");
+        // Chaotic-AUR is nobody's of Arch's: not reviewed, said who builds it.
+        let chaotic = from("chaotic-aur");
+        assert!(third_party(&chaotic, "Arch Linux") && !third_party(&from("extra"), "Arch Linux"));
+        let facts = of_app(&chaotic, None, Vec::new(), "Arch Linux");
+        assert_eq!(facts[0].mark, Mark::Risk);
+        assert_eq!(
+            facts[0].text,
+            "Nobody at Arch Linux reviews the chaotic-aur repository. Whoever runs it decides what is in it."
+        );
+        assert_eq!(facts[1].text, "Chaotic-AUR builds it from the AUR's script, written by a volunteer.");
+        let briefs: Vec<String> = crate::advice::verdict(&facts, SourceKind::Pacman, &reviewer(&chaotic, "Arch Linux"))
+            .into_iter()
+            .map(|brief| brief.text)
+            .collect();
+        assert_eq!(briefs[0], "Not reviewed");
+        // Manjaro's core is Manjaro's.
+        assert_eq!(reviewer(&from("core"), "Manjaro Linux"), "Manjaro Linux");
+    }
+
+    #[test]
+    fn a_third_party_repository_ranks_as_a_makers_own_source() {
+        let chaotic = Candidate { third_party: true, ..shop(SourceKind::Pacman, "") };
+        // Flathub above it, as above a maker's own package; the AUR below it.
+        let (at, _) = best_here(&[chaotic.clone(), shop(SourceKind::Flathub, "")], false).unwrap();
+        assert_eq!(at, 1);
+        let (at, _) = best_here(&[shop(SourceKind::Aur, ""), chaotic], false).unwrap();
+        assert_eq!(at, 1);
+        // Arch's own repositories still lead over Flathub.
+        let (at, _) = best_here(&[shop(SourceKind::Flathub, ""), shop(SourceKind::Pacman, "")], false).unwrap();
+        assert_eq!(at, 1);
     }
 }

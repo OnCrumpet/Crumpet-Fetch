@@ -377,11 +377,11 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
         }
         Format::AurBuild => {
             let name = asset.name.split_whitespace().next().unwrap_or(&asset.name).to_string();
-            // What a person would type, for those who would sooner do it themselves.
-            let command = match p.linux.as_ref().and_then(|l| l.aur_helper.clone()) {
-                Some(helper) => format!("{helper} -S {name}"),
-                None => format!("git clone https://aur.archlinux.org/{name}.git && cd {name} && makepkg -si"), // (not shown)
-            };
+            // What Crumpet Market does, as a person would type it, whatever AUR helper
+            // is installed: shown as "paru -S", it read as if paru did the work, with
+            // its own questions and its view of the script, which it does not. (paru
+            // and yay ask on a terminal and run sudo, which a window cannot answer.)
+            let command = format!("git clone https://aur.archlinux.org/{name}.git && cd {name} && makepkg -si"); // (not shown)
             steps = vec![
                 "Crumpet Market fetches the build script, which another user wrote, from the AUR".to_string(),
                 "It installs what the build needs, and your system asks for your password".to_string(),

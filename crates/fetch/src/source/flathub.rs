@@ -635,11 +635,16 @@ impl Source for Flathub {
         SourceKind::Flathub
     }
 
-    /// Wherever Flatpak is set up. (Where Flathub is turned off in it, its apps are
-    /// still shown, each with the way to turn it on: see `compat::NO_FLATHUB`. They
-    /// are no option to install, so never "Best here" either.)
+    /// Wherever Flatpak is set up, or can be from the system's own packages. (Where
+    /// it is not set up yet, or Flathub is turned off in it, its apps are still shown,
+    /// each with the way to set it up or turn it on: see `compat::NO_FLATPAK` and
+    /// `compat::NO_FLATHUB`. They are no option to install until then, so never
+    /// "Best here" either.)
     fn available_on(&self, platform: &Platform) -> bool {
-        platform.os == Os::Linux && platform.linux.as_ref().is_some_and(|l| l.flatpak)
+        use crate::platform::LinuxFamily;
+        let can_have =
+            |l: &crate::platform::LinuxInfo| l.flatpak || !matches!(l.family, LinuxFamily::Alpine | LinuxFamily::Other);
+        platform.os == Os::Linux && platform.linux.as_ref().is_some_and(can_have)
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {

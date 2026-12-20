@@ -1886,10 +1886,14 @@ impl Catalog {
             let sources = self.active_sources();
             let named = &group.members[at];
             let mut others = Vec::new();
+            // (On Linux, not the Windows builds of the others: "bottles" on Arch was
+            // nine Windows launchers through Proton before Bottles itself.)
+            let linux = self.platform.os == crate::platform::Os::Linux;
             for member in group.members.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, member)| member) {
                 // What a source said about it is kept, where one found it.
                 let found = apps.iter().position(|app| member.is(&app.id)).map(|i| apps.remove(i));
-                others.extend(found.or_else(|| member.here(&sources, &self.platform)));
+                let other = found.or_else(|| member.here(&sources, &self.platform));
+                others.extend(other.filter(|app| !(linux && app.id.source == SourceKind::Winget)));
             }
             // The one that was named leads them, and leads the list: "epic" is Epic's
             // launcher before any project that happens to be called that. (Where the
@@ -2119,6 +2123,22 @@ mod tests {
     }
 
     #[test]
+    fn without_flatpak_flathub_apps_are_still_found_with_flatpak_to_set_up_first() {
+        // Plain Arch has no Flatpak until it is installed: Flathub's apps are found
+        // and their pages say what to set up, not "Flathub is not available".
+        let mut platform = Platform::preset("linux-x64-arch").unwrap();
+        platform.linux.as_mut().unwrap().flatpak = false;
+        let catalog = Catalog::demo(platform);
+        let found = catalog.search("quillpad");
+        let app = found.apps.iter().find(|app| app.id.source == SourceKind::Flathub).expect("Flathub is asked");
+        let page = catalog.details(&app.id).unwrap();
+        assert_eq!(page.unavailable_reason.as_deref(), Some(crate::compat::NO_FLATPAK));
+        // Where Flatpak cannot be had from the system (Alpine here), Flathub is not asked.
+        let alpine = Catalog::demo(Platform::preset("linux-x64-alpine").unwrap());
+        assert!(alpine.search("quillpad").apps.iter().all(|app| app.id.source != SourceKind::Flathub));
+    }
+
+    #[test]
     fn a_search_for_an_app_lists_the_others_of_its_kind() {
         // "chrome" names Google Chrome. Chromium and Brave have no "chrome" in their
         // names, so only the list kept by hand brings them up.
@@ -2130,6 +2150,18 @@ mod tests {
         assert!(place("Chromium").is_some() && place("Ungoogled Chromium").is_some(), "{names:?}");
         assert!(place("Chromium") < place("Brave"), "in the list's order: {names:?}");
         assert_eq!(names.iter().filter(|n| *n == "Brave").count(), 1);
+        // On a Linux that offers Windows programs, the others of its kind are never
+        // their Windows builds through Proton.
+        let mut arch = Platform::preset("linux-x64-arch").unwrap();
+        arch.linux.as_mut().unwrap().windows = true;
+        let mut proton = Catalog::demo(arch);
+        proton.essentials = true;
+        let found = proton.search("bottles").apps;
+        assert!(
+            found.iter().all(|app| app.id.source != SourceKind::Winget),
+            "{:?}",
+            found.iter().map(|a| a.id.to_string()).collect::<Vec<_>>()
+        );
         // Named by another word, which no source would match: it leads all the same.
         let office: Vec<String> = catalog.search("excel").apps.into_iter().take(2).map(|app| app.name).collect();
         assert_eq!(office, ["LibreOffice", "ONLYOFFICE"]);
@@ -2436,7 +2468,10 @@ mod tests {
         let d = demo("linux-x64-arch").details(&id("aur:lumen-bin")).unwrap();
         let r = d.release.unwrap();
         assert_eq!(r.options[0].info.format, Format::AurBuild);
-        assert_eq!(r.options[0].plan.command.as_deref(), Some("paru -S lumen-bin"));
+        assert_eq!(
+            r.options[0].plan.command.as_deref(),
+            Some("git clone https://aur.archlinux.org/lumen-bin.git && cd lumen-bin && makepkg -si")
+        );
     }
 
     #[test]

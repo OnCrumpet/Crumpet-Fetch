@@ -301,13 +301,32 @@ pub fn differs(chosen: &[Fact], chosen_app: &AppSummary, other: &[Fact], other_a
         _ => {}
     }
     if let (Some(mine), Some(theirs)) = (chosen_app.version.as_deref(), other_app.version.as_deref()) {
-        if crate::version::is_newer(theirs, mine) {
+        // The app's own version on each side: a system's packaging of it is not a
+        // newer app (Steam 1.0.0.87 on Flathub and multilib's 1.0.0.87-3 are one).
+        let (ours, other) = (upstream(mine, chosen_app.id.source), upstream(theirs, other_app.id.source));
+        if crate::version::is_newer(other, ours) {
             said.push(format!("newer version ({theirs})"));
-        } else if crate::version::is_newer(mine, theirs) {
+        } else if crate::version::is_newer(ours, other) {
             said.push(format!("older version ({theirs})"));
         }
     }
     said
+}
+
+/// A version as its maker numbers it, without what a system's packaging adds: an
+/// epoch (`1:24.2.6`), the packaging's own revision (`-3`, `-1ubuntu2`, `-1.fc41`),
+/// and what Debian marks a repacked source with (`+ds1`, `~bpo12`).
+fn upstream(version: &str, kind: crate::model::SourceKind) -> &str {
+    use crate::model::SourceKind as S;
+    if !matches!(kind, S::Pacman | S::Aur | S::Apt | S::Dnf | S::Zypper) {
+        return version;
+    }
+    let version = version
+        .split_once(':')
+        .filter(|(epoch, _)| epoch.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(version, |(_, rest)| rest);
+    let version = version.rsplit_once('-').map_or(version, |(upstream, _)| upstream);
+    version.split(['+', '~']).next().unwrap_or(version)
 }
 
 #[cfg(test)]
@@ -469,5 +488,24 @@ mod tests {
             ["not reviewed", "not sandboxed", "newer version (2.1.0)"]
         );
         assert!(differs(&github, &here, &github, &here).is_empty());
+    }
+
+    #[test]
+    fn a_systems_packaging_of_the_same_version_is_not_a_newer_one() {
+        use crate::model::{AppId, SourceKind};
+        let at = |kind: SourceKind, version: &str| {
+            let mut app = AppSummary::new(AppId::new(kind, "steam"), "Steam".to_string());
+            app.version = Some(version.to_string());
+            app
+        };
+        let same = differs(&[], &at(SourceKind::Flathub, "1.0.0.87"), &[], &at(SourceKind::Pacman, "1.0.0.87-3"));
+        assert!(same.is_empty(), "{same:?}");
+        let epoch = differs(&[], &at(SourceKind::Flathub, "24.2.6"), &[], &at(SourceKind::Pacman, "1:24.2.6-1"));
+        assert!(epoch.is_empty(), "{epoch:?}");
+        let debian = differs(&[], &at(SourceKind::Flathub, "5.3.1"), &[], &at(SourceKind::Apt, "5.3.1+ds1-1ubuntu2"));
+        assert!(debian.is_empty(), "{debian:?}");
+        // A truly newer one still is, said as the system writes it.
+        let newer = differs(&[], &at(SourceKind::Flathub, "1.0.0.86"), &[], &at(SourceKind::Pacman, "1.0.0.87-3"));
+        assert_eq!(newer, ["newer version (1.0.0.87-3)"]);
     }
 }

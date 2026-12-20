@@ -256,10 +256,23 @@ impl Backend {
                 }
             }
         }
-        owners.sort();
+        // A package's own entry before its others: Octopi's `octopi.desktop` before
+        // its `octopi-cachecleaner.desktop`, which Open started. By the file's name:
+        // the package's name itself (or as the last part, `org.kde.kmines`), then
+        // one that has it in it, then the rest, each by name.
+        let fits = |file: &str, package: &str| {
+            let stem = file.strip_suffix(".desktop").unwrap_or(file).to_lowercase();
+            let package = package.to_lowercase();
+            match () {
+                _ if stem == package || stem.ends_with(&format!(".{package}")) => 0,
+                _ if stem.contains(&package) => 1,
+                _ => 2,
+            }
+        };
+        owners.sort_by(|(a, pa), (b, pb)| pa.cmp(pb).then(fits(a, pa).cmp(&fits(b, pb))).then(a.cmp(b)));
         let mut apps: Vec<(String, String, Option<PathBuf>)> = Vec::new();
         for (file, package) in owners {
-            // One line per package: its first entry that is meant to be seen.
+            // One line per package: its own entry, else its first that is meant to be seen.
             if apps.iter().any(|(known, _, _)| *known == package) {
                 continue;
             }
@@ -1584,6 +1597,16 @@ mod tests {
         package("gtk-update-icon-cache-4.0-1", "usr/bin/gtk-update-icon-cache\n");
         package("htop-3.3.0-1", "usr/share/applications/htop.desktop\n");
         package(
+            "octopi-0.17-1",
+            "usr/share/applications/octopi-cachecleaner.desktop\nusr/share/applications/octopi.desktop\n",
+        );
+        std::fs::write(
+            menu.join("octopi-cachecleaner.desktop"),
+            "[Desktop Entry]\nName=Cache Cleaner - Octopi\nType=Application\n",
+        )
+        .unwrap();
+        std::fs::write(menu.join("octopi.desktop"), "[Desktop Entry]\nName=Octopi\nType=Application\n").unwrap();
+        package(
             "qt6-tools-6.8-1",
             "usr/share/applications/assistant.desktop\nusr/share/applications/designer.desktop\n",
         );
@@ -1603,8 +1626,12 @@ mod tests {
         };
         assert_eq!(
             apps(&pacman),
-            [("qt6-tools".to_string(), "Qt Designer".to_string()), ("vlc".to_string(), "VLC media player".to_string())],
-            "what the menu shows, one line a package; nothing hidden or for a terminal"
+            [
+                ("octopi".to_string(), "Octopi".to_string()),
+                ("qt6-tools".to_string(), "Qt Designer".to_string()),
+                ("vlc".to_string(), "VLC media player".to_string())
+            ],
+            "what the menu shows, one line a package, its own entry first; nothing hidden or for a terminal"
         );
 
         // dpkg: a list of files for each package, beside its record of what is installed.

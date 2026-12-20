@@ -141,12 +141,17 @@ impl Member {
         // As with the essentials: a TV's build often goes by another name on Google
         // Play than the phone's, which is the one the list has.
         let on_tv = platform.form_factor == FormFactor::Tv;
-        let id = self
+        let here: Vec<AppId> = self
             .ids
             .iter()
             .filter_map(|id| AppId::parse(id))
             .filter(|id| !(on_tv && id.source == SourceKind::GooglePlay))
-            .find(|id| sources.contains(&id.source))?;
+            .filter(|id| sources.contains(&id.source))
+            .collect();
+        // On Linux a winget entry is the Windows build, run through Proton: only
+        // where nothing else has it.
+        let windows_build = |id: &&AppId| platform.os == crate::platform::Os::Linux && id.source == SourceKind::Winget;
+        let id = here.iter().find(|id| !windows_build(id)).or(here.first())?.clone();
         let mut app = AppSummary::new(id, self.name.clone());
         app.summary = self.summary.clone();
         Some(app)
