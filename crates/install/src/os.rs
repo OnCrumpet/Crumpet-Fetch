@@ -728,6 +728,12 @@ pub enum Repair {
     PacmanLock,
     /// The rpm database cannot be read.
     Rpmdb,
+    /// An Arch kernel's files are missing from where the computer starts it (see
+    /// `arch_kernels_missing`): mkinitcpio takes them away early in an update that
+    /// includes a kernel and writes them back only at its end.
+    ArchKernels,
+    /// pacman began changing the system and did not finish (its log says so).
+    PacmanUnfinished,
 }
 
 impl Repair {
@@ -737,6 +743,10 @@ impl Repair {
             Repair::Dpkg => "An earlier update was cut off before it finished. Repair lets it finish.",
             Repair::PacmanLock => "An earlier update was cut off and left pacman locked. Repair removes the lock.",
             Repair::Rpmdb => "The system's list of installed packages is damaged. Repair rebuilds it.",
+            Repair::ArchKernels => {
+                "Your computer may not start: the system's kernel files are missing. Repair puts them back."
+            }
+            Repair::PacmanUnfinished => "An earlier update stopped partway. Repair finishes it.",
         }
     }
 
@@ -754,13 +764,87 @@ impl Repair {
                             -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold -f install";
         match self {
             Repair::Dpkg => ("pkexec", vec!["sh", "-c", DPKG]),
-            Repair::PacmanLock => ("pkexec", vec!["rm", "-f", PACMAN_LOCK]),
+            // (Each Arch repair does all of it: the lock, the update finished, what
+            // lost its files installed again, the kernels and their start-up images.)
+            Repair::PacmanLock | Repair::ArchKernels | Repair::PacmanUnfinished => {
+                ("pkexec", vec!["sh", "-c", PACMAN_REPAIR])
+            }
             Repair::Rpmdb => ("pkexec", vec!["rpm", "--rebuilddb"]),
         }
     }
 }
 
 const PACMAN_LOCK: &str = "/var/lib/pacman/db.lck"; // (not shown)
+
+/// Arch's repair after a cut-off update, run as root: pacman's lock taken away where
+/// no pacman holds it; the update finished; every package whose files are missing
+/// (`pacman -Qkq`) installed again, with the kernel packages named after the text
+/// (`$@`, never spliced in); the start-up images built again (`mkinitcpio -P`, else
+/// dracut's own). Fixed text.
+/// [The commands as Arch documents them; not run on a cut-off Arch here.]
+const PACMAN_REPAIR: &str = "pgrep -x pacman >/dev/null || rm -f /var/lib/pacman/db.lck; \
+    pacman -Syu --noconfirm; \
+    broken=$(pacman -Qkq 2>/dev/null | cut -d' ' -f1 | sort -u); \
+    if [ -n \"$broken$*\" ]; then pacman -S --noconfirm $broken \"$@\"; fi; \
+    if command -v mkinitcpio >/dev/null; then mkinitcpio -P; elif command -v dracut >/dev/null; then dracut --regenerate-all --force; fi"; // (not shown)
+
+/// The Arch kernel packages whose kernel or start-up image is not where the computer
+/// starts them from: each kernel names its package beside its modules
+/// (`/usr/lib/modules/<release>/pkgbase`), and mkinitcpio's preset for it says where
+/// its files go (`/etc/mkinitcpio.d/<name>.preset`: `ALL_kver`, `default_image`),
+/// else `/boot/vmlinuz-<name>` and `/boot/initramfs-<name>.img`.
+pub fn arch_kernels_missing(host: &dyn Host) -> Vec<String> {
+    let mut missing = Vec::new();
+    for release in host.list("/usr/lib/modules") {
+        let Some(name) = host.read(&format!("/usr/lib/modules/{release}/pkgbase")).map(|n| n.trim().to_string()) else {
+            continue;
+        };
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+            continue;
+        }
+        let preset = host.read(&format!("/etc/mkinitcpio.d/{name}.preset")).unwrap_or_default();
+        let value = |key: &str| {
+            preset.lines().find_map(|line| {
+                let line = line.trim();
+                let rest = line.strip_prefix(key)?.strip_prefix('=')?;
+                Some(rest.trim_matches(['"', '\'']).to_string())
+            })
+        };
+        let kernel = value("ALL_kver").unwrap_or_else(|| format!("/boot/vmlinuz-{name}"));
+        let image = value("default_image").unwrap_or_else(|| format!("/boot/initramfs-{name}.img"));
+        // (A preset that builds a unified image keeps both in one file.)
+        let uki = value("default_uki");
+        let there = match uki {
+            Some(uki) => host.exists(&uki),
+            None => host.exists(&kernel) && host.exists(&image),
+        };
+        if !there {
+            missing.push(name);
+        }
+    }
+    missing.sort();
+    missing.dedup();
+    missing
+}
+
+/// Did pacman begin changing the system and not finish? Its own log says each
+/// transaction's start and end (`[ALPM] transaction started` / `completed`); the
+/// last one started and never completed was cut off, or failed part way.
+fn pacman_unfinished(host: &dyn Host) -> bool {
+    let Some(log) = host.read("/var/log/pacman.log") else { return false };
+    const STARTED: &str = "[ALPM] transaction started"; // (not shown)
+    const COMPLETED: &str = "[ALPM] transaction completed"; // (not shown)
+    const FAILED: &str = "[ALPM] transaction failed"; // (not shown)
+    let mut open = false;
+    for line in log.lines() {
+        if line.contains(STARTED) {
+            open = true;
+        } else if line.contains(COMPLETED) || line.contains(FAILED) {
+            open = false;
+        }
+    }
+    open
+}
 
 /// Is a program of this name running? Not known (no `pgrep` here) counts as no.
 fn running(host: &dyn Host, name: &str) -> bool {
@@ -826,8 +910,17 @@ fn repair_wanted(host: &dyn Host, report: &Report, problems: &[String]) -> Optio
             return Some(Repair::Dpkg);
         }
     }
-    if has(Manager::Pacman) && pacman_lock_is_stale(host) {
-        return Some(Repair::PacmanLock);
+    if has(Manager::Pacman) {
+        // The kernels first: without them the computer does not start.
+        if !arch_kernels_missing(host).is_empty() {
+            return Some(Repair::ArchKernels);
+        }
+        if pacman_lock_is_stale(host) {
+            return Some(Repair::PacmanLock);
+        }
+        if pacman_unfinished(host) && !running(host, "pacman") {
+            return Some(Repair::PacmanUnfinished);
+        }
     }
     if has(Manager::Dnf) && problems.iter().any(|problem| problem == RPMDB_UNREADABLE) {
         return Some(Repair::Rpmdb);
@@ -843,6 +936,7 @@ pub fn repair(host: &dyn Host, repair: Repair, line: &mut dyn FnMut(&str)) -> Re
     // stops at them, and `apt-get -f install` cannot mend them either.
     let reinstall = match repair {
         Repair::Dpkg => dpkg_left(host).0,
+        Repair::PacmanLock | Repair::ArchKernels | Repair::PacmanUnfinished => arch_kernels_missing(host),
         _ => Vec::new(),
     };
     if !reinstall.is_empty() {
@@ -895,7 +989,7 @@ fn apt_cause(said: &str) -> String {
     lines
         .iter()
         .find(|line| marks.iter().any(|mark| line.to_lowercase().contains(mark)))
-        .or_else(|| lines.iter().rev().find(|line| line.starts_with("E:")))
+        .or_else(|| lines.iter().rev().find(|line| line.starts_with("E:") || line.starts_with("error:")))
         .map(|line| line.to_string())
         .unwrap_or_default()
 }
@@ -1786,7 +1880,25 @@ fn run_updater(
     // The end of what it says is kept: where it explains its own failure, that is
     // what is told, in a plain sentence.
     let mut last: std::collections::VecDeque<String> = std::collections::VecDeque::new();
-    let code = host.stream(program, args, &mut |text| {
+    // Held for the whole update where systemd is: the lid closed, suspend, or
+    // "Restart now" pressed elsewhere waits for it, and cannot cut it part way.
+    // (Its own code is the updater's: what follows reads it as before.)
+    let mut inhibited: Vec<&str> = Vec::new();
+    let (run, run_args): (&str, &[&str]) = match host.has("systemd-inhibit") {
+        true => {
+            inhibited.extend([
+                "--what=shutdown:sleep:idle",
+                "--mode=block",
+                "--who=Crumpet Market",
+                "--why=Updating the system",
+                program,
+            ]); // (not shown)
+            inhibited.extend_from_slice(args);
+            ("systemd-inhibit", &inhibited)
+        }
+        false => (program, args),
+    };
+    let code = host.stream(run, run_args, &mut |text| {
         if last.len() == 60 {
             last.pop_front();
         }
@@ -1796,6 +1908,10 @@ fn run_updater(
     match code {
         // apt done, but dpkg's own list says something was left part way: never
         // "System updated" over that.
+        // pacman done, but a kernel's files are not back: never "System updated".
+        0 if manager == Manager::Pacman && !arch_kernels_missing(host).is_empty() => {
+            Err(crate::said::kernel_files_missing())
+        }
         0 if manager == Manager::Apt => {
             let (reinstall, unfinished) = dpkg_left(host);
             match reinstall.len() + unfinished.len() {
@@ -1813,6 +1929,18 @@ fn run_updater(
             let said = last.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
             // A source that could not be read stops apt for everything: named, with
             // the way to switch it off.
+            // pacman that stopped: the kernels first, then "stopped partway" where its
+            // log says it had begun changing things.
+            if manager == Manager::Pacman {
+                if !arch_kernels_missing(host).is_empty() {
+                    return Err(crate::said::kernel_files_missing());
+                }
+                // (Only by its log: "Errors occurred, no packages were upgraded" is
+                // also said, truly, of a conflict found before anything changed.)
+                if pacman_unfinished(host) {
+                    return Err(crate::said::stopped_partway(&apt_cause(&said)));
+                }
+            }
             if manager == Manager::Apt {
                 if let Some(error) = apt_source_broken(&said) {
                     return Err(error);
@@ -2806,6 +2934,61 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
             "held back by the person"
         );
         assert!(!lists_ahead(&FakeHost::default()), "not an Arch system");
+    }
+
+    /// Arch: an update with a kernel in it was cut off after mkinitcpio took the
+    /// kernel's files away. Found, from the kernel's own preset; Repair is offered
+    /// ahead of anything, and puts it back with the kernel named; "System updated"
+    /// is never said over it. And an update is held against suspend and shutdown.
+    #[test]
+    fn an_arch_kernel_whose_files_are_gone_is_found_and_put_back() {
+        let arch = || {
+            demo_host(&platform("linux-x64-arch")).file("/usr/lib/modules/6.18.2-arch1-1/pkgbase", "linux\n").file(
+                "/etc/mkinitcpio.d/linux.preset",
+                "ALL_kver=\"/boot/vmlinuz-linux\"\ndefault_image=\"/boot/initramfs-linux.img\"\n",
+            )
+        };
+        let whole = arch().file("/boot/vmlinuz-linux", "").file("/boot/initramfs-linux.img", "");
+        assert!(arch_kernels_missing(&whole).is_empty());
+        let report = describe(&whole, &platform("linux-x64-arch"));
+        assert_eq!(check(&whole, &report).repair, None);
+        let gone = arch().file("/boot/initramfs-linux.img", "");
+        assert_eq!(arch_kernels_missing(&gone), ["linux"]);
+        assert_eq!(check(&gone, &report).repair, Some(Repair::ArchKernels));
+        assert!(Repair::ArchKernels.why().starts_with("Your computer may not start"));
+        repair(&gone, Repair::ArchKernels, &mut |_| {}).unwrap();
+        let ran = gone.streamed.lock().unwrap()[0].clone();
+        assert!(ran.starts_with("pkexec sh -c pgrep -x pacman"), "{ran}");
+        assert!(ran.contains("mkinitcpio -P") && ran.ends_with(" sh linux"), "{ran}");
+        // pacman's log: begun and never completed is an update that stopped.
+        let stopped = whole_log("[2026-12-19T10:00:00+0000] [ALPM] transaction started\n[2026-12-19T10:00:05+0000] [ALPM] upgraded zlib (1.3-1 -> 1.3.1-1)\n");
+        assert!(pacman_unfinished(&stopped));
+        assert_eq!(check(&stopped, &report).repair, Some(Repair::PacmanUnfinished));
+        let done = whole_log("[ALPM] transaction started\n[ALPM] transaction completed\n");
+        assert!(!pacman_unfinished(&done));
+        // The update is held against suspend and shutdown where systemd is.
+        let held =
+            arch().file("/boot/vmlinuz-linux", "").file("/boot/initramfs-linux.img", "").program("systemd-inhibit");
+        let report = describe(&held, &platform("linux-x64-arch"));
+        let _ = update(&held, &report, &mut |_| {});
+        let ran = held.streamed.lock().unwrap().clone();
+        assert!(
+            ran.iter().any(|line| line.starts_with("systemd-inhibit --what=shutdown:sleep:idle --mode=block")),
+            "{ran:?}"
+        );
+        // And a stopped one is said as that, with Repair.
+        let told = crate::said::stopped_partway("error: failed to commit transaction (conflicting files)").told("");
+        assert_eq!(told.summary, "The update stopped partway.");
+        assert_eq!(told.action, crumpet_fetch::told::Action::Repair);
+        assert!(crate::said::kernel_files_missing().told("").summary.starts_with("Your computer may not start"));
+    }
+
+    fn whole_log(log: &str) -> FakeHost {
+        demo_host(&platform("linux-x64-arch"))
+            .file("/usr/lib/modules/6.18.2-arch1-1/pkgbase", "linux\n")
+            .file("/boot/vmlinuz-linux", "")
+            .file("/boot/initramfs-linux.img", "")
+            .file("/var/log/pacman.log", log)
     }
 
     #[test]

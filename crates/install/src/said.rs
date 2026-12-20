@@ -88,6 +88,25 @@ pub fn offline(tool: &str, last_line: &str) -> Error {
         .into()
 }
 
+/// A kernel's files are missing from where the computer starts it (Arch, after an
+/// update that stopped): it may not start. Repair puts them back.
+pub fn kernel_files_missing() -> Error {
+    Told::new("Your computer may not start: the system's kernel files are missing.")
+        .detail("An update stopped after taking the kernel's files away and before putting them back. Repair installs the kernel again and builds its start-up image. Keep the computer on until it has finished.")
+        .action(Action::Repair)
+        .with_log()
+        .into()
+}
+
+/// An update stopped part way through changing the system: Repair finishes it.
+pub fn stopped_partway(cause: &str) -> Error {
+    let detail = match cause.is_empty() {
+        true => "Repair finishes it, and installs again whatever lost its files.".to_string(),
+        false => format!("What stopped it: {cause} Repair finishes it, and installs again whatever lost its files."),
+    };
+    Told::new("The update stopped partway.").detail(detail).action(Action::Repair).with_log().into()
+}
+
 /// An earlier update was cut off part way, and has to be finished first: Repair does.
 pub fn cut_off() -> Error {
     Told::new("An earlier update did not finish.")
