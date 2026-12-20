@@ -510,6 +510,29 @@ impl Manager {
     }
 }
 
+/// The packages the person told Linux Mint's Update Manager to ignore
+/// (`com.linuxmint.updates blacklisted-packages`, per person, read with gsettings):
+/// "name", or "name=version" for that version alone. Empty off Mint.
+/// [The setting as mintupdate writes it; read only from stand-ins.]
+fn mint_ignored(host: &dyn Host) -> Vec<String> {
+    if !host.has("mintupdate") && !host.has("mintupdate-cli") {
+        return Vec::new();
+    }
+    let Ok(out) = host.run_briefly("gsettings", &["get", "com.linuxmint.updates", "blacklisted-packages"], 10) else {
+        return Vec::new();
+    };
+    // "['mint-y-icons', 'firefox=134.0+linuxmint1']", or "@as []".
+    out.stdout.split('\'').skip(1).step_by(2).map(|entry| entry.trim().to_string()).filter(|e| !e.is_empty()).collect()
+}
+
+/// Does Mint's ignore list hold this package, or this version of it?
+fn ignores(ignored: &[String], name: &str, version: &str) -> bool {
+    ignored.iter().any(|entry| match entry.split_once('=') {
+        Some((package, only)) => package == name && only == version,
+        None => entry == name,
+    })
+}
+
 /// What `apk version -l '<'` lists: each installed package older than what the lists
 /// offer, as `<name>-<version>  <  <newer>`, under a heading line.
 fn parse_apk_version(text: &str) -> Vec<Pending> {
@@ -2563,6 +2586,16 @@ pub fn check(host: &dyn Host, report: &Report) -> Check {
         // of a second or two, kept apart so that each manager's check stays one call.)
         let simulated = host.run("apt-get", &APT_SIMULATION).ok().filter(|out| out.code == 0);
         let mut held = simulated.map(|out| parse_apt_kept_back(&out.stdout)).unwrap_or_default();
+        // Mint: what the person told its Update Manager to ignore is not installed
+        // here either, and is said as held back.
+        let ignored = mint_ignored(host);
+        check.pending.retain(|p| {
+            let skip = p.manager == Manager::Apt && ignores(&ignored, &p.name, &p.to);
+            if skip {
+                held.push(p.name.clone());
+            }
+            !skip
+        });
         // What is held on purpose, even where nothing newer has come for it yet, is
         // not news; only what is held and waiting is.
         held.sort();
@@ -2710,6 +2743,13 @@ macro_rules! arch_root_sh {
     };
 }
 
+/// apt's update where only some of what waits is wanted (Mint's ignore list): those,
+/// by name after the text, upgraded and nothing else installed new. Fixed text.
+const APT_ONLY_THESE: &str =
+    "umask 022; apt-get -o DPkg::Lock::Timeout=120 update && DEBIAN_FRONTEND=noninteractive apt-get -y \
+    -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold install --only-upgrade -- \"$@\"; \
+    code=$?; [ $code -eq 0 ] || apt-get clean; exit $code"; // (not shown)
+
 /// Arch's update, run as root in one go (one password), with the kernel groups after
 /// the text (`kernel_groups`, each ended by `--`): see `arch_root_sh!`. A disk that
 /// filled while the packages came in stops it before anything is replaced, with
@@ -2794,6 +2834,29 @@ pub fn update_waiting(host: &dyn Host, report: &Report, pending: &[Pending], lin
             Some(target) => vec!["rebase", target],
             None => args,
         };
+        // Mint with packages its Update Manager ignores: only the others are upgraded,
+        // by name (`apt-get upgrade` would take them all).
+        let ignored = if manager == Manager::Apt { mint_ignored(host) } else { Vec::new() };
+        let allowed: Vec<String> = match ignored.is_empty() {
+            true => Vec::new(),
+            false => pending_for(host, Manager::Apt)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|p| !ignores(&ignored, &p.name, &p.to))
+                .map(|p| p.name)
+                .collect(),
+        };
+        if !ignored.is_empty() {
+            if allowed.is_empty() {
+                continue;
+            }
+            // (As the administrator the shell is the program itself.)
+            args = match program {
+                "pkexec" => vec!["sh", "-c", APT_ONLY_THESE, "sh"],
+                _ => vec!["-c", APT_ONLY_THESE, "sh"],
+            };
+            args.extend(allowed.iter().map(String::as_str));
+        }
         // Arch's kernels, each with its own modules, to be installed one at a time.
         let groups = if manager == Manager::Pacman { kernel_group_args(host) } else { Vec::new() };
         if !groups.is_empty() {
@@ -3297,6 +3360,33 @@ mod tests {
         let commands = update_commands(&report);
         assert_eq!(commands[0].1, "pkexec");
         assert!(commands[0].2[2].ends_with("apk update && exec apk upgrade --no-interactive"), "{:?}", commands[0]);
+    }
+
+    #[test]
+    fn mint_s_ignore_list_is_held_back_and_left_out_of_the_update() {
+        let host = demo_host(&platform("linux-x64-debian"))
+            .program("apt-get")
+            .program("mintupdate")
+            .command(
+                "gsettings get com.linuxmint.updates blacklisted-packages",
+                0,
+                "['mint-y-icons', 'firefox=134.0+linuxmint1']\n",
+            )
+            .command(
+                "apt-get -s -o Debug::NoLocking=true --with-new-pkgs upgrade",
+                0,
+                "Inst mint-y-icons [1.8.1] (1.8.2 Mint:22.3/xia [all])\nInst firefox [133.0] (134.0+linuxmint1 Mint:22.3/xia [amd64])\nInst gdb [15.0] (15.1 Ubuntu:24.04/noble-updates [amd64])\n",
+            );
+        let report = describe(&host, &platform("linux-x64-debian"));
+        let found = check(&host, &report);
+        let names: Vec<&str> =
+            found.pending.iter().filter(|p| p.manager == Manager::Apt).map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["gdb"], "what Mint's Update Manager ignores is not waiting here");
+        assert!(found.held.contains(&"mint-y-icons".to_string()) && found.held.contains(&"firefox".to_string()));
+        update(&host, &report, &mut |_| {}).unwrap();
+        let ran =
+            host.streamed.lock().unwrap().iter().find(|line| line.contains("apt-get")).cloned().unwrap_or_default();
+        assert!(ran.contains("install --only-upgrade") && ran.ends_with(" sh gdb"), "{ran}");
     }
 
     #[test]
