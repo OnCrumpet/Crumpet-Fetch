@@ -182,10 +182,34 @@ fn cost(candidate: &Candidate) -> Option<u64> {
 /// through Proton before one made for here, however cheap. Said to be for its price
 /// only where another costs more.
 pub fn best_here(candidates: &[Candidate], lowest_price: bool) -> Option<(usize, BestBecause)> {
+    best_here_on(candidates, lowest_price, false)
+}
+
+/// Where the kinds of source rank, below what is installed or owned (Andrew's rule,
+/// 2026-12-19, "we should always prefer the system repos"): the system's own
+/// repositories, then Flathub, then a maker's own package, then the AUR; then the
+/// rest as their own merit says (Windows builds through Proton come last of all, in
+/// `best_here_on`). On a system that is one image (`image`), where a package is
+/// layered on and needs a restart, Flathub comes before the system's packages.
+pub fn tier(kind: SourceKind, image: bool) -> i32 {
+    use SourceKind as S;
+    match kind {
+        S::Pacman | S::Apt | S::Dnf | S::Zypper if image => 350,
+        S::Pacman | S::Apt | S::Dnf | S::Zypper => 500,
+        S::Flathub => 400,
+        // A maker's own: its package from its site, or its project's own releases.
+        S::Recipe | S::GitHub | S::GitLab | S::Codeberg => 300,
+        S::Aur => 100,
+        other => merit(other).min(299),
+    }
+}
+
+/// [`best_here`], on a system that is one image or not (see [`tier`]).
+pub fn best_here_on(candidates: &[Candidate], lowest_price: bool, image: bool) -> Option<(usize, BestBecause)> {
     let score = |c: &Candidate| {
         let Some(kind) = c.kind else { return i32::MIN };
         let updates = of_source(kind, "").iter().any(|fact| fact.about == About::Updates && fact.mark == Mark::Good);
-        merit(kind) + if updates { 10 } else { 0 } + if c.picked { 20 } else { 0 }
+        tier(kind, image) + if updates { 10 } else { 0 } + if c.picked { 20 } else { 0 }
     };
     // (Higher is better throughout; a price unknown is dearer than any.)
     let cheapness = |c: &Candidate| std::cmp::Reverse(cost(c).unwrap_or(u64::MAX));
@@ -570,12 +594,19 @@ mod tests {
         assert_eq!(best_here(&installed, true).unwrap(), (0, BestBecause::Installed));
     }
 
-    /// Andrew's rule (2026-12-19): Flathub leads over a maker's own package (Chrome's
-    /// .deb from its recipe), which stays offered beside it: Flathub is kept working,
-    /// a recipe may break when its maker's site changes. Installed, the maker's comes
-    /// first all the same. And a Windows build through Proton is last of all.
+    /// Andrew's rules (2026-12-19): the system's own repositories lead, then Flathub,
+    /// then a maker's own package (Chrome's .deb from its recipe, which may break when
+    /// its maker's site changes), then the AUR; a Windows build through Proton is last
+    /// of all. Installed, any comes first. On a system that is one image, Flathub
+    /// leads over its packages, which are layered on and need a restart.
     #[test]
-    fn flathub_leads_over_a_makers_own_package_and_windows_builds_come_last() {
+    fn the_systems_repositories_lead_then_flathub_then_a_makers_package() {
+        let repos = [shop(SourceKind::Flathub, ""), shop(SourceKind::Apt, "")];
+        assert_eq!(best_here(&repos, false).unwrap().0, 1, "the system's own first");
+        assert_eq!(best_here_on(&repos, false, true).unwrap().0, 0, "Flathub first on an image system");
+        let aur = [shop(SourceKind::Aur, ""), shop(SourceKind::Recipe, ""), shop(SourceKind::Pacman, "")];
+        assert_eq!(best_here(&aur, false).unwrap().0, 2);
+        assert_eq!(best_here(&aur[..2], false).unwrap().0, 1, "a maker's package over the AUR");
         let both = [shop(SourceKind::Recipe, ""), shop(SourceKind::Flathub, "")];
         assert_eq!(best_here(&both, false).unwrap(), (1, BestBecause::Merit));
         assert_eq!(best_here(&both, true).unwrap().0, 1, "with the lowest price asked for too");

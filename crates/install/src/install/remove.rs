@@ -30,6 +30,145 @@ pub struct Sweep {
     pub with: String,
 }
 
+/// Why a package must not be taken off this computer, in a line for the person, or
+/// `None` where it may: the kernel it is running or the last one it has, and what it
+/// needs to start (its init and C library, the boot loader, what builds the
+/// start-up image, firmware, the package manager, and on Arch what `base` needs).
+/// Asked before any removal is run: on Arch, removing the only kernel was done and
+/// said done, and the computer no longer started.
+/// [Each system's own files, read as documented: Arch's `/usr/lib/modules/*/pkgbase`,
+/// dpkg's `Essential`/`Priority: required`, dnf's `/etc/dnf/protected.d`. Tested
+/// with stand-ins of them.]
+pub fn keeps_the_system_running(host: &dyn crate::os::Host, id: &AppId) -> Option<&'static str> {
+    const KERNEL: &str = "This is the kernel your computer starts with.";
+    const LAST_KERNEL: &str = "This is the only kernel on your computer: without it, it cannot start.";
+    const NEEDED: &str = "Your computer needs this to start, so it stays.";
+    const DEPENDS: &str = "Depends On"; // (not shown)
+    const INSTALLED: &str = "Status: install ok installed"; // (not shown)
+    let name = id.key.as_str();
+    let running = host.read("/proc/sys/kernel/osrelease").map(|r| r.trim().to_string()).unwrap_or_default();
+    // What starts the computer, by name, on every family. (Kernels are below.)
+    const BOOT: &[&str] = &[
+        "base",
+        "filesystem",
+        "glibc",
+        "libc6",
+        "systemd",
+        "systemd-libs",
+        "systemd-sysvcompat",
+        "init",
+        "sysvinit",
+        "openrc",
+        "runit",
+        "grub",
+        "grub2",
+        "grub2-efi-x64",
+        "grub-efi-amd64",
+        "grub-pc",
+        "grub-common",
+        "shim",
+        "shim-x64",
+        "shim-signed",
+        "efibootmgr",
+        "systemd-boot",
+        "refind",
+        "limine",
+        "mkinitcpio",
+        "dracut",
+        "booster",
+        "initramfs-tools",
+        "linux-firmware",
+        "pacman",
+        "dpkg",
+        "apt",
+        "rpm",
+        "dnf",
+        "dnf5",
+        "zypper",
+        "bash",
+        "coreutils",
+        "util-linux",
+        "sudo",
+        "polkit",
+    ]; // (not shown)
+    if BOOT.contains(&name) || name.starts_with("linux-firmware") {
+        return Some(NEEDED);
+    }
+    match id.source {
+        SourceKind::Pacman => {
+            // Each Arch kernel says which package it is, beside its modules.
+            let kernels: Vec<(String, String)> = host
+                .list("/usr/lib/modules")
+                .into_iter()
+                .filter_map(|release| {
+                    let base = host.read(&format!("/usr/lib/modules/{release}/pkgbase"))?;
+                    Some((release, base.trim().to_string()))
+                })
+                .collect();
+            if kernels.iter().any(|(release, base)| base == name && *release == running) {
+                return Some(KERNEL);
+            }
+            let others = kernels.iter().filter(|(_, base)| base != name).count();
+            if kernels.iter().any(|(_, base)| base == name) && others == 0 {
+                return Some(LAST_KERNEL);
+            }
+            // And what Arch's `base` itself needs.
+            let base = host.run_briefly("pacman", &["-Qi", "base"], 10).map(|out| out.stdout).unwrap_or_default();
+            let needs = base
+                .lines()
+                .find_map(|line| line.strip_prefix(DEPENDS))
+                .map(|rest| rest.trim_start_matches([' ', ':']).to_string())
+                .unwrap_or_default();
+            if needs.split_whitespace().any(|wanted| wanted.split(['>', '<', '=']).next() == Some(name)) {
+                return Some(NEEDED);
+            }
+            None
+        }
+        SourceKind::Apt => {
+            if name == format!("linux-image-{running}") {
+                return Some(KERNEL);
+            }
+            let status = host.read("/var/lib/dpkg/status").unwrap_or_default();
+            let entry = status.split("\n\n").find(|entry| entry.lines().any(|line| line == format!("Package: {name}")));
+            let entry = entry.unwrap_or_default();
+            if entry.lines().any(|line| line == "Essential: yes" || line == "Priority: required") {
+                return Some(NEEDED);
+            }
+            // The last kernel image installed.
+            if name.starts_with("linux-image-") {
+                let images = status
+                    .split("\n\n")
+                    .filter(|entry| {
+                        entry.lines().any(|line| line.starts_with("Package: linux-image-"))
+                            && entry.lines().any(|line| line == INSTALLED)
+                    })
+                    .count();
+                if images <= 1 {
+                    return Some(LAST_KERNEL);
+                }
+            }
+            None
+        }
+        SourceKind::Dnf => {
+            let owner = host
+                .run_briefly("rpm", &["-qf", "--qf", "%{NAME}", &format!("/lib/modules/{running}")], 10)
+                .map(|out| out.stdout.trim().to_string())
+                .unwrap_or_default();
+            if !owner.is_empty() && (owner == name || name == "kernel" || name == "kernel-core") {
+                return Some(KERNEL);
+            }
+            let protected: Vec<String> = host
+                .list("/etc/dnf/protected.d")
+                .into_iter()
+                .filter_map(|file| host.read(&format!("/etc/dnf/protected.d/{file}")))
+                .flat_map(|text| text.lines().map(|line| line.trim().to_string()).collect::<Vec<_>>())
+                .collect();
+            protected.iter().any(|kept| kept == name).then_some(NEEDED)
+        }
+        _ => None,
+    }
+}
+
 /// The removal of one package and nothing else. Each tool is asked in the way that
 /// refuses when something else needs the package (pacman, rpm), or is rehearsed
 /// first (apt), so that removing one app never quietly takes others with it.

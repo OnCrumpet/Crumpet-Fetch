@@ -859,6 +859,68 @@ mod planning_and_installing {
     /// Cancel stops a download or an installer; it does not stop a package manager
     /// half way through changing the system, which is let finish, and then what it
     /// did is what is said.
+    /// What the computer needs to start is never taken off: on Arch the running
+    /// kernel and the last one (removing the only `linux` left it unable to start),
+    /// what `base` needs; on Debian the running kernel's image and dpkg's essential
+    /// packages; on Fedora the running kernel and dnf's protected packages.
+    #[test]
+    fn what_the_computer_needs_to_start_is_never_removed() {
+        use crate::os::FakeHost;
+        let id = |text: &str| AppId::parse(text).unwrap();
+        let arch_box = || {
+            FakeHost::default()
+                .file("/proc/sys/kernel/osrelease", "6.18.2-arch1-1\n")
+                .file("/usr/lib/modules/6.18.2-arch1-1/pkgbase", "linux\n")
+                .command("pacman -Qi base", 0, "Name            : base\nDepends On      : filesystem  gcc-libs  glibc  bash  coreutils  file  systemd\n")
+        };
+        let arch = arch_box();
+        assert_eq!(
+            keeps_the_system_running(&arch, &id("pacman:linux")),
+            Some("This is the kernel your computer starts with.")
+        );
+        assert_eq!(
+            keeps_the_system_running(&arch, &id("pacman:gcc-libs")),
+            Some("Your computer needs this to start, so it stays.")
+        );
+        assert_eq!(
+            keeps_the_system_running(&arch, &id("pacman:grub")),
+            Some("Your computer needs this to start, so it stays.")
+        );
+        assert_eq!(keeps_the_system_running(&arch, &id("pacman:kmines")), None);
+        // A second kernel may go; the last one may not.
+        let two = arch_box().file("/usr/lib/modules/6.12.9-1-lts/pkgbase", "linux-lts\n");
+        assert_eq!(keeps_the_system_running(&two, &id("pacman:linux-lts")), None);
+        let only_lts = FakeHost::default()
+            .file("/proc/sys/kernel/osrelease", "6.18.2-arch1-1\n")
+            .file("/usr/lib/modules/6.12.9-1-lts/pkgbase", "linux-lts\n");
+        assert!(keeps_the_system_running(&only_lts, &id("pacman:linux-lts"))
+            .unwrap()
+            .starts_with("This is the only kernel"));
+        // Debian.
+        let status = "Package: bash\nEssential: yes\nStatus: install ok installed\n\nPackage: linux-image-6.12.9-amd64\nStatus: install ok installed\n\nPackage: vlc\nStatus: install ok installed\nPriority: optional\n";
+        let debian = FakeHost::default()
+            .file("/proc/sys/kernel/osrelease", "6.12.9-amd64\n")
+            .file("/var/lib/dpkg/status", status);
+        assert_eq!(
+            keeps_the_system_running(&debian, &id("apt:linux-image-6.12.9-amd64")),
+            Some("This is the kernel your computer starts with.")
+        );
+        assert!(keeps_the_system_running(&debian, &id("apt:bash")).is_some());
+        assert_eq!(keeps_the_system_running(&debian, &id("apt:vlc")), None);
+        // Fedora.
+        let fedora = FakeHost::default()
+            .file("/proc/sys/kernel/osrelease", "6.17.4-300.fc45.x86_64\n")
+            .command("rpm -qf --qf %{NAME} /lib/modules/6.17.4-300.fc45.x86_64", 0, "kernel-core")
+            .file("/etc/dnf/protected.d/sudo.conf", "sudo\n")
+            .file("/etc/dnf/protected.d/firefox.conf", "gnome-shell\n");
+        assert_eq!(
+            keeps_the_system_running(&fedora, &id("dnf:kernel-core")),
+            Some("This is the kernel your computer starts with.")
+        );
+        assert!(keeps_the_system_running(&fedora, &id("dnf:gnome-shell")).is_some());
+        assert_eq!(keeps_the_system_running(&fedora, &id("dnf:vlc")), None);
+    }
+
     /// winget saying the app is installed already is a success; Windows' permission
     /// refused is said as that, not as "it gave no reason".
     #[test]
