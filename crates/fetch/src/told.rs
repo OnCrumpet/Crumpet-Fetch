@@ -49,6 +49,24 @@ pub struct Told {
 /// What is said where this device could not reach the internet, whatever found it out.
 pub const NO_INTERNET: &str = "No internet connection.";
 
+/// Did something fail for want of the internet, by what the network library or a
+/// tool said of it (a name that could not be resolved, no route)?
+pub fn sounds_offline(said: &str) -> bool {
+    let said = said.to_lowercase();
+    [
+        "could not resolve",                    // (not shown)
+        "couldn't resolve",                     // (not shown)
+        "failed to lookup address",             // (not shown)
+        "dns error",                            // (not shown)
+        "name or service not known",            // (not shown)
+        "temporary failure in name resolution", // (not shown)
+        "network is unreachable",               // (not shown)
+        "no route to host",                     // (not shown)
+    ]
+    .iter()
+    .any(|words| said.contains(words))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Nothing the person can do from here.

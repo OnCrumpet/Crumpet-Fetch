@@ -188,6 +188,8 @@ pub fn run_program(
 const WINGET_ALREADY_INSTALLED: u32 = 0x8A15_002B;
 /// Windows' code for a question the person said no to (the permission prompt).
 const WINDOWS_CANCELLED: u32 = 0x8007_04C7;
+/// Windows' code for a server's name that could not be resolved: no internet.
+const WINDOWS_NO_NAME: u32 = 0x8007_2EE7;
 
 pub(super) fn run_watched(
     program: &Path,
@@ -341,7 +343,12 @@ pub(super) fn run_watched(
                 }
                 let why =
                     said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it gave no reason").trim().to_string();
-                if crate::said::sounds_offline(&said) || crumpet_fetch::source::winget::offline(&said) {
+                // (Not on the internet, by its exit code (0x80072EE7, the name could not
+                // be resolved) or by what it printed on either output: it said "it gave
+                // no reason" over 0x80072ee7 on Windows 10.)
+                let offline_code = code == Some(WINDOWS_NO_NAME);
+                if offline_code || crate::said::sounds_offline(&lower) || crumpet_fetch::source::winget::offline(&lower)
+                {
                     return Err(crate::said::offline(name, &why));
                 }
                 return Err(crate::said::not_installed(name, &why));
@@ -679,6 +686,20 @@ fn system_open(path: &Path) -> Result<()> {
                 return Err(Error::Unsupported(NOTHING_OPENS.to_string()));
             }
         }
+    }
+    // A link of its own kind on Windows (ms-windows-store://pdp/?productid=…): Explorer
+    // read it as a path and opened Documents. Windows' own handler for links takes it
+    // as one argument, as Explorer takes a file. [Read from Windows' documentation;
+    // not run on Windows here.]
+    if cfg!(target_os = "windows") && path.to_str().and_then(custom_scheme).is_some() {
+        let mut cmd = std::process::Command::new("rundll32");
+        carry_activation(&mut cmd);
+        return cmd
+            .arg("url.dll,FileProtocolHandler") // (not shown)
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| Error::Unsupported(format!("Could not open {}: {e}", path.display())));
     }
     let mut cmd = if cfg!(target_os = "windows") {
         // Not `cmd /C start`: file names come from release authors, and cmd.exe gives

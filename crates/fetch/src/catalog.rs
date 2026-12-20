@@ -153,6 +153,9 @@ fn as_listed(releases: &[Release], with_test_builds: bool) -> Vec<&Release> {
 fn describe_source_error(source: SourceKind, error: &Error) -> String {
     match error {
         Error::RateLimited { .. } => error.to_string(),
+        // Not on the internet: said as that, once for all the sources, not as
+        // "GitHub search failed" with what the network library said.
+        Error::Network(said) if crate::told::sounds_offline(said) => crate::told::NO_INTERNET.to_string(),
         other => format!("{} search failed: {other}", source.label()),
     }
 }
@@ -2170,6 +2173,14 @@ mod tests {
         // It is a recommendation, and goes when those are switched off.
         catalog.essentials = false;
         assert!(catalog.search("chrome").apps.iter().all(|app| app.name != "Chromium"));
+    }
+
+    #[test]
+    fn a_source_that_could_not_be_reached_offline_says_no_internet() {
+        let offline = Error::Network("error sending request: dns error: failed to lookup address information".into());
+        assert_eq!(describe_source_error(SourceKind::GitHub, &offline), crate::told::NO_INTERNET);
+        let down = Error::Network("HTTP 502 from api.github.com".into());
+        assert!(describe_source_error(SourceKind::GitHub, &down).starts_with("GitHub search failed"));
     }
 
     #[test]

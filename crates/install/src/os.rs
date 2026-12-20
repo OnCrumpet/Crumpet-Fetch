@@ -568,11 +568,21 @@ pub fn describe(host: &dyn Host, platform: &Platform) -> Report {
                 let text = out.stdout.trim().to_string();
                 text.split_once("[Version ").map(|(_, v)| v.trim_end_matches(']').to_string())
             });
-            fact("Operating system", Some(platform.os_name.clone()));
-            fact("Version", version);
+            let (name, release) = windows_name(host, version.as_deref());
+            fact("Operating system", Some(name.clone().unwrap_or_else(|| platform.os_name.clone())));
+            fact(
+                "Version",
+                match (release, &version) {
+                    (Some(release), Some(build)) => Some(format!("{release} ({build})")),
+                    (release, build) => release.or(build.clone()),
+                },
+            );
             fact("Processor type", Some(arch.clone()));
             fact("Processor", host.env("PROCESSOR_IDENTIFIER"));
             fact("Device name", host.env("COMPUTERNAME"));
+            if let Some(name) = name {
+                report.name = name;
+            }
         }
         Os::MacOs => {
             let ask = |program: &str, args: &[&str]| first_line(host.run(program, args).ok().map(|out| out.stdout));
@@ -659,7 +669,12 @@ pub fn describe(host: &dyn Host, platform: &Platform) -> Report {
         }
         Os::Windows => {
             report.handoff = Some(Handoff { label: "Open Windows Update", target: "ms-settings:windowsupdate" });
-            report.note = "Windows updates itself. Windows Update shows what is waiting.".to_string();
+            report.note = match report.name.starts_with("Windows 10") {
+                // (Its support ended on 14 October 2025.)
+                true => "Windows 10 no longer gets security updates from Microsoft. Windows Update shows what is still offered.",
+                false => "Windows updates itself. Windows Update shows what is waiting.",
+            }
+            .to_string();
         }
         Os::MacOs => {
             report.handoff = Some(Handoff {
@@ -930,6 +945,25 @@ fn pacnew_files(host: &dyn Host) -> Vec<String> {
         out.stdout.lines().map(str::trim).filter(|line| line.ends_with(".pacnew")).map(str::to_string).collect();
     files.sort();
     files
+}
+
+/// Which Windows this is, and its release ("24H2"): from the registry, where
+/// `ProductName` says "Windows 10" on Windows 11 too, so a computer's is told by its
+/// build (22000 and later are 11) and a server's (`InstallationType` "Server") by
+/// that name. `ver` is `cmd /C ver`'s "10.0.26100.2314". [The keys as Microsoft
+/// documents them; not read on a real Windows here.]
+fn windows_name(host: &dyn Host, ver: Option<&str>) -> (Option<String>, Option<String>) {
+    const KEY: &str = "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"; // (not shown)
+    let value = |name: &str| -> Option<String> {
+        let out = host.run_briefly("reg", &["query", KEY, "/v", name], 10).ok()?;
+        out.stdout.lines().find_map(|line| line.split_once("REG_SZ").map(|(_, value)| value.trim().to_string()))
+    };
+    let build = ver.and_then(|ver| ver.split('.').nth(2)).and_then(|build| build.parse::<u32>().ok());
+    let name = match value("InstallationType").as_deref() {
+        Some("Server") => value("ProductName").filter(|name| name.starts_with("Windows Server")), // (not shown)
+        _ => build.map(|build| if build >= 22000 { "Windows 11" } else { "Windows 10" }.to_string()), // (not shown)
+    };
+    (name, value("DisplayVersion"))
 }
 
 /// When this Arch system's last whole update began, by pacman's log ("[2026-12-08T15:42:33+0100]
@@ -1677,6 +1711,25 @@ fn previous_image(host: &dyn Host) -> Option<String> {
     let before = all.get(1)?;
     ["version", "checksum"].iter().find_map(|key| before[*key].as_str()).map(str::to_string)
     // (not shown)
+}
+
+/// On a whole-image system: the packages layered onto the image (`rpm-ostree
+/// install`), which are all that can be taken off it. Empty elsewhere, or where it
+/// cannot be told.
+pub fn layered_packages(host: &dyn Host) -> Vec<String> {
+    if !host.has("rpm-ostree") || !host.exists("/run/ostree-booted") {
+        return Vec::new();
+    }
+    let Ok(out) = host.run("rpm-ostree", &["status", "--json"]) else { return Vec::new() };
+    let Ok(status) = serde_json::from_str::<serde_json::Value>(&out.stdout) else { return Vec::new() };
+    let booted =
+        status["deployments"].as_array().and_then(|all| all.iter().find(|d| d["booted"].as_bool() == Some(true)));
+    let Some(booted) = booted else { return Vec::new() };
+    ["requested-packages", "requested-local-packages"] // (not shown)
+        .iter()
+        .flat_map(|key| booted[*key].as_array().cloned().unwrap_or_default())
+        .filter_map(|name| name.as_str().map(str::to_string))
+        .collect()
 }
 
 /// Go back to the image before this one, from the next start: `rpm-ostree rollback`,
@@ -3294,6 +3347,45 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         assert_eq!(found.lists_fetched, Some(0), "older than any: an asked check fetches them");
         let listed = empty.file("/var/lib/apt/lists/deb.debian.org_debian_dists_trixie_main_binary-amd64_Packages", "");
         assert!(check(&listed, &report).problems.is_empty());
+    }
+
+    #[test]
+    fn windows_is_named_by_its_build_and_a_server_by_its_own_name() {
+        let windows = platform("windows-x64");
+        let key = "reg query HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion /v";
+        let machine = |ver: &str, kind: &str, product: &str| {
+            demo_host(&windows)
+                .command("cmd /C ver", 0, &format!("\nMicrosoft Windows [Version {ver}]\n"))
+                .command(
+                    &format!("{key} InstallationType"),
+                    0,
+                    &format!("\n    InstallationType    REG_SZ    {kind}\n"),
+                )
+                .command(&format!("{key} ProductName"), 0, &format!("\n    ProductName    REG_SZ    {product}\n"))
+                .command(&format!("{key} DisplayVersion"), 0, "\n    DisplayVersion    REG_SZ    24H2\n")
+        };
+        // Windows 11 calls itself "Windows 10 Pro" there.
+        let eleven = describe(&machine("10.0.26100.2314", "Client", "Windows 10 Pro"), &windows);
+        assert_eq!(eleven.name, "Windows 11");
+        assert!(eleven.facts.iter().any(|f| f.name == "Version" && f.value == "24H2 (10.0.26100.2314)"));
+        assert!(eleven.note.starts_with("Windows updates itself"));
+        let ten = describe(&machine("10.0.19045.5131", "Client", "Windows 10 Pro"), &windows);
+        assert_eq!(ten.name, "Windows 10");
+        assert!(ten.note.starts_with("Windows 10 no longer gets security updates"));
+        let server = describe(&machine("10.0.26100.1742", "Server", "Windows Server 2025 Datacenter"), &windows);
+        assert_eq!(server.name, "Windows Server 2025 Datacenter");
+    }
+
+    #[test]
+    fn only_what_was_layered_onto_an_image_is_listed_as_removable() {
+        let status =
+            r#"{"deployments":[{"booted":true,"requested-packages":["htop"],"requested-local-packages":["lumen"]}]}"#;
+        let host = demo_host(&platform("linux-x64-fedora"))
+            .file("/run/ostree-booted", "")
+            .program("rpm-ostree")
+            .command("rpm-ostree status --json", 0, status);
+        assert_eq!(layered_packages(&host), ["htop", "lumen"]);
+        assert!(layered_packages(&demo_host(&platform("linux-x64-fedora"))).is_empty());
     }
 
     #[test]

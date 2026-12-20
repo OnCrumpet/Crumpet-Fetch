@@ -209,6 +209,8 @@ impl Platform {
         match (self.os, self.form_factor) {
             (_, FormFactor::Tv) => "This TV",
             (Os::Windows, _) => "This Windows PC",
+            // A Linux phone (postmarketOS, Mobian) is a phone to whoever holds it.
+            (Os::Linux, FormFactor::Mobile) => "This phone",
             (Os::Linux, _) => "This Linux computer",
             (Os::MacOs, _) => "This Mac",
             (Os::Android, _) => "This Android device",
@@ -705,7 +707,10 @@ fn detect_linux() -> LinuxInfo {
     let has_glibc_loader = ["/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1", "/lib/ld-linux-armhf.so.3"]
         .iter()
         .any(|p| Path::new(p).exists());
-    let libc = if has_musl_loader && !has_glibc_loader { Libc::Musl } else { Libc::Gnu };
+    // (Alpine and postmarketOS are musl even where gcompat has put a glibc loader's
+    // name beside musl's: that runs some glibc programs, not all.)
+    let alpine = family == LinuxFamily::Alpine;
+    let libc = if has_musl_loader && (alpine || !has_glibc_loader) { Libc::Musl } else { Libc::Gnu };
     let pacman = on_path("pacman");
     LinuxInfo {
         distro,
@@ -853,6 +858,14 @@ mod tests {
         );
         assert_eq!(couch_session(&with(&[("XDG_CURRENT_DESKTOP", "GNOME"), ("SteamTenfoot", "0")]), none), None);
         assert_eq!(couch_session(&with(&[]), none), None);
+    }
+
+    #[test]
+    fn a_linux_phone_is_called_a_phone() {
+        let mut phone = Platform::preset("linux-arm64-debian").unwrap();
+        assert_eq!(phone.friendly(), "This Linux computer");
+        phone.form_factor = FormFactor::Mobile;
+        assert_eq!(phone.friendly(), "This phone");
     }
 
     #[test]
