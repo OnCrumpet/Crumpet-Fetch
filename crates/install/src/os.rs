@@ -5299,6 +5299,8 @@ esac
             ("df", format!("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho \"/dev/r 1 1 {free_kb} 1% /\"\n")),
             ("bsdtar", "#!/bin/sh\nprintf '.PKGINFO\\n.MTREE\\nusr/\\nusr/bin/foo\\nusr/share/foo/a b.txt\\n'\n".to_string()),
             ("limine-mkinitcpio", format!("#!/bin/sh\necho limine-mkinitcpio >> '{}'\n", log.display())),
+            // (Its own, not the computer's: macOS has none, and the script asks for it.)
+            ("grub-mkconfig", format!("#!/bin/sh\necho grub-mkconfig >> '{}'\n", log.display())),
             ("pgrep", "#!/bin/sh\nexit 1\n".to_string()),
             // (An mtree here is plain text: "gzip -dc" reads it as it is.)
             ("gzip", "#!/bin/sh\nshift\ncat \"$1\"\n".to_string()),
@@ -5522,7 +5524,7 @@ esac
         assert_eq!(code, KERNEL_NOT_WHOLE, "{calls}");
         assert!(calls.contains("Taking away the empty") && calls.contains("linux.preset"), "{calls}");
         assert!(calls.contains("-S|--noconfirm|linux|\n"), "linux installed again: {calls}");
-        assert!(calls.contains("GRUB's menu is left as it was"), "{calls}");
+        assert!(calls.contains("GRUB's menu is left as it was") && !calls.contains("grub-mkconfig"), "{calls}");
         // A10/C11: a cut during linux's own step: its modules and pkgbase gone, its
         // record only an mtree. Still a kernel, and not whole; Repair moves the record
         // aside before installing it again (pacman refuses an unreadable one).
