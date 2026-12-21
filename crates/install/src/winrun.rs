@@ -508,6 +508,7 @@ pub fn open_tool(dirs: &Dirs, folder: &Path, tool: &str) -> Result<()> {
         .ok_or_else(|| Error::Unsupported("What runs Windows programs is not on this device.".to_string()))?;
     let prefix = folder.join("prefix");
     let mut command = std::process::Command::new(runner);
+    crate::install::cache_back(&mut command);
     command.arg(tool).envs(told(&prefix)).stdin(std::process::Stdio::null());
     command.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     if let Some(proton) = proton_for(folder) {
@@ -576,7 +577,7 @@ pub fn run_with(
     std::fs::create_dir_all(prefix)?;
     let log = prefix.with_extension("log");
     let said = std::fs::File::create(&log)?;
-    let mut child = std::process::Command::new(runner)
+    let mut child = crate::install::cache_back(&mut std::process::Command::new(runner))
         .arg(program)
         .args(args)
         .envs(told(prefix))

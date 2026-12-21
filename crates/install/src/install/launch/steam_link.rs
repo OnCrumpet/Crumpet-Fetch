@@ -160,7 +160,8 @@ fn start(program: &Path, args: &[String], watch: Duration) -> Result<()> {
         Some(file) => (out(&file), out(&file)),
         None => (std::process::Stdio::null(), std::process::Stdio::null()),
     };
-    let mut child = std::process::Command::new(program)
+    // (Steam starts the games: they get the graphics cache back too.)
+    let mut child = super::cache_back(&mut std::process::Command::new(program))
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(stdout)

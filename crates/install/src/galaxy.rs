@@ -447,6 +447,7 @@ pub fn start(program: &Path, account: &Account, data: &Path, private: &Path) -> 
     for name in crate::install::APPIMAGE_SAYS {
         command.env_remove(name);
     }
+    crate::install::cache_back(&mut command);
     command
         .args(["--from-heroic", "--username", &account.name, "--quit"]) // (not shown)
         // Comet looks for Heroic's file in this folder (the name is its own); and keeps

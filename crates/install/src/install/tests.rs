@@ -1174,6 +1174,28 @@ mod unpack_tests {
     }
 
     #[test]
+    fn what_is_started_gets_the_graphics_cache_back_only_where_the_store_turned_it_off() {
+        let removed = |command: &std::process::Command| {
+            let mut gone: Vec<String> = command
+                .get_envs()
+                .filter(|(_, value)| value.is_none())
+                .map(|(name, _)| name.to_string_lossy().into_owned())
+                .collect();
+            gone.sort();
+            gone
+        };
+        let mut command = std::process::Command::new("true");
+        cache_back_if(&mut command, true);
+        assert_eq!(removed(&command), ["CRUMPET_CACHE_OFF", "MESA_GLSL_CACHE_DISABLE", "MESA_SHADER_CACHE_DISABLE"]);
+        // The person's own setting is passed on as it is.
+        let mut command = std::process::Command::new("true");
+        command.env("MESA_SHADER_CACHE_DISABLE", "true");
+        cache_back_if(&mut command, false);
+        assert!(removed(&command).is_empty());
+        assert!(command.get_envs().any(|(name, value)| name == "MESA_SHADER_CACHE_DISABLE" && value.is_some()));
+    }
+
+    #[test]
     fn an_appimage_is_unpacked_into_a_folder_that_runs_without_fuse() {
         let _one_at_a_time = SCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("bilby-unpack-{}", std::process::id()));

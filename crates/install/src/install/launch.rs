@@ -16,7 +16,33 @@ pub(super) fn not_ours(command: &mut std::process::Command) {
     for name in APPIMAGE_SAYS {
         command.env_remove(name);
     }
+    cache_back(command);
     carry_activation(command);
+}
+
+/// The graphics driver's (Mesa's) settings that leave its shader cache on disk off. A
+/// store may turn it off for itself: a disk that filled while the cache was written
+/// ended it with no word. The store draws little and hardly misses it; a game without
+/// it stutters, and loads slowly at every start.
+pub const CACHE_OFF: [&str; 2] = ["MESA_SHADER_CACHE_DISABLE", "MESA_GLSL_CACHE_DISABLE"];
+
+/// Set beside [`CACHE_OFF`] by a store that turned the cache off itself, where the
+/// person had not set either.
+pub const CACHE_OFF_MARK: &str = "CRUMPET_CACHE_OFF"; // (not shown)
+
+/// Give a program the store starts the graphics cache back, where the store turned it
+/// off (and not the person: what they set is theirs, and passed on).
+pub fn cache_back(command: &mut std::process::Command) -> &mut std::process::Command {
+    cache_back_if(command, std::env::var_os(CACHE_OFF_MARK).is_some())
+}
+
+pub(crate) fn cache_back_if(command: &mut std::process::Command, the_stores: bool) -> &mut std::process::Command {
+    if the_stores {
+        for name in CACHE_OFF.into_iter().chain([CACHE_OFF_MARK]) {
+            command.env_remove(name);
+        }
+    }
+    command
 }
 
 /// Leave to come to the front, from the window system, for the next program started.
@@ -211,7 +237,7 @@ pub(super) fn run_watched(
     let tidy = |paths: [&std::path::PathBuf; 2]| paths.iter().for_each(|path| drop(std::fs::remove_file(path)));
     let delicate = changes_the_system(program, args);
     let mut command = Command::new(program);
-    command
+    cache_back(&mut command)
         .args(args)
         .stdin(Stdio::null())
         .stdout(std::fs::File::create(&out_path)?)
@@ -446,7 +472,7 @@ pub(super) fn run_program_said(
 ) -> Result<String> {
     use std::process::{Command, Stdio};
     let mut command = Command::new(program);
-    command.args(args).stdin(Stdio::null()).stdout(std::fs::File::create(log)?).stderr(Stdio::piped());
+    cache_back(&mut command).args(args).stdin(Stdio::null()).stdout(std::fs::File::create(log)?).stderr(Stdio::piped());
     journal::note(format!("Running {} {}", program.display(), args.join(" "))); // (not shown)
     let finish = |result: Result<()>| {
         let said = std::fs::read_to_string(log).unwrap_or_default();
@@ -711,6 +737,7 @@ fn system_open(path: &Path) -> Result<()> {
     } else {
         std::process::Command::new("xdg-open")
     };
+    cache_back(&mut cmd);
     carry_activation(&mut cmd);
     cmd.arg(path).spawn().map(|_| ()).map_err(|e| Error::Unsupported(format!("Could not open {}: {e}", path.display())))
 }
