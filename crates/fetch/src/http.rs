@@ -704,6 +704,7 @@ impl Http for NetHttp {
 
     fn get_range(&self, url: &str, from: u64, length: u64) -> Result<Vec<u8>> {
         let last = from + length.max(1) - 1;
+        let begins = format!("bytes {from}-"); // (not shown)
         let request = self
             .request(url)
             .header("Range", &format!("bytes={from}-{last}"))
@@ -711,10 +712,9 @@ impl Http for NetHttp {
             .header("Accept-Encoding", "identity");
         let mut answer = request.call().map_err(|e| Error::Network(describe_transport_error(url, &e)))?;
         match answer.status().as_u16() {
-            206 if header(&answer, "content-range").is_some_and(|said| said.starts_with(&format!("bytes {from}-"))) => {
-            }
+            206 if header(&answer, "content-range").is_some_and(|said| said.starts_with(&begins)) => {}
             code if code >= 400 => return Err(Error::Status { code, url: url.to_string() }),
-            _ => return Err(Error::Unsupported(format!("{url} is only given whole"))),
+            _ => return Err(Error::Unsupported(format!("{url} is only given whole"))), // (not shown)
         }
         answer.body_mut().with_config().limit(length + 1).read_to_vec().map_err(|e| Error::Network(e.to_string()))
     }

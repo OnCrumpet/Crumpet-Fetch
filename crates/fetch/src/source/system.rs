@@ -510,7 +510,7 @@ pub fn menu_form_factors(text: &str) -> crate::model::Controls {
     let mut in_entry = false;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
-            in_entry = line == "[Desktop Entry]";
+            in_entry = line == "[Desktop Entry]"; // (not shown)
             continue;
         }
         let Some((key, value)) = line.split_once('=').filter(|_| in_entry) else { continue };
