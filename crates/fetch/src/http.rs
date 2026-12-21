@@ -165,6 +165,12 @@ pub trait Http: Send + Sync {
         Err(Error::Unsupported(format!("cannot ask again for {url}")))
     }
 
+    /// Part of a file: `length` bytes from `from`. An error where the server gives no
+    /// parts (it would send the whole file). Never cached.
+    fn get_range(&self, url: &str, _from: u64, _length: u64) -> Result<Vec<u8>> {
+        Err(Error::Unsupported(format!("cannot ask for part of {url}")))
+    }
+
     /// Is a fresh answer for this address kept already, so that asking costs no
     /// request? (Only a cache knows.)
     fn fresh(&self, _url: &str) -> bool {
@@ -694,6 +700,23 @@ impl Http for NetHttp {
         let bytes =
             answer.body_mut().with_config().limit(max).read_to_vec().map_err(|e| Error::Network(e.to_string()))?;
         Ok(Some(Changed { bytes, etag, modified }))
+    }
+
+    fn get_range(&self, url: &str, from: u64, length: u64) -> Result<Vec<u8>> {
+        let last = from + length.max(1) - 1;
+        let request = self
+            .request(url)
+            .header("Range", &format!("bytes={from}-{last}"))
+            // As it is, not packed: the bytes asked for are counted as the file's own.
+            .header("Accept-Encoding", "identity");
+        let mut answer = request.call().map_err(|e| Error::Network(describe_transport_error(url, &e)))?;
+        match answer.status().as_u16() {
+            206 if header(&answer, "content-range").is_some_and(|said| said.starts_with(&format!("bytes {from}-"))) => {
+            }
+            code if code >= 400 => return Err(Error::Status { code, url: url.to_string() }),
+            _ => return Err(Error::Unsupported(format!("{url} is only given whole"))),
+        }
+        answer.body_mut().with_config().limit(length + 1).read_to_vec().map_err(|e| Error::Network(e.to_string()))
     }
 
     fn spent(&self) -> Vec<Spent> {
@@ -1238,6 +1261,10 @@ impl<H: Http> CachedHttp<H> {
 }
 
 impl<H: Http> Http for CachedHttp<H> {
+    fn get_range(&self, url: &str, from: u64, length: u64) -> Result<Vec<u8>> {
+        self.inner.get_range(url, from, length)
+    }
+
     fn get(&self, url: &str) -> Result<String> {
         self.cached(url, || self.inner.get(url))
     }
@@ -1339,6 +1366,10 @@ impl<H: Http> Http for CachedHttp<H> {
 }
 
 impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
+    fn get_range(&self, url: &str, from: u64, length: u64) -> Result<Vec<u8>> {
+        (**self).get_range(url, from, length)
+    }
+
     fn post_signed(&self, url: &str, authorization: &str, body: &str) -> Result<String> {
         (**self).post_signed(url, authorization, body)
     }

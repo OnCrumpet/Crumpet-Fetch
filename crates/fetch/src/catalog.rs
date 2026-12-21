@@ -1594,6 +1594,16 @@ impl Catalog {
                 summary.controls.remote = true;
             }
         }
+        // On an Android TV, the app's own manifest says whether it is for one (see
+        // `crate::apk`). Asked on its page alone, and for a few kilobytes of the file.
+        let on_android_tv = self.platform.os == crate::platform::Os::Android
+            && self.platform.form_factor == crate::platform::FormFactor::Tv;
+        if let Some(offered) = release.as_ref().and_then(|r| r.options.first()).filter(|_| on_android_tv) {
+            if offered.info.format == crate::asset::Format::Apk {
+                let said = crate::apk::manifest_at(self.http.as_ref(), &offered.asset.url, offered.asset.size);
+                summary.controls.join(said.map(|manifest| manifest.controls()).unwrap_or_default());
+            }
+        }
         // On the store's own list of what is made for a TV: the same as its tile says.
         if self.index.made_for_tv(&summary.id) {
             summary.controls.remote = true;

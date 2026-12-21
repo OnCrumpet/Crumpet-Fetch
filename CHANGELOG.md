@@ -40,6 +40,11 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   `isMobileFriendly`, and from Flatpak's own copy of the catalog where the device has one.
 - A phone running Phosh is known by the running shell too: postmarketOS starts it
   without telling apps which desktop it is, and Fetch took the phone for a desktop.
+- `apk::Manifest`: whether an Android app is for a TV, from its own manifest (its place on
+  a TV's home screen, and whether it needs a touch screen). On an Android TV, `details`
+  asks the server for only the parts of the APK the manifest is in (`Http::get_range`).
+- `handheld::Machine`: whether this computer is a gaming handheld (Steam Deck, ROG Ally,
+  Legion Go, and others), by its maker's name for it. Nothing goes by it yet.
 
 ## 0.10.2 (2026-12-21)
 
