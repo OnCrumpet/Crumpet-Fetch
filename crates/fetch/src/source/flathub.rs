@@ -421,6 +421,8 @@ impl Appstream {
             needs_big_screen: false,
             needs_touch: only(&["touch"]),
             phone_tested: false,
+            deck_playable: false,
+            deck_unsupported: false,
         }
     }
 

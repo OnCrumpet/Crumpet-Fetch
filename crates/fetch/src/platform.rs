@@ -134,6 +134,10 @@ pub struct Platform {
     pub also_runs: Vec<Arch>,
     pub linux: Option<LinuxInfo>,
     pub form_factor: FormFactor,
+    /// A gaming handheld (a Steam Deck, a ROG Ally: see `handheld`), whichever way it is
+    /// used just now: `form_factor` is `Tv` in Steam's big-screen session, driven with
+    /// its own controls, and `Desktop` on its desktop.
+    pub handheld: bool,
     /// Human readable OS name, e.g. "Ubuntu 24.04" or "Windows".
     pub os_name: String,
     /// On a Mac, which macOS (major, minor): what a Mac's apps may require, and which
@@ -212,6 +216,8 @@ pub const PRESETS: &[&str] = &[
     "android-arm32",
     "android-tv",
     "linux-tv",
+    "steam-deck",
+    "steam-deck-desktop",
     "ios",
 ];
 
@@ -220,6 +226,7 @@ impl Platform {
     /// The device in everyday words, for people who do not know what x86_64 is.
     pub fn friendly(&self) -> &'static str {
         match (self.os, self.form_factor) {
+            _ if self.handheld => "This handheld",
             (_, FormFactor::Tv) => "This TV",
             (Os::Windows, _) => "This Windows PC",
             // A Linux phone (postmarketOS, Mobian) is a phone to whoever holds it.
@@ -294,6 +301,7 @@ impl Platform {
         out.push((
             "Interface".to_string(),
             match self.form_factor {
+                _ if self.handheld => "Handheld",
                 FormFactor::Desktop => "Desktop",
                 FormFactor::Mobile => "Mobile",
                 FormFactor::Tv => "TV",
@@ -355,6 +363,7 @@ impl Platform {
             os_name: linux.as_ref().map(|l| l.distro.clone()).unwrap_or_else(|| os_name.to_string()),
             linux,
             form_factor: ff,
+            handheld: false,
             // A made-up Mac runs a current macOS.
             macos: (os == Os::MacOs).then_some((15, 0)),
             // A made-up Android device says nothing of its version or features,
@@ -392,6 +401,19 @@ impl Platform {
             // A small computer or set-top box running Linux, used from the sofa.
             "linux-tv" => {
                 p(Os::Linux, X86_64, &[], linux("Debian GNU/Linux 12", LinuxFamily::Debian, Libc::Gnu), Tv, "")
+            }
+            // A Steam Deck in its gaming mode, and on its desktop.
+            "steam-deck" | "steam-deck-desktop" => {
+                let mut deck = p(Os::Linux, X86_64, &[], linux("SteamOS", LinuxFamily::Arch, Libc::Gnu), Tv, "");
+                deck.handheld = true;
+                if name == "steam-deck-desktop" {
+                    deck.form_factor = Desktop;
+                }
+                if let Some(linux) = &mut deck.linux {
+                    linux.image = true;
+                    linux.aur_helper = None;
+                }
+                deck
             }
             "ios" => p(Os::Ios, Aarch64, &[], None, Mobile, "iOS"),
             _ => return None,
@@ -435,6 +457,7 @@ impl Platform {
             also_runs,
             linux,
             form_factor: detect_form_factor(os),
+            handheld: crate::handheld::Machine::here().is_handheld(),
             os_name,
             macos,
             android,

@@ -62,6 +62,8 @@ pub struct Steam {
     /// one that cannot be learnt is not shown. Shared with the catalog, which sets it.
     ages_matter: std::sync::Arc<std::sync::atomic::AtomicBool>,
     os: Os,
+    /// A gaming handheld: Valve's test on the Steam Deck is then always asked for.
+    handheld: bool,
     /// This machine's processor: Steam's games are built for x86 processors.
     arch: crate::platform::Arch,
     /// Steam's `steamapps` folders on this machine.
@@ -315,6 +317,7 @@ impl Steam {
             country: "US".to_string(),
             ages_matter: Default::default(),
             os: platform.os,
+            handheld: platform.handheld,
             arch: platform.arch,
             libraries,
             present: Some(present),
@@ -701,11 +704,14 @@ impl Steam {
         // Asked once, where it says something the page has not: how it runs through
         // Proton, or how it plays where its makers did not say.
         let through_proton = self.runs_here(&d.platforms) == Some(false);
-        let tested =
-            (through_proton || app.controls == Controls::default()).then(|| self.by_valve(d.steam_appid)).flatten();
+        let tested = (through_proton || self.handheld || app.controls == Controls::default())
+            .then(|| self.by_valve(d.steam_appid))
+            .flatten();
         if let Some(tested) = &tested {
             app.controls.gamepad |= tested.deck.gamepad;
             app.controls.partly |= tested.deck.partly && !app.controls.gamepad;
+            app.controls.deck_playable |= tested.deck.deck_playable;
+            app.controls.deck_unsupported |= tested.deck.deck_unsupported;
         }
         app.through_proton = through_proton;
         if through_proton {
@@ -1257,7 +1263,13 @@ struct Rated {
 /// Civilization VI carries none.]
 fn controls_from(controller_categories: &[u32], deck: u8) -> Controls {
     let full = controller_categories.contains(&28) || deck == 3;
-    Controls { gamepad: full, partly: !full && controller_categories.contains(&18), ..Default::default() }
+    Controls {
+        gamepad: full,
+        partly: !full && controller_categories.contains(&18),
+        deck_playable: matches!(deck, 2 | 3),
+        deck_unsupported: deck == 1,
+        ..Default::default()
+    }
 }
 
 /// Where Steam keeps a game's pictures, as `IStoreBrowseService/GetItems` says with
@@ -2464,6 +2476,12 @@ mod tests {
         assert_eq!(said(&[], 2), (false, false), "playable on the Deck: with its trackpads");
         assert_eq!(said(&[18], 3), (true, false), "the stronger word stands");
         assert_eq!(said(&[], 0), (false, false));
+        // Valve's test itself: 1 unsupported, 2 playable, 3 verified, 0 not tested.
+        let deck = |category| {
+            let c = controls_from(&[], category);
+            (c.deck_playable, c.deck_unsupported)
+        };
+        assert_eq!([0, 1, 2, 3].map(deck), [(false, false), (false, true), (true, false), (true, false)]);
     }
 
     use super::*;

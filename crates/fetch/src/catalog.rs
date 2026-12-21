@@ -1876,7 +1876,8 @@ impl Catalog {
                 // and a phone's app (made for a touch screen) stands back as a Windows
                 // build does on Linux; so does what its makers say needs a mouse.
                 // What nothing is known of keeps its place.
-                let on_tv = self.platform.form_factor == crate::platform::FormFactor::Tv;
+                let on_handheld = self.platform.handheld;
+                let on_tv = self.platform.form_factor == crate::platform::FormFactor::Tv && !on_handheld;
                 let on_phone = self.platform.form_factor == crate::platform::FormFactor::Mobile;
                 let fit = if on_tv { Some(app.fit_for_tv()) } else { None };
                 let made_for_tv = fit == Some(crate::model::Fit::TvReady);
@@ -1887,6 +1888,12 @@ impl Catalog {
                 let made_for_phone =
                     matches!(phone_fit, Some(crate::model::Fit::Phone) | Some(crate::model::Fit::WorksOnPhones));
                 let foreign = foreign || phone_fit == Some(crate::model::Fit::Desk);
+                // On a gaming handheld, what works with its controls; what needs a
+                // mouse, or Valve lists as unsupported there, stands back.
+                let handheld_fit = if on_handheld { app.fit_here(&self.platform) } else { None };
+                let made_for_phone = made_for_phone || handheld_fit == Some(crate::model::Fit::WorksOnHandhelds);
+                let foreign = foreign
+                    || matches!(handheld_fit, Some(crate::model::Fit::Desk) | Some(crate::model::Fit::DeckUnsupported));
                 let context = crate::rank::Context {
                     position,
                     of,

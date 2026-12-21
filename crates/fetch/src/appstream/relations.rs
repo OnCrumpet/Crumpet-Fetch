@@ -214,6 +214,8 @@ impl Relations {
             needs_big_screen,
             needs_touch: only(&["touch"]),
             phone_tested: false,
+            deck_playable: false,
+            deck_unsupported: false,
         }
     }
 }

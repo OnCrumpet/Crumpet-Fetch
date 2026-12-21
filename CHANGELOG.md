@@ -45,6 +45,15 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   asks the server for only the parts of the APK the manifest is in (`Http::get_range`).
 - `handheld::Machine`: whether this computer is a gaming handheld (Steam Deck, ROG Ally,
   Legion Go, and others), by its maker's name for it. Nothing goes by it yet.
+- A gaming handheld is a kind of device of its own: `Platform::handheld` is set from the
+  machine's own name (see `handheld`), beside `form_factor`, which still says how it is
+  used just now (`Tv` in Steam's big-screen session, `Desktop` on its desktop).
+  `AppSummary::fit_here` gives how an app fits the device in hand, a handheld included:
+  `Fit::WorksOnHandhelds` where a controller drives it or Valve found it playable on the
+  Steam Deck, `Fit::DeckUnsupported` where Valve lists it so, `Fit::Desk` where its
+  makers require a mouse or keyboard, and nothing where nothing says. The Deck's rating
+  is in `Controls::deck_playable` and `Controls::deck_unsupported`. The preset
+  `steam-deck` stands for one.
 
 ## 0.10.2 (2026-12-21)
 

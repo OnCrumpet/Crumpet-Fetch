@@ -361,6 +361,11 @@ pub enum Fit {
     /// Works well on a phone, by the word of somebody who tried it on one
     /// (LinuxPhoneApps.org), though nothing says its makers meant it for one.
     WorksOnPhones,
+    /// On a gaming handheld: a controller drives it, or Valve found it playable on the
+    /// Steam Deck.
+    WorksOnHandhelds,
+    /// On a gaming handheld: Valve lists it as unsupported on the Steam Deck.
+    DeckUnsupported,
     /// Nothing says how it fits a TV: said on a TV only ("Not checked on TVs"),
     /// never "made for a desk" (Andrew, 2026-12-21).
     NotChecked,
@@ -562,6 +567,30 @@ impl AppSummary {
         }
     }
 
+    /// The same for the device itself, a gaming handheld included, however it is used
+    /// just now. There, what works with its own controls says so (a controller drives
+    /// it, or Valve found it playable on the Steam Deck), and so does what its makers
+    /// say needs a mouse or keyboard and what Valve lists as unsupported on the Deck.
+    /// Where nothing says, nothing is said: it has a touch screen, and most have
+    /// something to move a pointer with, so an app is not beyond use there.
+    pub fn fit_here(&self, device: &crate::platform::Platform) -> Option<Fit> {
+        if !device.handheld {
+            return self.fit(device.form_factor);
+        }
+        let controls = crate::merge::driven(self);
+        // (Its own listing's word alone: Valve tests the copy Steam sells, and what
+        // stops that one, an anti-cheat say, need not be in another shop's.)
+        if self.controls.deck_unsupported {
+            Some(Fit::DeckUnsupported)
+        } else if controls.gamepad || controls.remote || controls.deck_playable {
+            Some(Fit::WorksOnHandhelds)
+        } else if controls.needs_mouse {
+            Some(Fit::Desk)
+        } else {
+            None
+        }
+    }
+
     /// An app known only by id and name; the source fills in what else it has.
     pub fn new(id: AppId, name: impl Into<String>) -> AppSummary {
         AppSummary {
@@ -626,6 +655,12 @@ pub struct Controls {
     /// Somebody else tried it on a phone and it works well there: LinuxPhoneApps.org
     /// rates it 4 or 5 of 5 (see `phoneapps`). Its makers may not have meant it for one.
     pub phone_tested: bool,
+    /// Valve tested it on the Steam Deck and found it plays there, as it comes
+    /// ("Verified") or with some help from the Deck's trackpads, touch screen or
+    /// settings ("Playable").
+    pub deck_playable: bool,
+    /// Valve tested it on the Steam Deck and lists it as unsupported there.
+    pub deck_unsupported: bool,
 }
 
 impl Controls {
@@ -639,6 +674,8 @@ impl Controls {
         self.needs_big_screen |= other.needs_big_screen;
         self.needs_touch |= other.needs_touch;
         self.phone_tested |= other.phone_tested;
+        self.deck_playable |= other.deck_playable;
+        self.deck_unsupported |= other.deck_unsupported;
     }
 
     /// Its makers say it is for a desk: it needs a mouse or keyboard, or a large
@@ -1252,5 +1289,34 @@ mod tests {
         let mut app = AppSummary::new(AppId::parse("flathub:org.example.TriedDesk").unwrap(), "Tried");
         app.controls = Controls { phone_tested: true, needs_big_screen: true, ..Default::default() };
         assert_eq!(app.fit(FormFactor::Mobile), Some(Fit::Desk), "so does their word that it needs a desk");
+    }
+
+    #[test]
+    fn on_a_handheld_an_app_says_whether_its_controls_are_enough() {
+        use crate::platform::Platform;
+        let deck = Platform::preset("steam-deck").unwrap();
+        assert_eq!(deck.friendly(), "This handheld");
+        let at = |source, key: &str, controls| {
+            let mut app = AppSummary::new(AppId::new(source, key), key);
+            app.controls = controls;
+            app
+        };
+        let none = Controls::default();
+        let said = |app: AppSummary| app.fit_here(&deck);
+        let steam = SourceKind::Steam;
+        assert_eq!(said(at(steam, "990001", Controls { gamepad: true, ..none })), Some(Fit::WorksOnHandhelds));
+        assert_eq!(said(at(steam, "990002", Controls { deck_playable: true, ..none })), Some(Fit::WorksOnHandhelds));
+        // Valve's own test comes before the makers' word that a controller works.
+        let refused = Controls { gamepad: true, deck_unsupported: true, ..none };
+        assert_eq!(said(at(steam, "990003", refused)), Some(Fit::DeckUnsupported));
+        assert_eq!(
+            said(at(SourceKind::Flathub, "hh.a.Mouse", Controls { needs_mouse: true, ..none })),
+            Some(Fit::Desk)
+        );
+        assert_eq!(said(at(SourceKind::Flathub, "hh.a.Unknown", none)), None, "nothing known, nothing said");
+        // "Playable" on the Deck's trackpads is no word for a TV or its remote.
+        let playable = at(steam, "990004", Controls { deck_playable: true, ..none });
+        assert_eq!(playable.fit_for_tv(), Fit::NotChecked);
+        assert_eq!(playable.fit_here(&Platform::preset("linux-x64-arch").unwrap()), None);
     }
 }
