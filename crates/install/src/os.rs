@@ -2626,6 +2626,21 @@ fn firmware_waits(text: &str) -> bool {
     })
 }
 
+/// A kernel's modules folder that holds only the indexes depmod writes beside the
+/// modules (modules.dep, modules.alias...), and nothing of the kernel itself: no
+/// `kernel` folder, no `modules.builtin` or `modules.order`, which come with the
+/// kernel. Once pacman has taken a kernel's files away, its folder can stay behind
+/// like this, its files no package's. [Seen on Arch, retest 4: the running
+/// 7.3.6-arch1-2's folder kept 11 such files after the update to 7.3.9, and Crumpet
+/// Market said "Up to date" where a restart was owed.]
+fn only_indexes_left(names: &[String]) -> bool {
+    !names.is_empty()
+        && names.iter().all(|name| {
+            name.starts_with("modules.")
+                && !matches!(name.as_str(), "modules.builtin" | "modules.builtin.modinfo" | "modules.order")
+        })
+}
+
 /// Is the running kernel one that has since been replaced or removed?
 fn restart_needed(host: &dyn Host) -> bool {
     // A whole-image system: a newer image is in place and waiting.
@@ -2660,8 +2675,11 @@ fn restart_needed(host: &dyn Host) -> bool {
         return false;
     }
     // Elsewhere: the running kernel's own files are gone once a newer one replaced it.
+    // (Its folder can stay behind holding only what depmod wrote there, none of it the
+    // kernel's own: gone all the same.)
     let Some(kernel) = first_line(host.read("/proc/sys/kernel/osrelease")) else { return false };
-    if host.exists("/usr/lib/modules") && !host.exists(&format!("/usr/lib/modules/{kernel}")) {
+    let folder = format!("/usr/lib/modules/{kernel}");
+    if host.exists("/usr/lib/modules") && (!host.exists(&folder) || only_indexes_left(&host.list(&folder))) {
         return true;
     }
     // Fedora keeps the old kernels beside the new one, and starts the newest: a newer
@@ -4451,6 +4469,20 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         let mut replaced = demo_host(&platform("linux-x64-arch"));
         replaced.files.remove("/usr/lib/modules/6.11.5-demo");
         assert!(check(&replaced, &report).restart_needed, "the running kernel's files are gone");
+        // Gone, with only depmod's indexes left in its folder (as on Arch, retest 4).
+        let left = |kept: &[&str]| {
+            let mut host = demo_host(&platform("linux-x64-arch"));
+            let indexes = ["modules.dep", "modules.dep.bin", "modules.alias", "modules.builtin.bin", "modules.devname"];
+            for name in indexes.iter().chain(kept) {
+                host = host.file(&format!("/usr/lib/modules/6.11.5-demo/{name}"), "x");
+            }
+            host
+        };
+        assert!(check(&left(&[]), &report).restart_needed, "only depmod's indexes are left");
+        // Still there: the kernel's own files beside the indexes.
+        for kept in ["kernel/fs/ext4.ko.zst", "modules.builtin", "modules.order"] {
+            assert!(!check(&left(&[kept]), &report).restart_needed, "{kept} is the kernel's own");
+        }
         let noted = demo_host(&platform("linux-x64-debian")).file("/var/run/reboot-required", "");
         assert!(check(&noted, &report).restart_needed);
     }
