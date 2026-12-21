@@ -997,8 +997,9 @@ pub fn arch_kernels_missing(host: &dyn Host) -> Vec<String> {
 }
 
 /// Kernel packages an update left half written, seen without reading `/boot`: modules
-/// unpacked but never indexed (a `kernel` folder and no `modules.dep`, as depmod
-/// writes at the end of every kernel's install), or pacman's record of the package
+/// unpacked but never indexed (a `kernel` folder and no `modules.dep`, or no
+/// `modules.dep.bin`, the one modprobe reads, which depmod writes after it, at the
+/// end of every kernel's install), or pacman's record of the package
 /// left empty. A disk that filled during the kernel's own step left both on CachyOS:
 /// the start-up files in `/boot` were the old kernel's, whose modules were gone, and
 /// the computer stopped in emergency mode, while the page said only that an update
@@ -1017,8 +1018,10 @@ fn unfinished_kernels(host: &dyn Host) -> Vec<String> {
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
             continue;
         }
-        let index = format!("{folder}/modules.dep");
-        let indexed = host.exists(&index) && host.size(&index) != Some(0);
+        let indexed = ["modules.dep", "modules.dep.bin"].iter().all(|name| {
+            let index = format!("{folder}/{name}");
+            host.exists(&index) && host.size(&index) != Some(0)
+        });
         if host.list(&folder).iter().any(|entry| entry == "kernel") && !indexed {
             out.push(name);
         }
@@ -2970,13 +2973,18 @@ const PACMAN_UPDATE: &str = concat!("umask 022; ", arch_root_sh!(), "upgrade \"$
 /// at all on a nearly full disk (it reinstalled a healthy kernel there and left 409
 /// broken modules, C23); package records a cut emptied mended from their own archives;
 /// the update finished the safe way; what lost its files installed again, the
-/// kernels among them one at a time and only where not whole; the start-up images
-/// built again by the layout's own tool; every kernel checked. Its code says how it
+/// kernels among them one at a time and only where not whole, or where their modules
+/// were never indexed (depmod's files are no package's: with `/boot` left whole,
+/// nothing else writes them again; installed again, its files are all written anew
+/// and pacman's own hook indexes them, where depmod alone would index modules a full
+/// disk cut short); the start-up images built again by the layout's own tool; every
+/// kernel checked. Its code says how it
 /// went: 75 no room, 77 a kernel not whole, 1 a step that failed, 0 all well. Fixed text.
 const PACMAN_REPAIR: &str = concat!(
     "umask 022; ",
     arch_root_sh!(),
-    "pgrep -x pacman >/dev/null || rm -f /var/lib/pacman/db.lck; fail=0; \
+    "unindexed() { m=$R/usr/lib/modules/$1; [ \"$1\" != - ] && [ -d \"$m/kernel\" ] && { [ ! -s \"$m/modules.dep\" ] || [ ! -s \"$m/modules.dep.bin\" ]; }; }; \
+    pgrep -x pacman >/dev/null || rm -f /var/lib/pacman/db.lck; fail=0; \
     roomy || exit 75; \
     for p in $R/etc/mkinitcpio.d/*.preset; do [ -e \"$p\" ] && [ ! -s \"$p\" ] || continue; \
         echo \"Taking away the empty $p, for the kernel's install to write it again\"; rm -f \"$p\"; done; \
@@ -2988,7 +2996,7 @@ const PACMAN_REPAIR: &str = concat!(
     group=; for a in \"$@\" --; do \
         if [ \"$a\" != -- ]; then group=\"$group $a\"; continue; fi; \
         [ -n \"$group\" ] || continue; pb=${group# }; pb=${pb%% *}; \
-        bad=$(kernels | while read -r k kv; do if [ \"$k\" = \"$pb\" ] && ! whole \"$k\" \"$kv\"; then echo y; fi; done); \
+        bad=$(kernels | while read -r k kv; do if [ \"$k\" = \"$pb\" ] && { ! whole \"$k\" \"$kv\" || unindexed \"$kv\"; }; then echo y; fi; done); \
         lost=$(pacman -Qkq $group 2>/dev/null); \
         if [ -n \"$bad$lost\" ]; then roomy || exit 75; pacman -S --noconfirm $group || fail=1; fi; group=; done; \
     regen || fail=1; all_whole || exit 77; exit $fail"
@@ -5376,14 +5384,21 @@ esac
                 .file("/usr/lib/modules/7.3.9-1-cachyos/kernel/fs/fat/vfat.ko.zst", "x")
                 .file("/usr/lib/modules/6.18.67-1-cachyos-lts/pkgbase", "linux-cachyos-lts\n")
                 .file("/usr/lib/modules/6.18.67-1-cachyos-lts/kernel/fs/fat/vfat.ko.zst", "x")
-                .file("/usr/lib/modules/6.18.67-1-cachyos-lts/modules.dep", "kernel/fs/fat/vfat.ko.zst:\n");
+                .file("/usr/lib/modules/6.18.67-1-cachyos-lts/modules.dep", "kernel/fs/fat/vfat.ko.zst:\n")
+                .file("/usr/lib/modules/6.18.67-1-cachyos-lts/modules.dep.bin", "x");
             extra.iter().fold(host, |h, (path, text)| h.file(path, text))
         };
         let index = "/usr/lib/modules/7.3.9-1-cachyos/modules.dep";
+        let bin = "/usr/lib/modules/7.3.9-1-cachyos/modules.dep.bin";
         assert_eq!(arch_kernels_missing(&cut(&[])), ["linux-cachyos"], "modules never indexed");
         assert!(
-            arch_kernels_missing(&cut(&[(index, "kernel/fs/fat/vfat.ko.zst:\n")])).is_empty(),
+            arch_kernels_missing(&cut(&[(index, "kernel/fs/fat/vfat.ko.zst:\n"), (bin, "x")])).is_empty(),
             "both whole as far as can be seen"
+        );
+        assert_eq!(
+            arch_kernels_missing(&cut(&[(index, "kernel/fs/fat/vfat.ko.zst:\n")])),
+            ["linux-cachyos"],
+            "the index modprobe reads never written"
         );
         assert_eq!(
             arch_kernels_missing(&cut(&[(index, "x"), ("/var/lib/pacman/local/linux-cachyos-7.3.9-1/desc", "")])),
@@ -5526,6 +5541,22 @@ esac
         assert!(calls.contains("Mending the empty record of linux-7.3.9.arch1-1"), "{calls}");
         assert!(calls.contains("-U|--noconfirm|--overwrite|"), "{calls}");
         assert!(!calls.contains("-S|--noconfirm|linux-lts|"), "the working kernel is left alone: {calls}");
+        // A full disk that stopped depmod with `/boot` left whole (a separate ESP with
+        // room): nothing is missing that pacman knows of. The kernel is installed
+        // again, by itself (all its files written anew, and indexed by pacman's hook).
+        let groups = ["linux", "--"];
+        let mut unindexed = healthy.clone();
+        unindexed.push("/usr/lib/modules/7.3.9-arch1-1/kernel/fs/vfat.ko.zst=x");
+        let (code, calls) = arch_root("unindexed", &unindexed, 9_000_000, "", PACMAN_REPAIR, &groups);
+        assert_eq!(code, 0, "{calls}");
+        assert!(calls.contains("-S|--noconfirm|linux|\n"), "{calls}");
+        // The same with the index modprobe reads (`.bin`, written last) missing.
+        unindexed.push("/usr/lib/modules/7.3.9-arch1-1/modules.dep=kernel/fs/vfat.ko.zst:\n");
+        let (_, calls) = arch_root("half-indexed", &unindexed, 9_000_000, "", PACMAN_REPAIR, &groups);
+        assert!(calls.contains("-S|--noconfirm|linux|\n"), "{calls}");
+        unindexed.push("/usr/lib/modules/7.3.9-arch1-1/modules.dep.bin=x");
+        let (_, calls) = arch_root("indexed", &unindexed, 9_000_000, "", PACMAN_REPAIR, &groups);
+        assert!(!calls.contains("-S|--noconfirm|linux|"), "an indexed kernel is left alone: {calls}");
     }
 
     #[test]
