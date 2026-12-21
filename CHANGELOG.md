@@ -19,6 +19,10 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   they require touch. `fit(Mobile)` gives `Desk` only on the makers' word, and
   nothing where nothing is known. `made_for_other_than_tv` says "For desktop" only
   on that word too. On a TV, a search puts what needs a mouse after the rest.
+- An installed package's own AppStream file (`/usr/share/metainfo`) says what its
+  app is for, before the distribution's catalog: postmarketOS has no catalog until
+  its software centre fetches one. Which package a file belongs to is read from the
+  package manager's records, as for menu entries.
 
 ## 0.10.2 (2026-12-21)
 

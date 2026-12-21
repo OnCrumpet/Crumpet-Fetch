@@ -64,6 +64,18 @@ impl Relations {
     }
 
     /// Read from one `<component>`'s XML.
+    /// What one installed app's own AppStream file (`/usr/share/metainfo/<id>.metainfo.xml`)
+    /// declares, where it is an app people open and declares anything.
+    pub fn of_metainfo(text: &str) -> Option<Relations> {
+        let component = text.split("<component").nth(1)?;
+        let kind = component.split('>').next().unwrap_or("");
+        if !(kind.contains("desktop") || kind.contains("console-application") || kind.contains("web-application")) {
+            return None;
+        }
+        let relations = Relations::from_xml(component.split("</component>").next().unwrap_or(component));
+        (!relations.is_empty()).then_some(relations)
+    }
+
     pub fn from_xml(component: &str) -> Relations {
         let block = |tag: &str| -> Block {
             let mut found = Block::default();

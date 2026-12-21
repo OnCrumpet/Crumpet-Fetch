@@ -223,22 +223,19 @@ impl Backend {
         Some((version, entry.and_then(|(_, _, entry)| entry)))
     }
 
-    /// The installed packages that are apps a person would open: the ones that put an
-    /// entry in the system's app menu. Each comes with the name its entry gives it.
-    /// `menu` is where those entries are (`/usr/share/applications`).
-    /// Each also comes with the menu entry it was read from, the file that says how the
-    /// app is started (`None` on a made-up machine, which has no such files).
-    fn installed_entries(&self, menu: &Path) -> Vec<(String, String, Option<PathBuf>)> {
-        // Which package each menu entry belongs to, by the entry's file name.
+    /// The files the installed packages put straight in `wanted_folder` (as the package
+    /// manager writes it: `usr/share/applications`) whose names end in `ending`, each by
+    /// its file name with the package it belongs to. `dir` is that folder on this
+    /// machine, where rpm is asked about the files it holds.
+    fn owners(&self, wanted_folder: &str, ending: &str, dir: &Path) -> Vec<(String, String)> {
         let mut owners: Vec<(String, String)> = Vec::new();
+        let prefix = format!("{wanted_folder}/");
         let entry_in = |line: &str| -> Option<String> {
-            let file = line.trim().trim_start_matches('/').strip_prefix("usr/share/applications/")?;
-            (file.ends_with(".desktop") && !file.contains('/')).then(|| file.to_string())
+            let file = line.trim().trim_start_matches('/').strip_prefix(prefix.as_str())?;
+            (file.ends_with(ending) && !file.contains('/')).then(|| file.to_string())
         };
         match self {
-            Backend::Fixed { installed, .. } => {
-                return installed.iter().map(|(name, _)| (name.clone(), name.clone(), None)).collect();
-            }
+            Backend::Fixed { .. } => {}
             // Each installed package has a folder with the list of its files.
             Backend::Pacman { local_dir, .. } => {
                 for entry in std::fs::read_dir(local_dir).into_iter().flatten().flatten() {
@@ -272,8 +269,8 @@ impl Backend {
                         match line.split_once(':') {
                             Some(("P", name)) => package = name,
                             Some(("F", path)) => folder = path,
-                            Some(("R", file)) if folder == "usr/share/applications" && !package.is_empty() => {
-                                if let Some(file) = entry_in(&format!("usr/share/applications/{file}")) {
+                            Some(("R", file)) if folder == wanted_folder && !package.is_empty() => {
+                                if let Some(file) = entry_in(&format!("{wanted_folder}/{file}")) {
                                     owners.push((file, package.to_string()));
                                 }
                             }
@@ -284,12 +281,12 @@ impl Backend {
             }
             // rpm is asked once, for all the entries together: a line for each.
             Backend::Dnf { rpm, .. } | Backend::Zypper { rpm, .. } => {
-                let entries: Vec<PathBuf> = std::fs::read_dir(menu)
+                let entries: Vec<PathBuf> = std::fs::read_dir(dir)
                     .into_iter()
                     .flatten()
                     .flatten()
                     .map(|entry| entry.path())
-                    .filter(|path| path.extension().is_some_and(|ext| ext == "desktop"))
+                    .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().ends_with(ending)))
                     .collect();
                 if !entries.is_empty() {
                     let output = std::process::Command::new(rpm)
@@ -307,6 +304,20 @@ impl Backend {
                 }
             }
         }
+        owners
+    }
+
+    /// The installed packages that are apps a person would open: the ones that put an
+    /// entry in the system's app menu. Each comes with the name its entry gives it.
+    /// `menu` is where those entries are (`/usr/share/applications`).
+    /// Each also comes with the menu entry it was read from, the file that says how the
+    /// app is started (`None` on a made-up machine, which has no such files).
+    fn installed_entries(&self, menu: &Path) -> Vec<(String, String, Option<PathBuf>)> {
+        if let Backend::Fixed { installed, .. } = self {
+            return installed.iter().map(|(name, _)| (name.clone(), name.clone(), None)).collect();
+        }
+        // Which package each menu entry belongs to, by the entry's file name.
+        let mut owners = self.owners("usr/share/applications", ".desktop", menu);
         // A package's own entry before its others: Octopi's `octopi.desktop` before
         // its `octopi-cachecleaner.desktop`, which Open started. By the file's name:
         // the package's name itself (or as the last part, `org.kde.kmines`), then
@@ -1078,6 +1089,11 @@ pub struct SystemRepos {
     /// what kind of app each package is, with no network request.
     appstream: Vec<std::path::PathBuf>,
     kinds: std::sync::OnceLock<crate::appstream::Components>,
+    /// Where installed apps keep their own AppStream files, as the package manager names
+    /// the folder and where it is here (`usr/share/metainfo`); and, once read, what each
+    /// installed package's file declares about the devices its app is for.
+    metainfo: Vec<(String, PathBuf)>,
+    declared: std::sync::OnceLock<HashMap<String, crate::appstream::relations::Relations>>,
 }
 
 impl SystemRepos {
@@ -1088,6 +1104,11 @@ impl SystemRepos {
             cache: Mutex::new(None),
             appstream: crate::appstream::system_dirs(),
             kinds: std::sync::OnceLock::new(),
+            metainfo: ["usr/share/metainfo", "usr/share/appdata"]
+                .into_iter()
+                .map(|folder| (folder.to_string(), PathBuf::from("/").join(folder)))
+                .collect(),
+            declared: std::sync::OnceLock::new(),
         }
     }
 
@@ -1095,6 +1116,31 @@ impl SystemRepos {
     pub fn with_appstream(mut self, dirs: Vec<std::path::PathBuf>) -> SystemRepos {
         self.appstream = dirs;
         self
+    }
+
+    /// Read installed apps' own AppStream files from this folder instead (a test's).
+    pub fn with_metainfo(mut self, dir: PathBuf) -> SystemRepos {
+        self.metainfo = vec![("usr/share/metainfo".to_string(), dir)];
+        self
+    }
+
+    /// What the installed packages' own AppStream files (`/usr/share/metainfo`) declare
+    /// about the devices their apps are for, by package, read the first time it is needed.
+    /// postmarketOS has no catalog of its own until its software centre fetches one; these
+    /// files are on every system, and they are the installed version's word.
+    fn declared(&self) -> &HashMap<String, crate::appstream::relations::Relations> {
+        self.declared.get_or_init(|| {
+            let mut declared = HashMap::new();
+            for (folder, dir) in self.metainfo.iter().filter(|(_, dir)| dir.is_dir()) {
+                for (file, package) in self.backend.owners(folder, ".xml", dir) {
+                    let Ok(text) = std::fs::read_to_string(dir.join(&file)) else { continue };
+                    if let Some(relations) = crate::appstream::relations::Relations::of_metainfo(&text) {
+                        declared.entry(package).or_insert(relations);
+                    }
+                }
+            }
+            declared
+        })
     }
 
     /// The distribution's AppStream catalog, read the first time it is needed.
@@ -1179,9 +1225,13 @@ impl SystemRepos {
             through_proton: false,
         };
         // What kind of app it is, as the distribution's catalog files it, and what its
-        // makers declare about the devices it is for.
+        // makers declare about the devices it is for: in the installed copy's own file
+        // where it is installed, else in the catalog.
         crate::categories::map::file_freedesktop(&mut app, self.kinds().categories_of_package(&package.name));
-        app.controls = self.kinds().controls_of_package(&package.name);
+        app.controls = match self.declared().get(&package.name) {
+            Some(relations) => relations.controls(),
+            None => self.kinds().controls_of_package(&package.name),
+        };
         app
     }
 }
@@ -1364,6 +1414,59 @@ impl Source for SystemRepos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_an_installed_app_declares_in_its_own_file_is_read() {
+        let dir = std::env::temp_dir().join(format!("bilby-metainfo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let metainfo = dir.join("metainfo");
+        std::fs::create_dir_all(&metainfo).unwrap();
+        // apk's record of what is installed: each package's folders (F:) and files (R:).
+        std::fs::write(
+            dir.join("installed"),
+            "P:gnome-calls\nV:48.1-r0\nF:usr/bin\nR:gnome-calls\nF:usr/share/metainfo\nR:org.gnome.Calls.metainfo.xml\n\n\
+             P:gimp\nV:3.0.4-r0\nF:usr/share/metainfo\nR:org.gimp.GIMP.appdata.xml\n\n\
+             P:gnome-software-plugin-flatpak\nV:48.1-r0\nF:usr/share/metainfo\nR:org.gnome.Software.Plugin.Flatpak.metainfo.xml\n\n\
+             P:gnome-weather\nV:48.0-r0\nF:usr/share/metainfo\nR:org.gnome.Weather.metainfo.xml\n\n",
+        )
+        .unwrap();
+        std::fs::write(
+            metainfo.join("org.gnome.Calls.metainfo.xml"),
+            "<?xml version=\"1.0\"?>\n<component type=\"desktop-application\"><id>org.gnome.Calls</id>\
+             <requires><display_length compare=\"ge\">360</display_length></requires>\
+             <recommends><control>touch</control></recommends></component>",
+        )
+        .unwrap();
+        std::fs::write(
+            metainfo.join("org.gimp.GIMP.appdata.xml"),
+            "<component type=\"desktop\"><id>org.gimp.GIMP</id>\
+             <requires><control>pointing</control><control>keyboard</control></requires></component>",
+        )
+        .unwrap();
+        // An add-on is no app; one that declares nothing is left out.
+        std::fs::write(
+            metainfo.join("org.gnome.Software.Plugin.Flatpak.metainfo.xml"),
+            "<component type=\"addon\"><id>x</id><requires><control>touch</control></requires></component>",
+        )
+        .unwrap();
+        std::fs::write(
+            metainfo.join("org.gnome.Weather.metainfo.xml"),
+            "<component type=\"desktop-application\"><id>org.gnome.Weather</id></component>",
+        )
+        .unwrap();
+
+        let repos = SystemRepos::new(
+            Backend::Apk { cache_dir: dir.join("cache"), installed: dir.join("installed") },
+            Platform::preset("linux-x64-arch").unwrap(),
+        )
+        .with_appstream(vec![dir.join("no-catalog")])
+        .with_metainfo(metainfo);
+        let declared = repos.declared();
+        assert!(declared["gnome-calls"].controls().touch, "a phone app, by its own word");
+        assert!(declared["gimp"].controls().needs_mouse, "needs a mouse and a keyboard");
+        assert!(!declared.contains_key("gnome-software-plugin-flatpak") && !declared.contains_key("gnome-weather"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// What rpm says is installed carries the epoch where a package has one, as the
     /// repositories' lists do: an up-to-date vlc is not "out of date".
