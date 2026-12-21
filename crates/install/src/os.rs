@@ -966,14 +966,17 @@ const DPKG_REPAIR: &str = "set -f; export DEBIAN_FRONTEND=noninteractive; \
 /// `/boot/vmlinuz-<name>` with `initramfs-<name>.img`; limine-mkinitcpio-hook's
 /// `/boot/<machine-id>/<name>/`; kernel-install's `<ESP>/<token>/<release>/`; a unified
 /// image in `EFI/Linux`. Where `/boot` cannot be read (CachyOS mounts its ESP there for
-/// root alone) nothing is said: that is "cannot check here", never "missing", and the
-/// update and Repair check it as root themselves.
+/// root alone) only what can be seen outside it is said (see `unfinished_kernels`):
+/// the rest is "cannot check here", never "missing", and the update and Repair check
+/// it as root themselves.
 pub fn arch_kernels_missing(host: &dyn Host) -> Vec<String> {
+    let mut missing = unfinished_kernels(host);
     // (Readable, a /boot has something in it: an ESP has its EFI folder.)
     if host.list("/boot").is_empty() {
-        return Vec::new();
+        missing.sort();
+        missing.dedup();
+        return missing;
     }
-    let mut missing = Vec::new();
     for release in host.list("/usr/lib/modules") {
         let Some(name) = host.read(&format!("/usr/lib/modules/{release}/pkgbase")).map(|n| n.trim().to_string()) else {
             continue;
@@ -991,6 +994,47 @@ pub fn arch_kernels_missing(host: &dyn Host) -> Vec<String> {
     missing.sort();
     missing.dedup();
     missing
+}
+
+/// Kernel packages an update left half written, seen without reading `/boot`: modules
+/// unpacked but never indexed (a `kernel` folder and no `modules.dep`, as depmod
+/// writes at the end of every kernel's install), or pacman's record of the package
+/// left empty. A disk that filled during the kernel's own step left both on CachyOS:
+/// the start-up files in `/boot` were the old kernel's, whose modules were gone, and
+/// the computer stopped in emergency mode, while the page said only that an update
+/// had not finished and, started from the long-term kernel, offered the broken one as
+/// the way back.
+fn unfinished_kernels(host: &dyn Host) -> Vec<String> {
+    let mut out = Vec::new();
+    for release in host.list("/usr/lib/modules") {
+        let folder = format!("/usr/lib/modules/{release}");
+        let Some(name) = host
+            .read(&format!("{folder}/pkgbase"))
+            .map(|n| n.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_string())
+        else {
+            continue;
+        };
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+            continue;
+        }
+        let index = format!("{folder}/modules.dep");
+        let indexed = host.exists(&index) && host.size(&index) != Some(0);
+        if host.list(&folder).iter().any(|entry| entry == "kernel") && !indexed {
+            out.push(name);
+        }
+    }
+    for record in host.list("/var/lib/pacman/local") {
+        let mut parts = record.rsplitn(3, '-');
+        let (Some(_), Some(_), Some(name)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let folder = format!("/var/lib/pacman/local/{record}");
+        if crate::install::is_kernel_package(name)
+            && host.list(&folder).iter().any(|f| f == "desc")
+            && host.size(&format!("{folder}/desc")) == Some(0)
+        {
+            out.push(name.to_string());
+        }
+    }
+    out
 }
 
 /// Kernel packages pacman still has a record of (by its folder's name, as only
@@ -5290,6 +5334,34 @@ esac
         let unreadable =
             demo_host(&platform("linux-x64-arch")).file("/usr/lib/modules/7.3.9-1-cachyos/pkgbase", "linux-cachyos\n");
         assert!(arch_kernels_missing(&unreadable).is_empty(), "cannot check here, so nothing is said");
+        // ...but what a full disk during the kernel's step leaves outside /boot is seen
+        // there too: modules unpacked and never indexed, or the package's record left
+        // empty (retest 4 on CachyOS: emergency mode at the next start). A kernel with
+        // its index, beside it, is not named, and is the way back.
+        let cut = |extra: &[(&str, &str)]| {
+            let host = demo_host(&platform("linux-x64-arch"))
+                .file("/usr/lib/modules/7.3.9-1-cachyos/pkgbase", "linux-cachyos\n")
+                .file("/usr/lib/modules/7.3.9-1-cachyos/kernel/fs/fat/vfat.ko.zst", "x")
+                .file("/usr/lib/modules/6.18.67-1-cachyos-lts/pkgbase", "linux-cachyos-lts\n")
+                .file("/usr/lib/modules/6.18.67-1-cachyos-lts/kernel/fs/fat/vfat.ko.zst", "x")
+                .file("/usr/lib/modules/6.18.67-1-cachyos-lts/modules.dep", "kernel/fs/fat/vfat.ko.zst:\n");
+            extra.iter().fold(host, |h, (path, text)| h.file(path, text))
+        };
+        let index = "/usr/lib/modules/7.3.9-1-cachyos/modules.dep";
+        assert_eq!(arch_kernels_missing(&cut(&[])), ["linux-cachyos"], "modules never indexed");
+        assert!(
+            arch_kernels_missing(&cut(&[(index, "kernel/fs/fat/vfat.ko.zst:\n")])).is_empty(),
+            "both whole as far as can be seen"
+        );
+        assert_eq!(
+            arch_kernels_missing(&cut(&[(index, "x"), ("/var/lib/pacman/local/linux-cachyos-7.3.9-1/desc", "")])),
+            ["linux-cachyos"],
+            "its record left empty"
+        );
+        assert_eq!(arch_kernels_missing(&cut(&[(index, "")])), ["linux-cachyos"], "an index cut to nothing");
+        // Started from the long-term kernel, the broken one is never the way back.
+        let running = [("/proc/sys/kernel/osrelease", "6.18.67-1-cachyos-lts\n")];
+        assert_eq!(way_back(&cut(&running)), None, "{:?}", way_back(&cut(&running)));
     }
 
     #[cfg(unix)]
