@@ -500,6 +500,38 @@ impl Backend {
     }
 }
 
+/// What a menu entry's form-factor keys say its app is for: Purism's
+/// `X-Purism-FormFactor` (`Mobile;` is what Phosh shows on a phone) and KDE's
+/// `X-KDE-FormFactor` or `X-KDE-FormFactors` (`handset;` for phones, `mediacenter;`
+/// for Plasma Bigscreen's apps, which are made for a remote). Only the entry's own
+/// group counts, not its actions'.
+pub fn menu_form_factors(text: &str) -> crate::model::Controls {
+    let mut controls = crate::model::Controls::default();
+    let mut in_entry = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=').filter(|_| in_entry) else { continue };
+        let values = || value.split(';').map(|v| v.trim().to_ascii_lowercase());
+        match key.trim() {
+            "X-Purism-FormFactor" => controls.touch |= values().any(|v| v == "mobile"),
+            "X-KDE-FormFactor" | "X-KDE-FormFactors" => {
+                for v in values() {
+                    match v.as_str() {
+                        "handset" => controls.touch = true,
+                        "mediacenter" => controls.remote = true,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    controls
+}
+
 /// The name an app-menu entry gives its app, when the entry is one a person sees in
 /// the menu: an application, not hidden, and not something that runs in a terminal.
 pub fn menu_entry_name(text: &str) -> Option<String> {
@@ -1093,7 +1125,19 @@ pub struct SystemRepos {
     /// the folder and where it is here (`usr/share/metainfo`); and, once read, what each
     /// installed package's file declares about the devices its app is for.
     metainfo: Vec<(String, PathBuf)>,
-    declared: std::sync::OnceLock<HashMap<String, crate::appstream::relations::Relations>>,
+    /// The system's app menu, where installed packages put their entries.
+    menu: PathBuf,
+    declared: std::sync::OnceLock<HashMap<String, Installed>>,
+}
+
+/// What an installed package's own files say about the devices its app is for.
+#[derive(Debug, Clone, Copy, Default)]
+struct Installed {
+    /// Its AppStream file's word, where it declares anything: it stands in for the
+    /// catalog's, being the installed version's.
+    own: Option<crate::model::Controls>,
+    /// What its menu entries' form-factor keys say, added to whatever else is known.
+    menu: crate::model::Controls,
 }
 
 impl SystemRepos {
@@ -1108,6 +1152,7 @@ impl SystemRepos {
                 .into_iter()
                 .map(|folder| (folder.to_string(), PathBuf::from("/").join(folder)))
                 .collect(),
+            menu: PathBuf::from("/usr/share/applications"),
             declared: std::sync::OnceLock::new(),
         }
     }
@@ -1124,18 +1169,35 @@ impl SystemRepos {
         self
     }
 
-    /// What the installed packages' own AppStream files (`/usr/share/metainfo`) declare
-    /// about the devices their apps are for, by package, read the first time it is needed.
+    /// Read installed apps' menu entries from this folder instead (a test's).
+    pub fn with_menu(mut self, dir: PathBuf) -> SystemRepos {
+        self.menu = dir;
+        self
+    }
+
+    /// What the installed packages' own files declare about the devices their apps are
+    /// for, by package, read the first time it is needed: their AppStream files
+    /// (`/usr/share/metainfo`) and the form-factor keys of their menu entries.
     /// postmarketOS has no catalog of its own until its software centre fetches one; these
     /// files are on every system, and they are the installed version's word.
-    fn declared(&self) -> &HashMap<String, crate::appstream::relations::Relations> {
+    fn declared(&self) -> &HashMap<String, Installed> {
         self.declared.get_or_init(|| {
-            let mut declared = HashMap::new();
+            let mut declared: HashMap<String, Installed> = HashMap::new();
             for (folder, dir) in self.metainfo.iter().filter(|(_, dir)| dir.is_dir()) {
                 for (file, package) in self.backend.owners(folder, ".xml", dir) {
                     let Ok(text) = std::fs::read_to_string(dir.join(&file)) else { continue };
                     if let Some(relations) = crate::appstream::relations::Relations::of_metainfo(&text) {
-                        declared.entry(package).or_insert(relations);
+                        let installed = declared.entry(package).or_default();
+                        installed.own = installed.own.or(Some(relations.controls()));
+                    }
+                }
+            }
+            if self.menu.is_dir() {
+                for (file, package) in self.backend.owners("usr/share/applications", ".desktop", &self.menu) {
+                    let Ok(text) = std::fs::read_to_string(self.menu.join(&file)) else { continue };
+                    let said = menu_form_factors(&text);
+                    if said != crate::model::Controls::default() {
+                        declared.entry(package).or_default().menu.join(said);
                     }
                 }
             }
@@ -1228,10 +1290,9 @@ impl SystemRepos {
         // makers declare about the devices it is for: in the installed copy's own file
         // where it is installed, else in the catalog.
         crate::categories::map::file_freedesktop(&mut app, self.kinds().categories_of_package(&package.name));
-        app.controls = match self.declared().get(&package.name) {
-            Some(relations) => relations.controls(),
-            None => self.kinds().controls_of_package(&package.name),
-        };
+        let installed = self.declared().get(&package.name).copied().unwrap_or_default();
+        app.controls = installed.own.unwrap_or_else(|| self.kinds().controls_of_package(&package.name));
+        app.controls.join(installed.menu);
         app
     }
 }
@@ -1416,6 +1477,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_menu_entry_says_which_devices_its_app_is_for() {
+        let phone = menu_form_factors("[Desktop Entry]\nName=Calls\nX-Purism-FormFactor=Workstation;Mobile;\n");
+        assert!(phone.touch && !phone.remote);
+        let kde = menu_form_factors("[Desktop Entry]\nName=KClock\nX-KDE-FormFactor=desktop;tablet;handset;\n");
+        assert!(kde.touch);
+        let tv = menu_form_factors("[Desktop Entry]\nName=Aura\nX-KDE-FormFactors=mediacenter\n");
+        assert!(tv.remote && !tv.touch);
+        assert_eq!(
+            menu_form_factors("[Desktop Entry]\nName=Gimp\nX-Purism-FormFactor=Workstation;\n"),
+            crate::model::Controls::default(),
+            "a desk app says nothing more than nothing"
+        );
+        assert_eq!(
+            menu_form_factors("[Desktop Entry]\nName=X\n\n[Desktop Action new]\nX-Purism-FormFactor=Mobile;\n"),
+            crate::model::Controls::default(),
+            "an action's keys are not the app's"
+        );
+    }
+
+    #[test]
     fn what_an_installed_app_declares_in_its_own_file_is_read() {
         let dir = std::env::temp_dir().join(format!("bilby-metainfo-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1427,7 +1508,8 @@ mod tests {
             "P:gnome-calls\nV:48.1-r0\nF:usr/bin\nR:gnome-calls\nF:usr/share/metainfo\nR:org.gnome.Calls.metainfo.xml\n\n\
              P:gimp\nV:3.0.4-r0\nF:usr/share/metainfo\nR:org.gimp.GIMP.appdata.xml\n\n\
              P:gnome-software-plugin-flatpak\nV:48.1-r0\nF:usr/share/metainfo\nR:org.gnome.Software.Plugin.Flatpak.metainfo.xml\n\n\
-             P:gnome-weather\nV:48.0-r0\nF:usr/share/metainfo\nR:org.gnome.Weather.metainfo.xml\n\n",
+             P:gnome-weather\nV:48.0-r0\nF:usr/share/metainfo\nR:org.gnome.Weather.metainfo.xml\n\
+             F:usr/share/applications\nR:org.gnome.Weather.desktop\n\n",
         )
         .unwrap();
         std::fs::write(
@@ -1455,16 +1537,27 @@ mod tests {
         )
         .unwrap();
 
+        let menu = dir.join("applications");
+        std::fs::create_dir_all(&menu).unwrap();
+        std::fs::write(
+            menu.join("org.gnome.Weather.desktop"),
+            "[Desktop Entry]\nName=Weather\nX-Purism-FormFactor=Workstation;Mobile;\n",
+        )
+        .unwrap();
         let repos = SystemRepos::new(
             Backend::Apk { cache_dir: dir.join("cache"), installed: dir.join("installed") },
             Platform::preset("linux-x64-arch").unwrap(),
         )
         .with_appstream(vec![dir.join("no-catalog")])
-        .with_metainfo(metainfo);
+        .with_metainfo(metainfo)
+        .with_menu(menu);
         let declared = repos.declared();
-        assert!(declared["gnome-calls"].controls().touch, "a phone app, by its own word");
-        assert!(declared["gimp"].controls().needs_mouse, "needs a mouse and a keyboard");
-        assert!(!declared.contains_key("gnome-software-plugin-flatpak") && !declared.contains_key("gnome-weather"));
+        assert!(declared["gnome-calls"].own.unwrap().touch, "a phone app, by its own word");
+        assert!(declared["gimp"].own.unwrap().needs_mouse, "needs a mouse and a keyboard");
+        assert!(!declared.contains_key("gnome-software-plugin-flatpak"));
+        let weather = declared["gnome-weather"];
+        assert!(weather.own.is_none(), "its AppStream file declares nothing");
+        assert!(weather.menu.touch, "its menu entry says it is for phones too");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

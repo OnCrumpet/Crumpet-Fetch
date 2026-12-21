@@ -23,6 +23,10 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   app is for, before the distribution's catalog: postmarketOS has no catalog until
   its software centre fetches one. Which package a file belongs to is read from the
   package manager's records, as for menu entries.
+- A menu entry's own form-factor keys count too: `X-Purism-FormFactor` with `Mobile`
+  (what Phosh shows on a phone) and KDE's `X-KDE-FormFactor(s)` with `handset` say an
+  app is made for touch, and `mediacenter` says it works with a remote. Only the
+  `[Desktop Entry]` group is read. `source::system::menu_form_factors` is new.
 
 ## 0.10.2 (2026-12-21)
 
