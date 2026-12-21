@@ -96,7 +96,7 @@ fn strings(chunk: &[u8]) -> Option<Vec<String>> {
         let length = if long { (first & 0x7fff) << 16 | u16_at(chunk, at + 2)? } else { first };
         at += if long { 4 } else { 2 };
         let text = chunk.get(at..at.checked_add(length.checked_mul(2)?)?)?;
-        let units: Vec<u16> = text.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+        let units: Vec<u16> = text.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
         Some(String::from_utf16_lossy(&units))
     };
     // A string that cannot be read is an empty one: the others keep their places.
