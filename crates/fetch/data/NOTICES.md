@@ -77,6 +77,14 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   [zakird/crux-top-lists](https://github.com/zakird/crux-top-lists). Changed: cut to
   the hosts among the 1,000 most visited, and tidied.
 
+- **Apps that work well on a phone** (`linuxphoneapps.json`): from
+  [LinuxPhoneApps.org](https://linuxphoneapps.org), by its contributors, under
+  Creative Commons Attribution-ShareAlike 4.0
+  (https://creativecommons.org/licenses/by-sa/4.0/). Changed: cut down to the apps it
+  rates 4 or 5 of 5, each with its AppStream id and the names of its packages. The
+  file made from it is under the same licence. Credited where Crumpet Market says an
+  app works on phones.
+
 - **How well a game runs on Linux**, where Crumpet Market says so, is asked of
   [ProtonDB](https://www.protondb.com) each time, and credited where it is shown.
 

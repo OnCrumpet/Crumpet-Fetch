@@ -1867,10 +1867,26 @@ impl Catalog {
                 // build does on Linux; so does what its makers say needs a mouse.
                 // What nothing is known of keeps its place.
                 let on_tv = self.platform.form_factor == crate::platform::FormFactor::Tv;
+                let on_phone = self.platform.form_factor == crate::platform::FormFactor::Mobile;
                 let fit = if on_tv { Some(app.fit_for_tv()) } else { None };
                 let made_for_tv = fit == Some(crate::model::Fit::TvReady);
                 let foreign = foreign || matches!(fit, Some(crate::model::Fit::Phone) | Some(crate::model::Fit::Desk));
-                let context = crate::rank::Context { position, of, featured, related, essential, foreign, made_for_tv };
+                // On a phone, likewise: what is made for one, or works well on one, a
+                // little ahead; what its makers say needs a desk stands back.
+                let phone_fit = if on_phone { app.fit(crate::platform::FormFactor::Mobile) } else { None };
+                let made_for_phone =
+                    matches!(phone_fit, Some(crate::model::Fit::Phone) | Some(crate::model::Fit::WorksOnPhones));
+                let foreign = foreign || phone_fit == Some(crate::model::Fit::Desk);
+                let context = crate::rank::Context {
+                    position,
+                    of,
+                    featured,
+                    related,
+                    essential,
+                    foreign,
+                    made_for_tv,
+                    made_for_phone,
+                };
                 hits.push((app, context));
             }
         }

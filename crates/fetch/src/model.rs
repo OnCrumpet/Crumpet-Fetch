@@ -358,6 +358,9 @@ pub enum Fit {
     Desk,
     /// Made for phones: it wants a touch screen.
     Phone,
+    /// Works well on a phone, by the word of somebody who tried it on one
+    /// (LinuxPhoneApps.org), though nothing says its makers meant it for one.
+    WorksOnPhones,
     /// Nothing says how it fits a TV: said on a TV only ("Not checked on TVs"),
     /// never "made for a desk" (Andrew, 2026-12-21).
     NotChecked,
@@ -544,10 +547,13 @@ impl AppSummary {
             FormFactor::Mobile => {
                 let controls = crate::merge::driven(self);
                 // What its makers made for a phone is a phone's app wherever it is from.
+                // Their word that it needs a desk comes before a tester's that it works.
                 if controls.touch || controls.needs_touch {
                     Some(Fit::Phone)
                 } else if controls.declared_desk() {
                     Some(Fit::Desk)
+                } else if controls.phone_tested {
+                    Some(Fit::WorksOnPhones)
                 } else {
                     None
                 }
@@ -617,6 +623,9 @@ pub struct Controls {
     /// Its makers say it needs a touch screen: touch is all its AppStream data
     /// requires.
     pub needs_touch: bool,
+    /// Somebody else tried it on a phone and it works well there: LinuxPhoneApps.org
+    /// rates it 4 or 5 of 5 (see `phoneapps`). Its makers may not have meant it for one.
+    pub phone_tested: bool,
 }
 
 impl Controls {
@@ -629,6 +638,7 @@ impl Controls {
         self.needs_mouse |= other.needs_mouse;
         self.needs_big_screen |= other.needs_big_screen;
         self.needs_touch |= other.needs_touch;
+        self.phone_tested |= other.phone_tested;
     }
 
     /// Its makers say it is for a desk: it needs a mouse or keyboard, or a large
@@ -1226,5 +1236,21 @@ mod tests {
         assert_eq!(page("steam:620", "").unwrap(), "https://store.steampowered.com/app/620");
         assert_eq!(page("winget:VideoLAN.VLC", "").unwrap(), "https://winget.run/pkg/VideoLAN/VLC");
         assert!(page("gog:1207658924", "").is_none(), "its page goes by a name, not this number");
+    }
+
+    #[test]
+    fn what_was_tried_on_a_phone_works_on_phones_but_is_not_made_for_them() {
+        use crate::platform::FormFactor;
+        let mut app = AppSummary::new(AppId::parse("flathub:org.example.Tried").unwrap(), "Tried");
+        app.controls.phone_tested = true;
+        assert_eq!(app.fit(FormFactor::Mobile), Some(Fit::WorksOnPhones));
+        assert_eq!(app.fit(FormFactor::Desktop), None);
+        assert_eq!(app.fit_for_tv(), Fit::NotChecked, "a phone says nothing of a TV");
+        app.controls.touch = true;
+        assert_eq!(app.fit(FormFactor::Mobile), Some(Fit::Phone), "its makers' word comes first");
+        // Another app: what was once said of an entry stands (see `merge::driven`).
+        let mut app = AppSummary::new(AppId::parse("flathub:org.example.TriedDesk").unwrap(), "Tried");
+        app.controls = Controls { phone_tested: true, needs_big_screen: true, ..Default::default() };
+        assert_eq!(app.fit(FormFactor::Mobile), Some(Fit::Desk), "so does their word that it needs a desk");
     }
 }

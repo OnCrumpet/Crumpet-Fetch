@@ -214,6 +214,21 @@ impl Components {
     }
 }
 
+/// How each app in an AppStream catalog's XML is used, by its id, where its makers
+/// declare anything of it.
+pub fn controls_by_id(text: &str) -> HashMap<String, crate::model::Controls> {
+    let mut found = HashMap::new();
+    for component in text.split("<component").skip(1) {
+        let Some(relations) = relations::Relations::of_component(component) else { continue };
+        let controls = relations.controls();
+        let id = component.split("<id>").nth(1).and_then(|rest| rest.split('<').next()).unwrap_or("").trim();
+        if !id.is_empty() && controls != crate::model::Controls::default() {
+            found.insert(id.strip_suffix(".desktop").unwrap_or(id).to_string(), controls);
+        }
+    }
+    found
+}
+
 /// An app as an AppStream catalog describes it: enough for a tile.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listed {

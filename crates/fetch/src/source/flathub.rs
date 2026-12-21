@@ -40,6 +40,8 @@ pub struct Flathub {
     /// This device's processor as Flathub names it ("x86_64", "aarch64"): a search
     /// leaves out apps not built for it. None keeps every one.
     arch: Option<&'static str>,
+    /// How each app is used, from Flatpak's copy of the catalog (see [`Flathub::declared`]).
+    declared: std::sync::OnceLock<std::collections::HashMap<String, crate::model::Controls>>,
 }
 
 /// The app a `.flatpakref` file is for, where it is one of Flathub's: its `Name=`,
@@ -88,6 +90,23 @@ impl Flathub {
             .collect()
     }
 
+    /// How this app is used, as its makers declare it in the catalog Flatpak keeps on
+    /// this device. A search's answer has only whether an app fits a phone; what needs
+    /// a mouse, or works with a remote, is otherwise known only once its page is read.
+    /// Read once a run. [54 MB on Fedora: Slack requires a keyboard and a mouse.]
+    fn declared(&self, id: &str) -> crate::model::Controls {
+        let all = self.declared.get_or_init(|| {
+            let mut all = std::collections::HashMap::new();
+            for file in self.catalog_files() {
+                let text = crate::appstream::read_maybe_gz(&file)
+                    .or_else(|| crate::appstream::read_maybe_gz(&file.with_extension("xml.gz")));
+                all.extend(text.map(|text| crate::appstream::controls_by_id(&text)).unwrap_or_default());
+            }
+            all
+        });
+        all.get(id).copied().unwrap_or_default()
+    }
+
     /// This kind of app, as the catalog on this computer has it, A to Z.
     /// [Read from Arch's /var/lib/flatpak: 4,874 apps.]
     fn on_disk(&self, key: &str, game: Option<&str>, limit: usize) -> Vec<AppSummary> {
@@ -105,6 +124,7 @@ impl Flathub {
                     continue;
                 }
                 let mut app = AppSummary::new(AppId::new(SourceKind::Flathub, listed.id.clone()), listed.name);
+                app.controls = self.declared(&listed.id);
                 app.summary = listed.summary;
                 app.author = listed.developer;
                 app.homepage = format!("https://flathub.org/apps/{}", listed.id);
@@ -201,7 +221,14 @@ impl Flathub {
     }
 
     pub fn with_api(http: Arc<dyn Http>, api: &str, roots: Vec<PathBuf>) -> Flathub {
-        Flathub { http, api: api.trim_end_matches('/').to_string(), roots, locale: "en".to_string(), arch: None }
+        Flathub {
+            http,
+            api: api.trim_end_matches('/').to_string(),
+            roots,
+            locale: "en".to_string(),
+            arch: None,
+            declared: Default::default(),
+        }
     }
 
     /// Search only for what is built for this processor.
@@ -308,6 +335,9 @@ struct Hit {
     /// The processors it is built for.
     #[serde(default)]
     arches: Vec<String>,
+    /// Flathub's own word that it fits a phone's screen.
+    #[serde(default, rename = "isMobileFriendly", deserialize_with = "super::or_nothing")]
+    mobile_friendly: bool,
 }
 
 #[derive(Deserialize)]
@@ -390,6 +420,7 @@ impl Appstream {
             needs_mouse: only(&["pointing", "keyboard"]),
             needs_big_screen: false,
             needs_touch: only(&["touch"]),
+            phone_tested: false,
         }
     }
 
@@ -569,7 +600,10 @@ impl Flathub {
             // Not built for this processor: Flatpak would not install it here.
             .filter(|h| h.arches.is_empty() || self.arch.is_none_or(|arch| h.arches.iter().any(|a| a == arch)))
             .map(|h| {
+                let mut controls = self.declared(&h.app_id);
+                controls.touch |= h.mobile_friendly;
                 let mut app = self.summary_from(h.app_id, h.name, h.summary, h.developer_name);
+                app.controls = controls;
                 app.popularity = h.installs_last_month;
                 app.license = h.project_license;
                 app.icon_url = own_media(h.icon);
@@ -1378,6 +1412,48 @@ mod tests {
             "not built for arm64: left out (and one that does not say, kept)"
         );
         assert_eq!(names(Arch::X86_64), ["Spotify", "ncspot", "Old"]);
+    }
+
+    #[test]
+    fn a_search_says_how_each_app_is_used_by_the_catalog_on_this_device() {
+        use crate::{model::Fit, platform::FormFactor::Mobile};
+        struct Nowhere;
+        impl Http for Nowhere {
+            fn get(&self, url: &str) -> crate::error::Result<String> {
+                Err(crate::error::Error::NotFound(url.to_string()))
+            }
+            fn download(
+                &self,
+                url: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> crate::error::Result<String> {
+                Err(crate::error::Error::NotFound(url.to_string()))
+            }
+        }
+        let root = std::env::temp_dir().join(format!("fetch-flathub-declared-{}", std::process::id()));
+        let folder = root.join("appstream/flathub/x86_64/active");
+        std::fs::create_dir_all(&folder).unwrap();
+        // As Flathub's catalog has them (2026-12-21), shortened.
+        std::fs::write(
+            folder.join("appstream.xml"),
+            r#"<components><component type="desktop-application"><id>com.slack.Slack</id><name>Slack</name>
+<requires><control>keyboard</control><control>pointing</control><display_length>768</display_length></requires></component>
+<component type="desktop-application"><id>io.sourceforge.pysolfc.PySolFC</id><name>PySolFC</name>
+<requires><control>pointing</control><control>tablet</control><control>touch</control></requires></component>
+<component type="runtime"><id>org.example.Runtime</id><requires><control>pointing</control></requires></component></components>"#,
+        )
+        .unwrap();
+        let answer = r#"{"hits": [
+            {"app_id": "com.slack.Slack", "name": "Slack", "isMobileFriendly": false},
+            {"app_id": "io.sourceforge.pysolfc.PySolFC", "name": "PySolFC"},
+            {"app_id": "org.example.Pocketable", "name": "Pocketable", "isMobileFriendly": true}]}"#;
+        let found: SearchResponse = serde_json::from_str(answer).unwrap();
+        let apps = Flathub::new(Arc::new(Nowhere), vec![root.clone()]).summaries_of(found.hits);
+        assert_eq!(apps[0].fit_for_tv(), Fit::Desk, "it requires a mouse and a keyboard");
+        assert_ne!(apps[1].fit_for_tv(), Fit::Desk, "touch does as well as a mouse");
+        assert_eq!(apps[2].fit(Mobile), Some(Fit::Phone));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

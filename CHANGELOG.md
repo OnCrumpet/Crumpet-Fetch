@@ -27,6 +27,17 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   (what Phosh shows on a phone) and KDE's `X-KDE-FormFactor(s)` with `handset` say an
   app is made for touch, and `mediacenter` says it works with a remote. Only the
   `[Desktop Entry]` group is read. `source::system::menu_form_factors` is new.
+- `Fit::WorksOnPhones`: LinuxPhoneApps.org's testers found the app works well on a
+  phone (their compatibility 4 or 5), though its makers may not have made it for one.
+  The list is bundled as `data/linuxphoneapps.json` (CC BY-SA 4.0, credited in
+  `data/NOTICES.md`) and refreshed with `scripts/linuxphoneapps.py`; `phoneapps::tested`
+  matches by Flathub id or package name, and `Controls::phone_tested` carries it.
+  On a phone, a search puts apps made for phones or tested on them a little ahead of
+  others of a like name (`rank::Context::made_for_phone`).
+- What one source says of touch, phones and desks holds for the same app's copies at
+  other sources, as it did for remotes and controllers.
+- A Flathub search says how each app is used before its page is read: from the answer's
+  `isMobileFriendly`, and from Flatpak's own copy of the catalog where the device has one.
 
 ## 0.10.2 (2026-12-21)
 

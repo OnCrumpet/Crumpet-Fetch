@@ -54,6 +54,7 @@ pub mod moved;
 pub mod news;
 pub mod official;
 pub mod parental;
+pub mod phoneapps;
 pub mod plan;
 pub mod platform;
 pub mod published;

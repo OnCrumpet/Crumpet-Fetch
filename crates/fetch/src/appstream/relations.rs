@@ -63,11 +63,14 @@ impl Relations {
         *self == Relations::default()
     }
 
-    /// Read from one `<component>`'s XML.
     /// What one installed app's own AppStream file (`/usr/share/metainfo/<id>.metainfo.xml`)
     /// declares, where it is an app people open and declares anything.
     pub fn of_metainfo(text: &str) -> Option<Relations> {
-        let component = text.split("<component").nth(1)?;
+        Relations::of_component(text.split("<component").nth(1)?)
+    }
+
+    /// The same of one component, from just after its `<component`.
+    pub fn of_component(component: &str) -> Option<Relations> {
         let kind = component.split('>').next().unwrap_or("");
         if !(kind.contains("desktop") || kind.contains("console-application") || kind.contains("web-application")) {
             return None;
@@ -76,6 +79,7 @@ impl Relations {
         (!relations.is_empty()).then_some(relations)
     }
 
+    /// Read from one `<component>`'s XML.
     pub fn from_xml(component: &str) -> Relations {
         let block = |tag: &str| -> Block {
             let mut found = Block::default();
@@ -209,6 +213,7 @@ impl Relations {
             needs_mouse: only(&["pointing", "keyboard"]),
             needs_big_screen,
             needs_touch: only(&["touch"]),
+            phone_tested: false,
         }
     }
 }

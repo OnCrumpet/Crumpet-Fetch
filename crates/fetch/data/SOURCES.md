@@ -16,6 +16,7 @@
 | `run-recipes.json` | A copy of what Windows programs need in order to run on Linux, likewise | [Crumpet-Fetch-Run-Recipes](https://github.com/OnCrumpet/Crumpet-Fetch-Run-Recipes) | CC0-1.0 |
 | `qbt/` | The runner for qBittorrent's search plugins and stand-ins for the two modules qBittorrent gives them | Written for Crumpet Market, to the plugins' interface; none of qBittorrent's code | MIT OR Apache-2.0, with Crumpet Fetch |
 | `anticheat.json` | Games whose anti-cheat keeps them from running through Proton, by players' reports: those marked "Denied" (turned away by their makers) or "Broken", without a version made for Linux. Name, status, anti-cheat, Steam number and a link only | [AreWeAntiCheatYet](https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet)'s `games.json`, fetched 2026-12-01 and cut down. Crumpet Market fetches the whole list again once a day (`anticheat::load`) | MIT |
+| `linuxphoneapps.json` | Apps that testers found to work well on a phone (rated 4 or 5 of 5): AppStream id and package names only | [LinuxPhoneApps.org](https://linuxphoneapps.org)'s `api/apps.json`, fetched 2026-12-21 and cut down by `scripts/linuxphoneapps.py`. Not fetched again: its maintainer said work on it stops in 2026 | CC BY-SA 4.0; the file made from it is under the same licence |
 
 All fetched 2026-11-21. `web-top.txt` and `adult-hosts.txt.gz` go stale and want
 refreshing now and then; nothing in Crumpet Market fetches them at run time.

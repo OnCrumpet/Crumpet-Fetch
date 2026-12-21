@@ -191,12 +191,11 @@ pub fn remember<'a>(members: impl IntoIterator<Item = &'a AppSummary>) {
     let index = index.get_or_insert_with(Default::default);
     for app in members {
         let id = app.id.to_string();
-        if app.controls != crate::model::Controls::default() {
+        let mut said = app.controls;
+        said.phone_tested |= crate::phoneapps::tested(app);
+        if said != crate::model::Controls::default() {
             let mut noted = DRIVEN.lock().unwrap();
-            let kept = noted.get_or_insert_with(Default::default).entry(id.to_lowercase()).or_default();
-            kept.remote |= app.controls.remote;
-            kept.gamepad |= app.controls.gamepad;
-            kept.partly |= app.controls.partly;
+            noted.get_or_insert_with(Default::default).entry(id.to_lowercase()).or_default().join(said);
         }
         add(Member { label: source_label(app), id: id.clone() });
         for known in index.get(&id.to_lowercase()).map(|known| known.to_vec()).unwrap_or_default() {
@@ -242,6 +241,8 @@ pub fn driven(app: &AppSummary) -> crate::model::Controls {
             all.join(*other);
         }
     }
+    // Somebody tried it on a phone (LinuxPhoneApps.org): known of every copy it lists.
+    all.phone_tested |= crate::phoneapps::tested(app);
     all
 }
 
@@ -1104,6 +1105,21 @@ mod tests {
         assert_eq!(copy.fit_for_tv(), Fit::NotChecked);
         remember([&copy, &made]);
         assert_eq!(copy.fit_for_tv(), Fit::TvReady);
+    }
+
+    #[test]
+    fn what_one_source_says_of_phones_holds_for_the_other_copies() {
+        use crate::{model::Fit, platform::FormFactor::Mobile};
+        let (mut made, copy) = (app("flathub:org.example.Pocket", "Pocket"), app("apt:pocket-notes", "Pocket"));
+        made.controls.touch = true;
+        assert_eq!(copy.fit(Mobile), None);
+        remember([&made, &copy]);
+        assert_eq!(copy.fit(Mobile), Some(Fit::Phone));
+        // Tested on a phone under its Flathub id: so was the copy no list names.
+        let (tried, copy) = (app("flathub:app.briar.gtk", "Briar"), app("apt:some-briar", "Briar"));
+        assert_eq!(copy.fit(Mobile), None);
+        remember([&tried, &copy]);
+        assert_eq!(copy.fit(Mobile), Some(Fit::WorksOnPhones));
     }
 
     #[test]

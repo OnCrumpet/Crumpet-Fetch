@@ -51,6 +51,12 @@ const FOREIGN: f32 = 0.15;
 /// app that merely mentions it does not jump ahead of the app named.
 const MADE_FOR_TV: f32 = 1.0;
 
+/// Added on a phone for an app made for one, or that works well on one, whose name
+/// matches what was typed: enough to lead the desk's app of a like name, not enough to
+/// pass one that is a better match. Far less than on a TV: a phone can still use many
+/// a desk's app, and most say nothing either way.
+const MADE_FOR_PHONE: f32 = 0.3;
+
 /// What a hit with no popularity figure is assumed to have: a little under the middle,
 /// so that an app known to be widely used is not outranked by one nothing is known of.
 const UNKNOWN_POPULARITY: f32 = 0.4;
@@ -74,6 +80,9 @@ pub struct Context {
     pub foreign: bool,
     /// The device is a TV, and this is made for one (see `AppSummary::fit_for_tv`).
     pub made_for_tv: bool,
+    /// The device is a phone, and this is made for one or works well on one (see
+    /// `AppSummary::fit`).
+    pub made_for_phone: bool,
 }
 
 /// 0.0 (unlikely) to 1.0 (certainly what was meant).
@@ -88,6 +97,7 @@ pub fn score(query: &str, app: &AppSummary, context: Context) -> f32 {
         + if context.essential { ESSENTIAL } else { 0.0 }
         - if context.foreign { FOREIGN } else { 0.0 }
         + if context.made_for_tv && close >= 0.6 { MADE_FOR_TV } else { 0.0 }
+        + if context.made_for_phone && close >= 0.6 { MADE_FOR_PHONE } else { 0.0 }
         + POPULARITY * popularity(app)
         + POSITION * position
         + NUDGES * nudges(app, context.featured)
@@ -473,6 +483,22 @@ mod tests {
         let got: Vec<String> = sort("jellyfin", hits.collect()).into_iter().map(|a| a.id.to_string()).collect();
         assert_eq!(got[0], "fdroid:org.jellyfin.androidtv", "{got:?}");
         assert_eq!(got[1], "play:org.jellyfin.mobile", "a TV app that only mentions it stays behind: {got:?}");
+    }
+
+    /// On a phone, of two maps apps that match as well, the one for phones leads; the
+    /// one whose makers say it needs a desk stands back.
+    #[test]
+    fn on_a_phone_its_own_apps_lead_those_of_a_like_name() {
+        let apps = vec![
+            app("flathub:org.example.DeskMaps", "Maps", "Find your way", Some(1_000)),
+            app("flathub:org.gnome.Maps", "Maps", "Find your way", Some(1_000)),
+        ];
+        let hits = apps.into_iter().enumerate().map(|(position, a)| {
+            let made_for_phone = a.id.key == "org.gnome.Maps";
+            (a, Context { position, of: 2, made_for_phone, foreign: !made_for_phone, ..Context::default() })
+        });
+        let got: Vec<String> = sort("maps", hits.collect()).into_iter().map(|a| a.id.to_string()).collect();
+        assert_eq!(got[0], "flathub:org.gnome.Maps", "{got:?}");
     }
 
     #[test]
