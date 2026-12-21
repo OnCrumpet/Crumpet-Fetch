@@ -611,7 +611,8 @@ impl Catalog {
             let rows = crate::essentials::rows_with(active, &self.platform, &has);
             let picked: Vec<Section> = rows.into_iter().map(|(title, apps)| Section { title, apps }).collect();
             // On a TV, what was made for TVs stays on top.
-            let at = usize::from(sections.first().is_some_and(|s| s.title == "Made for TV"));
+            let at =
+                usize::from(sections.first().is_some_and(|s| s.title == crate::index::own_row(self.platform.handheld)));
             sections.splice(at..at, picked);
         }
         // Whole systems to put on a computer, which their makers give away: a row
@@ -649,7 +650,7 @@ impl Catalog {
         }
         // What was made for TVs is in its own row and nowhere else: Kodi is not there
         // and again among the essentials under it.
-        if merged.first().is_some_and(|row| row.title == "Made for TV") {
+        if merged.first().is_some_and(|row| row.title == crate::index::own_row(self.platform.handheld)) {
             let (tv, rest) = merged.split_at_mut(1);
             for row in rest.iter_mut() {
                 row.apps
@@ -2545,6 +2546,7 @@ mod tests {
     fn featured_is_filtered_and_tv_gets_its_own_row() {
         let titles = |preset: &str| -> Vec<String> { demo(preset).featured().into_iter().map(|s| s.title).collect() };
         assert_eq!(titles("android-tv")[0], "Made for TV");
+        assert_eq!(titles("steam-deck")[0], "Works on handhelds");
         assert!(!titles("windows-x64").contains(&"Made for TV".to_string()));
         assert!(titles("linux-x64-arch").contains(&"Arch User Repository".to_string()));
         assert!(!titles("linux-x64-debian").contains(&"Arch User Repository".to_string()));

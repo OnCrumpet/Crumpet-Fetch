@@ -161,7 +161,7 @@ impl Index {
         if p.form_factor == FormFactor::Tv {
             for (e, app) in &visible {
                 if e.tv {
-                    push("Made for TV", app.clone());
+                    push(own_row(p.handheld), app.clone());
                 }
             }
         }
@@ -177,6 +177,15 @@ impl Index {
             push(&e.category, app);
         }
         sections
+    }
+}
+
+/// The title of the first row on a TV's front page, of what was made for one; a gaming
+/// handheld shows the same row under its own name (its controls drive these too).
+pub(crate) fn own_row(handheld: bool) -> &'static str {
+    match handheld {
+        true => "Works on handhelds",
+        false => "Made for TV",
     }
 }
 
