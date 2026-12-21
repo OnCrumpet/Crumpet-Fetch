@@ -38,6 +38,8 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   other sources, as it did for remotes and controllers.
 - A Flathub search says how each app is used before its page is read: from the answer's
   `isMobileFriendly`, and from Flatpak's own copy of the catalog where the device has one.
+- A phone running Phosh is known by the running shell too: postmarketOS starts it
+  without telling apps which desktop it is, and Fetch took the phone for a desktop.
 
 ## 0.10.2 (2026-12-21)
 

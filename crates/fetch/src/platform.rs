@@ -521,14 +521,19 @@ pub fn android_says_device(features: Vec<String>, play: bool) {
 }
 
 /// A Linux phone: its desktop is a phone's (Plasma Mobile says `PLASMA_PLATFORM=phone:…`,
-/// Phosh names itself in `XDG_CURRENT_DESKTOP`), or the machine says it is a handset
-/// (`CHASSIS=handset` in `/etc/machine-info`, as postmarketOS writes it on a phone).
-/// [Plasma Mobile's word read on postmarketOS v26.06; Phosh's and the handset's as
-/// they document them.]
-fn phone_session(env: &dyn Fn(&str) -> Option<String>, machine_info: &str) -> bool {
+/// Phosh names itself in `XDG_CURRENT_DESKTOP`, or is seen running), or the machine
+/// says it is a handset (`CHASSIS=handset` in `/etc/machine-info`, as postmarketOS
+/// writes it on a phone).
+/// [Plasma Mobile's word read on postmarketOS v26.06. There, with Phosh started by
+/// greetd, no app is told of a desktop at all: `/usr/libexec/phosh` runs, and that is
+/// the only sign. The handset's word as it is documented.]
+fn phone_session(env: &dyn Fn(&str) -> Option<String>, machine_info: &str, running: &[String]) -> bool {
     let plasma = env("PLASMA_PLATFORM").is_some_and(|platform| platform.starts_with("phone"));
-    let phosh =
-        env("XDG_CURRENT_DESKTOP").is_some_and(|desktop| desktop.split(':').any(|d| d.eq_ignore_ascii_case("phosh")));
+    let phosh = env("XDG_CURRENT_DESKTOP")
+        .is_some_and(|desktop| desktop.split(':').any(|d| d.eq_ignore_ascii_case("phosh")))
+        || running
+            .iter()
+            .any(|line| line.split_whitespace().next().and_then(|program| program.rsplit('/').next()) == Some("phosh"));
     let handset = machine_info.lines().any(|line| {
         line.strip_prefix("CHASSIS=").is_some_and(|chassis| chassis.trim_matches('"') == "handset")
         // (not shown)
@@ -557,9 +562,10 @@ fn detect_form_factor(os: Os) -> FormFactor {
         _ => {
             let env = |name: &str| std::env::var(name).ok();
             let machine = std::fs::read_to_string("/etc/machine-info").unwrap_or_default();
-            match couch_session(&env, &running_commands()) {
+            let running = running_commands();
+            match couch_session(&env, &running) {
                 Some(_) => FormFactor::Tv,
-                None if phone_session(&env, &machine) => FormFactor::Mobile,
+                None if phone_session(&env, &machine, &running) => FormFactor::Mobile,
                 None => FormFactor::Desktop,
             }
         }
@@ -838,11 +844,15 @@ mod tests {
         let with = |pairs: &'static [(&'static str, &'static str)]| {
             move |name: &str| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string())
         };
-        assert!(phone_session(&with(&[("PLASMA_PLATFORM", "phone:handset")]), ""));
-        assert!(phone_session(&with(&[("XDG_CURRENT_DESKTOP", "Phosh:GNOME")]), ""));
-        assert!(phone_session(&with(&[]), "PRETTY_HOSTNAME=\"Pixel 3a\"\nCHASSIS=\"handset\"\n"));
-        assert!(!phone_session(&with(&[("XDG_CURRENT_DESKTOP", "KDE")]), "CHASSIS=\"vm\"\n"));
-        assert!(!phone_session(&with(&[("PLASMA_PLATFORM", "desktop")]), ""));
+        assert!(phone_session(&with(&[("PLASMA_PLATFORM", "phone:handset")]), "", &[]));
+        assert!(phone_session(&with(&[("XDG_CURRENT_DESKTOP", "Phosh:GNOME")]), "", &[]));
+        assert!(phone_session(&with(&[]), "PRETTY_HOSTNAME=\"Pixel 3a\"\nCHASSIS=\"handset\"\n", &[]));
+        assert!(!phone_session(&with(&[("XDG_CURRENT_DESKTOP", "KDE")]), "CHASSIS=\"vm\"\n", &[]));
+        assert!(!phone_session(&with(&[("PLASMA_PLATFORM", "desktop")]), "", &[]));
+        let running = |line: &str| [line.to_string()];
+        assert!(phone_session(&with(&[]), "CHASSIS=\"vm\"\n", &running("/usr/libexec/phosh --unlocked")));
+        assert!(!phone_session(&with(&[]), "", &running("/usr/bin/phosh-osk-stevia --allow-replacement")));
+        assert!(!phone_session(&with(&[]), "", &running("vi /usr/libexec/phosh")));
     }
 
     use super::*;
