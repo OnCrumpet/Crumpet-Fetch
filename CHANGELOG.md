@@ -5,7 +5,22 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
-## Unreleased
+## 0.10.2 (2026-12-21)
+
+- Arch and CachyOS (fourth retest): a kernel an update left half written is seen
+  without reading `/boot` (root's alone on CachyOS): modules unpacked and never
+  indexed (no `modules.dep`), or pacman's record of the package left empty, are
+  named by `arch_kernels_missing`, and `way_back` never names such a kernel.
+  `Check::restart_needed` is true when the running kernel's modules folder holds
+  only the indexes depmod wrote there.
+  A kernel is also named when `modules.dep.bin`, the index modprobe reads, is
+  missing. Arch's Repair installs such a kernel again where `/boot` was left whole:
+  nothing else it did wrote its index again.
+
+- `install::cache_back`: programs the store starts (apps, installers, Wine, Steam,
+  Comet, the opener) get Mesa's shader cache on disk back where the store turned it
+  off for itself (`CACHE_OFF` with `CACHE_OFF_MARK`); a person's own setting is
+  passed on.
 
 - rpm-ostree: `os::layered_packages` reads the image the next start takes, so a
   package added with `--apply-live` can be taken off at once, and one taken off is
