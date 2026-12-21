@@ -5,6 +5,21 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
+## Unreleased
+
+- How an app fits a device is evidence, not a guess. `model::Controls` gains what
+  its makers declare in AppStream (`needs_mouse`, `needs_big_screen`,
+  `needs_touch`), and `touch` is also set by Flathub's `isMobileFriendly` rule
+  applied to a distribution's catalog. `appstream::relations` reads `<requires>`,
+  `<recommends>` and `<supports>` (and DEP-11's `Requires`, `Recommends`,
+  `Supports`), and `Components::controls_of_package` gives them to apt, pacman,
+  apk and dnf packages. `Controls::join` and `Controls::declared_desk` are new.
+- `Fit::NotChecked`: on a TV, what nothing says how it fits. `fit_for_tv` gives
+  `Desk` only where the makers require a mouse or keyboard, and `Phone` also where
+  they require touch. `fit(Mobile)` gives `Desk` only on the makers' word, and
+  nothing where nothing is known. `made_for_other_than_tv` says "For desktop" only
+  on that word too. On a TV, a search puts what needs a mouse after the rest.
+
 ## 0.10.2 (2026-12-21)
 
 - Arch and CachyOS (fourth retest): a kernel an update left half written is seen

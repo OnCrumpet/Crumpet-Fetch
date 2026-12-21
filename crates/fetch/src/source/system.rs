@@ -1178,8 +1178,10 @@ impl SystemRepos {
             cloud_saves: false,
             through_proton: false,
         };
-        // What kind of app it is, as the distribution's catalog files it.
+        // What kind of app it is, as the distribution's catalog files it, and what its
+        // makers declare about the devices it is for.
         crate::categories::map::file_freedesktop(&mut app, self.kinds().categories_of_package(&package.name));
+        app.controls = self.kinds().controls_of_package(&package.name);
         app
     }
 }

@@ -14,6 +14,8 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+pub mod relations;
+
 #[derive(Debug, Default)]
 pub struct Components {
     by_package: HashMap<String, String>,
@@ -21,6 +23,8 @@ pub struct Components {
     by_repo: HashMap<String, String>,
     /// What each package's app is filed under: freedesktop's categories.
     categories: HashMap<String, Vec<String>>,
+    /// What each package's app's makers declare about the devices it is for.
+    relations: HashMap<String, relations::Relations>,
 }
 
 /// Where distributions keep their catalogs, current locations first.
@@ -89,6 +93,12 @@ impl Components {
         found
     }
 
+    /// What the makers of the app a package installs declare about the devices it is
+    /// for (nothing, where they declare nothing).
+    pub fn controls_of_package(&self, package: &str) -> crate::model::Controls {
+        self.relations.get(package).map(relations::Relations::controls).unwrap_or_default()
+    }
+
     pub fn id_of_package(&self, package: &str) -> Option<&str> {
         self.by_package.get(package).map(String::as_str)
     }
@@ -98,10 +108,22 @@ impl Components {
         self.by_repo.get(&format!("github.com/{}", key.to_lowercase())).map(String::as_str)
     }
 
-    fn add(&mut self, id: &str, packages: &[String], urls: &[String], categories: &[String]) {
+    fn add(
+        &mut self,
+        id: &str,
+        packages: &[String],
+        urls: &[String],
+        categories: &[String],
+        relations: relations::Relations,
+    ) {
         let id = id.trim();
         if id.is_empty() {
             return;
+        }
+        if !relations.is_empty() {
+            for package in packages {
+                self.relations.entry(package.trim().to_string()).or_insert_with(|| relations.clone());
+            }
         }
         if !categories.is_empty() {
             for package in packages {
@@ -148,7 +170,7 @@ impl Components {
                 })
                 .collect();
             if let Some(id) = texts("id").first() {
-                self.add(id, &texts("pkgname"), &urls, &texts("category"));
+                self.add(id, &texts("pkgname"), &urls, &texts("category"), relations::Relations::from_xml(component));
             }
         }
     }
@@ -186,7 +208,7 @@ impl Components {
                 }
             }
             if kind.contains("application") {
-                self.add(&id, &packages, &urls, &categories);
+                self.add(&id, &packages, &urls, &categories, relations::Relations::from_yaml(document));
             }
         }
     }
@@ -324,6 +346,25 @@ mod tests {
         assert_eq!(app.developer, "Andrew Smith et al.");
         assert_eq!(app.icon_url.as_deref(), Some("https://dl.flathub.org/media/a/128/x.png"), "the largest remote one");
         assert_eq!(listed_in(xml, |_| true).len(), 2, "apps only, not runtimes");
+    }
+
+    #[test]
+    fn what_its_makers_declare_comes_with_each_package() {
+        let mut c = Components::default();
+        // postmarketOS's catalog is XML (Alpine), Debian's DEP-11 YAML.
+        c.add_xml(
+            r#"<components><component type="desktop-application"><id>org.gnome.Calls</id><pkgname>gnome-calls</pkgname>
+            <requires><display_length compare="ge">360</display_length></requires>
+            <recommends><control>touch</control></recommends></component>
+            <component type="desktop-application"><id>org.example.Cad</id><pkgname>cad</pkgname>
+            <requires><control>pointing</control><control>keyboard</control></requires></component></components>"#,
+        );
+        c.add_yaml("---\nType: desktop-application\nID: org.kde.kasts\nPackage: kasts\nRecommends:\n  - display_length: '>= 360'\nSupports:\n  - control: touch\n");
+        assert!(c.controls_of_package("gnome-calls").touch);
+        assert!(c.controls_of_package("kasts").touch);
+        assert!(c.controls_of_package("cad").needs_mouse);
+        // Nothing declared, or not in the catalog: nothing known.
+        assert_eq!(c.controls_of_package("firefox"), crate::model::Controls::default());
     }
 
     #[test]

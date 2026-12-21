@@ -358,6 +358,9 @@ pub enum Fit {
     Desk,
     /// Made for phones: it wants a touch screen.
     Phone,
+    /// Nothing says how it fits a TV: said on a TV only ("Not checked on TVs"),
+    /// never "made for a desk" (Andrew, 2026-12-21).
+    NotChecked,
 }
 
 /// Keys end up in URLs, so they are checked against what the source allows in names.
@@ -462,16 +465,24 @@ impl AppSummary {
     }
 
     /// The kind of device it was made for, where that is not a TV: "For phones" for
-    /// what Android's stores carry, "For desktop" for the rest. `None` where it
-    /// suits a TV, or is a website, which a TV's browser opens as well as any.
+    /// what Android's stores carry or its makers made for touch, "For desktop" where
+    /// its makers say it needs a mouse, a keyboard or a large screen. `None` where it
+    /// suits a TV, is a website (which a TV's browser opens as well as any), or
+    /// nothing says.
     pub fn made_for_other_than_tv(&self) -> Option<&'static str> {
         if self.suits_tv() || self.id.source == SourceKind::Web {
             return None;
         }
-        Some(match self.id.source {
-            SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo => "For phones",
-            _ => "For desktop",
-        })
+        let controls = crate::merge::driven(self);
+        if matches!(self.id.source, SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo)
+            || controls.needs_touch
+        {
+            Some("For phones")
+        } else if controls.declared_desk() {
+            Some("For desktop")
+        } else {
+            None
+        }
     }
 
     /// How well it suits a TV, from what is known of how it is driven (see [`Fit`]).
@@ -481,13 +492,16 @@ impl AppSummary {
     /// `TvWorkable` on somebody's word that a controller drives it: Steam's "full" or
     /// "partial" controller support, the gamepad flag a source or the store's lists
     /// set; and on its being a website, which a TV's browser drives with a pointer.
-    /// `Phone` on its coming from one of Android's stores. Everything else is `Desk`.
+    /// `Phone` on its coming from one of Android's stores, or its makers requiring
+    /// touch. `Desk` on its makers' word that it needs a mouse or keyboard (AppStream
+    /// `requires`). Everything else is `NotChecked`: nothing says.
     ///
     /// The kind of app it is counts for nothing here: being a game, a video player
     /// or a music app once made it "workable", and a wine-bottle manager, a crossword
     /// and a video downloader were all marked as fit for the sofa. (What a TV
     /// *recommends* still goes by kind: see [`AppSummary::suits_tv`].)
-    /// [`Desk` is an inference: no source says "needs a mouse".]
+    /// (Until 0.10.2 everything else was `Desk`, a guess: on postmarketOS every
+    /// package read "made for a desk".)
     ///
     /// How it is driven is taken from every source it is known at this run, not
     /// from this listing alone (see `merge::driven`): a controller that Steam says
@@ -506,32 +520,37 @@ impl AppSummary {
             Fit::TvReady
         } else if controls.gamepad || controls.partly || self.id.source == SourceKind::Web {
             Fit::TvWorkable
-        } else if matches!(self.id.source, SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo) {
+        } else if matches!(self.id.source, SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo)
+            || controls.needs_touch
+        {
             Fit::Phone
-        } else {
+        } else if controls.needs_mouse {
             Fit::Desk
+        } else {
+            Fit::NotChecked
         }
     }
 
     /// The same for whichever device is in hand, said only where the app was made
     /// for another kind: on a TV always (how well it suits one is what a person
-    /// there wants to know); on a phone, of what was made for a desk. A desk is
-    /// told nothing: what is made for a TV or a phone and runs on a desk at all is
-    /// used there with a mouse as well as anything. [A guess: nothing marks an app
-    /// as for TVs only.]
+    /// there wants to know, "Not checked on TVs" included); on a phone, what was made
+    /// for one, and what its makers say needs a desk. A desk is told nothing: what is
+    /// made for a TV or a phone and runs on a desk at all is used there with a mouse
+    /// as well as anything. Where nothing says, a phone is told nothing either.
     pub fn fit(&self, device: crate::platform::FormFactor) -> Option<Fit> {
         use crate::platform::FormFactor;
         match device {
             FormFactor::Tv => Some(self.fit_for_tv()),
-            // What its makers made for a phone is a phone's app wherever it is from.
-            FormFactor::Mobile if crate::merge::driven(self).touch => Some(Fit::Phone),
-            FormFactor::Mobile
-                if !matches!(
-                    self.id.source,
-                    SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo | SourceKind::Web
-                ) =>
-            {
-                Some(Fit::Desk)
+            FormFactor::Mobile => {
+                let controls = crate::merge::driven(self);
+                // What its makers made for a phone is a phone's app wherever it is from.
+                if controls.touch || controls.needs_touch {
+                    Some(Fit::Phone)
+                } else if controls.declared_desk() {
+                    Some(Fit::Desk)
+                } else {
+                    None
+                }
             }
             _ => None,
         }
@@ -585,8 +604,38 @@ pub struct Controls {
     /// A controller does some of it (Steam's "partial" support): enough to say it
     /// can be used from a sofa, not enough to say it "works with a gamepad".
     pub partly: bool,
-    /// Made to be used on a phone's screen (Flathub's `isMobileFriendly`).
+    /// Made to be used on a phone's screen: Flathub's `isMobileFriendly`, or the
+    /// same rule applied to its makers' AppStream data in a distribution's catalog
+    /// (see `appstream::relations`).
     pub touch: bool,
+    /// Its makers say it needs a mouse or a keyboard: every input its AppStream data
+    /// requires is one of those two.
+    pub needs_mouse: bool,
+    /// Its makers say it needs a screen larger than a phone's: its AppStream data
+    /// requires 768 logical pixels or more on the shortest side.
+    pub needs_big_screen: bool,
+    /// Its makers say it needs a touch screen: touch is all its AppStream data
+    /// requires.
+    pub needs_touch: bool,
+}
+
+impl Controls {
+    /// Everything either says (what one source says of an app holds for the others).
+    pub fn join(&mut self, other: Controls) {
+        self.remote |= other.remote;
+        self.gamepad |= other.gamepad;
+        self.partly |= other.partly;
+        self.touch |= other.touch;
+        self.needs_mouse |= other.needs_mouse;
+        self.needs_big_screen |= other.needs_big_screen;
+        self.needs_touch |= other.needs_touch;
+    }
+
+    /// Its makers say it is for a desk: it needs a mouse or keyboard, or a large
+    /// screen. Only then does Crumpet say "made for a desk".
+    pub fn declared_desk(&self) -> bool {
+        self.needs_mouse || self.needs_big_screen
+    }
 }
 
 /// A video a store publishes for an app: a trailer.
@@ -1003,20 +1052,39 @@ mod tests {
         partly.controls.partly = true;
         assert_eq!(partly.fit_for_tv(), Fit::TvWorkable);
         // Being a game, or something to watch or listen to, says nothing of how it is
-        // driven: a game no store calls controller-ready is a desktop program.
-        assert_eq!(at(SourceKind::Steam).fit_for_tv(), Fit::Desk);
+        // driven: a game no store calls controller-ready is not checked on a TV.
+        assert_eq!(at(SourceKind::Steam).fit_for_tv(), Fit::NotChecked);
         let mut player = at(SourceKind::Flathub);
         player.categories = vec!["video", "games"];
-        assert_eq!(player.fit_for_tv(), Fit::Desk);
+        assert_eq!(player.fit_for_tv(), Fit::NotChecked);
         assert_eq!(at(SourceKind::Web).fit_for_tv(), Fit::TvWorkable, "the TV's browser drives any site");
-        // Nothing says so: a desktop program; from Android's stores, a phone app.
-        assert_eq!(at(SourceKind::Flathub).fit_for_tv(), Fit::Desk);
+        // Nothing says so: not checked, never "made for a desk" (on postmarketOS every
+        // package once read so); from Android's stores, a phone app.
+        assert_eq!(at(SourceKind::Flathub).fit_for_tv(), Fit::NotChecked);
         assert_eq!(at(SourceKind::FDroid).fit_for_tv(), Fit::Phone);
-        // On other devices it is said only of what was made for another kind.
-        assert_eq!(at(SourceKind::Flathub).fit(FormFactor::Tv), Some(Fit::Desk));
+        // Its makers say it needs a mouse: made for a desk. Touch alone: a phone's.
+        let mut desk = at(SourceKind::Apk);
+        desk.controls.needs_mouse = true;
+        assert_eq!(desk.fit_for_tv(), Fit::Desk);
+        assert_eq!(desk.fit(FormFactor::Mobile), Some(Fit::Desk));
+        let mut big = at(SourceKind::Apt);
+        big.controls.needs_big_screen = true;
+        assert_eq!(big.fit_for_tv(), Fit::NotChecked, "a TV's screen is big");
+        assert_eq!(big.fit(FormFactor::Mobile), Some(Fit::Desk));
+        let mut touch = at(SourceKind::Apk);
+        touch.controls.needs_touch = true;
+        assert_eq!(touch.fit_for_tv(), Fit::Phone);
+        // On other devices it is said only of what was made for another kind, and
+        // where nothing says, nothing is said.
+        assert_eq!(at(SourceKind::Flathub).fit(FormFactor::Tv), Some(Fit::NotChecked));
         assert_eq!(at(SourceKind::Flathub).fit(FormFactor::Desktop), None);
+        assert_eq!(desk.fit(FormFactor::Desktop), None);
         assert_eq!(at(SourceKind::FDroid).fit(FormFactor::Mobile), None);
-        assert_eq!(at(SourceKind::GitHub).fit(FormFactor::Mobile), Some(Fit::Desk));
+        assert_eq!(at(SourceKind::GitHub).fit(FormFactor::Mobile), None);
+        assert_eq!(at(SourceKind::Apk).fit(FormFactor::Mobile), None);
+        let mut phone = at(SourceKind::Apk);
+        phone.controls.touch = true;
+        assert_eq!(phone.fit(FormFactor::Mobile), Some(Fit::Phone));
     }
 
     #[test]
@@ -1024,7 +1092,11 @@ mod tests {
         let app = |id: &str| AppSummary::new(AppId::parse(id).unwrap(), "App");
         let mut tool = app("flathub:org.example.Tool");
         assert!(!tool.suits_tv());
-        assert_eq!(tool.made_for_other_than_tv(), Some("For desktop"));
+        // Nothing says what it is for: nothing is said.
+        assert_eq!(tool.made_for_other_than_tv(), None);
+        let mut desk = app("flathub:org.example.Desk");
+        desk.controls.needs_mouse = true;
+        assert_eq!(desk.made_for_other_than_tv(), Some("For desktop"));
         tool.controls.remote = true;
         assert!(tool.suits_tv());
         let mut player = app("flathub:org.example.Player");

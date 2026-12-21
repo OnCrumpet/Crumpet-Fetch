@@ -1864,11 +1864,12 @@ impl Catalog {
                 let featured = featured.contains(&app.id);
                 // On a TV, what is made for one comes before the phone's of that name,
                 // and a phone's app (made for a touch screen) stands back as a Windows
-                // build does on Linux.
+                // build does on Linux; so does what its makers say needs a mouse.
+                // What nothing is known of keeps its place.
                 let on_tv = self.platform.form_factor == crate::platform::FormFactor::Tv;
                 let fit = if on_tv { Some(app.fit_for_tv()) } else { None };
                 let made_for_tv = fit == Some(crate::model::Fit::TvReady);
-                let foreign = foreign || fit == Some(crate::model::Fit::Phone);
+                let foreign = foreign || matches!(fit, Some(crate::model::Fit::Phone) | Some(crate::model::Fit::Desk));
                 let context = crate::rank::Context { position, of, featured, related, essential, foreign, made_for_tv };
                 hits.push((app, context));
             }

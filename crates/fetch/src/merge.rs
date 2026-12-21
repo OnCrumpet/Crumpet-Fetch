@@ -235,18 +235,11 @@ pub fn driven(app: &AppSummary) -> crate::model::Controls {
     if all != crate::model::Controls::default() {
         // What was said once stands: a shorter listing of the same entry (a search
         // result, which carries less than the page) does not take it back.
-        let kept = noted.entry(own.clone()).or_default();
-        kept.remote |= all.remote;
-        kept.gamepad |= all.gamepad;
-        kept.partly |= all.partly;
-        kept.touch |= all.touch;
+        noted.entry(own.clone()).or_default().join(all);
     }
     for id in members.iter().map(|member| member.id.to_lowercase()).chain(std::iter::once(own)) {
         if let Some(other) = noted.get(&id) {
-            all.remote |= other.remote;
-            all.gamepad |= other.gamepad;
-            all.partly |= other.partly;
-            all.touch |= other.touch;
+            all.join(*other);
         }
     }
     all
@@ -1095,7 +1088,7 @@ mod tests {
         let gog = app("gog:9202", "Night Drive");
         let other = app("gog:9203", "Paper Ledger");
         // Before the two are known to be one, GOG's copy says nothing of controllers.
-        assert_eq!(gog.fit_for_tv(), Fit::Desk);
+        assert_eq!(gog.fit_for_tv(), Fit::NotChecked);
         steam.controls.gamepad = true;
         remember([&steam, &gog]);
         // Steam says a controller drives it: so it does the copy from GOG.
@@ -1103,12 +1096,12 @@ mod tests {
         // A shorter listing of the Steam copy (a search result) does not take it back.
         assert_eq!(app("steam:9201", "Night Drive").fit_for_tv(), Fit::TvWorkable);
         // Something else from the same shop is as it was.
-        assert_eq!(other.fit_for_tv(), Fit::Desk);
+        assert_eq!(other.fit_for_tv(), Fit::NotChecked);
         // Found to be one only after its page was read: it catches up.
         let (mut made, copy) = (app("steam:9204", "Sofa Quiz"), app("gog:9205", "Sofa Quiz"));
         made.controls.remote = true;
         assert_eq!(made.fit_for_tv(), Fit::TvReady);
-        assert_eq!(copy.fit_for_tv(), Fit::Desk);
+        assert_eq!(copy.fit_for_tv(), Fit::NotChecked);
         remember([&copy, &made]);
         assert_eq!(copy.fit_for_tv(), Fit::TvReady);
     }

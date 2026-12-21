@@ -378,11 +378,18 @@ impl Appstream {
                 .chain(&self.requires)
                 .any(|r| r.kind == "control" && r.value == value)
         };
+        // Several required controls: any one will do (see `appstream::relations`).
+        let required: Vec<&str> =
+            self.requires.iter().filter(|r| r.kind == "control").map(|r| r.value.as_str()).collect();
+        let only = |allowed: &[&str]| !required.is_empty() && required.iter().all(|c| allowed.contains(c));
         crate::model::Controls {
             remote: declared("tv-remote"),
             gamepad: declared("gamepad"),
             partly: false,
             touch: self.mobile_friendly,
+            needs_mouse: only(&["pointing", "keyboard"]),
+            needs_big_screen: false,
+            needs_touch: only(&["touch"]),
         }
     }
 
