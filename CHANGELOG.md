@@ -15,6 +15,18 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - `icons::fetch_exactly` replaces a picture kept from another address, so the grey
   ones already kept are not shown for good, and "none here" is remembered only of
   the address it was said of.
+- `accounts::gog_keys` renews the GOG sign-in one at a time across every Crumpet app
+  that is open, not only within one, so that two apps cannot sign the person out.
+- `turn::Turn`, the lock two apps take turns by, is there for any shared file; the
+  private file of sign-ins uses it too. `secrets::Keeper::look` tells "nothing kept"
+  from "the keyring did not answer".
+- `install::gog_play` is what goes with playing a GOG game, which was Crumpet Market's
+  own: saves brought from GOG's cloud and sent to it, Comet for achievements, and GOG
+  told how long it was played. An app says who is playing (`Player`) and keeps one
+  `GogPlay`. A game one app is running is not told to GOG by another until it ends.
+- `parental::Family` keeps family mode, what is chosen for adults' things and the PIN
+  in a file every Crumpet app goes by (`family.json`). Until one is written, what
+  Crumpet Market's settings say holds. `parental::Misses` is the wait after wrong PINs.
 
 ## 0.10.3 (2026-12-22)
 
