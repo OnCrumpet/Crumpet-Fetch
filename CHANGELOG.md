@@ -34,6 +34,7 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   at two stores is there once, with both copies, and can be narrowed to what is
   installed, to a store, and to who is there to play. `source::flathub::installed_games`
   finds the games among the Flatpaks on the device.
+  `accounts::my_games` asks each of those places, so an app needs only `games::joined`.
 
 ## 0.10.3 (2026-12-22)
 
