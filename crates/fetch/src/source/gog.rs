@@ -1265,7 +1265,9 @@ impl Source for Gog {
         let link = |name: &str| {
             record["_links"][name]["href"].as_str().map(|url| url.to_string()).and_then(|url| own_picture(&url))
         };
-        crate::model::Art { hero: link("backgroundImage"), hero_large: None, poster: link("boxArtImage") }
+        // GOG's `backgroundImage` is the same picture faded to grey, made to lie under
+        // the text of its own website: never that one, even where it is the only one.
+        crate::model::Art { hero: link("galaxyBackgroundImage"), hero_large: None, poster: link("boxArtImage") }
         // (not shown)
     }
 
@@ -1702,6 +1704,38 @@ mod tests {
         assert_eq!(cents_text("1399 EUR").as_deref(), Some("€13.99"));
         assert_eq!(cents_text("1499 dollars"), None);
         assert_eq!(cents_text("free"), None);
+    }
+
+    /// The picture for the top of a game's page is the clean one, never the one GOG
+    /// faded to grey for its own website.
+    #[test]
+    fn a_pages_artwork_is_the_clean_picture() {
+        struct Record;
+        impl Http for Record {
+            fn get(&self, url: &str) -> Result<String> {
+                let clean = match url.ends_with("/v2/games/1") {
+                    true => r#""galaxyBackgroundImage":{"href":"https://images.gog-statics.com/clean.jpg"},"#,
+                    false => "",
+                };
+                Ok(format!(
+                    r#"{{"_links":{{{clean}"backgroundImage":{{"href":"https://images.gog-statics.com/faded.jpg"}},
+                        "boxArtImage":{{"href":"https://images.gog-statics.com/box.jpg"}}}}}}"#
+                ))
+            }
+            fn download(
+                &self,
+                url: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                Err(Error::NotFound(url.into()))
+            }
+        }
+        let gog = Gog::new(Arc::new(Record), &Platform::preset("linux-x64-arch").unwrap());
+        let art = gog.page_art("1");
+        assert_eq!(art.hero.as_deref(), Some("https://images.gog-statics.com/clean.jpg"));
+        assert_eq!(art.poster.as_deref(), Some("https://images.gog-statics.com/box.jpg"));
+        assert_eq!(gog.page_art("2").hero, None, "only the faded one: none");
     }
 
     #[test]

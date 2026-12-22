@@ -15,7 +15,11 @@
 //! it would not stop someone who can read the settings file and try ten thousand
 //! numbers, and it does not pretend to.
 
+use crate::error::Result;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// A PIN is exactly four digits: quick on a remote, and what people expect.
 pub fn valid_pin(pin: &str) -> bool {
@@ -48,6 +52,159 @@ pub struct Policy {
     /// In Family mode, the age of the youngest who uses the device: what is rated for
     /// older people is left out as well. `None` for no age: only what is for adults.
     pub up_to_age: Option<u8>,
+}
+
+/// What the person has chosen for adults' things, Family mode and the PIN, kept in one
+/// file every Crumpet app on the device goes by (`family.json`, beside the shared
+/// library): Family mode switched on in one is on in the others, and the PIN is one PIN.
+///
+/// It is apart from the library because an app that does not know of it writes the
+/// library anew without what it does not know: a PIN kept there would be gone the first
+/// time an older version saved. The names are those Crumpet Market's own settings have
+/// had for them, and still have (see [`Family::open`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Family {
+    pub family_mode: bool,
+    /// In Family mode, the age of the youngest who uses the device (see [`Policy`]).
+    pub family_age: Option<u8>,
+    /// Adult things may appear on the home page (covered, as everywhere).
+    pub adult_on_home: bool,
+    /// Adult things are shown as they are: no cover, and no question on opening.
+    pub adult_uncovered: bool,
+    /// The person has confirmed, once, that they are an adult.
+    pub adult_confirmed: bool,
+    /// The PIN, as a salted hash; empty when none is set.
+    pub pin_hash: String,
+    pub pin_salt: String,
+    /// Ask for the PIN before installing or removing anything.
+    pub pin_for_installs: bool,
+}
+
+impl Family {
+    /// Where it is kept, for a library kept at `library`.
+    pub fn file(library: &Path) -> PathBuf {
+        // (A demonstration's is its own, as its library is: `demo-library.json`.)
+        let name = library.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        library.with_file_name(name.strip_suffix("library.json").unwrap_or_default().to_string() + "family.json")
+    }
+
+    /// What is chosen on this device. Where no app has written it down yet, it is what
+    /// Crumpet Market's own settings say, which is where it was kept up to 0.10: another
+    /// app opened before the newer Market must not find a device without its PIN.
+    pub fn open(library: &Path) -> Family {
+        Family::read(&Family::file(library)).unwrap_or_else(|| Family::of_market(library).unwrap_or_default())
+    }
+
+    /// The file itself: `None` where there is none, or it cannot be read.
+    pub fn read(file: &Path) -> Option<Family> {
+        serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+    }
+
+    fn of_market(library: &Path) -> Option<Family> {
+        #[derive(Deserialize)]
+        struct Market {
+            settings: Family,
+        }
+        // (A demonstration goes by nothing real.)
+        library.file_name().filter(|name| *name == "library.json")?;
+        let settings = library.with_file_name("market").join("settings.json");
+        Some(serde_json::from_slice::<Market>(&std::fs::read(settings).ok()?).ok()?.settings)
+    }
+
+    /// Write it down, keeping what another app changed since `was`, which is the file as
+    /// this app last read or wrote it: each choice is the one changed last, so that a
+    /// PIN set in one app is not undone by the next change in another. Afterwards this
+    /// and `was` are both what the file holds. Says whether anything of another app's
+    /// was taken in.
+    pub fn save_beside(&mut self, file: &Path, was: &mut Family) -> Result<bool> {
+        // Nothing to say, or nothing new: no file is made or written anew for it.
+        if *self == *was && (file.exists() || *self == Family::default()) {
+            return Ok(false);
+        }
+        let _turn = crate::turn::Turn::wait(file);
+        let took_in = self.take_in(file, was);
+        crate::library::write_private(file, serde_json::to_string_pretty(self)?.as_bytes())?;
+        *was = self.clone();
+        Ok(took_in)
+    }
+
+    /// Without saving: what another app changed since `was`, taken in. A file that is
+    /// gone or cannot be read changes nothing: it is no word that the PIN is gone.
+    pub fn take_in(&mut self, file: &Path, was: &mut Family) -> bool {
+        let Some(theirs) = Family::read(file).filter(|theirs| theirs != was) else { return false };
+        macro_rules! join {
+            ($($field:ident),*) => {
+                $(if self.$field == was.$field { self.$field = theirs.$field.clone(); })*
+            };
+        }
+        join!(family_mode, family_age, adult_on_home, adult_uncovered, adult_confirmed, pin_for_installs);
+        // The hash is nothing without its salt: the two go together.
+        if (&self.pin_hash, &self.pin_salt) == (&was.pin_hash, &was.pin_salt) {
+            self.pin_hash = theirs.pin_hash.clone();
+            self.pin_salt = theirs.pin_salt.clone();
+        }
+        *was = theirs;
+        true
+    }
+
+    pub fn policy(&self) -> Policy {
+        Policy { family_mode: self.family_mode, adult_on_home: self.adult_on_home, up_to_age: self.family_age }
+    }
+
+    pub fn has_pin(&self) -> bool {
+        !self.pin_hash.is_empty()
+    }
+
+    /// Is this the PIN? Never where none is set.
+    pub fn is_the_pin(&self, entry: &str) -> bool {
+        self.has_pin() && valid_pin(entry) && hash_pin(&self.pin_salt, entry) == self.pin_hash
+    }
+
+    pub fn set_pin(&mut self, pin: &str) {
+        self.pin_salt = new_salt();
+        self.pin_hash = hash_pin(&self.pin_salt, pin);
+    }
+
+    /// Without a PIN, nothing can ask for it before an install either.
+    pub fn remove_pin(&mut self) {
+        self.pin_hash.clear();
+        self.pin_salt.clear();
+        self.pin_for_installs = false;
+    }
+
+    /// What stands between the person and something for adults. `unlocked`: the PIN was
+    /// entered earlier in this sitting.
+    pub fn to_open_adult(&self, unlocked: bool) -> Gate {
+        // Asked to show adult things as they are: that was the question, answered.
+        if self.adult_uncovered && !self.family_mode {
+            return Gate::Open;
+        }
+        to_open_adult(self.policy(), self.has_pin(), self.adult_confirmed, unlocked)
+    }
+}
+
+/// Wrong PINs entered one after another. Four digits can otherwise be tried until one is
+/// right, so after three a wait comes before the next is taken: 30 seconds, doubling
+/// each time, at most an hour.
+#[derive(Debug, Default)]
+pub struct Misses {
+    count: u32,
+    until: Option<Instant>,
+}
+
+impl Misses {
+    /// How many seconds still to wait, where there is a wait.
+    pub fn wait(&self, now: Instant) -> Option<u64> {
+        let left = self.until?.checked_duration_since(now).filter(|left| !left.is_zero())?;
+        Some(left.as_secs() + 1)
+    }
+
+    /// A PIN was entered, right or not.
+    pub fn entered(&mut self, right: bool, now: Instant) {
+        self.count = if right { 0 } else { self.count + 1 };
+        self.until = (self.count >= 3).then(|| now + Duration::from_secs((30u64 << (self.count - 3).min(7)).min(3600)));
+    }
 }
 
 /// The ages Family mode can be set to, where the rating systems draw their lines
@@ -202,5 +359,80 @@ mod tests {
         assert_eq!(to_change_settings(false, false), Gate::Open);
         assert_eq!(to_change_settings(true, false), Gate::Pin);
         assert_eq!(to_change_settings(true, true), Gate::Open, "anyone may switch Family mode on");
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("crumpet-family-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("market")).unwrap();
+        folder
+    }
+
+    #[test]
+    fn what_one_app_changes_the_others_go_by_and_a_pin_is_never_undone() {
+        let folder = folder("two-apps");
+        let library = folder.join("library.json");
+        let file = Family::file(&library);
+        let (mut market, mut games) = (Family::open(&library), Family::open(&library));
+        let (mut market_was, mut games_was) = (market.clone(), games.clone());
+        assert!(!market.save_beside(&file, &mut market_was).unwrap() && !file.exists(), "nothing chosen yet");
+        market.set_pin("0420");
+        market.family_mode = true;
+        market.save_beside(&file, &mut market_was).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("0420"));
+        // The other app, open all along, changes something else: the PIN stays.
+        games.family_age = Some(7);
+        assert!(games.save_beside(&file, &mut games_was).unwrap());
+        assert!(games.is_the_pin("0420") && !games.is_the_pin("0421") && games.family_mode);
+        assert!(market.take_in(&file, &mut market_was) && market.family_age == Some(7));
+        assert_eq!(market, games);
+        assert!(!market.take_in(&file, &mut market_was), "nothing new");
+        // A file gone or spoiled says nothing of the PIN, and the next change mends it.
+        std::fs::write(&file, "{").unwrap();
+        assert!(!market.take_in(&file, &mut market_was) && market.has_pin());
+        market.family_age = None;
+        market.save_beside(&file, &mut market_was).unwrap();
+        assert!(Family::open(&library).is_the_pin("0420"));
+        market.pin_for_installs = true;
+        market.remove_pin();
+        assert!(!market.has_pin() && !market.is_the_pin("") && !market.pin_for_installs);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_pin_set_in_an_older_market_holds_in_every_app() {
+        let folder = folder("older");
+        let library = folder.join("library.json");
+        let hash = hash_pin("salt", "0420");
+        let older =
+            format!(r#"{{"settings":{{"family_mode":true,"pin_hash":"{hash}","pin_salt":"salt","sort":"x"}}}}"#);
+        std::fs::write(folder.join("market").join("settings.json"), older).unwrap();
+        let family = Family::open(&library);
+        assert!(family.family_mode && family.is_the_pin("0420"));
+        assert_eq!(family.to_open_adult(true), Gate::Blocked);
+        // A demonstration is not guarded by the person's own PIN.
+        let demo = folder.join("demo-library.json");
+        assert_eq!(Family::file(&demo), folder.join("demo-family.json"));
+        assert_eq!(Family::open(&demo), Family::default());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn after_three_wrong_pins_the_next_waits_longer_each_time() {
+        let now = Instant::now();
+        let mut misses = Misses::default();
+        for _ in 0..2 {
+            misses.entered(false, now);
+            assert_eq!(misses.wait(now), None);
+        }
+        misses.entered(false, now);
+        assert_eq!(misses.wait(now), Some(31));
+        assert_eq!(misses.wait(now + Duration::from_secs(30)), None);
+        misses.entered(false, now);
+        assert_eq!(misses.wait(now), Some(61));
+        (0..40).for_each(|_| misses.entered(false, now));
+        assert_eq!(misses.wait(now), Some(3601), "at most an hour");
+        misses.entered(true, now);
+        assert_eq!(misses.wait(now), None);
     }
 }

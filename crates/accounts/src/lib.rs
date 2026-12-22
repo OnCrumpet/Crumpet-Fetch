@@ -6,8 +6,10 @@
 pub mod bundle;
 pub mod github_login;
 pub mod gog_account;
+pub mod gog_keys;
 pub mod gog_played;
 pub mod handoff;
+pub mod my_games;
 pub mod price_watch;
 pub mod sealed;
 pub mod secrets;
@@ -15,4 +17,5 @@ pub mod steam_account;
 pub mod steam_played;
 pub mod steam_qr;
 pub mod sync;
+pub mod window;
 pub mod wishlist;

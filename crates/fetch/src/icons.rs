@@ -577,17 +577,39 @@ pub fn fetch_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_byte
 /// The picture at this address and no other, kept under `key` (a screenshot, a
 /// video's still): none of an icon's swapping for a larger or better one.
 /// `Ok(None)` where it cannot be shown, which is remembered for a while.
+///
+/// A picture kept from another address is replaced by the one at this address, and
+/// stays until that has arrived. That there was none at another address says nothing
+/// of this one.
 pub fn fetch_exactly(http: &dyn Http, dir: &Path, key: &str, url: &str, max_bytes: u64) -> Result<Option<PathBuf>> {
-    if let Some(known) = cached(dir, key) {
-        return Ok(known);
-    }
+    // (What follows a "?" is when it was last changed, or a size: the same picture.)
+    let plain = |url: &str| url.split('?').next().unwrap_or_default().to_string();
+    let first_line = |path: PathBuf| std::fs::read_to_string(path).ok()?.lines().next().map(plain);
+    let none = dir.join(format!("{key}.none"));
+    let kept = match cached(dir, key) {
+        Some(Some(path)) => match first_line(from_note(dir, key)) {
+            Some(from) if from != plain(url) => Some(path),
+            _ => return Ok(Some(path)),
+        },
+        Some(None) if first_line(none.clone()) == Some(plain(url)) => return Ok(None),
+        _ => None,
+    };
     std::fs::create_dir_all(dir)?;
-    match download_picture(http, dir, key, url, max_bytes)? {
-        Some(path) => Ok(Some(path)),
-        None => {
-            std::fs::write(dir.join(format!("{key}.none")), b"")?;
+    match (download_picture(http, dir, key, url, max_bytes), kept) {
+        (Ok(Some(path)), kept) => {
+            // One of the other format would be found before it, or after.
+            if let Some(old) = kept.filter(|old| *old != path) {
+                let _ = std::fs::remove_file(old);
+            }
+            let _ = std::fs::remove_file(none);
+            Ok(Some(path))
+        }
+        (_, Some(old)) => Ok(Some(old)),
+        (Ok(None), None) => {
+            std::fs::write(none, url)?;
             Ok(None)
         }
+        (Err(e), None) => Err(e),
     }
 }
 
@@ -1763,6 +1785,44 @@ mod tests {
                 code => Err(Error::Status { code, url: url.to_string() }),
             }
         }
+    }
+
+    /// A picture kept from another address gives way to the one asked for, and stays
+    /// where that cannot be had; "none" is believed only of the address it was said of.
+    #[test]
+    fn a_picture_kept_from_another_address_is_replaced() {
+        struct Gives(&'static [u8]);
+        impl Http for Gives {
+            fn get(&self, url: &str) -> Result<String> {
+                Err(Error::NotFound(url.into()))
+            }
+            fn download(&self, _: &str, dest: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                std::fs::write(dest, self.0)?;
+                Ok(String::new())
+            }
+        }
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\nclean";
+        let dir = dir("moved-picture");
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = dir.join("game.hero.jpg");
+        let old = b"\xff\xd8\xff\xe0faded!!";
+        std::fs::write(&kept, old).unwrap();
+        write_from(&dir, "game.hero", "https://example.invalid/faded.jpg", None, None);
+        let ask = |http: &Gives, url: &str| fetch_exactly(http, &dir, "game.hero", url, 1000).unwrap();
+        // Not to be had: the old one stays, and nothing is noted against the new.
+        assert_eq!(ask(&Gives(b"<html>"), "https://example.invalid/clean.png"), Some(kept.clone()));
+        assert_eq!(std::fs::read(&kept).unwrap(), old);
+        let new = ask(&Gives(PNG), "https://example.invalid/clean.png?t=1").unwrap();
+        assert_eq!(std::fs::read(&new).unwrap(), PNG);
+        assert!(!kept.exists(), "the old one, of another format, is gone");
+        // The same picture with another time on its address is not fetched again.
+        assert_eq!(ask(&Gives(b"<html>"), "https://example.invalid/clean.png?t=2"), Some(new.clone()));
+        // None at one address, then another is given.
+        std::fs::remove_file(&new).unwrap();
+        assert_eq!(ask(&Gives(b"<html>"), "https://example.invalid/guess.jpg"), None);
+        assert_eq!(ask(&Gives(PNG), "https://example.invalid/guess.jpg"), None, "remembered");
+        assert_eq!(ask(&Gives(PNG), "https://example.invalid/named.png"), Some(new));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
