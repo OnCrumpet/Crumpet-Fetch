@@ -1279,7 +1279,7 @@ fn controls_from(controller_categories: &[u32], deck: u8) -> Controls {
 /// Cyberpunk 2077, Hades II and Marvel Rivals (folders).]
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct Assets {
+pub(crate) struct Assets {
     asset_url_format: String,
     main_capsule: String,
     header: String,
@@ -1288,6 +1288,7 @@ struct Assets {
     library_hero_2x: String,
     library_capsule: String,
     library_capsule_2x: String,
+    community_icon: String,
 }
 
 impl Assets {
@@ -1302,12 +1303,20 @@ impl Assets {
 
     /// The artwork of its page in Steam's own library: the wide picture, at two
     /// sizes, and the tall cover. Each only where Steam names it.
-    fn library(&self) -> crate::model::Art {
+    pub(crate) fn library(&self) -> crate::model::Art {
         crate::model::Art {
             hero: self.at(&self.library_hero),
             hero_large: self.at(&self.library_hero_2x),
             poster: self.at(&self.library_capsule_2x).or_else(|| self.at(&self.library_capsule)),
         }
+    }
+
+    /// The small square icon Steam's own library lists it with, named by its checksum.
+    pub(crate) fn icon(&self, id: u64) -> Option<String> {
+        let sum = &self.community_icon;
+        let plain = sum.len() == 40 && sum.bytes().all(|b| b.is_ascii_hexdigit());
+        plain.then(|| format!("https://shared.akamai.steamstatic.com/community_assets/images/apps/{id}/{sum}.jpg"))
+        // (not shown)
     }
 
     /// The address of one of its files; `None` where Steam names no such file.

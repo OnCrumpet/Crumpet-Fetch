@@ -13,8 +13,8 @@
 //! (400), so they are asked for fifty at a time.]
 
 use crate::http::Http;
+use crate::owned_names::Named;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::path::Path;
 
 /// How many products one request asks about.
@@ -127,47 +127,20 @@ pub fn names(http: &dyn Http, ids: &[u64]) -> Vec<Title> {
 /// also that it had nothing to say of a number; what it did not answer (no network)
 /// is asked for again next time.
 pub fn of(http: &dyn Http, kept: &Path, owned: &[u64], going: &dyn Fn() -> bool) -> Vec<Title> {
-    let mut known: HashMap<u64, Title> = std::fs::read_to_string(kept)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Vec<Title>>(&text).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .map(|title| (title.id, title))
-        .collect();
-    let missing: Vec<u64> = owned.iter().copied().filter(|id| !known.contains_key(id)).collect();
-    let mut learnt = false;
-    for some in missing.chunks(AT_A_TIME) {
-        if !going() {
-            break;
-        }
-        let Some(said) = http.get(&url(some)).ok().and_then(|answer| read(&answer, some)) else { break };
-        for id in some {
-            let title = said.iter().find(|title| title.id == *id).cloned();
-            known.insert(
-                *id,
-                title.unwrap_or(Title { id: *id, title: String::new(), picture: String::new(), kind: String::new() }),
-            );
-        }
-        learnt = true;
+    let ask = |some: &[u64]| http.get(&url(some)).ok().and_then(|answer| read(&answer, some));
+    crate::owned_names::of(kept, owned, AT_A_TIME, going, &ask)
+}
+
+impl Named for Title {
+    fn unknown(id: u64) -> Title {
+        Title { id, title: String::new(), picture: String::new(), kind: String::new() }
     }
-    // Not written once told to stop: signed out meanwhile, nothing of the account is
-    // to be kept.
-    if learnt && going() {
-        // Only what the account owns now is kept. Written beside and moved into
-        // place, so that a half-written file is never read.
-        let mut keep: Vec<&Title> = owned.iter().filter_map(|id| known.get(id)).collect();
-        keep.sort_by_key(|title| title.id);
-        if let (Some(folder), Ok(text)) = (kept.parent(), serde_json::to_string(&keep)) {
-            let beside = kept.with_extension("writing");
-            if std::fs::create_dir_all(folder).is_ok() && std::fs::write(&beside, text).is_ok() {
-                let _ = std::fs::rename(&beside, kept);
-            }
-        }
+    fn id(&self) -> u64 {
+        self.id
     }
-    let mut titles: Vec<Title> = owned.iter().filter_map(|id| known.get(id).cloned()).collect();
-    titles.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()).then(a.id.cmp(&b.id)));
-    titles.dedup_by_key(|title| title.id);
-    titles
+    fn name(&self) -> &str {
+        &self.title
+    }
 }
 
 // The names a game's installer goes by on a store's page (`gog-game://…`): not

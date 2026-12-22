@@ -234,3 +234,22 @@ fn the_makers_list_their_own_torrents() {
     }
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// What an account owns, named by Steam: also what is no longer sold, and with what is
+/// not a game told apart. More than one request's worth.
+#[test]
+#[ignore]
+fn live_steam_titles() {
+    use crumpet_fetch::steam_titles::{of, Kind};
+    let folder = std::env::temp_dir().join(format!("crumpet-live-steam-titles-{}", std::process::id()));
+    let owned: Vec<u32> = [72850, 12100, 435870, 431960, 620].into_iter().chain((1300..1700).map(|n| n * 10)).collect();
+    let titles = of(net().as_ref(), &folder.join("steam-owned.json"), &owned, &|| true);
+    let one = |id: u64| titles.iter().find(|title| title.id == id).unwrap();
+    println!("{} of {} named", titles.iter().filter(|title| !title.title.is_empty()).count(), owned.len());
+    assert_eq!(titles.len(), owned.len());
+    assert!(one(72850).is_a_game() && one(12100).is_a_game(), "no longer sold");
+    assert!(one(72850).icon.ends_with(".jpg") && one(72850).cover.contains("library_600x900"));
+    assert_eq!((one(435870).kind, one(431960).kind), (Kind::Other, Kind::Program));
+    assert!(one(620).players.alone && one(620).players.same_screen && one(620).players.together);
+    let _ = std::fs::remove_dir_all(&folder);
+}

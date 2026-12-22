@@ -27,6 +27,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - `parental::Family` keeps family mode, what is chosen for adults' things and the PIN
   in a file every Crumpet app goes by (`family.json`). Until one is written, what
   Crumpet Market's settings say holds. `parental::Misses` is the wait after wrong PINs.
+- `steam_titles` names what a Steam account owns, as `gog_titles` does for GOG: each
+  thing's name, icon, cover, whether it is a game, and who can play it. Games no longer
+  sold are named too. No key and no sign-in is used for it.
 
 ## 0.10.3 (2026-12-22)
 
