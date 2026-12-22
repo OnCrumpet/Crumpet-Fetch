@@ -17,6 +17,10 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   does not start, only against stand-ins.]
 - The note about a system updated as one whole image can be translated: its
   semicolon had it taken for code.
+- What `install::launch` starts (and `launch_watched`, `launch_timed`) outlives the
+  program that started it, on Linux and macOS: its error output is handed to a `cat`
+  of its own after the first moments. Before, the first thing it printed after that
+  program closed ended it.
 
 ## 0.10.4 (2026-12-22)
 
