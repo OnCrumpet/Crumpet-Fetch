@@ -5,6 +5,13 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
+## Unreleased
+
+- What `install::launch` starts (and `launch_watched`, `launch_timed`) outlives the
+  program that started it, on Linux and macOS: its error output is handed to a `cat`
+  of its own after the first moments. Before, the first thing it printed after that
+  program closed ended it.
+
 ## 0.10.3 (2026-12-22)
 
 - How an app fits a device is evidence, not a guess. `model::Controls` gains what
