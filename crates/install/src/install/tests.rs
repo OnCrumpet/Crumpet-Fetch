@@ -426,6 +426,55 @@ mod planning_and_installing {
         assert!(entry.contains("Keywords=store;app store;"), "{entry}");
     }
 
+    /// What an update recorded under another name left on the disk goes, and nothing
+    /// else does: not the last copy, the one running, or what the store did not place.
+    #[test]
+    #[cfg(unix)]
+    fn what_a_renamed_app_left_behind_is_taken_away_with_care() {
+        use crumpet_fetch::library::Library;
+        let dirs = temp_dirs("left-behind");
+        std::fs::create_dir_all(&dirs.applications).unwrap();
+        let (old, new) = (dirs.applications.join("old.AppImage"), dirs.applications.join("new.AppImage"));
+        let theirs = dirs.applications.parent().unwrap().join("their-own.AppImage");
+        std::fs::write(&old, b"old").unwrap();
+        std::fs::write(&theirs, b"theirs").unwrap();
+        let mut library: Library = serde_json::from_value(serde_json::json!({"library": [
+            {"id": "github:o/new", "name": "new", "version": "v2", "path": new, "store_managed": true,
+             "left_behind": [old, theirs]}]}))
+        .unwrap();
+        // The new file is not there: the old one is the only copy, and stays.
+        let outside = theirs.display().to_string();
+        assert_eq!(clear_left_behind(&dirs, &library, None), std::slice::from_ref(&outside));
+        assert!(old.exists() && theirs.exists());
+        std::fs::write(&new, b"new").unwrap();
+        // It is the one running: later.
+        assert_eq!(clear_left_behind(&dirs, &library, Some(&old)), [outside]);
+        assert!(old.exists());
+        let done = clear_left_behind(&dirs, &library, Some(&new));
+        assert!(!old.exists() && new.exists() && theirs.exists());
+        library.forget_left_behind(&done);
+        assert!(library.library[0].left_behind.is_empty());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_menu_entry_follows_a_renamed_project() {
+        let dirs = temp_dirs("menu-rename");
+        let file = dirs.applications.join("app.AppImage");
+        let old = add_menu_entry(&dirs, "github:o/old", "App", &file).unwrap();
+        rename_menu_entry(&dirs, "github:o/old", "github:o/new");
+        let new = menu_entry_path(&dirs, "github:o/new");
+        assert!(!old.exists());
+        let text = std::fs::read_to_string(&new).unwrap();
+        assert!(text.contains("\nX-Crumpet-App=github:o/new\n") && text.contains("app.AppImage"), "{text}");
+        // With both there, the new one stands and the old one goes.
+        add_menu_entry(&dirs, "github:o/old", "Old", &file).unwrap();
+        rename_menu_entry(&dirs, "github:o/old", "github:o/new");
+        assert!(!old.exists() && std::fs::read_to_string(&new).unwrap() == text);
+        remove_menu_entry(&dirs, "github:o/new");
+        assert!(!new.exists());
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn the_store_is_in_the_app_menu_once_whoever_updated_it() {
@@ -446,8 +495,10 @@ mod planning_and_installing {
         // The store's own start takes a stray away too, and finds nothing to change
         // in what the command wrote.
         add_menu_entry(&dirs, crumpet_fetch::model::ITSELF, "Crumpet Market", &old).unwrap();
+        // (And the one Crumpet Store 0.9 made for itself under the new name.)
+        let as_market = add_menu_entry(&dirs, crumpet_fetch::model::ITSELF_AS_MARKET, "Crumpet-Store", &new).unwrap(); // (not shown)
         assert!(!register_self(&dirs, &new, b"png").unwrap());
-        assert!(!stray.exists());
+        assert!(!stray.exists() && !as_market.exists());
         // Nobody's entry but the store's is pointed anywhere.
         unregister_self(&dirs);
         assert!(!repoint_self(&dirs, &new));
