@@ -86,6 +86,9 @@ pub enum LinuxFamily {
     Fedora,
     Suse,
     Alpine,
+    /// Crumpet OS. Built from Arch's packages, but as one read-only image: pacman is
+    /// never used on it, and nothing made for Arch's own (the AUR, its news) applies.
+    CrumpetOs,
     Other,
 }
 
@@ -226,6 +229,9 @@ pub const PRESETS: &[&str] = &[
     "linux-tv",
     "steam-deck",
     "steam-deck-desktop",
+    "crumpet-os-tv",
+    "crumpet-os-phone",
+    "crumpet-os-desk",
     "ios",
 ];
 
@@ -422,6 +428,20 @@ impl Platform {
                     linux.aur_helper = None;
                 }
                 deck
+            }
+            // Crumpet OS, in each of its three editions.
+            "crumpet-os-tv" | "crumpet-os-phone" | "crumpet-os-desk" => {
+                let form = match name {
+                    "crumpet-os-tv" => Tv,
+                    "crumpet-os-phone" => Mobile,
+                    _ => Desktop,
+                };
+                let about = linux("Crumpet OS 1", LinuxFamily::CrumpetOs, Libc::Gnu); // (not shown)
+                let mut own = p(Os::Linux, X86_64, &[], about, form, "");
+                if let Some(linux) = &mut own.linux {
+                    linux.image = true;
+                }
+                own
             }
             "ios" => p(Os::Ios, Aarch64, &[], None, Mobile, "iOS"),
             _ => return None,
@@ -770,7 +790,10 @@ pub fn parse_os_release(text: &str) -> (String, LinuxFamily) {
     }
     let ids: Vec<&str> = std::iter::once(id.as_str()).chain(like.split_whitespace()).collect();
     let has = |names: &[&str]| ids.iter().any(|i| names.contains(i));
-    let family = if has(&["arch", "archlinux"]) {
+    // (Before Arch, which it says it is like.)
+    let family = if id == "crumpetos" {
+        LinuxFamily::CrumpetOs
+    } else if has(&["arch", "archlinux"]) {
         LinuxFamily::Arch
     } else if has(&["debian", "ubuntu"]) {
         LinuxFamily::Debian
@@ -811,7 +834,10 @@ fn detect_linux() -> LinuxInfo {
     // name beside musl's: that runs some glibc programs, not all.)
     let alpine = family == LinuxFamily::Alpine;
     let libc = if has_musl_loader && (alpine || !has_glibc_loader) { Libc::Musl } else { Libc::Gnu };
-    let pacman = on_path("pacman");
+    // (Crumpet OS has pacman in its image, which came with the packages it is built
+    // from. It has nothing it could change there.)
+    let own = family == LinuxFamily::CrumpetOs;
+    let pacman = on_path("pacman") && !own;
     LinuxInfo {
         distro,
         family,
@@ -822,7 +848,7 @@ fn detect_linux() -> LinuxInfo {
         flatpak: on_path("flatpak"),
         snap: on_path("snap"),
         aur_helper: ["paru", "yay", "pikaur", "aura"].iter().find(|h| on_path(h)).map(|h| h.to_string()),
-        image: Path::new("/run/ostree-booted").exists() || on_path("steamos-update"),
+        image: own || Path::new("/run/ostree-booted").exists() || on_path("steamos-update"),
         // Off until the settings say otherwise; see `Platform::offer_windows`.
         windows: false,
         flathub_off: {
@@ -939,6 +965,10 @@ mod tests {
         assert_eq!(parse_os_release("ID=rocky\nID_LIKE=\"rhel centos fedora\"\n").1, LinuxFamily::Fedora);
         assert_eq!(parse_os_release("ID=alpine\n").1, LinuxFamily::Alpine);
         assert_eq!(parse_os_release("ID=nixos\n").1, LinuxFamily::Other);
+        assert_eq!(
+            parse_os_release("PRETTY_NAME=\"Crumpet OS 2\"\nID=crumpetos\nID_LIKE=arch\n"),
+            ("Crumpet OS 2".to_string(), LinuxFamily::CrumpetOs)
+        );
     }
 
     #[test]
@@ -993,6 +1023,16 @@ mod tests {
         assert!(formats(&fedora).contains(".rpm"));
         fedora.linux.as_mut().unwrap().image = true;
         assert!(!formats(&fedora).contains(".rpm"), "{}", formats(&fedora));
+    }
+
+    #[test]
+    fn crumpet_os_offers_nothing_that_needs_pacman() {
+        for name in ["crumpet-os-tv", "crumpet-os-phone", "crumpet-os-desk"] {
+            let facts = Platform::preset(name).unwrap().facts();
+            let formats = &facts.iter().find(|(name, _)| name == "Installable formats").unwrap().1;
+            assert_eq!(formats, "AppImage, Flatpak, portable archives");
+            assert!(facts.iter().all(|(name, _)| name != "AUR"));
+        }
     }
 
     #[test]

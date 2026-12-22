@@ -94,7 +94,7 @@ pub fn fuse_packages(platform: &Platform) -> Vec<AppId> {
         LinuxFamily::Arch => (SourceKind::Pacman, &["fuse2"]),
         LinuxFamily::Fedora => (SourceKind::Dnf, &["fuse-libs"]),
         LinuxFamily::Suse => (SourceKind::Zypper, &["libfuse2"]),
-        LinuxFamily::Alpine | LinuxFamily::Other => return Vec::new(),
+        LinuxFamily::Alpine | LinuxFamily::CrumpetOs | LinuxFamily::Other => return Vec::new(),
     };
     names.iter().map(|name| AppId::new(source, *name)).collect()
 }
@@ -108,7 +108,7 @@ pub fn fuse3_packages(platform: &Platform) -> Vec<AppId> {
         LinuxFamily::Arch => SourceKind::Pacman,
         LinuxFamily::Fedora => SourceKind::Dnf,
         LinuxFamily::Suse => SourceKind::Zypper,
-        LinuxFamily::Alpine | LinuxFamily::Other => return Vec::new(),
+        LinuxFamily::Alpine | LinuxFamily::CrumpetOs | LinuxFamily::Other => return Vec::new(),
     };
     vec![AppId::new(source, "fuse3")]
 }
@@ -127,7 +127,7 @@ pub fn set_up_package(platform: &Platform, helper: crumpet_fetch::told::Helper) 
         LinuxFamily::Fedora => SourceKind::Dnf,
         LinuxFamily::Suse => SourceKind::Zypper,
         LinuxFamily::Alpine => SourceKind::Apk,
-        LinuxFamily::Other => return None,
+        LinuxFamily::CrumpetOs | LinuxFamily::Other => return None,
     };
     match helper {
         Helper::Flatpak if !linux.flatpak => Some(AppId::new(source, "flatpak")),
