@@ -5,7 +5,7 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
-## Unreleased
+## 0.10.3 (2026-12-22)
 
 - How an app fits a device is evidence, not a guess. `model::Controls` gains what
   its makers declare in AppStream (`needs_mouse`, `needs_big_screen`,
