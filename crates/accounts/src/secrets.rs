@@ -212,6 +212,13 @@ impl Keeper {
         self.vault.place()
     }
 
+    /// Sign-ins the keyring could not be told to forget yet, as the library file says them
+    /// (`SignIns::signed_out`): for an app that keeps nothing else of what is in the
+    /// keyring, and so has nothing to `stow`.
+    pub fn owed(&self) -> Vec<String> {
+        self.owed.lock().unwrap().iter().map(|name| name.to_string()).collect()
+    }
+
     /// The keyring is in use and every sign-in is where it should be: none unread,
     /// none refused, none still owed a forgetting.
     pub fn all_in_keyring(&self) -> bool {

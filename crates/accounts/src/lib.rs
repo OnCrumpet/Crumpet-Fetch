@@ -17,4 +17,5 @@ pub mod steam_account;
 pub mod steam_played;
 pub mod steam_qr;
 pub mod sync;
+pub mod window;
 pub mod wishlist;

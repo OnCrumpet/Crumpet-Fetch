@@ -7,6 +7,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- `accounts::window::SignInWindow` shows a store's sign-in page in the small window and
+  waits for its answer, as Crumpet Market did for itself. `Keeper::owed` says which
+  sign-outs the keyring has not been told of.
 - `Source::page_art` for Steam asks Steam where a game's wide picture and cover are.
   They were looked for at addresses made from the game's number, where most newer
   games have nothing.
