@@ -230,6 +230,7 @@ fn removal_of(id: &AppId, p: &Platform, purge: bool) -> Option<Removal> {
             (command, Some(format!("apt-get -s remove {name}"))) // (not shown)
         }
         SourceKind::Snap => (format!("sudo snap remove {name}"), None), // (not shown)
+        SourceKind::OpenStore => (super::click::removal(name), None),
         SourceKind::Winget => (format!("winget uninstall --id {name} --exact --silent --disable-interactivity"), None),
         _ => return None,
     };

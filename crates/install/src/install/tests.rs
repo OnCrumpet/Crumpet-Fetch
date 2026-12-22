@@ -795,6 +795,31 @@ mod planning_and_installing {
         assert!(out.message.starts_with("Checksum verified."));
     }
 
+    /// OpenStore gives SHA-512 sums, and those are checked too.
+    #[test]
+    fn a_sha512_is_checked_as_well() {
+        let dirs = temp_dirs("sha512");
+        let p = plan_for("a-linux-x86_64.tar.gz", "linux-x64-debian");
+        let sum = |of: &[u8]| Some(format!("sha512:{}", hex(&sha2::Sha512::digest(of))));
+        let right = asset("a-linux-x86_64.tar.gz", sum(b"data"));
+        let out = execute(&p, &right, &Fake(b"data"), &dirs, &|_| Ok(()), &mut |_, _| true).unwrap();
+        assert!(out.message.starts_with("Checksum verified."));
+        let wrong = asset("a-linux-x86_64.tar.gz", sum(b"other"));
+        let out = execute(&p, &wrong, &Fake(b"data"), &dirs, &|_| Ok(()), &mut |_, _| true);
+        assert!(matches!(out, Err(Error::DigestMismatch { .. })));
+    }
+
+    /// Nothing but its checksum speaks for an Ubuntu Touch package.
+    #[test]
+    fn an_ubuntu_touch_package_without_a_checksum_is_not_installed() {
+        let dirs = temp_dirs("click");
+        let mut p = plan_for("a-linux-x86_64.tar.gz", "linux-x64-debian");
+        p.action = Action::Click;
+        let bare = asset("a.b_1_all.click", Some("sha512:abc".to_string()));
+        let out = execute(&p, &bare, &Fake(b"data"), &dirs, &|_| Ok(()), &mut |_, _| true);
+        assert!(matches!(out, Err(Error::Unsupported(_))));
+    }
+
     #[test]
     fn tampered_download_is_rejected_and_deleted() {
         let dirs = temp_dirs("tamper");

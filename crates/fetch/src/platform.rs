@@ -296,6 +296,9 @@ impl Platform {
             if l.flatpak {
                 formats.push("Flatpak");
             }
+            if l.ubuntu_touch {
+                formats.push("Ubuntu Touch apps");
+            }
             if l.snap {
                 formats.push("Snap");
             }

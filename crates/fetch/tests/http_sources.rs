@@ -57,10 +57,17 @@ struct Server {
 
 impl Server {
     /// Serve `routes` (path with query -> reply) until the test ends. Unknown paths get 404.
+    /// `SITE` in a reply stands for this server's own address.
     fn start(routes: Vec<(&str, Reply)>) -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let routes: HashMap<String, Reply> = routes.into_iter().map(|(p, r)| (p.to_string(), r)).collect();
+        let here = |mut reply: Reply| {
+            if let Ok(text) = std::str::from_utf8(&reply.body) {
+                reply.body = text.replace("SITE", &base).into();
+            }
+            reply
+        };
+        let routes: HashMap<String, Reply> = routes.into_iter().map(|(p, r)| (p.to_string(), here(r))).collect();
         let seen: Seen = Arc::default();
         let log = seen.clone();
         std::thread::spawn(move || {
@@ -733,6 +740,125 @@ fn a_homebrew_cask_becomes_a_checked_download_for_this_mac() {
     assert!(file.digest.as_deref().unwrap().starts_with("sha256:"), "the cask's checksum is checked after download");
     assert_eq!(file.info.as_ref().unwrap().format, crumpet_fetch::asset::Format::Dmg);
     assert!(matches!(source.summary("../x"), Err(Error::NotFound(_))));
+}
+
+#[test]
+fn openstore_offers_what_this_phone_runs_and_knows_what_is_installed() {
+    use crumpet_fetch::asset::Format;
+    use crumpet_fetch::platform::Arch;
+    use crumpet_fetch::source::openstore::OpenStore;
+    let root = std::env::temp_dir().join(format!("crumpet-openstore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let menu = root.join("menu");
+    let frameworks = root.join("usr/share/click/frameworks");
+    let folders = [
+        frameworks.clone(),
+        menu.clone(),
+        root.join("opt/click.ubuntu.com/.click/users/@all"),
+        root.join("usr/share/click/preinstalled/.click/users/@all"),
+    ];
+    folders.iter().for_each(|folder| std::fs::create_dir_all(folder).unwrap());
+    for name in ["ubuntu-sdk-20.04", "ubuntu-touch-24.04-1.x"] {
+        std::fs::write(frameworks.join(format!("{name}.framework")), "").unwrap();
+    }
+    // Two apps are there: one the person added, one that came with the phone.
+    let put = |database: &str, name: &str, app: &str, version: &str| {
+        let info = root.join(database).join(".click/users/@all").join(name).join(".click/info");
+        std::fs::create_dir_all(&info).unwrap();
+        let said = format!(
+            r#"{{"name": "{name}", "version": "{version}", "title": "{app}",
+                 "hooks": {{"{app}": {{"desktop": "a.desktop"}}, "push": {{"push-helper": "p.json"}}}}}}"#
+        );
+        std::fs::write(info.join(format!("{name}.manifest")), said).unwrap();
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=The {app}\nExec=aa-exec-click -p x -- y\n\
+             X-Lomiri-Application-ID={name}_{app}_{version}\n"
+        );
+        std::fs::write(menu.join(format!("{name}_{app}_{version}.desktop")), entry).unwrap();
+    };
+    put("opt/click.ubuntu.com", "tele.ubports", "tele", "1.20");
+    put("usr/share/click/preinstalled", "clock.ubports", "clock", "4.0");
+
+    let list = "limit=5&nsfw=false&channel=focal&architecture=arm64&frameworks=ubuntu-sdk-20.04,ubuntu-touch-24.04-1.x";
+    let search = format!("/api/v4/apps?search=tele&{list}");
+    let games = format!("/api/v4/apps?category=Games&sort=-calculated_rating&{list}");
+    let sum = "ab".repeat(64);
+    let file = |arch: &str, framework: &str, version: &str, revision: u32, from: &str| {
+        format!(
+            r#"{{"revision": {revision}, "channel": "focal", "version": "{version}", "architecture": "{arch}", "framework": "{framework}",
+                 "download_url": "{from}/api/v4/apps/tele.ubports/download/{revision}", "download_sha512": "{sum}",
+                 "downloadSize": 1200, "created_date": "2026-03-30T20:26:48.736Z", "downloads": 7}}"#
+        )
+    };
+    let files = [
+        file("arm64", "ubuntu-sdk-20.04", "1.22", 9, "SITE"),
+        file("arm64", "ubuntu-touch-24.04-1.x", "1.23", 8, "SITE"),
+        file("amd64", "ubuntu-touch-24.04-1.x", "1.24", 10, "SITE"),
+        file("arm64", "ubuntu-sdk-16.04.5", "1.25", 11, "SITE"),
+        file("arm64", "ubuntu-touch-24.04-1.x", "6.66", 12, "https://elsewhere.example"),
+    ];
+    let app = format!(
+        r#"{{"id": "tele.ubports", "name": "TELE", "tagline": "Chat", "category": "Communication & Social",
+             "publisher": "UBports", "license": "MIT", "nsfw": false, "icon": "SITE/icons/tele.svg", "totalDownloads": 119822,
+             "screenshots": ["SITE/screenshots/1.png", "https://elsewhere.example/2.png"], "description": "Chats.",
+             "changelog": "Faster", "permissions": ["networking"], "downloads": [{}]}}"#,
+        files.join(",")
+    );
+    let adult = app.replace("\"nsfw\": false", "\"nsfw\": true").replace("tele.ubports", "adult.x");
+    let free = app.replace("\"networking\"", "\"unconfined\"").replace("tele.ubports", "free.x");
+    let mute = app.replace("\"permissions\": [\"networking\"], ", "").replace("tele.ubports", "mute.x");
+    let many = Reply::json(&format!(r#"{{"success": true, "data": {{"count": 2, "packages": [{adult}, {app}]}}}}"#));
+    let one = |app: &str| Reply::json(&format!(r#"{{"success": true, "data": {app}}}"#));
+    let server = Server::start(vec![
+        (search.as_str(), many),
+        (games.as_str(), Reply::json(r#"{"success": true, "data": {"count": 0, "packages": []}}"#)),
+        ("/api/v4/apps/tele.ubports", one(&app)),
+        ("/api/v4/apps/free.x", one(&free)),
+        ("/api/v4/apps/mute.x", one(&mute)),
+    ]);
+    let site = server.url("");
+    let source = OpenStore::with_site(Arc::new(client(&server, None)), &site, Arch::Aarch64).on_phone(&root, &menu);
+    assert!(!source.available_on(&Platform::preset("linux-x64-debian").unwrap()), "only on Ubuntu Touch");
+
+    let hits = source.search("tele", 5).unwrap();
+    assert_eq!(hits.len(), 1, "none for adults: {hits:?}");
+    let hit = &hits[0];
+    assert_eq!((hit.name.as_str(), hit.author.as_str(), hit.summary.as_str()), ("TELE", "UBports", "Chat"));
+    assert_eq!((hit.categories.as_slice(), hit.installed_version.as_deref()), (&["chat"][..], Some("1.20")));
+    assert_eq!((hit.version.as_deref(), hit.downloads), (Some("1.23"), Some(119_822)));
+    assert_eq!(hit.icon_url.as_deref(), Some(format!("{site}/icons/tele.svg").as_str()));
+    // The newest system's file for this processor, by its checksum, and from OpenStore only.
+    let release = &source.releases("tele.ubports").unwrap()[0];
+    let asset = &release.assets[0];
+    assert_eq!((release.version.as_str(), release.published.as_str(), asset.size), ("1.23", "2026-03-30", 1200));
+    assert_eq!(asset.info.as_ref().unwrap().format, Format::Click);
+    assert_eq!(asset.name, "tele.ubports_1.23_arm64.click");
+    assert_eq!(crumpet_fetch::plan::checkable_sha512(asset), Some(sum.as_str()));
+    assert_eq!(source.pictures("tele.ubports"), [format!("{site}/screenshots/1.png")]);
+    assert_eq!(source.safety("tele.ubports")[0].mark, crumpet_fetch::safety::Mark::Good);
+    assert_eq!(source.safety("free.x")[0].mark, crumpet_fetch::safety::Mark::Risk);
+    assert!(source.safety("mute.x").is_empty(), "nothing is said of what is not known");
+    assert!(matches!(source.summary("../x"), Err(Error::NotFound(_))));
+
+    let art = source.art(&["tele.ubports".to_string(), "gone.x".to_string()]);
+    assert_eq!(art, [("tele.ubports".to_string(), format!("{site}/icons/tele.svg"))]);
+
+    let here = source.installed_apps();
+    let told: Vec<_> = here.iter().map(|app| (app.key.as_str(), app.name.as_str())).collect();
+    assert_eq!(told, [("clock.ubports", "The clock"), ("tele.ubports", "The tele")]);
+    // Its menu entry is started the only way that gives it a window.
+    let entry = std::fs::read_to_string(source.on_device("tele.ubports").unwrap().1.unwrap()).unwrap();
+    let started = crumpet_fetch::source::system::menu_entry_command(&entry).unwrap();
+    assert_eq!(started, ("lomiri-app-launch".to_string(), vec!["tele.ubports_tele_1.20".to_string()]));
+    // One that came with the phone and was taken off is remembered by a link to nowhere.
+    #[cfg(unix)]
+    {
+        let users = root.join("opt/click.ubuntu.com/.click/users/@all");
+        std::os::unix::fs::symlink("@hidden", users.join("clock.ubports")).unwrap();
+        assert!(source.on_device("clock.ubports").is_none());
+        assert_eq!(source.installed_apps().len(), 1);
+    }
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

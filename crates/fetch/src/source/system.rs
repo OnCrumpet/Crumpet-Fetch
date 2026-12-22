@@ -575,6 +575,7 @@ pub fn menu_entry_name(text: &str) -> Option<String> {
 pub fn menu_entry_command(text: &str) -> Option<(String, Vec<String>)> {
     let mut in_main = false;
     let mut exec = None;
+    let mut lomiri = None;
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') {
@@ -584,8 +585,17 @@ pub fn menu_entry_command(text: &str) -> Option<(String, Vec<String>)> {
         if let Some((key, value)) = line.split_once('=').filter(|_| in_main) {
             if key.trim() == "Exec" {
                 exec = Some(value.trim().to_string());
+            } else if key.trim() == "X-Lomiri-Application-ID" {
+                lomiri = Some(value.trim().to_string());
             }
         }
+    }
+    // Ubuntu Touch shows only the windows of apps it started itself, by their id.
+    let id = lomiri.filter(|id| {
+        !id.starts_with('-') && !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-+~".contains(c))
+    });
+    if let Some(id) = id {
+        return Some(("lomiri-app-launch".to_string(), vec![id])); // (not shown)
     }
     // Words are split at spaces; double quotes keep a word with spaces in it whole,
     // and a backslash inside them takes the next character as it is.

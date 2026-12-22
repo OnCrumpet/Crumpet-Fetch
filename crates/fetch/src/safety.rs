@@ -291,6 +291,9 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     let checks = match kind {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => (Good, packagers.as_str()),
         S::Flathub => (Good, "Flathub reviews each app when it is first submitted."),
+        S::OpenStore => {
+            (Note, "OpenStore checks each upload automatically. A person reviews those that ask for unusual access.")
+        }
         S::FDroid => (Good, "F-Droid's volunteers read the source code of every app."),
         S::Homebrew => (Good, "Homebrew's maintainers review every change."),
         S::MacAppStore => (Good, "Apple reviews every release."),
@@ -323,7 +326,9 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     };
     let download = match kind {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Flathub | S::Snap | S::FDroid => (Good, signed.as_str()),
-        S::Homebrew | S::Winget => (Good, "Crumpet Market checks that the download matches its listing."),
+        S::Homebrew | S::Winget | S::OpenStore => {
+            (Good, "Crumpet Market checks that the download matches its listing.")
+        }
         S::Repo => (Good, "Crumpet Market checks that the download matches the repository's signed list."),
         S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Gog => (Good, by_store.as_str()),
         S::GitHub | S::GitLab | S::Codeberg | S::Own | S::Recipe => {
@@ -341,7 +346,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::FDroid | S::GooglePlay | S::Repo => (Good, "Sandboxed. It can only access what you allow."),
         S::MacAppStore => (Good, "Sandboxed by macOS."),
         S::Web => (Good, "It can only do what a browser lets a website do."),
-        S::Snap => (Note, "Usually sandboxed. Some apps ask for full access."),
+        S::Snap | S::OpenStore => (Note, "Usually sandboxed. Some apps ask for full access."),
         S::MicrosoftStore => (Note, "Some apps are sandboxed. Others are ordinary programs."),
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => {
             (
@@ -364,6 +369,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => (Good, "Updated together with the rest of your system."),
         S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay => (Good, store_updates.as_str()),
         S::Web => (Good, "Always current. A website needs no updates."),
+        S::OpenStore => (Good, "Ubuntu Touch updates it, from its System Settings."),
         S::Gog => (Note, "You update it yourself, from GOG."),
         S::Torrent => (Note, "Crumpet Market cannot update it. A newer version is another torrent."),
         // snapd refreshes what it installed, several times a day, and asks nobody.
@@ -536,7 +542,7 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
             }
         }
     }
-    if matches!(kind, SourceKind::Snap | SourceKind::Flathub) && !own.is_empty() {
+    if matches!(kind, SourceKind::Snap | SourceKind::Flathub | SourceKind::OpenStore) && !own.is_empty() {
         facts[3] = own.remove(0);
     } else if kind == SourceKind::Flathub {
         // On the app's own page, "shown on its page" would send the person in a circle.
@@ -622,6 +628,15 @@ pub fn of_snap(confinement: &str) -> Vec<Fact> {
         fact(Mark::Good, "Sandboxed. This snap is confined to the access it declares.")
     } else {
         fact(Mark::Risk, "Not sandboxed. This snap has full access to your system.")
+    }]
+}
+
+/// Whether an Ubuntu Touch app is held in, from the permissions OpenStore lists for it.
+pub fn of_click(permissions: &[String]) -> Vec<Fact> {
+    // (Without the first, the lists of files it may read and write do not matter.)
+    vec![match permissions.iter().any(|permission| permission == "unconfined") {
+        true => fact(Mark::Risk, "Not sandboxed. It can reach everything on this phone that you can."),
+        false => fact(Mark::Good, "Sandboxed by Ubuntu Touch. It can only access what you allow."),
     }]
 }
 
@@ -795,7 +810,7 @@ mod tests {
         assert!(anyone.iter().any(|fact| fact.text.starts_with("Nobody reviews a torrent")));
     }
 
-    const ALL: [SourceKind; 24] = [
+    const ALL: [SourceKind; 25] = [
         SourceKind::Torrent,
         SourceKind::GitHub,
         SourceKind::Flathub,
@@ -811,6 +826,7 @@ mod tests {
         SourceKind::Homebrew,
         SourceKind::Winget,
         SourceKind::Snap,
+        SourceKind::OpenStore,
         SourceKind::FDroid,
         SourceKind::Steam,
         SourceKind::MacAppStore,
