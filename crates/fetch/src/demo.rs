@@ -24,6 +24,10 @@ struct DemoApp {
     releases: &'static [(&'static str, &'static str, &'static [&'static str])],
 }
 
+/// A demo project that was published under another name before: what it was asked for
+/// as, and what it answers as. For tests of what follows a renamed project.
+pub const RENAMED: (&str, &str) = ("kestrel-was/windhover", "kestrel-sh/kestrel"); // (not shown)
+
 const APPS: &[DemoApp] = &[
     DemoApp {
         owner: "tidewave",
@@ -1253,6 +1257,8 @@ impl Http for DemoHttp {
             return Ok(json!({ "total_count": items.len(), "items": items }).to_string());
         }
         if let Some(rest) = url.strip_prefix("https://api.github.com/repos/") {
+            // A project that was renamed: GitHub answers under the name it has now.
+            let rest = &rest.replacen(RENAMED.0, RENAMED.1, 1);
             let path = rest.split('?').next().unwrap_or("");
             let mut parts = path.split('/');
             let (owner, repo, tail) = (parts.next(), parts.next(), parts.next());

@@ -485,8 +485,11 @@ fn bilbys_entry(dirs: &Dirs) {
         }
     }
     // And the entry an app gets, written for the store when `crumpet-fetch` updated
-    // it as it would any app (up to 0.8.1): a second Crumpet Market in the list.
-    for id in [crumpet_fetch::model::ITSELF, crumpet_fetch::model::ITSELF_AS_BILBY] {
+    // it as it would any app (up to 0.8.1), or when Crumpet Store (0.9) updated itself
+    // after its repository was renamed and took the answer for another app: a second
+    // Crumpet Market in the list.
+    use crumpet_fetch::model::{ITSELF, ITSELF_AS_BILBY, ITSELF_AS_MARKET};
+    for id in [ITSELF, ITSELF_AS_BILBY, ITSELF_AS_MARKET] {
         remove_menu_entry(dirs, id);
     }
 }
@@ -627,4 +630,58 @@ pub fn remove_menu_entry(dirs: &Dirs, id: &str) {
             let _ = std::fs::remove_file(icon);
         }
     }
+}
+
+/// An app's project was renamed, and its entry in the library follows it
+/// (`Library::follow_rename`): so does the entry in the app menu, which is found by
+/// the app's id. Where the new id has one already, the old one goes.
+pub fn rename_menu_entry(dirs: &Dirs, from: &str, to: &str) {
+    let (old, new) = (menu_entry_path(dirs, from), menu_entry_path(dirs, to));
+    if old == new || !ours(&old) {
+        return;
+    }
+    let on_desktop = desktop_icon_path(dirs, from).is_some_and(|icon| ours(&icon));
+    if !new.exists() {
+        let Ok(text) = std::fs::read_to_string(&old) else { return };
+        let marker = |line: &str| match line.starts_with("X-Crumpet-App=") || line.starts_with("X-Bilby-App=") {
+            true => format!("X-Crumpet-App={}", to.chars().filter(|c| !c.is_control()).collect::<String>()),
+            false => line.to_string(),
+        };
+        let lines: Vec<String> = text.lines().map(marker).collect();
+        if std::fs::write(&new, lines.join("\n") + "\n").is_err() {
+            return;
+        }
+        if on_desktop {
+            put_on_desktop(dirs, to, &new);
+        }
+    }
+    remove_menu_entry(dirs, from);
+}
+
+/// Take away the files the library says were left behind when two entries turned out
+/// to be one app (`InstalledApp::left_behind`), and say which are dealt with, for the
+/// library to forget. Only what the store placed, in its own Applications folder;
+/// only once the file the entry now names is there and whole, so that the last copy
+/// of an app is never the one taken; and never the program that is `running`, or a
+/// file some other entry names. Those are looked at again another time.
+pub fn clear_left_behind(
+    dirs: &Dirs,
+    library: &crumpet_fetch::library::Library,
+    running: Option<&Path>,
+) -> Vec<String> {
+    let named =
+        |left: &str| library.library.iter().any(|app| app.path.as_deref() == Some(left) || app.found_at == left);
+    let mut done = Vec::new();
+    for app in library.library.iter().filter(|app| !app.left_behind.is_empty()) {
+        let there = app.path.as_deref().is_some_and(|path| Path::new(path).is_file()) && app.file_is_whole();
+        for left in &app.left_behind {
+            let file = Path::new(left);
+            let not_ours = !file.exists() || !file.starts_with(&dirs.applications);
+            let spare = there && running != Some(file) && !named(left);
+            if not_ours || (spare && super::remove_placed(dirs, file)) {
+                done.push(left.clone());
+            }
+        }
+    }
+    done
 }

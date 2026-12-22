@@ -4,7 +4,7 @@
 //! can use it without the settings of a store.
 
 use crate::error::Result;
-use crate::model::AppSummary;
+use crate::model::{names_itself, same_app, AppId, AppSummary};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -91,6 +91,12 @@ pub struct InstalledApp {
     pub bytes: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sha256: String,
+    /// Files the store placed for this app under another entry, before the two were
+    /// found to be one (its project had been renamed): nothing starts them any more,
+    /// and they are taken away once the entry's own file is known to be there (see
+    /// `install::clear_left_behind`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_behind: Vec<String>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -183,6 +189,34 @@ impl InstalledApp {
         self.last_played = 0;
         self.bytes = 0;
         self.sha256.clear();
+        self.left_behind.clear();
+    }
+
+    /// Did the store put a file in place for it?
+    fn placed(&self) -> bool {
+        self.store_managed && self.path.is_some()
+    }
+
+    /// `other` is a second entry for this same app, and goes: what the person chose
+    /// there is kept, and so is what is known only there. The file it names, where
+    /// the store placed one and it is not this entry's, is left behind.
+    fn take_over(&mut self, other: InstalledApp) {
+        if other.placed() && other.path != self.path {
+            self.left_behind.extend(other.path);
+        }
+        self.left_behind.extend(other.left_behind);
+        let own = self.path.clone();
+        self.left_behind.retain(|left| Some(left) != own.as_ref());
+        self.left_behind.sort();
+        self.left_behind.dedup();
+        self.held |= other.held;
+        self.auto_update = self.auto_update.or(other.auto_update);
+        self.seen = self.seen.take().or(other.seen);
+        if self.skipped_version.is_empty() {
+            self.skipped_version = other.skipped_version;
+        }
+        self.played = self.played.max(other.played);
+        self.last_played = self.last_played.max(other.last_played);
     }
 
     pub fn new(summary: &AppSummary, version: &str, label: &str, file: &str, now: u64) -> InstalledApp {
@@ -211,6 +245,7 @@ impl InstalledApp {
             adult: summary.adult,
             bytes: 0,
             sha256: String::new(),
+            left_behind: Vec::new(),
         }
     }
 
@@ -434,6 +469,19 @@ impl Library {
         (library, opened)
     }
 
+    /// Does the file at `path` still say what an earlier version wrote, where opening
+    /// it says something else (see [`Library::settle`])? Then it is worth saving as it
+    /// was opened: an older copy of a client reads the file as it stands, and one that
+    /// finds the store there twice starts the wrong one.
+    pub fn unsettled(path: &Path) -> bool {
+        let read = std::fs::read(path).ok().and_then(|text| serde_json::from_slice::<Library>(&text).ok());
+        read.is_some_and(|read| {
+            let mut settled = read.clone();
+            settled.settle();
+            settled != read
+        })
+    }
+
     /// What every opening does to what was read, wherever it was read from: torrents
     /// known again, entries that moved home following there, and none twice.
     pub fn settle(&mut self) {
@@ -580,24 +628,29 @@ impl Library {
 
     /// Bilby became Crumpet Store, and Crumpet Store became Crumpet Market: the
     /// store's own entry in the library (and as a favourite, where someone made it
-    /// one) goes by Crumpet Market's id and name.
+    /// one) goes by the one id ([`crate::model::ITSELF`]) and Crumpet Market's name.
     pub fn follow_moves(&mut self) {
-        let old = crate::model::ITSELF_AS_BILBY;
-        for app in self.library.iter_mut().filter(|app| app.id.eq_ignore_ascii_case(old)) {
-            app.id = crate::model::ITSELF.to_string();
-        }
+        self.join_own();
         let own = |id: &str| id.eq_ignore_ascii_case(crate::model::ITSELF);
+        let old_names = ["Bilby", "Crumpet Store", "Crumpet-Store", "Crumpet-Market"]; // (not shown)
+        let (before, now) = ("AndrewGBest", "OnCrumpet"); // (not shown)
         for app in self.library.iter_mut().filter(|app| own(&app.id)) {
-            let old_names = ["Bilby", "Crumpet Store"]; // (not shown)
             if old_names.contains(&app.name.as_str()) {
                 app.name = "Crumpet Market".to_string();
             }
+            if app.author == before {
+                app.author = now.to_string();
+            }
         }
-        for favourite in self.favourites.iter_mut().filter(|one| one.id.eq_ignore_ascii_case(old)) {
+        for favourite in self.favourites.iter_mut().filter(|one| names_itself(&one.id)) {
             favourite.id = crate::model::ITSELF.to_string();
             favourite.name = "Crumpet Market".to_string();
+            if favourite.author == before {
+                favourite.author = now.to_string();
+            }
         }
-        // Longboard became Crumpet Browser, the same way.
+        // Longboard became Crumpet Browser, the same way. (Its maker's name follows
+        // also where an earlier version moved the id and left the name behind.)
         let (was, is) = ("github:AndrewGBest/Longboard", format!("github:{}", crate::source::web::BROWSER));
         for app in self.library.iter_mut().filter(|app| app.id.eq_ignore_ascii_case(was)) {
             app.id = is.clone();
@@ -609,18 +662,121 @@ impl Library {
             favourite.id = is.clone();
             favourite.name = "Crumpet Browser".to_string();
         }
+        let browser = |id: &str, author: &str| id.eq_ignore_ascii_case(&is) && author == before;
+        for app in self.library.iter_mut().filter(|app| browser(&app.id, &app.author)) {
+            app.author = now.to_string();
+        }
+        for favourite in self.favourites.iter_mut().filter(|one| browser(&one.id, &one.author)) {
+            favourite.author = now.to_string();
+        }
+        self.favourites_once();
+    }
+
+    /// The store's own entries, one for each name an earlier version recorded it by,
+    /// become one. An update asked for as Crumpet-Store was recorded as
+    /// Crumpet-Market, beside the entry there was. Of two files the store placed, the
+    /// one recorded under the newest name is the newest: the other entry's version is
+    /// whatever was running, which says nothing of the file it names.
+    fn join_own(&mut self) {
+        let itself = crate::model::ITSELF;
+        let Some(first) = self.library.iter().position(|app| names_itself(&app.id)) else { return };
+        let (mut own, rest): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.library).into_iter().partition(|app| names_itself(&app.id));
+        self.library = rest;
+        let newest_name = |app: &InstalledApp| app.id.eq_ignore_ascii_case(crate::model::ITSELF_AS_MARKET);
+        // (Sorted stably: among equals the first, which was recorded last, stays first.)
+        own.sort_by_key(|app| (!app.placed(), !newest_name(app)));
+        let mut own = own.into_iter();
+        if let Some(mut kept) = own.next() {
+            own.for_each(|other| kept.take_over(other));
+            kept.id = itself.to_string();
+            self.library.insert(first, kept);
+        }
+    }
+
+    /// The project `from` answered as `to`: it was renamed, or moved to another
+    /// owner, where it is published. Its entry and its place among the favourites
+    /// follow it, and where an update was already recorded under the new name, the
+    /// two become one. Only on the sites that send a request for the old name on to
+    /// the new one; the store itself stays under its own id (see `join_own`). Says
+    /// whether anything changed. Who published it is kept as it was seen
+    /// ([`crate::guard`]), so a change of hands is still asked about.
+    pub fn follow_rename(&mut self, from: &AppId, to: &AppId) -> bool {
+        let (old, new) = (from.to_string(), to.to_string());
+        if !from.source.is_forge() || from.source != to.source || same_app(&old, &new) || names_itself(&new) {
+            return false;
+        }
+        let parts = |id: &AppId| {
+            let (owner, name) = id.key.rsplit_once('/').unwrap_or(("", &id.key));
+            (owner.to_string(), name.to_string())
+        };
+        let ((old_owner, old_name), (new_owner, new_name)) = (parts(from), parts(to));
+        let rename = |name: &mut String, author: &mut String| {
+            if name.eq_ignore_ascii_case(&old_name) {
+                *name = new_name.clone();
+            }
+            if author.eq_ignore_ascii_case(&old_owner) {
+                *author = new_owner.clone();
+            }
+        };
+        let mut changed = false;
+        if let Some(at) = self.library.iter().position(|app| app.id.eq_ignore_ascii_case(&old)) {
+            let mut moved = self.library.remove(at);
+            moved.id = new.clone();
+            rename(&mut moved.name, &mut moved.author);
+            match self.library.iter_mut().find(|app| app.id.eq_ignore_ascii_case(&new)) {
+                Some(have) => {
+                    let better = match (moved.placed(), have.placed()) {
+                        (true, false) => true,
+                        (false, true) => false,
+                        _ => crate::version::is_newer(&moved.version, &have.version),
+                    };
+                    if better {
+                        std::mem::swap(have, &mut moved);
+                    }
+                    have.take_over(moved);
+                }
+                None => self.library.insert(at, moved),
+            }
+            changed = true;
+        }
+        for favourite in self.favourites.iter_mut().filter(|one| one.id.eq_ignore_ascii_case(&old)) {
+            favourite.id = new.clone();
+            rename(&mut favourite.name, &mut favourite.author);
+            changed = true;
+        }
+        self.favourites_once();
+        changed
+    }
+
+    /// Each favourite once, the first of any that turn out to be the same app.
+    fn favourites_once(&mut self) {
+        let mut kept: Vec<Favourite> = Vec::new();
+        for favourite in std::mem::take(&mut self.favourites) {
+            if !kept.iter().any(|one| same_app(&one.id, &favourite.id)) {
+                kept.push(favourite);
+            }
+        }
+        self.favourites = kept;
+    }
+
+    /// Files left behind have been dealt with: they are not looked for again.
+    pub fn forget_left_behind(&mut self, done: &[String]) {
+        for app in &mut self.library {
+            app.left_behind.retain(|left| !done.contains(left));
+        }
     }
 
     /// An app's entry. Ids are compared without regard to capitals: the sources do
     /// not tell `owner/App` from `owner/app`, and an app must not be in the library
     /// twice because two places spelt it differently.
     pub fn installed(&self, id: &str) -> Option<&InstalledApp> {
-        self.library.iter().find(|a| a.id.eq_ignore_ascii_case(id))
+        self.library.iter().find(|a| same_app(&a.id, id))
     }
 
     /// Say whether an app is updated with nobody asked (`None`: as the setting says).
     pub fn set_auto_update(&mut self, id: &str, auto: Option<bool>) -> bool {
-        match self.library.iter_mut().find(|app| app.id.eq_ignore_ascii_case(id)) {
+        match self.library.iter_mut().find(|app| same_app(&app.id, id)) {
             Some(app) => {
                 app.auto_update = auto;
                 true
@@ -635,8 +791,16 @@ impl Library {
         if let Some(before) = self.installed(&app.id) {
             app.played = app.played.max(before.played);
             app.last_played = app.last_played.max(before.last_played);
+            // What an entry joined to this one left behind is still to be taken away.
+            let left = before.left_behind.iter().filter(|left| Some(*left) != app.path.as_ref());
+            let left: Vec<String> = left.cloned().collect();
+            app.left_behind.extend(left);
         }
-        self.library.retain(|a| !a.id.eq_ignore_ascii_case(&app.id));
+        self.library.retain(|a| !same_app(&a.id, &app.id));
+        // (The store is kept under one id, whichever its page came back with.)
+        if names_itself(&app.id) {
+            app.id = crate::model::ITSELF.to_string();
+        }
         self.library.insert(0, app);
     }
 
@@ -644,7 +808,7 @@ impl Library {
     /// more since: when it was last started and how long it has run are kept.
     /// Says whether it is in the library.
     pub fn note_played(&mut self, id: &str, seconds: u64, now: u64) -> bool {
-        let Some(entry) = self.library.iter_mut().find(|a| a.id.eq_ignore_ascii_case(id)) else { return false };
+        let Some(entry) = self.library.iter_mut().find(|a| same_app(&a.id, id)) else { return false };
         entry.played = entry.played.saturating_add(seconds);
         entry.last_played = entry.last_played.max(now);
         true
@@ -652,7 +816,7 @@ impl Library {
 
     /// Forget an app. Returns the entry so the caller can delete a store-managed file.
     pub fn remove(&mut self, id: &str) -> Option<InstalledApp> {
-        let index = self.library.iter().position(|a| a.id.eq_ignore_ascii_case(id))?;
+        let index = self.library.iter().position(|a| same_app(&a.id, id))?;
         let removed = self.library.remove(index);
         // What was put into it went with it: no longer in the library either.
         self.library.retain(|a| a.inside.is_empty() || !a.inside.eq_ignore_ascii_case(id));
@@ -679,13 +843,13 @@ impl Library {
     }
 
     pub fn is_favourite(&self, id: &str) -> bool {
-        self.favourites.iter().any(|f| f.id == id)
+        self.favourites.iter().any(|f| same_app(&f.id, id))
     }
 
     /// Mark or unmark an app. Returns whether it is a favourite afterwards.
     pub fn toggle_favourite(&mut self, favourite: Favourite) -> bool {
         if self.is_favourite(&favourite.id) {
-            self.favourites.retain(|f| f.id != favourite.id);
+            self.favourites.retain(|f| !same_app(&f.id, &favourite.id));
             return false;
         }
         self.favourites.insert(0, favourite);
@@ -696,7 +860,7 @@ impl Library {
     /// Stay at the version of an app that is installed, or stop doing so. Says
     /// whether the app is in the library.
     pub fn hold(&mut self, id: &str, held: bool) -> bool {
-        match self.library.iter_mut().find(|app| app.id.eq_ignore_ascii_case(id)) {
+        match self.library.iter_mut().find(|app| same_app(&app.id, id)) {
             Some(app) => {
                 app.held = held;
                 true
@@ -706,7 +870,7 @@ impl Library {
     }
 
     pub fn skip_version(&mut self, id: &str, version: &str) -> bool {
-        match self.library.iter_mut().find(|a| a.id.eq_ignore_ascii_case(id)) {
+        match self.library.iter_mut().find(|a| same_app(&a.id, id)) {
             Some(app) => {
                 app.skipped_version = version.to_string();
                 true
@@ -886,6 +1050,124 @@ mod tests {
         let was = r#"{"library":[{"id":"github:OnCrumpet/Crumpet-Store","name":"Crumpet Store","version":"v0.9.0"}]}"#; // (not shown)
         std::fs::write(&path, was).unwrap();
         assert_eq!(Library::open(&path).0.library[0].name, "Crumpet Market");
+    }
+
+    /// What the released versions wrote, updating themselves after the repository was
+    /// renamed (seen on a Kinoite TV with 0.9.0 and 0.10.1): one entry, the file it
+    /// names the new one, the old one left behind, the person's choices kept.
+    #[test]
+    fn the_stores_two_entries_become_one() {
+        let placed = r#"{"library":[
+            {"id":"github:OnCrumpet/Crumpet-Market","name":"Crumpet-Store","author":"OnCrumpet","version":"v0.10.2","path":"/apps/market-0.10.2","store_managed":true},
+            {"id":"github:a/b","name":"b","version":"v1"},
+            {"id":"github:OnCrumpet/Crumpet-Store","name":"Crumpet-Store","author":"OnCrumpet","version":"v0.10.2","path":"/apps/store-0.9.0","store_managed":true,"held":true,"auto_update":true}]}"#; // (not shown)
+
+        // In either order.
+        for turned in [false, true] {
+            let mut library: Library = serde_json::from_str(placed).unwrap();
+            if turned {
+                library.library.reverse();
+            }
+            library.settle();
+            assert_eq!(library.library.len(), 2);
+            let own = library.installed("github:oncrumpet/crumpet-market").unwrap().clone();
+            assert_eq!((own.id.as_str(), own.name.as_str()), (crate::model::ITSELF, "Crumpet Market"));
+            assert_eq!((own.path.as_deref(), own.version.as_str()), (Some("/apps/market-0.10.2"), "v0.10.2"));
+            assert_eq!(own.left_behind, ["/apps/store-0.9.0"]);
+            assert!(own.held && own.auto_update == Some(true));
+            let once = library.clone();
+            library.settle();
+            assert_eq!(library, once, "settled once is settled");
+            // The next update, under either name, stays one entry and forgets nothing
+            // that is still to be taken away.
+            let mut next = app(crate::model::ITSELF_AS_MARKET, "v0.10.4");
+            next.path = Some("/apps/market-0.10.4".into());
+            library.record_install(next);
+            assert_eq!(library.library.len(), 2);
+            assert_eq!(library.library[0].id, crate::model::ITSELF);
+            assert_eq!(library.library[0].left_behind, ["/apps/store-0.9.0"]);
+        }
+        // The copy the person started from their own folder is theirs: not left behind.
+        let theirs = r#"{"library":[
+            {"id":"github:OnCrumpet/Crumpet-Store","name":"Crumpet Market","author":"This store","version":"v0.10.1","path":"/home/me/market-0.10.1"},
+            {"id":"github:OnCrumpet/Crumpet-Market","name":"Crumpet Market","version":"v0.10.2","path":"/apps/market-0.10.2","store_managed":true}],
+            "favourites":[{"id":"github:OnCrumpet/Crumpet-Market","name":"Crumpet-Market"},
+            {"id":"github:OnCrumpet/Crumpet-Store","name":"Crumpet-Store"},
+            {"id":"github:OnCrumpet/Crumpet-Browser","name":"Crumpet Browser","author":"AndrewGBest"}]}"#; // (not shown)
+        let mut library: Library = serde_json::from_str(theirs).unwrap();
+        library.settle();
+        assert_eq!(library.library.len(), 1);
+        assert_eq!(library.library[0].path.as_deref(), Some("/apps/market-0.10.2"));
+        assert!(library.library[0].left_behind.is_empty());
+        let favourites: Vec<_> = library.favourites.iter().map(|f| (f.name.as_str(), f.author.as_str())).collect();
+        assert_eq!(favourites, [("Crumpet Market", ""), ("Crumpet Browser", "OnCrumpet")]);
+    }
+
+    #[test]
+    fn a_file_an_earlier_version_wrote_is_worth_saving_again_once() {
+        let path = folder("unsettled").join("library.json");
+        assert!(!Library::unsettled(&path), "there is none");
+        std::fs::write(&path, r#"{"library":[{"id":"github:OnCrumpet/Crumpet-Market","name":"b","version":"v1"}]}"#)
+            .unwrap(); // (not shown)
+        assert!(Library::unsettled(&path));
+        Library::open(&path).0.save(&path).unwrap();
+        assert!(!Library::unsettled(&path));
+        std::fs::write(&path, "[not a library").unwrap();
+        assert!(!Library::unsettled(&path), "nothing is known of it");
+    }
+
+    #[test]
+    fn an_entry_follows_its_project_to_its_new_name() {
+        let id = |text: &str| AppId::parse(text).unwrap();
+        let (old, new) = (id("github:ann/lamp"), id("github:lamp-org/Lantern"));
+        let entry = |id: &str, version: &str, path: &str| {
+            let mut entry = app(id, version);
+            (entry.path, entry.store_managed) = (Some(path.to_string()), true);
+            entry
+        };
+        let mut library = Library::default();
+        let mut lamp = entry("github:ann/lamp", "v1", "/apps/lamp-1");
+        (lamp.name, lamp.author, lamp.held) = ("lamp".into(), "ann".into(), true);
+        lamp.seen = Some(crate::guard::Seen { publisher: "ann".into(), ..Default::default() });
+        library.library = vec![app("github:c/d", "v1"), lamp];
+        library.favourites = vec![Favourite {
+            id: "github:ann/lamp".into(),
+            name: "My lamp".into(),
+            author: "ann".into(),
+            summary: String::new(),
+            brought: false,
+        }];
+        let before = library.clone();
+        assert!(library.follow_rename(&old, &new));
+        let moved = &library.library[1];
+        assert_eq!((moved.id.as_str(), moved.name.as_str()), ("github:lamp-org/Lantern", "Lantern"));
+        assert_eq!((moved.author.as_str(), moved.held), ("lamp-org", true));
+        // Who published it stays as it was seen: that it changed hands is asked about.
+        assert_eq!(moved.seen.as_ref().unwrap().publisher, "ann");
+        assert!(library.is_favourite("github:lamp-org/Lantern") && library.favourites[0].name == "My lamp");
+        assert!(!library.follow_rename(&old, &new), "nothing is left under the old name");
+
+        // An earlier version recorded the update beside it: one entry, the newer file.
+        for turned in [false, true] {
+            let mut both = before.clone();
+            both.library.push(entry("github:lamp-org/lantern", "v2", "/apps/lantern-2"));
+            if turned {
+                both.library.reverse();
+            }
+            assert!(both.follow_rename(&old, &new));
+            assert_eq!(both.library.len(), 2);
+            let one = both.installed("github:lamp-org/Lantern").unwrap();
+            assert_eq!((one.version.as_str(), one.path.as_deref()), ("v2", Some("/apps/lantern-2")));
+            assert_eq!(one.left_behind, ["/apps/lamp-1"]);
+            assert!(one.held && one.seen.is_some());
+        }
+
+        // Not between sources, not for a difference of capitals, never the store.
+        let mut library = before.clone();
+        assert!(!library.follow_rename(&old, &id("codeberg:lamp-org/Lantern")));
+        assert!(!library.follow_rename(&old, &id("github:Ann/Lamp")));
+        assert!(!library.follow_rename(&old, &id(crate::model::ITSELF)));
+        assert_eq!(library, before);
     }
 
     /// The Market keeps its settings under `market`, where the Store kept them under

@@ -5,6 +5,21 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
+## Unreleased
+
+- An app whose project was renamed stays one app. `Library::follow_rename` moves its
+  entry, and its place among the favourites, to the id its page came back with, and
+  joins it to one already there; `install::rename_menu_entry` does the same for the app
+  menu. `crumpet-fetch install` and `upgrade` do both.
+- Crumpet Market has one entry in the library whichever of its names it was recorded
+  under (`model::ITSELF_AS_MARKET`, `names_itself`, `same_app`). It is still kept as
+  `model::ITSELF`, the only id that copies released up to 0.10.2 look for.
+  `Library::unsettled` says whether the file still holds what an earlier version wrote,
+  and is worth saving again.
+- `InstalledApp::left_behind` names files the store placed that nothing starts any more
+  since two entries became one; `install::clear_left_behind` takes them away once the
+  file in use is known to be whole.
+
 ## 0.10.3 (2026-12-22)
 
 - How an app fits a device is evidence, not a guess. `model::Controls` gains what
