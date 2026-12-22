@@ -30,6 +30,10 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - `steam_titles` names what a Steam account owns, as `gog_titles` does for GOG: each
   thing's name, icon, cover, whether it is a game, and who can play it. Games no longer
   sold are named too. No key and no sign-in is used for it.
+- `games` puts what a person has at Steam, GOG and Flathub into one list: a game owned
+  at two stores is there once, with both copies, and can be narrowed to what is
+  installed, to a store, and to who is there to play. `source::flathub::installed_games`
+  finds the games among the Flatpaks on the device.
 
 ## 0.10.3 (2026-12-22)
 

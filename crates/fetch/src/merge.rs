@@ -157,6 +157,16 @@ pub fn game_key(app: &AppSummary) -> Option<String> {
     game_store(app.id.source).then(|| game_stem(&app.name)).filter(|stem| stem.chars().count() >= 2)
 }
 
+/// The same of a name that is known to be a game's.
+pub(crate) fn game_key_of(name: &str) -> String {
+    game_stem(name)
+}
+
+/// A name as names are compared: its letters and digits, whatever stands between them.
+pub(crate) fn squashed(name: &str) -> String {
+    squash(name)
+}
+
 /// One piece of software at one of its sources, as the index below keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Member {
