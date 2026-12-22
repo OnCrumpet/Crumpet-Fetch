@@ -96,6 +96,14 @@ pub enum FormFactor {
     Tv,
 }
 
+impl Platform {
+    /// Whether anything is said on this device of how well an app fits it (see
+    /// `AppSummary::fit_here`): not on a desk, so nothing is read there to know it.
+    pub fn tells_fit(&self) -> bool {
+        self.handheld || self.form_factor != FormFactor::Desktop
+    }
+}
+
 /// Linux-only facts: which package formats can this particular distro install?
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinuxInfo {

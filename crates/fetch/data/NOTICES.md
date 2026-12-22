@@ -81,7 +81,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   [LinuxPhoneApps.org](https://linuxphoneapps.org), by its contributors, under
   Creative Commons Attribution-ShareAlike 4.0
   (https://creativecommons.org/licenses/by-sa/4.0/). Changed: cut down to the apps it
-  rates 4 or 5 of 5, each with its AppStream id and the names of its packages. The
+  rates 4 or 5 of 5, each with its AppStream id, that rating and the names of its packages, which are from Repology.org. The
   file made from it is under the same licence. Credited where Crumpet Market says an
   app works on phones.
 

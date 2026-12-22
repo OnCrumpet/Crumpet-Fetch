@@ -42,6 +42,8 @@ pub struct Flathub {
     arch: Option<&'static str>,
     /// How each app is used, from Flatpak's copy of the catalog (see [`Flathub::declared`]).
     declared: std::sync::OnceLock<std::collections::HashMap<String, crate::model::Controls>>,
+    /// Whether that is of any use on this device (see `Platform::tells_fit`).
+    tells_fit: bool,
 }
 
 /// The app a `.flatpakref` file is for, where it is one of Flathub's: its `Name=`,
@@ -95,6 +97,9 @@ impl Flathub {
     /// a mouse, or works with a remote, is otherwise known only once its page is read.
     /// Read once a run. [54 MB on Fedora: Slack requires a keyboard and a mouse.]
     fn declared(&self, id: &str) -> crate::model::Controls {
+        if !self.tells_fit {
+            return Default::default();
+        }
         let all = self.declared.get_or_init(|| {
             let mut all = std::collections::HashMap::new();
             for file in self.catalog_files() {
@@ -228,7 +233,14 @@ impl Flathub {
             locale: "en".to_string(),
             arch: None,
             declared: Default::default(),
+            tells_fit: true,
         }
+    }
+
+    /// Read what apps declare about devices only where it is said (`Platform::tells_fit`).
+    pub fn telling_fit(mut self, tells: bool) -> Flathub {
+        self.tells_fit = tells;
+        self
     }
 
     /// Search only for what is built for this processor.

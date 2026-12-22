@@ -3,7 +3,7 @@
 //! LinuxPhoneApps.org (<https://linuxphoneapps.org>) lists apps for Linux phones, each
 //! tried on one and rated for how well it works there. The apps it rates 4 or 5 of 5 come
 //! with Crumpet Fetch (`data/linuxphoneapps.json`, made by `scripts/linuxphoneapps.py`),
-//! by AppStream id and by the names their packages go by. Its content is under
+//! by AppStream id and by the names their packages have at each family of distributions. Its content is under
 //! CC BY-SA 4.0; `data/NOTICES.md` credits it. Its maintainer said in 2026 that work on it
 //! would stop, so the list is taken as it is and not fetched again: someone else trying
 //! an app on a phone is a "works on phones", never a "made for phones".
@@ -16,7 +16,9 @@ use std::sync::OnceLock;
 struct List {
     /// AppStream ids, lower-cased.
     ids: HashSet<String>,
-    /// The names the apps' packages go by at distributions, as Repology gathers them.
+    /// The apps' packages, as Repology gathers them, each with the package manager it is
+    /// for: `apk:chatty`. (Debian's `epiphany-browser` is Fedora's `epiphany`, and a name
+    /// that is this app's at one may be another program's elsewhere.)
     packages: HashSet<String>,
 }
 
@@ -31,8 +33,10 @@ fn parse(text: &str) -> List {
         if let Some(id) = app[0].as_str() {
             list.ids.insert(id.to_lowercase());
         }
-        for package in app[2].as_array().into_iter().flatten().filter_map(|p| p.as_str()) {
-            list.packages.insert(package.to_string());
+        for (manager, names) in app[2].as_object().into_iter().flatten() {
+            for name in names.as_array().into_iter().flatten().filter_map(|name| name.as_str()) {
+                list.packages.insert(format!("{manager}:{name}"));
+            }
         }
     }
     list
@@ -53,7 +57,7 @@ pub fn tested(app: &AppSummary) -> bool {
         | SourceKind::Dnf
         | SourceKind::Zypper
         | SourceKind::Apk
-        | SourceKind::Aur => list().packages.contains(&app.id.key),
+        | SourceKind::Aur => list().packages.contains(&app.id.to_string()),
         _ => false,
     }
 }
@@ -81,16 +85,20 @@ mod tests {
         let app = |id: &str| AppSummary::new(AppId::parse(id).unwrap(), "x");
         assert!(tested(&app("flathub:org.gnome.Calls")));
         assert!(tested(&app("flathub:org.kde.Kontrast")), "ids are matched whatever their case");
-        assert!(tested(&app("apk:gnome-calls")) && tested(&app("pacman:kontrast")));
+        assert!(tested(&app("pacman:gnome-calls")) && tested(&app("pacman:kontrast")));
+        // By the name it has there, which is not the one the list files it under.
+        assert!(tested(&app("apk:chatty")) && tested(&app("apt:epiphany-browser")) && tested(&app("dnf:epiphany")));
+        assert!(!tested(&app("apt:epiphany")), "a game, at Debian");
+        assert!(!tested(&app("aur:pix")) && !tested(&app("aur:echo")), "others' programs of the same name");
         assert!(!tested(&app("flathub:org.gimp.GIMP")) && !tested(&app("apk:gimp")));
         assert!(!tested(&app("winget:GNOME.Calls")), "a Windows program is not on its list");
     }
 
     #[test]
     fn only_what_it_rates_well_counts() {
-        let list = parse(r#"{"apps":[["a.Good",5,["good"]],["b.Fair",3,["fair"]],["c.Fine",4,[]]]}"#);
+        let list = parse(r#"{"apps":[["a.Good",5,{"apk":["good"]}],["b.Fair",3,{"apk":["fair"]}],["c.Fine",4,{}]]}"#);
         assert!(list.ids.contains("a.good") && list.ids.contains("c.fine") && !list.ids.contains("b.fair"));
-        assert!(list.packages.contains("good") && !list.packages.contains("fair"));
+        assert!(list.packages.contains("apk:good") && !list.packages.contains("apk:fair"));
         assert!(parse("not json").ids.is_empty());
     }
 }

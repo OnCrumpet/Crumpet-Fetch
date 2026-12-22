@@ -364,6 +364,8 @@ pub const CLIENT: &str =
 
 /// The longest one request for an answer (not a download) may take in all.
 pub const ANSWER_DEADLINE: Duration = Duration::from_secs(45);
+/// How long a part of a file may take in all (see [`Http::get_range`]).
+const RANGE_DEADLINE: Duration = Duration::from_secs(10);
 
 #[cfg(feature = "net")]
 impl NetHttp {
@@ -709,7 +711,12 @@ impl Http for NetHttp {
             .request(url)
             .header("Range", &format!("bytes={from}-{last}"))
             // As it is, not packed: the bytes asked for are counted as the file's own.
-            .header("Accept-Encoding", "identity");
+            .header("Accept-Encoding", "identity")
+            // Small parts, of use only while a page is being put together: a server that
+            // trickles them does not keep it waiting.
+            .config()
+            .timeout_global(Some(RANGE_DEADLINE))
+            .build();
         let mut answer = request.call().map_err(|e| Error::Network(describe_transport_error(url, &e)))?;
         match answer.status().as_u16() {
             206 if header(&answer, "content-range").is_some_and(|said| said.starts_with(&begins)) => {}

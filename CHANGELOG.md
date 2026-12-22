@@ -17,8 +17,8 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - `Fit::NotChecked`: on a TV, what nothing says how it fits. `fit_for_tv` gives
   `Desk` only where the makers require a mouse or keyboard, and `Phone` also where
   they require touch. `fit(Mobile)` gives `Desk` only on the makers' word, and
-  nothing where nothing is known. `made_for_other_than_tv` says "For desktop" only
-  on that word too. On a TV, a search puts what needs a mouse after the rest.
+  nothing where nothing is known. `made_for_other_than_tv` goes by
+  `fit_for_tv`, so that a tile and its page agree. On a TV, a search puts what needs a mouse after the rest.
 - An installed package's own AppStream file (`/usr/share/metainfo`) says what its
   app is for, before the distribution's catalog: postmarketOS has no catalog until
   its software centre fetches one. Which package a file belongs to is read from the
@@ -31,7 +31,8 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   phone (their compatibility 4 or 5), though its makers may not have made it for one.
   The list is bundled as `data/linuxphoneapps.json` (CC BY-SA 4.0, credited in
   `data/NOTICES.md`) and refreshed with `scripts/linuxphoneapps.py`; `phoneapps::tested`
-  matches by Flathub id or package name, and `Controls::phone_tested` carries it.
+  matches by Flathub id, or by the name its package has at
+  that distribution (from Repology), and `Controls::phone_tested` carries it.
   On a phone, a search puts apps made for phones or tested on them a little ahead of
   others of a like name (`rank::Context::made_for_phone`).
 - What one source says of touch, phones and desks holds for the same app's copies at
@@ -44,7 +45,7 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   a TV's home screen, and whether it needs a touch screen). On an Android TV, `details`
   asks the server for only the parts of the APK the manifest is in (`Http::get_range`).
 - `handheld::Machine`: whether this computer is a gaming handheld (Steam Deck, ROG Ally,
-  Legion Go, and others), by its maker's name for it. Nothing goes by it yet.
+  Legion Go, and others), by its maker's name for it.
 - A gaming handheld is a kind of device of its own: `Platform::handheld` is set from the
   machine's own name (see `handheld`), beside `form_factor`, which still says how it is
   used just now (`Tv` in Steam's big-screen session, `Desktop` on its desktop).
@@ -54,6 +55,12 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   makers require a mouse or keyboard, and nothing where nothing says. The Deck's rating
   is in `Controls::deck_playable` and `Controls::deck_unsupported`. The preset
   `steam-deck` stands for one.
+- On Fedora, openSUSE and Bazzite, a menu entry or AppStream file goes to its own
+  package where two packages hold one file (a library's 32-bit and 64-bit one). rpm
+  answers with a line for each package, and every file after such a one was taken for
+  its neighbour's.
+- What apps declare about devices is not read on a desk, where nothing is said of it
+  (`Platform::tells_fit`).
 
 ## 0.10.2 (2026-12-21)
 

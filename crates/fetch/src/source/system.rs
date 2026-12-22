@@ -279,7 +279,11 @@ impl Backend {
                     }
                 }
             }
-            // rpm is asked once, for all the entries together: a line for each.
+            // rpm is asked which packages the entries belong to, all together, and then
+            // which files those packages hold. (Its first answer has a line for each
+            // package, not for each file: a file two of them hold, the 32-bit one and the
+            // 64-bit one, has two, and every file after it was taken for its neighbour's.
+            // Seen on Bazzite: 279 files, 280 lines.)
             Backend::Dnf { rpm, .. } | Backend::Zypper { rpm, .. } => {
                 let entries: Vec<PathBuf> = std::fs::read_dir(dir)
                     .into_iter()
@@ -289,16 +293,24 @@ impl Backend {
                     .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().ends_with(ending)))
                     .collect();
                 if !entries.is_empty() {
-                    let output = std::process::Command::new(rpm)
-                        .args(["-qf", "--qf", "%{NAME}\\n"])
-                        .args(&entries)
-                        .stdin(std::process::Stdio::null())
-                        .output();
-                    let text = output.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-                    for (path, line) in entries.iter().zip(text.lines()) {
-                        // A file no package owns gets a sentence in place of a name.
-                        if let (Some(file), false) = (path.file_name(), line.contains(' ') || line.is_empty()) {
-                            owners.push((file.to_string_lossy().into_owned(), line.to_string()));
+                    let ask = |arguments: &[&str], of: &[PathBuf]| -> String {
+                        let mut command = std::process::Command::new(rpm);
+                        command.args(arguments).args(of).stdin(std::process::Stdio::null());
+                        command.output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+                    };
+                    // A file no package owns gets a sentence in place of a name.
+                    let mut packages: Vec<PathBuf> = ask(&["-qf", "--qf", "%{NAME}\\n"], &entries)
+                        .lines()
+                        .filter(|line| !line.is_empty() && !line.contains(' '))
+                        .map(PathBuf::from)
+                        .collect();
+                    packages.sort();
+                    packages.dedup();
+                    if !packages.is_empty() {
+                        let files = ask(&["-q", "--qf", "[%{FILENAMES}\\t%{=NAME}\\n]"], &packages);
+                        for (file, package) in files.lines().filter_map(|line| line.split_once('\t')) {
+                            let held = entry_in(file).map(|file| (file, package.to_string()));
+                            owners.extend(held.filter(|held| !owners.contains(held)));
                         }
                     }
                 }
@@ -1290,7 +1302,11 @@ impl SystemRepos {
         // makers declare about the devices it is for: in the installed copy's own file
         // where it is installed, else in the catalog.
         crate::categories::map::file_freedesktop(&mut app, self.kinds().categories_of_package(&package.name));
-        let installed = self.declared().get(&package.name).copied().unwrap_or_default();
+        // (Not read on a desk, where nothing is said of it.)
+        let installed = match self.platform.tells_fit() {
+            true => self.declared().get(&package.name).copied().unwrap_or_default(),
+            false => Installed::default(),
+        };
         app.controls = installed.own.unwrap_or_else(|| self.kinds().controls_of_package(&package.name));
         app.controls.join(installed.menu);
         app
@@ -1558,6 +1574,33 @@ mod tests {
         let weather = declared["gnome-weather"];
         assert!(weather.own.is_none(), "its AppStream file declares nothing");
         assert!(weather.menu.touch, "its menu entry says it is for phones too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file that two packages hold (a library's 32-bit and 64-bit one) does not shift
+    /// what the files after it are said to belong to.
+    #[cfg(unix)]
+    #[test]
+    fn rpm_files_go_to_their_own_packages_where_two_hold_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("fetch-rpm-owners-{}", std::process::id()));
+        let folder = dir.join("metainfo");
+        std::fs::create_dir_all(&folder).unwrap();
+        for file in ["a.codec.xml", "b.phone.xml", "c.desk.xml", "d.own.xml"] {
+            std::fs::write(folder.join(file), "").unwrap();
+        }
+        let rpm = dir.join("rpm");
+        let script = "#!/bin/sh\nif [ \"$1\" = -qf ]; then\n\
+            printf 'codec\\ncodec\\nphone\\ndesk\\nfile d.own.xml is not owned by any package\\n'\nelse\n\
+            for p in codec codec phone desk; do case $p in codec) f=a.codec;; phone) f=b.phone;; desk) f=c.desk;; esac\n\
+            printf '/usr/bin/%s\\t%s\\n/usr/share/metainfo/%s.xml\\t%s\\n' $p $p $f $p; done\nfi\n";
+        std::fs::write(&rpm, script).unwrap();
+        std::fs::set_permissions(&rpm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let backend = Backend::Zypper { raw_dir: dir.join("raw"), rpm };
+        let mut owners = backend.owners("usr/share/metainfo", ".xml", &folder);
+        owners.sort();
+        let owned = |file: &str, package: &str| (file.to_string(), package.to_string());
+        assert_eq!(owners, [owned("a.codec.xml", "codec"), owned("b.phone.xml", "phone"), owned("c.desk.xml", "desk")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -474,22 +474,18 @@ impl AppSummary {
 
     /// The kind of device it was made for, where that is not a TV: "For phones" for
     /// what Android's stores carry or its makers made for touch, "For desktop" where
-    /// its makers say it needs a mouse, a keyboard or a large screen. `None` where it
-    /// suits a TV, is a website (which a TV's browser opens as well as any), or
-    /// nothing says.
+    /// its makers say it needs a mouse or a keyboard (a TV's screen is large). `None`
+    /// where it suits a TV or can be used on one, is a website (which a TV's browser
+    /// opens as well as any), or nothing says. (Never at odds with
+    /// [`AppSummary::fit_for_tv`], which the app's page shows.)
     pub fn made_for_other_than_tv(&self) -> Option<&'static str> {
         if self.suits_tv() || self.id.source == SourceKind::Web {
             return None;
         }
-        let controls = crate::merge::driven(self);
-        if matches!(self.id.source, SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo)
-            || controls.needs_touch
-        {
-            Some("For phones")
-        } else if controls.declared_desk() {
-            Some("For desktop")
-        } else {
-            None
+        match self.fit_for_tv() {
+            Fit::Phone => Some("For phones"),
+            Fit::Desk => Some("For desktop"),
+            _ => None,
         }
     }
 
@@ -1144,6 +1140,14 @@ mod tests {
         let mut desk = app("flathub:org.example.Desk");
         desk.controls.needs_mouse = true;
         assert_eq!(desk.made_for_other_than_tv(), Some("For desktop"));
+        // A large screen is what a TV has; an Android app on the TV's home screen that
+        // never said it does without touch can be used there.
+        let mut big = app("flathub:org.example.Big");
+        big.controls.needs_big_screen = true;
+        assert_eq!(big.made_for_other_than_tv(), None);
+        let mut launcher = app("fdroid:org.example.launcher");
+        launcher.controls.partly = true;
+        assert_eq!((launcher.fit_for_tv(), launcher.made_for_other_than_tv()), (Fit::TvWorkable, None));
         tool.controls.remote = true;
         assert!(tool.suits_tv());
         let mut player = app("flathub:org.example.Player");

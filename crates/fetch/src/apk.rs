@@ -73,34 +73,39 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<usize> {
     Some(u32::from_le_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize)
 }
 
-/// The strings of a binary XML's string pool (its chunk, from its first byte).
-fn strings(chunk: &[u8]) -> Option<Vec<String>> {
+/// The longest string that is read, in its own units. (Tags, permissions and features
+/// are far shorter.)
+const MOST_NAME: usize = 1024;
+
+/// One string of a binary XML's string pool (its chunk, from its first byte). Read when
+/// it is asked for, and only if it is no longer than a name is: a pool may point any
+/// number of its entries at the same few megabytes, and copying them all out filled the
+/// memory from a file of a few kilobytes.
+fn string(chunk: &[u8], index: usize) -> Option<String> {
     let (header, count, flags, start) = (u16_at(chunk, 2)?, u32_at(chunk, 8)?, u32_at(chunk, 16)?, u32_at(chunk, 20)?);
-    if count > chunk.len() / 4 {
+    if index >= count {
         return None;
     }
-    let utf8 = flags & 0x100 != 0;
-    let one = |index: usize| -> Option<String> {
-        let mut at = start.checked_add(u32_at(chunk, header.checked_add(index * 4)?)?)?;
-        if utf8 {
-            // Its length in characters, then in bytes: one byte each, or two.
-            at += if chunk.get(at)? & 0x80 != 0 { 2 } else { 1 };
-            let first = *chunk.get(at)? as usize;
-            let long = first & 0x80 != 0;
-            let length = if long { (first & 0x7f) << 8 | *chunk.get(at + 1)? as usize } else { first };
-            at += if long { 2 } else { 1 };
-            return Some(String::from_utf8_lossy(chunk.get(at..at.checked_add(length)?)?).into_owned());
-        }
-        let first = u16_at(chunk, at)?;
-        let long = first & 0x8000 != 0;
-        let length = if long { (first & 0x7fff) << 16 | u16_at(chunk, at + 2)? } else { first };
-        at += if long { 4 } else { 2 };
-        let text = chunk.get(at..at.checked_add(length.checked_mul(2)?)?)?;
-        let units: Vec<u16> = text.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
-        Some(String::from_utf16_lossy(&units))
+    let mut at = start.checked_add(u32_at(chunk, header.checked_add(index.checked_mul(4)?)?)?)?;
+    let text = |at: usize, units: usize, each: usize| -> Option<&[u8]> {
+        chunk.get(at..at.checked_add(units.checked_mul(each)?)?).filter(|_| units <= MOST_NAME)
     };
-    // A string that cannot be read is an empty one: the others keep their places.
-    Some((0..count).map(|index| one(index).unwrap_or_default()).collect())
+    if flags & 0x100 != 0 {
+        // Its length in characters, then in bytes: one byte each, or two.
+        at += if chunk.get(at)? & 0x80 != 0 { 2 } else { 1 };
+        let first = *chunk.get(at)? as usize;
+        let long = first & 0x80 != 0;
+        let length = if long { (first & 0x7f) << 8 | *chunk.get(at + 1)? as usize } else { first };
+        at += if long { 2 } else { 1 };
+        return Some(String::from_utf8_lossy(text(at, length, 1)?).into_owned());
+    }
+    let first = u16_at(chunk, at)?;
+    let long = first & 0x8000 != 0;
+    let length = if long { (first & 0x7fff) << 16 | u16_at(chunk, at + 2)? } else { first };
+    at += if long { 4 } else { 2 };
+    let units: Vec<u16> =
+        text(at, length, 2)?.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+    Some(String::from_utf16_lossy(&units))
 }
 
 /// Each element of a binary XML: its tag, its `android:name` and its
@@ -112,21 +117,26 @@ fn elements(bytes: &[u8], mut each: impl FnMut(&str, Option<&str>, bool)) -> Opt
     if u16_at(bytes, 0)? != 0x0003 {
         return None;
     }
-    let (mut pool, mut ids): (Vec<String>, Vec<usize>) = Default::default();
+    let mut pool: &[u8] = &[];
+    let mut ids: Vec<usize> = Vec::new();
     let mut at = u16_at(bytes, 2)?;
     while let (Some(kind), Some(size)) = (u16_at(bytes, at), u32_at(bytes, at + 4)) {
         let Some(chunk) = at.checked_add(size).filter(|_| size >= 8).and_then(|end| bytes.get(at..end)) else { break };
         match kind {
-            0x0001 if pool.is_empty() => pool = strings(chunk)?,
+            0x0001 if pool.is_empty() => pool = chunk,
             // Which attribute each of the first strings is: a name may be left out of
             // the strings (shrunk apps do), the number is what Android goes by.
             0x0180 => ids = (8..size).step_by(4).filter_map(|at| u32_at(chunk, at)).collect(),
             0x0102 => {
-                let text = |index: usize| pool.get(index).map(String::as_str);
                 let head = u16_at(chunk, 2)?;
-                let tag = text(u32_at(chunk, head + 4)?).unwrap_or("");
+                let tag = string(pool, u32_at(chunk, head + 4)?).unwrap_or_default();
                 let (start, step, count) =
                     (u16_at(chunk, head + 8)?, u16_at(chunk, head + 10)?, u16_at(chunk, head + 12)?);
+                // An attribute is 20 bytes: with less between two, a few bytes would do
+                // for any number of them.
+                if count > 0 && step < 20 {
+                    return None;
+                }
                 let (mut name, mut required) = (None, true);
                 for index in 0..count {
                     let attribute = head + start + index * step;
@@ -134,13 +144,13 @@ fn elements(bytes: &[u8], mut each: impl FnMut(&str, Option<&str>, bool)) -> Opt
                     let kind = *chunk.get(attribute + 15)?;
                     let data = u32_at(chunk, attribute + 16)?;
                     match ids.get(which) {
-                        Some(&NAME) if kind == 0x03 => name = text(data),
+                        Some(&NAME) if kind == 0x03 => name = Some(data),
                         // A yes or no: 0 is no.
                         Some(&REQUIRED) if kind == 0x12 => required = data != 0,
                         _ => {}
                     }
                 }
-                each(tag, name, required);
+                each(&tag, name.and_then(|index| string(pool, index)).as_deref(), required);
             }
             _ => {}
         }
@@ -353,6 +363,35 @@ mod tests {
             assert!(found.unwrap().tv_launcher);
             assert!(asked < 100_000, "{asked} bytes of {}", file.len());
         }
+    }
+
+    /// A pool whose every entry is the same long string, and an element with 65,535
+    /// attributes in no room at all, are answered at once.
+    #[test]
+    fn a_manifest_made_to_fill_the_memory_is_not_unfolded() {
+        let mut bytes = manifest(&[("category", "android.intent.category.LEANBACK_LAUNCHER", None)]);
+        let whole = Manifest::parse(&bytes);
+        assert!(whole.is_some());
+        // The element's own part: its attributes' size (after the start, 20) made 0.
+        let step = bytes.len() - 20 - 12 + 2;
+        assert_eq!(bytes[step..step + 2], [20, 0]);
+        bytes[step..step + 4].copy_from_slice(&[0, 0, 0xff, 0xff]);
+        assert_eq!(Manifest::parse(&bytes), None);
+
+        let (count, long) = (500_000u32, 0x7fffusize);
+        let mut pool = Vec::new();
+        for value in [count, 0, 0x100, 28 + 4 * count, 0] {
+            pool.extend(value.to_le_bytes());
+        }
+        pool.extend(vec![0; 4 * count as usize]);
+        pool.extend([1, 0x80 | (long >> 8) as u8, long as u8]);
+        pool.extend(vec![b'a'; long]);
+        let mut chunk = vec![1, 0, 28, 0];
+        chunk.extend((8 + pool.len() as u32).to_le_bytes());
+        chunk.extend(pool);
+        // (16 GB, were it written out.)
+        assert_eq!(string(&chunk, 0), None, "no name is that long");
+        assert_eq!(string(&chunk, count as usize), None);
     }
 
     #[test]

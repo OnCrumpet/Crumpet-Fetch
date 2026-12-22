@@ -201,7 +201,11 @@ impl Catalog {
     pub fn new(platform: Platform, http: Arc<dyn Http>, index: Index) -> Catalog {
         let sources: Vec<Arc<dyn Source>> = vec![
             Arc::new(GitHub::new(http.clone())),
-            Arc::new(crate::source::flathub::Flathub::new(http.clone(), Vec::new()).for_arch(platform.arch)),
+            Arc::new(
+                crate::source::flathub::Flathub::new(http.clone(), Vec::new())
+                    .for_arch(platform.arch)
+                    .telling_fit(platform.tells_fit()),
+            ),
             Arc::new(crate::source::forgejo::Forgejo::codeberg(http.clone())),
             Arc::new(Aur::new(http.clone())),
             Arc::new(crate::source::web::Websites::new(&platform)),
@@ -250,7 +254,8 @@ impl Catalog {
         let flathub = Arc::new(
             crate::source::flathub::Flathub::new(self.http.clone(), roots)
                 .in_language(language)
-                .for_arch(self.platform.arch),
+                .for_arch(self.platform.arch)
+                .telling_fit(self.platform.tells_fit()),
         );
         if let Some(slot) = self.sources.iter_mut().find(|s| s.kind() == SourceKind::Flathub) {
             *slot = flathub;
@@ -1596,7 +1601,8 @@ impl Catalog {
             }
         }
         // On an Android TV, the app's own manifest says whether it is for one (see
-        // `crate::apk`). Asked on its page alone, and for a few kilobytes of the file.
+        // `crate::apk`). Asked where its details are read (its page, an update, an
+        // install), never for a list, once a run, and for a few kilobytes of the file.
         let on_android_tv = self.platform.os == crate::platform::Os::Android
             && self.platform.form_factor == crate::platform::FormFactor::Tv;
         if let Some(offered) = release.as_ref().and_then(|r| r.options.first()).filter(|_| on_android_tv) {
