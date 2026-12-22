@@ -399,28 +399,6 @@ pub fn read<T: serde::de::DeserializeOwned>(path: &Path) -> std::result::Result<
     }
 }
 
-/// One client's turn at the library file: a lock on `library.json.lock` beside it,
-/// held from before the file is read until after it is written, and let go when
-/// this is dropped.
-struct Turn(#[allow(dead_code)] Option<std::fs::File>);
-
-impl Turn {
-    /// Wait for the turn. Another client holds it for as long as reading and
-    /// writing one small file takes.
-    fn wait(library: &Path) -> Turn {
-        let mut name = library.file_name().unwrap_or_default().to_os_string();
-        name.push(".lock");
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(library.with_file_name(name))
-            .ok()
-            .filter(|file| file.lock().is_ok());
-        Turn(file)
-    }
-}
-
 impl Library {
     /// Read the shared library from `path`, with what went wrong where something did
     /// (see [`Opened`]): a file that cannot be read must not be saved over.
@@ -465,7 +443,7 @@ impl Library {
     /// Where the lock cannot be had (a folder that keeps no locks), the save goes
     /// ahead without it, as it always did.
     pub fn save_beside(&mut self, path: &Path, was: &mut Library) -> Result<bool> {
-        let _turn = Turn::wait(path);
+        let _turn = crate::turn::Turn::wait(path);
         let took_in = self.take_in(path, was);
         self.save(path)?;
         *was = self.clone();

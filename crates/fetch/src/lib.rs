@@ -80,6 +80,7 @@ pub mod told;
 pub mod torrent;
 pub mod torrent_match;
 pub mod torrent_search;
+pub mod turn;
 pub mod version;
 
 pub use catalog::Catalog;
