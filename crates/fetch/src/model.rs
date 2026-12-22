@@ -379,11 +379,27 @@ pub const ITSELF: &str = "github:OnCrumpet/Crumpet-Store"; // (not shown)
 /// Where it was published as Bilby, before it became Crumpet Store.
 pub const ITSELF_AS_BILBY: &str = "github:AndrewGBest/Bilby"; // (not shown)
 
-/// Whether `id` is the store itself (see [`ITSELF`]), under either name, however it
-/// is capitalised.
+/// The name its repository has now. GitHub answers a request for either of the others
+/// under this one, so an update asked for as [`ITSELF`] comes back with this id. The
+/// library goes on keeping the store under [`ITSELF`]: every copy published up to
+/// 0.10.2 looks for a newer one by that id alone, and would otherwise not find it.
+pub const ITSELF_AS_MARKET: &str = "github:OnCrumpet/Crumpet-Market"; // (not shown)
+
+/// Whether `id` is the store itself (see [`ITSELF`]), under any of its names, however
+/// it is capitalised.
 pub fn is_itself(id: &AppId) -> bool {
-    let id = id.to_string();
-    id.eq_ignore_ascii_case(ITSELF) || id.eq_ignore_ascii_case(ITSELF_AS_BILBY)
+    names_itself(&id.to_string())
+}
+
+/// The same, of an id as it is written.
+pub fn names_itself(id: &str) -> bool {
+    [ITSELF, ITSELF_AS_BILBY, ITSELF_AS_MARKET].iter().any(|own| id.eq_ignore_ascii_case(own))
+}
+
+/// Do two ids, as written, mean the one app? Capitals aside, and with the store the
+/// same app under each of its names.
+pub fn same_app(one: &str, other: &str) -> bool {
+    one.eq_ignore_ascii_case(other) || (names_itself(one) && names_itself(other))
 }
 
 pub fn valid_key(source: SourceKind, key: &str) -> bool {
@@ -1163,6 +1179,9 @@ mod tests {
     fn bilby_knows_itself_however_it_is_spelled() {
         assert!(is_itself(&AppId::parse("github:andrewgbest/bilby").unwrap()));
         assert!(is_itself(&AppId::parse(ITSELF).unwrap()));
+        assert!(is_itself(&AppId::parse("github:oncrumpet/crumpet-market").unwrap()));
+        assert!(same_app(ITSELF, ITSELF_AS_MARKET) && same_app("github:a/B", "github:A/b"));
+        assert!(!same_app(ITSELF, "github:someone/Crumpet-Market") && !same_app("github:a/b", "github:a/c"));
         assert!(!is_itself(&AppId::parse("github:someone/bilby").unwrap()));
     }
 

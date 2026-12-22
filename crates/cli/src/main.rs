@@ -613,7 +613,7 @@ fn install_cmd(
     )
     .map_err(|e| e.to_string())?;
     println!("{}", outcome.message);
-    record(dirs, state_path, &details, &release.version, option, &outcome)
+    record(dirs, state_path, &parse_id(id)?, &details, &release.version, option, &outcome)
 }
 
 /// Keep an install that went through in the library, as the app does (see
@@ -622,6 +622,7 @@ fn install_cmd(
 fn record(
     dirs: &Dirs,
     state_path: &Files,
+    asked: &AppId,
     details: &crumpet_fetch::model::AppDetails,
     version: &str,
     option: &crumpet_fetch::model::InstallOption,
@@ -633,6 +634,10 @@ fn record(
     }
     let (mut state, mut was) = state_to_change(state_path).map_err(|e| format!("installed, but {e}"))?;
     let id = details.summary.id.to_string();
+    // Its project was renamed since: what was here under the old name is this app.
+    if state.follow_rename(asked, &details.summary.id) {
+        install::rename_menu_entry(dirs, &asked.to_string(), &id);
+    }
     let before = state.installed(&id).cloned();
     let mut finished = finish::finish(finish::Done {
         summary: &details.summary,
@@ -667,6 +672,8 @@ fn record(
     // Extra content for a GOG game went into that game: it leaves the library with it.
     finished.entry.inside = install::gog::put_into(&option.asset.url, outcome).unwrap_or_default();
     state.record_install(finished.entry);
+    let done = install::clear_left_behind(dirs, &state, None);
+    state.forget_left_behind(&done);
     state
         .save_beside(&state_path.library, &mut was)
         .map(|_| ())
@@ -717,7 +724,7 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String])
                 &mut |_, _| true,
             )
             .map_err(|e| e.to_string())?;
-            record(dirs, state_path, &details, &release.version, option, &outcome)
+            record(dirs, state_path, &parse_id(&app.id)?, &details, &release.version, option, &outcome)
         })();
         match attempt {
             Ok(()) => done += 1,
