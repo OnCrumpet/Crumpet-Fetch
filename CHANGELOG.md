@@ -52,6 +52,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   installed, to a store, and to who is there to play. `source::flathub::installed_games`
   finds the games among the Flatpaks on the device.
   `accounts::my_games` asks each of those places, so an app needs only `games::joined`.
+- A misspelt search is set right when any store answers, not only when all of them do, and
+  an app marked `NOT_HERE` no longer counts as one named like the words typed.
+  `SearchOutcome::answered` is new: at least one source answered.
 - Crumpet OS is known: `LinuxFamily::CrumpetOs`, told by `ID=crumpetos`. It is one
   read-only image, so nothing that needs pacman or the AUR is offered, though pacman
   is in the image. The presets `crumpet-os-tv`, `crumpet-os-phone` and
