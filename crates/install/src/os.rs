@@ -13,6 +13,7 @@
 //! | apt | `apt-get -s --with-new-pkgs upgrade` | `apt-get update`, then `apt-get -y upgrade` |
 //! | dnf | `dnf check-update` | `dnf -y upgrade --refresh` |
 //! | zypper | `zypper -x list-updates` | `zypper update`; `dist-upgrade` on Tumbleweed |
+//! | Crumpet OS | `crumpet-os-update check` | `crumpet-os-update install` |
 //! | Flatpak | `flatpak remote-ls --updates` | `flatpak update -y` |
 //! | firmware (fwupd) | `fwupdmgr get-updates --json` | `fwupdmgr update -y` |
 //! | Windows, macOS | not checked | opens the system's own update page |
@@ -28,6 +29,7 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 mod apt_sources;
+mod crumpet_os;
 
 /// What a command printed and how it ended.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -487,6 +489,9 @@ pub enum Manager {
     Apk,
     /// A system that is one whole image (Fedora Atomic and those built on it).
     RpmOstree,
+    /// Crumpet OS, which is one whole image too, through its own command (see
+    /// `os/crumpet_os.rs`).
+    CrumpetOs,
     Flatpak,
     /// The firmware of the device and of what is plugged into it, through fwupd.
     Firmware,
@@ -512,6 +517,7 @@ impl Manager {
             Manager::Zypper => "zypper",
             Manager::Apk => "apk",
             Manager::RpmOstree => "rpm-ostree",
+            Manager::CrumpetOs => "Crumpet OS", // (not shown)
             Manager::Flatpak => "Flatpak",
             Manager::Firmware => "fwupd",
         }
@@ -716,7 +722,8 @@ pub fn describe(host: &dyn Host, platform: &Platform) -> Report {
             let linux = platform.linux.as_ref();
             // An image-based system (Fedora Atomic, SteamOS) replaces itself as a whole;
             // its package manager must not be used to update it.
-            let image = host.exists("/run/ostree-booted") || host.has("steamos-update");
+            let own = linux.is_some_and(|l| l.family == crumpet_fetch::platform::LinuxFamily::CrumpetOs);
+            let image = own || host.exists("/run/ostree-booted") || host.has("steamos-update");
             if !image {
                 if linux.is_some_and(|l| l.pacman) && host.has("pacman") {
                     report.managers.push(Manager::Pacman);
@@ -752,6 +759,11 @@ pub fn describe(host: &dyn Host, platform: &Platform) -> Report {
             if ostree {
                 report.managers.push(Manager::RpmOstree);
             }
+            // (An image without the command is looked after by whoever built it.)
+            let own = own && host.has(crumpet_os::COMMAND);
+            if own {
+                report.managers.push(Manager::CrumpetOs);
+            }
             if host.has("flatpak") {
                 report.managers.push(Manager::Flatpak);
             }
@@ -759,9 +771,9 @@ pub fn describe(host: &dyn Host, platform: &Platform) -> Report {
             if host.has("fwupdmgr") {
                 report.managers.push(Manager::Firmware);
             }
-            if ostree {
+            if ostree || own {
                 report.note =
-                    "This system updates as one whole image. Crumpet Market fetches the new one; it takes over \
+                    "This system updates as one whole image. Crumpet Market fetches the new one, and it takes over \
                                the next time this device starts."
                         .to_string();
             } else if image {
@@ -1877,6 +1889,10 @@ pub fn preflight(host: &dyn Host, report: &Report, pending: &[Pending], attended
     }
     let packages = [Manager::Pacman, Manager::Apt, Manager::Dnf, Manager::Zypper, Manager::RpmOstree];
     let system = packages.iter().any(|manager| wanted(*manager));
+    // Crumpet OS writes its update to a part of the disk kept for it, which its own
+    // command looks after, and its `/` is the image: read-only and always full. What
+    // can run short is `/var`, where the apps are.
+    let own = report.managers.contains(&Manager::CrumpetOs);
     if system || wanted(Manager::Flatpak) {
         // (`/var` and `/boot` only where they are disks of their own: as folders
         // they are the system's disk, already measured.)
@@ -1884,8 +1900,11 @@ pub fn preflight(host: &dyn Host, report: &Report, pending: &[Pending], attended
         // read-only and always full (767 MB of 767 MB on Kinoite): its updates are
         // written beside it, on the disk at `/sysroot`.
         let root = if host.exists("/run/ostree-booted") { "/sysroot" } else { "/" }; // (not shown)
-        let mut places = vec![(root, ROOM_FOR_SYSTEM, true)];
-        places.push(("/var", ROOM_FOR_SYSTEM, false));
+        let mut places = match own {
+            true => Vec::new(),
+            false => vec![(root, ROOM_FOR_SYSTEM, true)],
+        };
+        places.push(("/var", ROOM_FOR_SYSTEM, own));
         if system {
             places.push(("/boot", ROOM_FOR_BOOT, false));
         }
@@ -2231,6 +2250,9 @@ fn newer_ubuntu(host: &dyn Host, report: &Report) -> Option<String> {
 /// Is a whole-image system in the middle of changing itself? Its updater works on
 /// after the program that asked has gone, and says so when asked how things stand.
 pub fn image_changing(host: &dyn Host) -> bool {
+    if let Some(status) = crumpet_os::status(host) {
+        return status.busy;
+    }
     if !host.has("rpm-ostree") || !host.exists("/run/ostree-booted") {
         return false;
     }
@@ -2243,6 +2265,9 @@ pub fn image_changing(host: &dyn Host) -> bool {
 /// running image, where the running one is also the one the next start takes and
 /// nothing is waiting. By its version, else its checksum.
 fn previous_image(host: &dyn Host) -> Option<String> {
+    if let Some(status) = crumpet_os::status(host) {
+        return status.previous.filter(|_| status.waiting.is_none());
+    }
     if !host.has("rpm-ostree") || !host.exists("/run/ostree-booted") || image_staged(host) {
         return None;
     }
@@ -2279,13 +2304,20 @@ pub fn layered_packages(host: &dyn Host) -> Vec<String> {
 /// Go back to the image before this one, from the next start: `rpm-ostree rollback`,
 /// which asks for the password itself where the system wants one. What it says
 /// goes to `line`. [Command as rpm-ostree documents it; run only against stand-ins.]
+/// On Crumpet OS, the same through its own command.
 pub fn roll_back(host: &dyn Host, line: &mut dyn FnMut(&str)) -> Result<()> {
+    if host.has(crumpet_os::COMMAND) {
+        return run_updater(host, Manager::CrumpetOs, crumpet_os::COMMAND, &["rollback"], line);
+    }
     run_updater(host, Manager::RpmOstree, "rpm-ostree", &["rollback"], line)
 }
 
 /// Has a newer image been fetched that takes over at the next start? Then the first
 /// of the system's images is not the one that is running.
 fn image_staged(host: &dyn Host) -> bool {
+    if let Some(status) = crumpet_os::status(host) {
+        return status.waiting.is_some();
+    }
     images(host).is_some_and(|(waiting, _)| waiting.is_some())
 }
 
@@ -2293,6 +2325,9 @@ fn image_staged(host: &dyn Host) -> bool {
 /// versions ("45.20261201.0" before "45.20261220.0")? Then the restart goes back
 /// (a rollback, or an older image put there by hand), and is said as that.
 fn staged_is_older(host: &dyn Host) -> bool {
+    if let Some(status) = crumpet_os::status(host) {
+        return status.goes_back();
+    }
     let Ok(out) = host.run("rpm-ostree", &["status", "--json"]) else { return false };
     let Ok(status) = serde_json::from_str::<serde_json::Value>(&out.stdout) else { return false };
     let all = status["deployments"].as_array().cloned().unwrap_or_default(); // (not shown)
@@ -2557,6 +2592,7 @@ fn pending_for(host: &dyn Host, manager: Manager) -> Result<Vec<Pending>> {
                 _ => Err(failed("rpm-ostree", &out)),
             }
         }
+        Manager::CrumpetOs => crumpet_os::pending(host),
         Manager::Firmware => {
             // From the list fwupd keeps itself (its own timer refreshes it). 0: updates
             // listed. 2: nothing to do. Never asks anything.
@@ -2767,9 +2803,13 @@ pub fn check(host: &dyn Host, report: &Report) -> Check {
         check.goes_back = false;
     }
     check.newer_release = newer_ubuntu(host, report);
-    check.installing |= report.managers.contains(&Manager::RpmOstree) && image_changing(host);
-    if report.managers.contains(&Manager::RpmOstree) && !check.installing {
+    let image = report.managers.iter().any(|m| matches!(m, Manager::RpmOstree | Manager::CrumpetOs));
+    check.installing |= image && image_changing(host);
+    if image && !check.installing {
         check.rollback = previous_image(host);
+    }
+    if report.managers.contains(&Manager::CrumpetOs) {
+        check.restart_failed = crumpet_os::status(host).and_then(|status| status.did_not_start());
     }
     if report.managers.contains(&Manager::Pacman) {
         check.pacnew = pacnew_files(host);
@@ -2862,6 +2902,7 @@ pub fn update_commands(report: &Report) -> Vec<(Manager, &'static str, Vec<&'sta
         // It asks for a password itself where the system wants one, which for the
         // person who set the device up it usually does not.
         Manager::RpmOstree => (*manager, "rpm-ostree", vec!["upgrade"]),
+        Manager::CrumpetOs => (*manager, crumpet_os::COMMAND, vec!["install"]),
         Manager::Flatpak => (*manager, "flatpak", vec!["update", "-y", "--noninteractive"]),
         // It asks for the password itself. A restart it needs is said afterwards, not
         // made: `--no-reboot-check` keeps it from asking on a terminal nobody sees.
@@ -3202,6 +3243,10 @@ fn run_updater(
                     return Err(crate::said::left_half_installed(left, &apt_cause(&said)));
                 }
             }
+            // (Crumpet OS's command ends with one plain sentence, made to be read.)
+            if manager == Manager::CrumpetOs {
+                return Err(crumpet_os::refused(&said));
+            }
             Err(known_failure(manager.label(), &said).unwrap_or_else(|| {
                 // Its own last word on what went wrong, where it said one: never
                 // "code 1" alone.
@@ -3254,7 +3299,12 @@ pub fn update_one_command(pending: &Pending) -> Option<(&'static str, Vec<&str>)
         // (zypper's too are only updated together: on a rolling openSUSE one package
         // moved alone can break what it shares libraries with.)
         // (apk the same: Alpine updates its packages together.)
-        Manager::Pacman | Manager::Zypper | Manager::Apk | Manager::RpmOstree | Manager::Firmware => None,
+        Manager::Pacman
+        | Manager::Zypper
+        | Manager::Apk
+        | Manager::RpmOstree
+        | Manager::CrumpetOs
+        | Manager::Firmware => None,
     }
 }
 
@@ -3429,6 +3479,7 @@ pub fn demo_host(platform: &Platform) -> FakeHost {
     }
     let family = platform.linux.as_ref().map(|l| l.family);
     let (id, pretty, version) = match family {
+        Some(LinuxFamily::CrumpetOs) => ("crumpetos", platform.os_name.clone(), "ID_LIKE=arch\n".to_string()),
         Some(LinuxFamily::Arch) => ("arch", platform.os_name.clone(), "BUILD_ID=rolling\n".to_string()),
         Some(LinuxFamily::Fedora) => (
             "fedora",
@@ -3523,6 +3574,25 @@ pub fn demo_host(platform: &Platform) -> FakeHost {
                  systemd 256.7-1 -> 256.8-1\nopenssl 3.3.2-1 -> 3.4.0-1\nharbor 5.2.0-1 -> 5.3.1-1\n",
             )
             .then("checkupdates", 2, ""),
+        // (With pacman there, as in the real image, to be left alone.)
+        Some(LinuxFamily::CrumpetOs) => {
+            let state = |more: &str| format!(r#"{{"running":"1",{more}"failed":null,"busy":false}}"#);
+            let (now, waits) = (r#""available":"2","waiting":null,"previous":null,"#, r#""waiting":"2","previous":null,"#);
+            host.tool_lines.push((
+                crumpet_os::COMMAND.to_string(),
+                ["Fetching version 2: 12%", "Fetching version 2: 61%", "Version 2 starts at the next restart."] // (not shown)
+                    .into_iter()
+                    .chain(["Done. (Nothing was changed: this is the demo.)"])
+                    .map(String::from)
+                    .collect(),
+            ));
+            host.program("pacman")
+                .program(crumpet_os::COMMAND)
+                .command("crumpet-os-update status", 0, &state(r#""waiting":null,"previous":null,"#)) // (not shown)
+                .command("crumpet-os-update check", 0, &state(now)) // (not shown)
+                .then("crumpet-os-update status", 0, &state(waits)) // (not shown)
+                .then("crumpet-os-update check", 0, &state(waits)) // (not shown)
+        }
         Some(LinuxFamily::Fedora) => host
             .program("dnf")
             .command(

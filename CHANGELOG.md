@@ -5,6 +5,18 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
+## Unreleased
+
+- Crumpet OS is known: `LinuxFamily::CrumpetOs`, told by `ID=crumpetos`. It is one
+  read-only image, so nothing that needs pacman or the AUR is offered, though pacman
+  is in the image. The presets `crumpet-os-tv`, `crumpet-os-phone` and
+  `crumpet-os-desk` stand for its editions.
+- `os::Manager::CrumpetOs` checks, installs and goes back through the system's own
+  `crumpet-os-update`, with no password. `Check::restart_failed` says when a new version
+  did not start. [Run only against stand-ins of that command.]
+- The note about a system updated as one whole image can be translated: its
+  semicolon had it taken for code.
+
 ## 0.10.3 (2026-12-22)
 
 - How an app fits a device is evidence, not a guess. `model::Controls` gains what
