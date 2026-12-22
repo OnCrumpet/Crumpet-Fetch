@@ -366,7 +366,7 @@ fn format_preference(format: Format, p: &Platform) -> i32 {
                 LinuxFamily::Debian => Some(Deb),
                 LinuxFamily::Fedora | LinuxFamily::Suse => Some(Rpm),
                 LinuxFamily::Arch => Some(PacmanPkg),
-                LinuxFamily::Alpine | LinuxFamily::Other => None,
+                LinuxFamily::Alpine | LinuxFamily::CrumpetOs | LinuxFamily::Other => None,
             };
             if Some(format) == native {
                 return 30;
@@ -514,6 +514,19 @@ mod tests {
         // On ordinary Fedora the system's own kind of package still leads.
         let fedora = Platform::preset("linux-x64-fedora").unwrap();
         assert!(score(rpm, &fedora) > score(appimage, &fedora));
+    }
+
+    #[test]
+    fn crumpet_os_takes_a_flatpak_first_and_nothing_of_arch_s() {
+        let (tv, no) = ("crumpet-os-tv", Level::Incompatible);
+        let names = ["Longboard-x86_64.AppImage", "Longboard-x86_64.flatpak", "longboard-1.0-1-x86_64.pkg.tar.zst"];
+        assert_eq!(best(&names, tv), Some("Longboard-x86_64.flatpak"));
+        assert_eq!(level(names[2], tv), no);
+        for format in [Format::AurBuild, Format::RepoPackage] {
+            let mut info = classify(names[2]).unwrap();
+            info.format = format;
+            assert_eq!(evaluate(&info, &Platform::preset(tv).unwrap()).level, no, "{format:?}");
+        }
     }
 
     /// Pick the winner the way the catalog does.

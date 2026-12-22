@@ -1112,6 +1112,40 @@ mod launch_tests {
         assert_eq!(why_it_closed(""), "It closed straight away without saying why.");
     }
 
+    /// The store may close while what it started runs on: that must not lose its
+    /// reader, for a program that prints to a pipe nobody reads is ended by it.
+    #[cfg(unix)]
+    #[test]
+    fn what_was_started_outlives_the_store() {
+        use std::os::unix::fs::PermissionsExt;
+        // The second time round this is the "store": it starts the program and closes.
+        const PROGRAM: &str = "CRUMPET_TEST_OUTLIVES";
+        if let Some(program) = std::env::var_os(PROGRAM) {
+            launch_watched(std::path::Path::new(&program), &[], std::time::Duration::from_millis(300)).unwrap();
+            std::process::exit(0);
+        }
+        let _one_at_a_time = super::SCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("crumpet-outlives-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (program, done) = (dir.join("program"), dir.join("done"));
+        let body = format!("#!/bin/sh\nsleep 2\necho one >&2\necho two >&2 && echo yes > '{}'\n", done.display());
+        std::fs::write(&program, body).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let store = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["what_was_started_outlives_the_store", "--nocapture"])
+            .env(PROGRAM, &program)
+            .status()
+            .unwrap();
+        assert!(store.success());
+        assert!(!done.exists(), "it had finished before the store closed");
+        let started = std::time::Instant::now();
+        while !done.exists() && started.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(done.exists(), "it was ended by what it printed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn starting_is_watched_for_a_moment() {

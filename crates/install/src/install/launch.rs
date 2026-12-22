@@ -579,11 +579,26 @@ fn start_watched(
     // so that it never waits on a full pipe nor fills a disk.
     let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
     let (read_all, all_read) = std::sync::mpsc::channel::<()>();
+    let watched = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (handed_over, handed) = std::sync::mpsc::channel::<()>();
     if let Some(mut errors) = child.stderr.take() {
-        let kept = said.clone();
+        let (kept, watched) = (said.clone(), watched.clone());
         std::thread::spawn(move || {
             let mut chunk = [0u8; 8192];
-            while let Ok(n) = errors.read(&mut chunk) {
+            loop {
+                // Its first moments are over: from here on another reads it.
+                if watched.load(std::sync::atomic::Ordering::SeqCst) {
+                    match read_on(errors, &handed_over) {
+                        Ok(()) => break,
+                        Err(back) => errors = back,
+                    }
+                    let _ = handed_over.send(());
+                    watched.store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+                if !something_said(&errors) {
+                    continue;
+                }
+                let Ok(n) = errors.read(&mut chunk) else { break };
                 if n == 0 {
                     break;
                 }
@@ -601,6 +616,11 @@ fn start_watched(
             Ok(Some(status)) => break !status.success(),
             Ok(None) if started.elapsed() >= watch => {
                 running = true;
+                watched.store(true, std::sync::atomic::Ordering::SeqCst);
+                // Not before that is done: whoever asked may close the store next.
+                if cfg!(unix) {
+                    let _ = handed.recv_timeout(std::time::Duration::from_secs(1));
+                }
                 break false;
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
@@ -617,6 +637,63 @@ fn start_watched(
         return Err(closed(&said));
     }
     Ok(running.then_some((child, started)))
+}
+
+/// Hand what a program prints as errors to a small program of its own (`cat`, into
+/// nothing), which goes on reading when the store is closed. With the store its only
+/// reader, the first word the program printed after that ended it: a pipe nobody reads
+/// is an error, and most programs die of it (the new Crumpet Market did, on
+/// "Restart now", where its window took longer to come than the old one to go).
+/// The pipe comes back where that program cannot be started: read here then, as before.
+#[cfg(unix)]
+fn read_on(
+    errors: std::process::ChildStderr,
+    handed_over: &std::sync::mpsc::Sender<()>,
+) -> std::result::Result<(), std::process::ChildStderr> {
+    use std::os::fd::AsFd;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let Ok(copy) = errors.as_fd().try_clone_to_owned() else { return Err(errors) };
+    let mut reader = Command::new("cat");
+    // (Not `not_ours`: that gives away the word that lets the next app's window come to the front.)
+    for name in APPIMAGE_SAYS {
+        reader.env_remove(name);
+    }
+    // (A group of its own: Ctrl+C in the terminal the store was started from is not for it.)
+    reader.stdin(Stdio::from(copy)).stdout(Stdio::null()).stderr(Stdio::null()).current_dir("/").process_group(0);
+    match reader.spawn() {
+        Ok(mut reader) => {
+            drop(errors);
+            let _ = handed_over.send(());
+            // It ends with the program; waited for, so that nothing dead is left behind.
+            let _ = reader.wait();
+            Ok(())
+        }
+        Err(_) => Err(errors),
+    }
+}
+
+/// On Windows a program does not end because nobody reads what it prints.
+#[cfg(not(unix))]
+fn read_on(
+    errors: std::process::ChildStderr,
+    _: &std::sync::mpsc::Sender<()>,
+) -> std::result::Result<(), std::process::ChildStderr> {
+    Err(errors)
+}
+
+/// Wait a moment for the program to print something (or to close its end).
+#[cfg(unix)]
+fn something_said(errors: &std::process::ChildStderr) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut wanted = libc::pollfd { fd: errors.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: one pollfd, and its descriptor is open for as long as `errors` is borrowed.
+    unsafe { libc::poll(&mut wanted, 1, 200) != 0 }
+}
+
+#[cfg(not(unix))]
+fn something_said(_: &std::process::ChildStderr) -> bool {
+    true
 }
 
 /// A program closed as soon as it started, and said `said`. Without FUSE an AppImage

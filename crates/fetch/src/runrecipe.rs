@@ -598,12 +598,13 @@ pub fn system_here() -> String {
 pub fn system_of(family: crate::platform::LinuxFamily) -> &'static str {
     use crate::platform::LinuxFamily;
     match family {
-        LinuxFamily::Arch => "arch",     // (not shown)
-        LinuxFamily::Debian => "debian", // (not shown)
-        LinuxFamily::Fedora => "fedora", // (not shown)
-        LinuxFamily::Suse => "suse",     // (not shown)
-        LinuxFamily::Alpine => "alpine", // (not shown)
-        LinuxFamily::Other => "other",   // (not shown)
+        LinuxFamily::Arch => "arch",           // (not shown)
+        LinuxFamily::Debian => "debian",       // (not shown)
+        LinuxFamily::Fedora => "fedora",       // (not shown)
+        LinuxFamily::Suse => "suse",           // (not shown)
+        LinuxFamily::Alpine => "alpine",       // (not shown)
+        LinuxFamily::CrumpetOs => "crumpetos", // (not shown)
+        LinuxFamily::Other => "other",         // (not shown)
     }
 }
 
