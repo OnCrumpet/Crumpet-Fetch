@@ -2266,7 +2266,9 @@ pub fn image_changing(host: &dyn Host) -> bool {
 /// nothing is waiting. By its version, else its checksum.
 fn previous_image(host: &dyn Host) -> Option<String> {
     if let Some(status) = crumpet_os::status(host) {
-        return status.previous.filter(|_| status.waiting.is_none());
+        // (By its whole name: a bare "1" means little in a sentence.)
+        let before = status.previous.filter(|_| status.waiting.is_none())?;
+        return Some(format!("{} {before}", Manager::CrumpetOs.label()));
     }
     if !host.has("rpm-ostree") || !host.exists("/run/ostree-booted") || image_staged(host) {
         return None;

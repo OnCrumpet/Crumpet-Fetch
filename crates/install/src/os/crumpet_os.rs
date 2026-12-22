@@ -184,7 +184,7 @@ mod tests {
     fn going_back_is_offered_done_and_said_as_that() {
         let two = r#"{"running":"10","previous":"9"}"#;
         let (host, report) = system(two, two);
-        assert_eq!(check(&host, &report).rollback.as_deref(), Some("9"));
+        assert_eq!(check(&host, &report).rollback.as_deref(), Some("Crumpet OS 9"));
         roll_back(&host, &mut |_| {}).unwrap();
         assert_eq!(*host.streamed.lock().unwrap(), ["crumpet-os-update rollback"]);
         // (9 is before 10, though not by its letters.)
