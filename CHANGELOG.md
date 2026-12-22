@@ -5,8 +5,22 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
-## Unreleased
+## 0.10.5 (2026-12-22)
 
+(0.10.4 was never published: what it held is here.)
+
+- An app whose project was renamed stays one app. `Library::follow_rename` moves its
+  entry, and its place among the favourites, to the id its page came back with, and
+  joins it to one already there; `install::rename_menu_entry` does the same for the app
+  menu. `crumpet-fetch install` and `upgrade` do both.
+- Crumpet Market has one entry in the library whichever of its names it was recorded
+  under (`model::ITSELF_AS_MARKET`, `names_itself`, `same_app`). It is still kept as
+  `model::ITSELF`, the only id that copies released up to 0.10.2 look for.
+  `Library::unsettled` says whether the file still holds what an earlier version wrote,
+  and is worth saving again.
+- `InstalledApp::left_behind` names files the store placed that nothing starts any more
+  since two entries became one; `install::clear_left_behind` takes them away once the
+  file in use is known to be whole.
 - `accounts::window::SignInWindow` shows a store's sign-in page in the small window and
   waits for its answer, as Crumpet Market did for itself. `Keeper::owed` says which
   sign-outs the keyring has not been told of.
@@ -38,6 +52,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   installed, to a store, and to who is there to play. `source::flathub::installed_games`
   finds the games among the Flatpaks on the device.
   `accounts::my_games` asks each of those places, so an app needs only `games::joined`.
+- A misspelt search is set right when any store answers, not only when all of them do, and
+  an app marked `NOT_HERE` no longer counts as one named like the words typed.
+  `SearchOutcome::answered` is new: at least one source answered.
 - Crumpet OS is known: `LinuxFamily::CrumpetOs`, told by `ID=crumpetos`. It is one
   read-only image, so nothing that needs pacman or the AUR is offered, though pacman
   is in the image. The presets `crumpet-os-tv`, `crumpet-os-phone` and
@@ -52,21 +69,6 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   program that started it, on Linux and macOS: its error output is handed to a `cat`
   of its own after the first moments. Before, the first thing it printed after that
   program closed ended it.
-
-## 0.10.4 (2026-12-22)
-
-- An app whose project was renamed stays one app. `Library::follow_rename` moves its
-  entry, and its place among the favourites, to the id its page came back with, and
-  joins it to one already there; `install::rename_menu_entry` does the same for the app
-  menu. `crumpet-fetch install` and `upgrade` do both.
-- Crumpet Market has one entry in the library whichever of its names it was recorded
-  under (`model::ITSELF_AS_MARKET`, `names_itself`, `same_app`). It is still kept as
-  `model::ITSELF`, the only id that copies released up to 0.10.2 look for.
-  `Library::unsettled` says whether the file still holds what an earlier version wrote,
-  and is worth saving again.
-- `InstalledApp::left_behind` names files the store placed that nothing starts any more
-  since two entries became one; `install::clear_left_behind` takes them away once the
-  file in use is known to be whole.
 
 ## 0.10.3 (2026-12-22)
 
