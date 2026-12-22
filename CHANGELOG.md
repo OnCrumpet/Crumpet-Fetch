@@ -7,6 +7,37 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- `accounts::window::SignInWindow` shows a store's sign-in page in the small window and
+  waits for its answer, as Crumpet Market did for itself. `Keeper::owed` says which
+  sign-outs the keyring has not been told of.
+- `Source::page_art` for Steam asks Steam where a game's wide picture and cover are.
+  They were looked for at addresses made from the game's number, where most newer
+  games have nothing.
+- `Source::page_art` for GOG gives the clean wide picture, not the one GOG fades to
+  grey for its own website.
+- `icons::fetch_exactly` replaces a picture kept from another address, so the grey
+  ones already kept are not shown for good, and "none here" is remembered only of
+  the address it was said of.
+- `accounts::gog_keys` renews the GOG sign-in one at a time across every Crumpet app
+  that is open, not only within one, so that two apps cannot sign the person out.
+- `turn::Turn`, the lock two apps take turns by, is there for any shared file; the
+  private file of sign-ins uses it too. `secrets::Keeper::look` tells "nothing kept"
+  from "the keyring did not answer".
+- `install::gog_play` is what goes with playing a GOG game, which was Crumpet Market's
+  own: saves brought from GOG's cloud and sent to it, Comet for achievements, and GOG
+  told how long it was played. An app says who is playing (`Player`) and keeps one
+  `GogPlay`. A game one app is running is not told to GOG by another until it ends.
+- `parental::Family` keeps family mode, what is chosen for adults' things and the PIN
+  in a file every Crumpet app goes by (`family.json`). Until one is written, what
+  Crumpet Market's settings say holds. `parental::Misses` is the wait after wrong PINs.
+- `steam_titles` names what a Steam account owns, as `gog_titles` does for GOG: each
+  thing's name, icon, cover, whether it is a game, and who can play it. Games no longer
+  sold are named too. No key and no sign-in is used for it.
+- `games` puts what a person has at Steam, GOG and Flathub into one list: a game owned
+  at two stores is there once, with both copies, and can be narrowed to what is
+  installed, to a store, and to who is there to play. `source::flathub::installed_games`
+  finds the games among the Flatpaks on the device.
+  `accounts::my_games` asks each of those places, so an app needs only `games::joined`.
 - Crumpet OS is known: `LinuxFamily::CrumpetOs`, told by `ID=crumpetos`. It is one
   read-only image, so nothing that needs pacman or the AUR is offered, though pacman
   is in the image. The presets `crumpet-os-tv`, `crumpet-os-phone` and

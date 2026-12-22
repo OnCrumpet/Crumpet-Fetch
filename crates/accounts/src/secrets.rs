@@ -212,6 +212,13 @@ impl Keeper {
         self.vault.place()
     }
 
+    /// Sign-ins the keyring could not be told to forget yet, as the library file says them
+    /// (`SignIns::signed_out`): for an app that keeps nothing else of what is in the
+    /// keyring, and so has nothing to `stow`.
+    pub fn owed(&self) -> Vec<String> {
+        self.owed.lock().unwrap().iter().map(|name| name.to_string()).collect()
+    }
+
     /// The keyring is in use and every sign-in is where it should be: none unread,
     /// none refused, none still owed a forgetting.
     pub fn all_in_keyring(&self) -> bool {
@@ -249,11 +256,17 @@ impl Keeper {
 
     /// A store's key, if one is kept. `None` too when the keyring could not be asked.
     pub fn take(&self, name: &'static str) -> Option<String> {
+        self.look(name).flatten()
+    }
+
+    /// A store's key as it is kept now, telling "nothing is kept" (`Some(None)`) from
+    /// "the keyring could not be asked" (`None`).
+    pub fn look(&self, name: &'static str) -> Option<Option<String>> {
         if self.owed.lock().unwrap().contains(&name) {
-            return None;
+            return Some(None);
         }
         let vault = self.vault.clone();
-        self.ask(self.patience, move || vault.get(name)).and_then(|kept| kept.ok()).flatten()
+        self.ask(self.patience, move || vault.get(name)).and_then(|kept| kept.ok())
     }
 
     /// Signed out of a store: its key is forgotten, now or, where the keyring cannot
@@ -433,7 +446,8 @@ impl Keeper {
 /// them, as JSON.
 pub struct FileVault {
     path: PathBuf,
-    // One change at a time: each reads the file, changes it and writes it whole.
+    // One change at a time: each reads the file, changes it and writes it whole. (And
+    // one app at a time: see `crumpet_fetch::turn`.)
     turn: Mutex<()>,
 }
 
@@ -472,6 +486,7 @@ impl Vault for FileVault {
 
     fn set(&self, name: &str, value: &str) -> Result<()> {
         let _turn = self.turn.lock().unwrap();
+        let _other_apps = crumpet_fetch::turn::Turn::wait(&self.path);
         let mut kept = self.read()?;
         kept.insert(name.to_string(), value.to_string());
         self.write(&kept)
@@ -479,6 +494,7 @@ impl Vault for FileVault {
 
     fn forget(&self, name: &str) -> Result<()> {
         let _turn = self.turn.lock().unwrap();
+        let _other_apps = crumpet_fetch::turn::Turn::wait(&self.path);
         let mut kept = self.read()?;
         if kept.remove(name).is_some() {
             self.write(&kept)?;

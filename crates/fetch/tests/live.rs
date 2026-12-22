@@ -99,6 +99,39 @@ fn live_microsoft_store() {
     finds(&crumpet_fetch::source::msstore::MicrosoftStore::new(net()), "whatsapp", "whatsapp");
 }
 
+/// The pictures for the top of a game's page are where Steam and GOG say, and arrive.
+/// The most sold games are asked for: some of them are always new ones, whose pictures
+/// are at no address that could be guessed.
+#[test]
+#[ignore]
+fn live_page_art() {
+    let http = net();
+    let arrives = |url: &str| {
+        let to = std::env::temp_dir().join(format!("crumpet-art-{}", std::process::id()));
+        let done = http.download(url, &to, &mut |_, _| true);
+        let size = std::fs::metadata(&to).map(|file| file.len()).unwrap_or(0);
+        let _ = std::fs::remove_file(&to);
+        done.is_ok() && size > 5_000
+    };
+    let steam = crumpet_fetch::source::steam::Steam::new(net(), &linux());
+    let gog = crumpet_fetch::source::gog::Gog::new(net(), &linux());
+    for store in [&steam as &dyn Source, &gog] {
+        let games = store.browse("games", None, 20).map(|found| found.apps).unwrap_or_default();
+        assert!(games.len() >= 10, "{} games listed", games.len());
+        let missing: Vec<String> = games
+            .iter()
+            .filter(|game| {
+                let art = store.page_art(&game.id.key);
+                !art.hero.is_some_and(|url| arrives(&url)) || !art.poster.is_some_and(|url| arrives(&url))
+            })
+            .map(|game| format!("{} ({})", game.name, game.id))
+            .collect();
+        println!("{} games asked, without artwork: {missing:?}", games.len());
+        // (One or two games in forty have none at all.)
+        assert!(missing.len() * 5 <= games.len(), "no artwork for {missing:?}");
+    }
+}
+
 /// Each store still says what kind of app each is, as Crumpet Market files it.
 #[test]
 #[ignore]
@@ -199,5 +232,24 @@ fn the_makers_list_their_own_torrents() {
             torrent.size
         );
     }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// What an account owns, named by Steam: also what is no longer sold, and with what is
+/// not a game told apart. More than one request's worth.
+#[test]
+#[ignore]
+fn live_steam_titles() {
+    use crumpet_fetch::steam_titles::{of, Kind};
+    let folder = std::env::temp_dir().join(format!("crumpet-live-steam-titles-{}", std::process::id()));
+    let owned: Vec<u32> = [72850, 12100, 435870, 431960, 620].into_iter().chain((1300..1700).map(|n| n * 10)).collect();
+    let titles = of(net().as_ref(), &folder.join("steam-owned.json"), &owned, &|| true);
+    let one = |id: u64| titles.iter().find(|title| title.id == id).unwrap();
+    println!("{} of {} named", titles.iter().filter(|title| !title.title.is_empty()).count(), owned.len());
+    assert_eq!(titles.len(), owned.len());
+    assert!(one(72850).is_a_game() && one(12100).is_a_game(), "no longer sold");
+    assert!(one(72850).icon.ends_with(".jpg") && one(72850).cover.contains("library_600x900"));
+    assert_eq!((one(435870).kind, one(431960).kind), (Kind::Other, Kind::Program));
+    assert!(one(620).players.alone && one(620).players.same_screen && one(620).players.together);
     let _ = std::fs::remove_dir_all(&folder);
 }

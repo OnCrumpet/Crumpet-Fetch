@@ -312,6 +312,45 @@ pub fn installed_apps(roots: &[PathBuf]) -> Vec<(String, String)> {
     apps
 }
 
+/// Programs that are filed under games and are not one: what starts, sells or streams
+/// other games. (Those that also say they are an emulator, or that they move files, as
+/// Steam's menu entry does, are known by that.)
+const NOT_A_GAME: &[&str] = &[
+    "com.valvesoftware.Steam",
+    "com.valvesoftware.SteamLink",
+    "com.heroicgameslauncher.hgl",
+    "net.lutris.Lutris",
+    "com.usebottles.bottles",
+    "com.moonlight_stream.Moonlight",
+    "page.kramo.Cartridges",
+];
+
+/// The Flatpak apps on the device that are games, as their own menu entries file them:
+/// each one's id, its name, and the largest picture of it on the disk.
+pub fn installed_games(roots: &[PathBuf]) -> Vec<(String, String, Option<PathBuf>)> {
+    let mut apps = installed_apps(roots);
+    apps.retain(|(id, _)| !NOT_A_GAME.iter().any(|not| not.eq_ignore_ascii_case(id)));
+    apps.into_iter()
+        .filter_map(|(id, name)| {
+            let share = roots.iter().map(|root| root.join("app").join(&id).join("current/active/export/share"));
+            let share = share.into_iter().find(|share| share.is_dir())?;
+            let menu = std::fs::read_to_string(share.join("applications").join(format!("{id}.desktop"))).ok()?;
+            let filed = menu.lines().find_map(|line| line.strip_prefix("Categories="))?;
+            let filed: Vec<&str> = filed.trim().split(';').collect();
+            let is = |kind: &str| filed.contains(&kind);
+            if !is("Game") || is("Emulator") || is("FileTransfer") || is("PackageManager") {
+                return None;
+            }
+            let icons = share.join("icons/hicolor");
+            let picture = ["512x512", "256x256", "192x192", "128x128", "64x64"]
+                .iter()
+                .map(|size| icons.join(size).join("apps").join(format!("{id}.png")))
+                .find(|picture| picture.is_file());
+            Some((id, name, picture))
+        })
+        .collect()
+}
+
 #[derive(Deserialize)]
 struct SearchResponse {
     #[serde(default, deserialize_with = "super::each")]
@@ -1173,6 +1212,32 @@ pub fn decode_entities(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_games_among_the_flatpaks_are_known_by_their_menu_entries() {
+        let root = std::env::temp_dir().join(format!("crumpet-flathub-games-{}", std::process::id()));
+        let put = |id: &str, categories: &str| {
+            let share = root.join("app").join(id).join("current/active/export/share");
+            std::fs::create_dir_all(share.join("applications")).unwrap();
+            let menu = format!("[Desktop Entry]\nName={}\nCategories={categories}\n", id.rsplit('.').next().unwrap());
+            std::fs::write(share.join("applications").join(format!("{id}.desktop")), menu).unwrap();
+            share
+        };
+        let share = put("org.example.Moss", "Game;StrategyGame;");
+        let icons = share.join("icons/hicolor/128x128/apps");
+        std::fs::create_dir_all(&icons).unwrap();
+        std::fs::write(icons.join("org.example.Moss.png"), b"png").unwrap();
+        put("org.example.Editor", "Utility;TextEditor;");
+        put("org.example.Console", "Game;Emulator;");
+        // (As Steam's own menu entry files it.)
+        put("com.valvesoftware.Steam", "Network;FileTransfer;Game;");
+        put("net.lutris.Lutris", "Game;");
+        let games = installed_games(std::slice::from_ref(&root));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(games.len(), 1, "{games:?}");
+        assert_eq!((games[0].0.as_str(), games[0].1.as_str()), ("org.example.Moss", "Moss"));
+        assert_eq!(games[0].2, Some(icons.join("org.example.Moss.png")));
+    }
 
     #[test]
     fn flathub_turned_off_in_flatpak_is_known() {

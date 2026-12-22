@@ -884,7 +884,7 @@ pub struct AppSummary {
 /// A store's own artwork for the top of an app's page (see `Source::page_art`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Art {
-    /// Wide, to fill the top of the page: about 1920x620 at Steam, 1920x1080 at GOG.
+    /// Wide, to fill the top of the page: 1920x620 at Steam, about 2560x670 at GOG.
     pub hero: Option<String>,
     /// The same at twice the size, where the store has one (Steam's 3840x1240), for
     /// a window wider than the plain one can fill sharply.
