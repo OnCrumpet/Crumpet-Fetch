@@ -5,6 +5,17 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
+## Unreleased
+
+- `Source::page_art` for Steam asks Steam where a game's wide picture and cover are.
+  They were looked for at addresses made from the game's number, where most newer
+  games have nothing.
+- `Source::page_art` for GOG gives the clean wide picture, not the one GOG fades to
+  grey for its own website.
+- `icons::fetch_exactly` replaces a picture kept from another address, so the grey
+  ones already kept are not shown for good, and "none here" is remembered only of
+  the address it was said of.
+
 ## 0.10.3 (2026-12-22)
 
 - How an app fits a device is evidence, not a guess. `model::Controls` gains what

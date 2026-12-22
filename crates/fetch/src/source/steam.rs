@@ -1284,19 +1284,44 @@ struct Assets {
     main_capsule: String,
     header: String,
     small_capsule: String,
+    library_hero: String,
+    library_hero_2x: String,
+    library_capsule: String,
+    library_capsule_2x: String,
 }
 
 impl Assets {
     /// The game's picture, the largest of the wide ones there is: its 616×353
     /// capsule, else its 460×215 header, else the 231×87 strip.
     fn art(&self) -> Option<String> {
-        let file = [&self.main_capsule, &self.header, &self.small_capsule].into_iter().find(|file| !file.is_empty())?;
+        [&self.main_capsule, &self.header, &self.small_capsule]
+            .into_iter()
+            .find(|file| !file.is_empty())
+            .and_then(|file| self.at(file))
+    }
+
+    /// The artwork of its page in Steam's own library: the wide picture, at two
+    /// sizes, and the tall cover. Each only where Steam names it.
+    fn library(&self) -> crate::model::Art {
+        crate::model::Art {
+            hero: self.at(&self.library_hero),
+            hero_large: self.at(&self.library_hero_2x),
+            poster: self.at(&self.library_capsule_2x).or_else(|| self.at(&self.library_capsule)),
+        }
+    }
+
+    /// The address of one of its files; `None` where Steam names no such file.
+    fn at(&self, file: &str) -> Option<String> {
         // Only letters, digits and the few marks Steam's own names have: nothing
         // that could lead the address anywhere else.
         let plain = |text: &str| {
             !text.contains("..") && text.chars().all(|c| c.is_ascii_alphanumeric() || "/._-?=${}".contains(c))
         };
-        if !plain(&self.asset_url_format) || !plain(file) || !self.asset_url_format.contains("${FILENAME}") {
+        if file.is_empty()
+            || !plain(&self.asset_url_format)
+            || !plain(file)
+            || !self.asset_url_format.contains("${FILENAME}")
+        {
             return None;
         }
         own_picture(Some(format!("{PICTURES}/{}", self.asset_url_format.replace("${FILENAME}", file))))
@@ -2164,21 +2189,53 @@ impl Source for Steam {
         Ok((text.chars().count() > short.trim().chars().count() + 40).then(|| text.to_string()))
     }
 
-    /// Steam's library artwork, at the addresses it keeps for every game by its number:
-    /// its hero (3840x1240, the wide picture behind a game in Steam's own library) and
-    /// its 600x900 capsule. A game without one simply has none there. [Both asked of
-    /// Steam's image host for Cyberpunk 2077 and Assassin's Creed Valhalla on
-    /// 2026-12-13.]
+    /// Steam's library artwork: its hero (1920x620, and 3840x1240), the wide picture
+    /// behind a game in Steam's own library, and its 600x900 cover. Steam is asked where
+    /// they are. (They were looked for at addresses made from the game's number, where
+    /// newer games have nothing. [On 2026-12-22 that missed the hero of 35 of the 40
+    /// newest games and 8 of the 40 top sellers; Steam named 39 and 40 of them.])
     fn page_art(&self, key: &str) -> crate::model::Art {
-        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_digit()) {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Items {
+            #[serde(deserialize_with = "super::each")]
+            store_items: Vec<Item>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Item {
+            appid: u64,
+            assets: Option<Assets>,
+        }
+        #[derive(Deserialize)]
+        struct Answer {
+            response: Items,
+        }
+        if !crate::model::valid_key(SourceKind::Steam, key) {
             return crate::model::Art::default();
         }
-        let at =
-            |file: &str| format!("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{key}/{file}");
+        let input = format!(
+            "{{\"ids\":[{{\"appid\":{key}}}],\"context\":{{\"language\":\"english\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_assets\":true}}}}",
+            self.country.to_ascii_uppercase()
+        );
+        let url = format!("{}/IStoreBrowseService/GetItems/v1?input_json={}", self.browse, url_encode(&input));
+        let named = self
+            .http
+            .get(&url)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Answer>(&text).ok())
+            .and_then(|answer| answer.response.store_items.into_iter().find(|item| item.appid.to_string() == key))
+            .and_then(|item| item.assets);
+        if let Some(assets) = named {
+            return assets.library();
+        }
+        // Steam could not be asked, or no longer lists the game: an older game's are at
+        // plain addresses, and ones kept from before are still shown without a network.
+        let at = |file: &str| Some(format!("{PICTURES}/steam/apps/{key}/{file}"));
         crate::model::Art {
-            hero: Some(at("library_hero.jpg")),
-            hero_large: Some(at("library_hero_2x.jpg")),
-            poster: Some(at("library_600x900_2x.jpg")),
+            hero: at("library_hero.jpg"),
+            hero_large: at("library_hero_2x.jpg"),
+            poster: at("library_600x900_2x.jpg"),
         }
     }
 
@@ -2703,6 +2760,48 @@ mod tests {
         );
         assert!(art_or(&rated, 9, given.clone()).unwrap().contains("capsule_616x353"));
         assert_eq!(art_or(&rated, 8, given.clone()), given);
+    }
+
+    /// A game's page artwork is where Steam says, not where its number suggests; and
+    /// what Steam does not name is not made up.
+    #[test]
+    fn a_pages_artwork_is_at_the_addresses_steam_gives() {
+        struct Named;
+        impl Http for Named {
+            fn get(&self, url: &str) -> Result<String> {
+                // As Steam answers, shortened; the folders' names are made up.
+                if url.contains("GetItems") && url.contains("include_assets") && url.contains("%3A10%7D") {
+                    return Ok(r#"{"response":{"store_items":[{"appid":10,"assets":{
+                        "asset_url_format":"steam/apps/10/${FILENAME}?t=5","library_hero":"aa/library_hero.jpg",
+                        "library_hero_2x":"bb/library_hero_2x.jpg","library_capsule":"cc/library_capsule.jpg",
+                        "library_capsule_2x":"dd/library_capsule_2x.jpg"}}]}}"#
+                        .into());
+                }
+                if url.contains("%3A20%7D") {
+                    return Ok(r#"{"response":{"store_items":[{"appid":20,"assets":{
+                        "asset_url_format":"steam/apps/20/${FILENAME}?t=5","library_hero":"aa/library_hero.jpg",
+                        "library_capsule":"cc/library_capsule.jpg"}}]}}"#
+                        .into());
+                }
+                Err(Error::NotFound(url.to_string()))
+            }
+            fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+        }
+        let linux = Platform::preset("linux-x64-arch").unwrap();
+        let steam = Steam::with_api(Arc::new(Named), STEAM_API, &linux, Vec::new(), false);
+        let at = |rest: &str| Some(format!("{PICTURES}/steam/apps/{rest}"));
+        let art = steam.page_art("10");
+        assert_eq!(art.hero, at("10/aa/library_hero.jpg?t=5"));
+        assert_eq!(art.hero_large, at("10/bb/library_hero_2x.jpg?t=5"));
+        assert_eq!(art.poster, at("10/dd/library_capsule_2x.jpg?t=5"));
+        let art = steam.page_art("20");
+        assert_eq!(art.hero_large, None, "Steam names no larger one");
+        assert_eq!(art.poster, at("20/cc/library_capsule.jpg?t=5"));
+        // Steam not to be asked: the plain addresses, which older games still have.
+        assert_eq!(steam.page_art("30").hero, at("30/library_hero.jpg"));
+        assert_eq!(steam.page_art("../30"), crate::model::Art::default());
     }
 
     #[test]

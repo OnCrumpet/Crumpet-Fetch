@@ -99,6 +99,39 @@ fn live_microsoft_store() {
     finds(&crumpet_fetch::source::msstore::MicrosoftStore::new(net()), "whatsapp", "whatsapp");
 }
 
+/// The pictures for the top of a game's page are where Steam and GOG say, and arrive.
+/// The most sold games are asked for: some of them are always new ones, whose pictures
+/// are at no address that could be guessed.
+#[test]
+#[ignore]
+fn live_page_art() {
+    let http = net();
+    let arrives = |url: &str| {
+        let to = std::env::temp_dir().join(format!("crumpet-art-{}", std::process::id()));
+        let done = http.download(url, &to, &mut |_, _| true);
+        let size = std::fs::metadata(&to).map(|file| file.len()).unwrap_or(0);
+        let _ = std::fs::remove_file(&to);
+        done.is_ok() && size > 5_000
+    };
+    let steam = crumpet_fetch::source::steam::Steam::new(net(), &linux());
+    let gog = crumpet_fetch::source::gog::Gog::new(net(), &linux());
+    for store in [&steam as &dyn Source, &gog] {
+        let games = store.browse("games", None, 20).map(|found| found.apps).unwrap_or_default();
+        assert!(games.len() >= 10, "{} games listed", games.len());
+        let missing: Vec<String> = games
+            .iter()
+            .filter(|game| {
+                let art = store.page_art(&game.id.key);
+                !art.hero.is_some_and(|url| arrives(&url)) || !art.poster.is_some_and(|url| arrives(&url))
+            })
+            .map(|game| format!("{} ({})", game.name, game.id))
+            .collect();
+        println!("{} games asked, without artwork: {missing:?}", games.len());
+        // (One or two games in forty have none at all.)
+        assert!(missing.len() * 5 <= games.len(), "no artwork for {missing:?}");
+    }
+}
+
 /// Each store still says what kind of app each is, as Crumpet Market files it.
 #[test]
 #[ignore]
