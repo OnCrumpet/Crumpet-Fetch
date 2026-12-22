@@ -5,7 +5,7 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
-## Unreleased
+## 0.10.4 (2026-12-22)
 
 - An app whose project was renamed stays one app. `Library::follow_rename` moves its
   entry, and its place among the favourites, to the id its page came back with, and
