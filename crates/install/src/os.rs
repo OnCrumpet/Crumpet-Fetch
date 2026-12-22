@@ -3092,6 +3092,11 @@ pub fn update_waiting(host: &dyn Host, report: &Report, pending: &[Pending], lin
         if program == "pkexec" && !host.has("pkexec") {
             return Err(crate::said::no_password_prompt());
         }
+        // (Asked to install with nothing newer out, Crumpet OS answers that as a
+        // failure, and what comes after it would not be updated.)
+        if manager == Manager::CrumpetOs && pending.is_empty() && crumpet_os::pending(host)?.is_empty() {
+            continue;
+        }
         // A new release of a whole-image system is moved to, not upgraded within.
         let release = pending.iter().filter(|p| p.manager == manager).find_map(|p| p.release.as_deref());
         let mut args = match release {

@@ -12,7 +12,8 @@
 //!
 //! None asks for a password of the person at the device: a TV has no keyboard.
 //!
-//! [Agreed with those who build the image; run only against stand-ins so far.]
+//! Run against the real one in a TV image in a virtual machine, all but a version that
+//! does not start. [Not on a phone or a desk.]
 
 use super::{Host, Manager, Pending};
 use crumpet_fetch::error::{Error, Result};
@@ -197,6 +198,14 @@ mod tests {
         let (host, report) = system(after, after);
         let found = check(&host, &report);
         assert!(found.restart_failed.is_none() && found.pending.is_empty() && found.problems.is_empty());
+    }
+
+    #[test]
+    fn with_nothing_newer_out_the_apps_are_still_updated() {
+        let (host, report) = system(r#"{"running":"2"}"#, r#"{"running":"2","available":null}"#);
+        update(&host, &report, &mut |_| {}).unwrap();
+        let ran = host.streamed.lock().unwrap().clone();
+        assert!(ran.iter().all(|command| command.starts_with("flatpak")) && !ran.is_empty(), "{ran:?}");
     }
 
     #[test]

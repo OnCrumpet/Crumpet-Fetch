@@ -13,7 +13,8 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   `crumpet-os-desk` stand for its editions.
 - `os::Manager::CrumpetOs` checks, installs and goes back through the system's own
   `crumpet-os-update`, with no password. `Check::restart_failed` says when a new version
-  did not start. [Run only against stand-ins of that command.]
+  did not start. [Run in a TV image in a virtual machine; a version that
+  does not start, only against stand-ins.]
 - The note about a system updated as one whole image can be translated: its
   semicolon had it taken for code.
 
