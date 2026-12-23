@@ -52,6 +52,7 @@ pub fn icon_key(id: &AppId) -> Option<String> {
         | SourceKind::GooglePlay
         | SourceKind::Own
         | SourceKind::Repo
+        | SourceKind::Retro
         | SourceKind::Recipe => None,
     }
 }
@@ -60,7 +61,14 @@ pub fn icon_key(id: &AppId) -> Option<String> {
 pub fn app_key(id: &AppId) -> String {
     let safe: String =
         id.to_string().chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
-    format!("app-{safe}")
+    // (Where a file of the person's own is may be longer than a file's name can be.)
+    match safe.len() {
+        0..=150 => format!("app-{safe}"),
+        _ => format!("app-{}-{}", &safe[..40], {
+            use sha2::Digest;
+            crate::http::hex(&sha2::Sha256::digest(id.to_string()))
+        }),
+    }
 }
 
 pub fn icon_url(id: &AppId) -> Option<String> {

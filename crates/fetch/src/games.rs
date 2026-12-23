@@ -26,6 +26,8 @@ pub struct Copy {
     /// a file on this device.
     pub icon: String,
     pub players: Players,
+    /// The console it is for, where it is one of the person's own files (`retro`), or "".
+    pub system: &'static str,
     /// How long it was played, in seconds, and when last (seconds since the Unix epoch).
     pub played: u64,
     pub last: u64,
@@ -40,6 +42,7 @@ impl Copy {
             cover: String::new(),
             icon: String::new(),
             players: Players::default(),
+            system: "",
             played: 0,
             last: 0,
         }
@@ -132,7 +135,11 @@ pub fn joined(copies: impl IntoIterator<Item = Copy>) -> Vec<Game> {
             let name = name_of(&these[0].name);
             let places = by_name.entry(name.clone()).or_default();
             // Two things one store sells under nearly the same name are two things.
-            let apart = |one: &Vec<Copy>| one.iter().all(|a| these.iter().all(|b| a.id.source != b.id.source));
+            // (And a console's game is another than what a store sells under its name.)
+            let retro = |copy: &Copy| copy.id.source == SourceKind::Retro;
+            let apart = |one: &Vec<Copy>| {
+                one.iter().all(|a| these.iter().all(|b| a.id.source != b.id.source && !retro(a) && !retro(b)))
+            };
             match places.iter().copied().find(|&at| name.chars().count() >= 2 && apart(&games[at])) {
                 Some(at) => games[at].extend(these),
                 None => {
@@ -265,6 +272,16 @@ mod tests {
         // A number at the end is another game, at whichever store.
         let two = joined([at(SourceKind::Steam, "1", "Tidewater"), at(SourceKind::Gog, "9", "Tidewater II")]);
         assert_eq!(two.len(), 2);
+    }
+
+    #[test]
+    fn a_consoles_game_is_not_the_one_a_store_sells_under_its_name() {
+        let games = joined([
+            at(SourceKind::Steam, "1", "Tidewater"),
+            at(SourceKind::Retro, "/games/snes/Tidewater.sfc", "Tidewater"),
+            at(SourceKind::Retro, "/games/gb/Tidewater.gb", "Tidewater"),
+        ]);
+        assert_eq!(games.len(), 3);
     }
 
     #[test]

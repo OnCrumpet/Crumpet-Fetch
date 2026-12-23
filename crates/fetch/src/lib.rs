@@ -12,6 +12,7 @@
 //! * [`categories`] – the kinds of app there are: video, music, games, office, ...
 //! * [`icons`]    – app pictures, fetched from the source and cached
 //! * [`plan`]     – what installing a given file would mean on this machine
+//! * [`retro`]    – the person's own files of games for older consoles, and RetroArch
 //! * [`reviewing`] – writing a review, and the places that take one
 //! * [`region`]   – which country's prices to ask a store for
 //! * [`library`]  – what the person has and has marked, shared by every client
@@ -69,6 +70,7 @@ pub mod refine;
 pub mod region;
 pub mod related;
 pub mod report;
+pub mod retro;
 pub mod reviewing;
 pub mod runrecipe;
 pub mod safety;

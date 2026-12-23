@@ -1,9 +1,7 @@
 //! Starting other programs: an installed app, the system's installer, a terminal, the
 //! browser. Also the notifications and folder dialogs asked of the desktop.
 
-// Which terminal there is belongs with the folders and programs of `Dirs`.
 use super::journal;
-pub use crumpet_fetch::dirs::find_terminal;
 use crumpet_fetch::error::{Error, Result};
 use std::path::{Path, PathBuf};
 
@@ -536,8 +534,13 @@ pub fn launch_watched(path: &Path, args: &[String], watch: std::time::Duration) 
 /// A program that hands over to another and ends at once (a launcher of its own)
 /// is timed only as long as it runs itself. Says whether it was still running after
 /// its first moments, and so is being timed: one that ended at once is told nothing.
-pub fn launch_timed(path: &Path, mut played: Box<dyn FnMut(u64, bool) + Send>) -> Result<bool> {
-    let Some((mut child, started)) = start_watched(path, &[], std::time::Duration::from_millis(2500))? else {
+pub fn launch_timed(path: &Path, played: Box<dyn FnMut(u64, bool) + Send>) -> Result<bool> {
+    launch_timed_with(path, &[], played)
+}
+
+/// The same, with arguments: a game handed to the program that plays it.
+pub fn launch_timed_with(path: &Path, args: &[String], mut played: Box<dyn FnMut(u64, bool) + Send>) -> Result<bool> {
+    let Some((mut child, started)) = start_watched(path, args, std::time::Duration::from_millis(2500))? else {
         return Ok(false);
     };
     std::thread::spawn(move || {

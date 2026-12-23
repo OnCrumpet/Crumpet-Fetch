@@ -13,6 +13,17 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   it, GOG some.
 - `Catalog::both_sides` gives the most helpful review from someone who likes the app and
   from someone who does not; `Review::likes_it` tells which side one is on.
+- `retro` lists the games for older consoles and computers in folders the person chose,
+  and works out from each file's name, its folder and a zip's contents which one a game
+  is for. It only reads the folders; it never looks for games or fetches one. A file
+  nothing tells anything about is counted, not guessed at. Arcade games are not
+  recognised yet.
+- `retro::retroarch` finds RetroArch on Linux (from Flathub or the system), picks the
+  core that plays a game, says which one to get where there is none, and reads the
+  time played and the box pictures RetroArch keeps.
+- New source `SourceKind::Retro` for such games in a library; nothing is searched or
+  installed from it. Code that matches every source needs a case for it.
+- `install::launch_timed_with` starts a program with arguments and tells how long it ran.
 
 ## 0.10.5 (2026-12-22)
 
