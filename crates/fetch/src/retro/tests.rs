@@ -1,0 +1,312 @@
+use super::retroarch::{Places, RetroArch};
+use super::*;
+
+/// A folder of its own for a test, gone after it.
+struct Folder(PathBuf);
+impl Folder {
+    fn new(name: &str) -> Folder {
+        let path = std::env::temp_dir().join(format!("crumpet-retro-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Folder(path)
+    }
+    fn put(&self, file: &str, holds: &[u8]) -> PathBuf {
+        let path = self.0.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, holds).unwrap();
+        path
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A zip's list of the files in it, with nothing in them.
+fn zip(names: &[&str]) -> Vec<u8> {
+    let mut list = Vec::new();
+    for name in names {
+        list.extend(b"PK\x01\x02");
+        list.extend([0; 24]);
+        list.extend((name.len() as u16).to_le_bytes());
+        list.extend([0; 16]);
+        list.extend(name.as_bytes());
+    }
+    let mut whole = b"what was packed".to_vec();
+    let start = whole.len() as u32;
+    let long = list.len() as u32;
+    whole.extend(list);
+    whole.extend(b"PK\x05\x06");
+    whole.extend([0; 8]);
+    whole.extend(long.to_le_bytes());
+    whole.extend(start.to_le_bytes());
+    whole.extend([0; 2]);
+    whole
+}
+
+fn listed(shelf: &Shelf) -> Vec<(&str, &str)> {
+    shelf.games.iter().map(|game| (game.name.as_str(), game.system.key)).collect()
+}
+
+fn game(folder: &Folder) -> Found {
+    look(std::slice::from_ref(&folder.0)).games.remove(0)
+}
+
+#[test]
+fn no_folder_and_no_ending_is_claimed_by_two_systems() {
+    let mut endings = HashSet::new();
+    let mut folders = HashSet::new();
+    let mut keys = HashSet::new();
+    for system in SYSTEMS {
+        assert!(keys.insert(system.key));
+        assert!(system.endings.iter().all(|ending| endings.insert(*ending)), "{}", system.name);
+        let named: HashSet<String> =
+            [system.name, system.database].into_iter().chain(system.folders.iter().copied()).map(plain).collect();
+        assert!(named.into_iter().all(|name| folders.insert(name)), "{}", system.name);
+        assert!(!system.cores.is_empty());
+    }
+    for system in SYSTEMS {
+        assert!(system.shared.iter().all(|ending| !system.endings.contains(ending)), "{}", system.name);
+    }
+}
+
+#[test]
+fn a_games_system_is_told_by_its_ending_its_folder_or_what_a_zip_holds() {
+    let folder = Folder::new("told");
+    let mut header = vec![0; 0x200];
+    header[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+    for (file, holds) in [
+        ("Tidewater.sfc", b"".to_vec()),
+        ("Glasswing.md", header),
+        ("README.md", b"# About these games".to_vec()),
+        ("notes.txt", Vec::new()),
+        ("packed.zip", zip(&["about.txt", "Moss Row.GBA"])),
+        ("photos.zip", zip(&["one.jpg"])),
+        ("torn.zip", b"PK\x05\x06".to_vec()),
+        ("Ember.iso", Vec::new()),
+        ("PlayStation/Orbit.chd", Vec::new()),
+        ("Nintendo - Super Nintendo Entertainment System/Kite.zip", Vec::new()),
+        // The nearest folder says it, and an ending only one system has says more.
+        ("snes/extra/Lantern.gb", Vec::new()),
+        ("psp/Brass.iso", Vec::new()),
+        ("psx/bios/start.bin", Vec::new()),
+        (".hidden/Never.nes", Vec::new()),
+    ] {
+        folder.put(file, &holds);
+    }
+    let shelf = look(&[folder.0.clone(), folder.0.join("psp"), folder.0.join("away")]);
+    assert_eq!(
+        listed(&shelf),
+        [
+            ("Brass", "psp"),
+            ("Glasswing", "megadrive"),
+            ("Kite", "snes"),
+            ("Lantern", "gb"),
+            ("Orbit", "psx"),
+            ("packed", "gba"),
+            ("Tidewater", "snes"),
+        ]
+    );
+    assert_eq!(shelf.unknown, [folder.0.join("Ember.iso")], "nothing says whose disc it is");
+    assert_eq!(shelf.missing, [folder.0.join("away")]);
+    // A folder that is chosen is asked by its own name, and the one above it.
+    folder.put("dreamcast/europe/Dune.chd", b"");
+    assert_eq!(listed(&look(&[folder.0.join("dreamcast/europe")])), [("Dune", "dreamcast")]);
+}
+
+#[test]
+fn a_disc_in_many_files_is_one_game() {
+    let folder = Folder::new("discs");
+    folder.put(
+        "psx/Orbit/Orbit.cue",
+        b"FILE \"Orbit (Track 1).bin\" BINARY\n  TRACK 01 MODE2/2352\nFILE Orbit2.bin BINARY\n",
+    );
+    folder.put("psx/Orbit/Orbit (Track 1).bin", b"");
+    folder.put("psx/Orbit/Orbit2.bin", b"");
+    folder.put("psx/Alone.bin", b"");
+    folder.put("dreamcast/Dune.gdi", b"2\n1 0 4 2352 track01.bin 0\n2 600 0 2352 \"track 02.raw\" 0\n");
+    folder.put("dreamcast/track01.bin", b"");
+    // Discs a list names, and discs nothing names.
+    folder.put("saturn/Moss.m3u", b"# both\nMoss (Disc 1).chd\ndiscs\\Moss (Disc 2).chd\n");
+    folder.put("saturn/Moss (Disc 1).chd", b"");
+    folder.put("saturn/discs/Moss (Disc 2).chd", b"");
+    folder.put("saturn/Ember (Europe) (Disc 2).chd", b"");
+    folder.put("saturn/Ember (Europe) (Disc 1).chd", b"");
+    // Without a console's folder, the cue is unknown and its track is no second riddle.
+    folder.put("other/Kite.cue", b"FILE \"Kite.iso\" BINARY\n");
+    folder.put("other/Kite.iso", b"");
+    let shelf = look(std::slice::from_ref(&folder.0));
+    assert_eq!(
+        listed(&shelf),
+        [("Alone", "psx"), ("Dune", "dreamcast"), ("Ember", "saturn"), ("Moss", "saturn"), ("Orbit", "psx")]
+    );
+    assert!(shelf.games[2].path.ends_with("Ember (Europe) (Disc 1).chd"));
+    assert_eq!(shelf.unknown, [folder.0.join("other/Kite.cue")]);
+}
+
+#[test]
+fn a_name_is_said_as_a_person_would() {
+    let name = |stem: &str| read_name(stem).0;
+    assert_eq!(name("Lantern Keeper, The - Second Light (USA) (Rev 1) [!]"), "The Lantern Keeper - Second Light");
+    assert_eq!(name("Orchard, An (Japan)"), "An Orchard");
+    assert_eq!(name("moss_and_lantern"), "moss and lantern");
+    assert_eq!(name("(prototype)"), "(prototype)");
+    assert_eq!(name("Half (open"), "Half (open");
+    assert_eq!(read_name("Ember (Disk 2 of 3)").2, Some(2));
+    assert_eq!(read_name("Ember (Side B)").2, Some(2));
+    assert_eq!(read_name("Ember (Discovery)").2, None);
+    assert_eq!(read_name("Ember (Disco)").2, None);
+    // Two of one name are each called all their file is; on two consoles, each its name.
+    let folder = Folder::new("names");
+    for file in ["Tidewater (Europe).nes", "Tidewater (Japan).nes", "Tidewater.gb"] {
+        folder.put(file, b"");
+    }
+    let shelf = look(std::slice::from_ref(&folder.0));
+    assert_eq!(listed(&shelf), [("Tidewater", "gb"), ("Tidewater (Europe)", "nes"), ("Tidewater (Japan)", "nes")]);
+}
+
+const NOTES: [(&str, &str); 4] = [
+    ("snes9x", "display_name = \"Nintendo - SNES / SFC (Snes9x)\"\ncorename = \"Snes9x\"\nsupported_extensions = \"smc|sfc\"\ndatabase = \"Nintendo - Super Nintendo Entertainment System|Nintendo - Satellaview\"\n"),
+    ("bsnes", "display_name = \"Nintendo - SNES / SFC (bsnes)\"\ncorename = \"bsnes\"\nsupported_extensions = \"smc|sfc|gb\"\ndatabase = \"Nintendo - Super Nintendo Entertainment System\"\n"),
+    ("mednafen_psx", "display_name = \"Sony - PlayStation (Beetle PSX)\"\ncorename = \"Beetle PSX\"\nsupported_extensions = \"cue|chd\"\ndatabase = \"Sony - PlayStation\"\nfirmware_count = 2\nfirmware0_path = \"one.bin\"\nfirmware0_opt = \"false\"\nfirmware1_path = \"two.bin\"\n"),
+    ("pcsx_rearmed", "display_name = \"Sony - PlayStation (PCSX ReARMed)\"\ncorename = \"PCSX-ReARMed\"\nsupported_extensions = \"cue|chd\"\ndatabase = \"Sony - PlayStation\"\nfirmware_count = 1\nfirmware0_path = \"one.bin\"\nfirmware0_opt = \"true\"\n"),
+];
+
+/// RetroArch as Flathub has it, with these cores.
+fn flatpak(folder: &Folder, cores: &[&str]) -> Option<RetroArch> {
+    let files = "flatpak/app/org.libretro.RetroArch/current/active/files";
+    folder.put(
+        &format!("{files}/etc/retroarch.cfg"),
+        b"libretro_info_path = \"/app/share/libretro/info\"\n# x = \"y\"\n",
+    );
+    for (key, note) in NOTES {
+        folder.put(&format!("{files}/share/libretro/info/{key}_libretro.info"), note.as_bytes());
+    }
+    let config = "home/.var/app/org.libretro.RetroArch/config/retroarch";
+    folder
+        .put(&format!("{config}/retroarch.cfg"), b"libretro_directory = \"~/cores\"\nsystem_directory = \"default\"\n");
+    for key in cores {
+        folder.put(&format!("home/cores/{key}_libretro.so"), b"");
+    }
+    find(folder)
+}
+
+fn find(folder: &Folder) -> Option<RetroArch> {
+    RetroArch::find(&Places {
+        home: &folder.0.join("home"),
+        config: &folder.0.join("home/.config"),
+        flatpak_roots: &[folder.0.join("flatpak")],
+        flatpak: Path::new("flatpak"),
+        programs: &[folder.0.join("bin")],
+        root: &folder.0.join("root"),
+    })
+}
+
+// (RetroArch is looked for on Linux only.)
+#[cfg(target_os = "linux")]
+mod started {
+    use super::*;
+
+    #[test]
+    fn flathubs_retroarch_is_handed_the_core_that_is_here_and_the_game() {
+        let games = Folder::new("start-games");
+        let path = games.put("snes/Tide water.sfc", b"");
+        let folder = Folder::new("start");
+        assert_eq!(find(&folder), None);
+        // Both play it: the one preferred.
+        let program = flatpak(&folder, &["bsnes", "snes9x"]).unwrap();
+        let start = program.start(&game(&games), true).unwrap();
+        let core = folder.0.join("home/cores/snes9x_libretro.so");
+        assert_eq!(start.program, Path::new("flatpak"));
+        assert_eq!(
+            start.args,
+            ["run", "org.libretro.RetroArch", "--fullscreen", "-L", core.to_str().unwrap(), path.to_str().unwrap()]
+        );
+        assert!(start.needs.is_empty());
+        // One that is not preferred is better than none; a zip is unpacked for any.
+        std::fs::remove_file(core).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        games.put("snes/Tidewater.zip", b"");
+        let start = find(&folder).unwrap().start(&game(&games), false).unwrap();
+        assert!(start.args[3].ends_with("bsnes_libretro.so") && start.args[2] == "-L");
+    }
+
+    #[test]
+    fn a_core_that_is_not_here_is_named_as_retroarch_lists_it() {
+        let games = Folder::new("none-games");
+        games.put("Tidewater.sfc", b"");
+        let folder = Folder::new("none");
+        let why = flatpak(&folder, &["mednafen_psx"]).unwrap().start(&game(&games), false).unwrap_err();
+        assert_eq!((why.system.key, why.get.as_str()), ("snes", "Nintendo - SNES / SFC (Snes9x)"));
+        assert!(why.in_retroarch);
+    }
+
+    #[test]
+    fn a_core_that_lacks_the_consoles_own_files_comes_after_one_that_does_without() {
+        let games = Folder::new("needs-games");
+        games.put("psx/Orbit.chd", b"");
+        let orbit = game(&games);
+        let folder = Folder::new("needs");
+        let alone = flatpak(&folder, &["mednafen_psx"]).unwrap().start(&orbit, false).unwrap();
+        assert_eq!(alone.needs, ["one.bin", "two.bin"]);
+        assert!(alone.folder.ends_with("config/retroarch/system"));
+        let both = flatpak(&folder, &["mednafen_psx", "pcsx_rearmed"]).unwrap().start(&orbit, false).unwrap();
+        assert!(both.args.iter().any(|arg| arg.ends_with("pcsx_rearmed_libretro.so")) && both.needs.is_empty());
+        // One region's file is enough.
+        folder.put("home/.var/app/org.libretro.RetroArch/config/retroarch/system/two.bin", b"");
+        assert!(flatpak(&folder, &["mednafen_psx"]).unwrap().start(&orbit, false).unwrap().needs.is_empty());
+    }
+
+    #[test]
+    fn the_systems_own_retroarch_has_its_cores_where_packages_put_them() {
+        let games = Folder::new("system-games");
+        games.put("Tidewater.sfc", b"");
+        let folder = Folder::new("system");
+        let program = folder.put("bin/retroarch", b"");
+        folder.put("root/etc/retroarch.cfg", b"menu_show_core_updater = \"false\"\n");
+        let why = find(&folder).unwrap().start(&game(&games), false).unwrap_err();
+        assert!(!why.in_retroarch);
+        assert_eq!(why.get, "snes9x", "nothing here says what it is listed as");
+        // (Without a note of what it plays, a core is known by its name.)
+        folder.put("root/usr/lib/libretro/snes9x_libretro.so", b"");
+        let start = find(&folder).unwrap().start(&game(&games), false).unwrap();
+        assert_eq!((start.program, start.args[0].as_str()), (program, "-L"));
+    }
+
+    #[test]
+    fn what_retroarch_wrote_of_a_game_and_its_picture_are_shown() {
+        let games = Folder::new("told-games");
+        games.put("snes/Tide & Water (Europe).sfc", b"");
+        let folder = Folder::new("wrote");
+        flatpak(&folder, &["snes9x", "bsnes"]).unwrap();
+        let base = "home/.var/app/org.libretro.RetroArch/config/retroarch";
+        for (core, time) in [("Snes9x", "41:05:09"), ("bsnes", "0:00:51"), ("Beetle PSX", "9:00:00")] {
+            let said = format!("{{\n  \"version\": \"1.0\",\n  \"runtime\": \"{time}\",\n  \"last_played\": \"2026-12-22 21:10:09\"\n}}\n");
+            folder.put(&format!("{base}/playlists/logs/{core}/Tide & Water (Europe).lrtl"), said.as_bytes());
+        }
+        let boxes = "thumbnails/Nintendo - Super Nintendo Entertainment System/Named_Boxarts";
+        let picture = folder.put(&format!("{base}/{boxes}/Tide _ Water (Europe).png"), b"");
+        let shelf = look(std::slice::from_ref(&games.0));
+        let program = find(&folder);
+        let copy = copies(&shelf, program.as_ref()).remove(0);
+        assert_eq!((copy.name.as_str(), copy.system, copy.installed), ("Tide & Water", "Super Nintendo", true));
+        assert_eq!(copy.played, 41 * 3600 + 5 * 60 + 9 + 51);
+        assert!(crate::library::now_unix().abs_diff(copy.last) < 60);
+        assert_eq!(copy.icon, picture.display().to_string());
+        assert_eq!(crate::model::AppId::parse(&copy.id.to_string()), Some(copy.id.clone()));
+        // Without RetroArch it is listed all the same.
+        assert_eq!(copies(&shelf, None)[0].played, 0);
+    }
+}
+
+#[test]
+fn a_folder_is_chosen_from_those_that_are_shown() {
+    let folder = Folder::new("choose");
+    for file in ["beta/x", "Alpha/x", ".config/x", "file"] {
+        folder.put(file, b"");
+    }
+    assert_eq!(folders_in(&folder.0), [folder.0.join("Alpha"), folder.0.join("beta")]);
+    assert!(folders_in(&folder.0.join("gone")).is_empty());
+    assert_eq!(places(&folder.0)[0], folder.0);
+}

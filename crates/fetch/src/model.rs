@@ -55,6 +55,9 @@ pub enum SourceKind {
     /// Guardian Project's, a maker's own, one the person added (see `crate::fdroid`).
     /// Each is shown under its own name, never as "F-Droid".
     Repo,
+    /// The person's own files of games for older consoles, in folders they chose (see
+    /// `crate::retro`): the key is where the file is.
+    Retro,
 }
 
 impl SourceKind {
@@ -88,6 +91,7 @@ impl SourceKind {
             SourceKind::Recipe => "Makers' websites",
             SourceKind::Torrent => "Torrents",
             SourceKind::Repo => "App repositories",
+            SourceKind::Retro => "Retro games",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -119,6 +123,7 @@ impl SourceKind {
             SourceKind::Recipe => "Apps fetched from the websites of those who make them",
             SourceKind::Torrent => "Files you brought as torrents",
             SourceKind::Repo => "Android apps from IzzyOnDroid and makers' own repositories",
+            SourceKind::Retro => "Games for older consoles, from your own folders",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -147,6 +152,7 @@ impl SourceKind {
             SourceKind::Recipe => "recipe",
             SourceKind::Torrent => "torrent",
             SourceKind::Repo => "repo",
+            SourceKind::Retro => "retro",
         }
     }
 }
@@ -190,6 +196,7 @@ impl AppId {
             "recipe" => SourceKind::Recipe,
             "torrent" => SourceKind::Torrent,
             "repo" => SourceKind::Repo,
+            "retro" => SourceKind::Retro,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -343,7 +350,13 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         // website, which its entry carries as its homepage.
         // A torrent has no page anywhere: it is only its own description.
         // A repository's apps have no pages of their own that go by the key.
-        SourceKind::Gog | SourceKind::Own | SourceKind::Recipe | SourceKind::Torrent | SourceKind::Repo => return None,
+        // A file of the person's own has none either.
+        SourceKind::Gog
+        | SourceKind::Own
+        | SourceKind::Recipe
+        | SourceKind::Torrent
+        | SourceKind::Repo
+        | SourceKind::Retro => return None,
     })
 }
 
@@ -414,6 +427,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         }
         SourceKind::Recipe => crate::recipe::valid_id(key),
         SourceKind::Torrent => crate::torrent::valid_hash(key) && key == key.to_ascii_lowercase(),
+        SourceKind::Retro => std::path::Path::new(key).is_absolute(),
         // The person's source, then the app's id within it.
         SourceKind::Own => {
             matches!(key.split_once('/'), Some((source, app)) if ok(source, &[]) && ok(app, &[]) && key.len() <= 120)

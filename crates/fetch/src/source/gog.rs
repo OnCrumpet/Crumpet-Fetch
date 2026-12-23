@@ -1296,6 +1296,96 @@ impl Source for Gog {
         crate::ratings::own_language_first(language, |code| self.reviews_spoken(key, code))
     }
 
+    /// Who can play, when it came out and its languages, from the answer its tags come
+    /// from. GOG tells nobody how many are playing. [Its languages are not always all
+    /// there (Cyberpunk 2077 had English alone on 2026-12-23), so one that is missing is
+    /// not said to be.]
+    fn standing(&self, key: &str, language: &str) -> crate::standing::Standing {
+        use crate::standing::{Standing, Translated};
+        #[derive(Deserialize)]
+        struct Game {
+            #[serde(rename = "_embedded")]
+            embedded: Embedded,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Embedded {
+            product: Dated,
+            #[serde(deserialize_with = "super::each")]
+            features: Vec<Feature>,
+            #[serde(deserialize_with = "super::each")]
+            localizations: Vec<Localization>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default, rename_all = "camelCase")]
+        struct Dated {
+            global_release_date: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Feature {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        struct Localization {
+            #[serde(rename = "_embedded")]
+            embedded: Localized,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Localized {
+            language: Coded,
+            localization_scope: Scope,
+        }
+        #[derive(Deserialize)]
+        struct Coded {
+            code: String,
+        }
+        #[derive(Deserialize)]
+        struct Scope {
+            #[serde(rename = "type")]
+            kind: String,
+        }
+        if !crate::model::valid_key(SourceKind::Gog, key) {
+            return Standing::default();
+        }
+        let answer = self.http.get(&format!("{}/v2/games/{key}?locale=en-US", self.api)).ok();
+        let Some(game) = answer.and_then(|text| serde_json::from_str::<Game>(&text).ok()) else {
+            return Standing::default();
+        };
+        let game = game.embedded;
+        let has = |ids: &[&str]| game.features.iter().any(|feature| ids.contains(&feature.id.as_str()));
+        let codes: &[&str] = match language {
+            "es" => &["es", "es_mx"],
+            "pt" => &["pt", "br"],
+            "ja" => &["jp"],
+            "zh" => &["cn", "zh"],
+            _ => &[language],
+        };
+        let theirs =
+            game.localizations.iter().map(|one| &one.embedded).filter(|one| codes.contains(&&*one.language.code));
+        let language = theirs
+            .map(|one| if one.localization_scope.kind == "audio" { Translated::Spoken } else { Translated::Written })
+            .max_by_key(|how| *how == Translated::Spoken);
+        let together = has(&["coop"]);
+        let released: String = game.product.global_release_date.unwrap_or_default().chars().take(10).collect();
+        Standing {
+            players: crate::steam_titles::Players {
+                alone: has(&["single"]),
+                others: together || has(&["multi", "galaxy_multiplayer"]),
+                together,
+                // (GOG does not say who shares a screen.)
+                same_screen: false,
+            },
+            // (Not one that is still to come.)
+            released: match crate::model::days_since(&released, crate::library::now_unix()) {
+                Some(_) => released,
+                None => String::new(),
+            },
+            language,
+            ..Standing::default()
+        }
+    }
+
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         let product = self.lookup(key)?;
         let slug = product

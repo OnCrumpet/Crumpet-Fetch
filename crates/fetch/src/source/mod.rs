@@ -370,6 +370,20 @@ pub trait Source: Send + Sync {
         (Vec::new(), String::new())
     }
 
+    /// What people who do not like the app wrote about it, the most helpful first. From
+    /// the reviews it gives anyway, unless the source can be asked for these alone.
+    fn reviews_against(&self, key: &str, language: &str) -> Vec<crate::ratings::Review> {
+        let mut all = self.reviews_in(key, language);
+        all.retain(|review| review.likes_it() == Some(false));
+        all
+    }
+
+    /// How a game stands with those who play it (see [`crate::standing`]), for someone
+    /// who reads `language`. Costs a few requests.
+    fn standing(&self, _key: &str, _language: &str) -> crate::standing::Standing {
+        crate::standing::Standing::default()
+    }
+
     fn origins(&self) -> Vec<String> {
         Vec::new()
     }
