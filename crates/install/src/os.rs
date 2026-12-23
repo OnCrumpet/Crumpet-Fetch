@@ -30,6 +30,8 @@ use std::sync::Mutex;
 
 mod apt_sources;
 mod crumpet_os;
+mod image_steps;
+pub use image_steps::{Heard, Step};
 
 /// What a command printed and how it ended.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -38,6 +40,22 @@ pub struct Output {
     pub stdout: String,
     /// What it said went wrong: read only to put a failure in words.
     pub stderr: String,
+}
+
+/// One thing a running updater said (see [`Host::stream_image`]).
+pub enum Said<'a> {
+    /// A line it printed.
+    Line(&'a str),
+    /// What `rpm-ostree` tells whoever listens.
+    Heard(Heard),
+}
+
+/// What is told of an update while it goes (see [`update_telling`]).
+pub enum Tell<'a> {
+    /// A line for the log.
+    Line(&'a str),
+    /// Where a new image of the system is, about once a second while it downloads.
+    Step(&'a Step),
 }
 
 /// The machine, as far as this module needs it.
@@ -59,6 +77,11 @@ pub trait Host: Send + Sync {
     }
     /// Run a program, passing on each line as it is printed. Returns its exit code.
     fn stream(&self, program: &str, args: &[&str], line: &mut dyn FnMut(&str)) -> Result<i32>;
+    /// The same for `rpm-ostree` bringing in a new image of the system, with what it
+    /// tells besides printing ([`Heard`]) passed on as it comes.
+    fn stream_image(&self, program: &str, args: &[&str], said: &mut dyn FnMut(Said)) -> Result<i32> {
+        self.stream(program, args, &mut |line| said(Said::Line(line)))
+    }
     /// The names of what is in a folder. Empty where it cannot be read.
     fn list(&self, folder: &str) -> Vec<String> {
         let _ = folder;
@@ -116,48 +139,17 @@ impl Host for RealHost {
     /// starter was killed with a stand-in script; not with a real package manager
     /// half way through an update.]
     fn stream(&self, program: &str, args: &[&str], line: &mut dyn FnMut(&str)) -> Result<i32> {
-        use std::io::Read;
-        static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if run == 0 {
-            sweep_run_files(&std::env::temp_dir(), &|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
-        }
-        let path = std::env::temp_dir().join(format!("crumpet-run-{}-{run}.log", std::process::id())); // (not shown)
-        let said = std::fs::File::create(&path)?;
-        let mut command = Command::new(program);
-        command.args(args).env("LC_ALL", "C").stdin(Stdio::null()).stdout(said.try_clone()?).stderr(said);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(e) => {
-                let _ = std::fs::remove_file(&path);
-                return Err(e.into());
+        stream_and(program, args, &mut |text| text.into_iter().for_each(&mut *line))
+    }
+
+    fn stream_image(&self, program: &str, args: &[&str], said: &mut dyn FnMut(Said)) -> Result<i32> {
+        let listener = image_steps::listen();
+        stream_and(program, args, &mut |text| {
+            while let Some(heard) = listener.next() {
+                said(Said::Heard(heard));
             }
-        };
-        let mut reading = std::fs::File::open(&path)?;
-        let mut held: Vec<u8> = Vec::new();
-        let code = loop {
-            // Asked before reading: once it has ended, this reading is the last of it.
-            let ended = child.try_wait()?;
-            let _ = reading.read_to_end(&mut held);
-            while let Some(end) = held.iter().position(|byte| *byte == b'\n') {
-                let text: Vec<u8> = held.drain(..=end).collect();
-                line(String::from_utf8_lossy(&text).trim_end_matches(['\n', '\r']));
-            }
-            if let Some(status) = ended {
-                if !held.is_empty() {
-                    line(String::from_utf8_lossy(&held).trim_end_matches('\r'));
-                }
-                break status.code().unwrap_or(-1);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(40));
-        };
-        let _ = std::fs::remove_file(&path);
-        Ok(code)
+            text.into_iter().for_each(|line| said(Said::Line(line)));
+        })
     }
 
     fn list(&self, folder: &str) -> Vec<String> {
@@ -170,6 +162,54 @@ impl Host for RealHost {
         names.sort();
         names
     }
+}
+
+/// `RealHost::stream`, which also calls `each` with no line whenever it has looked for
+/// one: for what else is to be seen to while the program runs.
+fn stream_and(program: &str, args: &[&str], each: &mut dyn FnMut(Option<&str>)) -> Result<i32> {
+    use std::io::Read;
+    static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if run == 0 {
+        sweep_run_files(&std::env::temp_dir(), &|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
+    }
+    let path = std::env::temp_dir().join(format!("crumpet-run-{}-{run}.log", std::process::id())); // (not shown)
+    let said = std::fs::File::create(&path)?;
+    let mut command = Command::new(program);
+    command.args(args).env("LC_ALL", "C").stdin(Stdio::null()).stdout(said.try_clone()?).stderr(said);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            return Err(e.into());
+        }
+    };
+    let mut reading = std::fs::File::open(&path)?;
+    let mut held: Vec<u8> = Vec::new();
+    let code = loop {
+        // Asked before reading: once it has ended, this reading is the last of it.
+        let ended = child.try_wait()?;
+        each(None);
+        let _ = reading.read_to_end(&mut held);
+        while let Some(end) = held.iter().position(|byte| *byte == b'\n') {
+            let text: Vec<u8> = held.drain(..=end).collect();
+            each(Some(String::from_utf8_lossy(&text).trim_end_matches(['\n', '\r'])));
+        }
+        if let Some(status) = ended {
+            if !held.is_empty() {
+                each(Some(String::from_utf8_lossy(&held).trim_end_matches('\r')));
+            }
+            break status.code().unwrap_or(-1);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    };
+    let _ = std::fs::remove_file(&path);
+    Ok(code)
 }
 
 /// Take away the files `RealHost::stream` left in `folder` (`crumpet-run-<pid>-<n>.log`)
@@ -269,6 +309,8 @@ pub struct FakeHost {
     /// What one tool prints instead (`pacman`: the demo's transcript), by a word of
     /// its command line; the rest print `install_lines`.
     pub tool_lines: Vec<(String, Vec<String>)>,
+    /// What `rpm-ostree` tells before it prints anything.
+    pub heard: Vec<Heard>,
     /// Every command line that was streamed, in order.
     pub streamed: Mutex<Vec<String>>,
     /// Questions about a package file, and about the package it holds, are answered
@@ -428,6 +470,11 @@ impl Host for FakeHost {
             line(text);
         }
         Ok(self.install_code)
+    }
+
+    fn stream_image(&self, program: &str, args: &[&str], said: &mut dyn FnMut(Said)) -> Result<i32> {
+        self.heard.iter().cloned().for_each(|heard| said(Said::Heard(heard)));
+        self.stream(program, args, &mut |line| said(Said::Line(line)))
     }
 
     /// What the made-up files say is in the folder.
@@ -3077,6 +3124,17 @@ pub fn update(host: &dyn Host, report: &Report, line: &mut dyn FnMut(&str)) -> R
 /// nothing but Flatpak apps to update, nobody is asked for a password for the system's
 /// packages. With nothing known to be waiting, every tool is run.
 pub fn update_waiting(host: &dyn Host, report: &Report, pending: &[Pending], line: &mut dyn FnMut(&str)) -> Result<()> {
+    update_telling(host, report, pending, &mut |told| {
+        if let Tell::Line(text) = told {
+            line(text);
+        }
+    })
+}
+
+/// The same, telling as well where a new image of the system is ([`Step`]), which its
+/// updater does not print. Each step begun, and every ten seconds of its download, are
+/// lines for the log too.
+pub fn update_telling(host: &dyn Host, report: &Report, pending: &[Pending], tell: &mut dyn FnMut(Tell)) -> Result<()> {
     if report.managers.is_empty() {
         return Err(Error::Unsupported("There is nothing here that Crumpet Market can update.".to_string()));
     }
@@ -3132,10 +3190,32 @@ pub fn update_waiting(host: &dyn Host, report: &Report, pending: &[Pending], lin
             args.push("sh");
             args.extend(groups.iter().map(String::as_str));
         }
-        line(&format!("Updating through {}…", manager.label()));
-        run_updater(host, manager, program, &args, line)?;
+        tell(Tell::Line(&format!("Updating through {}…", manager.label())));
+        if manager == Manager::RpmOstree {
+            update_image(host, program, &args, tell)?;
+        } else {
+            run_updater(host, manager, program, &args, &mut |text| tell(Tell::Line(text)))?;
+        }
     }
     Ok(())
+}
+
+/// `rpm-ostree` bringing in a new image, with its steps told as it goes.
+fn update_image(host: &dyn Host, program: &str, args: &[&str], tell: &mut dyn FnMut(Tell)) -> Result<()> {
+    const EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+    let mut steps = image_steps::Steps::new(!layered_packages(host).is_empty());
+    let mut logged: Option<(u32, std::time::Instant)> = None;
+    run_updater_hearing(host, Manager::RpmOstree, program, args, &mut |said| match said {
+        Said::Line(text) => tell(Tell::Line(text)),
+        Said::Heard(heard) => {
+            let Some(step) = steps.heard(&heard) else { return };
+            if logged.is_none_or(|(number, at)| number != step.number || (step.bytes > 0 && at.elapsed() >= EVERY)) {
+                logged = Some((step.number, std::time::Instant::now()));
+                tell(Tell::Line(&step.line()));
+            }
+            tell(Tell::Step(&step));
+        }
+    })
 }
 
 /// Run one updater to its end, and put what went wrong in words.
@@ -3145,6 +3225,21 @@ fn run_updater(
     program: &str,
     args: &[&str],
     line: &mut dyn FnMut(&str),
+) -> Result<()> {
+    run_updater_hearing(host, manager, program, args, &mut |said| {
+        if let Said::Line(text) = said {
+            line(text);
+        }
+    })
+}
+
+/// The same, with what `rpm-ostree` tells besides printing.
+fn run_updater_hearing(
+    host: &dyn Host,
+    manager: Manager,
+    program: &str,
+    args: &[&str],
+    tell: &mut dyn FnMut(Said),
 ) -> Result<()> {
     // The end of what it says is kept: where it explains its own failure, that is
     // what is told, in a plain sentence.
@@ -3165,7 +3260,7 @@ fn run_updater(
             Ok(out) if out.code != 0 => {
                 let said = format!("{}\n{}", out.stderr, out.stdout);
                 let why = said.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().to_string();
-                line(&format!("Shutdown and sleep are not held off during this update: {why}"));
+                tell(Said::Line(&format!("Shutdown and sleep are not held off during this update: {why}")));
                 false
             }
             // (Not known: tried as before.)
@@ -3181,13 +3276,19 @@ fn run_updater(
         }
         false => (program, args),
     };
-    let code = host.stream(run, run_args, &mut |text| {
-        if last.len() == 60 {
-            last.pop_front();
+    let mut each = |said: Said| {
+        if let Said::Line(text) = said {
+            if last.len() == 60 {
+                last.pop_front();
+            }
+            last.push_back(text.to_string());
         }
-        last.push_back(text.to_string());
-        line(text);
-    })?;
+        tell(said);
+    };
+    let code = match manager {
+        Manager::RpmOstree => host.stream_image(run, run_args, &mut each),
+        _ => host.stream(run, run_args, &mut |text| each(Said::Line(text))),
+    }?;
     match code {
         // apt done, but dpkg's own list says something was left part way: never
         // "System updated" over that.
@@ -3338,16 +3439,52 @@ pub struct Progress {
     before: usize,
     /// Finished by the tool running now.
     now: usize,
+    /// How many of the total a new image of the whole system stands for. It is one
+    /// thing waiting, and takes far longer than any app beside it.
+    image: usize,
+    /// That is what is running now, and how far it is, 0 to 1.
+    in_image: Option<f32>,
 }
+
+/// How much of the bar a new image of the system has where apps wait beside it, to
+/// one part for them all. (190 of 205 seconds on a Kinoite box with Firefox waiting
+/// too; less than that here, as a big app on a slow line takes longer.)
+const IMAGE_TO_APPS: usize = 4;
 
 impl Progress {
     pub fn new(total: usize) -> Progress {
-        Progress { total, before: 0, now: 0 }
+        Progress { total, before: 0, now: 0, image: 1, in_image: None }
+    }
+
+    /// Counted from what is waiting, where a new image of the system counts for what
+    /// it is.
+    pub fn of(pending: &[Pending]) -> Progress {
+        let others = pending.iter().filter(|p| p.manager != Manager::RpmOstree).count();
+        match pending.len() - others {
+            0 => Progress::new(others),
+            _ => {
+                let image = (others * IMAGE_TO_APPS).max(1);
+                Progress { image, ..Progress::new(others + image) }
+            }
+        }
+    }
+
+    /// The new image of the system is at this step; the answer is the share done so far.
+    pub fn step(&mut self, step: &Step) -> f32 {
+        self.in_image = Some(step.share);
+        self.share_of(self.before, step.share * self.image as f32)
     }
 
     /// Take one line of output; the answer is the share done so far, 0 to 1.
     pub fn line(&mut self, line: &str) -> f32 {
         let line = line.trim();
+        let begins = line.strip_prefix("Updating through ");
+        if let (None, Some(at)) = (begins, self.in_image) {
+            // What rpm-ostree prints counts nothing, but for a percentage of its own.
+            let at = percent_in(line).map_or(at, |percent| at.max(percent));
+            self.in_image = Some(at);
+            return self.share_of(self.before, at * self.image as f32);
+        }
         // "(3/12) upgrading foo" (pacman), "[ 3/12] Upgrading foo" (dnf): the tool's
         // own count, taken as a share of what it had to do.
         let counted = || -> Option<(usize, usize)> {
@@ -3358,17 +3495,18 @@ impl Progress {
         let lower = line.to_ascii_lowercase();
         let placing =
             ["upgrading", "installing", "reinstalling", "downgrading"].iter().any(|word| lower.contains(word));
-        if line.starts_with("Updating through ") {
-            // The next tool begins (see `update`).
-            self.before += self.now;
+        if let Some(tool) = begins {
+            // The next tool begins (see `update`): the one before it is done.
+            self.before += if self.in_image.take().is_some() { self.image } else { self.now };
             self.now = 0;
+            self.in_image = tool.starts_with(Manager::RpmOstree.label()).then_some(0.0);
         } else if let (Some((done, of)), true) = (counted(), placing) {
             // dnf counts steps, several to a package: as a share of what is left.
             let left = self.total.saturating_sub(self.before);
             self.now = if of > left && of > 0 { done * left / of } else { done };
         } else if let Some(percent) = percent_in(line) {
-            // A tool that says how far through one thing it is (rpm-ostree fetching the
-            // system's image): that share of the one it is on.
+            // A tool that says how far through one thing it is: that share of the one
+            // it is on.
             return self.share_of(self.before + self.now, percent);
         } else if line.starts_with("Setting up ") {
             // (not shown)
@@ -4631,6 +4769,51 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         let mut progress = Progress::new(1);
         progress.line("Updating through rpm-ostree…");
         assert_eq!(progress.line("Receiving objects: 45% (120/266) 1.2 MB/s 30 MB"), 0.45);
+
+        // And from what it tells: its steps, for the log and for the bar.
+        let mut telling = demo_host(&platform("linux-x64-fedora"))
+            .file("/run/ostree-booted", "")
+            .program("rpm-ostree")
+            .command("rpm-ostree status --json", 0, r#"{"deployments":[{"requested-packages":["vlc"]}]}"#);
+        telling.heard = vec![
+            Heard::Download { bytes: 325 << 20, speed: 20 << 20 },
+            Heard::Download { bytes: 345 << 20, speed: 20 << 20 },
+            Heard::Begins("Staging deployment".to_string()),
+        ];
+        telling.install_lines = vec!["Staging deployment...done".to_string()];
+        let waiting = |manager, name: &str| Pending { manager, name: name.to_string(), ..before.pending[0].clone() };
+        let three = [
+            waiting(Manager::RpmOstree, "The system"),
+            waiting(Manager::Flatpak, "org.example.App.Locale"),
+            waiting(Manager::Flatpak, "org.example.App"),
+        ];
+        let mut progress = Progress::of(&three);
+        let (mut lines, mut bar) = (Vec::new(), Vec::new());
+        update_telling(&telling, &report, &three, &mut |told| match told {
+            Tell::Line(text) => {
+                bar.push(progress.line(text));
+                lines.push(text.to_string());
+            }
+            Tell::Step(step) => bar.push(progress.step(step)),
+        })
+        .unwrap();
+        assert_eq!(
+            lines[..4],
+            [
+                "Updating through rpm-ostree…",
+                "Step 1 of 4: Downloading, 325 MB, 20.0 MB/s",
+                "Step 4 of 4: Getting it ready for the next start",
+                "Staging deployment...done"
+            ]
+        );
+        assert!(bar.windows(2).all(|two| two[0] <= two[1]), "{bar:?}");
+        // The image is done once Flatpak begins: it was left out of the count, which
+        // said 33% with two of three in place.
+        let mut progress = Progress::of(&three);
+        progress.line("Updating through rpm-ostree…");
+        assert!((progress.line("Updating through Flatpak…") - 0.8).abs() < 0.01);
+        progress.line("Updating runtime/org.example.App.Locale/x86_64/stable");
+        assert!((progress.line("Updating app/org.example.App/x86_64/stable") - 0.9).abs() < 0.01);
 
         let windows = describe(&demo_host(&platform("windows-x64")), &platform("windows-x64"));
         assert_eq!(windows.handoff.as_ref().map(|h| h.label), Some("Open Windows Update"));

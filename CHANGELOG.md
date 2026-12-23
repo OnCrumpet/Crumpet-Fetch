@@ -5,6 +5,19 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
+## Unreleased
+
+- A system that is one whole image tells how its update is getting on. `rpm-ostree`
+  prints nothing while it downloads, so Fetch listens to the progress it tells other
+  programs: `os::update_telling` passes on each `os::Step` (which step of how many, what
+  has come in and how fast) beside the lines of the log, and `Progress::of` and
+  `Progress::step` turn them into how full a bar is. `update_waiting` is as it was, with
+  the steps in its log.
+- The system's own image counts as done once the next tool begins. The share shown
+  stood a whole update behind until the end.
+- `Host::stream_image` is new, and does what `stream` does unless a host says otherwise.
+  The Linux build uses `zbus`, which was already there for the keyring.
+
 ## 0.10.5 (2026-12-22)
 
 (0.10.4 was never published: what it held is here.)
