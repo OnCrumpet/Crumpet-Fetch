@@ -5,6 +5,16 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
+## Unreleased
+
+- `Catalog::file_games` says which of the apps found are games, and of which kind, where
+  the search that found them did not: F-Droid's. It reads F-Droid's lists of games once,
+  about a quarter of a megabyte; `Catalog::learn_games` reads them ahead of a search.
+- Google Play's and F-Droid's lists of a kind that has several (games have 17 at Google
+  Play) are read six at a time instead of one after another.
+- `Catalog::category_lists_from` gives one source's list of a kind, for a client that
+  shows each as it comes.
+
 ## 0.10.6 (2026-12-23)
 
 - `Catalog::standing` says how a game stands with those who play it: how it is liked in
