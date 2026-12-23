@@ -1386,6 +1386,26 @@ impl Catalog {
         self.source(id.source).map(|source| source.reviews_after(&id.key, language, mark)).unwrap_or_default()
     }
 
+    /// The review to read from someone who likes the app, and the one from someone who
+    /// does not: the most helpful of each, where there is one.
+    pub fn both_sides(&self, id: &AppId, language: &str) -> [Option<crate::ratings::Review>; 2] {
+        use crate::ratings::most_helpful;
+        let all = self.reviews_in(id, language);
+        let against = match self.rated_as(id).is_some() {
+            true => most_helpful(&all, false).cloned(),
+            false => self
+                .source(id.source)
+                .ok()
+                .and_then(|source| most_helpful(&source.reviews_against(&id.key, language), false).cloned()),
+        };
+        [most_helpful(&all, true).cloned(), against]
+    }
+
+    /// How a game stands with those who play it (see [`crate::standing`]).
+    pub fn standing(&self, id: &AppId, language: &str) -> crate::standing::Standing {
+        self.source(id.source).map(|source| source.standing(&id.key, language)).unwrap_or_default()
+    }
+
     /// The store's own artwork for the top of the app's page (see `Source::page_art`).
     pub fn page_art(&self, id: &AppId) -> crate::model::Art {
         self.source(id.source).map(|s| s.page_art(&id.key)).unwrap_or_default()

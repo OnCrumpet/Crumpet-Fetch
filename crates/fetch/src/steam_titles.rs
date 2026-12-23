@@ -69,7 +69,7 @@ pub struct Players {
 impl Players {
     /// From Steam's numbers for it, each named as its store pages name it. [Read from
     /// its store's `appdetails` on 2026-12-22.]
-    fn from(said: &[u32]) -> Players {
+    pub(crate) fn from(said: &[u32]) -> Players {
         let any = |these: &[u32]| said.iter().any(|one| these.contains(one));
         let single_player = [2];
         // Multi-player, MMO, Cross-Platform Multiplayer, and the PvP kinds: any, online,

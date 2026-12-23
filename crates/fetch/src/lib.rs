@@ -77,6 +77,7 @@ pub mod shelves;
 pub mod similar;
 pub mod source;
 pub mod spelling;
+pub mod standing;
 pub mod steam_titles;
 pub mod tags;
 pub mod told;

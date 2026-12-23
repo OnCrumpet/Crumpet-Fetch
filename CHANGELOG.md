@@ -5,6 +5,15 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
+## Unreleased
+
+- `Catalog::standing` says how a game stands with those who play it: how it is liked in
+  the last thirty days, how many are playing now, who can play, when it came out, when
+  its lower price ends, and whether it is in the person's language. Steam says all of
+  it, GOG some.
+- `Catalog::both_sides` gives the most helpful review from someone who likes the app and
+  from someone who does not; `Review::likes_it` tells which side one is on.
+
 ## 0.10.5 (2026-12-22)
 
 (0.10.4 was never published: what it held is here.)

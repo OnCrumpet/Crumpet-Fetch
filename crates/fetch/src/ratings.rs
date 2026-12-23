@@ -51,6 +51,40 @@ pub struct Review {
     pub language: String,
 }
 
+impl Review {
+    /// Does its writer like the app? `None` for one in the middle.
+    pub fn likes_it(&self) -> Option<bool> {
+        match self.stars {
+            4.. => Some(true),
+            1..=2 => Some(false),
+            3 => None,
+            // (Steam's have no stars: they recommend the game or do not.)
+            _ if self.title == RECOMMENDED => Some(true),
+            _ if self.title == NOT_RECOMMENDED => Some(false),
+            _ => None,
+        }
+    }
+}
+
+/// The titles Steam's reviews are given, which have none of their own.
+pub(crate) const RECOMMENDED: &str = "Recommended";
+pub(crate) const NOT_RECOMMENDED: &str = "Not recommended";
+
+/// Whether a review looks like it says why: more than a few words, and not one of the
+/// forms with boxes to tick that go round among Steam's reviews. [Of Portal 2's, the most
+/// helpful was such a form on 2026-12-23.]
+fn says_why(review: &Review) -> bool {
+    review.text.chars().count() >= 80 && !review.text.contains(['☐', '☑'])
+}
+
+/// Of reviews with the most helpful first, the one to read from those who like the app
+/// (or do not): the first that says why, or else the first there is.
+pub fn most_helpful(reviews: &[Review], likes_it: bool) -> Option<&Review> {
+    let mut theirs = reviews.iter().filter(|review| review.likes_it() == Some(likes_it));
+    let first = theirs.clone().next();
+    theirs.find(|review| says_why(review)).or(first)
+}
+
 #[derive(Deserialize)]
 struct RawReview {
     /// 0 to 100.
@@ -283,6 +317,32 @@ pub fn stars_text(rating: Rating) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_review_to_read_says_why_and_is_from_the_side_asked_for() {
+        let said = |stars, title: &str, text: &str| Review {
+            stars,
+            title: title.into(),
+            text: text.into(),
+            author: String::new(),
+            date: String::new(),
+            version: String::new(),
+            link: String::new(),
+            cut: false,
+            language: String::new(),
+        };
+        let long = "It kept me up for a week, and the ending made up for the slow start in the harbour.";
+        let all = [
+            said(0, RECOMMENDED, "peak"),
+            said(0, RECOMMENDED, &format!("☐ Bad ☑ Good {long}")),
+            said(3, "Fine", long),
+            said(5, "Lovely", long),
+            said(0, NOT_RECOMMENDED, "no"),
+        ];
+        assert_eq!(most_helpful(&all, true).unwrap().title, "Lovely", "neither a word nor ticked boxes say why");
+        assert_eq!(most_helpful(&all, false).unwrap().text, "no", "unless there is nothing else");
+        assert_eq!(most_helpful(&all[..4], false), None, "three stars take no side");
+    }
 
     #[test]
     fn stars_are_averaged_and_thin_evidence_is_not_shown() {
