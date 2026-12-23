@@ -85,7 +85,7 @@ pub fn own_program(exe: &Path, appimage: Option<&Path>, appdir: Option<&Path>) -
 /// Start something, trying again for a moment if the system says its file is busy.
 /// A file only just written (a download, an update) can still be held open for
 /// writing for an instant, and a program cannot be started from one that is.
-pub(super) fn not_while_busy<T>(mut start: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+pub(crate) fn not_while_busy<T>(mut start: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     let mut tries = 0;
     loop {
         match start() {
