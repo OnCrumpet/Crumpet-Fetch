@@ -5,7 +5,7 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
-## Unreleased
+## 0.10.6 (2026-12-23)
 
 - `Catalog::standing` says how a game stands with those who play it: how it is liked in
   the last thirty days, how many are playing now, who can play, when it came out, when
