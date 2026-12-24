@@ -1119,12 +1119,12 @@ pub const OWN_SOURCE: &str = "https://workshop.example/apps/index.json";
 
 /// A made-up store that signs its lists (signed with a key made for this and thrown
 /// away), and a made-up Flatpak store.
-pub const SIGNED_STORE: &str = "https://meadow.example/crumpet-store.json";
+pub const SIGNED_STORE: &str = "https://meadow.example/.well-known/crumpet-store.json";
 pub const FLATPAK_STORE: &str = "https://apps.harbor.example/harbor.flatpakrepo";
 const STORE_FILES: [(&str, &str); 4] = [
     (SIGNED_STORE, include_str!("demo/crumpet-store.json")),
-    ("https://meadow.example/crumpet-store.json.sig", include_str!("demo/crumpet-store.json.sig")),
-    ("https://meadow.example/apps.json", include_str!("demo/apps.json")),
+    ("https://meadow.example/.well-known/crumpet-store.json.sig", include_str!("demo/crumpet-store.json.sig")),
+    ("https://meadow.example/.well-known/apps.json", include_str!("demo/apps.json")),
     (FLATPAK_STORE, include_str!("demo/harbor.flatpakrepo")),
 ];
 

@@ -51,7 +51,7 @@ can publish as your store. If it is lost, people have to remove your store and a
 again.
 
 At `https://apps.example.org/.well-known/crumpet-store.json`, the store is found by its
-name alone: people type `apps.example.org`.
+name alone: people type `apps.example.org`. The lists go beside it there too.
 
 Upload the lists first, then `crumpet-store.json` and its `.sig`. In the moment between,
 a store that does not match its signature is read as it was before.

@@ -123,7 +123,7 @@ fn fingerprint(key: &[u8]) -> Option<String> {
 
 /// Read a store's `.flatpakrepo` file, and refuse one that could not be added safely.
 pub fn read(text: &str) -> Result<Described> {
-    let fields = group(text, "Flatpak Repo");
+    let fields = group(text, "Flatpak Repo"); // (not shown)
     let said = |key: &str| {
         let value = fields.iter().find(|(name, _)| *name == key).map_or("", |(_, value)| *value);
         value.chars().filter(|c| !c.is_control()).take(400).collect::<String>().trim().to_string()

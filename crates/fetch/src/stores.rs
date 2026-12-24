@@ -378,12 +378,13 @@ mod tests {
         use crate::demo;
         let catalog = crate::Catalog::demo(arch());
         let look = |address: &str| catalog.look_at_store(address, &Have::default()).unwrap();
-        let signed = look(demo::SIGNED_STORE);
+        // Found by its name alone, since it is in the place agreed for that.
+        let signed = look("meadow.example");
         assert_eq!((signed.name.as_str(), signed.apps), ("Meadow", Some(2)));
         assert!(signed.fingerprint.is_some());
         let Accepted::List(added) = signed.accepted else { panic!("a list") };
         let problems = |file: &str| own::problems(&catalog.http().get(file).unwrap(), file, true);
-        assert_eq!(problems("https://meadow.example/apps.json"), [""; 0]);
+        assert_eq!(problems("https://meadow.example/.well-known/apps.json"), [""; 0]);
         let mut with = crate::Catalog::demo(arch());
         with.use_own_sources(vec![added]);
         let almanac = crate::model::AppId::parse("own:meadow/almanac").unwrap();

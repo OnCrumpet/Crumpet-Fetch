@@ -8,18 +8,18 @@
   "format": 1,
   "homepage": "https://meadow.example",
   "keys": [
-    "RvR/LyXfbvttCfZf7hGSGnfpNPSfBkjspPlerHx2ux0="
+    "4ZXDSBkB6V79m3QT0Av3qDb4rr4F2+OnvzLXw3eV7QU="
   ],
   "live": {
-    "files": "api/files",
-    "owned": "api/owned",
-    "ratings": "api/ratings",
-    "reviews": "api/reviews",
-    "search": "api/search",
+    "files": "https://meadow.example/api/files",
+    "owned": "https://meadow.example/api/owned",
+    "ratings": "https://meadow.example/api/ratings",
+    "reviews": "https://meadow.example/api/reviews",
+    "search": "https://meadow.example/api/search",
     "sign_in": {
       "client_id": "crumpet",
-      "device": "api/device",
-      "token": "api/token"
+      "device": "https://meadow.example/api/device",
+      "token": "https://meadow.example/api/token"
     }
   },
   "name": "Meadow",

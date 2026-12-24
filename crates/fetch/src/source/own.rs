@@ -226,8 +226,8 @@ pub fn problems(text: &str, address: &str, signed: bool) -> Vec<String> {
     let written = serde_json::from_str::<serde_json::Value>(text).ok();
     let written = written.and_then(|file| file["apps"].as_array().map(Vec::len)).unwrap_or(0);
     if written > whole_file.apps.len() {
-        found
-            .push(format!("{} apps have no id or name, or are not written as an app", written - whole_file.apps.len()));
+        let odd = "apps have no id or name, or are not written as an app"; // (not shown)
+        found.push(format!("{} {odd}", written - whole_file.apps.len()));
     }
     let mut seen = std::collections::HashSet::new();
     for app in &whole_file.apps {
@@ -236,7 +236,8 @@ pub fn problems(text: &str, address: &str, signed: bool) -> Vec<String> {
             say("another app has the same id".into());
         }
         if !usable(app) {
-            say("left out: its id has other letters than a-z, 0-9, - _ and ., or it has no release with a file".into());
+            let why = "left out: its id has other letters than a-z, 0-9, - _ and ., or it has no release with a file"; // (not shown)
+            say(why.into());
         }
         for key in app.categories.iter().filter(|key| crate::categories::by_key(key).is_none()) {
             let known: Vec<&str> = crate::categories::ALL.iter().map(|category| category.key).collect();
@@ -264,8 +265,8 @@ pub fn problems(text: &str, address: &str, signed: bool) -> Vec<String> {
                 say(format!("nothing can tell from the name {name} what the file is for"));
             }
             match (file.sha256.as_deref().and_then(sha256), signed) {
-                (None, true) => say(format!("{name} has no sha256, and is left out")),
-                (None, false) => say(format!("{name} has no sha256, so its download can't be checked")),
+                (None, true) => say(format!("{name} has no sha256, and is left out")), // (not shown)
+                (None, false) => say(format!("{name} has no sha256, so its download can't be checked")), // (not shown)
                 _ => {}
             }
         }

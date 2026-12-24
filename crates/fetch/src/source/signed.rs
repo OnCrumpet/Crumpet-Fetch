@@ -398,7 +398,7 @@ impl Store<'_> {
 pub fn new_key() -> Result<(String, String)> {
     use aws_lc_rs::signature::Ed25519KeyPair;
     let secret = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
-        .map_err(|_| Error::Unsupported("No key could be made.".into()))?;
+        .map_err(|_| Error::Unsupported("No key could be made.".into()))?; // (not shown)
     let secret = crate::b64::encode(secret.as_ref());
     let public = public_key(&secret)?;
     Ok((secret, public))
@@ -406,9 +406,10 @@ pub fn new_key() -> Result<(String, String)> {
 
 #[cfg(feature = "net")]
 fn pair(secret: &str) -> Result<aws_lc_rs::signature::Ed25519KeyPair> {
+    let odd = "That is not a store's secret key."; // (not shown)
     crate::b64::decode(secret)
         .and_then(|bytes| aws_lc_rs::signature::Ed25519KeyPair::from_pkcs8(&bytes).ok())
-        .ok_or_else(|| Error::Unsupported("That is not a store's secret key.".into()))
+        .ok_or_else(|| Error::Unsupported(odd.into()))
 }
 
 /// The public key that goes with a secret one.
@@ -425,17 +426,17 @@ pub fn public_key(secret: &str) -> Result<String> {
 /// key), all of them are named and each signs.
 #[cfg(feature = "net")]
 pub fn publish(secrets: &[&str], file: &str, read: impl Fn(&str) -> Option<Vec<u8>>) -> Result<(String, String)> {
-    let unreadable = |what: String| Error::from(Told::new(format!("{FILE} can't be signed.")).detail(what));
+    let unreadable = |what: String| Error::from(Told::new(format!("{FILE} can't be signed.")).detail(what)); // (not shown)
     let mut written: serde_json::Value = serde_json::from_str(file).map_err(|e| unreadable(e.to_string()))?;
     if !written.is_object() {
-        return Err(unreadable("It is not a JSON object.".into()));
+        return Err(unreadable("It is not a JSON object.".into())); // (not shown)
     }
     for part in written["apps"].as_array_mut().into_iter().flatten() {
         let url = part["url"].as_str().unwrap_or("").to_string();
         match read(&url) {
             Some(bytes) => part["sha256"] = digest(&bytes).into(),
             None if part["sha256"].is_string() => {}
-            None => return Err(unreadable(format!("The list {url} isn't beside it, and has no sha256."))),
+            None => return Err(unreadable(format!("The list {url} isn't beside it, and has no sha256."))), // (not shown)
         }
     }
     let mut keys = written["keys"].as_array().cloned().unwrap_or_default();

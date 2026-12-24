@@ -156,7 +156,8 @@ impl Makers {
     pub fn problems(&self, key: Option<&str>) -> Vec<String> {
         let mut found = Vec::new();
         if self.format == 0 {
-            found.push(format!("it doesn't say its format: add \"format\": {FORMAT}"));
+            let none = "it doesn't say its format: add \"format\":"; // (not shown)
+            found.push(format!("{none} {FORMAT}"));
         }
         if let Some(key) = key.filter(|key| !self.name.is_empty() && !is_its_own_name(&self.name, key)) {
             found.push(format!(
