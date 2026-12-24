@@ -228,8 +228,24 @@ const NOT_INSTALLABLE_EXT: &[&str] = &[
     ".sha256",
     ".sha256sum",
     ".sha512",
+    ".sha512sum",
+    ".sha384",
+    ".sha384sum",
+    ".sha224",
+    ".sha224sum",
     ".sha1",
+    ".sha1sum",
     ".md5",
+    ".md5sum",
+    ".b3",
+    ".b3sum",
+    ".blake3",
+    ".b2",
+    ".b2sum",
+    ".blake2",
+    ".blake2b",
+    ".sfv",
+    ".crc32",
     ".sig",
     ".asc",
     ".minisig",
@@ -424,21 +440,7 @@ fn detect_os(norm: &str) -> TargetOs {
 fn detect_arch(norm: &str) -> TargetArch {
     use TargetArch::*;
     // 64-bit names first: `_x86_64_` contains `_x86_`, `_arm64_v8a_` precedes `_arm_`.
-    if any(
-        norm,
-        &[
-            "_x86_64_",
-            "_amd64_",
-            "_x64_",
-            "_win64_",
-            "_linux64_",
-            "_64bit_",
-            "_64_bit_",
-            "_x8664_",
-            "_winx64_",
-            "_x86_64v3_",
-        ],
-    ) {
+    if any(norm, &["_x86_64_", "_amd64_", "_x64_", "_x8664_", "_winx64_", "_x86_64v3_"]) {
         return One(Arch::X86_64);
     }
     if any(
@@ -454,9 +456,15 @@ fn detect_arch(norm: &str) -> TargetArch {
             "_armv8l_",
             "_arm64ec_",
             "_winarm64_",
+            "_arm_64bit_",
+            "_arm64bit_",
         ],
     ) {
         return One(Arch::Aarch64);
+    }
+    // These say only "64 bits": Intel's, where no ARM name stands beside them.
+    if any(norm, &["_win64_", "_linux64_", "_64bit_", "_64_bit_"]) {
+        return One(Arch::X86_64);
     }
     if any(norm, &["_universal_", "_universal2_", "_fat_"]) {
         return Universal;
@@ -630,6 +638,24 @@ mod tests {
         assert_eq!(os("Tool-2.1-setup-x64.exe.torrent"), TargetOs::Known(Os::Windows));
         assert_eq!(c("LibreOffice_25.8.3_Linux_x86-64_deb.tar.gz.torrent").format, Format::Torrent);
         assert!(classify(".torrent").is_none());
+    }
+
+    #[test]
+    fn checksums_of_every_kind_are_not_programs() {
+        for end in ["sha512sum", "sha1sum", "md5sum", "sha384", "b3", "b2sum"] {
+            assert!(classify(&format!("tool-linux-amd64.{end}")).is_none(), "{end}");
+        }
+        assert_eq!(arch("tool-linux-amd64"), TargetArch::One(Arch::X86_64));
+    }
+
+    #[test]
+    fn a_name_that_says_arm_beside_64_bits_is_arm() {
+        for name in ["app-win64-arm64.zip", "tool-linux-arm-64bit", "tool_linux_arm64_64bit.tar.gz"] {
+            assert_eq!(arch(name), TargetArch::One(Arch::Aarch64), "{name}");
+        }
+        for name in ["app-win64.zip", "tool-linux64.tar.gz", "tool-linux-64bit.tar.gz"] {
+            assert_eq!(arch(name), TargetArch::One(Arch::X86_64), "{name}");
+        }
     }
 
     #[test]

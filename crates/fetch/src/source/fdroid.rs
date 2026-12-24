@@ -114,6 +114,10 @@ impl FDroid {
                 }
             }
         }
+        if !repo.kept() {
+            return Err(repo.not_here_yet());
+        }
+        repo.follow_language();
         let row = repo.listing().get(key).cloned();
         match row.and_then(|row| Some((row, repo.app(key)?))) {
             Some((row, app)) => Ok(Some((repo, row, app))),
@@ -487,10 +491,13 @@ impl Source for FDroid {
     /// The index is fetched apart from any search or page, so that the first page
     /// opened does not wait for all of it.
     fn warm_up(&self) {
-        if let Some(repo) = self.index.clone().filter(|repo| repo.due()) {
-            std::thread::spawn(move || {
+        match self.index.clone() {
+            Some(repo) if repo.due() => drop(std::thread::spawn(move || {
                 let _ = repo.refresh(false);
-            });
+                repo.follow_language();
+            })),
+            Some(repo) => repo.follow_language(),
+            None => {}
         }
     }
 
@@ -511,6 +518,11 @@ impl Source for FDroid {
     fn safety(&self, key: &str) -> Vec<crate::safety::Fact> {
         let Some((repo, _, app)) = self.kept(key) else { return Vec::new() };
         crate::fdroid::anti_features(&app, &repo.info(), &self.language())
+    }
+
+    /// From the signed index, where it is here: F-Droid's search names none.
+    fn addresses(&self, key: &str) -> Vec<String> {
+        self.kept(key).map(|(_, _, app)| crate::fdroid::addresses_of(&app)).unwrap_or_default()
     }
 
     fn summary(&self, key: &str) -> Result<AppSummary> {

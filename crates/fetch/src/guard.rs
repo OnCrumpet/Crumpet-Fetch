@@ -23,6 +23,11 @@ pub struct Seen {
     /// Who published it, as its source named them ("" where it named nobody).
     #[serde(default)]
     pub publisher: String,
+    /// The number its code host knows the project by, which stays its own wherever it
+    /// moves. Another one at the same address is another project: the old owner gave the
+    /// name up, and somebody else took it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<u64>,
     /// The build script was read: the two fields below mean something.
     #[serde(default)]
     pub build_read: bool,
@@ -69,7 +74,8 @@ pub fn of_pkgbuild(text: &str) -> Build {
 }
 
 /// The sources that name a publisher who could change without the app's own
-/// address changing. (A project on a code host has its owner in its address.)
+/// address changing. (A project on a code host has its owner in its address, which
+/// changes with it: see [`now`].)
 fn names_a_publisher(kind: SourceKind) -> bool {
     use SourceKind as S;
     matches!(
@@ -88,10 +94,19 @@ fn names_a_publisher(kind: SourceKind) -> bool {
 
 /// What is true of the app now, to keep or to set against what was seen before.
 pub fn now(app: &AppSummary, build: Option<Build>) -> Seen {
-    let publisher = if names_a_publisher(app.id.source) { app.author.trim().to_string() } else { String::new() };
+    let publisher = match app.id.source {
+        // The owner's own name in the address, not what they call themselves: that is
+        // what a project that moves away is followed by.
+        kind if kind.is_forge() => app.id.key.rsplit_once('/').map(|(owner, _)| owner.to_string()).unwrap_or_default(),
+        kind if names_a_publisher(kind) => app.author.trim().to_string(),
+        _ => String::new(),
+    };
+    let project = app.project;
     match build {
-        Some(build) => Seen { publisher, build_read: true, hosts: build.hosts, install_script: build.install_script },
-        None => Seen { publisher, ..Seen::default() },
+        Some(build) => {
+            Seen { publisher, project, build_read: true, hosts: build.hosts, install_script: build.install_script }
+        }
+        None => Seen { publisher, project, ..Seen::default() },
     }
 }
 
@@ -117,6 +132,12 @@ pub fn changes(kind: SourceKind, before: &Seen, now: &Seen) -> Vec<String> {
             }
             _ => format!("Its publisher is now listed as {is}. It was {was} when you installed it."),
         });
+    }
+    // (What was installed before the number was kept has none, and nothing is said.)
+    if let (Some(was), Some(is)) = (before.project, now.project) {
+        if was != is && kind.is_forge() {
+            said.push("Another project is at this address now than the one you installed it from.".to_string());
+        }
     }
     if before.build_read && now.build_read {
         if now.install_script && !before.install_script {
@@ -145,6 +166,29 @@ mod tests {
         let after = of_pkgbuild(AFTER);
         assert_eq!(after.hosts, ["files.elsewhere.example", "harbor.example"]);
         assert!(after.install_script);
+    }
+
+    #[test]
+    fn a_project_on_a_code_host_changes_hands_with_its_address_or_its_number() {
+        let project = |id: &str, number: Option<u64>| {
+            let mut app = AppSummary::new(AppId::parse(id).unwrap(), "Harbor");
+            (app.author, app.project) = ("The Harbor People".to_string(), number);
+            now(&app, None)
+        };
+        let kept = project("github:ann/harbor", Some(7));
+        assert_eq!((kept.publisher.as_str(), kept.project), ("ann", Some(7)));
+        let said = |before: &Seen, now: &Seen| changes(SourceKind::GitHub, before, now);
+        assert!(said(&kept, &project("github:Ann/harbor", Some(7))).is_empty());
+        assert_eq!(said(&kept, &project("github:bea/harbor", Some(7))).len(), 1, "given to another");
+        assert_eq!(
+            said(&kept, &project("github:ann/harbor", Some(8))),
+            ["Another project is at this address now than the one you installed it from."]
+        );
+        // What was installed before either was kept says nothing by itself.
+        assert!(said(&Seen::default(), &kept).is_empty());
+        let old: Seen = serde_json::from_str(r#"{"publisher":""}"#).unwrap();
+        assert!(said(&old, &kept).is_empty());
+        assert_eq!(project("gitlab:group/part/harbor", None).publisher, "group/part");
     }
 
     fn package(maintainer: &str) -> AppSummary {
@@ -179,9 +223,5 @@ mod tests {
         );
         // Nothing kept from before (an app installed by an older Crumpet Market): nothing to compare.
         assert!(changes(SourceKind::Aur, &Seen::default(), &after).is_empty());
-        // A project on a code host carries its owner in its address: no publisher is kept.
-        let mut project = AppSummary::new(AppId::parse("github:harbor/harbor").unwrap(), "Harbor");
-        project.author = "harbor".to_string();
-        assert_eq!(now(&project, None).publisher, "");
     }
 }
