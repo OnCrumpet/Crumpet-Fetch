@@ -25,6 +25,12 @@ pub const SIGN_IN: &str = "https://www.epicgames.com/id/login?redirectUrl=https%
 /// `gog_account::HAND_BACK`).
 pub const HAND_BACK: &str = "epic-sign-in"; // (not shown)
 
+/// What to pass Crumpet Browser for that, the answer to be written to `to`. Waited for as
+/// GOG's is (`gog_account::await_hand_back`).
+pub fn browser_args(to: &std::path::Path) -> Vec<String> {
+    vec![format!("--hand-back={HAND_BACK}"), format!("--hand-back-to={}", to.display())]
+}
+
 /// The one-time code in the line the sign-in window or Crumpet Browser handed back, or in
 /// what Epic's last page shows, which a person may copy whole.
 pub fn code_of(line: &str) -> Option<String> {

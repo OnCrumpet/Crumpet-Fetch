@@ -45,7 +45,12 @@ pub fn app_of(dirs: &Dirs, program: &Path) -> Option<String> {
 /// start all the same, and one that will not says so itself.
 pub fn words_for(dirs: &Dirs, kept: &dyn epic_account::Kept, program: &Path) -> Vec<String> {
     let Some(app) = app_of(dirs, program) else { return Vec::new() };
-    legendary::words_to_start(dirs, kept, &app).unwrap_or_default()
+    // What it is always told is written into what starts it on Linux (`winrun`).
+    // Elsewhere the program is started as it is.
+    let always = if cfg!(target_os = "linux") { None } else { legendary::here(dirs, &app) };
+    let mut words = always.map(|game| game.words).unwrap_or_default();
+    words.extend(legendary::words_to_start(dirs, kept, &app).unwrap_or_default());
+    words
 }
 
 /// Beside a game on Linux: the name Epic knows it by.

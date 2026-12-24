@@ -96,7 +96,7 @@ pub fn await_hand_back(
             return Ok(HandedBack::NotUnderstood);
         }
         if started.elapsed() >= limit {
-            return Err(Error::Unsupported("Crumpet Browser did not answer. Try signing in to GOG again.".into()));
+            return Err(Error::Unsupported("Crumpet Browser did not answer. Try signing in again.".into()));
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
     }

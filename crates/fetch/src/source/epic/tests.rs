@@ -301,3 +301,13 @@ fn a_tiles_picture_is_there_larger_for_a_page() {
     assert_eq!(larger(&tile).as_deref(), Some(large));
     assert_eq!(larger(large), None, "once");
 }
+
+#[test]
+fn the_demos_epic_answers_as_the_real_one_does() {
+    let platform = Platform::preset("linux-x64-arch").unwrap();
+    let epic = Epic::new(Arc::new(crate::demo::DemoHttp), &platform);
+    let found = epic.search("marsh", 10).unwrap();
+    assert_eq!((found.len(), found[0].price.as_deref()), (1, Some("$12.99")));
+    assert_eq!(epic.collections(10)[0].1[0].name, "The Clockmaker's Stair");
+    assert_eq!(epic.summary(&found[0].id.key).unwrap().name, "Saltmarsh Couriers");
+}

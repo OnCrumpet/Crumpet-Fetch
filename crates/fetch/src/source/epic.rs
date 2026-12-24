@@ -932,7 +932,8 @@ impl Source for Epic {
             let of = |game: &EpicGame| if os == Os::MacOs { game.mac.is_some() } else { game.windows.is_some() };
             let named = if os == Os::MacOs { "mac" } else { "windows" };
             mine.iter()
-                .filter(|game| of(game))
+                // (Only for this system: Epic gives no file to save for another.)
+                .filter(|game| os == self.os && of(game))
                 .map(|game| {
                     let name = if mine.len() > 1 { game.title.clone() } else { "Epic download".to_string() };
                     asset(name, crate::account::epic_download(&game.app, named), Format::EpicGame, os)
