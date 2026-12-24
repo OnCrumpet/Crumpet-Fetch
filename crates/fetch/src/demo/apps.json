@@ -1,0 +1,10 @@
+{ "format": 1, "name": "Meadow",
+  "apps": [
+    { "id": "kettle", "name": "Kettle Timer", "summary": "Says when the tea is ready. (Fictional app.)",
+      "author": "Meadow", "categories": ["tools"],
+      "releases": [ { "version": "1.4.0", "date": "2026-11-20", "notes": "A quieter whistle.", "files": [
+        { "url": "kettle-1.4.0-x86_64.AppImage", "sha256": "48168fa99cb7e014e77dbf4af79fc5b2a50caac8e820883ea7326f88bc713ac9", "size": 24117248 },
+        { "url": "kettle-1.4.0-setup-x64.exe", "sha256": "48168fa99cb7e014e77dbf4af79fc5b2a50caac8e820883ea7326f88bc713ac9", "size": 18874368 },
+        { "url": "kettle-1.4.0-universal.dmg", "sha256": "48168fa99cb7e014e77dbf4af79fc5b2a50caac8e820883ea7326f88bc713ac9", "size": 20971520 },
+        { "url": "kettle-1.4.0-universal.apk", "sha256": "48168fa99cb7e014e77dbf4af79fc5b2a50caac8e820883ea7326f88bc713ac9", "size": 9437184 } ] } ] }
+  ] }

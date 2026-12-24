@@ -3,6 +3,7 @@
 use super::launch::run_watched;
 use crumpet_fetch::dirs::Dirs;
 use crumpet_fetch::error::Result;
+use crumpet_fetch::source::flatpaks;
 use std::path::PathBuf;
 
 /// Run Flatpak and wait for it, giving up (and stopping it) when `keep_going` says so.
@@ -38,6 +39,93 @@ pub fn add_flathub(dirs: &Dirs) -> Result<()> {
             .action(crumpet_fetch::told::Action::TryAgain)
             .into()),
     }
+}
+
+/// Run Flatpak for one answer, and give back what it printed when that was a refusal.
+fn told_by_flatpak(dirs: &Dirs, args: &[&str]) -> std::result::Result<(), String> {
+    let mut command = std::process::Command::new(&dirs.flatpak);
+    say_it_in_english(&mut command);
+    // (With nobody to answer, whatever it asks is taken as "no".)
+    match command.args(args).stdin(std::process::Stdio::null()).output() {
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => {
+            let tool = String::from_utf8_lossy(&out.stderr);
+            Err(tool.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_string())
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Tell Flatpak of a store the person agreed to add, for them alone: no password.
+/// `described` is what they were shown (see `crumpet_fetch::source::flatpaks`), and
+/// nothing else of the store's file is passed on. Then its catalog is fetched, so that
+/// its apps are there to be found.
+/// [Tried with Flathub Beta and Flatpak 1.14.6 on 2026-12-24: about two seconds.]
+pub fn add_store(dirs: &Dirs, described: &flatpaks::Described) -> Result<flatpaks::Added> {
+    let failed = |why: String| -> crumpet_fetch::Error {
+        crumpet_fetch::told::Told::new("The store could not be added.")
+            .detail(format!("Flatpak said: {why}"))
+            .action(crumpet_fetch::told::Action::TryAgain)
+            .into()
+    };
+    // One this person's Flatpak has already, under whatever name, is taken as it is.
+    // (Its key is Flatpak's own to keep. A place of another key cannot pass for it:
+    // what it sends would fail Flatpak's check.)
+    let theirs = dirs.flatpak_roots.last().map(|root| flatpaks::remotes(root)).unwrap_or_default();
+    let known = theirs.into_iter().find(|remote| remote.address.trim_end_matches('/') == described.address);
+    let mut added = described.accept(&dirs.flatpak_roots);
+    match known.filter(|known| flatpaks::valid_remote(&known.name)) {
+        Some(known) => added.remote = known.name,
+        None => {
+            let file = dirs.cache.join(format!("{}.flatpakrepo", added.remote));
+            std::fs::create_dir_all(&dirs.cache)?;
+            std::fs::write(&file, described.written())?;
+            let path = file.display().to_string();
+            let said = told_by_flatpak(dirs, &["remote-add", "--user", "--from", &added.remote, &path]);
+            let _ = std::fs::remove_file(&file);
+            said.map_err(failed)?;
+        }
+    }
+    if !flatpaks::refresh(&dirs.flatpak, &added.remote) {
+        let _ = told_by_flatpak(dirs, &["remote-delete", "--user", &added.remote]);
+        return Err(crumpet_fetch::told::Told::new("The store could not be added.")
+            .detail("Its list of apps could not be fetched, or was not signed with the store's own key.")
+            .action(crumpet_fetch::told::Action::TryAgain)
+            .into());
+    }
+    Ok(added)
+}
+
+/// Have Flatpak forget a store. `false` where it keeps it, because an app from it is
+/// still installed: the app would get no more updates otherwise. Crumpet Market stops
+/// showing the store's apps either way.
+pub fn remove_store(dirs: &Dirs, remote: &str) -> bool {
+    flatpaks::valid_remote(remote) && told_by_flatpak(dirs, &["remote-delete", "--user", remote]).is_ok()
+}
+
+/// Install an app from a store the person added, for them alone. What it needs to run
+/// is often on Flathub only, and Flatpak looks for that only among the places this
+/// person's own installation knows: where it finds none, Flathub is added there, and
+/// it is tried once more.
+/// [Seen with Flatpak 1.14.6 on 2026-12-24: "requires the runtime … which was not
+/// found", and the same install going through once Flathub was there.]
+pub(super) fn install_from_store(
+    dirs: &Dirs,
+    remote: &str,
+    what: &str,
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<()> {
+    let args = ["install", "--user", "--assumeyes", "--or-update", remote, what];
+    let done = run_flatpak(dirs, &args, progress);
+    let no_runtime = "requires the runtime"; // (not shown)
+    if !done.as_ref().is_err_and(|e| e.told("").detail.contains(no_runtime)) {
+        return done;
+    }
+    super::journal::note("What it runs on is not in that store. Looking on Flathub."); // (not shown)
+    if told_by_flatpak(dirs, &["remote-add", "--user", "--if-not-exists", "flathub", FLATHUB_REPO]).is_err() {
+        return done;
+    }
+    run_flatpak(dirs, &args, progress)
 }
 
 /// Turn Flathub on where the system ships it turned off (Fedora), as its own

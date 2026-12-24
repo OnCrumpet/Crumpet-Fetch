@@ -1,0 +1,192 @@
+use super::*;
+
+/// A key made for this test and thrown away; `gpg --list-keys` gave the fingerprint.
+const KEY: &str = "mDMEay0BmBYJKwYBBAHaRw8BAQdAH5kH2dnZgAjF2tNPkyTQkUOv9K2daVaIE0x/XoelZPe0IFRlYXBvdCBhcHBzIChtYWRlIHVwIGZvciBhIHRlc3QpiJMEExYKADsWIQRv4XDVA8R4zOsAOdTH9tAh74994AUCay0BmAIbAwULCQgHAgIiAgYVCgkICwIEFgIDAQIeBwIXgAAKCRDH9tAh74994K4vAQC1qizVgqH6M9gN5IWjE6/tBgYOxE2vT2r7kxabkAoF8AD+MWuenQYUYlmIdAZ8d2f2BpUfw3PjWYzB5cH2K2tmOQI=";
+const FINGERPRINT: &str = "6FE170D503C478CCEB0039D4C7F6D021EF8F7DE0";
+
+fn described(fields: &str) -> String {
+    format!("[Flatpak Repo]\nVersion=1\n{fields}")
+}
+
+#[test]
+fn a_stores_file_is_read_and_only_that_is_passed_on() {
+    let text = described(&format!(
+        "Title=Teapot apps\nUrl=https://apps.example.org/repo/\nHomepage=https://example.org\nComment=Kettles\nFilter=/etc/passwd\nGPGKey={KEY}\n\n[Other]\nUrl=https://elsewhere.example/\n"
+    ));
+    assert!(is_description(&text) && is_description(&format!("\u{feff}# made by hand\n\n{text}")));
+    assert!(!is_description("[Flatpak Ref]\nName=org.example.Kettle") && !is_description("{}"));
+    let store = read(&text).unwrap();
+    assert_eq!((store.name.as_str(), store.about.as_str()), ("Teapot apps", "Kettles"));
+    assert_eq!((store.address.as_str(), store.fingerprint.as_str()), ("https://apps.example.org/repo", FINGERPRINT));
+    let passed_on = store.written();
+    assert!(!passed_on.contains("Filter") && !passed_on.contains("elsewhere"), "{passed_on}");
+    assert_eq!(read(&passed_on).unwrap(), store, "what Flatpak is given says the same");
+}
+
+#[test]
+fn a_store_that_cannot_be_checked_is_refused_with_the_reason() {
+    let said = |fields: &str| read(&described(fields)).unwrap_err().told("").summary;
+    let url = "Url=https://apps.example.org/repo\n";
+    assert!(said(url).contains("doesn't sign its apps"));
+    assert!(said(&format!("{url}GPGKey=AAAA\n")).contains("key can't be read"));
+    assert!(said(&format!("Url=http://apps.example.org/repo\nGPGKey={KEY}\n")).contains("can't be added"));
+    assert!(said(&format!("Url=file:///srv\nGPGKey={KEY}\n")).contains("can't be added"));
+    assert!(said(&format!("Url=https://dl.flathub.org/repo/\nGPGKey={KEY}\n")).contains("already has Flathub"));
+    // A key cut short, wherever it is cut, is no key and no crash.
+    let whole = crate::b64::decode(KEY).unwrap();
+    for end in 0..53 {
+        assert_eq!(fingerprint(&whole[..end]), None, "{end}");
+    }
+}
+
+const CATALOG: &str = r#"<components version="0.8" origin="flatpak">
+<component type="desktop-application"><id>org.example.Kettle</id><name>Kettle</name><name xml:lang="de">Kessel</name>
+<summary>Boils water</summary><description><p>Long words.</p></description><categories><category>Utility</category></categories>
+<screenshots><screenshot><image type="source">https://example.org/one.png</image></screenshot></screenshots>
+<releases><release version="2.0" date="2026-11-01"/><release version="1.0" date="2026-01-01"/></releases>
+<bundle type="flatpak">app/org.example.Kettle/x86_64/beta</bundle></component>
+<component type="desktop-application"><id>org.example.Cup</id><name>Cup</name><summary>Holds what Kettle boils</summary>
+<releases><release version="7" date="2026-12-01"/></releases>
+<bundle type="flatpak">app/org.example.Other/x86_64/beta</bundle></component>
+<component type="desktop-application"><id>../../escape</id><name>Kettle trap</name></component>
+</components>"#;
+
+fn teapot() -> Added {
+    Added {
+        remote: "teapot".into(),
+        name: "Teapot apps".into(),
+        address: "https://apps.example.org/repo".into(),
+        fingerprint: FINGERPRINT.into(),
+    }
+}
+
+/// An installation of Flatpak that has the store, its catalog, and one of its apps.
+fn installation(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("crumpet-flatpaks-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    // (A folder where Flatpak has a link to one, which not every system can make.)
+    let active = root.join("appstream/teapot/x86_64/active");
+    std::fs::create_dir_all(active.join("icons/64x64")).unwrap();
+    std::fs::write(active.join("appstream.xml"), CATALOG).unwrap();
+    std::fs::write(active.join("icons/64x64/org.example.Kettle.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    std::fs::create_dir_all(root.join("repo")).unwrap();
+    std::fs::write(
+        root.join("repo/config"),
+        "[core]\nmode=bare-user-only\n\n[remote \"teapot\"]\nurl=https://apps.example.org/repo\nxa.title=Teapot apps\n\n[remote \"flathub\"]\nurl=https://dl.flathub.org/repo/\n",
+    )
+    .unwrap();
+    for (id, from) in [("org.example.Cup", "teapot"), ("org.example.Spoon", "flathub")] {
+        let app = root.join("app").join(id).join("current/active");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("deploy"), format!("{from}\0151e3b29d08c\0\0\0")).unwrap();
+    }
+    root
+}
+
+fn stores(root: &Path, program: &str) -> FlatpakStores {
+    let odd = Added { remote: "--system".into(), ..teapot() };
+    FlatpakStores::new(vec![odd, teapot()], program.into(), vec![root.to_path_buf()], Arch::X86_64, Arc::default())
+}
+
+#[test]
+fn its_apps_are_found_in_the_catalog_flatpak_keeps() {
+    let root = installation("found");
+    let source = stores(&root, "/no/such/flatpak");
+    let hits = source.search("kettle", 10).unwrap();
+    let ids: Vec<String> = hits.iter().map(|app| app.id.to_string()).collect();
+    assert_eq!(ids, ["flatpak:teapot/org.example.Kettle", "flatpak:teapot/org.example.Cup"], "by name first");
+    assert_eq!((hits[0].origin.as_deref(), hits[0].version.as_deref()), (Some("Teapot apps"), Some("2.0")));
+    assert!(hits[0].icon_url.as_deref().is_some_and(|url| url.starts_with("file://") && url.ends_with("Kettle.png")));
+    assert!(hits[0].installed_version.is_none() && hits[1].installed_version.is_some());
+    assert!(hits.iter().all(|app| AppId::parse(&app.id.to_string()).as_ref() == Some(&app.id)));
+
+    // Its row on the home page has what changed last first, and it can be browsed.
+    let rows = source.collections(5);
+    assert_eq!((rows[0].0.as_str(), rows[0].1[0].name.as_str()), ("Teapot apps", "Cup"));
+
+    // The language is changed without anything being fetched.
+    *source.language.write().unwrap() = "de".into();
+    assert_eq!(source.search("kessel", 10).unwrap()[0].name, "Kessel");
+
+    // A store that is not the person's, or a name made up to lead elsewhere.
+    for key in ["other/org.example.Kettle", "teapot/../../x", "org.example.Kettle", "--system/org.example.Kettle"] {
+        assert!(source.summary(key).is_err(), "{key}");
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn what_is_installed_says_which_store_it_came_from() {
+    let root = installation("origin");
+    let roots = [root.clone()];
+    assert_eq!(origin(&roots, "org.example.Cup").as_deref(), Some("teapot"));
+    assert_eq!(origin(&roots, "org.example.Kettle"), None);
+    let id = |app: &str| id_of_installed(&roots, &[teapot()], app).map(|id| id.to_string());
+    assert_eq!(id("org.example.Cup").as_deref(), Some("flatpak:teapot/org.example.Cup"));
+    assert_eq!(id("org.example.Spoon"), None, "Flathub's");
+    assert_eq!((title(&roots, "teapot").as_str(), title(&roots, "gone").as_str()), ("Teapot apps", "gone"));
+
+    // One with a name that is taken gets another.
+    let text = described(&format!("Title=Teapot\nUrl=https://b.example.org/r\nGPGKey={KEY}"));
+    assert_eq!(read(&text).unwrap().accept(&roots).remote, "teapot-2");
+    let text = described(&format!("Title=Flathub\nUrl=https://b.example.org/r\nGPGKey={KEY}"));
+    assert_eq!(read(&text).unwrap().accept(&[]).remote, "flathub-2");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn flatpak_is_asked_what_the_catalog_does_not_say() {
+    let root = installation("asked");
+    let program = root.join("flatpak");
+    // It answers only as it is really asked, and in English.
+    let script = "#!/bin/sh\n[ \"$LC_MESSAGES\" = C ] || exit 1\ncase \"$*\" in\n\
+        'remote-info --user --show-metadata teapot app/org.example.Kettle/x86_64/beta')\n\
+        printf '[Context]\\nshared=network;ipc;\\nfilesystems=home;\\n[Other]\\ndevices=all;\\n';;\n\
+        'remote-info --user teapot app/org.example.Kettle/x86_64/beta')\n\
+        printf '  Download: 4.2\\302\\240MB\\n Installed: 10.3\\302\\240MB\\n';;\n*) exit 1;;\nesac\n";
+    let write = "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\"";
+    assert!(std::process::Command::new("sh")
+        .arg("-c")
+        .arg(write)
+        .arg(&program)
+        .arg(script)
+        .status()
+        .unwrap()
+        .success());
+    let source = stores(&root, program.to_str().unwrap());
+    let key = "teapot/org.example.Kettle";
+    assert_eq!(source.summary(key).unwrap().space, Some(10_300_000));
+    let releases = source.releases(key).unwrap();
+    assert_eq!((releases.len(), releases[0].assets.len(), releases[1].assets.len()), (2, 1, 0));
+    let asset = &releases[0].assets[0];
+    assert_eq!(asset.size, 4_200_000);
+    assert_eq!(asset_from(asset), Some(("teapot", "app/org.example.Kettle/x86_64/beta")));
+    let said = &source.safety(key)[0];
+    assert!(said.permissions.iter().any(|p| p.text == "It can read and change all your files."), "{said:?}");
+    assert_eq!(source.about(key).unwrap().as_deref(), Some("Long words."));
+    assert_eq!(source.pictures(key), ["https://example.org/one.png"]);
+
+    // The catalog names another app's bundle here: the app's own id is used instead,
+    // and what Flatpak would not say is left out.
+    let other = source.releases("teapot/org.example.Cup").unwrap();
+    assert_eq!(asset_from(&other[0].assets[0]), Some(("teapot", "org.example.Cup")));
+    assert!(source.safety("teapot/org.example.Cup").is_empty());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_app_of_such_a_store_can_be_installed_where_flathub_is_off() {
+    let mut fedora = Platform::preset("linux-x64-fedora").unwrap();
+    fedora.linux.as_mut().unwrap().flathub_off = true;
+    let root = installation("fedora");
+    let sources: Vec<Arc<dyn Source>> = vec![Arc::new(stores(&root, "/no/such/flatpak"))];
+    let catalog = crate::Catalog::with_sources(fedora, Arc::new(crate::demo::DemoHttp), sources, crate::demo::index());
+    let page = catalog.details(&AppId::new(SourceKind::FlatpakStore, "teapot/org.example.Kettle")).unwrap();
+    let option = &page.release.unwrap().options[0];
+    assert_eq!(
+        option.plan.command.as_deref(),
+        Some("flatpak install --user teapot app/org.example.Kettle/x86_64/beta")
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

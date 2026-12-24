@@ -1,0 +1,20 @@
+{
+  "apps": [
+    {
+      "sha256": "141d5ae7ce168e556aa5562ac1c3265fa19ef3200a693df2aa714981192a4e00",
+      "url": "apps.json"
+    }
+  ],
+  "format": 1,
+  "homepage": "https://meadow.example",
+  "keys": [
+    "rRt9BXywQ3EMka0RXXhYKw4bw+JZS95RbW6GguaVDZA="
+  ],
+  "name": "Meadow",
+  "operator": {
+    "contact": "hello@meadow.example",
+    "name": "The Meadow people"
+  },
+  "serial": 1,
+  "summary": "Small tools for slow afternoons. (Fictional store.)"
+}

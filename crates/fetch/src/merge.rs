@@ -496,6 +496,28 @@ pub fn surely_same(a: &AppSummary, b: &AppSummary) -> bool {
     agree || (a.verified && a.id.source == SourceKind::Snap) || (b.verified && b.id.source == SourceKind::Snap)
 }
 
+/// An address as plain words to compare: no scheme, "www." or slash at the end.
+fn plain(url: &str) -> Option<String> {
+    let url = url.trim().to_lowercase();
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest).trim_end_matches('/');
+    Some(rest.strip_suffix(".git").unwrap_or(rest).to_string())
+}
+
+/// Where a project's code is: "github.com/owner/repo".
+fn code_of(forge: &AppSummary) -> Option<String> {
+    plain(&forge.homepage).filter(|code| code.matches('/').count() == 2)
+}
+
+/// Does a catalog's entry name this code host's project as its home page or among its
+/// links?
+pub(crate) fn names_project(entry: &AppSummary, forge: &AppSummary) -> bool {
+    let Some(code) = code_of(forge) else { return false };
+    let names_code = |url: &str| plain(url).is_some_and(|url| url == code || url.starts_with(&format!("{code}/")));
+    names_code(&entry.homepage) || entry.links.iter().any(|(_, url)| names_code(url))
+}
+
 /// Is one of these a code host's project and the other a catalog's entry for that
 /// very project, by something that ties the two for certain, not by their names:
 /// the entry names the project's code as its homepage or among its links; or it is
@@ -510,18 +532,10 @@ pub fn same_project(a: &AppSummary, b: &AppSummary) -> bool {
         (false, true) => (b, a),
         _ => return false,
     };
-    // An address as plain words to compare: no scheme, "www." or slash at the end.
-    let plain = |url: &str| -> Option<String> {
-        let url = url.trim().to_lowercase();
-        let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
-        let rest = rest.strip_prefix("www.").unwrap_or(rest);
-        let rest = rest.split(['?', '#']).next().unwrap_or(rest).trim_end_matches('/');
-        Some(rest.strip_suffix(".git").unwrap_or(rest).to_string())
-    };
-    // Where the project's code is: "github.com/owner/repo".
-    let Some(code) = plain(&forge.homepage).filter(|code| code.matches('/').count() == 2) else { return false };
-    let names_code = |url: &str| plain(url).is_some_and(|url| url == code || url.starts_with(&format!("{code}/")));
-    if names_code(&other.homepage) || other.links.iter().any(|(_, url)| names_code(url)) {
+    if code_of(forge).is_none() {
+        return false;
+    }
+    if names_project(other, forge) {
         return true;
     }
     // The entry's home page is the project's own website, and they go by one name
@@ -602,8 +616,9 @@ pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
     if known_same(&a.id, &b.id) {
         return true;
     }
-    // A list of the person's own is its own thing, whatever it calls its entries.
-    if a.id.source == SourceKind::Own || b.id.source == SourceKind::Own {
+    // A list of the person's own is its own thing, whatever it calls its entries. So is
+    // a Flatpak store they added: its build of an app Flathub has is another's work.
+    if [&a.id, &b.id].iter().any(|id| matches!(id.source, SourceKind::Own | SourceKind::FlatpakStore)) {
         return false;
     }
     // A website is not a program: Plex's site and Plex's desktop app are two things to
@@ -822,10 +837,13 @@ pub fn source_label(app: &AppSummary) -> String {
             None => SourceKind::Recipe.label().to_string(),
         },
         // A repository says which: "IzzyOnDroid", "Guardian Project".
-        SourceKind::Repo => match app.origin.as_deref().map(str::trim).filter(|origin| !origin.is_empty()) {
-            Some(origin) => origin.to_string(),
-            None => SourceKind::Repo.label().to_string(),
-        },
+        // So does a Flatpak store: "GNOME Nightly".
+        SourceKind::Repo | SourceKind::FlatpakStore => {
+            match app.origin.as_deref().map(str::trim).filter(|origin| !origin.is_empty()) {
+                Some(origin) => origin.to_string(),
+                None => app.id.source.label().to_string(),
+            }
+        }
         other => other.label().to_string(),
     }
 }

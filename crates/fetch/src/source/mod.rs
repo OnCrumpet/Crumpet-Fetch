@@ -6,6 +6,7 @@ pub mod apt_pin;
 pub mod aur;
 pub mod fdroid;
 pub mod flathub;
+pub mod flatpaks;
 pub mod forgejo;
 pub mod github;
 pub mod gitlab;
@@ -16,6 +17,7 @@ pub mod own;
 pub mod play;
 pub mod recipes;
 pub mod repos;
+pub mod signed;
 pub mod snap;
 pub mod steam;
 pub mod system;
@@ -279,6 +281,12 @@ pub trait Source: Send + Sync {
         true
     }
 
+    /// Where a file of the project itself (`docs/main.png`, from its top) can be fetched
+    /// from as it is now. Only code hosts have such files.
+    fn file_address(&self, _key: &str, _path: &str) -> Option<String> {
+        None
+    }
+
     /// The project's own description of itself (its README), as Markdown, when the
     /// source has one. Costs a request, so it is asked for separately from details.
     fn about(&self, _key: &str) -> Result<Option<String>> {
@@ -434,6 +442,11 @@ pub trait Source: Send + Sync {
     fn origins(&self) -> Vec<String> {
         Vec::new()
     }
+}
+
+/// A path in an address, each of its parts encoded and the slashes left.
+pub(crate) fn path_encode(path: &str) -> String {
+    path.split('/').map(crate::http::url_encode).collect::<Vec<_>>().join("/")
 }
 
 /// Add up per-file download counts. `None` when no file has one, which is "not

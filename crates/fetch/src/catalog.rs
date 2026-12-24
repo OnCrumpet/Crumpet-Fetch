@@ -7,6 +7,7 @@ use crate::compat::evaluate;
 use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::index::{Index, Section};
+use crate::makers::Makers;
 use crate::model::{AppDetails, AppId, AppSummary, HiddenAsset, InstallOption, Release, ResolvedRelease, SourceKind};
 use crate::plan;
 use crate::platform::Platform;
@@ -114,7 +115,12 @@ pub struct Catalog {
     fdroid_index: Option<Arc<crate::fdroid::cache::Repo>>,
     /// The person's other repositories (see `source::repos`).
     repositories: Option<Arc<crate::fdroid::Set>>,
+    /// What projects' own `crumpet.json` said (see `makers`), and when it was asked:
+    /// most projects have none, which is as good an answer.
+    makers: Told,
 }
+
+type Told = std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Option<Arc<Makers>>)>>;
 
 /// The home page's rows, and what they were worked out from.
 struct FeaturedRows {
@@ -270,6 +276,7 @@ impl Catalog {
             repos_cache: None,
             fdroid_index: None,
             repositories: None,
+            makers: Default::default(),
             ratings: Arc::default(),
             appstream_dirs: Vec::new(),
         }
@@ -327,6 +334,7 @@ impl Catalog {
             repos_cache: None,
             fdroid_index: None,
             repositories: None,
+            makers: Default::default(),
             ratings: Arc::default(),
             appstream_dirs: Vec::new(),
         }
@@ -634,6 +642,17 @@ impl Catalog {
                 hits = ask(source, &mut names);
             }
         }
+        // The listings its makers name, where the listing names the project as its own
+        // too: anybody can write another app's id in a file.
+        for id in self.makers(&app.id).iter().flat_map(|makers| makers.listings()) {
+            if found.iter().any(|known| known.id.source == id.source) {
+                continue;
+            }
+            let Some(source) = self.sources.iter().find(|s| s.kind() == id.source && self.uses(s.as_ref())) else {
+                continue;
+            };
+            found.extend(source.summary(&id.key).ok().filter(|hit| crate::merge::names_project(hit, app)));
+        }
         // Known to every page from now on, not only to the one that asked; and none
         // of them is asked about in its turn.
         crate::merge::remember(std::iter::once(app).chain(&found));
@@ -831,7 +850,24 @@ impl Catalog {
     pub fn use_own_sources(&mut self, added: Vec<crate::source::own::Added>) {
         self.sources.retain(|source| source.kind() != SourceKind::Own);
         if !added.is_empty() {
-            self.sources.push(Arc::new(crate::source::own::OwnSources::new(self.http.clone(), added)));
+            let sources = crate::source::own::OwnSources::new(self.http.clone(), added);
+            self.sources.push(Arc::new(sources.kept_in(self.repos_cache.clone())));
+        }
+    }
+
+    /// Use the Flatpak stores the person added (see `source::flatpaks`): `program` is
+    /// Flatpak, and `roots` its installations. Nothing is fetched by this.
+    pub fn use_flatpak_stores(
+        &mut self,
+        added: Vec<crate::source::flatpaks::Added>,
+        program: std::path::PathBuf,
+        roots: Vec<std::path::PathBuf>,
+    ) {
+        self.sources.retain(|source| source.kind() != SourceKind::FlatpakStore);
+        if !added.is_empty() {
+            let (arch, language) = (self.platform.arch, self.language.clone());
+            self.sources
+                .push(Arc::new(crate::source::flatpaks::FlatpakStores::new(added, program, roots, arch, language)));
         }
     }
 
@@ -870,6 +906,19 @@ impl Catalog {
             )
         })?;
         crate::fdroid::look_at(link, cache, self.http.clone(), self.language.clone())
+    }
+
+    /// Work out what a pasted address leads to that can be added as a store, whichever
+    /// of the kinds Crumpet knows it is, and say what adding it would add (see
+    /// `crate::stores`). `have` is what the person added before. Nothing is added.
+    pub fn look_at_store(&self, text: &str, have: &crate::stores::Have) -> Result<crate::stores::Offer> {
+        if crate::fdroid::link::parse(text).is_some() {
+            if self.platform.os != crate::platform::Os::Android {
+                return Err(crate::stores::for_android().into());
+            }
+            return Ok(crate::stores::Offer::of_repository(self.look_at_repository(text)?));
+        }
+        crate::stores::look_at(text, &self.http, &self.platform, have)
     }
 
     /// Drop what was fetched to look at a repository the person then did not add.
@@ -1282,7 +1331,15 @@ impl Catalog {
                 // Checksums, signatures, sources: not worth a line in the UI.
                 continue;
             };
-            let mut verdict = evaluate(&info, &self.platform);
+            let mut verdict = match crate::source::flatpaks::asset_from(asset) {
+                // Whether Flathub is on says nothing of a store the person added.
+                Some(_) => {
+                    let mut platform = self.platform.clone();
+                    platform.linux.iter_mut().for_each(|linux| linux.flathub_off = false);
+                    evaluate(&info, &platform)
+                }
+                None => evaluate(&info, &self.platform),
+            };
             if verdict.usable() && self.prefer.wants(info.format) {
                 verdict.score += crate::compat::Prefer::LIFT;
             }
@@ -1385,8 +1442,46 @@ impl Catalog {
     }
 
     /// The project's README as Markdown, or `None` when there is none to show.
+    /// Under what its makers wrote for a store, where they did (see `makers`).
     pub fn about(&self, id: &AppId) -> Result<Option<String>> {
-        self.to_read(id.source)?.about(&id.key)
+        let readme = self.to_read(id.source)?.about(&id.key);
+        match self.makers(id).as_ref().and_then(|makers| makers.description()) {
+            Some(words) => Ok(Some(match readme {
+                Ok(Some(readme)) => format!("{words}\n\n{readme}"),
+                _ => words.to_string(),
+            })),
+            None => readme,
+        }
+    }
+
+    /// What a project's makers say of it in its own `crumpet.json`. `None` where it has
+    /// none, or one that cannot be read. One small request, two where there is none,
+    /// and kept for an hour.
+    pub fn makers(&self, id: &AppId) -> Option<Arc<Makers>> {
+        if !id.source.is_forge() {
+            return None;
+        }
+        let name = id.to_string().to_lowercase();
+        if let Some((asked, said)) = self.makers.lock().unwrap().get(&name) {
+            if asked.elapsed() < std::time::Duration::from_secs(60 * 60) {
+                return said.clone();
+            }
+        }
+        let source = self.to_read(id.source).ok()?;
+        let mut said = None;
+        for place in crate::makers::PLACES {
+            match self.http.get(&source.file_address(&id.key, place)?) {
+                Ok(text) => {
+                    said = crate::makers::read(&text).ok().map(Arc::new);
+                    break;
+                }
+                Err(Error::NotFound(_)) => {}
+                // Offline, or asked too often: asked again next time.
+                Err(_) => return None,
+            }
+        }
+        self.makers.lock().unwrap().insert(name, (std::time::Instant::now(), said.clone()));
+        said
     }
 
     /// Fetch star ratings (at most once a day; see `ratings`) and read the system's
@@ -1468,6 +1563,7 @@ impl Catalog {
             | SourceKind::Own
             | SourceKind::Repo
             | SourceKind::Retro
+            | SourceKind::FlatpakStore
             | SourceKind::Recipe => return None,
         };
         Some(appstream_id.to_string())
@@ -1571,6 +1667,13 @@ impl Catalog {
 
     /// Screenshots the source publishes for the app (Flathub does; release pages do not).
     pub fn pictures(&self, id: &AppId) -> Vec<String> {
+        if let (Some(makers), Ok(source)) = (self.makers(id), self.to_read(id.source)) {
+            let theirs: Vec<String> =
+                makers.screenshots().filter_map(|path| source.file_address(&id.key, path)).collect();
+            if !theirs.is_empty() {
+                return theirs;
+            }
+        }
         self.to_read(id.source).map(|s| s.pictures(&id.key)).unwrap_or_default()
     }
 
@@ -1759,18 +1862,30 @@ impl Catalog {
         let source = self.source(id.source)?;
         // "Not found" in a person's terms, not as the URL that was asked for.
         let named = |e: Error| match e {
-            Error::NotFound(_) => {
+            // (A store the person added says which one it is itself.)
+            Error::NotFound(_) if !matches!(id.source, SourceKind::Own | SourceKind::FlatpakStore) => {
                 let what = if id.source.is_forge() { "project" } else { "package" };
                 Error::NotFound(format!("{} has no {what} called “{}”.", id.source.label(), id.key))
             }
             other => other,
         };
-        let mut summary = source.summary(&id.key).map_err(named)?;
+        // (Asked beside the rest: the page does not wait for one more answer in turn.)
+        let (summary, makers) = std::thread::scope(|scope| {
+            let makers = scope.spawn(|| self.makers(id));
+            (source.summary(&id.key), makers.join().ok().flatten())
+        });
+        let mut summary = summary.map_err(named)?;
         self.name_as_listed(&mut summary);
+        if let Some(makers) = &makers {
+            makers.describe(&mut summary, |path| source.file_address(&id.key, path));
+        }
         if ((summary.adult || summary.restricted) && self.parental.family_mode) || self.parental.too_old(&summary) {
             return Err(Error::Unsupported("This is not available while Family mode is on.".into()));
         }
-        let releases = source.releases(&id.key).map_err(named)?;
+        let mut releases = source.releases(&id.key).map_err(named)?;
+        if let Some(makers) = &makers {
+            makers.place(&mut releases);
+        }
         let (release, unavailable_reason) = self.pick_release(&releases);
         if let Some(r) = &release {
             summary.version = Some(r.version.clone());
@@ -1814,10 +1929,17 @@ impl Catalog {
     /// Is there a newer release than `installed_version` with a file for this machine?
     /// One request per app.
     pub fn check_update(&self, id: &AppId, installed_version: &str) -> UpdateStatus {
-        let releases = match self.source(id.source).and_then(|s| s.releases(&id.key)) {
+        let mut releases = match self.source(id.source).and_then(|s| s.releases(&id.key)) {
             Ok(releases) => releases,
             Err(e) => return UpdateStatus::Unknown(e.to_string()),
         };
+        // An app may be here only because its makers say which file is for what. (Asked
+        // only where the names alone lead nowhere: a request for every app otherwise.)
+        if id.source.is_forge() && !releases.is_empty() && self.pick_release(&releases).1.is_some() {
+            if let Some(makers) = self.makers(id) {
+                makers.place(&mut releases);
+            }
+        }
         match self.pick_release(&releases) {
             (Some(release), None) if crate::version::offers_newer(id.source, &release.version, installed_version) => {
                 let label = release.options.first().map(|o| o.label()).unwrap_or_default();

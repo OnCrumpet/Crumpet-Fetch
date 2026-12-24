@@ -216,6 +216,20 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 command: Some(format!("flatpak install fedora {}", asset.name)), // (not shown)
             };
         }
+        Format::FlathubApp if crate::source::flatpaks::asset_from(asset).is_some() => {
+            let (remote, what) = crate::source::flatpaks::asset_from(asset).unwrap_or_default();
+            return InstallPlan {
+                action: Action::Flatpak,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "Flatpak downloads it from the store you added and checks it".to_string(),
+                    "What it needs to run may come from Flathub".to_string(),
+                    "It is installed for you alone, so no password is needed".to_string(),
+                    "From then on Flatpak keeps it up to date".to_string(),
+                ],
+                command: Some(format!("flatpak install --user {remote} {what}")), // (not shown)
+            };
+        }
         Format::FlathubApp => {
             return InstallPlan {
                 action: Action::Flatpak,

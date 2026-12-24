@@ -53,6 +53,7 @@ pub fn icon_key(id: &AppId) -> Option<String> {
         | SourceKind::Own
         | SourceKind::Repo
         | SourceKind::Retro
+        | SourceKind::FlatpakStore
         | SourceKind::Recipe => None,
     }
 }
@@ -626,6 +627,15 @@ pub fn fetch_exactly(http: &dyn Http, dir: &Path, key: &str, url: &str, max_byte
 /// not a picture. Network trouble, and a server that would not say, is an `Err`.
 fn download_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_bytes: u64) -> Result<Option<PathBuf>> {
     let download = dir.join(format!("{key}.download"));
+    // A Flatpak store's icons are often only in the catalog Flatpak keeps here (see
+    // `source::flatpaks`): copied, as if they had been fetched.
+    if let Some(file) = url.strip_prefix("file://") {
+        let small = std::fs::metadata(file).is_ok_and(|file| file.is_file() && file.len() < max_bytes);
+        if !small || std::fs::copy(file, &download).is_err() {
+            return Ok(None);
+        }
+        return keep_picture(dir, key, url, &download);
+    }
     match http.download_for_cache(url, &download, &mut |done, _| done < max_bytes) {
         Ok(_) => {}
         Err(e) => {
@@ -633,12 +643,17 @@ fn download_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_bytes
             return if says_missing(&e) { Ok(None) } else { Err(e) };
         }
     }
+    keep_picture(dir, key, url, &download)
+}
+
+/// Keep what was fetched under `key`, if it is a picture that can be shown.
+fn keep_picture(dir: &Path, key: &str, url: &str, download: &Path) -> Result<Option<PathBuf>> {
     let mut head = [0u8; 8];
-    let read = std::fs::File::open(&download).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
+    let read = std::fs::File::open(download).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
     match sniff(&head[..read]) {
         Some(ext) => {
             let path = dir.join(format!("{key}.{ext}"));
-            std::fs::rename(&download, &path)?;
+            std::fs::rename(download, &path)?;
             // Where it came from, to be asked again there (see `asked_again`). [Its
             // ETag is not known from a plain download: the first asking again sends
             // none, and is answered with the whole picture once.]
@@ -647,7 +662,7 @@ fn download_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_bytes
         }
         None => {
             // An error page or an unsupported format: not a picture we can show.
-            let _ = std::fs::remove_file(&download);
+            let _ = std::fs::remove_file(download);
             Ok(None)
         }
     }

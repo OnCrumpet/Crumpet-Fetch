@@ -311,6 +311,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Own => (Risk, "This list has no review process. Whoever runs it decides what is on it."),
         // Said of each repository by name on an app's page (see `fdroid::who_built`).
         S::Repo => (Note, "Whoever runs a repository decides what is in it."),
+        S::FlatpakStore => (Note, "Whoever runs the store decides what is in it."),
         S::Torrent => (Risk, "Nobody reviews a torrent. Anyone can make one and name it anything."),
     };
     let builds = match kind {
@@ -321,12 +322,14 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Web => (Note, "Nothing is installed. The website runs in a browser."),
         S::Own => (Note, "The list's owner decides where the files come from."),
         S::Repo => (Note, "Some repositories build from source. Others pass on the developer's own file."),
+        S::FlatpakStore => (Note, "Whoever runs the store builds it, or passes on the developer's own build."),
         S::Torrent => (Risk, "Whoever made the torrent put the files in it. That may not be the developer."),
         S::GitHub | S::GitLab | S::Codeberg => (Note, unbuilt.as_str()),
         _ => (Note, "The developer builds it."),
     };
     let download = match kind {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Flathub | S::Snap | S::FDroid => (Good, signed.as_str()),
+        S::FlatpakStore => (Good, "Signed by the store and checked before it is installed."),
         S::Homebrew | S::Winget => (Good, "Crumpet Market checks that the download matches its listing."),
         S::Repo => (Good, "Crumpet Market checks that the download matches the repository's signed list."),
         S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Gog => (Good, by_store.as_str()),
@@ -341,7 +344,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Web | S::Retro => (Note, "Nothing is downloaded."),
     };
     let reach = match kind {
-        S::Flathub => (Good, "Sandboxed. Each app is limited to its own permissions, shown on its page."),
+        S::Flathub | S::FlatpakStore => (Good, "Sandboxed. Each app is limited to its own permissions, shown on its page."),
         S::FDroid | S::GooglePlay | S::Repo => (Good, "Sandboxed. It can only access what you allow."),
         S::MacAppStore => (Good, "Sandboxed by macOS."),
         S::Web => (Good, "It can only do what a browser lets a website do."),
@@ -540,9 +543,9 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
             }
         }
     }
-    if matches!(kind, SourceKind::Snap | SourceKind::Flathub) && !own.is_empty() {
+    if matches!(kind, SourceKind::Snap | SourceKind::Flathub | SourceKind::FlatpakStore) && !own.is_empty() {
         facts[3] = own.remove(0);
-    } else if kind == SourceKind::Flathub {
+    } else if matches!(kind, SourceKind::Flathub | SourceKind::FlatpakStore) {
         // On the app's own page, "shown on its page" would send the person in a circle.
         facts[3] = fact(Mark::Good, "Sandboxed by Flatpak.");
     }
@@ -799,7 +802,7 @@ mod tests {
         assert!(anyone.iter().any(|fact| fact.text.starts_with("Nobody reviews a torrent")));
     }
 
-    const ALL: [SourceKind; 24] = [
+    const ALL: [SourceKind; 25] = [
         SourceKind::Torrent,
         SourceKind::GitHub,
         SourceKind::Flathub,
@@ -824,6 +827,7 @@ mod tests {
         SourceKind::Own,
         SourceKind::Recipe,
         SourceKind::Repo,
+        SourceKind::FlatpakStore,
     ];
 
     #[test]

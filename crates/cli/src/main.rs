@@ -11,6 +11,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 mod meta;
+mod stores;
 
 const USAGE: &str = "\
 crumpet-fetch - an app store that only shows what runs on your device, without the window
@@ -44,6 +45,17 @@ COMMANDS:
     repos add <link>       The same, and add it
     repos on|off <id>      Switch a repository on or off
     repos remove <id>      Take out a repository that was added
+    store                  The stores you added: Flatpak stores, Crumpet stores, lists of apps
+    store look <address>   Work out what kind of store an address leads to, and say what
+                           adding it would add (a .flatpakrepo file on this device works too)
+    store add <address>    The same, and add it
+    store remove <name>    Take it out. Apps installed from it stay
+    store key <file>       For running a store: make a key, and keep the secret half in a file
+    store sign <crumpet-store.json> <key file>...
+                           Fill in the checksums of its lists and sign it, ready to publish
+    store check <address>  Look at a store as a stranger would, and list what is wrong with it
+    makers <crumpet.json, or a project>
+                           What an app's makers say of it, and what of that is left out
     system                 Say what updates wait for the system itself (its packages, Flatpaks)
     system update          Install the system's packages and Flatpaks, through the system's
                            own tools; asks for the password as the desktop does, or
@@ -98,6 +110,8 @@ struct Own {
     hide_windows_apps: bool,
     /// The Android app repositories switched on or off, and those added (`repos`).
     repositories: Repositories,
+    /// The other stores the person added (`store`).
+    stores: stores::Stores,
 }
 
 #[derive(Default, Clone, serde::Deserialize, serde::Serialize)]
@@ -135,17 +149,22 @@ impl Repositories {
 
     /// Written into the command's settings file, leaving the rest of it as it is.
     fn save(&self, path: &Path) -> Result<(), String> {
-        let mut all: serde_json::Value =
-            std::fs::read(path).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
-        if !all.is_object() {
-            all = serde_json::json!({});
-        }
-        all["repositories"] = serde_json::to_value(self).map_err(|e| e.to_string())?;
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(path, serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+        save_setting(path, "repositories", self)
     }
+}
+
+/// Write one of the command's settings into its file, leaving the rest of it as it is.
+fn save_setting(path: &Path, name: &str, value: &impl serde::Serialize) -> Result<(), String> {
+    let mut all: serde_json::Value =
+        std::fs::read(path).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+    if !all.is_object() {
+        all = serde_json::json!({});
+    }
+    all[name] = serde_json::to_value(value).map_err(|e| e.to_string())?;
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(path, serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
 impl Own {
@@ -241,6 +260,9 @@ fn main() -> ExitCode {
     let language = language.as_deref().and_then(|said| said.split(['.', '@']).next()).unwrap_or("en");
     catalog.set_language(if matches!(language, "C" | "POSIX" | "") { "en" } else { language });
     catalog.use_repositories(&own.repositories.settings());
+    if !demo {
+        own.stores.use_in(&mut catalog, &dirs);
+    }
 
     let result = match args.first().map(String::as_str) {
         Some("device") => {
@@ -310,6 +332,8 @@ fn main() -> ExitCode {
         }
         Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
+        Some("makers") => makers(&catalog, &args[1..]),
+        Some("store") if !demo => stores::run(&catalog, &own.stores, &dirs, &state_path.settings, &args[1..]),
         Some("classify") if args.len() == 2 => {
             classify(&catalog, &args[1]);
             Ok(())
@@ -744,6 +768,31 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String])
     Ok(())
 }
 
+/// `makers …`: read a `crumpet.json`, from a file before it is published or from the
+/// project it is in.
+fn makers(catalog: &Catalog, args: &[String]) -> Result<(), String> {
+    let [given] = args else { return Err("usage: crumpet-fetch makers <crumpet.json, or a project>".into()) };
+    let file = std::path::Path::new(given);
+    let (makers, key) = match file.is_file() {
+        true => {
+            let text = std::fs::read_to_string(file).map_err(|e| format!("{given}: {e}"))?;
+            (crumpet_fetch::makers::read(&text).map_err(|e| e.to_string())?, None)
+        }
+        false => {
+            let id = AppId::parse(given).ok_or_else(|| format!("{given} is no file here and no project"))?;
+            let makers = catalog.makers(&id).ok_or_else(|| format!("{id} has no crumpet.json that can be read"))?;
+            (makers.as_ref().clone(), Some(id.key))
+        }
+    };
+    let problems = makers.problems(key.as_deref());
+    problems.iter().for_each(|problem| println!("- {problem}"));
+    match problems.len() {
+        0 => println!("Nothing wrong was found."),
+        n => println!("{n} to look at."),
+    }
+    Ok(())
+}
+
 /// Take an app out of the library, and uninstall what the store put on this computer
 /// for it: a file it placed (in its own Applications folder only), its menu entry, a
 /// Flatpak. What the system's package manager installed is its to remove: that it is
@@ -758,7 +807,8 @@ fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
     }
     install::remove_menu_entry(dirs, &entry.id);
     let bundled = Some(entry.flatpak.as_str()).filter(|f| install::flatpak_app_id_ok(f));
-    if let Some(app_id) = entry.id.strip_prefix("flathub:").or(bundled) {
+    let from_store = entry.id.strip_prefix("flatpak:").and_then(|key| key.split_once('/')).map(|(_, app)| app);
+    if let Some(app_id) = entry.id.strip_prefix("flathub:").or(from_store).or(bundled) {
         let ran = std::process::Command::new(&dirs.flatpak)
             .args(["uninstall", "--noninteractive", "--assumeyes", app_id])
             .status();

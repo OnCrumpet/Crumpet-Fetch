@@ -1117,6 +1117,17 @@ pub const QBITTORRENT: &str = "http://qbittorrent.example:8080";
 /// Where the demo's made-up "own source" lives, for trying that feature offline.
 pub const OWN_SOURCE: &str = "https://workshop.example/apps/index.json";
 
+/// A made-up store that signs its lists (signed with a key made for this and thrown
+/// away), and a made-up Flatpak store.
+pub const SIGNED_STORE: &str = "https://meadow.example/crumpet-store.json";
+pub const FLATPAK_STORE: &str = "https://apps.harbor.example/harbor.flatpakrepo";
+const STORE_FILES: [(&str, &str); 4] = [
+    (SIGNED_STORE, include_str!("demo/crumpet-store.json")),
+    ("https://meadow.example/crumpet-store.json.sig", include_str!("demo/crumpet-store.json.sig")),
+    ("https://meadow.example/apps.json", include_str!("demo/apps.json")),
+    (FLATPAK_STORE, include_str!("demo/harbor.flatpakrepo")),
+];
+
 impl Http for DemoHttp {
     fn get(&self, url: &str) -> Result<String> {
         // Harbor Linux's folder of torrents, and its checksum list of them.
@@ -1242,6 +1253,9 @@ impl Http for DemoHttp {
             }
             return Ok(json!({ "response": { "numFound": docs.len(), "docs": docs } }).to_string());
         }
+        if let Some((_, text)) = STORE_FILES.iter().find(|(address, _)| *address == url) {
+            return Ok(text.to_string());
+        }
         if url == OWN_SOURCE {
             return Ok(json!({
                 "name": "Workshop apps",
@@ -1287,6 +1301,9 @@ impl Http for DemoHttp {
             let mut parts = rest.split('/');
             let (owner, repo) = (parts.next(), parts.next());
             let app = all_apps().find(|a| Some(a.owner) == owner && Some(a.repo) == repo).ok_or_else(not_found)?;
+            if rest.ends_with("/crumpet.json") {
+                return Err(not_found());
+            }
             return Ok(format!(
                 "<p align=\"center\"><img src=\"logo.png\" width=\"120\"></p>\n\n# {name}\n\n[![build](https://example.invalid/badge.svg)](https://example.invalid)\n\n{summary}\n\n![Main window](docs/screenshot-1.png)\n![Another view](docs/screenshot-2.png)\n![A third](docs/screenshot-3.png)\n\n## Features\n\n- Starts in under a second\n- Works offline\n- Keyboard shortcuts for **everything**\n\n## Getting started\n\nInstall {name}, open it, and follow the short tour. See the [handbook](https://example.invalid/docs) for more.\n\n(Fictional project: this is demo data.)\n",
                 name = app.name,

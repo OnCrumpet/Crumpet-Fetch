@@ -1967,3 +1967,80 @@ fn a_link_of_its_own_kind_is_told_from_a_file_and_the_web() {
         assert_eq!(custom_scheme(plain), None, "{plain}");
     }
 }
+
+/// A stand-in for Flatpak that writes down what it was asked, and knows Flathub's
+/// runtimes only once it was told of Flathub.
+#[cfg(unix)]
+fn a_flatpak(tag: &str) -> (Dirs, std::path::PathBuf) {
+    let mut dirs = planning_and_installing::temp_dirs(tag);
+    let root = dirs.cache.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&root).unwrap();
+    let log = root.join("asked");
+    let script = format!(
+        "#!/bin/sh\nhere='{}'\necho \"$*\" >> \"$here/asked\"\ncase \"$*\" in\n\
+        *'--if-not-exists flathub'*) touch \"$here/flathub\";;\n\
+        'remote-add --user --from'*) cp \"$5\" \"$here/given\";;\n\
+        'remote-delete --user in-use') echo \"error: Can't remove remote 'in-use' with installed refs\" >&2; exit 1;;\n\
+        install*) [ -e \"$here/flathub\" ] || {{ echo 'error: The application app/x requires the runtime org.y/x86_64/1 which was not found' >&2; exit 1; }};;\n\
+        *'--appstream broken') exit 1;;\nesac\n",
+        root.display()
+    );
+    dirs.flatpak = root.join("flatpak");
+    dirs.flatpak_roots = vec![root.join("system"), root.join("user")];
+    crate::test_program::a_program(&dirs.flatpak, &script);
+    (dirs, log)
+}
+
+#[cfg(unix)]
+#[test]
+fn an_app_from_an_added_flatpak_store_gets_its_runtime_from_flathub() {
+    let (dirs, log) = a_flatpak("store-runtime");
+    let app = "app/org.example.Kettle/x86_64/beta";
+    super::flatpak::install_from_store(&dirs, "teapot", app, &mut |_, _| true).unwrap();
+    let asked = std::fs::read_to_string(&log).unwrap();
+    let asked: Vec<&str> = asked.lines().collect();
+    let install = format!("install --user --assumeyes --or-update teapot {app}");
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert!(asked[0] == install && asked[1].contains("--user --if-not-exists flathub") && asked[2] == install);
+    let _ = std::fs::remove_dir_all(log.parent().unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_flatpak_store_is_added_for_this_person_alone_and_taken_out_again() {
+    use crumpet_fetch::source::flatpaks;
+    let (dirs, log) = a_flatpak("store-added");
+    let asked = || std::fs::read_to_string(&log).unwrap_or_default();
+    let described = |name: &str| flatpaks::Described {
+        name: name.into(),
+        about: String::new(),
+        homepage: String::new(),
+        address: "https://apps.example.org/repo".into(),
+        key: "AAAA".into(),
+        fingerprint: "00".into(),
+    };
+    let added = add_store(&dirs, &described("Teapot apps")).unwrap();
+    assert_eq!(added.remote, "teapot-apps");
+    assert!(asked().lines().all(|line| line.contains("--user")), "{}", asked());
+    assert!(asked().contains("update --user --appstream teapot-apps"));
+    let given = std::fs::read_to_string(log.with_file_name("given")).unwrap();
+    assert_eq!(given, described("Teapot apps").written());
+    assert!(!dirs.cache.join("teapot-apps.flatpakrepo").exists(), "nothing is left lying about");
+
+    // One whose apps cannot be listed is taken out again.
+    assert!(add_store(&dirs, &described("Broken")).is_err());
+    assert!(asked().ends_with("remote-delete --user broken\n"));
+
+    assert!(remove_store(&dirs, "teapot-apps"));
+    assert!(!remove_store(&dirs, "in-use"), "an app from it is still installed");
+    assert!(!remove_store(&dirs, "--force"));
+
+    // One this person's Flatpak has already is not added a second time.
+    let repo = dirs.flatpak_roots[1].join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("config"), "[remote \"mine\"]\nurl=https://apps.example.org/repo/\n").unwrap();
+    let before = asked().matches("remote-add").count();
+    assert_eq!(add_store(&dirs, &described("Teapot apps")).unwrap().remote, "mine");
+    assert_eq!(asked().matches("remote-add").count(), before);
+    let _ = std::fs::remove_dir_all(log.parent().unwrap());
+}

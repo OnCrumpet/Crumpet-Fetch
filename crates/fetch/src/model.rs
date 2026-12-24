@@ -58,6 +58,9 @@ pub enum SourceKind {
     /// The person's own files of games for older consoles, in folders they chose (see
     /// `crate::retro`): the key is where the file is.
     Retro,
+    /// A Flatpak store the person added, beside Flathub (see `source::flatpaks`):
+    /// `<Flatpak's name for it>/<app id>`. Each is shown under its own name.
+    FlatpakStore,
 }
 
 impl SourceKind {
@@ -92,6 +95,7 @@ impl SourceKind {
             SourceKind::Torrent => "Torrents",
             SourceKind::Repo => "App repositories",
             SourceKind::Retro => "Retro games",
+            SourceKind::FlatpakStore => "Flatpak stores",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -124,6 +128,7 @@ impl SourceKind {
             SourceKind::Torrent => "Files you brought as torrents",
             SourceKind::Repo => "Android apps from IzzyOnDroid and makers' own repositories",
             SourceKind::Retro => "Games for older consoles, from your own folders",
+            SourceKind::FlatpakStore => "Linux apps from Flatpak stores you added yourself",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -153,6 +158,7 @@ impl SourceKind {
             SourceKind::Torrent => "torrent",
             SourceKind::Repo => "repo",
             SourceKind::Retro => "retro",
+            SourceKind::FlatpakStore => "flatpak",
         }
     }
 }
@@ -197,6 +203,7 @@ impl AppId {
             "torrent" => SourceKind::Torrent,
             "repo" => SourceKind::Repo,
             "retro" => SourceKind::Retro,
+            "flatpak" => SourceKind::FlatpakStore,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -349,14 +356,16 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         // added themselves has no page. An app from its maker's website has that
         // website, which its entry carries as its homepage.
         // A torrent has no page anywhere: it is only its own description.
-        // A repository's apps have no pages of their own that go by the key.
+        // A repository's apps have no pages of their own that go by the key, nor do
+        // those of a Flatpak store.
         // A file of the person's own has none either.
         SourceKind::Gog
         | SourceKind::Own
         | SourceKind::Recipe
         | SourceKind::Torrent
         | SourceKind::Repo
-        | SourceKind::Retro => return None,
+        | SourceKind::Retro
+        | SourceKind::FlatpakStore => return None,
     })
 }
 
@@ -466,6 +475,9 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         // The repository's short name, then the app's package name in it.
         SourceKind::Repo => matches!(key.split_once('/'), Some((repo, package))
             if ok(repo, &[]) && repo.len() <= 40 && valid_key(SourceKind::FDroid, package)),
+        // Flatpak's name for the store, then the app's id in it.
+        SourceKind::FlatpakStore => matches!(key.split_once('/'), Some((remote, id))
+            if crate::source::flatpaks::valid_remote(remote) && valid_key(SourceKind::Flathub, id)),
         // A reverse-DNS application id: at least three dotted parts.
         SourceKind::Flathub => {
             key.len() <= 255 && key.split('.').count() >= 3 && key.split('.').all(|part| ok(part, &[]))

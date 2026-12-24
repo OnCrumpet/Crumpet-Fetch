@@ -345,6 +345,19 @@ fn execute_step(
 
     if plan.action == Action::Flatpak {
         let id = asset.name.as_str();
+        // A store the person added, by the name Flatpak has for it.
+        if let Some((remote, what)) = crumpet_fetch::source::flatpaks::asset_from(asset) {
+            flatpak::install_from_store(dirs, remote, what, progress)?;
+            let store = crumpet_fetch::source::flatpaks::title(&dirs.flatpak_roots, remote);
+            return Ok(Outcome {
+                message: format!("Installed from {store}. It is in your app menu."),
+                file: None,
+                store_managed: false,
+                flatpak_app: None,
+                package: None,
+                source: None,
+            });
+        }
         // Fedora's own remote, where it has the app and Flathub is off; else Flathub.
         let remote = match asset.url.starts_with(crumpet_fetch::source::flathub::FEDORA_REMOTE) {
             true => "fedora",

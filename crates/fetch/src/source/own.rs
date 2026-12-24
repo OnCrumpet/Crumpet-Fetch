@@ -27,6 +27,7 @@ use crate::http::Http;
 use crate::model::{AppId, AppSummary, Asset, Release, SourceKind};
 use crate::platform::Platform;
 use serde::Deserialize;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// One source the person added: what they call it and where its file is.
@@ -34,10 +35,18 @@ use std::sync::Arc;
 pub struct Added {
     pub name: String,
     pub url: String,
+    /// The key the person agreed to, for a store that signs its lists (see
+    /// `source::signed`): `url` is then its `crumpet-store.json`. Empty for a plain list.
+    pub key: String,
 }
+
+/// The version of the list's format this reads. A list that names none is the first.
+pub const FORMAT: u32 = 1;
 
 #[derive(Debug, Clone, Deserialize)]
 struct File {
+    #[serde(default)]
+    format: u32,
     #[serde(default)]
     name: String,
     #[serde(default, deserialize_with = "super::each")]
@@ -60,8 +69,31 @@ struct App {
     icon: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    /// Kinds of app, by the keys of `categories` ("video", "games").
+    #[serde(default, deserialize_with = "super::each")]
+    categories: Vec<String>,
+    #[serde(default, deserialize_with = "super::each")]
+    screenshots: Vec<String>,
+    /// The youngest age it is for.
+    #[serde(default)]
+    min_age: Option<u8>,
+    #[serde(default)]
+    links: Links,
     #[serde(default)]
     releases: Vec<Version>,
+    /// The address its own addresses are beside: the list's.
+    #[serde(skip)]
+    base: String,
+}
+
+/// The app's other pages.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct Links {
+    bugs: String,
+    donate: String,
+    source: String,
+    help: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -118,7 +150,7 @@ pub fn slug(name: &str) -> String {
 
 /// An address in the file made whole against the file's own: a bare file name sits
 /// beside it, `/x` at its server's root. Only http and https come out.
-fn whole(base: &str, given: &str) -> Option<String> {
+pub(super) fn whole(base: &str, given: &str) -> Option<String> {
     let url = if given.starts_with("https://") || given.starts_with("http://") {
         given.to_string()
     } else if given.contains("://") || given.starts_with("//") {
@@ -145,7 +177,7 @@ pub fn look(http: &dyn Http, url: &str) -> Result<(String, usize)> {
     if !valid_address(url) {
         return Err(Error::Unsupported("That is not a web address. It should start with https://.".into()));
     }
-    let file = read(http, url)?;
+    let file = parsed(&http.get(url)?, url)?;
     let apps = file.apps.iter().filter(|app| usable(app)).count();
     if apps == 0 {
         return Err(Error::Unsupported(
@@ -158,14 +190,86 @@ pub fn look(http: &dyn Http, url: &str) -> Result<(String, usize)> {
     Ok((name, apps))
 }
 
-fn read(http: &dyn Http, url: &str) -> Result<File> {
-    let text = http.get(url)?;
-    serde_json::from_str::<File>(&text).map_err(|_| {
+fn parsed(text: &str, address: &str) -> Result<File> {
+    let mut file = serde_json::from_str::<File>(text).map_err(|_| {
         Error::Parse(
             "That address did not give a list of apps in the form Crumpet Market reads (see docs/OWN-SOURCES.md)."
                 .into(),
         )
-    })
+    })?;
+    if file.format > FORMAT {
+        return Err(crate::told::Told::new("This list of apps needs a newer Crumpet Market.")
+            .detail(format!("It is written in format {}, and this version reads up to {FORMAT}.", file.format))
+            .into());
+    }
+    file.apps.iter_mut().for_each(|app| app.base = address.to_string());
+    Ok(file)
+}
+
+/// What is wrong with a list, for whoever keeps it: a line for each thing that would
+/// be left out or shown other than they mean it. `signed`: it is part of a store that
+/// signs, where every file needs its checksum.
+pub fn problems(text: &str, address: &str, signed: bool) -> Vec<String> {
+    let whole_file = match parsed(text, address) {
+        Ok(file) => file,
+        Err(e) => return vec![e.told("").summary],
+    };
+    let mut found = Vec::new();
+    let written = serde_json::from_str::<serde_json::Value>(text).ok();
+    let written = written.and_then(|file| file["apps"].as_array().map(Vec::len)).unwrap_or(0);
+    if written > whole_file.apps.len() {
+        found
+            .push(format!("{} apps have no id or name, or are not written as an app", written - whole_file.apps.len()));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for app in &whole_file.apps {
+        let mut say = |what: String| found.push(format!("{}: {what}", app.id));
+        if !seen.insert(app.id.to_lowercase()) {
+            say("another app has the same id".into());
+        }
+        if !usable(app) {
+            say("left out: its id has other letters than a-z, 0-9, - _ and ., or it has no release with a file".into());
+        }
+        for key in app.categories.iter().filter(|key| crate::categories::by_key(key).is_none()) {
+            let known: Vec<&str> = crate::categories::ALL.iter().map(|category| category.key).collect();
+            say(format!("no category \"{key}\"; there are {}", known.join(", ")));
+        }
+        let pictures = app.icon.iter().chain(&app.screenshots);
+        for url in pictures.filter(|url| whole(address, url).is_none_or(|url| !url.starts_with("https://"))) {
+            say(format!("the picture {url} is not at an https:// address, and is not shown"));
+        }
+        for file in app.releases.iter().flat_map(|release| &release.files) {
+            let Some(url) = whole(address, &file.url) else {
+                say(format!("the file {} has no address that can be used", file.url));
+                continue;
+            };
+            let from_url = url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+            let name = file.name.clone().unwrap_or(from_url);
+            if crate::asset::classify(&name).is_none() {
+                say(format!("nothing can tell from the name {name} what the file is for"));
+            }
+            match (file.sha256.as_deref().and_then(sha256), signed) {
+                (None, true) => say(format!("{name} has no sha256, and is left out")),
+                (None, false) => say(format!("{name} has no sha256, so its download can't be checked")),
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// Of a signed store, only the files whose checksum it signed: for any other, its
+/// signature would say nothing.
+fn only_with_checksums(app: &mut App) {
+    for release in &mut app.releases {
+        release.files.retain(|file| file.sha256.as_deref().and_then(sha256).is_some());
+    }
+}
+
+/// A checksum as it should be written: 64 small hex digits.
+fn sha256(given: &str) -> Option<String> {
+    let hex = given.trim().to_lowercase();
+    (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())).then_some(hex)
 }
 
 fn usable(app: &App) -> bool {
@@ -181,11 +285,42 @@ fn usable(app: &App) -> bool {
 pub struct OwnSources {
     http: Arc<dyn Http>,
     added: Vec<Added>,
+    /// Where signed stores' lists are kept (see `source::signed`).
+    cache: Option<PathBuf>,
 }
 
 impl OwnSources {
     pub fn new(http: Arc<dyn Http>, added: Vec<Added>) -> OwnSources {
-        OwnSources { http, added }
+        OwnSources { http, added, cache: None }
+    }
+
+    /// Keep what signed stores send in this cache folder.
+    pub fn kept_in(mut self, cache: Option<PathBuf>) -> OwnSources {
+        self.cache = cache;
+        self
+    }
+
+    /// How many apps there are to use, for looking at a source before it is added.
+    pub(crate) fn count(&self) -> Result<u64> {
+        self.added.iter().map(|added| Ok(self.read(added)?.len() as u64)).sum()
+    }
+
+    /// The apps one source lists.
+    fn read(&self, added: &Added) -> Result<Vec<App>> {
+        let mut apps = Vec::new();
+        if added.key.is_empty() {
+            apps = parsed(&self.http.get(&added.url)?, &added.url)?.apps;
+        } else {
+            let name = slug(&added.name);
+            let folder = self.cache.as_ref().map(|cache| cache.join("stores").join(name));
+            let store = super::signed::Store { name: &added.name, url: &added.url, key: &added.key, folder };
+            for list in store.lists(self.http.as_ref())? {
+                apps.extend(parsed(&list.text, &list.address)?.apps);
+            }
+            apps.iter_mut().for_each(only_with_checksums);
+        }
+        apps.retain(usable);
+        Ok(apps)
     }
 
     fn find(&self, key: &str) -> Result<(&Added, App)> {
@@ -197,10 +332,10 @@ impl OwnSources {
             .iter()
             .find(|added| slug(&added.name) == source)
             .ok_or_else(|| Error::NotFound(format!("The source “{source}” is no longer among yours.")))?;
-        let app = read(self.http.as_ref(), &added.url)?
-            .apps
+        let app = self
+            .read(added)?
             .into_iter()
-            .find(|app| app.id == id && usable(app))
+            .find(|app| app.id == id)
             .ok_or_else(|| Error::NotFound(format!("“{}” no longer lists “{id}”.", added.name)))?;
         Ok((added, app))
     }
@@ -213,10 +348,24 @@ impl OwnSources {
         summary.homepage = Some(app.homepage.as_str()).filter(|h| h.starts_with("https://")).unwrap_or("").to_string();
         summary.license = app.license.clone();
         summary.icon_url =
-            app.icon.as_deref().and_then(|icon| whole(&added.url, icon)).filter(|u| u.starts_with("https://"));
+            app.icon.as_deref().and_then(|icon| whole(&app.base, icon)).filter(|u| u.starts_with("https://"));
         summary.version = app.releases.first().map(|r| r.version.clone());
         // Which of the person's sources it is from, for its page and its tile.
         summary.origin = Some(added.name.clone());
+        summary.min_age = app.min_age;
+        summary.adult = app.min_age.is_some_and(|age| age >= 18);
+        let known = crate::categories::ALL.iter().map(|category| category.key);
+        summary.categories = known.filter(|key| app.categories.iter().any(|given| given == key)).collect();
+        for (kind, url) in [
+            ("bugs", &app.links.bugs),     // (not shown)
+            ("donate", &app.links.donate), // (not shown)
+            ("source", &app.links.source), // (not shown)
+            ("help", &app.links.help),     // (not shown)
+        ] {
+            if url.starts_with("https://") && valid_address(url) {
+                summary.links.push((kind, url.clone()));
+            }
+        }
         summary
     }
 
@@ -225,8 +374,8 @@ impl OwnSources {
         let mut lists = Vec::new();
         let mut failed = None;
         for added in &self.added {
-            match read(self.http.as_ref(), &added.url) {
-                Ok(file) => lists.push((added, file.apps.into_iter().filter(usable).collect())),
+            match self.read(added) {
+                Ok(apps) => lists.push((added, apps)),
                 Err(e) => failed = Some(Error::Network(format!("“{}” could not be read: {e}", added.name))),
             }
         }
@@ -269,7 +418,8 @@ impl Source for OwnSources {
     }
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
-        let (added, app) = self.find(key)?;
+        let (_, app) = self.find(key)?;
+        let base = app.base;
         Ok(app
             .releases
             .into_iter()
@@ -283,17 +433,13 @@ impl Source for OwnSources {
                     .files
                     .into_iter()
                     .filter_map(|file| {
-                        let url = whole(&added.url, &file.url)?;
+                        let url = whole(&base, &file.url)?;
                         // What the file is called decides what it is for, so a name
                         // can be given where the address does not end in one.
                         let from_url =
                             url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
                         let name = file.name.filter(|n| !n.trim().is_empty()).unwrap_or(from_url);
-                        let digest = file
-                            .sha256
-                            .map(|hex| hex.trim().to_lowercase())
-                            .filter(|hex| hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()))
-                            .map(|hex| format!("sha256:{hex}"));
+                        let digest = file.sha256.as_deref().and_then(sha256).map(|hex| format!("sha256:{hex}"));
                         (!name.is_empty()).then_some(Asset {
                             name,
                             size: file.size,
@@ -311,6 +457,12 @@ impl Source for OwnSources {
 
     fn about(&self, key: &str) -> Result<Option<String>> {
         Ok(self.find(key)?.1.description.filter(|text| !text.trim().is_empty()))
+    }
+
+    fn pictures(&self, key: &str) -> Vec<String> {
+        let Ok((_, app)) = self.find(key) else { return Vec::new() };
+        let shots = app.screenshots.iter().take(12).filter_map(|shot| whole(&app.base, shot));
+        shots.filter(|url| url.starts_with("https://")).collect()
     }
 
     /// Each source is a row on the home page, under its own name.
@@ -377,7 +529,7 @@ mod tests {
 
     fn sources() -> OwnSources {
         let web = Web(HashMap::from([(AT, LIST)]));
-        OwnSources::new(Arc::new(web), vec![Added { name: "Workshop apps".into(), url: AT.into() }])
+        OwnSources::new(Arc::new(web), vec![Added { name: "Workshop apps".into(), url: AT.into(), key: String::new() }])
     }
 
     #[test]
@@ -436,7 +588,7 @@ mod tests {
         // A source that has gone away does not break the others, and says so when alone.
         let gone = OwnSources::new(
             Arc::new(web),
-            vec![Added { name: "Gone".into(), url: "https://example.org/gone.json".into() }],
+            vec![Added { name: "Gone".into(), url: "https://example.org/gone.json".into(), key: String::new() }],
         );
         assert!(gone.search("anything", 5).unwrap_err().to_string().contains("could not be read"));
         assert!(gone.collections(5).is_empty());
