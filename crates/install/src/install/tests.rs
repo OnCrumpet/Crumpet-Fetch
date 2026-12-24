@@ -239,6 +239,9 @@ mod planning_and_installing {
         assert_eq!(said("dnf:vlc", "linux-x64-fedora").as_deref(), Some("sudo dnf remove -y vlc"));
         assert_eq!(said("apt:vlc", "linux-x64-debian").as_deref(), Some("sudo apt-get remove -y vlc"));
         assert_eq!(said("snap:vlc", "linux-x64-debian").as_deref(), Some("sudo snap remove vlc"));
+        // What the person is told refused is a name they know, never an option.
+        let spoken = |id: &str| super::remove::spoken_of(&said(id, "linux-x64-debian").unwrap()).to_string();
+        assert_eq!((spoken("openstore:tele.ubports"), spoken("snap:vlc")), ("Ubuntu Touch".into(), "snap".into()));
         // Nothing the store cannot name plainly, and nothing it does not know how to remove.
         assert_eq!(said("github:kestrel-sh/kestrel", "linux-x64-debian"), None);
         let mut image = Platform::preset("linux-x64-fedora").unwrap();

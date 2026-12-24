@@ -668,7 +668,6 @@ fn execute_step(
             // [Run on Ubuntu Touch 24.04, 2026-12-22.]
             let done = click::install(&dest, progress);
             let _ = std::fs::remove_file(&dest);
-            let _ = std::fs::remove_dir(&folder);
             done?;
             Ok(Outcome {
                 message: format!("{verified}Installed. It is among your apps."),
@@ -753,10 +752,7 @@ fn staged_for(folder: &Path, asset: &Asset) -> PathBuf {
 fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
     match plan.action {
         Action::FlatpakBundle => dirs.cache.join("bundles"),
-        // (Of its own under /tmp: the service that installs it is another user, who
-        // cannot look into the person's folders.)
-        Action::Click => click::folder(),
-        Action::SystemPackage => dirs.cache.join("packages"),
+        Action::SystemPackage | Action::Click => dirs.cache.join("packages"),
         Action::AndroidInstaller if cfg!(target_os = "android") => dirs.cache.join("apks"), // (not shown)
         _ => dirs.downloads.clone(),
     }
@@ -766,6 +762,7 @@ fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
 /// being fetched or installed, and nothing carries those on. Done once, at the start,
 /// before anything is fetched. Only Crumpet Market's own folders for them, and only files.
 pub fn sweep_parcels(dirs: &Dirs) {
+    click::sweep(Path::new(click::OPEN_TO_ALL), click::LEFT_BEHIND);
     for folder in [dirs.cache.join("bundles"), dirs.cache.join("apks"), dirs.cache.join("packages")] {
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             if entry.file_type().is_ok_and(|kind| kind.is_file()) {

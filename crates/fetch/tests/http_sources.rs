@@ -800,6 +800,7 @@ fn openstore_offers_what_this_phone_runs_and_knows_what_is_installed() {
     let files = [
         file("arm64", "ubuntu-sdk-20.04", "1.22", 9, "SITE"),
         file("arm64", "ubuntu-touch-24.04-1.x", "1.23", 8, "SITE"),
+        file("arm64", "ubuntu-sdk-20.04", "1.23", 13, "SITE"),
         file("amd64", "ubuntu-touch-24.04-1.x", "1.24", 10, "SITE"),
         file("arm64", "ubuntu-sdk-16.04.5", "1.25", 11, "SITE"),
         file("arm64", "ubuntu-touch-24.04-1.x", "6.66", 12, "https://elsewhere.example"),
@@ -816,6 +817,8 @@ fn openstore_offers_what_this_phone_runs_and_knows_what_is_installed() {
     let late = app
         .replace("\"downloadSize\"", "\"permissions\": [\"unconfined\"], \"downloadSize\"")
         .replace("tele.ubports", "late.x");
+    // Its newest version was made for the older system alone.
+    let fresh = app.replace("\"1.22\"", "\"1.30\"").replace("tele.ubports", "fresh.x");
     let mute = app.replace("\"permissions\": [\"networking\"], ", "").replace("tele.ubports", "mute.x");
     let many = Reply::json(&format!(r#"{{"success": true, "data": {{"count": 2, "packages": [{adult}, {app}]}}}}"#));
     let one = |app: &str| Reply::json(&format!(r#"{{"success": true, "data": {app}}}"#));
@@ -823,6 +826,7 @@ fn openstore_offers_what_this_phone_runs_and_knows_what_is_installed() {
     let phone = "channel=focal&architecture=arm64&frameworks=ubuntu-sdk-20.04,ubuntu-touch-24.04-1.x";
     let page = |key: &str| format!("/api/v4/apps/{key}?{phone}");
     let (tele, unheld, later, silent) = (page("tele.ubports"), page("free.x"), page("late.x"), page("mute.x"));
+    let (grown, newer) = (page("adult.x"), page("fresh.x"));
     let server = Server::start(vec![
         (search.as_str(), many),
         (games.as_str(), Reply::json(r#"{"success": true, "data": {"count": 0, "packages": []}}"#)),
@@ -830,6 +834,8 @@ fn openstore_offers_what_this_phone_runs_and_knows_what_is_installed() {
         (unheld.as_str(), one(&free)),
         (later.as_str(), one(&late)),
         (silent.as_str(), one(&mute)),
+        (grown.as_str(), one(&adult)),
+        (newer.as_str(), one(&fresh)),
     ]);
     let site = server.url("");
     let source = OpenStore::with_site(Arc::new(client(&server, None)), &site, Arch::Aarch64).on_phone(&root, &menu);
@@ -848,6 +854,10 @@ fn openstore_offers_what_this_phone_runs_and_knows_what_is_installed() {
     assert_eq!((release.version.as_str(), release.published.as_str(), asset.size), ("1.23", "2026-03-30", 1200));
     assert_eq!(asset.info.as_ref().unwrap().format, Format::Click);
     assert_eq!(asset.name, "tele.ubports_1.23_arm64.click");
+    assert!(asset.url.ends_with("/download/8"), "of one version, the one for the newest system: {}", asset.url);
+    assert_eq!(source.releases("fresh.x").unwrap()[0].version, "1.30", "a newer version before a newer system");
+    // One for adults that is come to by its link says so: Family mode keeps it shut.
+    assert!(source.summary("adult.x").unwrap().adult && !hit.adult);
     assert_eq!(crumpet_fetch::plan::checkable_sha512(asset), Some(sum.as_str()));
     assert_eq!(source.pictures("tele.ubports"), [format!("{site}/screenshots/1.png")]);
     assert_eq!(source.safety("tele.ubports")[0].mark, crumpet_fetch::safety::Mark::Good);

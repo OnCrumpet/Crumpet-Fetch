@@ -181,6 +181,8 @@ pub fn openstore(name: &str) -> Filed {
         "Health & Fitness" => category("health"),
         "Music & Audio" => category("music"),
         "Accessibility" | "Personalisation" | "Travel & Weather" | "Utilities" => category("utilities"),
+        "Shopping" => category("shopping"),
+        // ("Food & Drink", "Lifestyle" and "Sports" are no kind Crumpet has.)
         _ => NOTHING,
     }
 }

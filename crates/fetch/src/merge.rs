@@ -133,7 +133,12 @@ fn names(app: &AppSummary) -> Vec<String> {
     }
     // An Android id ends in whatever its maker liked (".android", ".music", ".signal"):
     // there the whole id says which app it is (see `likeness`), and its end nothing.
-    let tail = Some(app.id.key.rsplit(['/', '.']).next().unwrap_or(&app.id.key))
+    // OpenStore's are the other way round, "notes.nextcloud": the end is the maker.
+    let key = match app.id.source {
+        SourceKind::OpenStore => app.id.key.rsplit_once('.').map_or(&*app.id.key, |(name, _)| name),
+        _ => &app.id.key,
+    };
+    let tail = Some(key.rsplit(['/', '.']).next().unwrap_or(key))
         .filter(|tail| !android_store(app.id.source) && !kind_of_thing(tail))
         .unwrap_or("");
     // An AUR package is named for how it is packaged as well: "heroic-games-launcher-bin"
@@ -960,7 +965,10 @@ pub fn made_by_site(app: &AppSummary, site: &AppSummary) -> bool {
     let site_name = squash(labels.iter().rev().nth(1).unwrap_or(&""));
     known_same(&app.id, &site.id)
         || (site_name.chars().count() >= 3
-            && !matches!(app.id.source, SourceKind::Aur | SourceKind::Snap | SourceKind::Torrent)
+            && !matches!(
+                app.id.source,
+                SourceKind::Aur | SourceKind::Snap | SourceKind::Torrent | SourceKind::OpenStore
+            )
             && makers(app).contains(&site_name))
 }
 
@@ -1613,6 +1621,16 @@ mod tests {
             &signal,
             &with("openstore:signal.somebody", "signal", "somebody", "https://open-store.io/app/x")
         ));
+        // OpenStore's ids end in the maker, who is not the app.
+        let client = with("flathub:com.nextcloud.desktopclient.nextcloud", "Nextcloud", "Nextcloud", "");
+        let notes =
+            with("openstore:notes.nextcloud", "Notes", "Nextcloud", "https://open-store.io/app/notes.nextcloud");
+        assert!(!same_app(&client, &notes) && !surely_same(&client, &notes));
+        assert_eq!(names(&notes), ["notes"]);
+        // Nor is what a stranger there writes as the maker a proof of being the website's own.
+        let site = with("web:reddit.com", "Reddit", "", "https://reddit.com");
+        let by = |id: &str| made_by_site(&with(id, "Reddit", "Reddit", ""), &site);
+        assert!(by("winget:Reddit.Reddit") && !by("openstore:reddit.somebody"));
         assert!(!surely_same(
             &signal,
             &with("pacman:signal-cli", "signal-cli", "", "https://github.com/AsamK/signal-cli")

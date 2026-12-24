@@ -13,6 +13,7 @@ use crate::http::{url_encode, Http};
 use crate::model::{AppId, AppSummary, Asset, Release, SourceKind};
 use crate::platform::{Arch, Os, Platform};
 use serde::Deserialize;
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -103,7 +104,7 @@ impl OpenStore {
     }
 
     /// The newest file of an app that this phone runs: for its processor or any, made
-    /// for a system it has.
+    /// for a system it has. Of one version made for several systems, the newest system's.
     fn file<'a>(&self, app: &'a Package) -> Option<&'a Download> {
         let from = format!("{}/", self.site);
         app.downloads
@@ -114,7 +115,13 @@ impl OpenStore {
             // frameworks, but OpenStore no longer offers those files to it.)
             .filter(|file| file.channel == CHANNEL)
             .filter(|file| file.download_url.as_deref().is_some_and(|url| url.starts_with(&from)))
-            .max_by_key(|file| (numbers(&file.framework), file.revision))
+            .max_by(|a, b| match crate::version::compare(&a.version, &b.version) {
+                Some(Ordering::Equal) => {
+                    numbers(&a.framework).cmp(&numbers(&b.framework)).then(a.revision.cmp(&b.revision))
+                }
+                Some(newer) => newer,
+                None => a.revision.cmp(&b.revision),
+            })
     }
 
     fn summary_of(&self, app: &Package) -> AppSummary {
@@ -123,6 +130,8 @@ impl OpenStore {
         found.license = app.license.clone().filter(|license| !license.is_empty());
         found.author = app.publisher.clone().unwrap_or_default();
         found.homepage = format!("{}/app/{}", self.site, app.id);
+        // (Lists leave these out; one can still be come to by its link.)
+        found.adult = app.nsfw;
         crate::categories::map::file(&mut found, app.category.iter().map(|c| crate::categories::map::openstore(c)));
         found.version = self.file(app).map(|file| file.version.clone());
         // Only pictures OpenStore itself serves. (Many icons are SVGs, which are drawn:

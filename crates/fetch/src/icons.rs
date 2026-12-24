@@ -263,11 +263,14 @@ pub fn draw_svg_with(draw: DrawSvg) {
 
 /// The PNG of a file that turns out to be an SVG.
 fn drawn(file: &Path) -> Option<Vec<u8>> {
+    drawn_from(&std::fs::read(file).ok()?)
+}
+
+fn drawn_from(bytes: &[u8]) -> Option<Vec<u8>> {
     let draw = DRAW_SVG.get()?;
-    let bytes = std::fs::read(file).ok()?;
     let start = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_string();
     let svg = start.trim_start_matches('\u{feff}').trim_start().starts_with('<') && start.contains("<svg"); // (not shown)
-    svg.then(|| draw(&bytes)).flatten().filter(|png| sniff(png) == Some("png"))
+    svg.then(|| draw(bytes)).flatten().filter(|png| sniff(png) == Some("png"))
 }
 
 /// How long "it has no picture" is believed. Sources add pictures and change where
@@ -342,19 +345,23 @@ fn asked_again(http: &dyn Http, dir: &Path, key: &str, kept: PathBuf, url: &str,
             kept
         }
         Ok(Some(changed)) => {
-            let Some(ext) = sniff(&changed.bytes) else {
+            let picture = match sniff(&changed.bytes) {
+                Some(ext) => Some((ext, changed.bytes)),
+                None => drawn_from(&changed.bytes).map(|png| ("png", png)),
+            };
+            let Some((ext, bytes)) = picture else {
                 // Not a picture any more (an error page): the one kept stays.
                 write_from(dir, key, &url, etag.as_deref(), modified.as_deref());
                 return kept;
             };
             let (etag, modified) = (changed.etag.as_deref(), changed.modified.as_deref());
-            if std::fs::read(&kept).is_ok_and(|old| old == changed.bytes) {
+            if std::fs::read(&kept).is_ok_and(|old| old == bytes) {
                 write_from(dir, key, &url, etag, modified);
                 return kept;
             }
             let arriving = dir.join(format!("{key}.download"));
             let to = dir.join(format!("{key}.{ext}"));
-            if std::fs::write(&arriving, &changed.bytes).is_err() || std::fs::rename(&arriving, &to).is_err() {
+            if std::fs::write(&arriving, &bytes).is_err() || std::fs::rename(&arriving, &to).is_err() {
                 let _ = std::fs::remove_file(&arriving);
                 return kept;
             }
@@ -669,10 +676,15 @@ fn download_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_bytes
         None => {
             // An SVG, an error page or an unsupported format.
             let drawn = drawn(&download);
-            let _ = std::fs::remove_file(&download);
-            let Some(png) = drawn else { return Ok(None) };
+            let Some(png) = drawn else {
+                let _ = std::fs::remove_file(&download);
+                return Ok(None);
+            };
+            // Put in its place only once it is whole: one cut short would be shown for good.
             let path = dir.join(format!("{key}.png"));
-            std::fs::write(&path, png)?;
+            std::fs::write(&download, png).and_then(|()| std::fs::rename(&download, &path)).inspect_err(|_| {
+                let _ = std::fs::remove_file(&download);
+            })?;
             write_from(dir, key, url, None, None);
             Ok(Some(path))
         }
@@ -1217,6 +1229,32 @@ mod site_tests {
         assert_eq!(drawn(&svg).as_deref(), Some(PNG));
         assert_eq!(drawn(&file("b.html", "<html>not found</html>")), None);
         assert_eq!(drawn(&file("c.txt", "about <svg")), None);
+        // One that is kept is drawn anew when its maker changes it, a week on.
+        struct Redrawn;
+        impl Http for Redrawn {
+            fn get(&self, url: &str) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+            fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+            fn get_if_changed(
+                &self,
+                _: &str,
+                _: Option<&str>,
+                _: Option<&str>,
+                _: u64,
+            ) -> Result<Option<crate::http::Changed>> {
+                Ok(Some(crate::http::Changed { bytes: b"<svg/>".to_vec(), etag: None, modified: None }))
+            }
+        }
+        let url = "https://raw.githubusercontent.com/o/r/main/logo.svg";
+        let kept = file("logo.png", "the one before");
+        write_from(&dir, "logo", url, None, None);
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 3600);
+        std::fs::File::options().write(true).open(from_note(&dir, "logo")).unwrap().set_modified(then).unwrap();
+        assert_eq!(asked_again(&Redrawn, &dir, "logo", kept.clone(), url, 1024), kept);
+        assert_eq!(std::fs::read(&kept).unwrap(), PNG);
     }
 
     #[test]

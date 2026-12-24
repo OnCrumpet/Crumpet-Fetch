@@ -186,6 +186,8 @@ fn can_be_taken_at_its_name(app: &AppSummary) -> bool {
         source if source.is_forge() => used_by(500),
         SourceKind::Aur => used_by(20),
         SourceKind::Snap => app.verified,
+        // [A guess at what enough is: its well-known apps have tens of thousands.]
+        SourceKind::OpenStore => app.downloads.is_some_and(|count| count >= 1_000),
         SourceKind::Torrent => app.verified,
         SourceKind::Own | SourceKind::Retro => false,
         // A test version is not the app someone typed the name of.
@@ -661,6 +663,12 @@ mod tests {
         ];
         assert_eq!(named_first("alacritty", &mut found, false, &|_| false), 1);
         assert_eq!(found[0].id.key, "alacritty");
+        // Anyone may take a name at OpenStore: one hardly anybody has is not taken at it.
+        let mut signal = vec![app("openstore:signal.somebody", "Signal", "", None)];
+        signal[0].downloads = Some(12);
+        assert_eq!(named_first("signal", &mut signal, false, &|_| false), 0);
+        signal[0].downloads = Some(40_000);
+        assert_eq!(named_first("signal", &mut signal, false, &|_| false), 1);
     }
 
     #[test]
