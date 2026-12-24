@@ -68,6 +68,8 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   client's kept list from an earlier version is put right as it is read.
 - The lists of what an account owns and of the sales told are files only the person can
   read.
+- A code sign-in to GitHub or Steam goes on through a short loss of network, or a problem
+  of the server's own, for as long as the code is good.
 
 ## 0.10.8 (2026-12-24)
 
