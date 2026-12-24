@@ -5,7 +5,7 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
-## Unreleased
+## 0.10.8 (2026-12-24)
 
 - The pages of Steam's and GOG's games can be read on Android too (`Source::readable_on`):
   pictures, facts, tags, reviews and news, for a client that shows the games a person has
