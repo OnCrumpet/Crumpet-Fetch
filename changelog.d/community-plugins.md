@@ -7,3 +7,5 @@
 - `SourceKind::group` says which group a source is listed in, and `SourceKind::ALL` names
   them all.
 - `crumpet-fetch plugin` lists shared plugins, looks at one and checks your own.
+- An added store or Flatpak store can be switched off and kept (`off`): it is left out of
+  searches, while its apps still open by their link and are still updated.

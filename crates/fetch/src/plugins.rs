@@ -297,7 +297,8 @@ pub fn problems(text: &str) -> Vec<String> {
     let mut everywhere = written.clone();
     everywhere.as_object_mut().map(|file| file.remove("systems")); // (not shown)
     let platform = Platform::preset("linux-x64-arch").unwrap_or_else(Platform::detect); // (not shown)
-    if let Err((_, why)) = read(&everywhere.to_string(), &format!("{RAW}owner/name/HEAD/{FILE}"), &platform) {
+    let at = format!("{RAW}owner/name/HEAD/{FILE}"); // (not shown)
+    if let Err((_, why)) = read(&everywhere.to_string(), &at, &platform) {
         found.push(why);
     }
     if written["summary"].as_str().unwrap_or("").trim().is_empty() {
@@ -309,12 +310,16 @@ pub fn problems(text: &str) -> Vec<String> {
 
 // ---- those reported ----
 
+const HARMFUL: &str = "It was reported for harmful apps.";
+const PRETENDS: &str = "It was reported for pretending to be somebody else.";
+const RIGHTS: &str = "It was reported for apps its maker has no right to share.";
+
 /// Why a plugin is on the list of reported ones.
 fn reason(word: &str) -> &'static str {
     match word {
-        "harmful" => "It was reported for harmful apps.", // (not shown)
-        "pretends" => "It was reported for pretending to be somebody else.", // (not shown)
-        "rights" => "It was reported for apps its maker has no right to share.", // (not shown)
+        "harmful" => HARMFUL,   // (not shown)
+        "pretends" => PRETENDS, // (not shown)
+        "rights" => RIGHTS,     // (not shown)
         _ => "It was reported.",
     }
 }
@@ -522,7 +527,15 @@ pub(crate) fn look(plugin: &Plugin, offer: Offer, here: Option<u64>, searches: b
         risks.push(fact(Mark::Risk, About::Review, "It has been on GitHub for less than a month."));
     }
     let reach = safety::of_source(source, system).into_iter().find(|fact| fact.about == About::Access);
-    risks.extend(reach);
+    risks.extend(reach.map(|reach| match source {
+        // (Said of the apps: the plugin itself has just been said to run nothing.)
+        SourceKind::Own => fact(
+            Mark::Risk,
+            About::Access,
+            "Its apps aren't sandboxed: each can access your files and anything else you can.",
+        ),
+        _ => reach,
+    }));
     risks.push(match offer.fingerprint {
         Some(_) => {
             fact(Mark::Good, About::Download, "Its list is signed, and nothing signed with another key is accepted.")

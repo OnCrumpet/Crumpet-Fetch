@@ -141,7 +141,7 @@ pub fn read(text: &str) -> Result<Described> {
     }
     if address == "https://dl.flathub.org/repo" {
         return Err(Told::new("Crumpet Market already has Flathub.")
-            .detail("Its apps are in every search. Flathub can be switched on and off under Settings, Sources.")
+            .detail("Its apps are in every search. Flathub can be switched on and off under Plugins.")
             .into());
     }
     // (Not through `said`, which cuts long texts short.)
