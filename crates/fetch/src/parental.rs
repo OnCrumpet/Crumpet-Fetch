@@ -244,7 +244,7 @@ pub(crate) const PEGI: &[&str] = &[
 /// What one ratings board says of a game, for the stores that pass on every board's word.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rating {
-    /// As Epic names it (see [`boards`]).
+    /// As Epic names it (see `boards`).
     pub board: String,
     /// The youngest age it is for, whichever board says it. Below nought where the board
     /// refused to rate it.
