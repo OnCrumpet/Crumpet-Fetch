@@ -240,7 +240,9 @@ impl Source for Aur {
             downloads: None,
             notes,
             assets: vec![Asset {
-                name: format!("{base} (PKGBUILD)"),
+                // By the package, not by the script: one script can make several, and
+                // the one asked for is the one to install.
+                name: format!("{} (PKGBUILD)", pkg.name),
                 size: 0,
                 url: format!("https://aur.archlinux.org{snapshot}"),
                 digest: None,

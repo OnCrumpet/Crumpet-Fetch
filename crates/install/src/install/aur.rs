@@ -80,6 +80,46 @@ pub fn needs(srcinfo: &str, arch: &str) -> Vec<String> {
     found
 }
 
+/// The packages one build script makes, from its `.SRCINFO`: most make one, some
+/// several (`foo` and `foo-cli`). And of those, the ones to install for `name`: itself,
+/// and what it needs of the others, for they come from this build and nowhere else.
+fn made_with(srcinfo: &str, arch: &str, name: &str) -> (Vec<String>, Vec<String>) {
+    let made: Vec<String> = srcinfo
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("pkgname = ")) // (not shown)
+        .map(|made| made.trim().to_string())
+        .collect();
+    let mut wanted = vec![name.to_string()];
+    let mut at = 0;
+    while at < wanted.len() {
+        for need in needs(&section(srcinfo, &wanted[at]), arch) {
+            let need = plain(&need).to_string();
+            if made.contains(&need) && !wanted.contains(&need) {
+                wanted.push(need);
+            }
+        }
+        at += 1;
+    }
+    (made, wanted)
+}
+
+/// What a `.SRCINFO` says of one of its packages: what comes before the first of them
+/// holds for all, and what stands under its own name for it alone.
+fn section(srcinfo: &str, name: &str) -> String {
+    let mut here = true;
+    let mut said = String::new();
+    for line in srcinfo.lines() {
+        if let Some(made) = line.trim().strip_prefix("pkgname = ") {
+            here = made.trim() == name;
+        }
+        if here {
+            said.push_str(line);
+            said.push('\n');
+        }
+    }
+    said
+}
+
 /// "libfoo>=1.2" is the package "libfoo".
 fn plain(need: &str) -> &str {
     need.split(['<', '>', '=']).next().unwrap_or(need).trim()
@@ -133,11 +173,33 @@ impl<'a> Build<'a> {
 
     /// Build `name` and install it. `keep_going` is told how far it is, and stops the
     /// build between steps by answering no.
+    ///
+    /// Not on a system that is behind its own package lists: what the build needs would
+    /// be brought in at versions made for libraries this system does not have yet (see
+    /// `os::lists_ahead`), and what is built would be made against that mixture.
     pub fn package(&self, name: &str, keep_going: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<()> {
         if !crumpet_fetch::model::valid_key(crumpet_fetch::model::SourceKind::Aur, name) {
             return Err(Error::NotFound(format!("\"{name}\" is not an AUR package name")));
         }
+        if crate::os::lists_ahead(self.host) {
+            return Err(crate::said::update_first());
+        }
         self.one(name, false, &mut vec![name.to_string()], keep_going)
+    }
+
+    /// The name the AUR keeps the build script of `name` under: another package's where
+    /// one script makes several. Its own where the AUR does not say.
+    fn base_of(&self, name: &str) -> String {
+        let asked = crumpet_fetch::http::url_encode(name);
+        let answer = self.http.get(&format!("{}/rpc/v5/info?arg[]={asked}", self.aur)).ok(); // (not shown)
+        answer
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|said| {
+                let found = said["results"].as_array()?.iter().find(|one| one["Name"].as_str() == Some(name))?;
+                found["PackageBase"].as_str().map(str::to_string)
+            })
+            .filter(|base| crumpet_fetch::model::valid_key(crumpet_fetch::model::SourceKind::Aur, base))
+            .unwrap_or_else(|| name.to_string())
     }
 
     fn one(
@@ -156,7 +218,8 @@ impl<'a> Build<'a> {
         step(0)?;
         // A name that is a package's and nothing else: the folder it is built in is
         // emptied first, and must be one of Crumpet Market's own.
-        let folder = self.work.join(name);
+        let base = self.base_of(name);
+        let folder = self.work.join(&base);
         if !crumpet_fetch::model::valid_key(crumpet_fetch::model::SourceKind::Aur, name)
             || folder.parent() != Some(self.work)
         {
@@ -164,8 +227,8 @@ impl<'a> Build<'a> {
         }
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(self.work)?;
-        let archive = self.work.join(format!("{name}.tar.gz"));
-        let from = format!("{}/cgit/aur.git/snapshot/{name}.tar.gz", self.aur);
+        let archive = self.work.join(format!("{base}.tar.gz"));
+        let from = format!("{}/cgit/aur.git/snapshot/{base}.tar.gz", self.aur);
         journal::note(format!("Fetching the build script from {from}"));
         let dir = folder.to_string_lossy().into_owned();
         let (packed, work) = (archive.to_string_lossy().into_owned(), self.work.to_string_lossy().into_owned());
@@ -190,7 +253,15 @@ impl<'a> Build<'a> {
         // 2. What the build needs and this computer lacks.
         step(1)?;
         let srcinfo = self.host.read(&format!("{dir}/.SRCINFO")).unwrap_or_default();
-        let all = needs(&srcinfo, self.arch);
+        // (Not what only the script's other packages need, nor what the script itself
+        // makes: that is there once it is built.)
+        let (made, wanted) = made_with(&srcinfo, self.arch, name);
+        let mut all: Vec<String> = Vec::new();
+        for need in wanted.iter().flat_map(|wanted| needs(&section(&srcinfo, wanted), self.arch)) {
+            if !made.iter().any(|made| made == plain(&need)) && !all.contains(&need) {
+                all.push(need);
+            }
+        }
         // "--" before the names: none of them is ever read as an option.
         let mut asked = vec!["-T", "--"];
         asked.extend(all.iter().map(String::as_str));
@@ -261,17 +332,15 @@ impl<'a> Build<'a> {
             }
             .into());
         }
-        // 4. What it made. One script can make several packages; only the one asked
-        //    for is installed, and never the ones that only help find faults.
+        // 4. What it made. One script can make several packages; only the one asked for
+        //    is installed, with those of the others it needs. Where that one was not made,
+        //    another in its place would be something the person did not ask for.
         step(3)?;
         let listed = self.host.run("env", &["-C", &dir, &out, "makepkg", "--packagelist"])?.stdout;
         let all: Vec<&str> = listed.lines().map(str::trim).filter(|file| !file.is_empty()).collect();
-        let mut files: Vec<&str> = all.iter().copied().filter(|file| package_of(file) == name).collect();
-        if files.is_empty() {
-            files = all.iter().copied().filter(|file| !package_of(file).ends_with("-debug")).collect();
-            // (not shown)
-        }
-        if files.is_empty() {
+        let files: Vec<&str> =
+            all.iter().copied().filter(|file| wanted.contains(&package_of(file))).collect();
+        if !files.iter().any(|file| package_of(file) == name) {
             return Err(Error::Unsupported(format!("Building {name} made no package to install.")));
         }
         // 5. Installing it.
@@ -394,6 +463,72 @@ mod tests {
         );
         assert_eq!(steps, [0, 1, 2, 3, 4, 5]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The AUR's answer for `foo-cli`, which the script of `foo` makes.
+    struct Shared;
+    impl Http for Shared {
+        fn get(&self, url: &str) -> Result<String> {
+            assert_eq!(url, "https://aur.test/rpc/v5/info?arg[]=foo-cli");
+            Ok(r#"{"results":[{"Name":"foo-cli","PackageBase":"foo"}]}"#.to_string())
+        }
+        fn download(&self, url: &str, dest: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            assert_eq!(url, "https://aur.test/cgit/aur.git/snapshot/foo.tar.gz");
+            std::fs::write(dest, "")?;
+            Ok(String::new())
+        }
+    }
+
+    /// One script makes `foo`, `foo-cli` (which needs `foo-libs`), `foo-libs` and
+    /// `foo-gtk`: only what was asked for is installed, and what that needs.
+    #[cfg(unix)]
+    #[test]
+    fn of_several_packages_one_script_makes_the_one_asked_for_is_installed() {
+        let dir = work("shared");
+        let at = |rest: &str| format!("{}/{rest}", dir.display());
+        let srcinfo = "pkgbase = foo\n\tmakedepends = cargo\n\npkgname = foo\n\tdepends = foo-gtk\n\npkgname = foo-cli\n\tdepends = foo-libs=1.0\n\npkgname = foo-libs\n\npkgname = foo-gtk\n\tdepends = gtk4\n";
+        let host = |makes: &[&str]| {
+            let files: String = makes.iter().map(|name| at(&format!("foo/{name}-1.0-1-any.pkg.tar.zst\n"))).collect();
+            FakeHost::default()
+                .command(&format!("tar -xzf {} -C {}", at("foo.tar.gz"), dir.display()), 0, "")
+                .file(&at("foo/.SRCINFO"), srcinfo)
+                // Not gtk4, which only another of its packages needs, nor its own.
+                .command("pacman -T -- cargo", 0, "")
+                .command(&format!("env -C {0} PKGDEST={0} makepkg --packagelist", at("foo")), 0, &files)
+        };
+        let run = |host: &FakeHost| {
+            let build =
+                Build { host, http: &Shared, work: &dir, elevate: "pkexec", aur: "https://aur.test", arch: "x86_64" };
+            build.package("foo-cli", &mut |_, _| true)
+        };
+        let whole = host(&["foo", "foo-cli", "foo-libs", "foo-gtk"]);
+        run(&whole).unwrap();
+        assert_eq!(
+            whole.streamed.lock().unwrap()[1],
+            format!(
+                "pkexec pacman -U --noconfirm -- {} {}",
+                at("foo/foo-cli-1.0-1-any.pkg.tar.zst"),
+                at("foo/foo-libs-1.0-1-any.pkg.tar.zst")
+            )
+        );
+        // Not made after all: said, and nothing else is installed in its place.
+        let without = host(&["foo", "foo-debug"]);
+        assert!(run(&without).unwrap_err().to_string().contains("foo-cli made no package"));
+        assert_eq!(without.streamed.lock().unwrap().len(), 1, "only the build ran");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With the package lists newer than the system, nothing is fetched, built or
+    /// brought in: the system is updated first.
+    #[test]
+    fn nothing_is_built_on_a_system_that_is_behind_its_package_lists() {
+        let dir = work("behind");
+        let host = FakeHost::default().command("pacman -Qu", 0, "libz9 1-1 -> 2-1\n");
+        let build =
+            Build { host: &host, http: &Hands, work: &dir, elevate: "pkexec", aur: "https://aur.test", arch: "x86_64" };
+        let said = build.package("lumen", &mut |_, _| true).unwrap_err().to_string();
+        assert_eq!(said, crate::said::update_first().to_string());
+        assert!(!dir.exists() && host.streamed.lock().unwrap().is_empty());
     }
 
     // (The commands are compared as written, with the paths of a Unix system: the
