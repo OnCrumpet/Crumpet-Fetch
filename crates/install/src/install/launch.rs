@@ -43,6 +43,27 @@ pub(crate) fn cache_back_if(command: &mut std::process::Command, the_stores: boo
     command
 }
 
+/// Have a program say what it does in its own words, not translated: what Flatpak
+/// prints is read for how far it has got and for why it stopped, and its translations
+/// differ from release to release. Only its messages: the person's languages are left
+/// where they are, since an app installed for one person brings its texts in those
+/// (Flatpak reads them from the same variables). `LC_MESSAGES` as plain `C` also has
+/// `LANGUAGE` set aside for the messages, and `LC_ALL` would override it, so what that
+/// said becomes the language for everything else.
+pub(super) fn untranslated(command: &mut std::process::Command) -> &mut std::process::Command {
+    untranslated_from(command, std::env::var_os("LC_ALL"))
+}
+
+pub(crate) fn untranslated_from(
+    command: &mut std::process::Command,
+    all: Option<std::ffi::OsString>,
+) -> &mut std::process::Command {
+    if let Some(all) = all.filter(|all| !all.is_empty()) {
+        command.env("LANG", all);
+    }
+    command.env_remove("LC_ALL").env("LC_MESSAGES", "C")
+}
+
 /// Leave to come to the front, from the window system, for the next program started.
 pub(super) static ACTIVATION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -240,6 +261,9 @@ pub(super) fn run_watched(
         .stdin(Stdio::null())
         .stdout(std::fs::File::create(&out_path)?)
         .stderr(std::fs::File::create(&err_path)?);
+    if name == "Flatpak" {
+        untranslated(&mut command);
+    }
     // And one that changes the system leads a group of its own: what is sent to
     // this program's group (Ctrl-C in a terminal) is not sent to it.
     #[cfg(unix)]
@@ -459,7 +483,8 @@ pub fn changes_the_system(program: &Path, args: &[&str]) -> bool {
     named(&program) || args.iter().take(6).any(|arg| arg.split_whitespace().take(8).any(named))
 }
 
-/// [`run_program`], also returning what the program printed. It is written to `log`
+/// [`run_program`], also returning what the program printed, in its own words
+/// ([`untranslated`]). It is written to `log`
 /// as the program runs (a pipe nobody reads would stop it), and the file is removed.
 pub(super) fn run_program_said(
     program: &Path,
@@ -471,6 +496,7 @@ pub(super) fn run_program_said(
     use std::process::{Command, Stdio};
     let mut command = Command::new(program);
     cache_back(&mut command).args(args).stdin(Stdio::null()).stdout(std::fs::File::create(log)?).stderr(Stdio::piped());
+    untranslated(&mut command);
     journal::note(format!("Running {} {}", program.display(), args.join(" "))); // (not shown)
     let finish = |result: Result<()>| {
         let said = std::fs::read_to_string(log).unwrap_or_default();
