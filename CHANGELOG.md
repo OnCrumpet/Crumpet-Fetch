@@ -5,12 +5,15 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
-## 0.10.8 (2026-12-24)
+## Unreleased
 
 - The pages of Steam's and GOG's games can be read on Android too (`Source::readable_on`):
   pictures, facts, tags, reviews and news, for a client that shows the games a person has
   there and plays them from their computer. Nothing of theirs is found by a search or
   offered to install there, as before.
+
+## 0.10.8 (2026-12-24)
+
 - winget's files are read whichever way they are laid out: with the list of installers
   set further in, with empty lines between them, and with a remark after a value
   (`exe # Squirrel`). About 775 more of its packages, TIDAL and Robo 3T among them, can be offered on Linux through Proton.
