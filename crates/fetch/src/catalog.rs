@@ -2289,6 +2289,8 @@ impl Catalog {
                 let after = apps.split_off(last + 1);
                 let (mut ahead, behind): (Vec<AppSummary>, Vec<AppSummary>) =
                     apps.into_iter().partition(|app| !crate::cautions::not_for_linux(app));
+                // (By its very name first: OneDrive's website, then Dropbox.)
+                ahead.sort_by_key(|app| !(does_it(app) && crate::rank::is_named(query, app)));
                 ahead.extend(behind);
                 ahead.extend(after);
                 apps = ahead;

@@ -36,6 +36,9 @@ pub enum Why {
     /// It stood lower, but does more to keep the person safe (see `safety::merit`):
     /// it reviews what it lists, keeps apps in a sandbox, or is updated with the system.
     Safer,
+    /// It stood lower, but nothing is the matter with it, where the one above it is
+    /// closed, unmaintained or out of date there.
+    Current,
 }
 
 impl Why {
@@ -45,6 +48,7 @@ impl Why {
             Why::Ranked => "This source is shown first because it matched your search best: how close its name is, and how many people use it there. That is an order, not a verdict on the others.",
             Why::Easier => "This source is shown first because it installs the app for you. Another came higher in the search, but would have left you a file to unpack and set up yourself.",
             Why::Native => "This source is shown first because it is made for this system. Another came higher in the search, but is made for Windows and would run here through Proton.",
+            Why::Current => "This source is shown first because nothing is the matter with it. Another came higher in the search, but is out of date or no longer maintained there.",
             Why::Safer => "This source is shown first because it does more to keep you safe: it reviews what it lists, keeps apps in a sandbox, or is updated with your system. Another came higher in the search.",
         }
     }
@@ -493,6 +497,21 @@ const ONE_APP: &[&[&str]] = &[
     &["winget:Bitwarden.Bitwarden", "msstore:9PJSDV0VPK04"],
     &["winget:Surfshark.Surfshark", "msstore:XP9KN848DQPDK9"],
     &["winget:Windscribe.Windscribe", "msstore:XPFCNGM8SGZZXM"],
+    &["winget:XBMCFoundation.Kodi", "msstore:9NBLGGH4T892"],
+    &["winget:Cloudflare.Warp", "aur:cloudflare-warp-bin"],
+    &["winget:Audacity.Audacity", "msstore:XP8K0J757HHRDW"],
+    &["winget:Amazon.Music", "msstore:9NMS233VM4Z9"],
+    &["winget:AIMP.AIMP", "msstore:9PCLLLH15SMT"],
+    &["winget:WinSCP.WinSCP", "msstore:9P0PQ8B65N8X"],
+    &["winget:ExpressVPN.ExpressVPN", "msstore:XP9M14XF781P6R"],
+    &["winget:Rufus.Rufus", "msstore:9PC3H3V7Q9CH", "github:pbatard/rufus"],
+    &["winget:rocksdanister.LivelyWallpaper", "msstore:9NTM2QC6QWS7", "github:rocksdanister/lively"],
+    &["winget:KeePassXCTeam.KeePassXC", "github:keepassxreboot/keepassxc", "msstore:XP8K2L36VP0QMB"],
+    &["winget:ONLYOFFICE.DesktopEditors", "github:ONLYOFFICE/DesktopEditors", "msstore:XPDLH3XBZXQV23"],
+    &["winget:RaspberryPiFoundation.RaspberryPiImager", "github:raspberrypi/rpi-imager", "pacman:rpi-imager"],
+    &["winget:Klocman.BulkCrapUninstaller", "github:BCUninstaller/Bulk-Crap-Uninstaller"],
+    &["fdroid:net.mullvad.mullvadvpn", "recipe:mullvad-vpn-android", "play:net.mullvad.mullvadvpn"],
+    &["winget:Rakuten.Viber", "msstore:XPFM5P5KDWF0JP"],
     &["winget:DeepL.DeepL", "msstore:XPDNX7G06BLH2G"],
     &["winget:Deezer.Deezer", "msstore:9NBLGGH6J7VV"],
     &["winget:TuneIn.TuneIn", "msstore:9WZDNCRFJ3SF"],
@@ -543,8 +562,17 @@ const PACKINGS: &[&str] = &[
     "inno",
     "slim",
     "bundle",
-    "classic",
 ];
+
+/// The language a winget package of Mozilla's is for: Firefox is there once in each
+/// ("Mozilla.Firefox.ach", "Mozilla.Firefox.en-GB"; not "ESR" or "Beta", which are
+/// other programs).
+pub(crate) fn only_language(id: &str) -> Option<&str> {
+    let mozilla = id.starts_with("Mozilla."); // (not shown)
+    let (_, last) = id.rsplit_once('.').filter(|(stem, _)| mozilla && stem.contains('.'))?;
+    let short = |part: &str| (2..=3).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_lowercase());
+    last.split('-').next().is_some_and(short).then_some(last)
+}
 
 /// The winget id without what only says which package of the app it is: its region
 /// ("RiotGames.LeagueOfLegends.EUW"), its version line ("GIMP.GIMP.3",
@@ -555,13 +583,10 @@ fn regional_stem(app: &AppSummary) -> Option<&str> {
     if app.id.source != SourceKind::Winget {
         return None;
     }
-    let mozilla = app.id.key.starts_with("Mozilla."); // (not shown)
+    let language = only_language(&app.id.key);
     let which_package = |last: &str| {
         let line = !last.is_empty() && last.len() <= 4 && last.bytes().all(|c| c.is_ascii_digit());
-        // ("ach", "en-GB"; not "ESR" or "Beta", which are other programs.)
-        let short = |part: &str| (2..=3).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_lowercase());
-        let language = mozilla && last.split('-').next().is_some_and(short);
-        line || language || REGIONS.contains(&last) || PACKINGS.contains(&last.to_lowercase().as_str())
+        line || language == Some(last) || REGIONS.contains(&last) || PACKINGS.contains(&last.to_lowercase().as_str())
     };
     let mut stem = app.id.key.as_str();
     while let Some((before, last)) = stem.rsplit_once('.') {
@@ -908,7 +933,7 @@ pub fn made_by_site(app: &AppSummary, site: &AppSummary) -> bool {
     known_same(&app.id, &site.id)
         || (site_name.chars().count() >= 3
             && !matches!(app.id.source, SourceKind::Aur | SourceKind::Snap | SourceKind::Torrent)
-            && makers(app).iter().any(|maker| *maker == site_name))
+            && makers(app).contains(&site_name))
 }
 
 /// Entries that share a name with a better-known app and are something else, which
@@ -928,6 +953,7 @@ const SOMETHING_ELSE: &[&str] = &[
     "aur:slack",                      // Sets a program's timer slack.
     "aur:ditto",                      // Draws a keyboard in the terminal.
     "winget:Warp.Warp",               // The terminal, not GNOME's file sender.
+    "winget:Cloudflare.Warp",         // The VPN, not that one either.
     "winget:DolphinEmulator.Dolphin", // The emulator, not KDE's file manager.
     "winget:avborup.kitty",
     // Goes by Google Photos' own package id, and only stands in for it for a camera app.
@@ -1112,7 +1138,12 @@ fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
             let (forge, entry) = if a.id.source.is_forge() { (a, b) } else { (b, a) };
             let owner = owner(forge);
             let related = owner.len() >= 3 && (owner.contains(shared.as_str()) || shared.contains(owner.as_str()));
-            let famous = forge.popularity.unwrap_or(0) >= 500 && makers_agree(forge, entry) != Some(false);
+            // (An entry whose maker is only the app's own name again, winget's
+            // `Joplin.Joplin`, says nothing of who makes it: the project must then be
+            // one that very many people use.)
+            let unsaid = makers(entry).iter().all(|maker| *maker == shared);
+            let used_by = forge.popularity.unwrap_or(0);
+            let famous = (used_by >= 500 && makers_agree(forge, entry) != Some(false)) || (used_by >= 5000 && unsaid);
             (related || famous).into()
         }
     }
@@ -1228,6 +1259,26 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
             group.why = Why::Safer;
         }
     }
+    // And one that is out of date or has closed at the source that would lead does not,
+    // where another source has the app as it is today: Arduino IDE in the Microsoft
+    // Store is the old one, winget's is the new.
+    for group in &mut groups {
+        if group.lead.warning.is_none() {
+            continue;
+        }
+        let windows = windows_build(&group.lead);
+        let current = |other: &AppSummary| {
+            other.warning.is_none()
+                && runs_here(other)
+                && !by_hand(other)
+                && other.id.source != SourceKind::Torrent
+                && (windows || !windows_build(other))
+        };
+        if let Some(at) = group.others.iter().position(current) {
+            std::mem::swap(&mut group.lead, &mut group.others[at]);
+            group.why = Why::Current;
+        }
+    }
     groups
 }
 
@@ -1292,7 +1343,7 @@ fn by_hand(app: &AppSummary) -> bool {
 fn windows_build(app: &AppSummary) -> bool {
     use crate::asset::Format;
     let label = app.install_label.as_deref().unwrap_or("");
-    app.id.source == SourceKind::Winget
+    matches!(app.id.source, SourceKind::Winget | SourceKind::MicrosoftStore)
         || [Format::Exe, Format::Msi, Format::Msix, Format::WingetPackage].iter().any(|f| label.starts_with(f.label()))
 }
 
@@ -1370,6 +1421,21 @@ mod tests {
     /// A maker's own torrents (see `official`) are one app, whatever each image is
     /// called, and of its entry among the makers' websites; not of a project anyone
     /// may call by its name, nor of a torrent from anywhere.
+    #[test]
+    fn what_is_out_of_date_does_not_lead_the_same_app_as_it_is_today() {
+        let mut old = app("aur:gimp", "gimp");
+        old.warning = Some("Flagged out of date on the AUR".into());
+        let groups = group(vec![old, app("flathub:org.gimp.GIMP", "GIMP")]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].lead.id.to_string(), "flathub:org.gimp.GIMP");
+        let mut store = app("msstore:9NBLGGH4RSD8", "Arduino IDE");
+        store.author = "Arduino LLC".into();
+        store.warning = Some("Out of date".into());
+        let groups = group(vec![store, app("winget:ArduinoSA.IDE.stable", "Arduino IDE")]);
+        assert_eq!((groups.len(), groups[0].why), (1, Why::Current));
+        assert_eq!(groups[0].lead.id.to_string(), "winget:ArduinoSA.IDE.stable");
+    }
+
     #[test]
     fn a_makers_own_torrents_are_its_app() {
         let official = |hash: &str, image: &str| {

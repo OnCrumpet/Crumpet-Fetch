@@ -401,6 +401,14 @@ fn summary_of(id: &str, name: &str, version: &str) -> AppSummary {
     app
 }
 
+/// winget has Firefox and Thunderbird once more in each of a hundred languages, and
+/// the plain one can be set to any: another is meant only where its language was typed
+/// ("firefox fr").
+fn in_a_language_asked_for(id: &str, query: &str) -> bool {
+    crate::merge::only_language(id)
+        .is_none_or(|language| query.split_whitespace().any(|word| word.eq_ignore_ascii_case(language)))
+}
+
 impl Source for Winget {
     fn warm_up(&self) {
         if let Some(web) = &self.web {
@@ -432,6 +440,7 @@ impl Source for Winget {
             let Some(packages) = web.packages_for_search() else { return Ok(Vec::new()) };
             let mut hits: Vec<(u8, &super::winget_index::Package)> =
                 packages.iter().filter_map(|package| fits(package, &words).map(|rank| (rank, package))).collect();
+            hits.retain(|(_, package)| in_a_language_asked_for(&package.id, &words));
             hits.sort_by_key(|(rank, package)| (*rank, package.name.len(), package.id.len()));
             return Ok(hits
                 .into_iter()
@@ -444,7 +453,8 @@ impl Source for Winget {
         if query.chars().count() < 2 {
             return Ok(Vec::new());
         }
-        let count = limit.clamp(1, 20).to_string();
+        // (Room for Firefox in every language, which are then left out.)
+        let count = (limit.clamp(1, 20) * 3).to_string();
         let args =
             ["search", query.as_str(), "--source", "winget", "--count", count.as_str(), "--accept-source-agreements"];
         // A Windows without winget simply has no such source: nothing found, no error.
@@ -458,6 +468,7 @@ impl Source for Winget {
             again[1] = id;
             rows = (self.run)(&again).map(|text| parse_search(&text)).unwrap_or_default();
         }
+        rows.retain(|row| in_a_language_asked_for(&row.id, &query));
         Ok(rows.into_iter().take(limit).map(|row| summary_of(&row.id, &row.name, &row.version)).collect())
     }
 
@@ -688,6 +699,14 @@ mod tests {
         assert_eq!(Winget::new().search_hits_are_final(), Some(Format::WingetPackage.label()));
         assert!(Winget::new().available_on(&Platform::preset("windows-x64").unwrap()));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn firefox_is_found_once_and_not_in_every_language() {
+        let shown = |id: &str, typed: &str| in_a_language_asked_for(id, typed);
+        assert!(shown("Mozilla.Firefox", "firefox") && shown("Mozilla.Firefox.ESR", "firefox"));
+        assert!(!shown("Mozilla.Firefox.ach", "firefox") && !shown("Mozilla.Thunderbird.en-GB", "thunderbird"));
+        assert!(shown("Mozilla.Firefox.fr", "firefox FR") && shown("Discord.Discord.ptb", "discord"));
     }
 
     #[test]

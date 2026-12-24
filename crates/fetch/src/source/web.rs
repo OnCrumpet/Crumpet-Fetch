@@ -438,7 +438,7 @@ mod tests {
         assert_eq!(ids("Disney+"), ["disneyplus.com"]);
         assert!(!ids("tiktok").contains(&"tiktokio.com".to_string()));
         assert_eq!(ids("telegram"), ["web.telegram.org"]);
-        assert_eq!(ids("google sheets"), ["docs.google.com"]);
+        assert_eq!(ids("google sheets"), ["sheets.google.com"]);
     }
 
     #[test]
