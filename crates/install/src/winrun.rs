@@ -339,8 +339,9 @@ pub fn programs_in(prefix: &Path) -> HashSet<PathBuf> {
         "Program Files (x86)", // (not shown)
         "GOG Games",           // (not shown)
     ];
+    // (Four down: the EA app is in "Electronic Arts/EA Desktop/13.847.2.6362/EA Desktop".)
     for place in PLACES {
-        walk(&drive.join(place), 3, &mut found);
+        walk(&drive.join(place), 4, &mut found);
     }
     // Programs that install for one person only.
     if let Ok(people) = std::fs::read_dir(drive.join("users")) {
@@ -698,26 +699,31 @@ pub fn launcher_of(folder: &Path) -> PathBuf {
 /// What starts another program of the same Windows, `program`, exactly as the one set up in
 /// `folder` is started: its Proton, its settings and the words it is always told. (A
 /// launcher is often started by a small program of its own, which does not pass on which
-/// game was asked for.)
-pub fn launcher_for(folder: &Path, program: &Path) -> Result<PathBuf> {
-    let own = folder.join(RUN);
-    let script = std::fs::read_to_string(&own)?;
+/// game was asked for.) With no `program`, the one that was set up.
+///
+/// It is let in beside what is running there already: Proton otherwise holds a start back,
+/// saying nothing, until everything in that Windows has ended, and a launcher stays open
+/// for days. (Battle.net on Arch, 2026-12-24: the second game asked for was held back;
+/// so started, it reached the Battle.net that was open.)
+pub fn launcher_for(folder: &Path, program: Option<&Path>) -> Result<PathBuf> {
+    let script = std::fs::read_to_string(folder.join(RUN))?;
     // Both paths stand in single quotes, below the same folder.
     let start = format!("'{}/", folder.join("prefix").display());
-    let wanted = format!("'{}'", program.display());
-    if wanted.matches('\'').count() != 2 {
-        return Ok(own);
-    }
+    let wanted = program.map(|program| format!("'{}'", program.display())).unwrap_or_default();
+    let known = wanted.matches('\'').count() == 2;
     let line = |line: &str| -> String {
-        let other = line.trim_start().starts_with("exec ").then(|| line.find(&start)).flatten();
+        let other = (known && line.trim_start().starts_with("exec ")).then(|| line.find(&start)).flatten();
         match other.and_then(|at| line[at + 1..].find('\'').map(|end| (at, at + 1 + end))) {
             Some((at, end)) => format!("{}{wanted}{}", &line[..at], &line[end + 1..]),
             None => line.to_string(),
         }
     };
-    let script: String = script.lines().map(|one| line(one) + "\n").collect();
+    let mut lines: Vec<String> = script.lines().map(line).collect();
+    // (Last before it starts, so that nothing read on the way says otherwise.)
+    let at = lines.iter().position(|line| line.starts_with("if [ ")).unwrap_or(1);
+    lines.insert(at, "export PROTON_VERB=run".to_string());
     let path = folder.join("open-game");
-    std::fs::write(&path, script)?;
+    std::fs::write(&path, lines.join("\n") + "\n")?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -731,19 +737,40 @@ pub fn launcher_for(folder: &Path, program: &Path) -> Result<PathBuf> {
 const SETTLE_LOOK: std::time::Duration = std::time::Duration::from_secs(5);
 const SETTLED_AFTER: std::time::Duration = std::time::Duration::from_secs(45);
 
-/// How much is in a folder: the sizes of its files and how many there are, as one
-/// number that changes when anything is written. Links are not followed.
-fn written(folder: &Path, depth: usize) -> u64 {
+/// How much an installer has written below a folder: the sizes of its files and how many
+/// there are, as one number that changes when anything is written. Links are not followed.
+///
+/// What a program writes as it runs is left out: its logs, its caches and, unless the
+/// program itself is there (`at_home`), what it keeps for the person. Of that, only what is
+/// large in the folder installers unpack in counts: a page that is open leaves small files
+/// there every few seconds. An installer that opens what it installed (Battle.net's and
+/// the EA app's do) would otherwise not be over until the person closed it.
+fn written(folder: &Path, at_home: bool, depth: usize) -> u64 {
     if depth > 24 {
         return 0;
     }
+    const LARGE: u64 = 1 << 20;
+    let unpacked = !at_home && folder.iter().any(|name| name == "AppData");
+    let kept = !at_home
+        && ["Local", "Roaming", "LocalLow"].iter().any(|name| folder.ends_with(Path::new("AppData").join(name))); // (not shown)
     let mut total = 0u64;
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let Ok(kind) = entry.file_type() else { continue };
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        // (The last is where the engine in most launchers' windows fetches its own parts,
+        // beside the programs: "chrome_BITS_1248_1941187043".)
+        let passing = name == "logs" || name.contains("cache") || name.starts_with("chrome_bits");
+        let running = name.ends_with(".log") || (kind.is_dir() && passing);
+        if running || (kept && name != "temp") {
+            continue;
+        }
         if kind.is_dir() {
-            total = total.wrapping_add(written(&entry.path(), depth + 1));
+            total = total.wrapping_add(written(&entry.path(), at_home, depth + 1));
         } else if kind.is_file() {
-            total = total.wrapping_add(entry.metadata().map(|meta| meta.len()).unwrap_or(0)).wrapping_add(1);
+            let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+            if !unpacked || size >= LARGE {
+                total = total.wrapping_add(size).wrapping_add(1);
+            }
         }
     }
     total
@@ -841,11 +868,12 @@ pub fn install(
             return false;
         }
         last_look = std::time::Instant::now();
-        if installed_program(&before, &programs_in(&prefix), &name).is_none() {
+        let Some(program) = installed_program(&before, &programs_in(&prefix), &name) else {
             still = None;
             return false;
-        }
-        let size = written(&prefix.join("drive_c"), 0);
+        };
+        let drive = prefix.join("drive_c");
+        let size = written(&drive, program.starts_with(drive.join("users")), 0);
         match still {
             Some((same, since)) if same == size => since.elapsed() >= SETTLED_AFTER,
             _ => {
@@ -958,7 +986,7 @@ pub fn add_to(
             still = None;
             return false;
         }
-        let size = written(&prefix.join("drive_c"), 0);
+        let size = written(&prefix.join("drive_c"), true, 0);
         match still {
             Some((same, since)) if same == size => since.elapsed() >= SETTLED_AFTER,
             _ => {
@@ -1005,6 +1033,59 @@ mod tests {
             config: root.join("config"),
             desktop: None,
         }
+    }
+
+    /// The EA app's own folders (seen on Arch, 2026-12-24).
+    #[test]
+    fn a_program_kept_below_its_version_is_found() {
+        let dirs = dirs("by-version");
+        let prefix = dirs.applications.join("prefix");
+        let app = prefix.join("drive_c/Program Files/Electronic Arts/EA Desktop");
+        for (path, size) in [
+            ("VC/vc_redist-14.34.31938.x64.exe", 900),
+            ("13.847.2.6362/EA Desktop/EABackgroundService.exe", 200),
+            ("13.847.2.6362/EA Desktop/EADesktop.exe", 300),
+        ] {
+            std::fs::create_dir_all(app.join(path).parent().unwrap()).unwrap();
+            std::fs::write(app.join(path), vec![0u8; size]).unwrap();
+        }
+        let found =
+            installed_program(&HashSet::new(), &programs_in(&prefix), "EAappInstaller-13.847.2.6362-17256488.exe");
+        assert_eq!(found, Some(app.join("13.847.2.6362/EA Desktop/EADesktop.exe")));
+        let _ = std::fs::remove_dir_all(dirs.applications.parent().unwrap());
+    }
+
+    /// As Battle.net did for real (2026-12-24): its installer opens it, and its log and
+    /// the caches of its pages grow for as long as it is open.
+    #[test]
+    fn what_a_running_program_logs_and_caches_does_not_keep_an_installing_going() {
+        let dirs = dirs("settled");
+        let drive = dirs.applications.join("drive_c");
+        let write = |path: &str, text: &str| {
+            let path = drive.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("Program Files/Tern/Tern.exe", "a program");
+        let installed = written(&drive, false, 0);
+        write("ProgramData/Tern/Agent/Logs/Agent-1.txt", "one line");
+        write("ProgramData/Tern/setup.log", "another");
+        write("users/me/AppData/Local/Tern/BrowserCaches/Network/State", "{}");
+        write("users/me/AppData/Local/Tern/Local State", "{}");
+        write("Program Files/chrome_BITS_12_34/part.crx3", "a part");
+        assert_eq!(written(&drive, false, 0), installed);
+        write("Program Files/Tern/more.dll", "a piece of it");
+        let more = written(&drive, false, 0);
+        assert_ne!(more, installed);
+        write("users/me/AppData/Local/Temp/page.tmp", "a page's");
+        assert_eq!(written(&drive, false, 0), more);
+        write("users/me/AppData/Local/Temp/next.msi", &"still to be put in".repeat(100_000));
+        assert_ne!(written(&drive, false, 0), more);
+        // One that installs into the person's own folder is seen there.
+        let theirs = written(&drive, true, 0);
+        write("users/me/AppData/Local/Programs/Tern/Tern.exe", "a program");
+        assert_ne!(written(&drive, true, 0), theirs);
+        let _ = std::fs::remove_dir_all(dirs.applications.parent().unwrap());
     }
 
     #[test]

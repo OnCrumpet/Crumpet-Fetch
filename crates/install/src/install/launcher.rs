@@ -11,7 +11,11 @@
 //!   program, such as Lutris or Heroic, is not found.]
 //! - **On a Mac** in Applications.
 //!
-//! [Run against stand-ins only: no real launcher has been opened on a game yet.]
+//! \[Run for real on Arch on 2026-12-24, with nobody signed in: Battle.net, Ubisoft Connect
+//! and the EA app were set up through Proton and opened from a game, each as far as its
+//! sign-in page. Battle.net wrote down which game it was asked for, and a second game
+//! reached the one that was open. Not tried: Rockstar's launcher, whose installer has terms
+//! to be accepted; an account, a download or a game; Windows and a Mac.\]
 
 use super::{Dirs, Outcome};
 use crumpet_fetch::error::{Error, Result};
@@ -25,7 +29,26 @@ const PROGRAMS: [&str; 2] = ["Program Files (x86)", "Program Files"]; // (not sh
 
 /// The launcher's program below one of `roots`, the likelier path first.
 fn below(roots: &[PathBuf], program: &Program) -> Option<PathBuf> {
-    program.paths.iter().find_map(|path| roots.iter().map(|root| root.join(path)).find(|file| file.is_file()))
+    program.paths.iter().find_map(|path| roots.iter().find_map(|root| one_at(root, path)))
+}
+
+/// The file at a path below `root`, where a `*` stands for a folder named after a version:
+/// the newest of them that has it.
+fn one_at(root: &Path, path: &str) -> Option<PathBuf> {
+    let Some((before, after)) = path.split_once("/*/") else {
+        return Some(root.join(path)).filter(|file| file.is_file());
+    };
+    let mut versions: Vec<(Vec<u64>, PathBuf)> = std::fs::read_dir(root.join(before))
+        .ok()?
+        .flatten()
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            (name.split('.').map(|part| part.parse().unwrap_or(0)).collect(), entry.path().join(after))
+        })
+        .filter(|(_, file)| file.is_file())
+        .collect();
+    versions.sort();
+    versions.pop().map(|(_, file)| file)
 }
 
 /// The folder of the launcher among the Windows programs set up here, and its program.
@@ -64,10 +87,11 @@ pub fn carry_out(dirs: &Dirs, asset: &Asset) -> Result<Outcome> {
         "linux" => {
             let (folder, file) = set_up(dirs, program).ok_or_else(missing)?;
             // Asked for nothing, it starts as it does by itself.
-            let start = match words.is_empty() {
-                true => crate::winrun::launcher_of(&folder),
-                false => crate::winrun::launcher_for(&folder, &file)?,
-            };
+            // Asked for nothing it starts as it was set up to, unless that names a version
+            // it may have replaced since.
+            let kept_by_version = program.paths.iter().any(|path| path.contains("/*/"));
+            let other = (!words.is_empty() || kept_by_version).then_some(file.as_path());
+            let start = crate::winrun::launcher_for(&folder, other)?;
             super::launch::launch_with(&start, &words)?;
         }
         "macos" => {
@@ -117,6 +141,25 @@ mod tests {
         Asset { name: name.into(), url: address(launcher, code), ..Asset::default() }
     }
 
+    /// As the EA app keeps itself (seen on Arch, 2026-12-24).
+    #[test]
+    fn a_launcher_kept_by_version_is_found_in_its_newest() {
+        let folder = std::env::temp_dir().join(format!("crumpet-versions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        for version in ["13.9.0", "13.847.2", "VC"] {
+            let here = folder.join("EA Desktop").join(version).join("EA Desktop");
+            std::fs::create_dir_all(&here).unwrap();
+            if version != "VC" {
+                std::fs::write(here.join("EALauncher.exe"), "MZ").unwrap();
+            }
+        }
+        let found = one_at(&folder, "EA Desktop/*/EA Desktop/EALauncher.exe").unwrap();
+        assert_eq!(found, folder.join("EA Desktop/13.847.2/EA Desktop/EALauncher.exe"));
+        assert_eq!(one_at(&folder, "EA Desktop/*/Other.exe"), None);
+        assert_eq!(one_at(&folder, "EA Desktop/EA Desktop/EALauncher.exe"), None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     #[test]
     fn the_launcher_is_opened_on_the_game_as_it_was_set_up_or_its_page_is_named() {
         let folder = std::env::temp_dir().join(format!("crumpet-launcher-{}", std::process::id()));
@@ -140,7 +183,7 @@ mod tests {
         crate::test_program::a_program(
             &runner,
             &format!(
-                "#!/bin/sh\nprintf '%s|' \"$@\" \"$WINEPREFIX\" > '{0}.part'\nmv '{0}.part' '{0}'\n",
+                "#!/bin/sh\nprintf '%s|' \"$@\" \"$WINEPREFIX\" \"$PROTON_VERB\" > '{0}.part'\nmv '{0}.part' '{0}'\n",
                 heard.display()
             ),
         );
@@ -156,7 +199,7 @@ mod tests {
         }
         let said = std::fs::read_to_string(&heard).unwrap();
         let wanted = format!(
-            "{}|--in-process-gpu|--exec=launch WTCG|{}|",
+            "{}|--in-process-gpu|--exec=launch WTCG|{}|run|",
             here.join("Battle.net.exe").display(),
             own.join("prefix").display()
         );

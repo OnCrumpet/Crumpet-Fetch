@@ -92,7 +92,8 @@ pub struct Program {
 /// The launchers known here.
 ///
 /// How each is asked is as Lutris (GPL-3.0) asks them, read in its source on 2026-12-24;
-/// none of its code is here. [None has been started by Crumpet for real yet.]
+/// none of its code is here. [See `install::launcher` for
+/// what was tried with the real ones.]
 pub const PROGRAMS: [Program; 4] = [
     Program {
         id: "battle-net",
@@ -114,7 +115,11 @@ pub const PROGRAMS: [Program; 4] = [
         id: "ea-app",
         winget: "ElectronicArts.EADesktop",
         cask: Some("ea"),
-        paths: &["Electronic Arts/EA Desktop/EA Desktop/EALauncher.exe"], // (not shown)
+        // (Windows sees the newest version by a link beside them, which Linux cannot read.)
+        paths: &[
+            "Electronic Arts/EA Desktop/EA Desktop/EALauncher.exe", // (not shown)
+            "Electronic Arts/EA Desktop/*/EA Desktop/EALauncher.exe", // (not shown)
+        ],
         mac_app: "/Applications/EA app.app",
         asked: Asked::Not,
     },
