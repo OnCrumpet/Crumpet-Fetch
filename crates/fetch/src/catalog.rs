@@ -390,6 +390,12 @@ impl Catalog {
         catalog.sources.push(Arc::new(crate::source::gitlab::GitLab::new(shared.clone())));
         catalog.sources.push(Arc::new(crate::source::homebrew::Homebrew::new(shared.clone(), &platform)));
         catalog.sources.push(Arc::new(crate::source::snap::SnapStore::new(shared.clone()).for_arch(platform.arch)));
+        // Ubuntu Touch's own store, on Ubuntu Touch.
+        if platform.linux.as_ref().is_some_and(|l| l.ubuntu_touch) {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+            let store = crate::source::openstore::OpenStore::new(shared.clone(), platform.arch, &home);
+            catalog.sources.push(Arc::new(store));
+        }
         // F-Droid's signed index is 78 MB the first time: read only where its apps
         // can be installed. Anywhere else F-Droid is only looked at.
         let fdroid = crate::source::fdroid::FDroid::new(shared);
@@ -1458,6 +1464,7 @@ impl Catalog {
             | SourceKind::Homebrew
             | SourceKind::Winget
             | SourceKind::Snap
+            | SourceKind::OpenStore
             | SourceKind::FDroid
             | SourceKind::Torrent
             | SourceKind::Steam

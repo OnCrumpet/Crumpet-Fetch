@@ -208,6 +208,7 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
             Format::Flatpak | Format::FlathubApp if !linux.flatpak => Some(NO_FLATPAK),
             Format::FlathubApp if linux.flathub_off => Some(NO_FLATHUB),
             Format::Snap | Format::SnapStore if !linux.snap => Some(NO_SNAPD),
+            Format::Click if !linux.ubuntu_touch => Some("This is an app for Ubuntu Touch phones"),
             Format::AppImage if linux.libc == Libc::Musl => Some("AppImages need glibc; this system uses musl"),
             _ => None,
         };
@@ -353,6 +354,7 @@ fn format_preference(format: Format, p: &Platform) -> i32 {
             // top of the image and waits for a restart: the last thing to offer.
             if p.linux.as_ref().is_some_and(|l| l.image) {
                 return match format {
+                    Click => 32,
                     Flatpak => 30,
                     AppImage => 24,
                     Archive => 14,

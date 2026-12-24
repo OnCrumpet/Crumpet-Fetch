@@ -246,6 +246,7 @@ fn liked(app: &AppSummary) -> f32 {
         | SourceKind::Web
         | SourceKind::Winget
         | SourceKind::Snap
+        | SourceKind::OpenStore
         | SourceKind::FDroid
         | SourceKind::Own
         | SourceKind::Repo

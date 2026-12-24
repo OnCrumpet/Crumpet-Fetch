@@ -450,8 +450,21 @@ impl std::io::Read for Following {
 /// prompt or as it is)? Stopping one half way can leave the system broken, so such
 /// a program is never stopped once started (see `run_watched`).
 pub fn changes_the_system(program: &Path, args: &[&str]) -> bool {
-    const MANAGERS: [&str; 12] =
-        ["pacman", "apt-get", "apt", "dpkg", "dnf", "dnf5", "yum", "zypper", "rpm-ostree", "rpm", "snap", "winget"];
+    const MANAGERS: [&str; 13] = [
+        "pacman",
+        "apt-get",
+        "apt",
+        "dpkg",
+        "dnf",
+        "dnf5",
+        "yum",
+        "zypper",
+        "rpm-ostree",
+        "rpm",
+        "snap",
+        "winget",
+        "busctl",
+    ];
     let named = |text: &str| {
         let name = Path::new(text).file_stem().and_then(|stem| stem.to_str()).unwrap_or(text).to_ascii_lowercase();
         MANAGERS.contains(&name.as_str())

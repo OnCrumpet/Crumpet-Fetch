@@ -36,6 +36,10 @@ pub enum Format {
     WebApp,
     /// A snap from the Snap Store, installed by snapd.
     SnapStore,
+    /// An Ubuntu Touch app (`.click`) from OpenStore, installed by the phone's own
+    /// service. (Only from there: nothing else says which phones a package runs on,
+    /// and the service itself checks nobody's signature.)
+    Click,
     /// A package from winget's repository, installed by winget.
     WingetPackage,
     /// Something another store installs: the Steam app, the Mac App Store.
@@ -72,6 +76,7 @@ impl Format {
             Format::RepoPackage => "Repository package",
             Format::WebApp => "Web app",
             Format::SnapStore => "Snap",
+            Format::Click => "Ubuntu Touch app",
             Format::WingetPackage => "winget package",
             Format::StoreApp => "Installed by its store",
             Format::FlathubApp => "Flatpak",
@@ -95,6 +100,7 @@ impl Format {
             | Format::RepoPackage
             | Format::WebApp
             | Format::SnapStore
+            | Format::Click
             | Format::FlathubApp => Os::Linux,
             Format::Dmg | Format::MacPkg => Os::MacOs,
             Format::Ipa => Os::Ios,

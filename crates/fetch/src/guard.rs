@@ -74,7 +74,15 @@ fn names_a_publisher(kind: SourceKind) -> bool {
     use SourceKind as S;
     matches!(
         kind,
-        S::Aur | S::Flathub | S::Snap | S::Winget | S::Homebrew | S::FDroid | S::MicrosoftStore | S::GooglePlay
+        S::Aur
+            | S::Flathub
+            | S::Snap
+            | S::Winget
+            | S::Homebrew
+            | S::FDroid
+            | S::OpenStore
+            | S::MicrosoftStore
+            | S::GooglePlay
     )
 }
 

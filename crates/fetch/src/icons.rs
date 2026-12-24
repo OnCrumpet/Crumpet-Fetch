@@ -43,6 +43,7 @@ pub fn icon_key(id: &AppId) -> Option<String> {
         | SourceKind::Homebrew
         | SourceKind::Winget
         | SourceKind::Snap
+        | SourceKind::OpenStore
         | SourceKind::FDroid
         | SourceKind::Torrent
         | SourceKind::Steam
@@ -247,6 +248,26 @@ fn sniff(bytes: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Draws an SVG as a PNG, or gives nothing where it cannot.
+pub type DrawSvg = fn(&[u8]) -> Option<Vec<u8>>;
+static DRAW_SVG: std::sync::OnceLock<DrawSvg> = std::sync::OnceLock::new();
+
+/// Have pictures published as SVG drawn by `draw`, for the whole program. Without it
+/// they count as none: this library draws nothing itself. (Most of OpenStore's icons
+/// are SVGs, and it has no others.)
+pub fn draw_svg_with(draw: DrawSvg) {
+    let _ = DRAW_SVG.set(draw);
+}
+
+/// The PNG of a file that turns out to be an SVG.
+fn drawn(file: &Path) -> Option<Vec<u8>> {
+    let draw = DRAW_SVG.get()?;
+    let bytes = std::fs::read(file).ok()?;
+    let start = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_string();
+    let svg = start.trim_start_matches('\u{feff}').trim_start().starts_with('<') && start.contains("<svg"); // (not shown)
+    svg.then(|| draw(&bytes)).flatten().filter(|png| sniff(png) == Some("png"))
 }
 
 /// How long "it has no picture" is believed. Sources add pictures and change where
@@ -646,9 +667,14 @@ fn download_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_bytes
             Ok(Some(path))
         }
         None => {
-            // An error page or an unsupported format: not a picture we can show.
+            // An SVG, an error page or an unsupported format.
+            let drawn = drawn(&download);
             let _ = std::fs::remove_file(&download);
-            Ok(None)
+            let Some(png) = drawn else { return Ok(None) };
+            let path = dir.join(format!("{key}.png"));
+            std::fs::write(&path, png)?;
+            write_from(dir, key, url, None, None);
+            Ok(Some(path))
         }
     }
 }
@@ -1174,6 +1200,23 @@ mod site_tests {
         let d = std::env::temp_dir().join(format!("bilby-site-icons-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    /// An SVG is a picture only where something draws it, and only what is one is drawn.
+    #[test]
+    fn an_svg_is_drawn_by_whoever_can() {
+        let dir = folder("svg");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, text: &str| {
+            std::fs::write(dir.join(name), text).unwrap();
+            dir.join(name)
+        };
+        let svg = file("a.svg", "\u{feff}<?xml version=\"1.0\"?>\n<!-- made by hand --><svg xmlns=\"x\"/>");
+        assert_eq!(drawn(&svg), None, "nobody draws yet");
+        draw_svg_with(|_| Some(PNG.to_vec()));
+        assert_eq!(drawn(&svg).as_deref(), Some(PNG));
+        assert_eq!(drawn(&file("b.html", "<html>not found</html>")), None);
+        assert_eq!(drawn(&file("c.txt", "about <svg")), None);
     }
 
     #[test]
