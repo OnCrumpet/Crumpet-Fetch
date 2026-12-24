@@ -5,6 +5,14 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
+## Unreleased
+
+- winget's files are read whichever way they are laid out: with the list of installers
+  set further in, with empty lines between them, and with a remark after a value
+  (`exe # Squirrel`). About 775 more of its packages, TIDAL and Robo 3T among them, can be offered on Linux through Proton.
+- `Catalog::pick_release` says so where Windows' own app packages (MSIX) are all there
+  is, instead of only that no file works here.
+
 ## 0.10.7 (2026-12-23)
 
 - `Catalog::file_games` says which of the apps found are games, and of which kind, where
