@@ -17,6 +17,7 @@ use crumpet_fetch::http::Http;
 use crumpet_fetch::model::Asset;
 use std::path::{Path, PathBuf};
 
+pub mod amazon;
 mod appimage;
 pub mod aur;
 mod browser;
@@ -292,6 +293,9 @@ fn execute_step(
     }
     if plan.action == Action::EpicGame {
         return epic::carry_out(http, dirs, asset, progress);
+    }
+    if plan.action == Action::AmazonGame {
+        return amazon::carry_out(http, dirs, asset, progress);
     }
 
     if plan.action == Action::Torrent {
@@ -667,6 +671,7 @@ fn execute_step(
         | Action::Torrent
         | Action::GogGame
         | Action::EpicGame
+        | Action::AmazonGame
         | Action::OpenStore => unreachable!("handled above"), // (not shown)
     }
 }

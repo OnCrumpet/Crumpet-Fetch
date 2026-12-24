@@ -99,7 +99,7 @@ pub fn telling_words(text: &str) -> Vec<String> {
 }
 
 fn games(kind: SourceKind) -> bool {
-    matches!(kind, SourceKind::Steam | SourceKind::Gog | SourceKind::Epic)
+    matches!(kind, SourceKind::Steam | SourceKind::Gog | SourceKind::Epic | SourceKind::Amazon)
 }
 
 impl Catalog {

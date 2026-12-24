@@ -54,7 +54,8 @@ pub fn browser_args(to: &std::path::Path) -> Vec<String> {
 /// How asking Crumpet Browser for a sign-in ended.
 #[derive(Debug, PartialEq)]
 pub enum HandedBack {
-    /// The one-time code GOG's sign-in page ended with.
+    /// The one-time code the sign-in page ended with; for Amazon, the line it came in with
+    /// what was made up for it (`amazon_account::signed_in` reads it).
     Code(String),
     /// The person said no, closed Crumpet Browser, or stopped waiting.
     Declined,
@@ -80,6 +81,10 @@ pub fn await_hand_back(
         if let Ok(text) = std::fs::read_to_string(file) {
             if crate::steam_account::declined(&text) {
                 return Ok(HandedBack::Declined);
+            }
+            // (Amazon's is worth nothing without what was made up for it: the whole line.)
+            if crate::amazon_account::signed_in(&text).is_some() {
+                return Ok(HandedBack::Code(text.trim().to_string()));
             }
             if let Some(code) = code_of(&text) {
                 return Ok(HandedBack::Code(code));
@@ -647,6 +652,9 @@ mod tests {
         // A yes, a no, and something that is neither.
         std::fs::write(&file, r#"{"code":"Abc_123-xyz"}"#).unwrap();
         assert_eq!(await_hand_back(&file, soon, long, &|| true).unwrap(), HandedBack::Code("Abc_123-xyz".to_string()));
+        let amazon = r#"{"code":"ANabcdefgh","serial":"0A1B0A1B","verifier":"0a1b0a1b"}"#;
+        std::fs::write(&file, amazon).unwrap();
+        assert_eq!(await_hand_back(&file, soon, long, &|| true).unwrap(), HandedBack::Code(amazon.to_string()));
         std::fs::write(&file, r#"{"declined":true}"#).unwrap();
         assert_eq!(await_hand_back(&file, soon, long, &|| true).unwrap(), HandedBack::Declined);
         std::fs::write(&file, r#"{"code":"x y"}"#).unwrap();

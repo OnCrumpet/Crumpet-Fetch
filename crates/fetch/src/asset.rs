@@ -50,6 +50,9 @@ pub enum Format {
     /// A game from the person's own Epic library: Legendary downloads it with their
     /// sign-in (see `install::epic`).
     EpicGame,
+    /// A game from the person's own Amazon Games library: Nile downloads it with their
+    /// sign-in (see `install::amazon`).
+    AmazonGame,
 }
 
 impl Format {
@@ -81,6 +84,7 @@ impl Format {
             Format::Torrent => "Torrent",
             Format::GogGame => "GOG installer",
             Format::EpicGame => "Epic download",
+            Format::AmazonGame => "Amazon download",
         }
     }
 
@@ -107,7 +111,8 @@ impl Format {
             | Format::StoreApp
             | Format::Torrent
             | Format::GogGame
-            | Format::EpicGame => return None,
+            | Format::EpicGame
+            | Format::AmazonGame => return None,
         })
     }
 }

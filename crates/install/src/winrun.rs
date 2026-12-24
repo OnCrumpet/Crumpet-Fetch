@@ -640,6 +640,19 @@ pub fn write_launcher_from(
     arguments: &[String],
     from: Option<&Path>,
 ) -> Result<PathBuf> {
+    write_launcher_around(folder, runner, program, arguments, from, &[])
+}
+
+/// The same, for a program that looks for something in what is set around it (`around`:
+/// each a name and what it is).
+pub fn write_launcher_around(
+    folder: &Path,
+    runner: &Path,
+    program: &Path,
+    arguments: &[String],
+    from: Option<&Path>,
+    around: &[(String, String)],
+) -> Result<PathBuf> {
     // Inside single quotes nothing has a meaning but the quote itself.
     let quoted = |path: &Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
     let prefix = folder.join("prefix");
@@ -651,6 +664,9 @@ pub fn write_launcher_from(
     // it starts, so that a change in Settings needs nothing rewritten.
     for (name, value) in told(&prefix) {
         script.push_str(&format!("export {name}={}\n", quoted(Path::new(&value))));
+    }
+    for (name, value) in around {
+        script.push_str(&format!("export {name}={}\n", quoted(Path::new(value))));
     }
     let general = folder.parent().map(|root| root.join(".settings")).unwrap_or_default();
     for choices in [game_file(folder), recipe_file(folder), general, app_choices(folder)] {

@@ -60,6 +60,8 @@ pub enum SourceKind {
     Retro,
     /// The Epic Games Store.
     Epic,
+    /// The games the person's Amazon account owns in Amazon Games, once signed in.
+    Amazon,
 }
 
 impl SourceKind {
@@ -95,6 +97,7 @@ impl SourceKind {
             SourceKind::Repo => "App repositories",
             SourceKind::Retro => "Retro games",
             SourceKind::Epic => "Epic Games",
+            SourceKind::Amazon => "Amazon Games",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -128,6 +131,7 @@ impl SourceKind {
             SourceKind::Repo => "Android apps from IzzyOnDroid and makers' own repositories",
             SourceKind::Retro => "Games for older consoles, from your own folders",
             SourceKind::Epic => "Epic's store, which gives away a game every week",
+            SourceKind::Amazon => "Games your Amazon account owns, once you sign in",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -158,6 +162,7 @@ impl SourceKind {
             SourceKind::Repo => "repo",
             SourceKind::Retro => "retro",
             SourceKind::Epic => "epic",
+            SourceKind::Amazon => "amazon",
         }
     }
 }
@@ -203,6 +208,7 @@ impl AppId {
             "repo" => SourceKind::Repo,
             "retro" => SourceKind::Retro,
             "epic" => SourceKind::Epic,
+            "amazon" => SourceKind::Amazon,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -356,9 +362,10 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         // website, which its entry carries as its homepage.
         // A torrent has no page anywhere: it is only its own description.
         // A repository's apps have no pages of their own that go by the key.
-        // A file of the person's own has none either.
+        // A file of the person's own has none either, nor has a game at Amazon.
         SourceKind::Gog
         | SourceKind::Epic
+        | SourceKind::Amazon
         | SourceKind::Own
         | SourceKind::Recipe
         | SourceKind::Torrent
@@ -459,6 +466,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         SourceKind::Steam | SourceKind::MacAppStore | SourceKind::Gog => {
             (1..=12).contains(&key.len()) && key.chars().all(|c| c.is_ascii_digit())
         }
+        SourceKind::Amazon => crate::account::amazon_key_ok(key),
         // A namespace of Epic's: 32 letters and digits, or a word for its oldest games.
         SourceKind::Epic => {
             (1..=64).contains(&key.len())
@@ -512,7 +520,7 @@ impl AppSummary {
         self.controls.remote
             || self.controls.gamepad
             || self.categories.iter().any(|kind| matches!(*kind, "video" | "music" | "games"))
-            || matches!(self.id.source, SourceKind::Steam | SourceKind::Gog | SourceKind::Epic)
+            || matches!(self.id.source, SourceKind::Steam | SourceKind::Gog | SourceKind::Epic | SourceKind::Amazon)
     }
 
     /// The kind of device it was made for, where that is not a TV: "For phones" for

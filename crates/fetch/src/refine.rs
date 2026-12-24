@@ -33,11 +33,17 @@ impl Order {
 }
 
 /// Does this source sell things? One that does not gives everything away, and an
-/// app of its without a price costs nothing.
+/// app of its without a price costs nothing. (What is seen of Amazon's games was paid
+/// for, by itself or with a subscription.)
 fn sells(source: SourceKind) -> bool {
     matches!(
         source,
-        SourceKind::Steam | SourceKind::Gog | SourceKind::Epic | SourceKind::MicrosoftStore | SourceKind::MacAppStore
+        SourceKind::Steam
+            | SourceKind::Gog
+            | SourceKind::Epic
+            | SourceKind::Amazon
+            | SourceKind::MicrosoftStore
+            | SourceKind::MacAppStore
     )
 }
 

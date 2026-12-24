@@ -1,6 +1,7 @@
 //! Where apps come from. Adding a store (GitLab, Codeberg/Forgejo, F-Droid, Flathub,
 //! winget, ...) means implementing [`Source`]; nothing else in the app changes.
 
+pub mod amazon;
 pub mod appstore;
 pub mod apt_pin;
 pub mod aur;

@@ -87,6 +87,8 @@ pub struct Catalog {
     gog_owned: Arc<std::sync::RwLock<Vec<u64>>>,
     /// The games the person's Epic account owns, shared with the Epic source likewise.
     epic_owned: Arc<std::sync::RwLock<Vec<crate::account::EpicGame>>>,
+    /// The games the person's Amazon account owns, which are all the Amazon source has.
+    amazon_owned: Arc<std::sync::RwLock<Vec<crate::account::AmazonGame>>>,
     /// How far each source's lists have been followed at the end of the home page,
     /// and the kinds of app the person has, whose lists come first (see `shelves`).
     turns: std::sync::Mutex<std::collections::HashMap<SourceKind, crate::shelves::Turns>>,
@@ -298,6 +300,7 @@ impl Catalog {
             ages_matter: Default::default(),
             gog_owned: Default::default(),
             epic_owned: Default::default(),
+            amazon_owned: Default::default(),
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -356,6 +359,7 @@ impl Catalog {
             ages_matter: Default::default(),
             gog_owned: Default::default(),
             epic_owned: Default::default(),
+            amazon_owned: Default::default(),
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -470,6 +474,7 @@ impl Catalog {
                 .in_country(country)
                 .owned_by(catalog.epic_owned.clone()),
         ));
+        catalog.sources.push(Arc::new(crate::source::amazon::Amazon::new(catalog.amazon_owned.clone(), &platform)));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared).in_country(country)));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
@@ -511,6 +516,7 @@ impl Catalog {
         catalog
             .sources
             .push(Arc::new(crate::source::epic::Epic::new(shared, &platform).owned_by(catalog.epic_owned.clone())));
+        catalog.sources.push(Arc::new(crate::source::amazon::Amazon::new(catalog.amazon_owned.clone(), &platform)));
         // Its GitHub has no topics to list at the end of the home page.
         if let Some(at) = catalog.sources.iter().position(|source| source.kind() == SourceKind::GitHub) {
             catalog.sources[at] = Arc::new(GitHub::new(shared_github).without_lists());
@@ -990,6 +996,11 @@ impl Catalog {
     /// downloaded with their sign-in, and have a page also where Epic no longer sells them.
     pub fn set_epic_owned(&self, owned: Vec<crate::account::EpicGame>) {
         *self.epic_owned.write().unwrap() = owned;
+    }
+
+    /// The games the person's Amazon account owns (none, signed out).
+    pub fn set_amazon_owned(&self, owned: Vec<crate::account::AmazonGame>) {
+        *self.amazon_owned.write().unwrap() = owned;
     }
 
     /// What the person chose about adult things and ages.
@@ -1529,6 +1540,7 @@ impl Catalog {
             | SourceKind::MicrosoftStore
             | SourceKind::Gog
             | SourceKind::Epic
+            | SourceKind::Amazon
             | SourceKind::GooglePlay
             | SourceKind::Own
             | SourceKind::Repo

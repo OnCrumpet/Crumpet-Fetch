@@ -243,6 +243,24 @@ pub fn sign_in_to_epic_again() -> Error {
         .into()
 }
 
+/// A game from Amazon can only be fetched by the account that owns it.
+pub fn sign_in_to_amazon() -> Error {
+    use crumpet_fetch::told::Account;
+    Told::new("Sign in to Amazon to install this game.")
+        .detail("Amazon gives the game only to the account that owns it.")
+        .action(Action::SignIn(Account::Amazon))
+        .into()
+}
+
+/// Amazon no longer takes the sign-in that was kept.
+pub fn sign_in_to_amazon_again() -> Error {
+    use crumpet_fetch::told::Account;
+    Told::new("Sign in to Amazon again.")
+        .detail("Amazon no longer knows this sign-in.")
+        .action(Action::SignIn(Account::Amazon))
+        .into()
+}
+
 /// Extra content, and the game it goes into is not on the device.
 pub fn game_first() -> Error {
     Told::new("Install the game first.").detail("This is extra content for a game that isn't installed here.").into()

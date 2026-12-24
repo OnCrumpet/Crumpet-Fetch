@@ -1,0 +1,213 @@
+//! Against a stand-in for Nile: a short Python program that reads and writes the same files
+//! and says the same lines as version 1.2.0's source does.
+
+use super::*;
+use crate::test_program::a_program;
+
+pub(crate) const KEPT: &str = r#"{"key":"Atnr|made-up","name":"Ada","serial":"0A1B","user":"amzn1.account.MADEUP"}"#;
+
+const STAND_IN: &str = r#"#!/usr/bin/env python3
+import json, os, shutil, struct, sys, time
+own = os.path.join(os.environ["NILE_CONFIG_PATH"], "nile")
+home = os.getcwd()
+def at(name): return os.path.join(own, name)
+def told(name): return os.path.exists(os.path.join(home, name))
+def log(text): print(text, file=sys.stderr, flush=True)
+words = sys.argv[1:]
+with open(os.path.join(home, "asked"), "a") as asked:
+    asked.write(" ".join(words) + " in " + own + "\n")
+if not os.path.exists(at("SDK")):
+    os.makedirs(at("SDK/Amazon Games Services/Legacy"))
+    open(at("SDK/Amazon Games Services/Legacy/FuelSDK_x64.dll"), "w").write("MZ")
+if words[0] == "register":
+    if words[words.index("--code") + 1].startswith("AN"):
+        shutil.copy(os.path.join(home, "stored"), at("1bca8290dd2b1dd9d106a71c91a04892.enc"))
+        json.dump({"name": "Ada", "user_id": "amzn1.account.MADEUP"}, open(at("current_user.json"), "w"))
+        sys.exit(0)
+    log("ERROR [AUTH_MANAGER]:\t Failed to register a device")
+    print("b'secret answer'")
+    sys.exit(1)
+game = "amzn1.adg.product.0a1b-2c"
+if words[0] == "launch":
+    here = json.load(open(at("installed.json")))[0]
+    print(json.dumps({"command": {"instruction": here["path"] + "/BIN/tide.exe", "arguments": ["-w", "a b"]},
+                      "env": {"AMAZON_GAMES_FUEL_ENTITLEMENT_ID": "ent", "AMAZON_GAMES_FUEL_PRODUCT_SKU": "SKU"}}))
+    sys.exit(0)
+who = json.load(open(at("user.json")))
+if who["tokens"]["bearer"]["refresh_token"] == "old":
+    log("ERROR [AUTH_MANAGER]:\t Failed to refresh the token <Response [400]>")
+    sys.exit(1)
+if words[0] == "library":
+    json.dump([{"id": "ent", "product": {"id": game, "title": "Tidewater", "sku": "SKU"}}], open(at("library.json"), "w"))
+elif words[0] == "auth":
+    log("INFO [AUTH_MANAGER]:\t Successfully deregistered a device")
+elif words[0] == "install":
+    folder = words[words.index("--path") + 1]
+    if told("full"):
+        log("ERROR [DOWNLOAD]:\t Not enough space available")
+        sys.exit(0)
+    log("INFO [PROGRESS]:\t = Progress: 0.00 0/5, Running for: 00:00:00, ETA: 00:00:00")
+    if told("slow"):
+        time.sleep(0.8)
+        open(os.path.join(home, "left"), "w").write(str(os.path.exists(at("user.json"))))
+        time.sleep(60)
+    os.makedirs(os.path.join(folder, "Bin"), exist_ok=True)
+    open(os.path.join(folder, "Bin", "Tide.exe"), "w").write("MZ")
+    open(os.path.join(folder, "fuel.json"), "w").write("// x\n{\"Main\":{\"WorkingSubdirOverride\": \"Bin\",}}")
+    log("INFO [PROGRESS]:\t = Progress: 50.00 3/5, Running for: 00:00:01, ETA: 00:00:01")
+    time.sleep(0.6)
+    # The first time, one file does not come, and nothing is said of it.
+    if told("came") or told("whole"):
+        open(os.path.join(folder, "data"), "w").write("abc")
+    open(os.path.join(home, "came"), "w").write("")
+    def field(n, b): return bytes([n << 3 | 2, len(b)]) + b
+    def file(p, size): return field(2, field(1, p.encode()) + bytes([3 << 3, size]))
+    package = field(1, b"main") + file("Bin\\Tide.exe", 2) + file("data", 3)
+    heading = field(1, b"")
+    os.makedirs(at("manifests"), exist_ok=True)
+    open(at("manifests/" + game + ".raw"), "wb").write(struct.pack(">I", len(heading)) + heading + field(1, package))
+    json.dump([{"id": game, "version": "v1", "path": folder, "size": 5}], open(at("installed.json"), "w"))
+"#;
+
+pub(crate) use crate::legendary::tests::NoNet;
+
+/// A device with the stand-in where Nile goes; `None` without a Python to run it.
+pub(crate) fn device(name: &str) -> Option<Dirs> {
+    let dirs = crate::legendary::tests::device(&format!("nile-{name}"))?;
+    std::fs::create_dir_all(home(&dirs)).unwrap();
+    a_program(&program(&dirs), STAND_IN);
+    let stored = include_bytes!("../../../accounts/tests/fixtures/nile-1.2.0.enc");
+    std::fs::write(home(&dirs).join("stored"), stored).unwrap();
+    Some(dirs)
+}
+
+/// The folders its runs had, all of which are to be gone.
+fn nothing_left(dirs: &Dirs) -> bool {
+    let asked = std::fs::read_to_string(home(dirs).join("asked")).unwrap();
+    let rooms: Vec<&str> = asked.lines().filter_map(|line| line.rsplit_once(" in ")).map(|(_, at)| at).collect();
+    let kept = std::fs::read_dir(home(dirs)).unwrap().flatten().any(|entry| {
+        let name = entry.file_name().to_string_lossy().to_string();
+        name.starts_with(UNPACKED) || name.starts_with(ON_DISK)
+    });
+    !rooms.is_empty() && rooms.iter().all(|room| !Path::new(room).exists()) && !kept
+}
+
+fn signed(code: &str) -> SignedIn {
+    SignedIn { code: code.into(), verifier: "v".repeat(43), serial: "0A1B0A1B".into() }
+}
+
+#[test]
+fn signing_in_answers_what_to_keep_and_leaves_it_nowhere() {
+    let Some(dirs) = device("sign-in") else { return };
+    let (kept, account) = sign_in(&NoNet, &dirs, &signed("ANabcdefgh"), &mut || true).unwrap();
+    assert_eq!(kept, KEPT);
+    assert_eq!((account.name.as_str(), account.owned.len()), ("Ada", 1));
+    assert!(account.owns_key("0a1b-2c") && nothing_left(&dirs));
+    let said = sign_in(&NoNet, &dirs, &signed("XXabcdefgh"), &mut || true).unwrap_err().to_string();
+    assert!(said.contains("Try signing in again") && !said.contains("secret"), "{said}");
+    let old = KEPT.replace("Atnr|made-up", "old");
+    let said = library(&NoNet, &dirs, &old, &mut || true).unwrap_err().to_string();
+    assert!(said.contains("Sign in to Amazon again"), "{said}");
+    assert!(data(&dirs).join("library.json").is_file());
+    assert!(signed_out(&dirs, Some(KEPT)));
+    assert!(!data(&dirs).join("library.json").exists() && nothing_left(&dirs));
+}
+
+#[test]
+fn a_file_nile_left_out_is_asked_for_again() {
+    let Some(dirs) = device("again") else { return };
+    let folder = dirs.applications.join("Amazon/0a1b-2c");
+    let mut far = Vec::new();
+    let game = download(&NoNet, &dirs, KEPT, "0a1b-2c", &folder, &mut |done, whole| {
+        far.push((done, whole));
+        true
+    })
+    .unwrap();
+    assert!(far.contains(&(3, Some(5))), "{far:?}");
+    // As the files are spelled on the disk, not as `fuel.json` has it.
+    assert_eq!((game.program, game.from), (folder.join("Bin/Tide.exe"), folder.join("Bin")));
+    assert_eq!(game.words, ["-w", "a b"]);
+    assert!(game.around.contains(&("AMAZON_GAMES_FUEL_DISPLAY_NAME".into(), "Ada".into())));
+    assert!(data(&dirs).join("SDK/Amazon Games Services/Legacy/FuelSDK_x64.dll").is_file());
+    let asked = std::fs::read_to_string(home(&dirs).join("asked")).unwrap();
+    assert_eq!(asked.lines().filter(|line| line.starts_with("install")).count(), 2, "{asked}");
+    assert_eq!(noted_at(&dirs, "amzn1.adg.product.0a1b-2c"), Some(folder.clone()));
+    assert!(nothing_left(&dirs));
+    // Removed since: it is no longer taken to be here.
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(noted_at(&dirs, "amzn1.adg.product.0a1b-2c"), None);
+    // No room for it is an error, though Nile ends well.
+    std::fs::write(home(&dirs).join("full"), "").unwrap();
+    let said = download(&NoNet, &dirs, KEPT, "0a1b-2c", &folder, &mut |_, _| true).unwrap_err().to_string();
+    assert!(said.contains("could not be reached") || said.contains("space"), "{said}");
+}
+
+#[test]
+fn the_sign_in_is_gone_while_a_game_downloads_and_stopping_stops_it() {
+    let Some(dirs) = device("stop") else { return };
+    std::fs::write(home(&dirs).join("slow"), "").unwrap();
+    let left = home(&dirs).join("left");
+    let folder = dirs.applications.join("Amazon/0a1b-2c");
+    let stopped = download(&NoNet, &dirs, KEPT, "0a1b-2c", &folder, &mut |_, _| {
+        std::fs::read_to_string(&left).unwrap_or_default().is_empty()
+    });
+    assert!(matches!(stopped, Err(Error::Cancelled)));
+    assert_eq!(std::fs::read_to_string(&left).unwrap(), "False");
+    assert!(nothing_left(&dirs));
+}
+
+#[test]
+fn the_list_of_files_is_read_packed_or_not() {
+    // One package with one file, `a/b.exe` of 300 bytes, as Python's `lzma` packs it in each way.
+    let plain = b"\x0a\x0e\x12\x0c\x0a\x07a/b.exe\x18\xac\x02";
+    let with = |heading: &[u8], rest: &[u8]| [&(heading.len() as u32).to_be_bytes()[..], heading, rest].concat();
+    let one = Some(vec![("a/b.exe".to_string(), 300)]);
+    assert_eq!(files_in(&with(&[10, 0], plain)), one);
+    for packed in [include_bytes!("list.xz").as_slice(), include_bytes!("list.lzma").as_slice()] {
+        assert_eq!(files_in(&with(&[10, 2, 8, 1], packed)), one);
+    }
+    assert_eq!(files_in(&[]), None);
+    assert_eq!(files_in(&with(&[10, 2, 8, 1], b"not packed at all")), None);
+    assert_eq!(files_in(&[255, 255, 255, 255, 1]), None);
+}
+
+#[test]
+fn niles_log_is_read_without_its_addresses() {
+    assert_eq!(how_far("INFO [PROGRESS]:\t = Progress: 12.50 1000/8000, Running for: 00:00:01"), Some((1000, 8000)));
+    assert_eq!(how_far("INFO [PROGRESS]:\t = Downloaded: 1.00 MiB, Written: 1.00 MiB"), None);
+    let said = error_in("ERROR [AUTH_MANAGER]:\t Failed to refresh the token https://x.example/?token=secret now");
+    assert_eq!(said.as_deref(), Some("Failed to refresh the token now"));
+    assert_eq!(started_from(r#"{"WorkingSubdirOverride" : "a\\b", }"#).as_deref(), Some("a\\b"));
+    assert_eq!(started_from(r#"{"WorkingSubdirOverride": null}"#), None);
+}
+
+/// The real one takes over the sign-in it is given and says how a game starts, with a
+/// made-up account and no network: `CRUMPET_NILE` names the program.
+#[test]
+#[ignore = "needs Nile's own program"]
+fn the_real_nile_understands_what_it_is_given() {
+    let Some(dirs) = device("real") else { return };
+    std::fs::copy(std::env::var("CRUMPET_NILE").unwrap(), program(&dirs)).unwrap();
+    let product = "amzn1.adg.product.0a1b-2c";
+    let folder = dirs.applications.join("Amazon/0a1b-2c");
+    std::fs::create_dir_all(folder.join("Bin")).unwrap();
+    std::fs::write(folder.join("Bin/Tide.exe"), "MZ").unwrap();
+    let fuel = "// x\n{\"SchemaVersion\":\"1\",\"Main\":{\"Command\":\"bin\\\\tide.exe\",\"Args\":[\"-w\"],}}";
+    std::fs::write(folder.join("fuel.json"), fuel).unwrap();
+    let list = json!([{ "id": "ent", "product": { "id": product, "title": "Tidewater", "sku": "SKU" } }]);
+    put(&data(&dirs).join("library.json"), list.to_string().as_bytes()).unwrap();
+    let here = json!([{ "id": product, "version": "v1", "path": folder, "size": 2 }]);
+    put(&data(&dirs).join("installed.json"), here.to_string().as_bytes()).unwrap();
+    let room = Room::open(&dirs, Some(KEPT)).unwrap();
+    let said = well(room.run(&dirs, &["auth", "--status"], &mut quiet(), &mut || true).unwrap()).unwrap();
+    assert!(said.contains(r#""Username": "Ada""#), "{said}");
+    room.take_sign_in();
+    let game = how_to_start(&dirs, &room, product, &folder, "Ada").unwrap();
+    assert_eq!((game.program, game.from), (folder.join("Bin/Tide.exe"), folder.clone()));
+    assert!(game.around.contains(&("AMAZON_GAMES_FUEL_ENTITLEMENT_ID".into(), "ent".into())));
+    drop(room);
+    assert!(std::fs::read_dir(home(&dirs))
+        .unwrap()
+        .flatten()
+        .all(|e| !e.file_name().to_string_lossy().starts_with(UNPACKED)));
+}

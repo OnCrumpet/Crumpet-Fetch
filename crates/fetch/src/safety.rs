@@ -170,6 +170,7 @@ fn cost(candidate: &Candidate) -> Option<u64> {
             SourceKind::Steam
                 | SourceKind::Gog
                 | SourceKind::Epic
+                | SourceKind::Amazon
                 | SourceKind::MicrosoftStore
                 | SourceKind::MacAppStore
                 | SourceKind::GooglePlay
@@ -306,6 +307,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Epic => {
             (Note, "Epic's rules ban malware, and it can turn a game down. Makers publish their games themselves.")
         }
+        S::Amazon => (Note, "Amazon chooses the games it gives. How it checks them is not known."),
         S::Winget => (Note, "Microsoft runs automatic checks, and moderators approve each listing."),
         S::Snap => (Note, "The Snap Store runs automatic checks. Few apps are reviewed by a person."),
         S::Recipe => (Note, "Crumpet Market's maintainers review the recipe, but nobody reviews the app."),
@@ -333,7 +335,9 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Flathub | S::Snap | S::FDroid => (Good, signed.as_str()),
         S::Homebrew | S::Winget => (Good, "Crumpet Market checks that the download matches its listing."),
         S::Repo => (Good, "Crumpet Market checks that the download matches the repository's signed list."),
-        S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Gog | S::Epic => (Good, by_store.as_str()),
+        S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Gog | S::Epic | S::Amazon => {
+            (Good, by_store.as_str())
+        }
         S::GitHub | S::GitLab | S::Codeberg | S::Own | S::Recipe => {
             (Note, "Crumpet Market verifies the download when the developer publishes a checksum.")
         }
@@ -357,7 +361,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
             "Not sandboxed. It can access your files and anything else you can, and installing needs administrator rights.",
         )
         }
-        S::Homebrew | S::Steam | S::Gog | S::Epic => (Note, LOOSE),
+        S::Homebrew | S::Steam | S::Gog | S::Epic | S::Amazon => (Note, LOOSE),
         S::Winget => (Note, "Not sandboxed. Many installers ask for administrator rights."),
         // On Android each app is kept apart from the rest by Android itself, wherever
         // its file came from: a GitHub project's APK on a phone was said to "access
@@ -373,6 +377,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Epic => (Good, store_updates.as_str()),
         S::Web => (Good, "Always current. A website needs no updates."),
         S::Gog => (Note, "You update it yourself, from GOG."),
+        S::Amazon => (Note, "You update it yourself, by installing it again."),
         S::Torrent => (Note, "Crumpet Market cannot update it. A newer version is another torrent."),
         // snapd refreshes what it installed, several times a day, and asks nobody.
         S::Snap => (Good, "Updates by itself in the background. You do not need to do anything."),
@@ -803,8 +808,9 @@ mod tests {
         assert!(anyone.iter().any(|fact| fact.text.starts_with("Nobody reviews a torrent")));
     }
 
-    const ALL: [SourceKind; 25] = [
+    const ALL: [SourceKind; 26] = [
         SourceKind::Epic,
+        SourceKind::Amazon,
         SourceKind::Torrent,
         SourceKind::GitHub,
         SourceKind::Flathub,

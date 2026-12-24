@@ -98,7 +98,15 @@ pub fn health(kind: SourceKind, warning: Option<&str>, dates: &[String], now_uni
     use SourceKind as S;
     if matches!(
         kind,
-        S::Torrent | S::Gog | S::Epic | S::Steam | S::MicrosoftStore | S::MacAppStore | S::GooglePlay | S::Web
+        S::Torrent
+            | S::Gog
+            | S::Epic
+            | S::Amazon
+            | S::Steam
+            | S::MicrosoftStore
+            | S::MacAppStore
+            | S::GooglePlay
+            | S::Web
     ) {
         return None;
     }

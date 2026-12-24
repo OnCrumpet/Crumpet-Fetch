@@ -326,6 +326,9 @@ pub struct Library {
     /// The Epic account the person signed in to, and what it owns.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub epic: Option<crate::account::EpicAccount>,
+    /// The Amazon account the person signed in to, and the games it owns.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub amazon: Option<crate::account::AmazonAccount>,
     pub library: Vec<InstalledApp>,
     pub favourites: Vec<Favourite>,
     /// Apps already brought in from the person's other devices.
@@ -588,6 +591,7 @@ impl Library {
             steam: one(&was.steam, &mine.steam, &theirs.steam),
             gog: one(&was.gog, &mine.gog, &theirs.gog),
             epic: one(&was.epic, &mine.epic, &theirs.epic),
+            amazon: one(&was.amazon, &mine.amazon, &theirs.amazon),
             library: list(
                 &was.library,
                 &mine.library,

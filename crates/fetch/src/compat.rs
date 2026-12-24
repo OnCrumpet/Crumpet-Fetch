@@ -253,7 +253,8 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
                     | Format::WingetPackage
                     | Format::StoreApp
                     | Format::GogGame
-                    | Format::EpicGame,
+                    | Format::EpicGame
+                    | Format::AmazonGame,
                 ) => None,
                 // macOS downloads without an arch are universal or Intel; both run.
                 (Os::MacOs, _) if p.can_run(Arch::X86_64) => None,
