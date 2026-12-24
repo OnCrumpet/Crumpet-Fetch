@@ -96,6 +96,7 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - A game with no price in Steam's search is "Free" only where Steam says it is, not when it
   is yet to come out. What Valve's test says of a controller is kept there too.
 - A Steam game's kind and the day it came out are read in every language, not only English.
+- A Google Play page opens where the maker's name is written in letters outside Latin.
 
 ## 0.10.8 (2026-12-24)
 
