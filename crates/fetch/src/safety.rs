@@ -383,12 +383,16 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     };
     let updates = match kind {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => (Good, "Updated together with the rest of your system."),
-        S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Epic => (Good, store_updates.as_str()),
+        S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay => (Good, store_updates.as_str()),
         S::Web => (Good, "Always current. A website needs no updates."),
         S::Gog => (Note, "You update it yourself, from GOG."),
         S::Launchers => (Good, "Its launcher keeps it up to date."),
         S::XboxCloud => (Good, "Always current. Microsoft updates the game on its own computers."),
         S::Amazon => (Note, "You update it yourself, by installing it again."),
+        S::Epic => (
+            Note,
+            "Crumpet Market updates a game it downloaded itself. One that Epic's launcher installed is updated there.",
+        ),
         S::Torrent => (Note, "Crumpet Market cannot update it. A newer version is another torrent."),
         // snapd refreshes what it installed, several times a day, and asks nobody.
         S::Snap => (Good, "Updates by itself in the background. You do not need to do anything."),

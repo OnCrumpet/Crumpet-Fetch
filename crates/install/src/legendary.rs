@@ -138,8 +138,11 @@ impl<'a> Session<'a> {
             std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700))?;
         }
         let file = data.join("user.json");
+        let real = real(&file);
+        let before = before.map(|before| left_over(&file, &real, kept, before));
         let _ = std::fs::remove_file(&file);
-        let real = in_memory(&file).unwrap_or_else(|| file.clone());
+        let _ = std::fs::remove_file(&real);
+        let real = if point(&file, &real) { real } else { file.clone() };
         let session = Session { file, real, before, kept, _turn, _one };
         if let (Some(before), false) = (&session.before, signing_in) {
             private(&session.real, before)?;
@@ -174,21 +177,61 @@ impl Drop for Session<'_> {
     }
 }
 
-/// Have `file` point to one in the folder the system keeps in memory for whoever is
-/// logged in; `None` where there is none.
+/// The session to lend: the one kept, or a newer one that an app which ended too early
+/// (it crashed; what is in memory only does not outlive the computer's own end) left lying there. Epic no longer takes
+/// the one kept once it has given another.
+fn left_over(file: &Path, real: &Path, kept: &dyn Kept, before: String) -> String {
+    let found = [real, file].iter().find_map(|at| std::fs::read_to_string(at).ok());
+    let Some(found) = found.and_then(|text| epic_account::session_of(&text, cfg!(windows))) else { return before };
+    let account =
+        |session: &str| serde_json::from_str::<serde_json::Value>(session).ok().map(|s| s["account_id"].clone());
+    if found == before || account(&found) != account(&before) || kept.keep(&found).is_err() {
+        return before;
+    }
+    found
+}
+
+/// Where the session itself lies while it is lent: in the folder the system keeps in
+/// memory for whoever is logged in, or in `file` where there is none.
+fn real(file: &Path) -> PathBuf {
+    in_memory(file).unwrap_or_else(|| file.to_path_buf())
+}
+
+/// Have `file` point to `real`; false where it could not, or is the same.
+#[cfg(target_os = "linux")]
+fn point(file: &Path, real: &Path) -> bool {
+    file != real && std::os::unix::fs::symlink(real, file).is_ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn point(_: &Path, _: &Path) -> bool {
+    false
+}
+
 #[cfg(target_os = "linux")]
 fn in_memory(file: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
-    let folder = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    let folder = in_memory_folder()?;
     let meta = std::fs::metadata(&folder).ok()?;
     // Theirs alone, as the specification has it: not a folder anyone may look into.
     if !folder.is_absolute() || meta.mode() & 0o077 != 0 {
         return None;
     }
-    let real = folder.join(format!("crumpet-epic-{}.json", crumpet_fetch::http::hex(&digest(file))));
-    let _ = std::fs::remove_file(&real);
-    std::os::unix::fs::symlink(&real, file).ok()?;
-    Some(real)
+    Some(folder.join(format!("crumpet-epic-{}.json", crumpet_fetch::http::hex(&digest(file)))))
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+fn in_memory_folder() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+}
+
+/// (One is always there in tests, also where they run without anyone logged in.)
+#[cfg(all(target_os = "linux", test))]
+fn in_memory_folder() -> Option<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let folder = std::env::temp_dir().join(format!("crumpet-in-memory-{}", std::process::id()));
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&folder);
+    Some(folder)
 }
 
 #[cfg(target_os = "linux")]
@@ -249,7 +292,8 @@ fn quiet() -> impl FnMut(&str) -> Result<()> {
 }
 
 /// Sign in with the one-time code Epic's page ended with: the session goes to the
-/// keyring, and what the account owns is answered.
+/// keyring, and what the account owns is answered. Where it fails, the sign-in there was
+/// before stands; with none before, whoever called forgets what the keyring then has.
 pub fn sign_in(
     http: &dyn Http,
     dirs: &Dirs,
@@ -260,6 +304,7 @@ pub fn sign_in(
     let code = epic_account::code_of(code).ok_or_else(|| Error::Parse("Epic's answer could not be read.".into()))?;
     fetch(http, dirs, &mut |_, _| going())?;
     let session = Session::open(dirs, kept, true)?;
+    let before = session.before.clone();
     run(dirs, &["auth", "--code", &code], &mut quiet(), going)?;
     // (It ends well also when Epic refused the code: only the session tells.)
     session.close().map_err(|e| match e {
@@ -267,7 +312,19 @@ pub fn sign_in(
         _ if matches!(kept.session(), Ok(Some(_))) => crate::said::sign_in_to_epic_again(),
         _ => Error::NotFound("Epic did not know that sign-in. Try signing in again.".into()),
     })?;
-    library(http, dirs, kept, going)
+    // (The code is used up: a list that did not come is asked for once more, before the
+    // person has to go through Epic's page again.)
+    let list = match library(http, dirs, kept, going) {
+        Err(Error::Cancelled) => Err(Error::Cancelled),
+        Err(_) => library(http, dirs, kept, going),
+        list => list,
+    };
+    if let (Err(_), Some(before), Ok(Some(_))) = (&list, before, kept.session()) {
+        // Said to have failed, it leaves whoever was signed in signed in. (Unless they
+        // signed out while this was going on.)
+        let _ = kept.keep(&before);
+    }
+    list
 }
 
 /// What the account owns now.
@@ -275,9 +332,11 @@ pub fn library(http: &dyn Http, dirs: &Dirs, kept: &dyn Kept, going: &mut dyn Fn
     fetch(http, dirs, &mut |_, _| going())?;
     let session = Session::open(dirs, kept, false)?;
     let platform = if cfg!(target_os = "macos") { "Mac" } else { "Windows" };
-    let answer = run(dirs, &["list", "--json", "--platform", platform], &mut quiet(), going)?;
-    // The session first: a new key is not to be lost for a list that could not be read.
-    let session = session.close()?;
+    let answer = run(dirs, &["list", "--json", "--third-party", "--platform", platform], &mut quiet(), going);
+    // The session first: a new key is not to be lost for a list that could not be read,
+    // or that nobody waits for any more.
+    let session = session.close();
+    let (answer, session) = (answer?, session?);
     Ok(EpicAccount { name: epic_account::name_in(&session), owned: epic_account::owned(&well(answer)?)? })
 }
 
@@ -286,6 +345,7 @@ pub fn library(http: &dyn Http, dirs: &Dirs, kept: &dyn Kept, going: &mut dyn Fn
 pub fn signed_out(dirs: &Dirs) {
     let _one = HOLDING.lock().unwrap_or_else(|e| e.into_inner());
     let _turn = Turn::wait(&dirs.config.join("epic-sign-in"));
+    let _ = std::fs::remove_file(real(&data(dirs).join("user.json")));
     for name in ["user.json", "entitlements.json", "assets.json"] {
         let _ = std::fs::remove_file(data(dirs).join(name));
     }
@@ -308,14 +368,7 @@ pub fn here(dirs: &Dirs, app: &str) -> Option<Here> {
     let read = |file: PathBuf| serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(file).ok()?).ok();
     let noted = read(data(dirs).join("installed.json"))?.get(app)?.clone();
     let folder = PathBuf::from(noted["install_path"].as_str()?);
-    // Written the Windows way at times; plain names only, so it stays in the folder.
-    let mut program = folder.clone();
-    for part in noted["executable"].as_str()?.split(['\\', '/']).filter(|part| !part.is_empty()) {
-        if matches!(part, "." | "..") || part.contains(':') {
-            return None;
-        }
-        program.push(part);
-    }
+    let program = crate::install::gog::spelled_inside(&folder, noted["executable"].as_str()?)?;
     let mut words = crate::install::gog::words_of(noted["launch_parameters"].as_str().unwrap_or_default());
     if let Some(about) = read(data(dirs).join("metadata").join(format!("{app}.json"))) {
         let more = about["metadata"]["customAttributes"]["AdditionalCommandLine"]["value"].as_str();
@@ -344,6 +397,48 @@ fn forget_missing(dirs: &Dirs, app: &str) -> Result<()> {
         std::fs::rename(&part, &file)?;
     }
     Ok(())
+}
+
+/// Have Legendary look through a game's files before it does anything else with it. It
+/// notes a game as whole also when a file of it could not be written, and would then have
+/// nothing to fetch the next time. Its list of the files it was done with goes too: that
+/// has such a file in it, and is believed without a look when a download goes on.
+fn doubt(dirs: &Dirs, app: &str) -> Result<()> {
+    for list in ["resume", "repair"] {
+        let _ = std::fs::remove_file(data(dirs).join("tmp").join(format!("{app}.{list}")));
+    }
+    let file = data(dirs).join("installed.json");
+    let Some(mut all) =
+        std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+    else {
+        return Ok(());
+    };
+    if let Some(game) = all.get_mut(app).and_then(|game| game.as_object_mut()) {
+        game.insert("needs_verification".into(), true.into());
+        let part = file.with_extension("part");
+        std::fs::write(&part, all.to_string())?;
+        std::fs::rename(&part, &file)?;
+    }
+    Ok(())
+}
+
+/// What Legendary said of an install that only one that came whole has said of it.
+#[derive(Debug, Default)]
+struct Whole {
+    fetched: bool,
+    noted: bool,
+    nothing_new: bool,
+}
+
+impl Whole {
+    fn hear(&mut self, line: &str) {
+        self.fetched |= line.contains("All done! Download manager quitting"); // (not shown)
+        self.noted |= line.contains("Finished installation process"); // (not shown)
+        self.nothing_new |= line.contains("Download size is 0"); // (not shown)
+    }
+    fn is_so(&self) -> bool {
+        self.nothing_new || (self.fetched && self.noted)
+    }
 }
 
 /// How far a download is, from Legendary's log.
@@ -403,13 +498,15 @@ pub fn download(
         platform,
         "--skip-sdl",
         "--skip-dlcs",
+        // (Heeded only where the game is in doubt: see `doubt`.)
+        "--repair-and-update",
     ];
-    install(dirs, kept, &words, progress)?;
+    install(dirs, kept, app, &words, progress)?;
     // Extra content that is a download of its own. One that will not come (given back at
     // Epic since) leaves the game as it is.
     for add_on in add_ons(dirs, app) {
-        let words = ["-y", "install", &add_on, "--platform", platform, "--skip-sdl"];
-        match install(dirs, kept, &words, progress) {
+        let words = ["-y", "install", &add_on, "--platform", platform, "--skip-sdl", "--repair-and-update"];
+        match install(dirs, kept, &add_on, &words, progress) {
             Err(Error::Cancelled) => return Err(Error::Cancelled),
             Err(e) => crate::install::journal::note(format!("Extra content was left out: {e}")),
             Ok(()) => {}
@@ -420,18 +517,39 @@ pub fn download(
 }
 
 /// Run one of Legendary's installs, telling how far it is.
-fn install(dirs: &Dirs, kept: &dyn Kept, words: &[&str], progress: Progress) -> Result<()> {
+///
+/// [Read in Legendary 0.21.1's source on 2026-12-24: it ends well also when a file could
+/// not be written, when its downloading part died, and when another Legendary is at
+/// work. So it is believed only where it said that all of it was done.]
+fn install(dirs: &Dirs, kept: &dyn Kept, app: &str, words: &[&str], progress: Progress) -> Result<()> {
     let mut session = Some(Session::open(dirs, kept, false)?);
-    let mut far = Far::default();
+    let (mut far, mut whole) = (Far::default(), Whole::default());
     let news = std::cell::Cell::new((0u64, None));
+    let (mut no_room, mut unwritten) = (false, None);
     let answer = run(
         dirs,
         words,
         &mut |line| {
-            if far.hear(line) {
+            whole.hear(line);
+            no_room |= line.contains("No space left"); // (not shown)
+            let broken = "] CRITICAL: Writing for "; // (not shown)
+            if line.contains(broken) {
+                // It would go on for hours, with that file broken.
+                unwritten = error_in(line);
+                return Err(Error::Cancelled);
+            }
+            let told = far.hear(line);
+            if told {
                 news.set((far.done, far.whole));
-                // It has signed in and knows what to fetch: the session is not left lying
-                // there for the hours a download may take, and others may have it.
+            }
+            let looking = line.contains("] INFO: Verifying \""); // (not shown)
+            if looking {
+                crate::install::journal::note("Legendary is looking through the game's files.");
+            }
+            if told || looking {
+                // It has signed in: the session is not left lying there for the hours a
+                // download may take, or the minutes a look through a large game's files
+                // does, and others may have it.
                 if let Some(session) = session.take() {
                     session.close()?;
                 }
@@ -445,11 +563,42 @@ fn install(dirs: &Dirs, kept: &dyn Kept, words: &[&str], progress: Progress) -> 
     );
     // (Stopped, or with nothing to fetch, it may still be there.)
     let closed = session.take().map_or(Ok(()), |session| session.close().map(|_| ()));
+    if let Some(said) = unwritten {
+        doubt(dirs, app)?;
+        return Err(match no_room {
+            true => crate::said::no_room_for_game(),
+            false => crate::said::not_installed("Legendary", &said),
+        });
+    }
     let answer = answer?;
-    if !answer.ended_well {
+    let at_work = "installed data lock"; // (not shown)
+    if answer.grave.as_deref().is_some_and(|said| said.contains(at_work)) {
+        return Err(crate::said::epic_is_busy());
+    }
+    if answer.ended_well && answer.grave.is_none() && whole.is_so() {
+        if let Err(e) = closed {
+            crate::install::journal::note(format!("Epic's sign-in could not be kept: {e}"));
+        }
+        return Ok(());
+    }
+    if answer.ended_well {
+        doubt(dirs, app)?;
+    } else {
         closed?;
     }
-    well(answer).map(|_| ())
+    // Why it will not begin is in its answer, one line for each reason.
+    let why: Vec<&str> =
+        answer.out.lines().filter_map(|line| line.trim().strip_prefix("! Failure:")).map(str::trim).collect();
+    let full = "disk space"; // (not shown)
+    if why.iter().any(|why| why.contains(full)) {
+        return Err(crate::said::no_room_for_game());
+    }
+    let said = match (why.is_empty(), answer.wrong.is_empty()) {
+        (false, _) => why.join(" "),
+        (true, false) => answer.wrong,
+        (true, true) => "It stopped without saying why.".to_string(),
+    };
+    Err(crate::said::not_installed("Legendary", &said))
 }
 
 /// What the account owns that goes into this game and is a download of its own, by the

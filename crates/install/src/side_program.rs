@@ -71,6 +71,8 @@ pub(crate) struct Answer {
     pub ended_well: bool,
     /// The last thing it called an error.
     pub wrong: String,
+    /// The last thing it called worse than one, which it can say and still end well.
+    pub grave: Option<String>,
 }
 
 impl Answer {
@@ -129,11 +131,14 @@ pub(crate) fn run(
             one.clear();
         }
     });
-    let mut wrong = String::new();
+    let (mut wrong, mut grave) = (String::new(), None);
     let stopped = loop {
         match lines.recv_timeout(Duration::from_millis(500)) {
             Ok(one) => {
                 if let Some(error) = error_in(&one) {
+                    if one.contains("] CRITICAL: ") {
+                        grave = Some(error.clone());
+                    }
                     wrong = error;
                 }
                 if let Err(e) = line(&one) {
@@ -152,7 +157,7 @@ pub(crate) fn run(
         return Err(why);
     }
     let ended_well = child.wait()?.success();
-    Ok(Answer { out: answer.join().unwrap_or_default(), ended_well, wrong })
+    Ok(Answer { out: answer.join().unwrap_or_default(), ended_well, wrong, grave })
 }
 
 /// Ask it to stop, as Ctrl+C would, so that it notes how far it came and can go
