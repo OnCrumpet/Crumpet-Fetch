@@ -963,6 +963,40 @@ impl Catalog {
         crate::stores::look_at(text, &self.http, &self.platform, have)
     }
 
+    /// The plugins people have shared on GitHub (see `crate::plugins`). For when the
+    /// person opens the list of them: nothing asks for it by itself.
+    pub fn community_plugins(&self) -> Result<crate::plugins::Community> {
+        crate::plugins::community(&self.http, &self.platform)
+    }
+
+    /// The plugin at an address of a GitHub repository, where there is one.
+    pub fn plugin_in(&self, repository: &str) -> Result<crate::plugins::Plugin> {
+        crate::plugins::in_repository(&self.http, repository, &self.platform)
+    }
+
+    /// What adding a plugin would add, how much of it is for this device, and what to
+    /// know first. Nothing is added.
+    pub fn look_at_plugin(
+        &self,
+        plugin: &crate::plugins::Plugin,
+        have: &crate::stores::Have,
+    ) -> Result<crate::plugins::Look> {
+        use crate::source::own::OwnSources;
+        let mut offer = self.look_at_store(&plugin.address, have)?;
+        let (mut here, mut searches) = (None, false);
+        if let crate::stores::Accepted::List(added) = &mut offer.accepted {
+            // Under the name on its card, so that what was added is found again by it.
+            added.name = crate::stores::own_name(&plugin.name, &added.url, have);
+            offer.name.clone_from(&added.name);
+            let store = OwnSources::new(self.http.clone(), vec![added.clone()]);
+            let suits = |releases: &Vec<Release>| self.pick_release(releases).0.is_some_and(|r| !r.options.is_empty());
+            here = Some(store.everything()?.iter().filter(|releases| suits(releases)).count() as u64);
+            searches = store.stores().iter().any(|store| !store.live.search.is_empty());
+        }
+        let now = crate::library::now_unix();
+        Ok(crate::plugins::look(plugin, offer, here, searches, &self.platform.title(), now))
+    }
+
     /// Drop what was fetched to look at a repository the person then did not add.
     pub fn forget_repository(&self, offer: &crate::fdroid::Offer) {
         if let Some(cache) = &self.repos_cache {

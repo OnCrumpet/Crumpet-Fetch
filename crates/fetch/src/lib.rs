@@ -68,6 +68,7 @@ pub mod parental;
 pub mod phoneapps;
 pub mod plan;
 pub mod platform;
+pub mod plugins;
 pub mod published;
 pub mod rank;
 pub mod ratings;

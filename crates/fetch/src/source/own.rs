@@ -158,7 +158,7 @@ pub fn slug(name: &str) -> String {
 
 /// An address in the file made whole against the file's own: a bare file name sits
 /// beside it, `/x` at its server's root. Only http and https come out.
-pub(super) fn whole(base: &str, given: &str) -> Option<String> {
+pub(crate) fn whole(base: &str, given: &str) -> Option<String> {
     let url = if given.starts_with("https://") || given.starts_with("http://") {
         given.to_string()
     } else if given.contains("://") || given.starts_with("//") {
@@ -453,6 +453,70 @@ impl OwnSources {
         Ok((added, app))
     }
 
+    /// Every app there is, with what it has published: for saying how many of them a
+    /// device can have, before a source is added.
+    pub(crate) fn everything(&self) -> Result<Vec<Vec<Release>>> {
+        let mut every = Vec::new();
+        for added in &self.added {
+            every.extend(self.read(added)?.into_iter().map(|app| self.releases_of(added, app)));
+        }
+        Ok(every)
+    }
+
+    /// What one app has published, newest first: its files, or where it is sold and not
+    /// bought, the page to buy it at.
+    fn releases_of(&self, added: &Added, app: App) -> Vec<Release> {
+        let store = slug(&added.name);
+        let sold = !app.price.trim().is_empty();
+        let mine = sold && self.owned.read().unwrap().get(&store).is_some_and(|mine| mine.contains(&app.id));
+        if sold && !mine {
+            return for_sale(added, &app);
+        }
+        let (base, id) = (app.base, app.id);
+        app.releases
+            .into_iter()
+            .map(|release| Release {
+                version: release.version.clone(),
+                published: release.date,
+                prerelease: release.prerelease,
+                downloads: None,
+                notes: release.notes,
+                assets: release
+                    .files
+                    .into_iter()
+                    .filter_map(|file| {
+                        let url = whole(&base, &file.url)?;
+                        // What the file is called decides what it is for, so a name
+                        // can be given where the address does not end in one.
+                        let from_url =
+                            url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+                        let name = file.name.filter(|n| !n.trim().is_empty()).unwrap_or(from_url);
+                        let digest = file.sha256.as_deref().and_then(sha256).map(|hex| format!("sha256:{hex}"));
+                        // One that was bought is asked for with the person's sign-in,
+                        // when it is installed.
+                        let url = match mine {
+                            true => {
+                                let (store, app) = (store.clone(), id.clone());
+                                live::Bought { store, app, version: release.version.clone(), file: name.clone() }
+                                    .written()
+                            }
+                            false => url,
+                        };
+                        (!name.is_empty()).then_some(Asset {
+                            name,
+                            size: file.size,
+                            url,
+                            digest,
+                            info: None,
+                            adds_source: None,
+                            classic: false,
+                        })
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
     fn summary_of(added: &Added, app: &App) -> AppSummary {
         let mut summary =
             AppSummary::new(AppId::new(SourceKind::Own, format!("{}/{}", slug(&added.name), app.id)), app.name.trim());
@@ -549,56 +613,7 @@ impl Source for OwnSources {
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         let (added, app) = self.find(key)?;
-        let store = slug(&added.name);
-        let sold = !app.price.trim().is_empty();
-        let mine = sold && self.owned.read().unwrap().get(&store).is_some_and(|mine| mine.contains(&app.id));
-        if sold && !mine {
-            return Ok(for_sale(added, &app));
-        }
-        let (base, id) = (app.base, app.id);
-        Ok(app
-            .releases
-            .into_iter()
-            .map(|release| Release {
-                version: release.version.clone(),
-                published: release.date,
-                prerelease: release.prerelease,
-                downloads: None,
-                notes: release.notes,
-                assets: release
-                    .files
-                    .into_iter()
-                    .filter_map(|file| {
-                        let url = whole(&base, &file.url)?;
-                        // What the file is called decides what it is for, so a name
-                        // can be given where the address does not end in one.
-                        let from_url =
-                            url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
-                        let name = file.name.filter(|n| !n.trim().is_empty()).unwrap_or(from_url);
-                        let digest = file.sha256.as_deref().and_then(sha256).map(|hex| format!("sha256:{hex}"));
-                        // One that was bought is asked for with the person's sign-in,
-                        // when it is installed.
-                        let url = match mine {
-                            true => {
-                                let (store, app) = (store.clone(), id.clone());
-                                live::Bought { store, app, version: release.version.clone(), file: name.clone() }
-                                    .written()
-                            }
-                            false => url,
-                        };
-                        (!name.is_empty()).then_some(Asset {
-                            name,
-                            size: file.size,
-                            url,
-                            digest,
-                            info: None,
-                            adds_source: None,
-                            classic: false,
-                        })
-                    })
-                    .collect(),
-            })
-            .collect())
+        Ok(self.releases_of(added, app))
     }
 
     fn about(&self, key: &str) -> Result<Option<String>> {

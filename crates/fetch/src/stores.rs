@@ -179,7 +179,7 @@ pub fn of_flatpak(text: &str, platform: &Platform, have: &Have) -> Result<Offer>
 }
 
 /// A store's name, told apart from those there are: app ids are made from it.
-fn own_name(name: &str, address: &str, have: &Have) -> String {
+pub(crate) fn own_name(name: &str, address: &str, have: &Have) -> String {
     let name: String = name.trim().chars().filter(|c| !c.is_control()).take(60).collect();
     let name = if name.is_empty() { host(address).to_string() } else { name };
     match have.lists.iter().any(|known| slug(&known.name) == slug(&name)) {
@@ -255,7 +255,7 @@ pub(crate) fn look_at(text: &str, http: &Arc<dyn Http>, platform: &Platform, hav
     let host = host(&address).to_string();
     if ["flathub.org", "dl.flathub.org"].contains(&host.as_str()) && !address.contains("beta") {
         return Err(Told::new("Crumpet Market already has Flathub.")
-            .detail("Its apps are in every search. Flathub can be switched on and off under Settings, Sources.")
+            .detail("Its apps are in every search. It can be switched on and off under Plugins.")
             .into());
     }
     let site = address.split_once("://").map_or("https", |(scheme, _)| scheme);

@@ -63,7 +63,76 @@ pub enum SourceKind {
     FlatpakStore,
 }
 
+/// What kind of place a source is, for listing the many there are in a few groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SourceGroup {
+    /// Stores and packages of apps.
+    Apps,
+    /// Hosts of open-source projects, where makers publish their own files.
+    OpenSource,
+    Games,
+    /// Whatever the person added: other people's stores and lists.
+    Added,
+}
+
+impl SourceGroup {
+    pub const ALL: [SourceGroup; 4] =
+        [SourceGroup::Apps, SourceGroup::OpenSource, SourceGroup::Games, SourceGroup::Added];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SourceGroup::Apps => "Sources: apps",
+            SourceGroup::OpenSource => "Sources: open source",
+            SourceGroup::Games => "Sources: games",
+            SourceGroup::Added => "Added by you",
+        }
+    }
+}
+
 impl SourceKind {
+    pub const ALL: [SourceKind; 26] = {
+        use SourceKind::*;
+        [
+            GitHub,
+            Flathub,
+            Codeberg,
+            Aur,
+            Pacman,
+            Apt,
+            Dnf,
+            Zypper,
+            Apk,
+            Web,
+            GitLab,
+            Homebrew,
+            Winget,
+            Snap,
+            FDroid,
+            Steam,
+            MacAppStore,
+            MicrosoftStore,
+            Gog,
+            GooglePlay,
+            Own,
+            Recipe,
+            Torrent,
+            Repo,
+            Retro,
+            FlatpakStore,
+        ]
+    };
+
+    /// Which group it is listed in.
+    pub fn group(self) -> SourceGroup {
+        match self {
+            kind if kind.is_forge() => SourceGroup::OpenSource,
+            // (Torrents with the games, where most of what is shared that way belongs.)
+            SourceKind::Steam | SourceKind::Gog | SourceKind::Retro | SourceKind::Torrent => SourceGroup::Games,
+            SourceKind::Own | SourceKind::FlatpakStore => SourceGroup::Added,
+            _ => SourceGroup::Apps,
+        }
+    }
+
     /// A code host whose projects publish release files (as opposed to a package repository).
     pub fn is_forge(self) -> bool {
         matches!(self, SourceKind::GitHub | SourceKind::Codeberg | SourceKind::GitLab)

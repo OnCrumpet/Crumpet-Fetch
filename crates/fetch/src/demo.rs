@@ -1128,6 +1128,22 @@ const STORE_FILES: [(&str, &str); 4] = [
     (FLATPAK_STORE, include_str!("demo/harbor.flatpakrepo")),
 ];
 
+/// Made-up plugins people "shared" on GitHub: the answer of its search, and the files
+/// in their repositories.
+const COMMUNITY: &str = include_str!("demo/community.json");
+
+/// GitHub's and its raw host's answers about those.
+fn community(url: &str) -> Option<String> {
+    let all: Value = serde_json::from_str(COMMUNITY).ok()?;
+    if url.starts_with("https://api.github.com/search/repositories?q=topic%3Acrumpet-plugin") {
+        return Some(all["search"].to_string());
+    }
+    if let Some(id) = url.strip_prefix("https://api.github.com/repos/") {
+        return all["search"]["items"].as_array()?.iter().find(|repo| repo["full_name"] == id).map(Value::to_string);
+    }
+    all["files"].get(url).map(Value::to_string)
+}
+
 const MEADOW_API: &str = "https://meadow.example/api/";
 const MEADOW_KEY: &str = "Bearer demo-meadow-key"; // (not shown)
 
@@ -1303,6 +1319,9 @@ impl Http for DemoHttp {
             .to_string());
         }
         let not_found = || Error::NotFound(url.to_string());
+        if let Some(said) = community(url) {
+            return Ok(said);
+        }
         if let Some(rest) = url.strip_prefix("https://api.github.com/search/repositories?q=") {
             let q = url_decode(rest.split('&').next().unwrap_or(""));
             let q = q.split(" in:").next().unwrap_or("").to_string();

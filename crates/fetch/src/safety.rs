@@ -808,37 +808,14 @@ mod tests {
         assert!(anyone.iter().any(|fact| fact.text.starts_with("Nobody reviews a torrent")));
     }
 
-    const ALL: [SourceKind; 25] = [
-        SourceKind::Torrent,
-        SourceKind::GitHub,
-        SourceKind::Flathub,
-        SourceKind::Codeberg,
-        SourceKind::Aur,
-        SourceKind::Pacman,
-        SourceKind::Apt,
-        SourceKind::Dnf,
-        SourceKind::Zypper,
-        SourceKind::Apk,
-        SourceKind::Web,
-        SourceKind::GitLab,
-        SourceKind::Homebrew,
-        SourceKind::Winget,
-        SourceKind::Snap,
-        SourceKind::FDroid,
-        SourceKind::Steam,
-        SourceKind::MacAppStore,
-        SourceKind::MicrosoftStore,
-        SourceKind::Gog,
-        SourceKind::GooglePlay,
-        SourceKind::Own,
-        SourceKind::Recipe,
-        SourceKind::Repo,
-        SourceKind::FlatpakStore,
-    ];
+    /// Every source there is something to say of (see `of_source`).
+    fn all() -> impl Iterator<Item = SourceKind> {
+        SourceKind::ALL.into_iter().filter(|kind| *kind != SourceKind::Retro)
+    }
 
     #[test]
     fn every_source_says_five_things_in_whole_sentences() {
-        for kind in ALL {
+        for kind in all() {
             let facts = of_source(kind, "Arch Linux");
             assert_eq!(facts.len(), 5, "{kind:?}");
             assert!(facts.iter().all(|fact| fact.text.ends_with('.')), "{kind:?}");
@@ -859,7 +836,7 @@ mod tests {
 
     #[test]
     fn a_word_comes_first_only_where_nobody_checks_and_nothing_holds_the_app_in() {
-        for kind in ALL {
+        for kind in all() {
             let facts = of_source(kind, "Arch Linux");
             let unchecked = facts[0].mark == Mark::Risk || kind == SourceKind::Recipe;
             let loose = facts[3].mark == Mark::Risk;
