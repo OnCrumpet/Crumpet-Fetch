@@ -1520,6 +1520,14 @@ fn parcels_left_from_an_earlier_run_are_thrown_away_and_nothing_else() {
     std::fs::write(apks.join(".left.apk.0123456789ab.download.part"), "x").unwrap();
     std::fs::write(dirs.downloads.join("mine.apk"), "x").unwrap();
     std::fs::write(dirs.cache.join("http").join("kept.json"), "x").unwrap();
+    // One another program is fetching at this moment is not left from before.
+    let coming = apks.join(".now.apk.0123456789ab.download");
+    std::fs::write(crumpet_fetch::http::resume_file(&coming), "x").unwrap();
+    let tag = crumpet_fetch::http::resume_tag(&coming);
+    let turn = crumpet_fetch::turn::Turn::now(&tag).unwrap();
+    sweep_parcels(&dirs);
+    assert!(crumpet_fetch::http::resume_file(&coming).exists());
+    drop(turn);
     sweep_parcels(&dirs);
     assert!(
         std::fs::read_dir(&bundles).unwrap().next().is_none() && std::fs::read_dir(&apks).unwrap().next().is_none()

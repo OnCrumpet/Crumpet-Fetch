@@ -70,6 +70,17 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   known to be harmless. Drives, the system's files, one other app's folder or the settings
   of all the others, and leave to run programs outside the sandbox (`safety::COMMANDS`),
   are said. `safety::of_flatpak` takes the app's id and what it may talk to.
+- GitHub's searches used up for the minute no longer close everything else of GitHub's, nor
+  the other way round: the two allowances are kept apart. `Http::quota` and `Http::spent`
+  are about the larger one.
+- Files are asked for as they are, not packed for the way, so that a `.tar.gz` some servers
+  label as packed keeps matching its checksum, and a paused one can be finished.
+- One file is fetched by one Crumpet program at a time: the second says that another is
+  downloading it (`http::ALREADY_COMING`), and Crumpet Market starting does not clear away
+  what the command line is fetching.
+- A download that fails on a full disk leaves no piece of itself behind.
+- A recipe's "latest" link is followed however its redirect is written: relative to the
+  page, or with another address in its query.
 
 ## 0.10.8 (2026-12-24)
 
