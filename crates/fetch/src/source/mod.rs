@@ -261,8 +261,16 @@ pub trait Source: Send + Sync {
     }
 
     /// Get ready for searching, apart from any search: what a search would otherwise
-    /// wait for (winget's index) is fetched now. Returns at once.
+    /// wait for (winget's index, the package manager's lists) is fetched or read now.
+    /// May take seconds: not for the thread that draws.
     fn warm_up(&self) {}
+
+    /// Can it be asked for a summary now without a long list being read first, on the
+    /// thread that asks? What `warm_up` reads, where it reads any. (Not whether the
+    /// network is waited for: most sources ask it for every summary.)
+    fn ready(&self) -> bool {
+        true
+    }
 
     /// The project's own description of itself (its README), as Markdown, when the
     /// source has one. Costs a request, so it is asked for separately from details.

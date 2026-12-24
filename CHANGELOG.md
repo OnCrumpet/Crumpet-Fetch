@@ -12,6 +12,14 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   (`exe # Squirrel`). About 775 more of its packages, TIDAL and Robo 3T among them, can be offered on Linux through Proton.
 - `Catalog::pick_release` says so where Windows' own app packages (MSIX) are all there
   is, instead of only that no file works here.
+- What the system's package manager lists takes less memory, and what is
+  installed is read again only once its record changed: `rpm -qa` ran for each search.
+  dnf's list is kept from one start to the next, in `dnf-list.txt` in the cache folder,
+  while dnf's own lists and settings are what they were. `SystemPackage`'s `repo`, `arch`,
+  `homepage` and `license` are `Arc<str>` now.
+- `Source::warm_up` reads the package manager's lists too, and may take seconds: it is not
+  for the thread that draws. `Source::ready` says whether a summary can be had without a
+  long list being read first.
 
 ## 0.10.7 (2026-12-23)
 

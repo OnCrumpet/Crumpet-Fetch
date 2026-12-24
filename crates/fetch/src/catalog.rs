@@ -349,7 +349,7 @@ impl Catalog {
             Backend::system_zypper(),
             Backend::system_apk(),
         ] {
-            catalog.sources.insert(0, Arc::new(SystemRepos::new(backend, platform.clone())));
+            catalog.sources.insert(0, Arc::new(SystemRepos::new(backend, platform.clone()).kept_in(&cache_dir)));
         }
         // More places apps are published. They are asked only by the live catalog; the
         // demo has no stand-in for them.
@@ -419,7 +419,9 @@ impl Catalog {
         catalog.official = crate::demo::PUBLISHERS;
         // Fictional system repositories, so the demo never reads the real machine's.
         for backend in crate::demo::system_repos() {
-            catalog.sources.insert(0, Arc::new(SystemRepos::new(backend, platform.clone())));
+            // (With nothing of this machine's own catalog of apps: all of it is made up.)
+            let repos = SystemRepos::new(backend, platform.clone()).with_appstream(Vec::new());
+            catalog.sources.insert(0, Arc::new(repos));
         }
         // F-Droid, for its list of what is new and nothing else (see `demo::NewOnFDroid`).
         let shared = catalog.http.clone();
