@@ -70,8 +70,56 @@ names the new key beside the old one, and signs with each. Everyone who reads th
 signing with the old one. Whoever did not read it in that time has to add the store
 again.
 
-## What is not in it
+## Answering for yourself: search, reviews, accounts, paid apps
 
-Version 1 is lists of apps that are downloaded as they are. It has no search on your
-server, no reviews, no accounts and no payments, and a store cannot ask Crumpet Market to
-do anything else.
+All of the above needs no program on your server. If you run one, the signed file can say
+where it answers, in a `live` part. Each address is optional, `https://`, and may be
+written beside the file (`api/search`).
+
+```json
+"live": {
+  "search": "api/search",
+  "ratings": "api/ratings",
+  "reviews": "api/reviews",
+  "owned": "api/owned",
+  "files": "api/files",
+  "sign_in": {
+    "device": "api/device",
+    "token": "api/token",
+    "client_id": "crumpet",
+    "scope": ""
+  }
+}
+```
+
+| Address | Asked | Answers |
+|---|---|---|
+| `search` | `GET ?q=<words>&limit=<number>` | `{ "apps": ["gauge", "kettle"] }`, best first. Only ids that are in your signed lists are shown |
+| `ratings` | `GET` | `{ "gauge": { "average": 4.5, "count": 12, "spread": [0, 1, 0, 3, 8] } }`, where `spread` is how many gave one star, two, and so on |
+| `reviews` | `GET ?app=<id>&language=<code>`, and `&after=<next>` for the next page | `{ "reviews": [ { "stars": 5, "title": "", "text": "", "author": "", "date": "2026-12-01", "version": "", "language": "en", "link": "" } ], "next": "" }` |
+| `reviews` | `POST`, signed in: `{ "app", "stars", "title", "text", "version", "language" }` | `{}`, or `{ "error": "why not, in words" }` |
+| `owned` | `GET`, signed in | `{ "apps": ["almanac"], "account": "the name to show" }` |
+| `files` | `GET ?app=<id>&version=<version>&file=<name>`, signed in | `{ "url": "https://…" }`, an address that works for a short while |
+
+"Signed in" is an `Authorization: Bearer` header. Answer `401` when a sign-in has run out,
+and `403` for an app the person hasn't bought.
+
+**Accounts** use the OAuth device flow ([RFC 8628](https://www.rfc-editor.org/rfc/rfc8628)),
+with refresh tokens ([RFC 6749](https://www.rfc-editor.org/rfc/rfc6749#section-6)) if you
+hand them out. People type a short code on your own page, on any device, so no password
+passes through Crumpet Market and a TV needs no keyboard.
+
+**Paid apps** have two more fields in the list:
+
+```json
+{ "id": "almanac", "name": "Garden Almanac", "price": "€4.99", "buy": "https://example.org/buy/almanac", "releases": [ … ] }
+```
+
+`price` is shown as you write it. Until somebody has bought the app, its button opens the
+`buy` page in their browser; you take the payment there, and Crumpet Market neither asks
+for nor sees anything of it. Once `owned` names the app, it is installed like any other,
+from the address `files` gives, and it still has to have the `sha256` in your signed list.
+
+A server can be broken into where a signed file can't be changed unnoticed. That is why
+none of these answers can add an app or change a download: they can only choose among what
+your key has signed.

@@ -12,6 +12,7 @@ pub mod github;
 pub mod gitlab;
 pub mod gog;
 pub mod homebrew;
+pub mod live;
 pub mod msstore;
 pub mod own;
 pub mod play;

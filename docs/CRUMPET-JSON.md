@@ -14,7 +14,7 @@ it is optional.
   "description": "A longer description, in Markdown.",
   "icon": "art/icon.png",
   "screenshots": ["docs/main.png", "docs/settings.png"],
-  "categories": ["tools"],
+  "categories": ["utilities"],
   "min_age": 7,
   "controls": ["remote", "gamepad"],
   "links": {

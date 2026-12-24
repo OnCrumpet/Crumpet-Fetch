@@ -62,6 +62,9 @@ pub struct Manifest {
     pub serial: u64,
     /// The lists of apps, in the format of `docs/OWN-SOURCES.md`.
     pub apps: Vec<Part>,
+    /// What it answers itself, beside its lists (see `source::live`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live: Option<super::live::Live>,
 }
 
 /// Who runs it.
@@ -262,6 +265,24 @@ impl Store<'_> {
         }
     }
 
+    /// What the store answers itself, by its signed file.
+    pub fn live(&self, http: &dyn Http) -> Result<super::live::Live> {
+        let state = self.state();
+        let recent = now().saturating_sub(state.asked) < ASK_EVERY && state.serial > 0;
+        let kept = || {
+            let folder = self.folder.as_ref()?;
+            read_manifest(&std::fs::read(folder.join("manifest.json")).ok()?).ok()
+        };
+        let manifest = match recent.then(kept).flatten() {
+            Some(manifest) => manifest,
+            None => match self.genuine(http, &state) {
+                Ok((_, manifest)) => manifest,
+                Err(e) => kept().ok_or(e)?,
+            },
+        };
+        Ok(manifest.live.unwrap_or_default().beside(self.url))
+    }
+
     fn part_file(folder: &Path, part: &Part) -> PathBuf {
         folder.join(format!("{}.json", part.sha256)) // (not shown)
     }
@@ -290,7 +311,8 @@ impl Store<'_> {
         lists.collect()
     }
 
-    fn fetched(&self, http: &dyn Http, state: &State) -> Result<Vec<List>> {
+    /// The store's file as it is there now, once it has passed every check.
+    fn genuine(&self, http: &dyn Http, state: &State) -> Result<(Vec<u8>, Manifest)> {
         let bytes = fetch(http, self.url, MANIFEST_AT_MOST)?;
         let signatures = fetch(http, &format!("{}.sig", self.url), 64 << 10)?;
         let mut keys = vec![self.key.to_string()];
@@ -308,6 +330,11 @@ impl Store<'_> {
                 format!("It sent an older list ({}) than the one it sent before ({}).", manifest.serial, state.serial),
             ));
         }
+        Ok((bytes, manifest))
+    }
+
+    fn fetched(&self, http: &dyn Http, state: &State) -> Result<Vec<List>> {
+        let (bytes, manifest) = self.genuine(http, state)?;
         if let Some(folder) = &self.folder {
             std::fs::create_dir_all(folder)?;
         }

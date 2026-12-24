@@ -1,10 +1,14 @@
 //! `store …`: adding other people's stores, and running one.
 
+use crumpet_fetch::source::live::Bought;
 use crumpet_fetch::source::{flatpaks, own, signed};
 use crumpet_fetch::stores::{Accepted, Have, Offer};
 use crumpet_fetch::{Catalog, Error};
+use crumpet_fetch_accounts::secrets::{self, Keeper};
+use crumpet_fetch_accounts::store_account::{self, Poll};
 use crumpet_fetch_install::install::{self, Dirs};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// The stores the person added, as the command's settings file has them.
 #[derive(Default, Clone, serde::Deserialize, serde::Serialize)]
@@ -51,6 +55,65 @@ impl Stores {
     }
 }
 
+/// Where the sign-ins to stores are kept: the app's own keyring entries where it is
+/// here too, else the command's.
+pub fn keeper(dirs: &Dirs, id: &str) -> Keeper {
+    Keeper::new(secrets::open(&dirs.config, if id.is_empty() { "fetch" } else { id }))
+}
+
+/// Carry out an install, with the sign-in to the store it was bought at at hand.
+pub fn with_sign_in<T>(
+    catalog: &Catalog,
+    keeper: &Keeper,
+    address: &str,
+    install: impl FnOnce() -> Result<T, Error>,
+) -> Result<T, Error> {
+    if Bought::read(address).is_none() {
+        return install();
+    }
+    store_account::lend_for(catalog.http().as_ref(), keeper, &catalog.added_stores(), address)?;
+    let done = install();
+    store_account::take_back();
+    done
+}
+
+/// Know what the person bought at the stores they are signed in to.
+pub fn know_bought(catalog: &Catalog, keeper: &Keeper) {
+    catalog.set_stores_owned(store_account::all_owned(catalog.http().as_ref(), keeper, &catalog.added_stores()));
+}
+
+fn sign_in(catalog: &Catalog, keeper: &Keeper, name: &str, out: bool) -> Result<(), String> {
+    let stores = catalog.added_stores();
+    let store = stores.iter().find(|store| store.name == name || store.slug == name);
+    let store = store.ok_or_else(|| format!("there is no signed store \"{name}\"; see `crumpet-fetch store`"))?;
+    if out {
+        store_account::sign_out(keeper, store).map_err(said)?;
+        println!("Signed out of {name}.");
+        return Ok(());
+    }
+    let http = catalog.http();
+    let code = store_account::start(http.as_ref(), store).map_err(said)?;
+    println!("Open {} on any device and type {}", code.verification_uri, code.user_code);
+    let until = Instant::now() + Duration::from_secs(code.expires_in);
+    let mut pause = code.interval;
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_secs(pause));
+        match store_account::poll(http.as_ref(), keeper, store, &code).map_err(said)? {
+            Poll::Pending => {}
+            Poll::SlowDown(longer) => pause = longer,
+            Poll::Denied => return Err("The sign-in was turned down.".into()),
+            Poll::Expired => break,
+            Poll::Done => {
+                let (apps, account) = store_account::owned(http.as_ref(), keeper, store).map_err(said)?;
+                let whom = if account.is_empty() { String::new() } else { format!(" as {account}") };
+                println!("Signed in to {}{whom}. Bought there: {}", store.name, apps.len());
+                return Ok(());
+            }
+        }
+    }
+    Err("The code ran out before it was used. Try again.".into())
+}
+
 /// A refusal in full: the line, and what is under it.
 fn said(error: Error) -> String {
     let told = error.told("the store");
@@ -60,7 +123,14 @@ fn said(error: Error) -> String {
     }
 }
 
-pub fn run(catalog: &Catalog, stores: &Stores, dirs: &Dirs, settings: &Path, args: &[String]) -> Result<(), String> {
+pub fn run(
+    catalog: &Catalog,
+    stores: &Stores,
+    dirs: &Dirs,
+    keeper: &Keeper,
+    settings: &Path,
+    args: &[String],
+) -> Result<(), String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut stores = stores.clone();
     match words[..] {
@@ -111,6 +181,7 @@ pub fn run(catalog: &Catalog, stores: &Stores, dirs: &Dirs, settings: &Path, arg
             println!("{name}: removed");
             Ok(())
         }
+        [what @ ("sign-in" | "sign-out"), name] => sign_in(catalog, keeper, name, what == "sign-out"),
         ["key", file] => {
             let (secret, public) = signed::new_key().map_err(said)?;
             write_secret(Path::new(file), &secret).map_err(|e| format!("{file} could not be written: {e}"))?;
@@ -160,7 +231,7 @@ pub fn run(catalog: &Catalog, stores: &Stores, dirs: &Dirs, settings: &Path, arg
             }
             Ok(())
         }
-        _ => Err("usage: crumpet-fetch store [look <address> | add <address> | remove <name> | key <file> | sign <crumpet-store.json> <key file>... | check <address>]".to_string()),
+        _ => Err("usage: crumpet-fetch store [look <address> | add <address> | remove <name> | sign-in <name> | sign-out <name> | key <file> | sign <crumpet-store.json> <key file>... | check <address>]".to_string()),
     }
 }
 

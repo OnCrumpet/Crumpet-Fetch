@@ -86,6 +86,9 @@ pub struct Catalog {
     /// The games the person's GOG account owns, shared with the GOG source: for
     /// these it offers the installer itself, not only GOG's page.
     gog_owned: Arc<std::sync::RwLock<Vec<u64>>>,
+    /// The same for the stores the person added, which sell apps.
+    stores_owned: crate::source::own::Owned,
+    own: Option<Arc<crate::source::own::OwnSources>>,
     /// How far each source's lists have been followed at the end of the home page,
     /// and the kinds of app the person has, whose lists come first (see `shelves`).
     turns: std::sync::Mutex<std::collections::HashMap<SourceKind, crate::shelves::Turns>>,
@@ -267,6 +270,8 @@ impl Catalog {
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
             gog_owned: Default::default(),
+            stores_owned: Default::default(),
+            own: None,
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -325,6 +330,8 @@ impl Catalog {
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
             gog_owned: Default::default(),
+            stores_owned: Default::default(),
+            own: None,
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -849,10 +856,11 @@ impl Catalog {
     /// Add the sources the person set up themselves (see `source::own`).
     pub fn use_own_sources(&mut self, added: Vec<crate::source::own::Added>) {
         self.sources.retain(|source| source.kind() != SourceKind::Own);
-        if !added.is_empty() {
+        self.own = (!added.is_empty()).then(|| {
             let sources = crate::source::own::OwnSources::new(self.http.clone(), added);
-            self.sources.push(Arc::new(sources.kept_in(self.repos_cache.clone())));
-        }
+            Arc::new(sources.kept_in(self.repos_cache.clone()).owned_by(self.stores_owned.clone()))
+        });
+        self.sources.extend(self.own.clone().map(|own| own as Arc<dyn Source>));
     }
 
     /// Use the Flatpak stores the person added (see `source::flatpaks`): `program` is
@@ -986,6 +994,25 @@ impl Catalog {
     pub fn set_gog_owned(&self, mut owned: Vec<u64>) {
         owned.sort_unstable();
         *self.gog_owned.write().unwrap() = owned;
+    }
+
+    /// The signed stores the person added, each with what it answers itself: whether it
+    /// can be signed in to, sells apps, takes reviews (see `source::live`). May ask each
+    /// for its file, so not for the thread that draws.
+    pub fn added_stores(&self) -> Vec<crate::source::live::AddedStore> {
+        self.own.as_ref().map(|own| own.stores()).unwrap_or_default()
+    }
+
+    /// The store an app of an added one is from, with what it answers.
+    pub fn added_store_of(&self, id: &AppId) -> Option<crate::source::live::AddedStore> {
+        let slug = id.key.split_once('/').filter(|_| id.source == SourceKind::Own)?.0;
+        self.added_stores().into_iter().find(|store| store.slug == slug)
+    }
+
+    /// The apps the person bought at each of those stores, by its short name: these
+    /// offer the app itself in place of the page to buy it at.
+    pub fn set_stores_owned(&self, owned: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>) {
+        *self.stores_owned.write().unwrap() = owned;
     }
 
     /// What the person chose about adult things and ages.
@@ -1941,6 +1968,16 @@ impl Catalog {
             }
         }
         match self.pick_release(&releases) {
+            // What was bought, with nobody signed in to say so: the new version is the
+            // store's to hand out.
+            (Some(release), None)
+                if release
+                    .options
+                    .first()
+                    .is_some_and(|o| crate::source::live::buying_page(&o.asset.url).is_some()) =>
+            {
+                UpdateStatus::Unknown("Sign in to the store it was bought at to get its updates.".into())
+            }
             (Some(release), None) if crate::version::offers_newer(id.source, &release.version, installed_version) => {
                 let label = release.options.first().map(|o| o.label()).unwrap_or_default();
                 UpdateStatus::Available { version: release.version, label }

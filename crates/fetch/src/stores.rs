@@ -206,6 +206,10 @@ fn of_signed(http: &Arc<dyn Http>, address: &str, key: Option<&str>, have: &Have
              add it."
         ),
     };
+    let detail = match found.manifest.live.as_ref().is_some_and(|live| !live.search.is_empty()) {
+        true => format!("{detail} It has a search of its own: what you search for is sent to it."),
+        false => detail,
+    };
     let operator = found.manifest.operator.name.trim().chars().take(80).collect::<String>();
     Ok(Offer {
         kind: SIGNED,
@@ -375,8 +379,20 @@ mod tests {
         let catalog = crate::Catalog::demo(arch());
         let look = |address: &str| catalog.look_at_store(address, &Have::default()).unwrap();
         let signed = look(demo::SIGNED_STORE);
-        assert_eq!((signed.name.as_str(), signed.apps), ("Meadow", Some(1)));
+        assert_eq!((signed.name.as_str(), signed.apps), ("Meadow", Some(2)));
         assert!(signed.fingerprint.is_some());
+        let Accepted::List(added) = signed.accepted else { panic!("a list") };
+        let problems = |file: &str| own::problems(&catalog.http().get(file).unwrap(), file, true);
+        assert_eq!(problems("https://meadow.example/apps.json"), [""; 0]);
+        let mut with = crate::Catalog::demo(arch());
+        with.use_own_sources(vec![added]);
+        let almanac = crate::model::AppId::parse("own:meadow/almanac").unwrap();
+        let price =
+            |with: &crate::Catalog| with.details(&almanac).unwrap().release.unwrap().options[0].plan.verb.clone();
+        assert_eq!(price(&with), "See it at its store");
+        assert!(with.added_store_of(&almanac).unwrap().live.sells());
+        with.set_stores_owned([("meadow".to_string(), ["almanac".to_string()].into())].into());
+        assert_eq!(price(&with), "Install");
         assert!(look(demo::FLATPAK_STORE).fingerprint.is_some());
         assert!(look(demo::OWN_SOURCE).fingerprint.is_none());
     }

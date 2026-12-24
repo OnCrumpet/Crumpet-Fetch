@@ -316,7 +316,8 @@ fn execute_step(
         if !store_link_ok(&asset.url) {
             return Err(Error::Unsupported(format!("Refusing to open \"{}\": not a store link", asset.url)));
         }
-        open(Path::new(&asset.url))?;
+        let page = crumpet_fetch::source::live::buying_page(&asset.url);
+        open(Path::new(page.unwrap_or(&asset.url)))?;
         let store = if asset.url.starts_with("steam://") {
             "Steam"
         } else if asset.url.starts_with("macappstore://") {
@@ -331,6 +332,9 @@ fn execute_step(
         // Only its page there, to buy it or look at it: nothing is being installed.
         let message = match asset.url.starts_with("steam://store/") {
             true => "Its page is open in Steam.".to_string(),
+            false if page.is_some() => {
+                format!("{}'s page is open. Once you have bought it, come back and install it from here.", asset.name)
+            }
             false => format!("{store} is taking it from here. Come back when it has finished."),
         };
         return Ok(Outcome {
@@ -477,7 +481,16 @@ fn execute_step(
         Some(lying) => copy_downloaded(Path::new(lying), &staged, dirs)?,
         // Paused (or stopped by the network), what has come is kept beside it, and
         // the next install of the same file carries on from there.
-        None => http.download_resuming(&asset.url, &staged, progress)?,
+        None => match crumpet_fetch::source::live::Bought::read(&asset.url) {
+            // Bought at a store the person added: it says where the file is, for a
+            // short while, to whoever shows that they bought it. (That address is a key
+            // of sorts, and is not written to the log.)
+            Some(bought) => {
+                let address = crumpet_fetch_accounts::store_account::file_address(http, &bought)?;
+                http.download_resuming(&address, &staged, progress)?
+            }
+            None => http.download_resuming(&asset.url, &staged, progress)?,
+        },
     };
     let size = std::fs::metadata(&staged).map(|file| file.len()).unwrap_or(0);
     journal::note(format!("Fetched {size} bytes, SHA-256 {actual}")); // (not shown)

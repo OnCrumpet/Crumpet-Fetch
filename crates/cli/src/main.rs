@@ -50,6 +50,8 @@ COMMANDS:
                            adding it would add (a .flatpakrepo file on this device works too)
     store add <address>    The same, and add it
     store remove <name>    Take it out. Apps installed from it stay
+    store sign-in <name>   Sign in to a signed store that has accounts, for what you bought there
+    store sign-out <name>
     store key <file>       For running a store: make a key, and keep the secret half in a file
     store sign <crumpet-store.json> <key file>...
                            Fill in the checksums of its lists and sign it, ready to publish
@@ -264,6 +266,12 @@ fn main() -> ExitCode {
         own.stores.use_in(&mut catalog, &dirs);
     }
 
+    let keeper = stores::keeper(&dirs, &saved.sign_ins.keys_id);
+    if !demo && matches!(args.first().map(String::as_str), Some("show" | "install" | "library" | "updates" | "upgrade"))
+    {
+        stores::know_bought(&catalog, &keeper);
+    }
+
     let result = match args.first().map(String::as_str) {
         Some("device") => {
             device(&catalog);
@@ -282,7 +290,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         Some("show") if args.len() == 2 => show(&catalog, &args[1]),
-        Some("install") if args.len() >= 2 => install_cmd(&catalog, &dirs, &state_path, &args[1], args.get(2)),
+        Some("install") if args.len() >= 2 => install_cmd(&catalog, &dirs, &keeper, &state_path, &args[1], args.get(2)),
         Some("system") if args.len() <= 2 && !demo => system(&catalog, args.get(1).map(String::as_str)),
         Some("doctor") => doctor(&catalog, demo),
         Some("export") if args.len() <= 2 => export(&state_path, args.get(1)),
@@ -295,7 +303,7 @@ fn main() -> ExitCode {
             library(&catalog, &state_path, true);
             Ok(())
         }
-        Some("upgrade") => upgrade(&catalog, &dirs, &state_path, &args[1..]),
+        Some("upgrade") => upgrade(&catalog, &dirs, &keeper, &state_path, &args[1..]),
         Some("remove") if args.len() == 2 => remove(&dirs, &state_path, &args[1]),
         Some("scan") => {
             scan(&args[1..]);
@@ -333,7 +341,7 @@ fn main() -> ExitCode {
         Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
         Some("makers") => makers(&catalog, &args[1..]),
-        Some("store") if !demo => stores::run(&catalog, &own.stores, &dirs, &state_path.settings, &args[1..]),
+        Some("store") if !demo => stores::run(&catalog, &own.stores, &dirs, &keeper, &state_path.settings, &args[1..]),
         Some("classify") if args.len() == 2 => {
             classify(&catalog, &args[1]);
             Ok(())
@@ -593,6 +601,7 @@ fn repos(catalog: &mut Catalog, chosen: &Repositories, settings: &Path, args: &[
 fn install_cmd(
     catalog: &Catalog,
     dirs: &Dirs,
+    keeper: &crumpet_fetch_accounts::secrets::Keeper,
     state_path: &Files,
     id: &str,
     choice: Option<&String>,
@@ -614,27 +623,29 @@ fn install_cmd(
     }
     let http = catalog.http();
     let mut last = 0;
-    let outcome = install::execute(
-        &option.plan,
-        &option.asset,
-        http.as_ref(),
-        dirs,
-        // Tests of this program must not open a file manager on whoever runs them.
-        &|path: &std::path::Path| match std::env::var_os("CRUMPET_NO_OPEN") {
-            Some(_) => Ok(()),
-            None => install::open_with_system(path),
-        },
-        &mut |done, total| {
-            if let Some(total) = total.filter(|t| *t > 0) {
-                let pct = done * 100 / total;
-                if pct >= last + 10 {
-                    last = pct;
-                    eprintln!("  {pct}%");
+    let outcome = stores::with_sign_in(catalog, keeper, &option.asset.url, || {
+        install::execute(
+            &option.plan,
+            &option.asset,
+            http.as_ref(),
+            dirs,
+            // Tests of this program must not open a file manager on whoever runs them.
+            &|path: &std::path::Path| match std::env::var_os("CRUMPET_NO_OPEN") {
+                Some(_) => Ok(()),
+                None => install::open_with_system(path),
+            },
+            &mut |done, total| {
+                if let Some(total) = total.filter(|t| *t > 0) {
+                    let pct = done * 100 / total;
+                    if pct >= last + 10 {
+                        last = pct;
+                        eprintln!("  {pct}%");
+                    }
                 }
-            }
-            true
-        },
-    )
+                true
+            },
+        )
+    })
     .map_err(|e| e.to_string())?;
     println!("{}", outcome.message);
     record(dirs, state_path, &parse_id(id)?, &details, &release.version, option, &outcome)
@@ -707,7 +718,13 @@ fn record(
 /// Install the updates the library's apps have: every one, or those named. As in the
 /// app: the best file for this computer, and not an app held at its version or an
 /// update the person chose to skip.
-fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String]) -> Result<(), String> {
+fn upgrade(
+    catalog: &Catalog,
+    dirs: &Dirs,
+    keeper: &crumpet_fetch_accounts::secrets::Keeper,
+    state_path: &Files,
+    named: &[String],
+) -> Result<(), String> {
     let state = Library::open(&state_path.library).0;
     let wanted: Vec<&InstalledApp> = state
         .library
@@ -736,17 +753,19 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String])
                 details.release.clone().ok_or_else(|| details.unavailable_reason.clone().unwrap_or_default())?;
             let option = release.options.first().ok_or("nothing for this computer in the new version")?;
             let http = catalog.http();
-            let outcome = install::execute(
-                &option.plan,
-                &option.asset,
-                http.as_ref(),
-                dirs,
-                &|path: &std::path::Path| match std::env::var_os("CRUMPET_NO_OPEN") {
-                    Some(_) => Ok(()),
-                    None => install::open_with_system(path),
-                },
-                &mut |_, _| true,
-            )
+            let outcome = stores::with_sign_in(catalog, keeper, &option.asset.url, || {
+                install::execute(
+                    &option.plan,
+                    &option.asset,
+                    http.as_ref(),
+                    dirs,
+                    &|path: &std::path::Path| match std::env::var_os("CRUMPET_NO_OPEN") {
+                        Some(_) => Ok(()),
+                        None => install::open_with_system(path),
+                    },
+                    &mut |_, _| true,
+                )
+            })
             .map_err(|e| e.to_string())?;
             record(dirs, state_path, &parse_id(&app.id)?, &details, &release.version, option, &outcome)
         })();

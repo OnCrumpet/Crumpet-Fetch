@@ -326,6 +326,19 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 command: None,
             };
         }
+        // Sold by a store the person added: bought there, and installed from here.
+        Format::StoreApp if crate::source::live::buying_page(&asset.url).is_some() => {
+            return InstallPlan {
+                action: Action::OpenStore,
+                verb: "See it at its store".to_string(),
+                steps: vec![
+                    format!("Crumpet Market opens the app's page at {}, where you can buy it", asset.name),
+                    "You pay there, in your browser: Crumpet Market has no part in it".to_string(),
+                    "Signed in to that store in Settings, you can then install it from here".to_string(),
+                ],
+                command: None,
+            };
+        }
         Format::StoreApp => {
             let scheme = asset.url.split("://").next().unwrap_or("");
             let (store, verb) = match scheme {
@@ -466,4 +479,5 @@ pub fn store_link_ok(url: &str) -> bool {
         || url
             .strip_prefix("https://play.google.com/store/apps/details?id=")
             .is_some_and(|name| crate::model::valid_key(crate::model::SourceKind::GooglePlay, name))
+        || crate::source::live::buying_page(url).is_some()
 }

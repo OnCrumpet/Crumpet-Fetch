@@ -73,11 +73,15 @@ pub const STEAMGRIDDB_KEY: &str = "steamgriddb-api-key"; // (not shown)
 /// The person's own IsThereAnyDeal key, which only reads prices: what
 /// `crumpet_fetch::meta::prices` asks with. Without one, no prices are asked for.
 pub const ITAD_KEY: &str = "isthereanydeal-api-key"; // (not shown)
-const STORES: [(&str, &str); 4] = [
+/// The sign-ins to the signed stores the person added, all under one name (see
+/// `store_account`).
+pub const ADDED_STORES: &str = "added-stores"; // (not shown)
+const STORES: [(&str, &str); 5] = [
     (GOG, "GOG sign-in"),                     // (not shown)
     (STEAM_KEY, "Steam Web API key"),         // (not shown)
     (STEAMGRIDDB_KEY, "SteamGridDB API key"), // (not shown)
     (ITAD_KEY, "IsThereAnyDeal API key"),     // (not shown)
+    (ADDED_STORES, "Stores you added"),       // (not shown)
 ];
 
 /// What the person sees an entry called in their keyring's own list.

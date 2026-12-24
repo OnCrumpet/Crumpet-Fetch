@@ -25,7 +25,7 @@ warns the person that anyone on the way could change it, and asks.
       "license": "MIT",
       "icon": "icons/gauge.png",
       "description": "A longer description, shown on the app's page.",
-      "categories": ["tools"],
+      "categories": ["utilities"],
       "screenshots": ["shots/main.png"],
       "min_age": 7,
       "links": { "bugs": "https://example.org/gauge/issues" },

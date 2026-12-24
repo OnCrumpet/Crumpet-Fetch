@@ -462,6 +462,12 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
     );
     if let Some(option) = option.filter(|option| listed && option.plan.action != Action::ShowCommand) {
         facts[2] = match plan::checkable_digest(&option.asset) {
+            // The page to buy it at, in place of a file. (Files of a signed store
+            // without a checksum are left out, so there is one.)
+            _ if crate::source::live::buying_page(&option.asset.url).is_some() => fact(
+                Mark::Note,
+                "Once you have bought it, Crumpet Market checks that the download is the genuine file.",
+            ),
             Some(_) => fact(Mark::Good, "Crumpet Market checks that the download is the genuine file."),
             None => fact(Mark::Note, "Crumpet Market cannot check this download. No checksum is published for it."),
         };

@@ -94,6 +94,13 @@ pub trait Http: Send + Sync {
         Err(Error::Unsupported(format!("cannot send a request to {url}")))
     }
 
+    /// The same for a sign-in that answers "not yet" as a refusal, as the standard has
+    /// it (RFC 6749, 5.2): the answer to a refused form is returned too, where it is
+    /// JSON.
+    fn ask_form(&self, url: &str, body: &str) -> Result<String> {
+        self.post_form(url, body)
+    }
+
     /// GET something that must not be kept: the address carries a key, or the answer
     /// is one person's. Never cached, and never written anywhere.
     fn get_private(&self, url: &str) -> Result<String> {
@@ -906,6 +913,22 @@ impl Http for NetHttp {
         })
     }
 
+    fn ask_form(&self, url: &str, body: &str) -> Result<String> {
+        let request = self
+            .agent_for(url)
+            .post(url)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("Accept", "application/json");
+        match request.send(body) {
+            Ok(mut resp) if (400..500).contains(&resp.status().as_u16()) => {
+                let code = resp.status().as_u16();
+                let said = read_text(&mut resp).ok().filter(|text| text.trim_start().starts_with('{'));
+                said.ok_or_else(|| Error::Status { code, url: url.to_string() })
+            }
+            sent => text_of(url, sent),
+        }
+    }
+
     fn talk(&self, url: &str, form: &str, cookie: &str) -> Result<(String, Option<String>)> {
         let mut request = self.agent_for(url).post(url).header("Content-Type", "application/x-www-form-urlencoded");
         // Such programs check where a request says it comes from: from themselves.
@@ -1363,6 +1386,10 @@ impl<H: Http> Http for CachedHttp<H> {
         self.inner.post_form(url, body)
     }
 
+    fn ask_form(&self, url: &str, body: &str) -> Result<String> {
+        self.inner.ask_form(url, body)
+    }
+
     fn get_private(&self, url: &str) -> Result<String> {
         self.inner.get_private(url)
     }
@@ -1496,6 +1523,10 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
 
     fn post_form(&self, url: &str, body: &str) -> Result<String> {
         (**self).post_form(url, body)
+    }
+
+    fn ask_form(&self, url: &str, body: &str) -> Result<String> {
+        (**self).ask_form(url, body)
     }
 
     fn get_private(&self, url: &str) -> Result<String> {

@@ -1,10 +1,106 @@
-{ "format": 1, "name": "Meadow",
+{
+  "format": 1,
+  "name": "Meadow",
   "apps": [
-    { "id": "kettle", "name": "Kettle Timer", "summary": "Says when the tea is ready. (Fictional app.)",
-      "author": "Meadow", "categories": ["tools"],
-      "releases": [ { "version": "1.4.0", "date": "2026-11-20", "notes": "A quieter whistle.", "files": [
-        { "url": "kettle-1.4.0-x86_64.AppImage", "sha256": "48168fa99cb7e014e77dbf4af79fc5b2a50caac8e820883ea7326f88bc713ac9", "size": 24117248 },
-        { "url": "kettle-1.4.0-setup-x64.exe", "sha256": "48168fa99cb7e014e77dbf4af79fc5b2a50caac8e820883ea7326f88bc713ac9", "size": 18874368 },
-        { "url": "kettle-1.4.0-universal.dmg", "sha256": "48168fa99cb7e014e77dbf4af79fc5b2a50caac8e820883ea7326f88bc713ac9", "size": 20971520 },
-        { "url": "kettle-1.4.0-universal.apk", "sha256": "48168fa99cb7e014e77dbf4af79fc5b2a50caac8e820883ea7326f88bc713ac9", "size": 9437184 } ] } ] }
-  ] }
+    {
+      "id": "kettle",
+      "name": "Kettle Timer",
+      "summary": "Says when the tea is ready. (Fictional app.)",
+      "author": "Meadow",
+      "license": "MIT",
+      "icon": "kettle/icon.png",
+      "description": "Pick your tea, and it whistles when the time is up.",
+      "categories": [
+        "utilities"
+      ],
+      "screenshots": [
+        "kettle/docs/screenshot-1.png",
+        "kettle/docs/screenshot-2.png"
+      ],
+      "releases": [
+        {
+          "version": "1.4.0",
+          "date": "2026-11-20",
+          "notes": "A quieter whistle.",
+          "files": [
+            {
+              "url": "kettle-1.4.0-x86_64.AppImage",
+              "sha256": "944efd31daf86fa4434a69ba23647803c30e405318dbb08f8f3467c894e26512",
+              "size": 25165824
+            },
+            {
+              "url": "kettle-1.4.0-aarch64.AppImage",
+              "sha256": "944efd31daf86fa4434a69ba23647803c30e405318dbb08f8f3467c894e26512",
+              "size": 24117248
+            },
+            {
+              "url": "kettle-1.4.0-setup-x64.exe",
+              "sha256": "944efd31daf86fa4434a69ba23647803c30e405318dbb08f8f3467c894e26512",
+              "size": 19922944
+            },
+            {
+              "url": "kettle-1.4.0-universal.dmg",
+              "sha256": "944efd31daf86fa4434a69ba23647803c30e405318dbb08f8f3467c894e26512",
+              "size": 22020096
+            },
+            {
+              "url": "kettle-1.4.0-universal.apk",
+              "sha256": "944efd31daf86fa4434a69ba23647803c30e405318dbb08f8f3467c894e26512",
+              "size": 12582912
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "almanac",
+      "name": "Garden Almanac",
+      "summary": "What to sow this week, by the weather and the moon. (Fictional app.)",
+      "author": "Meadow",
+      "icon": "almanac/icon.png",
+      "description": "A garden diary that knows your frost dates.",
+      "categories": [
+        "learning"
+      ],
+      "screenshots": [
+        "almanac/docs/screenshot-1.png"
+      ],
+      "price": "€4.99",
+      "buy": "https://meadow.example/buy/almanac",
+      "releases": [
+        {
+          "version": "2.0.1",
+          "date": "2026-12-05",
+          "notes": "Knows about frost.",
+          "files": [
+            {
+              "url": "almanac-2.0.1-x86_64.AppImage",
+              "sha256": "944efd31daf86fa4434a69ba23647803c30e405318dbb08f8f3467c894e26512",
+              "size": 63963136
+            },
+            {
+              "url": "almanac-2.0.1-aarch64.AppImage",
+              "sha256": "944efd31daf86fa4434a69ba23647803c30e405318dbb08f8f3467c894e26512",
+              "size": 62914560
+            },
+            {
+              "url": "almanac-2.0.1-setup-x64.exe",
+              "sha256": "944efd31daf86fa4434a69ba23647803c30e405318dbb08f8f3467c894e26512",
+              "size": 58720256
+            },
+            {
+              "url": "almanac-2.0.1-universal.dmg",
+              "sha256": "944efd31daf86fa4434a69ba23647803c30e405318dbb08f8f3467c894e26512",
+              "size": 60817408
+            },
+            {
+              "url": "almanac-2.0.1-universal.apk",
+              "sha256": "944efd31daf86fa4434a69ba23647803c30e405318dbb08f8f3467c894e26512",
+              "size": 31457280
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
