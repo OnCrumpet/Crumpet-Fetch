@@ -231,6 +231,40 @@ pub enum UpdateStatus {
 /// What an app is labelled when it is shown although it does not run on this device.
 pub const NOT_HERE: &str = "Not for this device";
 
+/// Is this Windows build the way to use its service on Linux, by the list of such
+/// (`related`): Battle.net, which Blizzard makes for Windows only?
+fn way_through_proton(id: &AppId) -> bool {
+    let id = id.to_string();
+    let is_it = |member: &crate::related::Member| member.proton && member.id.eq_ignore_ascii_case(&id);
+    crate::related::family_of(crate::related::families(), &id).is_some_and(|family| family.members.iter().any(is_it))
+}
+
+/// Put an app that the lists know to be the same as a website straight before it,
+/// where it is made for this system, and straight after it where it is a Windows build
+/// on Linux.
+fn sites_beside_their_apps(apps: &mut Vec<AppSummary>, linux: bool) {
+    let foreign = |app: &AppSummary| linux && app.id.source == SourceKind::Winget && !way_through_proton(&app.id);
+    let is_app = |app: &AppSummary| {
+        !matches!(app.id.source, SourceKind::Web | SourceKind::Torrent)
+            && app.warning.is_none()
+            && app.install_label.as_deref() != Some(NOT_HERE)
+    };
+    let is_site = |app: &AppSummary| app.id.source == SourceKind::Web;
+    for at in 0..apps.len() {
+        // What stands here, and what ought to stand before it, if that comes later.
+        let here = &apps[at];
+        let sooner = |other: &AppSummary| {
+            (is_site(here) && is_app(other) && !foreign(other)) || (foreign(here) && is_site(other))
+        };
+        let later = (at + 1..apps.len())
+            .find(|&later| sooner(&apps[later]) && crate::merge::known_same(&here.id, &apps[later].id));
+        if let Some(later) = later {
+            let first = apps.remove(later);
+            apps.insert(at, first);
+        }
+    }
+}
+
 impl Catalog {
     pub fn new(platform: Platform, http: Arc<dyn Http>, index: Index) -> Catalog {
         let sources: Vec<Arc<dyn Source>> = vec![
@@ -1344,10 +1378,21 @@ impl Catalog {
         // set up to run here, even where the first is a file to unpack: its own
         // build is the one that is known to work.
         let borrowed = |o: &InstallOption| o.verdict.note.as_deref() == Some(crate::compat::VIA_PROTON);
+        // (A code host's address for a file names the project it is of.)
+        let project = |o: &InstallOption| {
+            let path = o.asset.url.split_once("://")?.1.split_once("/releases/")?.0;
+            path.rsplit('/').next().map(crate::merge::squashed)
+        };
+        let helper = |o: &InstallOption| {
+            project(o).is_some_and(|name| !crate::merge::squashed(&o.asset.name).starts_with(name.as_str()))
+        };
         options.sort_by(|a, b| {
             borrowed(a)
                 .cmp(&borrowed(b))
                 .then_with(|| by_hand(a).cmp(&by_hand(b)))
+                // Of files to unpack, the one named for the project before its helpers:
+                // Zed's "zed-linux-x86_64.tar.gz", not "bwrap-linux-x86_64.gz".
+                .then_with(|| (by_hand(a) && helper(a)).cmp(&(by_hand(b) && helper(b))))
                 .then_with(|| b.verdict.score.cmp(&a.verdict.score))
                 .then_with(|| a.asset.name.cmp(&b.asset.name))
         });
@@ -1800,7 +1845,7 @@ impl Catalog {
             return Err(Error::Unsupported("This is not available while Family mode is on.".into()));
         }
         let releases = source.releases(&id.key).map_err(named)?;
-        let (release, unavailable_reason) = self.pick_release(&releases);
+        let (mut release, unavailable_reason) = self.pick_release(&releases);
         if let Some(r) = &release {
             summary.version = Some(r.version.clone());
             summary.install_label = r.options.first().map(|o| o.label());
@@ -1829,11 +1874,28 @@ impl Catalog {
         // In the order the offered one is chosen by: the page's "newest" is the same one.
         // (Real versions before test builds, as there, unless the person asked for those:
         // the newest stable one is not "older" because a release candidate is out.)
-        let versions: Vec<ResolvedRelease> = as_listed(&releases, self.include_prereleases)
+        let mut versions: Vec<ResolvedRelease> = as_listed(&releases, self.include_prereleases)
             .into_iter()
             .map(|r| self.resolve_release(r))
             .filter(|r| !r.options.is_empty())
             .collect();
+        // What a person should know of it first (see `cautions`).
+        crate::cautions::note(&mut summary, &self.platform);
+        if let Some(finished) = crate::cautions::finished_of(&summary.id) {
+            let ahead = source.summary(&finished.key).ok().and_then(|app| app.version);
+            crate::cautions::behind(&mut summary, ahead.as_deref());
+        }
+        // Where that, or the game's anti-cheat, says it will hardly work here, the
+        // file does not say beside it that most programs do.
+        if crate::cautions::not_for_linux(&summary)
+            || crate::anticheat::of(&summary.id, &summary.name, &self.platform).is_some()
+        {
+            for option in release.iter_mut().chain(&mut versions).flat_map(|r| &mut r.options) {
+                if option.verdict.note.as_deref() == Some(crate::compat::VIA_PROTON) {
+                    option.verdict.note = Some(crate::compat::VIA_PROTON_ONLY.to_string());
+                }
+            }
+        }
         // Test builds come and go at their own pace: the pace is of real versions.
         let history: Vec<String> =
             releases.iter().filter(|r| !r.prerelease && !r.published.is_empty()).map(|r| r.published.clone()).collect();
@@ -1962,8 +2024,18 @@ impl Catalog {
             let listed = featured.iter().flat_map(|row| row.apps.iter().map(|app| app.name.as_str()));
             let kept = groups.iter().flat_map(|group| group.members.iter().map(|member| member.name.as_str()));
             let everyone = crate::essentials::all().iter().map(|app| app.name.as_str());
+            // (Names of apps not on this device count too: "AIMP" is no slip for GIMP.)
+            let on_play = crate::source::play::known_names().into_iter();
             let kinds = crate::categories::ALL.iter().map(|category| category.title);
-            if let Some(meant) = crate::spelling::nearest(query, listed.chain(kept).chain(everyone).chain(kinds)) {
+            if let Some(meant) = crate::spelling::nearest(
+                query,
+                on_play
+                    .chain(crate::spelling::NO_SLIP.iter().copied())
+                    .chain(listed)
+                    .chain(kept)
+                    .chain(everyone)
+                    .chain(kinds),
+            ) {
                 let again = self.search_as_typed(&meant);
                 if !again.apps.is_empty() {
                     if outcome.apps.is_empty() {
@@ -2030,6 +2102,15 @@ impl Catalog {
         let open_to_all = kind.is_forge() || matches!(kind, SourceKind::Aur | SourceKind::Repo);
         let hits: Vec<AppSummary> =
             hits.into_iter().filter(|app| !(open_to_all && crate::declined::declined(app))).collect();
+        // winget lists a build for ARM processors beside the usual one, and says so only
+        // in its id. An ordinary PC cannot run it.
+        let before = hits.len();
+        let arm = self.platform.arch == crate::platform::Arch::Aarch64;
+        let hits: Vec<AppSummary> = hits
+            .into_iter()
+            .filter(|app| arm || self.show_everything || !crate::merge::for_arm_only(&app.id))
+            .collect();
+        let not_here = before - hits.len();
         // Another system's store: everything it has is for that system.
         let here = source.available_on(&self.platform);
         if let Some(label) = source.search_hits_are_final().or((!here).then_some(NOT_HERE)) {
@@ -2038,7 +2119,7 @@ impl Catalog {
                 app.install_label = Some(label.to_string());
                 app
             });
-            return Answer { kind, hits: finished.collect(), hidden: 0, error: None };
+            return Answer { kind, hits: self.with_cautions(finished.collect()), hidden: not_here, error: None };
         }
         // Each hit is checked in parallel: one request each, bounded by check_limit,
         // and for GitHub without signing in by less: its allowance is sixty an
@@ -2047,14 +2128,19 @@ impl Catalog {
             (SourceKind::GitHub, false) => self.check_limit.min(5),
             _ => self.check_limit,
         };
+        // What is wrong with a recipe for something else is not worth a word: a search
+        // for "opera" said that Linux Mint's recipe needs mending.
+        let meant: Vec<bool> =
+            hits.iter().map(|app| kind != SourceKind::Recipe || crate::rank::holds(query, app)).collect();
         let checked: Vec<Result<Option<AppSummary>>> = std::thread::scope(|scope| {
             let handles: Vec<_> =
                 hits.into_iter().take(limit).map(|app| scope.spawn(move || self.check(source, app))).collect();
             handles.into_iter().map(|h| h.join().expect("check thread panicked")).collect()
         });
-        let mut answer = Answer { kind, hits: Vec::new(), hidden: 0, error: None };
-        for result in checked {
+        let mut answer = Answer { kind, hits: Vec::new(), hidden: not_here, error: None };
+        for (result, meant) in checked.into_iter().zip(meant) {
             match result {
+                Err(_) if !meant => {}
                 Ok(Some(app)) => answer.hits.push(app),
                 Ok(None) => answer.hidden += 1,
                 // A repository without releases answers 404-free with [], so errors
@@ -2062,7 +2148,23 @@ impl Catalog {
                 Err(e) => answer.error = answer.error.or(Some(e)),
             }
         }
+        answer.hits = self.with_cautions(answer.hits);
         answer
+    }
+
+    /// One source's hits, each saying what a person should know of it first (see
+    /// `cautions`): a test version is held against the finished one among them.
+    fn with_cautions(&self, mut hits: Vec<AppSummary>) -> Vec<AppSummary> {
+        let versions: Vec<(AppId, Option<String>)> =
+            hits.iter().map(|app| (app.id.clone(), app.version.clone())).collect();
+        for app in &mut hits {
+            crate::cautions::note(app, &self.platform);
+            let finished = crate::cautions::finished_of(&app.id);
+            let ahead = finished.and_then(|id| versions.iter().find(|(known, _)| *known == id));
+            crate::cautions::behind(app, ahead.and_then(|(_, version)| version.as_deref()));
+            crate::cautions::older_line(app, &versions);
+        }
+        hits
     }
 
     /// The sources' answers so far as one list, ranked.
@@ -2095,9 +2197,7 @@ impl Catalog {
                 // (Battle.net, which Blizzard makes for Windows only).
                 let foreign = self.platform.os == crate::platform::Os::Linux
                     && app.id.source == SourceKind::Winget
-                    && !crate::related::family_of(crate::related::families(), &app.id.to_string()).is_some_and(|f| {
-                        f.members.iter().any(|m| m.proton && m.id.eq_ignore_ascii_case(&app.id.to_string()))
-                    });
+                    && !way_through_proton(&app.id);
                 let featured = featured.contains(&app.id);
                 // On a TV, what is made for one comes before the phone's of that name,
                 // and a phone's app (made for a touch screen) stands back as a Windows
@@ -2164,43 +2264,126 @@ impl Catalog {
             first.sort_by_key(place);
             apps = first.into_iter().chain(rest).collect();
         }
+        // What is called exactly what was typed comes before everything else, whatever
+        // more people use. (A TV goes by what is made for it, above; a service's own
+        // ways of using it were put first already: Plex's app before plex.tv.)
+        let linux = self.platform.os == crate::platform::Os::Linux;
+        let windows_build = |app: &AppSummary| linux && app.id.source == SourceKind::Winget;
+        let on_tv = self.platform.form_factor == crate::platform::FormFactor::Tv;
+        let alike = crate::alike::named(crate::alike::groups(), query).filter(|_| self.essentials);
+        let first = match family {
+            Some(family) => {
+                let member =
+                    |app: &&AppSummary| family.members.iter().any(|m| m.id.eq_ignore_ascii_case(&app.id.to_string()));
+                apps.iter().take_while(member).count()
+            }
+            None if on_tv => 0,
+            None => crate::rank::named_first(query, &mut apps, alike.is_some(), &windows_build),
+        };
         // An app of a kind named outright ("chrome"): the others of its kind that are
         // kept on record follow it, because their names would not have brought them
         // up (Chromium, Brave). Part of recommending what everyone knows, so it goes
         // with that setting.
-        if let Some((group, at)) = crate::alike::named(crate::alike::groups(), query).filter(|_| self.essentials) {
+        if let Some(crate::alike::Named { group, at, stands_in }) = alike {
             let sources = self.active_sources();
+            // Standing in for a program not on the list, one made for this system
+            // before one that is not: Flameshot for "greenshot" on Linux, not ShareX.
+            let made_here = |member: &crate::alike::Member| {
+                member
+                    .here(&sources, &self.platform)
+                    .is_some_and(|app| !windows_build(&app) || way_through_proton(&app.id))
+            };
+            let at = match stands_in && !made_here(&group.members[at]) {
+                true => group.members.iter().position(made_here).unwrap_or(at),
+                false => at,
+            };
+            // One not to be had here gives way to the one that does its work here:
+            // KeePassDX for "keepass" on a phone, where KeePass itself does not run.
+            let to_be_had = |member: &crate::alike::Member| member.here(&sources, &self.platform).is_some();
+            let instead = |member: &crate::alike::Member| {
+                member.stands_in.iter().any(|name| name.eq_ignore_ascii_case(&group.members[at].name))
+                    && to_be_had(member)
+            };
+            let at = match to_be_had(&group.members[at]) {
+                true => at,
+                false => group.members.iter().position(instead).unwrap_or(at),
+            };
             let named = &group.members[at];
-            let mut others = Vec::new();
-            // (On Linux, not the Windows builds of the others: "bottles" on Arch was
-            // nine Windows launchers through Proton before Bottles itself.)
-            let linux = self.platform.os == crate::platform::Os::Linux;
-            for member in group.members.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, member)| member) {
-                // What a source said about it is kept, where one found it.
-                let found = apps.iter().position(|app| member.is(&app.id)).map(|i| apps.remove(i));
-                let other = found.or_else(|| member.here(&sources, &self.platform));
-                others.extend(other.filter(|app| !(linux && app.id.source == SourceKind::Winget)));
-            }
-            // The one that was named leads them, and leads the list: "epic" is Epic's
-            // launcher before any project that happens to be called that. (Where the
-            // service's own ways of using it were put first already, above, they stay
-            // first: Plex's app before plex.tv.) No source may have found it, when it
-            // was named by another word ("excel" for LibreOffice): it is put in.
-            let after = match apps.iter().position(|app| named.is(&app.id)) {
+            // The one that was named leads the others, and leads the list: "epic" is
+            // Epic's launcher before any project that happens to be called that. No
+            // source may have found it, when it was named by another word ("media
+            // center" for Kodi): it is put in. Where it stands in for a program not on
+            // the list ("photoshop"), that program is first, if any source has it.
+            // (On Linux its Windows build only where nothing else is there: figma.com
+            // before Figma for Windows.)
+            let is_it = |app: &AppSummary| named.is(&app.id);
+            let found = apps.iter().position(|app| is_it(app) && !windows_build(app));
+            let after = match found.or_else(|| apps.iter().position(is_it)) {
+                Some(found) if stands_in => {
+                    let app = apps.remove(found);
+                    let place = if found < first { first - 1 } else { first };
+                    apps.insert(place, app);
+                    place + 1
+                }
                 Some(found) if family.is_some() => found + 1,
                 Some(found) => {
                     let app = apps.remove(found);
                     apps.insert(0, app);
-                    1
+                    first.max(1)
                 }
                 None => {
-                    let known = named.here(&sources, &self.platform);
+                    let known = named.here(&sources, &self.platform).filter(|app| first == 0 || !windows_build(app));
+                    let place = if stands_in { first } else { 0 };
                     let put_in = known.is_some() as usize;
-                    apps.splice(0..0, known);
-                    put_in
+                    apps.splice(place..place, known);
+                    first + put_in
                 }
             };
-            apps.splice(after..after, others);
+            // (On Linux, not the Windows builds of the others: "bottles" on Arch was
+            // nine Windows launchers through Proton before Bottles itself.)
+            let rest = apps.split_off(after);
+            let (mut others, mut left) = (Vec::new(), rest);
+            for member in group.members.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, member)| member) {
+                if apps.iter().any(|app| member.is(&app.id)) {
+                    continue;
+                }
+                // What a source said about it is kept, where one found it.
+                let found = left.iter().position(|app| member.is(&app.id)).map(|i| left.remove(i));
+                let other = found.or_else(|| member.here(&sources, &self.platform));
+                others.extend(other.filter(|app| !windows_build(app)));
+            }
+            apps.extend(others.into_iter().chain(left));
+        }
+        // A Windows program that cannot do its job on Linux, after what can: the others
+        // of its kind, and what is made for Linux and bears its name ("onedrive" is in
+        // onedrive-abraunegg). It stays where it is where nothing does. So with a copy
+        // someone else put up, on any system.
+        let stands_back =
+            |app: &AppSummary| (linux && crate::cautions::not_for_linux(app)) || crate::cautions::is_a_copy(app);
+        if apps.first().is_some_and(stands_back) {
+            let of_its_kind = |app: &AppSummary| {
+                alike.is_some_and(|named| named.group.members.iter().any(|member| member.is(&app.id)))
+                    || crate::rank::holds(query, app)
+            };
+            let does_it = |app: &AppSummary| {
+                !windows_build(app) && app.warning.is_none() && !crate::merge::is_shop_game(app) && of_its_kind(app)
+            };
+            if let Some(last) = apps.iter().take(8).rposition(does_it) {
+                let after = apps.split_off(last + 1);
+                let (mut ahead, behind): (Vec<AppSummary>, Vec<AppSummary>) =
+                    apps.into_iter().partition(|app| !stands_back(app));
+                // (By its very name first: OneDrive's website, then Dropbox.)
+                ahead.sort_by_key(|app| !(does_it(app) && crate::rank::is_named(query, app)));
+                ahead.extend(behind);
+                ahead.extend(after);
+                apps = ahead;
+            }
+        }
+        // The makers' own app for this system before their website, and that before their
+        // Windows build on Linux: itch.io's app was only another source of itch.io, the
+        // site. (A TV goes by what is made for it.)
+        if !on_tv {
+            sites_beside_their_apps(&mut apps, linux);
         }
         // What does not run here comes after everything that does.
         apps.sort_by_key(|app| app.install_label.as_deref() == Some(NOT_HERE));
@@ -2357,6 +2540,25 @@ mod tests {
     }
 
     #[test]
+    fn a_website_stands_after_the_same_makers_app() {
+        let app = |id: &str| AppSummary::new(AppId::parse(id).unwrap(), "itch".to_string());
+        let ids = ["web:itch.io", "winget:Valve.Steam", "winget:ItchIo.Itch", "web:canva.com"];
+        let mut apps: Vec<AppSummary> = ids.iter().map(|id| app(id)).collect();
+        let mut on_linux = apps.clone();
+        on_linux.swap(0, 2);
+        sites_beside_their_apps(&mut on_linux, true);
+        assert_eq!(on_linux[0].id.source, SourceKind::Web, "before its Windows build");
+        sites_beside_their_apps(&mut apps, false);
+        let order: Vec<String> = apps.iter().map(|app| app.id.to_string()).collect();
+        assert_eq!(order, ["winget:ItchIo.Itch", "web:itch.io", "winget:Valve.Steam", "web:canva.com"]);
+        // One with something the matter does not go ahead of the site.
+        apps.swap(0, 1);
+        apps[1].warning = Some("Out of date".into());
+        sites_beside_their_apps(&mut apps, false);
+        assert_eq!(apps[0].id.source, SourceKind::Web);
+    }
+
+    #[test]
     fn a_build_for_this_system_comes_before_a_windows_one_run_through_proton() {
         // As GitLab's own command-line tool publishes them: a Windows installer and
         // an archive for Linux. The archive has to be unpacked by hand, and is still
@@ -2464,7 +2666,7 @@ mod tests {
         );
         // Named by another word, which no source would match: it leads all the same.
         let office: Vec<String> = catalog.search("excel").apps.into_iter().take(2).map(|app| app.name).collect();
-        assert_eq!(office, ["LibreOffice", "ONLYOFFICE"]);
+        assert_eq!(office, ["Microsoft 365", "LibreOffice"]);
         // A word that names none of them brings none of them.
         assert!(catalog.search("monitor").apps.iter().all(|app| app.name != "Brave"));
         // It is a recommendation, and goes when those are switched off.

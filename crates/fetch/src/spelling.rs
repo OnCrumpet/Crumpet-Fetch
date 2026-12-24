@@ -35,6 +35,11 @@ pub fn slips(a: &[char], b: &[char]) -> usize {
     rows[n][m]
 }
 
+/// Programs that are on none of the lists the store keeps, a letter or two away from an
+/// app that is: whoever types "qemu" does not mean Temu. [Each was seen set "right" so,
+/// among 501 well-known apps looked up on 2026-12-24.]
+pub const NO_SLIP: &[&str] = &["QEMU", "Cemu", "LM Studio", "RStudio"]; // (not shown)
+
 /// The known name nearest to what was typed, when it is near enough to be what
 /// was meant: one slip in a word of four to six letters, two in a longer one. A
 /// shorter word is never guessed at, and neither is one that is a known name.
@@ -68,6 +73,9 @@ mod tests {
 
     #[test]
     fn a_slip_of_the_fingers_is_set_right_and_a_different_word_is_not() {
+        let shop = || NO_SLIP.iter().copied().chain(["Temu", "FL Studio"]);
+        assert!(nearest("qemu", shop()).is_none() && nearest("LM Studio", shop()).is_none());
+        assert_eq!(nearest("temuu", shop()).as_deref(), Some("Temu"));
         let known = ["Firefox", "Thunderbird", "VLC", "Kestrel", "Krita"];
         let meant = |typed: &str| nearest(typed, known.iter().copied());
         assert_eq!(meant("fierfox").as_deref(), Some("Firefox"));
