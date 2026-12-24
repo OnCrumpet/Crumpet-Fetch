@@ -145,6 +145,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - Where one project releases several programs side by side, the command-line tool is no
   update of the desktop app, and a first install offers the one with an installer.
   `Catalog::details_for` and `Catalog::pick_release_for` take the installed version.
+- Which package manager a Linux system has goes by its distribution, and by the tools found
+  only where that is unknown: a game called `pacman` on Ubuntu, or `dpkg` on Fedora, no
+  longer changes how the system's own packages are installed.
 
 ## 0.10.8 (2026-12-24)
 
