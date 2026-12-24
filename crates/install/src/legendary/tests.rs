@@ -69,7 +69,7 @@ elif words[0] == "install":
         log('[cli] INFO: Verifying "Tidewater" version "1.2"')
         time.sleep(0.8)
         open(os.path.join(home, "..", "looked"), "w").write(str(os.path.lexists(user)))
-    if known and not known.get("needs_verification"):
+    if known and not known.get("needs_verification") and not set_to("newer"):
         log("[cli] INFO: Download size is 0, the game is either already up to date or has not changed. Exiting...")
         sys.exit(0)
     os.makedirs(os.path.join(folder, "bin"), exist_ok=True)
@@ -85,15 +85,18 @@ elif words[0] == "install":
         open(os.path.join(home, "..", "left"), "w").write(str(os.path.lexists(user)))
         time.sleep(60)
     open(os.path.join(folder, "bin", "tide.exe"), "w").write("MZ")
+    if set_to("cannot-write"):
+        # (One it cannot write is in its list of finished ones all the same. The game is
+        # noted only once the downloading has ended.)
+        os.makedirs(os.path.join(home, "tmp"), exist_ok=True)
+        with open(os.path.join(home, "tmp", "Tide.resume"), "w") as finished:
+            finished.write("h1:bin/good: one.pak\nh2:bin/tide.exe\nh3:bin/later.pak\n")
+        if set_to("no-room"):
+            log("[FileWorker] WARNING: Something in writing a file failed: OSError(28, 'No space left on device')")
+        log("[DLManager] CRITICAL: Writing for bin/tide.exe.tmp failed!")
+        time.sleep(60)
     json.dump({"Tide": {"install_path": folder, "executable": "Bin\\\\Tide.exe", "launch_parameters": "-windowed \"-name=a b\"",
                         "version": "1.2"}}, open(notes, "w"))
-    if set_to("cannot-write"):
-        os.makedirs(os.path.join(home, "tmp"), exist_ok=True)
-        open(os.path.join(home, "tmp", "Tide.resume"), "w").write("hash:bin/tide.exe")
-        if set_to("no-room"):
-            log("[FileWorker] WARNING: Writing file \"bin/tide.exe\" failed: OSError(28, 'No space left on device')")
-        log("[DLManager] CRITICAL: Writing for bin/tide.exe failed!")
-        time.sleep(60)
     if not set_to("dies"):
         log("[DLManager] INFO: All done! Download manager quitting...")
     log("[cli] INFO: Finished installation process in 1.00 seconds.")
@@ -263,29 +266,58 @@ fn a_download_that_failed_is_not_told_as_done_though_legendary_ends_well() {
     assert_eq!(full.action, crumpet_fetch::told::Action::FreeRoom);
     set("full", false);
     // Noted as whole by Legendary, which would have nothing to fetch the next time.
-    for (name, said) in
-        [("cannot-write", "Legendary said: Writing for bin/tide.exe failed!"), ("dies", "without saying why")]
-    {
-        set(name, true);
-        let failed = told(get());
-        assert!(failed.detail.contains(said), "{failed:?}");
-        assert!(noted().contains(r#""needs_verification":true"#), "{}", noted());
-        assert!(!data(&dirs).join("tmp/Tide.resume").exists(), "a list that is believed without a look");
-        set(name, false);
-        assert_eq!(get().unwrap().version, "1.2");
-        let there = std::fs::read_to_string(home(&dirs).join("looked")).unwrap();
-        assert_eq!(there, "False", "no session lay there while the files were looked through");
-        assert!(!noted().contains("needs_verification"));
-        std::fs::remove_file(data(&dirs).join("installed.json")).unwrap();
-    }
-    set("cannot-write", true);
-    set("no-room", true);
-    assert_eq!(told(get()).action, crumpet_fetch::told::Action::FreeRoom, "the disk filled on the way");
-    set("cannot-write", false);
+    set("dies", true);
+    let failed = told(get());
+    assert!(failed.detail.contains("without saying why"), "{failed:?}");
+    assert!(noted().contains(r#""needs_verification":true"#), "{}", noted());
+    set("dies", false);
+    assert_eq!(get().unwrap().version, "1.2");
+    let there = std::fs::read_to_string(home(&dirs).join("looked")).unwrap();
+    assert_eq!(there, "False", "no session lay there while the files were looked through");
+    assert!(!noted().contains("needs_verification"));
     // Up to date already: nothing to fetch is no failure.
     get().unwrap();
     get().unwrap();
     assert!(nothing_left(&dirs));
+}
+
+#[test]
+fn a_download_with_a_file_that_cannot_be_written_goes_on_from_the_files_before_it() {
+    let Some(dirs) = device("cannot-write") else { return };
+    let ring = Ring::default();
+    ring.keep(LENT).unwrap();
+    let folder = dirs.applications.join("Epic").join("Tide");
+    let set = |name: &str| std::fs::write(home(&dirs).join(name), "").unwrap();
+    let get = || download(&NoNet, &dirs, &ring, "Tide", "windows", &folder, &mut |_, _| true);
+    let (finished, notes) = (data(&dirs).join("tmp/Tide.resume"), data(&dirs).join("installed.json"));
+    let from = std::time::Instant::now();
+    set("cannot-write");
+    let failed = get().unwrap_err().told("Tidewater");
+    assert!(failed.detail.contains("Legendary said: Writing for bin/tide.exe.tmp failed!"), "{failed:?}");
+    assert!(from.elapsed() < Duration::from_secs(20), "it is stopped at once");
+    assert!(!notes.exists(), "a first download is not noted yet, so nothing can be looked through");
+    assert_eq!(std::fs::read_to_string(&finished).unwrap(), "h1:bin/good: one.pak\n");
+    set("no-room");
+    assert_eq!(
+        get().unwrap_err().told("Tidewater").action,
+        crumpet_fetch::told::Action::FreeRoom,
+        "the disk filled on the way"
+    );
+    assert_eq!(std::fs::read_to_string(&finished).unwrap(), "h1:bin/good: one.pak\n");
+    // One that is here and being brought up to date is looked through instead.
+    std::fs::remove_file(home(&dirs).join("cannot-write")).unwrap();
+    get().unwrap();
+    set("newer");
+    set("cannot-write");
+    // (Where even that cannot be noted, the list it goes on from stays, and the person is
+    // told of the full disk all the same.)
+    std::fs::create_dir(data(&dirs).join("installed.part")).unwrap();
+    assert_eq!(get().unwrap_err().told("Tidewater").action, crumpet_fetch::told::Action::FreeRoom);
+    assert_eq!(std::fs::read_to_string(&finished).unwrap(), "h1:bin/good: one.pak\n");
+    std::fs::remove_dir(data(&dirs).join("installed.part")).unwrap();
+    get().unwrap_err();
+    assert!(std::fs::read_to_string(&notes).unwrap().contains(r#""needs_verification":true"#));
+    assert!(!finished.exists(), "a list that is believed without a look");
 }
 
 #[test]
