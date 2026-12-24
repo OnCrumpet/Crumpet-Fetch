@@ -68,7 +68,8 @@ pub fn uninstall_command(name: &str) -> Option<Vec<String>> {
         return None;
     }
     UNINSTALL.iter().find_map(|key| {
-        let out = std::process::Command::new("reg")
+        let mut command = std::process::Command::new("reg");
+        let out = crumpet_fetch::platform::no_window(&mut command)
             .args(["query", key, "/s"])
             .stdin(std::process::Stdio::null())
             .output()

@@ -179,6 +179,7 @@ fn stream_and(program: &str, args: &[&str], each: &mut dyn FnMut(Option<&str>)) 
     let mut command = Command::new(program);
     in_english(program, command.args(args));
     command.stdin(Stdio::null()).stdout(said.try_clone()?).stderr(said);
+    crumpet_fetch::platform::no_window(&mut command);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -258,6 +259,7 @@ fn run_within(program: &str, args: &[&str], limit: std::time::Duration) -> Resul
     // Tools are asked to answer in English so their output can be read.
     let mut command = Command::new(program);
     in_english(program, command.args(args));
+    crumpet_fetch::platform::no_window(&mut command);
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     // Read as it comes, on a thread of its own, so a long answer cannot fill the pipe
     // and stall the tool while it is waited for. What it says went wrong the same

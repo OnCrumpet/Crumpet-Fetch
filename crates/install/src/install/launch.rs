@@ -104,6 +104,7 @@ pub(crate) fn not_while_busy<T>(mut start: impl FnMut() -> std::io::Result<T>) -
 pub fn notify(title: &str, body: &str) -> bool {
     use std::process::{Command, Stdio};
     let quiet = |command: &mut Command| {
+        let command = crumpet_fetch::platform::no_window(command);
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
     };
     if cfg!(target_os = "macos") {
@@ -161,6 +162,7 @@ pub fn pick_folder(start: &Path) -> Option<PathBuf> {
         std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
     };
     let ask = |command: &mut Command| -> Option<PathBuf> {
+        let command = crumpet_fetch::platform::no_window(command);
         let said = command.stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
         let text = String::from_utf8_lossy(&said.stdout).trim().to_string();
         let path = PathBuf::from(text);
