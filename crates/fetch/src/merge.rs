@@ -468,7 +468,7 @@ fn home(app: &AppSummary) -> Option<String> {
 /// Is there more than a shared name to say these two are one app: the store's own
 /// lists, the same home page, or the same makers by name? What a page asks before it
 /// offers, unasked, a second source for an app from a place where anyone may take a
-/// name (a snap, an AUR package): a search shows both and lets the person judge, a
+/// name (a snap, an OpenStore app, an AUR package): a search shows both and lets the person judge, a
 /// page that says "also from the Snap Store" has judged for them.
 pub fn surely_same(a: &AppSummary, b: &AppSummary) -> bool {
     if same_project(a, b) {
@@ -477,7 +477,7 @@ pub fn surely_same(a: &AppSummary, b: &AppSummary) -> bool {
     if !same_app(a, b) {
         return false;
     }
-    let open = |kind: SourceKind| matches!(kind, SourceKind::Snap | SourceKind::Aur);
+    let open = |kind: SourceKind| matches!(kind, SourceKind::Snap | SourceKind::OpenStore | SourceKind::Aur);
     if !open(a.id.source) && !open(b.id.source) {
         return true;
     }
@@ -968,6 +968,10 @@ mod tests {
         assert!(surely_same(&signal, &with("snap:signal", "signal", "Signal Foundation", "")));
         assert!(!surely_same(&signal, &with("snap:signal", "signal", "somebody", "https://example.org/signal")));
         assert!(!surely_same(&signal, &with("aur:signal", "signal", "", "https://github.com/someone/signal")));
+        assert!(!surely_same(
+            &signal,
+            &with("openstore:signal.somebody", "signal", "somebody", "https://open-store.io/app/x")
+        ));
         assert!(!surely_same(
             &signal,
             &with("pacman:signal-cli", "signal-cli", "", "https://github.com/AsamK/signal-cli")
