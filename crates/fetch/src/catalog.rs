@@ -1325,11 +1325,16 @@ impl Catalog {
         // set up to run here, even where the first is a file to unpack: its own
         // build is the one that is known to work.
         let borrowed = |o: &InstallOption| o.verdict.note.as_deref() == Some(crate::compat::VIA_PROTON);
+        // A finished release can carry its own test builds beside the finished files
+        // (Mullvad's 2026.6 did). Between two that fit equally well the name decides, and
+        // "-beta1" comes before ".deb" there: so the finished one is put first.
+        let test_build = |o: &InstallOption| !release.prerelease && crate::version::is_prerelease(&o.asset.name);
         options.sort_by(|a, b| {
             borrowed(a)
                 .cmp(&borrowed(b))
                 .then_with(|| by_hand(a).cmp(&by_hand(b)))
                 .then_with(|| b.verdict.score.cmp(&a.verdict.score))
+                .then_with(|| test_build(a).cmp(&test_build(b)))
                 .then_with(|| a.asset.name.cmp(&b.asset.name))
         });
         ResolvedRelease {
@@ -2813,6 +2818,38 @@ mod tests {
             c.check_updates(&[(app.clone(), "v1.20.0".into()), (id("github:tidewave/tidewave"), "v3.4.0".into())]);
         assert!(matches!(many[0], UpdateStatus::Available { .. }));
         assert_eq!(many[1], UpdateStatus::UpToDate);
+    }
+
+    #[test]
+    fn a_finished_releases_own_test_builds_come_after_its_finished_files() {
+        use crate::model::{Asset, Release};
+        let offered = |names: &[&str], prerelease: bool| -> Vec<String> {
+            let release = Release {
+                version: "2026.6".into(),
+                published: String::new(),
+                prerelease,
+                downloads: None,
+                notes: String::new(),
+                assets: names
+                    .iter()
+                    .map(|name| Asset {
+                        name: name.to_string(),
+                        size: 1,
+                        url: String::new(),
+                        digest: None,
+                        info: None,
+                        adds_source: None,
+                        classic: false,
+                    })
+                    .collect(),
+            };
+            demo("linux-x64-debian").resolve_release(&release).options.into_iter().map(|o| o.asset.name).collect()
+        };
+        let (finished, beta) = ("MullvadVPN-2026.6_amd64.deb", "MullvadVPN-2026.6-beta1_amd64.deb");
+        assert!(beta < finished, "by name alone the test build would lead");
+        assert_eq!(offered(&[beta, finished], false), [finished, beta]);
+        assert_eq!(offered(&[beta], false), [beta], "still offered where there is nothing else");
+        assert_eq!(offered(&[beta, finished], true), [beta, finished], "all of a test release is a test build");
     }
 
     #[test]
