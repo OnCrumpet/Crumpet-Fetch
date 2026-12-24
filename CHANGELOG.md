@@ -83,6 +83,8 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   page, or with another address in its query.
 - A garbled date from a torrent index, a news page or GOG leaves out the date, not
   everything else that came with it.
+- `.sha512sum`, `.md5sum`, `.b3` and other checksum files are no longer listed as programs,
+  and files named like `app-win64-arm64.zip` are for ARM.
 
 ## 0.10.8 (2026-12-24)
 
