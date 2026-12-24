@@ -178,9 +178,6 @@ impl SignInWindow {
     /// Show a store's sign-in page (`steam`, `gog`) and wait for the window to hand back
     /// its answer; `None` when it was closed, by the person or from the app.
     pub fn ask(&self, site: &str, data_dir: &Path) -> Result<Option<String>> {
-        // Signed out before, and the session could not be cleared then: never shown to
-        // whoever signs in next.
-        self.settle(if site.contains("gog") { "gog" } else { "steam" }, data_dir)?; // (not shown)
         self.ask_with(command().ok_or_else(cannot)?, site, data_dir)
     }
 
@@ -190,6 +187,9 @@ impl SignInWindow {
     }
 
     fn ask_with(&self, mut command: Command, site: &str, data_dir: &Path) -> Result<Option<String>> {
+        // Signed out before, and the session could not be cleared then: never shown to
+        // whoever signs in next.
+        self.settle(if site.contains("gog") { "gog" } else { "steam" }, data_dir)?; // (not shown)
         // Asking Steam again, unseen: never in place of a window the person is using. That
         // one is left alone, and this waits for another time.
         let unseen = site == "steam-refresh"; // (not shown)
