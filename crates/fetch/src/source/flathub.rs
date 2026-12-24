@@ -954,7 +954,7 @@ impl Source for Flathub {
         // has no order of its own, so it comes A to Z, and only as the second choice.
         let apps = self.on_disk(key, game, limit);
         (!apps.is_empty())
-            .then(|| super::Browsed { order: "Flathub's catalog on this computer, A to Z".to_string(), apps })
+            .then(|| super::Browsed { order: "Flathub's catalogue on this computer, A to Z".to_string(), apps })
     }
 
     fn summary(&self, key: &str) -> Result<AppSummary> {
