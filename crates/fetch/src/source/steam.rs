@@ -2872,7 +2872,7 @@ mod tests {
         fn get(&self, url: &str) -> Result<String> {
             let url = url.replace("%22", "\"").replace("%3A", ":").replace("%7D", "}");
             let found = self.0.iter().find(|(part, _)| url.contains(part));
-            found.map(|(_, body)| body.to_string()).ok_or_else(|| Error::NotFound(url))
+            found.map(|(_, body)| body.to_string()).ok_or(Error::NotFound(url))
         }
         fn download(
             &self,
