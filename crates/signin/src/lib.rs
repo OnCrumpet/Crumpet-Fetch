@@ -347,6 +347,13 @@ enum Happened {
     Nobody,
 }
 
+/// What the window is called: as the app that opened it says, in the person's language
+/// (`CRUMPET_SIGNIN_TITLE`; `CRUMPET_SIGNIN_TITLE_FIRST` while someone has to sign in
+/// before a review can be posted), else in English.
+fn title(said_in: &str, english: String) -> String {
+    std::env::var(said_in).ok().filter(|said| !said.trim().is_empty()).unwrap_or(english)
+}
+
 /// Show Steam's sign-in page and wait. Prints the result and ends the program: with 0
 /// when the list was handed over, 3 when the person closed the window, 2 when the
 /// window could not be made.
@@ -384,8 +391,9 @@ pub fn run(site: Site, data_dir: &Path, unseen: bool) -> ! {
         .map(|screen| screen.size().to_logical::<f64>(screen.scale_factor()).height - 80.0)
         .unwrap_or(760.0);
     let height = 980.0_f64.min(room).max(600.0);
+    let called = title("CRUMPET_SIGNIN_TITLE", format!("Sign in to {}", site.name()));
     let window = match WindowBuilder::new()
-        .with_title(format!("Sign in to {}", site.name()))
+        .with_title(&called)
         .with_inner_size(LogicalSize::new(520.0, height))
         .with_visible(!unseen)
         .build(&event_loop)
@@ -516,11 +524,7 @@ pub fn run(site: Site, data_dir: &Path, unseen: bool) -> ! {
                     }
                 }
                 let host = https_host(&url).unwrap_or_default();
-                window.set_title(&if host.is_empty() {
-                    format!("Sign in to {}", site.name())
-                } else {
-                    format!("Sign in to {}  ·  {host}", site.name())
-                });
+                window.set_title(&if host.is_empty() { called.clone() } else { format!("{called}  ·  {host}") });
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => std::process::exit(3),
             _ => {}
@@ -600,9 +604,10 @@ pub fn run_post(store: post::Store, data_dir: &Path) -> ! {
         eprintln!("there is no review to post");
         std::process::exit(2);
     };
+    let sign_in_first = title("CRUMPET_SIGNIN_TITLE_FIRST", format!("Sign in to {name} to post your review"));
     let event_loop = EventLoopBuilder::<Posting>::with_user_event().build();
     let window = match WindowBuilder::new()
-        .with_title(format!("Posting your review on {name}"))
+        .with_title(title("CRUMPET_SIGNIN_TITLE", format!("Posting your review on {name}")))
         .with_inner_size(LogicalSize::new(520.0, 760.0))
         .with_visible(false)
         .build(&event_loop)
@@ -675,7 +680,7 @@ pub fn run_post(store: post::Store, data_dir: &Path) -> ! {
         *flow = patience.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         match event {
             Event::UserEvent(Posting::Said(post::Said::SignIn)) => {
-                window.set_title(&format!("Sign in to {name} to post your review"));
+                window.set_title(&sign_in_first);
                 window.set_visible(true);
             }
             Event::UserEvent(Posting::Said(said)) => {
@@ -687,7 +692,7 @@ pub fn run_post(store: post::Store, data_dir: &Path) -> ! {
             Event::UserEvent(Posting::At(url)) => {
                 let host = https_host(&url).unwrap_or_default();
                 if window.is_visible() && !host.is_empty() {
-                    window.set_title(&format!("Sign in to {name} to post your review  ·  {host}"));
+                    window.set_title(&format!("{sign_in_first}  ·  {host}"));
                 }
             }
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => window.set_visible(true),
@@ -720,7 +725,7 @@ pub fn run_key(task: apikey::Task, data_dir: &Path) -> ! {
         event_loop.set_activation_policy(ActivationPolicy::Accessory);
     }
     let window = match WindowBuilder::new()
-        .with_title("Your Steam Web API key")
+        .with_title(title("CRUMPET_SIGNIN_TITLE", "Your Steam Web API key".to_string()))
         .with_inner_size(LogicalSize::new(720.0, 760.0))
         .with_visible(false)
         .build(&event_loop)

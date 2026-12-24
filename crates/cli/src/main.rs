@@ -798,7 +798,8 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String])
         }
         println!("{}: {} → {version}", app.id, app.version);
         let attempt = (|| -> Result<(), String> {
-            let details = catalog.details(&parse_id(&app.id)?).map_err(|e| e.to_string())?;
+            // (The next version of what is installed: one project can have several programs.)
+            let details = catalog.details_for(&parse_id(&app.id)?, Some(&app.version)).map_err(|e| e.to_string())?;
             if crumpet_fetch::model::is_itself(&details.summary.id) {
                 return Err(NOT_ITSELF.to_string());
             }

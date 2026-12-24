@@ -226,6 +226,35 @@ impl GooglePlay {
     }
 }
 
+/// The words of a name or of what was typed, without what stands between them: the
+/// plus of "Disney+" and the dot of "Chess.com" kept both from being found.
+fn said(text: &str) -> Vec<String> {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+/// The apps on Google Play that are known without asking it: package, name, and what
+/// is said of it. The ones everyone expects (`essentials`), then the longer list.
+fn known() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    let expected = crate::essentials::all().iter().filter_map(|app| {
+        let package = app.ids.iter().find_map(|id| id.strip_prefix("play:"))?;
+        Some((package, app.name.as_str(), app.summary.as_str()))
+    });
+    let listed = include_str!("../../data/play.txt").lines().filter(|line| !line.starts_with('#'));
+    expected.chain(listed.filter_map(|line| line.split_once(' ')).map(|(package, name)| (package, name.trim(), "")))
+}
+
+/// The names of the apps known to be on Google Play.
+pub fn known_names() -> Vec<&'static str> {
+    known().map(|(_, name, _)| name).collect()
+}
+
+/// The package of the app called exactly this, where it is a known one. Android's
+/// other stores have an app under the same package.
+pub fn package_of(name: &str) -> Option<&'static str> {
+    let wanted = said(name).concat();
+    known().find(|(_, name, _)| !wanted.is_empty() && said(name).concat() == wanted).map(|(package, _, _)| package)
+}
+
 /// The apps on a page of Google Play that lists a category, in its order: each
 /// app's name and picture. (Its stars are there too, but not how many gave them, so
 /// they wait for the app's own page.)
@@ -275,22 +304,23 @@ impl Source for GooglePlay {
     /// Never asks Google: its search is closed to programs. The names everyone knows
     /// that are on Google Play are found in the list Crumpet Market carries.
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
-        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        if words.iter().map(String::len).sum::<usize>() < 2 {
-            return Ok(Vec::new());
-        }
-        Ok(crate::essentials::all()
-            .iter()
-            .filter(|app| {
-                let name = app.name.to_lowercase();
-                words.iter().all(|word| name.split(|c: char| !c.is_alphanumeric()).any(|part| part.starts_with(word)))
-            })
-            .filter_map(|app| {
-                let package = app.ids.iter().find_map(|id| id.strip_prefix("play:"))?;
-                let mut found = AppSummary::new(AppId::new(SourceKind::GooglePlay, package), app.name.clone());
-                found.summary = app.summary.clone();
+        let wanted = said(query);
+        // A letter or two is a whole word: "x" is X, not Xbox.
+        let fits = |name: &str| {
+            let theirs = said(name);
+            let has = |word: &String| match word.chars().count() {
+                0..=2 => theirs.contains(word),
+                _ => theirs.iter().any(|part| part.starts_with(word.as_str())),
+            };
+            !wanted.is_empty() && (wanted.iter().all(has) || theirs.concat() == wanted.concat())
+        };
+        Ok(known()
+            .filter(|(_, name, _)| fits(name))
+            .map(|(package, name, summary)| {
+                let mut found = AppSummary::new(AppId::new(SourceKind::GooglePlay, package), name);
+                found.summary = summary.to_string();
                 found.homepage = store_page(package);
-                Some(found)
+                found
             })
             .take(limit.max(1))
             .collect())
@@ -441,6 +471,44 @@ mod tests {
         assert_eq!(installs("<a>株式会社</a><div>Downloads</div>"), None);
     }
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Asked for nothing: the known apps are found without a request.
+    struct Silent;
+    impl Http for Silent {
+        fn get(&self, url: &str) -> Result<String> {
+            Err(Error::NotFound(url.to_string()))
+        }
+
+        fn download(
+            &self,
+            url: &str,
+            _: &std::path::Path,
+            _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+        ) -> Result<String> {
+            self.get(url)
+        }
+    }
+
+    #[test]
+    fn a_known_app_is_found_whatever_marks_its_name_has() {
+        let source = GooglePlay::new(Arc::new(Silent));
+        let ids = |query: &str| -> Vec<String> {
+            source.search(query, 8).unwrap().into_iter().map(|app| app.id.key).collect()
+        };
+        assert_eq!(ids("Disney+"), ["com.disney.disneyplus"]);
+        assert_eq!(ids("chess.com"), ["com.chess"]);
+        assert_eq!(ids("X"), ["com.twitter.android"]);
+        assert_eq!(ids("duolingo"), ["com.duolingo"]);
+        assert_eq!(package_of("termux"), Some("com.termux"));
+        assert_eq!(package_of(""), None);
+        // Every line of the list is an app, and none is on it twice.
+        let mut packages: Vec<&str> = known().map(|(package, _, _)| package).collect();
+        assert!(packages.iter().all(|key| crate::model::valid_key(SourceKind::GooglePlay, key)));
+        let all = packages.len();
+        packages.sort_unstable();
+        packages.dedup();
+        assert_eq!(packages.len(), all);
+    }
 
     #[test]
     fn a_page_of_google_plays_that_lists_a_category_gives_each_apps_name_and_picture() {

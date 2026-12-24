@@ -130,7 +130,8 @@ pub fn keeps_the_system_running(host: &dyn crate::os::Host, id: &AppId) -> Optio
                 return Some(KERNEL);
             }
             let status = host.read("/var/lib/dpkg/status").unwrap_or_default();
-            let entry = status.split("\n\n").find(|entry| entry.lines().any(|line| line == format!("Package: {name}")));
+            let named = format!("Package: {name}"); // (not shown)
+            let entry = status.split("\n\n").find(|entry| entry.lines().any(|line| line == named));
             let entry = entry.unwrap_or_default();
             if entry.lines().any(|line| line == "Essential: yes" || line == "Priority: required") {
                 return Some(NEEDED);

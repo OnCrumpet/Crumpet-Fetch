@@ -54,6 +54,26 @@ struct RpcResponse {
     error: Option<String>,
 }
 
+impl Aur {
+    /// The packages of these names, and of the names they have when they hold what
+    /// their makers built.
+    fn named(&self, spelled: &[String]) -> Vec<Package> {
+        let ends = ["", "-bin", "-desktop", "-desktop-bin"]; // (not shown)
+        let args: Vec<String> = spelled
+            .iter()
+            .flat_map(|name| ends.map(|end| format!("{name}{end}")))
+            .filter(|name| crate::model::valid_key(SourceKind::Aur, name))
+            .map(|name| format!("arg[]={}", url_encode(&name)))
+            .collect();
+        if args.is_empty() {
+            return Vec::new();
+        }
+        let answer = self.http.get(&format!("{}/info?{}", self.rpc, args.join("&"))).ok();
+        let read = answer.and_then(|text| serde_json::from_str::<RpcResponse>(&text).ok());
+        read.and_then(|answer| answer.into_results().ok()).unwrap_or_default()
+    }
+}
+
 impl RpcResponse {
     fn into_results(self) -> Result<Vec<Package>> {
         if self.kind == "error" {
@@ -158,8 +178,24 @@ impl Source for Aur {
             return Ok(vec![]);
         }
         let url = format!("{}/search/{}?by=name-desc", self.rpc, url_encode(query.trim()));
-        let resp: RpcResponse = serde_json::from_str(&self.http.get(&url)?)?;
-        let mut packages = resp.into_results()?;
+        let answer = self.http.get(&url).and_then(|text| serde_json::from_str::<RpcResponse>(&text)?.into_results());
+        // Packages are named with hyphens, and a search with spaces or capitals finds
+        // only those that describe themselves in those words: "davinci resolve" gave
+        // its helpers and not it. A short name gives an error for too many ("git"). For
+        // both, the packages of exactly that name are asked for as well.
+        let spelled = super::package_spellings(query);
+        let plain = spelled.first().is_some_and(|name| name == query.trim());
+        let exact = match plain && answer.is_ok() {
+            true => Vec::new(),
+            false => self.named(&spelled),
+        };
+        let mut packages = match answer {
+            Ok(packages) => packages,
+            Err(error) if exact.is_empty() => return Err(error),
+            Err(_) => Vec::new(),
+        };
+        packages.retain(|found| !exact.iter().any(|one| one.name == found.name));
+        packages.extend(exact);
         // The RPC has no ranking; most-voted first is what the AUR website defaults to.
         packages.sort_by_key(|p| std::cmp::Reverse(p.num_votes));
         Ok(packages.iter().take(limit).map(Package::summary).collect())

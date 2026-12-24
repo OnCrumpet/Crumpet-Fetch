@@ -1227,7 +1227,7 @@ fn arch_of(arch: &str) -> TargetArch {
         "i686" | "i386" | "pentium4" => TargetArch::One(Arch::X86),
         "armv7h" | "armhf" | "armel" => TargetArch::One(Arch::Arm32),
         "riscv64" => TargetArch::One(Arch::Riscv64),
-        _ => TargetArch::Foreign("another architecture"),
+        _ => TargetArch::Foreign(crate::asset::ANOTHER_PROCESSOR),
     }
 }
 
@@ -1742,13 +1742,16 @@ impl Source for SystemRepos {
             return Ok(Vec::new());
         }
         let whole = words.join(" ");
+        // Or by the name a package of it would have: Arch's "7zip" for "7-Zip", its
+        // "nodejs" for "Node.js".
+        let spelled = super::package_spellings(query);
         let packages = self.packages();
         // There is no popularity to rank by, so rank by how well the name fits.
         let mut hits: Vec<(u8, &SystemPackage)> = packages
             .iter()
             .filter_map(|p| {
                 let name = p.name.to_lowercase();
-                let rank = if name == whole || name == words.join("-") {
+                let rank = if name == whole || name == words.join("-") || spelled.contains(&name) {
                     0
                 } else if words.iter().all(|w| name.starts_with(w.as_str())) {
                     1

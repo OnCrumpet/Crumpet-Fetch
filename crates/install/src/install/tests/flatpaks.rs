@@ -261,7 +261,7 @@ fn flatpak_speaks_plainly_and_the_persons_languages_stay() {
     let env = std::fs::read_to_string(d.root.join("env")).unwrap();
     assert!(env.lines().any(|line| line == "LC_MESSAGES=C") && !env.contains("LC_ALL="), "{env}");
     let mut command = std::process::Command::new("flatpak");
-    crate::install::launch::untranslated_from(&mut command, Some("es_ES.UTF-8".into()));
+    crate::install::flatpak::messages_in_english(&mut command, Some("es_ES.UTF-8".into()));
     let set: Vec<_> =
         command.get_envs().map(|(name, to)| (name.to_str().unwrap(), to.and_then(|to| to.to_str()))).collect();
     assert_eq!(set, [("LANG", Some("es_ES.UTF-8")), ("LC_ALL", None), ("LC_MESSAGES", Some("C"))]);
@@ -292,6 +292,10 @@ fn an_app_that_is_there_twice_is_uninstalled_where_it_was_installed_from() {
     let mixed = format!("{HARBOR}\\tuser\\tharbor-origin\\n{HARBOR}\\tsystem\\tflathub\\n");
     assert_eq!(uninstall("un-hub", &mixed, false), (true, vec![system]));
     assert_eq!(uninstall("un-file", &mixed, true), (true, vec![user]));
+    // Both the person's own, of two branches: named by its branch.
+    let branches = format!("{HARBOR}\\tuser\\tflathub\\tstable\\n{HARBOR}\\tuser\\tharbor-origin\\tmaster\\n");
+    assert_eq!(uninstall("un-stable", &branches, false), (true, vec![format!("{user}//stable")]));
+    assert_eq!(uninstall("un-master", &branches, true), (true, vec![format!("{user}//master")]));
     // Once only: Flatpak knows where it is.
     let once = format!("{HARBOR}\\tsystem\\tflathub\\n");
     assert_eq!(uninstall("un-once", &once, false), (true, vec![plain]));

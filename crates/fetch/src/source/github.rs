@@ -119,6 +119,8 @@ struct License {
 struct ApiRelease {
     tag_name: String,
     #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
     draft: bool,
     #[serde(default)]
     prerelease: bool,
@@ -223,6 +225,29 @@ const SHELVES: [(&str, &str); 13] = [
 /// How many projects a page of one of GitHub's lists holds.
 const PER_SHELF: usize = 8;
 
+impl ApiRelease {
+    /// Is it a test build: by GitHub's own mark, or by a tag that says so or has no
+    /// number at all? (A tag that is a word, "continuous", "nightly", "latest", is a
+    /// build of whatever is newest, not a release.)
+    fn is_test(&self) -> bool {
+        self.prerelease
+            || crate::version::is_prerelease(&self.tag_name)
+            || !self.tag_name.chars().any(|c| c.is_ascii_digit())
+    }
+
+    /// Its version: the tag, or its title where the tag names a commit and the title
+    /// a version ("build-ffbb3493f8…" is titled "0.0.44-20776").
+    fn version(&self) -> String {
+        let commit = |part: &str| part.len() == 40 && part.bytes().all(|c| c.is_ascii_hexdigit());
+        let title = self.name.as_deref().unwrap_or("").trim();
+        let numbered = title.starts_with(|c: char| c.is_ascii_digit()) && !title.contains(char::is_whitespace);
+        match numbered && self.tag_name.split('-').any(commit) {
+            true => title.to_string(),
+            false => self.tag_name.clone(),
+        }
+    }
+}
+
 impl Source for GitHub {
     fn kind(&self) -> SourceKind {
         SourceKind::GitHub
@@ -325,19 +350,28 @@ impl Source for GitHub {
             return Err(Error::NotFound(format!("\"{key}\" is not an owner/repository name")));
         }
         let url = format!("{}/repos/{key}/releases?per_page={RELEASES_PER_APP}", self.api);
-        let releases: Vec<ApiRelease> = serde_json::from_str(&self.http.get(&url)?)?;
+        let mut releases: Vec<ApiRelease> = serde_json::from_str(&self.http.get(&url)?)?;
+        // The one GitHub calls the latest is asked for by itself where the list may not
+        // hold it: where all of it is test builds (Brave has thirty between two
+        // releases), or it is not in the order of its days (RPCS3's is in that of its
+        // tags, which are random).
+        let stable: Vec<&str> =
+            releases.iter().filter(|r| !r.draft && !r.is_test()).filter_map(|r| r.published_at.as_deref()).collect();
+        let day = |published: &str| published.get(..10).unwrap_or(published).to_string();
+        let in_order = stable.windows(2).filter(|pair| day(pair[0]) < day(pair[1])).count() < 3;
+        if !releases.is_empty() && (stable.is_empty() || !in_order) {
+            let latest = self.http.get(&format!("{}/repos/{key}/releases/latest", self.api));
+            let latest = latest.ok().and_then(|text| serde_json::from_str::<ApiRelease>(&text).ok());
+            if let Some(latest) = latest.filter(|latest| releases.iter().all(|r| r.tag_name != latest.tag_name)) {
+                releases.insert(0, latest);
+            }
+        }
         Ok(releases
             .into_iter()
             .filter(|r| !r.draft)
             .map(|r| Release {
-                // A tag that is a word and no number ("continuous", "nightly",
-                // "latest") is a build of whatever is newest, not a release.
-                // GitHub's own mark, or a tag that says it is a test build (or has no
-                // number at all, like "nightly").
-                prerelease: r.prerelease
-                    || crate::version::is_prerelease(&r.tag_name)
-                    || !r.tag_name.chars().any(|c| c.is_ascii_digit()),
-                version: r.tag_name,
+                prerelease: r.is_test(),
+                version: r.version(),
                 published: r.published_at.unwrap_or_default().chars().take(10).collect(),
                 downloads: super::counted(r.assets.iter().map(|a| a.download_count)),
                 notes: r.body.unwrap_or_default(),
@@ -380,6 +414,46 @@ impl Source for GitHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project with this list of releases, and this one as the latest.
+    struct Project(&'static str, &'static str);
+    impl Http for Project {
+        fn get(&self, url: &str) -> Result<String> {
+            match url.ends_with("/releases/latest") {
+                true if self.1.is_empty() => panic!("not asked for where the list will do"),
+                true => Ok(self.1.to_string()),
+                false => Ok(self.0.to_string()),
+            }
+        }
+        fn download(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+            _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+        ) -> Result<String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn the_latest_release_is_asked_for_where_the_list_does_not_hold_it() {
+        let versions = |list, latest| -> Vec<(String, bool)> {
+            let found = GitHub::new(std::sync::Arc::new(Project(list, latest))).releases("a/b").unwrap();
+            found.into_iter().map(|r| (r.version, r.prerelease)).collect()
+        };
+        // All test builds: the release is put before them.
+        let nightly = r#"[{"tag_name": "v1.104.21", "prerelease": true, "published_at": "2026-12-24T00:00:00Z"}]"#;
+        let stable = r#"{"tag_name": "v1.101.9", "published_at": "2026-12-20T00:00:00Z"}"#;
+        assert_eq!(versions(nightly, stable), [("v1.101.9".to_string(), false), ("v1.104.21".to_string(), true)]);
+        // In the order of its days, the list is enough.
+        let list = r#"[{"tag_name": "v2", "published_at": "2026-12-02T00:00:00Z"},
+                       {"tag_name": "v1", "published_at": "2026-12-01T00:00:00Z"}]"#;
+        assert_eq!(versions(list, "").len(), 2);
+        // A tag that names a commit, with the version for a title.
+        let commit = r#"[{"tag_name": "build-ffbb3493f8d33e1fbabec40182d5292a3cdc69ef", "name": "0.0.44-20776",
+                          "published_at": "2026-12-19T00:00:00Z"}]"#;
+        assert_eq!(versions(commit, "")[0].0, "0.0.44-20776");
+    }
 
     #[test]
     fn keys_are_validated_before_they_reach_a_url() {

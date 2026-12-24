@@ -117,7 +117,7 @@ impl Change {
 
 /// What the command says when it gives up, as it stands in the command: here so that a
 /// client can have each in the person's language.
-pub const SAYS: [&str; 16] = [
+pub const SAYS: [&str; 17] = [
     "Arch has no package called: {}.",
     "The packages do not go together with this version of Crumpet OS. Nothing was changed.",
     "The packages could not be downloaded. Nothing was changed. Try again later.",
@@ -134,6 +134,8 @@ pub const SAYS: [&str; 16] = [
     "The update could not be installed. Nothing was changed.",
     "Packages cannot be added on this kind of device yet. Nothing was changed.",
     "That is too much at once. Name a few packages at a time.",
+    // Where the person chose that a PIN is asked for: the window was closed, or the PIN was wrong.
+    "Nothing was changed: this needs the PIN, from someone at the device.",
 ];
 
 /// Make a version of the system with this change, to take over at the next start.

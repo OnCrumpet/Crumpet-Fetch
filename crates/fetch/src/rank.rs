@@ -34,6 +34,14 @@ const MAKERS_OWN: f32 = 0.30;
 /// lift the real Firefox above its look-alikes, not enough to beat an exact name.
 const ESSENTIAL: f32 = 0.12;
 
+/// How close a hit must be for its fame to count in full: every word typed is in its
+/// name or its description.
+const RESEMBLES: f32 = 0.5;
+
+/// What is left of the fame of a hit that is less close than that. Much-used apps that
+/// share nothing with what was typed came first ("raycast" gave GNOME Weather).
+const UNLIKE: f32 = 0.5;
+
 /// Taken off a Windows program on a Linux device: what is made for this system comes
 /// before what is only run here through Proton. As much as being on the list of what
 /// everyone expects adds and a little more, so that a well-known program's Windows
@@ -94,11 +102,13 @@ pub fn score(query: &str, app: &AppSummary, context: Context) -> f32 {
     CLOSENESS * close
         + if close >= 1.0 { EXACT_NAME } else { 0.0 }
         + if close >= 1.0 && makers_own(app) { MAKERS_OWN } else { 0.0 }
-        + if context.essential { ESSENTIAL } else { 0.0 }
+        // (Not for a word in common with another of its makers' apps: Google Chrome is
+        // not what "google authenticator" is for.)
+        + if context.essential && close >= RESEMBLES { ESSENTIAL } else { 0.0 }
         - if context.foreign { FOREIGN } else { 0.0 }
         + if context.made_for_tv && close >= 0.6 { MADE_FOR_TV } else { 0.0 }
         + if context.made_for_phone && close >= 0.6 { MADE_FOR_PHONE } else { 0.0 }
-        + POPULARITY * popularity(app)
+        + POPULARITY * popularity(app) * if close >= RESEMBLES { 1.0 } else { UNLIKE }
         + POSITION * position
         + NUDGES * nudges(app, context.featured)
 }
@@ -120,28 +130,155 @@ fn words(text: &str) -> Vec<String> {
     text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
 }
 
+/// Words at the end of a name that say how a program is packaged, not what it is
+/// called: "GitHub Desktop" is found by "github", and "brave-bin" by "brave".
+const PACKAGED: &[&str] = &["bin", "git", "appimage", "desktop", "app", "stable"]; // (not shown)
+
+/// A name without those words, unless nothing else is left of it.
+fn unpackaged(name: &[String]) -> &[String] {
+    let mut name = name;
+    while name.len() > 1 && name.last().is_some_and(|word| PACKAGED.contains(&word.as_str())) {
+        name = &name[..name.len() - 1];
+    }
+    name
+}
+
+/// Is this app called exactly what was typed? The whole name first: "github desktop"
+/// is GitHub Desktop, which it was not while only what is left of the name without
+/// "desktop" was compared.
+pub fn is_named(query: &str, app: &AppSummary) -> bool {
+    // A listing may add which language or processor the build is for ("Mozilla
+    // Thunderbird (en-US)"). Whatever else stands in brackets tells it apart from the
+    // app itself: "(Beta)", "(AVX2)".
+    let which_build = |said: &str| {
+        let said = said.trim().to_lowercase();
+        let processors = ["x64", "x86", "arm64", "64-bit", "32-bit", "64 bit", "32 bit"]; // (not shown)
+        let (language, region) = said.split_once('-').unwrap_or((&said, "us"));
+        let short = |part: &str| part.len() == 2 && part.bytes().all(|b| b.is_ascii_lowercase());
+        processors.contains(&said.as_str()) || (short(language) && short(region))
+    };
+    let called = match app.name.trim().strip_suffix(')').and_then(|name| name.rsplit_once('(')) {
+        Some((name, said)) if !name.trim().is_empty() && which_build(said) => name,
+        _ => &app.name,
+    };
+    let (wanted, name) = (words(query).concat(), words(called));
+    !wanted.is_empty() && (name.concat() == wanted || unpackaged(&name).concat() == wanted)
+}
+
+/// Is it built from its makers' newest code, not from a release: the AUR's
+/// "alacritty-git"? Never what someone who typed "alacritty" means.
+fn from_newest_code(app: &AppSummary) -> bool {
+    matches!(app.id.source, SourceKind::Aur | SourceKind::Pacman)
+        && [app.name.as_str(), &app.id.key].iter().any(|name| name.to_lowercase().ends_with("-git"))
+}
+
+/// Does the name of this app hold every word that was typed, as whole words?
+pub fn holds(query: &str, app: &AppSummary) -> bool {
+    let (wanted, name) = (words(query), words(&app.name));
+    !wanted.is_empty() && wanted.iter().all(|word| name.contains(word))
+}
+
+/// May this hit lead a search for its name on the strength of the name alone? Where
+/// anyone may take any name, only when enough people use it.
+fn can_be_taken_at_its_name(app: &AppSummary) -> bool {
+    let used_by = |many: u64| app.popularity.is_some_and(|count| count >= many);
+    let known = match app.id.source {
+        source if source.is_forge() => used_by(500),
+        SourceKind::Aur => used_by(20),
+        SourceKind::Snap => app.verified,
+        SourceKind::Torrent => app.verified,
+        SourceKind::Own | SourceKind::Retro => false,
+        // A test version is not the app someone typed the name of.
+        SourceKind::Winget => crate::cautions::finished_of(&app.id).is_none(),
+        _ => true,
+    };
+    known
+        && app.warning.as_deref().is_none_or(crate::cautions::still_the_app)
+        && !from_newest_code(app)
+        && app.install_label.as_deref() != Some(crate::catalog::NOT_HERE)
+}
+
+/// A game few people have played: many are called what a well-known program is.
+fn little_known_game(app: &AppSummary) -> bool {
+    crate::merge::is_shop_game(app) && app.popularity.unwrap_or(0) < 5_000
+}
+
+/// Put the hits that bear the name that was typed before every other, and say how many
+/// they are. A website stands after its own makers' program among them; a game hardly
+/// anyone has played stands after a program of its name.
+/// `foreign` says which are made for another system.
+/// Where `holding` is asked for and none bears the name, a few whose name holds every
+/// word typed are taken for it ("photoshop" is in "Adobe Photoshop").
+pub fn named_first(
+    query: &str,
+    apps: &mut Vec<AppSummary>,
+    holding: bool,
+    foreign: &dyn Fn(&AppSummary) -> bool,
+) -> usize {
+    let (mut named, mut rest): (Vec<AppSummary>, Vec<AppSummary>) =
+        apps.drain(..).partition(|app| is_named(query, app) && can_be_taken_at_its_name(app));
+    // Where only games that few have played bear it, a program that bears it and few
+    // are known to use is the likelier one: "affinity" is not the puzzle game.
+    if !named.is_empty() && named.iter().all(little_known_game) {
+        let program = rest.iter().position(|app| {
+            is_named(query, app) && app.id.source == SourceKind::Aur && app.warning.is_none() && !from_newest_code(app)
+        });
+        named.extend(program.map(|at| rest.remove(at)));
+    }
+    let fits =
+        |app: &AppSummary| holds(query, app) && can_be_taken_at_its_name(app) && !crate::merge::is_shop_game(app);
+    let mut held = Vec::new();
+    let mut left = Vec::new();
+    for app in rest {
+        // (A few: "word" is in the names of many a thing that is not Word.)
+        match holding && named.is_empty() && held.len() < 3 && fits(&app) {
+            true => held.push(app),
+            false => left.push(app),
+        }
+    }
+    let sites_program = |site: &AppSummary, programs: &[AppSummary]| {
+        site.id.source == SourceKind::Web
+            && programs.iter().any(|app| !foreign(app) && crate::merge::made_by_site(app, site))
+    };
+    let order: Vec<u8> =
+        named.iter().map(|app| if little_known_game(app) { 2 } else { u8::from(sites_program(app, &named)) }).collect();
+    let mut placed: Vec<(u8, AppSummary)> = order.into_iter().zip(named).collect();
+    placed.sort_by_key(|(place, _)| *place);
+    apps.extend(placed.into_iter().map(|(_, app)| app).chain(held));
+    let count = apps.len();
+    apps.extend(left);
+    count
+}
+
 /// How well the app's name (and, failing that, its description) matches the query.
 fn closeness(query: &str, app: &AppSummary) -> f32 {
     let wanted = words(query);
     if wanted.is_empty() {
         return 0.0;
     }
-    // Packaging suffixes are not part of what people call the app.
-    let mut name = words(&app.name);
-    while name.len() > 1 && matches!(name.last().map(String::as_str), Some("bin" | "git" | "appimage" | "desktop")) {
-        name.pop();
+    if is_named(query, app) {
+        // Built from the newest code: as close as can be, but not the app itself.
+        return if from_newest_code(app) { 0.97 } else { 1.0 };
     }
+    // Packaging words are not part of what people call the app, unless they typed one.
+    let whole = words(&app.name);
+    let name = match wanted.last().is_some_and(|word| PACKAGED.contains(&word.as_str())) {
+        true => whole.as_slice(),
+        false => unpackaged(&whole),
+    };
     let joined_name = name.join(" ");
     let joined_query = wanted.join(" ");
     let squashed = |text: &str| text.replace(' ', "");
 
-    if joined_name == joined_query || squashed(&joined_name) == squashed(&joined_query) {
-        return 1.0;
-    }
     if joined_name.starts_with(&joined_query) || squashed(&joined_name).starts_with(&squashed(&joined_query)) {
+        // Two or three letters that only begin a longer word say little: "go" is not
+        // the beginning of "Google" to anyone who typed it as a name.
+        let letters = squashed(&joined_query).chars().count();
+        if letters <= 3 && !joined_name.starts_with(&format!("{joined_query} ")) {
+            return 0.50;
+        }
         // "fire" for "firefox": closer the more of the name was typed.
-        let typed =
-            squashed(&joined_query).chars().count() as f32 / squashed(&joined_name).chars().count().max(1) as f32;
+        let typed = letters as f32 / squashed(&joined_name).chars().count().max(1) as f32;
         return 0.80 + 0.15 * typed;
     }
     let in_name = |w: &String| name.iter().any(|n| n.starts_with(w.as_str()));
@@ -502,6 +639,72 @@ mod tests {
         });
         let got: Vec<String> = sort("maps", hits.collect()).into_iter().map(|a| a.id.to_string()).collect();
         assert_eq!(got[0], "flathub:org.gnome.Maps", "{got:?}");
+    }
+
+    /// "github desktop" gave Discord first: "desktop" was taken off the name and not
+    /// off what was typed. And "go" gave Google Chrome.
+    #[test]
+    fn the_whole_name_typed_is_the_whole_name() {
+        let c = |query: &str, id: &str, name: &str| closeness(query, &app(id, name, "", None));
+        assert_eq!(c("github desktop", "winget:GitHub.GitHubDesktop", "GitHub Desktop"), 1.0);
+        assert_eq!(c("github", "winget:GitHub.GitHubDesktop", "GitHub Desktop"), 1.0);
+        assert!(c("docker desktop", "pacman:docker", "docker") < 0.8);
+        assert_eq!(c("thunderbird", "winget:Mozilla.Thunderbird", "Thunderbird (en-US)"), 1.0);
+        assert!(c("stremio", "winget:Stremio.Stremio.Beta", "Stremio (Beta)") < 1.0, "a test version is another");
+        assert!(c("0 a.d.", "recipe:0ad-torrent", "0 A.D. (by torrent)") < 1.0);
+        assert!(c("go", "pacman:go", "go") > c("go", "flathub:com.google.Chrome", "Google Chrome") + 0.4);
+        // Built from the newest code: not what was meant while a release is there.
+        assert!(c("alacritty", "aur:alacritty-git", "alacritty-git") < 1.0);
+        let mut found = vec![
+            app("aur:alacritty-git", "alacritty-git", "A terminal", Some(900)),
+            app("pacman:alacritty", "alacritty", "A terminal", None),
+        ];
+        assert_eq!(named_first("alacritty", &mut found, false, &|_| false), 1);
+        assert_eq!(found[0].id.key, "alacritty");
+    }
+
+    #[test]
+    fn what_bears_the_name_typed_stands_before_the_rest() {
+        let first = |query: &str, apps: Vec<AppSummary>, holding: bool| {
+            let mut apps = apps;
+            let count = named_first(query, &mut apps, holding, &|app| app.id.source == SourceKind::Winget);
+            (count, apps.into_iter().map(|app| app.id.to_string()).collect::<Vec<_>>())
+        };
+        // The program before a game of its name that few have played; what anyone may
+        // name, and few use, is left where it was.
+        let (count, ids) = first(
+            "everything",
+            vec![
+                app("steam:582270", "Everything", "A game", Some(900)),
+                app("github:someone/everything", "everything", "Notes", Some(3)),
+                app("msstore:9NBLGGH4X0AB", "Everything", "File search", None),
+            ],
+            false,
+        );
+        assert_eq!((count, ids[0].as_str(), ids[1].as_str()), (2, "msstore:9NBLGGH4X0AB", "steam:582270"));
+        let (_, ids) = first(
+            "affinity",
+            vec![
+                app("steam:1128610", "Affinity", "A game", None),
+                app("aur:affinity-bin", "affinity-bin", "", Some(2)),
+            ],
+            false,
+        );
+        assert_eq!(ids[0], "aur:affinity-bin");
+        // The makers' own program before their website, and a stranger's after it.
+        let mut reddit = app("msstore:9WZDNCRFHWHB", "Reddit", "", None);
+        reddit.author = "Reddit Inc.".into();
+        let (_, ids) = first("reddit", vec![app("web:reddit.com", "Reddit", "", None), reddit.clone()], false);
+        assert_eq!(ids, ["msstore:9WZDNCRFHWHB", "web:reddit.com"]);
+        reddit.author = "Somebody".into();
+        let (_, ids) = first("reddit", vec![app("web:reddit.com", "Reddit", "", None), reddit], false);
+        assert_eq!(ids[0], "web:reddit.com");
+        // Asked for, those whose name holds the words count where none bears it.
+        let apps =
+            || vec![app("flathub:org.gimp.GIMP", "GIMP", "", None), app("msstore:1", "Adobe Photoshop", "", None)];
+        assert_eq!(first("photoshop", apps(), true).0, 1);
+        assert_eq!(first("photoshop", apps(), true).1[0], "msstore:1");
+        assert_eq!(first("photoshop", apps(), false).0, 0);
     }
 
     #[test]

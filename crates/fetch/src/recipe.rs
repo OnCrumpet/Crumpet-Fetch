@@ -544,6 +544,30 @@ pub fn page_of(id: &str) -> Option<String> {
     (valid_id(id) && bundled().iter().any(|recipe| recipe.id == id)).then(|| shared_page(id))
 }
 
+/// Could this recipe have a file for this device, going by what came with this version?
+/// Asked before one is suggested unasked: Steam's led a phone's list of launchers, and
+/// its page had nothing for a phone. The recipes for phones are named for them
+/// ("firefox-android"); of the others, one all of whose files say in their names that
+/// they are for something else (only a `.deb`, on Arch) has nothing here. One not known
+/// to this version may have something.
+pub fn made_for(id: &str, platform: &crate::platform::Platform) -> bool {
+    static BUNDLED: std::sync::OnceLock<Vec<Recipe>> = std::sync::OnceLock::new();
+    let Some(recipe) = BUNDLED.get_or_init(bundled).iter().find(|recipe| recipe.id == id) else { return true };
+    let phones = id.ends_with("-android"); // (not shown)
+    if phones != (platform.os == crate::platform::Os::Android) {
+        return false;
+    }
+    recipe.files.iter().any(|file| {
+        let name = match (&file.name, &file.url) {
+            (Some(name), _) => name.as_str(),
+            (None, Where::Fixed(url)) => url.rsplit('/').next().unwrap_or(""),
+            (None, Where::Found(_)) => return true,
+        };
+        crate::asset::classify(&name.replace("{version}", "1.0"))
+            .is_none_or(|info| crate::compat::evaluate(&info, platform).usable())
+    })
+}
+
 /// The page of a recipe that is known to be shared.
 pub(crate) fn shared_page(id: &str) -> String {
     format!("https://github.com/OnCrumpet/Crumpet-Fetch-Recipes/blob/main/recipes/{id}.json")

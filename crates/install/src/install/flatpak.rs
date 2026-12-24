@@ -1,7 +1,7 @@
 //! Running Flatpak, reading its progress, and knowing which apps it has installed.
 
 use super::bundle;
-use super::launch::{not_while_busy, run_program_said, run_watched, untranslated};
+use super::launch::{not_while_busy, run_program_said, run_watched};
 use super::{free_name, journal};
 use crumpet_fetch::dirs::Dirs;
 use crumpet_fetch::error::{Error, Result};
@@ -21,7 +21,9 @@ pub const FLATHUB_REPO: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo"
 /// none; Fedora's has only Fedora's own). Asking twice changes nothing. Flatpak asks
 /// for the password itself, through polkit, where one is needed.
 pub fn add_flathub(dirs: &Dirs) -> Result<()> {
-    let said = untranslated(&mut std::process::Command::new(&dirs.flatpak))
+    let mut command = std::process::Command::new(&dirs.flatpak);
+    say_it_in_english(&mut command);
+    let said = command
         .args(["remote-add", "--if-not-exists", "flathub", FLATHUB_REPO])
         .stdin(std::process::Stdio::null())
         .output();
@@ -57,14 +59,40 @@ pub fn turn_on_flathub(dirs: &Dirs) -> Result<()> {
     super::launch::run_program(&dirs.elevate, &args, args[0], &mut |_, _| true)
 }
 
+/// Have Flatpak say what it says in English, for its words are read here: how far it
+/// has got, and why it stopped. Only its messages: Flatpak also goes by the person's
+/// language to choose which translations to fetch with an app installed for them alone,
+/// and with `LC_ALL` set to English it fetches every language there is.
+/// [Both seen with Flatpak 1.14.6 on 2026-12-24, on a system in Chinese.]
+pub(crate) fn say_it_in_english(command: &mut std::process::Command) {
+    messages_in_english(command, std::env::var_os("LC_ALL"));
+}
+
+/// [`say_it_in_english`], for a person whose `LC_ALL` is this. It goes over
+/// `LC_MESSAGES`, so where it is set, the language in it is passed on as `LANG`.
+pub(super) fn messages_in_english(command: &mut std::process::Command, all: Option<std::ffi::OsString>) {
+    if let Some(all) = all.filter(|all| !all.is_empty()) {
+        command.env("LANG", all);
+    }
+    command.env_remove("LC_ALL").env("LC_MESSAGES", "C");
+}
+
 /// How far a Flatpak install has got, in thousandths, from a line it prints as it
 /// goes: "Installing 2/5… ████  47%  30.9 MB/s" is the second of five things (the
-/// app and what it needs), 47% fetched.
+/// app and what it needs), 47% fetched. Where there is only one thing to install it is
+/// not counted: "Installing… ████  47%".
 pub fn flatpak_progress(line: &str) -> Option<u64> {
-    let rest = ["Installing ", "Updating "].iter().find_map(|start| line.trim_start().strip_prefix(start))?;
-    let count: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '/').collect();
-    let (at, of) = count.split_once('/')?;
-    let (at, of): (u64, u64) = (at.parse().ok()?, of.parse().ok()?);
+    let rest = ["Installing", "Updating"].iter().find_map(|start| line.trim_start().strip_prefix(start))?;
+    let (at, of): (u64, u64) = match rest.strip_prefix(' ') {
+        Some(rest) => {
+            let count: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '/').collect();
+            let (at, of) = count.split_once('/')?;
+            (at.parse().ok()?, of.parse().ok()?)
+        }
+        // (Where the system's letters have no "…", a "?" or dots are printed for it.)
+        None if rest.starts_with(['…', '.', '?']) => (1, 1),
+        None => return None,
+    };
     if at == 0 || of == 0 || at > of {
         return None;
     }
@@ -186,7 +214,8 @@ pub fn flatpak_app_id_ok(id: &str) -> bool {
 /// What Flatpak answers to a question that changes nothing; `None` where it cannot.
 fn says(dirs: &Dirs, args: &[&str]) -> Option<String> {
     let mut command = std::process::Command::new(&dirs.flatpak);
-    untranslated(&mut command).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    say_it_in_english(&mut command);
+    command.args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let out = not_while_busy(|| command.output()).ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).to_string())
 }
@@ -306,42 +335,49 @@ pub fn uninstall_flatpak(dirs: &Dirs, id: &str, from_file: bool) -> Result<()> {
     if !flatpak_app_id_ok(id) {
         return Err(Error::Unsupported(format!("\"{id}\" is not a Flatpak app")));
     }
-    for scope in scopes_of(dirs, id, from_file) {
+    for (scope, named) in copies_of(dirs, id, from_file) {
         let mut args = vec!["uninstall", "--noninteractive", "--assumeyes"];
         args.extend(scope.as_deref());
-        args.push(id);
+        args.push(&named);
         run_flatpak(dirs, &args, &mut |_, _| true).map_err(crate::said::for_removal)?;
     }
     Ok(())
 }
 
-/// Which copies of an app [`uninstall_flatpak`] takes off, each as the option that says
-/// so. `None` alone where there is one, or none can be listed: Flatpak finds it.
-fn scopes_of(dirs: &Dirs, id: &str, from_file: bool) -> Vec<Option<String>> {
-    if from_file {
-        return vec![Some("--user".to_string())];
-    }
-    let listing = says(dirs, &["list", "--app", "--columns=application,installation,origin"]).unwrap_or_default(); // (not shown)
-    let there: Vec<(&str, &str)> = listing
+/// Which copies of an app [`uninstall_flatpak`] takes off: for each the option that says
+/// where it is, and its name. Where there is one, or none can be listed, Flatpak finds
+/// it by the id; one of several is named with its branch, since the same person can have
+/// two (Flathub's `stable` and a file's `master`), and by the id alone Flatpak takes off
+/// neither.
+fn copies_of(dirs: &Dirs, id: &str, from_file: bool) -> Vec<(Option<String>, String)> {
+    let listing =
+        says(dirs, &["list", "--app", "--columns=application,installation,origin,branch"]).unwrap_or_default(); // (not shown)
+    let there: Vec<[&str; 3]> = listing
         .lines()
         .filter_map(|line| {
             let mut columns = line.split('\t').map(str::trim);
-            (columns.next() == Some(id))
-                .then(|| (columns.next().unwrap_or_default(), columns.next().unwrap_or_default()))
+            let mut next = || columns.next().unwrap_or_default();
+            (next() == id).then(|| [next(), next(), next()])
         })
+        .filter(|[scope, ..]| !from_file || *scope == "user") // (not shown)
         .collect();
     if there.len() < 2 {
-        return vec![None];
+        return vec![(from_file.then(|| "--user".to_string()), id.to_string())];
     }
-    let theirs = |origin: &str| origin == "flathub" || origin == "fedora";
-    let any = there.iter().any(|(_, origin)| theirs(origin));
-    let copies = there.iter().filter(|(_, origin)| !any || theirs(origin));
+    // Of a file's, the ones from no source of apps; of any other, those from one.
+    let wanted = |origin: &str| (origin == "flathub" || origin == "fedora") != from_file;
+    let any = there.iter().any(|[_, origin, _]| wanted(origin));
+    let copies = there.iter().filter(|[_, origin, _]| !any || wanted(origin));
     copies
-        .map(|(scope, _)| match *scope {
-            "user" => Some("--user".to_string()),
-            "" => None,
-            "system" => Some("--system".to_string()),
-            other => Some(format!("--installation={other}")), // (not shown)
+        .map(|[scope, _, branch]| {
+            let place = match *scope {
+                "user" => Some("--user".to_string()),
+                "" => None,
+                "system" => Some("--system".to_string()),
+                other => Some(format!("--installation={other}")), // (not shown)
+            };
+            let named = if branch.is_empty() { id.to_string() } else { format!("{id}//{branch}") };
+            (place, named)
         })
         .collect()
 }

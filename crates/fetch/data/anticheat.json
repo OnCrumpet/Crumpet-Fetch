@@ -244,7 +244,6 @@
 {"name": "Florensia", "slug": "florensia", "status": "Broken", "anticheats": ["AhnLab HackShield"], "storeIds": {"steam": "384030"}},
 {"name": "Flyff", "slug": "flyff", "status": "Broken", "anticheats": ["Easy Anti-Cheat"]},
 {"name": "Forefront", "slug": "forefront", "status": "Denied", "anticheats": ["Easy Anti-Cheat"]},
-{"name": "Fortnite", "slug": "fortnite", "status": "Denied", "anticheats": ["Easy Anti-Cheat"]},
 {"name": "Fortress Forever", "slug": "fortress-forever", "status": "Broken", "anticheats": ["VAC"], "storeIds": {"steam": "253530"}},
 {"name": "Forts (ChallengerMode)", "slug": "forts-for-challengermode", "status": "Broken", "anticheats": ["Arkos"]},
 {"name": "Fractured Lands", "slug": "fractured-lands", "status": "Broken", "anticheats": ["Easy Anti-Cheat"], "storeIds": {"steam": "751240"}},

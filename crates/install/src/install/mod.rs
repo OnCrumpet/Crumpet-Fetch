@@ -23,6 +23,7 @@ mod browser;
 mod bundle;
 pub mod finish;
 mod flatpak;
+mod flatpak_size;
 pub mod gog;
 pub mod journal;
 mod launch;
@@ -40,6 +41,7 @@ pub use crumpet_fetch::dirs::*;
 // What a file will be done with is decided in finding (`plan`); carried out here.
 pub use crumpet_fetch::plan::*;
 pub use flatpak::*;
+pub use flatpak_size::*;
 pub use launch::*;
 pub use menu::*;
 pub use remove::*;

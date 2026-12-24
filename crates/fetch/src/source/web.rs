@@ -108,6 +108,43 @@ pub fn top_hosts() -> &'static [&'static str] {
     })
 }
 
+/// Widely visited addresses that are not what someone who types a service's name is
+/// after: another address of the service, its help pages, its links for sharing; and a
+/// stranger's site that has a service's name in its own.
+const NOT_THE_SERVICE: &[&str] = &[
+    // (not shown)
+    "telegram.me",
+    "telegram.org",
+    "whatsapp.com",
+    "faq.whatsapp.com",
+    "outlook.office.com",
+    "outlook.office365.com",
+    "outlook.cloud.microsoft",
+    "support.google.com",
+    "policies.google.com",
+    "myactivity.google.com",
+    "drive.usercontent.google.com",
+    "support.microsoft.com",
+    "tiktokio.com",
+    "snaptik.app",
+    "en1.savefrom.net",
+];
+
+/// Programs whose names are addresses, of pages that only tell of them: "paint.net" is
+/// typed for the program, and the page draws nothing.
+const ABOUT_A_PROGRAM: &[&str] = &["paint.net", "rocket.chat"]; // (not shown)
+
+/// Every ending an internet address can have.
+fn endings() -> &'static std::collections::HashSet<&'static str> {
+    static LIST: std::sync::OnceLock<std::collections::HashSet<&'static str>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| include_str!("../../data/tlds.txt").lines().filter(|line| !line.starts_with('#')).collect())
+}
+
+/// The words of a text, lower-cased, without what stands between them.
+fn said(text: &str) -> Vec<String> {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
 /// Is this a site for adults, by the bundled list of such addresses? A site counts
 /// when it or any domain it sits under is listed, so `fr.example.com` follows
 /// `example.com`. [The list is the "porn" extension of StevenBlack's hosts project
@@ -238,24 +275,40 @@ impl Source for Websites {
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
-        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        // A site is found by its name, its address or what it is for ("watch", "music").
+        let words = said(query);
+        // A site is found by its name, its address or what it is for ("watch", "music"):
+        // by words of theirs that begin with what was typed. (By any part of them, "x"
+        // was Netflix, and "lm studio" Vimeo's "film-makers and studios".)
+        let has = |theirs: &[String], word: &String| match word.chars().count() {
+            0..=2 => theirs.contains(word),
+            _ => theirs.iter().any(|one| one.starts_with(word.as_str())),
+        };
         let mut hits: Vec<AppSummary> = sites()
             .iter()
             .filter(|s| {
-                let text = format!("{} {} {} {}", s.name, s.host, s.summary, s.kind).to_lowercase();
-                !words.is_empty() && words.iter().all(|w| text.contains(w.as_str()))
+                let theirs = said(&format!("{} {} {} {}", s.name, s.host, s.summary, s.kind));
+                !words.is_empty() && words.iter().all(|word| has(&theirs, word))
             })
             .map(|s| summary_of(&s.host))
             .collect();
-        // Then the widely visited ones, by a part of their address. Three letters at
-        // least, or everything with an "a" in it would match.
+        // Then the widely visited ones, by the name in their address: whole, or its
+        // first five letters or more. ("jan" was a chat site, "affinity" the end of
+        // another's name.)
         let typed_word = query.trim().to_lowercase();
         if typed_word.chars().count() >= 3 && !typed_word.contains(char::is_whitespace) {
             let mut more: Vec<&str> = top_hosts()
                 .iter()
                 .copied()
-                .filter(|host| host.contains(typed_word.as_str()) && !hits.iter().any(|h| h.id.key == *host))
+                .filter(|host| {
+                    let long = typed_word.chars().count() >= 5;
+                    let named = |label: &str| label == typed_word || (long && label.starts_with(typed_word.as_str()));
+                    *host == typed_word || host.split('.').any(named)
+                })
+                .filter(|host| {
+                    !NOT_THE_SERVICE.contains(host)
+                        && !ABOUT_A_PROGRAM.contains(host)
+                        && !hits.iter().any(|h| h.id.key == *host)
+                })
                 // A listed site's other addresses (fr.wikipedia.org) are that site.
                 .filter(|host| !sites().iter().any(|site| host.ends_with(&format!(".{}", site.host))))
                 .collect();
@@ -266,7 +319,13 @@ impl Source for Websites {
         // Someone typed an address: offer exactly that site.
         let typed = query.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
         let typed = typed.to_lowercase();
-        if valid_key(SourceKind::Web, &typed) && !hits.iter().any(|h| h.id.key == typed) {
+        // (Of an ending that exists: "node.js" and "f.lux" are programs, not addresses.)
+        let real = typed.rsplit('.').next().is_some_and(|ending| endings().contains(ending));
+        if real
+            && valid_key(SourceKind::Web, &typed)
+            && !ABOUT_A_PROGRAM.contains(&typed.as_str())
+            && !hits.iter().any(|h| h.id.key == typed)
+        {
             hits.insert(0, summary_of(&typed));
         }
         hits.truncate(limit.max(1));
@@ -378,6 +437,22 @@ mod tests {
         assert_eq!(ids("wikipedia.org"), ["web:wikipedia.org"], "a listed site is not offered twice");
         assert!(ids("zzzz").is_empty());
         assert!(ids("not a site").is_empty());
+    }
+
+    /// Seen among 501 well-known apps: a chat site for "jan", Netflix for "x", and an
+    /// app that opens nothing for "node.js".
+    #[test]
+    fn a_part_of_a_word_or_a_name_with_a_dot_is_not_a_site() {
+        let ids = |q: &str| -> Vec<String> { ON_TV.search(q, 8).unwrap().into_iter().map(|a| a.id.key).collect() };
+        assert_eq!(ids("x"), ["x.com"]);
+        assert!(ids("jan").is_empty() && ids("affinity").is_empty());
+        assert_eq!(ids("box"), ["box.com"]);
+        assert!(ids("lm studio").is_empty() && ids("node.js").is_empty() && ids("f.lux").is_empty());
+        assert!(ids("paint.net").is_empty() && ids("rocket.chat").is_empty(), "pages about a program");
+        assert_eq!(ids("Disney+"), ["disneyplus.com"]);
+        assert!(!ids("tiktok").contains(&"tiktokio.com".to_string()));
+        assert_eq!(ids("telegram"), ["web.telegram.org"]);
+        assert_eq!(ids("google sheets"), ["sheets.google.com"]);
     }
 
     #[test]

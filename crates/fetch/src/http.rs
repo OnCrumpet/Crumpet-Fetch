@@ -48,7 +48,7 @@ pub trait Http: Send + Sync {
     /// Where an address leads once its redirects are followed, without fetching what
     /// is there. For finding out what a "latest" link currently points at.
     fn lands_at(&self, url: &str) -> Result<String> {
-        Err(Error::Unsupported(format!("cannot follow {url}")))
+        Err(Error::Unsupported(format!("cannot follow {url}"))) // (not shown)
     }
 
     /// Stream a file to `dest`, reporting `(bytes so far, total if known)`. The callback
@@ -85,20 +85,20 @@ pub trait Http: Send + Sync {
     /// POST a JSON body and return the text answer. Only for sources whose search is a
     /// POST (Flathub); nothing here changes anything on the server.
     fn post_json(&self, url: &str, _body: &str) -> Result<String> {
-        Err(Error::Unsupported(format!("cannot send a request to {url}")))
+        Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
     }
 
     /// POST a form and return the JSON answer. Never cached: used for signing in, where
     /// the same question gets a different answer once the person has approved.
     fn post_form(&self, url: &str, _body: &str) -> Result<String> {
-        Err(Error::Unsupported(format!("cannot send a request to {url}")))
+        Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
     }
 
     /// GET something that must not be kept: the address carries a key, or the answer
     /// is one person's. Never cached, and never written anywhere.
     fn get_private(&self, url: &str) -> Result<String> {
         let _ = url;
-        Err(Error::Unsupported("cannot send that request".into()))
+        Err(Error::Unsupported("cannot send that request".into())) // (not shown)
     }
 
     /// GET one person's file, showing a key for their account: its bytes (at most
@@ -111,12 +111,12 @@ pub trait Http: Send + Sync {
         _wanted: &[&str],
         _most: u64,
     ) -> Result<crate::http::Fetched> {
-        Err(Error::Unsupported(format!("cannot send a request to {url}")))
+        Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
     }
 
     /// PUT one person's file, showing a key for their account, with these headers.
     fn put_signed(&self, url: &str, _authorization: &str, _headers: &[(&str, &str)], _body: &[u8]) -> Result<()> {
-        Err(Error::Unsupported(format!("cannot send a request to {url}")))
+        Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
     }
 
     /// Send something under one person's account at their word (a report they
@@ -124,13 +124,13 @@ pub trait Http: Send + Sync {
     /// tell it), showing a key for it. Never cached, and neither the key
     /// nor the answer is written anywhere.
     fn post_signed(&self, url: &str, _authorization: &str, _body: &str) -> Result<String> {
-        Err(Error::Unsupported(format!("cannot send a request to {url}")))
+        Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
     }
 
     /// GET one person's data, showing a key for their account. Never cached, and
     /// neither the key nor the answer is written anywhere.
     fn get_signed(&self, url: &str, _authorization: &str) -> Result<String> {
-        Err(Error::Unsupported(format!("cannot send a request to {url}")))
+        Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
     }
 
     /// Speak to a program the person runs themselves and signs in to (their torrent
@@ -138,14 +138,14 @@ pub trait Http: Send + Sync {
     /// with what it said, and the cookie it handed out, if it did. Never cached,
     /// and only ever sent to the address the person gave for that program.
     fn talk(&self, url: &str, _form: &str, _cookie: &str) -> Result<(String, Option<String>)> {
-        Err(Error::Unsupported(format!("cannot send a request to {url}")))
+        Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
     }
 
     /// POST JSON that changes something at the other end (a review someone wrote).
     /// Never cached and never repeated. What the server says is returned even when it
     /// refuses, since its answer says why.
     fn submit_json(&self, url: &str, _body: &str) -> Result<String> {
-        Err(Error::Unsupported(format!("cannot send a request to {url}")))
+        Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
     }
 
     /// GitHub's request allowance as of the last API response, if any was seen.
@@ -175,13 +175,13 @@ pub trait Http: Send + Sync {
         _modified: Option<&str>,
         _max_bytes: u64,
     ) -> Result<Option<Changed>> {
-        Err(Error::Unsupported(format!("cannot ask again for {url}")))
+        Err(Error::Unsupported(format!("cannot ask again for {url}"))) // (not shown)
     }
 
     /// Part of a file: `length` bytes from `from`. An error where the server gives no
     /// parts (it would send the whole file). Never cached.
     fn get_range(&self, url: &str, _from: u64, _length: u64) -> Result<Vec<u8>> {
-        Err(Error::Unsupported(format!("cannot ask for part of {url}")))
+        Err(Error::Unsupported(format!("cannot ask for part of {url}"))) // (not shown)
     }
 
     /// Is a fresh answer for this address kept already, so that asking costs no
