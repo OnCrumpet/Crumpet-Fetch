@@ -1955,7 +1955,7 @@ mod tests {
     /// is fetched again, not shown as a picture or taken for "it has none".
     #[test]
     fn an_empty_picture_is_none_that_is_kept() {
-        let d = dir("empty");
+        let d = dir("power");
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("app-x.png"), b"").unwrap();
         assert_eq!(cached(&d, "app-x"), None);
