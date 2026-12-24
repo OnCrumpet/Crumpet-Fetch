@@ -180,44 +180,6 @@ mod planning_and_installing {
     }
 
     #[test]
-    #[cfg(unix)]
-    fn a_flathub_set_up_twice_does_not_stop_an_install() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("bilby-two-flathubs-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        // A Flatpak that refuses to choose an installation, as the real one does, and
-        // installs when told which.
-        let log = root.join("asked");
-        let script = format!(
-            "#!/bin/sh\necho \"$@\" >> '{}'\ncase \"$*\" in *--user*) exit 0;; esac\necho \"error: Remote 'flathub' found in multiple installations, unable to proceed in non-interactive mode\" >&2\nexit 1\n",
-            log.display()
-        );
-        let flatpak = root.join("flatpak");
-        std::fs::write(&flatpak, script).unwrap();
-        std::fs::set_permissions(&flatpak, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let dirs = Dirs { flatpak, ..temp_dirs("two-flathubs") };
-        let asset = asset("tv.plex.PlexHTPC", None);
-        let plan = InstallPlan { action: Action::Flatpak, ..save_only() };
-        struct NoWeb;
-        impl crumpet_fetch::http::Http for NoWeb {
-            fn get(&self, url: &str) -> Result<String> {
-                Err(Error::NotFound(url.to_string()))
-            }
-            fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
-                Err(Error::NotFound(url.to_string()))
-            }
-        }
-        let outcome = execute(&plan, &asset, &NoWeb, &dirs, &|_| Ok(()), &mut |_, _| true).unwrap();
-        assert!(outcome.message.contains("Installed from Flathub"));
-        let asked = std::fs::read_to_string(&log).unwrap();
-        let asked: Vec<&str> = asked.lines().collect();
-        assert_eq!(asked.len(), 2, "{asked:?}");
-        assert!(!asked[0].contains("--user") && asked[1].starts_with("install --user "), "{asked:?}");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn what_the_system_looks_after_is_removed_alone_or_not_at_all() {
         let said = |id: &str, preset: &str| {
             removal(&AppId::parse(id).unwrap(), &Platform::preset(preset).unwrap()).map(|r| r.command)
@@ -1337,29 +1299,6 @@ mod unpack_for_real {
     }
 }
 
-/// A bundle's header names where to get its runtime, as `flatpak build-bundle
-/// --runtime-repo` writes it (the bytes as Flatpak 1.18 laid them out); a bundle
-/// without one names nothing.
-#[test]
-fn a_flatpak_bundle_says_which_source_it_would_add() {
-    let folder = std::env::temp_dir().join(format!("bilby-bundle-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let mut with = b"flatpak\0\x01\0\x89\xe5\0u\x08\0ref\0\0\0\0\0app/org.example.Fake/x86_64/master\0\0s\x04\0\0metadata\0\0\0\0\0\0\0\0[Application]\nname=org.example.Fake\n\0\0s\t\0\0\0\0runtime-repo\0\0\0\0".to_vec();
-    with.extend_from_slice(b"file:///somewhere/fake.flatpakrepo\0\0s\r\0\0\0\0\0\0collection-id\0");
-    let without =
-        b"flatpak\0\x01\0\x89\xe5\0u\x08\0ref\0\0\0\0\0app/org.example.Fake/x86_64/master\0\0s\x04\0\0metadata\0"
-            .to_vec();
-    std::fs::write(folder.join("with.flatpak"), &with).unwrap();
-    std::fs::write(folder.join("without.flatpak"), &without).unwrap();
-    assert_eq!(
-        super::bundle_runtime_repo(&folder.join("with.flatpak")).as_deref(),
-        Some("file:///somewhere/fake.flatpakrepo")
-    );
-    assert_eq!(super::bundle_runtime_repo(&folder.join("without.flatpak")), None);
-    assert!(super::FLATHUB_REPO_FILES.contains(&"https://dl.flathub.org/repo/flathub.flatpakrepo"));
-    let _ = std::fs::remove_dir_all(&folder);
-}
-
 /// A second download of a file the downloads folder has already gets a name of its
 /// own, the number before its ending; the first is left as it is.
 #[test]
@@ -1923,3 +1862,6 @@ fn a_link_of_its_own_kind_is_told_from_a_file_and_the_web() {
         assert_eq!(custom_scheme(plain), None, "{plain}");
     }
 }
+
+#[cfg(unix)]
+mod flatpaks;

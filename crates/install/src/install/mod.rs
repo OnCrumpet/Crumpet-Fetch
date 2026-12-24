@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 mod appimage;
 pub mod aur;
 mod browser;
+mod bundle;
 pub mod finish;
 mod flatpak;
 pub mod gog;
@@ -162,7 +163,9 @@ pub fn execute(
 }
 
 /// The same, where the person accepted these licence agreements (their keys, see
-/// `agreements`): an install that would accept another for them stops instead.
+/// `agreements`): an install that would accept another for them stops instead. What a
+/// downloaded Flatpak file may take the place of is said here too ([`holds`],
+/// [`may_replace`]): with neither, one never does.
 pub fn execute_accepting(
     plan: &InstallPlan,
     asset: &Asset,
@@ -349,9 +352,11 @@ fn execute_step(
             true => "fedora",
             false => "flathub",
         };
+        let from = place_for(dirs, remote)?;
         let install = |place: &[&str], what: &str, progress: &mut dyn FnMut(u64, Option<u64>) -> bool| {
             let mut args = vec!["install"];
-            args.extend_from_slice(place);
+            // (Never from a source of the person's that only has the name.)
+            args.extend_from_slice(if from == Place::System { &["--system"] } else { place });
             // Not "--noninteractive": that also silences how far it has got. Nothing
             // is asked all the same: every question is answered with yes.
             args.extend_from_slice(&["--assumeyes", "--or-update", remote, what]);
@@ -377,8 +382,12 @@ fn execute_step(
             // Flathub is set up twice on this device, for everyone and for this person
             // alone (installing a Flatpak file for one person adds the second), and
             // Flatpak will not choose between them unasked. For this person, then:
-            // that never needs a password.
-            done if tool_said(&done, twice) => install(&["--user"], &what, progress)?, // (not shown)
+            // that never needs a password. Only where theirs is seen to be the real
+            // one; otherwise the system's.
+            done if tool_said(&done, twice) => {
+                let place = if from == Place::AnyOrOwn { "--user" } else { "--system" }; // (not shown)
+                install(&[place], &what, progress)?
+            }
             done => done?,
         }
         // An add-on is not an app with an entry in the menu: its app uses it.
@@ -452,7 +461,8 @@ fn execute_step(
     let staged = staged_for(&folder, asset);
     // A package kept a moment ago for the person's answer (see `keep_package`): used,
     // not fetched again. Its checksum is checked as a fetched one is.
-    let reused = plan.action == Action::SystemPackage && take_kept_package(&folder, asset, &staged);
+    let reused = matches!(plan.action, Action::SystemPackage | Action::FlatpakBundle)
+        && take_kept_package(&folder, asset, &staged);
     if !reused {
         journal::note(format!("Fetching {}", asset.url)); // (not shown)
     }
@@ -603,32 +613,16 @@ fn execute_step(
             dest.display()
         ))),
         Action::FlatpakBundle => {
-            let file = dest.display().to_string();
-            // A bundle can name a place to get its runtime from, and Flatpak adds that
-            // as a lasting source, signatures unchecked where it gives no key, before
-            // it asks anything, even when the install then fails. Only Flathub's own
-            // is let through.
-            if let Some(repo) = bundle_runtime_repo(&dest).filter(|repo| !FLATHUB_REPO_FILES.contains(&repo.as_str())) {
-                let _ = std::fs::remove_file(&dest);
-                return Err(Error::Unsupported(format!(
-                    "{verified}This bundle would also add {repo} as a lasting place for Flatpak to install from, which Crumpet Market does not let a bundle do. Install it from its maker's Flatpak source instead, if you trust it."
-                )));
+            let done = install_bundle(dirs, &dest, accepted, progress);
+            // Whether or not it went through, the bundle has done its work. Unless the
+            // person is to be asked about an app it would take the place of: then it is
+            // kept for their answer, as a package is.
+            let asking = matches!(&done, Err(Error::Told(told)) if matches!(told.action, crumpet_fetch::told::Action::AllowReplacing { .. }));
+            match asking {
+                true => keep_package(&folder, asset, &dest),
+                false => drop(std::fs::remove_file(&dest)),
             }
-            let before = flatpak_app_ids(&dirs.flatpak_roots);
-            // "--reinstall" so that installing again, or a newer version over an older
-            // one, goes through: without it Flatpak refuses what is already installed.
-            let args = ["install", "--user", "--noninteractive", "--reinstall", &file];
-            let said = run_program_said(&dirs.flatpak, &args, "Flatpak", &dest.with_extension("log"), progress);
-            // Whether or not it went through, the bundle has done its work.
-            let _ = std::fs::remove_file(&dest);
-            let said = said?;
-            // Which app it was: Flatpak names it as it installs ("app/<id>/<arch>/<branch>").
-            // Failing that, the one app that is there now and was not before.
-            let flatpak_app = flatpak_app_named(&said).or_else(|| {
-                let mut new = flatpak_app_ids(&dirs.flatpak_roots);
-                new.retain(|id| !before.contains(id));
-                (new.len() == 1).then(|| new.remove(0))
-            });
+            let flatpak_app = Some(done?);
             Ok(Outcome {
                 message: format!("{verified}Installed with Flatpak. It is in your app menu."),
                 file: None,
@@ -767,26 +761,6 @@ pub(crate) fn free_name(folder: &Path, name: &str) -> PathBuf {
         .map(|n| folder.join(format!("{stem} ({n}){ending}")))
         .find(|path| std::fs::symlink_metadata(path).is_err())
         .unwrap_or(first)
-}
-
-/// Where Flathub publishes the file that adds it as a source: a bundle may name these.
-const FLATHUB_REPO_FILES: [&str; 2] =
-    ["https://dl.flathub.org/repo/flathub.flatpakrepo", "https://flathub.org/repo/flathub.flatpakrepo"]; // (not shown)
-
-/// The place a Flatpak bundle names for getting its runtime (`flatpak build-bundle
-/// --runtime-repo`), read from the bundle's header. It is a GVariant dictionary at
-/// the start of the file, where the key is followed, after padding, by the address.
-pub(crate) fn bundle_runtime_repo(bundle: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut head = Vec::new();
-    std::fs::File::open(bundle).ok()?.take(256 * 1024).read_to_end(&mut head).ok()?;
-    let key = b"runtime-repo\0"; // (not shown)
-    let at = head.windows(key.len()).position(|window| window == key)? + key.len();
-    let rest = &head[at..];
-    let start = rest.iter().position(|b| *b != 0)?;
-    let end = rest[start..].iter().position(|b| *b == 0).map_or(rest.len(), |end| start + end);
-    let repo = String::from_utf8_lossy(&rest[start..end]).trim().to_string();
-    (!repo.is_empty()).then_some(repo)
 }
 
 #[cfg(test)]

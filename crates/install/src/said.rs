@@ -235,6 +235,43 @@ pub fn needs(summary: &str, detail: &str, helper: crumpet_fetch::told::Helper) -
     Told::new(summary).detail(detail).action(Action::Install(helper)).into()
 }
 
+/// A downloaded Flatpak file goes by the name of an app the device has from somewhere
+/// else (`there`, `id` to Flatpak), and would take its place.
+pub fn would_replace(id: &str, there: &str) -> Error {
+    Told::new(format!("{NAME} was not installed, because it would take the place of the {there} already on this device."))
+        .plain(format!("This was not installed, because it would take the place of the {there} already on this device."))
+        .detail(format!(
+            "The file goes by the name {id}, and so does the {there} you have. Press Install on the app's page to decide which one you want."
+        ))
+        .action(Action::AllowReplacing { id: id.to_string(), there: there.to_string() })
+        .into()
+}
+
+/// The same, where Flatpak itself will not put one over the other.
+pub fn uninstall_first(there: &str) -> Error {
+    Told::new(format!("Uninstall {there} first to install {NAME}."))
+        .plain(format!("Uninstall {there} first to install this."))
+        .detail(format!("{there} comes from a source that signs its apps, and Flatpak does not replace it with a file that source did not sign."))
+        .into()
+}
+
+/// A downloaded Flatpak file that holds no app but something apps run on.
+pub fn not_an_app(reference: &str) -> Error {
+    Told::new("This Flatpak file is not an app, so it was not installed.")
+        .detail(format!("It holds {reference}, a part that other Flatpak apps run on. A downloaded file could change all of those apps, so Crumpet Market installs such parts only from the sources set up on this device."))
+        .into()
+}
+
+/// The person's own Flatpak sources have one called `remote` that is not the real one.
+pub fn not_the_real_source(name: &str, remote: &str, address: &str) -> Error {
+    let command = format!("flatpak remote-delete --user {remote}"); // (not shown)
+    Told::new(format!("The source called {name} in Flatpak is not {name}'s own."))
+        .detail(format!(
+            "It gets its apps from {address}, so Crumpet Market does not install from it. To remove it, run this in a terminal, then try again: {command}"
+        ))
+        .into()
+}
+
 /// The same error, where what was being done was taking an app off the device:
 /// the tools are run the same way, and "not installed" would be the wrong word.
 pub fn for_removal(error: Error) -> Error {

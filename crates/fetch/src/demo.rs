@@ -503,10 +503,21 @@ const PAYLOAD: &[u8] = b"bilby demo payload\n";
 /// reads one (and checks it against its checksum) before a client is handed it.
 const TORRENT_FILE: &[u8] = b"d8:announce30:udp://tracker.example.org:13374:infod6:lengthi300e4:name9:Demo file12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee";
 
+/// The two Flatpak files the fictional projects publish, made with `flatpak
+/// build-bundle` from a menu entry and a script of one line: Fetch reads what such a
+/// file is before it hands it to Flatpak, so they are real ones.
+const DRIFT_BUNDLE: &[u8] = include_bytes!("../data/drift.flatpak");
+const MARQUEE_BUNDLE: &[u8] = include_bytes!("../data/marquee.flatpak");
+
 /// What a fictional release file holds.
 fn payload_of(name: &str) -> &'static [u8] {
     if name.ends_with(".torrent") {
         TORRENT_FILE
+    } else if name.ends_with(".flatpak") {
+        match name.contains("marquee") {
+            true => MARQUEE_BUNDLE,
+            false => DRIFT_BUNDLE,
+        }
     } else {
         PAYLOAD
     }
