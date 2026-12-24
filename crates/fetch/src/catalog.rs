@@ -472,7 +472,11 @@ impl Catalog {
         // A made-up maker's website, by its recipe (see `demo`: Larkspur).
         catalog.sources.push(Arc::new(crate::source::recipes::Recipes::new(shared.clone()).without_bundled()));
         // A made-up Steam, so that a sale and a game's price are seen as they would be.
-        catalog.sources.push(Arc::new(crate::source::steam::Steam::new(shared, &platform)));
+        catalog.sources.push(Arc::new(crate::source::steam::Steam::new(shared.clone(), &platform)));
+        // And a made-up Epic, with a game given away.
+        catalog
+            .sources
+            .push(Arc::new(crate::source::epic::Epic::new(shared, &platform).owned_by(catalog.epic_owned.clone())));
         // Its GitHub has no topics to list at the end of the home page.
         if let Some(at) = catalog.sources.iter().position(|source| source.kind() == SourceKind::GitHub) {
             catalog.sources[at] = Arc::new(GitHub::new(shared_github).without_lists());

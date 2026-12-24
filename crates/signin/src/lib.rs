@@ -298,7 +298,11 @@ pub const EPIC_SCRIPT: &str = r#"
 (function () {
   if (window.top !== window || location.protocol !== 'https:' || location.hostname !== 'www.epicgames.com') return;
   if (location.pathname !== '/id/api/redirect') return;
-  function say() { window.ipc.postMessage((document.body && document.body.textContent || '').slice(0, 5000)); }
+  // (Where the window is Chromium's, the line is in a <pre> with the browser's own words beside it.)
+  function say() {
+    var line = document.querySelector('pre') || document.body;
+    window.ipc.postMessage((line && line.textContent || '').slice(0, 5000));
+  }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', say);
   else say();
 })();
