@@ -92,13 +92,20 @@ pub fn start_for(http: &dyn Http, scope: &str) -> Result<DeviceCode> {
     Ok(code)
 }
 
-/// Ask whether the person has entered the code yet.
+/// Ask whether the person has entered the code yet. A question that did not get through
+/// (the network went for a moment, GitHub has a problem of its own) is no answer: it is
+/// to be asked again, after a longer wait, as the rules for these codes ask (RFC 8628,
+/// section 3.5), for as long as the code is good.
 pub fn poll(http: &dyn Http, code: &DeviceCode) -> Result<Poll> {
     let body = format!(
         "client_id={CLIENT_ID}&device_code={}&grant_type=urn:ietf:params:oauth:grant-type:device_code",
         crumpet_fetch::http::url_encode(&code.device_code)
     );
-    parse_poll(&http.post_form(TOKEN_URL, &body)?, code.interval)
+    match http.post_form(TOKEN_URL, &body) {
+        Ok(text) => parse_poll(&text, code.interval),
+        Err(e) if crate::passing(&e) => Ok(Poll::SlowDown((code.interval * 2).clamp(10, 60))),
+        Err(e) => Err(e),
+    }
 }
 
 fn parse_poll(text: &str, interval: u64) -> Result<Poll> {
@@ -138,6 +145,33 @@ mod tests {
         let refused = parse_poll(r#"{"error":"device_flow_disabled","error_description":"Not enabled"}"#, 5);
         assert!(refused.unwrap_err().to_string().contains("Not enabled"));
         assert!(parse_poll("{}", 5).is_err() && parse_poll("<html>", 5).is_err());
+    }
+
+    #[test]
+    fn a_question_that_did_not_get_through_is_asked_again_later() {
+        struct Down(fn() -> Error);
+        impl Http for Down {
+            fn get(&self, _: &str) -> Result<String> {
+                unreachable!()
+            }
+            fn post_form(&self, _: &str, _: &str) -> Result<String> {
+                Err(self.0())
+            }
+            fn download(
+                &self,
+                _: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let code = start(&crumpet_fetch::demo::DemoHttp).unwrap();
+        let code = DeviceCode { interval: 5, ..code };
+        let poll = |why: fn() -> Error| poll(&Down(why), &code);
+        assert_eq!(poll(|| Error::Network("gone".into())).unwrap(), Poll::SlowDown(10));
+        assert_eq!(poll(|| Error::Status { code: 502, url: TOKEN_URL.into() }).unwrap(), Poll::SlowDown(10));
+        assert!(poll(|| Error::Status { code: 404, url: TOKEN_URL.into() }).is_err(), "this one stays");
     }
 
     #[test]

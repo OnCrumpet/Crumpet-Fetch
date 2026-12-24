@@ -35,8 +35,13 @@ pub struct Session {
     request_id: String,
     /// What the code says: an address only the Steam app understands.
     pub challenge_url: String,
-    /// Seconds Steam asks to be left alone between questions.
+    /// Seconds to leave Steam alone before the next question: what it asked for, and
+    /// longer after a question that did not get through.
     pub interval: u64,
+    /// What Steam asked for.
+    asked_for: u64,
+    /// Whether the Steam app had read the code when Steam last said.
+    scanned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,11 +84,14 @@ pub fn start(http: &dyn Http, device: &str) -> Result<Session> {
     if !steam_code(&begun.challenge_url) {
         return Err(Error::Parse("Steam's answer could not be read.".into()));
     }
+    let interval = begun.interval.clamp(0.0, 30.0) as u64;
     Ok(Session {
         client_id,
         request_id: begun.request_id,
         challenge_url: begun.challenge_url,
-        interval: begun.interval.clamp(0.0, 30.0) as u64,
+        interval,
+        asked_for: interval,
+        scanned: false,
     })
 }
 
@@ -99,7 +107,9 @@ fn number(value: &serde_json::Value) -> Option<String> {
 
 /// Ask whether the code has been approved. Steam replaces the code now and then;
 /// `session.challenge_url` is then the new one to draw. Once approved, the list of
-/// what the account owns is fetched and the keys are dropped.
+/// what the account owns is fetched and the keys are dropped. A question that did not
+/// get through is no answer: the person is still waited for, and Steam asked again
+/// after a longer wait (`session.interval`).
 pub fn poll(http: &dyn Http, session: &mut Session) -> Result<Poll> {
     #[derive(Deserialize, Default)]
     #[serde(default)]
@@ -111,7 +121,16 @@ pub fn poll(http: &dyn Http, session: &mut Session) -> Result<Poll> {
         refresh_token: String,
     }
     let body = format!("client_id={}&request_id={}", session.client_id, url_encode(&session.request_id));
-    let status: Wrapped<Status> = serde_json::from_str(&http.post_form(POLL_URL, &body)?)?;
+    let text = match http.post_form(POLL_URL, &body) {
+        Ok(text) => text,
+        Err(e) if crate::passing(&e) => {
+            session.interval = (session.interval * 2).clamp(5, 30);
+            return Ok(Poll::Waiting { scanned: session.scanned });
+        }
+        Err(e) => return Err(e),
+    };
+    session.interval = session.asked_for;
+    let status: Wrapped<Status> = serde_json::from_str(&text)?;
     let status = status.response;
     if !status.access_token.is_empty() {
         return owned(http, &status.access_token).map(Poll::Done);
@@ -129,7 +148,10 @@ pub fn poll(http: &dyn Http, session: &mut Session) -> Result<Poll> {
         }
     }
     Ok(match status.had_remote_interaction {
-        Some(scanned) => Poll::Waiting { scanned },
+        Some(scanned) => {
+            session.scanned = scanned;
+            Poll::Waiting { scanned }
+        }
         None => Poll::Expired,
     })
 }
@@ -323,6 +345,8 @@ mod tests {
             request_id: "r+/=".into(),
             challenge_url: "https://s.team/q/1/7".into(),
             interval: 5,
+            asked_for: 5,
+            scanned: false,
         }
     }
 
@@ -367,6 +391,21 @@ mod tests {
         let mut s = session();
         poll(&swapped, &mut s).unwrap();
         assert_eq!(s.challenge_url, "https://s.team/q/1/7", "a code address from elsewhere is not taken");
+    }
+
+    #[test]
+    fn a_question_that_did_not_get_through_leaves_the_code_standing() {
+        let says = |answer| Says(vec![(POLL_URL, answer)], Default::default());
+        let mut s = session();
+        s.interval = s.asked_for;
+        poll(&says(Ok(r#"{"response":{"had_remote_interaction":true}}"#)), &mut s).unwrap();
+        let down = says(Err(Error::Status { code: 503, url: String::new() }));
+        assert_eq!(poll(&down, &mut s).unwrap(), Poll::Waiting { scanned: true }, "it was scanned, and still is");
+        assert_eq!(s.interval, 10, "and Steam is left alone for longer");
+        assert_eq!(poll(&down, &mut s).unwrap(), Poll::Waiting { scanned: true });
+        assert_eq!(s.interval, 20);
+        poll(&says(Ok(r#"{"response":{"had_remote_interaction":true}}"#)), &mut s).unwrap();
+        assert_eq!(s.interval, 5, "what it asked for, once it answers again");
     }
 
     #[test]

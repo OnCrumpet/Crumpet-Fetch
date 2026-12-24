@@ -818,6 +818,22 @@ fn on_path(program: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Which package managers this is a system of: dpkg's (Debian's), rpm's, pacman's. By
+/// the distribution first, for one it is known to be of: another's tools can be
+/// installed on it (dpkg on Fedora, to look into packages; a game called `pacman` on
+/// Debian) and install nothing there. Only an unknown one goes by the tools it has.
+fn package_managers(family: LinuxFamily, has: &dyn Fn(&str) -> bool) -> (bool, bool, bool) {
+    match family {
+        LinuxFamily::Debian => (has("dpkg"), false, false),
+        LinuxFamily::Fedora | LinuxFamily::Suse => (false, has("rpm"), false),
+        LinuxFamily::Arch => (false, false, has("pacman")),
+        // (Crumpet OS has pacman in its image, which came with the packages it is built
+        // from. It has nothing it could change there. Alpine's own is apk.)
+        LinuxFamily::Alpine | LinuxFamily::CrumpetOs => (false, false, false),
+        LinuxFamily::Other => (has("dpkg"), has("rpm") && !has("dpkg"), has("pacman")),
+    }
+}
+
 fn detect_linux() -> LinuxInfo {
     let text = std::fs::read_to_string("/etc/os-release")
         .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
@@ -834,16 +850,14 @@ fn detect_linux() -> LinuxInfo {
     // name beside musl's: that runs some glibc programs, not all.)
     let alpine = family == LinuxFamily::Alpine;
     let libc = if has_musl_loader && (alpine || !has_glibc_loader) { Libc::Musl } else { Libc::Gnu };
-    // (Crumpet OS has pacman in its image, which came with the packages it is built
-    // from. It has nothing it could change there.)
     let own = family == LinuxFamily::CrumpetOs;
-    let pacman = on_path("pacman") && !own;
+    let (dpkg, rpm, pacman) = package_managers(family, &on_path);
     LinuxInfo {
         distro,
         family,
         libc,
-        dpkg: on_path("dpkg"),
-        rpm: on_path("rpm") && !on_path("dpkg"),
+        dpkg,
+        rpm,
         pacman,
         flatpak: on_path("flatpak"),
         snap: on_path("snap"),
@@ -969,6 +983,19 @@ mod tests {
             parse_os_release("PRETTY_NAME=\"Crumpet OS 2\"\nID=crumpetos\nID_LIKE=arch\n"),
             ("Crumpet OS 2".to_string(), LinuxFamily::CrumpetOs)
         );
+    }
+
+    #[test]
+    fn another_distributions_tools_do_not_make_it_that_distribution() {
+        let everything = |_: &str| true;
+        assert_eq!(package_managers(LinuxFamily::Debian, &everything), (true, false, false));
+        assert_eq!(package_managers(LinuxFamily::Fedora, &everything), (false, true, false));
+        assert_eq!(package_managers(LinuxFamily::Suse, &everything), (false, true, false));
+        assert_eq!(package_managers(LinuxFamily::Arch, &everything), (false, false, true));
+        assert_eq!(package_managers(LinuxFamily::CrumpetOs, &everything), (false, false, false));
+        // One of no known family: by what it has.
+        assert_eq!(package_managers(LinuxFamily::Other, &|tool| tool == "rpm"), (false, true, false));
+        assert_eq!(package_managers(LinuxFamily::Other, &|tool| tool != "pacman"), (true, false, false));
     }
 
     #[test]

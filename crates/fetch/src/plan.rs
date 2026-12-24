@@ -368,11 +368,19 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
             steps.push("Your system asks for your password".to_string());
             steps.push("From then on snapd keeps it up to date by itself".to_string());
             let classic = if asset.classic { " --classic" } else { "" };
+            // One with no stable version says which channel it is from, "foo (latest/edge)".
+            let channel = asset
+                .name
+                .split_once(" (")
+                .and_then(|(_, rest)| rest.strip_suffix(')'))
+                .filter(|c| c.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)))
+                .map(|channel| format!(" --channel={channel}")) // (not shown)
+                .unwrap_or_default();
             return InstallPlan {
                 action: Action::RunCommand,
                 verb: "Install".to_string(),
                 steps,
-                command: Some(format!("sudo snap install {name}{classic}")), // (not shown)
+                command: Some(format!("sudo snap install {name}{channel}{classic}")), // (not shown)
             };
         }
         Format::WingetPackage => {

@@ -13,7 +13,8 @@
 //! A plugin is a program, and runs as the person. Where the system can shut a
 //! program in (Linux, with bubblewrap) it is given the network and nothing of the
 //! person's: not their files, and no way to write anywhere but a place that is
-//! thrown away. Python must be on the device; where it is not, nothing is found.
+//! thrown away. It can ask for no socket of the kind programs on one device talk to
+//! each other through, so the session's own programs are out of reach too. Python must be on the device; where it is not, nothing is found.
 //!
 //! [The plugin interface is from qBittorrent's own description of it. Run for real
 //! on Linux with a plugin written for the test. A plugin that fetches torrent files
@@ -34,6 +35,10 @@ const TAKEN: [&str; 6] = ["helpers", "novaprinter", "run", "socks", "nova2", "no
 const PATIENCE: Duration = Duration::from_secs(25);
 /// The most results kept from one plugin.
 const MOST: usize = 60;
+/// The longest line read from a plugin, and the most of all it prints. A result is a
+/// few hundred letters; one that goes on past this is not printing results.
+const LONGEST_LINE: u64 = 64 * 1024;
+const MOST_PRINTED: usize = 8 * 1024 * 1024;
 
 /// A plugin's file name without its ending: small letters, digits and `_`, as
 /// qBittorrent asks, since it is also the name of the Python class inside.
@@ -193,28 +198,136 @@ pub fn python() -> Option<PathBuf> {
 /// Can programs be shut in on this system? Asked once: bubblewrap is tried on
 /// something harmless, since having it is not the same as being allowed to use it.
 #[cfg(target_os = "linux")]
-fn shut_in() -> Option<PathBuf> {
-    static WORKS: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+fn shut_in() -> Option<ShutIn> {
+    static WORKS: std::sync::OnceLock<Option<ShutIn>> = std::sync::OnceLock::new();
     WORKS
         .get_or_init(|| {
             let bwrap = on_path("bwrap")?; // (not shown)
-            let tried = std::process::Command::new(&bwrap)
-                .args(["--ro-bind", "/", "/", "--unshare-all", "--share-net", "true"]) // (not shown)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-            tried.is_ok_and(|status| status.success()).then_some(bwrap)
+            let tried = |filtered: bool| {
+                let mut command = std::process::Command::new(&bwrap);
+                if filtered && !no_local_sockets::add_to(&mut command) {
+                    return false;
+                }
+                command
+                    .args(["--ro-bind", "/", "/", "--unshare-all", "--share-net", "true"]) // (not shown)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+            };
+            // Without the filter it is still shut away from the person's files, which
+            // is far better than not at all, but is not called shut in.
+            [true, false].into_iter().find(|filtered| tried(*filtered)).map(|filtered| ShutIn { bwrap, filtered })
         })
         .clone()
 }
 
+/// How a plugin is shut in here.
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+struct ShutIn {
+    bwrap: PathBuf,
+    /// The sockets of the person's session are closed to it (see `no_local_sockets`).
+    filtered: bool,
+}
+
+/// A filter on what a shut-in plugin may ask of the kernel: no Unix sockets. Those with
+/// a place in the file system are covered already, but some have none (the display's,
+/// on many systems, through which a program sees the keys pressed and can press them).
+/// They belong to the device's network, which a plugin keeps. No plugin needs one:
+/// names are looked up over the network where the system's own service is not reached.
+/// `io_uring` goes with them, a second way to ask for the same.
+#[cfg(target_os = "linux")]
+mod no_local_sockets {
+    use std::io::{Seek, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+
+    /// The processor as the kernel names it, and its numbers for `socket`, `socketpair`
+    /// and `io_uring_setup`.
+    #[cfg(target_arch = "x86_64")]
+    const HERE: Option<(u32, [u32; 3])> = Some((0xC000_003E, [41, 53, 425]));
+    // [Not run on an ARM device.]
+    #[cfg(target_arch = "aarch64")]
+    const HERE: Option<(u32, [u32; 3])> = Some((0xC000_00B7, [198, 199, 425]));
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    const HERE: Option<(u32, [u32; 3])> = None;
+
+    /// The filter, one instruction after the other: what to do, how far to jump where a
+    /// comparison holds and where not, and the value.
+    fn program(arch: u32, [socket, pair, ring]: [u32; 3]) -> Vec<u8> {
+        const LOAD: u16 = 0x20;
+        const EQUAL: u16 = 0x15;
+        const AT_LEAST: u16 = 0x35;
+        const RETURN: u16 = 0x06;
+        const ALLOW: u32 = 0x7fff_0000;
+        const STOP: u32 = 0x8000_0000;
+        // Refused as a system without the thing would refuse it.
+        const NO_SUCH_FAMILY: u32 = 0x0005_0000 | libc::EAFNOSUPPORT as u32;
+        const NO_SUCH_CALL: u32 = 0x0005_0000 | libc::ENOSYS as u32;
+        let steps: [(u16, u8, u8, u32); 13] = [
+            (LOAD, 0, 0, 4), // the processor asked in the name of
+            (EQUAL, 1, 0, arch),
+            (RETURN, 0, 0, STOP),          // another's numbers mean other things
+            (LOAD, 0, 0, 0),               // which call
+            (AT_LEAST, 6, 0, 0x4000_0000), // the same calls under a second set of numbers
+            (EQUAL, 5, 0, ring),
+            (EQUAL, 1, 0, socket),
+            (EQUAL, 0, 4, pair),
+            (LOAD, 0, 0, 16), // the family asked for
+            (EQUAL, 0, 2, libc::AF_UNIX as u32),
+            (RETURN, 0, 0, NO_SUCH_FAMILY),
+            (RETURN, 0, 0, NO_SUCH_CALL),
+            (RETURN, 0, 0, ALLOW),
+        ];
+        steps
+            .iter()
+            .flat_map(|(code, yes, no, value)| {
+                let [a, b] = code.to_ne_bytes();
+                let [c, d, e, f] = value.to_ne_bytes();
+                [a, b, *yes, *no, c, d, e, f]
+            })
+            .collect()
+    }
+
+    /// Have this bubblewrap put the filter on what it starts. False where there is none
+    /// for this processor, or it could not be handed over.
+    pub(super) fn add_to(command: &mut std::process::Command) -> bool {
+        let Some((arch, calls)) = HERE else { return false };
+        // Its own for each run: bubblewrap reads it to its end.
+        // SAFETY: a name with its closing zero, and what comes back is checked and then
+        // owned by nobody else.
+        let file = unsafe {
+            let fd = libc::memfd_create(c"filter".as_ptr(), libc::MFD_CLOEXEC); // (not shown)
+            if fd < 0 {
+                return false;
+            }
+            <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd)
+        };
+        if (&file).write_all(&program(arch, calls)).is_err() || (&file).rewind().is_err() {
+            return false;
+        }
+        command.arg("--seccomp").arg(file.as_raw_fd().to_string()); // (not shown)
+                                                                    // SAFETY: only `fcntl` is called between the fork and the start of the program,
+                                                                    // which may be; the file lives as long as the command does.
+        unsafe {
+            command.pre_exec(move || match libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+        true
+    }
+}
+
 /// Whether plugins run shut in on this device. Where they do not (Windows, macOS, or
 /// Linux without bubblewrap) a plugin runs as the person, with all they can reach,
-/// and the person is told so before adding one.
+/// and the person is told so before adding one. So they are where bubblewrap is there
+/// but cannot keep a plugin from the programs of the person's session.
 pub fn shut_in_here() -> bool {
     #[cfg(target_os = "linux")]
-    return shut_in().is_some();
+    return shut_in().is_some_and(|how| how.filtered);
     #[cfg(not(target_os = "linux"))]
     false
 }
@@ -239,16 +352,21 @@ const KEPT_VARIABLES: [&str; 12] = [
 ]; // (not shown)
 
 /// The command that runs a plugin: Python on the runner, shut in where that can be done.
-fn command(python: &Path, runner: &Path, folder: &Path, stem: &str, words: &[&str]) -> std::process::Command {
+/// None where it can be done and could not be this time.
+fn command(python: &Path, runner: &Path, folder: &Path, stem: &str, words: &[&str]) -> Option<std::process::Command> {
     #[cfg(target_os = "linux")]
-    if let Some(bwrap) = shut_in() {
-        let mut command = std::process::Command::new(bwrap);
+    if let Some(how) = shut_in() {
+        let mut command = std::process::Command::new(&how.bwrap);
+        // The sockets of the session's programs that have no place in the file system.
+        if how.filtered && !no_local_sockets::add_to(&mut command) {
+            return None;
+        }
         // The system to read, an empty place for anything it writes, the network,
         // and of the person's own files only the plugins and the runner.
         // The network is the device's own, whole: a plugin has to reach its site, and
         // with that it can also reach what listens on this device and on the home
-        // network (a router's page, a media server), though not the sockets under
-        // `/run` or `/tmp`. Shut in from the person's files, then, not from the network.
+        // network (a router's page, a media server). Shut in from the person's files and
+        // session, then, not from the network.
         // [A network of its own with only a way out was not built.]
         command.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]); // (not shown)
                                                                                                       // `/run` holds the session's sockets: its message bus (through which a
@@ -279,11 +397,11 @@ fn command(python: &Path, runner: &Path, folder: &Path, stem: &str, words: &[&st
         }
         command.args(["--setenv", "HOME", "/tmp"]); // (not shown)
         command.arg(python).arg("-I").arg(runner).arg(folder).arg(stem).args(words); // (not shown)
-        return command;
+        return Some(command);
     }
     let mut command = std::process::Command::new(python);
     command.arg("-I").arg(runner).arg(folder).arg(stem).args(words); // (not shown)
-    command
+    Some(command)
 }
 
 /// What under `/run` a shut-in plugin still needs: where systemd-resolved or
@@ -309,7 +427,35 @@ fn run_kept() -> Vec<PathBuf> {
 /// Ask one plugin. Answers with the name the plugin gives its site, and what it
 /// found. A plugin that takes too long is stopped, and what it had found so far kept.
 pub fn search(folder: &Path, helpers: &Path, stem: &str, query: &str) -> Result<(String, Vec<Found>)> {
-    use std::io::{BufRead, BufReader};
+    search_for(folder, helpers, stem, query, PATIENCE)
+}
+
+/// Hand over what a plugin prints line by line, until it ends, prints more than any
+/// plugin has to say, or `take` wants no more.
+fn lines_of(printed: impl std::io::Read, mut take: impl FnMut(String) -> bool) {
+    use std::io::{BufRead, BufReader, Read};
+    let (mut printed, mut read) = (BufReader::new(printed), 0);
+    loop {
+        let mut line = Vec::new();
+        let Ok(length) = (&mut printed).take(LONGEST_LINE).read_until(b'\n', &mut line) else { return };
+        read += length;
+        let cut_short = length as u64 == LONGEST_LINE && !line.ends_with(b"\n");
+        if length == 0 || cut_short || read > MOST_PRINTED {
+            return;
+        }
+        if !take(String::from_utf8_lossy(&line).trim_end().to_string()) {
+            return;
+        }
+    }
+}
+
+fn search_for(
+    folder: &Path,
+    helpers: &Path,
+    stem: &str,
+    query: &str,
+    patience: Duration,
+) -> Result<(String, Vec<Found>)> {
     use std::process::Stdio;
     if !valid_name(stem) {
         return Err(Error::Unsupported("That is not a search plugin.".to_string()));
@@ -329,24 +475,24 @@ pub fn search(folder: &Path, helpers: &Path, stem: &str, query: &str) -> Result<
         return Ok((stem.to_string(), Vec::new()));
     }
     let mut child = command(&python, &runner, folder, stem, &words)
+        .ok_or_else(|| {
+            Error::Unsupported("The plugin could not be shut in this time, so it was not started.".to_string())
+        })?
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| Error::Unsupported(format!("The plugin could not be started ({e}).")))?;
     let printed = child.stdout.take().expect("asked for above"); // (not shown)
-    let (said, heard) = std::sync::mpsc::channel::<String>();
-    std::thread::spawn(move || {
-        for line in BufReader::new(printed).lines().map_while(|line| line.ok()) {
-            if said.send(line).is_err() {
-                break;
-            }
-        }
-    });
+                                                                 // (Only so many lines wait to be read: one that prints faster than that waits.)
+    let (said, heard) = std::sync::mpsc::sync_channel::<String>(256);
+    std::thread::spawn(move || lines_of(printed, |line| said.send(line).is_ok()));
     let (mut site, mut found) = (stem.to_string(), Vec::new());
-    let until = Instant::now() + PATIENCE;
+    let until = Instant::now() + patience;
     while found.len() < MOST {
-        let Ok(line) = heard.recv_timeout(until.saturating_duration_since(Instant::now())) else { break };
+        // (Asked with no time left, the channel would still hand over a waiting line.)
+        let left = until.saturating_duration_since(Instant::now());
+        let Some(line) = (!left.is_zero()).then(|| heard.recv_timeout(left).ok()).flatten() else { break };
         match line.strip_prefix("#name|") {
             // (not shown)
             Some(named) => site = named.split('|').next().unwrap_or(stem).trim().to_string(),
@@ -450,6 +596,87 @@ class made_up(object):
         assert!(search(&folder, &helpers, "broken", "x").unwrap().1.is_empty());
         assert!(search(&folder, &helpers, "missing", "x").unwrap().1.is_empty());
         assert!(search(&folder, &helpers, "../made_up", "x").is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_a_plugin_prints_is_read_only_so_far() {
+        let count = |text: Vec<u8>| {
+            let mut lines = 0;
+            lines_of(&text[..], |_| {
+                lines += 1;
+                true
+            });
+            lines
+        };
+        assert_eq!(count(b"one\ntwo\n\xff three".to_vec()), 3, "also one that is not text, and the last");
+        let endless = [b"one\n".to_vec(), vec![b'x'; 200_000]].concat();
+        assert_eq!(count(endless), 1, "a line without an end is not waited for");
+        let chatter = b"looking further\n".repeat(1_000_000);
+        assert!(count(chatter) <= MOST_PRINTED / 16);
+    }
+
+    /// One that never stops talking is stopped when its time is up.
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_that_keeps_printing_is_stopped() {
+        if python().is_none() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("bilby-plugin-talks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let plugin = "import time\n\nclass talks(object):\n    name = 'Talks'\n    def search(self, what, cat='all'):\n        while True:\n            print('looking', flush=True)\n            time.sleep(0.0005)\n";
+        add(&root, "talks.py", plugin).unwrap();
+        let began = Instant::now();
+        let (_, found) = search_for(&root, &root.join("qbt"), "talks", "x", Duration::from_millis(700)).unwrap();
+        assert!(found.is_empty() && began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The sockets of the session's programs that have no place in the file system: a
+    /// shut-in plugin cannot so much as ask for one, and still reaches the network.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_shut_in_plugin_reaches_the_network_and_none_of_the_sessions_programs() {
+        use std::os::linux::net::SocketAddrExt;
+        if python().is_none() || !shut_in_here() {
+            return;
+        }
+        let name = format!("bilby-plugin-socket-{}", std::process::id());
+        let address = std::os::unix::net::SocketAddr::from_abstract_name(&name).unwrap();
+        let _session = std::os::unix::net::UnixListener::bind_addr(&address).unwrap();
+        let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = web.local_addr().unwrap().port();
+        let root = std::env::temp_dir().join(&name);
+        let _ = std::fs::remove_dir_all(&root);
+        let plugin = r#"
+import errno, socket
+from novaprinter import prettyPrinter
+
+def tried(what):
+    try:
+        what()
+        return 'open'
+    except OSError as e:
+        return errno.errorcode.get(e.errno, 'closed')
+
+class knocks(object):
+    url = 'https://knocks.example'
+    name = 'Knocks'
+
+    def search(self, what, cat='all'):
+        said = 'session=%s pair=%s network=%s names=%s' % (
+            tried(lambda: socket.socket(socket.AF_UNIX).connect('\0SOCKET')),
+            tried(lambda: socket.socketpair()),
+            tried(lambda: socket.create_connection(('127.0.0.1', PORT), 5)),
+            tried(lambda: socket.getaddrinfo('localhost', 80)),
+        )
+        prettyPrinter({'link': 'magnet:?xt=urn:btih:c12fe1c06bba254a9dc9f519b335aa7c1367a88a', 'name': said,
+                       'size': '1', 'seeds': 1, 'leech': 1, 'engine_url': self.url})
+"#;
+        add(&root, "knocks.py", &plugin.replace("SOCKET", &name).replace("PORT", &port.to_string())).unwrap();
+        let (_, found) = search(&root, &root.join("qbt"), "knocks", "anything").unwrap();
+        assert_eq!(found[0].name, "session=EAFNOSUPPORT pair=EAFNOSUPPORT network=open names=open");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -158,6 +158,84 @@ pub(crate) fn malformed(said: &str) -> Option<String> {
         .filter(|file| source_file(file))
 }
 
+/// Did apt say that some lists could not be fetched, where it ended well all the same?
+/// ("W: Failed to fetch http://… Could not resolve …", "W: Some index files failed to
+/// download. They have been ignored, or old ones used instead.")
+pub(crate) fn some_not_fetched(said: &str) -> bool {
+    const MARKS: [&str; 2] = ["W: Failed to fetch ", "W: Some index files failed"]; // (not shown)
+    said.lines().any(|line| MARKS.iter().any(|mark| line.trim_start().starts_with(mark)))
+}
+
+/// Is this source the archive the system itself comes from, for the release it is?
+/// By its server and its suite both: Mint's own suite asked of Ubuntu's server (as a
+/// template of Mint's had it) never comes good, and may be switched off. A mirror of the
+/// archive counts where the main list, or the file the system's installer wrote, has it.
+pub(crate) fn is_the_system_s(host: &dyn Host, failed: &Failed) -> bool {
+    let about = host.read("/etc/os-release").unwrap_or_default();
+    let value = |key: &str| super::os_release_value(&about, key).unwrap_or_default().to_lowercase();
+    let (id, own) = (value("ID"), value("VERSION_CODENAME"));
+    let of = |family: &str, key: &str| match value(key) {
+        name if name.is_empty() && id == family => own.clone(),
+        name => name,
+    };
+    let (ubuntu, debian) = (of("ubuntu", "UBUNTU_CODENAME"), of("debian", "DEBIAN_CODENAME"));
+    let release = |codename: &str| {
+        let rest = failed.suite.strip_prefix(codename).filter(|_| !codename.is_empty());
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '/']))
+    };
+    let rolling = ["stable", "testing", "unstable", "sid", "oldstable"].iter().any(|name| release(name)); // (not shown)
+    let web = failed.address.split_once("://").map_or("", |(_, rest)| rest);
+    let server = web.split(['/', ':']).next().unwrap_or_default().to_lowercase();
+    let at = |domain: &str| server == domain || server.ends_with(&format!(".{domain}"));
+    if at("ubuntu.com") || at("debian.org") {
+        return match at("ubuntu.com") {
+            true => release(&ubuntu),
+            false => release(&debian) || (rolling && !debian.is_empty()) || (rolling && id == "debian"),
+        };
+    }
+    // The makers of systems built on those two, by their own server.
+    const MAKERS: [&str; 8] = [
+        "linuxmint.com",   // (not shown)
+        "pop-os.org",      // (not shown)
+        "elementary.io",   // (not shown)
+        "neon.kde.org",    // (not shown)
+        "zorinos.com",     // (not shown)
+        "kali.org",        // (not shown)
+        "raspberrypi.com", // (not shown)
+        "raspbian.org",    // (not shown)
+    ];
+    if MAKERS.iter().any(|maker| at(maker)) {
+        return true;
+    }
+    // A mirror: ".../ubuntu", ".../debian", in a file that holds the system's own.
+    let archive = ["/ubuntu", "/ubuntu-ports", "/debian", "/debian-security"]; // (not shown)
+    if !archive.iter().any(|end| web.ends_with(end)) || !(release(&ubuntu) || release(&debian)) {
+        return false;
+    }
+    const SYSTEM_FILES: [&str; 4] = [
+        MAIN_LIST,
+        "/etc/apt/sources.list.d/ubuntu.sources",
+        "/etc/apt/sources.list.d/debian.sources",
+        "/etc/apt/sources.list.d/official-package-repositories.list",
+    ]; // (not shown)
+    SYSTEM_FILES.iter().filter_map(|file| Some((file, host.read(file)?))).any(|(file, text)| {
+        // (Its main part: others put their own "…/debian" in the main list too.)
+        declares(file, &text, failed, false) && has_main(file, &text, failed)
+    })
+}
+
+/// Does the entry that declares this source take the archive's `main`?
+fn has_main(file: &str, text: &str, failed: &Failed) -> bool {
+    match file.ends_with(".sources") {
+        true => stanzas(text)
+            .iter()
+            .any(|stanza| declares(file, stanza, failed, false) && values(stanza, "Components").contains(&"main")),
+        false => text
+            .lines()
+            .any(|line| declares(file, line, failed, false) && line.split_whitespace().any(|word| word == "main")),
+    }
+}
+
 /// The files apt reads its sources from, here: the main list, then the folder's.
 fn files(host: &dyn Host) -> Vec<String> {
     let mut names: Vec<String> = host
@@ -189,16 +267,88 @@ fn one_line(line: &str) -> Option<(String, String)> {
     Some((trimmed(words.next()?), words.next()?.to_string()))
 }
 
+/// The lines of a deb822 stanza that hold a field, from its name to the last line that
+/// goes on with it (one that begins with a space), as numbers.
+fn field_lines(stanza: &str, field: &str) -> Option<std::ops::Range<usize>> {
+    let lines: Vec<&str> = stanza.lines().collect();
+    let named = |line: &&str| {
+        !line.starts_with([' ', '\t', '#'])
+            && line.split_once(':').is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case(field))
+    };
+    let first = lines.iter().position(named)?;
+    // (Comments between them are passed over; one after the last belongs to what follows.)
+    let more = lines[first + 1..].iter().take_while(|line| line.starts_with([' ', '\t', '#']));
+    let more = more.enumerate().filter(|(_, line)| !line.starts_with('#')).last().map_or(0, |(n, _)| n + 1);
+    Some(first..first + 1 + more)
+}
+
 /// A deb822 stanza's value for a field ("URIs", "Suites"), its words.
 fn values<'a>(stanza: &'a str, field: &str) -> Vec<&'a str> {
+    let Some(at) = field_lines(stanza, field) else { return Vec::new() };
     stanza
         .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.trim().eq_ignore_ascii_case(field).then_some(value)
+        .enumerate()
+        .filter(|(n, line)| at.contains(n) && !line.starts_with('#'))
+        .flat_map(|(n, line)| {
+            if n == at.start { line.split_once(':').map_or("", |(_, value)| value) } else { line }.split_whitespace()
         })
-        .map(|value| value.split_whitespace().collect())
-        .unwrap_or_default()
+        .collect()
+}
+
+/// A deb822 stanza switched off, by its own `Enabled:` line or one added last.
+fn disabled(stanza: &str) -> String {
+    let mut lines: Vec<String> = stanza.lines().map(str::to_string).collect();
+    let new = "Enabled: no".to_string(); // (not shown)
+    match field_lines(stanza, "Enabled") {
+        Some(at) => drop(lines.splice(at, [new])),
+        None => lines.push(new),
+    }
+    let mut out = lines.join("\n");
+    if stanza.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// A stanza without the sources in it that failed: each of its addresses keeps the
+/// suites that did not. One stanza as a rule; two or more where its addresses are left
+/// with different suites. `Enabled: no` where nothing is left. What was taken out is
+/// noted above the line it was in, for the person to put back.
+fn without(stanza: &str, gone: &dyn Fn(&str, &str) -> bool) -> String {
+    let (addresses, suites) = (values(stanza, "URIs"), values(stanza, "Suites"));
+    let mut left: Vec<(Vec<&str>, Vec<&str>)> = Vec::new();
+    for uri in addresses.iter().copied() {
+        let kept: Vec<&str> = suites.iter().copied().filter(|suite| !gone(uri, suite)).collect();
+        match left.iter_mut().find(|(_, same)| *same == kept) {
+            _ if kept.is_empty() => {}
+            Some((uris, _)) => uris.push(uri),
+            None => left.push((vec![uri], kept)),
+        }
+    }
+    if left.is_empty() {
+        return disabled(stanza);
+    }
+    let parts: Vec<String> = left
+        .iter()
+        .map(|(uris, kept)| {
+            // (A field left as it was keeps its own lines.)
+            let mut part = stanza.to_string();
+            for (field, all, kept) in [("URIs", &addresses, uris), ("Suites", &suites, kept)] {
+                let out: Vec<&str> = all.iter().copied().filter(|word| !kept.contains(word)).collect();
+                if let (false, Some(at)) = (out.is_empty(), field_lines(&part, field)) {
+                    let mut lines: Vec<String> = part.lines().map(str::to_string).collect();
+                    let note = format!("# Switched off by Crumpet Market: {}", out.join(" ")); // (not shown)
+                    lines.splice(at, [note, format!("{field}: {}", kept.join(" "))]);
+                    part = lines.join("\n") + if part.ends_with('\n') { "\n" } else { "" };
+                }
+            }
+            part
+        })
+        .collect();
+    let last = parts.len() - 1;
+    let ended =
+        |(n, part): (usize, &String)| if n < last { part.trim_end_matches('\n').to_string() } else { part.clone() };
+    parts.iter().enumerate().map(ended).collect::<Vec<_>>().join("\n\n")
 }
 
 fn switched_off(stanza: &str) -> bool {
@@ -244,9 +394,11 @@ pub(crate) fn declared(host: &dyn Host, failed: &[Failed]) -> Vec<Declared> {
 }
 
 /// A file's text with these failed sources switched off, and nothing else changed:
-/// in a deb822 file, `Enabled: no` in each stanza that declares one (written over an
-/// `Enabled:` line already there, else added as its last line); in a one-line file,
-/// the entry's line made a comment. None where none of them is in it.
+/// in a deb822 file, taken out of the stanza that declares it, which keeps its other
+/// suites (one `Suites:` line has a system's whole archive, its security updates among
+/// them), or `Enabled: no` there where it has no other (written over an `Enabled:` line
+/// already there, else added as its last line); in a one-line file, the entry's line
+/// made a comment. None where none of them is in it.
 pub(crate) fn switch_off(file: &str, text: &str, failed: &[Failed]) -> Option<String> {
     // (By its address where an entry has it; by its suite under a list of mirrors
     // only where none has.)
@@ -261,19 +413,12 @@ pub(crate) fn switch_off(file: &str, text: &str, failed: &[Failed]) -> Option<St
                         return stanza.to_string();
                     }
                     changed = true;
-                    let mut lines: Vec<String> = stanza.lines().map(str::to_string).collect();
-                    let enabled = lines.iter().position(|line| {
-                        line.split_once(':').is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("Enabled"))
-                    });
-                    match enabled {
-                        Some(at) => lines[at] = "Enabled: no".to_string(), // (not shown)
-                        None => lines.push("Enabled: no".to_string()),     // (not shown)
-                    }
-                    let mut new = lines.join("\n");
-                    if stanza.ends_with('\n') {
-                        new.push('\n');
-                    }
-                    new
+                    without(stanza, &|uri, suite| {
+                        wanted.iter().any(|(f, loose)| {
+                            suite == f.suite
+                                && if *loose { uri.starts_with("mirror") } else { trimmed(uri) == f.address }
+                        })
+                    })
                 })
                 .collect();
             out.join("\n\n")
