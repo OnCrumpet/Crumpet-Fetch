@@ -97,6 +97,12 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   is yet to come out. What Valve's test says of a controller is kept there too.
 - A Steam game's kind and the day it came out are read in every language, not only English.
 - A Google Play page opens where the maker's name is written in letters outside Latin.
+- winget's programs with Chinese, Japanese or Korean names are found on Windows, and one
+  that says of itself that it needs no internet can be opened.
+- On Linux, no answer about a program of winget's is told as that, not as "none of the
+  files work here"; its list is read again each day while a client stays open; and of a
+  program with an installer for each language the person's is used, else one for all of
+  them, else the English one (the language is the one of `Catalog::set_language`).
 
 ## 0.10.8 (2026-12-24)
 

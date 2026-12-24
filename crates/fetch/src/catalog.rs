@@ -405,6 +405,7 @@ impl Catalog {
         catalog.sources.push(Arc::new(match platform.os {
             crate::platform::Os::Linux => {
                 crate::source::winget::Winget::from_the_catalog(catalog.http.clone(), cache_dir.join("winget"))
+                    .speaking(catalog.language.clone())
             }
             _ => crate::source::winget::Winget::new(),
         }));
