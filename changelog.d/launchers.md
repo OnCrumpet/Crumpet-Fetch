@@ -1,5 +1,3 @@
-### Added
-
 - `SourceKind::Launchers` (`launcher:battle-net/hearthstone`): games played through their
   maker's own launcher (Battle.net, Ubisoft Connect, the EA app, Rockstar's), from a list
   kept by hand in Crumpet-Fetch-Run-Recipes (`launchers`). Their one download is
