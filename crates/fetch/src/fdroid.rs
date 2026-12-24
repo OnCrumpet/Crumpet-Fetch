@@ -396,6 +396,12 @@ fn file_under(app: &mut AppSummary, categories: &[String]) {
     crate::categories::map::file(app, filed);
 }
 
+/// The addresses an app's entry names: its website, its code, where faults are told.
+pub fn addresses_of(package: &Package) -> Vec<String> {
+    let metadata = &package.metadata;
+    [&metadata.website, &metadata.source_code, &metadata.issues].into_iter().filter_map(https).collect()
+}
+
 /// The same with all that the app's own entry adds: who makes it, its licence and
 /// pages, and the version it is at.
 pub fn summary_of(repo: &Repo, id: AppId, row: &Row, package: &Package, origin: Option<&str>) -> AppSummary {

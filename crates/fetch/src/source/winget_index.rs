@@ -534,6 +534,18 @@ pub fn description_in(text: &str) -> (String, String, String, String) {
     (top("Publisher"), top("ShortDescription"), homepage.unwrap_or_default(), top("License"))
 }
 
+/// The addresses it names for the package: its home page, its makers' pages, and
+/// where its licence and its release notes are.
+pub fn addresses_in(text: &str) -> Vec<String> {
+    let keys = ["PackageUrl", "PublisherUrl", "PublisherSupportUrl", "LicenseUrl", "ReleaseNotesUrl"]; // (not shown)
+    text.lines()
+        .filter(|line| !line.starts_with([' ', '-', '#']))
+        .filter_map(|line| keys.iter().find_map(|key| value_of(line, key)))
+        .filter(|url| url.starts_with("https://"))
+        .map(str::to_string)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

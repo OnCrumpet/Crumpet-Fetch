@@ -114,6 +114,10 @@ impl Source for Repositories {
         std::thread::spawn(move || Repositories::bring_up_to_date(&set));
     }
 
+    fn addresses(&self, key: &str) -> Vec<String> {
+        self.app(key).map(|(_, _, _, app)| fdroid::addresses_of(&app)).unwrap_or_default()
+    }
+
     fn summary(&self, key: &str) -> Result<AppSummary> {
         let (listed, repo, row, app) = self.app(key)?;
         Ok(fdroid::summary_of(repo, AppId::new(SourceKind::Repo, key), &row, &app, Some(&listed.name)))

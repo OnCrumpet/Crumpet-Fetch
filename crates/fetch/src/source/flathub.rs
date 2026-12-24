@@ -928,6 +928,12 @@ impl Source for Flathub {
             .then(|| super::Browsed { order: "Flathub's catalog on this computer, A to Z".to_string(), apps })
     }
 
+    fn addresses(&self, key: &str) -> Vec<String> {
+        let urls = self.appstream(key).ok().and_then(|app| app.urls);
+        let urls = urls.map(|urls| [urls.homepage, urls.vcs_browser, urls.bugtracker, urls.help]);
+        urls.into_iter().flatten().flatten().collect()
+    }
+
     fn summary(&self, key: &str) -> Result<AppSummary> {
         let a = self.appstream(key)?;
         let verified = a.verified();

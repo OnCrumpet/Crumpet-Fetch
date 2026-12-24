@@ -1803,3 +1803,132 @@ fn a_request_down_a_connection_the_server_closed_is_asked_again_once() {
     assert!(http.get_private(&at("/never-private")).is_err());
     assert_eq!(tries("/never-private"), 1);
 }
+
+/// Each result's card as a client leads it (see `safety::best_here_on`), on a device
+/// where nothing is installed or owned: the ids on it, the one it installs first.
+fn cards(apps: Vec<crumpet_fetch::model::AppSummary>, linux: bool) -> Vec<Vec<String>> {
+    use crumpet_fetch::{merge, safety};
+    let candidate = |app: &crumpet_fetch::model::AppSummary| safety::Candidate {
+        kind: Some(app.id.source),
+        unusable: app.install_label.as_deref() == Some(crumpet_fetch::catalog::NOT_HERE),
+        through_proton: linux && app.id.source == SourceKind::Winget,
+        price: app.price.clone().unwrap_or_default(),
+        ..Default::default()
+    };
+    merge::group(apps)
+        .into_iter()
+        .map(|group| {
+            let mut ids: Vec<String> = group.members().map(|app| app.id.to_string()).collect();
+            let all: Vec<safety::Candidate> = group.members().map(candidate).collect();
+            if let Some((at, _)) = safety::best_here_on(&all, false, false) {
+                ids.swap(0, at);
+            }
+            ids
+        })
+        .collect()
+}
+
+/// A project on GitHub that carries an app's name, its owner's name made to fit or
+/// the app's website typed in as its own, is a result of its own: never the source an
+/// app from a store is installed from, nor the free copy of a game that is sold.
+/// The project an app's entry does name is one more source of it.
+#[test]
+fn a_project_that_only_goes_by_an_apps_name_never_stands_in_for_it() {
+    use crumpet_fetch::source::{flathub::Flathub, homebrew::Homebrew, msstore::MicrosoftStore, steam::Steam};
+    let project = |query: &str, repo: &str, website: &str| {
+        let (owner, name) = repo.split_once('/').unwrap();
+        let file = |end: &str| {
+            format!(
+                r#"{{"name":"{name}-9.9.9-{end}","size":5000000,"browser_download_url":"https://github.com/{repo}/releases/download/v9.9.9/{name}-9.9.9-{end}"}}"#
+            )
+        };
+        let files = ["setup-x64.exe", "arm64.dmg", "x86_64.AppImage"].map(file).join(",");
+        [
+            (
+                format!("/api/search/repositories?q={query}%20in%3Aname%2Cdescription%20fork%3Afalse%20archived%3Afalse&per_page=8"),
+                Reply::json(&format!(
+                    r#"{{"items":[{{"name":"{name}","full_name":"{repo}","owner":{{"login":"{owner}"}},"description":"For your computer","html_url":"https://github.com/{repo}","stargazers_count":9000,"license":null,"homepage":{website}}}]}}"#
+                )),
+            ),
+            (
+                format!("/api/repos/{repo}/releases?per_page=6"),
+                Reply::json(&format!(
+                    r#"[{{"tag_name":"v9.9.9","published_at":"2026-12-01T00:00:00Z","body":"","assets":[{files}]}}]"#
+                )),
+            ),
+        ]
+    };
+    let cask = |token: &str, name: &str, home: &str| {
+        Reply::json(&format!(
+            r#"{{"token":"{token}","name":["{name}"],"desc":"d","homepage":"{home}","url":"https://dl.example/{token}.dmg","version":"4.0","sha256":"db9a522291d82cbe9a2b2922822def4db0a79d4fa3e614979039d705b13b1c25","deprecated":false,"disabled":false,"variations":{{}},"depends_on":{{"macos":{{}}}}}}"#
+        ))
+    };
+    let mut answers: Vec<(String, Reply)> = Vec::new();
+    answers.extend(project("larkspur", "larkspur-app/larkspur", "null"));
+    answers.extend(project("paperlark", "somebody/paperlark", r#""https://paperlark.example""#));
+    answers.extend(project("night%20city", "nightcity-game/night-city", "null"));
+    answers.extend(project("tern", "harbour/tern", "null"));
+    answers.push((
+        "/ms/search?market=US&locale=en-US&deviceFamily=Windows.Desktop&query=larkspur".into(),
+        Reply::json(
+            r#"{"Payload":{"SearchResults":[{"ProductId":"9WZDNCRDK3WP","Title":"Larkspur","Images":[],"DisplayPrice":"Free","Price":0.0,"AverageRating":4.5,"RatingsCount":"18K","LongDescription":"x","ProductFamilyName":"Apps","Categories":["Productivity"],"PublisherName":"The Real Maker"}]}}"#,
+        ),
+    ));
+    answers.push((
+        "/brew/analytics/cask-install/30d.json".into(),
+        Reply::json(
+            r#"{"items":[{"cask":"larkspur","count":"18,340"},{"cask":"paperlark","count":"9,000"},{"cask":"tern","count":"800"}]}"#,
+        ),
+    ));
+    answers.push(("/brew/cask/larkspur.json".into(), cask("larkspur", "Larkspur", "https://larkspur.example/")));
+    answers.push(("/brew/cask/paperlark.json".into(), cask("paperlark", "Paperlark", "https://paperlark.example/")));
+    answers.push(("/brew/cask/tern.json".into(), cask("tern", "Tern", "https://github.com/harbour/tern")));
+    answers.push((
+        "/st/storesearch/?term=night%20city&l=english&cc=US".into(),
+        Reply::json(
+            r#"{"total":1,"items":[{"type":"app","name":"Night City","id":10,"price":{"currency":"USD","initial":2999,"final":2999},"platforms":{"windows":true,"mac":true,"linux":true}}]}"#,
+        ),
+    ));
+    // Flathub's search says nothing of an app's code; its page for the app does.
+    answers.push((
+        "/fh/search?locale=en".into(),
+        Reply::json(r#"{"hits":[{"app_id":"org.harbour.Tern","name":"Tern","summary":"Tides"}]}"#),
+    ));
+    answers.push((
+        "/fh/appstream/org.harbour.Tern".into(),
+        Reply::json(
+            r#"{"id":"org.harbour.Tern","name":"Tern","summary":"Tides","urls":{"homepage":"https://tern.example","vcs_browser":"https://github.com/Harbour/tern"}}"#,
+        ),
+    ));
+    let server = Server::start(answers.iter().map(|(at, reply)| (at.as_str(), reply.clone())).collect());
+    let http: Arc<dyn Http> = Arc::new(client(&server, None));
+    let on = |preset: &str, query: &str| {
+        let platform = Platform::preset(preset).unwrap();
+        let mut sources: Vec<Arc<dyn Source>> = vec![
+            Arc::new(GitHub::with_api(http.clone(), &server.url("/api"))),
+            Arc::new(MicrosoftStore::with_api(http.clone(), &server.url("/ms"))),
+            Arc::new(Homebrew::with_api(http.clone(), &server.url("/brew"), &platform)),
+            Arc::new(Steam::with_api(http.clone(), &server.url("/st"), &platform, vec![], true)),
+        ];
+        if query == "tern" {
+            sources.push(Arc::new(Flathub::with_api(http.clone(), &server.url("/fh"), Vec::new())));
+        }
+        let catalog = Catalog::with_sources(platform, http.clone(), sources, Index::default());
+        cards(catalog.search(query).apps, preset.starts_with("linux"))
+    };
+    let apart = |mut found: Vec<Vec<String>>, ids: [&str; 2]| {
+        found.sort();
+        assert_eq!(found, ids.map(|id| vec![id.to_string()]));
+        for id in ids {
+            assert!(crumpet_fetch::merge::sources_of(id).is_empty(), "{id} is remembered as one with something");
+        }
+    };
+    apart(on("windows-x64", "larkspur"), ["github:larkspur-app/larkspur", "msstore:9WZDNCRDK3WP"]);
+    apart(on("macos-arm64", "larkspur"), ["brew:larkspur", "github:larkspur-app/larkspur"]);
+    apart(on("macos-arm64", "paperlark"), ["brew:paperlark", "github:somebody/paperlark"]);
+    apart(on("linux-x64-debian", "night city"), ["github:nightcity-game/night-city", "steam:10"]);
+    apart(on("windows-x64", "night city"), ["github:nightcity-game/night-city", "steam:10"]);
+    // Named by the entry: one app, wherever it is found.
+    assert_eq!(on("macos-arm64", "tern"), [["github:harbour/tern", "brew:tern"]]);
+    assert_eq!(on("linux-x64-arch", "tern"), [["flathub:org.harbour.Tern", "github:harbour/tern"]]);
+}

@@ -209,7 +209,9 @@ pub fn tier(kind: SourceKind, image: bool) -> i32 {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk if image => 350,
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => 500,
         S::Flathub => 400,
-        // A maker's own: its package from its site, or its project's own releases.
+        // A maker's own: its package from its site, or its project's own releases. (A
+        // code host's project is among an app's sources only where something other
+        // than the project says it is the app's: see `merge::vouched`.)
         S::Recipe | S::GitHub | S::GitLab | S::Codeberg => 300,
         S::Aur => 100,
         other => merit(other).min(299),

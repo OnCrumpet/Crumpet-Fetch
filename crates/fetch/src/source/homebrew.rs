@@ -140,6 +140,9 @@ impl Cask {
             .filter(|u| u.starts_with("https://"))
             .unwrap_or_else(|| format!("https://formulae.brew.sh/cask/{}", self.token));
         app.version = self.version.clone();
+        // Where its file comes from: often the project on a code host that makes it.
+        app.links
+            .extend(self.url.clone().filter(|url| url.starts_with("https://")).map(|url| (crate::merge::NAMED, url)));
         // A cask names no author; the site it comes from says whose app it is.
         app.author = app
             .homepage

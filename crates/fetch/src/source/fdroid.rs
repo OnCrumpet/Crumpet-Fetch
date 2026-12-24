@@ -503,6 +503,11 @@ impl Source for FDroid {
         crate::fdroid::anti_features(&app, &repo.info(), &self.language())
     }
 
+    /// From the signed index, where it is here: F-Droid's search names none.
+    fn addresses(&self, key: &str) -> Vec<String> {
+        self.kept(key).map(|(_, _, app)| crate::fdroid::addresses_of(&app)).unwrap_or_default()
+    }
+
     fn summary(&self, key: &str) -> Result<AppSummary> {
         check(key)?;
         // From the index where it is here already: no request at all.
