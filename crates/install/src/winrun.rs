@@ -17,7 +17,10 @@
 //! Applications/Windows/<app>/recipe         what its run recipe sets, where it has one
 //! ```
 //!
-//! so removing the program is removing its folder. A program that needs more than
+//! so removing the program is removing its folder. The folder is named after the app
+//! (see [`folder_for_app`]) and is the app's for as long as it is installed: a newer
+//! version is set up in the Windows the older one left, whatever its file is called.
+//! A program that needs more than
 //! Proton as it comes (a library put in first, one of its own switched off, a
 //! setting written before it starts) gets that from a run recipe (see `runrecipe`),
 //! found by its installer's name or address. Installing is: fetch the launcher
@@ -34,7 +37,8 @@
 use crate::install::Dirs;
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
-use std::collections::HashSet;
+use crumpet_fetch::library::InstalledApp;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub const UMU_VERSION: &str = "1.4.4";
@@ -147,25 +151,88 @@ pub fn root(dirs: &Dirs) -> PathBuf {
     dirs.applications.join("Windows")
 }
 
-/// The folder of one program, named after where it comes from so that a newer
-/// version of the same program lands in the same place.
-pub fn folder_for(dirs: &Dirs, url: &str) -> PathBuf {
-    let rest = url.split("://").nth(1).unwrap_or(url);
-    // A release file on a code host is owner/repo; anything else, its site and file.
-    let parts: Vec<&str> = rest.split(['/', '?', '#']).filter(|part| !part.is_empty()).collect();
-    let named = match parts.as_slice() {
-        [host, owner, repo, "releases", ..] | [host, owner, repo, "-", "releases", ..] => {
-            format!("{host}-{owner}-{repo}")
-        }
-        [host, .., file] => format!("{host}-{}", file.rsplit_once('.').map_or(*file, |(stem, _)| stem)),
-        _ => "app".to_string(),
-    };
-    let safe: String = named
+/// The folder of one app's Windows. `here` is the library's entry for it, where it has
+/// one: an app that has its Windows keeps it, by whatever name an earlier version of
+/// the store gave the folder, since everything the program saved is in there. Any
+/// other gets a folder named after its id, which no other app has: the sum at the end
+/// tells apart ids that differ only in what a folder's name leaves out.
+pub fn folder_for_app(dirs: &Dirs, id: &str, here: Option<&InstalledApp>) -> PathBuf {
+    let has = here
+        .filter(|entry| entry.store_managed)
+        .and_then(|entry| folder_of(dirs, Path::new(entry.path.as_deref()?)))
+        .filter(|folder| folder.is_dir());
+    has.unwrap_or_else(|| {
+        let id = id.to_ascii_lowercase();
+        root(dirs).join(format!("{}-{}", as_folder(&id, 60), short_sum(&id)))
+    })
+}
+
+/// A name as a folder's: small letters, digits, `-` and `.`, and no longer than `most`.
+fn as_folder(name: &str, most: usize) -> String {
+    let safe: String = name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c.to_ascii_lowercase() } else { '-' })
-        .take(80)
+        .take(most)
         .collect();
-    root(dirs).join(safe.trim_matches(|c| c == '-' || c == '.'))
+    safe.trim_matches(|c| c == '-' || c == '.').to_string()
+}
+
+fn short_sum(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    crumpet_fetch::http::hex(&Sha256::digest(text.as_bytes()))[..10].to_string()
+}
+
+/// The folder of a program known only by where it comes from: a game of GOG's, by
+/// GOG's own name for its installer, which stays the same; or an install that does not
+/// say which app it is for (see [`folder_for_app`] for one that does). A release on a
+/// code host is its project, whatever the version. Any other address is a folder of
+/// its own, by the whole of it: many programs' addresses end in the same word.
+pub fn folder_for(dirs: &Dirs, url: &str) -> PathBuf {
+    match url.starts_with("gog-game://") || project_of(url).is_some() {
+        true => root(dirs).join(named_after(url)),
+        false => root(dirs).join(format!("{}-{}", named_after(url), short_sum(url))),
+    }
+}
+
+/// The parts of an address: its site, and what its slashes part.
+fn parts_of(url: &str) -> Vec<&str> {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    rest.split(['/', '?', '#']).filter(|part| !part.is_empty()).collect()
+}
+
+/// The project a release file on a code host is of, with its site.
+fn project_of(url: &str) -> Option<String> {
+    match parts_of(url).as_slice() {
+        [host, owner, repo, "releases", ..] | [host, owner, repo, "-", "releases", ..] => {
+            Some(format!("{host}-{owner}-{repo}"))
+        }
+        _ => None,
+    }
+}
+
+/// An address as the name of a folder: its project, or its site and its file. Every
+/// program's folder had this name before folders were named after the app.
+fn named_after(url: &str) -> String {
+    let named = project_of(url).unwrap_or_else(|| match parts_of(url).as_slice() {
+        [host, .., file] => format!("{host}-{}", file.rsplit_once('.').map_or(*file, |(stem, _)| stem)),
+        _ => "app".to_string(),
+    });
+    as_folder(&named, 80)
+}
+
+/// Which run recipe the person chose for the program in `folder`, whose installer is
+/// at `url`: `None` where they chose nothing. One chosen before folders were named
+/// after the app is under the name its folder would have had.
+pub fn chosen_recipe(dirs: &Dirs, folder: &Path, url: &str) -> Option<String> {
+    use crumpet_fetch::runrecipe::chosen;
+    chosen(&dirs.config, &key_of(folder)).or_else(|| chosen(&dirs.config, &named_after(url)))
+}
+
+/// Is this path what starts a Windows program the store set up, wherever its
+/// Applications folder is? (See [`folder_of`], which knows where.)
+pub(crate) fn is_launcher(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == RUN)
+        && path.ancestors().nth(2).and_then(Path::file_name).is_some_and(|name| name == "Windows")
 }
 
 /// Is this file what starts a Windows program the store set up? Then its folder.
@@ -355,6 +422,23 @@ pub fn programs_in(prefix: &Path) -> HashSet<PathBuf> {
 /// the one whose name is most like the installer's, then the largest.
 pub fn installed_program(before: &HashSet<PathBuf>, now: &HashSet<PathBuf>, installer: &str) -> Option<PathBuf> {
     const HELPERS: &[&str] = &["unins", "setup", "update", "crash", "helper", "redist", "install", "elevat", "report"];
+    let mut fresh: Vec<&PathBuf> = now
+        .iter()
+        .filter(|path| !before.contains(*path))
+        .filter(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+            !HELPERS.iter().any(|helper| name.contains(helper))
+        })
+        .collect();
+    fresh.sort_by_key(|path| {
+        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        (path.components().count(), !alike(path, installer), std::cmp::Reverse(size), path.to_path_buf())
+    });
+    fresh.first().map(|path| path.to_path_buf())
+}
+
+/// Is a program named like the installer it may have come from?
+fn alike(program: &Path, installer: &str) -> bool {
     let squash =
         |text: &str| -> String { text.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_lowercase() };
     // "7z2409-x64" is "7z": the letters and digits before the version begins.
@@ -367,21 +451,117 @@ pub fn installed_program(before: &HashSet<PathBuf>, now: &HashSet<PathBuf>, inst
             squash(&stem).chars().take(2).collect()
         }
     };
-    let mut fresh: Vec<&PathBuf> = now
-        .iter()
-        .filter(|path| !before.contains(*path))
-        .filter(|path| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-            !HELPERS.iter().any(|helper| name.contains(helper))
-        })
-        .collect();
-    fresh.sort_by_key(|path| {
-        let name = squash(&path.file_stem().unwrap_or_default().to_string_lossy());
-        let alike = !wanted.is_empty() && (name.starts_with(&wanted) || wanted.starts_with(&name));
-        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-        (path.components().count(), !alike, std::cmp::Reverse(size), path.to_path_buf())
-    });
-    fresh.first().map(|path| path.to_path_buf())
+    let name = squash(&program.file_stem().unwrap_or_default().to_string_lossy());
+    !wanted.is_empty() && (name.starts_with(&wanted) || wanted.starts_with(&name))
+}
+
+/// What tells that a file was written again: its length, and when it last changed (on
+/// Unix by the system's own note of that, which an installer that gives its files the
+/// dates they had at their maker's does not set).
+type Stamp = (u64, i128);
+
+fn stamp(file: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(file).ok()?;
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let changed = meta
+        .modified()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|since| i128::try_from(since.as_nanos()).ok())
+        .unwrap_or(0);
+    Some((meta.len(), changed))
+}
+
+/// The programs of a Windows as they were before an installer ran in it, and the one
+/// its launcher started, where it had one: from these it is known what the installer
+/// did, whether it is the program's first or puts a newer version over it.
+struct Before {
+    prefix: PathBuf,
+    programs: HashMap<PathBuf, Option<Stamp>>,
+    started: Option<PathBuf>,
+}
+
+impl Before {
+    fn of(folder: &Path) -> Before {
+        let prefix = folder.join("prefix");
+        // (Only one that was installed: a file that was the program itself lies beside
+        // its Windows, and the newer file takes its place.)
+        let started = started_by(folder).filter(|program| program.starts_with(&prefix) && program.is_file());
+        let programs = programs_in(&prefix).into_iter().chain(started.clone());
+        let programs = programs.map(|path| (path.clone(), stamp(&path))).collect();
+        Before { prefix, programs, started }
+    }
+
+    fn untouched(&self, program: &Path) -> bool {
+        self.programs.get(program).is_some_and(|was| was.is_some() && *was == stamp(program))
+    }
+
+    /// The program that `installer` put here or wrote again: how it is seen that it did
+    /// its work.
+    fn written(&self, installer: &str) -> Option<PathBuf> {
+        let now = programs_in(&self.prefix);
+        let untouched = now.iter().filter(|path| self.untouched(path)).cloned().collect();
+        installed_program(&untouched, &now, installer)
+    }
+
+    /// The program to start now that `installer` has run. The one that was started
+    /// before, where it was written again; one that is new, unless it lies deeper than
+    /// that one (a newer version may bring a helper, and some keep one program at the
+    /// top that starts whichever version is newest); else the one from before, as an
+    /// installer may find nothing to change. With none from before, any that is there:
+    /// an earlier try may have been cut short after it was put in place.
+    fn program_after(&self, installer: &str) -> Option<PathBuf> {
+        let started = self.started.as_ref().filter(|program| program.is_file());
+        if let Some(program) = started.filter(|program| !self.untouched(program)) {
+            return Some(program.clone());
+        }
+        let now = programs_in(&self.prefix);
+        let known = self.programs.keys().cloned().collect();
+        let deep = |path: &Path| path.components().count();
+        let new = installed_program(&known, &now, installer)
+            .filter(|new| started.is_none_or(|started| deep(new) <= deep(started)));
+        // Two programs that an earlier version of the store put in one folder share one
+        // launcher: the one being installed is started, not the other.
+        let own = || {
+            self.written(installer)
+                .filter(|own| started.is_some_and(|started| alike(own, installer) && !alike(started, installer)))
+        };
+        new.or_else(own).or_else(|| started.cloned()).or_else(|| installed_program(&HashSet::new(), &now, installer))
+    }
+}
+
+/// The program a folder's launcher starts, read back from its last line as
+/// [`write_launcher_from`] writes it: `exec '<runner>' '<program>' ...`.
+fn started_by(folder: &Path) -> Option<PathBuf> {
+    let script = std::fs::read_to_string(folder.join(RUN)).ok()?;
+    let mut rest = script.lines().last()?.strip_prefix("exec ")?;
+    let mut words = Vec::new();
+    while words.len() < 2 {
+        rest = rest.trim_start().strip_prefix('\'')?;
+        let mut word = String::new();
+        loop {
+            let (part, after) = rest.split_once('\'')?;
+            word.push_str(part);
+            // A quote inside the word: closed, the quote by itself, opened again.
+            match after.strip_prefix("\\''") {
+                Some(more) => {
+                    word.push('\'');
+                    rest = more;
+                }
+                None => {
+                    rest = after;
+                    break;
+                }
+            }
+        }
+        words.push(word);
+    }
+    words.pop().map(PathBuf::from)
 }
 
 /// What a run of the launcher is told: whose Windows this is, and to apply no
@@ -691,8 +871,22 @@ fn written(folder: &Path, depth: usize) -> u64 {
 }
 
 /// Set a downloaded Windows installer up as an app: the whole of it, start to finish.
-/// Returns what starts the app.
+/// Returns what starts the app. In the folder its address gives (see [`folder_for`]).
 pub fn install(
+    http: &dyn Http,
+    dirs: &Dirs,
+    url: &str,
+    installer: &Path,
+    accepted: &[String],
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<PathBuf> {
+    install_in(&folder_for(dirs, url), http, dirs, url, installer, accepted, progress)
+}
+
+/// The same, in `folder` (see [`folder_for_app`]). Where the program is there already,
+/// this version is put over it in the same Windows, and nothing else there is touched.
+pub fn install_in(
+    folder: &Path,
     http: &dyn Http,
     dirs: &Dirs,
     url: &str,
@@ -711,10 +905,9 @@ pub fn install(
         Some(runner) => runner,
         None => fetch_runner(http, dirs, progress)?,
     };
-    let folder = folder_for(dirs, url);
     let prefix = folder.join("prefix");
     std::fs::create_dir_all(&prefix)?;
-    let before = programs_in(&prefix);
+    let before = Before::of(folder);
     let kind = installer_kind(installer);
     let name = installer.file_name().unwrap_or_default().to_string_lossy().to_string();
     // What is known about getting this program to work, if anything is: its run
@@ -724,7 +917,7 @@ pub fn install(
     // page; else their own; else one that enough people on this kind of system say
     // works. One without that weight waits to be chosen.
     let offered = crumpet_fetch::runrecipe::offers(http, &dirs.config.join("run-recipes"), &name, url);
-    let chosen = crumpet_fetch::runrecipe::chosen(&dirs.config, &key_of(&folder));
+    let chosen = chosen_recipe(dirs, folder, url);
     let system = crumpet_fetch::runrecipe::system_here();
     let recipe = crumpet_fetch::runrecipe::pick(&offered, chosen.as_deref(), &system).map(|offer| offer.recipe.clone());
     let recipe_says = recipe.as_ref().map(told_by).unwrap_or_default();
@@ -755,7 +948,7 @@ pub fn install(
     match &recipe {
         Some(recipe) => {
             crate::install::journal::note(format!("Following the run recipe for {}.", recipe.name));
-            write_recipe(&folder, recipe)?;
+            write_recipe(folder, recipe)?;
             crumpet_fetch::runrecipe::write_files(recipe, &prefix)?;
             if !recipe.winetricks.is_empty() {
                 crate::install::journal::note(format!(
@@ -768,12 +961,13 @@ pub fn install(
         }
         // None any more (it had one at an earlier install): nothing of it is left to be read.
         None => {
-            let _ = std::fs::remove_file(recipe_file(&folder));
+            let _ = std::fs::remove_file(recipe_file(folder));
         }
     }
     // Some installers finish their work and leave something of Windows' own running,
-    // which would be waited for forever. Once a program has appeared and nothing has
-    // been written for a while, the installing is over.
+    // which would be waited for forever. Once a program has appeared (or, for a newer
+    // version of one that is here, been written again) and nothing has been written
+    // for a while, the installing is over.
     let mut last_look = std::time::Instant::now();
     let mut still: Option<(u64, std::time::Instant)> = None;
     let mut finished = || {
@@ -781,7 +975,7 @@ pub fn install(
             return false;
         }
         last_look = std::time::Instant::now();
-        if installed_program(&before, &programs_in(&prefix), &name).is_none() {
+        if before.written(&name).is_none() {
             still = None;
             return false;
         }
@@ -802,30 +996,36 @@ pub fn install(
     let (program, told) = kind.command(installer, &asked);
     let told: Vec<&str> = told.iter().map(String::as_str).collect();
     run_with(&runner, &prefix, &program, &told, &recipe_says, progress, &mut finished)?;
-    // Where its recipe says the program is, when it is there; else what appeared.
+    // Where its recipe says the program is, when it is there; else what the installer
+    // left (see `Before::program_after`).
+    let was = started_by(folder);
     let named = recipe.as_ref().and_then(|recipe| recipe.program.as_ref()).map(|path| prefix.join(path));
     let arguments = recipe.as_ref().map(|recipe| recipe.arguments.clone()).unwrap_or_default();
-    let program = match named
-        .filter(|path| path.is_file())
-        .or_else(|| installed_program(&before, &programs_in(&prefix), &name))
-    {
-        Some(program) => program,
-        // An .msi is never the program itself: when nothing appeared, it did not install.
-        None if kind == Installer::Msi => {
-            return Err(Error::Unsupported(
+    let program =
+        match named.filter(|path| path.is_file()).or_else(|| before.program_after(&name)) {
+            Some(program) => program,
+            // An .msi is never the program itself: when nothing appeared, it did not install.
+            None if kind == Installer::Msi => return Err(Error::Unsupported(
                 "Windows' installer finished, but no program appeared. The log of what it said is in the app's folder."
                     .to_string(),
-            ))
+            )),
+            // Nothing was installed: the file is the program itself. It is kept in its
+            // folder, since the downloads folder is the person's to tidy.
+            None => {
+                let kept = folder.join(&name);
+                std::fs::copy(installer, &kept)?;
+                kept
+            }
+        };
+    let launcher = write_launcher_with(folder, &runner, &program, &arguments)?;
+    // A file that was taken for the program itself, kept beside its Windows at an
+    // earlier install: nothing starts it any more.
+    if let Some(was) = was.filter(|was| *was != program && was.parent() == Some(folder)) {
+        if was.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("exe")) {
+            let _ = std::fs::remove_file(was);
         }
-        // Nothing was installed: the file is the program itself. It is kept in its
-        // folder, since the downloads folder is the person's to tidy.
-        None => {
-            let kept = folder.join(&name);
-            std::fs::copy(installer, &kept)?;
-            kept
-        }
-    };
-    write_launcher_with(&folder, &runner, &program, &arguments)
+    }
+    Ok(launcher)
 }
 
 /// What is written beside a program for its launcher to read at each start (see
@@ -982,6 +1182,15 @@ mod tests {
         );
         assert_eq!(one, next);
         assert_eq!(one, root(&dirs).join("github.com-notepad-plus-plus-notepad-plus-plus"));
+        // Two files that end in the same word are two programs.
+        let shared = |project: &str| {
+            folder_for(&dirs, &format!("https://sourceforge.net/projects/{project}/files/Setup.exe/download"))
+        };
+        assert_ne!(shared("lamp"), shared("kettle"));
+        // Known by its app, a program's folder is that app's, however its id is written.
+        assert_eq!(folder_for_app(&dirs, "github:A/b", None), folder_for_app(&dirs, "github:a/B", None));
+        assert_ne!(folder_for_app(&dirs, "github:a/b-c", None), folder_for_app(&dirs, "github:a-b/c", None));
+        assert_eq!(folder_for_app(&dirs, "github:../../etc", None).parent().unwrap(), root(&dirs));
         // Nothing in an address can lead out of the folder.
         let odd = folder_for(&dirs, "https://example.org/../../etc/Some App (1).exe?x=../y");
         assert_eq!(odd.parent().unwrap(), root(&dirs));
@@ -1103,6 +1312,65 @@ mod tests {
         let later = programs_in(&prefix);
         assert_eq!(installed_program(&now, &later, "setup-v2.exe"), Some(own));
         assert_eq!(installed_program(&later, &later, "setup.exe"), None);
+    }
+
+    #[test]
+    fn what_a_launcher_starts_is_read_back_from_it() {
+        let dirs = dirs("started-by");
+        let folder = root(&dirs).join("it's a thing");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(started_by(&folder), None);
+        let program = folder.join("prefix").join("Bob's 'App'").join("App.exe");
+        write_launcher_with(&folder, Path::new("/opt/it's/umu-run"), &program, &["-a 'b'".to_string()]).unwrap();
+        assert_eq!(started_by(&folder), Some(program));
+        std::fs::write(folder.join(RUN), "exec 'cut off").unwrap();
+        assert_eq!(started_by(&folder), None);
+    }
+
+    /// Which program is started after a newer version was put over an older one.
+    #[test]
+    #[cfg(unix)]
+    fn a_newer_version_is_what_is_started_after_an_update() {
+        let dirs = dirs("after");
+        let place = |name: &str| root(&dirs).join(name).join("prefix/drive_c/Program Files");
+        let put = |file: PathBuf, size: usize| {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            // (Later than what was there by more than the clock of file times ticks.)
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            std::fs::write(&file, vec![0u8; size]).unwrap();
+            file
+        };
+        let before = |name: &str, program: &Path| {
+            let folder = root(&dirs).join(name);
+            write_launcher(&folder, Path::new("/umu-run"), program).unwrap();
+            Before::of(&folder)
+        };
+        // Written again, with a new helper beside it: still the program.
+        let app = put(place("same").join("App/App.exe"), 10);
+        let was = before("same", &app);
+        assert_eq!(was.written("App-2.exe"), None, "nothing is done yet");
+        put(app.clone(), 10);
+        put(place("same").join("App/AppTool.exe"), 900);
+        assert_eq!(was.written("App-2.exe").is_some(), was.program_after("App-2.exe").is_some());
+        assert_eq!(was.program_after("App-2.exe"), Some(app.clone()));
+        // Each version in a folder of its own, the older one left: the newer.
+        let old = put(place("folders").join("App/1.0/App.exe"), 900);
+        let was = before("folders", &old);
+        let new = put(place("folders").join("App/2.0/App.exe"), 10);
+        assert_eq!(was.program_after("App-2.exe"), Some(new));
+        // The same, with one at the top that starts whichever is newest: that one.
+        let top = put(place("top").join("App/App.exe"), 10);
+        let was = before("top", &top);
+        put(place("top").join("App/2.0/App.exe"), 900);
+        assert_eq!(was.program_after("App-2.exe"), Some(top));
+        // Nothing to change: as it was.
+        assert_eq!(before("same", &app).program_after("App-2.exe"), Some(app));
+        // Two programs an earlier version put in one folder: the one being installed.
+        let other = put(place("two").join("Other/Other.exe"), 10);
+        let mine = put(place("two").join("Lamp/Lamp.exe"), 10);
+        let was = before("two", &other);
+        put(mine.clone(), 20);
+        assert_eq!(was.program_after("Lamp-2-Setup.exe"), Some(mine));
     }
 
     #[test]

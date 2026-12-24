@@ -585,6 +585,179 @@ mod planning_and_installing {
         plan(&asset(name, None), &classify(name).unwrap(), &Platform::preset(preset).unwrap())
     }
 
+    /// A Linux computer that installs Windows programs as the store does: carried out,
+    /// worked out (`finish`), and then what that says to do on disk. Its stand-in for
+    /// what runs them "installs" the program named by the installer's first word, and a
+    /// file with "portable" in its name does nothing.
+    #[cfg(unix)]
+    struct WithWindows {
+        dirs: Dirs,
+        linux: Platform,
+        library: crumpet_fetch::library::Library,
+    }
+
+    #[cfg(unix)]
+    impl WithWindows {
+        fn new(tag: &str) -> WithWindows {
+            use std::os::unix::fs::PermissionsExt;
+            let mut linux = Platform::preset("linux-x64-debian").unwrap();
+            linux.linux.as_mut().unwrap().windows = true;
+            let mut dirs = temp_dirs(tag);
+            let bin = dirs.cache.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let body = "#!/bin/sh\nfor last; do case \"$last\" in *.exe|*.msi) file=$last;; esac; done\n\
+                file=${file##*[/\\\\]}; name=${file%%-*}\n\
+                case \"$file\" in *portable*) exit 0;; esac\n\
+                mkdir -p \"$WINEPREFIX/drive_c/Program Files/$name\"\n\
+                printf %s \"$file\" > \"$WINEPREFIX/drive_c/Program Files/$name/$name.exe\"\n";
+            std::fs::write(bin.join("umu-run"), body).unwrap();
+            std::fs::set_permissions(bin.join("umu-run"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            dirs.programs = vec![bin];
+            WithWindows { dirs, linux, library: Default::default() }
+        }
+
+        fn install(&mut self, id: &str, version: &str, url: &str) -> PathBuf {
+            let name = url.trim_end_matches("/download").rsplit('/').next().unwrap();
+            let mut file = asset(name, None);
+            file.url = url.to_string();
+            let made = plan(&file, &classify(name).unwrap(), &self.linux);
+            assert_eq!(made.action, Action::WindowsApp);
+            let body: &[u8] =
+                if name.ends_with(".msi") { b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1" } else { b"MZ..NullsoftInst" };
+            let before = self.library.installed(id).cloned();
+            let app = ForApp { id, here: before.as_ref() };
+            let open = |_: &Path| -> Result<()> { unreachable!("nothing is opened") };
+            let host = &crate::os::RealHost;
+            let outcome =
+                execute_for(Some(app), host, &made, &file, &Fake(body), &self.dirs, &open, &[], &mut |_, _| true)
+                    .unwrap();
+            let summary =
+                crumpet_fetch::model::AppSummary::new(crumpet_fetch::model::AppId::parse(id).unwrap(), "An app");
+            let finished = finish::finish(finish::Done {
+                summary: &summary,
+                name: "An app",
+                version,
+                label: "Windows installer",
+                file_name: name,
+                outcome: &outcome,
+                before: before.as_ref(),
+                is_bilby: false,
+                kept_at: None,
+                seen: None,
+                offered: None,
+                now: 1,
+            });
+            for step in &finished.steps {
+                if let finish::Step::RemoveOld(old) = step {
+                    remove_placed(&self.dirs, old);
+                }
+            }
+            self.library.record_install(finished.entry);
+            outcome.file.unwrap()
+        }
+
+        fn remove(&mut self, id: &str) -> bool {
+            let entry = self.library.remove(id).unwrap();
+            remove_app(&self.dirs, &self.library, &entry)
+        }
+
+        /// Something the person saved in the Windows that `launcher` is beside.
+        fn document(launcher: &Path) -> PathBuf {
+            let file = launcher.with_file_name("prefix").join("drive_c/users/steamuser/Documents/letter.txt");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "Dear").unwrap();
+            file
+        }
+
+        /// The program a launcher starts, by the end of its path.
+        fn starts(launcher: &Path) -> String {
+            let script = std::fs::read_to_string(launcher).unwrap();
+            let program = script.lines().last().unwrap().split('\'').nth(3).unwrap().to_string();
+            program.rsplit('/').next().unwrap().to_string()
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_newer_windows_program_keeps_the_windows_it_has_and_is_what_starts() {
+        // Whether or not its file is named after its version, and as either kind of
+        // installer: the same folder, all that was saved in it, and the program started.
+        let release = |v: u32, end: &str| format!("https://github.com/a/b/releases/download/v{v}/App-{v}-Setup.{end}");
+        let file = |v: u32, end: &str| format!("https://www.example.org/files/App-{v}-x64.{end}");
+        for (tag, id, one, two) in [
+            ("release", "github:a/b", release(1, "exe"), release(2, "exe")),
+            ("release-msi", "github:a/b", release(1, "msi"), release(2, "msi")),
+            ("file", "winget:A.B", file(1, "exe"), file(2, "exe")),
+            ("file-msi", "winget:A.B", file(1, "msi"), file(2, "msi")),
+        ] {
+            let mut computer = WithWindows::new(&format!("windows-update-{tag}"));
+            let first = computer.install(id, "1", &one);
+            let letter = WithWindows::document(&first);
+            let second = computer.install(id, "2", &two);
+            assert_eq!(first, second, "{tag}");
+            assert_eq!(std::fs::read_to_string(&letter).unwrap(), "Dear", "{tag}");
+            assert_eq!(WithWindows::starts(&second), "App.exe", "{tag}");
+            let folder = second.parent().unwrap();
+            let program = std::fs::read_to_string(folder.join("prefix/drive_c/Program Files/App/App.exe")).unwrap();
+            assert!(program.contains("App-2"), "{tag}: {program}");
+            assert!(!std::fs::read_dir(folder)
+                .unwrap()
+                .flatten()
+                .any(|f| f.file_name().to_string_lossy().contains("App-")));
+            // Removed by the person, all of it goes.
+            assert!(computer.remove(id) && !folder.exists(), "{tag}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_windows_program_set_up_by_an_earlier_version_stays_in_its_folder() {
+        let mut computer = WithWindows::new("windows-earlier");
+        let first = computer.install("winget:A.B", "1", "https://www.example.org/App-1-x64.exe");
+        // As an earlier version left it: a folder named after the address, whose
+        // launcher starts a copy of the installer.
+        let earlier = crate::winrun::root(&computer.dirs).join("www.example.org-app-1-x64");
+        std::fs::rename(first.parent().unwrap(), &earlier).unwrap();
+        let copy = earlier.join("App-1-x64.exe");
+        std::fs::write(&copy, "MZ..NullsoftInst").unwrap();
+        let run = crate::winrun::write_launcher(&earlier, Path::new("/umu-run"), &copy).unwrap();
+        computer.library.library[0].path = Some(run.display().to_string());
+        let letter = WithWindows::document(&run);
+        assert_eq!(computer.install("winget:A.B", "2", "https://www.example.org/App-2-x64.exe"), run);
+        assert!(letter.is_file());
+        assert_eq!(WithWindows::starts(&run), "App.exe", "the program, no longer its installer");
+        assert!(!copy.exists());
+        // A program that is its own file is replaced by the newer file.
+        let one = computer.install("winget:C.D", "1", "https://www.example.org/Tool-portable-1.exe");
+        assert_eq!(WithWindows::starts(&one), "Tool-portable-1.exe");
+        let two = computer.install("winget:C.D", "2", "https://www.example.org/Tool-portable-2.exe");
+        assert_eq!((&one, WithWindows::starts(&two).as_str()), (&two, "Tool-portable-2.exe"));
+        assert!(!two.with_file_name("Tool-portable-1.exe").exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn two_windows_programs_never_share_a_folder_and_one_is_removed_without_the_other() {
+        let mut computer = WithWindows::new("windows-two");
+        let from = |app: &str| format!("https://sourceforge.net/projects/x/files/{app}-1-Setup.exe/download");
+        let lamp = computer.install("winget:A.Lamp", "1", &from("Lamp"));
+        let kettle = computer.install("winget:B.Kettle", "1", &from("Kettle"));
+        assert_ne!(lamp, kettle);
+        assert_eq!(
+            (WithWindows::starts(&lamp), WithWindows::starts(&kettle)),
+            ("Lamp.exe".into(), "Kettle.exe".into())
+        );
+        let letter = WithWindows::document(&lamp);
+        assert!(computer.remove("winget:B.Kettle") && !kettle.exists());
+        assert!(letter.is_file() && lamp.is_file());
+        // Two that an earlier version put in one folder: it goes with the last of them.
+        computer.install("winget:B.Kettle", "1", &from("Kettle"));
+        computer.library.library.iter_mut().for_each(|app| app.path = Some(lamp.display().to_string()));
+        assert!(!computer.remove("winget:B.Kettle"), "not said to be off the computer");
+        assert!(letter.is_file() && lamp.is_file());
+        assert!(computer.remove("winget:A.Lamp") && !lamp.exists());
+    }
+
     #[test]
     #[cfg(unix)]
     fn a_windows_installer_is_set_up_on_linux_and_removed_with_everything_it_brought() {

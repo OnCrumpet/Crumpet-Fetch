@@ -190,8 +190,35 @@ pub fn execute_on(
     accepted: &[String],
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Outcome> {
+    execute_for(None, host, plan, asset, http, dirs, open, accepted, progress)
+}
+
+/// Which app an install is for.
+#[derive(Debug, Clone, Copy)]
+pub struct ForApp<'a> {
+    pub id: &'a str,
+    /// The library's entry for it, where it is installed already.
+    pub here: Option<&'a crumpet_fetch::library::InstalledApp>,
+}
+
+/// [`execute_on`] for the app `app`. A Windows program is set up in the folder that is
+/// that app's (see `winrun::folder_for_app`), so that a newer version finds the Windows
+/// the older one had, with everything in it. Without it a Windows program goes by its
+/// address, and a newer version may start in an empty Windows, the old one left on disk.
+#[allow(clippy::too_many_arguments)]
+pub fn execute_for(
+    app: Option<ForApp>,
+    host: &dyn crate::os::Host,
+    plan: &InstallPlan,
+    asset: &Asset,
+    http: &dyn Http,
+    dirs: &Dirs,
+    open: &dyn Fn(&Path) -> Result<()>,
+    accepted: &[String],
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<Outcome> {
     journal::note(format!("Installing {} ({:?})", asset.name, plan.action)); // (not shown)
-    let done = execute_step(host, plan, asset, http, dirs, open, accepted, progress);
+    let done = execute_step(app, host, plan, asset, http, dirs, open, accepted, progress);
     match &done {
         Ok(outcome) => journal::note(format!("Done: {}", outcome.message)), // (not shown)
         Err(e) => journal::note(format!("Failed: {e}")),                    // (not shown)
@@ -201,6 +228,7 @@ pub fn execute_on(
 
 #[allow(clippy::too_many_arguments)]
 fn execute_step(
+    app: Option<ForApp>,
     host: &dyn crate::os::Host,
     plan: &InstallPlan,
     asset: &Asset,
@@ -639,7 +667,11 @@ fn execute_step(
             })
         }
         Action::WindowsApp => {
-            let launcher = crate::winrun::install(http, dirs, &asset.url, &dest, accepted, progress);
+            let folder = match app {
+                Some(app) => crate::winrun::folder_for_app(dirs, app.id, app.here),
+                None => crate::winrun::folder_for(dirs, &asset.url),
+            };
+            let launcher = crate::winrun::install_in(&folder, http, dirs, &asset.url, &dest, accepted, progress);
             // The installer has done its work, or could not: either way it is not kept.
             let _ = std::fs::remove_file(&dest);
             Ok(Outcome {

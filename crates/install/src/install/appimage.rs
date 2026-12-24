@@ -4,6 +4,8 @@
 use super::launch::not_while_busy;
 use crumpet_fetch::dirs::Dirs;
 use crumpet_fetch::error::{Error, Result};
+use crumpet_fetch::library::{InstalledApp, Library};
+use crumpet_fetch::model::{AppId, SourceKind};
 use std::path::{Path, PathBuf};
 
 /// The folder of an app that was unpacked, when `program` is the `AppRun` inside one.
@@ -65,6 +67,34 @@ pub fn unpack_appimage(appimage: &Path) -> Result<PathBuf> {
         }
     }
     Ok(program)
+}
+
+/// The person removed an app: remove what the store placed for it (see
+/// [`remove_placed`]), and whether that went. `entry` is what the library kept of it,
+/// and `library` what is in it still. What another app there is started by too stays:
+/// earlier versions could set two Windows programs up in one folder, and the other's
+/// files are the other's. An app that was a Windows program before a version of it was
+/// made for this system leaves that Windows behind too, which goes with it.
+pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool {
+    let anothers = |path: &Path| {
+        let others = library.library.iter().filter(|app| !crumpet_fetch::model::same_app(&app.id, &entry.id));
+        others.filter_map(|app| app.path.as_deref()).any(|other| Path::new(other) == path)
+    };
+    let own = entry.path.as_deref().filter(|_| entry.store_managed).map(Path::new);
+    let gone = own.is_some_and(|path| !anothers(path) && remove_placed(dirs, path));
+    let windows = match AppId::parse(&entry.id) {
+        Some(app) if app.source == SourceKind::Gog => {
+            crate::winrun::folder_for(dirs, &format!("gog-game://{}/windows", app.key))
+        }
+        _ => crate::winrun::folder_for_app(dirs, &entry.id, None),
+    };
+    let left = entry.left_behind.iter().map(PathBuf::from).filter(|left| crate::winrun::is_launcher(left));
+    for left in left.chain([windows.join("run")]) {
+        if left.is_file() && !anothers(&left) {
+            remove_placed(dirs, &left);
+        }
+    }
+    gone
 }
 
 /// Remove what the store placed for an app: the file, or the whole folder of an app
