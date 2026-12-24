@@ -378,7 +378,9 @@ fn unescape(text: &str) -> String {
 pub(crate) fn unix_of_date(text: &str) -> Option<i64> {
     let text = text.trim();
     let (year, month, day) = if text.len() >= 10 && text.as_bytes()[4] == b'-' && text.as_bytes()[7] == b'-' {
-        (text[..4].parse::<i64>().ok()?, text[5..7].parse::<i64>().ok()?, text[8..10].parse::<i64>().ok()?)
+        // (`get`: what an index sends may have a letter of several bytes just there.)
+        let number = |at: std::ops::Range<usize>| text.get(at)?.parse::<i64>().ok();
+        (number(0..4)?, number(5..7)?, number(8..10)?)
     } else {
         let mut words = text.split_whitespace().skip_while(|word| word.ends_with(','));
         let day = words.next()?.parse::<i64>().ok()?;

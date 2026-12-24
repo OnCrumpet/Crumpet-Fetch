@@ -161,5 +161,8 @@ fn both_ways_of_writing_a_date_are_read() {
     assert_eq!(unix_of_date("Fri, 02 Jan 1970 05:00:00 +0000"), Some(86_400));
     assert_eq!(unix_of_date("2 Jan 1970"), Some(86_400));
     assert_eq!(crate::model::date_from_unix(unix_of_date("2026-11-14").unwrap()), "2026-11-14");
+    // Garbled where the day ends: no date, and the rest of the answer still counts.
+    assert_eq!(unix_of_date("2026-11-1é"), None);
+    assert_eq!(unix_of_date("é026-11-14"), None);
     assert_eq!(unix_of_date("soon"), None);
 }

@@ -585,8 +585,10 @@ impl Gog {
         builds
             .items
             .into_iter()
-            .filter(|build| !build.version_name.trim().is_empty() && build.date_published.len() >= 10)
-            .map(|build| (build.version_name.trim().to_string(), build.date_published[..10].to_string()))
+            .filter(|build| !build.version_name.trim().is_empty())
+            .filter_map(|build| {
+                Some((build.version_name.trim().to_string(), build.date_published.get(..10)?.to_string()))
+            })
             .collect()
     }
 

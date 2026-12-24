@@ -81,6 +81,8 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - A download that fails on a full disk leaves no piece of itself behind.
 - A recipe's "latest" link is followed however its redirect is written: relative to the
   page, or with another address in its query.
+- A garbled date from a torrent index, a news page or GOG leaves out the date, not
+  everything else that came with it.
 
 ## 0.10.8 (2026-12-24)
 
