@@ -407,7 +407,17 @@ impl Source for FDroid {
         if query.trim().is_empty() {
             return Ok(Vec::new());
         }
-        Ok(self.find(query)?.into_iter().take(limit).collect())
+        let mut found = self.find(query)?;
+        // F-Droid's search leaves out some apps it has: "termux" gives Termux's seven
+        // add-ons and not Termux. One known by its package is asked for by that.
+        let known = crate::source::play::package_of(query)
+            .filter(|key| !found.iter().any(|app| app.id.key == *key))
+            .filter(|_| !found.is_empty());
+        if let Some(app) = known.and_then(|key| self.summary(key).ok()) {
+            found.insert(0, app);
+        }
+        found.truncate(limit);
+        Ok(found)
     }
 
     /// F-Droid's own categories of this kind, from the pages of its website that list
