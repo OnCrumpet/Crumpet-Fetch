@@ -309,6 +309,13 @@ fn measured(path: &Path) -> Option<(u64, String)> {
     Some((bytes, crate::http::hex(&hasher.finalize())))
 }
 
+/// Is this what starts a Windows program set up on Linux (`Windows/<its folder>/run`)?
+fn starts_in_windows(path: &str) -> bool {
+    let path = Path::new(path);
+    path.ends_with("run") && path.ancestors().nth(2).is_some_and(|folder| folder.ends_with("Windows"))
+    // (not shown)
+}
+
 /// Have a file that was just written, and its place in its folder, on the disk
 /// itself and not only in memory waiting to be written. Without this the power going
 /// a moment after a download "finished" can leave a file of the right name and no
@@ -812,6 +819,12 @@ impl Library {
             let left = before.left_behind.iter().filter(|left| Some(*left) != app.path.as_ref());
             let left: Vec<String> = left.cloned().collect();
             app.left_behind.extend(left);
+            // A Windows program's version that this one took the place of, with the Windows
+            // it ran in: that stays while the app does, and goes with it.
+            let ran_in = before.path.as_ref().filter(|path| before.placed() && starts_in_windows(path));
+            app.left_behind.extend(ran_in.filter(|path| Some(*path) != app.path.as_ref()).cloned());
+            app.left_behind.sort();
+            app.left_behind.dedup();
         }
         self.library.retain(|a| !same_app(&a.id, &app.id));
         // (The store is kept under one id, whichever its page came back with.)
@@ -984,6 +997,20 @@ mod tests {
         assert!(first.package.is_empty() && first.source.is_empty() && first.inside.is_empty());
         let names: Vec<&str> = library.library.iter().map(|app| app.name.as_str()).collect();
         assert_eq!(names, ["Firefox", "Firefox (libreoffice)", "VLC media player", "Thunderbird"]);
+    }
+
+    /// A Windows program whose next version runs here by itself: the Windows it had is
+    /// still known, to go when the app is removed.
+    #[test]
+    fn the_windows_a_program_ran_in_is_not_forgotten() {
+        let mut library = Library::default();
+        let at = |path: &str| InstalledApp { store_managed: true, path: Some(path.into()), ..app("github:a/b", "v1") };
+        library.record_install(at("/apps/Windows/harbor/run"));
+        library.record_install(at("/apps/Windows/harbor/run"));
+        assert!(library.library[0].left_behind.is_empty());
+        library.record_install(at("/apps/Harbor-2.AppImage"));
+        library.record_install(at("/apps/Harbor-3.AppImage"));
+        assert_eq!(library.library[0].left_behind, ["/apps/Windows/harbor/run"]);
     }
 
     /// Two projects' files for the same Flatpak app: whichever was installed last has

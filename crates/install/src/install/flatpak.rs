@@ -207,7 +207,15 @@ fn remote_address(dirs: &Dirs, scope: &str, remote: &str) -> Option<String> {
 /// can call a file `flathub.flatpakrepo`.
 pub(super) fn is_its_own_address(remote: &str, address: &str) -> bool {
     let starts: &[&str] = match remote {
-        "flathub" => &["https://dl.flathub.org/", "https://flathub.org/"],
+        // (And the copies of it that two universities in China keep, which people there are
+        // told to point it to: Flathub itself is slow to reach from there. The apps are
+        // still checked against Flathub's key.)
+        "flathub" => &[
+            "https://dl.flathub.org/",
+            "https://flathub.org/",
+            "https://mirrors.ustc.edu.cn/flathub", // (not shown)
+            "https://mirror.sjtu.edu.cn/flathub",  // (not shown)
+        ],
         "fedora" => &["oci+https://registry.fedoraproject.org"], // (not shown)
         _ => return false,
     };

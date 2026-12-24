@@ -510,11 +510,29 @@ pub fn look(http: &dyn Http, cloud: &Cloud, places: &[(String, PathBuf)], agreed
     Ok(Looked { here: local.len(), there, on_both, changes })
 }
 
-/// Does what was agreed speak of this cloud? It does where the cloud still holds one of
-/// the files as it was agreed on: another account's holds others.
-pub fn is_of(http: &dyn Http, cloud: &Cloud, agreed: &Agreed) -> Result<bool> {
-    let held = |file: &CloudFile| agreed.files.get(&key(&file.name)).is_some_and(|(_, hash)| *hash == file.hash);
-    Ok(!agreed.files.is_empty() && list(http, cloud)?.iter().any(held))
+/// What an earlier version noted as agreed (`before`) is taken over into `agreed_file`,
+/// for the files that are on both sides just as it says, and for no others: it may speak
+/// of a Windows that was removed since, or of another account's cloud, and of a file that
+/// is not here it would say that this is by choice.
+pub fn take_over(
+    http: &dyn Http,
+    cloud: &Cloud,
+    places: &[(String, PathBuf)],
+    before: &Path,
+    agreed_file: &Path,
+) -> Result<()> {
+    if !before.is_file() {
+        return Ok(());
+    }
+    if !agreed_file.exists() {
+        let (noted, local, remote) = (Agreed::read(before), on_device(places)?, list(http, cloud)?);
+        let as_noted = pairs(places, &local, &remote).into_iter().filter_map(|(name, pair)| {
+            let held = (pair.here?.sum.clone(), pair.there?.hash.clone());
+            (noted.files.get(&name) == Some(&held)).then_some((name, held))
+        });
+        Agreed { files: as_noted.collect() }.write(agreed_file)?;
+    }
+    Ok(std::fs::remove_file(before)?)
 }
 
 /// How a game's saves stand, as [`look`] found them.

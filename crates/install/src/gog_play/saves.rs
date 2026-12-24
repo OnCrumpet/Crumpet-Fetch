@@ -6,10 +6,9 @@
 //! 2000: looked at, one file sent, removed here, brought back the same.\]
 
 use super::{GogPlay, Player};
-use crate::gog_saves::{self, Agreed, Client, Cloud, Keep, Setup, Synced};
+use crate::gog_saves::{self, Client, Cloud, Keep, Setup, Synced};
 use crate::install;
 use crumpet_fetch::error::{Error, Result};
-use crumpet_fetch::http::Http;
 use crumpet_fetch::model::{AppId, SourceKind};
 use crumpet_fetch::told::{Account, Action, Told};
 use crumpet_fetch::turn::Turn;
@@ -52,36 +51,10 @@ pub(super) fn gog_game(player: &dyn Player, id: &str) -> Option<u64> {
 /// Where it is kept what a game's saves here and in GOG's cloud last agreed on: in the
 /// game's own folder, beside its Windows, so that it goes when the game is removed. It
 /// speaks of the saves in that Windows. Kept longer, it would say of a game installed
-/// again that its saves are missing here by choice, and they would not be fetched.
-///
-/// Earlier versions kept it in `before`, in the settings folder. That is taken over
-/// where it speaks of this very Windows, which was then there when it was last written;
-/// else the game was installed again since, and nothing is agreed yet. (Nor where the
-/// disk does not say when a folder was made: at worst the person is asked once.)
-fn agreed_in(folder: &Path, before: &Path) -> PathBuf {
-    let agreed = folder.join("saves-agreed.json"); // (not shown)
-    if before.is_file() {
-        let made = std::fs::metadata(folder.join("prefix")).and_then(|meta| meta.created());
-        let written = std::fs::metadata(before).and_then(|meta| meta.modified());
-        let of_this = matches!((made, written), (Ok(made), Ok(written)) if made <= written);
-        if !of_this || agreed.exists() || std::fs::copy(before, &agreed).is_ok() {
-            let _ = std::fs::remove_file(before);
-        }
-    }
-    agreed
-}
-
-/// The same for the account that is signed in: a file of its own, since another account's
-/// cloud holds other saves, and what was agreed with one says nothing of the other. One
-/// that does not say whose it is (as it was kept before) is this account's where the
-/// account's cloud still holds something of it; else it waits for the account whose it is.
-fn agreed_with(http: &dyn Http, cloud: &Cloud, folder: &Path, before: &Path) -> Result<PathBuf> {
-    let own = folder.join(format!("saves-agreed-{}.json", cloud.user)); // (not shown)
-    let unnamed = agreed_in(folder, before);
-    if !own.exists() && unnamed.is_file() && gog_saves::is_of(http, cloud, &Agreed::read(&unnamed))? {
-        std::fs::rename(&unnamed, &own)?;
-    }
-    Ok(own)
+/// again that its saves are missing here by choice, and they would not be fetched. And a
+/// file for each account: another account's cloud holds other saves.
+fn agreed_with(cloud: &Cloud, folder: &Path) -> PathBuf {
+    folder.join(format!("saves-agreed-{}.json", cloud.user)) // (not shown)
 }
 
 /// The folder a GOG game is set up in to run through Proton.
@@ -167,8 +140,10 @@ impl GogPlay {
             let http = player.http();
             // The copies put aside, and what both sides last held.
             let folder = player.dirs().config.join("cloud-saves").join(game.to_string()); // (not shown)
+            let agreed = agreed_with(&cloud, &game_folder(player, game));
+            // (Where earlier versions kept it, for every account and beyond the game's removal.)
             let before = folder.join("agreed.json"); // (not shown)
-            let agreed = agreed_with(http.as_ref(), &cloud, &game_folder(player, game), &before)?;
+            gog_saves::take_over(http.as_ref(), &cloud, &places, &before, &agreed)?;
             let Some(keep) = keep else {
                 let looked = gog_saves::look(http.as_ref(), &cloud, &places, &agreed)?;
                 let changes = &looked.changes;

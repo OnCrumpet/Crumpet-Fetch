@@ -198,7 +198,7 @@ fn nothing_is_written_down_of_a_game_that_never_ran_or_of_someone_who_signed_out
 fn saves_are_kept_in_step_with_the_cloud() {
     saves_are_looked_at_sent_and_never_replaced_unasked();
     #[cfg(target_os = "linux")]
-    what_was_agreed_before_is_carried_into_the_games_folder();
+    what_an_earlier_version_noted_holds_only_for_what_is_there();
     #[cfg(unix)]
     a_game_installed_again_gets_its_saves_back_from_the_cloud();
 }
@@ -286,35 +286,32 @@ fn a_game_installed_again_gets_its_saves_back_from_the_cloud() {
     assert_eq!(saves(Some(Keep::Ask)), Saves::Differ);
 }
 
-/// What an earlier version noted of a game that was not removed since still holds:
-/// nobody is asked about saves that did not change.
-#[cfg(target_os = "linux")]
-fn what_was_agreed_before_is_carried_into_the_games_folder() {
+/// What an earlier version noted, in the settings, may speak of a Windows that is gone,
+/// however new the note is. Saves that are on both sides as it says are in step, and one
+/// that is missing here is fetched.
+#[cfg(unix)]
+fn what_an_earlier_version_noted_holds_only_for_what_is_there() {
     let device = Device::new("carried");
     let app = device.app();
     let saves = |keep| app.play.saves(&app, GAME, keep).unwrap().unwrap();
     let (run, folder) = set_up(&app);
-    if std::fs::metadata(&folder).and_then(|meta| meta.created()).is_err() {
-        return; // This disk does not say when a folder was made.
-    }
-    std::fs::write(folder.join("carried.sav"), "played").unwrap();
+    let save = folder.join("carried.sav");
+    std::fs::write(&save, "played").unwrap();
     saves(Some(Keep::Ask));
     let agreed = agreed_beside(&run);
     let before = app.dirs.config.join("cloud-saves").join(GAME.to_string()).join("agreed.json");
-    std::fs::create_dir_all(before.parent().unwrap()).unwrap();
-    std::fs::copy(&agreed, &before).unwrap();
-    std::fs::remove_file(&agreed).unwrap();
-    assert!(matches!(saves(None), Saves::InStep { .. }));
-    assert!(agreed.is_file() && !before.exists());
-    // One that does not say whose it is, and speaks of another account's cloud: these
-    // saves are not in this one, and go there.
-    std::fs::remove_file(&agreed).unwrap();
-    std::fs::write(folder.join("theirs.sav"), "of another account").unwrap();
-    let unnamed = run.with_file_name("saves-agreed.json");
-    let sum = crumpet_fetch::gog_titles::md5_hex(b"of another account");
-    std::fs::write(&unnamed, format!(r#"{{"files":{{"saves/theirs.sav":["{sum}","elsewhere"]}}}}"#)).unwrap();
-    assert!(matches!(saves(None), Saves::Waiting { here: true, .. } | Saves::Differ));
-    assert!(matches!(saves(Some(Keep::ThisDevice)), Saves::Moved { sent: 1.., .. }));
-    assert!(crumpet_fetch::demo::demo_cloud_get("saves/theirs.sav").is_some());
-    assert!(agreed.is_file() && unnamed.is_file());
+    let noted_before = || {
+        std::fs::create_dir_all(before.parent().unwrap()).unwrap();
+        std::fs::rename(&agreed, &before).unwrap();
+    };
+    noted_before();
+    let stands = saves(None);
+    assert!(matches!(stands, Saves::InStep { .. }), "{stands:?}");
+    assert!(!before.exists());
+    // Installed again and started once with that version, which wrote its note anew.
+    saves(Some(Keep::Ask));
+    noted_before();
+    std::fs::remove_file(&save).unwrap();
+    assert!(matches!(saves(Some(Keep::Ask)), Saves::Moved { sent: 0, fetched: 1.., .. }));
+    assert_eq!(std::fs::read_to_string(&save).unwrap(), "played");
 }

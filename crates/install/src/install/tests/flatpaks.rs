@@ -235,6 +235,12 @@ fn only_the_real_flathub_is_installed_from() {
 fn a_remote_is_known_by_its_address() {
     use crate::install::flatpak::is_its_own_address as own;
     assert!(own("flathub", "https://dl.flathub.org/repo/") && own("flathub", "https://flathub.org/repo/"));
+    assert!(
+        own("flathub", "https://mirrors.ustc.edu.cn/flathub") && own("flathub", "https://mirror.sjtu.edu.cn/flathub/")
+    );
+    assert!(
+        !own("flathub", "https://mirrors.ustc.edu.cn/flathub-other") && !own("flathub", "https://mirrors.ustc.edu.cn/")
+    );
     assert!(own("fedora", "oci+https://registry.fedoraproject.org"));
     for not in ["", "http://dl.flathub.org/repo/", "https://dl.flathub.org.files.example/repo/", "file:///flathub"] {
         assert!(!own("flathub", not), "{not}");

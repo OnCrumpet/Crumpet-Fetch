@@ -550,6 +550,8 @@ struct Before {
     prefix: PathBuf,
     programs: HashMap<PathBuf, Option<Stamp>>,
     started: Option<PathBuf>,
+    /// Was a program started from here before, wherever it lies?
+    in_use: bool,
 }
 
 impl Before {
@@ -560,7 +562,7 @@ impl Before {
         let started = started_by(folder).filter(|program| program.starts_with(&prefix) && program.is_file());
         let programs = programs_in(&prefix).into_iter().chain(started.clone());
         let programs = programs.map(|path| (path.clone(), stamp(&path))).collect();
-        Before { prefix, programs, started }
+        Before { prefix, programs, started, in_use: started_by(folder).is_some() }
     }
 
     fn untouched(&self, program: &Path) -> bool {
@@ -580,7 +582,9 @@ impl Before {
     /// that one (a newer version may bring a helper, and some keep one program at the
     /// top that starts whichever version is newest); else the one from before, as an
     /// installer may find nothing to change. With none from before, any that is there:
-    /// an earlier try may have been cut short after it was put in place.
+    /// an earlier try may have been cut short after it was put in place. (Not where the
+    /// program was the file itself, with no installer: what else lies in its Windows is
+    /// something it brought or needs, unless it is named like it.)
     fn program_after(&self, installer: &str) -> Option<PathBuf> {
         let started = self.started.as_ref().filter(|program| program.is_file());
         if let Some(program) = started.filter(|program| !self.untouched(program)) {
@@ -597,7 +601,11 @@ impl Before {
             self.written(installer)
                 .filter(|own| started.is_some_and(|started| alike(own, installer) && !alike(started, installer)))
         };
-        new.or_else(own).or_else(|| started.cloned()).or_else(|| installed_program(&HashSet::new(), &now, installer))
+        let any = || {
+            installed_program(&HashSet::new(), &now, installer)
+                .filter(|any| !self.in_use || self.written(installer).is_some() || alike(any, installer))
+        };
+        new.or_else(own).or_else(|| started.cloned()).or_else(any)
     }
 }
 
@@ -1513,6 +1521,15 @@ mod tests {
         let was = before("two", &other);
         put(mine.clone(), 20);
         assert_eq!(was.program_after("Lamp-2-Setup.exe"), Some(mine));
+        // A program that is one file, kept beside its Windows: what else lies in there is
+        // not taken for it, and the new file is.
+        let tool = root(&dirs).join("alone").join("Tool-1.0.exe");
+        put(place("alone").join("Runtime/bin/node.exe"), 900);
+        std::fs::write(&tool, "tool").unwrap();
+        assert_eq!(before("alone", &tool).program_after("Tool-1.1.exe"), None);
+        // But an install that was cut short, with nothing started from there yet.
+        let lamp = put(place("cut").join("Lamp/Lamp.exe"), 10);
+        assert_eq!(Before::of(&root(&dirs).join("cut")).program_after("Setup.exe"), Some(lamp));
     }
 
     #[test]
