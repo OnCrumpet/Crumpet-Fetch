@@ -210,19 +210,11 @@ impl Own {
         Ok(work(&running.runtime, &running.session))
     }
 
-    fn start(&self, share: bool) -> Result<Running> {
-        let notes = self.notes_of(share);
-        std::fs::create_dir_all(&self.folder)?;
-        std::fs::create_dir_all(&notes)?;
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("torrents") // (not shown)
-            .enable_all()
-            .build()
-            .map_err(|e| Error::Unsupported(format!("Crumpet Market's torrent client could not start. ({e:#})")))?;
-        let options = SessionOptions {
+    /// How the session that shares (or the other) is set up, its notes in `notes`.
+    fn options(&self, share: bool, notes: &Path, ipv4_only: bool) -> SessionOptions {
+        SessionOptions {
             // Its notes stay in Crumpet Market's own folder, not one of the library's choosing.
-            persistence: Some(SessionPersistenceConfig::Json { folder: Some(notes.clone()) }),
+            persistence: Some(SessionPersistenceConfig::Json { folder: Some(notes.to_path_buf()) }),
             fastresume: true,
             dht: (!self.alone).then(|| librqbit::SessionOptions::default().dht).flatten().map(|mut dht| {
                 dht.persistence = Some(librqbit::dht::DhtPersistenceConfig {
@@ -244,10 +236,24 @@ impl Own {
             // The session for what is not to be shared sends nothing to anyone.
             disable_upload: !share,
             client_name_and_version: Some(format!("Crumpet Market {}", env!("CARGO_PKG_VERSION"))), // (not shown)
+            // (Asked for both where there is only IPv4, it does not start at all.)
+            ipv4_only,
             ..Default::default()
-        };
+        }
+    }
+
+    fn start(&self, share: bool) -> Result<Running> {
+        let notes = self.notes_of(share);
+        std::fs::create_dir_all(&self.folder)?;
+        std::fs::create_dir_all(&notes)?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("torrents") // (not shown)
+            .enable_all()
+            .build()
+            .map_err(|e| Error::Unsupported(format!("Crumpet Market's torrent client could not start. ({e:#})")))?;
         let session = runtime
-            .block_on(Session::new_with_opts(self.folder.clone(), options))
+            .block_on(Session::new_with_opts(self.folder.clone(), self.options(share, &notes, no_ipv6())))
             .map_err(|e| Error::Unsupported(format!("Crumpet Market's torrent client could not start. ({e:#})")))?;
         // In the session that sends nothing, a torrent all of which is here is
         // stopped: there is nothing more to fetch, and nobody to send it to. Looked
@@ -542,6 +548,20 @@ fn progress_of(torrent: &librqbit::ManagedTorrent, arrived: &std::collections::H
     }
 }
 
+/// Has this system no IPv6 (switched off as it starts, or left out of its container)?
+fn no_ipv6() -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr, UdpSocket};
+    only_ipv4(UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).is_ok(), || {
+        UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).is_ok()
+    })
+}
+
+/// IPv4 alone, where it works and IPv6 does not. Where neither does (no more files may be
+/// opened, say) the trouble is another, and the library says which.
+fn only_ipv4(six: bool, four: impl FnOnce() -> bool) -> bool {
+    !six && four()
+}
+
 /// A torrent that could not be added says why where a developer can read it: the
 /// page says only that nothing is arriving.
 fn tracing_note(why: &str) {
@@ -665,6 +685,31 @@ mod tests {
         taker.forget(&hash);
         assert_eq!(taker.progress(&hash), None);
         assert!(std::path::Path::new(&progress.path).is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A client set up for IPv4 alone starts, its search for other clients on IPv4 too;
+    /// and it is set up so only where IPv4 is all there is. Nobody is asked for anything:
+    /// the search is given no one to begin with.
+    #[test]
+    fn a_client_starts_where_there_is_no_ipv6() {
+        assert!(only_ipv4(false, || true));
+        assert!(!only_ipv4(true, || unreachable!("IPv6 is there: IPv4 is not tried")));
+        assert!(!only_ipv4(false, || false));
+
+        let root = std::env::temp_dir().join(format!("crumpet-torrent-ipv4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let own = Own::new(&root.join("fetched"), &root);
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        for ipv4_only in [true, no_ipv6()] {
+            let mut options = own.options(false, &root, ipv4_only);
+            options.dht.as_mut().unwrap().bootstrap_addrs = Some(Vec::new());
+            let session = runtime.block_on(Session::new_with_opts(root.join("fetched"), options)).unwrap();
+            let at = session.get_dht().expect("it looks for others").listen_addr();
+            assert_eq!(at.is_ipv4(), ipv4_only, "{at}");
+            runtime.block_on(session.stop());
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

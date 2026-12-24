@@ -56,7 +56,9 @@ def shipped(meta):
             if any(kind["kind"] is None for kind in dep["dep_kinds"]):
                 todo.append(dep["pkg"])
     # Crumpet Fetch's own crates are under its licence, which comes first in a release.
-    return [by_id[i] for i in seen if by_id[i]["source"] is not None]
+    # (Not the changed copies of others' in `vendor`, which have no source either.)
+    own = set(meta["workspace_members"])
+    return [by_id[i] for i in seen if i not in own]
 
 
 def texts_of(package):
