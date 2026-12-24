@@ -363,12 +363,12 @@ fn agreements_shown(shown: &Shown, app: &AppSummary) -> Vec<crate::agreements::A
 /// by. [Seen among 501 well-known apps looked up on 2026-12-24.]
 const CALLED: &[(&str, &str)] = &[
     // (not shown)
-    ("Microsoft.Git", "Microsoft Git"), // Microsoft's own variant, for very large projects.
+    ("Microsoft.Git", "Microsoft Git"), // (not shown) Microsoft's own variant, for very large projects.
     ("Threema.Threema", "Threema"),     // "threema-web"
-    ("Threema.Threema.Work", "Threema Work"),
-    ("Sonos.S1Controller", "Sonos S1 Controller"), // For old speakers only.
-    ("DominikReichl.KeePass.Classic", "KeePass Classic"),
-    ("Kingsoft.WPSOffice.CN", "WPS Office (China)"),
+    ("Threema.Threema.Work", "Threema Work"), // (not shown)
+    ("Sonos.S1Controller", "Sonos S1 Controller"), // (not shown) For old speakers only.
+    ("DominikReichl.KeePass.Classic", "KeePass Classic"), // (not shown)
+    ("Kingsoft.WPSOffice.CN", "WPS Office (China)"), // (not shown)
 ];
 
 /// What a package is called, not what its file is: some makers name the package
