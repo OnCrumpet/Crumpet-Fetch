@@ -860,9 +860,6 @@ impl crate::source::Source for NewOnFDroid {
     }
 }
 
-/// Made-up games on a made-up Steam: four on sale, one new at its full price, so a
-/// sale shows the way a real one does. (id, name, maker, summary, usual and present
-/// price in cents, whether there is a Linux build.)
 /// The made-up Epic's games: key, name, what it is, the usual price and today's, in cents,
 /// and whether it is given away right now.
 const EPIC_GAMES: [(&str, &str, &str, u64, u64, bool); 3] = [
@@ -916,6 +913,9 @@ fn epic_game(game: &(&str, &str, &str, u64, u64, bool)) -> Value {
     said
 }
 
+/// Made-up games on a made-up Steam: four on sale, one new at its full price, so a
+/// sale shows the way a real one does. (id, name, maker, summary, usual and present
+/// price in cents, whether there is a Linux build.)
 const STEAM_GAMES: &[(u64, &str, &str, &str, u64, u64, bool)] = &[
     (
         4_100_010,
