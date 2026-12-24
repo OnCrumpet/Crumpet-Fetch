@@ -31,7 +31,7 @@
         { "id": "flathub:com.spotify.Client", "label": "Spotify app", "note": "Spotify's own app, packaged by Flathub's volunteers", "official": true },
         { "id": "winget:Spotify.Spotify", "label": "Spotify app", "note": "Spotify's own app", "official": true },
         { "id": "brew:spotify", "label": "Spotify app", "note": "Spotify's own app", "official": true },
-        { "id": "github:KRTirtho/spotube", "label": "Spotube", "note": "A free player that uses Spotify's catalog", "os": [ "linux", "windows", "macos", "android" ] }
+        { "id": "github:KRTirtho/spotube", "label": "Spotube", "note": "An open-source player that looks music up on Spotify", "os": [ "linux", "windows", "macos", "android" ] }
       ]
     },
     {
@@ -55,9 +55,19 @@
       ]
     },
     {
+      "name": "Outlook",
+      "members": [
+        { "id": "msstore:9NRX63209R7B", "label": "Outlook app", "note": "Microsoft's own app", "official": true },
+        { "id": "winget:Microsoft.Outlook", "label": "Outlook app", "note": "Microsoft's own app", "official": true, "os": [ "windows" ] },
+        { "id": "play:com.microsoft.office.outlook", "label": "Outlook app", "note": "Microsoft's own app", "official": true },
+        { "id": "web:outlook.live.com", "label": "Outlook website", "note": "In your browser", "official": true }
+      ]
+    },
+    {
       "name": "WhatsApp",
       "members": [
         { "id": "web:web.whatsapp.com", "label": "WhatsApp website", "note": "In your browser", "official": true },
+        { "id": "msstore:9NKSQGP7F2NH", "label": "WhatsApp app", "note": "WhatsApp's own app", "official": true },
         { "id": "brew:whatsapp", "label": "WhatsApp app", "note": "WhatsApp's own app", "official": true },
         { "id": "flathub:com.rtosta.zapzap", "label": "ZapZap", "note": "WhatsApp's website as a desktop app" }
       ]

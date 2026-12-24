@@ -14,6 +14,17 @@ use std::sync::Mutex;
 /// What the program is called where it is a file of its own.
 const PROGRAM: &str = "crumpet-fetch-signin";
 
+/// What the window is called, in the words of the app that opens it: the window has only
+/// English of its own, and this is all it says itself. The rest is the store's page.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Titles {
+    /// While it is open.
+    pub window: String,
+    /// While someone has to sign in before what it was opened for (posting a review) can
+    /// go on.
+    pub sign_in_first: String,
+}
+
 /// The sign-in window while it is open, so that it can be closed from the app. One for
 /// each app: a second sign-in closes the first.
 #[derive(Debug, Default)]
@@ -48,6 +59,13 @@ pub fn private_folder(folder: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Tell the window what it is called (`crumpet-fetch-signin` reads these).
+fn titled(mut command: Command, titles: &Titles) -> Command {
+    command.env("CRUMPET_SIGNIN_TITLE", &titles.window);
+    command.env("CRUMPET_SIGNIN_TITLE_FIRST", &titles.sign_in_first);
+    command
+}
+
 fn cannot() -> Error {
     let needs = if cfg!(target_os = "linux") {
         " It needs WebKitGTK (the package libwebkit2gtk-4.1) on this system."
@@ -74,6 +92,11 @@ impl SignInWindow {
     /// its answer; `None` when it was closed, by the person or from the app.
     pub fn ask(&self, site: &str, data_dir: &Path) -> Result<Option<String>> {
         self.ask_with(command().ok_or_else(cannot)?, site, data_dir)
+    }
+
+    /// The same, with the window called as the app says.
+    pub fn ask_titled(&self, site: &str, data_dir: &Path, titles: &Titles) -> Result<Option<String>> {
+        self.ask_with(titled(command().ok_or_else(cannot)?, titles), site, data_dir)
     }
 
     fn ask_with(&self, mut command: Command, site: &str, data_dir: &Path) -> Result<Option<String>> {
@@ -158,6 +181,16 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700, "nobody else may look at what the page keeps");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_window_is_called_what_the_app_calls_it() {
+        let (dir, windows) = (folder("titles"), SignInWindow::new());
+        let titles = Titles { window: "Bei GOG anmelden".into(), sign_in_first: "Erst anmelden".into() };
+        let said = window("echo \"$CRUMPET_SIGNIN_TITLE, $CRUMPET_SIGNIN_TITLE_FIRST\"");
+        let said = windows.ask_with(titled(said, &titles), "gog", &dir).unwrap();
+        assert_eq!(said.as_deref(), Some("Bei GOG anmelden, Erst anmelden\n"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

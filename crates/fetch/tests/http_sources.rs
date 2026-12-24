@@ -532,6 +532,7 @@ fn aur_errors_and_short_queries() {
     let source = aur(&server);
     assert!(source.search("z", 10).unwrap().is_empty(), "one letter never reaches the server");
     assert_eq!(server.requests().len(), 0);
+    // (Refused, it is asked once more for a package of exactly that name.)
     match source.search("zz", 10) {
         Err(Error::Parse(message)) => assert_eq!(message, "Query arg too small."),
         other => panic!("{other:?}"),
@@ -539,7 +540,7 @@ fn aur_errors_and_short_queries() {
     // Names that could change the URL are rejected before any request.
     assert!(source.summary("a/b").is_err());
     assert!(source.summary("x?arg[]=y").is_err());
-    assert_eq!(server.requests().len(), 1);
+    assert_eq!(server.requests().len(), 2);
 }
 
 #[test]
@@ -1416,7 +1417,7 @@ fn flathubs_catalog_on_this_computer_fills_a_category_when_its_service_is_silent
     let source = Flathub::with_api(Arc::new(client(&server, None)), &server.url("/fh"), vec![roots])
         .for_arch(crumpet_fetch::platform::Arch::X86_64);
     let music = source.browse("music", None, 10).expect("from the catalog on disk");
-    assert_eq!(music.order, "Flathub's catalog on this computer, A to Z");
+    assert_eq!(music.order, "Flathub's catalogue on this computer, A to Z");
     let names: Vec<&str> = music.apps.iter().map(|app| app.name.as_str()).collect();
     assert_eq!(names, ["Accordion", "Zither"]);
     assert_eq!(music.apps[0].icon_url.as_deref(), Some("https://dl.flathub.org/media/a.png"));

@@ -149,6 +149,7 @@ impl Essential {
             .filter_map(|id| AppId::parse(id))
             .filter(|id| !(on_tv && id.source == SourceKind::GooglePlay))
             .filter(|id| sources.contains(&id.source))
+            .filter(|id| id.source != SourceKind::Recipe || crate::recipe::made_for(&id.key, platform))
             .collect();
         let linux = platform.os == crate::platform::Os::Linux;
         let foreign = |id: &AppId| linux && id.source == SourceKind::Winget;

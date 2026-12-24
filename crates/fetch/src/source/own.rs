@@ -233,7 +233,8 @@ pub fn problems(text: &str, address: &str, signed: bool) -> Vec<String> {
     for app in &whole_file.apps {
         let mut say = |what: String| found.push(format!("{}: {what}", app.id));
         if !seen.insert(app.id.to_lowercase()) {
-            say("another app has the same id".into());
+            let why = "another app has the same id"; // (not shown)
+            say(why.into());
         }
         if !usable(app) {
             let why = "left out: its id has other letters than a-z, 0-9, - _ and ., or it has no release with a file"; // (not shown)
@@ -241,28 +242,40 @@ pub fn problems(text: &str, address: &str, signed: bool) -> Vec<String> {
         }
         for key in app.categories.iter().filter(|key| crate::categories::by_key(key).is_none()) {
             let known: Vec<&str> = crate::categories::ALL.iter().map(|category| category.key).collect();
-            say(format!("no category \"{key}\"; there are {}", known.join(", ")));
+            say(format!(
+                "no category \"{key}\"; there are {}", // (not shown)
+                known.join(", ")
+            ));
         }
         let page = whole(address, &app.buy).filter(|page| page.starts_with("https://"));
         if !app.price.trim().is_empty() && (app.buy.is_empty() || page.is_none()) {
-            say("it has a price, and no page to buy it at (\"buy\", an https:// address)".into());
+            let why = "it has a price, and no page to buy it at (\"buy\", an https:// address)"; // (not shown)
+            say(why.into());
         }
         if !app.price.trim().is_empty() && !signed {
-            say("it has a price: people who bought it can only have it from a signed store".into());
+            let why = "it has a price: people who bought it can only have it from a signed store"; // (not shown)
+            say(why.into());
         }
         let pictures = app.icon.iter().chain(&app.screenshots);
         for url in pictures.filter(|url| whole(address, url).is_none_or(|url| !url.starts_with("https://"))) {
-            say(format!("the picture {url} is not at an https:// address, and is not shown"));
+            say(format!(
+                "the picture {url} is not at an https:// address, and is not shown" // (not shown)
+            ));
         }
         for file in app.releases.iter().flat_map(|release| &release.files) {
             let Some(url) = whole(address, &file.url) else {
-                say(format!("the file {} has no address that can be used", file.url));
+                say(format!(
+                    "the file {} has no address that can be used", // (not shown)
+                    file.url
+                ));
                 continue;
             };
             let from_url = url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
             let name = file.name.clone().unwrap_or(from_url);
             if crate::asset::classify(&name).is_none() {
-                say(format!("nothing can tell from the name {name} what the file is for"));
+                say(format!(
+                    "nothing can tell from the name {name} what the file is for" // (not shown)
+                ));
             }
             match (file.sha256.as_deref().and_then(sha256), signed) {
                 (None, true) => say(format!("{name} has no sha256, and is left out")), // (not shown)

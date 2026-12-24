@@ -36,6 +36,9 @@ pub enum Why {
     /// It stood lower, but does more to keep the person safe (see `safety::merit`):
     /// it reviews what it lists, keeps apps in a sandbox, or is updated with the system.
     Safer,
+    /// It stood lower, but nothing is the matter with it, where the one above it is
+    /// closed, unmaintained or out of date there.
+    Current,
 }
 
 impl Why {
@@ -45,6 +48,7 @@ impl Why {
             Why::Ranked => "This source is shown first because it matched your search best: how close its name is, and how many people use it there. That is an order, not a verdict on the others.",
             Why::Easier => "This source is shown first because it installs the app for you. Another came higher in the search, but would have left you a file to unpack and set up yourself.",
             Why::Native => "This source is shown first because it is made for this system. Another came higher in the search, but is made for Windows and would run here through Proton.",
+            Why::Current => "This source is shown first because nothing is the matter with it. Another came higher in the search, but is out of date or no longer maintained there.",
             Why::Safer => "This source is shown first because it does more to keep you safe: it reviews what it lists, keeps apps in a sandbox, or is updated with your system. Another came higher in the search.",
         }
     }
@@ -67,15 +71,71 @@ fn squash(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
+/// Last parts of an id that say what kind of thing it is, never what it is called:
+/// `com.dropbox.android` and `nextcloud/android` are not two sources of "android".
+const KINDS_OF_THING: &[&str] = &[
+    // (not shown)
+    "android",
+    "app",
+    "apps",
+    "beta",
+    "browser",
+    "client",
+    "desktop",
+    "dev",
+    "editor",
+    "free",
+    "game",
+    "gui",
+    "ios",
+    "launcher",
+    "linux",
+    "lite",
+    "macos",
+    "mail",
+    "main",
+    "meet",
+    "messenger",
+    "mobile",
+    "music",
+    "nightly",
+    "player",
+    "pro",
+    "server",
+    "stable",
+    "studio",
+    "terminal",
+    "web",
+    "windows",
+];
+
+fn kind_of_thing(word: &str) -> bool {
+    KINDS_OF_THING.contains(&word.to_lowercase().as_str())
+}
+
+/// Does this source name its apps by Android's package ids?
+fn android_store(kind: SourceKind) -> bool {
+    matches!(kind, SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo)
+}
+
 /// The names an app goes by: what it is called, and the last part of its id
 /// (`org.videolan.VLC`, `VideoLAN.VLC` and `videolan/vlc` all end in "vlc").
 fn names(app: &AppSummary) -> Vec<String> {
-    // A code host's project is named whole: "lazy.nvim" is not "nvim".
-    let tail = match app.id.source.is_forge() {
-        true => app.id.key.rsplit('/').next(),
-        false => app.id.key.rsplit(['/', '.']).next(),
+    // A code host's project is named whole: "lazy.nvim" is not "nvim". One named only
+    // for the system it is for is called what its owner is: `nextcloud/android`.
+    let project = app.id.key.rsplit_once('/').map(|(owner, name)| if kind_of_thing(name) { owner } else { name });
+    if let (true, Some(project)) = (app.id.source.is_forge(), project) {
+        let called = if kind_of_thing(app.name.trim()) { project } else { &app.name };
+        let mut names = vec![squash(called), squash(project)];
+        names.retain(|n| n.chars().count() >= 3);
+        names.dedup();
+        return names;
     }
-    .unwrap_or(&app.id.key);
+    // An Android id ends in whatever its maker liked (".android", ".music", ".signal"):
+    // there the whole id says which app it is (see `likeness`), and its end nothing.
+    let tail = Some(app.id.key.rsplit(['/', '.']).next().unwrap_or(&app.id.key))
+        .filter(|tail| !android_store(app.id.source) && !kind_of_thing(tail))
+        .unwrap_or("");
     // An AUR package is named for how it is packaged as well: "heroic-games-launcher-bin"
     // is Heroic Games Launcher as its makers built it. (Not "-git": that is built from
     // their latest code, not the release, and is a choice of its own.) So is one of
@@ -408,6 +468,9 @@ pub fn known_same(a: &crate::model::AppId, b: &crate::model::AppId) -> bool {
     if crate::essentials::all().iter().any(|app| app.goes_by(a) && app.goes_by(b)) {
         return true;
     }
+    if listed_as_one(a, b) {
+        return true;
+    }
     let (a, b) = (a.to_string(), b.to_string());
     let both = |ids: &mut dyn Iterator<Item = &String>| {
         let mut found = (false, false);
@@ -424,34 +487,213 @@ pub fn known_same(a: &crate::model::AppId, b: &crate::model::AppId) -> bool {
         })
 }
 
+/// Are these two on the list below as one app?
+fn listed_as_one(a: &crate::model::AppId, b: &crate::model::AppId) -> bool {
+    let (a, b) = (a.to_string(), b.to_string());
+    let has = |app: &&[&str], id: &str| app.iter().any(|known| known.eq_ignore_ascii_case(id));
+    ONE_APP.iter().any(|app| has(app, &a) && has(app, &b))
+}
+
+/// Apps whose listings go by names too far apart for a rule that would not also join
+/// what is two apps ("Norton VPN" and "Norton Password Manager"), each with its ids.
+/// Kept by hand. [Found among 501 well-known apps looked up on 2026-12-24: the same
+/// makers in every listing.]
+const ONE_APP: &[&[&str]] = &[
+    // (not shown)
+    &["winget:Bitwarden.Bitwarden", "msstore:9PJSDV0VPK04"],
+    &["winget:Surfshark.Surfshark", "msstore:XP9KN848DQPDK9"],
+    &["winget:Windscribe.Windscribe", "msstore:XPFCNGM8SGZZXM"],
+    &["winget:XBMCFoundation.Kodi", "msstore:9NBLGGH4T892"],
+    &["winget:Cloudflare.Warp", "aur:cloudflare-warp-bin"],
+    &["winget:Daum.PotPlayer", "msstore:XP8BSBGQW2DKS0"],
+    &["winget:7zip.7zip", "github:ip7z/7zip", "pacman:7zip"],
+    &["winget:Audacity.Audacity", "msstore:XP8K0J757HHRDW"],
+    &["winget:Amazon.Music", "msstore:9NMS233VM4Z9"],
+    &["winget:AIMP.AIMP", "msstore:9PCLLLH15SMT"],
+    &["winget:WinSCP.WinSCP", "msstore:9P0PQ8B65N8X"],
+    &["winget:ExpressVPN.ExpressVPN", "msstore:XP9M14XF781P6R"],
+    &["winget:Rufus.Rufus", "msstore:9PC3H3V7Q9CH", "github:pbatard/rufus"],
+    &["winget:rocksdanister.LivelyWallpaper", "msstore:9NTM2QC6QWS7", "github:rocksdanister/lively"],
+    &["winget:KeePassXCTeam.KeePassXC", "github:keepassxreboot/keepassxc", "msstore:XP8K2L36VP0QMB"],
+    &["winget:ONLYOFFICE.DesktopEditors", "github:ONLYOFFICE/DesktopEditors", "msstore:XPDLH3XBZXQV23"],
+    &["winget:RaspberryPiFoundation.RaspberryPiImager", "github:raspberrypi/rpi-imager", "pacman:rpi-imager"],
+    &["winget:Klocman.BulkCrapUninstaller", "github:BCUninstaller/Bulk-Crap-Uninstaller"],
+    &["fdroid:net.mullvad.mullvadvpn", "recipe:mullvad-vpn-android", "play:net.mullvad.mullvadvpn"],
+    &["winget:Rakuten.Viber", "msstore:XPFM5P5KDWF0JP"],
+    &["winget:DeepL.DeepL", "msstore:XPDNX7G06BLH2G"],
+    &["winget:Deezer.Deezer", "msstore:9NBLGGH6J7VV"],
+    &["winget:TuneIn.TuneIn", "msstore:9WZDNCRFJ3SF"],
+    &["winget:Ditto.Ditto", "msstore:9NBLGGH3ZBJQ"],
+    &["winget:TeamViewer.TeamViewer", "msstore:XPDM17HK323C4X"],
+    &["winget:Musescore.Musescore", "msstore:XP89BN2QWZXG3T"],
+    &["winget:FilesCommunity.Files", "msstore:9NGHP3DX8HDX"],
+    &["winget:EpicGames.EpicGamesLauncher", "msstore:XP99VR1BPSBQJ2"],
+    &["winget:Mega.MEGASync", "msstore:XP9CJJF2V0TDWD"],
+    &["winget:Kingsoft.WPSOffice", "msstore:XP8M1ZJCZ99QJW"],
+    &["winget:Kingsoft.WPSOffice", "msstore:9NSGM705MQWC"],
+    &[
+        "msstore:9PNKDR50694P",
+        "flathub:io.dbeaver.DBeaverCommunity",
+        "winget:DBeaver.DBeaver.Community",
+        "pacman:dbeaver",
+        "aur:dbeaver-ce-bin",
+    ],
+    &["flathub:cc.arduino.IDE2", "winget:ArduinoSA.IDE.stable", "msstore:XPDDTBJ80F8PC9", "aur:arduino-ide-bin"],
+    &["flathub:org.wireshark.Wireshark", "winget:WiresharkFoundation.Wireshark", "pacman:wireshark-qt"],
+    &["flathub:com.protonvpn.www", "winget:Proton.ProtonVPN", "pacman:proton-vpn-gtk-app"],
+    &["flathub:org.raspberrypi.rpi-imager", "winget:RaspberryPiFoundation.RaspberryPiImager", "pacman:rpi-imager"],
+    &["flathub:network.loki.Session", "winget:Session.Session"],
+    &["web:canva.com", "winget:Canva.Canva", "msstore:XP8K17RNMM8MTN"],
+    &["web:onenote.cloud.microsoft", "msstore:XPFFZHVGQWWLHB", "play:com.microsoft.office.onenote"],
+    &["web:wikipedia.org", "msstore:9WZDNCRFHWM4", "play:org.wikipedia", "fdroid:org.wikipedia"],
+    &[
+        "flathub:org.torproject.torbrowser-launcher",
+        "aur:tor-browser-bin",
+        "recipe:tor-browser",
+        "winget:TorProject.TorBrowser",
+    ],
+    &["winget:Microsoft.PowerToys", "github:microsoft/PowerToys", "msstore:XP89DCGQ3K6VLD"],
+    &["winget:Canva.Affinity", "msstore:9NW9CX6H2JGL"],
+    &["winget:CharlesMilette.TranslucentTB", "msstore:9PF4KZ2VN4W9"],
+    &["winget:OpenTTD.OpenTTD", "msstore:9NCJG5RVRR1C"],
+    &["winget:Apache.OpenOffice", "msstore:XP89J5462CMGJD"],
+    &["winget:geeksoftwareGmbH.PDF24Creator", "msstore:XPFD51H3VQZFM0"],
+    &["winget:PuTTY.PuTTY", "msstore:XPFNZKSKLBP7RJ"],
+    &["winget:KDE.Krita", "msstore:9N6X57ZGRW96", "steam:280680"],
+    &["winget:SoftFever.OrcaSlicer", "msstore:9MV6GL23XM59"],
+    &["winget:M2Team.NanaZip", "msstore:9N8G7TSCL18R"],
+    &["winget:M2Team.NanaZip.Preview", "msstore:9NZL0LRP1BNL"],
+    &["flathub:org.apache.netbeans", "winget:FriendsOfApacheNetBeans.NetBeans"],
+];
+
 /// Regions a game is published for one by one in winget ("RiotGames.LeagueOfLegends.EUW"):
 /// one game, which Crumpet Market shows once.
 const REGIONS: &[&str] = &[
     "EUW", "EUNE", "NA", "BR", "LAN", "LAS", "OCE", "RU", "TR", "JP", "KR", "PBE", "SG", "PH", "TW", "VN", "TH", "ME",
+    "EU", "AP", "LATAM", "LA1", "LA2", "CN",
 ];
 
-/// The winget id without its region or its version line, for a package published once
-/// per region ("RiotGames.LeagueOfLegends.EUW") or per major version ("GIMP.GIMP.3").
+/// Last parts of a winget id that say how the same program is packed, for which
+/// processor, or that it is the version kept going for longer: "Mozilla.Firefox.MSIX",
+/// "Discord.Discord.Canary.x86", "OpenJS.NodeJS.LTS".
+const PACKINGS: &[&str] = &[
+    // (not shown)
+    "msix",
+    "x64",
+    "x86",
+    "arm64",
+    "64-bit",
+    "32-bit",
+    "lts",
+    "universal",
+    "inno",
+    "slim",
+    "bundle",
+];
+
+/// The language a winget package of Mozilla's is for: Firefox is there once in each
+/// ("Mozilla.Firefox.ach", "Mozilla.Firefox.en-GB"; not "ESR" or "Beta", which are
+/// other programs).
+pub(crate) fn only_language(id: &str) -> Option<&str> {
+    let mozilla = id.starts_with("Mozilla."); // (not shown)
+    let (_, last) = id.rsplit_once('.').filter(|(stem, _)| mozilla && stem.contains('.'))?;
+    let short = |part: &str| (2..=3).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_lowercase());
+    last.split('-').next().is_some_and(short).then_some(last)
+}
+
+/// The winget id without what only says which package of the app it is: its region
+/// ("RiotGames.LeagueOfLegends.EUW"), its version line ("GIMP.GIMP.3",
+/// "Python.Python.3.12", "Trimble.SketchUp.2026"), its packing, or, for Mozilla, its
+/// language. `None` where nothing is left out. At least the publisher and one part of
+/// the app's own name stay.
 fn regional_stem(app: &AppSummary) -> Option<&str> {
     if app.id.source != SourceKind::Winget {
         return None;
     }
-    let (stem, last) = app.id.key.rsplit_once('.')?;
-    let line = !last.is_empty() && last.len() <= 2 && last.chars().all(|c| c.is_ascii_digit());
-    (stem.contains('.') && (REGIONS.contains(&last) || line)).then_some(stem)
+    let language = only_language(&app.id.key);
+    let which_package = |last: &str| {
+        let line = !last.is_empty() && last.len() <= 4 && last.bytes().all(|c| c.is_ascii_digit());
+        line || language == Some(last) || REGIONS.contains(&last) || PACKINGS.contains(&last.to_lowercase().as_str())
+    };
+    let mut stem = app.id.key.as_str();
+    while let Some((before, last)) = stem.rsplit_once('.') {
+        if !before.contains('.') || !which_package(last) {
+            break;
+        }
+        stem = before;
+    }
+    (stem.len() < app.id.key.len()).then_some(stem)
 }
 
 /// The winget id as the app it is one package of: its stem where it has one, else
 /// itself ("GIMP.GIMP" is the app "GIMP.GIMP.3" is a version line of).
-fn winget_app(app: &AppSummary) -> Option<&str> {
+pub(crate) fn winget_app(app: &AppSummary) -> Option<&str> {
     (app.id.source == SourceKind::Winget).then(|| regional_stem(app).unwrap_or(&app.id.key))
+}
+
+/// Two packages of one app in winget.
+fn winget_siblings(a: &AppSummary, b: &AppSummary) -> bool {
+    (regional_stem(a).is_some() || regional_stem(b).is_some())
+        && winget_app(a).is_some_and(|stem| winget_app(b).is_some_and(|other| stem.eq_ignore_ascii_case(other)))
+}
+
+/// An app's name as winget and the Microsoft Store would both have it: without what
+/// follows a dash, a colon or a comma ("Spotify - Music and Podcasts"), and without
+/// words at the end that name no other app of its makers ("Brave Browser", "Opera
+/// Stable").
+fn plain_name(name: &str) -> String {
+    const SAYS_NOTHING: &[&str] = &["browser", "stable", "app", "desktop", "official", "dc", "pc"]; // (not shown)
+    let mut name = name.trim();
+    for cut in [" - ", " – ", ": ", ", ", " | ", " ("] {
+        name = name.split(cut).next().unwrap_or(name);
+    }
+    let lower = name.to_lowercase();
+    let lower = lower.strip_suffix(" for windows").unwrap_or(&lower); // (not shown)
+    let mut words: Vec<&str> = lower.split_whitespace().collect();
+    while words.len() > 1 && words.last().is_some_and(|word| SAYS_NOTHING.contains(word)) {
+        words.pop();
+    }
+    squash(&words.concat())
 }
 
 /// Where an app's makers keep it, as two listings of it would both say: the host of
 /// its home page, and for a code host (where one host is everybody's) the project
 /// too. `None` where the listing gives no home page.
 fn home(app: &AppSummary) -> Option<String> {
-    let rest = app.homepage.trim().split_once("://").map(|(_, rest)| rest).unwrap_or(app.homepage.trim());
+    // A listing's own page at its store says nothing of its makers; where that is all
+    // the home page is, the website it names among its links is taken.
+    let named = |kind: &str| app.links.iter().find(|(what, _)| *what == kind).map(|(_, url)| url.as_str());
+    std::iter::once(app.homepage.as_str())
+        .chain(named("website")) // (not shown)
+        .chain(named("source")) // (not shown)
+        .find_map(home_at)
+}
+
+/// Hosts of the stores' own pages, one of which is every app's there.
+const STORE_PAGES: &[&str] = &[
+    // (not shown)
+    "flathub.org",
+    "winget.run",
+    "aur.archlinux.org",
+    "store.steampowered.com",
+    "gog.com",
+    "apps.microsoft.com",
+    "microsoft.com/store",
+    "snapcraft.io",
+    "play.google.com",
+    "f-droid.org",
+    "apt.izzysoft.de",
+    "android.izzysoft.de",
+    "formulae.brew.sh",
+    "apps.apple.com",
+];
+
+fn home_at(url: &str) -> Option<String> {
+    let rest = url.trim().split_once("://").map(|(_, rest)| rest).unwrap_or(url.trim());
+    let bare = rest.trim_start_matches("www.").to_lowercase();
+    if STORE_PAGES.iter().any(|page| bare.starts_with(page)) {
+        return None;
+    }
     let mut parts = rest.trim_end_matches('/').split('/');
     let host = parts.next()?.trim_start_matches("www.").to_lowercase();
     if !host.contains('.') {
@@ -593,8 +835,221 @@ pub fn spoken_name(name: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Words so common in the names of makers and in addresses that sharing one says
+/// nothing.
+const ANYONES: &[&str] = &[
+    // (not shown)
+    "com",
+    "org",
+    "net",
+    "app",
+    "dev",
+    "github",
+    "gitlab",
+    "codeberg",
+    "sourceforge",
+    "flathub",
+    "page",
+    "www",
+    "the",
+    "inc",
+    "llc",
+    "ltd",
+    "gmbh",
+    "corp",
+    "corporation",
+    "limited",
+    "team",
+    "project",
+    "projects",
+    "software",
+    "group",
+    "games",
+    "studio",
+    "studios",
+    "foundation",
+    "community",
+    "developers",
+    "contributors",
+    "authors",
+    "technologies",
+    "labs",
+    "media",
+    "open",
+    "source",
+    "android",
+    "steam",
+    "gog",
+    "aur",
+    "winget",
+];
+
+/// Words that name whoever makes an app, from all its listing says: its author, the
+/// maker's part of its id, and the host of its home page.
+fn makers(app: &AppSummary) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut add = |word: &str| {
+        let word = squash(word);
+        if word.chars().count() >= 3 && !ANYONES.contains(&word.as_str()) && !words.contains(&word) {
+            words.push(word);
+        }
+    };
+    let key = app.id.key.as_str();
+    match app.id.source {
+        // Backwards, a maker's address: `org.mozilla.firefox`. One of the code hosts'
+        // own (`io.github.owner.app`) names the owner next.
+        SourceKind::Flathub | SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo => {
+            let id = key.rsplit('/').next().unwrap_or(key);
+            let parts: Vec<&str> = id.split('.').collect();
+            let end = parts.len().saturating_sub(1);
+            parts[1.min(end)..end].iter().for_each(|part| add(part));
+        }
+        SourceKind::Winget => add(key.split('.').next().unwrap_or("")),
+        source if source.is_forge() => add(key.split('/').next().unwrap_or("")),
+        _ => {}
+    }
+    // (An AUR package's author is who packaged it, and a store's hit sometimes names
+    // only the store.)
+    if app.id.source != SourceKind::Aur && app.author != app.id.source.label() {
+        add(&app.author);
+        app.author.split(|c: char| !c.is_alphanumeric()).for_each(&mut add);
+    }
+    if let Some(home) = home(app) {
+        let mut parts = home.split('/');
+        let host = parts.next().unwrap_or("");
+        let labels: Vec<&str> = host.split('.').collect();
+        labels[..labels.len().saturating_sub(1)].iter().for_each(|label| add(label));
+        parts.next().into_iter().for_each(&mut add);
+    }
+    words
+}
+
+/// Do these two listings name the same makers? `None` where one of them names none.
+fn makers_agree(a: &AppSummary, b: &AppSummary) -> Option<bool> {
+    if let (Some(one), Some(other)) = (home(a), home(b)) {
+        if one == other {
+            return Some(true);
+        }
+    }
+    let (one, other) = (makers(a), makers(b));
+    if one.is_empty() || other.is_empty() {
+        return None;
+    }
+    // "audacityteam" and "audacity" are one maker's; three letters inside a longer
+    // word are chance.
+    let alike = |x: &String, y: &String| {
+        x == y
+            || (x.chars().count() >= 4 && y.contains(x.as_str()))
+            || (y.chars().count() >= 4 && x.contains(y.as_str()))
+    };
+    Some(one.iter().any(|x| other.iter().any(|y| alike(x, y))))
+}
+
+/// A game at a store that sells games, as opposed to one of the programs Steam also
+/// has (Blender, OBS Studio), which Steam says of each it lists.
+pub fn is_shop_game(app: &AppSummary) -> bool {
+    match app.id.source {
+        SourceKind::Gog => true,
+        SourceKind::Steam => {
+            app.beside != Some(crate::model::Beside::Program) && !STEAMS_PROGRAMS.contains(&&*app.id.key)
+        }
+        _ => false,
+    }
+}
+
+/// Programs at Steam that are also had elsewhere, for when Steam's word on what each
+/// entry is did not come: Blender, OBS Studio, ShareX, Godot Engine, Krita, Aseprite,
+/// RetroArch.
+/// [Read on 2026-12-24 at store.steampowered.com.]
+const STEAMS_PROGRAMS: &[&str] = &["365670", "1905180", "400040", "404790", "280680", "431730", "1118310"]; // (not shown)
+
+/// Is this website by the makers of this program: "reddit.com" and the Microsoft
+/// Store's Reddit by Reddit Inc.?
+pub fn made_by_site(app: &AppSummary, site: &AppSummary) -> bool {
+    if app.id.source == SourceKind::Web || site.id.source != SourceKind::Web {
+        return false;
+    }
+    let host = site.id.key.split('/').next().unwrap_or("");
+    let labels: Vec<&str> = host.split('.').collect();
+    let site_name = squash(labels.iter().rev().nth(1).unwrap_or(&""));
+    known_same(&app.id, &site.id)
+        || (site_name.chars().count() >= 3
+            && !matches!(app.id.source, SourceKind::Aur | SourceKind::Snap | SourceKind::Torrent)
+            && makers(app).contains(&site_name))
+}
+
+/// Entries that share a name with a better-known app and are something else, which
+/// nothing in the two listings says: a server beside the app that connects to it, a
+/// tool for programmers beside a program for everyone. Kept by hand; each was seen
+/// offered as another source of the other. [Found among 501 well-known apps looked up
+/// on 2026-12-24.]
+const SOMETHING_ELSE: &[&str] = &[
+    // (not shown)
+    "pacman:notion",                  // A window manager, not the notes app.
+    "pacman:hwinfo",                  // openSUSE's command, not REALiX's HWiNFO.
+    "pacman:nextcloud",               // The server.
+    "pacman:mattermost",              // The server.
+    "aur:owncloud",                   // The server.
+    "aur:jitsi-meet",                 // The part a server gives to browsers.
+    "aur:jitsi-meet-bin",             // The same.
+    "aur:slack",                      // Sets a program's timer slack.
+    "aur:ditto",                      // Draws a keyboard in the terminal.
+    "winget:Warp.Warp",               // The terminal, not GNOME's file sender.
+    "winget:Cloudflare.Warp",         // The VPN, not that one either.
+    "winget:DolphinEmulator.Dolphin", // The emulator, not KDE's file manager.
+    "winget:avborup.kitty",
+    "steam:2234230", // A game of asteroids called Parsec, not the remote desktop.
+    // Goes by Google Photos' own package id, and only stands in for it for a camera app.
+    "repo:izzyondroid/com.google.android.apps.photos",
+    "winget:CE-Programming.CEmu",
+    "winget:Momocrackcorp.JANUS",
+    "winget:itsnateai.SyncthingTray",
+    "winget:StanleyProjects.Insomnia",
+];
+
+fn something_else(app: &AppSummary) -> bool {
+    let id = app.id.to_string();
+    SOMETHING_ELSE.iter().any(|one| one.eq_ignore_ascii_case(&id))
+}
+
+/// A Linux package's name without the word that says it is the part with a window:
+/// "slack-desktop" is Slack, "owncloud-client" ownCloud.
+fn window_part(app: &AppSummary) -> Option<String> {
+    if app.id.source != SourceKind::Aur && !crate::essentials::distribution(app.id.source) {
+        return None;
+    }
+    let name = app.id.key.rsplit('/').next()?.to_lowercase();
+    let name = name.strip_suffix("-bin").unwrap_or(&name); // (not shown)
+    let part = name.strip_suffix("-desktop").or_else(|| name.strip_suffix("-client"))?; // (not shown)
+    Some(squash(part)).filter(|part| part.chars().count() >= 3)
+}
+
+/// How sure it is that two entries are one app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Likeness {
+    /// Two things.
+    No,
+    /// They share a name, and nothing either listing says settles it.
+    Unsure,
+    Yes,
+}
+
+impl From<bool> for Likeness {
+    fn from(same: bool) -> Likeness {
+        if same {
+            Likeness::Yes
+        } else {
+            Likeness::No
+        }
+    }
+}
+
 /// Could these two entries be one app from two sources?
 pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
+    likeness(a, b) == Likeness::Yes
+}
+
+fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
     // A source lists each app once; two entries from it are two apps, but for one
     // game published once per region.
     if a.id.source == b.id.source {
@@ -603,32 +1058,33 @@ pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
             // (A maker's own are of its one system, whatever each image is
             // called: Debian's netinst and its live GNOME.)
             if a.verified || b.verified {
-                return a.verified && b.verified && a.author == b.author;
+                return (a.verified && b.verified && a.author == b.author).into();
             }
             let stem = torrent_stem(&a.name);
-            return stem.chars().count() >= 3 && stem == torrent_stem(&b.name);
+            return (stem.chars().count() >= 3 && stem == torrent_stem(&b.name)).into();
         }
-        let regional = regional_stem(a).is_some() || regional_stem(b).is_some();
-        return regional
-            && winget_app(a).is_some_and(|stem| winget_app(b).is_some_and(|other| stem.eq_ignore_ascii_case(other)));
+        return winget_siblings(a, b).into();
     }
     // What the store's own lists say comes before any guessing from names.
     if known_same(&a.id, &b.id) {
-        return true;
+        return Likeness::Yes;
+    }
+    if something_else(a) || something_else(b) {
+        return Likeness::No;
     }
     // A list of the person's own is its own thing, whatever it calls its entries. So is
     // a Flatpak store they added: its build of an app Flathub has is another's work.
     if [&a.id, &b.id].iter().any(|id| matches!(id.source, SourceKind::Own | SourceKind::FlatpakStore)) {
-        return false;
+        return Likeness::No;
     }
     // A website is not a program: Plex's site and Plex's desktop app are two things to
     // choose between, not one app from two places.
     if a.id.source == SourceKind::Web || b.id.source == SourceKind::Web {
-        return false;
+        return Likeness::No;
     }
     // A project and a catalog's entry that is certainly it, whatever each calls it.
     if same_project(a, b) {
-        return true;
+        return Likeness::Yes;
     }
     // A torrent is one more source of an app only on evidence (see `torrent_match`):
     // its name names the app and one more fact agrees, or its indexer gave the app's
@@ -640,42 +1096,99 @@ pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
         // the makers' websites, by name: Debian's of debian.org's "Debian". Of
         // nothing else: anyone may call a project "Debian".
         if torrent.verified {
-            return other.id.source == SourceKind::Recipe
-                && other.name.trim().eq_ignore_ascii_case(torrent.author.trim());
+            return (other.id.source == SourceKind::Recipe
+                && other.name.trim().eq_ignore_ascii_case(torrent.author.trim()))
+            .into();
         }
-        return crate::torrent_match::joins(&listed_of(other), &offered_of(torrent)).is_some();
+        return crate::torrent_match::joins(&listed_of(other), &offered_of(torrent)).is_some().into();
     }
     // Two game stores: one game, whichever printing of it each sells.
     if game_store(a.id.source) && game_store(b.id.source) {
         let stem = game_stem(&a.name);
-        return stem.chars().count() >= 2 && stem == game_stem(&b.name);
+        return (stem.chars().count() >= 2 && stem == game_stem(&b.name)).into();
     }
-    // A game at a game store and a program filed as something else that is not a
-    // game: one name, two things (Steam's game "Audacity" and the sound editor).
-    // Steam's own programs (Blender, OBS) are not filed as games, and still go by name.
-    let game = |app: &AppSummary| app.categories.contains(&"games") || app.game_kind.is_some(); // (not shown)
-    let not_a_game = |app: &AppSummary| !app.categories.is_empty() && !game(app);
-    if (game_store(a.id.source) && game(a) && not_a_game(b)) || (game_store(b.id.source) && game(b) && not_a_game(a)) {
-        return false;
+    // Android names every app with an id of its own, which is the same wherever the app
+    // is had. Two ids are one app only where the names are the same in full and so are
+    // the makers (F-Droid's build of an app sometimes has an id of its own).
+    if android_store(a.id.source) && android_store(b.id.source) {
+        let package = |app: &AppSummary| app.id.key.rsplit('/').next().unwrap_or("").to_lowercase();
+        let one_name = squash(&a.name) == squash(&b.name) && squash(&a.name).chars().count() >= 3;
+        return (package(a) == package(b) || (one_name && makers_agree(a, b) == Some(true))).into();
+    }
+    // Windows' two catalogs: one maker's app, whatever more either name says of it.
+    let windows = |app: &AppSummary| matches!(app.id.source, SourceKind::Winget | SourceKind::MicrosoftStore);
+    if windows(a) && windows(b) && makers_agree(a, b) == Some(true) {
+        let (one, other) = (plain_name(&a.name), plain_name(&b.name));
+        // (Two versions of a test one are not the app: "Threema Beta" keeps its word.)
+        if one == other && one.chars().count() >= 3 {
+            return Likeness::Yes;
+        }
     }
     let (names_a, names_b) = (names(a), names(b));
-    let Some(shared) = names_a.iter().find(|n| names_b.contains(n)) else { return false };
+    // A Linux package named for its window ("slack-desktop") goes by the app's name
+    // where the other entry is a program for the desk, not another package or a project.
+    let named_for_window = |package: &AppSummary, names: &[String], other: &AppSummary| {
+        let desk = matches!(
+            other.id.source,
+            SourceKind::Flathub
+                | SourceKind::Winget
+                | SourceKind::Snap
+                | SourceKind::Recipe
+                | SourceKind::MicrosoftStore
+        );
+        window_part(package).filter(|part| desk && names.contains(part))
+    };
+    let shared = names_a
+        .iter()
+        .find(|n| names_b.contains(n))
+        .cloned()
+        .or_else(|| named_for_window(a, &names_b, b))
+        .or_else(|| named_for_window(b, &names_a, a));
+    let Some(shared) = shared else { return Likeness::No };
+    // A game at a game store and a program that is not a game: one name, two things
+    // (Steam's game "Audacity" and the sound editor, "Rust" and the language). Where the
+    // other listing does not say what it is, its makers must be the game's.
+    let game = |app: &AppSummary| app.categories.contains(&"games") || app.game_kind.is_some(); // (not shown)
+    for (one, other) in [(a, b), (b, a)] {
+        if is_shop_game(one) && !game(other) {
+            return match (other.categories.is_empty(), makers_agree(one, other)) {
+                (true, Some(true)) => Likeness::Yes,
+                (true, _) => Likeness::Unsure,
+                (false, _) => Likeness::No,
+            };
+        }
+    }
     match (a.id.source.is_forge(), b.id.source.is_forge()) {
-        // Catalogs are curated: one app per name. Agreement on the name is enough.
-        (false, false) => true,
+        // Catalogs are curated: one app per name. Agreement on the name is enough, but
+        // for the Microsoft Store, where anyone may publish: there the makers must not
+        // be two.
+        (false, false) => {
+            let open = [a, b].iter().any(|app| app.id.source == SourceKind::MicrosoftStore);
+            match open && makers_agree(a, b) == Some(false) {
+                true => Likeness::No,
+                false => Likeness::Yes,
+            }
+        }
         // Two code hosts: the same owner's project, or one says it mirrors the other.
         (true, true) => {
             let mirror = |app: &AppSummary| app.summary.to_lowercase().contains("mirror");
-            owner(a) == owner(b) || mirror(a) || mirror(b)
+            (owner(a) == owner(b) || mirror(a) || mirror(b)).into()
         }
         // A project and a catalog entry: anyone can name a repository "vlc". It counts
         // when the owner's name is part of the story, or the project is plainly the
-        // well-known one.
+        // well-known one: many people use it, and the entry does not name other makers.
+        // (A League of Legends tool called Obsidian led the notes app.)
         _ => {
-            let forge = if a.id.source.is_forge() { a } else { b };
+            let (forge, entry) = if a.id.source.is_forge() { (a, b) } else { (b, a) };
             let owner = owner(forge);
             let related = owner.len() >= 3 && (owner.contains(shared.as_str()) || shared.contains(owner.as_str()));
-            related || forge.popularity.unwrap_or(0) >= 500
+            // (An entry whose maker is only the app's own name again, winget's
+            // `Joplin.Joplin` or a site at calibre-ebook.com, says nothing of who makes it: the project must then be
+            // one that very many people use.)
+            let unsaid = makers(entry).iter().all(|maker| maker.contains(shared.as_str()));
+            let used_by = forge.popularity.unwrap_or(0);
+            let famous = (used_by >= 500 && makers_agree(forge, entry) != Some(false)) || (used_by >= 5000 && unsaid);
+            (related || famous).into()
         }
     }
 }
@@ -693,12 +1206,34 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
         // for. And a store's entry goes by the other stores', not by torrents that may
         // be of only one of them.)
         let torrent = |m: &AppSummary| m.id.source == SourceKind::Torrent;
+        // (Where one member's listing says too little to tell, another that says enough
+        // speaks for it: none may say no, and one must say yes.)
+        let agree = |members: &[&AppSummary]| {
+            let said: Vec<Likeness> = members.iter().map(|m| likeness(m, &app)).collect();
+            let yes = |at: usize| said[at] == Likeness::Yes;
+            // (What a person wrote down as one app settles it over names that differ:
+            // the Microsoft Store's "Ditto Clipboard" is winget's Ditto, and so the
+            // project's, which it would not have been known for.)
+            let settled = |at: usize| {
+                members[at].id.source != app.id.source
+                    && (0..said.len()).any(|i| yes(i) && listed_as_one(&members[i].id, &members[at].id))
+            };
+            if members.iter().any(|m| listed_as_one(&m.id, &app.id)) {
+                return true;
+            }
+            (0..said.len()).any(yes) && (0..said.len()).all(|at| said[at] != Likeness::No || settled(at))
+        };
         let home = groups.iter_mut().find(|g| {
+            // Another package of what winget already has in this group belongs beside
+            // it, whatever its own name says: "Blender 4.2 LTS" beside Blender.
+            if g.members().any(|m| winget_siblings(m, &app)) {
+                return true;
+            }
             let stores: Vec<&AppSummary> = g.members().filter(|m| !torrent(m)).collect();
             match (torrent(&app), stores.is_empty()) {
                 (true, false) => stores.iter().any(|m| same_app(m, &app)),
-                (false, false) => stores.iter().all(|m| same_app(m, &app)),
-                (_, true) => g.members().all(|m| same_app(m, &app)),
+                (false, false) => agree(&stores),
+                (_, true) => agree(&g.members().collect::<Vec<_>>()),
             }
         });
         match home {
@@ -719,6 +1254,11 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
             .collect();
         crate::categories::map::file(&mut group.lead, said);
     }
+    // Of one app's packages in winget the newest stands before the rest: SketchUp 2027
+    // before 2023, whichever of them the search put first.
+    for group in &mut groups {
+        newest_first(group);
+    }
     // What was found to be one piece of software is known to every page from now on.
     for group in groups.iter().filter(|group| !group.others.is_empty()) {
         remember(group.members());
@@ -728,7 +1268,11 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
     // others cannot run, so nothing changes there.)
     for group in &mut groups {
         if windows_build(&group.lead) {
-            let native = |other: &&AppSummary| !windows_build(other) && runs_here(other) && !by_hand(other);
+            // (Not the website: whether it or the Windows app comes first is for the
+            // system to say, which `Catalog` knows and this does not.)
+            let native = |other: &&AppSummary| {
+                other.id.source != SourceKind::Web && !windows_build(other) && runs_here(other) && !by_hand(other)
+            };
             if let Some(native) = group.others.iter().position(|other| native(&other)) {
                 std::mem::swap(&mut group.lead, &mut group.others[native]);
                 group.why = Why::Native;
@@ -751,14 +1295,14 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
     }
     // Then the one that does most to keep the person safe, of those that install the
     // app here as well as the lead does: Flathub's Heroic before the project's own
-    // AppImage. (A Windows build never leads one made for here; the first found wins a
-    // tie.)
+    // AppImage. (A Windows build never leads one made for here, nor the website the app
+    // itself; the first found wins a tie.)
     for group in &mut groups {
         let lead = (crate::safety::merit(group.lead.id.source), windows_build(&group.lead));
         let fits = |other: &AppSummary| {
             runs_here(other)
                 && !by_hand(other)
-                && other.id.source != SourceKind::Torrent
+                && !matches!(other.id.source, SourceKind::Torrent | SourceKind::Web)
                 && (!windows_build(other) || lead.1)
                 && crate::safety::merit(other.id.source) > lead.0
         };
@@ -774,7 +1318,76 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
             group.why = Why::Safer;
         }
     }
+    // And one that is out of date or has closed at the source that would lead does not,
+    // where another source has the app as it is today: Arduino IDE in the Microsoft
+    // Store is the old one, winget's is the new.
+    for group in &mut groups {
+        if group.lead.warning.is_none() {
+            continue;
+        }
+        let windows = windows_build(&group.lead);
+        let current = |other: &AppSummary| {
+            other.warning.is_none()
+                && runs_here(other)
+                && !by_hand(other)
+                && other.id.source != SourceKind::Torrent
+                && (windows || !windows_build(other))
+        };
+        if let Some(at) = group.others.iter().position(current) {
+            std::mem::swap(&mut group.lead, &mut group.others[at]);
+            group.why = Why::Current;
+        }
+    }
     groups
+}
+
+/// Put a group's winget packages of one app in the order of their versions, newest
+/// first, in the places they have among the others.
+fn newest_first(group: &mut Group) {
+    let mut all: Vec<AppSummary> = vec![group.lead.clone()];
+    all.append(&mut group.others);
+    let places: Vec<usize> = (0..all.len()).filter(|&at| all[at].id.source == SourceKind::Winget).collect();
+    let mut packages: Vec<AppSummary> = places.iter().map(|&at| all[at].clone()).collect();
+    let of_one_app = packages.windows(2).all(|pair| winget_siblings(&pair[0], &pair[1]));
+    // (Only where every version can be read as one: an order needs them all.)
+    let version = |app: &AppSummary| app.version.clone().unwrap_or_default();
+    let readable = |app: &AppSummary| crate::version::compare(&version(app), &version(app)).is_some();
+    if of_one_app && packages.iter().all(readable) {
+        packages.sort_by(|a, b| {
+            // (The plain package of a version before another packing of the same.)
+            let plain = regional_stem(a).is_some().cmp(&regional_stem(b).is_some());
+            crate::version::compare(&version(b), &version(a)).unwrap_or(std::cmp::Ordering::Equal).then(plain)
+        });
+        for (&at, package) in places.iter().zip(packages) {
+            all[at] = package;
+        }
+    }
+    group.lead = all.remove(0);
+    group.others = all;
+}
+
+/// Is this winget package one that its app has a newer one of among these (each an id
+/// and a version)? Not one of a region, which has its own pace, nor one its makers
+/// keep going for longer ("LTS").
+pub(crate) fn has_newer_sibling(app: &AppSummary, all: &[(crate::model::AppId, Option<String>)]) -> bool {
+    let (Some(stem), Some(version)) = (regional_stem(app), app.version.as_deref()) else { return false };
+    let mut which = app.id.key.get(stem.len() + 1..).unwrap_or("").split('.');
+    if which.any(|part| REGIONS.contains(&part) || part.eq_ignore_ascii_case("lts")) {
+        return false;
+    }
+    all.iter().any(|(id, other)| {
+        let sibling = AppSummary::new(id.clone(), "");
+        winget_app(&sibling).is_some_and(|other| other.eq_ignore_ascii_case(stem))
+            && other
+                .as_deref()
+                .is_some_and(|other| crate::version::compare(other, version) == Some(std::cmp::Ordering::Greater))
+    })
+}
+
+/// Is this winget package made for ARM processors alone, by its id ("Postman.Postman.arm64")?
+pub(crate) fn for_arm_only(id: &crate::model::AppId) -> bool {
+    id.source == SourceKind::Winget && id.key.to_lowercase().split('.').any(|part| part == "arm64")
+    // (not shown)
 }
 
 /// Does installing this entry leave the person with a file to unpack and set up
@@ -789,7 +1402,7 @@ fn by_hand(app: &AppSummary) -> bool {
 fn windows_build(app: &AppSummary) -> bool {
     use crate::asset::Format;
     let label = app.install_label.as_deref().unwrap_or("");
-    app.id.source == SourceKind::Winget
+    matches!(app.id.source, SourceKind::Winget | SourceKind::MicrosoftStore)
         || [Format::Exe, Format::Msi, Format::Msix, Format::WingetPackage].iter().any(|f| label.starts_with(f.label()))
 }
 
@@ -815,11 +1428,10 @@ pub fn source_label(app: &AppSummary) -> String {
                 _ => tool.to_string(),
             }
         }
-        // One of a game's regional packages says which region.
         // One of a game's regional packages says which region; one of an app's version
         // lines, which version.
-        SourceKind::Winget => match (regional_stem(app), app.id.key.rsplit_once('.')) {
-            (Some(_), Some((_, region))) => format!("{} · {region}", SourceKind::Winget.label()),
+        SourceKind::Winget => match regional_stem(app).and_then(|stem| app.id.key.get(stem.len() + 1..)) {
+            Some(which) => format!("{} · {which}", SourceKind::Winget.label()),
             _ => SourceKind::Winget.label().to_string(),
         },
         // Several torrents of one app are told apart by the version their titles
@@ -871,6 +1483,35 @@ mod tests {
     /// A maker's own torrents (see `official`) are one app, whatever each image is
     /// called, and of its entry among the makers' websites; not of a project anyone
     /// may call by its name, nor of a torrent from anywhere.
+    #[test]
+    fn a_project_very_many_use_is_the_app_whose_listing_names_no_maker() {
+        let joined = |stars: u64| {
+            let mut project = app("github:laurent22/joplin", "joplin");
+            project.popularity = Some(stars);
+            let mut listed = app("winget:Joplin.Joplin", "Joplin");
+            listed.author = "Joplin".into();
+            group(vec![listed, project]).len() == 1
+        };
+        assert!(joined(50_000));
+        // A tool of the same name that some use is not it.
+        assert!(!joined(1_200));
+    }
+
+    #[test]
+    fn what_is_out_of_date_does_not_lead_the_same_app_as_it_is_today() {
+        let mut old = app("aur:gimp", "gimp");
+        old.warning = Some("Flagged out of date on the AUR".into());
+        let groups = group(vec![old, app("flathub:org.gimp.GIMP", "GIMP")]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].lead.id.to_string(), "flathub:org.gimp.GIMP");
+        let mut store = app("msstore:9NBLGGH4RSD8", "Arduino IDE");
+        store.author = "Arduino LLC".into();
+        store.warning = Some("Out of date".into());
+        let groups = group(vec![store, app("winget:ArduinoSA.IDE.stable", "Arduino IDE")]);
+        assert_eq!((groups.len(), groups[0].why), (1, Why::Current));
+        assert_eq!(groups[0].lead.id.to_string(), "winget:ArduinoSA.IDE.stable");
+    }
+
     #[test]
     fn a_makers_own_torrents_are_its_app() {
         let official = |hash: &str, image: &str| {
@@ -1088,7 +1729,23 @@ mod tests {
         let mut flathub = app("flathub:com.example.Audacity", "Audacity");
         flathub.categories = vec!["games"];
         assert!(same_app(&game, &flathub));
-        assert!(same_app(&game, &app("winget:Some.Audacity", "Audacity")));
+        // Where the other says nothing of its kind, its makers tell: a search at Steam
+        // files most games as nothing, and "Everything" was led by a game of that name.
+        let mut game = app("steam:3", "Audacity");
+        game.author = "Catastrophe Games".into();
+        assert!(!same_app(&game, &app("winget:Some.Audacity", "Audacity")));
+        assert!(same_app(&game, &app("winget:CatastropheGames.Audacity", "Audacity")));
+        let rust = app("steam:252490", "Rust");
+        assert!(!same_app(&rust, &app("pacman:rust", "rust")));
+        // What Steam says is a program goes by its name, as anywhere else.
+        let mut program = app("steam:9301", "Wallpaper");
+        program.beside = Some(crate::model::Beside::Program);
+        assert!(same_app(&program, &app("winget:Some.Wallpaper", "Wallpaper")));
+        // One listing that says it is a game speaks for a package that says nothing.
+        let mut flathub = app("flathub:org.openttd.OpenTTD", "OpenTTD");
+        flathub.categories = vec!["games"];
+        let all = vec![flathub, app("pacman:openttd", "openttd"), app("steam:1536610", "OpenTTD")];
+        assert_eq!(group(all).len(), 1);
     }
 
     #[test]
@@ -1307,6 +1964,124 @@ mod tests {
         assert!(same_app(&gitlab, &mirror));
     }
 
+    /// Android ids end in ".android", ".music", ".signal": Dropbox had Nextcloud's
+    /// project as a source, Signal a health tracker, Plex a messenger.
+    #[test]
+    fn one_apps_packages_in_winget_are_one_card_newest_first() {
+        let app = |id: &str, name: &str, version: &str| {
+            let mut app = AppSummary::new(AppId::parse(id).unwrap(), name);
+            app.author = app.id.key.split('.').next().unwrap_or("").to_string();
+            app.version = Some(version.to_string());
+            app
+        };
+        let ids = |groups: &[Group]| -> Vec<Vec<String>> {
+            groups.iter().map(|group| group.members().map(|m| m.id.key.clone()).collect()).collect()
+        };
+        let years = group(vec![
+            app("winget:Trimble.SketchUp.2023", "SketchUp 2023", "23.1.340"),
+            app("winget:Trimble.SketchUp.2027", "SketchUp 2027", "27.0.300"),
+            app("winget:Trimble.SketchUpViewer", "SketchUp Viewer", "22.0.316"),
+            app("winget:Trimble.SketchUp.2026", "SketchUp 2026", "26.2.243"),
+        ]);
+        let want = [
+            vec!["Trimble.SketchUp.2027", "Trimble.SketchUp.2026", "Trimble.SketchUp.2023"],
+            vec!["Trimble.SketchUpViewer"],
+        ];
+        assert_eq!(ids(&years), want);
+        assert_eq!(source_label(&years[0].lead), "winget · 2027");
+        // A version line of what Flathub has too, whatever it calls itself.
+        let blender = group(vec![
+            app("flathub:org.blender.Blender", "Blender", "5.2"),
+            app("winget:BlenderFoundation.Blender", "Blender", "5.2.0"),
+            app("winget:BlenderFoundation.Blender.LTS.4.5", "Blender 4.5 LTS", "4.5.9"),
+        ]);
+        assert_eq!(blender.len(), 1);
+        assert_eq!(source_label(&blender[0].others[1]), "winget · LTS.4.5");
+        // Its language, for Mozilla; and what is another program stays one.
+        let same = |a: &str, b: &str| same_app(&app(a, "x", "1"), &app(b, "x", "1"));
+        assert!(same("winget:Mozilla.Firefox", "winget:Mozilla.Firefox.ach"));
+        assert!(same("winget:Mozilla.Firefox", "winget:Mozilla.Firefox.en-GB"));
+        assert!(!same("winget:Mozilla.Firefox", "winget:Mozilla.Firefox.Beta"));
+        assert!(!same("winget:Vivaldi.Vivaldi", "winget:Vivaldi.Vivaldi.Snapshot"));
+        assert!(!same("winget:Discord.Discord", "winget:Discord.Discord.Canary"));
+        // One that has a newer one beside it, and one that is kept going on purpose.
+        let all: Vec<_> = [("winget:OpenJS.NodeJS", "26.12.1"), ("winget:OpenJS.NodeJS.LTS", "26.15.1")]
+            .map(|(id, version)| (AppId::parse(id).unwrap(), Some(version.to_string())))
+            .to_vec();
+        assert!(has_newer_sibling(&app("winget:OpenJS.NodeJS.14", "Node.js", "14.21.3"), &all));
+        assert!(!has_newer_sibling(&app("winget:OpenJS.NodeJS", "Node.js", "26.12.1"), &all));
+        assert!(!has_newer_sibling(&app("winget:OpenJS.NodeJS.LTS", "Node.js", "24.1.0"), &all));
+    }
+
+    #[test]
+    fn windows_two_catalogs_have_one_makers_app_once() {
+        let app = |id: &str, name: &str, author: &str| {
+            let mut app = AppSummary::new(AppId::parse(id).unwrap(), name);
+            app.author = author.to_string();
+            app
+        };
+        let same = |winget: (&str, &str), store: (&str, &str)| {
+            let maker = winget.0.split('.').next().unwrap();
+            same_app(
+                &app(&format!("winget:{}", winget.0), winget.1, maker),
+                &app("msstore:9ZZZZZZZZZZZ", store.0, store.1),
+            )
+        };
+        assert!(same(("Brave.Brave", "Brave"), ("Brave Browser", "Brave")));
+        assert!(same(("Opera.Opera", "Opera Stable"), ("Opera Browser", "Opera Norway AS")));
+        assert!(same(("Spotify.Spotify", "Spotify"), ("Spotify - Music and Podcasts", "Spotify AB")));
+        assert!(same(("Doist.Todoist", "Todoist"), ("Todoist: To Do List & Calendar", "Doist Inc.")));
+        assert!(!same(("Opera.Opera", "Opera Stable"), ("Opera GX", "Opera Norway AS")));
+        assert!(!same(("Spotify.Spotify", "Spotify"), ("Spotify - Player", "Somebody Else")));
+        assert!(!same(("Mozilla.Thunderbird", "Mozilla Thunderbird (en-US)"), ("Mozilla Thunderbird Beta", "Mozilla")));
+        assert!(!same(("Norton.VPN", "Norton VPN"), ("Norton Password Manager", "Norton")));
+    }
+
+    #[test]
+    fn the_end_of_an_android_id_is_not_a_name() {
+        let apart = [
+            (("play:com.dropbox.android", "Dropbox"), ("github:nextcloud/android", "android")),
+            (("play:ch.protonmail.android", "Proton Mail"), ("fdroid:net.thunderbird.android", "Thunderbird")),
+            (("play:org.thoughtcrime.securesms", "Signal"), ("fdroid:com.avizitrx.sunrise.signal", "Sunrise Signal")),
+            (("fdroid:org.fdroid.fdroid", "F-Droid"), ("repo:izzyondroid/com.machiav3lli.fdroid", "Neo Store")),
+            (("play:im.vector.app", "Element"), ("repo:izzyondroid/com.signalsense.app", "SignalSense")),
+        ];
+        for ((id, name), (other, called)) in apart {
+            let (mut one, mut two) = (app(id, name), app(other, called));
+            (one.popularity, two.popularity) = (Some(1_000_000), Some(10_000));
+            assert!(!same_app(&one, &two) && !same_app(&two, &one), "{id} and {other}");
+        }
+        // One id is one app, whatever each store calls it; and a project named only
+        // for the system is its owner's.
+        let signal = app("play:org.thoughtcrime.securesms", "Signal Private Messenger");
+        assert!(same_app(&signal, &app("repo:guardian/org.thoughtcrime.securesms", "Signal")));
+        let nextcloud = app("play:com.nextcloud.client", "Nextcloud");
+        assert!(same_app(&nextcloud, &app("github:nextcloud/android", "android")));
+    }
+
+    #[test]
+    fn a_name_in_common_is_not_enough_where_the_makers_are_two() {
+        // A much-starred project of another person's is not the notes app.
+        let notes = app("winget:Obsidian.Obsidian", "Obsidian");
+        let mut tool = app("github:Crauzer/Obsidian", "Obsidian");
+        tool.popularity = Some(2_000);
+        assert!(!same_app(&notes, &tool));
+        // Anyone may publish at the Microsoft Store.
+        let mut game = app("msstore:9WZDNCRFJ4VZ", "Reaper");
+        game.author = "Hexage".into();
+        let mut audio = app("winget:Cockos.REAPER", "REAPER");
+        audio.author = "Cockos Incorporated".into();
+        assert!(!same_app(&game, &audio));
+        let mut sound = app("msstore:XP8K0J757HHRDW", "Audacity");
+        sound.author = "Audacity Team".into();
+        assert!(same_app(&sound, &app("winget:Audacity.Audacity", "Audacity")));
+        // Seen, and kept apart by hand; the package with the window is the app.
+        let chat = app("flathub:com.slack.Slack", "Slack");
+        assert!(!same_app(&chat, &app("aur:slack", "slack")));
+        assert!(same_app(&chat, &app("aur:slack-desktop", "slack-desktop")));
+        assert!(!same_app(&app("pacman:docker", "docker"), &app("aur:docker-desktop", "docker-desktop")));
+    }
+
     #[test]
     fn short_and_different_names_stay_apart() {
         assert!(!same_app(&app("apt:fd", "fd"), &app("flathub:org.example.fd", "fd")), "two letters say too little");
@@ -1315,6 +2090,15 @@ mod tests {
             &app("flathub:net.veloren.veloren", "Veloren"),
             &app("flathub:net.veloren.airshipper", "Airshipper")
         ));
+        // What was written down as one app holds a third entry that only one of them knows.
+        let mut store = app("msstore:9NBLGGH3ZBJQ", "Ditto Clipboard");
+        store.author = "Scott Brogden".into();
+        let mut project = app("github:sabrogden/Ditto", "Ditto");
+        project.popularity = Some(5_100);
+        let winget = app("winget:Ditto.Ditto", "Ditto");
+        for order in [[&store, &winget, &project], [&project, &winget, &store]] {
+            assert_eq!(group(order.into_iter().cloned().collect()).len(), 1);
+        }
         // A group takes one entry per source.
         let groups = group(vec![app("apt:vlc", "vlc"), app("snap:vlc", "VLC"), app("snap:vlc-other", "VLC")]);
         assert_eq!(groups.len(), 2);
