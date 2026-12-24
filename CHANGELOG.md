@@ -87,6 +87,15 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   and files named like `app-win64-arm64.zip` are for ARM.
 - On Linux, downloads go to the folder the desktop calls Downloads, whatever its name
   (`~/Téléchargements/crumpet`). Where `~/Downloads/crumpet` exists already it stays in use.
+- GOG's games have the age that the board of the person's country gives them, or the
+  strictest board where that one gave none, for Family mode to go by.
+- A Steam game's add-ons carry their own mark and age: one for adults is covered, and in
+  Family mode left out of the list, whatever the game itself is.
+- A GOG game's version is that of the installer this system uses, so an update is offered
+  when that one changes, not when Windows' does.
+- A game with no price in Steam's search is "Free" only where Steam says it is, not when it
+  is yet to come out. What Valve's test says of a controller is kept there too.
+- A Steam game's kind and the day it came out are read in every language, not only English.
 
 ## 0.10.8 (2026-12-24)
 

@@ -1561,9 +1561,14 @@ impl Catalog {
         apps
     }
 
-    /// What there is to add to a game or an app, at the store its page is from.
+    /// What there is to add to a game or an app, at the store its page is from. (Family
+    /// mode holds here as in every list: an ordinary game may have an add-on that is
+    /// for adults.)
     pub fn add_ons(&self, id: &AppId) -> Vec<AppSummary> {
-        self.source(id.source).map(|s| s.add_ons(&id.key)).unwrap_or_default()
+        let mut found = self.source(id.source).map(|s| s.add_ons(&id.key)).unwrap_or_default();
+        found
+            .retain(|app| !(self.parental.family_mode && (app.adult || app.restricted)) && !self.parental.too_old(app));
+        found
     }
 
     /// The game or app an add-on is for.
