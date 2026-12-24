@@ -352,7 +352,8 @@ fn asked_again(http: &dyn Http, dir: &Path, key: &str, kept: PathBuf, url: &str,
 pub fn cached(dir: &Path, key: &str) -> Option<Option<PathBuf>> {
     for ext in ["png", "jpg"] {
         let path = dir.join(format!("{key}.{ext}"));
-        if path.is_file() {
+        // (An empty one is what losing power while it was written leaves: asked again.)
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
             return Some(Some(path));
         }
     }
@@ -625,7 +626,7 @@ pub fn fetch_exactly(http: &dyn Http, dir: &Path, key: &str, url: &str, max_byte
 /// not a picture. Network trouble, and a server that would not say, is an `Err`.
 fn download_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_bytes: u64) -> Result<Option<PathBuf>> {
     let download = dir.join(format!("{key}.download"));
-    match http.download(url, &download, &mut |done, _| done < max_bytes) {
+    match http.download_for_cache(url, &download, &mut |done, _| done < max_bytes) {
         Ok(_) => {}
         Err(e) => {
             let _ = std::fs::remove_file(&download);
@@ -789,7 +790,7 @@ pub fn fetch_site(http: &dyn Http, dir: &Path, key: &str, host: &str) -> Result<
     let download = dir.join(format!("{key}.download"));
     let mut unreachable = refused;
     for url in candidates.iter().take(12) {
-        match http.download(url, &download, &mut |done, _| done < 2 * 1024 * 1024) {
+        match http.download_for_cache(url, &download, &mut |done, _| done < 2 * 1024 * 1024) {
             Ok(_) => {}
             // "Not allowed", "too many requests", "try later": the same as no answer.
             Err(e @ Error::Status { code: 401 | 403 | 429 | 500..=599, .. }) => {
@@ -1948,5 +1949,19 @@ mod tests {
         std::fs::write(d.join("octo-org.png"), b"x").unwrap();
         forget_small(&d);
         assert!(d.join("octo-org.png").exists());
+    }
+
+    /// Pictures are not waited for to be on the disk: one the power went on is empty, and
+    /// is fetched again, not shown as a picture or taken for "it has none".
+    #[test]
+    fn an_empty_picture_is_none_that_is_kept() {
+        let d = dir("empty");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("app-x.png"), b"").unwrap();
+        assert_eq!(cached(&d, "app-x"), None);
+        std::fs::write(d.join("app-x.jpg"), b"x").unwrap();
+        assert_eq!(cached(&d, "app-x"), Some(Some(d.join("app-x.jpg"))));
+        std::fs::write(d.join("app-x.png"), b"x").unwrap();
+        assert_eq!(cached(&d, "app-x"), Some(Some(d.join("app-x.png"))));
     }
 }

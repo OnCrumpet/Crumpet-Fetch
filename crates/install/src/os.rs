@@ -30,6 +30,7 @@ use std::sync::Mutex;
 
 mod apt_sources;
 mod crumpet_os;
+pub use crumpet_os::{Change, Changes, HeldBack, SAYS};
 mod image_steps;
 pub use image_steps::{Heard, Step};
 
@@ -893,6 +894,8 @@ pub struct Check {
     /// over: why, where the system's own record says (it may be empty). Asking for
     /// another restart would only go round again.
     pub restart_failed: Option<String>,
+    /// What the person made of the system, on one that can be changed (Crumpet OS).
+    pub changes: Option<Changes>,
     /// An update was cut off and left the system's packages needing to be put right
     /// before anything else can be installed.
     pub repair: Option<Repair>,
@@ -2361,6 +2364,13 @@ pub fn roll_back(host: &dyn Host, line: &mut dyn FnMut(&str)) -> Result<()> {
     run_updater(host, Manager::RpmOstree, "rpm-ostree", &["rollback"], line)
 }
 
+/// Change what Crumpet OS is made of (see [`Changes`]): a version with the change is made
+/// beside the running one, and takes over at the next start. What is said on the way,
+/// how far it is among it ("45%"), goes to `line`.
+pub fn change_system(host: &dyn Host, change: &Change, line: &mut dyn FnMut(&str)) -> Result<()> {
+    crumpet_os::change(host, change, line)
+}
+
 /// Has a newer image been fetched that takes over at the next start? Then the first
 /// of the system's images is not the one that is running.
 fn image_staged(host: &dyn Host) -> bool {
@@ -2544,19 +2554,29 @@ pub fn check_at(host: &dyn Host, report: &Report, notes: &std::path::Path) -> Ch
     check
 }
 
+/// A tool that could not say what it would update, in words.
+fn unchecked(tool: &str, out: &Output) -> Error {
+    known_failure(tool, &format!("{}\n{}", out.stdout, out.stderr)).unwrap_or_else(|| {
+        Error::Unsupported(format!("{tool} could not check for updates (it ended with code {}).", out.code))
+    })
+}
+
+/// What apt would update, from what its simulation said.
+fn apt_pending(said: Output) -> Result<Vec<Pending>> {
+    if said.code != 0 {
+        return Err(unchecked("apt", &said));
+    }
+    Ok(parse_apt(&said.stdout))
+}
+
 fn pending_for(host: &dyn Host, manager: Manager) -> Result<Vec<Pending>> {
-    let failed = |tool: &str, out: &Output| {
-        known_failure(tool, &format!("{}\n{}", out.stdout, out.stderr)).unwrap_or_else(|| {
-            Error::Unsupported(format!("{tool} could not check for updates (it ended with code {}).", out.code))
-        })
-    };
     match manager {
         Manager::Pacman if host.has("checkupdates") => {
             // 0: updates listed. 2: none. Anything else: it could not check.
             let out = host.run("checkupdates", &[])?;
             match out.code {
                 0 | 2 => Ok(parse_pacman(&out.stdout)),
-                _ => Err(failed("checkupdates", &out)),
+                _ => Err(unchecked("checkupdates", &out)),
             }
         }
         // Without it, what it does: fresh lists fetched into a copy of pacman's
@@ -2583,18 +2603,14 @@ fn pending_for(host: &dyn Host, manager: Manager) -> Result<Vec<Pending>> {
         Manager::Apt => {
             // As the install runs it (`--with-new-pkgs`): an update that brings a new
             // package along, as a new kernel does, is not held back and left unsaid.
-            let out = host.run("apt-get", &APT_SIMULATION)?;
-            if out.code != 0 {
-                return Err(failed("apt", &out));
-            }
-            Ok(parse_apt(&out.stdout))
+            apt_pending(host.run("apt-get", &APT_SIMULATION)?)
         }
         Manager::Dnf => {
             // 100: updates listed. 0: none.
             let out = host.run("dnf", &["-q", "check-update"])?;
             match out.code {
                 0 | 100 => Ok(parse_dnf(&out.stdout)),
-                _ => Err(failed("dnf", &out)),
+                _ => Err(unchecked("dnf", &out)),
             }
         }
         Manager::Zypper => {
@@ -2603,7 +2619,7 @@ fn pending_for(host: &dyn Host, manager: Manager) -> Result<Vec<Pending>> {
             let out = host.run("zypper", &["--non-interactive", "--no-refresh", "-x", "list-updates"])?;
             match out.code {
                 0 => Ok(parse_zypper(&out.stdout)),
-                _ => Err(failed("zypper", &out)),
+                _ => Err(unchecked("zypper", &out)),
             }
         }
         Manager::Apk => {
@@ -2613,7 +2629,7 @@ fn pending_for(host: &dyn Host, manager: Manager) -> Result<Vec<Pending>> {
             let out = host.run("apk", &["version", "-l", "<"])?;
             match out.code {
                 0 => Ok(parse_apk_version(&out.stdout)),
-                _ => Err(failed("apk", &out)),
+                _ => Err(unchecked("apk", &out)),
             }
         }
         Manager::RpmOstree => {
@@ -2638,7 +2654,7 @@ fn pending_for(host: &dyn Host, manager: Manager) -> Result<Vec<Pending>> {
                 // check said nothing was new while one two weeks newer was published.
                 // The image's own digest where it is published is the answer.
                 _ if none => Ok(newer_image_by_digest(host).into_iter().collect()),
-                _ => Err(failed("rpm-ostree", &out)),
+                _ => Err(unchecked("rpm-ostree", &out)),
             }
         }
         Manager::CrumpetOs => crumpet_os::pending(host),
@@ -2676,7 +2692,7 @@ fn pending_for(host: &dyn Host, manager: Manager) -> Result<Vec<Pending>> {
             }
             // One of the two not answering (no apps of that kind, say) is not a failure.
             match (answered, last) {
-                (false, Some(out)) => Err(failed("Flatpak", &out)),
+                (false, Some(out)) => Err(unchecked("Flatpak", &out)),
                 _ => Ok(pending),
             }
         }
@@ -2821,6 +2837,7 @@ fn newer_kernel_installed(running: &str, installed: &[String]) -> bool {
 /// Look for updates. Never asks for a password and never changes the system.
 pub fn check(host: &dyn Host, report: &Report) -> Check {
     let mut check = Check::default();
+    let mut apt_said: Option<Option<Output>> = None;
     for manager in &report.managers {
         // Another updater at work on it right now (begun before Crumpet Market was
         // opened, or by the system's own timer): it is being installed, and asking
@@ -2830,7 +2847,17 @@ pub fn check(host: &dyn Host, report: &Report) -> Check {
             check.installing = true;
             continue;
         }
-        match pending_for(host, *manager) {
+        // (apt's is asked once and read twice: what it would update, and what it keeps
+        // back. A run takes a second or two.)
+        let found = match manager {
+            Manager::Apt => {
+                let said = host.run("apt-get", &APT_SIMULATION);
+                apt_said = Some(said.as_ref().ok().cloned());
+                said.and_then(apt_pending)
+            }
+            _ => pending_for(host, *manager),
+        };
+        match found {
             Ok(found) => check.pending.extend(found),
             Err(e) => check.problems.push(e.to_string()),
         }
@@ -2858,16 +2885,17 @@ pub fn check(host: &dyn Host, report: &Report) -> Check {
         check.rollback = previous_image(host);
     }
     if report.managers.contains(&Manager::CrumpetOs) {
-        check.restart_failed = crumpet_os::status(host).and_then(|status| status.did_not_start());
+        let status = crumpet_os::status(host);
+        check.restart_failed = status.as_ref().and_then(|status| status.did_not_start());
+        check.changes = status.and_then(|status| status.changes());
     }
     if report.managers.contains(&Manager::Pacman) {
         check.pacnew = pacnew_files(host);
     }
     if report.managers.contains(&Manager::Apt) {
-        // (The check's simulation asked again, for what it keeps back: a second run
-        // of a second or two, kept apart so that each manager's check stays one call.)
-        let simulated = host.run("apt-get", &APT_SIMULATION).ok().filter(|out| out.code == 0);
-        let mut held = simulated.map(|out| parse_apt_kept_back(&out.stdout)).unwrap_or_default();
+        // (Not asked above while another updater is at work: what is held is still said.)
+        let said = apt_said.unwrap_or_else(|| host.run("apt-get", &APT_SIMULATION).ok()).filter(|out| out.code == 0);
+        let mut held = said.map(|out| parse_apt_kept_back(&out.stdout)).unwrap_or_default();
         // Mint: what the person told its Update Manager to ignore is not installed
         // here either, and is said as held back.
         let ignored = mint_ignored(host);
@@ -3721,7 +3749,7 @@ pub fn demo_host(platform: &Platform) -> FakeHost {
             .then("checkupdates", 2, ""),
         // (With pacman there, as in the real image, to be left alone.)
         Some(LinuxFamily::CrumpetOs) => {
-            let state = |more: &str| format!(r#"{{"running":"1",{more}"failed":null,"busy":false}}"#);
+            let state = |more: &str| format!(r#"{{"running":"1",{more}"failed":null,"busy":false,"tested":"1","packages":["fernshell"]}}"#);
             let (now, waits) = (r#""available":"2","waiting":null,"previous":null,"#, r#""waiting":"2","previous":null,"#);
             host.tool_lines.push((
                 crumpet_os::COMMAND.to_string(),
@@ -4601,6 +4629,73 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         assert_eq!(found.held, ["firefox-esr", "libfoo1", "mesa-vulkan-drivers"]);
         assert!(found.pending.iter().any(|p| p.name == "openssl"));
         assert!(check(&demo_host(&debian), &report).held.is_empty());
+    }
+
+    /// A made-up computer that notes what is run on it.
+    struct Noting(FakeHost, std::sync::Mutex<Vec<String>>);
+
+    impl Host for Noting {
+        fn read(&self, path: &str) -> Option<String> {
+            self.0.read(path)
+        }
+        fn exists(&self, path: &str) -> bool {
+            self.0.exists(path)
+        }
+        fn modified(&self, path: &str) -> Option<u64> {
+            self.0.modified(path)
+        }
+        fn env(&self, name: &str) -> Option<String> {
+            self.0.env(name)
+        }
+        fn has(&self, program: &str) -> bool {
+            self.0.has(program)
+        }
+        fn run(&self, program: &str, args: &[&str]) -> Result<Output> {
+            self.1.lock().unwrap().push(command_line(program, args));
+            self.0.run(program, args)
+        }
+        fn stream(&self, program: &str, args: &[&str], line: &mut dyn FnMut(&str)) -> Result<i32> {
+            self.0.stream(program, args, line)
+        }
+        fn list(&self, folder: &str) -> Vec<String> {
+            self.0.list(folder)
+        }
+    }
+
+    /// What apt would do takes it a second or two to say: asked once a check, whether it
+    /// answers, fails or is not asked for updates (another at work).
+    #[test]
+    fn apts_simulation_is_run_once_a_check() {
+        const SIMULATED: &str = "apt-get -s -o Debug::NoLocking=true --with-new-pkgs upgrade";
+        let debian = platform("linux-x64-debian");
+        let said = "The following packages have been kept back:\n  firefox-esr\n\
+                    Inst openssl [3.0.13-1] (3.0.15-1 Debian:13/stable [amd64])\n";
+        let checked = |host: FakeHost| {
+            let report = describe(&host, &debian);
+            let host = Noting(host, Default::default());
+            let found = check(&host, &report);
+            let times = host.1.lock().unwrap().iter().filter(|line| *line == SIMULATED).count();
+            assert_eq!(times, 1);
+            found
+        };
+        let answered = checked(demo_host(&debian).command(SIMULATED, 0, said));
+        assert_eq!(answered.held, ["firefox-esr"]);
+        assert!(answered.pending.iter().any(|p| p.name == "openssl"));
+
+        let failed = checked(demo_host(&debian).command(SIMULATED, 100, said));
+        assert!(failed.held.is_empty() && !failed.problems.is_empty());
+        assert!(failed.pending.iter().all(|p| p.manager != Manager::Apt));
+
+        // Another apt at work: nothing is said to be waiting, and what is held still is.
+        let lock = APT_LOCKS[0];
+        let busy = demo_host(&debian)
+            .command(SIMULATED, 0, said)
+            .file("/proc/locks", "1: POSIX  ADVISORY  WRITE 812 08:01:131090 0 EOF\n")
+            .command(&format!("stat -c %i {lock}"), 0, "131090\n")
+            .command("pgrep -x apt-get", 0, "812\n");
+        let busy = checked(busy);
+        assert!(busy.installing && busy.pending.iter().all(|p| p.manager != Manager::Apt));
+        assert_eq!(busy.held, ["firefox-esr"]);
     }
 
     #[test]
