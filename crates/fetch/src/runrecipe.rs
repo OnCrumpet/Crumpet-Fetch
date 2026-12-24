@@ -38,7 +38,7 @@ pub const FORMAT: u32 = 1;
 pub const SHARED: &str =
     "https://raw.githubusercontent.com/OnCrumpet/Crumpet-Fetch-Run-Recipes/published/index-v2.json";
 
-/// The list as releases before 0.11 read it, read here only where the newer cannot
+/// The list as releases before 0.10.2 read it, read here only where the newer cannot
 /// be had. (Those releases refuse a run recipe with a field they do not know, so
 /// what is put in it for them carries no `fetch`.)
 pub const SHARED_BEFORE: &str =
@@ -514,7 +514,7 @@ pub fn as_text(recipe: &RunRecipe) -> String {
 /// Recipes as the one list that is published.
 pub fn as_shelf(recipes: &[RunRecipe]) -> String {
     let shelf = Shelf {
-        // In the form this copy reads; what releases before 0.11 read is put together
+        // In the form this copy reads; what releases before 0.10.2 read is put together
         // where the lists are published (see `docs/VERSIONING.md`).
         format: crate::published::LIST_FORMAT,
         recipes: recipes.iter().filter_map(|recipe| serde_json::to_value(recipe).ok()).collect(),
