@@ -33,6 +33,7 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - `Catalog::featured_at_once` gives the first page without waiting for the package
   manager's lists; `featured` gives it in full once `Catalog::warm_up` is done. `warm_up`
   gets the sources ready at the same time as each other, and waits for them.
+- A check for updates runs apt's simulation once, not twice.
 
 ## 0.10.7 (2026-12-23)
 
