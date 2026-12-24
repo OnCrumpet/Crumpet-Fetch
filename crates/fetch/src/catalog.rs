@@ -1876,7 +1876,8 @@ impl Catalog {
             summary.version = Some(r.version.clone());
             summary.install_label = r.options.first().map(|o| o.label());
             // Made for a TV (an Android TV build, a site in Crumpet Browser): a remote works it.
-            if r.options.first().is_some_and(|o| o.info.tv) {
+            // (Not a game in the cloud, which takes a controller there as anywhere.)
+            if id.source != SourceKind::XboxCloud && r.options.first().is_some_and(|o| o.info.tv) {
                 summary.controls.remote = true;
             }
         }
@@ -2547,6 +2548,13 @@ mod tests {
 
     fn demo(preset: &str) -> Catalog {
         Catalog::demo(Platform::preset(preset).unwrap())
+    }
+
+    #[test]
+    fn a_game_in_the_cloud_is_not_said_to_be_made_for_a_remote() {
+        let game = demo("linux-tv").details(&AppId::parse("xcloud:9DEMOCLOUD01").unwrap()).unwrap();
+        assert!(game.release.unwrap().options[0].info.tv, "it opens in the TV's own browser");
+        assert_eq!(game.summary.fit_for_tv(), crate::model::Fit::TvWorkable, "most take a controller");
     }
     fn id(s: &str) -> AppId {
         AppId::parse(s).unwrap()
