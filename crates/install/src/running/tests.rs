@@ -33,6 +33,8 @@ fn with_entry(host: FakeHost, name: &str, exec: &str, kinds: &str) -> FakeHost {
     host.file(&format!("/usr/share/applications/{name}.desktop"), &text)
 }
 
+// (Linux's paths, put together: Windows would join them its own way.)
+#[cfg(unix)]
 #[test]
 fn a_flatpak_is_old_while_it_runs_another_build_than_the_one_in_place() {
     let ps = "flatpak ps --columns=application,arch,branch,commit,child-pid";
@@ -127,6 +129,8 @@ fn a_package_s_app_is_old_while_its_program_has_been_replaced() {
     assert!(asked(&other, package(SourceKind::Apt, "quay")).is_empty());
 }
 
+// (Linux's paths, put together: Windows would join them its own way.)
+#[cfg(unix)]
 #[test]
 fn an_app_in_two_packages_or_run_by_python_is_found_too() {
     // The menu entry is in one package, the program in another, in the same folder.
