@@ -5,7 +5,7 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
-## Unreleased
+## 0.10.7 (2026-12-23)
 
 - `Catalog::file_games` says which of the apps found are games, and of which kind, where
   the search that found them did not: F-Droid's. It reads F-Droid's lists of games once,
