@@ -6,9 +6,10 @@
 //! 2000: looked at, one file sent, removed here, brought back the same.\]
 
 use super::{GogPlay, Player};
-use crate::gog_saves::{self, Client, Cloud, Keep, Setup, Synced};
+use crate::gog_saves::{self, Agreed, Client, Cloud, Keep, Setup, Synced};
 use crate::install;
 use crumpet_fetch::error::{Error, Result};
+use crumpet_fetch::http::Http;
 use crumpet_fetch::model::{AppId, SourceKind};
 use crumpet_fetch::told::{Account, Action, Told};
 use crumpet_fetch::turn::Turn;
@@ -23,7 +24,8 @@ pub enum Saves {
     /// Changed since they were last in step, and nothing moved yet: here, in the
     /// cloud, or some files on each side.
     Waiting { here: bool, there: bool },
-    /// The same files changed on both sides: the person chooses which to keep.
+    /// The same files changed on both sides: the person chooses which to keep. (Also
+    /// after a game ended, whatever else was sent then.)
     Differ,
     /// Brought into step now: files sent and fetched, and whether what was replaced
     /// was put aside on this device first.
@@ -67,6 +69,19 @@ fn agreed_in(folder: &Path, before: &Path) -> PathBuf {
         }
     }
     agreed
+}
+
+/// The same for the account that is signed in: a file of its own, since another account's
+/// cloud holds other saves, and what was agreed with one says nothing of the other. One
+/// that does not say whose it is (as it was kept before) is this account's where the
+/// account's cloud still holds something of it; else it waits for the account whose it is.
+fn agreed_with(http: &dyn Http, cloud: &Cloud, folder: &Path, before: &Path) -> Result<PathBuf> {
+    let own = folder.join(format!("saves-agreed-{}.json", cloud.user)); // (not shown)
+    let unnamed = agreed_in(folder, before);
+    if !own.exists() && unnamed.is_file() && gog_saves::is_of(http, cloud, &Agreed::read(&unnamed))? {
+        std::fs::rename(&unnamed, &own)?;
+    }
+    Ok(own)
 }
 
 /// The folder a GOG game is set up in to run through Proton.
@@ -152,7 +167,8 @@ impl GogPlay {
             let http = player.http();
             // The copies put aside, and what both sides last held.
             let folder = player.dirs().config.join("cloud-saves").join(game.to_string()); // (not shown)
-            let agreed = agreed_in(&game_folder(player, game), &folder.join("agreed.json")); // (not shown)
+            let before = folder.join("agreed.json"); // (not shown)
+            let agreed = agreed_with(http.as_ref(), &cloud, &game_folder(player, game), &before)?;
             let Some(keep) = keep else {
                 let looked = gog_saves::look(http.as_ref(), &cloud, &places, &agreed)?;
                 let changes = &looked.changes;
@@ -160,7 +176,7 @@ impl GogPlay {
                 return Ok(Some(match (changes.both.is_empty(), here || there) {
                     (false, _) => Saves::Differ,
                     (true, true) => Saves::Waiting { here, there },
-                    (true, false) => Saves::InStep { files: looked.here },
+                    (true, false) => Saves::InStep { files: looked.on_both },
                 }));
             };
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());

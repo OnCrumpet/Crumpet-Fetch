@@ -506,7 +506,15 @@ pub fn look(http: &dyn Http, cloud: &Cloud, places: &[(String, PathBuf)], agreed
     let pairs = pairs(places, &local, &remote);
     let changes = changes_of(&pairs, &Agreed::read(agreed_file));
     let there = pairs.values().filter(|pair| pair.there.is_some()).count();
-    Ok(Looked { here: local.len(), there, changes })
+    let on_both = pairs.values().filter(|pair| pair.here.is_some() && pair.there.is_some()).count();
+    Ok(Looked { here: local.len(), there, on_both, changes })
+}
+
+/// Does what was agreed speak of this cloud? It does where the cloud still holds one of
+/// the files as it was agreed on: another account's holds others.
+pub fn is_of(http: &dyn Http, cloud: &Cloud, agreed: &Agreed) -> Result<bool> {
+    let held = |file: &CloudFile| agreed.files.get(&key(&file.name)).is_some_and(|(_, hash)| *hash == file.hash);
+    Ok(!agreed.files.is_empty() && list(http, cloud)?.iter().any(held))
 }
 
 /// How a game's saves stand, as [`look`] found them.
@@ -515,6 +523,9 @@ pub struct Looked {
     /// Files of saves on this device, and in the cloud.
     pub here: usize,
     pub there: usize,
+    /// And those that both have: a file here that was agreed on and is gone from the
+    /// cloud since is not kept there, whatever was said of it before.
+    pub on_both: usize,
     pub changes: Changes,
 }
 
@@ -549,7 +560,8 @@ pub enum Keep {
     /// where it would anyway.
     TheCloud,
     /// Only what changed here alone is sent, and nothing here is replaced: after a
-    /// game has ended, when it may still be writing.
+    /// game has ended, when it may still be writing. Files that changed on both sides
+    /// are left, and it is said that there are some.
     SendOnly,
 }
 
@@ -559,7 +571,8 @@ pub enum Synced {
     /// This many files went to the cloud, and this many came here. Where anything
     /// was put aside first, `kept_aside` says where.
     Moved { sent: usize, fetched: usize, kept_aside: Option<PathBuf> },
-    /// Both changed: nothing was moved, and the person is to be asked.
+    /// These files changed on both sides: they were not moved, and the person is to be
+    /// asked. (With [`Keep::SendOnly`] the others were sent; else nothing was moved.)
     BothChanged { files: usize },
 }
 
@@ -657,7 +670,9 @@ pub fn sync(
             agreed.write(agreed_file)?;
             moved.1 += 1;
         }
-        Ok(None)
+        // (Said now, while the person is here, and not first when they next play.)
+        let left = keep == Keep::SendOnly && !both.is_empty();
+        Ok(left.then_some(Synced::BothChanged { files: both.len() }))
     })();
     // What was agreed so far is kept, whatever happened: a sync cut short leaves
     // only true disagreements behind.
