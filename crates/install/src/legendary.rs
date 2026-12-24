@@ -740,10 +740,9 @@ fn install(dirs: &Dirs, kept: &dyn Kept, app: &str, words: &[&str], progress: Pr
     // (Stopped, or with nothing to fetch, it may still be there.)
     let closed = session.take().map_or(Ok(()), |session| session.close().map(|_| ()));
     if let Some((file, said)) = unwritten {
-        // (Why it stopped is what the person can do something about, not this.)
-        if let Err(e) = doubt(dirs, app, Some(&file)) {
-            crate::install::journal::note(format!("What was downloaded could not be marked for a look: {e}"));
-        }
+        // (Where a full disk has no room for the note either, the list of what is finished
+        // is right by itself, and why it stopped is what the person can do something about.)
+        let _ = doubt(dirs, app, Some(&file));
         return Err(match no_room {
             true => crate::said::no_room_for_game(),
             false => crate::said::not_installed("Legendary", &said),
