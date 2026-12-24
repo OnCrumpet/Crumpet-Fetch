@@ -291,7 +291,7 @@ fn an_app_that_is_there_twice_is_uninstalled_where_it_was_installed_from() {
     // One from a file, one from Flathub: each is taken off without the other.
     let mixed = format!("{HARBOR}\\tuser\\tharbor-origin\\n{HARBOR}\\tsystem\\tflathub\\n");
     assert_eq!(uninstall("un-hub", &mixed, false), (true, vec![system]));
-    assert_eq!(uninstall("un-file", &mixed, true), (true, vec![user]));
+    assert_eq!(uninstall("un-file", &mixed, true), (true, vec![user.clone()]));
     // Both the person's own, of two branches: named by its branch.
     let branches = format!("{HARBOR}\\tuser\\tflathub\\tstable\\n{HARBOR}\\tuser\\tharbor-origin\\tmaster\\n");
     assert_eq!(uninstall("un-stable", &branches, false), (true, vec![format!("{user}//stable")]));
