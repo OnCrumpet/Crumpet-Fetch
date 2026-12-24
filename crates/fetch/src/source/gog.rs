@@ -788,6 +788,10 @@ impl Source for Gog {
         }
     }
 
+    fn readable_on(&self, _: &Platform) -> bool {
+        true
+    }
+
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
         if query.trim().chars().count() < 2 {
             return Ok(Vec::new());

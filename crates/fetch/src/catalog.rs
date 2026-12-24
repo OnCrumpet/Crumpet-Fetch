@@ -483,6 +483,15 @@ impl Catalog {
         })
     }
 
+    /// The source whose pages these are, also where nothing of it can be installed (see
+    /// [`Source::readable_on`]). Never for what leads to an install.
+    fn to_read(&self, kind: SourceKind) -> Result<&Arc<dyn Source>> {
+        match self.sources.iter().find(|s| s.kind() == kind && s.readable_on(&self.platform)) {
+            Some(source) => Ok(source),
+            None => self.source(kind),
+        }
+    }
+
     /// The names of the system repositories being read (`cachyos-v3`, `extra`, ...).
     /// Reads the package databases if that has not happened yet.
     pub fn system_repositories(&self) -> Vec<String> {
@@ -1297,7 +1306,7 @@ impl Catalog {
 
     /// The project's README as Markdown, or `None` when there is none to show.
     pub fn about(&self, id: &AppId) -> Result<Option<String>> {
-        self.source(id.source)?.about(&id.key)
+        self.to_read(id.source)?.about(&id.key)
     }
 
     /// Fetch star ratings (at most once a day; see `ratings`) and read the system's
@@ -1421,7 +1430,7 @@ impl Catalog {
             Some((appstream_id, _)) => crate::ratings::own_language_first(language, |code| {
                 crate::ratings::fetch_reviews_in(self.http.as_ref(), &appstream_id, code).unwrap_or_default()
             }),
-            None => self.source(id.source).map(|source| source.reviews_in(&id.key, language)).unwrap_or_default(),
+            None => self.to_read(id.source).map(|source| source.reviews_in(&id.key, language)).unwrap_or_default(),
         }
     }
 
@@ -1432,7 +1441,7 @@ impl Catalog {
         if self.rated_as(id).is_some() {
             return (Vec::new(), String::new());
         }
-        self.source(id.source).map(|source| source.reviews_after(&id.key, language, mark)).unwrap_or_default()
+        self.to_read(id.source).map(|source| source.reviews_after(&id.key, language, mark)).unwrap_or_default()
     }
 
     /// The review to read from someone who likes the app, and the one from someone who
@@ -1443,7 +1452,7 @@ impl Catalog {
         let against = match self.rated_as(id).is_some() {
             true => most_helpful(&all, false).cloned(),
             false => self
-                .source(id.source)
+                .to_read(id.source)
                 .ok()
                 .and_then(|source| most_helpful(&source.reviews_against(&id.key, language), false).cloned()),
         };
@@ -1452,7 +1461,7 @@ impl Catalog {
 
     /// How a game stands with those who play it (see [`crate::standing`]).
     pub fn standing(&self, id: &AppId, language: &str) -> crate::standing::Standing {
-        self.source(id.source).map(|source| source.standing(&id.key, language)).unwrap_or_default()
+        self.to_read(id.source).map(|source| source.standing(&id.key, language)).unwrap_or_default()
     }
 
     /// Say of those of these apps that are games which kind each is (`game_kind`), where
@@ -1477,17 +1486,17 @@ impl Catalog {
 
     /// The store's own artwork for the top of the app's page (see `Source::page_art`).
     pub fn page_art(&self, id: &AppId) -> crate::model::Art {
-        self.source(id.source).map(|s| s.page_art(&id.key)).unwrap_or_default()
+        self.to_read(id.source).map(|s| s.page_art(&id.key)).unwrap_or_default()
     }
 
     /// Screenshots the source publishes for the app (Flathub does; release pages do not).
     pub fn pictures(&self, id: &AppId) -> Vec<String> {
-        self.source(id.source).map(|s| s.pictures(&id.key)).unwrap_or_default()
+        self.to_read(id.source).map(|s| s.pictures(&id.key)).unwrap_or_default()
     }
 
     /// What the app's makers have written lately for the people who use it.
     pub fn news(&self, id: &AppId) -> Vec<crate::model::News> {
-        self.source(id.source).map(|s| s.news(&id.key)).unwrap_or_default()
+        self.to_read(id.source).map(|s| s.news(&id.key)).unwrap_or_default()
     }
 
     /// The newest release of a project on a code host (GitHub, Codeberg, GitLab) as a
@@ -1558,7 +1567,7 @@ impl Catalog {
 
     /// Videos the source publishes for the app (Steam's trailers).
     pub fn videos(&self, id: &AppId) -> Vec<crate::model::Video> {
-        self.source(id.source).map(|s| s.videos(&id.key)).unwrap_or_default()
+        self.to_read(id.source).map(|s| s.videos(&id.key)).unwrap_or_default()
     }
 
     /// The newest version a source has of each of these keys, for the ones it knows.
@@ -1624,17 +1633,17 @@ impl Catalog {
     /// what its source files it under, the words for its kind first (see
     /// `tags::shown`). Nothing from a source that is switched off.
     pub fn tags_of(&self, id: &AppId) -> Vec<String> {
-        if !self.active_sources().contains(&id.source) {
+        if self.disabled.contains(&id.source) {
             return Vec::new();
         }
-        let given = self.source(id.source).map(|source| source.shown_tags(&id.key)).unwrap_or_default();
+        let given = self.to_read(id.source).map(|source| source.shown_tags(&id.key)).unwrap_or_default();
         // (Not the project's own name among them: its owner's, its own, by its id.)
         let own: Vec<String> = id.key.split(['/', '.']).map(str::to_string).collect();
         crate::tags::shown_except(&given, &own)
     }
 
     pub fn source_summary(&self, id: &AppId) -> Result<AppSummary> {
-        self.source(id.source)?.summary(&id.key)
+        self.to_read(id.source)?.summary(&id.key)
     }
 
     /// One name for an app wherever it shows (its page, a search, the home page): the
@@ -2219,6 +2228,20 @@ mod tests {
     fn best(preset: &str, app: &str) -> String {
         let d = demo(preset).details(&id(app)).unwrap();
         d.release.unwrap().options.first().map(|o| o.asset.name.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_computers_games_can_be_read_about_on_a_phone_and_not_installed() {
+        for preset in ["android-arm64", "android-tv"] {
+            let catalog = demo(preset);
+            let game = id("steam:620");
+            assert!(!catalog.available_sources().contains(&SourceKind::Steam), "{preset}");
+            // (Steam is asked; the demo's has no such game.)
+            assert!(matches!(catalog.source_summary(&game), Err(Error::NotFound(_))), "{preset}");
+            assert!(matches!(catalog.details(&game), Err(Error::Unsupported(_))), "{preset}: nothing to install");
+        }
+        // (A store that only its own system can read stays shut.)
+        assert!(demo("android-arm64").source_summary(&id("winget:Valve.Steam")).is_err());
     }
 
     #[test]
