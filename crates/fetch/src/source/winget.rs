@@ -137,7 +137,9 @@ fn fits(package: &super::winget_index::Package, words: &str) -> Option<u8> {
         1
     } else if name.split([' ', '-']).any(|word| word == words) || name.contains(words) {
         2
-    } else if id.contains(&words.replace(' ', "")) {
+    } else if id.contains(&words.replace(' ', "")) || id.contains(&words.replace(' ', ".")) {
+        // (With a dot for the space too: "Cloudflare WARP" is `Cloudflare.Warp`, which
+        // winget calls "Cloudflare One Client".)
         3
     } else {
         return None;
@@ -357,11 +359,26 @@ fn agreements_shown(shown: &Shown, app: &AppSummary) -> Vec<crate::agreements::A
     found
 }
 
+/// Packages whose own name is another program's, or not one a person would know them
+/// by. [Seen among 501 well-known apps looked up on 2026-12-24.]
+const CALLED: &[(&str, &str)] = &[
+    // (not shown)
+    ("Microsoft.Git", "Microsoft Git"), // (not shown) Microsoft's own variant, for very large projects.
+    ("Threema.Threema", "Threema"),     // "threema-web"
+    ("Threema.Threema.Work", "Threema Work"), // (not shown)
+    ("Sonos.S1Controller", "Sonos S1 Controller"), // (not shown) For old speakers only.
+    ("DominikReichl.KeePass.Classic", "KeePass Classic"), // (not shown)
+    ("Kingsoft.WPSOffice.CN", "WPS Office (China)"), // (not shown)
+];
+
 /// What a package is called, not what its file is: some makers name the package
 /// after the installer it fetches ("Battle.net Setup"), which is not what anyone
 /// searches for or calls the app. Where the package's own id has the word too
 /// (`JRSoftware.InnoSetup`), it is the app's name and stays.
 fn app_name<'a>(id: &str, name: &'a str) -> &'a str {
+    if let Some((_, called)) = CALLED.iter().find(|(known, _)| known.eq_ignore_ascii_case(id)) {
+        return called;
+    }
     let trimmed = name.trim();
     let package = id.rsplit('.').next().unwrap_or(id).to_lowercase();
     if package.contains("setup") || package.contains("installer") {
@@ -382,6 +399,14 @@ fn summary_of(id: &str, name: &str, version: &str) -> AppSummary {
     app.version = (!version.is_empty() && version != "Unknown").then(|| version.to_string());
     app.homepage = format!("https://winget.run/pkg/{}", id.replacen('.', "/", 1));
     app
+}
+
+/// winget has Firefox and Thunderbird once more in each of a hundred languages, and
+/// the plain one can be set to any: another is meant only where its language was typed
+/// ("firefox fr").
+fn in_a_language_asked_for(id: &str, query: &str) -> bool {
+    crate::merge::only_language(id)
+        .is_none_or(|language| query.split_whitespace().any(|word| word.eq_ignore_ascii_case(language)))
 }
 
 impl Source for Winget {
@@ -415,6 +440,7 @@ impl Source for Winget {
             let Some(packages) = web.packages_for_search() else { return Ok(Vec::new()) };
             let mut hits: Vec<(u8, &super::winget_index::Package)> =
                 packages.iter().filter_map(|package| fits(package, &words).map(|rank| (rank, package))).collect();
+            hits.retain(|(_, package)| in_a_language_asked_for(&package.id, &words));
             hits.sort_by_key(|(rank, package)| (*rank, package.name.len(), package.id.len()));
             return Ok(hits
                 .into_iter()
@@ -427,16 +453,23 @@ impl Source for Winget {
         if query.chars().count() < 2 {
             return Ok(Vec::new());
         }
-        let count = limit.clamp(1, 20).to_string();
+        // (Room for Firefox in every language, which are then left out.)
+        let count = (limit.clamp(1, 20) * 3).to_string();
         let args =
             ["search", query.as_str(), "--source", "winget", "--count", count.as_str(), "--accept-source-agreements"];
         // A Windows without winget simply has no such source: nothing found, no error.
         let Ok(text) = (self.run)(&args.map(String::from)) else { return Ok(Vec::new()) };
-        Ok(parse_search(&text)
-            .into_iter()
-            .take(limit)
-            .map(|row| summary_of(&row.id, &row.name, &row.version))
-            .collect())
+        let mut rows = parse_search(&text);
+        // Nothing by that name: "Cloudflare WARP" is `Cloudflare.Warp`, which winget
+        // calls "Cloudflare One Client" and finds only by the whole of its id.
+        let id = query.split_whitespace().collect::<Vec<_>>().join(".");
+        if rows.is_empty() && id != query && crate::model::valid_key(SourceKind::Winget, &id) {
+            let mut again = args.map(String::from);
+            again[1] = id;
+            rows = (self.run)(&again).map(|text| parse_search(&text)).unwrap_or_default();
+        }
+        rows.retain(|row| in_a_language_asked_for(&row.id, &query));
+        Ok(rows.into_iter().take(limit).map(|row| summary_of(&row.id, &row.name, &row.version)).collect())
     }
 
     fn summary(&self, key: &str) -> Result<AppSummary> {
@@ -666,6 +699,14 @@ mod tests {
         assert_eq!(Winget::new().search_hits_are_final(), Some(Format::WingetPackage.label()));
         assert!(Winget::new().available_on(&Platform::preset("windows-x64").unwrap()));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn firefox_is_found_once_and_not_in_every_language() {
+        let shown = |id: &str, typed: &str| in_a_language_asked_for(id, typed);
+        assert!(shown("Mozilla.Firefox", "firefox") && shown("Mozilla.Firefox.ESR", "firefox"));
+        assert!(!shown("Mozilla.Firefox.ach", "firefox") && !shown("Mozilla.Thunderbird.en-GB", "thunderbird"));
+        assert!(shown("Mozilla.Firefox.fr", "firefox FR") && shown("Discord.Discord.ptb", "discord"));
     }
 
     #[test]

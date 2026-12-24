@@ -285,6 +285,18 @@ impl Product {
     }
 }
 
+/// The day a product was last updated, or nothing where the Store does not know it.
+/// Of a program its makers host themselves (its number begins with "XP") the Store
+/// gives the day its listing last changed: Visual Studio Code read as five years old.
+/// And a subscription "came out" on the first day of the year 1.
+/// [Read from the Store's answers on 2026-12-24.]
+fn published_on(id: &str, updated: &str) -> String {
+    match id.starts_with("XP") || updated.starts_with("0001") {
+        true => String::new(),
+        false => updated.chars().take(10).collect(),
+    }
+}
+
 impl Source for MicrosoftStore {
     fn kind(&self) -> SourceKind {
         SourceKind::MicrosoftStore
@@ -422,7 +434,7 @@ impl Source for MicrosoftStore {
         let updated = product.last_update_date_utc.as_deref().or(product.last_modified_date.as_deref()).unwrap_or("");
         Ok(vec![Release {
             version: product.version.clone().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| "latest".to_string()),
-            published: updated.chars().take(10).collect(),
+            published: published_on(&id, updated),
             prerelease: false,
             downloads: None,
             notes: String::new(),
