@@ -8,7 +8,12 @@
 //! - `status`: how things stand, at once and without the network, as one JSON object;
 //! - `check`: the same after asking for the newest version (`available`);
 //! - `install`: fetch it and make it the next to start. It goes on if the asker goes;
-//! - `rollback`: make the version before this one the next to start.
+//! - `rollback`: make the version before this one the next to start;
+//! - `add`, `remove`, `newest`, `tested`: change what the system is made of. The running
+//!   one is left alone: a version with the changes is made beside it, and has to show
+//!   that it works at the next start, like an update;
+//! - `install without PACKAGE...`, `install tested`: an update that what the person added
+//!   does not fit, without it.
 //!
 //! None asks for a password of the person at the device: a TV has no keyboard.
 //!
@@ -16,6 +21,7 @@
 //! does not start. [Not on a phone or a desk.]
 
 use super::{Host, Manager, Pending};
+use crumpet_fetch::arch_packages::is_name;
 use crumpet_fetch::error::{Error, Result};
 
 pub(super) const COMMAND: &str = "crumpet-os-update"; // (not shown)
@@ -39,6 +45,108 @@ pub(super) struct Status {
     pub trial: bool,
     /// The newest there is to install (`check` only).
     pub available: Option<String>,
+    /// The version its makers tested that the running one was made from. Not said by
+    /// one that cannot be changed.
+    pub tested: Option<String>,
+    /// The packages of Arch's that the person added.
+    pub packages: Vec<String>,
+    /// Everything was moved to what Arch had that day.
+    pub newest: bool,
+    pub held_back: Option<HeldBack>,
+}
+
+/// A tested version that could not be installed with what the person added.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct HeldBack {
+    pub version: String,
+    /// The command's own sentence.
+    pub why: String,
+    /// The added packages at fault; empty where that is not known.
+    pub packages: Vec<String>,
+}
+
+/// What the person made of the system their device came with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// The version its makers tested, underneath.
+    pub tested: String,
+    /// Added, in the order they were.
+    pub packages: Vec<String>,
+    /// Everything is as new as Arch had it that day, tested by nobody.
+    pub newest: bool,
+    pub held_back: Option<HeldBack>,
+    /// Why nothing can be changed at this moment, where it cannot.
+    pub not_now: Option<&'static str>,
+}
+
+impl Changes {
+    pub fn any(&self) -> bool {
+        self.newest || !self.packages.is_empty()
+    }
+}
+
+/// One change to what the system is made of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    Add(Vec<String>),
+    Remove(Vec<String>),
+    /// Everything as new as Arch has it today.
+    Newest,
+    /// Back to what its makers tested.
+    Tested,
+    /// The update that was held back, without these of the added packages.
+    UpdateWithout(Vec<String>),
+    /// The update that was held back, with none of the changes.
+    UpdateTested,
+}
+
+impl Change {
+    fn args(&self) -> Vec<&str> {
+        let (words, packages): (&[&str], &[String]) = match self {
+            Change::Add(packages) => (&["add"], packages),
+            Change::Remove(packages) => (&["remove"], packages),
+            Change::Newest => (&["newest"], &[]),
+            Change::Tested => (&["tested"], &[]),
+            Change::UpdateWithout(packages) => (&["install", "without"], packages), // (not shown)
+            Change::UpdateTested => (&["install", "tested"], &[]),                  // (not shown)
+        };
+        words.iter().copied().chain(packages.iter().map(String::as_str)).collect()
+    }
+}
+
+/// What the command says when it gives up, as it stands in the command: here so that a
+/// client can have each in the person's language.
+pub const SAYS: [&str; 16] = [
+    "Arch has no package called: {}.",
+    "The packages do not go together with this version of Crumpet OS. Nothing was changed.",
+    "The packages could not be downloaded. Nothing was changed. Try again later.",
+    "The packages could not be installed. Nothing was changed.",
+    "There is no network, and the packages have to be downloaded. Nothing was changed.",
+    "A second kernel cannot be added yet. Nothing was changed.",
+    "Your version does not fit on the system partition. Try it with fewer packages.",
+    "Your version could not be made. Nothing was changed.",
+    "There is not enough space. This needs {} GB free.",
+    "The system is already being changed.",
+    "This can only be done by someone at the device.",
+    "The tested version this one was made from is missing. Install the next update first.",
+    "The update server could not be reached, or its answer was not signed by Crumpet OS.",
+    "The update could not be installed. Nothing was changed.",
+    "Packages cannot be added on this kind of device yet. Nothing was changed.",
+    "That is too much at once. Name a few packages at a time.",
+];
+
+/// Make a version of the system with this change, to take over at the next start.
+pub(super) fn change(host: &dyn Host, change: &Change, line: &mut dyn FnMut(&str)) -> Result<()> {
+    if let Change::Add(packages) | Change::Remove(packages) | Change::UpdateWithout(packages) = change {
+        if let Some(wrong) = packages.iter().find(|name| !is_name(name)) {
+            return Err(Error::Unsupported(format!("“{wrong}” is not the name of a package.")));
+        }
+        if packages.is_empty() {
+            return Err(Error::Unsupported("No package was named.".to_string()));
+        }
+    }
+    super::run_updater(host, Manager::CrumpetOs, COMMAND, &change.args(), line)
 }
 
 impl Status {
@@ -48,6 +156,31 @@ impl Status {
             (Some(waiting), Some(running)) => crumpet_fetch::version::compare_rpm(waiting, running).is_lt(),
             _ => false,
         }
+    }
+
+    /// What the person made of the system, where it can be changed.
+    pub fn changes(&self) -> Option<Changes> {
+        let not_now = match self {
+            _ if self.busy => Some("The system is being changed right now."),
+            _ if self.waiting.is_some() => Some("Restart this device first: another version of the system is waiting."),
+            _ if self.trial => {
+                Some("The system was just changed, and is still being checked. Try again in a few minutes.")
+            }
+            _ => None,
+        };
+        Some(Changes {
+            tested: self.tested.clone()?,
+            packages: self.packages.clone(),
+            newest: self.newest,
+            held_back: self.held_back.clone().filter(|held| !held.version.is_empty()),
+            not_now,
+        })
+    }
+
+    /// Would installing this version only fail again, on what the person added? (With
+    /// everything at Arch's newest another day may do it.)
+    fn holds_back(&self, version: &str) -> bool {
+        !self.newest && self.held_back.as_ref().is_some_and(|held| held.version == version)
     }
 
     /// The update that did not start, in words. Not once another one is in place:
@@ -87,6 +220,10 @@ pub(super) fn pending(host: &dyn Host) -> Result<Vec<Pending>> {
     let Some(newest) = found.available.clone() else { return Ok(Vec::new()) };
     // Not one that is in use or in place already, nor one known not to start here.
     if [&found.running, &found.waiting, &found.failed].into_iter().flatten().any(|known| *known == newest) {
+        return Ok(Vec::new());
+    }
+    // Said with its way out (`Changes::held_back`), not offered as if it would work.
+    if found.holds_back(&newest) {
         return Ok(Vec::new());
     }
     if found.trial {
@@ -236,6 +373,58 @@ mod tests {
         // Nonsense is a check that failed, never "up to date".
         let (host, report) = system(idle, "?");
         assert_eq!(check(&host, &report).problems.len(), 1);
+    }
+
+    #[test]
+    fn what_the_person_added_is_told_and_changed_by_name() {
+        let own = r#"{"running":"1.2","tested":"1","packages":["htop","sl"],"newest":false,"held_back":null}"#;
+        let (host, report) = system(own, own);
+        let changes = check(&host, &report).changes.unwrap();
+        assert!(changes.any() && changes.not_now.is_none() && changes.held_back.is_none());
+        assert_eq!((changes.tested.as_str(), changes.packages.len()), ("1", 2));
+        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        for (change, ran) in [
+            (Change::Add(names(&["btop", "gtk4"])), "add btop gtk4"),
+            (Change::Remove(names(&["sl"])), "remove sl"),
+            (Change::Newest, "newest"),
+            (Change::Tested, "tested"),
+            (Change::UpdateWithout(names(&["sl"])), "install without sl"),
+            (Change::UpdateTested, "install tested"),
+        ] {
+            change_system(&host, &change, &mut |_| {}).unwrap();
+            assert_eq!(host.streamed.lock().unwrap().pop().unwrap(), format!("crumpet-os-update {ran}"));
+        }
+        // Nothing that is no name, and nothing where nothing is named, gets as far as the command.
+        for wrong in [names(&["-Syu"]), names(&["htop", "a b"]), Vec::new()] {
+            assert!(change_system(&host, &Change::Add(wrong), &mut |_| {}).is_err());
+        }
+        assert!(host.streamed.lock().unwrap().is_empty());
+        // One from before it could be changed, and one that cannot be right now.
+        let (host, report) = system(r#"{"running":"1"}"#, r#"{"running":"1"}"#);
+        assert_eq!(check(&host, &report).changes, None);
+        for state in [r#""waiting":"1.3""#, r#""trial":true"#, r#""busy":true"#] {
+            let now = format!(r#"{{"running":"1.2","tested":"1",{state}}}"#);
+            let (host, report) = system(&now, &now);
+            assert!(check(&host, &report).changes.unwrap().not_now.is_some(), "{state}");
+        }
+    }
+
+    #[test]
+    fn an_update_that_does_not_fit_is_told_with_what_is_at_fault_and_not_offered() {
+        let held = |newest: bool, available: &str| {
+            let now = format!(
+                r#"{{"running":"1.2","tested":"1","packages":["btdu"],"newest":{newest},"available":"{available}",
+                "held_back":{{"version":"2","why":"Arch has no package called: btdu.","packages":["btdu"]}}}}"#
+            );
+            let (host, report) = system(&now, &now);
+            check(&host, &report)
+        };
+        let found = held(false, "2");
+        assert!(found.pending.is_empty() && found.problems.is_empty(), "{found:?}");
+        assert_eq!(found.changes.unwrap().held_back.unwrap().packages, ["btdu"]);
+        // The one after it may fit, and so may the same one where Arch moves on every day.
+        assert_eq!(held(false, "3").pending[0].to, "3");
+        assert_eq!(held(true, "2").pending[0].to, "2");
     }
 
     #[test]
