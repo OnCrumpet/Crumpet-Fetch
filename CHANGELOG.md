@@ -5,6 +5,17 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
+## Unreleased
+
+- While another program works on an Arch system's packages (pacman, PackageKit for
+  Discover, Manjaro's pamac), `os::check` says that an update is being installed and
+  offers no `Repair` and no restart. Repair and the update run as root look who has
+  pacman's lock open, and leave it and everything else alone (code 78) while somebody
+  does. One of these programs sitting idle holds nothing up.
+- What pacman's `IgnorePkg` and `IgnoreGroup` hold back stays at its version in the
+  update and in Repair, kernels and drivers included. A kernel and the modules that
+  belong to it wait together; the log says so, and `Check::held` names them.
+
 ## 0.10.7 (2026-12-23)
 
 - `Catalog::file_games` says which of the apps found are games, and of which kind, where

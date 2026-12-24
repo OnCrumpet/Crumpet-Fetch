@@ -924,6 +924,9 @@ fn system(catalog: &Catalog, what: Option<&str>) -> Result<(), String> {
         }
         // What an update that was cut off left behind, put right.
         Some("repair") => {
+            if check.installing {
+                return Err("an update is being installed right now; look again when it has finished".to_string());
+            }
             let Some(repair) = check.repair else {
                 println!("Nothing needs repairing.");
                 return Ok(());

@@ -901,7 +901,9 @@ pub struct Check {
     /// settings stay in use.
     pub pacnew: Vec<String>,
     /// Updates apt keeps back and does not install: held on purpose (`apt-mark
-    /// hold`), or Ubuntu bringing an update to everyone in stages.
+    /// hold`), or Ubuntu bringing an update to everyone in stages. And what pacman's
+    /// settings hold back (`IgnorePkg`, `IgnoreGroup`), with the rest of its kernel's
+    /// group where it is in one.
     pub held: Vec<String>,
     /// On a whole-image system: the image before this one, kept to go back to, by
     /// its version ("45.20261201.0"). None where there is none, or one is waiting.
@@ -1455,7 +1457,7 @@ fn running(host: &dyn Host, name: &str) -> bool {
 /// lock without its tool running is one left by a cut, which Repair is for.)
 fn updating_now(host: &dyn Host, manager: Manager) -> bool {
     match manager {
-        Manager::Pacman => host.exists(PACMAN_LOCK) && running(host, "pacman"),
+        Manager::Pacman => pacman_at_work(host).is_some(),
         Manager::Apt => {
             apt_lock_held(host)
                 && ["apt", "apt-get", "dpkg", "aptitude", "unattended-upgr"].iter().any(|name| running(host, name))
@@ -1535,10 +1537,41 @@ pub fn dpkg_left(host: &dyn Host) -> (Vec<String>, Vec<String>) {
     (reinstall, unfinished)
 }
 
-/// pacman's lock is there. Held by something that is running, or left behind?
+/// The program that is changing the system's packages through pacman's lock right now,
+/// if any: pacman, or one with pacman's library in it and no pacman to be seen
+/// (PackageKit for Discover and GNOME Software, Manjaro's pamac). Each of them can also
+/// sit idle for minutes with no lock, which is nobody's business: the lock has to be
+/// there, and the program has to have been running when it was made (one started since,
+/// as PackageKit is at every sign-in, did not make it: the power went, and it stayed).
+/// The person may not see who has the file open; the root scripts can, and look again
+/// (`others` in `arch_root_sh!`), which also finds a program not named here.
+/// [That `pamac` run as root takes the lock itself is assumed; none of Manjaro's was tried.]
+fn pacman_at_work(host: &dyn Host) -> Option<&'static str> {
+    if !host.exists(PACMAN_LOCK) {
+        return None;
+    }
+    let locked = host.modified(PACMAN_LOCK);
+    ["pacman", "packagekitd", "pamac-daemon", "pamac"] // (not shown)
+        .into_iter()
+        .find(|name| running(host, name) && !locked.is_some_and(|locked| began_after(host, name, locked)))
+}
+
+/// Did every running program of this name begin after `moment` (seconds since 1970)?
+/// Not known counts as no.
+fn began_after(host: &dyn Host, name: &str, moment: u64) -> bool {
+    // (`etimes` counts whole seconds; a few are allowed for.)
+    const NEAR: u64 = 5;
+    let Ok(out) = host.run_briefly("ps", &["-C", name, "-o", "etimes="], 5) else { return false };
+    let Some(oldest) = out.stdout.lines().filter_map(|line| line.trim().parse::<u64>().ok()).max() else {
+        return false;
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_secs());
+    now.saturating_sub(oldest) > moment + NEAR
+}
+
+/// pacman's lock is there, and nothing that runs can be holding it: left behind.
 fn pacman_lock_is_stale(host: &dyn Host) -> bool {
-    // (PackageKit holds it too, with no pacman of its own to be seen.)
-    host.exists(PACMAN_LOCK) && !["pacman", "packagekitd", "pamac-daemon"].iter().any(|name| running(host, name))
+    host.exists(PACMAN_LOCK) && pacman_at_work(host).is_none()
 }
 
 /// What an update that was cut off has left to put right, if anything.
@@ -1555,7 +1588,10 @@ fn repair_wanted(host: &dyn Host, report: &Report, problems: &[String]) -> Optio
             return Some(Repair::Dpkg);
         }
     }
-    if has(Manager::Pacman) {
+    // (Nothing of pacman's while another program is changing the packages: a start-up
+    // image taken away for a moment, a transaction begun and not ended, a record not
+    // yet written are its work going on, and a repair beside it would spoil it.)
+    if has(Manager::Pacman) && pacman_at_work(host).is_none() {
         // The kernels first: without them the computer does not start.
         if !arch_kernels_missing(host).is_empty() {
             return Some(Repair::ArchKernels);
@@ -1588,6 +1624,10 @@ fn repair_wanted(host: &dyn Host, report: &Report, problems: &[String]) -> Optio
 
 /// Put right what a cut-off update left. `line` receives what the tool prints.
 pub fn repair(host: &dyn Host, repair: Repair, line: &mut dyn FnMut(&str)) -> Result<()> {
+    // (Asked again now, before the password: the check may be from a while ago.)
+    if program_is_arch(repair) && pacman_at_work(host).is_some() {
+        return Err(busy(Manager::Pacman.label()));
+    }
     let (program, mut args) = repair.command();
     // Packages dpkg must have installed again: given to the repair by name, as
     // arguments of its own (never spliced into its text). `dpkg --configure -a`
@@ -1626,6 +1666,7 @@ pub fn repair(host: &dyn Host, repair: Repair, line: &mut dyn FnMut(&str)) -> Re
             Err(crate::said::room_went(false, room_at(host, "/").map_or(0, |(free, _)| free), ROOM_TO_INSTALL, true))
         }
         KERNEL_NOT_WHOLE if program_is_arch(repair) => Err(crate::said::kernel_files_missing()),
+        OTHER_AT_WORK if program_is_arch(repair) => Err(busy(Manager::Pacman.label())),
         code => Err(Error::Unsupported(format!(
             "The repair stopped with an error (code {code}). The details show what it said."
         ))),
@@ -1800,7 +1841,7 @@ fn known_failure(tool: &str, said: &str) -> Option<Error> {
         "waiting for process",              // (not shown)
         "another app is currently holding", // (not shown)
     ]) {
-        return plain(format!("{tool} is busy: another updater is running. Try again when it has finished."));
+        return Some(busy(tool));
     }
     // (pacman's "could not extract … (Write failed)" and dnf's "Curl error (23)",
     // a download that could not be written, are a full disk too.)
@@ -1842,6 +1883,40 @@ fn known_failure(tool: &str, said: &str) -> Option<Error> {
     None
 }
 
+/// Another program is installing or updating through this tool: it is waited for.
+fn busy(tool: &str) -> Error {
+    Error::Unsupported(format!("{tool} is busy: another updater is running. Try again when it has finished."))
+}
+
+/// What the person told pacman to hold back (`IgnorePkg`, `IgnoreGroup`) and something
+/// newer waits for, by what `pacman -Qu` printed; and, where one of them is a kernel or
+/// belongs to one, all that belongs to that kernel, which the update leaves alone too
+/// (see `leave` in `arch_root_sh!`).
+fn pacman_held(host: &dyn Host, listed: &str) -> Vec<String> {
+    let mut held: Vec<String> = listed
+        .lines()
+        .filter(|line| line.trim_end().ends_with("[ignored]")) // (not shown)
+        .filter_map(|line| line.split_whitespace().next())
+        .map(str::to_string)
+        .collect();
+    if held.is_empty() {
+        return held;
+    }
+    let waiting: Vec<String> = parse_pacman(listed).into_iter().map(|p| p.name).collect();
+    let kernels = kernel_groups(host);
+    let of_theirs: Vec<String> = kernels
+        .iter()
+        .filter(|group| group.iter().any(|name| held.contains(name)))
+        .flatten()
+        .filter(|name| waiting.contains(name))
+        .cloned()
+        .collect();
+    held.extend(of_theirs);
+    held.sort();
+    held.dedup();
+    held
+}
+
 /// Are pacman's package lists newer than what is installed? Arch's packages are
 /// built against each other as they stand that day. With the lists refreshed and
 /// the system not yet updated (a `pacman -Sy`, or an update that fetched the lists
@@ -1853,8 +1928,9 @@ fn known_failure(tool: &str, said: &str) -> Option<Error> {
 /// real.]
 pub fn lists_ahead(host: &dyn Host) -> bool {
     host.run_briefly("pacman", &["-Qu"], 30).is_ok_and(|out| {
-        out.stdout.lines().any(|line| line.contains(" -> ") && !line.contains("[ignored]"))
-        // (not shown)
+        // (What is held back waits for good, and is no reason to refuse.)
+        let held = pacman_held(host, &out.stdout);
+        parse_pacman(&out.stdout).iter().any(|p| !held.contains(&p.name))
     })
 }
 
@@ -1983,10 +2059,10 @@ pub fn preflight(host: &dyn Host, report: &Report, pending: &[Pending], attended
     }
     let busy = |names: &[&str]| names.iter().find(|name| running(host, name)).map(|name| name.to_string());
     let other = if wanted(Manager::Pacman) && host.exists(PACMAN_LOCK) {
-        if pacman_lock_is_stale(host) {
-            return refuse(Repair::PacmanLock.why().to_string());
+        match pacman_at_work(host) {
+            Some(name) => Some(name.to_string()),
+            None => return refuse(Repair::PacmanLock.why().to_string()),
         }
-        Some("pacman".to_string())
     } else if wanted(Manager::Apt) {
         // unattended-upgrades' service runs all the time on Debian and Ubuntu, waiting
         // for a shutdown signal ("unattended-upgr" too): it is at work only while it
@@ -2842,6 +2918,19 @@ pub fn check(host: &dyn Host, report: &Report) -> Check {
     if report.managers.contains(&Manager::Pacman) {
         check.way_back = way_back(host);
         check.started_from = started_from_fallback(host);
+        // Another program is changing the packages: a kernel's files may be away for a
+        // moment. No restart is offered in the middle of it, and nothing is said of a
+        // kernel that does not start; the next check, once it is done, says what is so.
+        if pacman_at_work(host).is_some() {
+            check.restart_needed = false;
+            check.started_from = None;
+        } else if let Ok(out) = host.run_briefly("pacman", &["-Qu"], 30) {
+            // What is held back, said: from pacman's own lists, as `checkupdates` leaves
+            // these out without a word.
+            check.held = pacman_held(host, &out.stdout);
+            let held = &check.held;
+            check.pending.retain(|p| p.manager != Manager::Pacman || !held.contains(&p.name));
+        }
     }
     check.goes_back = check.restart_needed && staged_is_older(host);
     check.repair = repair_wanted(host, report, &check.problems);
@@ -2978,6 +3067,17 @@ pub fn update_commands(report: &Report) -> Vec<(Manager, &'static str, Vec<&'sta
 ///   (read with `bsdtar -tf`). The broken record is moved aside first, to
 ///   `/var/lib/pacman/crumpet-aside`: pacman refuses to install over a record it cannot
 ///   read ("invalid or corrupted package"), which a cut leaves as often as not;
+/// - `others`: is another program at work on the packages? Whoever took pacman's lock
+///   keeps the file open until it is done (libalpm's `_alpm_handle_lock`), whatever the
+///   program is called; one idle beside a lock left behind does not have it open. By
+///   name only where that cannot be seen;
+/// - `held` / `leave <kernel groups>`: what the person's `IgnorePkg` and `IgnoreGroup`
+///   hold back (`pacman -Qu` marks it), and the groups that have one of them, named in
+///   the log and left as they are, whole: `pacman -S` by name with `--noconfirm`
+///   installs a held package all the same, and a kernel without its driver, or a
+///   driver ahead of its kernel, starts with no picture;
+/// - `again <packages>`: held ones that lost files installed again at the version they
+///   are held at, from pacman's cache;
 /// - `upgrade <kernel groups>`: everything downloaded (`-Syuw`), the room measured,
 ///   everything but the kernels installed (`-Su --ignore`), then each kernel with its own
 ///   modules in a transaction of its own, its files checked before the next begins.
@@ -2986,7 +3086,8 @@ pub fn update_commands(report: &Report) -> Vec<(Manager, &'static str, Vec<&'sta
 ///   harmful partial upgrade: a kernel and its own modules (same pkgbase, or depending
 ///   on it by name) move together, and nothing else depends on a kernel's version. Where
 ///   pacman cannot leave them out (something updated needs a new one), it is all one
-///   transaction, as before. Returns 75 for no room, 77 for a kernel not whole.
+///   transaction, as before. Returns 75 for no room, 77 for a kernel not whole, 78 for
+///   another program at work.
 ///
 /// Its paths start at `$CRUMPET_TEST_ROOT` (unset as root: pkexec clears the
 /// environment) so that tests can lay out each kind of `/boot`.
@@ -3030,14 +3131,32 @@ macro_rules! arch_root_sh {
             [ -n \"$a\" ] || return 1; \
             set --; while IFS= read -r f; do case \"$f\" in .*|*/|'') ;; *) set -- \"$@\" --overwrite \"/$f\";; esac; done <<EOF\n$(bsdtar -tf \"$a\" | sed 's/[][*?]/?/g')\nEOF\n\
             pacman -U --noconfirm \"$@\" \"$a\"; }; \
-        upgrade() { pacman -Syuw --noconfirm || return $?; roomy || return 75; \
+        L=$R/var/lib/pacman/db.lck; \
+        others() { [ -e \"$L\" ] || return 1; \
+            if [ -d /proc/self/fd ] && find / -maxdepth 0 -lname x >/dev/null 2>&1; then \
+                for f in $(find /proc/[0-9]*/fd -maxdepth 1 -lname '*/db.lck' 2>/dev/null); do [ \"$f\" -ef \"$L\" ] && return 0; done; return 1; fi; \
+            for n in pacman packagekitd pamac-daemon pamac; do pgrep -x \"$n\" >/dev/null && return 0; done; return 1; }; \
+        held() { LC_ALL=C pacman -Qu 2>/dev/null | while read -r n rest; do case \"$rest\" in *'[ignored]') echo \"$n\";; esac; done; }; \
+        leave() { left=; [ $# -gt 0 ] || return 0; h=\" $(held | tr '\\n' ' ')\"; g=; hit=; for a in \"$@\" --; do \
+                if [ \"$a\" != -- ]; then g=\"$g $a\"; case \"$h\" in *\" $a \"*) hit=\"$hit $a\";; esac; continue; fi; \
+                [ -z \"$hit\" ] || { left=\"$left$g\"; echo \"Held back in pacman's settings:$hit. Left alone, with what belongs to the same kernel:$g\"; }; \
+                g=; hit=; done; }; \
+        isleft() { case \"$left \" in *\" $1 \"*) return 0;; esac; return 1; }; \
+        again() { r=0; fs=; for n in \"$@\"; do v=$(pacman -Q \"$n\" 2>/dev/null); v=${v#* }; \
+                a=$(ls $R/var/cache/pacman/pkg/\"$n-$v\"-*.pkg.tar.* 2>/dev/null | grep -v '[.]sig$' | head -n 1); \
+                if [ -n \"$a\" ]; then fs=\"$fs $a\"; else echo \"$n $v is held back and has lost files, and pacman's cache no longer has that version: left as it is\"; r=1; fi; done; \
+            [ -z \"$fs\" ] || pacman -U --noconfirm $fs || r=1; return $r; }; \
+        upgrade() { others && return 78; c=0; pacman -Syuw --noconfirm || c=$?; \
+            if [ $c -ne 0 ] && others; then return 78; fi; leave \"$@\"; [ $c -eq 0 ] || return $c; roomy || return 75; \
             ign=$(for a in \"$@\"; do [ \"$a\" = -- ] || echo \"$a\"; done | paste -sd, -); \
-            if [ -z \"$ign\" ] || ! pacman -Sup --noconfirm --ignore \"$ign\" >/dev/null 2>&1; then pacman -Su --noconfirm || return $?; all_whole || return 77; return 0; fi; \
+            if [ -z \"$ign\" ] || ! pacman -Sup --noconfirm --ignore \"$ign\" >/dev/null 2>&1; then \
+                l=$(echo $left | tr ' ' ,); pacman -Su --noconfirm ${l:+--ignore \"$l\"} || return $?; all_whole || return 77; return 0; fi; \
             pacman -Su --noconfirm --ignore \"$ign\" || return $?; \
             group=; for a in \"$@\" --; do \
                 if [ \"$a\" != -- ]; then group=\"$group $a\"; continue; fi; \
-                [ -n \"$group\" ] || continue; roomy || return 76; \
-                pacman -S --noconfirm --needed $group || return $?; pb=${group# }; pb=${pb%% *}; \
+                [ -n \"$group\" ] || continue; pb=${group# }; pb=${pb%% *}; \
+                if isleft \"$pb\"; then group=; continue; fi; roomy || return 76; \
+                pacman -S --noconfirm --needed $group || return $?; \
                 kernels | while read -r k kv; do if [ \"$k\" = \"$pb\" ] && ! whole \"$k\" \"$kv\"; then exit 77; fi; done || return 77; \
                 group=; done; \
             all_whole || return 77; return 0; }; "
@@ -3059,7 +3178,8 @@ const APT_ONLY_THESE: &str =
 const PACMAN_UPDATE: &str = concat!("umask 022; ", arch_root_sh!(), "upgrade \"$@\""); // (not shown)
 
 /// Arch's repair after a cut-off update or a full disk, run as root, with the kernel
-/// groups after the text: pacman's lock taken away where no pacman holds it; nothing
+/// groups after the text: nothing at all, not even the lock touched, while another
+/// program is at work on the packages; pacman's lock taken away where nobody has it; nothing
 /// at all on a nearly full disk (it reinstalled a healthy kernel there and left 409
 /// broken modules, C23); package records a cut emptied mended from their own archives;
 /// the update finished the safe way; what lost its files installed again, the
@@ -3069,26 +3189,31 @@ const PACMAN_UPDATE: &str = concat!("umask 022; ", arch_root_sh!(), "upgrade \"$
 /// and pacman's own hook indexes them, where depmod alone would index modules a full
 /// disk cut short); the start-up images built again by the layout's own tool; every
 /// kernel checked. Its code says how it
-/// went: 75 no room, 77 a kernel not whole, 1 a step that failed, 0 all well. Fixed text.
+/// went: 75 no room, 77 a kernel not whole, 78 another program at work, 1 a step that
+/// failed, 0 all well. What is held back stays at its version (`leave`, `again`). Fixed text.
 const PACMAN_REPAIR: &str = concat!(
     "umask 022; ",
     arch_root_sh!(),
     "unindexed() { m=$R/usr/lib/modules/$1; [ \"$1\" != - ] && [ -d \"$m/kernel\" ] && { [ ! -s \"$m/modules.dep\" ] || [ ! -s \"$m/modules.dep.bin\" ]; }; }; \
-    pgrep -x pacman >/dev/null || rm -f /var/lib/pacman/db.lck; fail=0; \
+    if others; then echo \"Another program is updating the system. Its lock is left alone, and nothing was changed.\"; exit 78; fi; \
+    rm -f \"$L\"; fail=0; \
     roomy || exit 75; \
     for p in $R/etc/mkinitcpio.d/*.preset; do [ -e \"$p\" ] && [ ! -s \"$p\" ] || continue; \
         echo \"Taking away the empty $p, for the kernel's install to write it again\"; rm -f \"$p\"; done; \
-    for n in $(emptied); do echo \"Mending the empty record of $n\"; mend \"$n\" || fail=1; done; \
-    upgrade \"$@\"; c=$?; [ $c -eq 75 ] || [ $c -eq 76 ] && exit $c; [ $c -eq 0 ] || [ $c -eq 77 ] || fail=1; \
+    for n in $(emptied); do others && exit 78; echo \"Mending the empty record of $n\"; mend \"$n\" || fail=1; done; \
+    upgrade \"$@\"; c=$?; case $c in 75|76|78) exit $c;; esac; [ $c -eq 0 ] || [ $c -eq 77 ] || fail=1; \
     kin=$(for a in \"$@\"; do [ \"$a\" = -- ] || echo \"$a\"; done); \
     broken=$(pacman -Qkq 2>/dev/null | cut -d' ' -f1 | sort -u | grep -vxF \"$kin\"); \
-    if [ -n \"$broken\" ]; then pacman -S --noconfirm $broken || fail=1; fi; \
+    if [ -n \"$broken\" ]; then h=$(held); own=$(echo \"$broken\" | grep -xF \"$h\"); rest=$(echo \"$broken\" | grep -vxF \"$h\"); [ -n \"$h\" ] || { own=; rest=$broken; }; \
+        [ -z \"$own\" ] || again $own || fail=1; [ -z \"$rest\" ] || pacman -S --noconfirm $rest || fail=1; fi; \
     group=; for a in \"$@\" --; do \
         if [ \"$a\" != -- ]; then group=\"$group $a\"; continue; fi; \
         [ -n \"$group\" ] || continue; pb=${group# }; pb=${pb%% *}; \
         bad=$(kernels | while read -r k kv; do if [ \"$k\" = \"$pb\" ] && { ! whole \"$k\" \"$kv\" || unindexed \"$kv\"; }; then echo y; fi; done); \
         lost=$(pacman -Qkq $group 2>/dev/null); \
-        if [ -n \"$bad$lost\" ]; then roomy || exit 75; pacman -S --noconfirm $group || fail=1; fi; group=; done; \
+        if [ -n \"$bad$lost\" ]; then roomy || exit 75; \
+            if isleft \"$pb\"; then again $({ [ -z \"$bad\" ] || echo \"$pb\"; echo \"$lost\" | cut -d' ' -f1; } | sort -u) || fail=1; \
+            else pacman -S --noconfirm $group || fail=1; fi; fi; group=; done; \
     regen || fail=1; all_whole || exit 77; exit $fail"
 ); // (not shown)
 
@@ -3101,6 +3226,9 @@ const ROOM_DROPPED: i32 = 75;
 /// The same, once some of it was installed (everything but the kernels, or some of
 /// them): it must not be said that nothing was changed (A06).
 const ROOM_WENT_PART: i32 = 76;
+/// Another program is changing the system's packages (it has pacman's lock open):
+/// the scripts leave its lock, and everything else, as they are.
+const OTHER_AT_WORK: i32 = 78;
 /// The least free room, in megabytes, on the system's disk once the updates are
 /// downloaded, for them to be unpacked.
 const ROOM_TO_INSTALL: u64 = 512;
@@ -3306,6 +3434,7 @@ fn run_updater_hearing(
         0 => Ok(()),
         // (Which disk ran short: a `/boot` of its own, else the system's.)
         KERNEL_NOT_WHOLE if manager == Manager::Pacman => Err(crate::said::kernel_files_missing()),
+        OTHER_AT_WORK if manager == Manager::Pacman => Err(busy(manager.label())),
         code @ (ROOM_DROPPED | ROOM_WENT_PART) if manager == Manager::Pacman => {
             let part = code == ROOM_WENT_PART;
             let boot = room_at(host, "/boot").filter(|(free, own)| *own && *free < ROOM_FOR_BOOT);
@@ -3331,6 +3460,11 @@ fn run_updater_hearing(
             // pacman that stopped: the kernels first, then "stopped partway" where its
             // log says it had begun changing things.
             if manager == Manager::Pacman {
+                // (Another program took the lock meanwhile: what looks unfinished is
+                // its work, and no Repair's.)
+                if pacman_at_work(host).is_some() {
+                    return Err(busy(manager.label()));
+                }
                 if !arch_kernels_missing(host).is_empty() {
                     return Err(crate::said::kernel_files_missing());
                 }
@@ -5692,6 +5826,7 @@ esac
             calls,
             [
                 "-Syuw|--noconfirm|",
+                "-Qu|",
                 "-Sup|--noconfirm|--ignore|linux,linux-headers,nvidia,linux-lts|",
                 "-Su|--noconfirm|--ignore|linux,linux-headers,nvidia,linux-lts|",
                 "-S|--noconfirm|--needed|linux|linux-headers|nvidia|",
@@ -5750,6 +5885,150 @@ esac
         assert_eq!(arch_root("well", &whole, 9_000_000, "", PACMAN_REPAIR, &groups).0, 0);
         let (code, _) = arch_root("failing", &whole, 9_000_000, "[ \"$1\" = -U ] && exit 1", PACMAN_REPAIR, &groups);
         assert_eq!(code, 1, "its own failures in its code");
+    }
+
+    /// While another program is changing the packages, nothing of pacman's looks broken:
+    /// no Repair, no restart, only that an update is under way. The same program sitting
+    /// idle, with no lock or beside one left behind before it began, blocks nothing.
+    #[test]
+    fn no_arch_repair_is_offered_while_another_program_updates_the_system() {
+        let report = describe(&whole_log(""), &platform("linux-x64-arch"));
+        let begun = "[2026-12-19T10:00:00+0000] [ALPM] transaction started\n";
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        for name in ["pacman", "packagekitd", "pamac-daemon", "pamac"] {
+            let runs = |host: FakeHost| {
+                host.command(&format!("pgrep -x {name}"), 0, "77\n").command(
+                    &format!("ps -C {name} -o etimes="),
+                    0,
+                    "    100\n",
+                )
+            };
+            let locked = |ago: u64| {
+                let mut host = runs(whole_log(begun)).file(PACMAN_LOCK, "").file("/run/reboot-required", "");
+                host.modified.insert(PACMAN_LOCK.to_string(), now - ago);
+                host
+            };
+            let found = check(&locked(20), &report);
+            assert_eq!((found.repair, found.installing, found.restart_needed), (None, true, false), "{name}");
+            // A kernel's start-up image is away while its transaction runs.
+            let away = locked(20).file("/boot/initramfs-linux.img", "");
+            assert_eq!(arch_kernels_missing(&away), ["linux"]);
+            assert_eq!(check(&away, &report).repair, None, "{name}");
+            // Asked for all the same (the page is from before): no password is asked for.
+            let refused = repair(&away, Repair::ArchKernels, &mut |_| {}).unwrap_err().to_string();
+            assert!(refused.contains("another updater is running"), "{refused}");
+            assert!(away.streamed.lock().unwrap().is_empty());
+            let waits = preflight(&locked(20), &report, &[], true).unwrap_err().to_string();
+            assert!(waits.contains(&format!("({name})")), "{waits}");
+            // Idle, with no lock: nothing is under way, and what was cut off is mended.
+            let idle = check(&runs(whole_log(begun)), &report);
+            assert!(!idle.installing);
+            if name != "pacman" {
+                assert_eq!(idle.repair, Some(Repair::PacmanUnfinished), "{name}");
+            }
+            assert_eq!(check(&runs(whole_log("")), &report).repair, None);
+            // Begun after the lock was made: not its own, but one a cut left behind.
+            let left = check(&locked(1000), &report);
+            assert_eq!((left.repair, left.installing), (Some(Repair::PacmanLock), false), "{name}");
+        }
+        // The root script's own answer, where the person's check could not tell.
+        let mut host = whole_log(begun);
+        host.install_code = OTHER_AT_WORK;
+        let refused = repair(&host, Repair::PacmanUnfinished, &mut |_| {}).unwrap_err().to_string();
+        assert!(refused.contains("another updater is running"), "{refused}");
+        let refused = update(&host, &report, &mut |_| {}).unwrap_err().to_string();
+        assert!(refused.contains("another updater is running"), "{refused}");
+    }
+
+    /// The root scripts look who has pacman's lock open, whatever the program is called
+    /// (here the shell itself, before the script begins), and leave everything alone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_arch_scripts_leave_a_lock_that_somebody_holds_alone() {
+        let files = [
+            "/usr/lib/modules/6.18.2-arch1-1/pkgbase=linux\n",
+            "/boot/vmlinuz-linux=x",
+            "/boot/initramfs-linux.img=x",
+            "/etc/mkinitcpio.d/linux.preset",
+            "/var/lib/pacman/local/foo-1.0-1/desc",
+            "/var/cache/pacman/pkg/foo-1.0-1-x86_64.pkg.tar.zst",
+            "/var/lib/pacman/db.lck",
+        ];
+        let after = "trap 'for f in var/lib/pacman/db.lck etc/mkinitcpio.d/linux.preset var/lib/pacman/local/foo-1.0-1/desc; do [ -e \"$ROOT/$f\" ] && echo \"kept $f\"; done' EXIT; ";
+        let held = "exec 9<\"$ROOT/var/lib/pacman/db.lck\"; ";
+        let groups = ["linux", "--"];
+        for (tag, script) in [("held-repair", PACMAN_REPAIR), ("held-update", PACMAN_UPDATE)] {
+            let (code, said) = arch_root(tag, &files, 9_000_000, "", &format!("{after}{held}{script}"), &groups);
+            assert_eq!(code, OTHER_AT_WORK, "{said}");
+            assert_eq!(said.matches("kept ").count(), 3, "{said}");
+            assert!(!said.contains('|'), "pacman is not run: {said}");
+        }
+        // Nobody has it open: left behind by a cut, taken away, and the repair done.
+        let (_, said) = arch_root("left", &files, 9_000_000, "", &format!("{after}{PACMAN_REPAIR}"), &groups);
+        assert!(!said.contains("kept var/lib/pacman/db.lck") && said.contains("-U|--noconfirm|"), "{said}");
+    }
+
+    /// `IgnorePkg` and `IgnoreGroup`: a held kernel or driver is never named to
+    /// `pacman -S`, which would install it all the same; its kernel's group waits
+    /// whole, the log says so, and the other kernel is still updated.
+    #[cfg(unix)]
+    #[test]
+    fn what_the_person_holds_back_stays_out_of_the_kernels_turn() {
+        let files = [
+            "/usr/lib/modules/6.18.2-arch1-1/pkgbase=linux\n",
+            "/usr/lib/modules/6.12.60-1-lts/pkgbase=linux-lts\n",
+            "/boot/vmlinuz-linux=x",
+            "/boot/initramfs-linux.img=x",
+            "/boot/vmlinuz-linux-lts=x",
+            "/boot/initramfs-linux-lts.img=x",
+            "/var/cache/pacman/pkg/linux-6.18.2-1-x86_64.pkg.tar.zst",
+        ];
+        let groups = ["linux", "linux-headers", "nvidia", "--", "linux-lts", "--"];
+        for held in ["linux", "nvidia"] {
+            let act = format!(
+                "[ \"$1\" = -Qu ] && printf '%s\\n' 'linux-lts 1-1 -> 2-1' '{held} 6.18.2-1 -> 6.18.3-1 [ignored]'"
+            );
+            for (tag, script) in [("update", PACMAN_UPDATE), ("repair", PACMAN_REPAIR)] {
+                let (code, said) = arch_root(&format!("{tag}-{held}"), &files, 9_000_000, &act, script, &groups);
+                assert_eq!(code, 0, "{said}");
+                assert!(said.contains("-S|--noconfirm|--needed|linux-lts|\n"), "{said}");
+                assert!(!said.contains("--needed|linux|"), "{said}");
+                assert!(said.contains(&format!("Held back in pacman's settings: {held}. Left alone")), "{said}");
+            }
+            // Where it all has to be one transaction, they are left out of that too.
+            let act = format!("{act}\n[ \"$1\" = -Sup ] && exit 1");
+            let (_, said) = arch_root(&format!("one-{held}"), &files, 9_000_000, &act, PACMAN_UPDATE, &groups);
+            assert!(said.contains("-Su|--noconfirm|--ignore|linux,linux-headers,nvidia|\n"), "{said}");
+        }
+        // A held kernel that lost its start-up image: put back at its own version, from
+        // pacman's cache, and never at the newer one.
+        let mut lost = files.to_vec();
+        lost.remove(3);
+        let act = "case \"$1 $2\" in '-Qu ') echo 'linux 6.18.2-1 -> 6.18.3-1 [ignored]';; '-Q linux') echo 'linux 6.18.2-1';; esac";
+        let (_, said) = arch_root("held-lost", &lost, 9_000_000, act, PACMAN_REPAIR, &groups);
+        assert!(said.contains("/linux-6.18.2-1-x86_64.pkg.tar.zst|\n") && said.contains("-U|--noconfirm|"), "{said}");
+        assert!(!said.contains("-S|--noconfirm|linux|"), "{said}");
+    }
+
+    /// The page says what is held back instead of counting it as waiting, and an app
+    /// can be installed although it waits for good.
+    #[test]
+    fn what_pacman_holds_back_is_said_as_held() {
+        let host = |listed: &str| {
+            whole_log("")
+                .file("/var/lib/pacman/local/linux-6.18.2-1/desc", "%NAME%\nlinux\n\n%BASE%\nlinux\n")
+                .file("/var/lib/pacman/local/nvidia-580.1-1/desc", "%NAME%\nnvidia\n\n%DEPENDS%\nlinux\n")
+                .command("checkupdates", 0, "nvidia 580.1-1 -> 581.1-1\nzlib 1.3-1 -> 1.3.1-1\n")
+                .command("pacman -Qu", 0, listed)
+        };
+        let held = "linux 6.18.2-1 -> 6.18.3-1 [ignored]\nnvidia 580.1-1 -> 581.1-1\n";
+        let both = host(&format!("{held}zlib 1.3-1 -> 1.3.1-1\n"));
+        let found = check(&both, &describe(&both, &platform("linux-x64-arch")));
+        assert_eq!(found.held, ["linux", "nvidia"]);
+        let names: Vec<&str> =
+            found.pending.iter().filter(|p| p.manager == Manager::Pacman).map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["zlib"]);
+        assert!(lists_ahead(&both) && !lists_ahead(&host(held)));
     }
 
     /// The third retest on Arch and CachyOS, by its logs: what a full disk or a cut
