@@ -452,8 +452,19 @@ impl Library {
     /// was opened: an older copy of a client reads the file as it stands, and one that
     /// finds the store there twice starts the wrong one.
     pub fn unsettled(path: &Path) -> bool {
-        let read = std::fs::read(path).ok().and_then(|text| serde_json::from_slice::<Library>(&text).ok());
+        let Ok(text) = std::fs::read(path) else { return false };
+        // A key an earlier version left in a torrent's address is gone from what was
+        // read, and is to go from the file too.
+        let keys = serde_json::from_slice::<serde_json::Value>(&text).is_ok_and(|raw| {
+            let torrents = raw["torrents"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let mut files = torrents.iter().filter_map(|torrent| torrent["file"].as_str());
+            files.any(|file| crate::torrent::without_key(file) != file)
+        });
+        let read = serde_json::from_slice::<Library>(&text).ok();
         read.is_some_and(|read| {
+            if keys {
+                return true;
+            }
             let mut settled = read.clone();
             settled.settle();
             settled != read
@@ -1116,6 +1127,13 @@ mod tests {
         assert!(!Library::unsettled(&path));
         std::fs::write(&path, "[not a library").unwrap();
         assert!(!Library::unsettled(&path), "nothing is known of it");
+        // A key an earlier version wrote down is a reason too, once.
+        let kept = r#"{"torrents":[{"hash":"","file":"http://nas:9117/dl/x/?jackett_apikey=SECRET&path=a"}]}"#;
+        std::fs::write(&path, kept).unwrap();
+        assert!(Library::unsettled(&path));
+        Library::open(&path).0.save(&path).unwrap();
+        assert!(!Library::unsettled(&path));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("SECRET"));
     }
 
     #[test]

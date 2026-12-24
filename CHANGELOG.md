@@ -122,6 +122,10 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   no longer offered; repositories that a file named with `Include` brings in still are.
 - A snap that has only a test version is installed from the channel that has it, instead
   of with a command snapd refuses.
+- The key of the person's Jackett is left out of a kept torrent's address, as Prowlarr's
+  was, and one kept there before is taken out when the library is opened.
+  `indexers::Connection::with_key` puts it back for fetching that file from the person's
+  own Prowlarr or Jackett, and from nowhere else.
 
 ## 0.10.8 (2026-12-24)
 
