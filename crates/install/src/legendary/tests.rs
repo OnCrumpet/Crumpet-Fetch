@@ -15,6 +15,11 @@ with open(os.path.join(home, "..", "asked"), "a") as asked:
     asked.write(" ".join(words) + "\n")
 def log(text):
     print(text, file=sys.stderr, flush=True)
+def set_to(name):
+    return os.path.exists(os.path.join(home, "..", name))
+if words[0] == "install" and set_to("busy"):
+    log("[cli] CRITICAL: Failed to acquire installed data lock, only one instance of Legendary may install/import/move applications at a time.")
+    sys.exit(0)
 def session(n):
     with open(user, "w") as f:
         json.dump({"access_token": "a%d" % n, "refresh_token": "r%d" % n, "account_id": "7", "displayName": "Ada",
@@ -35,12 +40,20 @@ if now["refresh_token"] == "old":
     sys.exit(1)
 session(int(now["refresh_token"][1:]) + 1)
 if words[0] == "list":
+    open(os.path.join(home, "..", "renewed"), "w").write("")
+    if set_to("list-waits"):
+        time.sleep(60)
+    if set_to("list-fails"):
+        log("[cli] ERROR: Epic is resting.")
+        sys.exit(1)
     print(json.dumps([{"app_name": "Tide", "app_title": "Tidewater", "asset_infos": {"Windows": {"build_version": "1.2"}},
                        "metadata": {"namespace": "0a1b"}, "dlcs": []}]))
 elif words[0] == "launch":
     print(json.dumps({"egl_parameters": ["-AUTH_LOGIN=unused", "-AUTH_PASSWORD=once", "-epicusername=Ada B"]}))
 elif words[0] == "install" and words[1] == "TideMore":
     log("[cli] INFO: Download size: 1.00 MiB (Compression savings: 1.0%)")
+    log("[DLManager] INFO: All done! Download manager quitting...")
+    log("[cli] INFO: Finished installation process in 1.00 seconds.")
     all = json.load(open(os.path.join(home, "installed.json")))
     all["TideMore"] = {"install_path": all["Tide"]["install_path"], "executable": ""}
     json.dump(all, open(os.path.join(home, "installed.json"), "w"))
@@ -50,17 +63,43 @@ elif words[0] == "install" and words[1] == "TideGone":
 elif words[0] == "install":
     base, name = words[words.index("--base-path") + 1], words[words.index("--game-folder") + 1]
     folder = os.path.join(base, name)
+    notes = os.path.join(home, "installed.json")
+    known = json.load(open(notes)).get("Tide") if os.path.exists(notes) else None
+    if known and known.get("needs_verification"):
+        log('[cli] INFO: Verifying "Tidewater" version "1.2"')
+        time.sleep(0.8)
+        open(os.path.join(home, "..", "looked"), "w").write(str(os.path.lexists(user)))
+    if known and not known.get("needs_verification"):
+        log("[cli] INFO: Download size is 0, the game is either already up to date or has not changed. Exiting...")
+        sys.exit(0)
     os.makedirs(os.path.join(folder, "bin"), exist_ok=True)
     log("[cli] INFO: Download size: 10.00 MiB (Compression savings: 1.0%)")
+    if set_to("full"):
+        print("\nInstallation requirements check returned the following results:")
+        print(" ! Failure: Not enough available disk space! 3 GiB < 60 GiB")
+        log("[cli] CRITICAL: Installation cannot proceed, exiting.")
+        sys.exit(1)
     log("[DLManager] INFO: = Progress: 50.00% (5/10), Running for 00:00:01, ETA: 00:00:01")
     if os.path.exists(os.path.join(home, "..", "slow")):
         time.sleep(0.8)
         open(os.path.join(home, "..", "left"), "w").write(str(os.path.lexists(user)))
         time.sleep(60)
     open(os.path.join(folder, "bin", "tide.exe"), "w").write("MZ")
-    json.dump({"Tide": {"install_path": folder, "executable": "bin/tide.exe", "launch_parameters": "-windowed \"-name=a b\"",
-                        "version": "1.2"}}, open(os.path.join(home, "installed.json"), "w"))
+    json.dump({"Tide": {"install_path": folder, "executable": "Bin\\\\Tide.exe", "launch_parameters": "-windowed \"-name=a b\"",
+                        "version": "1.2"}}, open(notes, "w"))
+    if set_to("cannot-write"):
+        os.makedirs(os.path.join(home, "tmp"), exist_ok=True)
+        open(os.path.join(home, "tmp", "Tide.resume"), "w").write("hash:bin/tide.exe")
+        if set_to("no-room"):
+            log("[FileWorker] WARNING: Writing file \"bin/tide.exe\" failed: OSError(28, 'No space left on device')")
+        log("[DLManager] CRITICAL: Writing for bin/tide.exe failed!")
+        time.sleep(60)
+    if not set_to("dies"):
+        log("[DLManager] INFO: All done! Download manager quitting...")
+    log("[cli] INFO: Finished installation process in 1.00 seconds.")
 "#;
+
+const LENT: &str = r#"{"refresh_token":"r1","account_id":"7","displayName":"Ada"}"#;
 
 /// A keyring.
 #[derive(Default)]
@@ -200,6 +239,134 @@ fn stopping_a_download_stops_legendary_and_the_session_was_gone_long_before() {
     assert!(from.elapsed() < Duration::from_secs(20));
     assert_eq!(std::fs::read_to_string(&left).unwrap(), "False", "no session lay there while it downloaded");
     assert!(ring.session().unwrap().unwrap().contains("\"r2\""));
+}
+
+#[test]
+fn a_download_that_failed_is_not_told_as_done_though_legendary_ends_well() {
+    let Some(dirs) = device("ends-well") else { return };
+    let ring = Ring::default();
+    ring.keep(LENT).unwrap();
+    let folder = dirs.applications.join("Epic").join("Tide");
+    let set = |name: &str, on: bool| match on {
+        true => std::fs::write(home(&dirs).join(name), "").unwrap(),
+        false => std::fs::remove_file(home(&dirs).join(name)).unwrap(),
+    };
+    let get = || download(&NoNet, &dirs, &ring, "Tide", "windows", &folder, &mut |_, _| true);
+    let told = |got: Result<Here>| got.unwrap_err().told("Tidewater");
+    let noted = || std::fs::read_to_string(data(&dirs).join("installed.json")).unwrap_or_default();
+    set("busy", true);
+    assert_eq!(told(get()).summary, "Another game from Epic is being downloaded.");
+    set("busy", false);
+    set("full", true);
+    let full = told(get());
+    assert_eq!(full.summary, "Tidewater could not be installed.");
+    assert_eq!(full.action, crumpet_fetch::told::Action::FreeRoom);
+    set("full", false);
+    // Noted as whole by Legendary, which would have nothing to fetch the next time.
+    for (name, said) in
+        [("cannot-write", "Legendary said: Writing for bin/tide.exe failed!"), ("dies", "without saying why")]
+    {
+        set(name, true);
+        let failed = told(get());
+        assert!(failed.detail.contains(said), "{failed:?}");
+        assert!(noted().contains(r#""needs_verification":true"#), "{}", noted());
+        assert!(!data(&dirs).join("tmp/Tide.resume").exists(), "a list that is believed without a look");
+        set(name, false);
+        assert_eq!(get().unwrap().version, "1.2");
+        let there = std::fs::read_to_string(home(&dirs).join("looked")).unwrap();
+        assert_eq!(there, "False", "no session lay there while the files were looked through");
+        assert!(!noted().contains("needs_verification"));
+        std::fs::remove_file(data(&dirs).join("installed.json")).unwrap();
+    }
+    set("cannot-write", true);
+    set("no-room", true);
+    assert_eq!(told(get()).action, crumpet_fetch::told::Action::FreeRoom, "the disk filled on the way");
+    set("cannot-write", false);
+    // Up to date already: nothing to fetch is no failure.
+    get().unwrap();
+    get().unwrap();
+    assert!(nothing_left(&dirs));
+}
+
+#[test]
+fn a_new_key_is_kept_also_when_nobody_waits_for_the_list() {
+    let Some(dirs) = device("list-left") else { return };
+    std::fs::write(home(&dirs).join("list-waits"), "").unwrap();
+    let ring = Ring::default();
+    ring.keep(LENT).unwrap();
+    let renewed = home(&dirs).join("renewed");
+    let stopped = library(&NoNet, &dirs, &ring, &mut || !renewed.is_file());
+    assert!(matches!(stopped, Err(Error::Cancelled)), "{stopped:?}");
+    assert!(ring.session().unwrap().unwrap().contains("\"r2\"") && nothing_left(&dirs));
+    // Signed out meanwhile: the new key signs nobody in again.
+    std::fs::remove_file(&renewed).unwrap();
+    let stopped = library(&NoNet, &dirs, &ring, &mut || {
+        let on = !renewed.is_file();
+        if !on {
+            *ring.0.lock().unwrap() = None;
+        }
+        on
+    });
+    assert!(stopped.is_err());
+    assert_eq!(ring.session().unwrap(), None);
+}
+
+#[test]
+fn a_sign_in_whose_list_does_not_come_leaves_the_one_before() {
+    let Some(dirs) = device("no-list") else { return };
+    std::fs::write(home(&dirs).join("list-fails"), "").unwrap();
+    let ring = Ring::default();
+    let before = LENT.replace("Ada", "Bo");
+    ring.keep(&before).unwrap();
+    assert!(sign_in(&NoNet, &dirs, &ring, CODE, &mut || true).is_err());
+    assert_eq!(ring.session().unwrap(), Some(before));
+    let asked = std::fs::read_to_string(home(&dirs).join("asked")).unwrap();
+    assert_eq!(asked.matches("list ").count(), 2, "asked once more before giving up");
+}
+
+#[test]
+fn a_session_left_by_an_app_that_ended_too_early_is_not_lost_and_signing_out_removes_it() {
+    let Some(dirs) = device("left-over") else { return };
+    let ring = Ring::default();
+    ring.keep(LENT).unwrap();
+    std::fs::create_dir_all(data(&dirs)).unwrap();
+    let file = data(&dirs).join("user.json");
+    let leave = |text: &str| {
+        let real = real(&file);
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&real);
+        private(&real, text).unwrap();
+        point(&file, &real);
+        real
+    };
+    leave(&LENT.replace("r1", "r7"));
+    library(&NoNet, &dirs, &ring, &mut || true).unwrap();
+    assert!(ring.session().unwrap().unwrap().contains("\"r8\""), "gone on from the newest");
+    // Another account's is not taken, nor one cut off half way.
+    for other in [LENT.replace("r1", "r20").replace("\"7\"", "\"8\""), "{\"refresh_token\":\"r20\"".to_string()] {
+        leave(&other);
+        library(&NoNet, &dirs, &ring, &mut || true).unwrap();
+        assert!(!ring.session().unwrap().unwrap().contains("\"r21\""));
+    }
+    let real = leave(LENT);
+    signed_out(&dirs);
+    assert!(nothing_left(&dirs) && !real.exists());
+}
+
+#[test]
+fn one_app_at_a_time_has_the_session() {
+    let Some(dirs) = device("turn") else { return };
+    std::fs::create_dir_all(&dirs.config).unwrap();
+    let theirs = Turn::wait(&dirs.config.join("epic-sign-in"));
+    let ring = Ring::default();
+    ring.keep(LENT).unwrap();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| library(&NoNet, &dirs, &ring, &mut || true));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!home(&dirs).join("asked").exists(), "asked while another app had the session");
+        drop(theirs);
+        waiting.join().unwrap().unwrap();
+    });
 }
 
 #[test]

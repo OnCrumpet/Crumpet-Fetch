@@ -276,6 +276,7 @@ mod tests {
         // Elden Ring's anti-cheat works through Proton; Counter-Strike 2 is made for Linux.
         assert!(of(&id("steam:1245620"), "ELDEN RING", &linux()).is_none());
         assert!(of(&id("steam:730"), "Counter-Strike 2", &linux()).is_none());
+        assert!(of(&id("epic:0a1b"), "Rust", &linux()).is_some() && of(&id("gog:1"), "Rust", &linux()).is_some());
         // Rust the game is on the list. Rust the programming language is not a game.
         assert!(of(&id("steam:252490"), "Rust", &linux()).is_some());
         assert!(of(&id("winget:Rustlang.Rust.MSVC"), "Rust", &linux()).is_none());

@@ -43,6 +43,10 @@ pub const ON_LINUX: &str = "Made for Windows: Epic has no Linux version of it. I
 /// What is said of a game Epic has a page of and does not sell: not yet, or not any more.
 const NOT_SOLD: &str = "Epic has a page for it, but does not sell it right now.";
 
+/// What is said where one page is several downloads the account owns. The library knows a
+/// game by its page, so that a second one would take the first one's place there.
+const SEVERAL: &str = "Epic has more than one download for this game. Crumpet Market offers one of them.";
+
 /// The kind of thing Epic calls a game itself, as opposed to an edition or an add-on.
 const GAMES: &str = "games/edition/base";
 
@@ -75,7 +79,9 @@ fn slug_ok(slug: &str) -> bool {
 pub fn own_picture(url: &str) -> Option<String> {
     let host = url.strip_prefix("https://")?.split('/').next()?;
     let own = host.ends_with(".epicgames.com") || host.ends_with(".unrealengine.com");
-    (own && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '?')).then(|| url.to_string())
+    // (Nothing that could make another host of it than the one read above.)
+    let odd = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '@' | '\\');
+    (own && !url.chars().any(odd)).then(|| url.to_string())
 }
 
 /// The same picture made to fit this size, by Epic's own servers. [Asked of
@@ -521,6 +527,19 @@ impl Epic {
         self.owned.read().unwrap().iter().filter(|game| game.namespace == key).cloned().collect()
     }
 
+    /// Of those, what can be downloaded for this system, the game itself first where a page
+    /// is several downloads.
+    fn to_download(&self, key: &str, title: &str) -> Vec<EpicGame> {
+        let mut mine = self.mine(key);
+        mine.retain(|game| {
+            game.through.is_empty() && if self.os == Os::MacOs { game.mac.is_some() } else { game.windows.is_some() }
+        });
+        // (The account's list and the shop do not write a name's marks alike: "®", ":".)
+        let plain = |name: &str| name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+        mine.sort_by_key(|game| plain(&game.title) != plain(title));
+        mine
+    }
+
     /// A game the account owns and Epic's shop has no page of any more, from what the
     /// account's own list says of it.
     fn no_longer_sold(&self, key: &str) -> Option<Offer> {
@@ -645,14 +664,17 @@ impl Epic {
     }
 
     /// The games Epic gives away right now. None where it does not answer.
+    fn gifts(&self) -> Vec<Gift> {
+        self.gifts_said().unwrap_or_default()
+    }
+
+    /// The same, telling no gifts from no answer.
     /// [On 2026-12-24 a gift had an offer of its own, in a namespace all of that season's
     /// gifts share, and only its page's name led to the game.]
-    fn gifts(&self) -> Vec<Gift> {
+    fn gifts_said(&self) -> Option<Vec<Gift>> {
         let url = format!("{}?locale=en-US&country={}&allowCountries={}", self.free, self.country, self.country);
-        let Some(answer) = self.http.get(&url).ok().and_then(|text| serde_json::from_str::<Answer>(&text).ok()) else {
-            return Vec::new();
-        };
-        let found = answer.data.and_then(|data| data.catalog).and_then(|mut all| all.remove("searchStore").flatten());
+        let answer: Answer = serde_json::from_str(&self.http.get(&url).ok()?).ok()?;
+        let found = answer.data?.catalog?.remove("searchStore").flatten()?;
         let now = now_unix();
         let given_until = |offer: &Offer| {
             let all = offer.promotions.as_ref()?.promotional_offers.iter().flatten();
@@ -664,14 +686,10 @@ impl Epic {
                 .find(|(from, until)| (*from..*until).contains(&now))
                 .map(|(_, until)| until)
         };
-        found
-            .map(|found| found.elements)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|offer| {
-                Some(Gift { until: given_until(&offer)?, slug: offer.slug()?, title: offer.title.trim().to_string() })
-            })
-            .collect()
+        let gifts = found.elements.into_iter().filter_map(|offer| {
+            Some(Gift { until: given_until(&offer)?, slug: offer.slug()?, title: offer.title.trim().to_string() })
+        });
+        Some(gifts.collect())
     }
 
     /// Offers as they are shown, without what would not run here.
@@ -807,10 +825,12 @@ impl Source for Epic {
     }
 
     fn prices(&self, keys: &[String]) -> Vec<(String, Option<String>, Option<Discount>)> {
-        let (now, gifts) = (now_unix(), self.gifts());
-        let offers = self.many(keys).unwrap_or_default();
-        offers
-            .iter()
+        // (What was not answered is left out: a gift taken for a game at its full price
+        // would be told of as new on sale the next time.)
+        let Some(gifts) = self.gifts_said() else { return Vec::new() };
+        let now = now_unix();
+        keys.chunks(AT_ONCE)
+            .flat_map(|some| self.many(some).unwrap_or_default())
             .filter_map(|offer| offer.summary(now, &gifts))
             .map(|app| (app.id.key, app.price, app.discount))
             .collect()
@@ -828,6 +848,8 @@ impl Source for Epic {
             offer.summary(now, &gifts).ok_or_else(|| Error::NotFound(format!("Epic has no game under \"{key}\".")))?;
         app.warning = if !offer.sold(now) && app.price.is_none() {
             Some(NOT_SOLD.to_string())
+        } else if self.to_download(key, &offer.title).len() > 1 {
+            Some(SEVERAL.to_string())
         } else {
             (self.os == Os::Linux).then(|| ON_LINUX.to_string())
         };
@@ -901,7 +923,7 @@ impl Source for Epic {
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         let offer = self.lookup(key)?;
         let page = offer.slug().map(|slug| store_page(&slug));
-        let mine: Vec<EpicGame> = self.mine(key).into_iter().filter(|game| game.through.is_empty()).collect();
+        let mine = self.to_download(key, &offer.title);
         if page.is_none() && mine.is_empty() {
             return Err(Error::NotFound(format!("Epic has no page for \"{key}\".")));
         }
@@ -927,18 +949,12 @@ impl Source for Epic {
             classic: false,
         };
         // A game the person owns can be downloaded with their sign-in: that, before
-        // Epic's page. (A few are several downloads, each with a name of its own.)
-        let own = |os: Os| -> Vec<Asset> {
-            let of = |game: &EpicGame| if os == Os::MacOs { game.mac.is_some() } else { game.windows.is_some() };
+        // Epic's page. Only for this system: Epic gives no file to save for another.
+        let own = |os: Os| -> Option<Asset> {
             let named = if os == Os::MacOs { "mac" } else { "windows" };
-            mine.iter()
-                // (Only for this system: Epic gives no file to save for another.)
-                .filter(|game| os == self.os && of(game))
-                .map(|game| {
-                    let name = if mine.len() > 1 { game.title.clone() } else { "Epic download".to_string() };
-                    asset(name, crate::account::epic_download(&game.app, named), Format::EpicGame, os)
-                })
-                .collect()
+            let game = mine.first().filter(|_| os == self.os)?;
+            let url = crate::account::epic_download(&game.app, named);
+            Some(asset("Epic download".to_string(), url, Format::EpicGame, os))
         };
         let mut assets = Vec::new();
         for os in systems {
