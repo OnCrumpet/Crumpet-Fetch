@@ -37,6 +37,10 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   [patch.crates-io]
   librqbit-tracker-comms = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "..." }
   ```
+- The pages of Steam's and GOG's games can be read on Android too (`Source::readable_on`):
+  pictures, facts, tags, reviews and news, for a client that shows the games a person has
+  there and plays them from their computer. Nothing of theirs is found by a search or
+  offered to install there, as before.
 
 ## 0.10.8 (2026-12-24)
 
