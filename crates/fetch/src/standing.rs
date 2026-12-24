@@ -23,6 +23,16 @@ pub struct Standing {
     /// When its lower price ends, in seconds since 1970.
     pub sale_ends: Option<u64>,
     pub language: Option<Translated>,
+    /// What it asks for once it is there, where its store says so (Google Play does).
+    pub inside: Inside,
+}
+
+/// What a game that may cost nothing to install earns its money with.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Inside {
+    pub ads: bool,
+    /// It sells things in the game.
+    pub purchases: bool,
 }
 
 /// How much of a game is in the person's language.
