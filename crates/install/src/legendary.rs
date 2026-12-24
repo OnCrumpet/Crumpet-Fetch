@@ -403,9 +403,16 @@ fn forget_missing(dirs: &Dirs, app: &str) -> Result<()> {
 /// notes a game as whole also when a file of it could not be written, and would then have
 /// nothing to fetch the next time. Its list of the files it was done with goes too: that
 /// has such a file in it, and is believed without a look when a download goes on.
-fn doubt(dirs: &Dirs, app: &str) -> Result<()> {
-    for list in ["resume", "repair"] {
-        let _ = std::fs::remove_file(data(dirs).join("tmp").join(format!("{app}.{list}")));
+///
+/// Where the file is known, that list is good up to it: they are written one after the
+/// other. A game that is not noted yet, its first download, has nothing else to go on
+/// from, and would have to be fetched from the start.
+fn doubt(dirs: &Dirs, app: &str, broken: Option<&str>) -> Result<()> {
+    let lists = ["resume", "repair"].map(|list| data(dirs).join("tmp").join(format!("{app}.{list}")));
+    let forget = || lists.iter().for_each(|list| drop(std::fs::remove_file(list)));
+    match broken {
+        Some(broken) => lists.iter().for_each(|list| good_up_to(list, broken)),
+        None => forget(),
     }
     let file = data(dirs).join("installed.json");
     let Some(mut all) =
@@ -418,8 +425,37 @@ fn doubt(dirs: &Dirs, app: &str) -> Result<()> {
         let part = file.with_extension("part");
         std::fs::write(&part, all.to_string())?;
         std::fs::rename(&part, &file)?;
+        // (Only now: on a full disk that may not have worked, and then they are needed.)
+        forget();
     }
     Ok(())
+}
+
+/// Shorten a list of finished files to those before the broken one. Where that cannot be
+/// done, the list goes. (It is cut where it is, which takes no room on a full disk.)
+fn good_up_to(list: &Path, broken: &str) {
+    let Ok(text) = std::fs::read(list) else { return };
+    let mut good = 0;
+    for line in text.split_inclusive(|byte| *byte == b'\n') {
+        let name = String::from_utf8_lossy(line);
+        if name.trim_end().split_once(':').is_some_and(|(_, name)| name == broken) {
+            break;
+        }
+        good += line.len() as u64;
+    }
+    let cut = std::fs::OpenOptions::new().write(true).open(list).and_then(|file| file.set_len(good));
+    if cut.is_err() {
+        let _ = std::fs::remove_file(list);
+    }
+}
+
+/// The file Legendary says it could not write.
+fn unwritten_in(line: &str) -> Option<&str> {
+    let (_, name) = line.split_once("] CRITICAL: Writing for ")?; // (not shown)
+    let name = name.trim_end();
+    let name = name.strip_suffix(" failed!").unwrap_or(name); // (not shown)
+                                                              // (What replaces a file is written beside it first. The list has the file's own name.)
+    Some(name.strip_suffix(".tmp").unwrap_or(name))
 }
 
 /// What Legendary said of an install that only one that came whole has said of it.
@@ -532,10 +568,9 @@ fn install(dirs: &Dirs, kept: &dyn Kept, app: &str, words: &[&str], progress: Pr
         &mut |line| {
             whole.hear(line);
             no_room |= line.contains("No space left"); // (not shown)
-            let broken = "] CRITICAL: Writing for "; // (not shown)
-            if line.contains(broken) {
+            if let Some(file) = unwritten_in(line) {
                 // It would go on for hours, with that file broken.
-                unwritten = error_in(line);
+                unwritten = Some((file.to_string(), error_in(line).unwrap_or_default()));
                 return Err(Error::Cancelled);
             }
             let told = far.hear(line);
@@ -563,8 +598,11 @@ fn install(dirs: &Dirs, kept: &dyn Kept, app: &str, words: &[&str], progress: Pr
     );
     // (Stopped, or with nothing to fetch, it may still be there.)
     let closed = session.take().map_or(Ok(()), |session| session.close().map(|_| ()));
-    if let Some(said) = unwritten {
-        doubt(dirs, app)?;
+    if let Some((file, said)) = unwritten {
+        // (Why it stopped is what the person can do something about, not this.)
+        if let Err(e) = doubt(dirs, app, Some(&file)) {
+            crate::install::journal::note(format!("What was downloaded could not be marked for a look: {e}"));
+        }
         return Err(match no_room {
             true => crate::said::no_room_for_game(),
             false => crate::said::not_installed("Legendary", &said),
@@ -582,7 +620,7 @@ fn install(dirs: &Dirs, kept: &dyn Kept, app: &str, words: &[&str], progress: Pr
         return Ok(());
     }
     if answer.ended_well {
-        doubt(dirs, app)?;
+        doubt(dirs, app, None)?;
     } else {
         closed?;
     }
