@@ -66,7 +66,10 @@ pub fn read(text: &str) -> Result<Makers> {
     }
     let makers: Makers = serde_json::from_str(text).map_err(|e| not_read(e.to_string()))?;
     if makers.format > FORMAT {
-        return Err(not_read(format!("it is of format {}, and this reads {FORMAT}", makers.format)));
+        return Err(not_read(format!(
+            "it is of format {}, and this reads {FORMAT}", // (not shown)
+            makers.format
+        )));
         // (not shown)
     }
     Ok(makers)
@@ -161,53 +164,69 @@ impl Makers {
         }
         if let Some(key) = key.filter(|key| !self.name.is_empty() && !is_its_own_name(&self.name, key)) {
             found.push(format!(
-                "the name \"{}\" is not used: it shares no name with the project {key}, and a store can't tell it from somebody else's",
+                "the name \"{}\" is not used: it shares no name with the project {key}, and a store can't tell it from somebody else's", // (not shown)
                 self.name
             ));
         }
         for path in std::iter::once(&self.icon).filter(|icon| !icon.is_empty()).chain(&self.screenshots) {
             if picture(path).is_none() {
                 found.push(format!(
-                    "the picture {path} is not used: give the path of a PNG, JPEG or WebP in the project"
+                    "the picture {path} is not used: give the path of a PNG, JPEG or WebP in the project" // (not shown)
                 ));
             }
         }
         if self.screenshots.len() > PICTURES_AT_MOST {
-            found.push(format!("only the first {PICTURES_AT_MOST} screenshots are shown"));
+            found.push(format!(
+                "only the first {PICTURES_AT_MOST} screenshots are shown" // (not shown)
+            ));
         }
         for category in self.categories.iter().filter(|key| crate::categories::by_key(key).is_none()) {
             let known: Vec<&str> = crate::categories::ALL.iter().map(|category| category.key).collect();
-            found.push(format!("no category \"{category}\"; there are {}", known.join(", ")));
+            found.push(format!(
+                "no category \"{category}\"; there are {}", // (not shown)
+                known.join(", ")
+            ));
         }
         for said in self.controls.iter().filter(|said| !["remote", "gamepad", "touch"].contains(&said.as_str())) {
-            found.push(format!("no way to control it called \"{said}\"; there are remote, gamepad and touch"));
+            found.push(format!(
+                "no way to control it called \"{said}\"; there are remote, gamepad and touch" // (not shown)
+            ));
         }
         for (kind, url) in &self.links {
             if !LINKS.contains(&kind.as_str()) {
-                found.push(format!("no link called \"{kind}\"; there are {}", LINKS.join(", ")));
+                found.push(format!(
+                    "no link called \"{kind}\"; there are {}", // (not shown)
+                    LINKS.join(", ")
+                ));
             } else if !https(url) {
-                found.push(format!("the link {url} is not used: it needs to start with https://"));
+                found.push(format!(
+                    "the link {url} is not used: it needs to start with https://" // (not shown)
+                ));
             }
         }
         for (pattern, made_for) in &self.files {
             if !made_for.os.is_empty() && system(&made_for.os).is_none() {
                 found.push(format!(
-                    "{pattern}: no system \"{}\"; there are linux, windows, macos, android and ios",
+                    "{pattern}: no system \"{}\"; there are linux, windows, macos, android and ios", // (not shown)
                     made_for.os
                 ));
             }
             if !made_for.arch.is_empty() && processor(&made_for.arch).is_none() {
                 found.push(format!(
-                    "{pattern}: no processor \"{}\"; there are x86_64, arm64, x86, armv7, riscv64 and any",
+                    "{pattern}: no processor \"{}\"; there are x86_64, arm64, x86, armv7, riscv64 and any", // (not shown)
                     made_for.arch
                 ));
             }
         }
         for id in self.listings.iter().filter(|id| AppId::parse(id).is_none_or(|id| id.source.is_forge())) {
-            found.push(format!("the listing {id} is not used: write it as flathub:org.example.App"));
+            found.push(format!(
+                "the listing {id} is not used: write it as flathub:org.example.App" // (not shown)
+            ));
         }
         if self.listings.len() > LISTINGS_AT_MOST {
-            found.push(format!("only the first {LISTINGS_AT_MOST} listings are looked at"));
+            found.push(format!(
+                "only the first {LISTINGS_AT_MOST} listings are looked at" // (not shown)
+            ));
         }
         found
     }
