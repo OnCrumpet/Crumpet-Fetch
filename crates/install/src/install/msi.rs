@@ -15,7 +15,7 @@ const UNINSTALL: [&str; 3] = [
 ];
 
 /// Of `reg query <key> /s` output, the product code of the Windows Installer program
-/// called `name` (see [`is_called`]): its record's key is the code, `{8-4-4-4-12}`, and
+/// called `name` (see `is_called`): its record's key is the code, `{8-4-4-4-12}`, and
 /// its UninstallString runs MsiExec. None where two different ones are.
 pub fn product_code(said: &str, name: &str) -> Option<String> {
     only(product_codes(said, name))
