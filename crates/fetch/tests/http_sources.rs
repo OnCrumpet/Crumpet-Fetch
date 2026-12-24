@@ -1542,7 +1542,7 @@ fn flathubs_catalog_on_this_computer_fills_a_category_when_its_service_is_silent
     let source = Flathub::with_api(Arc::new(client(&server, None)), &server.url("/fh"), vec![roots])
         .for_arch(crumpet_fetch::platform::Arch::X86_64);
     let music = source.browse("music", None, 10).expect("from the catalog on disk");
-    assert_eq!(music.order, "Flathub's catalog on this computer, A to Z");
+    assert_eq!(music.order, "Flathub's catalogue on this computer, A to Z");
     let names: Vec<&str> = music.apps.iter().map(|app| app.name.as_str()).collect();
     assert_eq!(names, ["Accordion", "Zither"]);
     assert_eq!(music.apps[0].icon_url.as_deref(), Some("https://dl.flathub.org/media/a.png"));

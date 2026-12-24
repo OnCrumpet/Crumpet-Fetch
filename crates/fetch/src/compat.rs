@@ -159,7 +159,7 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
             // 32-bit programs run in the same Windows.
             TargetArch::One(Arch::X86) => 4,
             TargetArch::One(a) => return Verdict::no(format!("Built for {a} processors")),
-            TargetArch::Foreign(a) => return Verdict::no(format!("Built for {a} processors")),
+            TargetArch::Foreign(a) => return Verdict::no(built_for(a)),
         };
         let score = if info.debug { score - 3 } else { score };
         // A program of its own before an .msi of the same.
@@ -233,7 +233,7 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
             note = Some(emulation_note(*a, p));
         }
         TargetArch::One(a) => return Verdict::no(format!("Built for {a} processors")),
-        TargetArch::Foreign(a) => return Verdict::no(format!("Built for {a} processors")),
+        TargetArch::Foreign(a) => return Verdict::no(built_for(a)),
         TargetArch::Universal | TargetArch::Any => score -= 1,
         TargetArch::Unknown => {
             // The name is silent. Use what such files overwhelmingly are in practice
@@ -307,6 +307,18 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
         Level::Incompatible => 0,
     };
     Verdict { level, note, score }
+}
+
+/// Why a file for a processor this device does not have cannot run, where that is one
+/// Crumpet does not know how to run at all: by its name, or as a whole sentence where it
+/// has none ("Built for another architecture processors" was no sentence).
+fn built_for(processor: &str) -> String {
+    use crate::asset::{ANOTHER_PROCESSOR, RARE_ON_ANDROID};
+    match processor {
+        RARE_ON_ANDROID => "Built for a processor that Android rarely runs on".to_string(),
+        ANOTHER_PROCESSOR => "Built for another kind of processor".to_string(),
+        name => format!("Built for {name} processors"),
+    }
 }
 
 fn emulation_note(asset_arch: Arch, p: &Platform) -> String {
@@ -458,6 +470,21 @@ mod tests {
     }
     fn level(name: &str, preset: &str) -> Level {
         verdict(name, preset).level
+    }
+
+    #[test]
+    fn a_processor_without_a_name_is_said_in_a_sentence() {
+        let built_for = |arch: TargetArch| {
+            let mut info = classify("tidewave.apk").unwrap();
+            info.arch = arch;
+            evaluate(&info, &Platform::preset("android-arm64").unwrap()).note.unwrap()
+        };
+        assert_eq!(built_for(TargetArch::Foreign("ppc64le")), "Built for ppc64le processors");
+        assert_eq!(built_for(crate::fdroid::arch_of_abi("mips")), "Built for a processor that Android rarely runs on");
+        assert_eq!(
+            built_for(TargetArch::Foreign(crate::asset::ANOTHER_PROCESSOR)),
+            "Built for another kind of processor"
+        );
     }
 
     /// postmarketOS (Alpine's apk) listed its packages and installed none of them.

@@ -714,7 +714,7 @@ pub fn describe(host: &dyn Host, platform: &Platform) -> Report {
             fact("Supported until", os_release_value(&release, "SUPPORT_END"));
             fact("Linux kernel", kernel.clone());
             fact("Processor type", Some(arch.clone()));
-            fact("Desktop", desktop(host));
+            fact("Desktop environment", desktop(host));
             fact("Processor", host.read("/proc/cpuinfo").as_deref().and_then(processor));
             fact("Memory", host.read("/proc/meminfo").as_deref().and_then(memory));
             // Of where the person's things go: the home folder's disk. On a system that
@@ -4174,7 +4174,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         assert_eq!(fact("Storage"), Some("213 GB free of 466 GB"));
         // And measured again at each check, as an update fills the disk.
         assert_eq!(check(&host, &report).storage.as_deref(), Some("213 GB free of 466 GB"));
-        assert_eq!(fact("Desktop"), Some("KDE (Wayland)"));
+        assert_eq!(fact("Desktop environment"), Some("KDE (Wayland)"));
         assert_eq!(fact("Updates through"), Some("apt, Flatpak"));
         assert_eq!(report.managers, [Manager::Apt, Manager::Flatpak]);
         assert_eq!(report.handoff, None);
