@@ -27,6 +27,7 @@ pub mod alike;
 pub mod anticheat;
 pub mod apk;
 pub mod appstream;
+pub mod arch_packages;
 pub mod archive;
 pub mod asset;
 pub mod bbcode;

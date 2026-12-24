@@ -7,6 +7,11 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- On Crumpet OS, `os::Check::changes` says what the person added to the tested system and
+  which update that holds back, and `os::change_system` changes it: packages added or
+  taken away, everything moved to Arch's newest, and back to the tested system. An
+  update known not to fit is no longer offered as if it would install.
+- `arch_packages::search` finds packages in Arch's own repositories. Nothing of the AUR.
 - A system that is one whole image tells how its update is getting on. `rpm-ostree`
   prints nothing while it downloads, so Fetch listens to the progress it tells other
   programs: `os::update_telling` passes on each `os::Step` (which step of how many, what
