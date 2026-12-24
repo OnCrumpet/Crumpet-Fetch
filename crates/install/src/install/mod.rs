@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 mod appimage;
 pub mod aur;
 mod browser;
+pub mod epic;
 pub mod finish;
 mod flatpak;
 pub mod gog;
@@ -286,6 +287,9 @@ fn execute_step(
     }
     if plan.action == Action::GogGame {
         return gog::carry_out(http, dirs, asset, open, accepted, false, progress);
+    }
+    if plan.action == Action::EpicGame {
+        return epic::carry_out(http, dirs, asset, progress);
     }
 
     if plan.action == Action::Torrent {
@@ -660,6 +664,7 @@ fn execute_step(
         | Action::Flatpak
         | Action::Torrent
         | Action::GogGame
+        | Action::EpicGame
         | Action::OpenStore => unreachable!("handled above"), // (not shown)
     }
 }

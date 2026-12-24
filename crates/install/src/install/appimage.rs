@@ -82,6 +82,10 @@ pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
     if let Some(folder) = super::gog::folder_of(dirs, program) {
         return std::fs::remove_dir_all(folder).is_ok();
     }
+    // A game Legendary put into a folder of its own.
+    if let Some(folder) = super::epic::folder_of(dirs, program) {
+        return std::fs::remove_dir_all(folder).is_ok();
+    }
     match unpacked_folder(program) {
         Some(folder) => std::fs::remove_dir_all(folder).is_ok(),
         None => std::fs::remove_file(program).is_ok(),

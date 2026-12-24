@@ -225,6 +225,24 @@ pub fn sign_in_to_gog_again() -> Error {
         .into()
 }
 
+/// A game from Epic can only be fetched by the account that owns it.
+pub fn sign_in_to_epic() -> Error {
+    use crumpet_fetch::told::Account;
+    Told::new("Sign in to Epic to install this game.")
+        .detail("Epic gives the game only to the account that owns it.")
+        .action(Action::SignIn(Account::Epic))
+        .into()
+}
+
+/// Epic no longer takes the sign-in that was kept.
+pub fn sign_in_to_epic_again() -> Error {
+    use crumpet_fetch::told::Account;
+    Told::new("Sign in to Epic again.")
+        .detail("Epic no longer knows this sign-in.")
+        .action(Action::SignIn(Account::Epic))
+        .into()
+}
+
 /// Extra content, and the game it goes into is not on the device.
 pub fn game_first() -> Error {
     Told::new("Install the game first.").detail("This is extra content for a game that isn't installed here.").into()

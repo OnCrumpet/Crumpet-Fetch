@@ -85,6 +85,8 @@ pub struct Catalog {
     /// The games the person's GOG account owns, shared with the GOG source: for
     /// these it offers the installer itself, not only GOG's page.
     gog_owned: Arc<std::sync::RwLock<Vec<u64>>>,
+    /// The games the person's Epic account owns, shared with the Epic source likewise.
+    epic_owned: Arc<std::sync::RwLock<Vec<crate::account::EpicGame>>>,
     /// How far each source's lists have been followed at the end of the home page,
     /// and the kinds of app the person has, whose lists come first (see `shelves`).
     turns: std::sync::Mutex<std::collections::HashMap<SourceKind, crate::shelves::Turns>>,
@@ -261,6 +263,7 @@ impl Catalog {
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
             gog_owned: Default::default(),
+            epic_owned: Default::default(),
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -318,6 +321,7 @@ impl Catalog {
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
             gog_owned: Default::default(),
+            epic_owned: Default::default(),
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -427,7 +431,11 @@ impl Catalog {
                 .in_country(country)
                 .owned_by(catalog.gog_owned.clone()),
         ));
-        catalog.sources.push(Arc::new(crate::source::epic::Epic::new(shared.clone(), &platform).in_country(country)));
+        catalog.sources.push(Arc::new(
+            crate::source::epic::Epic::new(shared.clone(), &platform)
+                .in_country(country)
+                .owned_by(catalog.epic_owned.clone()),
+        ));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared).in_country(country)));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
@@ -938,6 +946,12 @@ impl Catalog {
     pub fn set_gog_owned(&self, mut owned: Vec<u64>) {
         owned.sort_unstable();
         *self.gog_owned.write().unwrap() = owned;
+    }
+
+    /// The games the person's Epic account owns (none, signed out): these can be
+    /// downloaded with their sign-in, and have a page also where Epic no longer sells them.
+    pub fn set_epic_owned(&self, owned: Vec<crate::account::EpicGame>) {
+        *self.epic_owned.write().unwrap() = owned;
     }
 
     /// What the person chose about adult things and ages.

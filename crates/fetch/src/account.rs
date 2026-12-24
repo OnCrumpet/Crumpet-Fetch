@@ -99,6 +99,61 @@ impl GogAccount {
     }
 }
 
+/// An Epic account, as kept: the name it shows and what it owns (see `epic_account`).
+/// Nothing here can act as the account.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EpicAccount {
+    pub name: String,
+    pub owned: Vec<EpicGame>,
+}
+
+impl EpicAccount {
+    /// Does the account own this game? `key` is its namespace, as in `epic:<key>`.
+    pub fn owns_key(&self, key: &str) -> bool {
+        self.owned.iter().any(|game| game.namespace == key)
+    }
+}
+
+/// A game an Epic account owns.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EpicGame {
+    /// What Epic downloads and starts it by ("Sugar"). Not what its shop knows it by.
+    pub app: String,
+    /// What its shop knows it by: the key of its page here.
+    pub namespace: String,
+    pub title: String,
+    /// One of Epic's own pictures, wide; empty with none.
+    pub picture: String,
+    /// The build Epic has now for each system it has one for.
+    pub windows: Option<String>,
+    pub mac: Option<String>,
+    /// The launcher of another company it is installed by ("The EA App"), where it is:
+    /// Epic then has nothing to download.
+    pub through: String,
+}
+
+/// The name of an Epic download on a game's page, which is not an address: only a name,
+/// read back by installing (`epic-game://Sugar/windows`).
+pub fn epic_download(app: &str, os: &str) -> String {
+    format!("epic-game://{app}/{os}")
+}
+
+/// What is to be fetched, and for which system, from that name.
+pub fn epic_parts(name: &str) -> Option<(&str, &str)> {
+    let (app, os) = name.strip_prefix("epic-game://")?.split_once('/')?;
+    (epic_app_ok(app) && matches!(os, "windows" | "mac")).then_some((app, os))
+}
+
+/// A name Epic could have given a download: it becomes a folder's name and a word on a
+/// command line, so nothing that means something in either.
+pub fn epic_app_ok(app: &str) -> bool {
+    (1..=100).contains(&app.len())
+        && !app.starts_with(['-', '.'])
+        && app.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 /// Steam's own interface for signing in with a QR code, and for what an account owns.
 pub mod steam {
     pub const BEGIN_URL: &str = "https://api.steampowered.com/IAuthenticationService/BeginAuthSessionViaQR/v1/";
@@ -116,4 +171,25 @@ pub mod gog {
 pub mod github {
     pub const CODE_URL: &str = "https://github.com/login/device/code";
     pub const TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_epic_download_is_a_plain_name_and_nothing_else() {
+        assert_eq!(epic_parts(&epic_download("Sugar", "windows")), Some(("Sugar", "windows")));
+        for no in [
+            "epic-game://../x/windows",
+            "epic-game://--help/windows",
+            "epic-game://.legendary/mac",
+            "epic-game://a b/windows",
+            "epic-game:///windows",
+            "epic-game://Sugar/linux",
+            "https://Sugar/windows",
+        ] {
+            assert_eq!(epic_parts(no), None, "{no}");
+        }
+    }
 }

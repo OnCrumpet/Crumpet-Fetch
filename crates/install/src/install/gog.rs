@@ -302,7 +302,7 @@ pub fn play_task(prefix: &Path, id: u64) -> Option<PlayTask> {
 
 /// What a Windows program is told, as words: split at spaces, with what is inside
 /// double quotes kept together and the quotes taken off.
-fn words_of(said: &str) -> Vec<String> {
+pub(crate) fn words_of(said: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
     let (mut quoted, mut any) = (false, false);

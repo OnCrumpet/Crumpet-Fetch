@@ -5,7 +5,7 @@
 //! the device. `crumpet_fetch::games` makes one list of it.
 
 use crate::steam_played;
-use crumpet_fetch::account::{GogAccount, SteamAccount};
+use crumpet_fetch::account::{EpicAccount, GogAccount, SteamAccount};
 use crumpet_fetch::games::Copy;
 use crumpet_fetch::http::Http;
 use crumpet_fetch::library::InstalledApp;
@@ -18,7 +18,8 @@ use std::path::{Path, PathBuf};
 pub struct Places<'a> {
     pub steam: Option<&'a SteamAccount>,
     pub gog: Option<&'a GogAccount>,
-    /// What Crumpet's apps installed (`Library::library`): GOG's games among it.
+    pub epic: Option<&'a EpicAccount>,
+    /// What Crumpet's apps installed (`Library::library`): GOG's and Epic's games among it.
     pub library: &'a [InstalledApp],
     pub flatpak_roots: &'a [PathBuf],
     /// Steam's own folders, and those it keeps games in (`source::steam`'s `roots` and
@@ -80,6 +81,11 @@ pub fn copies(places: &Places, http: &dyn Http, going: &dyn Fn() -> bool) -> Vec
             ..copy
         }));
     }
+    // Epic: what is owned, which comes with its names and pictures.
+    for game in places.epic.map(|epic| epic.owned.as_slice()).unwrap_or_default() {
+        let copy = Copy::new(SourceKind::Epic, &game.namespace, &game.title);
+        found.push(Copy { icon: game.picture.clone(), ..copy });
+    }
     // GOG: what is owned. Then what Crumpet put on this device.
     if let Some(gog) = places.gog {
         let titles = gog_titles::of(http, &places.cache.join(GOG), &gog.owned, going);
@@ -89,12 +95,14 @@ pub fn copies(places: &Places, http: &dyn Http, going: &dyn Fn() -> bool) -> Vec
         }
     }
     for app in places.library.iter().filter(|app| app.inside.is_empty()) {
-        let Some(AppId { source: SourceKind::Gog, key }) = AppId::parse(&app.id) else { continue };
+        let Some(AppId { source: source @ (SourceKind::Gog | SourceKind::Epic), key }) = AppId::parse(&app.id) else {
+            continue;
+        };
         found.push(Copy {
             installed: app.path.as_deref().is_some_and(|path| Path::new(path).exists()),
             played: app.played,
             last: app.last_played,
-            ..Copy::new(SourceKind::Gog, key, &app.name)
+            ..Copy::new(source, key, &app.name)
         });
     }
     // Flathub: what is installed.
@@ -114,6 +122,38 @@ pub fn copies(places: &Places, http: &dyn Http, going: &dyn Fn() -> bool) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn epics_games_are_listed_owned_and_installed() {
+        let game = |key: &str, title: &str| crumpet_fetch::account::EpicGame {
+            app: title.into(),
+            namespace: key.into(),
+            title: title.into(),
+            ..Default::default()
+        };
+        let epic = EpicAccount { name: "Ada".into(), owned: vec![game("0a1b", "Tidewater"), game("bb22", "Orchard")] };
+        let nowhere = Path::new("/nowhere");
+        let known = AppId::new(SourceKind::Epic, "0a1b");
+        let known = crumpet_fetch::model::AppSummary::new(known, "Tidewater".to_string());
+        let mut here = InstalledApp::new(&known, "1.2", "Epic download", "", 1);
+        here.played = 60;
+        here.path = Some(std::env::temp_dir().display().to_string());
+        let places = Places {
+            steam: None,
+            gog: None,
+            epic: Some(&epic),
+            library: &[here],
+            flatpak_roots: &[],
+            steam_roots: &[],
+            steam_libraries: &[],
+            steam_played: nowhere,
+            cache: nowhere,
+        };
+        let games = joined(copies(&places, &Stores::default(), &|| false));
+        let said: Vec<_> = games.iter().map(|g| (g.name(), g.installed(), g.played())).collect();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said.contains(&("Tidewater", true, 60)) && said.contains(&("Orchard", false, 0)), "{said:?}");
+    }
     use crumpet_fetch::error::{Error, Result};
     use crumpet_fetch::games::joined;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -155,6 +195,7 @@ mod tests {
         let places = Places {
             steam: Some(&steam),
             gog: Some(&gog),
+            epic: None,
             library: &[],
             flatpak_roots: &[],
             steam_roots: &[],

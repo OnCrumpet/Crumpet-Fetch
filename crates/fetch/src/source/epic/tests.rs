@@ -195,6 +195,37 @@ fn a_game_is_handed_over_to_its_page_on_each_system_it_runs_on() {
 }
 
 #[test]
+fn a_game_the_account_owns_is_downloaded_here_and_has_a_page_after_epic_stops_selling_it() {
+    use crate::asset::Format;
+    let store = store();
+    let owned = |namespace: &str, app: &str, through: &str| EpicGame {
+        app: app.into(),
+        namespace: namespace.into(),
+        title: "A game".into(),
+        windows: Some("1.2".into()),
+        through: through.into(),
+        ..Default::default()
+    };
+    let games = vec![owned(TIDE, "Tide", ""), owned("cc33", "Fortune", "The EA App"), owned("dead", "Gone", "")];
+    let epic = epic(&store, "linux-x64-arch").owned_by(Arc::new(std::sync::RwLock::new(games)));
+    let on_linux = |key: &str| {
+        let release = epic.releases(key).unwrap().remove(0);
+        let here = release.assets.into_iter().filter(|a| a.info.as_ref().unwrap().os == TargetOs::Known(Os::Linux));
+        (release.version, here.map(|a| (a.info.unwrap().format, a.url)).collect::<Vec<_>>())
+    };
+    let (version, assets) = on_linux(TIDE);
+    assert_eq!(version, "1.2");
+    assert_eq!(assets[0], (Format::EpicGame, "epic-game://Tide/windows".to_string()));
+    assert_eq!((assets.len(), assets[1].0), (2, Format::StoreApp));
+    let (_, assets) = on_linux("cc33");
+    assert_eq!(assets.iter().map(|a| a.0).collect::<Vec<_>>(), [Format::StoreApp], "another launcher installs it");
+    assert_eq!(on_linux("dead").1, [(Format::EpicGame, "epic-game://Gone/windows".to_string())]);
+    let gone = epic.summary("dead").unwrap();
+    assert_eq!((gone.name.as_str(), gone.price), ("A game", None));
+    assert!(epic.summary("beef").is_err() && epic.releases("beef").is_err());
+}
+
+#[test]
 fn what_is_given_away_now_is_listed_as_the_game_it_is() {
     let rows = epic(&store(), "linux-x64-arch").collections(10);
     assert_eq!(rows.len(), 1);

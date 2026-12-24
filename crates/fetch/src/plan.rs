@@ -42,6 +42,8 @@ pub enum Action {
     /// Fetch a game's installer from GOG with the person's sign-in, and set it up
     /// (see `gog`).
     GogGame,
+    /// Have Legendary download a game the person owns at Epic.
+    EpicGame,
     /// Hand a downloaded package file (`.deb`, `.rpm`, pacman's) to the system's own
     /// package manager, which installs it with what it needs, through the password
     /// prompt. From then on it is that manager's package: see [`PackageTool`].
@@ -307,6 +309,22 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 steps: vec![
                     "Crumpet Market fetches the game's installer from GOG, with your sign-in there".to_string(),
                     "Each file is checked against what GOG says it should be".to_string(),
+                    last.to_string(),
+                ],
+                command: None,
+            };
+        }
+        Format::EpicGame => {
+            let last = match p.os {
+                crate::platform::Os::Linux => "It is set up to run on Linux through Proton, in a folder of its own",
+                _ => "It is put into a folder of its own in your Applications folder",
+            };
+            return InstallPlan {
+                action: Action::EpicGame,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "Legendary, an open program for Epic's games, downloads it with your sign-in there".to_string(),
+                    "Each piece is checked against what Epic says it should be".to_string(),
                     last.to_string(),
                 ],
                 command: None,

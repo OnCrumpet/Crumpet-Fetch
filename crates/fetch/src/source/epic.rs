@@ -15,6 +15,7 @@
 //! too: mostly 32 letters and digits, for Epic's oldest games a short word ("fn").
 
 use super::Source;
+use crate::account::EpicGame;
 use crate::asset::{AssetInfo, Format, TargetArch, TargetOs};
 use crate::error::{Error, Result};
 use crate::http::Http;
@@ -32,6 +33,8 @@ pub struct Epic {
     country: String,
     graphql: String,
     free: String,
+    /// The games the person's account owns (see `Catalog::set_epic_owned`).
+    owned: Arc<std::sync::RwLock<Vec<EpicGame>>>,
 }
 
 /// What is said of an Epic game on Linux: Epic has none made for it.
@@ -50,6 +53,10 @@ const FIELDS: &str = "namespace title description longDescription effectiveDate 
     price(country:$country){totalPrice{discountPrice originalPrice currencyCode currencyInfo{decimals}} \
     lineOffers{appliedRules{endDate}}}";
 
+/// The tags Epic puts on what runs on each system.
+const WINDOWS: &str = "9547";
+const MAC: &str = "10719";
+
 /// How many games are asked for by name in one question.
 const AT_ONCE: usize = 20;
 
@@ -65,7 +72,7 @@ fn slug_ok(slug: &str) -> bool {
 
 /// One of Epic's own pictures, by its address. (A trailer is listed among them, under
 /// an address no picture has.)
-fn own_picture(url: &str) -> Option<String> {
+pub fn own_picture(url: &str) -> Option<String> {
     let host = url.strip_prefix("https://")?.split('/').next()?;
     let own = host.ends_with(".epicgames.com") || host.ends_with(".unrealengine.com");
     (own && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '?')).then(|| url.to_string())
@@ -340,8 +347,8 @@ impl Offer {
 
     /// The systems it is made for. One that names none is for Windows, as nearly all are.
     fn systems(&self) -> Vec<Os> {
-        let mac = self.tagged("10719") || self.tagged("9548");
-        let windows = self.tagged("9547") || !mac;
+        let mac = self.tagged(MAC) || self.tagged("9548");
+        let windows = self.tagged(WINDOWS) || !mac;
         [(windows, Os::Windows), (mac, Os::MacOs)].into_iter().filter_map(|(on, os)| on.then_some(os)).collect()
     }
 
@@ -390,7 +397,7 @@ impl Offer {
 
     fn summary(&self, now: u64, gifts: &[Gift]) -> Option<AppSummary> {
         let title = self.title.trim();
-        let slug = self.slug()?;
+        let slug = self.slug();
         if title.is_empty() {
             return None;
         }
@@ -404,7 +411,7 @@ impl Offer {
             .find(|name| !name.is_empty())
             .unwrap_or_default()
             .to_string();
-        app.homepage = store_page(&slug);
+        app.homepage = slug.as_deref().map_or_else(|| "https://store.epicgames.com/".to_string(), store_page);
         app.categories = vec!["games"];
         app.game_kind = self.named("genre").find_map(crate::categories::map::game_kind);
         app.controls.gamepad = self.tagged("9549");
@@ -412,7 +419,7 @@ impl Offer {
         app.icon_url = self
             .picture(&["OfferImageWide", "DieselStoreFrontWide", "featuredMedia", "OfferImageTall", "Thumbnail"])
             .map(|url| sized(&url, 854, 480));
-        if gifts.iter().any(|gift| gift.slug == slug) {
+        if gifts.iter().any(|gift| Some(&gift.slug) == slug.as_ref()) {
             app.price = Some("Free".to_string()); // (not shown)
             app.discount = self.price.as_ref().and_then(|price| {
                 let usual = price.total_price.original_price;
@@ -493,7 +500,41 @@ impl Epic {
     }
 
     pub fn with_apis(http: Arc<dyn Http>, platform: &Platform, graphql: &str, free: &str) -> Epic {
-        Epic { http, os: platform.os, country: "US".to_string(), graphql: graphql.to_string(), free: free.to_string() }
+        Epic {
+            http,
+            os: platform.os,
+            country: "US".to_string(),
+            graphql: graphql.to_string(),
+            free: free.to_string(),
+            owned: Default::default(),
+        }
+    }
+
+    /// Share the catalog's list of the games the person's account owns.
+    pub fn owned_by(mut self, owned: Arc<std::sync::RwLock<Vec<EpicGame>>>) -> Self {
+        self.owned = owned;
+        self
+    }
+
+    /// What the account owns under this key: mostly one game.
+    fn mine(&self, key: &str) -> Vec<EpicGame> {
+        self.owned.read().unwrap().iter().filter(|game| game.namespace == key).cloned().collect()
+    }
+
+    /// A game the account owns and Epic's shop has no page of any more, from what the
+    /// account's own list says of it.
+    fn no_longer_sold(&self, key: &str) -> Option<Offer> {
+        let game = self.mine(key).into_iter().next()?;
+        let on = [(game.windows.is_some(), WINDOWS), (game.mac.is_some(), MAC)];
+        let tags: Vec<Value> = on.iter().filter(|(on, _)| *on).map(|(_, id)| json!({ "id": id })).collect();
+        serde_json::from_value(json!({
+            "namespace": game.namespace,
+            "title": game.title,
+            "effectiveDate": "2099-01-01T00:00:00.000Z",
+            "keyImages": [{ "type": "OfferImageWide", "url": game.picture }],
+            "tags": tags,
+        }))
+        .ok()
     }
 
     /// Ask for the prices of this country (two letters, as in `CA`); anything that is
@@ -599,6 +640,7 @@ impl Epic {
         self.many(&[key.to_string()])?
             .into_iter()
             .next()
+            .or_else(|| self.no_longer_sold(key))
             .ok_or_else(|| Error::NotFound(format!("Epic has no game under \"{key}\".")))
     }
 
@@ -634,7 +676,8 @@ impl Epic {
 
     /// Offers as they are shown, without what would not run here.
     fn shown(&self, offers: &[Offer]) -> Vec<AppSummary> {
-        let here: Vec<&Offer> = offers.iter().filter(|offer| self.made_for_here(offer)).collect();
+        let here: Vec<&Offer> =
+            offers.iter().filter(|offer| offer.slug().is_some() && self.made_for_here(offer)).collect();
         if here.is_empty() {
             return Vec::new();
         }
@@ -858,18 +901,21 @@ impl Source for Epic {
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         let offer = self.lookup(key)?;
         let page = offer.slug().map(|slug| store_page(&slug));
-        let page = page.ok_or_else(|| Error::NotFound(format!("Epic has no page for \"{key}\".")))?;
+        let mine: Vec<EpicGame> = self.mine(key).into_iter().filter(|game| game.through.is_empty()).collect();
+        if page.is_none() && mine.is_empty() {
+            return Err(Error::NotFound(format!("Epic has no page for \"{key}\".")));
+        }
         let mut systems = offer.systems();
         if self.os == Os::Linux && systems.contains(&Os::Windows) {
             systems.push(Os::Linux);
         }
-        let assets = systems.into_iter().map(|os| Asset {
-            name: "Get it on Epic".to_string(),
+        let asset = |name: String, url: String, format: Format, os: Os| Asset {
+            name,
             size: 0,
-            url: page.clone(),
+            url,
             digest: None,
             info: Some(AssetInfo {
-                format: Format::StoreApp,
+                format,
                 os: TargetOs::Known(os),
                 arch: TargetArch::Unknown,
                 libc: None,
@@ -879,15 +925,37 @@ impl Source for Epic {
             }),
             adds_source: None,
             classic: false,
+        };
+        // A game the person owns can be downloaded with their sign-in: that, before
+        // Epic's page. (A few are several downloads, each with a name of its own.)
+        let own = |os: Os| -> Vec<Asset> {
+            let of = |game: &EpicGame| if os == Os::MacOs { game.mac.is_some() } else { game.windows.is_some() };
+            let named = if os == Os::MacOs { "mac" } else { "windows" };
+            mine.iter()
+                .filter(|game| of(game))
+                .map(|game| {
+                    let name = if mine.len() > 1 { game.title.clone() } else { "Epic download".to_string() };
+                    asset(name, crate::account::epic_download(&game.app, named), Format::EpicGame, os)
+                })
+                .collect()
+        };
+        let mut assets = Vec::new();
+        for os in systems {
+            assets.extend(own(os));
+            assets.extend(page.clone().map(|page| asset("Get it on Epic".to_string(), page, Format::StoreApp, os)));
+        }
+        let version = mine.first().and_then(|game| match self.os {
+            Os::MacOs => game.mac.clone(),
+            _ => game.windows.clone(),
         });
         let published: String = offer.release_date.as_deref().unwrap_or_default().chars().take(10).collect();
         Ok(vec![Release {
-            version: "latest".to_string(),
+            version: version.filter(|v| !v.trim().is_empty()).unwrap_or_else(|| "latest".to_string()),
             published: crate::model::days_since(&published, now_unix()).map(|_| published).unwrap_or_default(),
             prerelease: false,
             downloads: None,
             notes: String::new(),
-            assets: assets.collect(),
+            assets,
         }])
     }
 }
