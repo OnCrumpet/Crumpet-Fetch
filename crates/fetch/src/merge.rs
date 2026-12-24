@@ -39,6 +39,17 @@ pub enum Why {
     /// It stood lower, but does more to keep the person safe (see `safety::merit`):
     /// it reviews what it lists, keeps apps in a sandbox, or is updated with the system.
     Safer,
+    /// The app is here already, installed from it.
+    Installed,
+    /// The person owns it there.
+    Owned,
+    /// It costs least there, where that is what the person asked to go by.
+    Cheapest,
+    /// It is the maker's own: their website, or their project's own releases.
+    Makers,
+    /// What it suits best by the store's other rules (one that is free before one that is
+    /// paid for).
+    Best,
 }
 
 impl Why {
@@ -49,6 +60,11 @@ impl Why {
             Why::Easier => "This source is shown first because it installs the app for you. Another came higher in the search, but would have left you a file to unpack and set up yourself.",
             Why::Native => "This source is shown first because it is made for this system. Another came higher in the search, but is made for Windows and would run here through Proton.",
             Why::Safer => "This source is shown first because it does more to keep you safe: it reviews what it lists, keeps apps in a sandbox, or is updated with your system. Another came higher in the search.",
+            Why::Installed => "This source is shown first because you have the app from it.",
+            Why::Owned => "This source is shown first because you own the app there.",
+            Why::Cheapest => "This source is shown first because the app costs least there.",
+            Why::Makers => "This source is shown first because it is the app's own maker. Another came higher in the search.",
+            Why::Best => "This source is shown first because it suits this device best. Another came higher in the search.",
         }
     }
 }
@@ -61,6 +77,30 @@ impl Group {
     /// Every entry, the one shown first.
     pub fn members(&self) -> impl Iterator<Item = &AppSummary> {
         std::iter::once(&self.lead).chain(self.others.iter())
+    }
+
+    /// Have another of the entries lead, the one at `other` in `others`, for the reason
+    /// `safety::best_here_on` gave for it; and say why anew. The reason the entry before
+    /// it led by is about that entry, and is not this one's. `windows`: this device runs
+    /// Windows.
+    pub fn lead_with(&mut self, other: usize, because: crate::safety::BestBecause, windows: bool) {
+        use crate::safety::{merit, BestBecause};
+        if other >= self.others.len() {
+            return;
+        }
+        std::mem::swap(&mut self.lead, &mut self.others[other]);
+        let (now, before) = (&self.lead, &self.others[other]);
+        let kind = now.id.source;
+        self.why = match because {
+            BestBecause::Installed => Why::Installed,
+            BestBecause::Owned => Why::Owned,
+            BestBecause::LowestPrice => Why::Cheapest,
+            BestBecause::Merit if !windows && windows_build(before) && !windows_build(now) => Why::Native,
+            BestBecause::Merit if by_hand(before) && !by_hand(now) => Why::Easier,
+            BestBecause::Merit if merit(kind) > merit(before.id.source) => Why::Safer,
+            BestBecause::Merit if kind.is_forge() || kind == SourceKind::Recipe => Why::Makers,
+            BestBecause::Merit => Why::Best,
+        };
     }
 }
 
@@ -738,6 +778,11 @@ pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
 /// Group results, keeping their order: each group stands where its best-placed entry
 /// stood, and that entry leads it.
 pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
+    group_on(apps, cfg!(windows))
+}
+
+/// [`group`], for a device that runs Windows or one that does not.
+pub fn group_on(apps: Vec<AppSummary>, windows: bool) -> Vec<Group> {
     // Each with its place among the results. The catalogs' entries are put together
     // first, then the code hosts' projects with those that name them, then the
     // torrents: which of an app's entries came first does not change what is one app.
@@ -798,9 +843,9 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
         remember(group.members());
     }
     // A Windows build does not lead where the same app is made for this system: GIMP
-    // from Flathub, not GIMP's Windows installer through Proton. (On Windows the
-    // others cannot run, so nothing changes there.)
-    for group in &mut groups {
+    // from Flathub, not GIMP's Windows installer through Proton. (On Windows it is made
+    // for this system.)
+    for group in groups.iter_mut().filter(|_| !windows) {
         if windows_build(&group.lead) {
             let native = |other: &&AppSummary| !windows_build(other) && runs_here(other) && !by_hand(other);
             if let Some(native) = group.others.iter().position(|other| native(&other)) {
@@ -1273,6 +1318,36 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].lead.id.to_string(), "flathub:org.gimp.GIMP");
         assert_eq!(groups[0].why, Why::Native);
+    }
+
+    /// On Windows a Windows build is made for the system, and the Microsoft Store's
+    /// entry of the app is no more so.
+    #[test]
+    fn on_windows_a_windows_build_is_not_led_for_being_one() {
+        let mut windows = app("winget:GIMP.GIMP", "GIMP");
+        windows.install_label = Some("winget package".into());
+        let mut store = app("msstore:9PNSJCLXDZ0V", "GIMP");
+        store.install_label = Some("Microsoft Store".into());
+        let both = vec![windows, store];
+        assert_eq!(group_on(both.clone(), false)[0].why, Why::Native);
+        assert_ne!(group_on(both, true)[0].why, Why::Native);
+    }
+
+    #[test]
+    fn the_reason_is_that_of_the_source_that_leads() {
+        use crate::safety::BestBecause;
+        let mut project = app("github:harbor/harbor", "Harbor");
+        project.homepage = "https://github.com/harbor/harbor".into();
+        let mut brew = app("brew:harbor", "Harbor");
+        brew.links = vec![("source", "https://github.com/harbor/harbor".into())];
+        let mut groups = group_on(vec![project, brew], false);
+        assert_eq!((groups.len(), groups[0].why), (1, Why::Safer));
+        groups[0].lead_with(0, BestBecause::Merit, false);
+        assert_eq!((groups[0].lead.id.to_string().as_str(), groups[0].why), ("github:harbor/harbor", Why::Makers));
+        groups[0].lead_with(0, BestBecause::Installed, false);
+        assert_eq!((groups[0].lead.id.to_string().as_str(), groups[0].why), ("brew:harbor", Why::Installed));
+        groups[0].lead_with(7, BestBecause::Merit, false);
+        assert_eq!(groups[0].why, Why::Installed, "there is no such entry");
     }
 
     /// Debian's Firefox is `firefox-esr`, which no comparing of names joins to

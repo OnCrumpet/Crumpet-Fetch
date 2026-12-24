@@ -153,6 +153,10 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - The choices of run recipe, and the torrent client's notes, are written whole or not at
   all. Where the note of which torrents are shared cannot be read, none that is here is
   shared until the person says so.
+- `merge::Group::lead_with` has another source lead and says why anew, with reasons of
+  their own for one the app is installed from, owned at or cheapest at, and for the
+  maker's own. On Windows a Windows program is no longer called one that would run
+  through Proton.
 
 ## 0.10.8 (2026-12-24)
 
