@@ -288,8 +288,10 @@ impl Source for GooglePlay {
             }
         }
         // Its age, for Family mode to go by; one rated 18 is for adults, as on Flathub.
-        app.min_age =
-            described.content_rating.as_deref().and_then(|said| crate::parental::age_on_google_play(said, &self.country));
+        app.min_age = described
+            .content_rating
+            .as_deref()
+            .and_then(|said| crate::parental::age_on_google_play(said, &self.country));
         app.adult = app.min_age.is_some_and(|age| age >= 18);
         // How many have installed it says more about an Android app than how many rated it.
         app.downloads = installs(&page);

@@ -329,7 +329,8 @@ const NOT_A_GAME: &[&str] = &[
 /// games do: the PNG that was made of it for Flathub's catalog when the app was built,
 /// which is kept among the app's own files.
 fn picture_in_app_info(roots: &[PathBuf], id: &str) -> Option<PathBuf> {
-    let made = roots.iter().map(|root| root.join("app").join(id).join("current/active/files/share/app-info/icons/flatpak"));
+    let made =
+        roots.iter().map(|root| root.join("app").join(id).join("current/active/files/share/app-info/icons/flatpak"));
     made.flat_map(|icons| ["128x128@2", "128x128", "64x64"].map(|size| icons.join(size).join(format!("{id}.png"))))
         .find(|picture| picture.is_file())
 }
@@ -619,6 +620,7 @@ impl Flathub {
             also_needs: None,
             cloud_saves: false,
             through_proton: false,
+            beside: None,
             id: AppId::new(SourceKind::Flathub, id),
         }
     }

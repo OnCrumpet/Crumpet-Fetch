@@ -284,7 +284,7 @@ pub fn age_on_google_play(said: &str, country: &str) -> Option<u8> {
         "mature" => age_of_rating(1, "m"),
         "adults only" => Some(18), // (not shown)
         "general" => age_of_rating(5, "g"),
-        "parental guidance" => age_of_rating(5, "pg"), // (not shown)
+        "parental guidance" => age_of_rating(5, "pg"),      // (not shown)
         "all ages" | "usk all ages" | "for all" => Some(0), // (not shown)
         _ => None,
     }

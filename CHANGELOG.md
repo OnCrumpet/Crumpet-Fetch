@@ -28,6 +28,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - A search that could not reach its stores names every one of them ("No connection to
   Steam, Flathub. Check your internet connection."), not only the first, and says "No
   internet connection." where the network said so. `told::sounds_unreachable` is new.
+- `AppSummary::beside` says what a search at Steam found that is not a game itself: a
+  demo, an add-on, a soundtrack, a video or a program. `None` where Steam does not say.
+  A client that writes out a whole `AppSummary` adds the field.
 
 ## 0.10.7 (2026-12-23)
 
