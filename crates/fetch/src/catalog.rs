@@ -237,6 +237,25 @@ fn way_through_proton(id: &AppId) -> bool {
     crate::related::family_of(crate::related::families(), &id).is_some_and(|family| family.members.iter().any(is_it))
 }
 
+/// Put each app that the lists know to be the same as a website straight before it.
+fn apps_before_their_sites(apps: &mut Vec<AppSummary>) {
+    for site in 0..apps.len() {
+        if apps[site].id.source != SourceKind::Web {
+            continue;
+        }
+        let its_app = |app: &AppSummary| {
+            !matches!(app.id.source, SourceKind::Web | SourceKind::Torrent)
+                && app.warning.is_none()
+                && app.install_label.as_deref() != Some(NOT_HERE)
+                && crate::merge::known_same(&app.id, &apps[site].id)
+        };
+        if let Some(at) = (site + 1..apps.len()).find(|&at| its_app(&apps[at])) {
+            let app = apps.remove(at);
+            apps.insert(site, app);
+        }
+    }
+}
+
 impl Catalog {
     pub fn new(platform: Platform, http: Arc<dyn Http>, index: Index) -> Catalog {
         let sources: Vec<Arc<dyn Source>> = vec![
@@ -2324,6 +2343,11 @@ impl Catalog {
                 apps = ahead;
             }
         }
+        // The makers' own app for Windows or Android before their website: itch.io's app
+        // was only another source of itch.io, the site.
+        if matches!(self.platform.os, crate::platform::Os::Windows | crate::platform::Os::Android) {
+            apps_before_their_sites(&mut apps);
+        }
         // What does not run here comes after everything that does.
         apps.sort_by_key(|app| app.install_label.as_deref() == Some(NOT_HERE));
         outcome.apps = apps;
@@ -2476,6 +2500,21 @@ mod tests {
         }
         // (A store that only its own system can read stays shut.)
         assert!(demo("android-arm64").source_summary(&id("winget:Valve.Steam")).is_err());
+    }
+
+    #[test]
+    fn a_website_stands_after_the_same_makers_app() {
+        let app = |id: &str| AppSummary::new(AppId::parse(id).unwrap(), "itch".to_string());
+        let ids = ["web:itch.io", "winget:Valve.Steam", "winget:ItchIo.Itch", "web:canva.com"];
+        let mut apps: Vec<AppSummary> = ids.iter().map(|id| app(id)).collect();
+        apps_before_their_sites(&mut apps);
+        let order: Vec<String> = apps.iter().map(|app| app.id.to_string()).collect();
+        assert_eq!(order, ["winget:ItchIo.Itch", "web:itch.io", "winget:Valve.Steam", "web:canva.com"]);
+        // One with something the matter does not go ahead of the site.
+        apps.swap(0, 1);
+        apps[1].warning = Some("Out of date".into());
+        apps_before_their_sites(&mut apps);
+        assert_eq!(apps[0].id.source, SourceKind::Web);
     }
 
     #[test]

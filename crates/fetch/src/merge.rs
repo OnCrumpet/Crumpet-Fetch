@@ -33,9 +33,6 @@ pub enum Why {
     /// It stood lower, but is made for this system, where the one above it is a
     /// Windows build that would run through Proton.
     Native,
-    /// It stood lower, but is the app made for this system, where the one above it is
-    /// the website.
-    Program,
     /// It stood lower, but does more to keep the person safe (see `safety::merit`):
     /// it reviews what it lists, keeps apps in a sandbox, or is updated with the system.
     Safer,
@@ -51,7 +48,6 @@ impl Why {
             Why::Ranked => "This source is shown first because it matched your search best: how close its name is, and how many people use it there. That is an order, not a verdict on the others.",
             Why::Easier => "This source is shown first because it installs the app for you. Another came higher in the search, but would have left you a file to unpack and set up yourself.",
             Why::Native => "This source is shown first because it is made for this system. Another came higher in the search, but is made for Windows and would run here through Proton.",
-            Why::Program => "This source is shown first because it is the app itself, made for this system. Another came higher in the search, but is the website.",
             Why::Current => "This source is shown first because nothing is the matter with it. Another came higher in the search, but is out of date or no longer maintained there.",
             Why::Safer => "This source is shown first because it does more to keep you safe: it reviews what it lists, keeps apps in a sandbox, or is updated with your system. Another came higher in the search.",
         }
@@ -1264,24 +1260,6 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
             }
         }
     }
-    // Nor does the website lead where the same makers' app for this system is among the
-    // others: itch.io's own app on Windows, as on Linux.
-    for group in &mut groups {
-        if group.lead.id.source == SourceKind::Web {
-            let app = |other: &AppSummary| {
-                other.id.source != SourceKind::Web
-                    && other.id.source != SourceKind::Torrent
-                    && !windows_build(other)
-                    && runs_here(other)
-                    && !by_hand(other)
-                    && other.warning.is_none()
-            };
-            if let Some(app) = group.others.iter().position(app) {
-                std::mem::swap(&mut group.lead, &mut group.others[app]);
-                group.why = Why::Program;
-            }
-        }
-    }
     // An entry that only hands over a file to unpack and set up by hand does not lead
     // when the same app can be installed properly from another source: Jellyfin's own
     // page has a zip for Linux, Flathub has the app.
@@ -1887,18 +1865,6 @@ mod tests {
         assert_eq!(groups[0].why, Why::Safer);
         let others: Vec<String> = groups[0].others.iter().map(|a| a.id.to_string()).collect();
         assert_eq!(others, ["apt:vlc", "snap:vlc", "winget:VideoLAN.VLC"]);
-    }
-
-    /// itch.io on Windows: its site led and its app was only another source.
-    #[test]
-    fn the_website_gives_way_to_the_same_makers_app() {
-        let (site, mut own) = (app("web:itch.io", "itch.io"), app("winget:ItchIo.Itch", "itch"));
-        let on_windows = group(vec![site.clone(), own.clone()]);
-        assert_eq!((on_windows[0].lead.id.source, on_windows[0].why), (SourceKind::Winget, Why::Program));
-        // On Linux the same entry is a Windows build, and the site stays first.
-        own.through_proton = true;
-        let on_linux = group(vec![site, own]);
-        assert_eq!((on_linux.len(), on_linux[0].lead.id.source), (1, SourceKind::Web));
     }
 
     #[test]
