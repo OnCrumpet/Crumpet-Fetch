@@ -73,6 +73,10 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - Games of a long wishlist whose names could not be asked for this time are asked about
   again at the next look. `Source::names` and `gog_titles::names` give an empty name for
   what the store answered about and does not know; what is left out was not answered.
+- A keyring installed later takes over the stores' keys (GOG, Steam) that were kept in the
+  private file until then: the person stays signed in, and nothing of them stays in the
+  file. Signing out clears both places, also a keyring that was away at the time
+  (`secrets::Together`; `Keeper::all_in_keyring` says no while the file still has any).
 
 ## 0.10.8 (2026-12-24)
 
