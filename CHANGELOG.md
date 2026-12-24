@@ -133,6 +133,12 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - `Asset::may_be_changed_on_the_way`: a file at an `http://` address with nothing to check
   it by, whose update a client leaves to the person.
 - `Catalog::recipe_page`: where the recipe in use can be read. None for the person's own.
+- On Linux with bubblewrap, a torrent search plugin can open no socket to the programs of
+  the person's session, the display among them, also those that have no file: it has the
+  network and nothing else. Where that cannot be done (another processor than x86-64 or
+  64-bit ARM), `torrent_search::shut_in_here` says it is not shut in.
+- A search plugin that keeps printing is stopped when its time is up, and only so much of
+  what it prints is read.
 
 ## 0.10.8 (2026-12-24)
 
