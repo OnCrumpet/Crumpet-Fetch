@@ -40,16 +40,29 @@ pub fn game_kind(name: &str) -> Option<&'static str> {
     let word = word.strip_prefix("game ").unwrap_or(&word);
     let word = word.strip_suffix(" game").unwrap_or(word);
     Some(match word {
-        "action" | "fighting" | "action and adventure" | "hack and slash" | "beat em up" | "survival" => "action",
+        "action"
+        | "fighting"
+        | "action and adventure"
+        | "action adventure"
+        | "hack and slash"
+        | "beat em up"
+        | "survival" => "action",
         "adventure" | "visual novel" | "point and click" | "interactive fiction" => "adventure",
         "arcade" | "casual" | "platformer" | "classics" | "music" | "rhythm" => "arcade",
         "puzzle" | "logic" | "blocks" | "word" | "trivia" | "puzzle and trivia" => "puzzle",
         "board" | "card" | "dice" | "party" | "card and board" | "board game" | "card game" => "board",
         "role playing" | "role playing game" | "rpg" | "roleplaying" | "jrpg" => "rpg",
         "shooter" | "fps" | "first person shooter" | "shoot em up" => "shooter",
-        "strategy" | "tactical" | "turn based" | "real time" | "rts" | "multi player online battle arena" | "moba" => {
-            "strategy"
-        }
+        "strategy"
+        | "tactical"
+        | "turn based"
+        | "real time"
+        | "rts"
+        | "turn based strategy"
+        | "real time strategy"
+        | "tower defense"
+        | "multi player online battle arena"
+        | "moba" => "strategy",
         "simulation" | "building" | "managerial" | "city builder" => "simulation",
         "racing" | "racing and flying" | "driving" => "racing",
         "sports" | "sport" => "sports",

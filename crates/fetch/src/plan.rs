@@ -320,6 +320,9 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 "macappstore" => ("the App Store", "Get on the App Store"),
                 "ms-windows-store" => ("the Microsoft Store", "Get from the Microsoft Store"),
                 "https" if asset.url.starts_with("https://www.gog.com/") => ("GOG's website", "Get it on GOG"),
+                "https" if asset.url.starts_with("https://store.epicgames.com/") => {
+                    ("Epic's website", "Get it on Epic")
+                }
                 "https" if asset.url.starts_with("https://play.google.com/") => {
                     ("Google Play", "Get it on Google Play")
                 }

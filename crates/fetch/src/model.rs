@@ -58,6 +58,8 @@ pub enum SourceKind {
     /// The person's own files of games for older consoles, in folders they chose (see
     /// `crate::retro`): the key is where the file is.
     Retro,
+    /// The Epic Games Store.
+    Epic,
 }
 
 impl SourceKind {
@@ -92,6 +94,7 @@ impl SourceKind {
             SourceKind::Torrent => "Torrents",
             SourceKind::Repo => "App repositories",
             SourceKind::Retro => "Retro games",
+            SourceKind::Epic => "Epic Games",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -124,6 +127,7 @@ impl SourceKind {
             SourceKind::Torrent => "Files you brought as torrents",
             SourceKind::Repo => "Android apps from IzzyOnDroid and makers' own repositories",
             SourceKind::Retro => "Games for older consoles, from your own folders",
+            SourceKind::Epic => "Epic's store, which gives away a game every week",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -153,6 +157,7 @@ impl SourceKind {
             SourceKind::Torrent => "torrent",
             SourceKind::Repo => "repo",
             SourceKind::Retro => "retro",
+            SourceKind::Epic => "epic",
         }
     }
 }
@@ -197,6 +202,7 @@ impl AppId {
             "torrent" => SourceKind::Torrent,
             "repo" => SourceKind::Repo,
             "retro" => SourceKind::Retro,
+            "epic" => SourceKind::Epic,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -345,13 +351,14 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         // (postmarketOS's own packages are not on it; [its own list's address was not
         // checked, so it is not linked].)
         SourceKind::Apk => format!("https://pkgs.alpinelinux.org/packages?name={key}"),
-        // GOG's pages go by a name, which the game's entry carries; a list someone
+        // GOG's and Epic's pages go by a name, which the game's entry carries; a list someone
         // added themselves has no page. An app from its maker's website has that
         // website, which its entry carries as its homepage.
         // A torrent has no page anywhere: it is only its own description.
         // A repository's apps have no pages of their own that go by the key.
         // A file of the person's own has none either.
         SourceKind::Gog
+        | SourceKind::Epic
         | SourceKind::Own
         | SourceKind::Recipe
         | SourceKind::Torrent
@@ -452,6 +459,12 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         SourceKind::Steam | SourceKind::MacAppStore | SourceKind::Gog => {
             (1..=12).contains(&key.len()) && key.chars().all(|c| c.is_ascii_digit())
         }
+        // A namespace of Epic's: 32 letters and digits, or a word for its oldest games.
+        SourceKind::Epic => {
+            (1..=64).contains(&key.len())
+                && !key.starts_with('-')
+                && key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        }
         // A product id: twelve capitals and digits (9NCBCSZSJRSB), or fourteen for a
         // program the Store lists but does not package itself (XPDC2RH70K22MN).
         SourceKind::MicrosoftStore => {
@@ -499,7 +512,7 @@ impl AppSummary {
         self.controls.remote
             || self.controls.gamepad
             || self.categories.iter().any(|kind| matches!(*kind, "video" | "music" | "games"))
-            || matches!(self.id.source, SourceKind::Steam | SourceKind::Gog)
+            || matches!(self.id.source, SourceKind::Steam | SourceKind::Gog | SourceKind::Epic)
     }
 
     /// The kind of device it was made for, where that is not a TV: "For phones" for

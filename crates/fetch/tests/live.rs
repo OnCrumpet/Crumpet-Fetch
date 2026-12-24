@@ -87,6 +87,35 @@ fn live_gog() {
     finds(&crumpet_fetch::source::gog::Gog::new(net(), &linux()), "witcher", "witcher");
 }
 
+/// Epic's shop, which is not documented: a game, its page, its lists and what it gives away.
+#[test]
+#[ignore]
+fn live_epic() {
+    let epic = crumpet_fetch::source::epic::Epic::new(net(), &linux());
+    finds(&epic, "witcher", "witcher");
+    let hit = epic.search("the witcher 3", 5).unwrap().remove(0);
+    let page = epic.summary(&hit.id.key).unwrap();
+    println!("{page:?}\n{:?}\n{:?}", epic.standing(&hit.id.key, "en"), epic.page_art(&hit.id.key));
+    assert!(page.price.is_some() && page.game_kind.is_some() && !epic.pictures(&hit.id.key).is_empty());
+    assert!(epic.about(&hit.id.key).unwrap().is_some() && !epic.releases(&hit.id.key).unwrap()[0].assets.is_empty());
+    for shelf in epic.shelves() {
+        let (apps, _) = epic.shelf(shelf.key, 1).unwrap().unwrap_or_else(|| panic!("nothing in {}", shelf.key));
+        println!(
+            "{}: {} games, {:?}",
+            shelf.title,
+            apps.len(),
+            apps.iter().take(3).map(|a| (&a.name, &a.price)).collect::<Vec<_>>()
+        );
+        assert!(apps.len() >= 10, "{}", shelf.title);
+    }
+    let free = epic.collections(5);
+    println!(
+        "{:?}",
+        free.iter().flat_map(|(_, apps)| apps).map(|a| (&a.name, &a.price, &a.discount)).collect::<Vec<_>>()
+    );
+    assert!(free.iter().all(|(_, apps)| apps.iter().all(|app| app.price.as_deref() == Some("Free"))));
+}
+
 #[test]
 #[ignore]
 fn live_mac_app_store() {
@@ -149,6 +178,8 @@ fn live_categories() {
     assert!(portal.categories.contains(&"games") && portal.game_kind.is_some(), "Steam: {portal:?}");
     let (witcher, _) = kinds(&crumpet_fetch::source::gog::Gog::new(net(), &linux()), "witcher", "witcher: enhanced");
     assert_eq!((witcher.categories.as_slice(), witcher.game_kind), (&["games"][..], Some("rpg")), "GOG");
+    let (fortnite, _) = kinds(&crumpet_fetch::source::epic::Epic::new(net(), &linux()), "fortnite", "fortnite");
+    assert!(fortnite.categories.contains(&"games") && fortnite.game_kind.is_some(), "Epic: {fortnite:?}");
     let (pages, _) = kinds(&crumpet_fetch::source::appstore::MacAppStore::new(net()), "pages", "pages");
     assert_eq!(pages.categories, ["office"], "Mac App Store's Pages");
     let snap = crumpet_fetch::source::snap::SnapStore::new(net());

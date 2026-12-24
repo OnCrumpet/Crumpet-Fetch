@@ -148,7 +148,7 @@ fn game_stem(name: &str) -> String {
 
 /// Is this one of the stores that sell games (and so name them with editions)?
 fn game_store(kind: SourceKind) -> bool {
-    matches!(kind, SourceKind::Steam | SourceKind::Gog)
+    matches!(kind, SourceKind::Steam | SourceKind::Gog | SourceKind::Epic)
 }
 
 /// What two entries must share to be one game at two stores: the game's name without

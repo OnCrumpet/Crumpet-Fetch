@@ -237,8 +237,9 @@ fn liked(app: &AppSummary) -> f32 {
         SourceKind::Aur => 1_500.0,
         // People who have the whole of a torrent.
         SourceKind::Torrent => 2_000.0,
-        // Distribution repositories publish no such number.
-        SourceKind::Pacman
+        // Epic and distribution repositories publish no such number.
+        SourceKind::Epic
+        | SourceKind::Pacman
         | SourceKind::Apt
         | SourceKind::Dnf
         | SourceKind::Zypper

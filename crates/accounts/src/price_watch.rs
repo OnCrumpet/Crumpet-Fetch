@@ -33,12 +33,12 @@ impl Price {
     }
 }
 
-/// Of these favourites, those sold on Steam or GOG: what each costs now, asked of
+/// Of these favourites, those sold on Steam, GOG or Epic: what each costs now, asked of
 /// each store only for prices, many at once. One its store did not answer for is
 /// left out, which is not the same as "not on sale" (see [`newly_on_sale`]).
 pub fn prices(catalog: &Catalog, favourites: &[&Favourite]) -> Vec<Price> {
     let mut found = Vec::new();
-    for kind in [SourceKind::Steam, SourceKind::Gog] {
+    for kind in [SourceKind::Steam, SourceKind::Gog, SourceKind::Epic] {
         let of_kind: Vec<(&Favourite, AppId)> = favourites
             .iter()
             .filter_map(|favourite| {

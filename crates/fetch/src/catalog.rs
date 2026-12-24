@@ -427,6 +427,7 @@ impl Catalog {
                 .in_country(country)
                 .owned_by(catalog.gog_owned.clone()),
         ));
+        catalog.sources.push(Arc::new(crate::source::epic::Epic::new(shared.clone(), &platform).in_country(country)));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared).in_country(country)));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
@@ -1464,6 +1465,7 @@ impl Catalog {
             | SourceKind::MacAppStore
             | SourceKind::MicrosoftStore
             | SourceKind::Gog
+            | SourceKind::Epic
             | SourceKind::GooglePlay
             | SourceKind::Own
             | SourceKind::Repo
@@ -1619,6 +1621,15 @@ impl Catalog {
             .collections(limit)
             .into_iter()
             .flat_map(|(_, apps)| apps)
+            // (Epic's list is what it gives away this week, one game or two: what is new
+            // there comes after it.)
+            .chain(
+                (kind == SourceKind::Epic)
+                    .then(|| source.browse("games", None, limit))
+                    .flatten()
+                    .into_iter()
+                    .flat_map(|b| b.apps),
+            )
             .filter(|app| seen.insert(app.id.clone()))
             // Never what is for adults, in a list nobody searched for; and gambling
             // and piracy are never put forward, whatever the settings.

@@ -35,7 +35,10 @@ impl Order {
 /// Does this source sell things? One that does not gives everything away, and an
 /// app of its without a price costs nothing.
 fn sells(source: SourceKind) -> bool {
-    matches!(source, SourceKind::Steam | SourceKind::Gog | SourceKind::MicrosoftStore | SourceKind::MacAppStore)
+    matches!(
+        source,
+        SourceKind::Steam | SourceKind::Gog | SourceKind::Epic | SourceKind::MicrosoftStore | SourceKind::MacAppStore
+    )
 }
 
 /// What an app costs, in hundredths of whatever money its store named. `None`
