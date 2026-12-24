@@ -168,6 +168,13 @@ pub trait Source: Send + Sync {
     /// Is this source relevant on that machine at all? (The AUR only on Arch.)
     fn available_on(&self, platform: &Platform) -> bool;
 
+    /// Can its pages at least be read there? A store of computer games has nothing to
+    /// install on a phone, and yet the games the person has at it may be shown there, with
+    /// their pictures, facts and reviews, to be played on their computer.
+    fn readable_on(&self, platform: &Platform) -> bool {
+        self.available_on(platform)
+    }
+
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>>;
 
     /// What its build script downloads from and runs, for a package that is built
