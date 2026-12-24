@@ -94,6 +94,8 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   and an AppImage kept where the person put it, and says so; `install` says what changed.
 - `crumpet-fetch repos` changes nothing where the command's settings file cannot be read,
   instead of starting it anew, and says which file and why.
+- The Windows build of `crumpet-fetch` starts on a computer without the Visual C++
+  runtime: it is in the archive.
 
 ## 0.10.8 (2026-12-24)
 
