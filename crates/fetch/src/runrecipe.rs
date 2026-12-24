@@ -648,22 +648,35 @@ fn choices_file(config: &Path) -> std::path::PathBuf {
 /// What the person chose for a program: `None` when they have not, `Some("")` for
 /// no recipe, else a recipe's id.
 pub fn chosen(config: &Path, program: &str) -> Option<String> {
-    let text = std::fs::read_to_string(choices_file(config)).ok()?;
-    serde_json::from_str::<BTreeMap<String, String>>(&text).ok()?.remove(program)
+    choices(config).remove(program)
+}
+
+/// Every choice that was made. A file cut off half way (the power went as an earlier
+/// version wrote it) still says what it says up to there: a program the person wanted
+/// no recipe for is not given one because of that. (A choice stands on a line of its own.)
+fn choices(config: &Path) -> BTreeMap<String, String> {
+    let bytes = std::fs::read(choices_file(config)).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
+    serde_json::from_str(&text).unwrap_or_else(|_| {
+        let one = |line: &str| {
+            serde_json::from_str::<BTreeMap<String, String>>(&format!("{{{}}}", line.trim().trim_end_matches(','))).ok()
+        };
+        text.lines().filter_map(one).flatten().collect()
+    })
 }
 
 /// Keep the person's choice for a program (`None` to go back to having none).
 pub fn choose(config: &Path, program: &str, choice: Option<&str>) -> Result<()> {
     let file = choices_file(config);
-    let mut all: BTreeMap<String, String> =
-        std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    std::fs::create_dir_all(config)?;
+    // Two Crumpet programs may be told at once: neither writes over the other's.
+    let _turn = crate::turn::Turn::wait(&file);
+    let mut all = choices(config);
     match choice {
         Some(id) => drop(all.insert(program.to_string(), id.to_string())),
         None => drop(all.remove(program)),
     }
-    std::fs::create_dir_all(config)?;
-    std::fs::write(file, serde_json::to_string_pretty(&all)?)?;
-    Ok(())
+    crate::library::write_private(&file, serde_json::to_string_pretty(&all)?.as_bytes())
 }
 
 /// Start a run recipe from one of Lutris's install scripts, as its site gives them
@@ -991,6 +1004,13 @@ mod tests {
         choose(&config, "a", Some("")).unwrap();
         choose(&config, "b", Some("loved")).unwrap();
         assert_eq!((chosen(&config, "a").as_deref(), chosen(&config, "b").as_deref()), (Some(""), Some("loved")));
+        // Cut off half way, it still says what is whole in it, and goes on saying it.
+        let file = choices_file(&config);
+        let whole = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, &whole[..whole.len() - 6]).unwrap();
+        assert_eq!((chosen(&config, "a").as_deref(), chosen(&config, "b")), (Some(""), None));
+        choose(&config, "b", Some("loved")).unwrap();
+        assert_eq!(chosen(&config, "a").as_deref(), Some(""));
         choose(&config, "a", None).unwrap();
         assert_eq!((chosen(&config, "a"), chosen(&config, "b").as_deref()), (None, Some("loved")));
         let _ = std::fs::remove_dir_all(&config);

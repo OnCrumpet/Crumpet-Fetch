@@ -150,6 +150,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   longer changes how the system's own packages are installed.
 - A `family.json` that cannot be read is set aside, and Family mode stays on until someone
   switches it off. `Family::open_told` says what became of the file, for a client to say so.
+- The choices of run recipe, and the torrent client's notes, are written whole or not at
+  all. Where the note of which torrents are shared cannot be read, none that is here is
+  shared until the person says so.
 
 ## 0.10.8 (2026-12-24)
 
