@@ -532,6 +532,7 @@ fn aur_errors_and_short_queries() {
     let source = aur(&server);
     assert!(source.search("z", 10).unwrap().is_empty(), "one letter never reaches the server");
     assert_eq!(server.requests().len(), 0);
+    // (Refused, it is asked once more for a package of exactly that name.)
     match source.search("zz", 10) {
         Err(Error::Parse(message)) => assert_eq!(message, "Query arg too small."),
         other => panic!("{other:?}"),
@@ -539,7 +540,7 @@ fn aur_errors_and_short_queries() {
     // Names that could change the URL are rejected before any request.
     assert!(source.summary("a/b").is_err());
     assert!(source.summary("x?arg[]=y").is_err());
-    assert_eq!(server.requests().len(), 1);
+    assert_eq!(server.requests().len(), 2);
 }
 
 #[test]

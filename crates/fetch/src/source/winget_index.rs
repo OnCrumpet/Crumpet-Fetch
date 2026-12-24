@@ -559,6 +559,7 @@ pub fn description_in(text: &str) -> (String, String, String, String) {
     };
     let homepage = [top("PackageUrl"), top("PublisherUrl")].into_iter().find(|u| u.starts_with("https://"));
     (top("Publisher"), top("ShortDescription"), homepage.unwrap_or_default(), top("License"))
+    // (not shown)
 }
 
 #[cfg(test)]

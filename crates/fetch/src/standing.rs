@@ -56,7 +56,7 @@ impl Standing {
     pub(crate) fn hear(&mut self, yes: u32, no: u32, now: u64) {
         let new = crate::model::days_since(&self.released, now).is_some_and(|days| days < SETTLED);
         let all = yes.saturating_add(no);
-        self.lately = (!new && all >= ENOUGH).then(|| Rating {
+        self.lately = (!new && all >= ENOUGH).then_some(Rating {
             stars: 5.0 * yes as f32 / all as f32,
             count: all,
             spread: [0; 5],

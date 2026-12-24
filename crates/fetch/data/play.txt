@@ -1,0 +1,192 @@
+# Well-known apps on Google Play beside those of essentials.json: package name, then the app's name.
+# Google Play's own search is closed to programs, so a search there finds only these.
+# Each package's page was opened on 2026-12-24.
+com.futuremark.dmandroid.application 3DMark
+com.accuweather.android AccuWeather
+com.adobe.reader Adobe Acrobat Reader
+com.adobe.lrmobile Adobe Lightroom
+com.adobe.photoshop Adobe Photoshop
+com.beemdevelopment.aegis Aegis Authenticator
+com.canva.affinity Affinity
+com.aimp.player AIMP
+com.airbnb.android Airbnb
+com.alibaba.aliexpresshd AliExpress
+com.amazon.dee.app Amazon Alexa
+com.innersloth.spacemafia Among Us
+com.ichi2.anki AnkiDroid
+de.danoeh.antennapod AntennaPod
+com.apple.atve.androidtv.appletv Apple TV
+com.asana.app Asana
+com.audible.application Audible
+com.authy.authy Authy
+com.autodesk.autocadws AutoCAD
+com.avast.android.mobilesecurity Avast
+com.antivirus AVG AntiVirus
+com.blizzard.messenger Battle.net
+com.beeper.android Beeper
+com.bereal.ft BeReal
+com.bitdefender.security Bitdefender
+com.bittorrent.client BitTorrent
+xyz.blueskyweb.app Bluesky
+com.booking Booking.com
+com.box.android Box
+com.king.candycrushsaga Candy Crush Saga
+com.lemon.lvoverseas CapCut
+com.squareup.cash Cash App
+com.piriform.ccleaner CCleaner
+com.google.chromeremotedesktop Chrome Remote Desktop
+com.supercell.clashofclans Clash of Clans
+co.mangotechnologies.clickup ClickUp
+jp.co.celsys.clipstudiopaint.googleplay Clip Studio Paint
+com.cloudflare.onedotonedotonedotone Cloudflare WARP
+com.coinbase.android Coinbase
+com.cpuid.cpu_z CPU-Z
+com.dashlane Dashlane
+com.deepl.mobiletranslator DeepL
+deezer.android.app Deezer
+com.dd.doordash DoorDash
+com.duckduckgo.mobile.android DuckDuckGo
+com.duolingo Duolingo
+com.ebay.mobile eBay
+com.mb.android Emby
+com.etsy.android Etsy
+com.evernote Evernote
+com.expressvpn.vpn ExpressVPN
+com.figma.mirror Figma
+com.fitbit.FitbitMobile Fitbit
+com.imageline.FLM FL Studio
+com.foobar2000.foobar2000 foobar2000
+com.epicgames.fortnite Fortnite
+com.foxit.mobile.pdf.lite Foxit PDF Reader
+org.freedownloadmanager.fdm Free Download Manager
+com.garmin.android.apps.connectmobile Garmin Connect
+com.google.android.inputmethod.latin Gboard
+com.miHoYo.GenshinImpact Genshin Impact
+com.google.android.apps.authenticator2 Google Authenticator
+com.google.android.calendar Google Calendar
+com.google.android.apps.dynamite Google Chat
+com.google.android.apps.docs.editors.docs Google Docs
+com.google.earth Google Earth
+com.google.android.apps.bard Google Gemini
+com.google.android.apps.chromecast.app Google Home
+com.google.android.keep Google Keep
+com.google.android.apps.tachyon Google Meet
+com.google.android.apps.messaging Google Messages
+com.google.android.apps.photos Google Photos
+com.google.android.apps.books Google Play Books
+com.google.android.apps.docs.editors.sheets Google Sheets
+com.google.android.apps.translate Google Translate
+com.google.android.apps.walletnfcrel Google Wallet
+com.grammarly.android.keyboard Grammarly
+io.homeassistant.companion.android Home Assistant
+org.jitsi.meet Jitsi Meet
+net.cozic.joplin Joplin
+com.fsck.k9 K-9 Mail
+com.kakao.talk KakaoTalk
+org.kde.kdeconnect_tp KDE Connect
+keepass2android.keepass2android Keepass2Android
+com.kunzisoft.keepass.free KeePassDX
+com.amazon.kindle Kindle
+org.krita Krita
+com.lastpass.lpandroid LastPass
+com.overdrive.mobile.android.libby Libby
+jp.naver.line.android LINE
+net.minetest.minetest Luanti
+com.lyft.android Lyft
+org.malwarebytes.antimalware Malwarebytes
+org.joinmastodon.android Mastodon
+com.mattermost.rn Mattermost
+mega.privacy.android.app MEGA
+com.facebook.orca Messenger
+com.microsoft.office.officehubrow Microsoft 365
+com.azure.authenticator Microsoft Authenticator
+com.microsoft.copilot Microsoft Copilot
+com.microsoft.office.excel Microsoft Excel
+com.microsoft.todos Microsoft To Do
+com.microsoft.office.word Microsoft Word
+net.mullvad.mullvadvpn Mullvad VPN
+com.musescore.playerlite MuseScore
+com.myfitnesspal.android MyFitnessPal
+com.nordpass.android.app.password.manager NordPass
+com.teslacoilsw.launcher Nova Launcher
+com.microsoft.office.onenote OneNote
+com.onlyoffice.documents ONLYOFFICE
+org.openttd.sdl OpenTTD
+net.openvpn.openvpn OpenVPN
+com.opera.gx Opera GX
+app.organicmaps Organic Maps
+net.osmand OsmAnd
+com.owncloud.android ownCloud
+com.pandora.android Pandora
+tv.parsec.client Parsec
+com.paypal.android.p2pmobile PayPal
+com.pcloud.pcloud pCloud
+ai.perplexity.app.android Perplexity
+com.philips.lighting.hue2 Philips Hue
+com.picsart.studio Picsart
+tv.plex.labs.plexamp Plexamp
+au.com.shiftyjelly.pocketcasts Pocket Casts
+com.nianticlabs.pokemongo Pokémon GO
+com.privateinternetaccess.android Private Internet Access
+proton.android.pass Proton Pass
+com.samsung.android.app.sharelive Quick Share
+com.quora.android Quora
+com.revolut.revolut Revolut
+chat.rocket.android Rocket.Chat
+com.carriez.flutter_hbb RustDesk
+com.sec.android.app.sbrowser Samsung Internet
+org.scummvm.scummvm ScummVM
+network.loki.messenger Session
+com.shazam.android Shazam
+com.zzkko SHEIN
+com.automattic.simplenote Simplenote
+com.snapchat.android Snapchat
+com.niksoftware.snapseed Snapseed
+pl.solidexplorer2 Solid Explorer
+com.sonos.acr2 Sonos
+com.standardnotes Standard Notes
+com.chucklefish.stardewvalley Stardew Valley
+com.valvesoftware.android.steam.community Steam
+com.valvesoftware.steamlink Steam Link
+com.noctuasoftware.stellarium_free Stellarium
+com.strava Strava
+com.streamlabs Streamlabs
+org.supertuxkart.stk SuperTuxKart
+com.surfshark.vpnclient.android Surfshark
+com.touchtype.swiftkey SwiftKey
+com.tailscale.ipn Tailscale
+net.dinglisch.android.taskerm Tasker
+com.teamspeak.ts3client TeamSpeak
+com.einnovation.temu Temu
+com.termux Termux
+com.weather.Weather The Weather Channel
+com.instagram.barcelona Threads
+ch.threema.app Threema
+com.aspiro.tidal TIDAL
+com.tinder Tinder
+com.todoist Todoist
+org.torproject.torbrowser Tor Browser
+com.ghisler.android.TotalCommander Total Commander
+com.trello Trello
+com.tumblr Tumblr
+com.tunnelbear.android TunnelBear
+com.ubercab Uber
+com.ubercab.eats Uber Eats
+com.utorrent.client uTorrent
+com.venmo Venmo
+com.vsco.cam VSCO
+io.wallpaperengine.weclient Wallpaper Engine
+com.waze Waze
+com.cisco.webex.meetings Webex
+com.tencent.mm WeChat
+com.winamp.release Winamp
+com.windscribe.vpn Windscribe
+com.rarlab.rar WinRAR
+com.wire Wire
+com.wireguard.android WireGuard
+com.transferwise.android Wise
+cn.wps.moffice_eng WPS Office
+com.microsoft.xboxone.smartglass Xbox
+com.yubico.yubioath Yubico Authenticator
+com.zerotier.one ZeroTier
+org.zotero.android Zotero
