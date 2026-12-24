@@ -692,7 +692,7 @@ fn record(
                 }
             }
             Step::RemoveOld(old) => {
-                install::remove_placed(dirs, old);
+                install::remove_replaced(dirs, &state, &id, old);
             }
             Step::BecomeStore(file) => {
                 install::repoint_self(dirs, file);
