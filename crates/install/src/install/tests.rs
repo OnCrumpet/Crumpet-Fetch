@@ -1129,7 +1129,7 @@ mod launch_tests {
         std::fs::create_dir_all(&dirs.downloads).unwrap();
         dirs.flatpak = dirs.downloads.join("flatpak");
         let script = "#!/bin/sh\n[ -z \"$LC_ALL\" ] && [ \"$LC_MESSAGES\" = C ] && say=Installing || say=正在安装\n\
-                      echo \"$say… ██████████            50%\"\nsleep 1\n";
+                      echo \"${say}… ██████████            50%\"\nsleep 1\n";
         crate::test_program::a_program(&dirs.flatpak, script);
         let mut seen = Vec::new();
         run_flatpak(&dirs, &["install"], &mut |done, of| {
