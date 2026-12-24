@@ -176,7 +176,8 @@ fn stream_and(program: &str, args: &[&str], each: &mut dyn FnMut(Option<&str>)) 
     let path = std::env::temp_dir().join(format!("crumpet-run-{}-{run}.log", std::process::id())); // (not shown)
     let said = std::fs::File::create(&path)?;
     let mut command = Command::new(program);
-    command.args(args).env("LC_ALL", "C").stdin(Stdio::null()).stdout(said.try_clone()?).stderr(said);
+    in_english(program, command.args(args));
+    command.stdin(Stdio::null()).stdout(said.try_clone()?).stderr(said);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -240,17 +241,23 @@ fn sweep_run_files(folder: &std::path::Path, running: &dyn Fn(u32) -> bool) {
 /// the check says so instead of never finishing.
 const RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
 
+/// Have a tool answer in English, so that its output can be read. Flatpak in its own
+/// way: with `LC_ALL` set it would take every language's translations for wanted, count
+/// them as waiting, and fetch them for what is installed for one person.
+fn in_english(program: &str, command: &mut Command) {
+    match program {
+        "flatpak" => crate::install::say_it_in_english(command),
+        _ => drop(command.env("LC_ALL", "C")),
+    }
+}
+
 /// Run a tool and read its answer, stopping it when it takes longer than `limit`.
 fn run_within(program: &str, args: &[&str], limit: std::time::Duration) -> Result<Output> {
     use std::io::Read;
     // Tools are asked to answer in English so their output can be read.
-    let mut child = Command::new(program)
-        .args(args)
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut command = Command::new(program);
+    in_english(program, command.args(args));
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     // Read as it comes, on a thread of its own, so a long answer cannot fill the pipe
     // and stall the tool while it is waited for. What it says went wrong the same
     // way: it is how a failure is put in words.
@@ -3788,6 +3795,19 @@ pub fn demo_host(platform: &Platform) -> FakeHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tools_are_asked_for_english_and_flatpak_without_losing_the_persons_language() {
+        let set = |program: &str, name: &str| {
+            let mut command = Command::new(program);
+            in_english(program, &mut command);
+            let value = command.get_envs().find(|(key, _)| *key == name).and_then(|(_, value)| value);
+            value.map(|value| value.to_string_lossy().into_owned())
+        };
+        assert_eq!(set("apt-get", "LC_ALL").as_deref(), Some("C"));
+        assert_eq!(set("flatpak", "LC_ALL"), None);
+        assert_eq!(set("flatpak", "LC_MESSAGES").as_deref(), Some("C"));
+    }
 
     #[test]
     fn alpine_and_postmarketos_are_checked_and_updated_with_apk() {

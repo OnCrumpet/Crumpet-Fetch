@@ -15,6 +15,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   is the only thing to install. It stayed at 0% in both cases. What Flatpak itself
   says when an install fails is now in English everywhere, which is how the known
   reasons are recognised.
+- `system update` no longer fetches every language's translations for Flatpaks installed
+  for one person: only the person's own, as Flatpak does by itself. Nor are the other
+  languages counted as an update that is waiting.
 
 ## 0.10.8 (2026-12-24)
 
