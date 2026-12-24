@@ -1120,6 +1120,55 @@ mod planning_and_installing {
         );
         assert!(keeps_the_system_running(&fedora, &id("dnf:gnome-shell")).is_some());
         assert_eq!(keeps_the_system_running(&fedora, &id("dnf:vlc")), None);
+        // openSUSE: the kernel is known by who owns its files.
+        const RUNNING: Option<&str> = Some("This is the kernel your computer starts with.");
+        const LAST: Option<&str> = Some("This is the only kernel on your computer: without it, it cannot start.");
+        let owner = |release: &str| format!("rpm -qf --qf %{{NAME}}\\n /usr/lib/modules/{release}/vmlinuz");
+        let suse = || {
+            FakeHost::default()
+                .file("/proc/sys/kernel/osrelease", "6.18.2-1-default\n")
+                .file("/usr/lib/modules/6.18.2-1-default/vmlinuz", "x")
+        };
+        let one = suse().command(&owner("6.18.2-1-default"), 0, "kernel-default\n");
+        assert_eq!(keeps_the_system_running(&one, &id("zypper:kernel-default")), RUNNING);
+        for free in ["zypper:vlc", "zypper:kernel-devel", "zypper:kernel-longterm"] {
+            assert_eq!(keeps_the_system_running(&one, &id(free)), None, "{free}");
+        }
+        let two = suse()
+            .command(&owner("6.18.2-1-default"), 0, "kernel-default\n")
+            .file("/usr/lib/modules/6.12.60-1-longterm/vmlinuz", "x")
+            .command(&owner("6.12.60-1-longterm"), 0, "kernel-longterm\n");
+        assert_eq!(keeps_the_system_running(&two, &id("zypper:kernel-longterm")), None, "a second one may go");
+        // Updated since the start: the running one's files are gone, and one is left.
+        let newer = FakeHost::default()
+            .file("/proc/sys/kernel/osrelease", "6.18.1-1-default\n")
+            .file("/usr/lib/modules/6.18.2-1-default/vmlinuz", "x")
+            .command(&owner("6.18.2-1-default"), 0, "kernel-default\n");
+        assert_eq!(keeps_the_system_running(&newer, &id("zypper:kernel-default")), LAST);
+        // rpm gives no answer: a kernel stays.
+        assert_eq!(keeps_the_system_running(&suse(), &id("zypper:kernel-default")), LAST);
+        assert_eq!(keeps_the_system_running(&suse(), &id("zypper:vlc")), None);
+        // Alpine, and postmarketOS.
+        let alpine = || {
+            FakeHost::default()
+                .file("/proc/sys/kernel/osrelease", "6.12.8-0-lts\n")
+                .file("/lib/modules/6.12.8-0-lts/modules.order", "x")
+                .file("/boot/vmlinuz-lts", "x")
+        };
+        let order = "/lib/modules/6.12.8-0-lts/modules.order";
+        let one = alpine().command(
+            &format!("apk info --who-owns {order}"),
+            0,
+            &format!("{order} is owned by linux-lts-6.12.8-r0\n"),
+        );
+        assert_eq!(keeps_the_system_running(&one, &id("apk:linux-lts")), RUNNING);
+        assert_eq!(keeps_the_system_running(&alpine(), &id("apk:linux-lts")), LAST);
+        for needed in ["apk:alpine-baselayout", "apk:busybox", "apk:musl", "apk:apk-tools", "apk:postmarketos-base"] {
+            assert!(keeps_the_system_running(&one, &id(needed)).is_some(), "{needed}");
+        }
+        for free in ["apk:htop", "apk:linux-virt", "apk:linux-headers"] {
+            assert_eq!(keeps_the_system_running(&one, &id(free)), None, "{free}");
+        }
     }
 
     /// winget saying the app is installed already is a success; Windows' permission
