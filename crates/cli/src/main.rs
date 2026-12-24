@@ -707,7 +707,8 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String])
         }
         println!("{}: {} → {version}", app.id, app.version);
         let attempt = (|| -> Result<(), String> {
-            let details = catalog.details(&parse_id(&app.id)?).map_err(|e| e.to_string())?;
+            // (By the version that is here: its project may publish other apps beside it.)
+            let details = catalog.details_for(&parse_id(&app.id)?, Some(&app.version)).map_err(|e| e.to_string())?;
             let release =
                 details.release.clone().ok_or_else(|| details.unavailable_reason.clone().unwrap_or_default())?;
             let option = release.options.first().ok_or("nothing for this computer in the new version")?;
