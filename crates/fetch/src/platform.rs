@@ -334,11 +334,14 @@ impl Platform {
     }
 
     /// Could Windows programs be set up here? An ordinary 64-bit Linux with the
-    /// usual C library, and Python for the launcher (or the launcher itself).
+    /// usual C library, and Python for the launcher (or the launcher itself). Not a
+    /// device with Ubuntu Touch, though its image for PCs has all three: Proton draws
+    /// for a desktop's window system, and a phone's has no place for its windows.
+    /// [Not tried there: left out, since nothing was seen to work.]
     pub fn could_run_windows(&self) -> bool {
         self.os == Os::Linux
             && self.arch == Arch::X86_64
-            && self.linux.as_ref().is_some_and(|linux| linux.libc == Libc::Gnu)
+            && self.linux.as_ref().is_some_and(|linux| linux.libc == Libc::Gnu && !linux.ubuntu_touch)
             && (on_path("python3") || on_path("umu-run"))
     }
 
@@ -884,7 +887,9 @@ fn detect_linux() -> LinuxInfo {
         rpm: on_path("rpm") && !on_path("dpkg"),
         pacman,
         flatpak: on_path("flatpak"),
-        snap: on_path("snap"),
+        // (Ubuntu Touch comes with snapd, but not with `pkexec`, which snaps are set up
+        // through here, and snapd refuses a program that asks for itself.)
+        snap: on_path("snap") && !ubuntu_touch,
         aur_helper: ["paru", "yay", "pikaur", "aura"].iter().find(|h| on_path(h)).map(|h| h.to_string()),
         image: own || Path::new("/run/ostree-booted").exists() || on_path("steamos-update") || ubuntu_touch,
         ubuntu_touch,
@@ -961,6 +966,10 @@ mod tests {
         assert_eq!(phone.friendly(), "This phone");
         let formats = phone.facts().into_iter().find(|(name, _)| name == "Installable formats").unwrap().1;
         assert!(!formats.contains(".deb") && !formats.contains("Flatpak"), "{formats}");
+        // The image for PCs has what Windows programs need elsewhere.
+        let mut pc = Platform::preset("linux-x64-debian").unwrap();
+        pc.linux.as_mut().unwrap().ubuntu_touch = true;
+        assert!(!pc.could_run_windows());
     }
 
     use super::*;
