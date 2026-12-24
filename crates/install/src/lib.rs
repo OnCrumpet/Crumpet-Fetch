@@ -14,6 +14,8 @@ pub mod os;
 pub mod qbittorrent;
 pub mod said;
 pub mod storage;
+#[cfg(all(test, unix))]
+mod test_program;
 #[cfg(feature = "torrents")]
 pub mod torrent_client;
 pub mod umu;

@@ -177,7 +177,8 @@ fn stream_and(program: &str, args: &[&str], each: &mut dyn FnMut(Option<&str>)) 
     let path = std::env::temp_dir().join(format!("crumpet-run-{}-{run}.log", std::process::id())); // (not shown)
     let said = std::fs::File::create(&path)?;
     let mut command = Command::new(program);
-    command.args(args).env("LC_ALL", "C").stdin(Stdio::null()).stdout(said.try_clone()?).stderr(said);
+    in_english(program, command.args(args));
+    command.stdin(Stdio::null()).stdout(said.try_clone()?).stderr(said);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -241,17 +242,23 @@ fn sweep_run_files(folder: &std::path::Path, running: &dyn Fn(u32) -> bool) {
 /// the check says so instead of never finishing.
 const RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
 
+/// Have a tool answer in English, so that its output can be read. Flatpak in its own
+/// way: with `LC_ALL` set it would take every language's translations for wanted, count
+/// them as waiting, and fetch them for what is installed for one person.
+fn in_english(program: &str, command: &mut Command) {
+    match program {
+        "flatpak" => crate::install::say_it_in_english(command),
+        _ => drop(command.env("LC_ALL", "C")),
+    }
+}
+
 /// Run a tool and read its answer, stopping it when it takes longer than `limit`.
 fn run_within(program: &str, args: &[&str], limit: std::time::Duration) -> Result<Output> {
     use std::io::Read;
     // Tools are asked to answer in English so their output can be read.
-    let mut child = Command::new(program)
-        .args(args)
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut command = Command::new(program);
+    in_english(program, command.args(args));
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     // Read as it comes, on a thread of its own, so a long answer cannot fill the pipe
     // and stall the tool while it is waited for. What it says went wrong the same
     // way: it is how a failure is put in words.
@@ -3818,6 +3825,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tools_are_asked_for_english_and_flatpak_without_losing_the_persons_language() {
+        let set = |program: &str, name: &str| {
+            let mut command = Command::new(program);
+            in_english(program, &mut command);
+            let value = command.get_envs().find(|(key, _)| *key == name).and_then(|(_, value)| value);
+            value.map(|value| value.to_string_lossy().into_owned())
+        };
+        assert_eq!(set("apt-get", "LC_ALL").as_deref(), Some("C"));
+        assert_eq!(set("flatpak", "LC_ALL"), None);
+        assert_eq!(set("flatpak", "LC_MESSAGES").as_deref(), Some("C"));
+    }
+
+    #[test]
     fn alpine_and_postmarketos_are_checked_and_updated_with_apk() {
         let platform = Platform::preset("linux-x64-alpine").unwrap();
         let said = "Installed:                                Available:\nhtop-3.4.0-r0                           <  3.4.1-r1\npy3-gobject3-3.50.0-r1                  <  3.50.1-r0\n";
@@ -5517,7 +5537,8 @@ esac
         let left: Vec<String> = RealHost
             .list(&std::env::temp_dir().display().to_string())
             .into_iter()
-            .filter(|name| name.starts_with(&format!("crumpet-run-{}-", std::process::id())))
+            // (Its own are `.log`: other tests of this run have programs going too.)
+            .filter(|name| name.starts_with(&format!("crumpet-run-{}-", std::process::id())) && name.ends_with(".log"))
             .collect();
         assert!(left.is_empty(), "{left:?}");
         assert!(RealHost.list("/no/such/folder").is_empty());
@@ -6055,7 +6076,6 @@ esac
     #[cfg(unix)]
     #[test]
     fn the_arch_update_script_downloads_then_measures_then_installs() {
-        use std::os::unix::fs::PermissionsExt;
         let run = |root_free_kb: u64, boot_own: bool, download_code: i32| {
             let dir = std::env::temp_dir()
                 .join(format!("crumpet-archupdate-{root_free_kb}-{boot_own}-{download_code}-{}", std::process::id()));
@@ -6069,9 +6089,7 @@ esac
                 ("df", format!("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\nif [ \"$2\" = /boot ]; then echo \"/dev/b 1 1 102400 1% {boot}\"; else echo \"/dev/r 1 1 {root_free_kb} 1% /\"; fi\n")),
             ];
             for (name, text) in tools {
-                let path = bin.join(name);
-                std::fs::write(&path, text).unwrap();
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                crate::test_program::a_program(&bin.join(name), &text);
             }
             let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
             let status = Command::new("sh")

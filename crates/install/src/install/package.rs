@@ -124,6 +124,7 @@ fn run_as_administrator(
     args: &[&str],
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<()> {
+    super::stage::on(super::stage::Stage::Installing);
     journal::note(format!("Running pkexec {}", args.join(" "))); // (not shown)
     let mut said: Vec<String> = Vec::new();
     let code = host.stream("pkexec", args, &mut |line| {
