@@ -287,6 +287,12 @@ fn downloads_report_progress_and_hash_what_they_wrote() {
     assert!(calls.windows(2).all(|w| w[0].0 < w[1].0), "progress only moves forward");
     assert_eq!(calls.last().unwrap(), &(200_000, Some(200_000)));
     assert!(!dest.with_extension("part").exists(), "no leftovers");
+
+    // For the cache, the same: only not waited for to be on the disk itself.
+    let kept = dest.with_file_name("kept.bin");
+    let cached = CachedHttp::new(http, temp("download-cache"), Duration::from_secs(60));
+    let for_cache = cached.download_for_cache(&server.url("/files/app.bin"), &kept, &mut |_, _| true).unwrap();
+    assert_eq!((for_cache, std::fs::read(&kept).unwrap()), (hash, body));
 }
 
 #[test]

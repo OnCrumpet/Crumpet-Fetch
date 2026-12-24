@@ -22,6 +22,11 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   long list being read first.
 - The bundled lists of sites for adults, for gambling and for piracy are kept as the text
   they are and take a fraction of the memory.
+- Answers kept in the cache's `http` folder that nobody asked for again in 30 days are
+  dropped at a start (`http::forget_older_than`). Nothing cleared them before.
+- `Http::download_for_cache` is `download` without waiting for the disk itself, which
+  pictures now use. It has a default, so other implementations go on as they are. A
+  picture left empty by a power cut is fetched again.
 
 ## 0.10.7 (2026-12-23)
 
