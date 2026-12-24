@@ -26,6 +26,7 @@ pub mod torrent;
 pub mod web;
 pub mod winget;
 pub mod winget_index;
+pub mod xcloud;
 
 use crate::error::Result;
 use crate::model::{AppSummary, Release, SourceKind};

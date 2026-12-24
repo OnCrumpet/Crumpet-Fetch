@@ -39,6 +39,9 @@ pub enum Why {
     /// It stood lower, but nothing is the matter with it, where the one above it is
     /// closed, unmaintained or out of date there.
     Current,
+    /// It stood lower, but is a game to have, where the one above it streams the same
+    /// game to a browser with a membership.
+    ToHave,
 }
 
 impl Why {
@@ -48,6 +51,7 @@ impl Why {
             Why::Ranked => "This source is shown first because it matched your search best: how close its name is, and how many people use it there. That is an order, not a verdict on the others.",
             Why::Easier => "This source is shown first because it installs the app for you. Another came higher in the search, but would have left you a file to unpack and set up yourself.",
             Why::Native => "This source is shown first because it is made for this system. Another came higher in the search, but is made for Windows and would run here through Proton.",
+            Why::ToHave => "This source is shown first because the game is then on your device. Another came higher in the search, but plays it in a browser and needs a membership.",
             Why::Current => "This source is shown first because nothing is the matter with it. Another came higher in the search, but is out of date or no longer maintained there.",
             Why::Safer => "This source is shown first because it does more to keep you safe: it reviews what it lists, keeps apps in a sandbox, or is updated with your system. Another came higher in the search.",
         }
@@ -206,9 +210,22 @@ fn game_stem(name: &str) -> String {
     }
 }
 
+/// Is it opened in a browser, and nothing of it is on the device?
+fn in_a_browser(app: &AppSummary) -> bool {
+    matches!(app.id.source, SourceKind::Web | SourceKind::XboxCloud)
+}
+
 /// Is this one of the stores that sell games (and so name them with editions)?
 fn game_store(kind: SourceKind) -> bool {
-    matches!(kind, SourceKind::Steam | SourceKind::Gog | SourceKind::Epic | SourceKind::Amazon | SourceKind::Launchers)
+    matches!(
+        kind,
+        SourceKind::Steam
+            | SourceKind::Gog
+            | SourceKind::Epic
+            | SourceKind::Amazon
+            | SourceKind::Launchers
+            | SourceKind::XboxCloud
+    )
 }
 
 /// What two entries must share to be one game at two stores: the game's name without
@@ -1256,11 +1273,24 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
             // (Not the website: whether it or the Windows app comes first is for the
             // system to say, which `Catalog` knows and this does not.)
             let native = |other: &&AppSummary| {
-                other.id.source != SourceKind::Web && !windows_build(other) && runs_here(other) && !by_hand(other)
+                !in_a_browser(other) && !windows_build(other) && runs_here(other) && !by_hand(other)
             };
             if let Some(native) = group.others.iter().position(|other| native(&other)) {
                 std::mem::swap(&mut group.lead, &mut group.others[native]);
                 group.why = Why::Native;
+            }
+        }
+    }
+    // A game to have does not come after the same game streamed to a browser, which takes
+    // a membership.
+    for group in &mut groups {
+        if group.lead.id.source == SourceKind::XboxCloud {
+            let to_have = |other: &AppSummary| {
+                runs_here(other) && !in_a_browser(other) && !by_hand(other) && other.id.source != SourceKind::Torrent
+            };
+            if let Some(one) = group.others.iter().position(to_have) {
+                std::mem::swap(&mut group.lead, &mut group.others[one]);
+                group.why = Why::ToHave;
             }
         }
     }
@@ -1287,7 +1317,8 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
         let fits = |other: &AppSummary| {
             runs_here(other)
                 && !by_hand(other)
-                && !matches!(other.id.source, SourceKind::Torrent | SourceKind::Web)
+                && other.id.source != SourceKind::Torrent
+                && !in_a_browser(other)
                 && (!windows_build(other) || lead.1)
                 && crate::safety::merit(other.id.source) > lead.0
         };
@@ -1839,6 +1870,21 @@ mod tests {
 
     /// Debian's Firefox is `firefox-esr`, which no comparing of names joins to
     /// winget's "Mozilla Firefox": the list of what everyone expects says it is.
+    #[test]
+    fn a_game_to_have_leads_the_same_game_played_in_a_browser() {
+        let game = |kind: SourceKind, key: &str| {
+            let mut app = AppSummary::new(AppId::new(kind, key), "Copper Tides");
+            app.categories = vec!["games"];
+            app
+        };
+        let cloud = game(SourceKind::XboxCloud, "9AAAAAAAAAA1");
+        let groups = group(vec![cloud.clone(), game(SourceKind::Steam, "4000")]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!((groups[0].lead.id.source, groups[0].why), (SourceKind::Steam, Why::ToHave));
+        // Alone, or beside a torrent, it is what there is.
+        assert_eq!(group(vec![cloud])[0].why, Why::Ranked);
+    }
+
     #[test]
     fn a_distributions_package_under_another_name_leads_the_windows_build() {
         let mut windows = app("winget:Mozilla.Firefox", "Mozilla Firefox");

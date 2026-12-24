@@ -172,6 +172,7 @@ fn cost(candidate: &Candidate) -> Option<u64> {
                 | SourceKind::Epic
                 | SourceKind::Amazon
                 | SourceKind::Launchers
+                | SourceKind::XboxCloud
                 | SourceKind::MicrosoftStore
                 | SourceKind::MacAppStore
                 | SourceKind::GooglePlay
@@ -301,7 +302,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::FDroid => (Good, "F-Droid's volunteers read the source code of every app."),
         S::Homebrew => (Good, "Homebrew's maintainers review every change."),
         S::MacAppStore => (Good, "Apple reviews every release."),
-        S::MicrosoftStore => (Good, "Microsoft reviews apps before listing them."),
+        S::MicrosoftStore | S::XboxCloud => (Good, "Microsoft reviews apps before listing them."),
         S::GooglePlay => (Good, "Google reviews apps before listing them."),
         S::Steam => (Good, "Steam reviews games before they go on sale."),
         S::Gog => (Good, "GOG picks and tests every game it sells."),
@@ -329,6 +330,9 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Flathub => (Note, "Flathub builds it, sometimes by repackaging the developer's own build."),
         S::Aur => (Note, "Your computer builds it, using a script written by a volunteer."),
         S::Web => (Note, "Nothing is installed. The website runs in a browser."),
+        S::XboxCloud => {
+            (Note, "Nothing is installed. The game runs on Microsoft's computers, and you see it in a browser.")
+        }
         S::Own => (Note, "The list's owner decides where the files come from."),
         S::Repo => (Note, "Some repositories build from source. Others pass on the developer's own file."),
         S::Torrent => (Risk, "Whoever made the torrent put the files in it. That may not be the developer."),
@@ -351,13 +355,13 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
             Note,
             "Every piece is checked against the torrent. That does not prove the files are what their names say.",
         ),
-        S::Web | S::Retro => (Note, "Nothing is downloaded."),
+        S::Web | S::Retro | S::XboxCloud => (Note, "Nothing is downloaded."),
     };
     let reach = match kind {
         S::Flathub => (Good, "Sandboxed. Each app is limited to its own permissions, shown on its page."),
         S::FDroid | S::GooglePlay | S::Repo => (Good, "Sandboxed. It can only access what you allow."),
         S::MacAppStore => (Good, "Sandboxed by macOS."),
-        S::Web => (Good, "It can only do what a browser lets a website do."),
+        S::Web | S::XboxCloud => (Good, "It can only do what a browser lets a website do."),
         S::Snap => (Note, "Usually sandboxed. Some apps ask for full access."),
         S::MicrosoftStore => (Note, "Some apps are sandboxed. Others are ordinary programs."),
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => {
@@ -383,6 +387,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Web => (Good, "Always current. A website needs no updates."),
         S::Gog => (Note, "You update it yourself, from GOG."),
         S::Launchers => (Good, "Its launcher keeps it up to date."),
+        S::XboxCloud => (Good, "Always current. Microsoft updates the game on its own computers."),
         S::Amazon => (Note, "You update it yourself, by installing it again."),
         S::Torrent => (Note, "Crumpet Market cannot update it. A newer version is another torrent."),
         // snapd refreshes what it installed, several times a day, and asks nobody.
@@ -814,7 +819,8 @@ mod tests {
         assert!(anyone.iter().any(|fact| fact.text.starts_with("Nobody reviews a torrent")));
     }
 
-    const ALL: [SourceKind; 27] = [
+    const ALL: [SourceKind; 28] = [
+        SourceKind::XboxCloud,
         SourceKind::Launchers,
         SourceKind::Epic,
         SourceKind::Amazon,

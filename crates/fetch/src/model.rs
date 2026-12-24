@@ -65,6 +65,9 @@ pub enum SourceKind {
     /// Games played through their maker's own launcher (Battle.net, Ubisoft Connect),
     /// from a list kept by hand: the launcher installs and runs them.
     Launchers,
+    /// Games streamed from Microsoft's computers and played in the browser, with an Xbox
+    /// Game Pass membership (see [`crate::gamepass`]).
+    XboxCloud,
 }
 
 impl SourceKind {
@@ -102,6 +105,7 @@ impl SourceKind {
             SourceKind::Epic => "Epic Games",
             SourceKind::Amazon => "Amazon Games",
             SourceKind::Launchers => "Game launchers",
+            SourceKind::XboxCloud => "Xbox Cloud Gaming",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -139,6 +143,7 @@ impl SourceKind {
             SourceKind::Launchers => {
                 "Games played through Battle.net, Ubisoft Connect, the EA app and Rockstar's launcher"
             }
+            SourceKind::XboxCloud => "Games played in the browser, with an Xbox Game Pass membership",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -171,6 +176,7 @@ impl SourceKind {
             SourceKind::Epic => "epic",
             SourceKind::Amazon => "amazon",
             SourceKind::Launchers => "launcher",
+            SourceKind::XboxCloud => "xcloud",
         }
     }
 }
@@ -218,6 +224,7 @@ impl AppId {
             "epic" => SourceKind::Epic,
             "amazon" => SourceKind::Amazon,
             "launcher" => SourceKind::Launchers,
+            "xcloud" => SourceKind::XboxCloud,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -377,6 +384,8 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         | SourceKind::Epic
         | SourceKind::Amazon
         | SourceKind::Launchers
+        // (A cloud game's page needs its name in its address, so its entry carries it.)
+        | SourceKind::XboxCloud
         | SourceKind::Own
         | SourceKind::Recipe
         | SourceKind::Torrent
@@ -487,7 +496,8 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         }
         // A product id: twelve capitals and digits (9NCBCSZSJRSB), or fourteen for a
         // program the Store lists but does not package itself (XPDC2RH70K22MN).
-        SourceKind::MicrosoftStore => {
+        // (A game in Xbox Cloud Gaming goes by the same.)
+        SourceKind::MicrosoftStore | SourceKind::XboxCloud => {
             matches!(key.len(), 12 | 14) && key.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
         }
         // Publisher.Package, as winget writes them.
@@ -534,7 +544,12 @@ impl AppSummary {
             || self.categories.iter().any(|kind| matches!(*kind, "video" | "music" | "games"))
             || matches!(
                 self.id.source,
-                SourceKind::Steam | SourceKind::Gog | SourceKind::Epic | SourceKind::Amazon | SourceKind::Launchers
+                SourceKind::Steam
+                    | SourceKind::Gog
+                    | SourceKind::Epic
+                    | SourceKind::Amazon
+                    | SourceKind::Launchers
+                    | SourceKind::XboxCloud
             )
     }
 
@@ -545,7 +560,7 @@ impl AppSummary {
     /// opens as well as any), or nothing says. (Never at odds with
     /// [`AppSummary::fit_for_tv`], which the app's page shows.)
     pub fn made_for_other_than_tv(&self) -> Option<&'static str> {
-        if self.suits_tv() || self.id.source == SourceKind::Web {
+        if self.suits_tv() || matches!(self.id.source, SourceKind::Web | SourceKind::XboxCloud) {
             return None;
         }
         match self.fit_for_tv() {

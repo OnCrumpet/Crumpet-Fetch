@@ -479,6 +479,11 @@ impl Catalog {
             crate::source::launchers::Launchers::new(shared.clone(), &platform)
                 .kept_in(cache_dir.join("launchers-kept.json")),
         ));
+        catalog.sources.push(Arc::new(
+            crate::source::xcloud::XboxCloud::new(shared.clone(), &platform)
+                .in_country(country)
+                .kept_in(cache_dir.join("game-pass-names.json")),
+        ));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared).in_country(country)));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
@@ -523,6 +528,7 @@ impl Catalog {
         catalog.sources.push(Arc::new(crate::source::amazon::Amazon::new(catalog.amazon_owned.clone(), &platform)));
         let launchers = crate::source::launchers::Launchers::new(shared_github.clone(), &platform).without_bundled();
         catalog.sources.push(Arc::new(launchers));
+        catalog.sources.push(Arc::new(crate::source::xcloud::XboxCloud::new(shared_github.clone(), &platform)));
         // Its GitHub has no topics to list at the end of the home page.
         if let Some(at) = catalog.sources.iter().position(|source| source.kind() == SourceKind::GitHub) {
             catalog.sources[at] = Arc::new(GitHub::new(shared_github).without_lists());
@@ -1548,6 +1554,7 @@ impl Catalog {
             | SourceKind::Epic
             | SourceKind::Amazon
             | SourceKind::Launchers
+            | SourceKind::XboxCloud
             | SourceKind::GooglePlay
             | SourceKind::Own
             | SourceKind::Repo

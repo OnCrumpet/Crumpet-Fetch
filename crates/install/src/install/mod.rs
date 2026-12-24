@@ -181,6 +181,16 @@ pub fn execute_accepting(
     execute_on(&crate::os::RealHost, plan, asset, http, dirs, open, accepted, progress)
 }
 
+/// Which app a web address stands for in the person's library: a game in Xbox Cloud
+/// Gaming, else the site itself, whichever of its pages the app opens on.
+fn site_id(url: &str) -> String {
+    if let Some(game) = crumpet_fetch::source::xcloud::game_at(url) {
+        return game.to_string();
+    }
+    let host = url.trim_start_matches("https://").split('/').next().unwrap_or_default();
+    format!("web:{host}") // (not shown)
+}
+
 /// [`execute_accepting`] on the computer `host` is: a package file's install asks
 /// it what the file is and runs its package manager through it (see `package`).
 /// A client gives the one it uses for system updates, which on a TV asks for the
@@ -415,9 +425,7 @@ fn execute_step(
     }
     // On a computer or phone a web app is a shortcut to the site in the usual browser.
     if plan.action == Action::WebApp && !asset.info.as_ref().is_some_and(|info| info.tv) {
-        // The site itself, whichever of its pages the app opens on.
-        let host = asset.url.trim_start_matches("https://").split('/').next().unwrap_or_default();
-        let entry = write_web_shortcut(dirs, &format!("web:{host}"), &asset.name, &asset.url)?;
+        let entry = write_web_shortcut(dirs, &site_id(&asset.url), &asset.name, &asset.url)?;
         let how = match web_opener(dirs) {
             Some(browser) if browser.browser.own_window() => "It opens in a window of its own.",
             _ => "It opens in your browser.",
@@ -432,8 +440,6 @@ fn execute_step(
         });
     }
     if plan.action == Action::WebApp {
-        // The site itself, whichever of its pages the app opens on.
-        let host = asset.url.trim_start_matches("https://").split('/').next().unwrap_or_default();
         // The store installs Crumpet Browser itself before it gets here; this is for a caller
         // that did not.
         let browser = find_tv_browser(dirs).ok_or_else(|| {
@@ -443,7 +449,7 @@ fn execute_step(
                 crumpet_fetch::told::Helper::Browser,
             )
         })?;
-        let entry = menu::tv_web_entry(dirs, &format!("web:{host}"), &asset.name, &asset.url, &browser)?;
+        let entry = menu::tv_web_entry(dirs, &site_id(&asset.url), &asset.name, &asset.url, &browser)?;
         return Ok(Outcome {
             message: format!("{} is in this TV's app list. It opens in Crumpet Browser.", asset.name),
             file: Some(entry),

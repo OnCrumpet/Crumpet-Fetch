@@ -111,6 +111,23 @@ mod planning_and_installing {
 
     #[test]
     #[cfg(target_os = "linux")]
+    fn two_games_of_one_cloud_site_are_two_apps() {
+        use crumpet_fetch::source::xcloud::address;
+        assert_eq!(site_id("https://tsn.ca/live"), "web:tsn.ca");
+        assert_eq!(site_id("https://www.xbox.com/play"), "web:www.xbox.com");
+        let dirs = temp_dirs("xcloud");
+        let entries = [("9AAAAAAAAAA1", "Copper Tides"), ("9AAAAAAAAAA2", "Night Orchard")].map(|(id, name)| {
+            let url = address(id, name);
+            assert_eq!(site_id(&url), format!("xcloud:{id}"));
+            write_web_shortcut(&dirs, &site_id(&url), name, &url).unwrap()
+        });
+        assert_ne!(entries[0], entries[1]);
+        let text = std::fs::read_to_string(&entries[1]).unwrap();
+        assert!(text.contains("X-Crumpet-App=xcloud:9AAAAAAAAAA2") && text.contains("Name=Night Orchard"), "{text}");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
     fn a_website_gets_a_window_of_its_own_where_a_browser_can_give_it_one() {
         // Only Firefox, or nothing: the site opens in the usual browser, as before.
         let plain = temp_dirs("web-plain");

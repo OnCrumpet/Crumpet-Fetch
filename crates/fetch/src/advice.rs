@@ -103,6 +103,7 @@ pub fn health(kind: SourceKind, warning: Option<&str>, dates: &[String], now_uni
             | S::Epic
             | S::Amazon
             | S::Launchers
+            | S::XboxCloud
             | S::Steam
             | S::MicrosoftStore
             | S::MacAppStore

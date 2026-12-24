@@ -43,6 +43,7 @@ fn sells(source: SourceKind) -> bool {
             | SourceKind::Epic
             | SourceKind::Amazon
             | SourceKind::Launchers
+            | SourceKind::XboxCloud
             | SourceKind::MicrosoftStore
             | SourceKind::MacAppStore
     )

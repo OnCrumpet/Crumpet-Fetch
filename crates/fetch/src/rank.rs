@@ -364,7 +364,7 @@ fn liked(app: &AppSummary) -> f32 {
         SourceKind::Steam => 100_000.0,
         SourceKind::MacAppStore => 5_000.0,
         // Ratings on the Microsoft Store, which has many more people rating.
-        SourceKind::MicrosoftStore => 20_000.0,
+        SourceKind::MicrosoftStore | SourceKind::XboxCloud => 20_000.0,
         // Ratings on GOG.
         SourceKind::Gog => 5_000.0,
         // Installs on Google Play, where the well-known are counted in hundreds of millions.

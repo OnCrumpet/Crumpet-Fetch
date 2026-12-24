@@ -344,12 +344,16 @@ pub fn mend_tv_web_entries(dirs: &Dirs) -> usize {
     let mut mended = 0;
     for path in std::fs::read_dir(&dirs.menu).into_iter().flatten().flatten().map(|file| file.path()) {
         let file = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        if !(file.starts_with("crumpet-web-") || file.starts_with("bilby-web-")) || !file.ends_with(".desktop") {
+        let ours = ["crumpet-web-", "bilby-web-", "crumpet-xcloud-"]; // (not shown)
+        if !ours.iter().any(|start| file.starts_with(start)) || !file.ends_with(".desktop") {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
         let key = |name: &str| text.lines().find_map(|line| line.strip_prefix(name));
-        let Some(id) = key("X-Crumpet-App=").or(key("X-Bilby-App=")).filter(|id| id.starts_with("web:")) else {
+        let Some(id) = key("X-Crumpet-App=")
+            .or(key("X-Bilby-App="))
+            .filter(|id| ["web:", "xcloud:"].iter().any(|kind| id.starts_with(kind)))
+        else {
             continue;
         };
         let Some((program, mut rest)) = key("Exec=").and_then(unquoted) else { continue };
