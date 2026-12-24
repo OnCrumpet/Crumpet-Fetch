@@ -12,6 +12,11 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   (`exe # Squirrel`). About 775 more of its packages, TIDAL and Robo 3T among them, can be offered on Linux through Proton.
 - `Catalog::pick_release` says so where Windows' own app packages (MSIX) are all there
   is, instead of only that no file works here.
+- Family mode goes by Google Play's age ratings: an app's page gives its age
+  (`AppSummary::min_age`) from the rating of the person's country, and one rated 18 is
+  marked as for adults. Google Play's lists do not say it, so an app that is too old is
+  still in them and cannot be opened. An app that an F-Droid repository marks `NSFW` is
+  left out in Family mode; F-Droid's own no longer uses that mark.
 
 ## 0.10.7 (2026-12-23)
 
