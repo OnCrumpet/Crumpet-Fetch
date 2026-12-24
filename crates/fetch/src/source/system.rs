@@ -37,17 +37,35 @@ pub struct SystemPackage {
     pub version: String,
     pub summary: String,
     /// Repository it comes from, as the person knows it: `cachyos-v3`, `extra`, `noble-updates/main`.
-    pub repo: String,
+    pub repo: Arc<str>,
     /// As the package states it: `x86_64`, `x86_64_v3`, `any`, `amd64`, `all`.
-    pub arch: String,
-    pub homepage: String,
-    pub license: String,
+    pub arch: Arc<str>,
+    pub homepage: Arc<str>,
+    pub license: Arc<str>,
     /// Download size in bytes, 0 when unknown.
     pub size: u64,
     /// The room it takes once installed, in bytes, 0 when unknown.
     pub installed: u64,
     /// `YYYY-MM-DD` build date, when the database has one.
     pub built: String,
+}
+
+/// Words that thousands of packages of one list share (the repository, the processor,
+/// a licence, a project's homepage), each kept once: a list has some ninety thousand.
+#[derive(Default)]
+struct Words(std::collections::HashSet<Arc<str>>);
+
+impl Words {
+    fn one(&mut self, word: &str) -> Arc<str> {
+        match self.0.get(word) {
+            Some(known) => known.clone(),
+            None => {
+                let word: Arc<str> = word.into();
+                self.0.insert(word.clone());
+                word
+            }
+        }
+    }
 }
 
 /// Where one kind of package database lives, and how to read it.
@@ -178,6 +196,29 @@ impl Backend {
         files
     }
 
+    /// The files the package manager changes when something is installed or removed: while
+    /// they are the same (see `mark_of`), so is what `installed` says. None of them there
+    /// means there is nothing to go by, and it is asked every time.
+    fn installed_files(&self) -> Vec<PathBuf> {
+        match self {
+            Backend::Fixed { .. } => Vec::new(),
+            // rpm says itself where it keeps its database, which is not everywhere the same
+            // (`/usr/lib/sysimage/rpm` on Fedora and openSUSE, `/usr/share/rpm` on a system
+            // that is one image). SQLite writes a change beside the database first, in its
+            // `-wal`, and may leave it there for a good while: the two are watched together.
+            // (The older kind, Berkeley DB's `Packages`, is written through memory, which
+            // need not touch its date: not watched, so rpm is asked each time.)
+            Backend::Dnf { rpm, .. } | Backend::Zypper { rpm, .. } => match rpm_folder(rpm) {
+                Some(dir) => ["rpmdb.sqlite", "rpmdb.sqlite-wal", "Packages.db"].map(|file| dir.join(file)).to_vec(), // (not shown)
+                None => Vec::new(),
+            },
+            // (A folder's date changes as a package's folder in it comes or goes.)
+            Backend::Pacman { local_dir, .. } => vec![local_dir.clone()],
+            Backend::Apk { installed, .. } => vec![installed.clone()],
+            Backend::Apt { status, .. } => vec![status.clone()],
+        }
+    }
+
     /// What the package manager says is installed: name -> version.
     fn installed(&self) -> HashMap<String, String> {
         match self {
@@ -213,14 +254,6 @@ impl Backend {
                     .collect()
             }
         }
-    }
-
-    /// One installed package: its version, and the menu entry that starts it where it
-    /// has one. `None` where the package manager does not have it installed.
-    fn on_device(&self, name: &str, menu: &Path) -> Option<(String, Option<PathBuf>)> {
-        let version = self.installed().remove(name)?;
-        let entry = self.installed_entries(menu).into_iter().find(|(package, _, _)| package == name);
-        Some((version, entry.and_then(|(_, _, entry)| entry)))
     }
 
     /// The files the installed packages put straight in `wanted_folder` (as the package
@@ -663,11 +696,13 @@ fn on_path(program: &Path) -> bool {
 /// asking it needs polkit's leave; `dnf5 repoquery` as the person needs neither.
 /// Read from Fedora 45's dnf5 as documented; run here only with a stand-in.]
 fn dnf_available(dnf: &Path, platform: &Platform) -> Vec<SystemPackage> {
-    let arch = match platform.arch {
-        Arch::Aarch64 => "aarch64",
-        Arch::X86_64 => "x86_64",
-        _ => return Vec::new(),
-    };
+    parse_dnf_kept(&dnf_list(dnf, platform).0)
+}
+
+/// What dnf says of them, as it writes it, and whether it got to the end: a dnf that was
+/// stopped, or failed half way, has said only part.
+fn dnf_list(dnf: &Path, platform: &Platform) -> (String, bool) {
+    let Some(arch) = dnf_arch(platform) else { return Default::default() };
     let format = "%{name}\t%{evr}\t%{arch}\t%{repoid}\t%{downloadsize}\t%{license}\t%{url}\t%{summary}\n";
     let archs = format!("{arch},noarch");
     let ask = |cached: bool| {
@@ -680,14 +715,28 @@ fn dnf_available(dnf: &Path, platform: &Platform) -> Vec<SystemPackage> {
             .args(&args)
             .stdin(std::process::Stdio::null())
             .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .map(|o| (String::from_utf8_lossy(&o.stdout).into_owned(), o.status.success()))
             .unwrap_or_default()
     };
-    let mut text = ask(true);
-    if text.trim().is_empty() {
-        text = ask(false);
+    let said = ask(true);
+    match said.0.trim().is_empty() {
+        true => ask(false),
+        false => said,
     }
-    let mut packages = parse_dnf_list(&text);
+}
+
+/// This processor, as Fedora names it.
+fn dnf_arch(platform: &Platform) -> Option<&'static str> {
+    match platform.arch {
+        Arch::Aarch64 => Some("aarch64"),
+        Arch::X86_64 => Some("x86_64"),
+        _ => None,
+    }
+}
+
+/// That list, each package once, by name.
+fn parse_dnf_kept(text: &str) -> Vec<SystemPackage> {
+    let mut packages = parse_dnf_list(text);
     packages.sort_by(|a, b| a.name.cmp(&b.name));
     // The same name in "fedora" and "updates": keep the newer.
     packages.dedup_by(|later, earlier| {
@@ -705,6 +754,7 @@ fn dnf_available(dnf: &Path, platform: &Platform) -> Vec<SystemPackage> {
 /// One package per line: name, version, architecture, repository, size, licence,
 /// homepage, summary, separated by tabs.
 pub fn parse_dnf_list(text: &str) -> Vec<SystemPackage> {
+    let mut words = Words::default();
     text.lines()
         .filter_map(|line| {
             let fields: Vec<&str> = line.splitn(8, '\t').collect();
@@ -713,10 +763,10 @@ pub fn parse_dnf_list(text: &str) -> Vec<SystemPackage> {
                 name: name.to_string(),
                 version: version.to_string(),
                 summary: summary.to_string(),
-                repo: repo.to_string(),
-                arch: arch.to_string(),
-                homepage: url.to_string(),
-                license: license.to_string(),
+                repo: words.one(repo),
+                arch: words.one(arch),
+                homepage: words.one(url),
+                license: words.one(license),
                 size: size.parse().unwrap_or(0),
                 installed: 0,
                 built: String::new(),
@@ -740,6 +790,7 @@ pub fn read_rpm_primary(path: &Path, repo: &str) -> Result<Vec<SystemPackage>> {
         Some(unescape_xml(&line[at..at + line[at..].find('"')?]))
     };
     let mut out = Vec::new();
+    let mut words = Words::default();
     let mut current: Option<SystemPackage> = None;
     for line in reader.lines() {
         // A line that is not text (it should not happen) ends the list rather than failing it.
@@ -750,10 +801,10 @@ pub fn read_rpm_primary(path: &Path, repo: &str) -> Result<Vec<SystemPackage>> {
                 name: String::new(),
                 version: String::new(),
                 summary: String::new(),
-                repo: repo.to_string(),
-                arch: String::new(),
-                homepage: String::new(),
-                license: String::new(),
+                repo: words.one(repo),
+                arch: words.one(""),
+                homepage: words.one(""),
+                license: words.one(""),
                 size: 0,
                 installed: 0,
                 built: String::new(),
@@ -763,14 +814,14 @@ pub fn read_rpm_primary(path: &Path, repo: &str) -> Result<Vec<SystemPackage>> {
         let Some(package) = current.as_mut() else { continue };
         if line.starts_with("</package>") {
             if let Some(done) =
-                current.take().filter(|p| !p.name.is_empty() && !p.version.is_empty() && p.arch != "src")
+                current.take().filter(|p| !p.name.is_empty() && !p.version.is_empty() && &*p.arch != "src")
             {
                 out.push(done);
             }
         } else if let Some(name) = text_of(line, "name") {
             package.name = name;
         } else if let Some(arch) = text_of(line, "arch") {
-            package.arch = if arch == "noarch" { "any".to_string() } else { arch };
+            package.arch = words.one(if arch == "noarch" { "any" } else { &arch });
         } else if line.starts_with("<version ") {
             let (epoch, ver, rel) = (attr(line, "epoch"), attr(line, "ver"), attr(line, "rel"));
             let ver = [ver.unwrap_or_default(), rel.unwrap_or_default()].join("-").trim_end_matches('-').to_string();
@@ -781,14 +832,14 @@ pub fn read_rpm_primary(path: &Path, repo: &str) -> Result<Vec<SystemPackage>> {
         } else if let Some(summary) = text_of(line, "summary") {
             package.summary = summary;
         } else if let Some(url) = text_of(line, "url") {
-            package.homepage = url;
+            package.homepage = words.one(&url);
         } else if line.starts_with("<size ") {
             package.size = attr(line, "package").and_then(|s| s.parse().ok()).unwrap_or(0);
         } else if line.starts_with("<time ") {
             let built = attr(line, "build").and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
             package.built = date_from_unix(built);
         } else if let Some(license) = text_of(line, "rpm:license") {
-            package.license = license;
+            package.license = words.one(&license);
         }
     }
     Ok(out)
@@ -831,7 +882,8 @@ fn open_maybe_compressed(path: &Path) -> Result<Box<dyn Read>> {
 fn read_maybe_compressed(path: &Path) -> Result<String> {
     let mut bytes = Vec::new();
     open_maybe_compressed(path)?.read_to_end(&mut bytes)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    // (Text as it should be is taken as it is, not copied.)
+    Ok(String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 /// The folder in the cache where the store keeps the lists of pacman's switched-off
@@ -907,6 +959,7 @@ pub fn fetch_multilib_list(http: &dyn crate::http::Http, into: &Path) -> Result<
 pub fn read_pacman_db(path: &Path, repo: &str) -> Result<Vec<SystemPackage>> {
     let mut archive = tar::Archive::new(open_maybe_compressed(path)?);
     let mut packages = Vec::new();
+    let mut words = Words::default();
     for entry in archive.entries()? {
         let mut entry = entry?;
         if !entry.path()?.to_string_lossy().ends_with("/desc") {
@@ -916,7 +969,10 @@ pub fn read_pacman_db(path: &Path, repo: &str) -> Result<Vec<SystemPackage>> {
         if entry.read_to_string(&mut text).is_err() {
             continue;
         }
-        if let Some(package) = parse_pacman_desc(&text, repo) {
+        if let Some(mut package) = parse_pacman_desc(&text, repo) {
+            for word in [&mut package.repo, &mut package.arch, &mut package.homepage, &mut package.license] {
+                *word = words.one(word);
+            }
             packages.push(package);
         }
     }
@@ -948,10 +1004,10 @@ pub fn parse_pacman_desc(text: &str, repo: &str) -> Option<SystemPackage> {
         name,
         version,
         summary: first("DESC"),
-        repo: repo.to_string(),
-        arch: first("ARCH"),
-        homepage: first("URL"),
-        license: fields.get("LICENSE").map(|l| l.join(", ")).unwrap_or_default(),
+        repo: repo.into(),
+        arch: first("ARCH").into(),
+        homepage: first("URL").into(),
+        license: fields.get("LICENSE").map(|l| l.join(", ")).unwrap_or_default().into(),
         size: first("CSIZE").parse().unwrap_or(0),
         installed: first("ISIZE").parse().unwrap_or(0),
         built: first("BUILDDATE").parse::<i64>().map(date_from_unix).unwrap_or_default(),
@@ -999,17 +1055,18 @@ pub fn read_apk_index(path: &Path) -> Result<Vec<SystemPackage>> {
 /// as seconds since 1970), records apart by a blank line.
 pub fn parse_apk_index(text: &str, repo: &str) -> Vec<SystemPackage> {
     let mut packages = Vec::new();
+    let mut words = Words::default();
     for record in text.split("\n\n") {
-        let mut package = SystemPackage { repo: repo.to_string(), ..Default::default() };
+        let mut package = SystemPackage { repo: words.one(repo), ..Default::default() };
         for line in record.lines() {
             let Some((letter, value)) = line.split_once(':') else { continue };
             match letter {
                 "P" => package.name = value.to_string(),
                 "V" => package.version = value.to_string(),
-                "A" => package.arch = value.to_string(),
+                "A" => package.arch = words.one(value),
                 "T" => package.summary = value.to_string(),
-                "U" => package.homepage = value.to_string(),
-                "L" => package.license = value.to_string(),
+                "U" => package.homepage = words.one(value),
+                "L" => package.license = words.one(value),
                 "S" => package.size = value.parse().unwrap_or(0),
                 "I" => package.installed = value.parse().unwrap_or(0),
                 "t" => package.built = value.parse::<i64>().map(date_from_unix).unwrap_or_default(),
@@ -1017,8 +1074,8 @@ pub fn parse_apk_index(text: &str, repo: &str) -> Vec<SystemPackage> {
             }
         }
         // ("noarch" is apk's word for any processor.)
-        if package.arch == "noarch" {
-            package.arch = "any".to_string(); // (not shown)
+        if &*package.arch == "noarch" {
+            package.arch = words.one("any"); // (not shown)
         }
         if !package.name.is_empty() && !package.version.is_empty() && !apk_part(&package.name) {
             packages.push(package);
@@ -1047,8 +1104,17 @@ fn apk_part(name: &str) -> bool {
 /// An apt `Packages` index: stanzas of `Field: value` separated by blank lines.
 pub fn parse_apt_packages(text: &str, repo: &str) -> Vec<SystemPackage> {
     let mut packages = Vec::new();
+    let mut words = Words::default();
+    let repo = words.one(repo);
+    let none = words.one("");
     for stanza in text.split("\n\n") {
-        let mut package = SystemPackage { repo: repo.to_string(), ..Default::default() };
+        let mut package = SystemPackage {
+            repo: repo.clone(),
+            arch: none.clone(),
+            homepage: none.clone(),
+            license: none.clone(),
+            ..Default::default()
+        };
         for line in stanza.lines() {
             // Continuation lines (long descriptions, multi-line fields) start with a space.
             if line.starts_with([' ', '\t']) {
@@ -1059,9 +1125,9 @@ pub fn parse_apt_packages(text: &str, repo: &str) -> Vec<SystemPackage> {
             match field {
                 "Package" => package.name = value.to_string(),
                 "Version" => package.version = value.to_string(),
-                "Architecture" => package.arch = value.to_string(),
+                "Architecture" => package.arch = words.one(value),
                 "Description" => package.summary = value.to_string(),
-                "Homepage" => package.homepage = value.to_string(),
+                "Homepage" => package.homepage = words.one(value),
                 "Size" => package.size = value.parse().unwrap_or(0),
                 // Counted in units of 1024 bytes. [Not run against a real apt list.]
                 "Installed-Size" => package.installed = value.parse::<u64>().unwrap_or(0).saturating_mul(1024),
@@ -1124,6 +1190,88 @@ fn is_supporting_package(name: &str) -> bool {
 
 type Fingerprint = Vec<(PathBuf, u64, Option<SystemTime>)>;
 
+/// How a record of what is installed stood: each of its files with its size, its date and
+/// (where the system tells) when anything about it was last changed and which file it is.
+/// Those last two cannot be set back, as a date can: the files of a system that is one
+/// image are all dated 1970, whatever is in them.
+type Mark = Vec<(PathBuf, u64, Option<SystemTime>, [i64; 3])>;
+
+/// Every installed package with its version, and the record it was read from.
+type InstalledList = (Mark, Arc<HashMap<String, String>>);
+
+/// These files as they stand now, those that are there.
+fn mark_of(files: &[PathBuf]) -> Mark {
+    let changed = |_meta: &std::fs::Metadata| -> [i64; 3] {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            [_meta.ctime(), _meta.ctime_nsec(), _meta.ino() as i64]
+        }
+        #[cfg(not(unix))]
+        [0; 3]
+    };
+    files
+        .iter()
+        .filter_map(|file| {
+            let meta = std::fs::metadata(file).ok()?;
+            Some((file.clone(), meta.len(), meta.modified().ok(), changed(&meta)))
+        })
+        .collect()
+}
+
+/// Was one of these written to a moment ago? What is read then may be out of date with
+/// nothing to show for it: a clock that ticks every few milliseconds gives the change
+/// after the reading the same date as the one before.
+fn just_written(mark: &Mark) -> bool {
+    let settled = |at: SystemTime| at.elapsed().is_ok_and(|age| age > std::time::Duration::from_secs(2));
+    mark.iter().any(|(_, _, modified, _)| !modified.is_some_and(settled))
+}
+
+/// Where this rpm keeps its database, asked of it (a few milliseconds) once for each rpm
+/// there is: here one, in the tests several.
+fn rpm_folder(rpm: &Path) -> Option<PathBuf> {
+    static FOLDERS: Mutex<Vec<(PathBuf, Option<PathBuf>)>> = Mutex::new(Vec::new());
+    let mut folders = FOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, folder)) = folders.iter().find(|(known, _)| known == rpm) {
+        return folder.clone();
+    }
+    let said = std::process::Command::new(rpm)
+        .args(["--eval", "%{_dbpath}"]) // (not shown)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success());
+    let folder = said
+        .map(|out| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+        .filter(|folder| folder.is_absolute() && folder.is_dir());
+    folders.push((rpm.to_path_buf(), folder.clone()));
+    folder
+}
+
+/// The settings that decide which of its lists dnf answers from, and what it leaves out.
+/// A list switched off, a package held or a new release of the system changes the answer
+/// and none of the lists. As text, not by their dates (see `Mark`).
+/// [The places as dnf5's manual names them, and dnf 4's.]
+const DNF_SETTINGS: [&str; 5] =
+    ["/etc/dnf", "/etc/yum.repos.d", "/etc/distro.repos.d", "/usr/share/dnf5", "/etc/os-release"]; // (not shown)
+
+/// Add what these files, and those in these folders, say to `said`, with their names.
+fn settings_in(place: &Path, deep: usize, said: &mut sha2::Sha256) {
+    use sha2::Digest;
+    if place.is_dir() {
+        let mut inside: Vec<PathBuf> =
+            std::fs::read_dir(place).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+        inside.sort();
+        for path in inside.iter().filter(|_| deep > 0) {
+            settings_in(path, deep - 1, said);
+        }
+    } else if std::fs::metadata(place).is_ok_and(|meta| meta.is_file() && meta.len() < 1024 * 1024) {
+        let text = std::fs::read(place).unwrap_or_default();
+        said.update(format!("{} {}\n", place.display(), text.len()));
+        said.update(text);
+    }
+}
+
 pub struct SystemRepos {
     backend: Backend,
     platform: Platform,
@@ -1140,6 +1288,13 @@ pub struct SystemRepos {
     /// The system's app menu, where installed packages put their entries.
     menu: PathBuf,
     declared: std::sync::OnceLock<HashMap<String, Installed>>,
+    /// What is installed, kept until the package manager's own record changes.
+    installed: Mutex<Option<InstalledList>>,
+    /// Where what dnf listed is kept from one start to the next, with what its own
+    /// lists were then (see `kept_in`).
+    kept: Option<PathBuf>,
+    /// dnf's settings (see `DNF_SETTINGS`), a test's elsewhere.
+    settings: Vec<PathBuf>,
 }
 
 /// What an installed package's own files say about the devices its app is for.
@@ -1166,7 +1321,98 @@ impl SystemRepos {
                 .collect(),
             menu: PathBuf::from("/usr/share/applications"),
             declared: std::sync::OnceLock::new(),
+            installed: Mutex::new(None),
+            kept: None,
+            settings: DNF_SETTINGS.iter().map(PathBuf::from).collect(),
         }
+    }
+
+    /// What is installed (name -> version), read again only once something was
+    /// installed or removed: a search asks, and `rpm -qa` alone takes a second or two.
+    fn installed(&self) -> Arc<HashMap<String, String>> {
+        let files = self.backend.installed_files();
+        let mut kept = self.installed.lock().unwrap_or_else(|e| e.into_inner());
+        // (Looked at before the list is read: a change while it is being read shows at
+        // the next asking.)
+        let mark = mark_of(&files);
+        if let Some((seen, installed)) = kept.as_ref() {
+            if *seen == mark {
+                return installed.clone();
+            }
+        }
+        let installed = Arc::new(self.backend.installed());
+        // An rpm that could not answer just now (its database locked) said nothing, which
+        // is not "nothing is installed".
+        let keep = !mark.is_empty() && !installed.is_empty() && !just_written(&mark);
+        *kept = keep.then(|| (mark, installed.clone()));
+        installed
+    }
+
+    /// Can `installed` be answered without asking rpm? The other package managers'
+    /// records are one file or folder, read in a moment.
+    fn installed_ready(&self) -> bool {
+        if !matches!(self.backend, Backend::Dnf { .. } | Backend::Zypper { .. }) {
+            return true;
+        }
+        let Ok(kept) = self.installed.try_lock() else { return false };
+        kept.as_ref().is_some_and(|(seen, _)| *seen == mark_of(&self.backend.installed_files()))
+    }
+
+    /// Keep what dnf listed in this folder: asking it takes seconds at every start, and
+    /// its answer changes only when its lists do. The other package managers' lists are
+    /// read as they are, faster than a copy would be written.
+    pub fn kept_in(mut self, dir: &Path) -> SystemRepos {
+        self.kept = matches!(self.backend, Backend::Dnf { .. }).then(|| dir.join("dnf-list.txt"));
+        self
+    }
+
+    /// What the kept list stands for, as its first line says it: dnf's lists as they are
+    /// on disk, its settings, this processor, this version of Crumpet Fetch and the
+    /// list's own length. `None` where dnf has no lists that can be seen: nothing would
+    /// tell that they had changed.
+    fn kept_as(&self, mark: &Fingerprint) -> Option<String> {
+        use sha2::Digest;
+        if mark.is_empty() {
+            return None;
+        }
+        let mut said = sha2::Sha256::new();
+        said.update(format!("{} {:?}\n", env!("CARGO_PKG_VERSION"), self.platform.arch));
+        for (file, length, modified) in mark {
+            let at = modified.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).unwrap_or_default();
+            said.update(format!("{} {length} {}\n", file.display(), at.as_nanos()));
+        }
+        for place in &self.settings {
+            settings_in(place, 3, &mut said);
+        }
+        Some(crate::http::hex(&said.finalize()))
+    }
+
+    /// The list, from the copy kept while it is of the lists as they are now.
+    fn load(&self, mark: &Fingerprint) -> Vec<SystemPackage> {
+        let (Some(file), Backend::Dnf { dnf, .. }) = (&self.kept, &self.backend) else {
+            return self.backend.load(&self.platform);
+        };
+        let wanted = self.kept_as(mark);
+        if let (Some(wanted), Ok(text)) = (&wanted, std::fs::read_to_string(file)) {
+            // The first line: what it stands for, and how long the list after it is. One
+            // that is cut short, or not of the lists as they are, is asked for anew.
+            let (first, list) = text.split_once('\n').unwrap_or_default();
+            if first == format!("{wanted} {}", list.len()) {
+                return parse_dnf_kept(list);
+            }
+        }
+        let (text, whole) = dnf_list(dnf, &self.platform);
+        // Kept only where the lists are the same after as before: asked for the first
+        // time dnf fetches them meanwhile, and another program may refresh them at any
+        // moment, and there is no telling which ones it answered from. (`packages` sees
+        // that they changed, and asks again.)
+        if let Some(wanted) = wanted.filter(|_| whole && !text.trim().is_empty()) {
+            if self.kept_as(&self.backend.files()).as_ref() == Some(&wanted) {
+                // On the disk whole before it takes the old one's place.
+                let _ = crate::library::write_private(file, format!("{wanted} {}\n{text}", text.len()).as_bytes());
+            }
+        }
+        parse_dnf_kept(&text)
     }
 
     /// Read the AppStream catalog from these folders instead (a test's).
@@ -1178,6 +1424,13 @@ impl SystemRepos {
     /// Read installed apps' own AppStream files from this folder instead (a test's).
     pub fn with_metainfo(mut self, dir: PathBuf) -> SystemRepos {
         self.metainfo = vec![("usr/share/metainfo".to_string(), dir)];
+        self
+    }
+
+    /// Read dnf's settings from these places instead (a test's).
+    #[cfg(all(test, unix))]
+    fn with_settings(mut self, places: Vec<PathBuf>) -> SystemRepos {
+        self.settings = places;
         self
     }
 
@@ -1232,7 +1485,7 @@ impl SystemRepos {
                 return packages.clone();
             }
         }
-        let packages = Arc::new(self.backend.load(&self.platform));
+        let packages = Arc::new(self.load(&fingerprint));
         *cache = Some((fingerprint, packages.clone()));
         packages
     }
@@ -1241,8 +1494,8 @@ impl SystemRepos {
     pub fn repos(&self) -> Vec<String> {
         let mut repos: Vec<String> = Vec::new();
         for package in self.packages().iter() {
-            if !repos.contains(&package.repo) {
-                repos.push(package.repo.clone());
+            if !repos.iter().any(|known| **known == *package.repo) {
+                repos.push(package.repo.to_string());
             }
         }
         repos
@@ -1256,7 +1509,7 @@ impl SystemRepos {
 
     fn summary_of(&self, package: &SystemPackage) -> AppSummary {
         let mut summary = self.summary_of_without_lookup(package);
-        summary.installed_version = self.backend.installed().get(&package.name).cloned();
+        summary.installed_version = self.installed().get(&package.name).cloned();
         summary
     }
 
@@ -1270,14 +1523,14 @@ impl SystemRepos {
             author: String::new(),
             summary: package.summary.clone(),
             popularity: None,
-            homepage: package.homepage.clone(),
-            license: (!package.license.is_empty()).then(|| package.license.clone()),
+            homepage: package.homepage.to_string(),
+            license: (!package.license.is_empty()).then(|| package.license.to_string()),
             categories: Vec::new(),
             game_kind: None,
             version: Some(package.version.clone()),
             install_label: None,
             warning: None,
-            origin: Some(package.repo.clone()),
+            origin: Some(package.repo.to_string()),
             installed_version: None,
             installed_size: (package.installed > 0).then_some(package.installed),
             links: Vec::new(),
@@ -1320,11 +1573,15 @@ impl Source for SystemRepos {
     }
 
     fn installed_names(&self) -> Vec<String> {
-        self.backend.installed().into_keys().collect()
+        self.installed().keys().cloned().collect()
     }
 
     fn on_device(&self, key: &str) -> Option<(String, Option<PathBuf>)> {
-        self.backend.on_device(key, Path::new("/usr/share/applications"))
+        // One installed package: its version, and the menu entry that starts it where it
+        // has one.
+        let version = self.installed().get(key).cloned()?;
+        let entry = self.backend.installed_entries(&self.menu).into_iter().find(|(package, _, _)| package == key);
+        Some((version, entry.and_then(|(_, _, entry)| entry)))
     }
 
     fn installed_apps(&self) -> Vec<OnDevice> {
@@ -1334,6 +1591,33 @@ impl Source for SystemRepos {
             .into_iter()
             .map(|(key, name, entry)| OnDevice { offered: offered.contains(&key), key, name, entry })
             .collect()
+    }
+
+    /// All that a summary reads (see `ready`).
+    fn warm_up(&self) {
+        self.packages();
+        // The distribution's own catalog: what kind of app each package is.
+        self.kinds();
+        self.installed();
+        if self.platform.tells_fit() {
+            self.declared();
+        }
+    }
+
+    /// Each of those read, and still as it is on disk: a list that was refreshed since is
+    /// read again by whoever asks next. (One being read just now is not ready either.)
+    fn ready(&self) -> bool {
+        let catalog = self.kinds.get().is_some() || !self.appstream.iter().any(|dir| dir.is_dir());
+        let listed = || {
+            // (A made-up list is there from the start.)
+            matches!(self.backend, Backend::Fixed { .. })
+                || self
+                    .cache
+                    .try_lock()
+                    .is_ok_and(|cache| cache.as_ref().is_some_and(|(seen, _)| *seen == self.backend.files()))
+        };
+        let declared = !self.platform.tells_fit() || self.declared.get().is_some();
+        catalog && declared && listed() && self.installed_ready()
     }
 
     fn available_on(&self, platform: &Platform) -> bool {
@@ -1371,7 +1655,7 @@ impl Source for SystemRepos {
         let packages = self.packages();
         let by_name: std::collections::HashMap<&str, &SystemPackage> =
             packages.iter().map(|package| (package.name.as_str(), package)).collect();
-        let installed = self.backend.installed();
+        let installed = self.installed();
         let apps: Vec<AppSummary> = names
             .into_iter()
             .filter_map(|name| by_name.get(name))
@@ -1419,7 +1703,7 @@ impl Source for SystemRepos {
         hits.sort_by(|a, b| {
             a.0.cmp(&b.0).then_with(|| a.1.name.len().cmp(&b.1.name.len())).then_with(|| a.1.name.cmp(&b.1.name))
         });
-        let installed = self.backend.installed();
+        let installed = self.installed();
         Ok(hits
             .into_iter()
             .take(limit)
@@ -1728,10 +2012,10 @@ mod tests {
         );
         let htop = packages.iter().find(|p| p.name == "htop").unwrap();
         assert_eq!(htop.version, "3.4.1-r1", "the newer of the two");
-        assert_eq!(htop.repo, "apk", "not the repository's version as its name");
+        assert_eq!(&*htop.repo, "apk", "not the repository's version as its name");
         let mines = packages.iter().find(|p| p.name == "mines").unwrap();
-        assert_eq!((mines.size, mines.installed, mines.license.as_str()), (812345, 2345678, "GPL-3.0-or-later"));
-        assert_eq!(packages.iter().find(|p| p.name == "htop-themes").unwrap().arch, "any");
+        assert_eq!((mines.size, mines.installed, &*mines.license), (812345, 2345678, "GPL-3.0-or-later"));
+        assert_eq!(packages.iter().find(|p| p.name == "htop-themes").unwrap().arch.as_ref(), "any");
         assert_eq!(backend.installed().get("mines").map(String::as_str), Some("4.0.0-r0"));
         let apps = backend.installed_entries(&menu);
         assert_eq!(apps.len(), 1, "{apps:?}");
@@ -1785,7 +2069,7 @@ mod tests {
         };
         let packages = backend.load(&Platform::preset("linux-x64-arch").unwrap());
         let steam = packages.iter().find(|p| p.name == "steam").expect("multilib's Steam is listed");
-        assert_eq!(steam.repo, "multilib");
+        assert_eq!(&*steam.repo, "multilib");
         // Once it is on, pacman's own copy is what counts: the store's is not read.
         std::fs::write(d.join("pacman.conf"), off.replace("#[multilib]\n#Include", "[multilib]\nInclude")).unwrap();
         assert!(backend.load(&Platform::preset("linux-x64-arch").unwrap()).iter().all(|p| p.name != "steam"));
@@ -1900,15 +2184,15 @@ mod tests {
         let names: Vec<&str> = suse.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["0ad", "ripgrep", "vlc", "yast2-trans-af"]);
         let ripgrep = &suse[1];
-        assert_eq!((ripgrep.arch.as_str(), ripgrep.repo.as_str()), ("x86_64", "repo-oss"));
+        assert_eq!((&*ripgrep.arch, &*ripgrep.repo), ("x86_64", "repo-oss"));
         assert!(ripgrep.version.starts_with("15.") && ripgrep.size > 1_000_000 && ripgrep.built.len() == 10);
         assert!(!ripgrep.summary.is_empty() && ripgrep.homepage.starts_with("https://"));
-        assert_eq!(suse[3].arch, "any", "noarch packages run everywhere");
+        assert_eq!(&*suse[3].arch, "any", "noarch packages run everywhere");
 
         let fedora = parse_dnf_list(&std::fs::read_to_string(fixtures.join("dnf_list.tsv")).unwrap());
         let vlc = fedora.iter().find(|p| p.name == "vlc").unwrap();
         assert_eq!(vlc.version, "1:3.0.24-3.fc45", "the epoch is kept: it decides which version is newer");
-        assert_eq!((vlc.repo.as_str(), vlc.homepage.as_str()), ("fedora", "https://www.videolan.org"));
+        assert_eq!((&*vlc.repo, &*vlc.homepage), ("fedora", "https://www.videolan.org"));
         assert!(parse_dnf_list("not a package line\n\n").is_empty());
 
         // Each family's source appears only on its own systems.
@@ -2267,9 +2551,327 @@ mod tests {
              Package: google-chrome-stable\nStatus: deinstall ok config-files\nVersion: 159.0-1\n",
         )
         .unwrap();
-        assert_eq!(apt.on_device("vlc", &menu), Some(("3.0.21-10".to_string(), Some(menu.join("vlc.desktop")))));
-        assert_eq!(apt.on_device("google-chrome-stable", &menu), None);
-        assert_eq!(apt.on_device("libc6", &menu), None);
+        let apt = SystemRepos::new(apt, Platform::preset("linux-x64-debian").unwrap()).with_menu(menu.clone());
+        assert_eq!(apt.on_device("vlc"), Some(("3.0.21-10".to_string(), Some(menu.join("vlc.desktop")))));
+        assert_eq!(apt.on_device("google-chrome-stable"), None);
+        assert_eq!(apt.on_device("libc6"), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder of its own for a test, and a file in it with an old date, as one has that
+    /// nothing has touched for a while.
+    fn a_folder(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("crumpet-system-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn aged(file: &Path, text: &str) {
+        std::fs::write(file, text).unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::OpenOptions::new().write(true).open(file).unwrap().set_modified(old).unwrap();
+    }
+
+    #[test]
+    fn what_is_installed_is_read_once_and_again_when_the_record_changes() {
+        let root = a_folder("installed-once");
+        let record = root.join("installed");
+        aged(&record, "P:mines\nV:1.0-r0\n\n");
+        let repos = SystemRepos::new(
+            Backend::Apk { cache_dir: root.clone(), installed: record.clone() },
+            Platform::preset("linux-x64-alpine").unwrap(),
+        )
+        .with_menu(root.join("no-menu"));
+        let first = repos.installed();
+        assert!(Arc::ptr_eq(&first, &repos.installed()), "the same record is not read twice");
+        assert_eq!(repos.on_device("mines"), Some(("1.0-r0".to_string(), None)));
+        // An update.
+        aged(&record, "P:mines\nV:1.10-r0\n\n");
+        assert_eq!(repos.on_device("mines").unwrap().0, "1.10-r0");
+        // And one that leaves the size and the date as they were.
+        #[cfg(unix)]
+        {
+            let was = std::fs::metadata(&record).unwrap();
+            // (The clock files are dated by moves on every few milliseconds.)
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::fs::write(&record, "P:mines\nV:1.20-r0\n\n").unwrap();
+            std::fs::File::open(&record).unwrap().set_modified(was.modified().unwrap()).unwrap();
+            let now = std::fs::metadata(&record).unwrap();
+            assert_eq!((now.len(), now.modified().unwrap()), (was.len(), was.modified().unwrap()));
+            assert_eq!(repos.on_device("mines").unwrap().0, "1.20-r0");
+        }
+        // Taken off.
+        aged(&record, "P:other\nV:1.0-r0\n\n");
+        assert_eq!(repos.on_device("mines"), None);
+        assert_eq!(repos.installed_names(), ["other"]);
+        // Written to just now, more may come under the same date: read each time.
+        std::fs::write(&record, "P:mines\nV:2.0-r0\n\n").unwrap();
+        assert!(!Arc::ptr_eq(&repos.installed(), &repos.installed()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// pacman's record is a folder for each package: an update, a new one and one taken
+    /// off each change the date of the folder they are in.
+    #[cfg(unix)]
+    #[test]
+    fn a_package_that_comes_or_goes_changes_pacmans_folder() {
+        let root = a_folder("pacman-local");
+        let local = root.join("local");
+        let settle = || {
+            let old = SystemTime::now() - std::time::Duration::from_secs(3600);
+            std::fs::File::open(&local).unwrap().set_modified(old).unwrap();
+        };
+        std::fs::create_dir_all(local.join("vlc-3.0.20-1")).unwrap();
+        settle();
+        let repos = SystemRepos::new(
+            Backend::Pacman {
+                sync_dir: root.join("sync"),
+                conf: root.join("pacman.conf"),
+                local_dir: local.clone(),
+                off_dir: None,
+            },
+            Platform::preset("linux-x64-arch").unwrap(),
+        );
+        let first = repos.installed();
+        assert!(Arc::ptr_eq(&first, &repos.installed()));
+        std::fs::rename(local.join("vlc-3.0.20-1"), local.join("vlc-3.0.21-1")).unwrap();
+        assert_eq!(repos.installed()["vlc"], "3.0.21-1");
+        settle();
+        assert_eq!(repos.installed().len(), 1);
+        std::fs::create_dir(local.join("htop-3.4.1-1")).unwrap();
+        assert_eq!(repos.installed().len(), 2);
+        settle();
+        std::fs::remove_dir(local.join("vlc-3.0.21-1")).unwrap();
+        assert_eq!(repos.installed().keys().collect::<Vec<_>>(), ["htop"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// rpm is asked where its database is and what is installed; asked again only once
+    /// the database, or the `-wal` beside it that SQLite writes to first, has changed.
+    #[cfg(unix)]
+    #[test]
+    fn rpm_is_asked_again_only_once_its_database_changed() {
+        let root = a_folder("rpm-kept");
+        let (rpm, db) = (root.join("rpm"), root.join("db"));
+        std::fs::create_dir_all(&db).unwrap();
+        let script = format!(
+            "#!/bin/sh\ncase \"$1\" in --eval) echo '{db}' ;; -qa) echo x >> '{root}/asked'; cat '{root}/list' ;; esac\n",
+            db = db.display(),
+            root = root.display()
+        );
+        a_program(&rpm, &script);
+        let asked = || std::fs::read_to_string(root.join("asked")).unwrap_or_default().lines().count();
+        let list = |text: &str| std::fs::write(root.join("list"), text).unwrap();
+        let repos = SystemRepos::new(
+            Backend::Dnf { dnf: root.join("no-dnf"), rpm, cache_dirs: Vec::new() },
+            Platform::preset("linux-x64-fedora").unwrap(),
+        )
+        .with_menu(root.join("no-menu"));
+        // With no database to be seen, nothing would tell of a change: asked each time.
+        list("vlc\t0:3.0.21-1\n");
+        repos.installed();
+        repos.installed();
+        assert_eq!(asked(), 2);
+        assert!(!repos.installed_ready());
+
+        aged(&db.join("rpmdb.sqlite"), "one");
+        assert_eq!(repos.installed()["vlc"], "3.0.21-1");
+        assert!(repos.installed_ready());
+        repos.installed_names();
+        assert_eq!(repos.on_device("vlc").unwrap().0, "3.0.21-1");
+        assert_eq!(asked(), 3, "once for all of them");
+
+        // A change that is still only in the -wal, then one more there, then moved over.
+        list("vlc\t0:3.0.22-1\n");
+        aged(&db.join("rpmdb.sqlite-wal"), "change");
+        assert!(!repos.installed_ready());
+        assert_eq!(repos.installed()["vlc"], "3.0.22-1");
+        list("vlc\t0:3.0.23-1\n");
+        aged(&db.join("rpmdb.sqlite-wal"), "change and another");
+        assert_eq!(repos.installed()["vlc"], "3.0.23-1");
+        list("bash\t0:5.2-1\n");
+        std::fs::remove_file(db.join("rpmdb.sqlite-wal")).unwrap();
+        assert_eq!(repos.on_device("vlc"), None);
+
+        // An rpm that could not answer has not said that nothing is installed.
+        list("");
+        aged(&db.join("rpmdb.sqlite"), "two!");
+        assert!(repos.installed().is_empty());
+        list("bash\t0:5.2-1\n");
+        assert_eq!(repos.installed().len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A made-up dnf that notes each time it is asked, with one list on disk.
+    #[cfg(unix)]
+    struct MadeUpDnf {
+        root: PathBuf,
+        dnf: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl MadeUpDnf {
+        const LINE: &str = "vlc\t1:3.0.24-3.fc45\tx86_64\tfedora\t1000\tGPLv2\thttps://www.videolan.org\tA player";
+
+        fn new(name: &str) -> MadeUpDnf {
+            let root = a_folder(name);
+            std::fs::create_dir_all(root.join("lists/fedora-1/repodata")).unwrap();
+            std::fs::create_dir_all(root.join("settings")).unwrap();
+            aged(&root.join("lists/fedora-1/repodata/aa-primary.xml.zst"), "a list");
+            aged(&root.join("settings/fedora.repo"), "enabled=1");
+            let it = MadeUpDnf { dnf: root.join("dnf"), root };
+            it.answers(&format!("printf '{}\\n'", Self::LINE));
+            it
+        }
+
+        fn answers(&self, script: &str) {
+            a_program(&self.dnf, &format!("#!/bin/sh\necho x >> '{}/asked'\n{script}\n", self.root.display()));
+        }
+
+        /// The names dnf lists, asked of a client just started.
+        fn at_a_start(&self, platform: &str) -> Vec<String> {
+            let backend = Backend::Dnf {
+                dnf: self.dnf.clone(),
+                rpm: self.root.join("no-rpm"),
+                cache_dirs: vec![self.root.join("lists")],
+            };
+            let repos = SystemRepos::new(backend, Platform::preset(platform).unwrap())
+                .with_settings(vec![self.root.join("settings")])
+                .kept_in(&self.root.join("cache"));
+            repos.packages().iter().map(|package| package.name.clone()).collect()
+        }
+
+        fn asked(&self) -> usize {
+            std::fs::read_to_string(self.root.join("asked")).unwrap_or_default().lines().count()
+        }
+
+        fn kept(&self) -> PathBuf {
+            self.root.join("cache/dnf-list.txt")
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dnfs_list_is_kept_from_one_start_to_the_next_until_its_lists_change() {
+        let made_up = MadeUpDnf::new("dnf-kept");
+        let start = || made_up.at_a_start("linux-x64-fedora");
+        assert_eq!(start(), ["vlc"]);
+        assert_eq!(start(), ["vlc"]);
+        assert_eq!(made_up.asked(), 1, "the second start reads what the first kept");
+
+        // A list refreshed (it comes under a new name, or as the same with other contents).
+        let lists = made_up.root.join("lists/fedora-1/repodata");
+        std::fs::rename(lists.join("aa-primary.xml.zst"), lists.join("bb-primary.xml.zst")).unwrap();
+        start();
+        assert_eq!(made_up.asked(), 2);
+        std::fs::write(lists.join("bb-primary.xml.zst"), "a list").unwrap();
+        start();
+        assert_eq!(made_up.asked(), 3, "the same size, another date");
+        // A repository switched off, with the file's size and date as they were.
+        aged(&made_up.root.join("settings/fedora.repo"), "enabled=0");
+        start();
+        assert_eq!(made_up.asked(), 4);
+        // Another processor's list is another list. (An aarch64 dnf is asked for it.)
+        let kept = std::fs::read(made_up.kept()).unwrap();
+        let mut arm = Platform::preset("linux-x64-fedora").unwrap();
+        arm.arch = Arch::Aarch64;
+        let repos = |platform: Platform| {
+            let backend = Backend::Dnf {
+                dnf: made_up.dnf.clone(),
+                rpm: "rpm".into(),
+                cache_dirs: vec![made_up.root.join("lists")],
+            };
+            SystemRepos::new(backend, platform)
+        };
+        let mark = repos(arm.clone()).backend.files();
+        assert_ne!(repos(arm).kept_as(&mark), repos(Platform::preset("linux-x64-fedora").unwrap()).kept_as(&mark));
+        assert_eq!(std::fs::read(made_up.kept()).unwrap(), kept);
+        assert_eq!(start(), ["vlc"]);
+        assert_eq!(made_up.asked(), 4);
+        let beside: Vec<_> =
+            std::fs::read_dir(made_up.root.join("cache")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(beside, ["dnf-list.txt"], "nothing half-written is left");
+        let _ = std::fs::remove_dir_all(&made_up.root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_dnf_list_that_is_not_whole_is_not_read_and_an_answer_cut_short_is_not_kept() {
+        let made_up = MadeUpDnf::new("dnf-not-whole");
+        let start = || made_up.at_a_start("linux-x64-fedora");
+        start();
+        let whole = std::fs::read(made_up.kept()).unwrap();
+        // Cut short anywhere (in its first line, after it, in the list), empty, or not text.
+        for spoilt in [&whole[..10], &whole[..70], &whole[..whole.len() - 5], b"", b"\xff\xfe\n\xff"] {
+            std::fs::write(made_up.kept(), spoilt).unwrap();
+            let before = made_up.asked();
+            assert_eq!(start(), ["vlc"]);
+            assert_eq!(made_up.asked(), before + 1);
+            assert_eq!(std::fs::read(made_up.kept()).unwrap(), whole, "kept whole again");
+        }
+        // A dnf that stopped half way: what it said is shown, and asked for again next time.
+        std::fs::remove_file(made_up.kept()).unwrap();
+        made_up.answers(&format!("printf '{}\\n'; exit 1", MadeUpDnf::LINE));
+        assert_eq!(start(), ["vlc"]);
+        assert!(!made_up.kept().exists());
+        // The lists changed while it answered, as at the very first asking, when it
+        // fetches them: which of them it answered from is not known.
+        let new = made_up.root.join("lists/fedora-1/repodata/cc-primary.xml.zst");
+        made_up.answers(&format!("echo more > '{}'; printf '{}\\n'", new.display(), MadeUpDnf::LINE));
+        assert_eq!(start(), ["vlc"]);
+        assert!(!made_up.kept().exists());
+        // No list to be seen at all: nothing would say that it had changed.
+        std::fs::remove_dir_all(made_up.root.join("lists")).unwrap();
+        made_up.answers(&format!("printf '{}\\n'", MadeUpDnf::LINE));
+        assert_eq!(start(), ["vlc"]);
+        assert!(!made_up.kept().exists());
+        let _ = std::fs::remove_dir_all(&made_up.root);
+    }
+
+    #[test]
+    fn a_source_is_ready_only_while_all_that_a_summary_reads_is_read_and_current() {
+        let root = a_folder("ready");
+        let (lists, catalog) = (root.join("lists"), root.join("catalog"));
+        std::fs::create_dir_all(&lists).unwrap();
+        std::fs::create_dir_all(&catalog).unwrap();
+        let list = lists.join("deb.example_dists_stable_main_binary-amd64_Packages");
+        aged(&list, "Package: vlc\nVersion: 3.0.21\nArchitecture: amd64\n\n");
+        let new = |platform: &Platform| {
+            let backend = Backend::Apt { lists_dir: lists.clone(), status: root.join("status"), etc: root.join("etc") };
+            SystemRepos::new(backend, platform.clone())
+                .with_appstream(vec![catalog.clone()])
+                .with_metainfo(root.join("metainfo"))
+                .with_menu(root.join("menu"))
+        };
+        let mut desk = Platform::preset("linux-x64-debian").unwrap();
+        let repos = new(&desk);
+        assert!(!repos.ready(), "nothing is read yet");
+        repos.packages();
+        assert!(!repos.ready(), "the catalog of apps is not");
+        repos.kinds();
+        assert!(repos.ready());
+        {
+            let _reading = repos.cache.lock().unwrap();
+            assert!(!repos.ready(), "being read just now, on another thread");
+        }
+        // Refreshed: whoever asks next would read it all again.
+        aged(&list, "Package: vlc\nVersion: 3.0.22-1\nArchitecture: amd64\n\n");
+        assert!(!repos.ready());
+        repos.warm_up();
+        assert!(repos.ready());
+        // A phone's summary says what the app's own files declare, too.
+        desk.handheld = true;
+        let phone = new(&desk);
+        phone.packages();
+        phone.kinds();
+        assert!(!phone.ready());
+        phone.warm_up();
+        assert!(phone.ready());
+        // A made-up list is there from the start.
+        let fixed = Backend::Fixed { kind: SourceKind::Apt, packages: Vec::new(), installed: Vec::new() };
+        let made_up = SystemRepos::new(fixed, Platform::preset("linux-x64-debian").unwrap());
+        assert!(made_up.with_appstream(Vec::new()).ready());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
