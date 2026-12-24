@@ -881,7 +881,7 @@ pub struct Check {
     /// Managers that could not be asked, in words.
     pub problems: Vec<String>,
     /// When the list of available packages was last fetched, where checking relies on
-    /// it (apt, and pacman without `checkupdates`).
+    /// it (apt, zypper, apk, and pacman without `checkupdates`).
     pub lists_fetched: Option<u64>,
     /// A whole new release of the system is out, by its own word, where Crumpet Market does not
     /// move to it itself: its name ("24.04.5 LTS").
@@ -1681,8 +1681,9 @@ const RPMDB_UNREADABLE: &str = "The system's list of installed packages could no
 
 /// Switch off the software sources that stop every update, as
 /// `said::broken_source` named them (`apt_sources::Declared::word`, one per line):
-/// each entry alone, in its own file (`Enabled: no` on its deb822 stanza, a one-line
-/// entry made a comment), which the person can switch on again; a file apt could
+/// each entry alone, in its own file (its suite taken out of its deb822 stanza, or
+/// `Enabled: no` there where nothing else is left of it; a one-line entry made a
+/// comment), which the person can switch on again; never the system's own archive; a file apt could
 /// not read at all renamed `….disabled`, which apt passes over. One password for all
 /// of them. The files are read here, as the person, and written whole as root.
 pub fn switch_off_source(host: &dyn Host, words: &str) -> Result<()> {
@@ -1800,6 +1801,9 @@ fn apt_source_broken(host: &dyn Host, said: &str) -> Option<Error> {
     let failed = apt_sources::failed(said);
     if failed.is_empty() {
         return None;
+    if all.iter().filter_map(|declared| declared.failed.as_ref()).any(|f| apt_sources::is_the_system_s(host, f)) {
+        return Err(not_here());
+    }
     }
     let declared = apt_sources::declared(host, &failed);
     let named: Vec<String> = failed
@@ -1914,6 +1918,14 @@ fn pacman_held(host: &dyn Host, listed: &str) -> Vec<String> {
     held.extend(of_theirs);
     held.sort();
     held.dedup();
+    // The system's own archive, for the release it is: a server's bad moment, which goes
+    // by itself. Never offered to be switched off, which would end the system's updates.
+    // One that was added is named first, as it is the one that can be done something about.
+    let (own, failed): (Vec<_>, Vec<_>) = failed.into_iter().partition(|f| apt_sources::is_the_system_s(host, f));
+    if failed.is_empty() {
+        let named: Vec<String> = own.iter().map(|f| format!("{} {}", f.address, f.suite)).collect();
+        return Some(crate::said::system_source_unread(&named.join("; ")));
+    }
     held
 }
 
@@ -3022,7 +3034,7 @@ pub fn update_commands(report: &Report) -> Vec<(Manager, &'static str, Vec<&'sta
                        code=$?; [ $code -eq 0 ] || apt-get clean; exit $code";
     const DNF: &str = "umask 022; exec dnf -y upgrade --refresh"; // (not shown)
                                                                   // (Fresh lists first, then everything; never a question, which nobody sees.)
-    const APK: &str = "umask 022; apk update && exec apk upgrade --no-interactive"; // (not shown)
+    const APK: &str = "umask 022; apk update && touch /var/cache/apk && exec apk upgrade --no-interactive"; // (not shown)
     let command = |manager: &Manager| match manager {
         Manager::Pacman => (*manager, "pkexec", vec!["sh", "-c", PACMAN_UPDATE]),
         Manager::Apt => (*manager, "pkexec", vec!["sh", "-c", APT]),
@@ -3111,12 +3123,44 @@ macro_rules! arch_root_sh {
             ls $R/boot/EFI/Linux/*\"$2\"*.efi $R/efi/EFI/Linux/*\"$2\"*.efi $R/boot$R/efi/EFI/Linux/*\"$2\"*.efi $R/boot/EFI/Linux/*\"$1\"*.efi 2>/dev/null | grep -q . && return 0; \
             return 1; }; \
         all_whole() { kernels | { ok=0; while read -r pb kv; do whole \"$pb\" \"$kv\" || { echo \"Kernel files missing: $pb $kv\"; ok=77; }; done; return $ok; }; }; \
+    } else if report.managers.contains(&Manager::Zypper) {
+        zypper_lists_fetched(host)
+    } else if report.managers.contains(&Manager::Apk) {
+        // (A list keeps the time it was published at; the folder's is when one last came,
+        // and `apk update` through here marks it also when none was newer.)
+        const LISTS: &str = "/var/cache/apk"; // (not shown)
+        let lists = host.list(LISTS).into_iter().filter(|file| file.starts_with("APKINDEX."));
+        newest(host, &mut lists.map(|file| format!("{LISTS}/{file}")).chain([LISTS.to_string()]))
         regen() { if command -v limine-mkinitcpio >/dev/null; then limine-mkinitcpio; \
             elif command -v limine-update >/dev/null; then limine-update; \
             elif ls $R/etc/mkinitcpio.d/*.preset >/dev/null 2>&1; then mkinitcpio -P; \
+    if check.lists_fetched == Some(0) && !check.problems.iter().any(|problem| problem == APT_NO_LISTS) {
+        check.problems.push(APT_NO_LISTS.to_string());
+    }
             elif command -v dracut >/dev/null; then dracut --regenerate-all --force; \
             elif command -v kernel-install >/dev/null; then for m in $R/usr/lib/modules/*/vmlinuz; do kernel-install add \"$(basename \"$(dirname \"$m\")\")\" \"$m\"; done; fi; \
             r=$?; if [ -f $R/boot/grub/grub.cfg ] && command -v grub-mkconfig >/dev/null; then \
+/// The latest time any of these files was written.
+fn newest(host: &dyn Host, files: &mut dyn Iterator<Item = String>) -> Option<u64> {
+    files.filter_map(|file| host.modified(&file)).max()
+}
+
+/// When zypper's lists were last fetched: the check reads the ones on disk, and where
+/// nothing fetches them by itself (PackageKit does, where it is installed), "up to date"
+/// could be weeks old. zypper marks each source's own index at every refresh, also
+/// when nothing was new. 0 where there is a place for them and none in it.
+/// [Seen in Tumbleweed's image, with a source on the same computer.]
+fn zypper_lists_fetched(host: &dyn Host) -> Option<u64> {
+    const RAW: &str = "/var/cache/zypp/raw"; // (not shown)
+    if !host.exists(RAW) {
+        return None;
+    }
+    let sources = host.list(RAW);
+    let mut files = sources.iter().map(|source| format!("{RAW}/{source}/repodata/repomd.xml")); // (not shown)
+                                                                                                // (Something there, but not of that kind: its age is not known.)
+    newest(host, &mut files).or(if sources.is_empty() { Some(0) } else { None })
+}
+
                 if all_whole >/dev/null; then grub-mkconfig -o $R/boot/grub/grub.cfg || r=1; else echo \"GRUB's menu is left as it was: a kernel has no start-up image yet.\"; r=1; fi; fi; return $r; }; \
         room() { df -Pk \"$1\" 2>/dev/null | awk 'NR==2 { print int($4 / 1024) }'; }; \
         roomy() { r=$(room /); [ -z \"$r\" ] || [ \"$r\" -ge 512 ] || return 1; \
@@ -3678,7 +3722,7 @@ fn percent_in(line: &str) -> Option<f32> {
     digits.parse::<f32>().ok().filter(|p| *p <= 100.0).map(|p| p / 100.0)
 }
 
-/// Fetch fresh package lists where a check relies on the ones on disk (apt). Asks for a
+/// Fetch fresh package lists where a check relies on the ones on disk (apt, zypper, apk). Asks for a
 /// password. Other systems fetch what they need while checking, or must not refresh
 /// without updating (pacman).
 pub fn refresh_lists(host: &dyn Host, report: &Report, line: &mut dyn FnMut(&str)) -> Result<()> {
@@ -3699,8 +3743,8 @@ pub fn refresh_lists(host: &dyn Host, report: &Report, line: &mut dyn FnMut(&str
         line(text);
     };
     let ran = match is_root(host) {
-        true => host.stream(tool, &["update"], &mut hear)?,
-        false => host.stream("pkexec", &[tool, "update"], &mut hear)?,
+        true => host.stream(command[0], &command[1..], &mut hear)?,
+        false => host.stream("pkexec", command, &mut hear)?,
     };
     if tool == "apt-get" && !matches!(ran, 126 | 127) {
         if let Some(broken) = apt_source_broken(host, &said) {
@@ -3714,7 +3758,7 @@ pub fn refresh_lists(host: &dyn Host, report: &Report, line: &mut dyn FnMut(&str
         )),
         code => Err(Error::Unsupported(format!(
             "{} could not refresh its lists (code {code}).",
-            if tool == "apk" { "apk" } else { "apt" }
+            if tool == "apt-get" { "apt" } else { tool }
         ))),
     }
 }
@@ -3887,9 +3931,16 @@ pub fn demo_host(platform: &Platform) -> FakeHost {
                 "fwupdmgr get-updates --json --no-unreported-check",
                 0,
                 r#"{"Devices":[{"Name":"Example Keyboard K2","Version":"1.0.4","Releases":[{"Version":"1.1.0"}]}]}"#,
+        _ if report.managers.contains(&Manager::Zypper) => "zypper",
             )
             .then("fwupdmgr get-updates --json --no-unreported-check", 2, "")
             .command("fwupdmgr get-devices --json --no-unreported-check", 0, r#"{"Devices":[]}"#),
+    const APK: &str = "umask 022; apk update && touch /var/cache/apk"; // (not shown)
+    let command: &[&str] = match tool {
+        "zypper" => &["zypper", "--non-interactive", "refresh"], // (not shown)
+        "apk" => &["sh", "-c", APK],
+        _ => &["apt-get", "update"],
+    };
         Some(LinuxFamily::Debian) => host
             .program("apt-get")
             .command(
@@ -3909,6 +3960,9 @@ pub fn demo_host(platform: &Platform) -> FakeHost {
     if platform.linux.as_ref().is_some_and(|l| l.flatpak) {
         let user = command_line("flatpak", FLATPAK_WAITING[0]);
         let system = command_line("flatpak", FLATPAK_WAITING[1]);
+        // apt that reached no server, or only some, says so and ends well, keeping the old
+        // lists: nothing newer in those is no "up to date".
+        0 if tool == "apt-get" && apt_sources::some_not_fetched(&said) => Err(crate::said::lists_not_fetched()),
         let waiting = "Looking for updates…\n\n 1.\t   \tio.quillpad.Quillpad\tstable\tu\tflathub\t< 2.1 MB\n\nProceed with these changes to the user installation? [Y/n]: n\n";
         host = host
             .program("flatpak")
@@ -3943,10 +3997,10 @@ mod tests {
         let fetched = host.file("/var/cache/apk/APKINDEX.133dc2a0.tar.gz", "");
         assert!(check(&fetched, &report).problems.is_empty());
         refresh_lists(&fetched, &report, &mut |_| {}).unwrap();
-        assert_eq!(*fetched.streamed.lock().unwrap(), ["pkexec apk update"]);
+        assert_eq!(*fetched.streamed.lock().unwrap(), ["pkexec sh -c umask 022; apk update && touch /var/cache/apk"]);
         let commands = update_commands(&report);
         assert_eq!(commands[0].1, "pkexec");
-        assert!(commands[0].2[2].ends_with("apk update && exec apk upgrade --no-interactive"), "{:?}", commands[0]);
+        assert!(commands[0].2[2].ends_with("&& exec apk upgrade --no-interactive"), "{:?}", commands[0]);
     }
 
     #[test]
@@ -6261,6 +6315,77 @@ esac
             let status = Command::new("sh")
                 .args(["-c", PACMAN_UPDATE])
                 .env("PATH", path)
+    /// apt ends well when it reached no server; and openSUSE's and Alpine's lists have an
+    /// age and are fetched again when asked for.
+    #[test]
+    fn a_refresh_that_fetched_nothing_is_not_a_success_and_every_list_has_an_age() {
+        let mut debian = demo_host(&platform("linux-x64-debian"));
+        let report = describe(&debian, &platform("linux-x64-debian"));
+        debian.tool_lines.clear();
+        debian.install_lines = vec!["Reading package lists...".into()];
+        assert!(refresh_lists(&debian, &report, &mut |_| {}).is_ok());
+        debian.install_lines = vec![
+            "W: Failed to fetch http://deb.debian.org/debian/dists/trixie/InRelease  Could not connect".into(),
+            "W: Some index files failed to download. They have been ignored, or old ones used instead.".into(),
+        ];
+        let told = refresh_lists(&debian, &report, &mut |_| {}).unwrap_err().told("");
+        assert_eq!(told.summary, "The list of updates could not be fetched.");
+
+        let suse = || demo_host(&platform("linux-x64-fedora"));
+        let mut report = describe(&suse(), &platform("linux-x64-fedora"));
+        report.managers = vec![Manager::Zypper];
+        let asked = suse();
+        refresh_lists(&asked, &report, &mut |_| {}).unwrap();
+        assert_eq!(*asked.streamed.lock().unwrap(), ["pkexec zypper --non-interactive refresh"]);
+        let index = "/var/cache/zypp/raw/repo-oss/repodata/repomd.xml";
+        let mut fetched = suse().file(index, "x").file("/var/cache/zypp/raw", "");
+        fetched.modified.insert(index.to_string(), 1_700_000_000);
+        assert_eq!(check(&fetched, &report).lists_fetched, Some(1_700_000_000));
+        assert_eq!(check(&suse(), &report).lists_fetched, None, "nowhere to look");
+        let none = check(&suse().file("/var/cache/zypp/raw", ""), &report);
+        assert_eq!(none.lists_fetched, Some(0));
+        assert!(none.problems.iter().any(|problem| problem == APT_NO_LISTS), "{:?}", none.problems);
+
+        report.managers = vec![Manager::Apk];
+        let mut alpine = suse().file("/var/cache/apk/APKINDEX.b7dd6be9.tar.gz", "x");
+        alpine.modified.insert("/var/cache/apk/APKINDEX.b7dd6be9.tar.gz".to_string(), 1_600_000_000);
+        alpine.modified.insert("/var/cache/apk".to_string(), 1_700_000_000);
+        assert_eq!(check(&alpine, &report).lists_fetched, Some(1_700_000_000));
+    }
+
+    /// One bad answer from the system's own archive never leads to it being switched off.
+    #[test]
+    fn the_system_s_own_archive_is_not_offered_to_be_switched_off() {
+        let sources = "/etc/apt/sources.list.d/ubuntu.sources";
+        let ubuntu = "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: noble noble-updates noble-backports\nComponents: main\n";
+        let added = "deb http://ppa.example.org/tools/ubuntu noble main\n";
+        let mut host = demo_host(&platform("linux-x64-debian"))
+            .file("/etc/os-release", "ID=ubuntu\nVERSION_CODENAME=noble\nUBUNTU_CODENAME=noble\n")
+            .file(sources, ubuntu)
+            .file("/etc/apt/sources.list.d/tools.list", added);
+        let report = describe(&host, &platform("linux-x64-debian"));
+        host.install_code = 100;
+        let own = "E: The repository 'http://archive.ubuntu.com/ubuntu noble-backports Release' does not have a Release file.";
+        host.install_lines = vec![own.into()];
+        let told = refresh_lists(&host, &report, &mut |_| {}).unwrap_err().told("");
+        assert_eq!(told.summary, "The system's own software source could not be read.");
+        assert_eq!(told.action, crumpet_fetch::told::Action::TryAgain);
+        // Asked for all the same (a page from before): refused, and no password asked for.
+        let before = host.streamed.lock().unwrap().len();
+        assert!(
+            switch_off_source(&host, &format!("{sources} http://archive.ubuntu.com/ubuntu noble-backports")).is_err()
+        );
+        assert_eq!(host.streamed.lock().unwrap().len(), before);
+        // One that was added, failing beside it: that one alone is offered.
+        let theirs =
+            "E: The repository 'http://ppa.example.org/tools/ubuntu noble Release' does not have a Release file.";
+        host.install_lines = vec![own.into(), theirs.into()];
+        let told = refresh_lists(&host, &report, &mut |_| {}).unwrap_err().told("");
+        let off = "/etc/apt/sources.list.d/tools.list http://ppa.example.org/tools/ubuntu noble".to_string();
+        assert_eq!(told.action, crumpet_fetch::told::Action::SwitchOffSource(off));
+        assert!(!told.detail.contains("archive.ubuntu.com"), "{}", told.detail);
+    }
+
                 .env("CRUMPET_TEST_ROOT", &dir)
                 .status()
                 .unwrap();

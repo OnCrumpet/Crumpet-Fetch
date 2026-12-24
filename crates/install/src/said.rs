@@ -146,6 +146,24 @@ pub fn kernel_files_missing() -> Error {
         .into()
 }
 
+/// Repair on Arch did all the rest, and these packages (names and versions) still miss
+/// files or have damaged ones: no archive of the version they are at was to be had.
+pub fn not_put_back(packages: &str) -> Error {
+    Told::new("Repaired, except for some packages.")
+        .detail(format!("These lost some of their files, and their version could not be found to put them back: {packages}. Install them again from where they came from, or, where pacman's settings hold them back, let them be updated."))
+        .with_log()
+        .into()
+}
+
+/// Repair stopped, with what the tool itself gave as the reason.
+pub fn repair_stopped(tool: &str, cause: &str) -> Error {
+    Told::new("The repair could not finish.")
+        .detail(format!("{tool} said: {cause}"))
+        .action(Action::Repair)
+        .with_log()
+        .into()
+}
+
 /// An update stopped part way through changing the system: Repair finishes it.
 pub fn stopped_partway(cause: &str) -> Error {
     let detail = match cause.is_empty() {
@@ -188,6 +206,24 @@ pub fn broken_source(named: &str, off: Option<&str>) -> Error {
         Some(off) => told.action(Action::SwitchOffSource(off.to_string())).into(),
         None => told.into(),
     }
+}
+
+/// The system's own software source could not be read: never one to switch off.
+pub fn system_source_unread(named: &str) -> Error {
+    Told::new("The system's own software source could not be read.")
+        .detail(format!("The source: {named}. Its server may be busy: try again later. If it stays like this for days, this release of the system may have ended."))
+        .action(Action::TryAgain)
+        .with_log()
+        .into()
+}
+
+/// The lists of updates were asked for again, and all or some of them did not come.
+pub fn lists_not_fetched() -> Error {
+    Told::new("The list of updates could not be fetched.")
+        .detail("Some or all of the software sources could not be reached, so there may be updates that are not shown. Check the connection, then try again.")
+        .action(Action::TryAgain)
+        .with_log()
+        .into()
 }
 
 /// Windows asked for permission to install it (its own prompt), and it was not given.
