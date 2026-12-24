@@ -2234,6 +2234,17 @@ impl Catalog {
                 true => group.members.iter().position(made_here).unwrap_or(at),
                 false => at,
             };
+            // One not to be had here gives way to the one that does its work here:
+            // KeePassDX for "keepass" on a phone, where KeePass itself does not run.
+            let to_be_had = |member: &crate::alike::Member| member.here(&sources, &self.platform).is_some();
+            let instead = |member: &crate::alike::Member| {
+                member.stands_in.iter().any(|name| name.eq_ignore_ascii_case(&group.members[at].name))
+                    && to_be_had(member)
+            };
+            let at = match to_be_had(&group.members[at]) {
+                true => at,
+                false => group.members.iter().position(instead).unwrap_or(at),
+            };
             let named = &group.members[at];
             // The one that was named leads the others, and leads the list: "epic" is
             // Epic's launcher before any project that happens to be called that. No
@@ -2282,8 +2293,11 @@ impl Catalog {
         }
         // A Windows program that cannot do its job on Linux, after what can: the others
         // of its kind, and what is made for Linux and bears its name ("onedrive" is in
-        // onedrive-abraunegg). It stays where it is where nothing does.
-        if linux && apps.first().is_some_and(crate::cautions::not_for_linux) {
+        // onedrive-abraunegg). It stays where it is where nothing does. So with a copy
+        // someone else put up, on any system.
+        let stands_back =
+            |app: &AppSummary| (linux && crate::cautions::not_for_linux(app)) || crate::cautions::is_a_copy(app);
+        if apps.first().is_some_and(stands_back) {
             let of_its_kind = |app: &AppSummary| {
                 alike.is_some_and(|named| named.group.members.iter().any(|member| member.is(&app.id)))
                     || crate::rank::holds(query, app)
@@ -2294,7 +2308,7 @@ impl Catalog {
             if let Some(last) = apps.iter().take(8).rposition(does_it) {
                 let after = apps.split_off(last + 1);
                 let (mut ahead, behind): (Vec<AppSummary>, Vec<AppSummary>) =
-                    apps.into_iter().partition(|app| !crate::cautions::not_for_linux(app));
+                    apps.into_iter().partition(|app| !stands_back(app));
                 // (By its very name first: OneDrive's website, then Dropbox.)
                 ahead.sort_by_key(|app| !(does_it(app) && crate::rank::is_named(query, app)));
                 ahead.extend(behind);

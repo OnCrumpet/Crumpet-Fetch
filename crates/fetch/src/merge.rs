@@ -468,11 +468,10 @@ pub fn known_same(a: &crate::model::AppId, b: &crate::model::AppId) -> bool {
     if crate::essentials::all().iter().any(|app| app.goes_by(a) && app.goes_by(b)) {
         return true;
     }
-    let (a, b) = (a.to_string(), b.to_string());
-    let has = |app: &&[&str], id: &str| app.iter().any(|known| known.eq_ignore_ascii_case(id));
-    if ONE_APP.iter().any(|app| has(app, &a) && has(app, &b)) {
+    if listed_as_one(a, b) {
         return true;
     }
+    let (a, b) = (a.to_string(), b.to_string());
     let both = |ids: &mut dyn Iterator<Item = &String>| {
         let mut found = (false, false);
         for id in ids {
@@ -486,6 +485,13 @@ pub fn known_same(a: &crate::model::AppId, b: &crate::model::AppId) -> bool {
             let label_of = |id: &str| family.members.iter().find(|m| m.id.eq_ignore_ascii_case(id)).map(|m| &m.label);
             matches!((label_of(&a), label_of(&b)), (Some(one), Some(other)) if one == other)
         })
+}
+
+/// Are these two on the list below as one app?
+fn listed_as_one(a: &crate::model::AppId, b: &crate::model::AppId) -> bool {
+    let (a, b) = (a.to_string(), b.to_string());
+    let has = |app: &&[&str], id: &str| app.iter().any(|known| known.eq_ignore_ascii_case(id));
+    ONE_APP.iter().any(|app| has(app, &a) && has(app, &b))
 }
 
 /// Apps whose listings go by names too far apart for a rule that would not also join
@@ -520,14 +526,13 @@ const ONE_APP: &[&[&str]] = &[
     &["winget:Ditto.Ditto", "msstore:9NBLGGH3ZBJQ"],
     &["winget:TeamViewer.TeamViewer", "msstore:XPDM17HK323C4X"],
     &["winget:Musescore.Musescore", "msstore:XP89BN2QWZXG3T"],
-    &["winget:ONLYOFFICE.DesktopEditors", "msstore:XPDLH3XBZXQV23"],
     &["winget:FilesCommunity.Files", "msstore:9NGHP3DX8HDX"],
     &["winget:EpicGames.EpicGamesLauncher", "msstore:XP99VR1BPSBQJ2"],
     &["winget:Mega.MEGASync", "msstore:XP9CJJF2V0TDWD"],
     &["winget:Kingsoft.WPSOffice", "msstore:XP8M1ZJCZ99QJW"],
     &["winget:Kingsoft.WPSOffice", "msstore:9NSGM705MQWC"],
-    &["winget:DBeaver.DBeaver.Community", "msstore:9PNKDR50694P"],
     &[
+        "msstore:9PNKDR50694P",
         "flathub:io.dbeaver.DBeaverCommunity",
         "winget:DBeaver.DBeaver.Community",
         "pacman:dbeaver",
@@ -538,6 +543,17 @@ const ONE_APP: &[&[&str]] = &[
     &["flathub:com.protonvpn.www", "winget:Proton.ProtonVPN", "pacman:proton-vpn-gtk-app"],
     &["flathub:org.raspberrypi.rpi-imager", "winget:RaspberryPiFoundation.RaspberryPiImager", "pacman:rpi-imager"],
     &["flathub:network.loki.Session", "winget:Session.Session"],
+    &["winget:Microsoft.PowerToys", "github:microsoft/PowerToys", "msstore:XP89DCGQ3K6VLD"],
+    &["winget:Canva.Affinity", "msstore:9NW9CX6H2JGL"],
+    &["winget:CharlesMilette.TranslucentTB", "msstore:9PF4KZ2VN4W9"],
+    &["winget:OpenTTD.OpenTTD", "msstore:9NCJG5RVRR1C"],
+    &["winget:Apache.OpenOffice", "msstore:XP89J5462CMGJD"],
+    &["winget:geeksoftwareGmbH.PDF24Creator", "msstore:XPFD51H3VQZFM0"],
+    &["winget:PuTTY.PuTTY", "msstore:XPFNZKSKLBP7RJ"],
+    &["winget:KDE.Krita", "msstore:9N6X57ZGRW96", "steam:280680"],
+    &["winget:SoftFever.OrcaSlicer", "msstore:9MV6GL23XM59"],
+    &["winget:M2Team.NanaZip", "msstore:9N8G7TSCL18R"],
+    &["winget:M2Team.NanaZip.Preview", "msstore:9NZL0LRP1BNL"],
     &["flathub:org.apache.netbeans", "winget:FriendsOfApacheNetBeans.NetBeans"],
 ];
 
@@ -919,9 +935,10 @@ pub fn is_shop_game(app: &AppSummary) -> bool {
 }
 
 /// Programs at Steam that are also had elsewhere, for when Steam's word on what each
-/// entry is did not come: Blender, OBS Studio, ShareX, Godot Engine, Krita, Aseprite.
+/// entry is did not come: Blender, OBS Studio, ShareX, Godot Engine, Krita, Aseprite,
+/// RetroArch.
 /// [Read on 2026-12-24 at store.steampowered.com.]
-const STEAMS_PROGRAMS: &[&str] = &["365670", "1905180", "400040", "404790", "280680", "431730"]; // (not shown)
+const STEAMS_PROGRAMS: &[&str] = &["365670", "1905180", "400040", "404790", "280680", "431730", "1118310"]; // (not shown)
 
 /// Is this website by the makers of this program: "reddit.com" and the Microsoft
 /// Store's Reddit by Reddit Inc.?
@@ -958,6 +975,7 @@ const SOMETHING_ELSE: &[&str] = &[
     "winget:Cloudflare.Warp",         // The VPN, not that one either.
     "winget:DolphinEmulator.Dolphin", // The emulator, not KDE's file manager.
     "winget:avborup.kitty",
+    "steam:2234230", // A game of asteroids called Parsec, not the remote desktop.
     // Goes by Google Photos' own package id, and only stands in for it for a camera app.
     "repo:izzyondroid/com.google.android.apps.photos",
     "winget:CE-Programming.CEmu",
@@ -1168,7 +1186,18 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
         // speaks for it: none may say no, and one must say yes.)
         let agree = |members: &[&AppSummary]| {
             let said: Vec<Likeness> = members.iter().map(|m| likeness(m, &app)).collect();
-            !said.contains(&Likeness::No) && said.contains(&Likeness::Yes)
+            let yes = |at: usize| said[at] == Likeness::Yes;
+            // (What a person wrote down as one app settles it over names that differ:
+            // the Microsoft Store's "Ditto Clipboard" is winget's Ditto, and so the
+            // project's, which it would not have been known for.)
+            let settled = |at: usize| {
+                members[at].id.source != app.id.source
+                    && (0..said.len()).any(|i| yes(i) && listed_as_one(&members[i].id, &members[at].id))
+            };
+            if members.iter().any(|m| listed_as_one(&m.id, &app.id)) {
+                return true;
+            }
+            (0..said.len()).any(yes) && (0..said.len()).all(|at| said[at] != Likeness::No || settled(at))
         };
         let home = groups.iter_mut().find(|g| {
             // Another package of what winget already has in this group belongs beside
@@ -2030,6 +2059,15 @@ mod tests {
             &app("flathub:net.veloren.veloren", "Veloren"),
             &app("flathub:net.veloren.airshipper", "Airshipper")
         ));
+        // What was written down as one app holds a third entry that only one of them knows.
+        let mut store = app("msstore:9NBLGGH3ZBJQ", "Ditto Clipboard");
+        store.author = "Scott Brogden".into();
+        let mut project = app("github:sabrogden/Ditto", "Ditto");
+        project.popularity = Some(5_100);
+        let winget = app("winget:Ditto.Ditto", "Ditto");
+        for order in [[&store, &winget, &project], [&project, &winget, &store]] {
+            assert_eq!(group(order.into_iter().cloned().collect()).len(), 1);
+        }
         // A group takes one entry per source.
         let groups = group(vec![app("apt:vlc", "vlc"), app("snap:vlc", "VLC"), app("snap:vlc-other", "VLC")]);
         assert_eq!(groups.len(), 2);

@@ -29,6 +29,8 @@ pub enum Why {
     Unmaintained,
     /// Its source has only an old version.
     Old,
+    /// Someone else put up a copy of it, or a version they changed.
+    Copy,
     /// It is a trial of a program that has to be bought.
     Trial,
     /// (On Linux, from here on.) It looks after Windows itself.
@@ -48,6 +50,7 @@ pub const TEST_BEHIND: &str = "Out of date: this test version is older than the 
 const OLDER_LINE: &str = "This is an older version of the app. A newer one is offered beside it.";
 
 const OLD: &str = "Out of date: its makers have a newer version than the one offered here.";
+const COPY: &str = "Not from its makers: this is someone else's copy of the app, or a version they changed.";
 const TRIAL: &str = "It has to be bought: this is a trial.";
 const FOR_WINDOWS: &str =
     "Made to look after Windows itself. Here it would see only the small copy of Windows it runs in.";
@@ -64,6 +67,7 @@ impl Why {
             Why::Replaced => "No longer maintained: its makers have replaced it with another app.",
             Why::Unmaintained => "No longer maintained: its makers have stopped looking after it.",
             Why::Old => OLD,
+            Why::Copy => COPY,
             Why::Trial => TRIAL,
             Why::Windows => FOR_WINDOWS,
             Why::Driver => DRIVER,
@@ -146,6 +150,11 @@ fn add(app: &mut AppSummary, said: &str) {
 pub fn not_for_linux(app: &AppSummary) -> bool {
     let said = app.warning.as_deref().unwrap_or("");
     [FOR_WINDOWS, DRIVER, ADDON, FAILS].iter().any(|sentence| said.contains(sentence))
+}
+
+/// Does it say that someone other than its makers put it up?
+pub fn is_a_copy(app: &AppSummary) -> bool {
+    app.warning.as_deref().is_some_and(|said| said.contains(COPY))
 }
 
 /// Take what is said of a program on Linux out of an app's other words: the sentence,

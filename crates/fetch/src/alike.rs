@@ -91,7 +91,8 @@ pub fn named<'a>(list: &'a [Group], query: &str) -> Option<Named<'a>> {
     let squash =
         |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() };
     let query = squash(query);
-    if query.len() < 3 {
+    // (One or two letters only as the very name of a member: "go", "r".)
+    if query.len() < 3 && !list.iter().flat_map(|group| &group.members).any(|m| squash(&m.name) == query) {
         return None;
     }
     let has = |words: &[String]| words.iter().any(|word| squash(word) == query);
@@ -245,14 +246,18 @@ mod tests {
     #[test]
     fn no_word_could_mean_two_of_them() {
         // "mullvad" is a browser and a VPN: a word like that names neither. And a word
-        // under three letters is never looked up, so it would only mislead here.
+        // under three letters is looked up only as a member's name.
         let squash = |text: &str| -> String {
             text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
         };
         let mut seen: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
         for member in groups().iter().flat_map(|group| &group.members) {
-            for word in std::iter::once(&member.name).chain(&member.words).chain(&member.stands_in) {
-                assert!(squash(word).len() >= 3, "{word} is too short to be looked up");
+            // (One may stand in for another of its group where that is not to be had:
+            // KeePassDX for KeePass on a phone.)
+            let for_another = |name: &&String| groups().iter().any(|g| g.members.iter().any(|m| m.name == **name));
+            let stands_in = member.stands_in.iter().filter(|name| !for_another(name));
+            for word in std::iter::once(&member.name).chain(&member.words).chain(stands_in) {
+                assert!(squash(word).len() >= 3 || *word == member.name, "{word} is too short to be looked up");
                 let earlier = seen.insert(squash(word), &member.name);
                 assert!(earlier.is_none_or(|name| name == member.name), "{word} names {earlier:?} and {}", member.name);
             }

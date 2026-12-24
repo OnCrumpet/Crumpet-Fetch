@@ -135,7 +135,8 @@
         {"name": "VSCodium", "summary": "Visual Studio Code without Microsoft's tracking.", "ids": ["flathub:com.vscodium.codium", "winget:VSCodium.VSCodium", "brew:vscodium"]},
         {"name": "Sublime Text", "words": ["sublime"]},
         {"name": "Zed", "summary": "A fast code editor.", "ids": ["flathub:dev.zed.Zed", "winget:ZedIndustries.Zed", "brew:zed"]},
-        {"name": "Notepad++", "words": ["notepad", "notepad plus plus"]}
+        {"name": "Notepad++", "words": ["notepad", "notepad plus plus"]},
+        {"name": "Visual Studio", "summary": "Microsoft's tools for making Windows programs and games.", "ids": ["winget:Microsoft.VisualStudio.Community", "msstore:XPDCFJDKLZJLP8"]}
       ]
     },
     {
@@ -202,7 +203,7 @@
         {"name": "Proton Pass", "words": ["protonpass"], "summary": "A password manager from the makers of Proton Mail, kept in step between devices.", "ids": ["play:proton.android.pass", "flathub:me.proton.Pass", "winget:Proton.ProtonPass", "brew:proton-pass"]},
         {"name": "KeePassXC"},
         {"name": "KeePass", "summary": "The original KeePass for Windows: passwords in a file you keep.", "ids": ["winget:DominikReichl.KeePass", "pacman:keepass"]},
-        {"name": "KeePassDX", "words": ["keepass android"], "summary": "Opens KeePass files on Android.", "ids": ["play:com.kunzisoft.keepass.free", "fdroid:com.kunzisoft.keepass.libre"]}
+        {"name": "KeePassDX", "words": ["keepass android"], "stands_in": ["KeePass"], "summary": "Opens KeePass files on Android.", "ids": ["play:com.kunzisoft.keepass.free", "fdroid:com.kunzisoft.keepass.libre"]}
       ]
     },
     {
@@ -210,7 +211,8 @@
       "members": [
         {"name": "Proton VPN", "words": ["protonvpn", "vpn"]},
         {"name": "NordVPN", "words": ["nord"]},
-        {"name": "Mullvad VPN", "summary": "A VPN that asks for no personal details.", "ids": ["play:net.mullvad.mullvadvpn", "aur:mullvad-vpn-bin", "winget:MullvadVPN.MullvadVPN", "brew:mullvad-vpn"]}
+        {"name": "Mullvad VPN", "summary": "A VPN that asks for no personal details.", "ids": ["play:net.mullvad.mullvadvpn", "aur:mullvad-vpn-bin", "winget:MullvadVPN.MullvadVPN", "brew:mullvad-vpn"]},
+        {"name": "Private Internet Access", "words": ["pia"], "summary": "A VPN with servers in many countries.", "ids": ["aur:piavpn-bin", "winget:PrivateInternetAccess.PrivateInternetAccess"]}
       ]
     },
     {
@@ -277,11 +279,37 @@
       ]
     },
     {
+      "name": "Maps",
+      "members": [
+        {"name": "Google Maps"},
+        {"name": "Google Earth", "words": ["google earth pro"], "summary": "The whole Earth from above, in three dimensions.", "ids": ["play:com.google.earth", "flathub:com.google.EarthPro", "winget:Google.EarthPro"]}
+      ]
+    },
+    {
+      "name": "Programming languages",
+      "members": [
+        {"name": "Python", "summary": "A programming language that is easy to start with.", "ids": ["pacman:python", "msstore:9NQ7512CXL7T", "winget:Python.PythonInstallManager"]},
+        {"name": "Node.js", "words": ["node"], "summary": "Runs programs written in JavaScript.", "ids": ["pacman:nodejs", "winget:OpenJS.NodeJS.LTS"]},
+        {"name": "Go", "words": ["golang"], "summary": "A programming language from Google.", "ids": ["pacman:go", "winget:GoLang.Go"]},
+        {"name": "R", "summary": "A programming language for statistics.", "ids": ["pacman:r", "winget:RProject.R"]}
+      ]
+    },
+    {
+      "name": "Making music",
+      "members": [
+        {"name": "REAPER", "summary": "Records, arranges and mixes music.", "ids": ["flathub:fm.reaper.Reaper", "winget:Cockos.REAPER"]},
+        {"name": "Ardour", "summary": "Records, edits and mixes music.", "ids": ["flathub:org.ardour.Ardour"]},
+        {"name": "LMMS", "summary": "Makes music from beats, tunes and samples.", "ids": ["flathub:io.lmms.LMMS", "winget:LMMS.LMMS"]},
+        {"name": "Bitwig Studio", "words": ["bitwig"], "summary": "Makes and performs music.", "ids": ["flathub:com.bitwig.BitwigStudio"]}
+      ]
+    },
+    {
       "name": "Virtual machines",
       "words": ["run"],
       "members": [
         {"name": "VirtualBox", "words": ["virtual machine"], "stands_in": ["vmware", "vmware workstation"]},
         {"name": "Boxes", "words": ["gnome boxes"], "summary": "Run another operating system in a window.", "ids": ["flathub:org.gnome.Boxes"]},
+        {"name": "QEMU", "summary": "Runs other operating systems, from the command line or under other programs.", "ids": ["pacman:qemu-full", "winget:SoftwareFreedomConservancy.QEMU"]},
         {"name": "UTM", "summary": "Run another operating system in a window, on a Mac.", "ids": ["brew:utm"]}
       ]
     },
