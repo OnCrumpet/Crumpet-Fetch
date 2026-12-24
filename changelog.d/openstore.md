@@ -8,3 +8,4 @@
 - Nor are makers' .deb and .rpm packages among the essentials there, or GOG's games.
 - On Ubuntu Touch links open through its own `lomiri-url-dispatcher`, as it has no
   `xdg-open`: a website added to the apps did nothing there.
+- OpenStore's version of an app is best here on Ubuntu Touch (`safety::tier`).

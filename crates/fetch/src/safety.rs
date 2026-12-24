@@ -209,6 +209,9 @@ pub fn tier(kind: SourceKind, image: bool) -> i32 {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk if image => 350,
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => 500,
         S::Flathub => 400,
+        // (Asked only on Ubuntu Touch, where its version is the one made for a phone:
+        // LocalSend's desktop AppImage was best there.)
+        S::OpenStore => 400,
         // A maker's own: its package from its site, or its project's own releases.
         S::Recipe | S::GitHub | S::GitLab | S::Codeberg => 300,
         S::Aur => 100,
@@ -724,6 +727,8 @@ mod tests {
         let repos = [shop(SourceKind::Flathub, ""), shop(SourceKind::Apt, "")];
         assert_eq!(best_here(&repos, false).unwrap().0, 1, "the system's own first");
         assert_eq!(best_here_on(&repos, false, true).unwrap().0, 0, "Flathub first on an image system");
+        let phone = [shop(SourceKind::GitHub, ""), shop(SourceKind::OpenStore, "")];
+        assert_eq!(best_here_on(&phone, false, true).unwrap().0, 1, "the one made for the phone");
         let aur = [shop(SourceKind::Aur, ""), shop(SourceKind::Recipe, ""), shop(SourceKind::Pacman, "")];
         assert_eq!(best_here(&aur, false).unwrap().0, 2);
         assert_eq!(best_here(&aur[..2], false).unwrap().0, 1, "a maker's package over the AUR");
