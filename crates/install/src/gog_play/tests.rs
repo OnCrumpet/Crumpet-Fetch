@@ -193,7 +193,16 @@ fn nothing_is_written_down_of_a_game_that_never_ran_or_of_someone_who_signed_out
     assert!(device.told().is_empty());
 }
 
+/// (One after another: the demonstration has one cloud for the whole run.)
 #[test]
+fn saves_are_kept_in_step_with_the_cloud() {
+    saves_are_looked_at_sent_and_never_replaced_unasked();
+    #[cfg(target_os = "linux")]
+    what_was_agreed_before_is_carried_into_the_games_folder();
+    #[cfg(unix)]
+    a_game_installed_again_gets_its_saves_back_from_the_cloud();
+}
+
 fn saves_are_looked_at_sent_and_never_replaced_unasked() {
     let device = Device::new("saves");
     let app = device.app();
@@ -220,4 +229,70 @@ fn saves_are_looked_at_sent_and_never_replaced_unasked() {
     app.keeper.forget(GOG);
     let why = app.play.saves(&app, GAME, None).unwrap_err().to_string();
     assert!(why.contains("Sign in to GOG to keep your saves"), "{why}");
+}
+
+/// A game set up through Proton, with a save folder of its own, and its launcher.
+#[cfg(unix)]
+fn set_up(app: &App) -> (PathBuf, PathBuf) {
+    let folder = crate::winrun::folder_for(&app.dirs, &crate::install::gog::name_of(GAME, "windows"));
+    let game = folder.join("prefix").join("drive_c").join("GOG Games").join("Starfall Tactics");
+    std::fs::create_dir_all(game.join("Saves")).unwrap();
+    std::fs::write(game.join(format!("goggame-{GAME}.info")), "{}").unwrap();
+    std::fs::write(folder.join("run"), "#!/bin/sh\n").unwrap();
+    (folder.join("run"), game.join("Saves"))
+}
+
+#[cfg(unix)]
+fn a_game_installed_again_gets_its_saves_back_from_the_cloud() {
+    let device = Device::new("again");
+    let app = device.app();
+    let saves = |keep| app.play.saves(&app, GAME, keep).unwrap().unwrap();
+    let (run, folder) = set_up(&app);
+    let save = folder.join("again.sav");
+    std::fs::write(&save, "forty hours").unwrap();
+    assert!(matches!(saves(Some(Keep::Ask)), Saves::Moved { sent: 1, .. }));
+    let agreed = run.with_file_name("saves-agreed.json");
+    let noted = std::fs::read(&agreed).unwrap();
+    assert!(crate::install::remove_placed(&app.dirs, &run));
+    // (As an earlier version kept what was agreed: in the settings, where it outlived
+    // the game.)
+    let before = app.dirs.config.join("cloud-saves").join(GAME.to_string()).join("agreed.json");
+    std::fs::create_dir_all(before.parent().unwrap()).unwrap();
+    std::fs::write(&before, &noted).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    set_up(&app);
+    assert_eq!(saves(None), Saves::Waiting { here: false, there: true });
+    assert!(!before.exists());
+    assert!(matches!(saves(Some(Keep::Ask)), Saves::Moved { sent: 0, fetched: 1.., .. }));
+    assert_eq!(std::fs::read_to_string(&save).unwrap(), "forty hours");
+    // Installed again and begun anew before the saves came: the person is asked, and
+    // the end of a game replaces nothing in the cloud.
+    assert!(crate::install::remove_placed(&app.dirs, &run));
+    set_up(&app);
+    std::fs::write(&save, "a new game").unwrap();
+    assert!(matches!(saves(Some(Keep::SendOnly)), Saves::Moved { sent: 0, fetched: 0, .. }));
+    assert_eq!(crumpet_fetch::demo::demo_cloud_get("saves/again.sav").as_deref(), Some(&b"forty hours"[..]));
+    assert_eq!(saves(Some(Keep::Ask)), Saves::Differ);
+}
+
+/// What an earlier version noted of a game that was not removed since still holds:
+/// nobody is asked about saves that did not change.
+#[cfg(target_os = "linux")]
+fn what_was_agreed_before_is_carried_into_the_games_folder() {
+    let device = Device::new("carried");
+    let app = device.app();
+    let saves = |keep| app.play.saves(&app, GAME, keep).unwrap().unwrap();
+    let (run, folder) = set_up(&app);
+    if std::fs::metadata(&folder).and_then(|meta| meta.created()).is_err() {
+        return; // This disk does not say when a folder was made.
+    }
+    std::fs::write(folder.join("carried.sav"), "played").unwrap();
+    saves(Some(Keep::Ask));
+    let agreed = run.with_file_name("saves-agreed.json");
+    let before = app.dirs.config.join("cloud-saves").join(GAME.to_string()).join("agreed.json");
+    std::fs::create_dir_all(before.parent().unwrap()).unwrap();
+    std::fs::copy(&agreed, &before).unwrap();
+    std::fs::remove_file(&agreed).unwrap();
+    assert!(matches!(saves(None), Saves::InStep { .. }));
+    assert!(agreed.is_file() && !before.exists());
 }
