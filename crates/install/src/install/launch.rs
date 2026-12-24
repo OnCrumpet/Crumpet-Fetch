@@ -392,7 +392,8 @@ pub(super) fn run_watched(
                 }
                 // An earlier update left dpkg part way: Repair, not "could not be
                 // installed" with apt's own instruction to run a command.
-                if said.contains("dpkg was interrupted") {
+                let cut_off = "dpkg was interrupted"; // (not shown)
+                if said.contains(cut_off) {
                     return Err(crate::said::cut_off());
                 }
                 return Err(crate::said::not_installed(name, &why));
