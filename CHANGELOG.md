@@ -148,6 +148,8 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - Which package manager a Linux system has goes by its distribution, and by the tools found
   only where that is unknown: a game called `pacman` on Ubuntu, or `dpkg` on Fedora, no
   longer changes how the system's own packages are installed.
+- A `family.json` that cannot be read is set aside, and Family mode stays on until someone
+  switches it off. `Family::open_told` says what became of the file, for a client to say so.
 
 ## 0.10.8 (2026-12-24)
 
