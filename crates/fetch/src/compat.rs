@@ -81,6 +81,9 @@ pub const MSIX_NOT_HERE: &str = "Only in Windows' own app package format (MSIX),
 pub const VIA_PROTON: &str =
     "Made for Windows. Crumpet Market sets it up to run here through Proton. Most programs work, not all.";
 
+/// The same where it is known not to work well here: the page says so itself.
+pub const VIA_PROTON_ONLY: &str = "Made for Windows. Crumpet Market sets it up to run here through Proton.";
+
 /// Why Android would not install this APK on this device, going by what the file's
 /// manifest asks and what is known of the device. `None`: nothing known stands in
 /// the way. The same checks as F-Droid's client makes (`CompatibilityChecker.kt`):

@@ -742,6 +742,12 @@ const SHELVES: [(crate::shelves::Shelf, &str); 14] = {
     ]
 };
 
+/// The end of 11 November 2011. Flathub's builder sets the clock to that day, so that a
+/// build comes out the same each time, and an app whose own build writes the day into
+/// its listing "came out" then: KiCad 10 and Prism Launcher 12 did.
+/// [discourse.flathub.org/t/10054, read as a search result on 2026-12-24.]
+const BUILD_DATE: i64 = 1_321_056_000;
+
 impl Source for Flathub {
     fn kind(&self) -> SourceKind {
         SourceKind::Flathub
@@ -1018,6 +1024,7 @@ impl Source for Flathub {
         let latest = app.releases.first();
         let published = latest
             .and_then(|r| number(&r.timestamp))
+            .filter(|secs| *secs as i64 > BUILD_DATE)
             .map(|secs| crate::model::date_from_unix(secs as i64))
             .unwrap_or_default();
         // Many releases say nothing about what changed. Then there is no "What's new":

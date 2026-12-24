@@ -153,6 +153,7 @@ impl Essential {
             // installs: Google Chrome led its home page with nothing to install.
             .filter(|id| !(touch && id.source == SourceKind::Recipe))
             .filter(|id| sources.contains(&id.source))
+            .filter(|id| id.source != SourceKind::Recipe || crate::recipe::made_for(&id.key, platform))
             .collect();
         let linux = platform.os == crate::platform::Os::Linux;
         let foreign = |id: &AppId| linux && id.source == SourceKind::Winget;

@@ -17,6 +17,9 @@ use std::sync::OnceLock;
 pub struct Group {
     /// What the members have in common: "Browsers built on Chromium".
     pub name: String,
+    /// Other words for the job they do, beside those of the name: "sign", "merge".
+    #[serde(default)]
+    pub words: Vec<String>,
     pub members: Vec<Member>,
 }
 
@@ -32,6 +35,11 @@ pub struct Member {
     /// Other things a person types for it: "chrome" for Google Chrome.
     #[serde(default)]
     pub words: Vec<String>,
+    /// Names of other programs it does the work of, which are not in the list: GIMP
+    /// for "photoshop". Someone who typed one is shown that program first wherever a
+    /// source has it, and these after it.
+    #[serde(default)]
+    pub stands_in: Vec<String>,
 }
 
 /// The bundled list. A broken file means no groups, not a store that will not start.
@@ -65,68 +73,92 @@ pub fn parse(json: &str) -> Vec<Group> {
     groups
 }
 
+/// What a search names among these apps.
+#[derive(Debug, Clone, Copy)]
+pub struct Named<'a> {
+    pub group: &'a Group,
+    /// Which of its members.
+    pub at: usize,
+    /// It is not the member's own name that was typed but that of a program it stands
+    /// in for ("photoshop").
+    pub stands_in: bool,
+}
+
 /// The group a search names a member of, and which member: the words typed are that
-/// member's name or one of its other words, whatever the spacing and capitals.
-pub fn named<'a>(list: &'a [Group], query: &str) -> Option<(&'a Group, usize)> {
+/// member's name, one of its other words, or a program it stands in for, whatever the
+/// spacing and capitals.
+pub fn named<'a>(list: &'a [Group], query: &str) -> Option<Named<'a>> {
     let squash =
         |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() };
     let query = squash(query);
-    if query.len() < 3 {
+    // (One or two letters only as the very name of a member: "go", "r".)
+    if query.len() < 3 && !list.iter().flat_map(|group| &group.members).any(|m| squash(&m.name) == query) {
         return None;
     }
+    let has = |words: &[String]| words.iter().any(|word| squash(word) == query);
     list.iter().find_map(|group| {
-        let at = group
-            .members
-            .iter()
-            .position(|m| squash(&m.name) == query || m.words.iter().any(|word| squash(word) == query))?;
-        Some((group, at))
+        let at = group.members.iter().position(|m| squash(&m.name) == query || has(&m.words) || has(&m.stands_in))?;
+        let member = &group.members[at];
+        Some(Named { group, at, stands_in: squash(&member.name) != query && !has(&member.words) })
     })
 }
 
-/// How a word begins, which is enough to know "player" and "play", "editors" and
-/// "edit" for the same thing.
+/// A word without the ending that says who does it or when, so that "editor", "edit"
+/// and "editing" are one word, and "player" is not "playlist". (The first four letters
+/// were compared before, and "prime video" was a search for game launchers by "prim".)
 fn stem(word: &str) -> String {
-    word.chars().take(4).collect()
+    const ENDINGS: &[&str] = &["ings", "ing", "ers", "er", "ors", "or", "ed", "es", "s", "e"]; // (not shown)
+    let shorter = ENDINGS.iter().find_map(|end| word.strip_suffix(end).filter(|rest| rest.chars().count() >= 3));
+    shorter.unwrap_or(word).to_string()
 }
 
+/// Words of a request that say nothing of the job: "take a screenshot", "free video
+/// editor".
+const ASKING: &[&str] = &[
+    // (not shown)
+    "take",
+    "make",
+    "get",
+    "find",
+    "want",
+    "need",
+    "how",
+    "app",
+    "apps",
+    "program",
+    "programs",
+    "software",
+    "tool",
+    "tools",
+    "free",
+    "good",
+    "simple",
+    "easy",
+    "some",
+    "something",
+    "online",
+];
+
 /// The group a search describes without naming any of its members: "edit a pdf",
-/// "play music". Each word of the search that a group's own words begin like counts
-/// for that group, and counts for more the fewer groups share it ("pdf" says more
-/// than "edit"). A group is meant when one stands clear of the rest, or is the only
-/// one with every word asked; a search of one word, or one that fits several groups
-/// alike, means none.
+/// "play music". Every telling word of the search must be one of the words for the
+/// group's job, which are its name's and those the list gives it; what its members are
+/// called does not count ("microsoft to do" is no search for an office suite). A
+/// search of one word, or one that fits several groups, means none.
 pub fn for_task<'a>(list: &'a [Group], query: &str) -> Option<&'a Group> {
-    let asked: Vec<String> = crate::similar::telling_words(query).iter().map(|word| stem(word)).collect();
+    let stems = |text: &str| -> Vec<String> {
+        let telling = crate::similar::telling_words(text);
+        telling.iter().filter(|word| !ASKING.contains(&word.as_str())).map(|word| stem(word)).collect()
+    };
+    let asked = stems(query);
     if query.split_whitespace().count() < 2 || asked.is_empty() {
         return None;
     }
-    let spoken: Vec<Vec<String>> = list
-        .iter()
-        .map(|group| {
-            let mut words = group.name.clone();
-            for member in &group.members {
-                words.push(' ');
-                words.push_str(&member.words.join(" "));
-            }
-            crate::similar::telling_words(&words).iter().map(|word| stem(word)).collect()
-        })
-        .collect();
-    let shared_by = |word: &String| spoken.iter().filter(|words| words.contains(word)).count() as f32;
-    let mut scores: Vec<(f32, usize)> = spoken
-        .iter()
-        .enumerate()
-        .map(|(at, words)| {
-            (asked.iter().filter(|word| words.contains(word)).map(|word| 1.0 / shared_by(word)).sum(), at)
-        })
-        .collect();
-    scores.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let (best, at) = *scores.first()?;
-    let next = scores.get(1).map(|(score, _)| *score).unwrap_or(0.0);
-    // Or a group that has every word asked, where no other has: "edit a pdf" is the
-    // PDF editors', though "pdf" and "edit" each belong to others too.
-    let has_all = |words: &Vec<String>| asked.iter().all(|word| words.contains(word));
-    let only_one_has_all = spoken.iter().filter(|words| has_all(words)).count() == 1 && has_all(&spoken[at]);
-    ((best >= 1.0 || only_one_has_all) && best > next).then(|| &list[at])
+    let mut meant = list.iter().filter(|group| {
+        let spoken = stems(&format!("{} {}", group.name, group.words.join(" ")));
+        asked.iter().all(|word| spoken.contains(word))
+    });
+    let only = meant.next()?;
+    meant.next().is_none().then_some(only)
 }
 
 impl Member {
@@ -147,6 +179,7 @@ impl Member {
             .filter_map(|id| AppId::parse(id))
             .filter(|id| !(on_tv && id.source == SourceKind::GooglePlay))
             .filter(|id| sources.contains(&id.source))
+            .filter(|id| id.source != SourceKind::Recipe || crate::recipe::made_for(&id.key, platform))
             .collect();
         // On Linux a winget entry is the Windows build, run through Proton: only
         // where nothing else has it.
@@ -188,19 +221,43 @@ mod tests {
         // One word is a name to look up, not a job; and words no group has mean none.
         assert_eq!(meant("pdf"), None);
         assert_eq!(meant("knit a scarf"), None);
+        // An app's name with a word or its beginning in common is that app's name.
+        for name in [
+            "Google Keep",
+            "Prime Video",
+            "Clash of Clans",
+            "Amazon Alexa",
+            "MySQL Workbench",
+            "Google Meet",
+            "Free Download Manager",
+            "Microsoft To Do",
+            "Google Photos",
+            "Proton Pass",
+            "Home Assistant",
+            "Snappy Driver Installer Origin",
+            "Microsoft Authenticator",
+            "Google Messages",
+            "Clip Studio Paint",
+        ] {
+            assert_eq!(meant(name), None, "{name}");
+        }
     }
 
     #[test]
     fn no_word_could_mean_two_of_them() {
         // "mullvad" is a browser and a VPN: a word like that names neither. And a word
-        // under three letters is never looked up, so it would only mislead here.
+        // under three letters is looked up only as a member's name.
         let squash = |text: &str| -> String {
             text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
         };
         let mut seen: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
         for member in groups().iter().flat_map(|group| &group.members) {
-            for word in std::iter::once(&member.name).chain(&member.words) {
-                assert!(squash(word).len() >= 3, "{word} is too short to be looked up");
+            // (One may stand in for another of its group where that is not to be had:
+            // KeePassDX for KeePass on a phone.)
+            let for_another = |name: &&String| groups().iter().any(|g| g.members.iter().any(|m| m.name == **name));
+            let stands_in = member.stands_in.iter().filter(|name| !for_another(name));
+            for word in std::iter::once(&member.name).chain(&member.words).chain(stands_in) {
+                assert!(squash(word).len() >= 3 || *word == member.name, "{word} is too short to be looked up");
                 let earlier = seen.insert(squash(word), &member.name);
                 assert!(earlier.is_none_or(|name| name == member.name), "{word} names {earlier:?} and {}", member.name);
             }
@@ -209,12 +266,15 @@ mod tests {
 
     #[test]
     fn a_search_names_a_member_by_its_name_or_another_word_for_it() {
-        let found = |query: &str| named(groups(), query).map(|(group, at)| group.members[at].name.as_str());
+        let found = |query: &str| named(groups(), query).map(|named| named.group.members[named.at].name.as_str());
         assert_eq!(found("chrome"), Some("Google Chrome"));
         assert_eq!(found("Google  Chrome"), Some("Google Chrome"));
         assert_eq!(found("ungoogled-chromium"), Some("Ungoogled Chromium"));
         assert_eq!(found("librewolf"), Some("LibreWolf"));
-        assert_eq!(found("Excel"), Some("LibreOffice"), "what people call the thing it stands in for");
+        assert_eq!(found("Excel"), Some("Microsoft 365"), "what people call a part of it");
+        assert_eq!(found("OpenOffice"), Some("LibreOffice"), "and what it stands in for");
+        let stands_in = |query: &str| named(groups(), query).is_some_and(|named| named.stands_in);
+        assert!(stands_in("Photoshop") && stands_in("LastPass") && !stands_in("chrome"));
         assert_eq!(found("google"), None, "part of a name is not the name");
         assert_eq!(found("browser"), None);
         assert_eq!(found("br"), None);
@@ -222,7 +282,7 @@ mod tests {
 
     #[test]
     fn a_member_is_offered_from_the_first_source_this_device_has() {
-        let (group, _) = named(groups(), "chromium").unwrap();
+        let group = named(groups(), "chromium").unwrap().group;
         let ungoogled = group.members.iter().find(|m| m.name == "Ungoogled Chromium").unwrap();
         let linux = Platform::preset("linux-x64-arch").unwrap();
         let app = ungoogled.here(&[SourceKind::Aur, SourceKind::Flathub], &linux).unwrap();

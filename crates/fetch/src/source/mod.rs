@@ -444,6 +444,24 @@ pub(crate) fn counted(counts: impl Iterator<Item = Option<u64>>) -> Option<u64> 
     (!known.is_empty()).then(|| known.iter().sum())
 }
 
+/// How a Linux package would be named for an app someone typed the name of: with
+/// hyphens between its words ("vmware-workstation", "balena-etcher"), run together
+/// ("7zip" for "7-Zip"), and with "pp" for two pluses ("xournalpp").
+pub(crate) fn package_spellings(typed: &str) -> Vec<String> {
+    let typed = typed.trim().replace("++", "pp");
+    let words = |text: &str| -> Vec<String> {
+        let parts = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+        parts.map(str::to_lowercase).collect()
+    };
+    let mut names = Vec::new();
+    for name in [words(&typed).join("-"), words(&typed).concat(), words(&crate::merge::spoken_name(&typed)).join("-")] {
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 #[cfg(test)]
 mod each_tests {
     #[test]
