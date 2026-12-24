@@ -307,7 +307,7 @@ impl Answer {
     }
 }
 
-/// What it calls an error, from a line of its log: "[cli] ERROR: …". Never with an
+/// What it calls an error, from a line of its log: `[cli] ERROR: …`. Never with an
 /// address in it, which could carry a key.
 fn error_in(line: &str) -> Option<String> {
     let (_, said) = line.split_once("] ERROR: ").or_else(|| line.split_once("] CRITICAL: "))?;
