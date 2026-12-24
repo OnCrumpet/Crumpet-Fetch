@@ -151,6 +151,7 @@ fn on_list(list: &Hosts, host: &str) -> bool {
 pub fn summary_of(host: &str) -> AppSummary {
     let known = listed(host);
     AppSummary {
+        project: None,
         id: AppId::new(SourceKind::Web, host),
         name: known.map(|s| s.name.clone()).unwrap_or_else(|| host.trim_start_matches("www.").to_string()),
         author: host.to_string(),

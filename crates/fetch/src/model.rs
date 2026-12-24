@@ -621,6 +621,7 @@ impl AppSummary {
     pub fn new(id: AppId, name: impl Into<String>) -> AppSummary {
         AppSummary {
             id,
+            project: None,
             name: name.into(),
             author: String::new(),
             summary: String::new(),
@@ -834,6 +835,9 @@ pub enum Beside {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppSummary {
     pub id: AppId,
+    /// The number a code host knows the project by, which nobody else's can have (see
+    /// `guard::Seen::project`).
+    pub project: Option<u64>,
     pub name: String,
     pub author: String,
     pub summary: String,

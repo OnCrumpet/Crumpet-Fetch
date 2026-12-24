@@ -53,6 +53,7 @@ struct SearchResponse {
 
 #[derive(Deserialize)]
 struct Repo {
+    id: Option<u64>,
     name: String,
     full_name: String,
     owner: Owner,
@@ -145,6 +146,7 @@ impl From<Repo> for AppSummary {
         let filed: Vec<_> = r.topics.iter().map(|topic| crate::categories::map::word(topic)).collect();
         let mut app = AppSummary {
             id: AppId::new(SourceKind::GitHub, r.full_name),
+            project: r.id,
             name: r.name,
             author: r.owner.login,
             summary: r.description.unwrap_or_default(),

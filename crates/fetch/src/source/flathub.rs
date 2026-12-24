@@ -605,6 +605,7 @@ fn number(value: &Option<serde_json::Value>) -> Option<u64> {
 impl Flathub {
     fn summary_from(&self, id: String, name: String, summary: String, developer: Option<String>) -> AppSummary {
         AppSummary {
+            project: None,
             name: if name.is_empty() { id.rsplit('.').next().unwrap_or(&id).to_string() } else { name },
             author: developer.unwrap_or_default(),
             summary,

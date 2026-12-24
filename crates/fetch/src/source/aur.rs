@@ -93,6 +93,7 @@ struct Package {
 impl Package {
     fn summary(&self) -> AppSummary {
         AppSummary {
+            project: None,
             id: AppId::new(SourceKind::Aur, self.name.clone()),
             name: self.name.clone(),
             author: self.maintainer.clone().unwrap_or_else(|| "orphaned".to_string()),

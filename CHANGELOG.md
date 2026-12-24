@@ -159,6 +159,13 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   through Proton.
 - An app's icon from Flathub follows a change of it, instead of being asked for where the
   old one was.
+- Apps from GitHub, GitLab and Codeberg: the owner is kept as who published it, and the
+  project's own number, so that a project given to another owner, or another project at an
+  abandoned address, is said before the next install or update. For what was installed
+  before, the old owner is put down as the entry follows its project: nothing is asked
+  where nothing changed. `AppSummary` has a new field, `project`.
+- An entry from a backup file no longer names the system package it was installed as, and
+  says which package it stands for where its name is of something else.
 
 ## 0.10.8 (2026-12-24)
 

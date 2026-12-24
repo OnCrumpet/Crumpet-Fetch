@@ -178,6 +178,11 @@ impl InstalledApp {
         self.store_managed = false;
         self.found_at.clear();
         self.flatpak.clear();
+        // The package it was installed as, by the system's own package manager: here that
+        // name may be another program's, and Remove would take that one.
+        self.package.clear();
+        self.source.clear();
+        self.inside.clear();
         self.seen = None;
         // Nor does a list from elsewhere decide what updates here with nobody asked:
         // that is said on this device, by its person. (What was kept at its version
@@ -713,6 +718,14 @@ impl Library {
             let mut moved = self.library.remove(at);
             moved.id = new.clone();
             rename(&mut moved.name, &mut moved.author);
+            // Installed before the owner was kept as who published it: the old one is
+            // known here for the last time.
+            if !old_owner.is_empty() && !old_owner.eq_ignore_ascii_case(&new_owner) {
+                let seen = moved.seen.get_or_insert_with(Default::default);
+                if seen.publisher.is_empty() {
+                    seen.publisher = old_owner.clone();
+                }
+            }
             match self.library.iter_mut().find(|app| app.id.eq_ignore_ascii_case(&new)) {
                 Some(have) => {
                     let better = match (moved.placed(), have.placed()) {
@@ -898,6 +911,9 @@ impl Library {
             // A backup may have been written by anyone: whatever in it says where a
             // file is, or what to run, would be trusted as this device's own.
             app.forget_this_device();
+            // Nor may it call a package by another program's name: that is what is read
+            // when it is removed.
+            app.name = named_as_its_package(&app.name, &app.id);
             if ok(&app.id) && self.installed(&app.id).is_none() {
                 self.library.push(app);
                 apps += 1;
@@ -915,9 +931,45 @@ impl Library {
     }
 }
 
+/// An app's name from a list somebody else may have written, with the package it stands
+/// for behind it where the two have nothing in common: "Firefox (libreoffice)".
+fn named_as_its_package(name: &str, id: &str) -> String {
+    use crate::model::SourceKind as S;
+    let Some(id) = AppId::parse(id) else { return name.to_string() };
+    let by_package = matches!(
+        id.source,
+        S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Aur | S::Flathub | S::Snap | S::Winget | S::Homebrew
+    );
+    let plain = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    let (whole, key): (String, String) = (plain(name), plain(&id.key));
+    let word = |word: &str| word.len() > 2 && key.contains(&word.to_lowercase());
+    let alike = (!whole.is_empty() && (key.contains(&whole) || whole.contains(&key)))
+        || name.split(|c: char| !c.is_alphanumeric()).any(word);
+    if by_package && !alike {
+        format!("{name} ({})", id.key)
+    } else {
+        name.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_from_elsewhere_names_no_package_to_remove() {
+        let text = r#"{"crumpet_backup":1,"library":[
+            {"id":"github:mozilla/firefox","name":"Firefox","version":"1","package":"apt:libreoffice","source":"x","inside":"y"},
+            {"id":"apt:libreoffice","name":"Firefox","version":"1"},
+            {"id":"apt:vlc","name":"VLC media player","version":"1"},
+            {"id":"flathub:org.mozilla.Thunderbird","name":"Thunderbird","version":"1"}]}"#;
+        let mut library = Library::default();
+        assert_eq!(library.restore(text).unwrap(), (4, 0));
+        let first = &library.library[0];
+        assert!(first.package.is_empty() && first.source.is_empty() && first.inside.is_empty());
+        let names: Vec<&str> = library.library.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(names, ["Firefox", "Firefox (libreoffice)", "VLC media player", "Thunderbird"]);
+    }
 
     /// Two projects' files for the same Flatpak app: whichever was installed last has
     /// it, and the other can neither update over it nor take it away.
@@ -1166,6 +1218,22 @@ mod tests {
         assert_eq!(moved.seen.as_ref().unwrap().publisher, "ann");
         assert!(library.is_favourite("github:lamp-org/Lantern") && library.favourites[0].name == "My lamp");
         assert!(!library.follow_rename(&old, &new), "nothing is left under the old name");
+
+        // One installed before that was kept: its owner until now is put down as it moves,
+        // and only where the owner is another.
+        for seen in [None, Some(crate::guard::Seen::default())] {
+            let mut early = before.clone();
+            early.library[1].seen = seen.clone();
+            assert!(early.follow_rename(&old, &new));
+            assert_eq!(early.library[1].seen.as_ref().unwrap().publisher, "ann");
+            let now = crate::guard::now(&AppSummary::new(new.clone(), "Lantern"), None);
+            let said = crate::guard::changes(new.source, early.library[1].seen.as_ref().unwrap(), &now);
+            assert_eq!(said, ["Its publisher is now listed as lamp-org. It was ann when you installed it."]);
+            let mut early = before.clone();
+            early.library[1].seen = seen.clone();
+            assert!(early.follow_rename(&old, &id("github:ann/lantern")));
+            assert_eq!(early.library[1].seen, seen, "the same owner, under a new name");
+        }
 
         // An earlier version recorded the update beside it: one entry, the newer file.
         for turned in [false, true] {

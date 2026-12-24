@@ -1329,6 +1329,7 @@ impl SystemRepos {
     /// Without reading the installed-package records (callers that list many do it once).
     fn summary_of_without_lookup(&self, package: &SystemPackage) -> AppSummary {
         let mut app = AppSummary {
+            project: None,
             id: AppId::new(self.backend.kind(), package.name.clone()),
             name: package.name.clone(),
             // (A repository is no maker: "extra" or "fedora" was read as one. The
