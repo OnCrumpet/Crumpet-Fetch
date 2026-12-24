@@ -319,6 +319,9 @@ mod tests {
         assert_eq!(url, "https://www.xbox.com/play/games/copper-tides-it-s-back-2/9AAAAAAAAAA1");
         assert_eq!(game_at(&url).unwrap().to_string(), "xcloud:9AAAAAAAAAA1");
         assert_eq!(game_at(&address("9AAAAAAAAAA1", "霧の庭")).unwrap().key, "9AAAAAAAAAA1");
+        assert_eq!(crate::source::in_a_browser("xcloud:9AAAAAAAAAA1", "Copper Tides™: It's Back / 2"), Some(url));
+        assert_eq!(crate::source::in_a_browser("web:tsn.ca", "TSN").as_deref(), Some("https://tsn.ca/live"));
+        assert_eq!(crate::source::in_a_browser("steam:400", "Portal"), None);
         assert_eq!(game_at("https://www.xbox.com/play"), None);
         assert_eq!(game_at("https://www.xbox.com.example/play/games/a/9AAAAAAAAAA1"), None);
     }

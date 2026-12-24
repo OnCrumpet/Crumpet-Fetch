@@ -147,6 +147,17 @@ pub(crate) fn kind_shelf(source: &dyn Source, key: &str, page: usize) -> Result<
 
 const KIND_SHELF: usize = 24;
 
+/// The address an app of the person's opens at in a browser, by its id and its name: a
+/// website, or a game in Xbox Cloud Gaming. `None` for anything that is on the device.
+pub fn in_a_browser(id: &str, name: &str) -> Option<String> {
+    let id = crate::model::AppId::parse(id)?;
+    match id.source {
+        SourceKind::Web => Some(web::address(&id.key)),
+        SourceKind::XboxCloud => Some(xcloud::address(&id.key, name)),
+        _ => None,
+    }
+}
+
 pub trait Source: Send + Sync {
     fn kind(&self) -> SourceKind;
 
