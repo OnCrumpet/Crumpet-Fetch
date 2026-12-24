@@ -30,6 +30,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - The home page's lists, and an app's listings at other sources (`Catalog::elsewhere`),
   are asked of all the sources at once. What comes back is in the same order, and no
   source is asked more than it was.
+- `Catalog::featured_at_once` gives the first page without waiting for the package
+  manager's lists; `featured` gives it in full once `Catalog::warm_up` is done. `warm_up`
+  gets the sources ready at the same time as each other, and waits for them.
 
 ## 0.10.7 (2026-12-23)
 

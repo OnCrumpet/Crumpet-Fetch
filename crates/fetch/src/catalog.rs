@@ -611,9 +611,15 @@ impl Catalog {
     /// well-known apps count there, through `merge::known_same`), kept to the
     /// sources this device uses now: one switched off since is not offered.
     pub fn sources_of(&self, id: &AppId) -> Vec<crate::merge::Member> {
-        let active = self.active_sources();
         let text = id.to_string();
-        let found: Vec<crate::merge::Member> = crate::merge::sources_of(&text)
+        let members = crate::merge::sources_of(&text);
+        // Known at one source only, as most apps are: no need to ask which sources this
+        // device uses, which looks through the package manager's lists on disk.
+        if members.len() < 2 {
+            return Vec::new();
+        }
+        let active = self.active_sources();
+        let found: Vec<crate::merge::Member> = members
             .into_iter()
             .filter(|member| {
                 member.id.eq_ignore_ascii_case(&text)
@@ -633,19 +639,37 @@ impl Catalog {
 
     /// The Discover page. Costs no network requests.
     pub fn featured(&self) -> Vec<Section> {
+        self.featured_with(true)
+    }
+
+    /// The same without waiting for the package manager's lists to be read, which can take
+    /// seconds: for showing the first page at once. Until they are read (see `warm_up`)
+    /// nothing is said to be there as a system's package; `featured` says it in full.
+    pub fn featured_at_once(&self) -> Vec<Section> {
+        self.featured_with(false)
+    }
+
+    fn featured_with(&self, wait: bool) -> Vec<Section> {
         let active = self.active_sources();
-        let mut cache = self.featured_cache.lock().unwrap();
-        if let Some(kept) = cache.as_ref() {
-            if kept.sources == active && kept.essentials == self.essentials {
-                return kept.rows.clone();
-            }
+        let kept = |cache: &Option<FeaturedRows>| {
+            let kept = cache.as_ref()?;
+            (kept.sources == active && kept.essentials == self.essentials).then(|| kept.rows.clone())
+        };
+        if !wait {
+            // (Someone else working them out holds the kept ones: not waited for either.)
+            let rows = self.featured_cache.try_lock().ok().and_then(|cache| kept(&cache));
+            return rows.unwrap_or_else(|| self.featured_from(&active, false));
         }
-        let rows = self.featured_from(&active);
+        let mut cache = self.featured_cache.lock().unwrap();
+        if let Some(rows) = kept(&cache) {
+            return rows;
+        }
+        let rows = self.featured_from(&active, true);
         *cache = Some(FeaturedRows { sources: active, essentials: self.essentials, rows: rows.clone() });
         rows
     }
 
-    fn featured_from(&self, active: &[SourceKind]) -> Vec<Section> {
+    fn featured_from(&self, active: &[SourceKind], wait: bool) -> Vec<Section> {
         let mut sections = self.index.sections(&self.platform);
         for s in &mut sections {
             s.apps.retain(|a| active.contains(&a.id.source));
@@ -655,7 +679,9 @@ impl Catalog {
         if self.essentials {
             // (What the system's own package manager has is asked of its lists, which
             // are read once: a distribution's package of Firefox before a Windows one.)
-            let has = |id: &AppId| self.source_summary(id).is_ok();
+            let has = |id: &AppId| {
+                (wait || self.source(id.source).is_ok_and(|source| source.ready())) && self.source_summary(id).is_ok()
+            };
             let rows = crate::essentials::rows_with(active, &self.platform, &has);
             let picked: Vec<Section> = rows.into_iter().map(|(title, apps)| Section { title, apps }).collect();
             // On a TV, what was made for TVs stays on top.
@@ -1797,11 +1823,14 @@ impl Catalog {
     }
 
     /// Have each source that is searched get ready apart from any search (see
-    /// `Source::warm_up`).
+    /// `Source::warm_up`), all at once. Waits for the slowest of those that do it here:
+    /// not for the thread that draws.
     pub fn warm_up(&self) {
-        for source in self.sources.iter().filter(|source| self.searched(source.as_ref())) {
-            source.warm_up();
-        }
+        std::thread::scope(|scope| {
+            for source in self.sources.iter().filter(|source| self.searched(source.as_ref())) {
+                scope.spawn(|| source.warm_up());
+            }
+        });
     }
 
     /// Search every source. A search that describes a job without naming an app
@@ -2961,5 +2990,58 @@ mod tests {
         let silent = Told::new(SourceKind::Flathub, 0, Vec::new());
         assert!(listed_by(std::slice::from_ref(&silent)).elsewhere(&broken).is_empty());
         assert_eq!(*silent.asked.lock().unwrap(), ["Broken"]);
+    }
+
+    /// The package manager's list not read yet: the first page comes without its packages
+    /// and without reading it, and in full once it is.
+    #[test]
+    fn the_first_page_does_not_wait_for_the_package_managers_list() {
+        struct Reading(std::sync::atomic::AtomicBool, std::sync::atomic::AtomicUsize);
+        impl Source for Reading {
+            fn kind(&self) -> SourceKind {
+                SourceKind::Apt
+            }
+            fn available_on(&self, _: &Platform) -> bool {
+                true
+            }
+            fn warm_up(&self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+            fn ready(&self) -> bool {
+                self.0.load(Ordering::SeqCst)
+            }
+            fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+                Ok(Vec::new())
+            }
+            fn summary(&self, key: &str) -> Result<AppSummary> {
+                self.1.fetch_add(1, Ordering::SeqCst);
+                self.0.store(true, Ordering::SeqCst);
+                Ok(AppSummary::new(AppId::new(SourceKind::Apt, key), key))
+            }
+            fn releases(&self, key: &str) -> Result<Vec<Release>> {
+                Err(Error::NotFound(key.to_string()))
+            }
+        }
+        use std::sync::atomic::Ordering;
+        let apt = Arc::new(Reading(false.into(), 0.into()));
+        let winget = Told::new(SourceKind::Winget, 0, Vec::new());
+        let sources: Vec<Arc<dyn Source>> = vec![apt.clone(), winget];
+        let platform = Platform::preset("linux-x64-debian").unwrap();
+        let mut catalog = Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default());
+        catalog.essentials = true;
+        let from_apt =
+            |rows: Vec<Section>| rows.iter().flat_map(|row| &row.apps).any(|a| a.id.source == SourceKind::Apt);
+        let at_once = catalog.featured_at_once();
+        assert!(!at_once.is_empty() && !from_apt(at_once));
+        assert_eq!(apt.1.load(Ordering::SeqCst), 0, "not asked for a summary");
+        catalog.warm_up();
+        assert!(from_apt(catalog.featured_at_once()));
+        let full = catalog.featured();
+        assert!(from_apt(full.clone()));
+        // Refreshed since: the rows already worked out stand, as they do for `featured`.
+        apt.0.store(false, Ordering::SeqCst);
+        let asked = apt.1.load(Ordering::SeqCst);
+        assert_eq!(catalog.featured_at_once().len(), full.len());
+        assert_eq!(apt.1.load(Ordering::SeqCst), asked);
     }
 }
