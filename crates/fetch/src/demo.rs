@@ -1254,7 +1254,7 @@ impl Http for DemoHttp {
         // only those are known; everything a person sees is made up).
         if url == crate::launchers::SHARED {
             return Ok(json!({ "format": 2, "launchers": [
-                { "format": 1, "id": "battle-net", "name": "Kestrel Launcher", "maker": "Kestrel Works", "games": [
+                { "format": 1, "id": "battle-net", "name": "Marlin Launcher", "maker": "Marlin Works", "games": [
                     { "id": "copper-tides", "name": "Copper Tides", "kind": "strategy", "code": "CT", "mac": true, "free": true },
                     { "id": "night-orchard", "name": "Night Orchard", "kind": "rpg", "code": "NO" } ] },
             ] })
