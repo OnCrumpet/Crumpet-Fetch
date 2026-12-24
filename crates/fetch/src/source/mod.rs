@@ -82,6 +82,34 @@ pub(crate) fn in_turn<T>(mut lists: Vec<std::vec::IntoIter<T>>) -> impl Iterator
     })
 }
 
+/// How many of one source's lists are read at the same time.
+pub(crate) const LISTS_AT_ONCE: usize = 6;
+
+/// Read several lists of one source, a few at a time, and give them back in the order of
+/// their names. One after another, the 17 lists of games on Google Play (nearly 3 MB each)
+/// or F-Droid's (whose site can take ten seconds over one) kept the person waiting for
+/// more than a minute.
+pub(crate) fn read_lists(
+    names: &[&str],
+    read: impl Fn(&str) -> Vec<AppSummary> + Sync,
+) -> Vec<std::vec::IntoIter<AppSummary>> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let hand = || {
+        let mut done = Vec::new();
+        loop {
+            let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(name) = names.get(at) else { return done };
+            done.push((at, read(name)));
+        }
+    };
+    let mut lists: Vec<(usize, Vec<AppSummary>)> = std::thread::scope(|scope| {
+        let hands: Vec<_> = (0..names.len().min(LISTS_AT_ONCE)).map(|_| scope.spawn(hand)).collect();
+        hands.into_iter().flat_map(|hand| hand.join().unwrap_or_default()).collect()
+    });
+    lists.sort_by_key(|(at, _)| *at);
+    lists.into_iter().map(|(_, apps)| apps.into_iter()).collect()
+}
+
 /// A helping of rows for the end of the home page (see [`Source::more`]): each a
 /// title and its apps.
 pub type Rows = Vec<(String, Vec<AppSummary>)>;
@@ -377,6 +405,10 @@ pub trait Source: Send + Sync {
         all.retain(|review| review.likes_it() == Some(false));
         all
     }
+
+    /// Say of those of these apps that are games which kind each is, where the source's
+    /// own search does not. Costs a few dozen small requests, once.
+    fn file_games(&self, _apps: &mut [AppSummary]) {}
 
     /// How a game stands with those who play it (see [`crate::standing`]), for someone
     /// who reads `language`. Costs a few requests.

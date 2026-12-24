@@ -1066,6 +1066,16 @@ impl Catalog {
     /// always first when there are any), then each source's, titled with what its
     /// order is ("Top sellers on Steam"). The sources are asked at the same time.
     pub fn category_lists(&self, title: &str, limit: usize) -> Vec<Section> {
+        self.category_lists_of(None, title, limit)
+    }
+
+    /// One source's list alone, without the picks, for a client that shows each as it comes
+    /// instead of waiting for the slowest.
+    pub fn category_lists_from(&self, source: SourceKind, title: &str, limit: usize) -> Vec<Section> {
+        self.category_lists_of(Some(source), title, limit)
+    }
+
+    fn category_lists_of(&self, only: Option<SourceKind>, title: &str, limit: usize) -> Vec<Section> {
         let kind: Option<(&str, Option<&str>)> = crate::categories::find(title).map(|c| (c.key, None)).or_else(|| {
             crate::categories::GAME_KINDS.iter().find(|k| k.title == title).map(|k| ("games", Some(k.key)))
         });
@@ -1080,13 +1090,16 @@ impl Catalog {
                 picks.push(app);
             }
         }
+        if only.is_some() {
+            picks.clear();
+        }
         // Each source at once: one waiting on a slow store does not hold up the rest.
         let each = limit.min(60);
         let found: Vec<Section> = std::thread::scope(|scope| {
             let asked: Vec<_> = self
                 .sources
                 .iter()
-                .filter(|source| self.uses(source.as_ref()))
+                .filter(|source| self.uses(source.as_ref()) && only.is_none_or(|only| source.kind() == only))
                 .map(|source| {
                     scope.spawn(move || {
                         let mut lists = Vec::new();
@@ -1405,6 +1418,26 @@ impl Catalog {
     /// How a game stands with those who play it (see [`crate::standing`]).
     pub fn standing(&self, id: &AppId, language: &str) -> crate::standing::Standing {
         self.source(id.source).map(|source| source.standing(&id.key, language)).unwrap_or_default()
+    }
+
+    /// Say of those of these apps that are games which kind each is (`game_kind`), where
+    /// the search that found them did not: F-Droid's gives a name and a line only, so a
+    /// client that shows games alone could show none of its. Costs a few dozen small
+    /// requests the first time, and nothing where F-Droid found nothing.
+    pub fn file_games(&self, apps: &mut [AppSummary]) {
+        for source in self.sources.iter().filter(|source| self.uses(source.as_ref())) {
+            if apps.iter().any(|app| app.id.source == source.kind() && app.game_kind.is_none()) {
+                source.file_games(apps);
+            }
+        }
+    }
+
+    /// Read ahead what `file_games` needs, so that the first search does not wait for it
+    /// (F-Droid's site took twenty seconds). Blocks: for a thread of its own.
+    pub fn learn_games(&self) {
+        for source in self.sources.iter().filter(|source| self.uses(source.as_ref())) {
+            source.file_games(&mut []);
+        }
     }
 
     /// The store's own artwork for the top of the app's page (see `Source::page_art`).
