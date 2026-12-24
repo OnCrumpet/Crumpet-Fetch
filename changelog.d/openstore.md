@@ -5,3 +5,4 @@
 - A `sha512:` digest is checked as a `sha256:` one is (`plan::checkable_sha512`).
 - Ubuntu Touch is not offered Windows programs (`Platform::could_run_windows`) or snaps,
   which cannot be installed from a client there; a snap says so.
+- Nor are makers' .deb and .rpm packages among the essentials there, or GOG's games.

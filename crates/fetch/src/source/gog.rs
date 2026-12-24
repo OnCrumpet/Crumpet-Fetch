@@ -783,7 +783,11 @@ impl Source for Gog {
             Os::Windows | Os::MacOs => true,
             // GOG's Linux games are built for x86_64, and its Windows games run through
             // Proton only on an x86 processor: on another (arm64) nothing of it runs.
-            Os::Linux => platform.arch == crate::platform::Arch::X86_64,
+            // (Nor on Ubuntu Touch, whose image for PCs has such a processor.)
+            Os::Linux => {
+                let touch = platform.linux.as_ref().is_some_and(|linux| linux.ubuntu_touch);
+                platform.arch == crate::platform::Arch::X86_64 && !touch
+            }
             _ => false,
         }
     }
@@ -1782,7 +1786,10 @@ mod tests {
         let x86 = Platform::preset("linux-x64-arch").unwrap();
         let arm = Platform::preset("linux-arm64-debian").unwrap();
         assert!(Gog::new(http.clone(), &x86).available_on(&x86));
-        assert!(!Gog::new(http, &arm).available_on(&arm));
+        assert!(!Gog::new(http.clone(), &arm).available_on(&arm));
+        let mut touch = x86.clone();
+        touch.linux.as_mut().unwrap().ubuntu_touch = true;
+        assert!(!Gog::new(http, &touch).available_on(&touch));
     }
 
     #[test]
