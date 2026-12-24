@@ -337,10 +337,25 @@ pub fn description_url(id: &str, version: &str) -> Option<String> {
 /// The value of `Key: value` on a line of these files, without quotes.
 fn value_of<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let rest = line.trim_start().trim_start_matches("- ").strip_prefix(key)?.strip_prefix(':')?;
-    let value = rest.trim();
+    let value = without_remark(rest).trim();
     let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
     let value = value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')).unwrap_or(value);
     (!value.is_empty()).then_some(value)
+}
+
+/// What a line says without the remark some packagers put after it, as in
+/// `exe # Squirrel`. A `#` starts one only after a space, and never inside quotes:
+/// `C#` and `"Tool # 1"` are words.
+fn without_remark(said: &str) -> &str {
+    let start = said.len() - said.trim_start().len();
+    let quoted = match said[start..].chars().next() {
+        Some(quote @ ('"' | '\'')) => said[start + 1..].find(quote).map_or(start, |end| start + 1 + end),
+        _ => 0,
+    };
+    let remark = said[quoted..].char_indices().find(|(at, c)| {
+        *c == '#' && said[..quoted + at].ends_with([' ', '\t']) // (not shown)
+    });
+    remark.map_or(said, |(at, _)| &said[..quoted + at])
 }
 
 /// One installer a package version offers.
@@ -358,15 +373,22 @@ pub struct Installer {
 }
 
 /// The installers in a version's installer file. What is said once at the top goes
-/// for every installer that does not say otherwise.
+/// for every installer that does not say otherwise. The list stands at the margin in
+/// most files and further in in others; both are the same to `winget`.
 pub fn installers_in(text: &str) -> Vec<Installer> {
     let mut overall = Installer::default();
     let mut found: Vec<Installer> = Vec::new();
     let mut listing = false;
-    for line in text.lines().filter(|line| !line.trim_start().starts_with('#')) {
+    // How far in the list stands, going by its first item.
+    let mut margin: Option<usize> = None;
+    // An empty line or a remark between two installers ends nothing.
+    let says_something = |line: &&str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
+    // A dash begins an item, with its first line after it or below it.
+    let begins = |line: &str| line.starts_with("- ") || line.trim_end() == "-";
+    for line in text.lines().filter(says_something) {
         let top = !line.starts_with([' ', '-']);
         if top {
-            listing = line.trim_end() == "Installers:";
+            listing = without_remark(line).trim_end() == "Installers:";
             if let Some(kind) = value_of(line, "InstallerType") {
                 overall.kind = kind.to_lowercase();
             }
@@ -378,8 +400,13 @@ pub fn installers_in(text: &str) -> Vec<Installer> {
         if !listing {
             continue;
         }
-        // An item of the list starts at the margin with a dash.
-        if line.starts_with("- ") {
+        let inward = line.len() - line.trim_start_matches(' ').len();
+        if margin.is_none() && begins(&line[inward..]) {
+            margin = Some(inward);
+        }
+        // An item of the list starts at the list's margin with a dash.
+        let Some(line) = margin.filter(|margin| inward >= *margin).map(|margin| &line[margin..]) else { continue };
+        if begins(line) {
             found.push(Installer { kind: String::new(), scope: String::new(), ..Installer::default() });
         }
         // Only an installer's own lines, not those of something listed inside it.
@@ -593,6 +620,40 @@ mod tests {
         // Where both are offered, the program of its own.
         let both = "Installers:\n- Architecture: x64\n  InstallerType: wix\n  InstallerUrl: https://example.invalid/a.msi\n  InstallerSha256: 35217E6B3BB981E37B7CE3858E686E4EE3AFE5CB7820FF5960258829FEA0BA03\n- Architecture: x64\n  InstallerType: nullsoft\n  InstallerUrl: https://example.invalid/a.exe\n  InstallerSha256: 35217E6B3BB981E37B7CE3858E686E4EE3AFE5CB7820FF5960258829FEA0BA03\n";
         assert_eq!(for_proton(&installers_in(both)).unwrap().url, "https://example.invalid/a.exe");
+    }
+
+    #[test]
+    fn a_list_further_in_and_remarks_after_a_value_are_read_the_same() {
+        let sum = "35217E6B3BB981E37B7CE3858E686E4EE3AFE5CB7820FF5960258829FEA0BA03";
+        // As Robo 3T is listed: the whole list stands two spaces in.
+        let inward = format!(
+            "InstallerType: nullsoft\nCommands:\n  - thing\nInstallers:\n  - Architecture: x64\n    InstallerUrl: https://example.invalid/a.exe\n    InstallerSha256: {sum}\n    Dependencies:\n      PackageDependencies:\n        - PackageIdentifier: Other.Thing\n          InstallerUrl: https://example.invalid/not-this.exe\n  - Architecture: arm64\n    InstallerUrl: https://example.invalid/b.exe\n    InstallerSha256: {sum}\nManifestType: installer\n"
+        );
+        let installers = installers_in(&inward);
+        assert_eq!(installers.len(), 2);
+        assert_eq!((installers[1].arch.as_str(), installers[1].kind.as_str()), ("arm64", "nullsoft"));
+        assert_eq!(for_proton(&installers).unwrap().url, "https://example.invalid/a.exe");
+        // The same at the margin reads the same.
+        let at_margin = inward.replace("\n  ", "\n");
+        assert_eq!(installers_in(&at_margin), installers);
+        // So do an empty line between two, and a dash on a line of its own.
+        let spaced = inward.replace("\n  - Arch", "\n\n  - Arch");
+        assert_eq!(installers_in(&spaced), installers);
+        let own_line = inward.replace("\n  - Arch", "\n  -\n    Arch");
+        assert_eq!(installers_in(&own_line), installers);
+
+        // As TIDAL is listed: what made the installer, as a remark after its kind.
+        let remark = format!(
+            "InstallerType: exe # Squirrel\nScope: user\nInstallers: # two\n- Architecture: x64\n  InstallerUrl: https://example.invalid/a.exe#part\n  InstallerSha256: {sum}\n"
+        );
+        let installers = installers_in(&remark);
+        assert_eq!(installers[0].kind, "exe");
+        assert_eq!(for_proton(&installers).unwrap().url, "https://example.invalid/a.exe#part", "no space, no remark");
+
+        assert_eq!(value_of("Publisher: \"Tool # 1\" # theirs", "Publisher"), Some("Tool # 1"));
+        assert_eq!(value_of("Publisher: C# People", "Publisher"), Some("C# People"));
+        assert_eq!(value_of("Publisher: # nobody", "Publisher"), None);
+        assert_eq!(value_of("Publisher: \"unclosed # é", "Publisher"), Some("\"unclosed"));
     }
 
     #[test]
