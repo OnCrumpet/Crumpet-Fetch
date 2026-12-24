@@ -62,9 +62,21 @@ pub fn sounds_offline(said: &str) -> bool {
         "temporary failure in name resolution", // (not shown)
         "network is unreachable",               // (not shown)
         "no route to host",                     // (not shown)
+        "no internet connection",               // (not shown)
     ]
     .iter()
     .any(|words| said.contains(words))
+}
+
+/// Could one address not be reached, by what `http` said of it? That may be the
+/// internet, or that one store being down: a connection that was interrupted says no
+/// more than that, so it is not called being offline by itself.
+pub fn sounds_unreachable(said: &str) -> bool {
+    let low = said.to_lowercase();
+    sounds_offline(said)
+        || ["no connection to", "the connection was interrupted", "couldn't reach"] // (not shown)
+            .iter()
+            .any(|words| low.contains(words))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -25,6 +25,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   "Launchers and game tools", and no longer among the games or in a list of one kind.
 - Flathub's lists of puzzle and board games, of music, video and chat apps have all they
   were meant to: Flathub reads only the first of several subcategories in one address.
+- A search that could not reach its stores names every one of them ("No connection to
+  Steam, Flathub. Check your internet connection."), not only the first, and says "No
+  internet connection." where the network said so. `told::sounds_unreachable` is new.
 
 ## 0.10.7 (2026-12-23)
 
