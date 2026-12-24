@@ -240,6 +240,9 @@ pub(super) fn run_watched(
         .stdin(Stdio::null())
         .stdout(std::fs::File::create(&out_path)?)
         .stderr(std::fs::File::create(&err_path)?);
+    if name == "Flatpak" {
+        super::flatpak::say_it_in_english(&mut command);
+    }
     // And one that changes the system leads a group of its own: what is sent to
     // this program's group (Ctrl-C in a terminal) is not sent to it.
     #[cfg(unix)]
@@ -471,6 +474,9 @@ pub(super) fn run_program_said(
     use std::process::{Command, Stdio};
     let mut command = Command::new(program);
     cache_back(&mut command).args(args).stdin(Stdio::null()).stdout(std::fs::File::create(log)?).stderr(Stdio::piped());
+    if name == "Flatpak" {
+        super::flatpak::say_it_in_english(&mut command);
+    }
     journal::note(format!("Running {} {}", program.display(), args.join(" "))); // (not shown)
     let finish = |result: Result<()>| {
         let said = std::fs::read_to_string(log).unwrap_or_default();
