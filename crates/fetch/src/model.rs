@@ -126,8 +126,7 @@ impl SourceKind {
     pub fn group(self) -> SourceGroup {
         match self {
             kind if kind.is_forge() => SourceGroup::OpenSource,
-            // (Torrents with the games, where most of what is shared that way belongs.)
-            SourceKind::Steam | SourceKind::Gog | SourceKind::Retro | SourceKind::Torrent => SourceGroup::Games,
+            SourceKind::Steam | SourceKind::Gog | SourceKind::Retro => SourceGroup::Games,
             SourceKind::Own | SourceKind::FlatpakStore => SourceGroup::Added,
             _ => SourceGroup::Apps,
         }
