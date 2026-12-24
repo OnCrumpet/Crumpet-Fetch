@@ -54,7 +54,7 @@
     {"name": "Proton Mail", "summary": "Private e-mail.", "kind": "chat", "ids": ["play:ch.protonmail.android", "flathub:me.proton.Mail", "winget:Proton.ProtonMail", "brew:proton-mail", "recipe:proton-mail"], "for": ["desktop", "mobile"]},
     {"name": "Instagram", "summary": "Photos and short videos.", "kind": "chat", "ids": ["play:com.instagram.android", "web:instagram.com"], "for": ["desktop", "mobile"], "top": ["mobile"]},
     {"name": "TikTok", "summary": "Short videos.", "kind": "chat", "ids": ["play:com.zhiliaoapp.musically", "web:tiktok.com"], "for": ["desktop", "mobile"], "top": ["mobile"]},
-    {"name": "Facebook", "summary": "Friends, groups and pages.", "kind": "chat", "ids": ["play:com.facebook.katana", "web:facebook.com"], "for": ["desktop", "mobile"]},
+    {"name": "Facebook", "summary": "Friends, groups, pages and Messenger.", "kind": "chat", "ids": ["play:com.facebook.katana", "web:facebook.com"], "for": ["desktop", "mobile"]},
     {"name": "X", "summary": "Short posts and news as it happens.", "kind": "chat", "ids": ["play:com.twitter.android", "web:x.com"], "for": ["desktop", "mobile"]},
     {"name": "Reddit", "summary": "Communities on every subject.", "kind": "chat", "ids": ["play:com.reddit.frontpage", "web:reddit.com"], "for": ["desktop", "mobile"]},
     {"name": "LinkedIn", "summary": "Work contacts and jobs.", "kind": "chat", "ids": ["play:com.linkedin.android", "web:linkedin.com"], "for": ["desktop", "mobile"]},

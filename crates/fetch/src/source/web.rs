@@ -130,6 +130,10 @@ const NOT_THE_SERVICE: &[&str] = &[
     "en1.savefrom.net",
 ];
 
+/// Programs whose names are addresses, of pages that only tell of them: "paint.net" is
+/// typed for the program, and the page draws nothing.
+const ABOUT_A_PROGRAM: &[&str] = &["paint.net", "rocket.chat"]; // (not shown)
+
 /// Every ending an internet address can have.
 fn endings() -> &'static std::collections::HashSet<&'static str> {
     static LIST: std::sync::OnceLock<std::collections::HashSet<&'static str>> = std::sync::OnceLock::new();
@@ -299,7 +303,11 @@ impl Source for Websites {
                     let named = |label: &str| label == typed_word || (long && label.starts_with(typed_word.as_str()));
                     *host == typed_word || host.split('.').any(named)
                 })
-                .filter(|host| !NOT_THE_SERVICE.contains(host) && !hits.iter().any(|h| h.id.key == *host))
+                .filter(|host| {
+                    !NOT_THE_SERVICE.contains(host)
+                        && !ABOUT_A_PROGRAM.contains(host)
+                        && !hits.iter().any(|h| h.id.key == *host)
+                })
                 // A listed site's other addresses (fr.wikipedia.org) are that site.
                 .filter(|host| !sites().iter().any(|site| host.ends_with(&format!(".{}", site.host))))
                 .collect();
@@ -312,7 +320,11 @@ impl Source for Websites {
         let typed = typed.to_lowercase();
         // (Of an ending that exists: "node.js" and "f.lux" are programs, not addresses.)
         let real = typed.rsplit('.').next().is_some_and(|ending| endings().contains(ending));
-        if real && valid_key(SourceKind::Web, &typed) && !hits.iter().any(|h| h.id.key == typed) {
+        if real
+            && valid_key(SourceKind::Web, &typed)
+            && !ABOUT_A_PROGRAM.contains(&typed.as_str())
+            && !hits.iter().any(|h| h.id.key == typed)
+        {
             hits.insert(0, summary_of(&typed));
         }
         hits.truncate(limit.max(1));
@@ -432,9 +444,10 @@ mod tests {
     fn a_part_of_a_word_or_a_name_with_a_dot_is_not_a_site() {
         let ids = |q: &str| -> Vec<String> { ON_TV.search(q, 8).unwrap().into_iter().map(|a| a.id.key).collect() };
         assert_eq!(ids("x"), ["x.com"]);
-        assert!(ids("jan").is_empty() && ids("affinity").is_empty() && ids("box").is_empty());
+        assert!(ids("jan").is_empty() && ids("affinity").is_empty());
+        assert_eq!(ids("box"), ["box.com"]);
         assert!(ids("lm studio").is_empty() && ids("node.js").is_empty() && ids("f.lux").is_empty());
-        assert_eq!(ids("paint.net"), ["paint.net"]);
+        assert!(ids("paint.net").is_empty() && ids("rocket.chat").is_empty(), "pages about a program");
         assert_eq!(ids("Disney+"), ["disneyplus.com"]);
         assert!(!ids("tiktok").contains(&"tiktokio.com".to_string()));
         assert_eq!(ids("telegram"), ["web.telegram.org"]);

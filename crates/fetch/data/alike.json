@@ -78,12 +78,12 @@
       "name": "Game stores and launchers",
       "members": [
         {"name": "Steam"},
-        {"name": "Epic Games", "words": ["epic", "epic games launcher", "epic games store"]},
+        {"name": "Epic Games", "words": ["epic", "epic games launcher", "epic games store"], "stands_in": ["fortnite"]},
         {"name": "Heroic Games Launcher", "words": ["heroic"]},
         {"name": "GOG Galaxy", "words": ["gog"]},
         {"name": "EA app", "words": ["origin"]},
         {"name": "Ubisoft Connect", "words": ["ubisoft", "uplay"]},
-        {"name": "Battle.net", "words": ["blizzard"]},
+        {"name": "Battle.net", "words": ["blizzard"], "stands_in": ["world of warcraft"]},
         {"name": "Amazon Games", "words": ["amazon games", "prime gaming"]},
         {"name": "Rockstar Games Launcher", "words": ["rockstar", "rockstar launcher", "rockstar games"]},
         {"name": "itch.io", "words": ["itch"]},
@@ -203,7 +203,7 @@
         {"name": "Proton Pass", "words": ["protonpass"], "summary": "A password manager from the makers of Proton Mail, kept in step between devices.", "ids": ["play:proton.android.pass", "flathub:me.proton.Pass", "winget:Proton.ProtonPass", "brew:proton-pass"]},
         {"name": "KeePassXC"},
         {"name": "KeePass", "summary": "The original KeePass for Windows: passwords in a file you keep.", "ids": ["winget:DominikReichl.KeePass", "pacman:keepass"]},
-        {"name": "KeePassDX", "words": ["keepass android"], "stands_in": ["KeePass"], "summary": "Opens KeePass files on Android.", "ids": ["play:com.kunzisoft.keepass.free", "fdroid:com.kunzisoft.keepass.libre"]}
+        {"name": "KeePassDX", "words": ["keepass android"], "stands_in": ["KeePass", "KeePassXC"], "summary": "Opens KeePass files on Android.", "ids": ["play:com.kunzisoft.keepass.free", "fdroid:com.kunzisoft.keepass.libre"]}
       ]
     },
     {
@@ -212,6 +212,7 @@
         {"name": "Proton VPN", "words": ["protonvpn", "vpn"]},
         {"name": "NordVPN", "words": ["nord"]},
         {"name": "Mullvad VPN", "summary": "A VPN that asks for no personal details.", "ids": ["play:net.mullvad.mullvadvpn", "aur:mullvad-vpn-bin", "winget:MullvadVPN.MullvadVPN", "brew:mullvad-vpn"]},
+        {"name": "Cloudflare WARP", "words": ["warp vpn", "cloudflare one client"], "summary": "Cloudflare's free VPN.", "ids": ["play:com.cloudflare.onedotonedotonedotone", "aur:cloudflare-warp-bin", "winget:Cloudflare.Warp"]},
         {"name": "Private Internet Access", "words": ["pia"], "summary": "A VPN with servers in many countries.", "ids": ["aur:piavpn-bin", "winget:PrivateInternetAccess.PrivateInternetAccess"]}
       ]
     },
@@ -304,6 +305,21 @@
       ]
     },
     {
+      "name": "Setting up Razer devices",
+      "members": [
+        {"name": "Polychromatic", "words": ["razer synapse", "synapse"], "summary": "Set up the lights and buttons of Razer's mice and keyboards.", "ids": ["flathub:app.polychromatic.controller"]},
+        {"name": "RazerGenie", "summary": "Set up Razer's mice and keyboards.", "ids": ["flathub:xyz.z3ntu.razergenie"]}
+      ]
+    },
+    {
+      "name": "Naming a song",
+      "members": [
+        {"name": "Shazam", "summary": "Says what song is playing.", "ids": ["play:com.shazam.android"]},
+        {"name": "SongRec", "stands_in": ["Shazam"], "summary": "Says what song is playing, by asking Shazam.", "ids": ["flathub:re.fossplant.songrec", "pacman:songrec"]},
+        {"name": "Audile", "summary": "Says what song is playing.", "ids": ["fdroid:com.mrsep.musicrecognizer"]}
+      ]
+    },
+    {
       "name": "Virtual machines",
       "words": ["run"],
       "members": [
@@ -335,6 +351,7 @@
       "words": ["hardware", "system", "information", "processor"],
       "members": [
         {"name": "CPU-X", "summary": "See the processor, memory and graphics card in this computer.", "ids": ["flathub:io.github.thetumultuousunicornofdarkness.cpu-x"]},
+        {"name": "QDiskInfo", "words": ["crystaldiskinfo", "disk health"], "summary": "See how healthy this computer's disks are.", "ids": ["aur:qdiskinfo"]},
         {"name": "CPU-Z", "summary": "See the processor and memory in a Windows computer.", "ids": ["winget:CPUID.CPU-Z"]},
         {"name": "HWiNFO", "summary": "See everything in a Windows computer, and how warm it runs.", "ids": ["winget:REALiX.HWiNFO"]},
         {"name": "HWMonitor", "summary": "See how warm a Windows computer runs.", "ids": ["winget:CPUID.HWMonitor"]},

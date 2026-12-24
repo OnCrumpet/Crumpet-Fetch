@@ -222,7 +222,9 @@ mod tests {
                 let whole = AppId::parse(&whole).unwrap_or_else(|| panic!("{id}"));
                 assert!(crate::model::valid_key(whole.source, &whole.key), "{id}");
                 assert!(seen.insert(id.to_lowercase()), "{id} is there twice");
-                assert!(!program.why.on_linux_only() || whole.source == SourceKind::Winget, "{id}");
+                // (Or the project itself, where all it makes is for Windows.)
+                let for_windows = matches!(whole.source, SourceKind::Winget | SourceKind::Github);
+                assert!(!program.why.on_linux_only() || for_windows, "{id}");
             }
         }
     }

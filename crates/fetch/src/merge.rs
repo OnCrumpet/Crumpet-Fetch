@@ -33,6 +33,9 @@ pub enum Why {
     /// It stood lower, but is made for this system, where the one above it is a
     /// Windows build that would run through Proton.
     Native,
+    /// It stood lower, but is the app made for this system, where the one above it is
+    /// the website.
+    Program,
     /// It stood lower, but does more to keep the person safe (see `safety::merit`):
     /// it reviews what it lists, keeps apps in a sandbox, or is updated with the system.
     Safer,
@@ -48,6 +51,7 @@ impl Why {
             Why::Ranked => "This source is shown first because it matched your search best: how close its name is, and how many people use it there. That is an order, not a verdict on the others.",
             Why::Easier => "This source is shown first because it installs the app for you. Another came higher in the search, but would have left you a file to unpack and set up yourself.",
             Why::Native => "This source is shown first because it is made for this system. Another came higher in the search, but is made for Windows and would run here through Proton.",
+            Why::Program => "This source is shown first because it is the app itself, made for this system. Another came higher in the search, but is the website.",
             Why::Current => "This source is shown first because nothing is the matter with it. Another came higher in the search, but is out of date or no longer maintained there.",
             Why::Safer => "This source is shown first because it does more to keep you safe: it reviews what it lists, keeps apps in a sandbox, or is updated with your system. Another came higher in the search.",
         }
@@ -543,6 +547,14 @@ const ONE_APP: &[&[&str]] = &[
     &["flathub:com.protonvpn.www", "winget:Proton.ProtonVPN", "pacman:proton-vpn-gtk-app"],
     &["flathub:org.raspberrypi.rpi-imager", "winget:RaspberryPiFoundation.RaspberryPiImager", "pacman:rpi-imager"],
     &["flathub:network.loki.Session", "winget:Session.Session"],
+    &["web:canva.com", "winget:Canva.Canva", "msstore:XP8K17RNMM8MTN"],
+    &["web:wikipedia.org", "msstore:9WZDNCRFHWM4", "play:org.wikipedia", "fdroid:org.wikipedia"],
+    &[
+        "flathub:org.torproject.torbrowser-launcher",
+        "aur:tor-browser-bin",
+        "recipe:tor-browser",
+        "winget:TorProject.TorBrowser",
+    ],
     &["winget:Microsoft.PowerToys", "github:microsoft/PowerToys", "msstore:XP89DCGQ3K6VLD"],
     &["winget:Canva.Affinity", "msstore:9NW9CX6H2JGL"],
     &["winget:CharlesMilette.TranslucentTB", "msstore:9PF4KZ2VN4W9"],
@@ -1248,6 +1260,24 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
             if let Some(native) = group.others.iter().position(|other| native(&other)) {
                 std::mem::swap(&mut group.lead, &mut group.others[native]);
                 group.why = Why::Native;
+            }
+        }
+    }
+    // Nor does the website lead where the same makers' app for this system is among the
+    // others: itch.io's own app on Windows, as on Linux.
+    for group in &mut groups {
+        if group.lead.id.source == SourceKind::Web {
+            let app = |other: &AppSummary| {
+                other.id.source != SourceKind::Web
+                    && other.id.source != SourceKind::Torrent
+                    && !windows_build(other)
+                    && runs_here(other)
+                    && !by_hand(other)
+                    && other.warning.is_none()
+            };
+            if let Some(app) = group.others.iter().position(app) {
+                std::mem::swap(&mut group.lead, &mut group.others[app]);
+                group.why = Why::Program;
             }
         }
     }
