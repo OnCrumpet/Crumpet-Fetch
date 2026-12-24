@@ -57,6 +57,7 @@ fn teapot() -> Added {
         name: "Teapot apps".into(),
         address: "https://apps.example.org/repo".into(),
         fingerprint: FINGERPRINT.into(),
+        off: false,
     }
 }
 

@@ -38,12 +38,13 @@ struct Flatpak {
 
 impl Stores {
     fn have(&self) -> Have {
-        let list = |l: &List| own::Added { name: l.name.clone(), url: l.url.clone(), key: l.key.clone() };
+        let list = |l: &List| own::Added { name: l.name.clone(), url: l.url.clone(), key: l.key.clone(), off: false };
         let flatpak = |f: &Flatpak| flatpaks::Added {
             remote: f.remote.clone(),
             name: f.name.clone(),
             address: f.address.clone(),
             fingerprint: f.fingerprint.clone(),
+            off: false,
         };
         Have { lists: self.lists.iter().map(list).collect(), flatpaks: self.flatpaks.iter().map(flatpak).collect() }
     }
@@ -152,9 +153,9 @@ pub fn run(
             show(&offer);
             if what == "add" {
                 match offer.accepted {
-                    Accepted::List(own::Added { name, url, key }) => stores.lists.push(List { name, url, key }),
+                    Accepted::List(own::Added { name, url, key, .. }) => stores.lists.push(List { name, url, key }),
                     Accepted::Flatpak(described) => {
-                        let flatpaks::Added { remote, name, address, fingerprint } =
+                        let flatpaks::Added { remote, name, address, fingerprint, .. } =
                             install::add_store(dirs, &described).map_err(said)?;
                         stores.flatpaks.push(Flatpak { remote, name, address, fingerprint });
                     }

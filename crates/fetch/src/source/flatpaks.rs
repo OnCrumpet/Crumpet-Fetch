@@ -47,6 +47,9 @@ pub struct Added {
     pub address: String,
     /// The fingerprint of the key it signs with.
     pub fingerprint: String,
+    /// Switched off: its apps are in no search and on no page of lists. One can still be
+    /// opened by its link, and what is installed from it still gets its updates.
+    pub off: bool,
 }
 
 /// What a store's `.flatpakrepo` file says of it.
@@ -193,6 +196,7 @@ impl Described {
             name: self.name.clone(),
             address: self.address.clone(),
             fingerprint: self.fingerprint.clone(),
+            off: false,
         }
     }
 }
@@ -527,7 +531,7 @@ impl FlatpakStores {
             rows.sort_by(|a, b| b.updated.cmp(&a.updated));
             Some((store, rows.into_iter().map(|row| self.as_it_is(row)).collect()))
         };
-        self.stores.iter().filter_map(of).collect()
+        self.stores.iter().filter(|store| !store.off).filter_map(of).collect()
     }
 }
 
@@ -555,13 +559,16 @@ impl Source for FlatpakStores {
         if words.is_empty() {
             return Ok(Vec::new());
         }
-        let found = self.stores.iter().filter_map(|store| self.rows(store)).map(|(_, rows)| {
-            let mut hits: Vec<&Row> =
-                rows.iter().filter(|row| words.iter().all(|word| row.words.contains(word.as_str()))).collect();
-            // By its name first; the rest only mentions it.
-            hits.sort_by_key(|row| !words.iter().all(|word| row.summary.name.to_lowercase().contains(word.as_str())));
-            hits.into_iter().take(limit).map(|row| self.as_it_is(row)).collect::<Vec<_>>().into_iter()
-        });
+        let found =
+            self.stores.iter().filter(|store| !store.off).filter_map(|store| self.rows(store)).map(|(_, rows)| {
+                let mut hits: Vec<&Row> =
+                    rows.iter().filter(|row| words.iter().all(|word| row.words.contains(word.as_str()))).collect();
+                // By its name first; the rest only mentions it.
+                hits.sort_by_key(|row| {
+                    !words.iter().all(|word| row.summary.name.to_lowercase().contains(word.as_str()))
+                });
+                hits.into_iter().take(limit).map(|row| self.as_it_is(row)).collect::<Vec<_>>().into_iter()
+            });
         Ok(super::in_turn(found.collect()).take(limit).collect())
     }
 
@@ -571,6 +578,7 @@ impl Source for FlatpakStores {
         let due: Vec<String> = self
             .stores
             .iter()
+            .filter(|store| !store.off)
             .filter(|store| {
                 let asked = self.folder(&store.remote).map(|folder| folder.join(".timestamp"));
                 let age = asked.and_then(|file| std::fs::metadata(file).ok()?.modified().ok()?.elapsed().ok());
@@ -693,7 +701,7 @@ impl Source for FlatpakStores {
     }
 
     fn origins(&self) -> Vec<String> {
-        self.stores.iter().map(|store| store.name.clone()).collect()
+        self.stores.iter().filter(|store| !store.off).map(|store| store.name.clone()).collect()
     }
 
     fn search_hits_are_final(&self) -> Option<&'static str> {

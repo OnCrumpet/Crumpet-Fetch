@@ -33,13 +33,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// One source the person added: what they call it and where its file is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Added {
     pub name: String,
     pub url: String,
     /// The key the person agreed to, for a store that signs its lists (see
     /// `source::signed`): `url` is then its `crumpet-store.json`. Empty for a plain list.
     pub key: String,
+    /// Switched off: its apps are in no search and on no page of lists. One can still be
+    /// opened by its link, and what is installed from it still gets its updates.
+    pub off: bool,
 }
 
 /// The version of the list's format this reads. A list that names none is the first.
@@ -552,7 +555,7 @@ impl OwnSources {
     fn all(&self) -> (Vec<(&Added, Vec<App>)>, Option<Error>) {
         let mut lists = Vec::new();
         let mut failed = None;
-        for added in &self.added {
+        for added in self.added.iter().filter(|added| !added.off) {
             match self.read(added) {
                 Ok(apps) => lists.push((added, apps)),
                 Err(e) => failed = Some(Error::Network(format!("“{}” could not be read: {e}", added.name))),
@@ -659,7 +662,7 @@ impl Source for OwnSources {
     }
 
     fn origins(&self) -> Vec<String> {
-        self.added.iter().map(|added| added.name.clone()).collect()
+        self.added.iter().filter(|added| !added.off).map(|added| added.name.clone()).collect()
     }
 }
 
@@ -707,7 +710,21 @@ mod tests {
 
     fn sources() -> OwnSources {
         let web = Web(HashMap::from([(AT, LIST)]));
-        OwnSources::new(Arc::new(web), vec![Added { name: "Workshop apps".into(), url: AT.into(), key: String::new() }])
+        OwnSources::new(
+            Arc::new(web),
+            vec![Added { name: "Workshop apps".into(), url: AT.into(), ..Default::default() }],
+        )
+    }
+
+    #[test]
+    fn a_list_switched_off_is_left_out_but_its_apps_still_open() {
+        let web = Web(HashMap::from([(AT, LIST)]));
+        let off = Added { name: "Workshop apps".into(), url: AT.into(), off: true, ..Default::default() };
+        let own = OwnSources::new(Arc::new(web), vec![off]);
+        assert!(own.search("sensors", 10).unwrap().is_empty());
+        assert!(own.collections(10).is_empty() && own.origins().is_empty());
+        assert_eq!(own.summary("workshop-apps/gauge").unwrap().name, "Gauge");
+        assert_eq!(own.versions(&["workshop-apps/gauge".to_string()]).len(), 1, "what is installed keeps its updates");
     }
 
     #[test]
@@ -766,7 +783,7 @@ mod tests {
         // A source that has gone away does not break the others, and says so when alone.
         let gone = OwnSources::new(
             Arc::new(web),
-            vec![Added { name: "Gone".into(), url: "https://example.org/gone.json".into(), key: String::new() }],
+            vec![Added { name: "Gone".into(), url: "https://example.org/gone.json".into(), ..Default::default() }],
         );
         assert!(gone.search("anything", 5).unwrap_err().to_string().contains("could not be read"));
         assert!(gone.collections(5).is_empty());

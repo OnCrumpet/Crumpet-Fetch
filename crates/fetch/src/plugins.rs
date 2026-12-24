@@ -123,6 +123,8 @@ pub struct Hidden {
     pub name: String,
     pub page: String,
     pub why: String,
+    /// It is on the list of reported ones.
+    pub reported: bool,
 }
 
 /// What people have shared, as far as this device can use it.
@@ -393,7 +395,7 @@ impl Repo {
 
     fn hidden(&self, name: String, why: impl Into<String>) -> Hidden {
         let name = if name.is_empty() { self.name.clone() } else { name };
-        Hidden { id: self.full_name.clone(), name, page: self.page(), why: why.into() }
+        Hidden { id: self.full_name.clone(), name, page: self.page(), why: why.into(), reported: false }
     }
 
     /// Read its file: a plugin, or the reason it is none for this device.
@@ -442,7 +444,7 @@ pub fn community(http: &Arc<dyn Http>, platform: &Platform) -> Result<Community>
     let mut left = Vec::new();
     for repo in found.items.into_iter().filter(valid) {
         match reported.why(&repo.full_name) {
-            Some(why) => all.hidden.push(repo.hidden(String::new(), why)),
+            Some(why) => all.hidden.push(Hidden { reported: true, ..repo.hidden(String::new(), why) }),
             None => left.push(repo),
         }
     }
@@ -461,6 +463,11 @@ pub fn community(http: &Arc<dyn Http>, platform: &Platform) -> Result<Community>
     Order::Updated.sort(&mut all.plugins);
     Ok(all)
 }
+
+/// GitHub's own form for reporting a repository, as its help names it
+/// (docs.github.com, "Reporting abuse or spam").
+pub const REPORT: &str =
+    "https://support.github.com/contact/report-abuse?category=report-abuse&report=other&report_type=unspecified";
 
 /// The repository an address names, where it is a page of GitHub's: `owner/name`.
 pub fn repository(text: &str) -> Option<String> {

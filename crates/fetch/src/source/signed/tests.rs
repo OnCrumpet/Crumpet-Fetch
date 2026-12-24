@@ -60,7 +60,7 @@ fn folder(name: &str) -> PathBuf {
 }
 
 fn source(web: &Arc<Web>, key: &str, cache: &Path) -> OwnSources {
-    let added = Added { name: "Workshop".into(), url: AT.into(), key: key.into() };
+    let added = Added { name: "Workshop".into(), url: AT.into(), key: key.into(), off: false };
     OwnSources::new(web.clone(), vec![added]).kept_in(Some(cache.to_path_buf()))
 }
 

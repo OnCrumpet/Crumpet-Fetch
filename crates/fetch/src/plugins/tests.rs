@@ -177,7 +177,7 @@ fn a_new_one_says_so() {
         licence: None,
         address: String::new(),
     };
-    let added = own::Added { name: "Tools".into(), url: "https://a.example/a.json".into(), key: String::new() };
+    let added = own::Added { name: "Tools".into(), url: "https://a.example/a.json".into(), ..Default::default() };
     let offer = Offer {
         kind: crate::stores::LIST,
         name: "Tools".into(),

@@ -192,7 +192,7 @@ pub(crate) fn own_name(name: &str, address: &str, have: &Have) -> String {
 fn of_signed(http: &Arc<dyn Http>, address: &str, key: Option<&str>, have: &Have) -> Result<Offer> {
     let found = signed::look(http.as_ref(), address, key)?;
     let name = own_name(&found.manifest.name, address, have);
-    let added = own::Added { name: name.clone(), url: address.to_string(), key: found.key };
+    let added = own::Added { name: name.clone(), url: address.to_string(), key: found.key, off: false };
     let apps = own::OwnSources::new(http.clone(), vec![added.clone()]).count()?;
     let detail = match key {
         Some(_) => format!(
@@ -241,7 +241,7 @@ fn of_list(http: &Arc<dyn Http>, address: &str, have: &Have) -> Result<Offer> {
              changed by someone who got into its server. Crumpet Market checks a download only where the list gives \
              a checksum for it."
         ),
-        accepted: Accepted::List(own::Added { name: name.clone(), url: address.to_string(), key: String::new() }),
+        accepted: Accepted::List(own::Added { name: name.clone(), url: address.to_string(), ..Default::default() }),
         name,
     })
 }
@@ -401,8 +401,11 @@ mod tests {
     #[test]
     fn two_lists_of_one_name_are_kept_apart() {
         let web = web(&[("https://b.example/apps.json", LIST_TEXT)]);
-        let first =
-            own::Added { name: "Workshop Apps".into(), url: "https://a.example/apps.json".into(), key: "".into() };
+        let first = own::Added {
+            name: "Workshop Apps".into(),
+            url: "https://a.example/apps.json".into(),
+            ..Default::default()
+        };
         let have = Have { lists: vec![first], ..Default::default() };
         let offer = look_at("b.example/apps.json", &web, &arch(), &have).unwrap();
         assert_eq!(offer.name, "b.example Workshop apps");

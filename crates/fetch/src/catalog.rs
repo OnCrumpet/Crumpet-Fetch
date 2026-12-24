@@ -969,6 +969,12 @@ impl Catalog {
         crate::plugins::community(&self.http, &self.platform)
     }
 
+    /// The plugins on the public list of reported ones, for looking up those the person
+    /// has. `None` where the list could not be had.
+    pub fn reported_plugins(&self) -> Option<crate::plugins::Reported> {
+        crate::plugins::reported(self.http.as_ref())
+    }
+
     /// The plugin at an address of a GitHub repository, where there is one.
     pub fn plugin_in(&self, repository: &str) -> Result<crate::plugins::Plugin> {
         crate::plugins::in_repository(&self.http, repository, &self.platform)
