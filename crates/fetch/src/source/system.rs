@@ -1297,6 +1297,7 @@ impl SystemRepos {
             also_needs: None,
             cloud_saves: false,
             through_proton: false,
+            beside: None,
         };
         // What kind of app it is, as the distribution's catalog files it, and what its
         // makers declare about the devices it is for: in the installed copy's own file
@@ -1577,12 +1578,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Put a script there to be started. Another process writes it: held open for writing by
+    /// this one, it could be in the hands of a program another test starts just then, and
+    /// Linux starts nothing that is ("Text file busy").
+    #[cfg(unix)]
+    fn a_program(path: &Path, script: &str) {
+        let write = "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\"";
+        let written = std::process::Command::new("sh").arg("-c").arg(write).arg(path).arg(script).status();
+        assert!(written.unwrap().success());
+    }
+
     /// A file that two packages hold (a library's 32-bit and 64-bit one) does not shift
     /// what the files after it are said to belong to.
     #[cfg(unix)]
     #[test]
     fn rpm_files_go_to_their_own_packages_where_two_hold_one() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("fetch-rpm-owners-{}", std::process::id()));
         let folder = dir.join("metainfo");
         std::fs::create_dir_all(&folder).unwrap();
@@ -1594,8 +1604,7 @@ mod tests {
             printf 'codec\\ncodec\\nphone\\ndesk\\nfile d.own.xml is not owned by any package\\n'\nelse\n\
             for p in codec codec phone desk; do case $p in codec) f=a.codec;; phone) f=b.phone;; desk) f=c.desk;; esac\n\
             printf '/usr/bin/%s\\t%s\\n/usr/share/metainfo/%s.xml\\t%s\\n' $p $p $f $p; done\nfi\n";
-        std::fs::write(&rpm, script).unwrap();
-        std::fs::set_permissions(&rpm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        a_program(&rpm, script);
         let backend = Backend::Zypper { raw_dir: dir.join("raw"), rpm };
         let mut owners = backend.owners("usr/share/metainfo", ".xml", &folder);
         owners.sort();
@@ -1609,12 +1618,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn rpm_names_the_epoch_as_the_repositories_do() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("bilby-rpm-epoch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let rpm = dir.join("rpm");
-        std::fs::write(&rpm, "#!/bin/sh\nprintf 'vlc\\t1:3.0.24-3.fc45\\nbash\\t0:5.2.37-1.fc45\\n'\n").unwrap();
-        std::fs::set_permissions(&rpm, std::fs::Permissions::from_mode(0o755)).unwrap();
+        a_program(&rpm, "#!/bin/sh\nprintf 'vlc\\t1:3.0.24-3.fc45\\nbash\\t0:5.2.37-1.fc45\\n'\n");
         let installed = rpm_installed(&rpm);
         assert_eq!(installed["vlc"], "1:3.0.24-3.fc45");
         assert_eq!(installed["bash"], "5.2.37-1.fc45");
@@ -1919,14 +1926,12 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn dnf_is_asked_to_fetch_its_lists_where_it_has_none_yet() {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("bilby-dnf-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let dnf = root.join("dnf");
         let line = "vlc\t1:3.0.24-3.fc45\tx86_64\tfedora\t1000\tGPLv2\thttps://www.videolan.org\tA player";
-        std::fs::write(&dnf, format!("#!/bin/sh\ncase \"$*\" in *-C*) exit 0 ;; esac\nprintf '{line}\\n'\n")).unwrap();
-        std::fs::set_permissions(&dnf, std::fs::Permissions::from_mode(0o755)).unwrap();
+        a_program(&dnf, &format!("#!/bin/sh\ncase \"$*\" in *-C*) exit 0 ;; esac\nprintf '{line}\\n'\n"));
         let backend = Backend::Dnf { dnf: dnf.clone(), rpm: "rpm".into(), cache_dirs: vec![root.join("nothing")] };
         assert!(backend.exists(), "no lists yet, but dnf is there");
         let found = dnf_available(&dnf, &Platform::preset("linux-x64-fedora").unwrap());

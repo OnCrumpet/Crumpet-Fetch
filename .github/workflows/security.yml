@@ -1,0 +1,80 @@
+name: Security
+
+# Every day, the crates in Cargo.lock are held against the list of known security problems
+# (RustSec's, through cargo-deny; the rules are in deny.toml). CI does the same on a push,
+# so a problem that becomes known in a quiet week would otherwise wait for the next one.
+# One issue says what was found: it is brought up to date while it is open, and closed
+# once nothing is found any more.
+on:
+  schedule:
+    - cron: "47 5 * * *"
+  workflow_dispatch:
+  # A change to this file tries the check itself; only the daily run writes an issue.
+  pull_request:
+    paths: [.github/workflows/security.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command-arguments: advisories
+          # Only what fails the check, so that the log names nothing else.
+          log-level: error
+
+  # Only this job may write, and only issues.
+  report:
+    needs: advisories
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      actions: read
+    steps:
+      - name: Say what was found
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.advisories.result }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="A dependency has a known security problem"
+          open=$(gh issue list --state open --author "app/github-actions" --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ "$RESULT" = success ]; then
+            if [ -n "$open" ]; then
+              gh issue close "$open" --comment "The daily check finds nothing any more ($RUN)."
+            fi
+            exit 0
+          fi
+          job=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --jq '.jobs[] | select(.name == "advisories") | .id')
+          gh api "repos/$GH_REPO/actions/jobs/$job/logs" > log.txt
+          ids=$(grep -oE 'ID: RUSTSEC-[0-9]+-[0-9]+' log.txt | cut -d' ' -f2 | sort -u || true)
+          # Failed for another reason, such as a list that could not be fetched: the run
+          # shows red, and there is nothing to say about a dependency.
+          if [ -z "$ids" ]; then
+            echo "The check failed without naming a security problem: see its log."
+            exit 1
+          fi
+          {
+            echo "The daily check of the dependencies found:"
+            echo
+            for id in $ids; do echo "- [$id](https://rustsec.org/advisories/$id)"; done
+            echo
+            echo "Which crate brings each one in is in [the log]($RUN)."
+          } > report.md
+          if [ -z "$open" ]; then
+            gh issue create --title "$title" --body-file report.md
+          else
+            gh issue view "$open" --json body --jq .body > before.md
+            # Said again only when something new was found, not every day.
+            if [ "$(grep -o 'RUSTSEC-[0-9-]*' before.md | sort -u)" != "$(grep -o 'RUSTSEC-[0-9-]*' report.md | sort -u)" ]; then
+              gh issue edit "$open" --body-file report.md
+              gh issue comment "$open" --body "What the daily check finds has changed: the list above is up to date."
+            fi
+          fi

@@ -12,6 +12,63 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   taken away, everything moved to Arch's newest, and back to the tested system. An
   update known not to fit is no longer offered as if it would install.
 - `arch_packages::search` finds packages in Arch's own repositories. Nothing of the AUR.
+
+## 0.10.8 (2026-12-24)
+
+- winget's files are read whichever way they are laid out: with the list of installers
+  set further in, with empty lines between them, and with a remark after a value
+  (`exe # Squirrel`). About 775 more of its packages, TIDAL and Robo 3T among them, can be offered on Linux through Proton.
+- `Catalog::pick_release` says so where Windows' own app packages (MSIX) are all there
+  is, instead of only that no file works here.
+- Family mode goes by Google Play's age ratings: an app's page gives its age
+  (`AppSummary::min_age`) from the rating of the person's country, and one rated 18 is
+  marked as for adults. Google Play's lists do not say it, so an app that is too old is
+  still in them and cannot be opened. An app that an F-Droid repository marks `NSFW` is
+  left out in Family mode; F-Droid's own no longer uses that mark.
+- `flathub::installed_games` has a picture of the games that give theirs only as an SVG:
+  the PNG that was made of it for Flathub's catalog.
+- A game app that is also filed as `PackageManager` or `Emulator` (Heroic, Prism
+  Launcher, RetroArch) has the game kind `launchers`, as `LauncherStore` and `GameTool`
+  already had, whatever kind of game it is filed under besides. It is so in the lists of
+  "Launchers and game tools", and no longer among the games or in a list of one kind.
+- Flathub's lists of puzzle and board games, of music, video and chat apps have all they
+  were meant to: Flathub reads only the first of several subcategories in one address.
+- A search that could not reach its stores names every one of them ("No connection to
+  Steam, Flathub. Check your internet connection."), not only the first, and says "No
+  internet connection." where the network said so. `told::sounds_unreachable` is new.
+- `AppSummary::beside` says what a search at Steam found that is not a game itself: a
+  demo, an add-on, a soundtrack, a video or a program. `None` where Steam does not say.
+  A client that writes out a whole `AppSummary` adds the field.
+
+## 0.10.7 (2026-12-23)
+
+- `Catalog::file_games` says which of the apps found are games, and of which kind, where
+  the search that found them did not: F-Droid's. It reads F-Droid's lists of games once,
+  about a quarter of a megabyte; `Catalog::learn_games` reads them ahead of a search.
+- Google Play's and F-Droid's lists of a kind that has several (games have 17 at Google
+  Play) are read six at a time instead of one after another.
+- `Catalog::category_lists_from` gives one source's list of a kind, for a client that
+  shows each as it comes.
+
+## 0.10.6 (2026-12-23)
+
+- `Catalog::standing` says how a game stands with those who play it: how it is liked in
+  the last thirty days, how many are playing now, who can play, when it came out, when
+  its lower price ends, and whether it is in the person's language. Steam says all of
+  it, GOG some.
+- `Catalog::both_sides` gives the most helpful review from someone who likes the app and
+  from someone who does not; `Review::likes_it` tells which side one is on.
+- `retro` lists the games for older consoles and computers in folders the person chose,
+  and works out from each file's name, its folder and a zip's contents which one a game
+  is for. It only reads the folders; it never looks for games or fetches one. A file
+  nothing tells anything about is counted, not guessed at. Arcade games are not
+  recognised yet.
+- `retro::retroarch` finds RetroArch on Linux (from Flathub or the system), picks the
+  core that plays a game, says which one to get where there is none, and reads the
+  time played and the box pictures RetroArch keeps.
+- New source `SourceKind::Retro` for such games in a library; nothing is searched or
+  installed from it. Code that matches every source needs a case for it.
+- `install::launch_timed_with` starts a program with arguments and tells how long it ran.
 - A system that is one whole image tells how its update is getting on. `rpm-ostree`
   prints nothing while it downloads, so Fetch listens to the progress it tells other
   programs: `os::update_telling` passes on each `os::Step` (which step of how many, what

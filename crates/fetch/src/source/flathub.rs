@@ -76,7 +76,7 @@ fn game_subcategories(kind: &str) -> &'static [&'static str] {
         "simulation" => &["Simulation"],
         "sports" => &["SportsGame"],
         "kids" => &["KidsGame"],
-        "launchers" => &["LauncherStore"],
+        "launchers" => &["PackageManager", "Emulator", "GameTool", "LauncherStore"],
         _ => &[],
     }
 }
@@ -313,8 +313,8 @@ pub fn installed_apps(roots: &[PathBuf]) -> Vec<(String, String)> {
 }
 
 /// Programs that are filed under games and are not one: what starts, sells or streams
-/// other games. (Those that also say they are an emulator, or that they move files, as
-/// Steam's menu entry does, are known by that.)
+/// other games. (Those that say so themselves, as an emulator does, are filed as
+/// launchers, and Steam's menu entry says that it moves files: they are known by that.)
 const NOT_A_GAME: &[&str] = &[
     "com.valvesoftware.Steam",
     "com.valvesoftware.SteamLink",
@@ -324,6 +324,16 @@ const NOT_A_GAME: &[&str] = &[
     "com.moonlight_stream.Moonlight",
     "page.kramo.Cartridges",
 ];
+
+/// The picture of an app that gives its own only as a drawing (SVG), as many of GNOME's
+/// games do: the PNG that was made of it for Flathub's catalog when the app was built,
+/// which is kept among the app's own files.
+fn picture_in_app_info(roots: &[PathBuf], id: &str) -> Option<PathBuf> {
+    let made =
+        roots.iter().map(|root| root.join("app").join(id).join("current/active/files/share/app-info/icons/flatpak"));
+    made.flat_map(|icons| ["128x128@2", "128x128", "64x64"].map(|size| icons.join(size).join(format!("{id}.png"))))
+        .find(|picture| picture.is_file())
+}
 
 /// The Flatpak apps on the device that are games, as their own menu entries file them:
 /// each one's id, its name, and the largest picture of it on the disk.
@@ -338,14 +348,16 @@ pub fn installed_games(roots: &[PathBuf]) -> Vec<(String, String, Option<PathBuf
             let filed = menu.lines().find_map(|line| line.strip_prefix("Categories="))?;
             let filed: Vec<&str> = filed.trim().split(';').collect();
             let is = |kind: &str| filed.contains(&kind);
-            if !is("Game") || is("Emulator") || is("FileTransfer") || is("PackageManager") {
+            let starts_others = crate::categories::map::freedesktop(&filed).1 == Some("launchers");
+            if !is("Game") || starts_others || is("FileTransfer") {
                 return None;
             }
             let icons = share.join("icons/hicolor");
             let picture = ["512x512", "256x256", "192x192", "128x128", "64x64"]
                 .iter()
                 .map(|size| icons.join(size).join("apps").join(format!("{id}.png")))
-                .find(|picture| picture.is_file());
+                .find(|picture| picture.is_file())
+                .or_else(|| picture_in_app_info(roots, &id));
             Some((id, name, picture))
         })
         .collect()
@@ -608,6 +620,7 @@ impl Flathub {
             also_needs: None,
             cloud_saves: false,
             through_proton: false,
+            beside: None,
             id: AppId::new(SourceKind::Flathub, id),
         }
     }
@@ -690,7 +703,12 @@ const KINDS: [(&str, &[&str]); 7] = [
     ("Music and video", &["category/AudioVideo?"]),
     (
         "Chat and social",
-        &["category/Network/subcategories?subcategory=Chat&subcategory=InstantMessaging&subcategory=Email&subcategory=VideoConference&"],
+        &[
+            "category/Network/subcategories?subcategory=Chat&",
+            "category/Network/subcategories?subcategory=InstantMessaging&",
+            "category/Network/subcategories?subcategory=Email&",
+            "category/Network/subcategories?subcategory=VideoConference&",
+        ],
     ),
     ("Games", &["category/Game?"]),
     ("Work and create", &["category/Office?", "category/Graphics?"]),
@@ -910,12 +928,17 @@ impl Source for Flathub {
                 if names.is_empty() {
                     return None;
                 }
-                let asked: Vec<String> = names.iter().map(|name| format!("subcategory={name}&")).collect();
-                vec![format!("category/Game/subcategories?{}", asked.concat())]
+                // One list each: of several in one address Flathub reads only the first.
+                // [2026-12-24: "BlocksGame" with "LogicGame" gave the four of the first.]
+                names.iter().map(|name| format!("category/Game/subcategories?subcategory={name}&")).collect()
             }
             None => crate::categories::by_key(key)?.flathub.iter().map(|path| path.to_string()).collect(),
         };
-        let apps = if paths.is_empty() { Vec::new() } else { self.pages_of(&paths, limit) };
+        let mut apps = if paths.is_empty() { Vec::new() } else { self.pages_of(&paths, limit) };
+        // (An emulator is filed under the kind of game it plays, too: it has its own list.)
+        if game.is_some_and(|kind| kind != "launchers") {
+            apps.retain(|app| app.game_kind != Some("launchers"));
+        }
         if !apps.is_empty() {
             // Flathub orders a category by how many installed it in the last month.
             return Some(super::Browsed { order: "Most installed on Flathub".to_string(), apps });
@@ -1232,9 +1255,17 @@ mod tests {
         // (As Steam's own menu entry files it.)
         put("com.valvesoftware.Steam", "Network;FileTransfer;Game;");
         put("net.lutris.Lutris", "Game;");
+        // One with its picture as a drawing only, and the PNG its build made of it.
+        let share = put("org.example.Pebbles", "GNOME;Game;LogicGame;");
+        std::fs::create_dir_all(share.join("icons/hicolor/scalable/apps")).unwrap();
+        std::fs::write(share.join("icons/hicolor/scalable/apps/org.example.Pebbles.svg"), b"svg").unwrap();
+        let made = root.join("app/org.example.Pebbles/current/active/files/share/app-info/icons/flatpak/128x128");
+        std::fs::create_dir_all(&made).unwrap();
+        std::fs::write(made.join("org.example.Pebbles.png"), b"png").unwrap();
         let games = installed_games(std::slice::from_ref(&root));
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(games.len(), 1, "{games:?}");
+        assert_eq!(games.len(), 2, "{games:?}");
+        assert_eq!(games[1].2, Some(made.join("org.example.Pebbles.png")));
         assert_eq!((games[0].0.as_str(), games[0].1.as_str()), ("org.example.Moss", "Moss"));
         assert_eq!(games[0].2, Some(icons.join("org.example.Moss.png")));
     }

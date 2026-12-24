@@ -249,6 +249,7 @@ fn liked(app: &AppSummary) -> f32 {
         | SourceKind::FDroid
         | SourceKind::Own
         | SourceKind::Repo
+        | SourceKind::Retro
         | SourceKind::Recipe => return UNKNOWN_POPULARITY,
     };
     match app.popularity {
@@ -419,6 +420,7 @@ mod tests {
             also_needs: None,
             cloud_saves: false,
             through_proton: false,
+            beside: None,
         }
     }
 

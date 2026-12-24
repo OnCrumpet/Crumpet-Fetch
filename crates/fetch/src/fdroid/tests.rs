@@ -720,6 +720,14 @@ fn an_apps_page_says_who_built_it_and_what_its_repository_holds_against_it() {
     let row = repo.listing().get("org.example.notes").unwrap().clone();
     let summary = summary_of(&repo, id_in("example", "org.example.notes"), &row, &notes, None);
     assert_eq!((summary.author.as_str(), summary.version.as_deref()), ("Example Makers", Some("2.0")));
+    assert!(!summary.restricted && summary.min_age.is_none(), "nothing is said of who it is for");
+    // One its repository marks as not for every eye is not for a family.
+    let mut marked = notes.clone();
+    for version in marked.versions.values_mut() {
+        version.anti_features.insert("NSFW".to_string(), Default::default());
+    }
+    let summary = summary_of(&repo, id_in("example", "org.example.notes"), &row, &marked, None);
+    assert!(summary.restricted && !summary.adult);
     assert_eq!(summary.homepage, "https://notes.example/");
     assert_eq!(summary.icon_url.as_deref(), Some("https://repo.example/fdroid/repo/org.example.notes/en-US/icon.png"));
     assert!(summary.links.contains(&("source", "https://code.example/notes".to_string())));

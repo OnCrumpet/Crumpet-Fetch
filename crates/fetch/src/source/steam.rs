@@ -12,7 +12,7 @@ use super::Source;
 use crate::asset::{AssetInfo, Format, TargetArch, TargetOs};
 use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};
-use crate::model::{AppId, AppSummary, Asset, Controls, Discount, Rating, Release, SourceKind, Video};
+use crate::model::{AppId, AppSummary, Asset, Beside, Controls, Discount, Rating, Release, SourceKind, Video};
 use crate::platform::{FormFactor, Os, Platform};
 use serde::Deserialize;
 use serde_json::Value;
@@ -395,6 +395,9 @@ impl Steam {
         #[serde(default)]
         struct Item {
             appid: u64,
+            /// What it is, as a number (see [`beside`]).
+            #[serde(rename = "type")]
+            kind: Option<serde_json::Value>,
             content_descriptorids: Vec<u32>,
             game_rating: Option<GameRating>,
             assets: Option<Assets>,
@@ -510,6 +513,7 @@ impl Steam {
                     (
                         item.appid,
                         Rated {
+                            beside: number(&item.kind).and_then(beside),
                             adult: adult_only(&item.content_descriptorids),
                             age: rated.max(required),
                             art,
@@ -538,6 +542,7 @@ impl Steam {
     /// Mark an app as Steam rates it, where it does.
     fn mark_rated(app: &mut AppSummary, id: u64, rated: &std::collections::HashMap<u64, Rated>) {
         if let Some(rated) = rated.get(&id) {
+            app.beside = rated.beside;
             app.adult = rated.adult;
             app.min_age = rated.age;
             // How it is played, so that a tile in a list says what its page will.
@@ -674,6 +679,7 @@ impl Steam {
         app.space = space_asked(&d);
         app.icon_url = own_picture(d.header_image.clone());
         app.adult = adult_only(&d.content_descriptors.ids);
+        app.beside = beside_named(&d.kind);
         // Its age in the person's country (the page's own details give every country's).
         // And what players make of it, as a search's tile says it: the page said
         // 87% of 1.0M (every review, in every language, bought anywhere) where the
@@ -682,6 +688,7 @@ impl Steam {
         let rated = self.rated_among(&[d.steam_appid]);
         if let Some(rated) = rated.get(&d.steam_appid) {
             app.adult |= rated.adult;
+            app.beside = app.beside.or(rated.beside);
             app.min_age = rated.age;
             app.rating.clone_from(&rated.rating);
         }
@@ -969,6 +976,9 @@ struct Envelope {
 
 #[derive(Deserialize)]
 struct Details {
+    /// "game", "dlc", "music" (see [`beside_named`]).
+    #[serde(rename = "type", default)]
+    kind: String,
     name: String,
     steam_appid: u64,
     #[serde(default)]
@@ -1238,6 +1248,8 @@ const FALLBACK_RATINGS: &str = "DE"; // (not shown)
 /// Whether a game is for adults only, and the youngest age its rating is for.
 #[derive(Debug, Clone, Default)]
 struct Rated {
+    /// What it is, where it is not a game (see [`beside`]).
+    beside: Option<Beside>,
     adult: bool,
     age: Option<u8>,
     /// The game's picture, which the same answer carries (see [`Assets`]).
@@ -1251,6 +1263,38 @@ struct Rated {
     rating: Option<Rating>,
     price: Option<String>,
     discount: Option<Discount>,
+}
+
+/// What an entry is, where Steam says that it is not a game, by the number its answers
+/// about many at once give as `type`. A mod (2) and a playtest (12) are played like a
+/// game, and a number not known here says nothing.
+/// [0 is a game, 4 an add-on and 6 a program in live answers (see `steam_titles`); the
+/// others are from a published list of Steam's own names for them (`EStoreAppType`, in
+/// the crate steam-enums 0.1.2), and were not seen in an answer. That storesearch calls
+/// a soundtrack "app", as it does a game, was: Hades', 2026-12-24.]
+fn beside(kind: u64) -> Option<Beside> {
+    Some(match kind {
+        1 => Beside::Demo,
+        3 | 7 | 8 | 9 => Beside::Video,
+        4 => Beside::AddOn,
+        5 | 10 | 14 => Beside::Other,
+        6 | 13 => Beside::Program,
+        11 => Beside::Soundtrack,
+        _ => return None,
+    })
+}
+
+/// The same from the word on an entry's own page. [Seen on 2026-12-24: "game", "demo",
+/// "dlc", "music" and "mod". A program may say "game" there: Wallpaper Engine does.]
+fn beside_named(kind: &str) -> Option<Beside> {
+    Some(match kind {
+        "demo" => Beside::Demo,
+        "dlc" => Beside::AddOn,
+        "music" => Beside::Soundtrack,
+        "movie" | "video" | "series" | "episode" => Beside::Video, // (not shown)
+        "hardware" | "advertising" => Beside::Other,               // (not shown)
+        _ => return None,
+    })
 }
 
 /// How a game is played, from what Steam says of it: the controller support its
@@ -2181,11 +2225,33 @@ impl Source for Steam {
     /// second begins.
     fn reviews_after(&self, key: &str, language: &str, mark: &str) -> (Vec<crate::ratings::Review>, String) {
         let code = if language_name(language).is_some() { language } else { "en" };
-        let from = if mark.is_empty() { self.reviews_page(key, code, "*").1 } else { mark.to_string() };
+        let from = if mark.is_empty() { self.reviews_page(key, code, "*", false).1 } else { mark.to_string() };
         if from.is_empty() {
             return (Vec::new(), String::new());
         }
-        self.reviews_page(key, code, &from)
+        self.reviews_page(key, code, &from, false)
+    }
+
+    /// Steam is asked for these alone: of a well liked game's most helpful reviews, none
+    /// may be against it.
+    fn reviews_against(&self, key: &str, language: &str) -> Vec<crate::ratings::Review> {
+        crate::ratings::own_language_first(language, |code| self.reviews_page(key, code, "*", true).0)
+    }
+
+    /// [Run against the real services for Portal 2 (620) on 2026-12-23.]
+    fn standing(&self, key: &str, language: &str) -> crate::standing::Standing {
+        if !crate::model::valid_key(SourceKind::Steam, key) {
+            return Default::default();
+        }
+        let (mut standing, playing, (yes, no)) = std::thread::scope(|scope| {
+            let playing = scope.spawn(|| self.playing_now(key));
+            let month = scope.spawn(|| self.last_month(key));
+            let said = self.standing_said(key, language);
+            (said, playing.join().unwrap_or_default(), month.join().unwrap_or_default())
+        });
+        standing.playing = playing;
+        standing.hear(yes, no, crate::library::now_unix());
+        standing
     }
 
     /// The game's own description, from the answer its page is already made of.
@@ -2330,16 +2396,154 @@ pub fn run_link(id: &str) -> Option<PathBuf> {
 }
 
 impl Steam {
+    /// How many are in the game now (`ISteamUserStats/GetNumberOfCurrentPlayers`).
+    fn playing_now(&self, key: &str) -> Option<u64> {
+        #[derive(Deserialize)]
+        struct Answer {
+            response: Count,
+        }
+        #[derive(Deserialize)]
+        struct Count {
+            player_count: Option<u64>,
+        }
+        let url = format!("{}/ISteamUserStats/GetNumberOfCurrentPlayers/v1/?appid={key}", self.browse);
+        serde_json::from_str::<Answer>(&self.http.get(&url).ok()?).ok()?.response.player_count
+    }
+
+    /// How many reviewed it for and against in the last thirty days: what Steam's own
+    /// page draws its graph from, a day at a time.
+    fn last_month(&self, key: &str) -> (u32, u32) {
+        #[derive(Deserialize)]
+        struct Answer {
+            results: Graph,
+        }
+        #[derive(Deserialize)]
+        struct Graph {
+            #[serde(default)]
+            recent: Vec<Day>,
+        }
+        #[derive(Deserialize)]
+        struct Day {
+            #[serde(default)]
+            recommendations_up: u32,
+            #[serde(default)]
+            recommendations_down: u32,
+        }
+        let store = self.api.trim_end_matches("/api"); // (not shown)
+        let answer = self.http.get(&format!("{store}/appreviewhistogram/{key}?l=english")).ok();
+        let Some(answer) = answer.and_then(|text| serde_json::from_str::<Answer>(&text).ok()) else { return (0, 0) };
+        answer.results.recent.iter().fold((0u32, 0u32), |(yes, no), day| {
+            (yes.saturating_add(day.recommendations_up), no.saturating_add(day.recommendations_down))
+        })
+    }
+
+    /// Who can play, when it came out, when its price goes up again and what languages
+    /// it is in, from the one answer that has them all.
+    fn standing_said(&self, key: &str, language: &str) -> crate::standing::Standing {
+        use crate::standing::{Standing, Translated};
+        #[derive(Deserialize)]
+        struct Answer {
+            response: Items,
+        }
+        #[derive(Deserialize)]
+        struct Items {
+            #[serde(deserialize_with = "super::each")]
+            store_items: Vec<Item>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Item {
+            categories: Categories,
+            release: Released,
+            best_purchase_option: Option<Purchase>,
+            supported_languages: Vec<Language>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Categories {
+            supported_player_categoryids: Vec<u32>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Released {
+            steam_release_date: i64,
+            is_coming_soon: bool,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Purchase {
+            active_discounts: Vec<Cut>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Cut {
+            discount_end_date: Option<u64>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Language {
+            elanguage: i32,
+            supported: bool,
+            full_audio: bool,
+        }
+        let input = format!(
+            "{{\"ids\":[{{\"appid\":{key}}}],\"context\":{{\"language\":\"english\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_basic_info\":true,\"include_release\":true,\"include_supported_languages\":true}}}}",
+            self.country.to_ascii_uppercase()
+        );
+        let url = format!("{}/IStoreBrowseService/GetItems/v1?input_json={}", self.browse, url_encode(&input));
+        let answer = self.http.get(&url).ok().and_then(|text| serde_json::from_str::<Answer>(&text).ok());
+        let Some(item) = answer.and_then(|answer| answer.response.store_items.into_iter().next()) else {
+            return Standing::default();
+        };
+        // Steam's numbers for languages. [Matched on 2026-12-23 with the names its store
+        // page lists for the same game, in the same order.]
+        let numbers: &[i32] = match language {
+            "en" => &[0],
+            "de" => &[1],
+            "fr" => &[2],
+            "it" => &[3],
+            "ko" => &[4],
+            // (Spain's and Latin America's; Portugal's and Brazil's.)
+            "es" => &[5, 27],
+            "pt" => &[11, 22],
+            "zh" => &[6],
+            "ru" => &[8],
+            "ja" => &[10],
+            _ => &[],
+        };
+        let theirs = |language: &&Language| language.supported && numbers.contains(&language.elanguage);
+        let language = match item.supported_languages.iter().filter(theirs).map(|l| l.full_audio).max() {
+            Some(true) => Some(Translated::Spoken),
+            Some(false) => Some(Translated::Written),
+            // (No number is known for Arabic, Hindi and the like: Steam lists none.)
+            None => (!item.supported_languages.is_empty()).then_some(Translated::No),
+        };
+        Standing {
+            players: crate::steam_titles::Players::from(&item.categories.supported_player_categoryids),
+            released: match item.release.is_coming_soon {
+                true => String::new(),
+                false => crate::model::date_from_unix(item.release.steam_release_date),
+            },
+            // (Of more than one cut, the first to end changes the price.)
+            sale_ends: item
+                .best_purchase_option
+                .and_then(|option| option.active_discounts.iter().filter_map(|cut| cut.discount_end_date).min()),
+            language,
+            ..Standing::default()
+        }
+    }
+
     /// The game's reviews written in one language (one of Crumpet Market's, by its code). None
     /// for a language Steam has no reviews in.
     fn reviews_spoken(&self, key: &str, code: &str) -> Vec<crate::ratings::Review> {
-        self.reviews_page(key, code, "*").0
+        self.reviews_page(key, code, "*", false).0
     }
 
     /// One page of them, and the mark Steam gives for asking for the page after it
     /// (`*` asks for the first). An empty mark back: there are no more.
+    /// With `against`, only those that do not recommend the game.
     /// [The mark was seen to carry on from page to page for one game, 2026-12-11.]
-    fn reviews_page(&self, key: &str, code: &str, mark: &str) -> (Vec<crate::ratings::Review>, String) {
+    fn reviews_page(&self, key: &str, code: &str, mark: &str, against: bool) -> (Vec<crate::ratings::Review>, String) {
         #[derive(Deserialize)]
         struct Answer {
             #[serde(default)]
@@ -2383,8 +2587,9 @@ impl Steam {
         // (The address is not what it was, so an answer kept from before is not
         // used for it: it is asked anew.)
         let from = if mark == "*" { String::new() } else { format!("&cursor={}", url_encode(mark)) };
+        let only = if against { "&review_type=negative" } else { "" };
         let url = format!(
-            "{store}/ajaxappreviews/{key}?json=1&language={said}&num_per_page=20&filter=all&purchase_type=all&day_range=365{from}"
+            "{store}/ajaxappreviews/{key}?json=1&language={said}&num_per_page=20&filter=all&purchase_type=all&day_range=365{only}{from}"
         );
         let answer: Option<Answer> = self.http.get(&url).ok().and_then(|body| serde_json::from_str(&body).ok());
         let Some(answer) = answer else { return (Vec::new(), String::new()) };
@@ -2407,7 +2612,11 @@ impl Steam {
                 let numbered = !account.is_empty() && account.bytes().all(|b| b.is_ascii_digit());
                 crate::ratings::Review {
                     stars: 0,
-                    title: if written.voted_up { "Recommended" } else { "Not recommended" }.to_string(),
+                    title: match written.voted_up {
+                        true => crate::ratings::RECOMMENDED,
+                        false => crate::ratings::NOT_RECOMMENDED,
+                    }
+                    .to_string(),
                     text: match long {
                         true => opening(whole),
                         false => whole.to_string(),
@@ -2685,6 +2894,50 @@ mod tests {
     }
 
     #[test]
+    fn a_games_page_learns_how_it_is_liked_lately_who_plays_and_when_its_price_ends() {
+        struct Asked;
+        impl Http for Asked {
+            fn get(&self, url: &str) -> Result<String> {
+                Ok(if url.contains("/GetNumberOfCurrentPlayers/v1/?appid=620") {
+                    r#"{"response":{"player_count":1607,"result":1}}"#
+                } else if url.contains("/appreviewhistogram/620") {
+                    r#"{"success":1,"results":{"recent":[{"date":1,"recommendations_up":30,"recommendations_down":2},
+                        {"date":2,"recommendations_up":15,"recommendations_down":3}]}}"#
+                } else if url.contains("/GetItems/v1") {
+                    r#"{"response":{"store_items":[{"appid":620,
+                        "categories":{"supported_player_categoryids":[2,1,9,39]},
+                        "release":{"steam_release_date":1303186800},
+                        "best_purchase_option":{"active_discounts":[{"discount_end_date":1799085600}]},
+                        "supported_languages":[{"elanguage":0,"supported":true,"full_audio":true},
+                            {"elanguage":22,"supported":true,"full_audio":false}]}]}}"#
+                } else if url.contains("/ajaxappreviews/620") && url.contains("&review_type=negative") {
+                    r#"{"reviews":[{"review":"Not for me","voted_up":false}]}"#
+                } else {
+                    return Err(Error::NotFound(url.to_string()));
+                }
+                .to_string())
+            }
+            fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+        }
+        use crate::standing::Translated;
+        let steam = Steam::new(Arc::new(Asked), &Platform::preset("linux-x64-arch").unwrap());
+        let standing = steam.standing("620", "pt");
+        assert_eq!(standing.playing, Some(1607));
+        let lately = standing.lately.unwrap();
+        assert_eq!(((lately.stars * 20.0).round(), lately.count), (90.0, 50));
+        assert!(standing.players.alone && standing.players.together && standing.players.same_screen);
+        assert_eq!((standing.released.as_str(), standing.sale_ends), ("2011-04-19", Some(1_799_085_600)));
+        assert_eq!(standing.language, Some(Translated::Written));
+        assert_eq!(steam.standing("620", "en").language, Some(Translated::Spoken));
+        assert_eq!(steam.standing("620", "ar").language, Some(Translated::No));
+        assert_eq!(steam.reviews_against("620", "en")[0].likes_it(), Some(false));
+        // Nothing answers for this one: nothing is said.
+        assert_eq!(steam.standing("../x", "en"), Default::default());
+    }
+
+    #[test]
     fn steams_front_page_gives_its_sale_and_its_new_games_that_run_here() {
         struct Front;
         impl Http for Front {
@@ -2863,6 +3116,46 @@ mod tests {
         listed.price = Some("£7.49".into());
         Steam::mark_rated(&mut listed, 892970, &rated);
         assert_eq!((listed.price.as_deref(), listed.discount), (Some("£7.49"), None));
+    }
+
+    #[test]
+    fn what_a_search_finds_beside_the_games_is_told_apart() {
+        struct Shop(bool);
+        impl Http for Shop {
+            fn get(&self, url: &str) -> Result<String> {
+                if url.contains("/storesearch/") {
+                    // Steam calls each of them "app" here.
+                    let names = ["Moss", "Moss Soundtrack", "Moss Demo", "Moss: The Bog", "Moss Studio", "Moss Remade"];
+                    let items: Vec<String> = (1..)
+                        .zip(names)
+                        .map(|(id, name)| {
+                            format!(r#"{{"type":"app","id":{id},"name":"{name}","platforms":{{"linux":true}}}}"#)
+                        })
+                        .collect();
+                    return Ok(format!(r#"{{"items":[{}]}}"#, items.join(",")));
+                }
+                if url.contains("GetItems") && self.0 {
+                    return Ok(r#"{"response":{"store_items":[{"appid":1,"type":0},{"appid":2,"type":11},
+                        {"appid":3,"type":1},{"appid":4,"type":4},{"appid":5,"type":6},{"appid":6}]}}"#
+                        .to_string());
+                }
+                Err(Error::NotFound(url.to_string()))
+            }
+            fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+        }
+        let linux = Platform::preset("linux-x64-arch").unwrap();
+        let found = |says: bool| {
+            let steam = Steam::with_api(Arc::new(Shop(says)), STEAM_API, &linux, Vec::new(), false);
+            steam.search("moss", 10).unwrap().into_iter().map(|app| app.beside).collect::<Vec<_>>()
+        };
+        use Beside::*;
+        assert_eq!(found(true), [None, Some(Soundtrack), Some(Demo), Some(AddOn), Some(Program), None]);
+        // Without that answer nothing is said of any, and all are still found.
+        assert_eq!(found(false), [None; 6]);
+        assert_eq!(["game", "mod", ""].map(beside_named), [None; 3]);
+        assert_eq!(["music", "dlc"].map(beside_named), [Some(Soundtrack), Some(AddOn)]);
     }
 
     #[test]

@@ -1158,7 +1158,9 @@ mod tests {
         assert!(script.contains("7-Zip/7zFM.exe' \"$@\"") && !script.contains("Uninstall"), "{script}");
         assert!(std::fs::metadata(&launcher).unwrap().permissions().mode() & 0o111 != 0);
         // Started, it runs the launcher on the app.
-        assert!(std::process::Command::new(&launcher).arg("--flag").status().unwrap().success());
+        // (A test beside this one can hold the file open for an instant, only just written.)
+        let started = crate::install::not_while_busy(|| std::process::Command::new(&launcher).arg("--flag").status());
+        assert!(started.unwrap().success());
         let told = std::fs::read_to_string(folder.join("told")).unwrap();
         assert!(told.lines().last().unwrap().ends_with("7-Zip/7zFM.exe --flag"), "{told}");
 
