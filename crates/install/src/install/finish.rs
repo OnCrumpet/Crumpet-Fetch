@@ -52,7 +52,8 @@ pub enum Step {
     BecomeStore(PathBuf),
     /// Started from the app menu like anything else installed: an entry for it.
     MenuEntry { id: String, name: String, file: PathBuf },
-    /// The version this replaces was another file: it goes.
+    /// The version this replaces was another file: it goes (see
+    /// `install::remove_replaced`, which leaves one that another app is started by).
     RemoveOld(PathBuf),
 }
 

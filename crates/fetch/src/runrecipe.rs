@@ -176,6 +176,106 @@ fn inside(path: &str) -> bool {
         && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+/// Windows' own programs that run what they are told (a command, a script, a library):
+/// a recipe that named one of them as the program would be a command by another name.
+const RUNS_WHAT_IT_IS_TOLD: &[&str] = &[
+    "bash",        // (not shown)
+    "bitsadmin",   // (not shown)
+    "certutil",    // (not shown)
+    "cmd",         // (not shown)
+    "command",     // (not shown)
+    "conhost",     // (not shown)
+    "control",     // (not shown)
+    "cscript",     // (not shown)
+    "explorer",    // (not shown)
+    "forfiles",    // (not shown)
+    "hh",          // (not shown)
+    "installutil", // (not shown)
+    "msbuild",     // (not shown)
+    "mshta",       // (not shown)
+    "msiexec",     // (not shown)
+    "powershell",  // (not shown)
+    "pwsh",        // (not shown)
+    "reg",         // (not shown)
+    "regasm",      // (not shown)
+    "regedit",     // (not shown)
+    "regsvcs",     // (not shown)
+    "regsvr32",    // (not shown)
+    "rundll32",    // (not shown)
+    "schtasks",    // (not shown)
+    "start",       // (not shown)
+    "winecmd",     // (not shown)
+    "wineconsole", // (not shown)
+    "winevdm",     // (not shown)
+    "wmic",        // (not shown)
+    "wscript",     // (not shown)
+    "wsl",         // (not shown)
+];
+
+/// Endings of files that do something when they are opened, where a recipe's files are
+/// settings to be read.
+const RUNNABLE: &[&str] = &[
+    "application", // (not shown)
+    "bat",         // (not shown)
+    "chm",         // (not shown)
+    "cmd",         // (not shown)
+    "com",         // (not shown)
+    "cpl",         // (not shown)
+    "dll",         // (not shown)
+    "exe",         // (not shown)
+    "hta",         // (not shown)
+    "inf",         // (not shown)
+    "jse",         // (not shown)
+    "lnk",         // (not shown)
+    "msc",         // (not shown)
+    "msi",         // (not shown)
+    "msp",         // (not shown)
+    "ocx",         // (not shown)
+    "pif",         // (not shown)
+    "ps1",         // (not shown)
+    "psd1",        // (not shown)
+    "psm1",        // (not shown)
+    "reg",         // (not shown)
+    "scr",         // (not shown)
+    "sct",         // (not shown)
+    "sys",         // (not shown)
+    "url",         // (not shown)
+    "vbe",         // (not shown)
+    "vbs",         // (not shown)
+    "wsc",         // (not shown)
+    "wsf",         // (not shown)
+    "wsh",         // (not shown)
+];
+
+/// A part of a path as Windows reads it: whatever the capitals, and without the dots and
+/// spaces it drops from the end.
+fn as_windows_reads(part: &str) -> String {
+    part.trim_end_matches(['.', ' ']).to_lowercase()
+}
+
+/// Is this path (`drive_c/…`) in the folder of Windows' own programs and settings?
+fn of_windows(path: &str) -> bool {
+    path.split('/').nth(1).is_some_and(|part| as_windows_reads(part) == "windows")
+}
+
+/// May a recipe name this file (`drive_c/…`) as the program that is started? Not one in
+/// Windows' own folder, and none that runs what it is told, wherever it lies. That it is
+/// also a file the program's own installer brought is seen when it is installed.
+pub fn may_be_the_program(path: &str) -> bool {
+    let name = as_windows_reads(path.rsplit('/').next().unwrap_or_default());
+    let stem = as_windows_reads(name.strip_suffix(".exe").unwrap_or(&name));
+    inside(path) && !of_windows(path) && !RUNS_WHAT_IT_IS_TOLD.contains(&stem.as_str())
+}
+
+/// Is this file (`drive_c/…`) one that Windows or somebody opening it would run, rather
+/// than settings a program reads?
+fn is_run(path: &str) -> bool {
+    let parts: Vec<String> = path.split('/').map(as_windows_reads).collect();
+    let ending = parts.last().and_then(|name| name.rsplit_once('.')).map(|(_, ending)| ending).unwrap_or_default();
+    // (What lies in the Start menu's Startup folder is opened each time.)
+    RUNNABLE.contains(&ending) || parts.iter().any(|part| part == "start menu" || part == "startup")
+}
+
 fn plain(text: &str, most: usize) -> bool {
     text.chars().count() <= most && !text.chars().any(|c| c.is_control())
 }
@@ -274,12 +374,18 @@ impl RunRecipe {
         if self.program.as_deref().is_some_and(|path| !inside(path) || !path.to_lowercase().ends_with(".exe")) {
             return Some("\"program\" must be an .exe inside its Windows: drive_c/…".into());
         }
+        if self.program.as_deref().is_some_and(|path| !may_be_the_program(path)) {
+            return Some("\"program\" must be the program that was installed, not one of Windows' own".into());
+        }
         if self.files.len() > 8 {
             return Some("it writes more than eight files".into());
         }
         for file in &self.files {
             if !inside(&file.path.replace("{user}", "user")) {
                 return Some(format!("\"{}\" is not a file inside its Windows: drive_c/…", file.path));
+            }
+            if of_windows(&file.path) || is_run(&file.path) {
+                return Some(format!("\"{}\" is not a file of settings: a recipe writes no other kind", file.path));
             }
             if file.content.len() > 16 * 1024 || file.content.contains('\0') {
                 return Some(format!("what is written to \"{}\" must be text of at most 16 KB", file.path));
@@ -912,6 +1018,31 @@ mod tests {
         assert!(wrong(&|r| r.files[0].path = "/etc/passwd".into()).contains("inside its Windows"));
         assert!(wrong(&|r| r.program = Some("drive_c/../run.exe".into())).contains("\"program\""));
         assert!(wrong(&|r| r.program = Some("drive_c/x.sh".into())).contains("\"program\""));
+        // None of Windows' own programs, wherever a copy of one lies, and however it is
+        // written: they run what they are told.
+        for path in [
+            "drive_c/windows/system32/cmd.exe",
+            "drive_c/Windows/notepad.exe",
+            "drive_c/WINDOWS./notepad.exe",
+            "drive_c/Program Files/App/PowerShell.exe",
+            "drive_c/Program Files/App/cmd .exe",
+        ] {
+            assert!(wrong(&|r| r.program = Some(path.into())).contains("not one of Windows' own"), "{path}");
+        }
+        assert!(may_be_the_program("drive_c/Program Files/Command Center/Command Center.exe"));
+        // Files are settings: none that is run, by the person or by Windows.
+        for path in [
+            "drive_c/Program Files/App/start.bat",
+            "drive_c/Program Files/App/App.EXE",
+            "drive_c/Program Files/App/script.vbs. ",
+            "drive_c/windows/win.ini",
+            "drive_c/users/{user}/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/a.txt",
+        ] {
+            assert!(wrong(&|r| r.files[0].path = path.into()).contains("file of settings"), "{path}");
+        }
+        for path in ["drive_c/Program Files/App/app.ini", "drive_c/users/{user}/AppData/Roaming/App/config"] {
+            assert_eq!(wrong(&|r| r.files[0].path = path.into()), "", "{path}");
+        }
         // It must say what it is for, and in a form this Crumpet Market reads.
         assert!(wrong(&|r| {
             r.installers.clear();

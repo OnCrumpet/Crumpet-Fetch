@@ -289,6 +289,55 @@ fn in_the_way(dirs: &Dirs, id: &str, held: bool) -> Option<String> {
     Some(name.or_else(listed).unwrap_or_else(|| id.to_string()))
 }
 
+/// Take the app of this id off the device, and wait until Flatpak has. `from_file` is
+/// that it came from a downloaded file: that copy is this person's own, and one that is
+/// there for everyone stays. Any other is Flathub's (or Fedora's), wherever it is, and a
+/// copy from elsewhere stays. Flatpak is always told which: with two there it asks, and
+/// with nobody to answer it removes nothing.
+pub fn uninstall_flatpak(dirs: &Dirs, id: &str, from_file: bool) -> Result<()> {
+    if !flatpak_app_id_ok(id) {
+        return Err(Error::Unsupported(format!("\"{id}\" is not a Flatpak app")));
+    }
+    for scope in scopes_of(dirs, id, from_file) {
+        let mut args = vec!["uninstall", "--noninteractive", "--assumeyes"];
+        args.extend(scope.as_deref());
+        args.push(id);
+        run_flatpak(dirs, &args, &mut |_, _| true).map_err(crate::said::for_removal)?;
+    }
+    Ok(())
+}
+
+/// Which copies of an app [`uninstall_flatpak`] takes off, each as the option that says
+/// so. `None` alone where there is one, or none can be listed: Flatpak finds it.
+fn scopes_of(dirs: &Dirs, id: &str, from_file: bool) -> Vec<Option<String>> {
+    if from_file {
+        return vec![Some("--user".to_string())];
+    }
+    let listing = says(dirs, &["list", "--app", "--columns=application,installation,origin"]).unwrap_or_default(); // (not shown)
+    let there: Vec<(&str, &str)> = listing
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.split('\t').map(str::trim);
+            (columns.next() == Some(id))
+                .then(|| (columns.next().unwrap_or_default(), columns.next().unwrap_or_default()))
+        })
+        .collect();
+    if there.len() < 2 {
+        return vec![None];
+    }
+    let theirs = |origin: &str| origin == "flathub" || origin == "fedora";
+    let any = there.iter().any(|(_, origin)| theirs(origin));
+    let copies = there.iter().filter(|(_, origin)| !any || theirs(origin));
+    copies
+        .map(|(scope, _)| match *scope {
+            "user" => Some("--user".to_string()),
+            "" => None,
+            "system" => Some("--system".to_string()),
+            other => Some(format!("--installation={other}")), // (not shown)
+        })
+        .collect()
+}
+
 /// Install a downloaded Flatpak file, for this person alone, and give the app it
 /// became. What it is is read first (see `bundle`): only an app is installed, never
 /// in the place of one that is there from elsewhere unless the person said so, and

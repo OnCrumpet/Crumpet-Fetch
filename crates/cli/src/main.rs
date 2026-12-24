@@ -279,9 +279,9 @@ fn main() -> ExitCode {
             scan(&args[1..]);
             Ok(())
         }
-        Some("qbittorrent") if args.len() >= 5 => qbittorrent(&catalog, &args[1..]),
+        Some("qbittorrent") if args.len() >= 4 => qbittorrent(&catalog, &args[1..]),
         Some("torrent") if args.len() == 3 => fetch_torrent(&args[1], &args[2]),
-        Some("indexers") if args.len() >= 3 => indexers(&catalog, &args[1..]),
+        Some("indexers") if args.len() >= 2 => indexers(&catalog, &args[1..]),
         Some("archive") if args.len() >= 2 => {
             // crumpet-fetch archive [--unstated] <words>: what the Internet Archive search finds.
             let unstated = args[1] == "--unstated";
@@ -692,7 +692,7 @@ fn record(
                 }
             }
             Step::RemoveOld(old) => {
-                install::remove_placed(dirs, old);
+                install::remove_replaced(dirs, &state, &id, old);
             }
             Step::BecomeStore(file) => {
                 install::repoint_self(dirs, file);
@@ -790,16 +790,9 @@ fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
     install::remove_menu_entry(dirs, &entry.id);
     let bundled = Some(entry.flatpak.as_str()).filter(|f| install::flatpak_app_id_ok(f));
     if let Some(app_id) = entry.id.strip_prefix("flathub:").or(bundled) {
-        // (What came from a file is the person's own copy: one of the same name that is
-        // there for everyone stays.)
-        let mut args = vec!["uninstall", "--noninteractive", "--assumeyes", app_id];
-        if bundled.is_some() {
-            args.insert(1, "--user");
-        }
-        let ran = std::process::Command::new(&dirs.flatpak).args(args).status();
-        match ran {
-            Ok(status) if status.success() => println!("Flatpak uninstalled {app_id}."),
-            _ => eprintln!("Flatpak could not uninstall {app_id}: run `flatpak uninstall {app_id}`."),
+        match install::uninstall_flatpak(dirs, app_id, bundled.is_some()) {
+            Ok(()) => println!("Flatpak uninstalled {app_id}."),
+            Err(_) => eprintln!("Flatpak could not uninstall {app_id}: run `flatpak uninstall {app_id}`."),
         }
     }
     state.save_beside(&state_path.library, &mut was).map_err(|e| format!("the library could not be saved: {e}"))?;
@@ -1293,17 +1286,20 @@ fn scan(folders: &[String]) {
 /// and password are right, and to try what the app does with it.
 ///
 /// ```text
-///   crumpet-fetch qbittorrent <address> <name> <password> version
-///   crumpet-fetch qbittorrent <address> <name> <password> add <magnet link>
-///   crumpet-fetch qbittorrent <address> <name> <password> progress <hash>
-///   crumpet-fetch qbittorrent <address> <name> <password> search <words>...
+///   crumpet-fetch qbittorrent <address> <name> version
+///   crumpet-fetch qbittorrent <address> <name> add <magnet link>
+///   crumpet-fetch qbittorrent <address> <name> progress <hash>
+///   crumpet-fetch qbittorrent <address> <name> search <words>...
 /// ```
+///
+/// Its password is read from `CRUMPET_QBITTORRENT_PASSWORD`.
 fn qbittorrent(catalog: &Catalog, args: &[String]) -> Result<(), String> {
     use crumpet_fetch_install::qbittorrent::{sign_in, Connection};
-    let connection = Connection { address: args[0].clone(), name: args[1].clone(), password: args[2].clone() };
+    let password = secret("CRUMPET_QBITTORRENT_PASSWORD", "qBittorrent's password")?;
+    let connection = Connection { address: args[0].clone(), name: args[1].clone(), password };
     let http = catalog.http();
     let session = sign_in(http.as_ref(), &connection).map_err(|e| e.to_string())?;
-    match (args[3].as_str(), &args[4..]) {
+    match (args[2].as_str(), &args[3..]) {
         ("version", _) => println!("{}", session.version().map_err(|e| e.to_string())?),
         ("add", [link]) => {
             session.add(link).map_err(|e| e.to_string())?;
@@ -1329,8 +1325,7 @@ fn qbittorrent(catalog: &Catalog, args: &[String]) -> Result<(), String> {
         }
         _ => {
             return Err(
-                "use: qbittorrent <address> <name> <password> version | add <link> | progress <hash> | search <words>"
-                    .to_string(),
+                "use: qbittorrent <address> <name> version | add <link> | progress <hash> | search <words>".to_string()
             )
         }
     }
@@ -1367,20 +1362,31 @@ fn fetch_torrent(link: &str, folder: &str) -> Result<(), String> {
     }
 }
 
+/// A password or key, from the environment and never from the command line: what is typed
+/// there can be read by every program on the computer, and stays in the shell's history.
+fn secret(name: &str, what: &str) -> Result<String, String> {
+    match std::env::var(name) {
+        Ok(word) if !word.is_empty() => Ok(word),
+        _ => Err(format!("put {what} in the environment variable {name}, not on the command line")),
+    }
+}
+
 /// Ask the person's Prowlarr or Jackett from a terminal: which it is, and, given
 /// words, what it finds for them.
 ///
 /// ```text
-///   crumpet-fetch indexers <address> <API key> [words...]
+///   crumpet-fetch indexers <address> [words...]
 /// ```
+///
+/// Its API key is read from `CRUMPET_INDEXER_KEY`.
 fn indexers(catalog: &Catalog, args: &[String]) -> Result<(), String> {
     use crumpet_fetch::indexers::{check, search, Connection};
-    let connection = Connection { address: args[0].clone(), key: args[1].clone() };
+    let connection = Connection { address: args[0].clone(), key: secret("CRUMPET_INDEXER_KEY", "its API key")? };
     let http = catalog.http();
     let (kind, what) = check(http.as_ref(), &connection).map_err(|e| e.to_string())?;
     println!("{what}");
-    if args.len() > 2 {
-        let found = search(http.as_ref(), &connection, kind, &args[2..].join(" ")).map_err(|e| e.to_string())?;
+    if args.len() > 1 {
+        let found = search(http.as_ref(), &connection, kind, &args[1..].join(" ")).map_err(|e| e.to_string())?;
         for (site, one) in found.iter().take(12) {
             let (seeds, leech) = (one.seeds.unwrap_or(0), one.leech.unwrap_or(0));
             let day = one.published.map(crumpet_fetch::model::date_from_unix).unwrap_or_default();

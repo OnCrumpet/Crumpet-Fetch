@@ -169,13 +169,11 @@ impl Host for RealHost {
 /// one: for what else is to be seen to while the program runs.
 fn stream_and(program: &str, args: &[&str], each: &mut dyn FnMut(Option<&str>)) -> Result<i32> {
     use std::io::Read;
-    static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    if run == 0 {
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    SWEPT.call_once(|| {
         sweep_run_files(&std::env::temp_dir(), &|pid| std::path::Path::new(&format!("/proc/{pid}")).exists());
-    }
-    let path = std::env::temp_dir().join(format!("crumpet-run-{}-{run}.log", std::process::id())); // (not shown)
-    let said = std::fs::File::create(&path)?;
+    });
+    let (path, said) = crate::install::run_file(".log")?; // (not shown)
     let mut command = Command::new(program);
     command.args(args).env("LC_ALL", "C").stdin(Stdio::null()).stdout(said.try_clone()?).stderr(said);
     #[cfg(unix)]

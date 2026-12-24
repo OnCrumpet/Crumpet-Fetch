@@ -260,3 +260,38 @@ fn flatpak_speaks_plainly_and_the_persons_languages_stay() {
         command.get_envs().map(|(name, to)| (name.to_str().unwrap(), to.and_then(|to| to.to_str()))).collect();
     assert_eq!(set, [("LANG", Some("es_ES.UTF-8")), ("LC_ALL", None), ("LC_MESSAGES", Some("C"))]);
 }
+
+/// Flatpak asks which where an app is there twice, and does nothing with nobody to
+/// answer: it is told which, and what it says is waited for.
+#[test]
+fn an_app_that_is_there_twice_is_uninstalled_where_it_was_installed_from() {
+    let uninstall = |tag: &str, apps: &str, from_file: bool| {
+        let d = device(tag, Vec::new(), apps, "", "", "");
+        let script = std::fs::read_to_string(&d.dirs.flatpak).unwrap();
+        // As the real one answers (1.14.6) where it is not told which of two.
+        let adds = format!(
+            "\n'uninstall '*) echo \"$@\" >> '{}/asked'; case \"$*\" in *--user*|*--system*) exit 0;; esac; [ $(printf '{apps}' | grep -c {HARBOR}) = 2 ] || exit 0; echo 'error: Ref found in multiple installations' >&2; exit 1;;\nesac\n",
+            d.root.display()
+        );
+        std::fs::write(&d.dirs.flatpak, script.trim_end().strip_suffix("\nesac").unwrap().to_string() + &adds).unwrap();
+        let done = uninstall_flatpak(&d.dirs, HARBOR, from_file);
+        (done.is_ok(), d.asked())
+    };
+    let plain = format!("uninstall --noninteractive --assumeyes {HARBOR}");
+    let user = format!("uninstall --noninteractive --assumeyes --user {HARBOR}");
+    let system = format!("uninstall --noninteractive --assumeyes --system {HARBOR}");
+    let both = format!("{HARBOR}\\tuser\\tflathub\\n{HARBOR}\\tsystem\\tflathub\\n");
+    assert_eq!(uninstall("un-both", &both, false), (true, vec![user.clone(), system.clone()]));
+    // One from a file, one from Flathub: each is taken off without the other.
+    let mixed = format!("{HARBOR}\\tuser\\tharbor-origin\\n{HARBOR}\\tsystem\\tflathub\\n");
+    assert_eq!(uninstall("un-hub", &mixed, false), (true, vec![system]));
+    assert_eq!(uninstall("un-file", &mixed, true), (true, vec![user]));
+    // Once only: Flatpak knows where it is.
+    let once = format!("{HARBOR}\\tsystem\\tflathub\\n");
+    assert_eq!(uninstall("un-once", &once, false), (true, vec![plain]));
+    // It answers no: said, never taken for done.
+    let d = device("un-refused", Vec::new(), "", "", "", "");
+    std::fs::write(&d.dirs.flatpak, "#!/bin/sh\necho 'error: it is in use' >&2\nexit 1\n").unwrap();
+    assert!(uninstall_flatpak(&d.dirs, HARBOR, false).is_err());
+    assert!(uninstall_flatpak(&d.dirs, "--all", false).is_err());
+}

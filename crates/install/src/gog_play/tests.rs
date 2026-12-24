@@ -231,6 +231,17 @@ fn saves_are_looked_at_sent_and_never_replaced_unasked() {
     assert!(why.contains("Sign in to GOG to keep your saves"), "{why}");
 }
 
+/// Where what was agreed with the account that is signed in is kept.
+#[cfg(unix)]
+fn agreed_beside(run: &Path) -> PathBuf {
+    let files = std::fs::read_dir(run.parent().unwrap()).unwrap().flatten().map(|entry| entry.path());
+    let mut agreed = files
+        .filter(|file| file.file_name().unwrap().to_string_lossy().starts_with("saves-agreed-"))
+        .collect::<Vec<_>>();
+    assert_eq!(agreed.len(), 1);
+    agreed.remove(0)
+}
+
 /// A game set up through Proton, with a save folder of its own, and its launcher.
 #[cfg(unix)]
 fn set_up(app: &App) -> (PathBuf, PathBuf) {
@@ -251,7 +262,7 @@ fn a_game_installed_again_gets_its_saves_back_from_the_cloud() {
     let save = folder.join("again.sav");
     std::fs::write(&save, "forty hours").unwrap();
     assert!(matches!(saves(Some(Keep::Ask)), Saves::Moved { sent: 1, .. }));
-    let agreed = run.with_file_name("saves-agreed.json");
+    let agreed = agreed_beside(&run);
     let noted = std::fs::read(&agreed).unwrap();
     assert!(crate::install::remove_placed(&app.dirs, &run));
     // (As an earlier version kept what was agreed: in the settings, where it outlived
@@ -270,7 +281,7 @@ fn a_game_installed_again_gets_its_saves_back_from_the_cloud() {
     assert!(crate::install::remove_placed(&app.dirs, &run));
     set_up(&app);
     std::fs::write(&save, "a new game").unwrap();
-    assert!(matches!(saves(Some(Keep::SendOnly)), Saves::Moved { sent: 0, fetched: 0, .. }));
+    assert_eq!(saves(Some(Keep::SendOnly)), Saves::Differ);
     assert_eq!(crumpet_fetch::demo::demo_cloud_get("saves/again.sav").as_deref(), Some(&b"forty hours"[..]));
     assert_eq!(saves(Some(Keep::Ask)), Saves::Differ);
 }
@@ -288,11 +299,22 @@ fn what_was_agreed_before_is_carried_into_the_games_folder() {
     }
     std::fs::write(folder.join("carried.sav"), "played").unwrap();
     saves(Some(Keep::Ask));
-    let agreed = run.with_file_name("saves-agreed.json");
+    let agreed = agreed_beside(&run);
     let before = app.dirs.config.join("cloud-saves").join(GAME.to_string()).join("agreed.json");
     std::fs::create_dir_all(before.parent().unwrap()).unwrap();
     std::fs::copy(&agreed, &before).unwrap();
     std::fs::remove_file(&agreed).unwrap();
     assert!(matches!(saves(None), Saves::InStep { .. }));
     assert!(agreed.is_file() && !before.exists());
+    // One that does not say whose it is, and speaks of another account's cloud: these
+    // saves are not in this one, and go there.
+    std::fs::remove_file(&agreed).unwrap();
+    std::fs::write(folder.join("theirs.sav"), "of another account").unwrap();
+    let unnamed = run.with_file_name("saves-agreed.json");
+    let sum = crumpet_fetch::gog_titles::md5_hex(b"of another account");
+    std::fs::write(&unnamed, format!(r#"{{"files":{{"saves/theirs.sav":["{sum}","elsewhere"]}}}}"#)).unwrap();
+    assert!(matches!(saves(None), Saves::Waiting { here: true, .. } | Saves::Differ));
+    assert!(matches!(saves(Some(Keep::ThisDevice)), Saves::Moved { sent: 1.., .. }));
+    assert!(crumpet_fetch::demo::demo_cloud_get("saves/theirs.sav").is_some());
+    assert!(agreed.is_file() && unnamed.is_file());
 }

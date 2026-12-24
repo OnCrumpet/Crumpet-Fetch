@@ -962,6 +962,142 @@ mod planning_and_installing {
         }
     }
 
+    /// The library's entry for an app the store put in place.
+    fn placed(id: &str, path: &Path) -> crumpet_fetch::library::InstalledApp {
+        let mut json = serde_json::json!({"id": id, "name": "An app", "version": "1", "store_managed": true});
+        json["path"] = path.display().to_string().into();
+        serde_json::from_value(json).unwrap()
+    }
+
+    /// What is in the Applications folder is replaced by a newer version of the same app
+    /// only: neither a program the person put there nor another app that publishes under
+    /// the same file name is.
+    #[test]
+    fn an_appimage_never_takes_the_place_of_anything_but_itself() {
+        let dirs = temp_dirs("appimage-names");
+        std::fs::create_dir_all(&dirs.applications).unwrap();
+        let name = "Notes-x86_64.AppImage";
+        let theirs = dirs.applications.join(name);
+        std::fs::write(&theirs, b"the person's own").unwrap();
+        let install = |id: &str, body: &'static [u8], here: Option<&crumpet_fetch::library::InstalledApp>| {
+            let app = ForApp { id, here };
+            let open = |_: &Path| -> Result<()> { unreachable!("nothing is opened") };
+            let made = plan_for(name, "linux-x64-fedora");
+            let host = &crate::os::RealHost;
+            execute_for(Some(app), host, &made, &asset(name, None), &Fake(body), &dirs, &open, &[], &mut |_, _| true)
+                .unwrap()
+                .file
+                .unwrap()
+        };
+        let first = install("github:harbor/notes", b"harbor", None);
+        let second = install("github:glacier/notes", b"glacier", None);
+        assert_eq!(first, dirs.applications.join("Notes-x86_64 (2).AppImage"));
+        assert_eq!(second, dirs.applications.join("Notes-x86_64 (3).AppImage"));
+        // An update of one of them goes where it was.
+        let entry = placed("github:harbor/notes", &first);
+        assert_eq!(install("github:harbor/notes", b"harbor 2", Some(&entry)), first);
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+        assert_eq!(
+            [read(&theirs), read(&first), read(&second)],
+            ["the person's own", "harbor 2", "glacier"].map(String::from)
+        );
+        // The folder one was unpacked into is as good as its file.
+        let apps = temp_dirs("appimage-unpacked").applications;
+        std::fs::create_dir_all(apps.join("Notes.AppDir")).unwrap();
+        let start = apps.join("Notes.AppDir").join("AppRun");
+        assert_eq!(appimage::place_of_program(&apps, "Notes.AppImage", None), apps.join("Notes (2).AppImage"));
+        assert_eq!(appimage::place_of_program(&apps, "Notes.AppImage", Some(&start)), apps.join("Notes.AppImage"));
+    }
+
+    /// Two apps that an earlier version put in one place: updating one under a new name
+    /// does not take the file the other is started by.
+    #[test]
+    fn the_file_before_stays_where_another_app_is_started_by_it() {
+        let dirs = temp_dirs("replaced");
+        std::fs::create_dir_all(&dirs.applications).unwrap();
+        let old = dirs.applications.join("Notes.AppImage");
+        std::fs::write(&old, b"x").unwrap();
+        let mut library = crumpet_fetch::library::Library::default();
+        library.library.push(placed("github:harbor/notes", &old));
+        library.library.push(placed("github:glacier/notes", &old));
+        assert!(!remove_replaced(&dirs, &library, "github:harbor/notes", &old));
+        assert!(old.exists());
+        library.library.pop();
+        assert!(remove_replaced(&dirs, &library, "github:harbor/notes", &old));
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn a_copy_that_fails_leaves_the_version_that_was_there() {
+        let dirs = temp_dirs("into-place");
+        std::fs::create_dir_all(&dirs.applications).unwrap();
+        let old = dirs.applications.join("Notes.AppImage");
+        std::fs::write(&old, b"old").unwrap();
+        assert!(appimage::copy_into_place(&dirs.cache.join("not-there"), &old).is_err());
+        assert_eq!(std::fs::read(&old).unwrap(), b"old");
+        let new = dirs.applications.join("new");
+        std::fs::write(&new, b"new").unwrap();
+        appimage::copy_into_place(&new, &old).unwrap();
+        assert_eq!(std::fs::read(&old).unwrap(), b"new");
+        // Nothing half done is left beside it.
+        assert_eq!(std::fs::read_dir(&dirs.applications).unwrap().count(), 2);
+    }
+
+    /// The version that is running can be replaced: the system refuses to write into a
+    /// program while it runs.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_program_is_replaced_while_it_runs() {
+        let dirs = temp_dirs("running");
+        std::fs::create_dir_all(&dirs.applications).unwrap();
+        let program = dirs.applications.join("sleeper");
+        std::fs::copy("/bin/sleep", &program).unwrap();
+        let mut running = std::process::Command::new(&program).arg("30").spawn().unwrap();
+        let refused = std::fs::write(&program, b"x").is_err();
+        let new = dirs.applications.join("new");
+        std::fs::write(&new, b"new").unwrap();
+        let copied = appimage::copy_into_place(&new, &program);
+        let _ = running.kill();
+        let _ = running.wait();
+        assert!(refused, "the test would show nothing");
+        copied.unwrap();
+        assert_eq!(std::fs::read(&program).unwrap(), b"new");
+    }
+
+    /// Two ids can come out as one name for a menu entry: each app has an entry of its
+    /// own all the same, and taking one away leaves the other's.
+    #[test]
+    fn two_apps_never_share_a_menu_entry() {
+        let mut dirs = temp_dirs("menu-names");
+        dirs.desktop = Some(dirs.cache.join("desktop"));
+        std::fs::create_dir_all(dirs.desktop.as_ref().unwrap()).unwrap();
+        let (one, two) = ("github:foo-bar/baz", "github:foo/bar-baz");
+        let add = |id: &str, name: &str| {
+            let entry = add_menu_entry(&dirs, id, name, &dirs.applications.join(name)).unwrap();
+            put_on_desktop(&dirs, id, &entry);
+            entry
+        };
+        let first = add(one, "One");
+        assert_eq!(first, dirs.menu.join("crumpet-github-foo-bar-baz.desktop"), "as it always was");
+        let second = add(two, "Two");
+        assert_ne!(first, second);
+        let names = |path: &Path| std::fs::read_to_string(path).unwrap().contains("Name=One");
+        assert!(names(&first) && !names(&second));
+        // Written again (an update), each stays where it is.
+        assert_eq!((add(one, "One"), add(two, "Two")), (first.clone(), second.clone()));
+        let on_desktop = |entry: &Path| dirs.desktop.as_ref().unwrap().join(entry.file_name().unwrap());
+        assert!(on_desktop(&first).exists() && on_desktop(&second).exists());
+        remove_menu_entry(&dirs, one);
+        assert!(!first.exists() && !on_desktop(&first).exists());
+        assert!(second.exists() && on_desktop(&second).exists());
+        // With the first gone, the second still has its own.
+        assert_eq!(menu_entry_path(&dirs, two), second);
+        remove_menu_entry(&dirs, one);
+        assert!(second.exists());
+        remove_menu_entry(&dirs, two);
+        assert!(!second.exists() && !on_desktop(&second).exists());
+    }
+
     #[test]
     fn only_a_digest_that_can_be_checked_counts_as_one() {
         let dirs = temp_dirs("digest-kinds");

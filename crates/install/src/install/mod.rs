@@ -534,11 +534,14 @@ fn execute_step(
                 std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755))?;
             }
             std::fs::create_dir_all(&dirs.applications)?;
-            let target = dirs.applications.join(dest.file_name().unwrap_or_default());
-            // rename() fails across filesystems; fall back to copy + delete.
+            let mine = app.and_then(|app| app.here).filter(|here| here.store_managed);
+            let mine = mine.and_then(|here| here.path.as_deref()).map(Path::new);
+            let target = appimage::place_of_program(&dirs.applications, &safe_file_name(&asset.name), mine);
+            // (Between two disks a file cannot be renamed.)
             if std::fs::rename(&dest, &target).is_err() {
-                std::fs::copy(&dest, &target)?;
-                std::fs::remove_file(&dest)?;
+                let copied = appimage::copy_into_place(&dest, &target);
+                let _ = std::fs::remove_file(&dest);
+                copied?;
             }
             // There for good before anything is said to be installed.
             crumpet_fetch::library::on_disk(&target);
@@ -554,7 +557,8 @@ fn execute_step(
         Action::SystemPackage => {
             let tool =
                 PackageTool::of(plan).ok_or_else(|| Error::Unsupported("There is nothing to run.".to_string()))?;
-            let done = package::carry_out(host, tool, &dest, asset.adds_source.as_deref(), &asset.url, progress);
+            let source = asset.adds_source.as_deref();
+            let done = package::carry_out_checked(host, tool, &dest, &actual, source, &asset.url, progress);
             // The package manager has its own copy now, or will not take it: either
             // way the file has done its work. Unless the person is to be asked about
             // the source it sets up: then it is kept for their answer, and not
@@ -717,8 +721,6 @@ pub fn checked_torrent(http: &dyn Http, asset: &Asset, dirs: &Dirs) -> Result<Op
     }
 }
 
-/// A name in `folder` that nothing has yet: `name` itself, or else "name (2).ext",
-/// "name (3).ext" and so on, as a browser names a second download of one file.
 /// Where a file is fetched to before it is checked: under a name of its own, the same
 /// each time for the same address, so that a paused download is found again.
 fn staged_for(folder: &Path, asset: &Asset) -> PathBuf {
@@ -771,9 +773,16 @@ pub fn discard_unfinished(plan: &InstallPlan, asset: &Asset, dirs: &Dirs) {
     crumpet_fetch::http::forget_resume(&staged_for(&folder, asset));
 }
 
+/// A name in `folder` that nothing has yet: `name` itself, or else "name (2).ext",
+/// "name (3).ext" and so on, as a browser names a second download of one file.
 pub(crate) fn free_name(folder: &Path, name: &str) -> PathBuf {
+    name_not(folder, name, &|path| std::fs::symlink_metadata(path).is_ok())
+}
+
+/// The same, for whatever counts as `taken`.
+fn name_not(folder: &Path, name: &str, taken: &dyn Fn(&Path) -> bool) -> PathBuf {
     let first = folder.join(name);
-    if std::fs::symlink_metadata(&first).is_err() {
+    if !taken(&first) {
         return first;
     }
     // "tool-1.0.tar.gz" is "tool-1.0 (2).tar.gz": the number goes before the ending,
@@ -790,10 +799,7 @@ pub(crate) fn free_name(folder: &Path, name: &str) -> PathBuf {
         Some(at) => (&name[..at], &name[at..]),
         None => (name, ""),
     };
-    (2..1000)
-        .map(|n| folder.join(format!("{stem} ({n}){ending}")))
-        .find(|path| std::fs::symlink_metadata(path).is_err())
-        .unwrap_or(first)
+    (2..1000).map(|n| folder.join(format!("{stem} ({n}){ending}"))).find(|path| !taken(path)).unwrap_or(first)
 }
 
 #[cfg(test)]
