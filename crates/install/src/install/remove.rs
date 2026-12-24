@@ -37,8 +37,9 @@ pub struct Sweep {
 /// Asked before any removal is run: on Arch, removing the only kernel was done and
 /// said done, and the computer no longer started.
 /// [Each system's own files, read as documented: Arch's `/usr/lib/modules/*/pkgbase`,
-/// dpkg's `Essential`/`Priority: required`, dnf's `/etc/dnf/protected.d`. Tested
-/// with stand-ins of them.]
+/// dpkg's `Essential`/`Priority: required`, dnf's `/etc/dnf/protected.d`, on openSUSE and
+/// Alpine the package that owns the kernel's files, by rpm's and apk's word. Tested with
+/// stand-ins of them.]
 pub fn keeps_the_system_running(host: &dyn crate::os::Host, id: &AppId) -> Option<&'static str> {
     const KERNEL: &str = "This is the kernel your computer starts with.";
     const LAST_KERNEL: &str = "This is the only kernel on your computer: without it, it cannot start.";
@@ -165,8 +166,97 @@ pub fn keeps_the_system_running(host: &dyn crate::os::Host, id: &AppId) -> Optio
                 .collect();
             protected.iter().any(|kept| kept == name).then_some(NEEDED)
         }
+        SourceKind::Zypper => {
+            // Which packages own a kernel's own file, for one release of it.
+            let owners = |release: &str| -> Vec<String> {
+                let places = [
+                    format!("/usr/lib/modules/{release}/vmlinuz"),
+                    format!("/boot/vmlinuz-{release}"),
+                    format!("/lib/modules/{release}"),
+                ];
+                let ask = |place: &String| {
+                    let out = host.run_briefly("rpm", &["-qf", "--qf", "%{NAME}\\n", place], 10).ok()?;
+                    let names: Vec<String> = out.stdout.split_whitespace().map(str::to_string).collect();
+                    (out.code == 0 && !names.is_empty()).then_some(names)
+                };
+                places.iter().find_map(ask).unwrap_or_default()
+            };
+            kept_kernel(host, name, &running, &owners, &|name| {
+                const PARTS: [&str; 6] = ["devel", "source", "firmware", "docs", "headers", "macros"]; // (not shown)
+                name.starts_with("kernel-") && !PARTS.iter().any(|part| name.contains(part))
+            })
+            .map(|running| if running { KERNEL } else { LAST_KERNEL })
+        }
+        SourceKind::Apk => {
+            // Alpine's own basic folders and tools, and what postmarketOS starts a phone
+            // with: `apk del` takes any of them without a word.
+            const NAMES: [&str; 8] = [
+                "musl",
+                "apk-tools",
+                "mkinitfs",
+                "syslinux",
+                "boot-deploy",
+                "alpine-keys",
+                "alpine-conf",
+                "libc-utils",
+            ]; // (not shown)
+            const FAMILIES: [&str; 5] =
+                ["alpine-base", "busybox", "postmarketos-base", "postmarketos-mkinitfs", "device-"]; // (not shown)
+            if NAMES.contains(&name) || FAMILIES.iter().any(|family| name.starts_with(family)) {
+                return Some(NEEDED);
+            }
+            // "/lib/modules/6.12.8-0-lts/modules.order is owned by linux-lts-6.12.8-r0"
+            const OWNED: &str = " is owned by "; // (not shown)
+            let owners = |release: &str| -> Vec<String> {
+                ["modules.order", "modules.builtin"] // (not shown)
+                    .iter()
+                    .find_map(|file| {
+                        let place = format!("/lib/modules/{release}/{file}");
+                        let out = host.run_briefly("apk", &["info", "--who-owns", &place], 10).ok()?;
+                        let owner =
+                            out.stdout.lines().find_map(|line| Some(line.split_once(OWNED)?.1.trim().to_string()))?;
+                        Some(vec![owner.rsplitn(3, '-').nth(2)?.to_string()])
+                    })
+                    .unwrap_or_default()
+            };
+            kept_kernel(host, name, &running, &owners, &|name| {
+                name.strip_prefix("linux-").is_some_and(|flavor| {
+                    host.exists(&format!("/boot/vmlinuz-{flavor}"))
+                        || host.exists(&format!("/usr/share/kernel/{flavor}"))
+                })
+            })
+            .map(|running| if running { KERNEL } else { LAST_KERNEL })
+        }
         _ => None,
     }
+}
+
+/// Is this package the kernel that runs now (true) or the last one there is (false),
+/// where the package manager has to be asked which package a kernel is? None where it is
+/// neither. `owners`: the packages one release's kernel belongs to; `looks_like_one`: a
+/// kernel by its name, for where nobody can say whose the kernels are: that one stays.
+fn kept_kernel(
+    host: &dyn crate::os::Host,
+    name: &str,
+    running: &str,
+    owners: &dyn Fn(&str) -> Vec<String>,
+    looks_like_one: &dyn Fn(&str) -> bool,
+) -> Option<bool> {
+    let owns = |release: &str| owners(release).iter().any(|owner| owner == name);
+    if !running.is_empty() && owns(running) {
+        return Some(true);
+    }
+    let mut releases = host.list("/usr/lib/modules");
+    releases.extend(host.list("/lib/modules"));
+    releases.sort();
+    releases.dedup();
+    let whose: Vec<Vec<String>> = releases.iter().map(|release| owners(release)).filter(|o| !o.is_empty()).collect();
+    let mine = |owners: &Vec<String>| owners.iter().any(|owner| owner == name);
+    let last = match whose.iter().any(mine) {
+        true => whose.iter().all(mine),
+        false => whose.is_empty() && looks_like_one(name),
+    };
+    last.then_some(false)
 }
 
 /// The removal of one package and nothing else. Each tool is asked in the way that
