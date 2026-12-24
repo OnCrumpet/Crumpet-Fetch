@@ -209,13 +209,14 @@ fn only_what_was_here_before_and_is_a_program_can_be_open_as_it_was() {
 fn a_real_program_replaced_as_it_runs_is_found_and_closes() {
     let folder = std::env::temp_dir().join(format!("crumpet-running-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    let (old, new) = (folder.join("sleeper-1"), folder.join("sleeper-2"));
-    let sleep = ["/usr/bin/sleep", "/bin/sleep"].iter().find(|p| Path::new(p).exists()).unwrap();
-    // (One program for all of coreutils looks at the name it is started by.)
-    std::fs::copy(sleep, &old).unwrap();
+    let (old, new) = (folder.join("reader-1"), folder.join("reader-2"));
+    // A shell that waits for a line it is never given. (Not `sleep`: Ubuntu 26.04's will
+    // not run under another name.)
+    std::fs::copy("/bin/sh", &old).unwrap();
     let start = || {
         use std::os::unix::process::CommandExt;
-        std::process::Command::new(&old).arg0("sleep").arg("60").spawn()
+        let mut shell = std::process::Command::new(&old);
+        shell.arg0("sh").args(["-c", "read line"]).stdin(std::process::Stdio::piped()).spawn()
     };
     let mut child = crate::install::not_while_busy(start).unwrap();
     std::fs::remove_file(&old).unwrap();
