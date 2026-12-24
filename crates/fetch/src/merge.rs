@@ -663,7 +663,12 @@ const ONE_APP: &[&[&str]] = &[
     &["winget:Apache.OpenOffice", "msstore:XP89J5462CMGJD"],
     &["winget:geeksoftwareGmbH.PDF24Creator", "msstore:XPFD51H3VQZFM0"],
     &["winget:PuTTY.PuTTY", "msstore:XPFNZKSKLBP7RJ"],
-    &["winget:KDE.Krita", "msstore:9N6X57ZGRW96", "steam:280680"],
+    // (GitHub's is KDE's own mirror, and says so.)
+    &["winget:KDE.Krita", "msstore:9N6X57ZGRW96", "steam:280680", "flathub:org.kde.krita", "github:KDE/krita"],
+    &["flathub:org.wezfurlong.wezterm", "github:wezterm/wezterm", "winget:wez.wezterm"],
+    &["flathub:org.zotero.Zotero", "github:zotero/zotero", "winget:DigitalScholar.Zotero"],
+    &["flathub:org.bleachbit.BleachBit", "github:bleachbit/bleachbit", "winget:BleachBit.BleachBit"],
+    &["flathub:io.mpv.Mpv", "github:mpv-player/mpv"],
     &["winget:SoftFever.OrcaSlicer", "msstore:9MV6GL23XM59"],
     &["winget:M2Team.NanaZip", "msstore:9N8G7TSCL18R"],
     &["winget:M2Team.NanaZip.Preview", "msstore:9NZL0LRP1BNL"],
@@ -2114,6 +2119,18 @@ mod tests {
         // And the store's own list does: Helix's project is on it.
         assert!(same_app(&app("snap:helix", "Helix"), &app("github:helix-editor/helix", "Helix")));
         assert!(!same_app(&app("snap:helix", "Helix"), &app("github:helix-app/helix", "Helix")));
+        // As are these, whose entries do not name the project.
+        for (entry, project, name) in [
+            ("flathub:org.wezfurlong.wezterm", "github:wezterm/wezterm", "WezTerm"),
+            ("winget:wez.wezterm", "github:wezterm/wezterm", "WezTerm"),
+            ("flathub:org.zotero.Zotero", "github:zotero/zotero", "Zotero"),
+            ("flathub:org.bleachbit.BleachBit", "github:bleachbit/bleachbit", "BleachBit"),
+            ("flathub:org.kde.krita", "github:KDE/krita", "Krita"),
+            ("flathub:io.mpv.Mpv", "github:mpv-player/mpv", "mpv"),
+        ] {
+            assert!(same_app(&app(entry, name), &app(project, name)), "{entry}");
+            assert!(!same_app(&app(entry, name), &app("github:someone/else", name)), "{entry}");
+        }
         // Somebody's own program for a service is on a list too, and is not the
         // service's app.
         let googles = app("play:com.google.android.apps.youtube.music", "YouTube Music");
