@@ -12,6 +12,40 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   taken away, everything moved to Arch's newest, and back to the tested system. An
   update known not to fit is no longer offered as if it would install.
 - `arch_packages::search` finds packages in Arch's own repositories. Nothing of the AUR.
+- What the system's package manager lists takes less memory, and what is
+  installed is read again only once its record changed: `rpm -qa` ran for each search.
+  dnf's list is kept from one start to the next, in `dnf-list.txt` in the cache folder,
+  while dnf's own lists and settings are what they were. `SystemPackage`'s `repo`, `arch`,
+  `homepage` and `license` are `Arc<str>` now.
+- `Source::warm_up` reads the package manager's lists too, and may take seconds: it is not
+  for the thread that draws. `Source::ready` says whether a summary can be had without a
+  long list being read first.
+- The bundled lists of sites for adults, for gambling and for piracy are kept as the text
+  they are and take a fraction of the memory.
+- Answers kept in the cache's `http` folder that nobody asked for again in 30 days are
+  dropped at a start (`http::forget_older_than`). Nothing cleared them before.
+- `Http::download_for_cache` is `download` without waiting for the disk itself, which
+  pictures now use. It has a default, so other implementations go on as they are. A
+  picture left empty by a power cut is fetched again.
+- The home page's lists, and an app's listings at other sources (`Catalog::elsewhere`),
+  are asked of all the sources at once. What comes back is in the same order, and no
+  source is asked more than it was.
+- `Catalog::featured_at_once` gives the first page without waiting for the package
+  manager's lists; `featured` gives it in full once `Catalog::warm_up` is done. `warm_up`
+  gets the sources ready at the same time as each other, and waits for them.
+- A check for updates runs apt's simulation once, not twice.
+- The torrent client starts where the system has no IPv6. Part of that is a changed copy
+  of `librqbit-tracker-comms`, in `vendor`: a client built on Fetch needs the line in its
+  own `Cargo.toml` as well, or its torrents still do not start there:
+
+  ```toml
+  [patch.crates-io]
+  librqbit-tracker-comms = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "..." }
+  ```
+- The pages of Steam's and GOG's games can be read on Android too (`Source::readable_on`):
+  pictures, facts, tags, reviews and news, for a client that shows the games a person has
+  there and plays them from their computer. Nothing of theirs is found by a search or
+  offered to install there, as before.
 
 ## 0.10.8 (2026-12-24)
 

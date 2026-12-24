@@ -56,6 +56,19 @@ pub trait Http: Send + Sync {
     /// Returns the SHA-256 of what was written, as lowercase hex.
     fn download(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String>;
 
+    /// The same, for what can be fetched again at any time (a picture for the cache):
+    /// not waited for to be on the disk itself, which costs a slow disk (a TV box's, a
+    /// hard drive) more than the picture does. If the power goes just then, the file may be
+    /// left empty: whoever reads it back takes such a one for none.
+    fn download_for_cache(
+        &self,
+        url: &str,
+        dest: &Path,
+        progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+    ) -> Result<String> {
+        self.download(url, dest, progress)
+    }
+
     /// The same, for a download the person may pause and pick up again: what has come
     /// is kept beside `dest` (see [`resume_file`]) when it stops, for whatever reason,
     /// and the next download to `dest` asks only for the rest. (Throwing that away, on
@@ -1051,6 +1064,29 @@ impl Http for NetHttp {
     }
 
     fn download(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        self.download_to(url, dest, progress, true)
+    }
+
+    fn download_for_cache(
+        &self,
+        url: &str,
+        dest: &Path,
+        progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+    ) -> Result<String> {
+        self.download_to(url, dest, progress, false)
+    }
+}
+
+#[cfg(feature = "net")]
+impl NetHttp {
+    /// Fetch a file whole; `lasting`: and see it onto the disk before it is used.
+    fn download_to(
+        &self,
+        url: &str,
+        dest: &Path,
+        progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+        lasting: bool,
+    ) -> Result<String> {
         let resp = self.call(url)?;
         let total = header(&resp, "content-length").and_then(|v| v.parse::<u64>().ok());
         if total.is_some_and(|total| total > MOST_DOWNLOADED) {
@@ -1099,10 +1135,14 @@ impl Http for NetHttp {
             }
         }
         file.flush()?;
-        let _ = file.sync_all();
+        if lasting {
+            let _ = file.sync_all();
+        }
         drop(file);
         std::fs::rename(&partial, dest)?;
-        crate::library::on_disk(dest);
+        if lasting {
+            crate::library::on_disk(dest);
+        }
         Ok(hex(&hasher.finalize()))
     }
 }
@@ -1190,6 +1230,28 @@ pub fn part_beside(dest: &Path) -> std::path::PathBuf {
     dest.with_file_name(name)
 }
 
+/// Drop the answers in this folder (a [`CachedHttp`]'s) that nobody has asked for again in
+/// `most`: each search and page leaves some, and nothing else ever takes them away. (What
+/// is asked for again is written anew, so its date is the last time it was wanted.) Only
+/// files named as an answer is, whatever else is there. Says how many went.
+pub fn forget_older_than(dir: &Path, most: Duration) -> usize {
+    let answer = |name: &str| {
+        let stem = name.strip_suffix(".json").or_else(|| name.strip_suffix(".part"));
+        stem.is_some_and(|stem| stem.len() == 32 && stem.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    let old = |entry: &std::fs::DirEntry| {
+        // (Of the entry itself: what a link points at is not looked at, nor removed.)
+        let meta = entry.metadata().ok().filter(|meta| meta.is_file());
+        let changed = meta.and_then(|meta| meta.modified().ok());
+        changed.and_then(|at| at.elapsed().ok()).is_some_and(|age| age > most)
+    };
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| answer(&entry.file_name().to_string_lossy()) && old(entry))
+        .filter(|entry| std::fs::remove_file(entry.path()).is_ok())
+        .count()
+}
+
 /// Remembers GET responses on disk for `ttl`. With 60 unauthenticated GitHub requests an
 /// hour, not asking twice is the difference between a usable store and an error page.
 pub struct CachedHttp<H> {
@@ -1268,6 +1330,15 @@ impl<H: Http> CachedHttp<H> {
 }
 
 impl<H: Http> Http for CachedHttp<H> {
+    fn download_for_cache(
+        &self,
+        url: &str,
+        dest: &Path,
+        progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+    ) -> Result<String> {
+        self.inner.download_for_cache(url, dest, progress)
+    }
+
     fn get_range(&self, url: &str, from: u64, length: u64) -> Result<Vec<u8>> {
         self.inner.get_range(url, from, length)
     }
@@ -1373,6 +1444,14 @@ impl<H: Http> Http for CachedHttp<H> {
 }
 
 impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
+    fn download_for_cache(
+        &self,
+        url: &str,
+        dest: &Path,
+        progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+    ) -> Result<String> {
+        (**self).download_for_cache(url, dest, progress)
+    }
     fn get_range(&self, url: &str, from: u64, length: u64) -> Result<Vec<u8>> {
         (**self).get_range(url, from, length)
     }
@@ -1669,6 +1748,49 @@ mod tests {
         std::fs::write(&written[0], "").unwrap();
         inner.fail.store(true, Ordering::SeqCst);
         assert!(expired.get("https://x/a").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder of kept answers, among them what must stay: only answers go, and only old
+    /// ones.
+    #[test]
+    fn old_answers_are_dropped_and_nothing_else_is() {
+        let dir = std::env::temp_dir().join(format!("crumpet-old-answers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let month = Duration::from_secs(30 * 24 * 60 * 60);
+        assert_eq!(forget_older_than(&dir, month), 0, "no folder yet");
+        let inner = std::sync::Arc::new(Counting { calls: AtomicUsize::new(0), fail: false.into() });
+        let cache = CachedHttp::new(inner, dir.clone(), Duration::from_secs(3600));
+        let answer = |url: &str| {
+            cache.get(url).unwrap();
+            cache.path_for(url)
+        };
+        let (old, new, asked_again) = (answer("https://x/old"), answer("https://x/new"), answer("https://x/again"));
+        let left = old.with_extension("part");
+        let others = [
+            "app-flathub-org.example.App.png",
+            "x.json",
+            "library.json",
+            "0123456789abcdef0123456789abcdef",
+            "zz23456789abcdef0123456789abcdef.json",
+        ]
+        .map(|name| dir.join(name));
+        for file in others.iter().chain([&left]) {
+            std::fs::write(file, "x").unwrap();
+        }
+        // A folder named as an answer is, with something in it.
+        let folder = dir.join("fedcba9876543210fedcba9876543210.json");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("kept"), "x").unwrap();
+        for file in others.iter().chain([&old, &left, &asked_again]) {
+            let long_ago = SystemTime::now() - month - Duration::from_secs(60);
+            std::fs::OpenOptions::new().write(true).open(file).unwrap().set_modified(long_ago).unwrap();
+        }
+        // Wanted again: written anew, and as good as new.
+        cache.get("https://x/again").unwrap();
+        assert_eq!(forget_older_than(&dir, month), 2);
+        assert!(!old.exists() && !left.exists() && new.exists() && asked_again.exists());
+        assert!(others.iter().all(|file| file.exists()) && folder.join("kept").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
