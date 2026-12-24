@@ -14,6 +14,8 @@
   (`merge::Why::Current` is new).
 - 190 more well-known Android apps are found by name on Google Play. The AUR and winget are
   asked for a package of exactly the name typed as well.
+- A copy of an app that someone else put up says so and no longer comes first, and on
+  Windows and Android the makers' own app comes before their website.
 - A part of a word is no longer taken for a website, and a name such as "QEMU" is not set
   right to that of another app.
 - From GitHub, a project's own program is offered before its helpers and debug data, and
