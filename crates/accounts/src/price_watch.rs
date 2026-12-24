@@ -83,10 +83,10 @@ pub fn newly_on_sale(prices: &[Price], favourites: &[String], told: &Path) -> Ve
         now.insert(price.id.clone(), price.cut().max(told));
     }
     if now != before {
-        if let Some(folder) = told.parent() {
-            let _ = std::fs::create_dir_all(folder);
-        }
-        let _ = std::fs::write(told, serde_json::to_string(&now).unwrap_or_default());
+        // Only the person can read it: it says what their favourites are.
+        let _ = crumpet_fetch::library::write_private(told, serde_json::to_string(&now).unwrap_or_default().as_bytes());
+    } else {
+        crumpet_fetch::library::keep_private(told);
     }
     new
 }
@@ -143,6 +143,16 @@ mod tests {
         // A file that is not ours: taken as nothing told.
         std::fs::write(&told, "not json").unwrap();
         assert_eq!(new(&[price("gog:7", 10)]), ["gog:7"]);
+        #[cfg(unix)]
+        {
+            // Nobody else may read it, nor one an earlier version left open.
+            use std::os::unix::fs::PermissionsExt;
+            let mode = || std::fs::metadata(&told).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(), 0o600);
+            std::fs::set_permissions(&told, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(new(&[]).is_empty());
+            assert_eq!(mode(), 0o600);
+        }
         let _ = std::fs::remove_dir_all(&folder);
     }
 

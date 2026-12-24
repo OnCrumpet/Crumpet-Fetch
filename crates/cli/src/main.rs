@@ -29,7 +29,9 @@ COMMANDS:
     library                Apps installed through the store
     updates                Check the library for newer releases
     upgrade [id]...        Install the updates the library's apps have (all, or these),
-                           as the app does: not one held back, nor a version skipped
+                           as the app does: not one held back, nor a version skipped.
+                           Left to the app: Crumpet Market itself, and one that has
+                           changed hands since you installed it
     remove <id>            Take an app out of the library, and uninstall what the store
                            put on this computer for it
     export [file]          Write the library and favourites to a file (no settings, no token)
@@ -135,22 +137,36 @@ impl Repositories {
 
     /// Written into the command's settings file, leaving the rest of it as it is.
     fn save(&self, path: &Path) -> Result<(), String> {
-        let mut all: serde_json::Value =
-            std::fs::read(path).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
-        if !all.is_object() {
-            all = serde_json::json!({});
-        }
+        let mut all: serde_json::Value = match std::fs::read(path) {
+            Ok(text) => serde_json::from_slice(&text)
+                .map_err(|e| e.to_string())
+                .and_then(|all: serde_json::Value| {
+                    all.is_object().then_some(all).ok_or("not a list of settings".into())
+                })
+                .map_err(|e| {
+                    // Most likely a slip in what the person wrote there by hand, which is
+                    // theirs to put right: written over, all of it would be gone.
+                    format!(
+                        "nothing was changed: {} cannot be read ({e}). Put it right, then try again.",
+                        path.display()
+                    )
+                })?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+            Err(e) => return Err(format!("nothing was changed: {} cannot be read ({e}).", path.display())),
+        };
         all["repositories"] = serde_json::to_value(self).map_err(|e| e.to_string())?;
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(path, serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+        let text = serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?;
+        crumpet_fetch::library::write_private(path, &text).map_err(|e| e.to_string())
     }
 }
 
 impl Own {
     fn read(path: &Path) -> Own {
-        std::fs::read(path).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+        let Ok(text) = std::fs::read(path) else { return Own::default() };
+        serde_json::from_slice(&text).unwrap_or_else(|e| {
+            eprintln!("{} cannot be read ({e}): none of it is used.", path.display());
+            Own::default()
+        })
     }
 }
 
@@ -566,6 +582,12 @@ fn repos(catalog: &mut Catalog, chosen: &Repositories, settings: &Path, args: &[
     }
 }
 
+/// Crumpet Market is never put in place from here: it takes a new copy of itself only
+/// where GitHub's signed record says its own release workflow built the file, and that
+/// check is the app's.
+const NOT_ITSELF: &str =
+    "Crumpet Market looks after itself: open it to update it. A first copy is at https://github.com/OnCrumpet/Crumpet-Market";
+
 fn install_cmd(
     catalog: &Catalog,
     dirs: &Dirs,
@@ -573,7 +595,15 @@ fn install_cmd(
     id: &str,
     choice: Option<&String>,
 ) -> Result<(), String> {
-    let details = catalog.details(&parse_id(id)?).map_err(|e| e.to_string())?;
+    let asked = parse_id(id)?;
+    if crumpet_fetch::model::is_itself(&asked) {
+        return Err(NOT_ITSELF.to_string());
+    }
+    let details = catalog.details(&asked).map_err(|e| e.to_string())?;
+    // (Under a name it has not had yet, too.)
+    if crumpet_fetch::model::is_itself(&details.summary.id) {
+        return Err(NOT_ITSELF.to_string());
+    }
     let release = details.release.clone().ok_or_else(|| details.unavailable_reason.clone().unwrap_or_default())?;
     let n: usize = match choice {
         Some(c) => c.parse().map_err(|_| format!("\"{c}\" is not an option number"))?,
@@ -594,6 +624,11 @@ fn install_cmd(
     let library = Library::open(&state_path.library).0;
     let own = details.summary.id.to_string();
     let here = library.installed(&own).or_else(|| library.installed(id));
+    // Asked for by name, so said and not stopped at.
+    let seen = catalog.seen_now(&details.summary);
+    for change in changed(here, &details.summary, &seen) {
+        eprintln!("Changed since you installed it: {change}");
+    }
     let outcome = install::execute_for(
         Some(install::ForApp { id: &own, here }),
         &crumpet_fetch_install::os::RealHost,
@@ -620,7 +655,17 @@ fn install_cmd(
     )
     .map_err(|e| why_not(&e, &details.summary.name))?;
     println!("{}", outcome.message);
-    record(dirs, state_path, &parse_id(id)?, &details, &release.version, option, &outcome)
+    record(dirs, state_path, &parse_id(id)?, &details, &release.version, option, &outcome, seen)
+}
+
+/// What is no longer as it was when the person installed this app (see `guard`).
+fn changed(
+    here: Option<&InstalledApp>,
+    app: &crumpet_fetch::model::AppSummary,
+    now: &crumpet_fetch::guard::Seen,
+) -> Vec<String> {
+    let before = here.and_then(|here| here.seen.as_ref());
+    before.map(|before| crumpet_fetch::guard::changes(app.id.source, before, now)).unwrap_or_default()
 }
 
 /// The Flatpak app a library entry holds, which a new file for it may update. Nothing
@@ -649,6 +694,7 @@ fn why_not(error: &crumpet_fetch::Error, name: &str) -> String {
 /// Keep an install that went through in the library, as the app does (see
 /// `install::finish`): its entry, its menu entry, and the file of the version before
 /// taken away.
+#[allow(clippy::too_many_arguments)]
 fn record(
     dirs: &Dirs,
     state_path: &Files,
@@ -657,6 +703,7 @@ fn record(
     version: &str,
     option: &crumpet_fetch::model::InstallOption,
     outcome: &install::Outcome,
+    seen: crumpet_fetch::guard::Seen,
 ) -> Result<(), String> {
     use install::finish::{self, Keeper, Step};
     if finish::keeper(&option.plan.action) != Keeper::Library {
@@ -680,7 +727,7 @@ fn record(
         // A newer Crumpet Market is the store, not one more app: its own menu entry.
         is_bilby: crumpet_fetch::model::is_itself(&details.summary.id),
         kept_at: None,
-        seen: None,
+        seen: Some(seen),
         offered: None,
         now: now_unix(),
     });
@@ -712,7 +759,10 @@ fn record(
 
 /// Install the updates the library's apps have: every one, or those named. As in the
 /// app: the best file for this computer, and not an app held at its version or an
-/// update the person chose to skip.
+/// update the person chose to skip. What the app would ask about or do its own way is
+/// left to it, and said: Crumpet Market itself, an app whose publisher or build is no
+/// longer the one the person installed, and a file of the person's own that is kept
+/// where they put it.
 fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String]) -> Result<(), String> {
     let state = Library::open(&state_path.library).0;
     let wanted: Vec<&InstalledApp> = state
@@ -722,6 +772,9 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String])
         .collect();
     if let Some(unknown) = named.iter().find(|id| !wanted.iter().any(|app| app.id.eq_ignore_ascii_case(id))) {
         return Err(format!("{unknown} is not in the library; see `crumpet-fetch library`"));
+    }
+    if named.iter().any(|id| crumpet_fetch::model::names_itself(id)) {
+        return Err(NOT_ITSELF.to_string());
     }
     // (Only what has an id that can be read: each answer below is matched to its app
     // by its place in the list.)
@@ -735,9 +788,29 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String])
             println!("{}: {version} is there, left as you asked", app.id);
             continue;
         }
+        if crumpet_fetch::model::names_itself(&app.id) {
+            println!("{}: {version} is there. {NOT_ITSELF}", app.id);
+            continue;
+        }
+        if !app.found_at.is_empty() {
+            println!("{}: {version} is there. Crumpet Market updates {} where you keep it.", app.id, app.found_at);
+            continue;
+        }
         println!("{}: {} → {version}", app.id, app.version);
         let attempt = (|| -> Result<(), String> {
             let details = catalog.details(&parse_id(&app.id)?).map_err(|e| e.to_string())?;
+            if crumpet_fetch::model::is_itself(&details.summary.id) {
+                return Err(NOT_ITSELF.to_string());
+            }
+            let seen = catalog.seen_now(&details.summary);
+            let changes = changed(Some(app), &details.summary, &seen);
+            if !changes.is_empty() {
+                return Err(format!(
+                    "it has changed since you installed it. {} To have it as it is now: crumpet-fetch install {}",
+                    changes.join(" "),
+                    app.id
+                ));
+            }
             let release =
                 details.release.clone().ok_or_else(|| details.unavailable_reason.clone().unwrap_or_default())?;
             let option = release.options.first().ok_or("nothing for this computer in the new version")?;
@@ -757,7 +830,7 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String])
                 &mut |_, _| true,
             )
             .map_err(|e| why_not(&e, &app.name))?;
-            record(dirs, state_path, &parse_id(&app.id)?, &details, &release.version, option, &outcome)
+            record(dirs, state_path, &parse_id(&app.id)?, &details, &release.version, option, &outcome, seen)
         })();
         match attempt {
             Ok(()) => done += 1,

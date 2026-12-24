@@ -241,8 +241,8 @@ pub trait Source: Send + Sync {
             .collect()
     }
 
-    /// What these are called, for those the store knows: each key with its name. A
-    /// key left out was not answered. Stores that can say many at once do; this asks
+    /// What these are called: each key with its name, or with an empty one where the
+    /// store answered and does not know it. A key left out was not answered. Stores that can say many at once do; this asks
     /// for each one's summary.
     fn names(&self, keys: &[String]) -> Vec<(String, String)> {
         keys.iter().filter_map(|key| Some((key.clone(), self.summary(key).ok()?.name))).collect()

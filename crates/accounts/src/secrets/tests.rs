@@ -434,3 +434,101 @@ fn a_stores_key_is_kept_by_name_and_signing_out_forgets_it_now_or_at_the_next_st
     assert!(!dir.join("secrets.json").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A start with the keyring there, or away, over the same private file.
+fn start(keyring: Option<&Arc<Pretend>>, dir: &Path, state: &mut SignIns) -> Keeper {
+    let file = FileVault::new(dir.join("secrets.json"));
+    let keeper = match keyring {
+        Some(keyring) => Keeper::new(Arc::new(Together::new(keyring.clone(), file))),
+        None => Keeper::new(Arc::new(file)),
+    };
+    keeper.fill(state, SOON);
+    keeper
+}
+
+fn empty(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("crumpet-secrets-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+#[test]
+fn a_keyring_installed_later_takes_the_stores_keys_out_of_the_private_file() {
+    let (dir, keyring) = (empty("later"), Arc::new(Pretend::default()));
+    let mut state = SignIns::default();
+    let keeper = start(None, &dir, &mut state);
+    keeper.put(GOG, "gog-key").unwrap();
+    keeper.put(STEAM_KEY, "steam-key").unwrap();
+
+    // It is there and locked: nothing is lost, the person stays signed in, and it is
+    // not said that all is in the keyring.
+    *keyring.locked.lock().unwrap() = true;
+    let keeper = start(Some(&keyring), &dir, &mut state);
+    assert_eq!(keeper.take(GOG).as_deref(), Some("gog-key"));
+    assert!(!keeper.all_in_keyring() && keeper.in_trouble());
+
+    *keyring.locked.lock().unwrap() = false;
+    let keeper = start(Some(&keyring), &dir, &mut state);
+    assert_eq!(keyring.has(STEAM_KEY).as_deref(), Some("steam-key"), "each moves at the start, asked for or not");
+    assert!(!dir.join("secrets.json").exists(), "and nothing of them stays in the file");
+    assert_eq!(keeper.take(GOG).as_deref(), Some("gog-key"));
+    assert!(keeper.all_in_keyring() && !keeper.in_trouble());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn signing_out_clears_the_keyring_and_the_private_file_whichever_was_in_use() {
+    let (dir, keyring) = (empty("both"), Arc::new(Pretend::default()));
+    // Left in the file while the keyring takes nothing: signing out still clears it.
+    let mut state = SignIns::default();
+    start(None, &dir, &mut state).put(GOG, "in the file").unwrap();
+    *keyring.locked.lock().unwrap() = true;
+    let keeper = start(Some(&keyring), &dir, &mut state);
+    keeper.forget(GOG);
+    assert!(!dir.join("secrets.json").exists());
+    assert_eq!(keeper.stow(&state).signed_out, ["gog"], "the keyring is still to be told");
+    *keyring.locked.lock().unwrap() = false;
+
+    // Kept in the keyring, and signed out of in a session where none answers.
+    keyring.set(GOG, "in the keyring").unwrap();
+    let mut state = SignIns::default();
+    let keeper = start(None, &dir, &mut state);
+    keeper.forget(GOG);
+    let mut state = keeper.stow(&state);
+    assert_eq!(keeper.owed(), state.signed_out);
+    // Another start without it changes nothing of that.
+    let keeper = start(None, &dir, &mut state);
+    let mut state = keeper.stow(&state);
+    assert_eq!(keyring.has(GOG).as_deref(), Some("in the keyring"));
+    let keeper = start(Some(&keyring), &dir, &mut state);
+    assert_eq!((keyring.has(GOG), keeper.take(GOG)), (None, None));
+    assert!(keeper.stow(&state).signed_out.is_empty() && keeper.all_in_keyring());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn signed_in_again_without_the_keyring_the_newer_sign_in_stands() {
+    let (dir, keyring) = (empty("again"), Arc::new(Pretend::default()));
+    keyring.set(GOG, "old").unwrap();
+    let mut state = SignIns::default();
+    let keeper = start(None, &dir, &mut state);
+    keeper.forget(GOG);
+    let mut state = keeper.stow(&state);
+    // Signed in by another Crumpet app, which wrote the file and not this list.
+    start(None, &dir, &mut SignIns::default()).put(GOG, "new").unwrap();
+    let keeper = start(None, &dir, &mut state);
+    assert_eq!(keeper.take(GOG).as_deref(), Some("new"), "the file says what is signed in to");
+    let keeper = start(Some(&keyring), &dir, &mut state);
+    assert_eq!(keeper.take(GOG).as_deref(), Some("new"));
+    assert_eq!(keyring.has(GOG).as_deref(), Some("new"));
+
+    // A file an earlier version left behind, whose person has signed in again with the
+    // keyring since: that sign-in stands, and the old key goes from the file.
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("secrets.json"), r#"{"gog":"from long ago","steam-web-api-key":"only here"}"#).unwrap();
+    let keeper = start(Some(&keyring), &dir, &mut SignIns::default());
+    assert_eq!(keeper.take(GOG).as_deref(), Some("new"));
+    assert_eq!(keeper.take(STEAM_KEY).as_deref(), Some("only here"), "what only the file had is brought");
+    assert!(!dir.join("secrets.json").exists() && keeper.all_in_keyring());
+    let _ = std::fs::remove_dir_all(&dir);
+}
