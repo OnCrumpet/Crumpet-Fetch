@@ -17,6 +17,8 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   marked as for adults. Google Play's lists do not say it, so an app that is too old is
   still in them and cannot be opened. An app that an F-Droid repository marks `NSFW` is
   left out in Family mode; F-Droid's own no longer uses that mark.
+- `flathub::installed_games` has a picture of the games that give theirs only as an SVG:
+  the PNG that was made of it for Flathub's catalog.
 
 ## 0.10.7 (2026-12-23)
 

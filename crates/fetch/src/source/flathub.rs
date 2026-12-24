@@ -325,6 +325,15 @@ const NOT_A_GAME: &[&str] = &[
     "page.kramo.Cartridges",
 ];
 
+/// The picture of an app that gives its own only as a drawing (SVG), as many of GNOME's
+/// games do: the PNG that was made of it for Flathub's catalog when the app was built,
+/// which is kept among the app's own files.
+fn picture_in_app_info(roots: &[PathBuf], id: &str) -> Option<PathBuf> {
+    let made = roots.iter().map(|root| root.join("app").join(id).join("current/active/files/share/app-info/icons/flatpak"));
+    made.flat_map(|icons| ["128x128@2", "128x128", "64x64"].map(|size| icons.join(size).join(format!("{id}.png"))))
+        .find(|picture| picture.is_file())
+}
+
 /// The Flatpak apps on the device that are games, as their own menu entries file them:
 /// each one's id, its name, and the largest picture of it on the disk.
 pub fn installed_games(roots: &[PathBuf]) -> Vec<(String, String, Option<PathBuf>)> {
@@ -345,7 +354,8 @@ pub fn installed_games(roots: &[PathBuf]) -> Vec<(String, String, Option<PathBuf
             let picture = ["512x512", "256x256", "192x192", "128x128", "64x64"]
                 .iter()
                 .map(|size| icons.join(size).join("apps").join(format!("{id}.png")))
-                .find(|picture| picture.is_file());
+                .find(|picture| picture.is_file())
+                .or_else(|| picture_in_app_info(roots, &id));
             Some((id, name, picture))
         })
         .collect()
@@ -1232,9 +1242,17 @@ mod tests {
         // (As Steam's own menu entry files it.)
         put("com.valvesoftware.Steam", "Network;FileTransfer;Game;");
         put("net.lutris.Lutris", "Game;");
+        // One with its picture as a drawing only, and the PNG its build made of it.
+        let share = put("org.example.Pebbles", "GNOME;Game;LogicGame;");
+        std::fs::create_dir_all(share.join("icons/hicolor/scalable/apps")).unwrap();
+        std::fs::write(share.join("icons/hicolor/scalable/apps/org.example.Pebbles.svg"), b"svg").unwrap();
+        let made = root.join("app/org.example.Pebbles/current/active/files/share/app-info/icons/flatpak/128x128");
+        std::fs::create_dir_all(&made).unwrap();
+        std::fs::write(made.join("org.example.Pebbles.png"), b"png").unwrap();
         let games = installed_games(std::slice::from_ref(&root));
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(games.len(), 1, "{games:?}");
+        assert_eq!(games.len(), 2, "{games:?}");
+        assert_eq!(games[1].2, Some(made.join("org.example.Pebbles.png")));
         assert_eq!((games[0].0.as_str(), games[0].1.as_str()), ("org.example.Moss", "Moss"));
         assert_eq!(games[0].2, Some(icons.join("org.example.Moss.png")));
     }
