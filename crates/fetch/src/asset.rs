@@ -120,6 +120,12 @@ pub enum TargetOs {
     Unknown,
 }
 
+/// What a file for a processor hardly any Android device has is said to be for, where
+/// its name would tell nobody anything.
+pub const RARE_ON_ANDROID: &str = "a processor that Android rarely runs on";
+/// The same, for a package whose processor Crumpet has no name for.
+pub const ANOTHER_PROCESSOR: &str = "another architecture";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetArch {
     One(Arch),
