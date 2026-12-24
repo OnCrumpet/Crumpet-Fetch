@@ -66,6 +66,8 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - `merge::Member::named_by` is new and says which entries tie a project to an app.
   `merge::restore` takes a project back only with that, or where the ids alone tell: a
   client's kept list from an earlier version is put right as it is read.
+- The lists of what an account owns and of the sales told are files only the person can
+  read.
 
 ## 0.10.8 (2026-12-24)
 

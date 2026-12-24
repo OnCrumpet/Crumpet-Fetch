@@ -166,6 +166,21 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Make a file only the person can read of one written before it was kept so. (Whatever
+/// writes it anew uses [`write_private`].)
+pub fn keep_private(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let open = |file: &std::fs::Metadata| file.is_file() && file.permissions().mode() & 0o077 != 0;
+        if std::fs::symlink_metadata(path).is_ok_and(|file| open(&file)) {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 impl InstalledApp {
     /// Leave out what belongs to this device alone, for a backup moved to another:
     /// where its file is and whether deleting that removes it, the file found and
