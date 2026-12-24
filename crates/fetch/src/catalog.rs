@@ -1929,6 +1929,11 @@ impl Catalog {
             Err(e) => return UpdateStatus::Unknown(e.to_string()),
         };
         match self.pick_release(&releases) {
+            // Epic says a version only of what the account owns. Signed out, there is none
+            // to compare with, and nothing here to update the game with.
+            (Some(release), None) if id.source == SourceKind::Epic && release.version == "latest" => {
+                UpdateStatus::Unknown("Sign in to Epic to check this game for updates.".to_string())
+            }
             (Some(release), None) if crate::version::offers_newer(id.source, &release.version, installed_version) => {
                 let label = release.options.first().map(|o| o.label()).unwrap_or_default();
                 UpdateStatus::Available { version: release.version, label }
@@ -3043,6 +3048,26 @@ mod tests {
         // Switched off: only what the sources and the starter list say.
         catalog.essentials = false;
         assert!(!catalog.featured().iter().any(|r| r.title == "Essentials" || r.title == "Web browsers"));
+    }
+
+    #[test]
+    fn a_game_from_epic_has_an_update_only_where_the_account_says_so() {
+        let c = demo("linux-x64-debian");
+        let game = c.search("Saltmarsh Couriers").apps.into_iter().find(|a| a.id.source == SourceKind::Epic);
+        let id = game.unwrap().id;
+        let unknown = c.check_update(&id, "1.2");
+        assert!(matches!(&unknown, UpdateStatus::Unknown(why) if why.contains("Sign in to Epic")), "{unknown:?}");
+        let own = |build: &str| crate::account::EpicGame {
+            app: "Salt".into(),
+            namespace: id.key.clone(),
+            title: "Saltmarsh Couriers".into(),
+            windows: Some(build.into()),
+            ..Default::default()
+        };
+        c.set_epic_owned(vec![own("1.2")]);
+        assert_eq!(c.check_update(&id, "1.2"), UpdateStatus::UpToDate);
+        c.set_epic_owned(vec![own("1.3")]);
+        assert!(matches!(c.check_update(&id, "1.2"), UpdateStatus::Available { version, .. } if version == "1.3"));
     }
 
     #[test]

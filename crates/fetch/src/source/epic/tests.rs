@@ -5,12 +5,17 @@ use std::sync::Mutex;
 struct Store {
     games: Vec<Value>,
     gifts: Value,
+    /// A key that Epic does not answer for, with all that is asked along with it.
+    silent_on: Option<&'static str>,
     asked: Mutex<Vec<Value>>,
 }
 
 impl Http for Store {
     fn get(&self, _: &str) -> Result<String> {
-        Ok(self.gifts.to_string())
+        match self.gifts.is_null() {
+            true => Err(Error::NotFound("no answer".into())),
+            false => Ok(self.gifts.to_string()),
+        }
     }
     fn download(&self, _: &str, _: &std::path::Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
         unreachable!()
@@ -19,6 +24,9 @@ impl Http for Store {
         let body: Value = serde_json::from_str(body).unwrap();
         self.asked.lock().unwrap().push(body.clone());
         let query = body["query"].as_str().unwrap();
+        if self.silent_on.is_some_and(|key| query.contains(key)) {
+            return Err(Error::NotFound("no answer".into()));
+        }
         // One answer for each game asked for by its key, else the whole list.
         let mut parts = serde_json::Map::new();
         for (at, part) in query.split("namespace:\"").skip(1).enumerate() {
@@ -102,7 +110,15 @@ fn store() -> Arc<Store> {
                     "discountSetting": { "discountPercentage": 0 }
                 }] }] }
             },
+            {
+                "title": "Glasswing 2", "namespace": "ffff", "productSlug": "glasswing-2",
+                "promotions": { "promotionalOffers": [{ "promotionalOffers": [{
+                    "startDate": "2020-01-01T16:00:00.000Z", "endDate": "2098-01-01T16:00:00.000Z",
+                    "discountSetting": { "discountPercentage": 50 }
+                }] }] }
+            },
         ] } } } }),
+        silent_on: None,
         asked: Mutex::default(),
     })
 }
@@ -242,6 +258,60 @@ fn prices_are_asked_for_many_at_once() {
         prices.iter().map(|(key, price, _)| (key.as_str(), price.as_deref())).collect();
     assert_eq!(said, [(TIDE, Some("$19.99")), ("aa11", None), ("cc33", Some("Free"))]);
     assert_eq!(store.asked.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn what_epic_does_not_answer_for_is_no_price() {
+    // The gifts: a game given away would be told of at its full price.
+    let mut quiet = Arc::into_inner(store()).unwrap();
+    quiet.gifts = Value::Null;
+    assert!(epic(&Arc::new(quiet), "linux-x64-arch").prices(&["cc33".to_string()]).is_empty());
+    // One question of several: what the others were answered stands.
+    let mut some = Arc::into_inner(store()).unwrap();
+    some.silent_on = Some("0f0f");
+    let mut keys = vec![TIDE.to_string()];
+    keys.extend((0..AT_ONCE).map(|n| format!("0f0f{n}")));
+    keys.push("cc33".into());
+    keys.insert(1, "aa11".into());
+    keys.extend((0..AT_ONCE).map(|n| format!("ee{n}")));
+    let mut far = keys.split_off(2);
+    far.retain(|key| key != "cc33");
+    // (Two groups: the first with the silent one in it, the second without.)
+    let mut asked: Vec<String> = far.iter().take(AT_ONCE).cloned().collect();
+    asked.extend(keys);
+    let prices = epic(&Arc::new(some), "linux-x64-arch").prices(&asked);
+    assert_eq!(prices.iter().map(|(key, ..)| key.as_str()).collect::<Vec<_>>(), [TIDE, "aa11"]);
+}
+
+#[test]
+fn a_page_with_several_downloads_offers_the_game_and_says_so() {
+    let store = store();
+    let owned = |app: &str, title: &str, version: &str| EpicGame {
+        app: app.into(),
+        namespace: TIDE.into(),
+        title: title.into(),
+        windows: Some(version.into()),
+        ..Default::default()
+    };
+    let games = vec![owned("Alpha", "Tidewater Test Server", "0.9"), owned("Tide", "Tidewater®", "1.2")];
+    let epic = epic(&store, "linux-x64-arch").owned_by(Arc::new(std::sync::RwLock::new(games)));
+    let release = epic.releases(TIDE).unwrap().remove(0);
+    let own: Vec<&str> = release.assets.iter().map(|a| a.url.as_str()).filter(|url| url.starts_with("epic-")).collect();
+    assert_eq!((release.version.as_str(), own), ("1.2", vec!["epic-game://Tide/windows"]));
+    assert_eq!(epic.summary(TIDE).unwrap().warning.as_deref(), Some(SEVERAL));
+}
+
+#[test]
+fn only_epics_own_pictures_are_shown() {
+    assert!(own_picture("https://cdn1.epicgames.com/a.jpg").is_some());
+    for odd in [
+        "https://evil.example#.epicgames.com/a",
+        "https://evil.example\\.epicgames.com/a",
+        "https://a@b.epicgames.com/a",
+        "http://cdn1.epicgames.com/a",
+    ] {
+        assert_eq!(own_picture(odd), None, "{odd}");
+    }
 }
 
 #[test]
