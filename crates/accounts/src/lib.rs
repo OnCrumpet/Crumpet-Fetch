@@ -14,6 +14,7 @@ pub mod price_watch;
 pub mod sealed;
 pub mod secrets;
 pub mod steam_account;
+pub mod steam_key;
 pub mod steam_played;
 pub mod steam_qr;
 pub mod sync;

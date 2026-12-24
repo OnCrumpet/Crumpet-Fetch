@@ -84,6 +84,11 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   its own now, so signing in to Steam or GOG again is asked for once.
   `window::session_kept` says whether there is one to sign out of.
 - The window that posts a review no longer keeps the processor busy while it waits.
+- For clients: `steam_key` holds what is noted of a Steam Web API key, for every app
+  alike. A key still to be taken away on Steam is noted with whose it is, and asked about
+  only as that account.
+- Taking a Steam Web API key away counts as done only on Steam's own page saying the
+  account has none. An error, a request to wait or a sign-in page is no answer.
 
 ## 0.10.8 (2026-12-24)
 
