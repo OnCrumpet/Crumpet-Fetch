@@ -18,6 +18,10 @@ fn freedesktop_categories_say_what_kind_an_app_is_the_narrowest_first() {
     // A game is a game first, with its kind; a launcher is a game tool, not a game.
     assert_eq!(freedesktop(&["Game", "StrategyGame"]), (vec!["games"], Some("strategy")));
     assert_eq!(freedesktop(&["Game", "LauncherStore"]).1, Some("launchers"));
+    // Whatever else it is filed under, and in whatever order.
+    assert_eq!(freedesktop(&["Game", "ActionGame", "Simulation", "PackageManager"]).1, Some("launchers"));
+    assert_eq!(freedesktop(&["game", "ArcadeGame", "Emulator"]), (vec!["games"], Some("launchers")));
+    assert_eq!(freedesktop(&["System", "PackageManager"]), (vec!["utilities"], None), "a software centre is no game's");
     assert_eq!(freedesktop(&["GTK", "KDE"]), (vec![], None), "toolkits say nothing");
 }
 

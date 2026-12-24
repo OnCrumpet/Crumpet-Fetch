@@ -422,6 +422,12 @@ pub fn summary_of(repo: &Repo, id: AppId, row: &Row, package: &Package, origin: 
         } else if version.anti_features.contains_key("NoSourceSince") {
             app.warning = Some("Its source code is no longer published".to_string());
         }
+        // A repository's own word that an app is not for every eye: it names no age, so
+        // it is not "for adults", but Family mode leaves it out. [F-Droid itself no longer
+        // has this mark: neither its list of 2026-12-24 (fdroiddata's antiFeatures.yml)
+        // nor its page on them. It is read for the other repositories, and has not been
+        // seen in one's list yet.]
+        app.restricted = version.anti_features.contains_key("NSFW"); // (not shown)
     }
     app
 }

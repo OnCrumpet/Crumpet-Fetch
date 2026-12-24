@@ -652,6 +652,7 @@ impl AppSummary {
             also_needs: None,
             cloud_saves: false,
             through_proton: false,
+            beside: None,
         }
     }
 }
@@ -814,6 +815,22 @@ impl Discount {
     }
 }
 
+/// What a game store sells or gives beside its games, by the store's own word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Beside {
+    /// A part of a game to try it by.
+    Demo,
+    /// More for a game (DLC): of no use without it.
+    AddOn,
+    Soundtrack,
+    /// A film, a series, a trailer.
+    Video,
+    /// A program: Wallpaper Engine.
+    Program,
+    /// Something else that is not played, such as a device.
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppSummary {
     pub id: AppId,
@@ -893,6 +910,10 @@ pub struct AppSummary {
     /// Steam's word of the systems it is for. What players report of how it runs is
     /// ProtonDB's (see `meta::protondb`).
     pub through_proton: bool,
+    /// What it is where its store says that it is not a game itself: a search at Steam
+    /// finds a game's soundtrack and add-ons beside it. `None` for a game, and where
+    /// nothing is said, which is every other store.
+    pub beside: Option<Beside>,
 }
 
 /// A store's own artwork for the top of an app's page (see `Source::page_art`).
