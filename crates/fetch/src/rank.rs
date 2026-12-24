@@ -132,7 +132,7 @@ fn words(text: &str) -> Vec<String> {
 
 /// Words at the end of a name that say how a program is packaged, not what it is
 /// called: "GitHub Desktop" is found by "github", and "brave-bin" by "brave".
-const PACKAGED: &[&str] = &["bin", "git", "appimage", "desktop", "app"]; // (not shown)
+const PACKAGED: &[&str] = &["bin", "git", "appimage", "desktop", "app", "stable"]; // (not shown)
 
 /// A name without those words, unless nothing else is left of it.
 fn unpackaged(name: &[String]) -> &[String] {
@@ -147,7 +147,13 @@ fn unpackaged(name: &[String]) -> &[String] {
 /// is GitHub Desktop, which it was not while only what is left of the name without
 /// "desktop" was compared.
 pub fn is_named(query: &str, app: &AppSummary) -> bool {
-    let (wanted, name) = (words(query).concat(), words(&app.name));
+    // What a listing adds in brackets is of the build ("Mozilla Thunderbird (en-US)"),
+    // unless it says that it is a test one.
+    let called = match app.name.trim().strip_suffix(')').and_then(|name| name.rsplit_once('(')) {
+        Some((name, said)) if !name.trim().is_empty() && !crate::version::is_prerelease(said) => name,
+        _ => &app.name,
+    };
+    let (wanted, name) = (words(query).concat(), words(called));
     !wanted.is_empty() && (name.concat() == wanted || unpackaged(&name).concat() == wanted)
 }
 
@@ -191,22 +197,25 @@ fn little_known_game(app: &AppSummary) -> bool {
 /// they are. A website stands after its own makers' program among them; a game hardly
 /// anyone has played stands after a program of its name.
 /// `foreign` says which are made for another system.
-/// Where `holding` is asked for, those whose name holds every word typed follow
-/// ("photoshop" is in "Adobe Photoshop").
+/// Where `holding` is asked for and none bears the name, a few whose name holds every
+/// word typed are taken for it ("photoshop" is in "Adobe Photoshop").
 pub fn named_first(
     query: &str,
     apps: &mut Vec<AppSummary>,
     holding: bool,
     foreign: &dyn Fn(&AppSummary) -> bool,
 ) -> usize {
-    let mut named: Vec<AppSummary> = Vec::new();
-    let mut held: Vec<AppSummary> = Vec::new();
-    let mut rest: Vec<AppSummary> = Vec::new();
-    for app in apps.drain(..) {
-        match can_be_taken_at_its_name(&app) {
-            true if is_named(query, &app) => named.push(app),
-            true if holding && holds(query, &app) => held.push(app),
-            _ => rest.push(app),
+    let (named, rest): (Vec<AppSummary>, Vec<AppSummary>) =
+        apps.drain(..).partition(|app| is_named(query, app) && can_be_taken_at_its_name(app));
+    let fits =
+        |app: &AppSummary| holds(query, app) && can_be_taken_at_its_name(app) && !crate::merge::is_shop_game(app);
+    let mut held = Vec::new();
+    let mut left = Vec::new();
+    for app in rest {
+        // (A few: "word" is in the names of many a thing that is not Word.)
+        match holding && named.is_empty() && held.len() < 3 && fits(&app) {
+            true => held.push(app),
+            false => left.push(app),
         }
     }
     let sites_program = |site: &AppSummary, programs: &[AppSummary]| {
@@ -219,7 +228,7 @@ pub fn named_first(
     placed.sort_by_key(|(place, _)| *place);
     apps.extend(placed.into_iter().map(|(_, app)| app).chain(held));
     let count = apps.len();
-    apps.extend(rest);
+    apps.extend(left);
     count
 }
 
@@ -611,6 +620,62 @@ mod tests {
         });
         let got: Vec<String> = sort("maps", hits.collect()).into_iter().map(|a| a.id.to_string()).collect();
         assert_eq!(got[0], "flathub:org.gnome.Maps", "{got:?}");
+    }
+
+    /// "github desktop" gave Discord first: "desktop" was taken off the name and not
+    /// off what was typed. And "go" gave Google Chrome.
+    #[test]
+    fn the_whole_name_typed_is_the_whole_name() {
+        let c = |query: &str, id: &str, name: &str| closeness(query, &app(id, name, "", None));
+        assert_eq!(c("github desktop", "winget:GitHub.GitHubDesktop", "GitHub Desktop"), 1.0);
+        assert_eq!(c("github", "winget:GitHub.GitHubDesktop", "GitHub Desktop"), 1.0);
+        assert!(c("docker desktop", "pacman:docker", "docker") < 0.8);
+        assert_eq!(c("thunderbird", "winget:Mozilla.Thunderbird", "Thunderbird (en-US)"), 1.0);
+        assert!(c("stremio", "winget:Stremio.Stremio.Beta", "Stremio (Beta)") < 1.0, "a test version is another");
+        assert!(c("go", "pacman:go", "go") > c("go", "flathub:com.google.Chrome", "Google Chrome") + 0.4);
+        // Built from the newest code: not what was meant while a release is there.
+        assert!(c("alacritty", "aur:alacritty-git", "alacritty-git") < 1.0);
+        let mut found = vec![
+            app("aur:alacritty-git", "alacritty-git", "A terminal", Some(900)),
+            app("pacman:alacritty", "alacritty", "A terminal", None),
+        ];
+        assert_eq!(named_first("alacritty", &mut found, false, &|_| false), 1);
+        assert_eq!(found[0].id.key, "alacritty");
+    }
+
+    #[test]
+    fn what_bears_the_name_typed_stands_before_the_rest() {
+        let first = |query: &str, apps: Vec<AppSummary>, holding: bool| {
+            let mut apps = apps;
+            let count = named_first(query, &mut apps, holding, &|app| app.id.source == SourceKind::Winget);
+            (count, apps.into_iter().map(|app| app.id.to_string()).collect::<Vec<_>>())
+        };
+        // The program before a game of its name that few have played; what anyone may
+        // name, and few use, is left where it was.
+        let (count, ids) = first(
+            "everything",
+            vec![
+                app("steam:582270", "Everything", "A game", Some(900)),
+                app("github:someone/everything", "everything", "Notes", Some(3)),
+                app("msstore:9NBLGGH4X0AB", "Everything", "File search", None),
+            ],
+            false,
+        );
+        assert_eq!((count, ids[0].as_str(), ids[1].as_str()), (2, "msstore:9NBLGGH4X0AB", "steam:582270"));
+        // The makers' own program before their website, and a stranger's after it.
+        let mut reddit = app("msstore:9WZDNCRFHWHB", "Reddit", "", None);
+        reddit.author = "Reddit Inc.".into();
+        let (_, ids) = first("reddit", vec![app("web:reddit.com", "Reddit", "", None), reddit.clone()], false);
+        assert_eq!(ids, ["msstore:9WZDNCRFHWHB", "web:reddit.com"]);
+        reddit.author = "Somebody".into();
+        let (_, ids) = first("reddit", vec![app("web:reddit.com", "Reddit", "", None), reddit], false);
+        assert_eq!(ids[0], "web:reddit.com");
+        // Asked for, those whose name holds the words count where none bears it.
+        let apps =
+            || vec![app("flathub:org.gimp.GIMP", "GIMP", "", None), app("msstore:1", "Adobe Photoshop", "", None)];
+        assert_eq!(first("photoshop", apps(), true).0, 1);
+        assert_eq!(first("photoshop", apps(), true).1[0], "msstore:1");
+        assert_eq!(first("photoshop", apps(), false).0, 0);
     }
 
     #[test]

@@ -1933,8 +1933,12 @@ impl Catalog {
             let listed = featured.iter().flat_map(|row| row.apps.iter().map(|app| app.name.as_str()));
             let kept = groups.iter().flat_map(|group| group.members.iter().map(|member| member.name.as_str()));
             let everyone = crate::essentials::all().iter().map(|app| app.name.as_str());
+            // (Names of apps not on this device count too: "AIMP" is no slip for GIMP.)
+            let on_play = crate::source::play::known_names().into_iter();
             let kinds = crate::categories::ALL.iter().map(|category| category.title);
-            if let Some(meant) = crate::spelling::nearest(query, listed.chain(kept).chain(everyone).chain(kinds)) {
+            if let Some(meant) =
+                crate::spelling::nearest(query, on_play.chain(listed).chain(kept).chain(everyone).chain(kinds))
+            {
                 let again = self.search_as_typed(&meant);
                 if !again.apps.is_empty() {
                     if outcome.apps.is_empty() {
@@ -2135,43 +2139,69 @@ impl Catalog {
             first.sort_by_key(place);
             apps = first.into_iter().chain(rest).collect();
         }
+        // What is called exactly what was typed comes before everything else, whatever
+        // more people use. (A TV goes by what is made for it, above; a service's own
+        // ways of using it were put first already: Plex's app before plex.tv.)
+        let linux = self.platform.os == crate::platform::Os::Linux;
+        let windows_build = |app: &AppSummary| linux && app.id.source == SourceKind::Winget;
+        let on_tv = self.platform.form_factor == crate::platform::FormFactor::Tv;
+        let alike = crate::alike::named(crate::alike::groups(), query).filter(|_| self.essentials);
+        let first = match family {
+            Some(family) => {
+                let member =
+                    |app: &&AppSummary| family.members.iter().any(|m| m.id.eq_ignore_ascii_case(&app.id.to_string()));
+                apps.iter().take_while(member).count()
+            }
+            None if on_tv => 0,
+            None => crate::rank::named_first(query, &mut apps, alike.is_some(), &windows_build),
+        };
         // An app of a kind named outright ("chrome"): the others of its kind that are
         // kept on record follow it, because their names would not have brought them
         // up (Chromium, Brave). Part of recommending what everyone knows, so it goes
         // with that setting.
-        if let Some((group, at)) = crate::alike::named(crate::alike::groups(), query).filter(|_| self.essentials) {
+        if let Some(crate::alike::Named { group, at, stands_in }) = alike {
             let sources = self.active_sources();
             let named = &group.members[at];
-            let mut others = Vec::new();
-            // (On Linux, not the Windows builds of the others: "bottles" on Arch was
-            // nine Windows launchers through Proton before Bottles itself.)
-            let linux = self.platform.os == crate::platform::Os::Linux;
-            for member in group.members.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, member)| member) {
-                // What a source said about it is kept, where one found it.
-                let found = apps.iter().position(|app| member.is(&app.id)).map(|i| apps.remove(i));
-                let other = found.or_else(|| member.here(&sources, &self.platform));
-                others.extend(other.filter(|app| !(linux && app.id.source == SourceKind::Winget)));
-            }
-            // The one that was named leads them, and leads the list: "epic" is Epic's
-            // launcher before any project that happens to be called that. (Where the
-            // service's own ways of using it were put first already, above, they stay
-            // first: Plex's app before plex.tv.) No source may have found it, when it
-            // was named by another word ("excel" for LibreOffice): it is put in.
+            // The one that was named leads the others, and leads the list: "epic" is
+            // Epic's launcher before any project that happens to be called that. No
+            // source may have found it, when it was named by another word ("media
+            // center" for Kodi): it is put in. Where it stands in for a program not on
+            // the list ("photoshop"), that program is first, if any source has it.
             let after = match apps.iter().position(|app| named.is(&app.id)) {
+                Some(found) if stands_in => {
+                    let app = apps.remove(found);
+                    let place = if found < first { first - 1 } else { first };
+                    apps.insert(place, app);
+                    place + 1
+                }
                 Some(found) if family.is_some() => found + 1,
                 Some(found) => {
                     let app = apps.remove(found);
                     apps.insert(0, app);
-                    1
+                    first.max(1)
                 }
                 None => {
-                    let known = named.here(&sources, &self.platform);
+                    let known = named.here(&sources, &self.platform).filter(|app| first == 0 || !windows_build(app));
+                    let place = if stands_in { first } else { 0 };
                     let put_in = known.is_some() as usize;
-                    apps.splice(0..0, known);
-                    put_in
+                    apps.splice(place..place, known);
+                    first + put_in
                 }
             };
-            apps.splice(after..after, others);
+            // (On Linux, not the Windows builds of the others: "bottles" on Arch was
+            // nine Windows launchers through Proton before Bottles itself.)
+            let rest = apps.split_off(after);
+            let (mut others, mut left) = (Vec::new(), rest);
+            for member in group.members.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, member)| member) {
+                if apps.iter().any(|app| member.is(&app.id)) {
+                    continue;
+                }
+                // What a source said about it is kept, where one found it.
+                let found = left.iter().position(|app| member.is(&app.id)).map(|i| left.remove(i));
+                let other = found.or_else(|| member.here(&sources, &self.platform));
+                others.extend(other.filter(|app| !windows_build(app)));
+            }
+            apps.extend(others.into_iter().chain(left));
         }
         // What does not run here comes after everything that does.
         apps.sort_by_key(|app| app.install_label.as_deref() == Some(NOT_HERE));
@@ -2435,7 +2465,7 @@ mod tests {
         );
         // Named by another word, which no source would match: it leads all the same.
         let office: Vec<String> = catalog.search("excel").apps.into_iter().take(2).map(|app| app.name).collect();
-        assert_eq!(office, ["LibreOffice", "ONLYOFFICE"]);
+        assert_eq!(office, ["Microsoft 365", "LibreOffice"]);
         // A word that names none of them brings none of them.
         assert!(catalog.search("monitor").apps.iter().all(|app| app.name != "Brave"));
         // It is a recommendation, and goes when those are switched off.

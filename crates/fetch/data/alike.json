@@ -1,5 +1,5 @@
 {
-  "_comment": "Apps of the same kind that someone looking for one of them would also want to be shown: looking for Chrome, a person may well prefer Chromium, Brave or Ungoogled Chromium, and no source says these belong together. A search that names one member lists the others straight after it. Keep it short: groups nearly everyone would agree on, of apps one can be used in place of another (not services with different things to watch or listen to), members that are widely used. A member with only a name is taken from essentials.json (its summary and ids); any other has its own summary and the ids it goes by at each source, best first. 'words' are other things a person types for it. Every id given here was checked to exist at its source on 2026-11-27.",
+  "_comment": "Apps of the same kind that someone looking for one of them would also want to be shown: looking for Chrome, a person may well prefer Chromium, Brave or Ungoogled Chromium, and no source says these belong together. A search that names one member lists the others straight after it. Keep it short: groups nearly everyone would agree on, of apps one can be used in place of another (not services with different things to watch or listen to), members that are widely used. A member with only a name is taken from essentials.json (its summary and ids); any other has its own summary and the ids it goes by at each source, best first. 'words' are other things a person types for it. 'stands_in' are names of programs it does the work of that are not listed here (GIMP for photoshop): whoever types one is shown that program first where a source has it, and these after it. A group's own 'words' are other words for the job, for a search that describes one. Every id given here was checked to exist at its source on 2026-11-27, and those added since on 2026-12-24.",
   "groups": [
     {
       "name": "Browsers built on Chromium",
@@ -22,11 +22,12 @@
         {"name": "Floorp", "summary": "A browser built on Firefox that you can rearrange to taste.", "ids": ["flathub:one.ablaze.floorp", "aur:floorp-bin", "winget:Ablaze.Floorp", "brew:floorp"]},
         {"name": "Waterfox", "summary": "A browser built on Firefox that collects nothing about you.", "ids": ["flathub:net.waterfox.waterfox", "winget:Waterfox.Waterfox", "brew:waterfox"]},
         {"name": "Mullvad Browser", "summary": "Tor Browser's privacy protections, without the Tor network.", "ids": ["flathub:net.mullvad.MullvadBrowser", "winget:MullvadVPN.MullvadBrowser", "brew:mullvad-browser"]},
-        {"name": "Tor Browser", "words": ["tor"], "summary": "Browse through the Tor network, so sites cannot tell who you are.", "ids": ["flathub:org.torproject.torbrowser-launcher", "winget:TorProject.TorBrowser", "brew:tor-browser"]}
+        {"name": "Tor Browser", "words": ["tor"], "summary": "Browse through the Tor network, so sites cannot tell who you are.", "ids": ["play:org.torproject.torbrowser", "flathub:org.torproject.torbrowser-launcher", "winget:TorProject.TorBrowser", "brew:tor-browser"]}
       ]
     },
     {
       "name": "Video players",
+      "words": ["watch", "films", "movies", "media"],
       "members": [
         {"name": "VLC", "words": ["vlc media player", "video player", "media player"]},
         {"name": "mpv"},
@@ -45,6 +46,7 @@
     },
     {
       "name": "Messengers",
+      "words": ["messaging", "chat"],
       "members": [
         {"name": "WhatsApp"},
         {"name": "Signal"},
@@ -59,11 +61,12 @@
         {"name": "Zoom"},
         {"name": "Microsoft Teams", "words": ["teams", "ms teams"]},
         {"name": "Slack"},
-        {"name": "Jitsi Meet", "words": ["jitsi"], "summary": "Video meetings that need no account.", "ids": ["flathub:org.jitsi.jitsi-meet"]}
+        {"name": "Jitsi Meet", "words": ["jitsi"], "summary": "Video meetings that need no account.", "ids": ["play:org.jitsi.meet", "flathub:org.jitsi.jitsi-meet", "winget:Jitsi.Meet", "brew:jitsi-meet"]}
       ]
     },
     {
       "name": "Mail",
+      "words": ["email", "programs"],
       "members": [
         {"name": "Thunderbird", "words": ["mail", "email", "e-mail"]},
         {"name": "Gmail"},
@@ -80,7 +83,9 @@
         {"name": "GOG Galaxy", "words": ["gog"]},
         {"name": "EA app", "words": ["origin"]},
         {"name": "Ubisoft Connect", "words": ["ubisoft", "uplay"]},
-        {"name": "Battle.net", "words": ["blizzard"]}, {"name": "Amazon Games", "words": ["amazon games", "prime gaming"]}, {"name": "Rockstar Games Launcher", "words": ["rockstar", "rockstar launcher", "rockstar games"]},
+        {"name": "Battle.net", "words": ["blizzard"]},
+        {"name": "Amazon Games", "words": ["amazon games", "prime gaming"]},
+        {"name": "Rockstar Games Launcher", "words": ["rockstar", "rockstar launcher", "rockstar games"]},
         {"name": "itch.io", "words": ["itch"]},
         {"name": "Lutris"},
         {"name": "Bottles"}
@@ -110,14 +115,17 @@
         {"name": "GeForce NOW", "words": ["geforce"]},
         {"name": "Amazon Luna", "words": ["luna"]},
         {"name": "Moonlight"},
-        {"name": "Sunshine", "summary": "Stream games from this computer to your other devices.", "ids": ["flathub:dev.lizardbyte.app.Sunshine"]}
+        {"name": "Sunshine", "summary": "Stream games from this computer to your other devices.", "ids": ["flathub:dev.lizardbyte.app.Sunshine", "winget:LizardByte.Sunshine"]}
       ]
     },
     {
       "name": "Office suites",
+      "words": ["documents", "spreadsheet", "spreadsheets", "presentation", "presentations"],
       "members": [
-        {"name": "LibreOffice", "words": ["office", "microsoft office", "ms office", "word", "excel", "powerpoint", "openoffice"]},
-        {"name": "ONLYOFFICE"}
+        {"name": "Microsoft 365", "words": ["microsoft office", "ms office", "office 365", "word", "microsoft word", "excel", "microsoft excel", "powerpoint", "microsoft powerpoint"], "summary": "Word, Excel and PowerPoint from Microsoft. Needs a subscription.", "ids": ["web:m365.cloud.microsoft", "winget:Microsoft.Office", "brew:microsoft-office"]},
+        {"name": "LibreOffice", "words": ["office", "office suite"], "stands_in": ["openoffice", "apache openoffice"]},
+        {"name": "ONLYOFFICE"},
+        {"name": "WPS Office", "summary": "An office suite that looks much like Microsoft's, with adverts.", "ids": ["play:cn.wps.moffice_eng", "flathub:com.wps.Office", "winget:Kingsoft.WPSOffice", "brew:wpsoffice"]}
       ]
     },
     {
@@ -132,21 +140,23 @@
     },
     {
       "name": "Notes",
+      "words": ["taking", "write"],
       "members": [
         {"name": "Obsidian", "words": ["notes"]},
         {"name": "Notion"},
         {"name": "Logseq", "summary": "Notes kept as an outline, in files on your own device.", "ids": ["flathub:com.logseq.Logseq", "winget:Logseq.Logseq", "brew:logseq"]},
-        {"name": "Joplin", "summary": "Notes and to-do lists that sync between your devices.", "ids": ["flathub:net.cozic.joplin_desktop", "winget:Joplin.Joplin", "brew:joplin"]}
+        {"name": "Joplin", "summary": "Notes and to-do lists that sync between your devices.", "ids": ["play:net.cozic.joplin", "flathub:net.cozic.joplin_desktop", "winget:Joplin.Joplin", "brew:joplin"]}
       ]
     },
     {
       "name": "Image editors and drawing",
+      "words": ["photo", "picture", "draw", "paint"],
       "members": [
-        {"name": "GIMP", "words": ["photoshop", "adobe photoshop", "image editor"]},
+        {"name": "GIMP", "words": ["image editor"], "stands_in": ["photoshop", "adobe photoshop"]},
         {"name": "Krita"},
         {"name": "Paint.NET", "words": ["paint", "paintdotnet"]},
-        {"name": "Inkscape", "words": ["illustrator", "adobe illustrator"]},
-        {"name": "darktable", "words": ["lightroom", "adobe lightroom"]}
+        {"name": "Inkscape", "stands_in": ["illustrator", "adobe illustrator"]},
+        {"name": "darktable", "stands_in": ["lightroom", "adobe lightroom"]}
       ]
     },
     {
@@ -158,8 +168,9 @@
     },
     {
       "name": "Video editors",
+      "words": ["cut", "movie"],
       "members": [
-        {"name": "Kdenlive", "words": ["premiere", "adobe premiere", "premiere pro", "davinci resolve", "imovie", "video editor"]},
+        {"name": "Kdenlive", "words": ["video editor"], "stands_in": ["premiere", "adobe premiere", "premiere pro", "adobe premiere pro", "davinci resolve", "imovie"]},
         {"name": "Shotcut"},
         {"name": "OpenShot", "summary": "A simple video editor.", "ids": ["flathub:org.openshot.OpenShot", "winget:OpenShot.OpenShot", "brew:openshot-video-editor"]}
       ]
@@ -175,9 +186,10 @@
     },
     {
       "name": "PDF editors",
+      "words": ["annotate", "sign", "merge", "split", "fill", "forms"],
       "members": [
         {"name": "PDF Arranger", "words": ["pdfarranger", "merge pdf", "split pdf"], "summary": "Merges, splits, turns and reorders the pages of PDFs.", "ids": ["flathub:com.github.jeromerobert.pdfarranger"]},
-        {"name": "Xournal++", "words": ["xournal", "annotate pdf", "sign pdf"], "summary": "Writes, draws and signs on PDFs, with a pen or the mouse.", "ids": ["flathub:com.github.xournalpp.xournalpp"]},
+        {"name": "Xournal++", "words": ["xournal", "annotate pdf", "sign pdf"], "summary": "Writes, draws and signs on PDFs, with a pen or the mouse.", "ids": ["flathub:com.github.xournalpp.xournalpp", "winget:Xournal++.Xournal++"]},
         {"name": "LibreOffice", "words": ["edit pdf"]},
         {"name": "PDF24 Creator", "words": ["pdf24"], "summary": "Edits, merges, compresses and converts PDFs on Windows.", "ids": ["winget:geeksoftwareGmbH.PDF24Creator"]}
       ]
@@ -185,9 +197,12 @@
     {
       "name": "Password managers",
       "members": [
-        {"name": "Bitwarden", "words": ["lastpass", "password manager"]},
+        {"name": "Bitwarden", "words": ["password manager"], "stands_in": ["lastpass"]},
         {"name": "1Password"},
-        {"name": "KeePassXC", "words": ["keepass"]}
+        {"name": "Proton Pass", "words": ["protonpass"], "summary": "A password manager from the makers of Proton Mail, kept in step between devices.", "ids": ["play:proton.android.pass", "flathub:me.proton.Pass", "winget:Proton.ProtonPass", "brew:proton-pass"]},
+        {"name": "KeePassXC"},
+        {"name": "KeePass", "summary": "The original KeePass for Windows: passwords in a file you keep.", "ids": ["winget:DominikReichl.KeePass", "pacman:keepass"]},
+        {"name": "KeePassDX", "words": ["keepass android"], "summary": "Opens KeePass files on Android.", "ids": ["play:com.kunzisoft.keepass.free", "fdroid:com.kunzisoft.keepass.libre"]}
       ]
     },
     {
@@ -195,11 +210,12 @@
       "members": [
         {"name": "Proton VPN", "words": ["protonvpn", "vpn"]},
         {"name": "NordVPN", "words": ["nord"]},
-        {"name": "Mullvad VPN", "summary": "A VPN that asks for no personal details.", "ids": ["winget:MullvadVPN.MullvadVPN", "brew:mullvad-vpn"]}
+        {"name": "Mullvad VPN", "summary": "A VPN that asks for no personal details.", "ids": ["play:net.mullvad.mullvadvpn", "aur:mullvad-vpn-bin", "winget:MullvadVPN.MullvadVPN", "brew:mullvad-vpn"]}
       ]
     },
     {
       "name": "Archive tools",
+      "words": ["zip", "unzip", "extract", "files"],
       "members": [
         {"name": "7-Zip", "words": ["7zip", "zip", "unzip"]},
         {"name": "WinRAR", "words": ["rar"]},
@@ -211,7 +227,7 @@
     {
       "name": "Torrent clients",
       "members": [
-        {"name": "qBittorrent", "words": ["utorrent", "bittorrent", "torrent"]},
+        {"name": "qBittorrent", "words": ["torrent"], "stands_in": ["utorrent", "bittorrent"]},
         {"name": "Transmission"},
         {"name": "Deluge", "summary": "A light torrent client.", "ids": ["flathub:org.deluge_torrent.deluge", "winget:DelugeTeam.Deluge"]}
       ]
@@ -222,7 +238,8 @@
         {"name": "Dropbox"},
         {"name": "Google Drive", "words": ["gdrive", "drive"]},
         {"name": "OneDrive"},
-        {"name": "Nextcloud"}
+        {"name": "Nextcloud"},
+        {"name": "MEGA", "words": ["megasync", "mega sync"], "summary": "Encrypted storage online, kept in step with your files.", "ids": ["play:mega.privacy.android.app", "aur:megasync-bin", "winget:Mega.MEGASync", "brew:megasync"]}
       ]
     },
     {
@@ -235,6 +252,7 @@
     },
     {
       "name": "USB drive writers",
+      "words": ["bootable", "stick", "flash", "burn", "create", "usb"],
       "members": [
         {"name": "Rufus"},
         {"name": "balenaEtcher", "words": ["etcher", "balena etcher"]},
@@ -251,31 +269,35 @@
     },
     {
       "name": "Sending files nearby",
+      "words": ["share", "transfer"],
       "members": [
-        {"name": "LocalSend", "words": ["airdrop", "nearby share", "quick share"]},
+        {"name": "LocalSend", "stands_in": ["airdrop", "nearby share", "quick share"]},
         {"name": "Warpinator", "summary": "Send files between devices on the same network.", "ids": ["flathub:org.x.Warpinator"]},
-        {"name": "KDE Connect", "words": ["kdeconnect"], "summary": "Link your phone and computer: files, notifications and more.", "ids": ["winget:KDE.KDEConnect"]}
+        {"name": "KDE Connect", "words": ["kdeconnect"], "summary": "Link your phone and computer: files, notifications and more.", "ids": ["play:org.kde.kdeconnect_tp", "pacman:kdeconnect", "apt:kdeconnect", "dnf:kdeconnectd", "winget:KDE.KDEConnect"]}
       ]
     },
     {
       "name": "Virtual machines",
+      "words": ["run"],
       "members": [
-        {"name": "VirtualBox", "words": ["vmware", "virtual machine"]},
+        {"name": "VirtualBox", "words": ["virtual machine"], "stands_in": ["vmware", "vmware workstation"]},
         {"name": "Boxes", "words": ["gnome boxes"], "summary": "Run another operating system in a window.", "ids": ["flathub:org.gnome.Boxes"]},
         {"name": "UTM", "summary": "Run another operating system in a window, on a Mac.", "ids": ["brew:utm"]}
       ]
     },
     {
       "name": "Screenshot tools",
+      "words": ["screen", "capture"],
       "members": [
-        {"name": "ShareX", "words": ["screenshot", "snipping tool", "greenshot"]},
+        {"name": "ShareX", "words": ["screenshot"], "stands_in": ["snipping tool", "greenshot"]},
         {"name": "Flameshot", "summary": "Take a screenshot and draw on it.", "ids": ["flathub:org.flameshot.Flameshot", "winget:Flameshot.Flameshot"]}
       ]
     },
     {
       "name": "Music players",
+      "words": ["listen", "songs"],
       "members": [
-        {"name": "Strawberry", "words": ["music player", "winamp"]},
+        {"name": "Strawberry", "words": ["music player"], "stands_in": ["winamp"]},
         {"name": "foobar2000", "words": ["foobar"]},
         {"name": "Rhythmbox", "summary": "A music player for your own collection.", "ids": ["flathub:org.gnome.Rhythmbox3"]}
       ]

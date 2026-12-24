@@ -137,7 +137,9 @@ fn fits(package: &super::winget_index::Package, words: &str) -> Option<u8> {
         1
     } else if name.split([' ', '-']).any(|word| word == words) || name.contains(words) {
         2
-    } else if id.contains(&words.replace(' ', "")) {
+    } else if id.contains(&words.replace(' ', "")) || id.contains(&words.replace(' ', ".")) {
+        // (With a dot for the space too: "Cloudflare WARP" is `Cloudflare.Warp`, which
+        // winget calls "Cloudflare One Client".)
         3
     } else {
         return None;
@@ -432,11 +434,16 @@ impl Source for Winget {
             ["search", query.as_str(), "--source", "winget", "--count", count.as_str(), "--accept-source-agreements"];
         // A Windows without winget simply has no such source: nothing found, no error.
         let Ok(text) = (self.run)(&args.map(String::from)) else { return Ok(Vec::new()) };
-        Ok(parse_search(&text)
-            .into_iter()
-            .take(limit)
-            .map(|row| summary_of(&row.id, &row.name, &row.version))
-            .collect())
+        let mut rows = parse_search(&text);
+        // Nothing by that name: "Cloudflare WARP" is `Cloudflare.Warp`, which winget
+        // calls "Cloudflare One Client" and finds only by the whole of its id.
+        let id = query.split_whitespace().collect::<Vec<_>>().join(".");
+        if rows.is_empty() && id != query && crate::model::valid_key(SourceKind::Winget, &id) {
+            let mut again = args.map(String::from);
+            again[1] = id;
+            rows = (self.run)(&again).map(|text| parse_search(&text)).unwrap_or_default();
+        }
+        Ok(rows.into_iter().take(limit).map(|row| summary_of(&row.id, &row.name, &row.version)).collect())
     }
 
     fn summary(&self, key: &str) -> Result<AppSummary> {
