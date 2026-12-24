@@ -46,10 +46,6 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   pictures, facts, tags, reviews and news, for a client that shows the games a person has
   there and plays them from their computer. Nothing of theirs is found by a search or
   offered to install there, as before.
-- A few of Google Play's games are listed from its page of all games alone, not from that
-  and sixteen others: about 0.5 MB in place of 6, and one answer to wait for.
-- An app on Google Play has its pictures, its kinds, its long description, and whether it
-  has ads or sells things inside (`Standing::inside`), where its page says so.
 
 ## 0.10.8 (2026-12-24)
 
