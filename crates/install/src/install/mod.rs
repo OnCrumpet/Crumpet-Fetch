@@ -30,6 +30,7 @@ pub mod msi;
 pub mod package;
 pub mod providers;
 mod remove;
+pub mod stage;
 
 pub use appimage::*;
 pub use browser::*;
@@ -618,6 +619,7 @@ fn execute_step(
             // "--reinstall" so that installing again, or a newer version over an older
             // one, goes through: without it Flatpak refuses what is already installed.
             let args = ["install", "--user", "--noninteractive", "--reinstall", &file];
+            stage::on(stage::Stage::Installing);
             let said = run_program_said(&dirs.flatpak, &args, "Flatpak", &dest.with_extension("log"), progress);
             // Whether or not it went through, the bundle has done its work.
             let _ = std::fs::remove_file(&dest);
