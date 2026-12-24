@@ -1,9 +1,11 @@
 //! Running Flatpak, reading its progress, and knowing which apps it has installed.
 
-use super::launch::run_watched;
+use super::bundle;
+use super::launch::{not_while_busy, run_program_said, run_watched};
+use super::{free_name, journal};
 use crumpet_fetch::dirs::Dirs;
-use crumpet_fetch::error::Result;
-use std::path::PathBuf;
+use crumpet_fetch::error::{Error, Result};
+use std::path::Path;
 
 /// Run Flatpak and wait for it, giving up (and stopping it) when `keep_going` says so.
 /// How far it has got is read from what it prints and passed on in thousandths.
@@ -19,7 +21,9 @@ pub const FLATHUB_REPO: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo"
 /// none; Fedora's has only Fedora's own). Asking twice changes nothing. Flatpak asks
 /// for the password itself, through polkit, where one is needed.
 pub fn add_flathub(dirs: &Dirs) -> Result<()> {
-    let said = std::process::Command::new(&dirs.flatpak)
+    let mut command = std::process::Command::new(&dirs.flatpak);
+    say_it_in_english(&mut command);
+    let said = command
         .args(["remote-add", "--if-not-exists", "flathub", FLATHUB_REPO])
         .stdin(std::process::Stdio::null())
         .output();
@@ -182,15 +186,7 @@ pub fn add_on_to_install(dirs: &Dirs, id: &str) -> Option<String> {
     if !flatpak_app_id_ok(id) {
         return None;
     }
-    let says = |args: &[&str]| -> Option<String> {
-        let out = std::process::Command::new(&dirs.flatpak)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).to_string())
-    };
+    let says = |args: &[&str]| says(dirs, args);
     let arch = says(&["--default-arch"])?.trim().to_string();
     let there = versions_listed(&says(&["remote-ls", "flathub", "--all", "--columns=ref"])?, id, &arch); // (not shown)
     let named = |version: &str| format!("runtime/{id}/{arch}/{version}");
@@ -215,24 +211,239 @@ pub fn flatpak_app_id_ok(id: &str) -> bool {
         })
 }
 
-/// The app Flatpak said it was installing: the id out of `app/<id>/<arch>/<branch>`.
-pub(super) fn flatpak_app_named(said: &str) -> Option<String> {
-    said.split_whitespace()
-        .filter_map(|word| word.strip_prefix("app/"))
-        .filter_map(|rest| rest.split('/').next())
-        .find(|id| flatpak_app_id_ok(id))
-        .map(str::to_string)
+/// What Flatpak answers to a question that changes nothing; `None` where it cannot.
+fn says(dirs: &Dirs, args: &[&str]) -> Option<String> {
+    let mut command = std::process::Command::new(&dirs.flatpak);
+    say_it_in_english(&mut command);
+    command.args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let out = not_while_busy(|| command.output()).ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-/// The Flatpak apps on the device, by id.
-pub(super) fn flatpak_app_ids(roots: &[PathBuf]) -> Vec<String> {
-    let mut ids = Vec::new();
-    for root in roots {
-        let Ok(entries) = std::fs::read_dir(root.join("app")) else { continue };
-        ids.extend(entries.flatten().map(|e| e.file_name().to_string_lossy().to_string()));
-    }
-    ids
+/// Where the remote of this name gets its apps from, in the person's own Flatpak
+/// sources (`--user`) or the system's (`--system`); `None` where there is no such one.
+/// One turned off is listed too: Flatpak counts it when it looks for a name.
+fn remote_address(dirs: &Dirs, scope: &str, remote: &str) -> Option<String> {
+    let listing = says(dirs, &["remotes", scope, "--show-disabled", "--columns=name,url"])?;
+    listing.lines().find_map(|line| {
+        let mut columns = line.split('\t').map(str::trim);
+        (columns.next() == Some(remote)).then(|| columns.next().unwrap_or_default().to_string())
+    })
 }
+
+/// Is this where the remote of this name really gets its apps from? The name alone
+/// says nothing: Flatpak names a source after the file that described it, and anyone
+/// can call a file `flathub.flatpakrepo`.
+pub(super) fn is_its_own_address(remote: &str, address: &str) -> bool {
+    let starts: &[&str] = match remote {
+        // (And the copies of it that two universities in China keep, which people there are
+        // told to point it to: Flathub itself is slow to reach from there. The apps are
+        // still checked against Flathub's key.)
+        "flathub" => &[
+            "https://dl.flathub.org/",
+            "https://flathub.org/",
+            "https://mirrors.ustc.edu.cn/flathub", // (not shown)
+            "https://mirror.sjtu.edu.cn/flathub",  // (not shown)
+        ],
+        "fedora" => &["oci+https://registry.fedoraproject.org"], // (not shown)
+        _ => return false,
+    };
+    starts.iter().any(|start| {
+        // (To the end of the host's name: not "registry.fedoraproject.org.example".)
+        address.strip_prefix(start).is_some_and(|rest| start.ends_with('/') || rest.is_empty() || rest.starts_with('/'))
+    })
+}
+
+/// Whose source of this name to install from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place {
+    /// Flatpak finds it. Where it asks which of several, never the person's own: that
+    /// there is a real one is not known.
+    Any,
+    /// The same, and the person's own is there and is the real one.
+    AnyOrOwn,
+    /// The system's: the person's own is something else by that name.
+    System,
+}
+
+/// Look at the person's own source called `remote` before anything is installed from
+/// that name. One that points elsewhere is not used: the system's is, or, where there
+/// is none, the person is told.
+pub(super) fn place_for(dirs: &Dirs, remote: &str) -> Result<Place> {
+    match remote_address(dirs, "--user", remote) {
+        None => Ok(Place::Any),
+        Some(address) if is_its_own_address(remote, &address) => Ok(Place::AnyOrOwn),
+        Some(address) => {
+            journal::note(format!("The person's own source {remote} points to {address}: not used")); // (not shown)
+            match remote_address(dirs, "--system", remote) {
+                Some(_) => Ok(Place::System),
+                None => Err(not_the_real(remote, &address)),
+            }
+        }
+    }
+}
+
+fn not_the_real(remote: &str, address: &str) -> Error {
+    let name = if remote == "fedora" { "Fedora" } else { "Flathub" };
+    crate::said::not_the_real_source(name, remote, address)
+}
+
+/// What to pass among the `accepted` of `execute_accepting` for a downloaded Flatpak
+/// file: this Flatpak app is what the library's entry being installed has already, so
+/// the file is a new version of it.
+pub fn holds(id: &str) -> String {
+    format!("flatpak-held:{id}") // (not shown)
+}
+
+/// The same, where the person was asked and said that the file may take the place of
+/// the app of that id (see `told::Action::AllowReplacing`). For this one install.
+pub fn may_replace(id: &str) -> String {
+    format!("flatpak-replace:{id}") // (not shown)
+}
+
+/// The app of this id on the device that a downloaded file would take the place of, by
+/// the name the person knows it by. `None` where there is none, or where it is this
+/// library entry's own (`held`): what comes from a file is always installed for this
+/// person alone, so one that is there for everyone came from somewhere else.
+fn in_the_way(dirs: &Dirs, id: &str, held: bool) -> Option<String> {
+    let listing = says(dirs, &["list", "--app", "--columns=application,installation,name"]).unwrap_or_default(); // (not shown)
+    let listed: Vec<(&str, &str)> = listing
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.split('\t').map(str::trim);
+            (columns.next() == Some(id))
+                .then(|| (columns.next().unwrap_or_default(), columns.next().unwrap_or_default()))
+        })
+        .collect();
+    let there = !listed.is_empty() || flatpak_app_installed(dirs, id);
+    let ours = held && (listed.is_empty() || listed.iter().any(|(scope, _)| *scope == "user"));
+    if !there || ours {
+        return None;
+    }
+    let menu = crumpet_fetch::source::flathub::installed_apps(&dirs.flatpak_roots);
+    let name = menu.into_iter().find(|(known, _)| known == id).map(|(_, name)| name);
+    let listed = || listed.iter().map(|(_, name)| name.to_string()).find(|name| !name.is_empty());
+    Some(name.or_else(listed).unwrap_or_else(|| id.to_string()))
+}
+
+/// Take the app of this id off the device, and wait until Flatpak has. `from_file` is
+/// that it came from a downloaded file: that copy is this person's own, and one that is
+/// there for everyone stays. Any other is Flathub's (or Fedora's), wherever it is, and a
+/// copy from elsewhere stays. Flatpak is always told which: with two there it asks, and
+/// with nobody to answer it removes nothing.
+pub fn uninstall_flatpak(dirs: &Dirs, id: &str, from_file: bool) -> Result<()> {
+    if !flatpak_app_id_ok(id) {
+        return Err(Error::Unsupported(format!("\"{id}\" is not a Flatpak app")));
+    }
+    for (scope, named) in copies_of(dirs, id, from_file) {
+        let mut args = vec!["uninstall", "--noninteractive", "--assumeyes"];
+        args.extend(scope.as_deref());
+        args.push(&named);
+        run_flatpak(dirs, &args, &mut |_, _| true).map_err(crate::said::for_removal)?;
+    }
+    Ok(())
+}
+
+/// Which copies of an app [`uninstall_flatpak`] takes off: for each the option that says
+/// where it is, and its name. Where there is one, or none can be listed, Flatpak finds
+/// it by the id; one of several is named with its branch, since the same person can have
+/// two (Flathub's `stable` and a file's `master`), and by the id alone Flatpak takes off
+/// neither.
+fn copies_of(dirs: &Dirs, id: &str, from_file: bool) -> Vec<(Option<String>, String)> {
+    let listing =
+        says(dirs, &["list", "--app", "--columns=application,installation,origin,branch"]).unwrap_or_default(); // (not shown)
+    let there: Vec<[&str; 3]> = listing
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.split('\t').map(str::trim);
+            let mut next = || columns.next().unwrap_or_default();
+            (next() == id).then(|| [next(), next(), next()])
+        })
+        .filter(|[scope, ..]| !from_file || *scope == "user") // (not shown)
+        .collect();
+    if there.len() < 2 {
+        return vec![(from_file.then(|| "--user".to_string()), id.to_string())];
+    }
+    // Of a file's, the ones from no source of apps; of any other, those from one.
+    let wanted = |origin: &str| (origin == "flathub" || origin == "fedora") != from_file;
+    let any = there.iter().any(|[_, origin, _]| wanted(origin));
+    let copies = there.iter().filter(|[_, origin, _]| !any || wanted(origin));
+    copies
+        .map(|[scope, _, branch]| {
+            let place = match *scope {
+                "user" => Some("--user".to_string()),
+                "" => None,
+                "system" => Some("--system".to_string()),
+                other => Some(format!("--installation={other}")), // (not shown)
+            };
+            let named = if branch.is_empty() { id.to_string() } else { format!("{id}//{branch}") };
+            (place, named)
+        })
+        .collect()
+}
+
+/// Install a downloaded Flatpak file, for this person alone, and give the app it
+/// became. What it is is read first (see `bundle`): only an app is installed, never
+/// in the place of one that is there from elsewhere unless the person said so, and
+/// Flatpak is given a clean copy.
+pub(super) fn install_bundle(
+    dirs: &Dirs,
+    file: &Path,
+    accepted: &[String],
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<String> {
+    let bundle = bundle::read(file)?;
+    let Some(id) = bundle.app().map(str::to_string) else {
+        return Err(crate::said::not_an_app(&bundle.reference));
+    };
+    journal::note(format!("The file is {}", bundle.reference)); // (not shown)
+    let there = in_the_way(dirs, &id, accepted.contains(&holds(&id)));
+    if let Some(there) = there.as_deref().filter(|_| !accepted.contains(&may_replace(&id))) {
+        return Err(crate::said::would_replace(&id, there));
+    }
+    // Its runtime comes from the person's own sources, as it is installed for them alone:
+    // not while one of those is taken for Flathub and is not.
+    if let Some(other) = remote_address(dirs, "--user", "flathub").filter(|at| !is_its_own_address("flathub", at)) {
+        return Err(not_the_real("flathub", &other));
+    }
+    // A bundle can name where to get its runtime, and Flatpak would add that as a
+    // lasting source. Only Flathub's own is passed on.
+    let named = bundle.runtime_repo.as_deref();
+    let flathub = named.filter(|repo| FLATHUB_REPO_FILES.contains(repo)).map(|_| FLATHUB_REPO);
+    let clean = free_name(file.parent().unwrap_or(Path::new("")), &format!("{id}.flatpak"));
+    let written = bundle::write_clean(&bundle, file, &clean, flathub);
+    let said = written.and_then(|()| {
+        // "--reinstall" so that installing again, or a newer version over an older
+        // one, goes through.
+        let path = clean.display().to_string();
+        let args = ["install", "--user", "--noninteractive", "--reinstall", &path];
+        super::stage::on(super::stage::Stage::Installing);
+        run_program_said(&dirs.flatpak, &args, "Flatpak", &clean.with_extension("log"), progress)
+    });
+    // Whether or not it went through, the copy has done its work.
+    let _ = std::fs::remove_file(&clean);
+    let Err(error) = said else { return Ok(id) };
+    let why = error.told("").detail;
+    // The very one that is there, installed again: Flatpak (1.14) says so and stops,
+    // "--reinstall" or not. It is there, which is what was asked for.
+    let same = "already installed"; // (not shown)
+    if there.is_none() && why.contains(same) {
+        return Ok(id);
+    }
+    // One signed by its source, in the person's own Flatpaks.
+    if let Some(there) = there.filter(|_| why.contains("GPG")) {
+        return Err(crate::said::uninstall_first(&there));
+    }
+    match named.filter(|repo| flathub.is_none() && !repo.is_empty() && why.contains("requires the runtime")) {
+        Some(repo) => Err(Error::Unsupported(format!(
+            "This bundle would also add {repo} as a lasting place for Flatpak to install from, which Crumpet Market does not let a bundle do. Install it from its maker's Flatpak source instead, if you trust it."
+        ))),
+        None => Err(error),
+    }
+}
+
+/// Where Flathub publishes the file that adds it as a source: a bundle may name these.
+const FLATHUB_REPO_FILES: [&str; 2] = [FLATHUB_REPO, "https://flathub.org/repo/flathub.flatpakrepo"]; // (not shown)
 
 /// Is this Flatpak app on the device, in any of Flatpak's installations?
 pub fn flatpak_app_installed(dirs: &Dirs, id: &str) -> bool {

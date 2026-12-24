@@ -27,7 +27,7 @@ flate2 = "1"
 # (`disable-upload`: a session that sends nothing to anyone, for a torrent the
 # person chose not to share.)
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls", "disable-upload"], optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "time"], optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"], optional = true }
 # GOG's installers for Linux are a zip with a script in front: the game is taken out
 # of it without the script being run. Reading only, and only the one way of packing
 # those installers use, through the `flate2` already here.

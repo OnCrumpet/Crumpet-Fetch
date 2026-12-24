@@ -21,6 +21,7 @@ pub mod amazon;
 mod appimage;
 pub mod aur;
 mod browser;
+mod bundle;
 pub mod epic;
 pub mod finish;
 mod flatpak;
@@ -167,7 +168,9 @@ pub fn execute(
 }
 
 /// The same, where the person accepted these licence agreements (their keys, see
-/// `agreements`): an install that would accept another for them stops instead.
+/// `agreements`): an install that would accept another for them stops instead. What a
+/// downloaded Flatpak file may take the place of is said here too ([`holds`],
+/// [`may_replace`]): with neither, one never does.
 pub fn execute_accepting(
     plan: &InstallPlan,
     asset: &Asset,
@@ -195,8 +198,35 @@ pub fn execute_on(
     accepted: &[String],
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Outcome> {
+    execute_for(None, host, plan, asset, http, dirs, open, accepted, progress)
+}
+
+/// Which app an install is for.
+#[derive(Debug, Clone, Copy)]
+pub struct ForApp<'a> {
+    pub id: &'a str,
+    /// The library's entry for it, where it is installed already.
+    pub here: Option<&'a crumpet_fetch::library::InstalledApp>,
+}
+
+/// [`execute_on`] for the app `app`. A Windows program is set up in the folder that is
+/// that app's (see `winrun::folder_for_app`), so that a newer version finds the Windows
+/// the older one had, with everything in it. Without it a Windows program goes by its
+/// address, and a newer version may start in an empty Windows, the old one left on disk.
+#[allow(clippy::too_many_arguments)]
+pub fn execute_for(
+    app: Option<ForApp>,
+    host: &dyn crate::os::Host,
+    plan: &InstallPlan,
+    asset: &Asset,
+    http: &dyn Http,
+    dirs: &Dirs,
+    open: &dyn Fn(&Path) -> Result<()>,
+    accepted: &[String],
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<Outcome> {
     journal::note(format!("Installing {} ({:?})", asset.name, plan.action)); // (not shown)
-    let done = execute_step(host, plan, asset, http, dirs, open, accepted, progress);
+    let done = execute_step(app, host, plan, asset, http, dirs, open, accepted, progress);
     match &done {
         Ok(outcome) => journal::note(format!("Done: {}", outcome.message)), // (not shown)
         Err(e) => journal::note(format!("Failed: {e}")),                    // (not shown)
@@ -206,6 +236,7 @@ pub fn execute_on(
 
 #[allow(clippy::too_many_arguments)]
 fn execute_step(
+    app: Option<ForApp>,
     host: &dyn crate::os::Host,
     plan: &InstallPlan,
     asset: &Asset,
@@ -360,9 +391,11 @@ fn execute_step(
             true => "fedora",
             false => "flathub",
         };
+        let from = place_for(dirs, remote)?;
         let install = |place: &[&str], what: &str, progress: &mut dyn FnMut(u64, Option<u64>) -> bool| {
             let mut args = vec!["install"];
-            args.extend_from_slice(place);
+            // (Never from a source of the person's that only has the name.)
+            args.extend_from_slice(if from == Place::System { &["--system"] } else { place });
             // Not "--noninteractive": that also silences how far it has got. Nothing
             // is asked all the same: every question is answered with yes.
             args.extend_from_slice(&["--assumeyes", "--or-update", remote, what]);
@@ -388,8 +421,12 @@ fn execute_step(
             // Flathub is set up twice on this device, for everyone and for this person
             // alone (installing a Flatpak file for one person adds the second), and
             // Flatpak will not choose between them unasked. For this person, then:
-            // that never needs a password.
-            done if tool_said(&done, twice) => install(&["--user"], &what, progress)?, // (not shown)
+            // that never needs a password. Only where theirs is seen to be the real
+            // one; otherwise the system's.
+            done if tool_said(&done, twice) => {
+                let place = if from == Place::AnyOrOwn { "--user" } else { "--system" }; // (not shown)
+                install(&[place], &what, progress)?
+            }
             done => done?,
         }
         // An add-on is not an app with an entry in the menu: its app uses it.
@@ -463,7 +500,8 @@ fn execute_step(
     let staged = staged_for(&folder, asset);
     // A package kept a moment ago for the person's answer (see `keep_package`): used,
     // not fetched again. Its checksum is checked as a fetched one is.
-    let reused = plan.action == Action::SystemPackage && take_kept_package(&folder, asset, &staged);
+    let reused = matches!(plan.action, Action::SystemPackage | Action::FlatpakBundle)
+        && take_kept_package(&folder, asset, &staged);
     if !reused {
         journal::note(format!("Fetching {}", asset.url)); // (not shown)
     }
@@ -506,11 +544,14 @@ fn execute_step(
                 std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755))?;
             }
             std::fs::create_dir_all(&dirs.applications)?;
-            let target = dirs.applications.join(dest.file_name().unwrap_or_default());
-            // rename() fails across filesystems; fall back to copy + delete.
+            let mine = app.and_then(|app| app.here).filter(|here| here.store_managed);
+            let mine = mine.and_then(|here| here.path.as_deref()).map(Path::new);
+            let target = appimage::place_of_program(&dirs.applications, &safe_file_name(&asset.name), mine);
+            // (Between two disks a file cannot be renamed.)
             if std::fs::rename(&dest, &target).is_err() {
-                std::fs::copy(&dest, &target)?;
-                std::fs::remove_file(&dest)?;
+                let copied = appimage::copy_into_place(&dest, &target);
+                let _ = std::fs::remove_file(&dest);
+                copied?;
             }
             // There for good before anything is said to be installed.
             crumpet_fetch::library::on_disk(&target);
@@ -526,7 +567,8 @@ fn execute_step(
         Action::SystemPackage => {
             let tool =
                 PackageTool::of(plan).ok_or_else(|| Error::Unsupported("There is nothing to run.".to_string()))?;
-            let done = package::carry_out(host, tool, &dest, asset.adds_source.as_deref(), &asset.url, progress);
+            let source = asset.adds_source.as_deref();
+            let done = package::carry_out_checked(host, tool, &dest, &actual, source, &asset.url, progress);
             // The package manager has its own copy now, or will not take it: either
             // way the file has done its work. Unless the person is to be asked about
             // the source it sets up: then it is kept for their answer, and not
@@ -614,33 +656,16 @@ fn execute_step(
             dest.display()
         ))),
         Action::FlatpakBundle => {
-            let file = dest.display().to_string();
-            // A bundle can name a place to get its runtime from, and Flatpak adds that
-            // as a lasting source, signatures unchecked where it gives no key, before
-            // it asks anything, even when the install then fails. Only Flathub's own
-            // is let through.
-            if let Some(repo) = bundle_runtime_repo(&dest).filter(|repo| !FLATHUB_REPO_FILES.contains(&repo.as_str())) {
-                let _ = std::fs::remove_file(&dest);
-                return Err(Error::Unsupported(format!(
-                    "{verified}This bundle would also add {repo} as a lasting place for Flatpak to install from, which Crumpet Market does not let a bundle do. Install it from its maker's Flatpak source instead, if you trust it."
-                )));
+            let done = install_bundle(dirs, &dest, accepted, progress);
+            // Whether or not it went through, the bundle has done its work. Unless the
+            // person is to be asked about an app it would take the place of: then it is
+            // kept for their answer, as a package is.
+            let asking = matches!(&done, Err(Error::Told(told)) if matches!(told.action, crumpet_fetch::told::Action::AllowReplacing { .. }));
+            match asking {
+                true => keep_package(&folder, asset, &dest),
+                false => drop(std::fs::remove_file(&dest)),
             }
-            let before = flatpak_app_ids(&dirs.flatpak_roots);
-            // "--reinstall" so that installing again, or a newer version over an older
-            // one, goes through: without it Flatpak refuses what is already installed.
-            let args = ["install", "--user", "--noninteractive", "--reinstall", &file];
-            stage::on(stage::Stage::Installing);
-            let said = run_program_said(&dirs.flatpak, &args, "Flatpak", &dest.with_extension("log"), progress);
-            // Whether or not it went through, the bundle has done its work.
-            let _ = std::fs::remove_file(&dest);
-            let said = said?;
-            // Which app it was: Flatpak names it as it installs ("app/<id>/<arch>/<branch>").
-            // Failing that, the one app that is there now and was not before.
-            let flatpak_app = flatpak_app_named(&said).or_else(|| {
-                let mut new = flatpak_app_ids(&dirs.flatpak_roots);
-                new.retain(|id| !before.contains(id));
-                (new.len() == 1).then(|| new.remove(0))
-            });
+            let flatpak_app = Some(done?);
             Ok(Outcome {
                 message: format!("{verified}Installed with Flatpak. It is in your app menu."),
                 file: None,
@@ -651,7 +676,11 @@ fn execute_step(
             })
         }
         Action::WindowsApp => {
-            let launcher = crate::winrun::install(http, dirs, &asset.url, &dest, accepted, progress);
+            let folder = match app {
+                Some(app) => crate::winrun::folder_for_app(dirs, app.id, app.here),
+                None => crate::winrun::folder_for(dirs, &asset.url),
+            };
+            let launcher = crate::winrun::install_in(&folder, http, dirs, &asset.url, &dest, accepted, progress);
             // The installer has done its work, or could not: either way it is not kept.
             let _ = std::fs::remove_file(&dest);
             Ok(Outcome {
@@ -704,8 +733,6 @@ pub fn checked_torrent(http: &dyn Http, asset: &Asset, dirs: &Dirs) -> Result<Op
     }
 }
 
-/// A name in `folder` that nothing has yet: `name` itself, or else "name (2).ext",
-/// "name (3).ext" and so on, as a browser names a second download of one file.
 /// Where a file is fetched to before it is checked: under a name of its own, the same
 /// each time for the same address, so that a paused download is found again.
 fn staged_for(folder: &Path, asset: &Asset) -> PathBuf {
@@ -738,8 +765,12 @@ fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
 pub fn sweep_parcels(dirs: &Dirs) {
     for folder in [dirs.cache.join("bundles"), dirs.cache.join("apks"), dirs.cache.join("packages")] {
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            if entry.file_type().is_ok_and(|kind| kind.is_file()) {
-                let _ = std::fs::remove_file(entry.path());
+            let file = entry.path();
+            // (One the command line is fetching just now is not from before.)
+            let coming = file.extension().is_some_and(|end| end == "part")
+                && crumpet_fetch::http::being_fetched(&file.with_extension(""));
+            if entry.file_type().is_ok_and(|kind| kind.is_file()) && !coming {
+                let _ = std::fs::remove_file(file);
             }
         }
     }
@@ -758,9 +789,16 @@ pub fn discard_unfinished(plan: &InstallPlan, asset: &Asset, dirs: &Dirs) {
     crumpet_fetch::http::forget_resume(&staged_for(&folder, asset));
 }
 
+/// A name in `folder` that nothing has yet: `name` itself, or else "name (2).ext",
+/// "name (3).ext" and so on, as a browser names a second download of one file.
 pub(crate) fn free_name(folder: &Path, name: &str) -> PathBuf {
+    name_not(folder, name, &|path| std::fs::symlink_metadata(path).is_ok())
+}
+
+/// The same, for whatever counts as `taken`.
+fn name_not(folder: &Path, name: &str, taken: &dyn Fn(&Path) -> bool) -> PathBuf {
     let first = folder.join(name);
-    if std::fs::symlink_metadata(&first).is_err() {
+    if !taken(&first) {
         return first;
     }
     // "tool-1.0.tar.gz" is "tool-1.0 (2).tar.gz": the number goes before the ending,
@@ -777,30 +815,7 @@ pub(crate) fn free_name(folder: &Path, name: &str) -> PathBuf {
         Some(at) => (&name[..at], &name[at..]),
         None => (name, ""),
     };
-    (2..1000)
-        .map(|n| folder.join(format!("{stem} ({n}){ending}")))
-        .find(|path| std::fs::symlink_metadata(path).is_err())
-        .unwrap_or(first)
-}
-
-/// Where Flathub publishes the file that adds it as a source: a bundle may name these.
-const FLATHUB_REPO_FILES: [&str; 2] =
-    ["https://dl.flathub.org/repo/flathub.flatpakrepo", "https://flathub.org/repo/flathub.flatpakrepo"]; // (not shown)
-
-/// The place a Flatpak bundle names for getting its runtime (`flatpak build-bundle
-/// --runtime-repo`), read from the bundle's header. It is a GVariant dictionary at
-/// the start of the file, where the key is followed, after padding, by the address.
-pub(crate) fn bundle_runtime_repo(bundle: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut head = Vec::new();
-    std::fs::File::open(bundle).ok()?.take(256 * 1024).read_to_end(&mut head).ok()?;
-    let key = b"runtime-repo\0"; // (not shown)
-    let at = head.windows(key.len()).position(|window| window == key)? + key.len();
-    let rest = &head[at..];
-    let start = rest.iter().position(|b| *b != 0)?;
-    let end = rest[start..].iter().position(|b| *b == 0).map_or(rest.len(), |end| start + end);
-    let repo = String::from_utf8_lossy(&rest[start..end]).trim().to_string();
-    (!repo.is_empty()).then_some(repo)
+    (2..1000).map(|n| folder.join(format!("{stem} ({n}){ending}"))).find(|path| !taken(path)).unwrap_or(first)
 }
 
 #[cfg(test)]

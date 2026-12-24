@@ -53,7 +53,7 @@ const GAMES: &str = "games/edition/base";
 /// What is asked of every game.
 const FIELDS: &str = "namespace title description longDescription effectiveDate releaseDate \
     developerDisplayName publisherDisplayName seller{name} keyImages{type url} tags{id name groupName} \
-    categories{path} catalogNs{mappings(pageType:\"productHome\"){pageSlug}} productSlug \
+    categories{path} catalogNs{mappings(pageType:\"productHome\"){pageSlug} ageGatings{ratingSystem ageControl}} productSlug \
     price(country:$country){totalPrice{discountPrice originalPrice currencyCode currencyInfo{decimals}} \
     lineOffers{appliedRules{endDate}}}";
 
@@ -204,6 +204,55 @@ struct Category {
 struct Mapped {
     #[serde(default)]
     mappings: Option<Vec<Mapping>>,
+    #[serde(default, rename = "ageGatings")]
+    ratings: Option<Vec<AgeRating>>,
+}
+
+/// What one ratings board says of a game.
+#[derive(Deserialize, Clone, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct AgeRating {
+    rating_system: String,
+    /// The age from which it may be played, whichever board says it. -1 where the board
+    /// refused to rate it, and nothing where it was not asked.
+    age_control: Option<i32>,
+}
+
+/// The board whose ratings count in a country, as Epic names it. [Read from the ratings of
+/// its 400 newest games and some known ones on 2026-12-24; that Gmedia and GCAM are both
+/// Saudi Arabia's, and CSRR and DGSC both Taiwan's, is worked out from their wording.]
+fn boards(country: &str) -> &'static [&'static str] {
+    match country {
+        "US" | "CA" | "MX" => &["ESRB"],
+        "DE" => &["USK"],
+        "BR" => &["ClassInd"],
+        "AU" => &["ACB"],
+        "NZ" => &["OFLC"],
+        "KR" => &["GRAC"],
+        "JP" => &["CERO"],
+        "TW" => &["DGSC", "CSRR"],
+        "RU" => &["Russia"],
+        "SA" => &["Gmedia", "GCAM"],
+        "ZA" => &["FPB"],
+        "MY" => &["MRO"],
+        code if crate::parental::PEGI.contains(&code) => &["PEGI"],
+        _ => &[],
+    }
+}
+
+/// The youngest age a game is for: as the board of the person's country rates it, else as
+/// the rating made for countries without a board does, else as the strictest that rated
+/// it. And whether it is for adults only, which the ESRB alone sets apart from Mature.
+fn age_of(ratings: &[AgeRating], country: &str) -> (Option<u8>, bool) {
+    let by = |board: &str| {
+        let own = ratings.iter().find(|rating| rating.rating_system == board);
+        own.and_then(|rating| rating.age_control)
+    };
+    // (One's own board that refused a game leaves it to nobody; another's says nothing here.)
+    let own = boards(country).iter().find_map(|board| by(board)).map(|age| if age < 0 { 18 } else { age });
+    let any = || ratings.iter().filter_map(|rating| rating.age_control).filter(|age| *age >= 0).max();
+    let age = own.or_else(|| by("Generic").filter(|age| *age >= 0)).or_else(any);
+    (age.map(|age| age.min(18) as u8), by("ESRB") == Some(18))
 }
 
 #[derive(Deserialize, Clone)]
@@ -401,7 +450,7 @@ impl Offer {
         sentence.map(str::to_string).unwrap_or(said)
     }
 
-    fn summary(&self, now: u64, gifts: &[Gift]) -> Option<AppSummary> {
+    fn summary(&self, now: u64, gifts: &[Gift], country: &str) -> Option<AppSummary> {
         let title = self.title.trim();
         let slug = self.slug();
         if title.is_empty() {
@@ -422,6 +471,8 @@ impl Offer {
         app.game_kind = self.named("genre").find_map(crate::categories::map::game_kind);
         app.controls.gamepad = self.tagged("9549");
         app.cloud_saves = self.tagged("21894");
+        let ratings = self.catalog_ns.as_ref().and_then(|ns| ns.ratings.as_deref()).unwrap_or_default();
+        (app.min_age, app.adult) = age_of(ratings, country);
         app.icon_url = self
             .picture(&["OfferImageWide", "DieselStoreFrontWide", "featuredMedia", "OfferImageTall", "Thumbnail"])
             .map(|url| sized(&url, 854, 480));
@@ -702,7 +753,7 @@ impl Epic {
         let (now, gifts) = (now_unix(), self.gifts());
         let mut seen = std::collections::HashSet::new();
         here.into_iter()
-            .filter_map(|offer| offer.summary(now, &gifts))
+            .filter_map(|offer| offer.summary(now, &gifts, &self.country))
             .filter(|app| seen.insert(app.id.clone()))
             .collect()
     }
@@ -831,7 +882,7 @@ impl Source for Epic {
         let now = now_unix();
         keys.chunks(AT_ONCE)
             .flat_map(|some| self.many(some).unwrap_or_default())
-            .filter_map(|offer| offer.summary(now, &gifts))
+            .filter_map(|offer| offer.summary(now, &gifts, &self.country))
             .map(|app| (app.id.key, app.price, app.discount))
             .collect()
     }
@@ -844,8 +895,9 @@ impl Source for Epic {
     fn summary(&self, key: &str) -> Result<AppSummary> {
         let offer = self.lookup(key)?;
         let (now, gifts) = (now_unix(), self.gifts());
-        let mut app =
-            offer.summary(now, &gifts).ok_or_else(|| Error::NotFound(format!("Epic has no game under \"{key}\".")))?;
+        let mut app = offer
+            .summary(now, &gifts, &self.country)
+            .ok_or_else(|| Error::NotFound(format!("Epic has no game under \"{key}\".")))?;
         app.warning = if !offer.sold(now) && app.price.is_none() {
             Some(NOT_SOLD.to_string())
         } else if self.to_download(key, &offer.title).len() > 1 {

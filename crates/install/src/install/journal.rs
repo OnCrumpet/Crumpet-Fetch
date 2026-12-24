@@ -62,6 +62,54 @@ pub fn note(line: impl AsRef<str>) {
     });
 }
 
+/// How much is kept of the beginning of what a program prints, and of its end.
+const KEPT_OF_EACH: usize = 32 * 1024;
+
+/// What a program prints, its beginning and its end: what it was asked for is in the
+/// one, and why it stopped in the other. The middle of a long one is let go as it comes.
+#[derive(Default)]
+pub(crate) struct Printed {
+    beginning: String,
+    end: String,
+    left_out: bool,
+}
+
+impl Printed {
+    pub(crate) fn push(&mut self, text: &str) {
+        // (Once the end has begun, all of it goes there: the order stays.)
+        if !self.left_out && self.end.is_empty() && self.beginning.len() + text.len() <= KEPT_OF_EACH {
+            self.beginning.push_str(text);
+            return;
+        }
+        self.end.push_str(text);
+        // (Cut only now and then, not at every line.)
+        if self.end.len() > 2 * KEPT_OF_EACH {
+            let mut from = self.end.len() - KEPT_OF_EACH;
+            while !self.end.is_char_boundary(from) {
+                from += 1;
+            }
+            // From the beginning of a line, where there is one.
+            let from = self.end[from..].find('\n').map_or(from, |at| from + at + 1);
+            self.end.drain(..from);
+            self.left_out = true;
+        }
+    }
+
+    pub(crate) fn line(&mut self, line: &str) {
+        self.push(&format!("{line}\n"));
+    }
+
+    pub(crate) fn text(&self) -> String {
+        let between = if self.left_out { "\n[…lines left out…]\n" } else { "" }; // (not shown)
+        format!("{}{between}{}", self.beginning, self.end)
+    }
+
+    /// The last line that says anything: the reason a program gives as it stops.
+    pub(crate) fn last_line(&self) -> Option<String> {
+        self.text().lines().rev().map(str::trim).find(|line| !line.is_empty()).map(str::to_string)
+    }
+}
+
 /// Note what a program printed, each line set in a little under `title`.
 pub(super) fn note_said(title: &str, said: &str) {
     let lines: Vec<&str> = said.lines().map(str::trim_end).filter(|line| !line.trim().is_empty()).collect();
@@ -91,6 +139,21 @@ mod tests {
         assert_eq!(lines, ["first", "second [31mred[0m", "It said:", "  one", "    two"]);
         let (_, after) = keep(|| ());
         assert!(after.is_empty(), "each install starts with nothing");
+    }
+
+    #[test]
+    fn of_a_long_output_the_beginning_and_the_end_are_kept() {
+        let mut printed = Printed::default();
+        (0..50_000).for_each(|n| printed.line(&format!("Unpacking library {n} é")));
+        printed.line("E: No space left on device");
+        printed.line("");
+        let text = printed.text();
+        assert!(text.starts_with("Unpacking library 0 é\nUnpacking library 1 é\n"));
+        assert!(text.contains("[…lines left out…]\nUnpacking") && text.len() < 4 * KEPT_OF_EACH, "{}", text.len());
+        assert_eq!(printed.last_line().as_deref(), Some("E: No space left on device"));
+        let mut short = Printed::default();
+        short.push("one\ntwo");
+        assert_eq!((short.text().as_str(), short.last_line().as_deref()), ("one\ntwo", Some("two")));
     }
 
     #[test]

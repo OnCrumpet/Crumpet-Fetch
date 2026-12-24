@@ -173,7 +173,7 @@ fn holds(rule: &Rule, archive: &Archive) -> bool {
 
 /// A pin's value against a field: as written, or with `*` standing for anything
 /// (apt also reads `/regular expressions/`, which are not read here: no match).
-fn glob(pattern: &str, text: &str) -> bool {
+pub(super) fn glob(pattern: &str, text: &str) -> bool {
     if pattern.starts_with('/') {
         return false;
     }

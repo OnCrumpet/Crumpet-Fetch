@@ -24,6 +24,19 @@ const RPM_HEADER: &str = "%{NAME} %{VERSION}-%{RELEASE} %{ARCH}"; // (not shown)
 const RPM_VERSION: &str = "%{VERSION}-%{RELEASE}"; // (not shown)
 const RPM_VERIFIED: &str = "signatures OK"; // (not shown)
 
+/// Run as root in the package manager's place, told the file's SHA-256, its path and the
+/// package manager's own words: the file is copied to where only root can write, and the
+/// copy is what is compared and installed. The password prompt can be open for minutes,
+/// and all that time the file lies where any program of this person can put another in
+/// its place. Fixed text: what differs is given as arguments.
+/// [Run here with a stand-in for the package manager; not yet through a real pkexec.]
+const CHECKED_COPY: &str = "sum=$1 file=$2; shift 2; dir=$(mktemp -d /var/tmp/crumpet.XXXXXXXX) || exit 1; \
+    copy=$dir/${file##*/}; cp -- \"$file\" \"$copy\" || { rm -rf -- \"$dir\"; exit 1; }; \
+    now=$(sha256sum < \"$copy\"); [ \"${now%% *}\" = \"$sum\" ] || { rm -rf -- \"$dir\"; exit 97; }; \
+    \"$@\" \"$copy\"; code=$?; rm -rf -- \"$dir\"; exit $code"; // (not shown)
+/// What it ends with where the file is not the one that was checked.
+const NOT_THE_ONE_CHECKED: i32 = 97;
+
 /// What went in, as the package manager knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
@@ -63,6 +76,21 @@ pub fn carry_out(
     from: &str,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Installed> {
+    let sum = super::sha256_of(file)?;
+    carry_out_checked(host, tool, file, &sum, announced, from, progress)
+}
+
+/// The same, for a file whose SHA-256 was found to be `sum` when it was downloaded:
+/// nothing else is installed in its place.
+pub(super) fn carry_out_checked(
+    host: &dyn Host,
+    tool: PackageTool,
+    file: &Path,
+    sum: &str,
+    announced: Option<&str>,
+    from: &str,
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<Installed> {
     // The package managers take a file only by a path that is plainly one:
     // `apt-get install name.deb` looks for a package of that name.
     let file = file.canonicalize()?;
@@ -77,32 +105,27 @@ pub fn carry_out(
         _ => {}
     }
     let manager = tool.name();
-    let args: Vec<&str> = match tool {
+    // (Each is given the file last, by the step that checks it once more.)
+    let words: Vec<&str> = match tool {
         // Nothing to answer: a question would wait for nobody. A package that asks
         // one through debconf gets its default answer. (Another apt at work for a
         // moment, as its own timer's is each day, is waited for.)
-        PackageTool::Apt => vec![
-            "env",
-            "DEBIAN_FRONTEND=noninteractive",
-            "apt-get",
-            "install",
-            "-y",
-            "-o",
-            "DPkg::Lock::Timeout=120",
-            &path,
-        ],
+        PackageTool::Apt => {
+            vec!["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-o", "DPkg::Lock::Timeout=120"]
+        }
         // dnf never takes another package away to make room unless told
         // `--allowerasing`, and refuses an older version than the one installed.
-        PackageTool::Dnf => vec!["dnf", "install", "-y", &path],
+        PackageTool::Dnf => vec!["dnf", "install", "-y"],
         // With nobody to answer, zypper takes the answer it offers first to a
         // conflict, which is to cancel. Its signature check stays on: see `signed`.
-        PackageTool::Zypper => vec!["zypper", "--non-interactive", "install", &path],
+        PackageTool::Zypper => vec!["zypper", "--non-interactive", "install"],
         // [Not tried on a real image system.]
-        PackageTool::RpmOstree => vec!["rpm-ostree", "install", "--idempotent", &path],
+        PackageTool::RpmOstree => vec!["rpm-ostree", "install", "--idempotent"],
         // Asked of pacman, a conflict's default answer is no. (Its two questions,
         // `-Qp` and `-Q`, were asked for real on Arch; the install was not.)
-        PackageTool::Pacman => vec!["pacman", "-U", "--noconfirm", &path],
+        PackageTool::Pacman => vec!["pacman", "-U", "--noconfirm"],
     };
+    let args = [&["sh", "-c", CHECKED_COPY, "sh", sum, &path][..], &words].concat(); // (not shown)
     run_as_administrator(host, manager, &args, progress)?;
     let id = AppId::new(tool.source(), header.name.clone());
     if tool == PackageTool::RpmOstree {
@@ -125,28 +148,28 @@ fn run_as_administrator(
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<()> {
     super::stage::on(super::stage::Stage::Installing);
-    journal::note(format!("Running pkexec {}", args.join(" "))); // (not shown)
-    let mut said: Vec<String> = Vec::new();
+    // (Not the text of the step that checks the file, which is always the same.)
+    let shown: Vec<&str> = args.iter().copied().filter(|arg| *arg != CHECKED_COPY).collect();
+    journal::note(format!("Running pkexec {}", shown.join(" "))); // (not shown)
+    let mut said = journal::Printed::default();
     let code = host.stream("pkexec", args, &mut |line| {
         let _ = progress(0, None);
-        if said.len() < 400 {
-            said.push(line.to_string());
-        }
+        said.line(line);
     });
-    journal::note_said("It printed", &said.join("\n")); // (not shown)
-                                                        // There is no password prompt to start at all.
+    let printed = said.text();
+    journal::note_said("It printed", &printed); // (not shown)
+                                                // There is no password prompt to start at all.
     let code = code.map_err(|_| crate::said::no_password_prompt())?;
-    let printed = said.join("\n");
     match code {
         0 => Ok(()),
         // The prompt's own codes: closed, or permission refused; or, from a shell, no
         // prompt on this system at all.
         127 if crate::said::was_not_found(&printed) => Err(crate::said::no_password_prompt()),
         126 | 127 => Err(crate::said::password_not_given()),
-        _ => {
-            let why = said.iter().rev().map(|line| line.trim()).find(|line| !line.is_empty());
-            Err(crate::said::not_installed(manager, why.unwrap_or("it gave no reason")))
+        NOT_THE_ONE_CHECKED => {
+            Err(not_installed("The package file was changed after it had been checked, so it wasn't used.".to_string()))
         }
+        _ => Err(crate::said::not_installed(manager, &said.last_line().unwrap_or_else(|| "it gave no reason".into()))),
     }
 }
 

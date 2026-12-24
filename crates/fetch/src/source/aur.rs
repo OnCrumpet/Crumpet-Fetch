@@ -113,6 +113,7 @@ struct Package {
 impl Package {
     fn summary(&self) -> AppSummary {
         AppSummary {
+            project: None,
             id: AppId::new(SourceKind::Aur, self.name.clone()),
             name: self.name.clone(),
             author: self.maintainer.clone().unwrap_or_else(|| "orphaned".to_string()),
@@ -276,7 +277,9 @@ impl Source for Aur {
             downloads: None,
             notes,
             assets: vec![Asset {
-                name: format!("{base} (PKGBUILD)"),
+                // By the package, not by the script: one script can make several, and
+                // the one asked for is the one to install.
+                name: format!("{} (PKGBUILD)", pkg.name),
                 size: 0,
                 url: format!("https://aur.archlinux.org{snapshot}"),
                 digest: None,

@@ -37,8 +37,9 @@ pub struct Sweep {
 /// Asked before any removal is run: on Arch, removing the only kernel was done and
 /// said done, and the computer no longer started.
 /// [Each system's own files, read as documented: Arch's `/usr/lib/modules/*/pkgbase`,
-/// dpkg's `Essential`/`Priority: required`, dnf's `/etc/dnf/protected.d`. Tested
-/// with stand-ins of them.]
+/// dpkg's `Essential`/`Priority: required`, dnf's `/etc/dnf/protected.d`, on openSUSE and
+/// Alpine the package that owns the kernel's files, by rpm's and apk's word. Tested with
+/// stand-ins of them.]
 pub fn keeps_the_system_running(host: &dyn crate::os::Host, id: &AppId) -> Option<&'static str> {
     const KERNEL: &str = "This is the kernel your computer starts with.";
     const LAST_KERNEL: &str = "This is the only kernel on your computer: without it, it cannot start.";
@@ -166,8 +167,97 @@ pub fn keeps_the_system_running(host: &dyn crate::os::Host, id: &AppId) -> Optio
                 .collect();
             protected.iter().any(|kept| kept == name).then_some(NEEDED)
         }
+        SourceKind::Zypper => {
+            // Which packages own a kernel's own file, for one release of it.
+            let owners = |release: &str| -> Vec<String> {
+                let places = [
+                    format!("/usr/lib/modules/{release}/vmlinuz"),
+                    format!("/boot/vmlinuz-{release}"),
+                    format!("/lib/modules/{release}"),
+                ];
+                let ask = |place: &String| {
+                    let out = host.run_briefly("rpm", &["-qf", "--qf", "%{NAME}\\n", place], 10).ok()?;
+                    let names: Vec<String> = out.stdout.split_whitespace().map(str::to_string).collect();
+                    (out.code == 0 && !names.is_empty()).then_some(names)
+                };
+                places.iter().find_map(ask).unwrap_or_default()
+            };
+            kept_kernel(host, name, &running, &owners, &|name| {
+                const PARTS: [&str; 6] = ["devel", "source", "firmware", "docs", "headers", "macros"]; // (not shown)
+                name.starts_with("kernel-") && !PARTS.iter().any(|part| name.contains(part))
+            })
+            .map(|running| if running { KERNEL } else { LAST_KERNEL })
+        }
+        SourceKind::Apk => {
+            // Alpine's own basic folders and tools, and what postmarketOS starts a phone
+            // with: `apk del` takes any of them without a word.
+            const NAMES: [&str; 8] = [
+                "musl",
+                "apk-tools",
+                "mkinitfs",
+                "syslinux",
+                "boot-deploy",
+                "alpine-keys",
+                "alpine-conf",
+                "libc-utils",
+            ]; // (not shown)
+            const FAMILIES: [&str; 5] =
+                ["alpine-base", "busybox", "postmarketos-base", "postmarketos-mkinitfs", "device-"]; // (not shown)
+            if NAMES.contains(&name) || FAMILIES.iter().any(|family| name.starts_with(family)) {
+                return Some(NEEDED);
+            }
+            // "/lib/modules/6.12.8-0-lts/modules.order is owned by linux-lts-6.12.8-r0"
+            const OWNED: &str = " is owned by "; // (not shown)
+            let owners = |release: &str| -> Vec<String> {
+                ["modules.order", "modules.builtin"] // (not shown)
+                    .iter()
+                    .find_map(|file| {
+                        let place = format!("/lib/modules/{release}/{file}");
+                        let out = host.run_briefly("apk", &["info", "--who-owns", &place], 10).ok()?;
+                        let owner =
+                            out.stdout.lines().find_map(|line| Some(line.split_once(OWNED)?.1.trim().to_string()))?;
+                        Some(vec![owner.rsplitn(3, '-').nth(2)?.to_string()])
+                    })
+                    .unwrap_or_default()
+            };
+            kept_kernel(host, name, &running, &owners, &|name| {
+                name.strip_prefix("linux-").is_some_and(|flavor| {
+                    host.exists(&format!("/boot/vmlinuz-{flavor}"))
+                        || host.exists(&format!("/usr/share/kernel/{flavor}"))
+                })
+            })
+            .map(|running| if running { KERNEL } else { LAST_KERNEL })
+        }
         _ => None,
     }
+}
+
+/// Is this package the kernel that runs now (true) or the last one there is (false),
+/// where the package manager has to be asked which package a kernel is? None where it is
+/// neither. `owners`: the packages one release's kernel belongs to; `looks_like_one`: a
+/// kernel by its name, for where nobody can say whose the kernels are: that one stays.
+fn kept_kernel(
+    host: &dyn crate::os::Host,
+    name: &str,
+    running: &str,
+    owners: &dyn Fn(&str) -> Vec<String>,
+    looks_like_one: &dyn Fn(&str) -> bool,
+) -> Option<bool> {
+    let owns = |release: &str| owners(release).iter().any(|owner| owner == name);
+    if !running.is_empty() && owns(running) {
+        return Some(true);
+    }
+    let mut releases = host.list("/usr/lib/modules");
+    releases.extend(host.list("/lib/modules"));
+    releases.sort();
+    releases.dedup();
+    let whose: Vec<Vec<String>> = releases.iter().map(|release| owners(release)).filter(|o| !o.is_empty()).collect();
+    let mine = |owners: &Vec<String>| owners.iter().any(|owner| owner == name);
+    let last = match whose.iter().any(mine) {
+        true => whose.iter().all(mine),
+        false => whose.is_empty() && looks_like_one(name),
+    };
+    last.then_some(false)
 }
 
 /// The removal of one package and nothing else. Each tool is asked in the way that
@@ -288,6 +378,54 @@ pub fn brought_along(before: &str, with: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// Ask the tool, without doing it, what removing `name` would do: an error where it
+/// would take something else away with it, or where that cannot be known.
+///
+/// dnf told "no" ends with an error by design, so what it printed is its answer. dnf 4
+/// (RHEL, Alma, Rocky) says nothing to anyone but the administrator: rpm, which holds
+/// the same list, is asked instead, and names whatever needs the package.
+fn nothing_else_goes(ask: &dyn Fn(&str) -> Option<crate::os::Output>, rehearsal: &str, name: &str) -> Result<()> {
+    let tool = rehearsal.split_whitespace().next().unwrap_or_default();
+    let said = ask(rehearsal);
+    let mut others = said.as_ref().map(|said| removed_with(&said.stdout, name)).unwrap_or_default();
+    let mut answered =
+        said.as_ref().is_some_and(|said| said.code == 0 || (tool == "dnf" && said.stdout.contains("Removing")));
+    if !answered && tool == "dnf" {
+        if let Some(said) = ask(&format!("rpm -e --test {name}")) {
+            others = needed_by(&said.stderr);
+            answered = said.code == 0;
+        }
+    }
+    if answered && others.is_empty() {
+        return Ok(());
+    }
+    let mut list = others.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+    if others.len() > 4 {
+        list.push_str(", …");
+    }
+    Err(Error::Unsupported(if others.is_empty() {
+        format!("{tool} could not say what removing it would do")
+    } else {
+        format!("other things on this device need it ({list})")
+    }))
+}
+
+/// The packages rpm names as needing the one it was asked to remove:
+/// "foo is needed by (installed) bar-1-1.noarch" is "bar".
+/// [Read from rpm 4.18, asked as an ordinary person.]
+fn needed_by(said: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for line in said.lines() {
+        let Some((_, who)) = line.split_once("is needed by (installed) ") else { continue }; // (not shown)
+                                                                                             // Its name, before the version and the release.
+        let name = who.trim().rsplitn(3, '-').last().unwrap_or(who).to_string();
+        if !found.contains(&name) {
+            found.push(name);
+        }
+    }
+    found
+}
+
 /// Run a [`Removal`]'s command, asking for the system's password where it needs it.
 pub fn remove_with(removal: &Removal, dirs: &Dirs) -> Result<()> {
     let mut words = removal.command.split_whitespace();
@@ -296,41 +434,29 @@ pub fn remove_with(removal: &Removal, dirs: &Dirs) -> Result<()> {
         Some(program) => (PathBuf::from(program), words.collect()),
         None => return Err(Error::Unsupported("There is nothing to run.".to_string())),
     };
+    // (Asked to answer in English, as `os::RealHost` asks: what is printed is read.)
+    let ask = |command: &str| -> Option<crate::os::Output> {
+        let mut words = command.split_whitespace();
+        let said = std::process::Command::new(words.next()?)
+            .args(words)
+            .env("LC_ALL", "C")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        Some(crate::os::Output {
+            code: said.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&said.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&said.stderr).into_owned(),
+        })
+    };
     if let Some(rehearsal) = &removal.rehearsal {
-        let mut words = rehearsal.split_whitespace();
-        let tool = words.next().unwrap_or_default();
-        let said = std::process::Command::new(tool).args(words).stdin(std::process::Stdio::null()).output()?;
-        let name = rest.last().copied().unwrap_or_default();
-        let printed = String::from_utf8_lossy(&said.stdout);
-        let others = removed_with(&printed, name);
-        // (dnf told "no" ends with an error by design: what it printed is the answer.)
-        let answered = said.status.success() || (tool == "dnf" && printed.contains("Removing"));
-        if !answered || !others.is_empty() {
-            let mut list = others.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
-            if others.len() > 4 {
-                list.push_str(", …");
-            }
-            return Err(Error::Unsupported(if others.is_empty() {
-                format!("{tool} could not say what removing it would do")
-            } else {
-                format!("other things on this device need it ({list})")
-            }));
-        }
+        nothing_else_goes(&ask, rehearsal, rest.last().copied().unwrap_or_default())?;
     }
     // What came with it goes in the same run, so the password is asked for once.
     // (A rehearsal that fails takes nothing more away: the app itself still goes.)
     let mut also: Vec<String> = Vec::new();
     if let Some(sweep) = &removal.sweep {
-        let say = |command: &str| -> Option<String> {
-            let mut words = command.split_whitespace();
-            let said = std::process::Command::new(words.next()?)
-                .args(words)
-                .stdin(std::process::Stdio::null())
-                .output()
-                .ok()
-                .filter(|said| said.status.success())?;
-            Some(String::from_utf8_lossy(&said.stdout).into_owned())
-        };
+        let say = |command: &str| ask(command).filter(|said| said.code == 0).map(|said| said.stdout);
         if let (Some(before), Some(with)) = (say(&sweep.before), say(&sweep.with)) {
             also = brought_along(&before, &with, rest.last().copied().unwrap_or_default());
         }
@@ -360,23 +486,7 @@ pub fn remove_on(host: &dyn crate::os::Host, removal: &Removal) -> Result<()> {
         host.run(tool, &words.collect::<Vec<_>>()).ok()
     };
     if let Some(rehearsal) = &removal.rehearsal {
-        let tool = rehearsal.split_whitespace().next().unwrap_or_default();
-        let said = ask(rehearsal);
-        let others = said.as_ref().map(|said| removed_with(&said.stdout, name)).unwrap_or_default();
-        // (dnf told "no" ends with an error by design: what it printed is the answer.)
-        let answered =
-            said.as_ref().is_some_and(|said| said.code == 0 || (tool == "dnf" && said.stdout.contains("Removing")));
-        if !answered || !others.is_empty() {
-            let mut list = others.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
-            if others.len() > 4 {
-                list.push_str(", …");
-            }
-            return Err(Error::Unsupported(if others.is_empty() {
-                format!("{tool} could not say what removing it would do")
-            } else {
-                format!("other things on this device need it ({list})")
-            }));
-        }
+        nothing_else_goes(&ask, rehearsal, name)?;
     }
     // What came with it goes in the same run, so the password is asked for once.
     let mut also: Vec<String> = Vec::new();
@@ -433,4 +543,54 @@ pub fn sources_naming(host: &str, places: &[PathBuf]) -> Vec<PathBuf> {
     }
     files.sort();
     files.into_iter().filter(|file| std::fs::read_to_string(file).is_ok_and(|text| names(&text))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::os::FakeHost;
+
+    fn dnf() -> Removal {
+        Removal {
+            command: "sudo dnf remove -y foo".to_string(),
+            rehearsal: Some("dnf remove --assumeno foo".to_string()),
+            sweep: None,
+        }
+    }
+
+    /// dnf 4 answers nobody but the administrator, so rpm is asked what needs it.
+    #[test]
+    fn where_dnf_will_not_say_rpm_says_what_needs_a_package() {
+        let refused = || FakeHost::default().command("dnf remove --assumeno foo", 1, "");
+        let host = refused().command("rpm -e --test foo", 0, "");
+        remove_on(&host, &dnf()).unwrap();
+        assert_eq!(*host.streamed.lock().unwrap(), ["pkexec dnf remove -y foo"]);
+        // Neither says: nothing is removed.
+        let host = refused();
+        assert!(remove_on(&host, &dnf()).unwrap_err().to_string().contains("could not say"));
+        assert!(host.streamed.lock().unwrap().is_empty());
+        let said = "error: Failed dependencies:\n\tfoo is needed by (installed) my-bar-1:2-3.noarch\n\tlibfoo.so.1()(64bit) is needed by (installed) my-bar-1:2-3.noarch\n";
+        assert_eq!(needed_by(said), ["my-bar"]);
+    }
+
+    /// What a tool prints is read in English, whatever the person's language.
+    #[test]
+    #[cfg(unix)]
+    fn a_removal_is_rehearsed_in_the_language_it_is_read_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("crumpet-rehearse-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let tool = root.join("tool");
+        std::fs::write(&tool, "#!/bin/sh\n[ \"$LC_ALL\" = C ] && echo 'Remv other [1]' || echo 'Entf other [1]'\n")
+            .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let removal = Removal {
+            command: "/nothing/to/run remove foo".to_string(),
+            rehearsal: Some(format!("{} -s remove foo", tool.display())),
+            sweep: None,
+        };
+        let said = remove_with(&removal, &Dirs::for_current_user()).unwrap_err().to_string();
+        assert!(said.contains("other things on this device need it (other)"), "{said}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
