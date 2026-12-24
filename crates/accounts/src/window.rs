@@ -7,7 +7,7 @@
 
 use crumpet_fetch::error::{Error, Result};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 
@@ -28,7 +28,28 @@ pub struct Titles {
 /// The sign-in window while it is open, so that it can be closed from the app. One for
 /// each app: a second sign-in closes the first.
 #[derive(Debug, Default)]
-pub struct SignInWindow(Mutex<Option<Child>>);
+pub struct SignInWindow(Mutex<Option<Child>>, Mutex<()>);
+
+/// How long a window's folder is tried to be removed: on Windows its web engine goes on
+/// using it for a moment after the window is gone, and until then it cannot go.
+const GOING: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Beside a window's folder: whoever was signed in there has signed out, and the folder
+/// is still to go.
+fn to_forget(folder: &Path) -> PathBuf {
+    let mut name = folder.file_name().unwrap_or_default().to_os_string();
+    name.push("-to-forget"); // (not shown)
+    folder.with_file_name(name)
+}
+
+/// Does the window still hold a session for this store, as far as can be told without
+/// opening it? So whether there is something to sign out of: a review posted with
+/// nobody signed in under Settings leaves one too.
+pub fn session_kept(folder: &Path) -> bool {
+    // (On a Mac the folder is made and stays empty: WebKit keeps the session elsewhere.)
+    let used = std::fs::read_dir(folder).is_ok_and(|mut inside| cfg!(target_os = "macos") || inside.next().is_some());
+    used && !to_forget(folder).exists()
+}
 
 /// The program that shows the window. On Windows and macOS it is the app itself run
 /// another way (`--signin`); on Linux it is a separate file beside the app, so that the
@@ -77,7 +98,7 @@ fn cannot() -> Error {
 
 impl SignInWindow {
     pub const fn new() -> SignInWindow {
-        SignInWindow(Mutex::new(None))
+        SignInWindow(Mutex::new(None), Mutex::new(()))
     }
 
     /// Close it, if it is open.
@@ -86,6 +107,72 @@ impl SignInWindow {
             let _ = window.kill();
             let _ = window.wait();
         }
+    }
+
+    /// Signed out of a store (`steam`, `gog`), whose window keeps its session in `folder`:
+    /// the window is closed and it is noted that the session has to go. Quick, and good
+    /// for as long as the note is there; `settle` is what clears it, which can take
+    /// a while and is for a job of its own.
+    pub fn sign_out(&self, folder: &Path) {
+        self.close();
+        if folder.exists() {
+            let _ = crumpet_fetch::library::write_private(&to_forget(folder), b"");
+        }
+    }
+
+    /// Clear a session that was signed out of, if there is one to clear: after
+    /// `sign_out`, and at every start, for one that could not go before the app closed.
+    /// An error when it is still there; it is tried again before a window opens on it.
+    pub fn settle(&self, site: &str, folder: &Path) -> Result<()> {
+        if !to_forget(folder).exists() {
+            return Ok(());
+        }
+        // Only a Mac keeps the session anywhere but in the folder.
+        let elsewhere = if cfg!(target_os = "macos") { Some(command().ok_or_else(cannot)?) } else { None };
+        self.settle_with(elsewhere, site, folder, GOING)
+    }
+
+    fn settle_with(
+        &self,
+        elsewhere: Option<Command>,
+        site: &str,
+        folder: &Path,
+        patience: std::time::Duration,
+    ) -> Result<()> {
+        let note = to_forget(folder);
+        if !note.exists() {
+            return Ok(());
+        }
+        // One at a time, here and in another Crumpet app: a second finds the note gone,
+        // and does not remove the folder of someone who has signed in since.
+        let _here = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        let _other_apps = crumpet_fetch::turn::Turn::wait(&note);
+        if !note.exists() {
+            return Ok(());
+        }
+        let still = || {
+            Error::Unsupported(
+                "The earlier sign-in could not be cleared from this device. Restart the device, then try again.".into(),
+            )
+        };
+        if let Some(mut command) = elsewhere {
+            command.arg(format!("{site}-forget")).arg("--data-dir").arg(folder); // (not shown)
+            command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            if !command.status().is_ok_and(|ended| ended.success()) {
+                return Err(still());
+            }
+        }
+        let last = std::time::Instant::now() + patience;
+        while let Err(e) = std::fs::remove_dir_all(folder) {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                break;
+            }
+            if std::time::Instant::now() >= last {
+                return Err(still());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        Ok(std::fs::remove_file(&note)?)
     }
 
     /// Show a store's sign-in page (`steam`, `gog`) and wait for the window to hand back
@@ -100,6 +187,10 @@ impl SignInWindow {
     }
 
     fn ask_with(&self, mut command: Command, site: &str, data_dir: &Path) -> Result<Option<String>> {
+        // Signed out before, and the session could not be cleared then: never shown to
+        // whoever signs in next.
+        self.settle(if site.contains("gog") { "gog" } else { "steam" }, data_dir)?; // (not shown)
+
         // Asking Steam again, unseen: never in place of a window the person is using. That
         // one is left alone, and this waits for another time.
         let unseen = site == "steam-refresh"; // (not shown)
@@ -209,5 +300,62 @@ mod tests {
         windows.close();
         assert_eq!(asking.join().unwrap().unwrap(), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_session_signed_out_of_goes_and_is_not_shown_to_the_next_person() {
+        let (dir, windows) = (folder("signed-out"), SignInWindow::new());
+        let short = std::time::Duration::ZERO;
+        let cookies = dir.join("cookies");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(session_kept(&dir), cfg!(target_os = "macos"), "nothing in it: no session, but for a Mac");
+        std::fs::write(&cookies, "signed in").unwrap();
+        assert!(session_kept(&dir));
+        windows.settle_with(None, "steam", &dir, short).unwrap();
+        assert!(cookies.exists(), "nobody signed out: left alone");
+
+        windows.sign_out(&dir);
+        assert!(!session_kept(&dir), "signed out from this moment on");
+        // Where the system keeps it elsewhere, that has to be done first.
+        assert!(windows.settle_with(Some(window("exit 6")), "steam", &dir, short).is_err());
+        assert!(cookies.exists() && !session_kept(&dir), "still to be done");
+        windows.settle_with(Some(window("[ \"$1\" = steam-forget ]")), "steam", &dir, short).unwrap();
+        assert!(!dir.exists() && !to_forget(&dir).exists());
+
+        // Signed in again: another look does not take that session away.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&cookies, "someone else").unwrap();
+        windows.settle_with(None, "steam", &dir, short).unwrap();
+        assert!(session_kept(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_folder_in_use_is_waited_for() {
+        use std::os::unix::fs::PermissionsExt;
+        // (A folder that cannot be emptied stands in for one a web engine holds.)
+        let (dir, windows) = (folder("in-use"), SignInWindow::new());
+        let inside = dir.join("engine");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(inside.join("lock"), "").unwrap();
+        let allow = |mode| std::fs::set_permissions(&inside, std::fs::Permissions::from_mode(mode)).unwrap();
+        allow(0o500);
+        if std::fs::write(inside.join("root"), "").is_ok() {
+            // Run by root, who may write anywhere: nothing to hold it with.
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        windows.sign_out(&dir);
+        assert!(windows.settle_with(None, "gog", &dir, std::time::Duration::ZERO).is_err());
+        assert!(!session_kept(&dir));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                allow(0o700);
+            });
+            windows.settle_with(None, "gog", &dir, GOING).unwrap();
+        });
+        assert!(!dir.exists());
     }
 }

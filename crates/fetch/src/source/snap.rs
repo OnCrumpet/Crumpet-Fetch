@@ -179,6 +179,8 @@ struct Channel {
 struct ChannelName {
     architecture: Option<String>,
     risk: Option<String>,
+    /// "latest", or a line of versions the maker keeps apart: "3.0".
+    track: Option<String>,
     #[serde(rename = "released-at")]
     released_at: Option<String>,
 }
@@ -410,6 +412,13 @@ impl Source for SnapStore {
         let Some(channel) = self.channel(&info) else {
             return Ok(Vec::new());
         };
+        // `snap install` takes the stable channel unless another is named, and refuses
+        // a snap that has none (see `plan`).
+        let risk = channel.channel.risk.as_deref().unwrap_or("stable");
+        let named = match channel.channel.track.as_deref() {
+            Some(track) => format!("{} ({track}/{risk})", info.name),
+            None => format!("{} ({risk})", info.name),
+        };
         Ok(vec![Release {
             version: channel.version.clone().unwrap_or_else(|| "latest".to_string()),
             published: channel.channel.released_at.clone().unwrap_or_default().chars().take(10).collect(),
@@ -417,7 +426,7 @@ impl Source for SnapStore {
             downloads: None,
             notes: String::new(),
             assets: vec![Asset {
-                name: info.name.clone(),
+                name: if risk == "stable" { info.name.clone() } else { named },
                 size: channel.download.as_ref().and_then(|d| d.size).unwrap_or(0),
                 url: format!("https://snapcraft.io/{}", info.name),
                 digest: None,

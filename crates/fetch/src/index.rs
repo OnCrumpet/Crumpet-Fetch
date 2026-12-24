@@ -121,6 +121,7 @@ impl Index {
                 Some((
                     e,
                     AppSummary {
+                        project: None,
                         id,
                         name: e.name.clone(),
                         author: e.author.clone(),

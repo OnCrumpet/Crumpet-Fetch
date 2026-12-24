@@ -64,9 +64,13 @@ fn described(page: &str) -> Option<Described> {
 /// "500M+" beside the word Downloads, as a number: at least this many.
 fn installs(page: &str) -> Option<u64> {
     let before = &page[..page.find(">Downloads<")?];
-    let tail = &before[before.len().saturating_sub(300)..];
-    // The figure is the last piece of text before the label.
-    let text = tail.rsplit('>').map(|piece| piece.split('<').next().unwrap_or("").trim()).find(|t| t.ends_with('+'))?;
+    // The figure is the last piece of text before the label, a few tags back. (Counted
+    // in tags, not bytes: a cut may fall inside a letter of a maker's name.)
+    let text = before
+        .rsplit('>')
+        .take(12)
+        .map(|piece| piece.split('<').next().unwrap_or("").trim())
+        .find(|t| t.ends_with('+'))?;
     let figure = text.trim_end_matches('+').replace(',', "");
     let (digits, times) = match figure.chars().last()? {
         'K' => (&figure[..figure.len() - 1], 1e3),
@@ -455,6 +459,17 @@ impl Source for GooglePlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whatever letters stand before it, the figure beside "Downloads" is read.
+    #[test]
+    fn a_makers_name_in_any_letters_does_not_stop_the_page() {
+        for padding in 0..8 {
+            let maker = "株式会社ひかり".repeat(20);
+            let page = format!("<a>{}{maker}</a><div><div>500K+</div><div>Downloads</div>", "x".repeat(padding));
+            assert_eq!(installs(&page), Some(500_000), "{padding}");
+        }
+        assert_eq!(installs("<a>株式会社</a><div>Downloads</div>"), None);
+    }
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Asked for nothing: the known apps are found without a request.

@@ -12,7 +12,10 @@
 //!   are tens of kilobytes where the index is 78 MB.
 //! * **Reading the index whole** happens the first time, when the repository offers
 //!   no list of changes from the state kept (too old, or a small repository that
-//!   makes none), or when the person's language changed. The file is downloaded to
+//!   makes none), or when the person's language changed: then apart from whatever
+//!   the person is doing, which goes on with the texts there are, and not on a
+//!   connection known to be paid for by the megabyte (see [`on_metered_connection`]).
+//!   The file is downloaded to
 //!   disk, its sha256 is held against the signed entry's, and it is read as it
 //!   streams by, one app at a time (see `index::stream`).
 //! * **What is kept** is `apps.jsonl`: one line an app, holding only what Crumpet
@@ -40,17 +43,41 @@ use crate::http::Http;
 use crate::told::{Action, Told};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock, TryLockError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How often a repository is asked whether it changed, at most.
 pub const ASK_EVERY: Duration = Duration::from_secs(4 * 60 * 60);
+/// How long one that failed is left alone, where there is something kept to read
+/// meanwhile, and where there is nothing: every search and every page of its apps would
+/// otherwise wait for a server that is down, one after the other.
+const TRY_AGAIN: Duration = Duration::from_secs(10 * 60);
+const TRY_AGAIN_FOR_THE_FIRST: Duration = Duration::from_secs(60);
 /// The most an index or a list of changes may weigh. F-Droid's archive, the
 /// largest known, is 127 MB.
 const INDEX_AT_MOST: u64 = 400 << 20;
+
+/// Whether the connection is known to be paid for by the megabyte.
+static METERED: AtomicBool = AtomicBool::new(false);
+
+/// Say whether this device is on a connection paid for by the megabyte, where the
+/// client knows (Android says). While it is, a change of language does not fetch an
+/// index again that is here already: 78 MB for F-Droid. Everything else goes on.
+pub fn on_metered_connection(yes: bool) {
+    METERED.store(yes, Ordering::Relaxed);
+}
+
+/// The lock on a repository's folder. One for the whole program, not one for each
+/// [`Repo`]: a client makes new ones whenever a setting changes, while the old ones may
+/// still be writing there.
+fn lock_on(dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    LOCKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(dir.to_path_buf()).or_default().clone()
+}
 
 /// What is remembered of a repository between runs.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -62,8 +89,10 @@ pub struct State {
     /// What the server said of `entry.jar` last time, to show it next time.
     pub etag: Option<String>,
     pub modified: Option<String>,
-    /// When it was last asked (Unix seconds), whatever it answered.
+    /// When it last answered (Unix seconds), whatever it said.
     pub asked: u64,
+    /// When asking it last failed, if it has not answered since.
+    pub tried: u64,
     /// The language the kept texts were chosen for.
     pub language: String,
     /// The fingerprint the kept index was signed under.
@@ -122,15 +151,23 @@ pub struct Repo {
     dir: PathBuf,
     http: Arc<dyn Http>,
     language: Arc<RwLock<String>>,
-    listing: Mutex<Option<Arc<Listing>>>,
+    /// With which state of the folder it was read from: another `Repo` may have
+    /// brought that up to date since.
+    listing: Mutex<Option<(u64, String, Arc<Listing>)>>,
     /// Held while it is being asked or rewritten, so that two at once do not.
-    busy: Mutex<()>,
+    busy: Arc<Mutex<()>>,
     /// Why it was last refused, for a client to show.
     problem: Mutex<Option<Told>>,
 }
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// How many seconds ago that was. A time still to come (the clock was wrong then, or is
+/// now) is long ago, not never.
+fn since(at: u64) -> u64 {
+    now().checked_sub(at).unwrap_or(u64::MAX)
 }
 
 /// One line of `apps.jsonl`, as far as a search needs it.
@@ -161,16 +198,17 @@ impl Repo {
         http: Arc<dyn Http>,
         language: Arc<RwLock<String>>,
     ) -> Repo {
+        let dir = cache.join("repos").join(id);
         Repo {
             id: id.to_string(),
             name: name.to_string(),
             address: address.trim_end_matches('/').to_string(),
             fingerprint: jar::fingerprint(fingerprint).unwrap_or_default(),
-            dir: cache.join("repos").join(id),
+            busy: lock_on(&dir),
+            dir,
             http,
             language,
             listing: Mutex::new(None),
-            busy: Mutex::new(()),
             problem: Mutex::new(None),
         }
     }
@@ -204,7 +242,47 @@ impl Repo {
     /// Whether it is time to ask it again.
     pub fn due(&self) -> bool {
         let state = self.state();
-        state.timestamp == 0 || now().saturating_sub(state.asked) >= ASK_EVERY.as_secs()
+        !self.resting(&state) && (state.timestamp == 0 || since(state.asked) >= ASK_EVERY.as_secs())
+    }
+
+    /// Whether it failed so lately that it is not asked again yet.
+    fn resting(&self, state: &State) -> bool {
+        let pause = if state.timestamp > 0 { TRY_AGAIN } else { TRY_AGAIN_FOR_THE_FIRST };
+        state.tried > 0 && since(state.tried) < pause.as_secs()
+    }
+
+    /// What to say while nothing of it is kept and it is not asked again yet.
+    pub fn not_here_yet(&self) -> Error {
+        self.problem().map_or_else(
+            || Error::Network(format!("The list from {} did not arrive. Try again.", self.name)),
+            Error::from,
+        )
+    }
+
+    /// Whether what is kept has its texts in another language than the person's.
+    fn in_another_language(&self, state: &State) -> bool {
+        state.timestamp > 0 && plain(&state.language) != plain(&self.language())
+    }
+
+    /// Read the index again in the person's language, where they changed it: apart from
+    /// whatever is being done, which goes on with the texts there are.
+    pub fn follow_language(self: &Arc<Self>) {
+        // (The folders being read again now: every page of a repository's apps asks.)
+        static UNDER_WAY: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+        let under_way = || UNDER_WAY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let wanted = |repo: &Repo| {
+            let state = repo.state();
+            repo.in_another_language(&state) && !repo.resting(&state) && !METERED.load(Ordering::Relaxed)
+        };
+        if !wanted(self) || under_way().contains(&self.dir) {
+            return;
+        }
+        under_way().push(self.dir.clone());
+        let repo = self.clone();
+        std::thread::spawn(move || {
+            let _ = repo.refresh_where(true, wanted);
+            under_way().retain(|dir| *dir != repo.dir);
+        });
     }
 
     /// Why it was last refused, if it was and has not been read properly since: as
@@ -230,21 +308,41 @@ impl Repo {
     /// Ask the repository whether it changed, and take in what did. Unless `force`,
     /// not more often than [`ASK_EVERY`]. What is kept stays as it was whenever
     /// this fails: a refused signature changes nothing on the device.
+    ///
+    /// Only `force` takes the texts of a new language too, which is the whole index
+    /// again; [`Repo::follow_language`] does that apart.
     pub fn refresh(&self, force: bool) -> Result<Refreshed> {
-        let _busy = self.busy.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !force && !self.due() {
+        // Where it is being brought up to date already, what is kept is read meanwhile.
+        if !force && self.kept() && matches!(self.busy.try_lock(), Err(TryLockError::WouldBlock)) {
             return Ok(Refreshed::NotDue);
         }
-        let done = self.refresh_now();
+        self.refresh_where(force, |repo| force || repo.due())
+    }
+
+    /// The same, where `wanted` still holds once it is this one's turn.
+    fn refresh_where(&self, force: bool, wanted: impl Fn(&Repo) -> bool) -> Result<Refreshed> {
+        let _busy = self.busy.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !wanted(self) {
+            return Ok(Refreshed::NotDue);
+        }
+        let done = self.refresh_now(force);
+        // Looking at a repository that is not added yet leaves nothing where it fails.
+        if done.is_err() && (!force || self.kept()) {
+            let _ = self.save(&State { tried: now(), ..self.state() });
+        }
         if let Ok(mut problem) = self.problem.lock() {
             *problem = done.as_ref().err().map(|error| error.told(&self.name));
         }
         done
     }
 
-    fn refresh_now(&self) -> Result<Refreshed> {
+    fn refresh_now(&self, translate: bool) -> Result<Refreshed> {
         let mut state = self.state();
-        let language = self.language();
+        let translate = translate && !METERED.load(Ordering::Relaxed);
+        let language = match self.in_another_language(&state) && !translate {
+            true => state.language.clone(),
+            false => self.language(),
+        };
         // What the server gave last time is only shown to it while what it stood
         // for is still here.
         let kept = self.kept() && state.fingerprint == self.fingerprint;
@@ -255,6 +353,7 @@ impl Repo {
         let Some(answer) = answer else {
             if same_language {
                 state.asked = now();
+                state.tried = 0;
                 self.save(&state)?;
                 return Ok(Refreshed::Unchanged);
             }
@@ -273,39 +372,42 @@ impl Repo {
         let entry = Entry::read(&signed.entry)?;
         let kept = self.kept() && state.fingerprint == self.fingerprint;
         let same_language = plain(&state.language) == plain(language);
-        let outcome = if kept && same_language && entry.timestamp <= state.timestamp {
-            // The same index; or an older one, from a mirror that lags or from
-            // someone replaying an old signed file. Either way what is here stays.
-            Refreshed::Unchanged
-        } else {
-            let diff = entry
-                .diffs
-                .get(&state.timestamp.to_string())
-                .filter(|diff| kept && same_language && diff.size < entry.index.size);
-            let apps = match diff {
-                Some(diff) => self.read(diff, language, true),
-                None => self.read(&entry.index, language, false),
-            }?;
-            state.timestamp = entry.timestamp;
-            state.language = language.to_string();
-            state.fingerprint = self.fingerprint.clone();
-            state.apps = apps;
-            // The list a search reads, made anew and kept beside.
-            if let Ok(mut listing) = self.listing.lock() {
-                *listing = None;
-            }
-            let _ = std::fs::remove_file(self.dir.join("list.json"));
-            let rows = self.read_rows(language);
-            let _ = write_whole(&self.dir.join("list.json"), &serde_json::to_vec(&rows).unwrap_or_default());
-            if diff.is_some() {
-                Refreshed::CaughtUp
+        let outcome =
+            if kept && (entry.timestamp < state.timestamp || same_language && entry.timestamp == state.timestamp) {
+                // The same index; or an older one, from a mirror that lags or from
+                // someone replaying an old signed file. Either way what is here stays, also
+                // where it would be read again for another language.
+                Refreshed::Unchanged
             } else {
-                Refreshed::ReadWhole
-            }
-        };
+                let diff = entry
+                    .diffs
+                    .get(&state.timestamp.to_string())
+                    .filter(|diff| kept && same_language && diff.size < entry.index.size);
+                let apps = match diff {
+                    Some(diff) => self.read(diff, language, true),
+                    None => self.read(&entry.index, language, false),
+                }?;
+                state.timestamp = entry.timestamp;
+                state.language = language.to_string();
+                state.fingerprint = self.fingerprint.clone();
+                state.apps = apps;
+                // The list a search reads, made anew and kept beside.
+                if let Ok(mut listing) = self.listing.lock() {
+                    *listing = None;
+                }
+                let _ = std::fs::remove_file(self.dir.join("list.json"));
+                let rows = self.read_rows(language);
+                let _ = write_whole(&self.dir.join("list.json"), &serde_json::to_vec(&rows).unwrap_or_default());
+                if diff.is_some() {
+                    Refreshed::CaughtUp
+                } else {
+                    Refreshed::ReadWhole
+                }
+            };
         state.etag = answer.etag;
         state.modified = answer.modified;
         state.asked = now();
+        state.tried = 0;
         self.save(&state)?;
         Ok(outcome)
     }
@@ -448,7 +550,10 @@ impl Repo {
     /// repository next changes. Empty where nothing is kept.
     pub fn listing(&self) -> Arc<Listing> {
         let mut held = self.listing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(listing) = held.as_ref() {
+        let state = self.state();
+        if let Some((_, _, listing)) =
+            held.as_ref().filter(|(at, language, _)| (*at, language) == (state.timestamp, &state.language))
+        {
             return listing.clone();
         }
         let kept: Option<Vec<Row>> =
@@ -458,7 +563,7 @@ impl Repo {
         let rows = kept.unwrap_or_else(|| self.read_rows(&self.language()));
         let by_id = rows.iter().enumerate().map(|(at, row)| (row.id.clone(), at)).collect();
         let listing = Arc::new(Listing { rows, by_id });
-        *held = Some(listing.clone());
+        *held = Some((state.timestamp, state.language, listing.clone()));
         listing
     }
 

@@ -15,24 +15,60 @@ const UNINSTALL: [&str; 3] = [
 ];
 
 /// Of `reg query <key> /s` output, the product code of the Windows Installer program
-/// whose DisplayName starts with `name` (case aside): its record's key is the code,
-/// `{8-4-4-4-12}`, and its UninstallString runs MsiExec.
+/// called `name` (see [`is_called`]): its record's key is the code, `{8-4-4-4-12}`, and
+/// its UninstallString runs MsiExec. None where two different ones are.
 pub fn product_code(said: &str, name: &str) -> Option<String> {
-    let name = name.trim().to_lowercase();
+    only(product_codes(said, name))
+}
+
+/// The one of these there is: with two, which is meant is not known, and a wrong guess
+/// takes off a program the person did not choose.
+fn only(mut codes: Vec<String>) -> Option<String> {
+    codes.sort_by_key(|code| code.to_ascii_lowercase());
+    codes.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    match codes.len() {
+        1 => codes.pop(),
+        _ => None,
+    }
+}
+
+/// Is a program Windows lists as `shown` the one called `name`? Its name, and after it
+/// nothing but which version it is and for which processor ("PowerShell 7-x64",
+/// "Lumen 1.4.0 (64-bit)"). Not another that begins the same ("PowerShell 7-preview-x64",
+/// "Driftwood Accounts" for "Drift").
+fn is_called(shown: &str, name: &str) -> bool {
+    let (shown, name) = (shown.trim().to_lowercase(), name.trim().to_lowercase());
+    let Some(rest) = shown.strip_prefix(&name) else { return false };
+    let between = |c: char| c.is_whitespace() || matches!(c, '-' | '_' | '(' | ')' | '[' | ']' | ',');
+    if !rest.is_empty() && !rest.starts_with(between) {
+        return false;
+    }
+    rest.split(between).filter(|word| !word.is_empty()).all(|word| {
+        let number = word.strip_prefix('v').unwrap_or(word);
+        let version = number.starts_with(|c: char| c.is_ascii_digit())
+            && number.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '+'));
+        version
+            || ["version", "x64", "x86", "x86_64", "amd64", "arm64", "win64", "win32", "bit", "64bit", "32bit"]
+                .contains(&word) // (not shown)
+    })
+}
+
+fn product_codes(said: &str, name: &str) -> Vec<String> {
+    let name = name.trim();
     if name.chars().count() < 2 {
-        return None;
+        return Vec::new();
     }
     let mut key = String::new();
     let (mut shown, mut by_msi) = (false, false);
-    let mut found = None;
+    let mut found = Vec::new();
     let mut close = |key: &str, shown: bool, by_msi: bool| {
         let code = key.rsplit('\\').next().unwrap_or_default();
         let guid = code.len() == 38
             && code.starts_with('{')
             && code.ends_with('}')
             && code[1..37].chars().all(|c| c.is_ascii_hexdigit() || c == '-');
-        if shown && by_msi && guid && found.is_none() {
-            found = Some(code.to_string());
+        if shown && by_msi && guid {
+            found.push(code.to_string());
         }
     };
     for line in said.lines() {
@@ -49,7 +85,7 @@ pub fn product_code(said: &str, name: &str) -> Option<String> {
             })
         };
         if let Some(display) = value("DisplayName") {
-            shown = display.to_lowercase().starts_with(&name);
+            shown = is_called(&display, name);
         }
         if let Some(command) = value("UninstallString") {
             by_msi = command.to_lowercase().starts_with("msiexec");
@@ -62,20 +98,20 @@ pub fn product_code(said: &str, name: &str) -> Option<String> {
 /// The command that takes the program called `name` off this Windows, where it was
 /// installed by Windows Installer: `msiexec /x {code} /passive` (a progress bar, no
 /// questions; Windows' own permission prompt where it needs one). None where no
-/// such record is found.
+/// such record is found, or more than one: the person then chooses it themselves in
+/// Windows' Settings.
 pub fn uninstall_command(name: &str) -> Option<Vec<String>> {
     if !cfg!(windows) {
         return None;
     }
-    UNINSTALL.iter().find_map(|key| {
-        let out = std::process::Command::new("reg")
-            .args(["query", key, "/s"])
-            .stdin(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        let code = product_code(&String::from_utf8_lossy(&out.stdout), name)?;
-        Some(vec!["/x".to_string(), code, "/passive".to_string(), "/norestart".to_string()])
-    })
+    // (All three places, so that one in another of them counts too.)
+    let codes = UNINSTALL.iter().flat_map(|key| {
+        let out =
+            std::process::Command::new("reg").args(["query", key, "/s"]).stdin(std::process::Stdio::null()).output();
+        out.map(|out| product_codes(&String::from_utf8_lossy(&out.stdout), name)).unwrap_or_default()
+    });
+    let code = only(codes.collect())?;
+    Some(vec!["/x".to_string(), code, "/passive".to_string(), "/norestart".to_string()])
 }
 
 #[cfg(test)]
@@ -91,5 +127,31 @@ mod tests {
         assert_eq!(product_code(SAID, "7-Zip"), None);
         assert_eq!(product_code(SAID, "Kestrel"), None);
         assert_eq!(product_code(SAID, "L"), None, "too short to go by");
+    }
+
+    #[test]
+    fn a_program_whose_name_only_begins_the_same_is_left_alone() {
+        let record = |code: u8, shown: &str| {
+            let code = format!("{{0A1B2C3D-1111-2222-3333-4444555566{code:02}}}");
+            format!(
+                "HKEY_LOCAL_MACHINE\\SOFTWARE\\X\\Uninstall\\{code}\r\n    DisplayName    REG_SZ    {shown}\r\n    UninstallString    REG_EXPAND_SZ    MsiExec.exe /X{code}\r\n\r\n"
+            )
+        };
+        let (preview, normal) = (record(1, "PowerShell 7-preview-x64"), record(2, "PowerShell 7-x64"));
+        let code = |said: &str, name: &str| product_code(said, name).map(|code| code[35..37].to_string());
+        // Whichever is listed first, and with only the other one left.
+        assert_eq!(code(&format!("{preview}{normal}"), "PowerShell").as_deref(), Some("02"));
+        assert_eq!(code(&preview, "PowerShell"), None);
+        assert_eq!(code(&record(3, "Driftwood Accounts"), "Drift"), None);
+        // Two that fit: which is meant is not known.
+        assert_eq!(code(&format!("{normal}{}", record(4, "PowerShell 7-x86")), "PowerShell"), None);
+        // The same one said twice is one.
+        assert_eq!(code(&format!("{normal}{normal}"), "powershell").as_deref(), Some("02"));
+        for shown in ["Lumen", "Lumen 1.4.0", "Lumen v1.4 (64-bit)", "Lumen (x64) 2026.1", "Lumen version 3"] {
+            assert!(is_called(shown, "Lumen"), "{shown}");
+        }
+        for shown in ["Lumen Studio", "Lumen 2 Beta", "Lumens", "Other Lumen", "Lumen-cli 1.0"] {
+            assert!(!is_called(shown, "Lumen"), "{shown}");
+        }
     }
 }

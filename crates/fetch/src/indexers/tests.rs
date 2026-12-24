@@ -106,6 +106,27 @@ fn prowlarr_is_recognised_and_searched_through_its_own_api() {
 }
 
 #[test]
+fn a_file_kept_without_the_key_is_fetched_with_it_from_its_own_server_alone() {
+    let nas = at("nas:9696/", "K 1");
+    let kept = "http://nas:9696/1/download?link=x&file=Harbor";
+    assert_eq!(nas.with_key(kept), format!("{kept}&apikey=K%201"));
+    let jackett = at("http://localhost:9117", "K");
+    let kept = "http://localhost:9117/dl/site/?path=abc";
+    assert_eq!(jackett.with_key(kept), format!("{kept}&jackett_apikey=K"));
+    // One that has a key already, another server, port or way of asking: as they are.
+    for other in [
+        "http://localhost:9117/dl/site/?jackett_apikey=k&path=abc",
+        "http://localhost:9118/dl/site/?path=abc",
+        "https://localhost:9117/dl/site/?path=abc",
+        "http://localhost:9117@example.org/dl/site/?path=abc",
+        "http://localhost:9117.example.org/dl/site/?path=abc",
+        "magnet:?xt=urn:btih:abc",
+    ] {
+        assert_eq!(jackett.with_key(other), other);
+    }
+}
+
+#[test]
 fn jackett_is_recognised_and_its_torznab_feed_is_read() {
     let jackett = Pretend { prowlarr: false, asked: Mutex::default() };
     let here = at("http://localhost:9117", "right key");
@@ -161,5 +182,8 @@ fn both_ways_of_writing_a_date_are_read() {
     assert_eq!(unix_of_date("Fri, 02 Jan 1970 05:00:00 +0000"), Some(86_400));
     assert_eq!(unix_of_date("2 Jan 1970"), Some(86_400));
     assert_eq!(crate::model::date_from_unix(unix_of_date("2026-11-14").unwrap()), "2026-11-14");
+    // Garbled where the day ends: no date, and the rest of the answer still counts.
+    assert_eq!(unix_of_date("2026-11-1é"), None);
+    assert_eq!(unix_of_date("é026-11-14"), None);
     assert_eq!(unix_of_date("soon"), None);
 }

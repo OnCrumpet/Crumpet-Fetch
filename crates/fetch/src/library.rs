@@ -166,6 +166,21 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Make a file only the person can read of one written before it was kept so. (Whatever
+/// writes it anew uses [`write_private`].)
+pub fn keep_private(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let open = |file: &std::fs::Metadata| file.is_file() && file.permissions().mode() & 0o077 != 0;
+        if std::fs::symlink_metadata(path).is_ok_and(|file| open(&file)) {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 impl InstalledApp {
     /// Leave out what belongs to this device alone, for a backup moved to another:
     /// where its file is and whether deleting that removes it, the file found and
@@ -178,6 +193,11 @@ impl InstalledApp {
         self.store_managed = false;
         self.found_at.clear();
         self.flatpak.clear();
+        // The package it was installed as, by the system's own package manager: here that
+        // name may be another program's, and Remove would take that one.
+        self.package.clear();
+        self.source.clear();
+        self.inside.clear();
         self.seen = None;
         // Nor does a list from elsewhere decide what updates here with nobody asked:
         // that is said on this device, by its person. (What was kept at its version
@@ -287,6 +307,13 @@ fn measured(path: &Path) -> Option<(u64, String)> {
         }
     }
     Some((bytes, crate::http::hex(&hasher.finalize())))
+}
+
+/// Is this what starts a Windows program set up on Linux (`Windows/<its folder>/run`)?
+fn starts_in_windows(path: &str) -> bool {
+    let path = Path::new(path);
+    path.ends_with("run") && path.ancestors().nth(2).is_some_and(|folder| folder.ends_with("Windows"))
+    // (not shown)
 }
 
 /// Have a file that was just written, and its place in its folder, on the disk
@@ -452,8 +479,19 @@ impl Library {
     /// was opened: an older copy of a client reads the file as it stands, and one that
     /// finds the store there twice starts the wrong one.
     pub fn unsettled(path: &Path) -> bool {
-        let read = std::fs::read(path).ok().and_then(|text| serde_json::from_slice::<Library>(&text).ok());
+        let Ok(text) = std::fs::read(path) else { return false };
+        // A key an earlier version left in a torrent's address is gone from what was
+        // read, and is to go from the file too.
+        let keys = serde_json::from_slice::<serde_json::Value>(&text).is_ok_and(|raw| {
+            let torrents = raw["torrents"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let mut files = torrents.iter().filter_map(|torrent| torrent["file"].as_str());
+            files.any(|file| crate::torrent::without_key(file) != file)
+        });
+        let read = serde_json::from_slice::<Library>(&text).ok();
         read.is_some_and(|read| {
+            if keys {
+                return true;
+            }
             let mut settled = read.clone();
             settled.settle();
             settled != read
@@ -703,6 +741,14 @@ impl Library {
             let mut moved = self.library.remove(at);
             moved.id = new.clone();
             rename(&mut moved.name, &mut moved.author);
+            // Installed before the owner was kept as who published it: the old one is
+            // known here for the last time.
+            if !old_owner.is_empty() && !old_owner.eq_ignore_ascii_case(&new_owner) {
+                let seen = moved.seen.get_or_insert_with(Default::default);
+                if seen.publisher.is_empty() {
+                    seen.publisher = old_owner.clone();
+                }
+            }
             match self.library.iter_mut().find(|app| app.id.eq_ignore_ascii_case(&new)) {
                 Some(have) => {
                     let better = match (moved.placed(), have.placed()) {
@@ -774,11 +820,24 @@ impl Library {
             let left = before.left_behind.iter().filter(|left| Some(*left) != app.path.as_ref());
             let left: Vec<String> = left.cloned().collect();
             app.left_behind.extend(left);
+            // A Windows program's version that this one took the place of, with the Windows
+            // it ran in: that stays while the app does, and goes with it.
+            let ran_in = before.path.as_ref().filter(|path| before.placed() && starts_in_windows(path));
+            app.left_behind.extend(ran_in.filter(|path| Some(*path) != app.path.as_ref()).cloned());
+            app.left_behind.sort();
+            app.left_behind.dedup();
         }
         self.library.retain(|a| !same_app(&a.id, &app.id));
         // (The store is kept under one id, whichever its page came back with.)
         if names_itself(&app.id) {
             app.id = crate::model::ITSELF.to_string();
+        }
+        // One Flatpak app is one entry's: this install took the other's place, whose
+        // updates must not put it back, nor its removal take this one away.
+        if !app.flatpak.is_empty() {
+            for other in self.library.iter_mut().filter(|other| other.flatpak == app.flatpak) {
+                other.flatpak.clear();
+            }
         }
         self.library.insert(0, app);
     }
@@ -881,6 +940,9 @@ impl Library {
             // A backup may have been written by anyone: whatever in it says where a
             // file is, or what to run, would be trusted as this device's own.
             app.forget_this_device();
+            // Nor may it call a package by another program's name: that is what is read
+            // when it is removed.
+            app.name = named_as_its_package(&app.name, &app.id);
             if ok(&app.id) && self.installed(&app.id).is_none() {
                 self.library.push(app);
                 apps += 1;
@@ -898,9 +960,76 @@ impl Library {
     }
 }
 
+/// An app's name from a list somebody else may have written, with the package it stands
+/// for behind it where the two have nothing in common: "Firefox (libreoffice)".
+fn named_as_its_package(name: &str, id: &str) -> String {
+    use crate::model::SourceKind as S;
+    let Some(id) = AppId::parse(id) else { return name.to_string() };
+    let by_package = matches!(
+        id.source,
+        S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Aur | S::Flathub | S::Snap | S::Winget | S::Homebrew
+    );
+    let plain = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    let (whole, key): (String, String) = (plain(name), plain(&id.key));
+    let word = |word: &str| word.len() > 2 && key.contains(&word.to_lowercase());
+    let alike = (!whole.is_empty() && (key.contains(&whole) || whole.contains(&key)))
+        || name.split(|c: char| !c.is_alphanumeric()).any(word);
+    if by_package && !alike {
+        format!("{name} ({})", id.key)
+    } else {
+        name.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_from_elsewhere_names_no_package_to_remove() {
+        let text = r#"{"crumpet_backup":1,"library":[
+            {"id":"github:mozilla/firefox","name":"Firefox","version":"1","package":"apt:libreoffice","source":"x","inside":"y"},
+            {"id":"apt:libreoffice","name":"Firefox","version":"1"},
+            {"id":"apt:vlc","name":"VLC media player","version":"1"},
+            {"id":"flathub:org.mozilla.Thunderbird","name":"Thunderbird","version":"1"}]}"#;
+        let mut library = Library::default();
+        assert_eq!(library.restore(text).unwrap(), (4, 0));
+        let first = &library.library[0];
+        assert!(first.package.is_empty() && first.source.is_empty() && first.inside.is_empty());
+        let names: Vec<&str> = library.library.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(names, ["Firefox", "Firefox (libreoffice)", "VLC media player", "Thunderbird"]);
+    }
+
+    /// A Windows program whose next version runs here by itself: the Windows it had is
+    /// still known, to go when the app is removed.
+    #[test]
+    fn the_windows_a_program_ran_in_is_not_forgotten() {
+        let mut library = Library::default();
+        let at = |path: &str| InstalledApp { store_managed: true, path: Some(path.into()), ..app("github:a/b", "v1") };
+        library.record_install(at("/apps/Windows/harbor/run"));
+        library.record_install(at("/apps/Windows/harbor/run"));
+        assert!(library.library[0].left_behind.is_empty());
+        library.record_install(at("/apps/Harbor-2.AppImage"));
+        library.record_install(at("/apps/Harbor-3.AppImage"));
+        assert_eq!(library.library[0].left_behind, ["/apps/Windows/harbor/run"]);
+    }
+
+    /// Two projects' files for the same Flatpak app: whichever was installed last has
+    /// it, and the other can neither update over it nor take it away.
+    #[test]
+    fn one_flatpak_app_is_one_entrys() {
+        let mut library = Library::default();
+        let flatpak = |id: &str, name: &str| InstalledApp { flatpak: name.into(), ..app(id, "v1") };
+        library.record_install(flatpak("github:a/one", "org.example.Harbor"));
+        library.record_install(flatpak("github:b/other", "org.example.Other"));
+        library.record_install(flatpak("github:c/fork", "org.example.Harbor"));
+        let has = |id: &str| library.installed(id).unwrap().flatpak.clone();
+        assert_eq!(has("github:a/one"), "");
+        assert_eq!(
+            (has("github:b/other").as_str(), has("github:c/fork").as_str()),
+            ("org.example.Other", "org.example.Harbor")
+        );
+    }
 
     fn folder(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("crumpet-library-{tag}-{}", std::process::id()));
@@ -1093,6 +1222,13 @@ mod tests {
         assert!(!Library::unsettled(&path));
         std::fs::write(&path, "[not a library").unwrap();
         assert!(!Library::unsettled(&path), "nothing is known of it");
+        // A key an earlier version wrote down is a reason too, once.
+        let kept = r#"{"torrents":[{"hash":"","file":"http://nas:9117/dl/x/?jackett_apikey=SECRET&path=a"}]}"#;
+        std::fs::write(&path, kept).unwrap();
+        assert!(Library::unsettled(&path));
+        Library::open(&path).0.save(&path).unwrap();
+        assert!(!Library::unsettled(&path));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("SECRET"));
     }
 
     #[test]
@@ -1133,6 +1269,22 @@ mod tests {
         assert!(one.follow_rename(&old, &id("github:ann/lamp#desk")));
         let moved = &one.library[0];
         assert_eq!((moved.id.as_str(), moved.name.as_str()), ("github:ann/lamp#desk", "Lamp"));
+
+        // One installed before that was kept: its owner until now is put down as it moves,
+        // and only where the owner is another.
+        for seen in [None, Some(crate::guard::Seen::default())] {
+            let mut early = before.clone();
+            early.library[1].seen = seen.clone();
+            assert!(early.follow_rename(&old, &new));
+            assert_eq!(early.library[1].seen.as_ref().unwrap().publisher, "ann");
+            let now = crate::guard::now(&AppSummary::new(new.clone(), "Lantern"), None);
+            let said = crate::guard::changes(new.source, early.library[1].seen.as_ref().unwrap(), &now);
+            assert_eq!(said, ["Its publisher is now listed as lamp-org. It was ann when you installed it."]);
+            let mut early = before.clone();
+            early.library[1].seen = seen.clone();
+            assert!(early.follow_rename(&old, &id("github:ann/lantern")));
+            assert_eq!(early.library[1].seen, seen, "the same owner, under a new name");
+        }
 
         // An earlier version recorded the update beside it: one entry, the newer file.
         for turned in [false, true] {

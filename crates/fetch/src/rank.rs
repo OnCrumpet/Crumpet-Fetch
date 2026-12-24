@@ -525,6 +525,7 @@ mod tests {
 
     fn app(id: &str, name: &str, summary: &str, popularity: Option<u64>) -> AppSummary {
         AppSummary {
+            project: None,
             id: AppId::parse(id).unwrap(),
             name: name.into(),
             author: "someone".into(),

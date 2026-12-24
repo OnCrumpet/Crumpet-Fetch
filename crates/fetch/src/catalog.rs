@@ -16,7 +16,7 @@ use crate::source::system::SystemRepos;
 use crate::source::{aur::Aur, github::GitHub, Source};
 use std::sync::Arc;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct SearchOutcome {
     /// Only apps with something installable on this machine.
     pub apps: Vec<AppSummary>,
@@ -442,6 +442,7 @@ impl Catalog {
         catalog.sources.push(Arc::new(match platform.os {
             crate::platform::Os::Linux => {
                 crate::source::winget::Winget::from_the_catalog(catalog.http.clone(), cache_dir.join("winget"))
+                    .speaking(catalog.language.clone())
             }
             _ => crate::source::winget::Winget::new(),
         }));
@@ -625,10 +626,16 @@ impl Catalog {
         // what it says is the listings like it, and the names it has not asked by.
         let ask = |source: &Arc<dyn Source>, names: &mut std::slice::Iter<String>| -> Vec<AppSummary> {
             for name in names.by_ref() {
-                let Ok(hits) = source.search(name, 8) else {
+                let Ok(mut hits) = source.search(name, 8) else {
                     *names = Default::default();
                     break;
                 };
+                // (For a project, what the entries named like it say of whose it is.)
+                if app.id.source.is_forge() {
+                    hits.push(app.clone());
+                    self.ask_whose(&mut hits);
+                    hits.pop();
+                }
                 let fitting: Vec<AppSummary> = hits.into_iter().filter(like).collect();
                 if !fitting.is_empty() {
                     return fitting;
@@ -903,13 +910,13 @@ impl Catalog {
                     .detail("This is a demonstration, or a preview of another device, which keeps no repositories."),
             )
         })?;
-        crate::fdroid::look_at(link, cache, self.http.clone(), self.language.clone())
+        crate::fdroid::look_at(link, self.repositories.as_deref(), cache, self.http.clone(), self.language.clone())
     }
 
     /// Drop what was fetched to look at a repository the person then did not add.
     pub fn forget_repository(&self, offer: &crate::fdroid::Offer) {
         if let Some(cache) = &self.repos_cache {
-            crate::fdroid::forget(offer, cache, self.http.clone());
+            crate::fdroid::forget(offer, self.repositories.as_deref(), cache, self.http.clone());
         }
     }
 
@@ -1483,6 +1490,13 @@ impl Catalog {
         (Some(newest), Some(reason))
     }
 
+    /// Where the recipe an app is fetched by can be read, as it is written. None for one
+    /// of the person's own, also where a shared one goes by the same id: what is read
+    /// there must be what is followed here. Asks nobody.
+    pub fn recipe_page(&self, id: &AppId) -> Option<String> {
+        self.to_read(id.source).ok()?.written_at(&id.key)
+    }
+
     /// The project's README as Markdown, or `None` when there is none to show.
     pub fn about(&self, id: &AppId) -> Result<Option<String>> {
         self.to_read(id.source)?.about(&id.key)
@@ -1736,9 +1750,14 @@ impl Catalog {
         apps
     }
 
-    /// What there is to add to a game or an app, at the store its page is from.
+    /// What there is to add to a game or an app, at the store its page is from. (Family
+    /// mode holds here as in every list: an ordinary game may have an add-on that is
+    /// for adults.)
     pub fn add_ons(&self, id: &AppId) -> Vec<AppSummary> {
-        self.source(id.source).map(|s| s.add_ons(&id.key)).unwrap_or_default()
+        let mut found = self.source(id.source).map(|s| s.add_ons(&id.key)).unwrap_or_default();
+        found
+            .retain(|app| !(self.parental.family_mode && (app.adult || app.restricted)) && !self.parental.too_old(app));
+        found
     }
 
     /// The game or app an add-on is for.
@@ -2057,7 +2076,8 @@ impl Catalog {
     }
 
     /// The same, saying what has been found so far (to `partial`) each time one
-    /// source answers while others have yet to. The last word is what this returns.
+    /// source answers while others have yet to, and before the last thing asked: whose
+    /// project one on a code host is. The last word is what this returns.
     pub fn search_with(&self, query: &str, partial: &(dyn Fn(SearchOutcome) + Sync)) -> SearchOutcome {
         let mut outcome = self.search_as_typed_with(query, partial);
         // Part of recommending what everyone knows, so it goes with that setting.
@@ -2157,8 +2177,56 @@ impl Catalog {
                     partial(self.assemble(query, &answers));
                 }
             }
-            self.assemble(query, &answers)
+            let mut outcome = self.assemble(query, &answers);
+            // (What was found is shown while the last of it is asked for.)
+            if !self.unnamed(&outcome.apps).is_empty() {
+                partial(outcome.clone());
+                self.ask_whose(&mut outcome.apps);
+            }
+            outcome
         })
+    }
+
+    /// The catalogs' entries among these that a code host's project here could be the
+    /// project of, by their names, where the hits do not say: the likeliest few, by
+    /// their place in the list.
+    fn unnamed(&self, apps: &[AppSummary]) -> Vec<usize> {
+        // Each is a request or two more for a search, beside the dozens it makes.
+        const MOST: usize = 4;
+        let projects: Vec<&AppSummary> = apps.iter().filter(|app| app.id.source.is_forge()).collect();
+        let says = |app: &AppSummary| {
+            matches!(app.id.source, SourceKind::Flathub | SourceKind::Winget | SourceKind::FDroid | SourceKind::Repo)
+        };
+        let open = |app: &AppSummary, project: &AppSummary| {
+            crate::merge::alike_in_name(app, project) && !crate::merge::same_app(app, project)
+        };
+        let mut asked: Vec<usize> = (0..apps.len())
+            .filter(|at| says(&apps[*at]) && projects.iter().any(|project| open(&apps[*at], project)))
+            .collect();
+        // Those that share a whole name with one of them before those that only
+        // sound like it.
+        asked.sort_by_key(|at| !projects.iter().any(|project| crate::merge::share_a_name(&apps[*at], project)));
+        asked.truncate(MOST);
+        asked
+    }
+
+    /// Ask those entries which addresses they name, all at once, so that a project on
+    /// a code host is put with the app whose entry names it and with no other (see
+    /// `merge::same_project`).
+    fn ask_whose(&self, apps: &mut [AppSummary]) {
+        let asked = self.unnamed(apps);
+        let said: Vec<(usize, Vec<String>)> = std::thread::scope(|scope| {
+            let asked: Vec<_> = asked
+                .into_iter()
+                .map(|at| (at, &apps[at].id))
+                .filter_map(|(at, id)| Some((at, id, self.source(id.source).ok()?)))
+                .map(|(at, id, source)| scope.spawn(move || (at, source.addresses(&id.key))))
+                .collect();
+            asked.into_iter().filter_map(|asked| asked.join().ok()).collect()
+        });
+        for (at, urls) in said {
+            apps[at].links.extend(urls.into_iter().map(|url| (crate::merge::NAMED, url)));
+        }
     }
 
     /// One source's answer to a search: its hits, each checked against this device
