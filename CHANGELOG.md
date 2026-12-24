@@ -70,6 +70,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   read.
 - A code sign-in to GitHub or Steam goes on through a short loss of network, or a problem
   of the server's own, for as long as the code is good.
+- Games of a long wishlist whose names could not be asked for this time are asked about
+  again at the next look. `Source::names` and `gog_titles::names` give an empty name for
+  what the store answered about and does not know; what is left out was not answered.
 
 ## 0.10.8 (2026-12-24)
 

@@ -1925,11 +1925,14 @@ impl Source for Steam {
             );
             let url = format!("{}/IStoreBrowseService/GetItems/v1?input_json={}", self.browse, url_encode(&input));
             let Ok(answer) = self.http.get(&url).map(|text| serde_json::from_str::<Answer>(&text)) else { continue };
-            for item in answer.map(|answer| answer.response.store_items).unwrap_or_default() {
-                let key = item.appid.to_string();
-                if some.iter().any(|asked| **asked == key) && !item.name.trim().is_empty() {
-                    found.push((key, item.name));
-                }
+            let items = answer.map(|answer| answer.response.store_items).unwrap_or_default();
+            // With nothing in it, it is not taken for Steam knowing none of the fifty.
+            if items.is_empty() {
+                continue;
+            }
+            for key in some {
+                let item = items.iter().find(|item| item.appid.to_string() == **key);
+                found.push(((*key).clone(), item.map(|item| item.name.clone()).unwrap_or_default()));
             }
         }
         found
@@ -3235,7 +3238,9 @@ mod tests {
         let asked: Vec<String> = ["620", "440", "10", "not a number"].map(String::from).to_vec();
         assert_eq!(
             steam.names(&asked),
-            [("620".to_string(), "Portal 2".to_string()), ("440".to_string(), "Team Fortress 2".to_string())]
+            [("620", "Portal 2"), ("440", "Team Fortress 2"), ("10", "")]
+                .map(|(key, name)| (key.to_string(), name.to_string())),
+            "one it answered about without a name is said to have none; what is no number is not asked about"
         );
     }
 
