@@ -240,6 +240,8 @@ const NOT_INSTALLABLE_EXT: &[&str] = &[
     ".dsym",
     ".dbg",
     ".debug",
+    // (Ubuntu's own ending for a package of debugging data: OBS Studio's stood first.)
+    ".ddeb",
     ".sbom",
     ".spdx",
     ".cdx",
@@ -280,6 +282,7 @@ const NOT_INSTALLABLE_TOKENS: &[&str] = &[
     "_sources_",
     "_symbols_",
     "_dbgsym_",
+    "_dbsym_",
     "_debuginfo_",
     "_debugsource_",
     "_vendor_",
@@ -556,6 +559,13 @@ pub fn classify(name: &str) -> Option<AssetInfo> {
         // `.apk` is also Alpine's package extension; trust an explicit Linux in the name.
         (Some(Os::Android), TargetOs::Known(Os::Linux)) if !norm.contains("_android") => return None,
         (Some(os), _) => TargetOs::Known(os),
+        // A program packed as `.txz` for "x86_64" or "arm64" that names no system is for
+        // Linux: kitty's own. (FreeBSD's packages, which end in it too, say "amd64".)
+        (None, TargetOs::Unknown)
+            if lower.ends_with(".txz") && ["_x86_64_", "_arm64_", "_aarch64_"].iter().any(|a| norm.contains(a)) =>
+        {
+            TargetOs::Known(Os::Linux)
+        }
         (None, named) => named,
     };
     // A bare file with no extension and no OS in its name is almost never a program
@@ -714,6 +724,7 @@ mod tests {
             "app-1.0-source.zip",
             "app-debug-symbols-linux-x86_64.tar.gz",
             "app_1.0_amd64-dbgsym.deb",
+            "OBS-Studio-33.0.3-Ubuntu-26.04-x86_64-dbsym.ddeb",
             "app-1.0.x86_64.debuginfo.rpm",
             "sbom.spdx.json",
             "app-1.0.intoto.jsonl",
@@ -721,6 +732,13 @@ mod tests {
         ] {
             assert!(classify(name).is_none(), "{name} should be skipped");
         }
+    }
+
+    #[test]
+    fn a_txz_that_names_a_processor_as_linux_does_is_for_linux() {
+        let kitty = classify("kitty-0.51.1-x86_64.txz").unwrap();
+        assert_eq!((kitty.os, kitty.format), (TargetOs::Known(Os::Linux), Format::Archive));
+        assert_eq!(classify("tool-1.0-amd64.txz").unwrap().os, TargetOs::Unknown);
     }
 
     #[test]
