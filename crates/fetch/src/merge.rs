@@ -499,6 +499,8 @@ const ONE_APP: &[&[&str]] = &[
     &["winget:Windscribe.Windscribe", "msstore:XPFCNGM8SGZZXM"],
     &["winget:XBMCFoundation.Kodi", "msstore:9NBLGGH4T892"],
     &["winget:Cloudflare.Warp", "aur:cloudflare-warp-bin"],
+    &["winget:Daum.PotPlayer", "msstore:XP8BSBGQW2DKS0"],
+    &["winget:7zip.7zip", "github:ip7z/7zip", "pacman:7zip"],
     &["winget:Audacity.Audacity", "msstore:XP8K0J757HHRDW"],
     &["winget:Amazon.Music", "msstore:9NMS233VM4Z9"],
     &["winget:AIMP.AIMP", "msstore:9PCLLLH15SMT"],
@@ -1139,9 +1141,9 @@ fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
             let owner = owner(forge);
             let related = owner.len() >= 3 && (owner.contains(shared.as_str()) || shared.contains(owner.as_str()));
             // (An entry whose maker is only the app's own name again, winget's
-            // `Joplin.Joplin`, says nothing of who makes it: the project must then be
+            // `Joplin.Joplin` or a site at calibre-ebook.com, says nothing of who makes it: the project must then be
             // one that very many people use.)
-            let unsaid = makers(entry).iter().all(|maker| *maker == shared);
+            let unsaid = makers(entry).iter().all(|maker| maker.contains(shared.as_str()));
             let used_by = forge.popularity.unwrap_or(0);
             let famous = (used_by >= 500 && makers_agree(forge, entry) != Some(false)) || (used_by >= 5000 && unsaid);
             (related || famous).into()
@@ -1421,6 +1423,20 @@ mod tests {
     /// A maker's own torrents (see `official`) are one app, whatever each image is
     /// called, and of its entry among the makers' websites; not of a project anyone
     /// may call by its name, nor of a torrent from anywhere.
+    #[test]
+    fn a_project_very_many_use_is_the_app_whose_listing_names_no_maker() {
+        let joined = |stars: u64| {
+            let mut project = app("github:laurent22/joplin", "joplin");
+            project.popularity = Some(stars);
+            let mut listed = app("winget:Joplin.Joplin", "Joplin");
+            listed.author = "Joplin".into();
+            group(vec![listed, project]).len() == 1
+        };
+        assert!(joined(50_000));
+        // A tool of the same name that some use is not it.
+        assert!(!joined(1_200));
+    }
+
     #[test]
     fn what_is_out_of_date_does_not_lead_the_same_app_as_it_is_today() {
         let mut old = app("aur:gimp", "gimp");

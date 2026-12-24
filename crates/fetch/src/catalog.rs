@@ -1964,9 +1964,15 @@ impl Catalog {
             // (Names of apps not on this device count too: "AIMP" is no slip for GIMP.)
             let on_play = crate::source::play::known_names().into_iter();
             let kinds = crate::categories::ALL.iter().map(|category| category.title);
-            if let Some(meant) =
-                crate::spelling::nearest(query, on_play.chain(listed).chain(kept).chain(everyone).chain(kinds))
-            {
+            if let Some(meant) = crate::spelling::nearest(
+                query,
+                on_play
+                    .chain(crate::spelling::NO_SLIP.iter().copied())
+                    .chain(listed)
+                    .chain(kept)
+                    .chain(everyone)
+                    .chain(kinds),
+            ) {
                 let again = self.search_as_typed(&meant);
                 if !again.apps.is_empty() {
                     if outcome.apps.is_empty() {
