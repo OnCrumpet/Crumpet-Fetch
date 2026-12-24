@@ -444,7 +444,7 @@ pub fn installed_version(host: &dyn Host, tool: PackageTool, name: &str) -> Opti
     let version = match tool {
         // "install ok installed 1.2-1": one taken off but with its settings kept is
         // "deinstall ok config-files".
-        PackageTool::Apt => text.strip_prefix("install ok installed ")?,
+        PackageTool::Apt => text.strip_prefix("install ok installed ")?, // (not shown)
         // "name 1.2-1"
         PackageTool::Pacman => text.split_whitespace().nth(1)?,
         _ => text,
