@@ -30,6 +30,7 @@ use std::sync::Mutex;
 
 mod apt_sources;
 mod crumpet_os;
+pub use crumpet_os::{Change, Changes, HeldBack, SAYS};
 mod image_steps;
 pub use image_steps::{Heard, Step};
 
@@ -900,6 +901,8 @@ pub struct Check {
     /// over: why, where the system's own record says (it may be empty). Asking for
     /// another restart would only go round again.
     pub restart_failed: Option<String>,
+    /// What the person made of the system, on one that can be changed (Crumpet OS).
+    pub changes: Option<Changes>,
     /// An update was cut off and left the system's packages needing to be put right
     /// before anything else can be installed.
     pub repair: Option<Repair>,
@@ -2368,6 +2371,13 @@ pub fn roll_back(host: &dyn Host, line: &mut dyn FnMut(&str)) -> Result<()> {
     run_updater(host, Manager::RpmOstree, "rpm-ostree", &["rollback"], line)
 }
 
+/// Change what Crumpet OS is made of (see [`Changes`]): a version with the change is made
+/// beside the running one, and takes over at the next start. What is said on the way,
+/// how far it is among it ("45%"), goes to `line`.
+pub fn change_system(host: &dyn Host, change: &Change, line: &mut dyn FnMut(&str)) -> Result<()> {
+    crumpet_os::change(host, change, line)
+}
+
 /// Has a newer image been fetched that takes over at the next start? Then the first
 /// of the system's images is not the one that is running.
 fn image_staged(host: &dyn Host) -> bool {
@@ -2882,7 +2892,9 @@ pub fn check(host: &dyn Host, report: &Report) -> Check {
         check.rollback = previous_image(host);
     }
     if report.managers.contains(&Manager::CrumpetOs) {
-        check.restart_failed = crumpet_os::status(host).and_then(|status| status.did_not_start());
+        let status = crumpet_os::status(host);
+        check.restart_failed = status.as_ref().and_then(|status| status.did_not_start());
+        check.changes = status.and_then(|status| status.changes());
     }
     if report.managers.contains(&Manager::Pacman) {
         check.pacnew = pacnew_files(host);
@@ -3744,7 +3756,7 @@ pub fn demo_host(platform: &Platform) -> FakeHost {
             .then("checkupdates", 2, ""),
         // (With pacman there, as in the real image, to be left alone.)
         Some(LinuxFamily::CrumpetOs) => {
-            let state = |more: &str| format!(r#"{{"running":"1",{more}"failed":null,"busy":false}}"#);
+            let state = |more: &str| format!(r#"{{"running":"1",{more}"failed":null,"busy":false,"tested":"1","packages":["fernshell"]}}"#);
             let (now, waits) = (r#""available":"2","waiting":null,"previous":null,"#, r#""waiting":"2","previous":null,"#);
             host.tool_lines.push((
                 crumpet_os::COMMAND.to_string(),

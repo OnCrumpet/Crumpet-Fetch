@@ -20,6 +20,9 @@ cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && carg
 - Words a client shows are passed through `l(...)`; Crumpet Market's
   `scripts/i18n.py` gathers them from the three crates. Keep `#[cfg(test)] mod tests;` at the
   bottom of a file: the script stops reading at the first `#[cfg(test)]`.
+- A change somebody building on Fetch would notice gets a file of its own in
+  `changelog.d/` (see its README), not a line in `CHANGELOG.md`: the release joins them.
+  `python3 scripts/changelog.py --check` says whether it is in shape.
 - A change here reaches Crumpet Market through a new tag. Pushing, tagging and
   releasing need the maintainer's word.
 

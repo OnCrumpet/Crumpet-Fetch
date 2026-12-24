@@ -454,6 +454,15 @@ struct DemoAurPackage {
     out_of_date: bool,
 }
 
+/// Made-up packages of Arch's own: name, version, what it is.
+const ARCH_PACKAGES: &[(&str, &str, &str)] = &[
+    ("tidewatch", "3.4.1", "Shows what the processor and memory are busy with, in a terminal"),
+    ("tidewatch-plugins", "3.4.1", "More views for tidewatch"),
+    ("fernshell", "4.0.2", "A friendly command line shell"),
+    ("rookery", "1.44.0", "Runs containers without a background service"),
+    ("pebblefs", "2.1.0", "Mounts folders of another computer over the network"),
+];
+
 const AUR: &[DemoAurPackage] = &[
     DemoAurPackage {
         name: "lumen-bin",
@@ -1363,6 +1372,19 @@ impl Http for DemoHttp {
                 Some("releases") => Ok(forgejo_releases_json(app).to_string()),
                 _ => Err(not_found()),
             };
+        }
+        if url.starts_with("https://archlinux.org/packages/search/json/?") {
+            let asked = |key: &str| url.split_once(key).map(|(_, words)| url_decode(words));
+            let (words, name) = (asked("&q="), asked("&name="));
+            let results: Vec<Value> = ARCH_PACKAGES
+                .iter()
+                .filter(|(own, _, about)| match (&words, &name) {
+                    (Some(words), _) => matches(words, &[own, about]),
+                    (_, name) => name.as_deref() == Some(*own),
+                })
+                .map(|(name, version, about)| json!({ "pkgname": name, "pkgver": version, "pkgrel": "1", "epoch": 0, "pkgdesc": about }))
+                .collect();
+            return Ok(json!({ "version": 2, "valid": true, "results": results }).to_string());
         }
         if let Some(rest) = url.strip_prefix("https://aur.archlinux.org/rpc/v5/search/") {
             let q = url_decode(rest.split('?').next().unwrap_or(""));
