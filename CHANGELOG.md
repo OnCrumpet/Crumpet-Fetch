@@ -20,6 +20,8 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - `Source::warm_up` reads the package manager's lists too, and may take seconds: it is not
   for the thread that draws. `Source::ready` says whether a summary can be had without a
   long list being read first.
+- The bundled lists of sites for adults, for gambling and for piracy are kept as the text
+  they are and take a fraction of the memory.
 
 ## 0.10.7 (2026-12-23)
 

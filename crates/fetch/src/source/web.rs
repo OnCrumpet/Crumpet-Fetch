@@ -130,13 +130,42 @@ pub fn restricted_host(host: &str) -> bool {
         || on_list(PIRACY.get_or_init(|| unpack(include_bytes!("../../data/piracy-hosts.txt.gz"))), host)
 }
 
-type Hosts = std::collections::HashSet<String>;
+/// A list of hosts, one a line, sorted: kept as the one text it is and looked up by
+/// halving it. (As a set of seventy thousand strings of its own it took several times
+/// the memory, for as long as the store ran.)
+struct Hosts(String);
+
+impl Hosts {
+    fn contains(&self, host: &str) -> bool {
+        let text = self.0.as_str();
+        let (mut from, mut to) = (0, text.len());
+        while from < to {
+            // The line the middle falls in.
+            let middle = from + (to - from) / 2;
+            let begins =
+                text.as_bytes()[from..middle].iter().rposition(|b| *b == b'\n').map_or(from, |at| from + at + 1);
+            let ends = text.as_bytes()[begins..to].iter().position(|b| *b == b'\n').map_or(to, |at| begins + at);
+            match text.as_bytes()[begins..ends].cmp(host.as_bytes()) {
+                std::cmp::Ordering::Equal => return true,
+                std::cmp::Ordering::Less => from = ends + 1,
+                std::cmp::Ordering::Greater => to = begins,
+            }
+        }
+        false
+    }
+}
 
 fn unpack(packed: &[u8]) -> Hosts {
     use std::io::Read;
     let mut text = String::new();
     let _ = flate2::read::GzDecoder::new(packed).read_to_string(&mut text);
-    text.lines().map(str::to_string).collect()
+    if !text.lines().is_sorted() {
+        let mut lines: Vec<&str> = text.lines().collect();
+        lines.sort_unstable();
+        text = lines.join("\n");
+    }
+    text.shrink_to_fit();
+    Hosts(text)
 }
 
 /// A site counts when it or any domain it sits under is listed.
@@ -457,5 +486,39 @@ mod list_tests {
         // Found by what they are for, too.
         let music: Vec<String> = ON_TV.search("listen", 50).unwrap().into_iter().map(|a| a.name).collect();
         assert!(music.contains(&"Spotify".to_string()), "{music:?}");
+    }
+
+    #[test]
+    fn a_host_is_found_in_a_list_wherever_it_stands_and_only_whole() {
+        use std::io::Write;
+        let list = |text: &str| {
+            let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            packed.write_all(text.as_bytes()).unwrap();
+            unpack(&packed.finish().unwrap())
+        };
+        let all = ["a.example", "b.example", "bb.example", "c-d.example", "c.example", "z.example"];
+        for count in 0..=all.len() {
+            let given = &all[..count];
+            // With and without a line's end after the last, in order and not.
+            let turned: Vec<&str> = given.iter().rev().copied().collect();
+            for text in [given.join("\n"), given.join("\n") + "\n", turned.join("\n") + "\n"] {
+                let hosts = list(&text);
+                for host in all {
+                    assert_eq!(hosts.contains(host), given.contains(&host), "{host} in {text:?}");
+                }
+                for not in ["a", "a.exampl", "a.example\nb.example", "example", "zz.example", "0.example"] {
+                    assert!(!hosts.contains(not), "{not:?} in {text:?}");
+                }
+            }
+        }
+        // The bundled ones, every one of them found.
+        for packed in [
+            include_bytes!("../../data/piracy-hosts.txt.gz").as_slice(),
+            include_bytes!("../../data/gambling-hosts.txt.gz"),
+        ] {
+            let hosts = unpack(packed);
+            assert!(hosts.0.lines().count() > 1000);
+            assert!(hosts.0.lines().all(|host| hosts.contains(host)));
+        }
     }
 }
