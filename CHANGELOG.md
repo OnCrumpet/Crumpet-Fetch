@@ -5,8 +5,35 @@ What changed in each release of Crumpet Fetch, for people who build on it or use
 change its interfaces. Crumpet Market names the tag it is built on in its own
 `Cargo.toml`; the two keep version numbers of their own.
 
-## Unreleased
+## 0.10.7 (2026-12-23)
 
+- `Catalog::file_games` says which of the apps found are games, and of which kind, where
+  the search that found them did not: F-Droid's. It reads F-Droid's lists of games once,
+  about a quarter of a megabyte; `Catalog::learn_games` reads them ahead of a search.
+- Google Play's and F-Droid's lists of a kind that has several (games have 17 at Google
+  Play) are read six at a time instead of one after another.
+- `Catalog::category_lists_from` gives one source's list of a kind, for a client that
+  shows each as it comes.
+
+## 0.10.6 (2026-12-23)
+
+- `Catalog::standing` says how a game stands with those who play it: how it is liked in
+  the last thirty days, how many are playing now, who can play, when it came out, when
+  its lower price ends, and whether it is in the person's language. Steam says all of
+  it, GOG some.
+- `Catalog::both_sides` gives the most helpful review from someone who likes the app and
+  from someone who does not; `Review::likes_it` tells which side one is on.
+- `retro` lists the games for older consoles and computers in folders the person chose,
+  and works out from each file's name, its folder and a zip's contents which one a game
+  is for. It only reads the folders; it never looks for games or fetches one. A file
+  nothing tells anything about is counted, not guessed at. Arcade games are not
+  recognised yet.
+- `retro::retroarch` finds RetroArch on Linux (from Flathub or the system), picks the
+  core that plays a game, says which one to get where there is none, and reads the
+  time played and the box pictures RetroArch keeps.
+- New source `SourceKind::Retro` for such games in a library; nothing is searched or
+  installed from it. Code that matches every source needs a case for it.
+- `install::launch_timed_with` starts a program with arguments and tells how long it ran.
 - A system that is one whole image tells how its update is getting on. `rpm-ostree`
   prints nothing while it downloads, so Fetch listens to the progress it tells other
   programs: `os::update_telling` passes on each `os::Step` (which step of how many, what

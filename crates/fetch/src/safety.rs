@@ -265,7 +265,7 @@ pub fn best_here_on(candidates: &[Candidate], lowest_price: bool, image: bool) -
     Some((at, because))
 }
 
-/// Five things about a source, always in this order: who reviews what it carries,
+/// Five things about a source (none of the person's own files), always in this order: who reviews what it carries,
 /// who builds it, how the download is checked, what an app from it can reach, and
 /// who updates it. Each is a whole sentence that reads by itself.
 ///
@@ -275,6 +275,10 @@ pub fn best_here_on(candidates: &[Candidate], lowest_price: bool, image: bool) -
 pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     use Mark::{Good, Note, Risk};
     use SourceKind as S;
+    // The person's own files come from no source there is something to say of.
+    if kind == S::Retro {
+        return Vec::new();
+    }
     // The place itself looks at nothing that is put on it: said of it by name.
     let name = kind.label();
     let unreviewed = format!("{name} has no review process. Anyone can publish there.");
@@ -301,7 +305,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Winget => (Note, "Microsoft runs automatic checks, and moderators approve each listing."),
         S::Snap => (Note, "The Snap Store runs automatic checks. Few apps are reviewed by a person."),
         S::Recipe => (Note, "Crumpet Market's maintainers review the recipe, but nobody reviews the app."),
-        S::Web => (Note, "Nobody reviews it. It is a website like any other."),
+        S::Web | S::Retro => (Note, "Nobody reviews it. It is a website like any other."),
         S::GitHub | S::GitLab | S::Codeberg => (Risk, unreviewed.as_str()),
         S::Aur => (Risk, "The AUR has no review process. Other users can report bad packages."),
         S::Own => (Risk, "This list has no review process. Whoever runs it decides what is on it."),
@@ -334,7 +338,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
             Note,
             "Every piece is checked against the torrent. That does not prove the files are what their names say.",
         ),
-        S::Web => (Note, "Nothing is downloaded."),
+        S::Web | S::Retro => (Note, "Nothing is downloaded."),
     };
     let reach = match kind {
         S::Flathub => (Good, "Sandboxed. Each app is limited to its own permissions, shown on its page."),
@@ -357,7 +361,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::GitHub | S::GitLab | S::Codeberg if on_android(system) => {
             (Good, "Sandboxed by Android. It can only access what you allow.")
         }
-        S::GitHub | S::GitLab | S::Codeberg | S::Own | S::Recipe | S::Torrent => (Risk, LOOSE),
+        S::GitHub | S::GitLab | S::Codeberg | S::Own | S::Recipe | S::Torrent | S::Retro => (Risk, LOOSE),
         S::Aur => (Risk, "Not sandboxed. The build script can change the whole system while it installs."),
     };
     let updates = match kind {

@@ -27,7 +27,8 @@ use crate::http::{url_encode, Http};
 use crate::model::{AppId, AppSummary, Asset, Release, SourceKind};
 use crate::platform::{Os, Platform};
 use serde::Deserialize;
-use std::sync::{Arc, RwLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
 
 pub const FDROID_SEARCH: &str = "https://search.f-droid.org/api";
 pub const FDROID_SITE: &str = "https://f-droid.org";
@@ -42,7 +43,16 @@ pub struct FDroid {
     /// from, where a client gave a folder to keep it in.
     index: Option<Arc<Repo>>,
     language: Arc<RwLock<String>>,
+    /// Which apps its website lists as games, once all of those lists were read.
+    games: Mutex<Option<Arc<Games>>>,
 }
+
+/// The kind of each game, by the app's id.
+type Games = HashMap<String, &'static str>;
+
+/// The most pages of one category that are read. (Puzzle games, the most, had five in
+/// December 2026.)
+const MOST_PAGES: usize = 20;
 
 impl FDroid {
     pub fn new(http: Arc<dyn Http>) -> FDroid {
@@ -56,6 +66,7 @@ impl FDroid {
             site: site.trim_end_matches('/').to_string(),
             index: None,
             language: Default::default(),
+            games: Default::default(),
         }
     }
 
@@ -115,6 +126,50 @@ impl FDroid {
         let repo = self.index.as_ref().filter(|repo| repo.kept())?;
         let row = repo.listing().get(key).cloned()?;
         Some((repo, row, repo.app(key)?))
+    }
+
+    /// Every game on its website, from the lists of its game categories: about 35 pages
+    /// of 7 KB, where the index is 25 MB packed. Neither its search nor an app's own page
+    /// says what kind of app it is.
+    fn games(&self) -> Arc<Games> {
+        // (Held while they are read: a second search waits for the first one's answer.)
+        let mut kept = self.games.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(games) = kept.as_ref() {
+            return games.clone();
+        }
+        let names = crate::categories::map::fdroid_names();
+        let kinds: Vec<(&str, &'static str)> =
+            names.iter().filter_map(|name| Some((*name, crate::categories::map::fdroid(name).game?))).collect();
+        let read = |(name, kind): (&str, &'static str)| {
+            let page = format!("{}/en/categories/{}/", self.site, category_page(name));
+            let mut games = Games::new();
+            for at in 1..=MOST_PAGES {
+                let url = if at == 1 { page.clone() } else { format!("{page}{at}/") };
+                let Ok(html) = self.http.get(&url) else { return (games, false) };
+                games.extend(listed_on(&html).into_iter().map(|app| (app.id.key, kind)));
+                if !html.contains(&format!("/en/categories/{}/{}/", category_page(name), at + 1)) {
+                    break;
+                }
+            }
+            (games, true)
+        };
+        let lists: Vec<(Games, bool)> = std::thread::scope(|scope| {
+            let read = &read;
+            let asked: Vec<_> = kinds.iter().map(|kind| scope.spawn(move || read(*kind))).collect();
+            asked.into_iter().map(|asked| asked.join().unwrap_or_default()).collect()
+        });
+        let whole = lists.iter().all(|(_, whole)| *whole);
+        // (In the order of the categories: an app in two is always filed under the same.)
+        let mut games = Games::new();
+        for (key, kind) in lists.into_iter().flat_map(|(games, _)| games) {
+            games.entry(key).or_insert(kind);
+        }
+        let games = Arc::new(games);
+        // With a page missing, what there is will do for now, and it is asked again.
+        if whole {
+            *kept = Some(games.clone());
+        }
+        games
     }
 
     fn find(&self, query: &str) -> Result<Vec<AppSummary>> {
@@ -376,17 +431,29 @@ impl Source for FDroid {
         .is_empty()
     }
 
+    fn file_games(&self, apps: &mut [AppSummary]) {
+        let games = self.games();
+        for app in apps.iter_mut().filter(|app| app.id.source == SourceKind::FDroid) {
+            if let Some(kind) = games.get(&app.id.key) {
+                crate::categories::map::file(
+                    app,
+                    [crate::categories::map::Filed { category: Some("games"), game: Some(kind) }],
+                );
+            }
+        }
+    }
+
     fn browse(&self, key: &str, game: Option<&str>, limit: usize) -> Option<super::Browsed> {
         let names = crate::categories::map::fdroid_names();
-        let mut lists = Vec::new();
-        for name in crate::categories::map::names_under(&names, crate::categories::map::fdroid, key, game) {
+        let names = crate::categories::map::names_under(&names, crate::categories::map::fdroid, key, game);
+        let lists = super::read_lists(&names, |name| {
             let url = format!("{}/en/categories/{}/", self.site, category_page(name));
             let mut listed = self.http.get(&url).map(|html| listed_on(&html)).unwrap_or_default();
             for app in &mut listed {
                 crate::categories::map::file(app, [crate::categories::map::fdroid(name)]);
             }
-            lists.push(listed.into_iter());
-        }
+            listed
+        });
         let mut apps: Vec<AppSummary> = Vec::new();
         for app in super::in_turn(lists) {
             if !apps.iter().any(|seen| seen.id == app.id) {
@@ -551,6 +618,7 @@ fn native_code(html: &str) -> std::collections::HashMap<u64, Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering::SeqCst;
 
     #[test]
     fn the_apps_f_droid_added_lately_come_from_its_widest_light_list_of_changes() {
@@ -628,6 +696,68 @@ mod tests {
         assert_eq!(found[&13070206], ["arm64-v8a", "armeabi-v7a"]);
         assert!(found[&100].is_empty(), "no code of its own: for any processor");
         assert_eq!(arch_of_abi("arm64-v8a"), TargetArch::One(crate::platform::Arch::Aarch64));
+    }
+
+    /// Its search says nothing of kinds, so which finds are games is learnt from its
+    /// lists of games: all their pages, read once, and again where one was missing.
+    #[test]
+    fn what_f_droids_search_finds_is_filed_by_its_lists_of_games() {
+        #[derive(Default)]
+        struct Site {
+            asked: std::sync::atomic::AtomicUsize,
+            broken: std::sync::atomic::AtomicBool,
+        }
+        impl Http for Site {
+            fn get(&self, url: &str) -> Result<String> {
+                self.asked.fetch_add(1, SeqCst);
+                let entry = |id: &str| {
+                    format!(
+                        r#"<a class="package-header" href="/en/packages/{id}/"><h4 class="package-name">{id}</h4></a>"#
+                    )
+                };
+                match url.strip_prefix("https://f-droid.org/en/categories/") {
+                    Some("puzzle-game/") => {
+                        Ok(entry("org.example.jigsaw") + r#"<a href="/en/categories/puzzle-game/2/">2</a>"#)
+                    }
+                    Some("puzzle-game/2/") if self.broken.load(SeqCst) => Err(Error::Parse("no answer".to_string())),
+                    Some("puzzle-game/2/") => Ok(entry("org.example.maze")),
+                    Some(_) => Ok(String::new()),
+                    None => Err(Error::NotFound(url.to_string())),
+                }
+            }
+            fn download(
+                &self,
+                url: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+        }
+        let site = Arc::new(Site::default());
+        site.broken.store(true, SeqCst);
+        let fdroid = FDroid::new(site.clone());
+        let found = || {
+            let app = |source, id: &str| AppSummary::new(AppId::new(source, id), id);
+            vec![
+                app(SourceKind::FDroid, "org.example.jigsaw"),
+                app(SourceKind::FDroid, "org.example.maze"),
+                app(SourceKind::FDroid, "org.example.clock"),
+                app(SourceKind::GooglePlay, "org.example.maze"),
+            ]
+        };
+        let kinds = |apps: &[AppSummary]| apps.iter().map(|app| app.game_kind.is_some()).collect::<Vec<_>>();
+        let mut apps = found();
+        fdroid.file_games(&mut apps);
+        assert_eq!(kinds(&apps), [true, false, false, false], "what could be read is used");
+        site.broken.store(false, SeqCst);
+        let mut apps = found();
+        fdroid.file_games(&mut apps);
+        assert_eq!(kinds(&apps), [true, true, false, false], "the missing page was asked for again");
+        assert_eq!(apps[0].categories, ["games"]);
+        let asked = site.asked.load(SeqCst);
+        fdroid.file_games(&mut found());
+        assert_eq!(site.asked.load(SeqCst), asked, "and once all are here, no more");
     }
 
     #[test]

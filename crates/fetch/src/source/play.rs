@@ -244,17 +244,17 @@ impl Source for GooglePlay {
     }
 
     fn browse(&self, key: &str, game: Option<&str>, limit: usize) -> Option<super::Browsed> {
-        let mut lists = Vec::new();
-        for id in
-            crate::categories::map::names_under(&crate::categories::map::PLAY, crate::categories::map::play, key, game)
-        {
+        let ids =
+            crate::categories::map::names_under(&crate::categories::map::PLAY, crate::categories::map::play, key, game);
+        let read = |id: &str| {
             let url = format!("{}/store/apps/category/{id}?hl=en&gl={}", self.site, self.country);
             let mut listed = self.http.get(&url).map(|html| listed_on(&html)).unwrap_or_default();
             for app in &mut listed {
                 crate::categories::map::file(app, [crate::categories::map::play(id)]);
             }
-            lists.push(listed.into_iter());
-        }
+            listed
+        };
+        let lists = super::read_lists(&ids, read);
         let mut apps: Vec<AppSummary> = Vec::new();
         for app in super::in_turn(lists) {
             if !apps.iter().any(|seen| seen.id == app.id) {
@@ -332,6 +332,7 @@ impl Source for GooglePlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn a_page_of_google_plays_that_lists_a_category_gives_each_apps_name_and_picture() {
@@ -344,6 +345,45 @@ mod tests {
         assert_eq!(apps[0].icon_url.as_deref(), Some("https://play-lh.googleusercontent.com/M78H=s512"));
         assert_eq!(apps[1].icon_url, None, "only Google Play's own pictures");
         assert_eq!(apps[0].rating, None, "stars without how many gave them wait for the app's page");
+    }
+
+    /// Games are 17 lists: several are asked for at once, and still come in their order.
+    #[test]
+    fn the_lists_of_one_kind_are_read_together_and_kept_in_order() {
+        #[derive(Default)]
+        struct Site {
+            now: AtomicUsize,
+            most: AtomicUsize,
+        }
+        impl Http for Site {
+            fn get(&self, url: &str) -> Result<String> {
+                let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+                self.most.fetch_max(now, Ordering::SeqCst);
+                let id = url.split("/category/").nth(1).and_then(|rest| rest.split('?').next()).unwrap_or_default();
+                // The first asked for is the last to answer.
+                std::thread::sleep(std::time::Duration::from_millis(if id == "GAME" { 200 } else { 20 }));
+                self.now.fetch_sub(1, Ordering::SeqCst);
+                Ok(format!(r#"<a href="/store/apps/details?id=org.example.{id}"><span>{id}</span></a>"#))
+            }
+            fn download(
+                &self,
+                url: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+        }
+        let site = Arc::new(Site::default());
+        let games = GooglePlay::new(site.clone()).browse("games", None, 100).unwrap().apps;
+        let names: Vec<&str> = games.iter().map(|game| game.name.as_str()).collect();
+        let listed: Vec<&str> = crate::categories::map::PLAY
+            .into_iter()
+            .filter(|id| id.starts_with("GAME") && *id != "GAME_CASINO")
+            .collect();
+        assert_eq!(names, listed);
+        let most = site.most.load(Ordering::SeqCst);
+        assert!((2..=super::super::LISTS_AT_ONCE).contains(&most), "{most} at once");
     }
 
     #[test]
