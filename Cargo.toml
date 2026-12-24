@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/fetch", "crates/accounts", "crates/install", "crates/cli", "crates/signin"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.10.8"
@@ -20,6 +21,14 @@ unsafe_op_in_unsafe_fn = "warn"
 [workspace.lints.clippy]
 # Left-overs from working on something.
 dbg_macro = "warn"
+
+# One of the torrent library's parts, as released but for one thing: it starts where the
+# system has no IPv6 (see the README beside it). A client built on Fetch gets the same
+# only with this line in its own Cargo.toml, by Fetch's repository and tag instead of the
+# path: Cargo reads this section of the program being built alone. Remove both once
+# librqbit does it itself.
+[patch.crates-io]
+librqbit-tracker-comms = { path = "vendor/librqbit-tracker-comms" }
 
 [profile.release]
 lto = "thin"
