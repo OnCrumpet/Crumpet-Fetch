@@ -12,7 +12,9 @@
 //!
 //! A page describes its app in a block of structured data (schema.org's
 //! `SoftwareApplication`): name, maker, picture, rating, how many rated it, price and
-//! currency. That block is what is read; the rest of the page is Google's to change.
+//! currency. The rest of the page is Google's to change, so what is read from it (how many
+//! installed it, ads and purchases inside, kinds, pictures, the long description) is left
+//! out where it is not found, and nothing depends on it.
 //! Only Google Play can install from Google Play, so the store hands over to it.
 
 use super::Source;
@@ -26,6 +28,9 @@ use serde_json::Value;
 use std::sync::Arc;
 
 pub const PLAY: &str = "https://play.google.com";
+
+/// Its category that holds the others of games.
+const ALL_GAMES: &str = "GAME";
 
 pub struct GooglePlay {
     http: Arc<dyn Http>,
@@ -70,6 +75,55 @@ fn installs(page: &str) -> Option<u64> {
         _ => (figure.as_str(), 1.0),
     };
     digits.parse::<f64>().ok().filter(|n| *n > 0.0).map(|n| (n * times) as u64)
+}
+
+/// Does the page say this under the app's name, where Google Play says how it earns its
+/// money? (Not anywhere on the page: a description may say it of something else.)
+fn earns_by(page: &str, how: &str) -> bool {
+    let top = page.split("data-g-id=\"description\"").next().unwrap_or_default();
+    top.contains(&format!(">{how}</span>"))
+}
+
+/// The kinds Google Play files an app under: "Role Playing", "Turn-based RPG".
+fn kinds(page: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for part in page.split("itemprop=\"genre\"").skip(1) {
+        // (Its name is the next piece of text.)
+        let name = part.split('>').skip(1).filter_map(|piece| piece.split('<').next()).find(|t| !t.trim().is_empty());
+        let name = name.map(|name| super::flathub::strip_html(name).trim().to_string()).unwrap_or_default();
+        if !name.is_empty() && name.chars().count() <= 30 && !found.contains(&name) {
+            found.push(name);
+        }
+    }
+    found
+}
+
+/// The pictures of the app itself, each once: the page has them again for a tablet and a
+/// computer.
+fn screenshots(page: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for tag in page.split("<img ").skip(1).filter_map(|rest| rest.split('>').next()) {
+        if !tag.contains("alt=\"Screenshot ") {
+            continue;
+        }
+        let address = tag.split("src=\"").nth(1).and_then(|rest| rest.split('"').next()).unwrap_or_default();
+        let bare = address.split('=').next().unwrap_or_default();
+        if own_picture(bare).is_some() && !found.iter().any(|seen| seen.starts_with(bare)) {
+            // (At most this large, in its own shape.)
+            found.push(format!("{bare}=w1052-h592"));
+        }
+    }
+    found
+}
+
+/// What its makers write of it at length, a line for a line.
+fn at_length(page: &str) -> Option<String> {
+    let text = page.split("data-g-id=\"description\"").nth(1)?;
+    let text = text.split_once('>')?.1.split("</div>").next()?;
+    let lines: Vec<String> =
+        text.split("<br>").map(|line| super::flathub::strip_html(line).trim().to_string()).collect();
+    let text = lines.join("\n").trim().to_string();
+    (!text.is_empty()).then_some(text)
 }
 
 #[derive(Deserialize)]
@@ -257,7 +311,14 @@ impl Source for GooglePlay {
             }
             listed
         };
-        let lists = super::read_lists(&ids, read);
+        // Its page of all games holds about eighty, of every kind: where that is enough, the
+        // sixteen others (some 2 MB each) are not asked for. On a phone with little
+        // data or a slow line that is most of the wait.
+        let (whole, kinds): (Vec<&str>, Vec<&str>) = ids.iter().partition(|id| **id == ALL_GAMES);
+        let mut lists = super::read_lists(&whole, read);
+        if lists.iter().map(|list| list.len()).sum::<usize>() < limit {
+            lists.extend(super::read_lists(&kinds, read));
+        }
         let mut apps: Vec<AppSummary> = Vec::new();
         for app in super::in_turn(lists) {
             if !apps.iter().any(|seen| seen.id == app.id) {
@@ -302,6 +363,29 @@ impl Source for GooglePlay {
                 .then(|| crate::region::money(hundredths as u64, offer.currency.as_deref().unwrap_or("USD")))
         });
         Ok(app)
+    }
+
+    fn tags(&self, key: &str) -> Vec<String> {
+        self.page(key).map(|page| kinds(&page)).unwrap_or_default()
+    }
+
+    fn pictures(&self, key: &str) -> Vec<String> {
+        self.page(key).map(|page| screenshots(&page)).unwrap_or_default()
+    }
+
+    fn about(&self, key: &str) -> Result<Option<String>> {
+        Ok(at_length(&self.page(key)?))
+    }
+
+    /// Whether it has ads or sells things inside. (How many play it now, and when it
+    /// came out, Google Play does not say.)
+    fn standing(&self, key: &str, _: &str) -> crate::standing::Standing {
+        let Ok(page) = self.page(key) else { return Default::default() };
+        let inside = crate::standing::Inside {
+            ads: earns_by(&page, "Contains ads"),           // (not shown)
+            purchases: earns_by(&page, "In-app purchases"), // (not shown)
+        };
+        crate::standing::Standing { inside, ..Default::default() }
     }
 
     fn search_hits_are_final(&self) -> Option<&'static str> {
@@ -393,6 +477,67 @@ mod tests {
         assert_eq!(names, listed);
         let most = site.most.load(Ordering::SeqCst);
         assert!((2..=super::super::LISTS_AT_ONCE).contains(&most), "{most} at once");
+    }
+
+    /// [The shape is that of the pages of three games, read on 2026-12-24.]
+    #[test]
+    fn a_page_says_what_is_inside_its_kinds_its_pictures_and_more_of_it() {
+        let shot = |name: &str, n: u8| {
+            format!(
+                r#"<button data-screenshot-index="0"><img src="https://play-lh.googleusercontent.com/{name}=w526-h296" srcset="https://play-lh.googleusercontent.com/{name}=w1052-h592 2x" class="T75of" alt="Screenshot {n} of 3" itemprop="image" /></button>"#
+            )
+        };
+        let kind = |name: &str| {
+            format!(
+                r#"<div itemprop="genre"><div class="VfPpkd"></div><span aria-hidden="true">{name}</span><a href="/store/apps/category/GAME_BOARD" aria-label="{name}"></a></div>"#
+            )
+        };
+        let page = [
+            r#"<div><span class="UIuSk">In-app purchases</span></div><img src="https://play-lh.googleusercontent.com/icon=s48" alt="Icon image" />"#.to_string(),
+            shot("one", 1),
+            shot("two", 2),
+            shot("one", 3),
+            r#"<div class="bARER" data-g-id="description" inert>Roll &amp; run.<br><br>It says ><span>Contains ads</span> of another.</div>"#.to_string(),
+            kind("Board"),
+            kind("Turn-based RPG"),
+            kind("Board"),
+        ]
+        .concat();
+        assert!(earns_by(&page, "In-app purchases") && !earns_by(&page, "Contains ads"));
+        assert_eq!(kinds(&page), ["Board", "Turn-based RPG"]);
+        let at = |name: &str| format!("https://play-lh.googleusercontent.com/{name}=w1052-h592");
+        assert_eq!(screenshots(&page), [at("one"), at("two")]);
+        assert!(at_length(&page).unwrap().starts_with("Roll & run.\n\nIt says"));
+        assert!(at_length("<html></html>").is_none() && kinds("").is_empty() && screenshots("").is_empty());
+    }
+
+    /// A few games are on its page of all games: the pages of each kind are left alone.
+    #[test]
+    fn the_page_of_all_games_is_the_only_one_read_where_it_holds_enough() {
+        #[derive(Default)]
+        struct Site(AtomicUsize);
+        impl Http for Site {
+            fn get(&self, _: &str) -> Result<String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                let game =
+                    |n| format!(r#"<a href="/store/apps/details?id=org.example.game{n}"><span>Game {n}</span></a>"#);
+                Ok((0..20).map(game).collect())
+            }
+            fn download(
+                &self,
+                url: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+        }
+        let site = Arc::new(Site::default());
+        let play = GooglePlay::new(site.clone());
+        assert_eq!(play.browse("games", None, 15).unwrap().apps.len(), 15);
+        assert_eq!(site.0.load(Ordering::SeqCst), 1);
+        play.browse("games", None, 21);
+        assert!(site.0.load(Ordering::SeqCst) > 10, "and where it does not, all of them are");
     }
 
     #[test]
