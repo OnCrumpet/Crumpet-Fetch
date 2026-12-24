@@ -687,8 +687,19 @@ impl Catalog {
         };
         if !wait {
             // (Someone else working them out holds the kept ones: not waited for either.)
-            let rows = self.featured_cache.try_lock().ok().and_then(|cache| kept(&cache));
-            return rows.unwrap_or_else(|| self.featured_from(&active, false));
+            let Ok(mut cache) = self.featured_cache.try_lock() else { return self.featured_from(&active, false) };
+            if let Some(rows) = kept(&cache) {
+                return rows;
+            }
+            // Nothing left to wait for means that these are all there will be, and are kept
+            // too: a source switched on or off would otherwise have every later look at the
+            // page work them out again.
+            let all = active.iter().all(|kind| self.source(*kind).is_ok_and(|source| source.ready()));
+            let rows = self.featured_from(&active, false);
+            if all {
+                *cache = Some(FeaturedRows { sources: active, essentials: self.essentials, rows: rows.clone() });
+            }
+            return rows;
         }
         let mut cache = self.featured_cache.lock().unwrap();
         if let Some(rows) = kept(&cache) {
@@ -3086,6 +3097,9 @@ mod tests {
         assert_eq!(apt.1.load(Ordering::SeqCst), 0, "not asked for a summary");
         catalog.warm_up();
         assert!(from_apt(catalog.featured_at_once()));
+        let asked = apt.1.load(Ordering::SeqCst);
+        assert!(from_apt(catalog.featured_at_once()));
+        assert_eq!(apt.1.load(Ordering::SeqCst), asked, "worked out once, with every list read");
         let full = catalog.featured();
         assert!(from_apt(full.clone()));
         // Refreshed since: the rows already worked out stand, as they do for `featured`.
