@@ -43,6 +43,7 @@ impl Repositories {
                 });
             }
         });
+        set.on().for_each(|(_, repo)| repo.follow_language());
     }
 
     /// The repository and package a key names. A repository that is switched off
@@ -68,6 +69,10 @@ impl Repositories {
                 }
             }
         }
+        if !repo.kept() {
+            return Err(repo.not_here_yet());
+        }
+        repo.follow_language();
         let row = repo.listing().get(&package).cloned();
         let found = row.and_then(|row| Some((row, repo.app(&package)?)));
         let (row, app) =

@@ -798,13 +798,13 @@ impl Catalog {
                     .detail("This is a demonstration, or a preview of another device, which keeps no repositories."),
             )
         })?;
-        crate::fdroid::look_at(link, cache, self.http.clone(), self.language.clone())
+        crate::fdroid::look_at(link, self.repositories.as_deref(), cache, self.http.clone(), self.language.clone())
     }
 
     /// Drop what was fetched to look at a repository the person then did not add.
     pub fn forget_repository(&self, offer: &crate::fdroid::Offer) {
         if let Some(cache) = &self.repos_cache {
-            crate::fdroid::forget(offer, cache, self.http.clone());
+            crate::fdroid::forget(offer, self.repositories.as_deref(), cache, self.http.clone());
         }
     }
 

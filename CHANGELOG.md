@@ -103,6 +103,21 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   files work here"; its list is read again each day while a client stays open; and of a
   program with an installer for each language the person's is used, else one for all of
   them, else the English one (the language is the one of `Catalog::set_language`).
+- An F-Droid-format repository that does not answer, or whose list fails its check, is left
+  alone for ten minutes (one, where nothing of it is kept yet) instead of being waited for
+  by every search result and every page of its apps.
+- Two catalogs of one program no longer read one repository's list at the same time:
+  F-Droid's 78 MB are fetched once, and every app is there afterwards.
+- The texts of F-Droid's and other repositories' apps follow the language of
+  `Catalog::set_language`: read again apart from what the person is doing, and never from
+  an older signed list. `fdroid::on_metered_connection(true)` holds that back while the
+  connection is paid for by the megabyte; a client that knows says so.
+- A repository and its archive, on one site with one key, are two repositories: a second
+  one whose short id is taken has a longer one, and turning it down, or looking again at
+  one that is there, leaves the first's list alone. `fdroid::look_at` and `fdroid::forget`
+  take the person's `Set`; `Catalog`'s own functions are as they were.
+- An added repository that calls itself what one of the built-in ones is called is shown
+  with its address: "F-Droid (example.org)".
 
 ## 0.10.8 (2026-12-24)
 
