@@ -553,7 +553,8 @@ fn execute_step(
         Action::SystemPackage => {
             let tool =
                 PackageTool::of(plan).ok_or_else(|| Error::Unsupported("There is nothing to run.".to_string()))?;
-            let done = package::carry_out(host, tool, &dest, asset.adds_source.as_deref(), &asset.url, progress);
+            let source = asset.adds_source.as_deref();
+            let done = package::carry_out_checked(host, tool, &dest, &actual, source, &asset.url, progress);
             // The package manager has its own copy now, or will not take it: either
             // way the file has done its work. Unless the person is to be asked about
             // the source it sets up: then it is kept for their answer, and not

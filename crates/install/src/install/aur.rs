@@ -338,8 +338,7 @@ impl<'a> Build<'a> {
         step(3)?;
         let listed = self.host.run("env", &["-C", &dir, &out, "makepkg", "--packagelist"])?.stdout;
         let all: Vec<&str> = listed.lines().map(str::trim).filter(|file| !file.is_empty()).collect();
-        let files: Vec<&str> =
-            all.iter().copied().filter(|file| wanted.contains(&package_of(file))).collect();
+        let files: Vec<&str> = all.iter().copied().filter(|file| wanted.contains(&package_of(file))).collect();
         if !files.iter().any(|file| package_of(file) == name) {
             return Err(Error::Unsupported(format!("Building {name} made no package to install.")));
         }
