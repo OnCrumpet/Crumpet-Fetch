@@ -75,14 +75,15 @@ impl OpenStore {
         self
     }
 
+    /// This phone, for a question: without it OpenStore answers with the newest file for
+    /// each processor, which may be for a newer system than this one.
+    fn phone(&self) -> String {
+        format!("channel={CHANNEL}&architecture={}&frameworks={}", self.arch, self.frameworks.join(","))
+    }
+
     /// A list of its apps: those that run on this phone, none that are for adults.
     fn list(&self, what: &str, limit: usize) -> Result<Vec<Package>> {
-        let url = format!(
-            "{}/api/v4/apps?{what}&limit={limit}&nsfw=false&channel={CHANNEL}&architecture={}&frameworks={}",
-            self.site,
-            self.arch,
-            self.frameworks.join(",")
-        );
+        let url = format!("{}/api/v4/apps?{what}&limit={limit}&nsfw=false&{}", self.site, self.phone());
         let answer: Answer<Listed> = serde_json::from_str(&self.http.get(&url)?)?;
         let listed = answer.data.map(|data| data.packages).unwrap_or_default();
         Ok(listed
@@ -97,7 +98,7 @@ impl OpenStore {
             return Err(unknown());
         }
         let answer: Answer<Package> =
-            serde_json::from_str(&self.http.get(&format!("{}/api/v4/apps/{key}", self.site))?)?;
+            serde_json::from_str(&self.http.get(&format!("{}/api/v4/apps/{key}?{}", self.site, self.phone()))?)?;
         answer.data.filter(|app| app.id == key).ok_or_else(unknown)
     }
 
@@ -207,7 +208,8 @@ struct Package {
     nsfw: bool,
     #[serde(default)]
     screenshots: Vec<String>,
-    /// What it may do beyond its own files. "unconfined": anything.
+    /// What it may do beyond its own files, "unconfined" being anything. (One processor's
+    /// file's, and not always the one for this phone: see `Download`.)
     permissions: Option<Vec<String>>,
     #[serde(default, deserialize_with = "super::each")]
     downloads: Vec<Download>,
@@ -225,6 +227,7 @@ struct Download {
     #[serde(rename = "downloadSize")]
     size: Option<u64>,
     created_date: Option<String>,
+    permissions: Option<Vec<String>>,
 }
 
 /// What a click package says of itself.
@@ -357,7 +360,10 @@ impl Source for OpenStore {
 
     fn safety(&self, key: &str) -> Vec<crate::safety::Fact> {
         let Ok(app) = self.package(key) else { return Vec::new() };
-        app.permissions.map(|asked| crate::safety::of_click(&asked)).unwrap_or_default()
+        // What the file asks for that would be installed: another processor's may be older
+        // and ask for less.
+        let asked = self.file(&app).and_then(|file| file.permissions.as_ref()).or(app.permissions.as_ref());
+        asked.map(|asked| crate::safety::of_click(asked)).unwrap_or_default()
     }
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {

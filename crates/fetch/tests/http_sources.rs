@@ -812,15 +812,23 @@ fn openstore_offers_what_this_phone_runs_and_knows_what_is_installed() {
     );
     let adult = app.replace("\"nsfw\": false", "\"nsfw\": true").replace("tele.ubports", "adult.x");
     let free = app.replace("\"networking\"", "\"unconfined\"").replace("tele.ubports", "free.x");
+    let late = app
+        .replace("\"downloadSize\"", "\"permissions\": [\"unconfined\"], \"downloadSize\"")
+        .replace("tele.ubports", "late.x");
     let mute = app.replace("\"permissions\": [\"networking\"], ", "").replace("tele.ubports", "mute.x");
     let many = Reply::json(&format!(r#"{{"success": true, "data": {{"count": 2, "packages": [{adult}, {app}]}}}}"#));
     let one = |app: &str| Reply::json(&format!(r#"{{"success": true, "data": {app}}}"#));
+    // One app is asked for as this phone too, or its newest file may be for another system.
+    let phone = "channel=focal&architecture=arm64&frameworks=ubuntu-sdk-20.04,ubuntu-touch-24.04-1.x";
+    let page = |key: &str| format!("/api/v4/apps/{key}?{phone}");
+    let (tele, unheld, later, silent) = (page("tele.ubports"), page("free.x"), page("late.x"), page("mute.x"));
     let server = Server::start(vec![
         (search.as_str(), many),
         (games.as_str(), Reply::json(r#"{"success": true, "data": {"count": 0, "packages": []}}"#)),
-        ("/api/v4/apps/tele.ubports", one(&app)),
-        ("/api/v4/apps/free.x", one(&free)),
-        ("/api/v4/apps/mute.x", one(&mute)),
+        (tele.as_str(), one(&app)),
+        (unheld.as_str(), one(&free)),
+        (later.as_str(), one(&late)),
+        (silent.as_str(), one(&mute)),
     ]);
     let site = server.url("");
     let source = OpenStore::with_site(Arc::new(client(&server, None)), &site, Arch::Aarch64).on_phone(&root, &menu);
@@ -843,6 +851,7 @@ fn openstore_offers_what_this_phone_runs_and_knows_what_is_installed() {
     assert_eq!(source.pictures("tele.ubports"), [format!("{site}/screenshots/1.png")]);
     assert_eq!(source.safety("tele.ubports")[0].mark, crumpet_fetch::safety::Mark::Good);
     assert_eq!(source.safety("free.x")[0].mark, crumpet_fetch::safety::Mark::Risk);
+    assert_eq!(source.safety("late.x")[0].mark, crumpet_fetch::safety::Mark::Risk, "what this phone's file asks for");
     assert!(source.safety("mute.x").is_empty(), "nothing is said of what is not known");
     assert!(matches!(source.summary("../x"), Err(Error::NotFound(_))));
 
