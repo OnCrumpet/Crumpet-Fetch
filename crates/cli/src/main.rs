@@ -790,16 +790,9 @@ fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
     install::remove_menu_entry(dirs, &entry.id);
     let bundled = Some(entry.flatpak.as_str()).filter(|f| install::flatpak_app_id_ok(f));
     if let Some(app_id) = entry.id.strip_prefix("flathub:").or(bundled) {
-        // (What came from a file is the person's own copy: one of the same name that is
-        // there for everyone stays.)
-        let mut args = vec!["uninstall", "--noninteractive", "--assumeyes", app_id];
-        if bundled.is_some() {
-            args.insert(1, "--user");
-        }
-        let ran = std::process::Command::new(&dirs.flatpak).args(args).status();
-        match ran {
-            Ok(status) if status.success() => println!("Flatpak uninstalled {app_id}."),
-            _ => eprintln!("Flatpak could not uninstall {app_id}: run `flatpak uninstall {app_id}`."),
+        match install::uninstall_flatpak(dirs, app_id, bundled.is_some()) {
+            Ok(()) => println!("Flatpak uninstalled {app_id}."),
+            Err(_) => eprintln!("Flatpak could not uninstall {app_id}: run `flatpak uninstall {app_id}`."),
         }
     }
     state.save_beside(&state_path.library, &mut was).map_err(|e| format!("the library could not be saved: {e}"))?;
