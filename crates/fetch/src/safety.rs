@@ -50,7 +50,7 @@ pub struct Fact {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Permission {
     pub mark: Mark,
-    /// What it is about: "Files", "Network", "Devices".
+    /// What it is about: "Files", "Network", "Devices", "Programs".
     pub about: &'static str,
     pub text: String,
 }
@@ -570,32 +570,122 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
     facts
 }
 
-/// What a Flatpak may reach beyond its sandbox, from the permissions Flathub lists:
-/// `filesystems` ("host", "home:ro", "xdg-download"), `devices` ("all", "dri") and
-/// `shared` ("network", "ipc"). One fact, that it is sandboxed, with what it asks
-/// for under it: always its files and the network, so that "its permissions" is
-/// never left for the person to look up.
-pub fn of_flatpak(filesystems: &[String], devices: &[String], shared: &[String]) -> Vec<Fact> {
-    let place = |entry: &String| entry.split(':').next().unwrap_or("").to_string();
-    let everything = |entry: &&String| matches!(place(entry).as_str(), "host" | "home" | "~"); // (not shown)
-                                                                                               // The person's own folders. The rest ("xdg-config/app", "/tmp") is the app's own.
-    let folder = |entry: &&String| {
-        let place = place(entry);
-        ["xdg-download", "xdg-documents", "xdg-pictures", "xdg-music", "xdg-videos", "xdg-desktop"] // (not shown)
-            .iter()
-            .any(|known| place == *known || place.starts_with(&format!("{known}/")))
-            || place.starts_with("~/") // (not shown)
-    };
+/// How far one of a Flatpak's file permissions reaches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// The app's own settings, or something harmless that many share (fonts, themes).
+    Own,
+    /// Some of the person's own folders, such as Downloads.
+    Folders,
+    /// Anything not known here: other drives, the system's files, one other app's.
+    Elsewhere,
+    /// The settings and data of all the person's other apps.
+    OtherApps,
+    Everything,
+}
+
+/// What `entry` ("host", "xdg-download/x:ro") lets the app `id` reach. Only what is
+/// known to be harmless is taken for that; anything else is said to reach further.
+fn reach_of(id: &str, entry: &str) -> Reach {
+    let place = entry.split(':').next().unwrap_or("").trim_end_matches('/');
+    // The home folder may be written three ways; then some folders by where they are.
+    let place = place.strip_prefix("home/").map_or(place.to_string(), |rest| format!("~/{rest}")); // (not shown)
+    let place = [("~/.config", "xdg-config"), ("~/.local/share", "xdg-data"), ("~/.cache", "xdg-cache")] // (not shown)
+        .iter()
+        .find_map(|(long, short)| {
+            let rest = place.strip_prefix(long)?;
+            (rest.is_empty() || rest.starts_with('/')).then(|| format!("{short}{rest}"))
+        })
+        .unwrap_or(place);
+    let (top, below) = place.split_once('/').unwrap_or((&place, ""));
+    let first = below.split('/').next().unwrap_or("");
+    match (top, below) {
+        ("host" | "home" | "~", "") | ("", "" | "home" | "var/home") => Reach::Everything, // (not shown)
+        ("xdg-config" | "xdg-data" | "xdg-cache" | "xdg-state", "") => Reach::OtherApps,   // (not shown)
+        ("~", ".local" | ".var" | ".var/app") => Reach::OtherApps,                         // (not shown)
+        // Sockets and the like of the session, not files; "gvfs" is where folders of
+        // other computers are.
+        ("xdg-run", _) if !below.is_empty() && !first.starts_with("gvfs") => Reach::Own, // (not shown)
+        ("", "tmp") => Reach::Own,                                                       // (not shown)
+        ("xdg-config", _) if SHARED_SETTINGS.contains(&first) => Reach::Own,             // (not shown)
+        ("xdg-data", _) if ["themes", "icons", "fonts"].contains(&first) => Reach::Own,  // (not shown)
+        ("xdg-config" | "xdg-data" | "xdg-cache" | "xdg-state", _) if is_its_own(id, first) => Reach::Own, // (not shown)
+        ("~", _) if !below.starts_with('.') => Reach::Folders,
+        (
+            "xdg-download" | "xdg-documents" | "xdg-pictures" | "xdg-music" | "xdg-videos" | "xdg-desktop"
+            | "xdg-public-share" | "xdg-templates", // (not shown)
+            _,
+        ) => Reach::Folders,
+        _ => Reach::Elsewhere,
+    }
+}
+
+/// How the desktop looks (its colours, fonts, themes), which apps of a toolkit read so
+/// as to look alike.
+const SHARED_SETTINGS: &[&str] =
+    &["kdeglobals", "gtk-3.0", "gtk-4.0", "fontconfig", "Kvantum", "qt5ct", "qt6ct", "MangoHud"]; // (not shown)
+
+/// Whether a folder among those apps keep their settings in is the app's own: called
+/// what the app is ("GIMP" for org.gimp.GIMP, "google-chrome" for com.google.Chrome).
+fn is_its_own(id: &str, folder: &str) -> bool {
+    let plain =
+        |text: &str| text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let folder = plain(folder);
+    let parts: Vec<&str> = id.split('.').collect();
+    let Some(last) = parts.last().filter(|_| !folder.is_empty()) else { return false };
+    let maker = parts.get(1).copied().unwrap_or("");
+    folder == plain(last) || folder == plain(id) || folder == plain(&format!("{maker}{last}"))
+}
+
+/// What a Flatpak may reach beyond its sandbox, from the permissions Flathub lists for
+/// the app `id`: `filesystems` ("host", "home:ro", "xdg-download"), `devices` ("all",
+/// "dri"), `shared` ("network", "ipc") and `talks`, the programs of the session it may
+/// give orders to. One fact, that it is sandboxed, with what it asks for under it:
+/// always its files and the network, so that "its permissions" is never left for the
+/// person to look up.
+pub fn of_flatpak(
+    id: &str,
+    filesystems: &[String],
+    devices: &[String],
+    shared: &[String],
+    talks: &[String],
+) -> Vec<Fact> {
+    // ("!host" takes a permission away.)
+    let reaches: Vec<(Reach, &String)> =
+        filesystems.iter().filter(|entry| !entry.starts_with('!')).map(|entry| (reach_of(id, entry), entry)).collect();
+    let any = |wanted: Reach| reaches.iter().any(|(reach, _)| *reach == wanted);
     let asks = |mark: Mark, about: &'static str, text: &str| Permission { mark, about, text: text.to_string() };
-    let all: Vec<&String> = filesystems.iter().filter(everything).collect();
+    let all: Vec<&String> =
+        reaches.iter().filter(|(reach, _)| *reach == Reach::Everything).map(|(_, entry)| *entry).collect();
     let mut permissions = Vec::new();
+    // Flatpak's own helper, and the one that starts the session's services: whoever may
+    // ask them something can have any command run as the person, sandbox or not.
+    let runs_outside = talks.iter().any(|name| {
+        let name = name.trim_end_matches(".*"); // (not shown)
+        ["org.freedesktop.Flatpak", "org.freedesktop.systemd1"] // (not shown)
+            .iter()
+            .any(|helper| {
+                *helper == name || name == "*" || helper.strip_prefix(name).is_some_and(|r| r.starts_with('.'))
+            })
+    });
+    if runs_outside {
+        permissions.push(asks(
+            Mark::Risk,
+            COMMANDS,
+            "It can run programs outside its sandbox, which can do whatever you can.",
+        ));
+    }
     permissions.push(if !all.is_empty() {
         match all.iter().all(|entry| entry.ends_with(":ro")) {
             // (not shown)
             true => asks(Mark::Risk, FILES, "It can read all your files."),
             false => asks(Mark::Risk, FILES, "It can read and change all your files."),
         }
-    } else if filesystems.iter().any(|entry| folder(&entry)) {
+    } else if any(Reach::OtherApps) {
+        asks(Mark::Risk, FILES, "It can reach the settings and data of your other apps.")
+    } else if any(Reach::Elsewhere) {
+        asks(Mark::Note, FILES, "It can reach other folders on your computer.")
+    } else if any(Reach::Folders) {
         asks(Mark::Note, FILES, "It can reach some of your folders, such as Downloads or Pictures.")
     } else {
         asks(Mark::Good, FILES, "It can only open the files you choose.")
@@ -615,6 +705,7 @@ pub fn of_flatpak(filesystems: &[String], devices: &[String], shared: &[String])
 pub const FILES: &str = "Files";
 pub const NETWORK: &str = "Network";
 pub const DEVICES: &str = "Devices";
+pub const COMMANDS: &str = "Programs";
 
 /// Whether a snap is held in, from the `confinement` the Snap Store lists for it:
 /// "strict", or "classic" and "devmode", which are not held in at all.
@@ -925,7 +1016,7 @@ mod tests {
     fn a_flatpak_says_what_it_may_reach() {
         let asks = |files: &[&str], devices: &[&str], shared: &[&str]| -> (Mark, Vec<(Mark, &'static str, String)>) {
             let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-            let mut facts = of_flatpak(&owned(files), &owned(devices), &owned(shared));
+            let mut facts = of_flatpak("org.example.App", &owned(files), &owned(devices), &owned(shared), &[]);
             assert_eq!(facts.len(), 1, "one fact, with the permissions under it");
             let fact = facts.remove(0);
             assert_eq!(fact.text, "Sandboxed. It can reach only what it has permission for.");
@@ -953,6 +1044,47 @@ mod tests {
         assert_eq!(some[1], (Mark::Good, "Network", "It cannot use the network.".to_string()));
         // Its own settings folder is not one of the person's.
         assert_eq!(asks(&["xdg-config/app:create"], &["dri"], &[]).1[0].2, "It can only open the files you choose.");
+    }
+
+    #[test]
+    fn a_flatpak_only_opens_chosen_files_where_every_permission_is_known_to_be_harmless() {
+        let said = |files: &[&str], talks: &[&str]| -> Vec<(Mark, String)> {
+            let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+            let facts = of_flatpak("org.gimp.GIMP", &owned(files), &[], &[], &owned(talks));
+            facts[0].permissions.iter().map(|p| (p.mark, p.text.clone())).collect()
+        };
+        let harmless = [
+            "xdg-config/GIMP",
+            "/tmp",
+            "xdg-config/kdeglobals:ro",
+            "xdg-run/pipewire-0",
+            "xdg-data/themes:ro",
+            "!host",
+        ];
+        assert_eq!(said(&harmless, &["org.freedesktop.Notifications"])[0].0, Mark::Good);
+        // Drives, the system's own files, one other app's, and anything not known here.
+        for wide in ["/run/media", "/media:ro", "/mnt", "host-os", "host-etc", "xdg-data/other-app", "xdg-new"] {
+            let first = said(&["xdg-download", wide], &[]).remove(0);
+            assert_eq!(first, (Mark::Note, "It can reach other folders on your computer.".to_string()), "{wide}");
+        }
+        for apps in ["xdg-config", "xdg-data:ro", "~/.config", "home/.var/app"] {
+            let first = said(&[apps], &[]).remove(0);
+            assert_eq!(first.0, Mark::Risk, "{apps}");
+            assert!(first.1.contains("your other apps"), "{apps}");
+        }
+        for all in ["/", "/home", "~", "home"] {
+            assert_eq!(said(&[all], &[])[0].1, "It can read and change all your files.", "{all}");
+        }
+        for folder in ["home/Games", "~/Games", "xdg-public-share", "xdg-templates"] {
+            assert!(said(&[folder], &[])[0].1.contains("some of your folders"), "{folder}");
+        }
+        // Leave to have commands run for it comes before everything else.
+        for talk in ["org.freedesktop.Flatpak", "org.freedesktop.*", "*"] {
+            let first = said(&[], &[talk]).remove(0);
+            assert_eq!(first.0, Mark::Risk, "{talk}");
+            assert!(first.1.contains("outside its sandbox"), "{talk}");
+        }
+        assert_eq!(said(&[], &["org.freedesktop.FlatpakX"]).len(), 2);
     }
 
     #[test]

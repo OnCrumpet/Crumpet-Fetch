@@ -66,6 +66,10 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - `merge::Member::named_by` is new and says which entries tie a project to an app.
   `merge::restore` takes a project back only with that, or where the ids alone tell: a
   client's kept list from an earlier version is put right as it is read.
+- A Flatpak "can only open the files you choose" only where every permission it lists is
+  known to be harmless. Drives, the system's files, one other app's folder or the settings
+  of all the others, and leave to run programs outside the sandbox (`safety::COMMANDS`),
+  are said. `safety::of_flatpak` takes the app's id and what it may talk to.
 
 ## 0.10.8 (2026-12-24)
 

@@ -571,6 +571,22 @@ struct Permissions {
     devices: Vec<String>,
     #[serde(default)]
     shared: Vec<String>,
+    /// The programs of the person's session it may talk to.
+    #[serde(default, rename = "session-bus", alias = "session_bus")] // (not shown)
+    session: serde_json::Value,
+}
+
+impl Permissions {
+    /// The names it may talk to or go by. Read leniently: this list being written some
+    /// other way must not cost the others.
+    fn talks(&self) -> Vec<String> {
+        ["talk", "own"] // (not shown)
+            .iter()
+            .filter_map(|how| self.session.get(how)?.as_array())
+            .flatten()
+            .filter_map(|name| name.as_str().map(str::to_string))
+            .collect()
+    }
 }
 
 /// Flathub serves pictures from its own media host; nothing else is ever fetched.
@@ -1096,7 +1112,7 @@ impl Source for Flathub {
         let Some(asked) = summary.and_then(|summary| summary.metadata).map(|metadata| metadata.permissions) else {
             return Vec::new();
         };
-        crate::safety::of_flatpak(&asked.filesystems, &asked.devices, &asked.shared)
+        crate::safety::of_flatpak(key, &asked.filesystems, &asked.devices, &asked.shared, &asked.talks())
     }
 
     fn search_hits_are_final(&self) -> Option<&'static str> {
