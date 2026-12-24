@@ -475,7 +475,9 @@ impl Catalog {
                 .in_country(country)
                 .owned_by(catalog.epic_owned.clone()),
         ));
-        catalog.sources.push(Arc::new(crate::source::amazon::Amazon::new(catalog.amazon_owned.clone(), &platform)));
+        catalog.sources.push(Arc::new(
+            crate::source::amazon::Amazon::new(catalog.amazon_owned.clone(), &platform).in_country(country),
+        ));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared).in_country(country)));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.

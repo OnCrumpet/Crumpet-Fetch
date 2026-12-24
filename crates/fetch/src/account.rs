@@ -206,6 +206,8 @@ pub struct AmazonGame {
     pub icon: String,
     pub wide: String,
     pub pictures: Vec<String>,
+    /// What the boards whose word Amazon passes on say: the ESRB, PEGI and the USK.
+    pub ratings: Vec<crate::parental::Rating>,
 }
 
 /// What every one of Amazon's own names for a game begins with.
