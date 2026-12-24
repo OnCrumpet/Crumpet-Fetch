@@ -6,3 +6,5 @@
 - Ubuntu Touch is not offered Windows programs (`Platform::could_run_windows`) or snaps,
   which cannot be installed from a client there; a snap says so.
 - Nor are makers' .deb and .rpm packages among the essentials there, or GOG's games.
+- On Ubuntu Touch links open through its own `lomiri-url-dispatcher`, as it has no
+  `xdg-open`: a website added to the apps did nothing there.

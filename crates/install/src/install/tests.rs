@@ -111,6 +111,19 @@ mod planning_and_installing {
 
     #[test]
     #[cfg(target_os = "linux")]
+    fn links_go_to_ubuntu_touchs_own_opener_where_there_is_no_other() {
+        use super::super::menu::link_opener;
+        let bin = temp_dirs("link-opener").cache.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        assert_eq!(link_opener(bin.as_os_str()), None);
+        std::fs::write(bin.join("lomiri-url-dispatcher"), "").unwrap();
+        assert_eq!(link_opener(bin.as_os_str()), Some(bin.join("lomiri-url-dispatcher")));
+        std::fs::write(bin.join("xdg-open"), "").unwrap();
+        assert_eq!(link_opener(bin.as_os_str()), Some(bin.join("xdg-open")));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
     fn a_website_gets_a_window_of_its_own_where_a_browser_can_give_it_one() {
         // Only Firefox, or nothing: the site opens in the usual browser, as before.
         let plain = temp_dirs("web-plain");

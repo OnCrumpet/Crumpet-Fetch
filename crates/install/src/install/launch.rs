@@ -802,7 +802,15 @@ pub(crate) fn custom_scheme(text: &str) -> Option<&str> {
 
 /// Open with the desktop's default handler, whatever it is.
 fn system_open(path: &Path) -> Result<()> {
-    if cfg!(target_os = "linux") {
+    let link = path.to_str().is_some_and(|text| text.starts_with("https://") || custom_scheme(text).is_some());
+    let lomiri = match cfg!(target_os = "linux") && link {
+        true => {
+            let programs = std::env::var_os("PATH").unwrap_or_default();
+            super::menu::link_opener(&programs).filter(|opener| opener.ends_with(super::menu::LOMIRI_OPENER))
+        }
+        false => None,
+    };
+    if cfg!(target_os = "linux") && lomiri.is_none() {
         if let Some(scheme) = path.to_str().and_then(custom_scheme) {
             let named = std::process::Command::new("xdg-mime")
                 .args(["query", "default", &format!("x-scheme-handler/{scheme}")])
@@ -834,6 +842,8 @@ fn system_open(path: &Path) -> Result<()> {
         std::process::Command::new("explorer")
     } else if cfg!(target_os = "macos") {
         std::process::Command::new("open")
+    } else if let Some(opener) = lomiri {
+        std::process::Command::new(opener)
     } else {
         std::process::Command::new("xdg-open")
     };
