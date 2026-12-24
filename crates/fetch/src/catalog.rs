@@ -1240,8 +1240,13 @@ impl Catalog {
             .map(|file| file.reason.as_str())
             .find(|said| crate::compat::fix_for(said).is_some())
             .map(str::to_string);
+        // Where Windows' own app packages are all there is, that is the reason: the
+        // person sees other Windows programs set up here and wonders about this one.
+        let only_msix =
+            !newest.hidden.is_empty() && newest.hidden.iter().all(|file| file.reason == crate::compat::MSIX_NOT_HERE);
         let reason = match fixable {
             Some(said) => said,
+            None if only_msix => crate::compat::MSIX_NOT_HERE.to_string(),
             None => format!("None of the files in recent releases work on {}.", self.platform.title()),
         };
         (Some(newest), Some(reason))
@@ -2627,6 +2632,39 @@ mod tests {
         // A project that only ever ships pre-releases is still installable by default.
         c.include_prereleases = false;
         assert_eq!(c.pick_release(&releases[..1]).0.unwrap().version, "v2.0.0-beta.1");
+    }
+
+    #[test]
+    fn a_program_only_in_windows_app_packages_says_that_is_why() {
+        use crate::model::{Asset, Release};
+        let release = |names: &[&str]| Release {
+            version: "1.0".to_string(),
+            published: String::new(),
+            prerelease: false,
+            downloads: None,
+            notes: String::new(),
+            assets: names
+                .iter()
+                .map(|name| Asset {
+                    name: name.to_string(),
+                    size: 1,
+                    url: String::new(),
+                    digest: None,
+                    info: None,
+                    adds_source: None,
+                    classic: false,
+                })
+                .collect(),
+        };
+        let why = |c: &Catalog, names: &[&str]| c.pick_release(&[release(names)]).1;
+        let mut c = demo("linux-x64-debian");
+        // Where no Windows program is set up, how this one is packed is beside the point.
+        let general = why(&c, &["app-x64.msix"]).unwrap();
+        assert!(general.starts_with("None of the files"), "{general}");
+        c.platform.linux.as_mut().unwrap().windows = true;
+        assert_eq!(why(&c, &["app-x64.msix"]).as_deref(), Some(crate::compat::MSIX_NOT_HERE));
+        assert_eq!(why(&c, &["app-x64.msix", "app-macos.dmg"]).unwrap(), general, "not the only reason");
+        assert_eq!(why(&c, &["app-x64.msix", "app-setup-x64.exe"]), None);
     }
 
     #[test]
