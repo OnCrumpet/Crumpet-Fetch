@@ -157,6 +157,8 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   their own for one the app is installed from, owned at or cheapest at, and for the
   maker's own. On Windows a Windows program is no longer called one that would run
   through Proton.
+- An app's icon from Flathub follows a change of it, instead of being asked for where the
+  old one was.
 
 ## 0.10.8 (2026-12-24)
 
