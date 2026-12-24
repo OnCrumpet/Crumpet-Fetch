@@ -970,6 +970,17 @@ pub struct Asset {
     pub classic: bool,
 }
 
+impl Asset {
+    /// Could what arrives have been changed on the way without anyone noticing? A file
+    /// at an `http://` address with no SHA-256 to hold it against. An update of such a
+    /// file waits for the person.
+    pub fn may_be_changed_on_the_way(&self) -> bool {
+        let checked = self.digest.as_deref().and_then(|digest| digest.strip_prefix("sha256:")); // (not shown)
+        let checked = checked.is_some_and(|hex| hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()));
+        self.url.to_ascii_lowercase().starts_with("http://") && !checked
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
     pub version: String,

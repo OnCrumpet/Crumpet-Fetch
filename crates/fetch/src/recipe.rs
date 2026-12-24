@@ -534,18 +534,23 @@ pub fn list_problems(text: &str, version: &str) -> Vec<String> {
     })
 }
 
-/// The recipes that came with this version of Crumpet Market: the shared list as it stood when
-/// it was built, for a first start with no internet.
 /// Where a shared recipe can be read, as it is written, on GitHub: so that anyone can
 /// see exactly what it fetches and from where. `None` for a recipe that is not
-/// among the shared ones as this version knows them (one of the person's own).
+/// among the shared ones as this version knows them (one of the person's own). A page
+/// asks `Catalog::recipe_page` instead, which knows which recipe is in use.
 /// [Its place in the repository, `recipes/<id>.json` on `main`, as found on
 /// 2026-12-13; the shared list says no place of its own.]
 pub fn page_of(id: &str) -> Option<String> {
-    (valid_id(id) && bundled().iter().any(|recipe| recipe.id == id))
-        .then(|| format!("https://github.com/OnCrumpet/Crumpet-Fetch-Recipes/blob/main/recipes/{id}.json"))
+    (valid_id(id) && bundled().iter().any(|recipe| recipe.id == id)).then(|| shared_page(id))
 }
 
+/// The page of a recipe that is known to be shared.
+pub(crate) fn shared_page(id: &str) -> String {
+    format!("https://github.com/OnCrumpet/Crumpet-Fetch-Recipes/blob/main/recipes/{id}.json")
+}
+
+/// The recipes that came with this version of Crumpet Market: the shared list as it stood when
+/// it was built, for a first start with no internet.
 pub fn bundled() -> Vec<Recipe> {
     shelf(include_str!("../data/recipes.json")).unwrap_or_default()
 }

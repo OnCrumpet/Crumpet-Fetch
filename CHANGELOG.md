@@ -126,6 +126,13 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   was, and one kept there before is taken out when the library is opened.
   `indexers::Connection::with_key` puts it back for fetching that file from the person's
   own Prowlarr or Jackett, and from nowhere else.
+- In a person's own list of apps, a file whose `sha256` is not one is left out, with the
+  reason where nothing else is there, instead of being offered unchecked. `sha256:` in
+  front of it is read.
+- `own::free_name` finds a name for a second list that goes by the same one, however long.
+- `Asset::may_be_changed_on_the_way`: a file at an `http://` address with nothing to check
+  it by, whose update a client leaves to the person.
+- `Catalog::recipe_page`: where the recipe in use can be read. None for the person's own.
 
 ## 0.10.8 (2026-12-24)
 

@@ -1311,6 +1311,13 @@ impl Catalog {
         (Some(newest), Some(reason))
     }
 
+    /// Where the recipe an app is fetched by can be read, as it is written. None for one
+    /// of the person's own, also where a shared one goes by the same id: what is read
+    /// there must be what is followed here. Asks nobody.
+    pub fn recipe_page(&self, id: &AppId) -> Option<String> {
+        self.to_read(id.source).ok()?.written_at(&id.key)
+    }
+
     /// The project's README as Markdown, or `None` when there is none to show.
     pub fn about(&self, id: &AppId) -> Result<Option<String>> {
         self.to_read(id.source)?.about(&id.key)
