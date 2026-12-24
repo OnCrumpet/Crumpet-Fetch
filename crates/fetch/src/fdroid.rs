@@ -354,7 +354,7 @@ pub fn arch_of_abi(abi: &str) -> TargetArch {
         "armeabi-v7a" | "armeabi" => TargetArch::One(Arch::Arm32),
         "x86_64" => TargetArch::One(Arch::X86_64),
         "x86" => TargetArch::One(Arch::X86),
-        _ => TargetArch::Foreign("a processor Android rarely runs on"),
+        _ => TargetArch::Foreign(crate::asset::RARE_ON_ANDROID),
     }
 }
 

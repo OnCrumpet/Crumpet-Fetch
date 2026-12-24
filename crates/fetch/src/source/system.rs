@@ -1101,7 +1101,7 @@ fn arch_of(arch: &str) -> TargetArch {
         "i686" | "i386" | "pentium4" => TargetArch::One(Arch::X86),
         "armv7h" | "armhf" | "armel" => TargetArch::One(Arch::Arm32),
         "riscv64" => TargetArch::One(Arch::Riscv64),
-        _ => TargetArch::Foreign("another architecture"),
+        _ => TargetArch::Foreign(crate::asset::ANOTHER_PROCESSOR),
     }
 }
 
