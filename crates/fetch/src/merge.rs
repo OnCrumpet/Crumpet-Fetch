@@ -954,7 +954,7 @@ fn makers_agree(a: &AppSummary, b: &AppSummary) -> Option<bool> {
 /// has (Blender, OBS Studio), which Steam says of each it lists.
 pub fn is_shop_game(app: &AppSummary) -> bool {
     match app.id.source {
-        SourceKind::Gog | SourceKind::Epic | SourceKind::Amazon => true,
+        SourceKind::Gog | SourceKind::Epic | SourceKind::Amazon | SourceKind::Launchers | SourceKind::XboxCloud => true,
         SourceKind::Steam => {
             app.beside != Some(crate::model::Beside::Program) && !STEAMS_PROGRAMS.contains(&&*app.id.key)
         }
