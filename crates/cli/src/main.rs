@@ -606,7 +606,7 @@ fn install_cmd(
             Some(_) => Ok(()),
             None => install::open_with_system(path),
         },
-        &[],
+        &held(here),
         &mut |done, total| {
             if let Some(total) = total.filter(|t| *t > 0) {
                 let pct = done * 100 / total;
@@ -618,9 +618,32 @@ fn install_cmd(
             true
         },
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| why_not(&e, &details.summary.name))?;
     println!("{}", outcome.message);
     record(dirs, state_path, &parse_id(id)?, &details, &release.version, option, &outcome)
+}
+
+/// The Flatpak app a library entry holds, which a new file for it may update. Nothing
+/// is asked here, so a file that would take another app's place is refused.
+fn held(entry: Option<&InstalledApp>) -> Vec<String> {
+    entry.filter(|entry| !entry.flatpak.is_empty()).map(|entry| install::holds(&entry.flatpak)).into_iter().collect()
+}
+
+/// Why an install did not go through. Of one that would take another app's place, with
+/// the way to go on from a terminal.
+fn why_not(error: &crumpet_fetch::Error, name: &str) -> String {
+    match error {
+        crumpet_fetch::Error::Told(told) => match &told.action {
+            crumpet_fetch::told::Action::AllowReplacing { id, .. } => {
+                format!(
+                    "{} Both go by the name {id}. To have this one instead, uninstall the other first.",
+                    error.told(name).summary
+                )
+            }
+            _ => error.to_string(),
+        },
+        _ => error.to_string(),
+    }
 }
 
 /// Keep an install that went through in the library, as the app does (see
@@ -730,10 +753,10 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String])
                     Some(_) => Ok(()),
                     None => install::open_with_system(path),
                 },
-                &[],
+                &held(Some(app)),
                 &mut |_, _| true,
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| why_not(&e, &app.name))?;
             record(dirs, state_path, &parse_id(&app.id)?, &details, &release.version, option, &outcome)
         })();
         match attempt {
@@ -767,9 +790,13 @@ fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
     install::remove_menu_entry(dirs, &entry.id);
     let bundled = Some(entry.flatpak.as_str()).filter(|f| install::flatpak_app_id_ok(f));
     if let Some(app_id) = entry.id.strip_prefix("flathub:").or(bundled) {
-        let ran = std::process::Command::new(&dirs.flatpak)
-            .args(["uninstall", "--noninteractive", "--assumeyes", app_id])
-            .status();
+        // (What came from a file is the person's own copy: one of the same name that is
+        // there for everyone stays.)
+        let mut args = vec!["uninstall", "--noninteractive", "--assumeyes", app_id];
+        if bundled.is_some() {
+            args.insert(1, "--user");
+        }
+        let ran = std::process::Command::new(&dirs.flatpak).args(args).status();
         match ran {
             Ok(status) if status.success() => println!("Flatpak uninstalled {app_id}."),
             _ => eprintln!("Flatpak could not uninstall {app_id}: run `flatpak uninstall {app_id}`."),

@@ -779,6 +779,13 @@ impl Library {
         if names_itself(&app.id) {
             app.id = crate::model::ITSELF.to_string();
         }
+        // One Flatpak app is one entry's: this install took the other's place, whose
+        // updates must not put it back, nor its removal take this one away.
+        if !app.flatpak.is_empty() {
+            for other in self.library.iter_mut().filter(|other| other.flatpak == app.flatpak) {
+                other.flatpak.clear();
+            }
+        }
         self.library.insert(0, app);
     }
 
@@ -900,6 +907,23 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two projects' files for the same Flatpak app: whichever was installed last has
+    /// it, and the other can neither update over it nor take it away.
+    #[test]
+    fn one_flatpak_app_is_one_entrys() {
+        let mut library = Library::default();
+        let flatpak = |id: &str, name: &str| InstalledApp { flatpak: name.into(), ..app(id, "v1") };
+        library.record_install(flatpak("github:a/one", "org.example.Harbor"));
+        library.record_install(flatpak("github:b/other", "org.example.Other"));
+        library.record_install(flatpak("github:c/fork", "org.example.Harbor"));
+        let has = |id: &str| library.installed(id).unwrap().flatpak.clone();
+        assert_eq!(has("github:a/one"), "");
+        assert_eq!(
+            (has("github:b/other").as_str(), has("github:c/fork").as_str()),
+            ("org.example.Other", "org.example.Harbor")
+        );
+    }
 
     fn folder(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("crumpet-library-{tag}-{}", std::process::id()));
