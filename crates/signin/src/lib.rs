@@ -314,6 +314,30 @@ impl Site {
     }
 }
 
+impl Site {
+    /// The place on a Mac where a store's cookies are kept, one for each store: WebKit
+    /// there takes no folder, and would keep them with everything else the app shows.
+    /// The numbers were made up once and stand for ever: with others, everybody is
+    /// signed out. Before macOS 14 there are no such places, and WebKit keeps both
+    /// stores' cookies in the app's own one.
+    #[cfg(any(test, target_os = "macos"))]
+    fn kept_at(self) -> [u8; 16] {
+        match self {
+            Site::Steam => *b"\xc7\x2d\x5a\x16\x90\xe3\x4f\x0b\xa8\x41\x3e\x67\x1c\xd2\x58\x01",
+            Site::Gog => *b"\xc7\x2d\x5a\x16\x90\xe3\x4f\x0b\xa8\x41\x3e\x67\x1c\xd2\x58\x02",
+        }
+    }
+}
+
+/// `builder`, with this store's own place for its cookies where WebKit takes no folder.
+fn kept_apart(builder: wry::WebViewBuilder<'_>, site: Site) -> wry::WebViewBuilder<'_> {
+    #[cfg(target_os = "macos")]
+    let builder = wry::WebViewBuilderExtDarwin::with_data_store_identifier(builder, site.kept_at());
+    #[cfg(not(target_os = "macos"))]
+    let _ = site;
+    builder
+}
+
 enum Happened {
     Done(String),
     /// How long each game was played, from the Games page.
@@ -377,7 +401,7 @@ pub fn run(site: Site, data_dir: &Path, unseen: bool) -> ! {
     let done = event_loop.create_proxy();
     let arrived = event_loop.create_proxy();
     let moved = event_loop.create_proxy();
-    let builder = WebViewBuilder::new_with_web_context(&mut context)
+    let builder = kept_apart(WebViewBuilder::new_with_web_context(&mut context), site)
         // Unseen, it goes straight to the store's front page: whoever was signed in
         // before still is, and is never shown a sign-in page nobody can see.
         .with_url(if unseen { STEAM_FRONT } else { site.start() })
@@ -504,6 +528,56 @@ pub fn run(site: Site, data_dir: &Path, unseen: bool) -> ! {
     })
 }
 
+/// Sign the window out of a store, where its cookies are not in the folder it is given
+/// (a Mac; elsewhere the folder is all there is, and whoever asks removes that). Ends
+/// the program: with 0 once WebKit says no cookie is left, 6 when it still has some
+/// after a while, 2 when it could not be asked.
+#[cfg(not(target_os = "macos"))]
+fn forget(_: Site) -> ! {
+    std::process::exit(0)
+}
+
+/// The store's own place is cleared, and the app's ordinary one too: the window kept
+/// its cookies there before each store had a place of its own, and still does before
+/// macOS 14. (The other store's old cookies go with it, and signing in there again may
+/// then ask for the password once more.)
+/// [Built for a Mac, not run on one: there is none here.]
+#[cfg(target_os = "macos")]
+fn forget(site: Site) -> ! {
+    use std::time::{Duration, Instant};
+    use tao::event::{Event, StartCause};
+    use tao::event_loop::{ControlFlow, EventLoopBuilder};
+    use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+    use tao::window::WindowBuilder;
+    use wry::WebViewBuilder;
+
+    let mut event_loop = EventLoopBuilder::<()>::with_user_event().build();
+    event_loop.set_activation_policy(ActivationPolicy::Accessory);
+    let window = WindowBuilder::new().with_visible(false).build(&event_loop);
+    let Ok(window) = window else { std::process::exit(2) };
+    let blank = || WebViewBuilder::new().with_url("about:blank").with_devtools(false);
+    let views = [kept_apart(blank(), site), blank()].map(|builder| match builder.build(&window) {
+        Ok(view) if view.clear_all_browsing_data().is_ok() => view,
+        _ => std::process::exit(2),
+    });
+    // WebKit does not say when it is done: its cookies are looked at until none is left.
+    let last = Instant::now() + Duration::from_secs(10);
+    let mut next = Instant::now();
+    event_loop.run(move |event, _, flow| {
+        if let Event::NewEvents(StartCause::ResumeTimeReached { .. }) = event {
+            if views.iter().all(|view| view.cookies().is_ok_and(|left| left.is_empty())) {
+                std::process::exit(0);
+            }
+            if Instant::now() > last {
+                std::process::exit(6);
+            }
+            next = Instant::now() + Duration::from_millis(250);
+        }
+        *flow = ControlFlow::WaitUntil(next);
+        let _ = &window;
+    })
+}
+
 /// Post the review waiting in `data_dir` on a store, as its own page (see `post`).
 /// The window stays unseen while the store still knows who is signed in from
 /// before; it shows itself when someone has to sign in, or when nothing has come of
@@ -546,7 +620,11 @@ pub fn run_post(store: post::Store, data_dir: &Path) -> ! {
     let mut context = WebContext::new(Some(data_dir.to_path_buf()));
     let heard = event_loop.create_proxy();
     let moved = event_loop.create_proxy();
-    let builder = WebViewBuilder::new_with_web_context(&mut context)
+    let site = match store {
+        post::Store::Steam => Site::Steam,
+        post::Store::Gog => Site::Gog,
+    };
+    let builder = kept_apart(WebViewBuilder::new_with_web_context(&mut context), site)
         .with_url(draft.start(store))
         .with_initialization_script(post::script(store, &draft))
         .with_devtools(false)
@@ -587,9 +665,14 @@ pub fn run_post(store: post::Store, data_dir: &Path) -> ! {
 
     // Unseen for this long at most: after that the person is shown what the page
     // is waiting on (a question about age, a check that they are no robot).
-    let patience = Instant::now() + Duration::from_secs(40);
+    // Once past, there is no more moment to wait for: only for what happens. (A moment
+    // that has passed is answered at once, again and again.)
+    let mut patience = Some(Instant::now() + Duration::from_secs(40));
     event_loop.run(move |event, _, flow| {
-        *flow = ControlFlow::WaitUntil(patience);
+        if matches!(event, Event::NewEvents(StartCause::ResumeTimeReached { .. })) {
+            patience = None;
+        }
+        *flow = patience.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         match event {
             Event::UserEvent(Posting::Said(post::Said::SignIn)) => {
                 window.set_title(&format!("Sign in to {name} to post your review"));
@@ -651,7 +734,7 @@ pub fn run_key(task: apikey::Task, data_dir: &Path) -> ! {
     let mut context = WebContext::new(Some(data_dir.to_path_buf()));
     let heard = event_loop.create_proxy();
     let moved = event_loop.create_proxy();
-    let builder = WebViewBuilder::new_with_web_context(&mut context)
+    let builder = kept_apart(WebViewBuilder::new_with_web_context(&mut context), Site::Steam)
         .with_url(apikey::PAGE)
         .with_initialization_script(apikey::script(task))
         .with_devtools(false)
@@ -791,8 +874,10 @@ pub fn main_with(args: &[String]) -> ! {
         (Some("steam-key-make"), Some(dir)) => run_key(apikey::Task::Make, Path::new(dir)),
         (Some("steam-key-revoke"), Some(dir)) => run_key(apikey::Task::Revoke, Path::new(dir)),
         (Some("post-gog"), Some(dir)) => run_post(post::Store::Gog, Path::new(dir)),
+        (Some("steam-forget"), Some(_)) => forget(Site::Steam),
+        (Some("gog-forget"), Some(_)) => forget(Site::Gog),
         _ => {
-            eprintln!("usage: steam|steam-refresh|steam-key-read|steam-key-make|steam-key-revoke|gog|post-steam|post-gog --data-dir <dir>");
+            eprintln!("usage: steam|steam-refresh|steam-key-read|steam-key-make|steam-key-revoke|gog|post-steam|post-gog|steam-forget|gog-forget --data-dir <dir>");
             std::process::exit(2);
         }
     }
@@ -828,6 +913,11 @@ mod tests {
         ] {
             assert!(!steam_may_visit(no), "{no}");
         }
+    }
+
+    #[test]
+    fn each_store_keeps_its_cookies_in_a_place_of_its_own() {
+        assert_ne!(Site::Steam.kept_at(), Site::Gog.kept_at());
     }
 
     #[test]

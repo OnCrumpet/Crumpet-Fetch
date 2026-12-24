@@ -77,6 +77,13 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   private file until then: the person stays signed in, and nothing of them stays in the
   file. Signing out clears both places, also a keyring that was away at the time
   (`secrets::Together`; `Keeper::all_in_keyring` says no while the file still has any).
+- For clients: `SignInWindow::sign_out` and `settle` sign the sign-in window out of a
+  store, in place of removing its folder: tried again where the folder is still in use,
+  finished at the next start or before a window opens, and on a Mac, where the session
+  is not in the folder, cleared where it is. There each store's session has a place of
+  its own now, so signing in to Steam or GOG again is asked for once.
+  `window::session_kept` says whether there is one to sign out of.
+- The window that posts a review no longer keeps the processor busy while it waits.
 
 ## 0.10.8 (2026-12-24)
 
