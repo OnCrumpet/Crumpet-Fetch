@@ -34,6 +34,14 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   manager's lists; `featured` gives it in full once `Catalog::warm_up` is done. `warm_up`
   gets the sources ready at the same time as each other, and waits for them.
 - A check for updates runs apt's simulation once, not twice.
+- The torrent client starts where the system has no IPv6. Part of that is a changed copy
+  of `librqbit-tracker-comms`, in `vendor`: a client built on Fetch needs the line in its
+  own `Cargo.toml` as well, or its torrents still do not start there:
+
+  ```toml
+  [patch.crates-io]
+  librqbit-tracker-comms = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "..." }
+  ```
 
 ## 0.10.7 (2026-12-23)
 
