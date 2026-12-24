@@ -13,6 +13,7 @@ pub mod needs;
 pub mod openh264;
 pub mod os;
 pub mod qbittorrent;
+pub mod running;
 pub mod said;
 pub mod storage;
 #[cfg(all(test, unix))]
