@@ -237,7 +237,7 @@ fn forget_old(folder: &Path, called: &str) {
     }
 }
 
-/// What it calls an error, from a line of its log: "ERROR [DOWNLOAD]:\t …". Never with an
+/// What it calls an error, from a line of its log: `ERROR [DOWNLOAD]:\t …`. Never with an
 /// address in it, which could carry a key.
 fn error_in(line: &str) -> Option<String> {
     let (_, said) = line.strip_prefix("ERROR [")?.split_once("]:")?;
