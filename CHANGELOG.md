@@ -19,6 +19,12 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   left out in Family mode; F-Droid's own no longer uses that mark.
 - `flathub::installed_games` has a picture of the games that give theirs only as an SVG:
   the PNG that was made of it for Flathub's catalog.
+- A game app that is also filed as `PackageManager` or `Emulator` (Heroic, Prism
+  Launcher, RetroArch) has the game kind `launchers`, as `LauncherStore` and `GameTool`
+  already had, whatever kind of game it is filed under besides. It is so in the lists of
+  "Launchers and game tools", and no longer among the games or in a list of one kind.
+- Flathub's lists of puzzle and board games, of music, video and chat apps have all they
+  were meant to: Flathub reads only the first of several subcategories in one address.
 
 ## 0.10.7 (2026-12-23)
 
