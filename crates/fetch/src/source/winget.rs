@@ -66,12 +66,21 @@ struct Web {
     packages: Arc<std::sync::Mutex<Option<Arc<Vec<super::winget_index::Package>>>>>,
     /// A newer index is being fetched apart from any search.
     fetching: Arc<std::sync::atomic::AtomicBool>,
+    /// When a newer one was last asked for, so that a server that does not answer is
+    /// not asked again by every search.
+    asked: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    /// The person's language, for a program with an installer for each.
+    language: Arc<std::sync::RwLock<String>>,
 }
+
+/// How long to wait after asking for a newer index before asking again.
+const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 impl Web {
     fn packages(&self) -> Result<Arc<Vec<super::winget_index::Package>>> {
         let mut kept = self.packages.lock().unwrap();
         if let Some(packages) = kept.as_ref() {
+            self.fetch_when_old();
             return Ok(packages.clone());
         }
         let packages = Arc::new(super::winget_index::load(self.http.as_ref(), &self.dir)?);
@@ -85,6 +94,7 @@ impl Web {
     /// is fetched for the next search.
     fn packages_for_search(&self) -> Option<Arc<Vec<super::winget_index::Package>>> {
         if let Some(packages) = self.packages.lock().unwrap().clone() {
+            self.fetch_when_old();
             return Some(packages);
         }
         match super::winget_index::kept(&self.dir) {
@@ -103,9 +113,20 @@ impl Web {
         }
     }
 
+    /// Crumpet may stay open for weeks: a day after the index in use was fetched, a newer
+    /// one is, and takes its place once it is here.
+    fn fetch_when_old(&self) {
+        if !super::winget_index::is_fresh(&self.dir)
+            && self.asked.lock().unwrap().is_none_or(|at| at.elapsed() > ASK_AGAIN)
+        {
+            self.fetch_aside();
+        }
+    }
+
     /// Fetch the index apart from whatever is waiting, once at a time; the next
     /// search uses it.
     fn fetch_aside(&self) {
+        *self.asked.lock().unwrap() = Some(std::time::Instant::now());
         if self.fetching.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return;
         }
@@ -178,8 +199,24 @@ impl Winget {
     /// Without the command: the catalog read over the network, its index kept in `dir`.
     /// For a Linux system that runs Windows programs through Proton.
     pub fn from_the_catalog(http: Arc<dyn crate::http::Http>, dir: std::path::PathBuf) -> Winget {
-        let web = Web { http, dir, packages: Default::default(), fetching: Default::default() };
+        let web = Web {
+            http,
+            dir,
+            packages: Default::default(),
+            fetching: Default::default(),
+            asked: Default::default(),
+            language: Default::default(),
+        };
         Winget { run: Arc::new(run_winget), web: Some(web), ready: Default::default() }
+    }
+
+    /// With the person's language, as the catalog keeps it: which installer is used where
+    /// a program has one for each.
+    pub fn speaking(mut self, language: Arc<std::sync::RwLock<String>>) -> Winget {
+        if let Some(web) = &mut self.web {
+            web.language = language;
+        }
+        self
     }
 
     fn show(&self, key: &str) -> Result<Shown> {
@@ -189,11 +226,13 @@ impl Winget {
         let args = ["show", "--id", key, "--exact", "--source", "winget", "--accept-source-agreements"];
         let text = (self.run)(&args.map(String::from))?;
         // winget that could not reach its source says so, and then nothing of the
-        // package: that is no internet, not a package it does not have.
-        if offline(&text) {
-            return Err(Error::Network(crate::told::NO_INTERNET.to_string()));
+        // package: that is no internet, not a package it does not have. (Looked for only
+        // then: "works with no internet" may be what the package says of itself.)
+        match parse_show(&text, key) {
+            Some(shown) => Ok(shown),
+            None if offline(&text) => Err(Error::Network(crate::told::NO_INTERNET.to_string())),
+            None => Err(Error::NotFound(format!("winget has no package called “{key}”."))),
         }
-        parse_show(&text, key).ok_or_else(|| Error::NotFound(format!("winget has no package called “{key}”.")))
     }
 }
 
@@ -230,6 +269,29 @@ struct Row {
     version: String,
 }
 
+/// A line as the places it takes on the screen, by which winget lines its table up: a
+/// Chinese, Japanese or Korean letter takes two (the second is a `\0` here).
+fn on_screen(line: &str) -> Vec<char> {
+    let mut places = Vec::with_capacity(line.len());
+    for c in line.chars() {
+        // (What is drawn over the letter before it takes no place.)
+        if matches!(c, '\u{300}'..='\u{36f}' | '\u{3099}' | '\u{309a}' | '\u{200b}'..='\u{200f}' | '\u{fe00}'..='\u{fe0f}')
+        {
+            continue;
+        }
+        places.push(c);
+        // Unicode's "wide" and "fullwidth" (UAX 11), in whole blocks.
+        if matches!(c, '\u{1100}'..='\u{115f}' | '\u{2e80}'..='\u{303e}' | '\u{3041}'..='\u{33ff}'
+            | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{a4cf}' | '\u{a960}'..='\u{a97f}' | '\u{ac00}'..='\u{d7a3}'
+            | '\u{f900}'..='\u{faff}' | '\u{fe30}'..='\u{fe6f}' | '\u{ff00}'..='\u{ff60}' | '\u{ffe0}'..='\u{ffe6}'
+            | '\u{1f300}'..='\u{1f64f}' | '\u{1f900}'..='\u{1f9ff}' | '\u{20000}'..='\u{3fffd}')
+        {
+            places.push('\0');
+        }
+    }
+    places
+}
+
 /// Read the table by where its headings stand:
 ///
 /// ```text
@@ -262,13 +324,13 @@ fn parse_search(text: &str) -> Vec<Row> {
         if from >= to {
             return String::new();
         }
-        chars[from..to].iter().collect::<String>().trim().to_string()
+        chars[from..to].iter().filter(|c| **c != '\0').collect::<String>().trim().to_string()
     };
     lines[at + 1..]
         .iter()
         .filter(|line| !line.trim().is_empty() && !line.trim().chars().all(|c| c == '-'))
         .filter_map(|line| {
-            let chars: Vec<char> = line.chars().collect();
+            let chars = on_screen(line);
             let row = Row {
                 name: cut(&chars, 0, Some(id_at)),
                 id: cut(&chars, id_at, Some(version_at)),
@@ -292,6 +354,8 @@ struct Shown {
     /// Each of its agreements, as `winget show` lists them: what it is called and
     /// its address, or its text.
     agreements: Vec<(String, String)>,
+    /// Every address among its own fields: its home page, its licence's, its makers'.
+    addresses: Vec<String>,
 }
 
 /// Read `winget show`: a `Found Name [Id]` line, then `Field: value` lines.
@@ -320,6 +384,9 @@ fn parse_show(text: &str, key: &str) -> Option<Shown> {
         // Only top-level fields: the installer's details are indented.
         let Some((field, value)) = line.split_once(':') else { continue };
         let value = value.trim().to_string();
+        if !field.starts_with(' ') && value.starts_with("https://") {
+            shown.addresses.push(value.clone());
+        }
         match field {
             "Version" => shown.version = value,
             "Publisher" => shown.publisher = value,
@@ -472,6 +539,16 @@ impl Source for Winget {
         Ok(rows.into_iter().take(limit).map(|row| summary_of(&row.id, &row.name, &row.version)).collect())
     }
 
+    fn addresses(&self, key: &str) -> Vec<String> {
+        if let Some(web) = &self.web {
+            let package = web.package(key).ok();
+            let url = package.and_then(|package| super::winget_index::description_url(&package.id, &package.version));
+            let text = url.and_then(|url| web.http.get(&url).ok()).unwrap_or_default();
+            return super::winget_index::addresses_in(&text);
+        }
+        self.show(key).map(|shown| shown.addresses).unwrap_or_default()
+    }
+
     fn summary(&self, key: &str) -> Result<AppSummary> {
         if let Some(web) = &self.web {
             let package = web.package(key)?;
@@ -523,13 +600,17 @@ impl Source for Winget {
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         if let Some(web) = &self.web {
-            use super::winget_index::{for_proton, installer_manifest_url, installers_in};
+            use super::winget_index::{for_proton_in, installer_manifest_url, installers_in};
             let package = web.package(key)?;
-            let listed = installer_manifest_url(&package.id, &package.version)
-                .and_then(|url| web.http.get(&url).ok())
-                .map(|text| installers_in(&text))
-                .unwrap_or_default();
-            let asset = match for_proton(&listed) {
+            // No such file is a package without an installer; no answer is no answer, and
+            // is not told as "nothing here works on this device".
+            let listed = match installer_manifest_url(&package.id, &package.version).map(|url| web.http.get(&url)) {
+                Some(Ok(text)) => installers_in(&text),
+                None | Some(Err(Error::NotFound(_))) => Vec::new(),
+                Some(Err(e)) => return Err(e),
+            };
+            let language = web.language.read().unwrap().clone();
+            let asset = match for_proton_in(&listed, &language) {
                 // An installer that runs under Proton: fetched and checked like any file.
                 Some(installer) => Asset {
                     name: installer_name(&installer.url, &package.id, &package.version, installer.is_msi()),
@@ -728,6 +809,89 @@ mod tests {
         assert!(parse_search("").is_empty());
     }
 
+    /// winget lines its table up by what is seen, where a Chinese letter is as wide as two.
+    #[test]
+    fn a_name_in_wide_letters_does_not_move_the_columns() {
+        let table =
+            "Name             Id               Version  Source\n--------------------------------------------------\n\
+                     微信             Tencent.WeChat   4.0.1    winget\n\
+                     Pokémon 日本語版 Some.Pokemon     1.2      winget\n\
+                     카카오톡         Kakao.KakaoTalk  3.4      winget\n\
+                     WeChat           Tencent.WeType   1.0      winget\n";
+        let rows = parse_search(table);
+        let read: Vec<(&str, &str, &str)> =
+            rows.iter().map(|r| (r.name.as_str(), r.id.as_str(), r.version.as_str())).collect();
+        assert_eq!(
+            read,
+            [
+                ("微信", "Tencent.WeChat", "4.0.1"),
+                ("Pokémon 日本語版", "Some.Pokemon", "1.2"),
+                ("카카오톡", "Kakao.KakaoTalk", "3.4"),
+                ("WeChat", "Tencent.WeType", "1.0"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_package_that_needs_no_internet_is_not_taken_for_being_offline() {
+        let said = "Found Notes [Some.Notes]\nVersion: 1.0\nDescription: Take notes with no internet connection.\n";
+        let source = Winget::with_runner(Arc::new(move |_: &[String]| Ok(said.to_string())));
+        assert_eq!(source.summary("Some.Notes").unwrap().name, "Notes");
+        let source =
+            Winget::with_runner(Arc::new(|_: &[String]| Ok("Failed when searching source: winget\n".to_string())));
+        assert!(matches!(source.summary("Some.Notes"), Err(Error::Network(_))));
+    }
+
+    /// Read for Proton: no answer about a program is not "nothing here works", and a list
+    /// a day old is fetched again while the store stays open.
+    #[test]
+    fn the_catalogs_silence_is_told_and_its_list_kept_up_to_date() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Silent(Arc<AtomicUsize>);
+        impl crate::http::Http for Silent {
+            fn get(&self, url: &str) -> Result<String> {
+                match url.contains("Gone") {
+                    true => Err(Error::NotFound(url.to_string())),
+                    false => Err(Error::Network("No connection".to_string())),
+                }
+            }
+            fn download(
+                &self,
+                _: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Err(Error::Network("No connection".to_string()))
+            }
+        }
+        let asked = Arc::new(AtomicUsize::new(0));
+        let dir = std::env::temp_dir().join(format!("crumpet-winget-old-{}", std::process::id()));
+        let winget = Winget::from_the_catalog(Arc::new(Silent(asked.clone())), dir.clone());
+        let package = |id: &str| super::super::winget_index::Package {
+            id: id.into(),
+            name: "Tool".into(),
+            moniker: String::new(),
+            version: "1.0".into(),
+        };
+        let web = winget.web.as_ref().unwrap();
+        *web.packages.lock().unwrap() = Some(Arc::new(vec![package("Some.Tool"), package("Some.Gone")]));
+        assert!(matches!(winget.releases("Some.Tool"), Err(Error::Network(_))));
+        let gone = winget.releases("Some.Gone").unwrap();
+        assert_eq!(gone[0].assets[0].info.as_ref().unwrap().format, Format::WingetPackage);
+        // The list in memory has no fresh file behind it: a newer one is asked for, once.
+        assert_eq!(winget.search("tool", 5).unwrap().len(), 2);
+        for _ in 0..200 {
+            if !web.fetching.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        winget.search("tool", 5).unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_package_is_described_and_offered_as_a_winget_install() {
         let asked: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::default();
@@ -748,6 +912,7 @@ mod tests {
         let app = source.summary("VideoLAN.VLC").unwrap();
         assert_eq!((app.author.as_str(), app.license.as_deref()), ("VideoLAN", Some("GPL-2.0")));
         assert_eq!(app.homepage, "https://www.videolan.org/vlc/");
+        assert!(source.addresses("VideoLAN.VLC").contains(&app.homepage));
         assert!(app.agreements.is_empty(), "no licence address, no agreements: nothing named");
         // A package that names its licence and an agreement: both, with their addresses.
         let shown = parse_show(
@@ -755,6 +920,8 @@ mod tests {
             "Example.Tool",
         )
         .unwrap();
+        // (Its own fields only, not an agreement's or its installer's.)
+        assert_eq!(shown.addresses, ["https://tool.example/licence"]);
         let mut tool = AppSummary::new(AppId::new(SourceKind::Winget, "Example.Tool"), "Tool");
         tool.homepage = "https://tool.example/".into();
         let named: Vec<(String, String)> =

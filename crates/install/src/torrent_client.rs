@@ -22,7 +22,7 @@ use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::torrent::{Client, Progress};
 use librqbit::api::TorrentIdOrHash;
 use librqbit::dht::Id20;
-use librqbit::{AddTorrent, AddTorrentOptions, Session, SessionOptions, SessionPersistenceConfig};
+use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, Session, SessionOptions, SessionPersistenceConfig};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,6 +46,13 @@ pub struct Own {
     /// What was asked for since the app started, by what the store knows each
     /// by: the torrent's own hash once its description has arrived, `None` until.
     asked: Arc<Mutex<std::collections::HashMap<String, Option<Id20>>>>,
+    /// The adding of each torrent that is still under way (its description has yet to
+    /// arrive). One that is no longer in here was let go of, or begun again: whatever it
+    /// brings is not wanted any more. (Taken before `asked` where both are.)
+    adding: Arc<Mutex<std::collections::HashMap<String, Arc<Adding>>>>,
+    /// Held while a torrent is put into a session, one at a time: so that one which turns
+    /// out not to be wanted is out again before the same one is put in anew.
+    putting: Arc<tokio::sync::Mutex<()>>,
     /// The torrents all of which arrived, by hash: kept beside the session's notes,
     /// because one that was stopped from sharing is not looked over again when the
     /// client starts, and would read as not begun.
@@ -60,6 +67,14 @@ pub struct Own {
     private: Mutex<Option<Running>>,
 }
 
+/// One torrent on its way in.
+struct Adding {
+    /// Into the session that shares, or the other.
+    share: bool,
+    /// Told when it is not wanted any more, so that it stops asking for it.
+    given_up: tokio::sync::Notify,
+}
+
 struct Running {
     runtime: tokio::runtime::Runtime,
     session: Arc<Session>,
@@ -70,13 +85,16 @@ impl Own {
     /// Nothing is started, and nothing is sent, until a torrent is added (or
     /// `resume` finds one that was not finished).
     pub fn new(folder: &Path, notes: &Path) -> Own {
+        let asked = pages_kept(notes);
         Own {
             folder: folder.to_path_buf(),
             notes: notes.to_path_buf(),
             share: Arc::new(AtomicBool::new(false)),
-            chosen: Arc::new(Mutex::new(chosen_kept(notes))),
+            chosen: Arc::new(Mutex::new(chosen_kept(notes, &asked))),
             links: Mutex::new(Default::default()),
-            asked: Arc::new(Mutex::new(pages_kept(notes))),
+            asked: Arc::new(Mutex::new(asked)),
+            adding: Default::default(),
+            putting: Default::default(),
             arrived: Arc::new(Mutex::new(arrived_kept(notes))),
             first_peers: Vec::new(),
             alone: false,
@@ -134,6 +152,25 @@ impl Own {
         } else {
             &self.private
         }
+    }
+
+    /// Is this torrent still on its way into the session it is not to be in any more? Then
+    /// it is given up there, and is begun again in the other.
+    fn begin_again(&self, key: &str, share: bool) -> Result<()> {
+        {
+            let mut adding = self.adding.lock().unwrap_or_else(|e| e.into_inner());
+            match adding.get(key) {
+                Some(one) if one.share != share => one.given_up.notify_one(),
+                _ => return Ok(()),
+            }
+            adding.remove(key);
+        }
+        let link = self.links.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned();
+        let begun = link.map_or(Ok(()), |link| self.add(key, &link));
+        if begun.is_err() {
+            self.asked.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+        }
+        begun
     }
 
     /// Move a torrent into the session that shares (or the other), keeping what has
@@ -312,11 +349,20 @@ impl Client for Own {
                     .map_err(|e| Error::Unsupported(format!("That torrent file could not be read. ({e})")))?,
             ),
         };
-        let (key, link, asked) = (key.to_string(), link.to_string(), self.asked.clone());
+        let one = Arc::new(Adding { share, given_up: Default::default() });
+        let (key, link) = (key.to_string(), link.to_string());
+        let (asked, adding, putting) = (self.asked.clone(), self.adding.clone(), self.putting.clone());
         let notes = self.notes.clone();
-        let options = self.options_for(&key);
+        let (options, look) = (self.options_for(&key), self.options_for(&key));
         self.with(share, |runtime, session| {
-            asked.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_insert(None);
+            {
+                let mut adding = adding.lock().unwrap_or_else(|e| e.into_inner());
+                // (Asked for again: this one is it, and the one before is given up.)
+                if let Some(before) = adding.insert(key.clone(), one.clone()) {
+                    before.given_up.notify_one();
+                }
+                asked.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_insert(None);
+            }
             // Without waiting for the torrent's description to arrive from others,
             // which can take a while: `progress` says how it is going.
             let session = session.clone();
@@ -325,18 +371,66 @@ impl Client for Own {
                     Some(bytes) => AddTorrent::from_bytes(bytes),
                     None => AddTorrent::from_url(link),
                 };
-                match session.add_torrent(torrent, Some(options)).await {
-                    Ok(added) => {
-                        if let Some(handle) = added.into_handle() {
-                            let mut asked = asked.lock().unwrap_or_else(|e| e.into_inner());
-                            asked.insert(key, Some(handle.info_hash()));
-                            keep_pages(&notes, &asked);
+                // Its description alone first. Until that is here nothing is in the
+                // session, and it can be given up at any moment.
+                let described = async {
+                    let look = AddTorrentOptions { list_only: true, ..look };
+                    match session.add_torrent(torrent, Some(look)).await {
+                        Ok(AddTorrentResponse::ListOnly(described)) => Ok(described),
+                        Ok(_) => Err("it was not described".to_string()), // (not shown)
+                        Err(e) => Err(format!("{e:#}")),
+                    }
+                };
+                let described = tokio::select! {
+                    described = described => described,
+                    _ = one.given_up.notified() => return,
+                };
+                let wanted = |adding: &std::collections::HashMap<String, Arc<Adding>>| {
+                    adding.get(&key).is_some_and(|now| Arc::ptr_eq(now, &one))
+                };
+                let put = async {
+                    let described = described?;
+                    let mut options = options;
+                    options.only_files = described.only_files;
+                    options.initial_peers.get_or_insert_default().extend(described.seen_peers);
+                    let torrent = AddTorrent::from_bytes(described.torrent_bytes);
+                    session.add_torrent(torrent, Some(options)).await.map_err(|e| format!("{e:#}"))
+                };
+                let _one_at_a_time = putting.lock().await;
+                if !wanted(&adding.lock().unwrap_or_else(|e| e.into_inner())) {
+                    return;
+                }
+                let put = put.await;
+                let let_go = {
+                    let mut adding = adding.lock().unwrap_or_else(|e| e.into_inner());
+                    let wanted = wanted(&adding);
+                    let mut asked = asked.lock().unwrap_or_else(|e| e.into_inner());
+                    if wanted {
+                        adding.remove(&key);
+                    }
+                    match put {
+                        Ok(added) if wanted => {
+                            if let Some(handle) = added.into_handle() {
+                                asked.insert(key.clone(), Some(handle.info_hash()));
+                                keep_pages(&notes, &asked);
+                            }
+                            None
+                        }
+                        // Let go of in the moment it was put in. (One that was in there
+                        // already is another's.)
+                        Ok(AddTorrentResponse::Added(id, _)) => Some(id),
+                        Ok(_) => None,
+                        Err(e) => {
+                            if wanted && asked.get(&key).is_some_and(Option::is_none) {
+                                asked.remove(&key);
+                            }
+                            tracing_note(&e);
+                            None
                         }
                     }
-                    Err(e) => {
-                        asked.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
-                        tracing_note(&format!("{e:#}"));
-                    }
+                };
+                if let Some(id) = let_go {
+                    let _ = session.delete(TorrentIdOrHash::Id(id), false).await;
                 }
             });
         })
@@ -389,7 +483,16 @@ impl Client for Own {
     }
 
     fn forget(&self, key: &str) {
-        let id = self.id(key);
+        // Still on its way in: it stops there, and what it brings is not kept.
+        let id = {
+            let mut adding = self.adding.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(one) = adding.remove(key) {
+                one.given_up.notify_one();
+            }
+            let id = self.id(key);
+            self.asked.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+            id
+        };
         if let Some(id) = &id {
             let mut arrived = self.arrived.lock().unwrap_or_else(|e| e.into_inner());
             if arrived.remove(&id.as_string()) {
@@ -397,8 +500,7 @@ impl Client for Own {
             }
         }
         {
-            let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
-            asked.remove(key);
+            let asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
             keep_pages(&self.notes, &asked);
         }
         self.links.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
@@ -420,6 +522,8 @@ impl Client for Own {
                 if self.found_in(!share, id) {
                     let _ = self.move_to(&key, id, share);
                 }
+            } else if id.is_none() && !chosen.contains_key(&key) {
+                let _ = self.begin_again(&key, share);
             }
         }
     }
@@ -430,6 +534,7 @@ impl Client for Own {
             chosen.insert(key.to_string(), share);
             keep_chosen(&self.notes, &chosen);
         }
+        self.begin_again(key, share)?;
         match self.id(key) {
             Some(id) if self.found_in(!share, id) => self.move_to(key, id, share),
             _ => Ok(()),
@@ -445,17 +550,33 @@ impl Client for Own {
 /// Each torrent's choice to be shared or not, kept beside the notes.
 const CHOSEN: &str = "sharing.json"; // (not shown)
 
-fn chosen_kept(notes: &Path) -> std::collections::HashMap<String, bool> {
-    std::fs::read_to_string(notes.join(CHOSEN))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+/// The choices that were made. Where they are there and cannot be read (cut off half way,
+/// as an earlier version wrote them), none of the torrents here now is shared until the
+/// person says so: one of them may be one they had stopped.
+fn chosen_kept(
+    notes: &Path,
+    asked: &std::collections::HashMap<String, Option<Id20>>,
+) -> std::collections::HashMap<String, bool> {
+    let text = match std::fs::read(notes.join(CHOSEN)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Default::default(),
+        Err(_) => Vec::new(),
+    };
+    serde_json::from_slice(&text).unwrap_or_else(|_| {
+        let none: std::collections::HashMap<String, bool> = asked.keys().map(|key| (key.clone(), false)).collect();
+        keep_chosen(notes, &none);
+        none
+    })
+}
+
+/// Write one of the notes whole, or leave the one there as it is.
+fn keep(notes: &Path, name: &str, text: &str) {
+    let _ = crumpet_fetch::library::write_private(&notes.join(name), text.as_bytes());
 }
 
 fn keep_chosen(notes: &Path, chosen: &std::collections::HashMap<String, bool>) {
     if let Ok(text) = serde_json::to_string(chosen) {
-        let _ = std::fs::create_dir_all(notes);
-        let _ = std::fs::write(notes.join(CHOSEN), text);
+        keep(notes, CHOSEN, &text);
     }
 }
 
@@ -470,8 +591,7 @@ fn arrived_kept(notes: &Path) -> std::collections::HashSet<String> {
 
 fn keep_arrived(notes: &Path, arrived: &std::collections::HashSet<String>) {
     if let Ok(text) = serde_json::to_string(arrived) {
-        let _ = std::fs::create_dir_all(notes);
-        let _ = std::fs::write(notes.join(ARRIVED), text);
+        keep(notes, ARRIVED, &text);
     }
 }
 
@@ -491,8 +611,7 @@ fn keep_pages(notes: &Path, asked: &std::collections::HashMap<String, Option<Id2
     let known: std::collections::HashMap<&String, String> =
         asked.iter().filter_map(|(page, hash)| Some((page, hash.as_ref()?.as_string()))).collect();
     if let Ok(text) = serde_json::to_string(&known) {
-        let _ = std::fs::create_dir_all(notes);
-        let _ = std::fs::write(notes.join(PAGES), text);
+        keep(notes, PAGES, &text);
     }
 }
 
@@ -574,6 +693,97 @@ fn tracing_note(why: &str) {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    /// A torrent let go of, or whose choice to be shared changed, while its description
+    /// had yet to arrive.
+    #[test]
+    fn a_torrent_on_its_way_in_is_let_go_of_or_goes_where_it_is_wanted() {
+        let root = std::env::temp_dir().join(format!("bilby-torrent-waiting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let offered = root.join("offered");
+        std::fs::create_dir_all(&offered).unwrap();
+        std::fs::write(offered.join("harbor.img"), vec![7u8; 300_000]).unwrap();
+        let mut giver = Own::new(&offered, &root.join("giver-notes"));
+        giver.alone = true;
+        giver.share_by_default(true);
+        let magnet = giver.offer(&offered.join("harbor.img")).unwrap();
+        let giver_at: std::net::SocketAddr =
+            (std::net::Ipv4Addr::LOCALHOST, giver.listens_at().expect("it listens")).into();
+        // What the taker is told of is a door that opens only when the test says so.
+        let door = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let door_at = door.local_addr().unwrap();
+        let open = Arc::new(AtomicBool::new(false));
+        let opened = open.clone();
+        std::thread::spawn(move || {
+            for one in door.incoming().flatten() {
+                let opened = opened.clone();
+                std::thread::spawn(move || {
+                    while !opened.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    let Ok(other) = std::net::TcpStream::connect(giver_at) else { return };
+                    let (mut a, mut b) = (one.try_clone().unwrap(), other.try_clone().unwrap());
+                    std::thread::spawn(move || std::io::copy(&mut a, &mut b));
+                    let (mut one, mut other) = (one, other);
+                    let _ = std::io::copy(&mut other, &mut one);
+                });
+            }
+        });
+        let taker = |name: &str| {
+            let mut taker = Own::new(&root.join(name), &root.join(format!("{name}-notes")));
+            taker.alone = true;
+            taker.first_peers = vec![door_at];
+            taker
+        };
+        let hash = crumpet_fetch::torrent::from_magnet(&magnet).unwrap().hash;
+        let id = Id20::from_str(&hash).unwrap();
+        let (gone, again, moved) = (taker("gone"), taker("again"), taker("moved"));
+        for one in [&gone, &again, &moved] {
+            one.add("recipe:harbor", &magnet).unwrap();
+            assert!(one.progress("recipe:harbor").is_some_and(|progress| progress.waiting));
+        }
+        gone.forget("recipe:harbor");
+        assert_eq!(gone.progress("recipe:harbor"), None);
+        again.forget("recipe:harbor");
+        again.add("recipe:harbor", &magnet).unwrap();
+        // Nothing of it was sent yet, and it is to be shared: it goes to that session.
+        moved.set_sharing("recipe:harbor", true).unwrap();
+        assert!(moved.progress("recipe:harbor").is_some_and(|progress| progress.waiting));
+        open.store(true, Ordering::SeqCst);
+        let arrives = |one: &Own| {
+            (0..200).any(|_| {
+                std::thread::sleep(Duration::from_millis(100));
+                one.progress("recipe:harbor").is_some_and(|progress| progress.finished)
+            })
+        };
+        assert!(arrives(&again) && arrives(&moved));
+        assert!(moved.found_in(true, id) && !moved.found_in(false, id));
+        assert!(again.found_in(false, id));
+        // By now it would have arrived there too.
+        assert!(gone.all().is_empty() && !gone.found_in(false, id));
+        assert!(!root.join("gone").join("recipe-harbor").exists());
+        // Changed back before it was all looked over, or after: in one place only.
+        moved.set_sharing("recipe:harbor", false).unwrap();
+        assert!(moved.found_in(false, id) && !moved.found_in(true, id));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_damaged_note_of_what_is_shared_shares_none_of_them() {
+        let notes = std::env::temp_dir().join(format!("crumpet-torrent-notes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&notes);
+        std::fs::create_dir_all(&notes).unwrap();
+        let (one, two) = ("a".repeat(40), "b".repeat(40));
+        std::fs::write(notes.join(PAGES), format!(r#"{{"{one}":"{one}","{two}":"{two}"}}"#)).unwrap();
+        std::fs::write(notes.join(CHOSEN), format!(r#"{{"{one}":fal"#)).unwrap();
+        for _ in 0..2 {
+            let client = Own::new(&notes, &notes);
+            client.share.store(true, Ordering::SeqCst);
+            assert!(!client.wants_shared(&one) && !client.wants_shared(&two));
+            assert!(client.wants_shared("another"), "one added later goes by the setting");
+        }
+        let _ = std::fs::remove_dir_all(&notes);
+    }
 
     /// One client offers a file and another, told only where the first is, fetches
     /// all of it: a whole download, with nothing from outside this computer.

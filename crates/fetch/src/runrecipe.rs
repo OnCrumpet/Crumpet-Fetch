@@ -38,7 +38,7 @@ pub const FORMAT: u32 = 1;
 pub const SHARED: &str =
     "https://raw.githubusercontent.com/OnCrumpet/Crumpet-Fetch-Run-Recipes/published/index-v2.json";
 
-/// The list as releases before 0.11 read it, read here only where the newer cannot
+/// The list as releases before 0.10.2 read it, read here only where the newer cannot
 /// be had. (Those releases refuse a run recipe with a field they do not know, so
 /// what is put in it for them carries no `fetch`.)
 pub const SHARED_BEFORE: &str =
@@ -176,6 +176,106 @@ fn inside(path: &str) -> bool {
         && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+/// Windows' own programs that run what they are told (a command, a script, a library):
+/// a recipe that named one of them as the program would be a command by another name.
+const RUNS_WHAT_IT_IS_TOLD: &[&str] = &[
+    "bash",        // (not shown)
+    "bitsadmin",   // (not shown)
+    "certutil",    // (not shown)
+    "cmd",         // (not shown)
+    "command",     // (not shown)
+    "conhost",     // (not shown)
+    "control",     // (not shown)
+    "cscript",     // (not shown)
+    "explorer",    // (not shown)
+    "forfiles",    // (not shown)
+    "hh",          // (not shown)
+    "installutil", // (not shown)
+    "msbuild",     // (not shown)
+    "mshta",       // (not shown)
+    "msiexec",     // (not shown)
+    "powershell",  // (not shown)
+    "pwsh",        // (not shown)
+    "reg",         // (not shown)
+    "regasm",      // (not shown)
+    "regedit",     // (not shown)
+    "regsvcs",     // (not shown)
+    "regsvr32",    // (not shown)
+    "rundll32",    // (not shown)
+    "schtasks",    // (not shown)
+    "start",       // (not shown)
+    "winecmd",     // (not shown)
+    "wineconsole", // (not shown)
+    "winevdm",     // (not shown)
+    "wmic",        // (not shown)
+    "wscript",     // (not shown)
+    "wsl",         // (not shown)
+];
+
+/// Endings of files that do something when they are opened, where a recipe's files are
+/// settings to be read.
+const RUNNABLE: &[&str] = &[
+    "application", // (not shown)
+    "bat",         // (not shown)
+    "chm",         // (not shown)
+    "cmd",         // (not shown)
+    "com",         // (not shown)
+    "cpl",         // (not shown)
+    "dll",         // (not shown)
+    "exe",         // (not shown)
+    "hta",         // (not shown)
+    "inf",         // (not shown)
+    "jse",         // (not shown)
+    "lnk",         // (not shown)
+    "msc",         // (not shown)
+    "msi",         // (not shown)
+    "msp",         // (not shown)
+    "ocx",         // (not shown)
+    "pif",         // (not shown)
+    "ps1",         // (not shown)
+    "psd1",        // (not shown)
+    "psm1",        // (not shown)
+    "reg",         // (not shown)
+    "scr",         // (not shown)
+    "sct",         // (not shown)
+    "sys",         // (not shown)
+    "url",         // (not shown)
+    "vbe",         // (not shown)
+    "vbs",         // (not shown)
+    "wsc",         // (not shown)
+    "wsf",         // (not shown)
+    "wsh",         // (not shown)
+];
+
+/// A part of a path as Windows reads it: whatever the capitals, and without the dots and
+/// spaces it drops from the end.
+fn as_windows_reads(part: &str) -> String {
+    part.trim_end_matches(['.', ' ']).to_lowercase()
+}
+
+/// Is this path (`drive_c/…`) in the folder of Windows' own programs and settings?
+fn of_windows(path: &str) -> bool {
+    path.split('/').nth(1).is_some_and(|part| as_windows_reads(part) == "windows")
+}
+
+/// May a recipe name this file (`drive_c/…`) as the program that is started? Not one in
+/// Windows' own folder, and none that runs what it is told, wherever it lies. That it is
+/// also a file the program's own installer brought is seen when it is installed.
+pub fn may_be_the_program(path: &str) -> bool {
+    let name = as_windows_reads(path.rsplit('/').next().unwrap_or_default());
+    let stem = as_windows_reads(name.strip_suffix(".exe").unwrap_or(&name));
+    inside(path) && !of_windows(path) && !RUNS_WHAT_IT_IS_TOLD.contains(&stem.as_str())
+}
+
+/// Is this file (`drive_c/…`) one that Windows or somebody opening it would run, rather
+/// than settings a program reads?
+fn is_run(path: &str) -> bool {
+    let parts: Vec<String> = path.split('/').map(as_windows_reads).collect();
+    let ending = parts.last().and_then(|name| name.rsplit_once('.')).map(|(_, ending)| ending).unwrap_or_default();
+    // (What lies in the Start menu's Startup folder is opened each time.)
+    RUNNABLE.contains(&ending) || parts.iter().any(|part| part == "start menu" || part == "startup")
+}
+
 fn plain(text: &str, most: usize) -> bool {
     text.chars().count() <= most && !text.chars().any(|c| c.is_control())
 }
@@ -274,12 +374,18 @@ impl RunRecipe {
         if self.program.as_deref().is_some_and(|path| !inside(path) || !path.to_lowercase().ends_with(".exe")) {
             return Some("\"program\" must be an .exe inside its Windows: drive_c/…".into());
         }
+        if self.program.as_deref().is_some_and(|path| !may_be_the_program(path)) {
+            return Some("\"program\" must be the program that was installed, not one of Windows' own".into());
+        }
         if self.files.len() > 8 {
             return Some("it writes more than eight files".into());
         }
         for file in &self.files {
             if !inside(&file.path.replace("{user}", "user")) {
                 return Some(format!("\"{}\" is not a file inside its Windows: drive_c/…", file.path));
+            }
+            if of_windows(&file.path) || is_run(&file.path) {
+                return Some(format!("\"{}\" is not a file of settings: a recipe writes no other kind", file.path));
             }
             if file.content.len() > 16 * 1024 || file.content.contains('\0') {
                 return Some(format!("what is written to \"{}\" must be text of at most 16 KB", file.path));
@@ -514,7 +620,7 @@ pub fn as_text(recipe: &RunRecipe) -> String {
 /// Recipes as the one list that is published.
 pub fn as_shelf(recipes: &[RunRecipe]) -> String {
     let shelf = Shelf {
-        // In the form this copy reads; what releases before 0.11 read is put together
+        // In the form this copy reads; what releases before 0.10.2 read is put together
         // where the lists are published (see `docs/VERSIONING.md`).
         format: crate::published::LIST_FORMAT,
         recipes: recipes.iter().filter_map(|recipe| serde_json::to_value(recipe).ok()).collect(),
@@ -648,22 +754,35 @@ fn choices_file(config: &Path) -> std::path::PathBuf {
 /// What the person chose for a program: `None` when they have not, `Some("")` for
 /// no recipe, else a recipe's id.
 pub fn chosen(config: &Path, program: &str) -> Option<String> {
-    let text = std::fs::read_to_string(choices_file(config)).ok()?;
-    serde_json::from_str::<BTreeMap<String, String>>(&text).ok()?.remove(program)
+    choices(config).remove(program)
+}
+
+/// Every choice that was made. A file cut off half way (the power went as an earlier
+/// version wrote it) still says what it says up to there: a program the person wanted
+/// no recipe for is not given one because of that. (A choice stands on a line of its own.)
+fn choices(config: &Path) -> BTreeMap<String, String> {
+    let bytes = std::fs::read(choices_file(config)).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
+    serde_json::from_str(&text).unwrap_or_else(|_| {
+        let one = |line: &str| {
+            serde_json::from_str::<BTreeMap<String, String>>(&format!("{{{}}}", line.trim().trim_end_matches(','))).ok()
+        };
+        text.lines().filter_map(one).flatten().collect()
+    })
 }
 
 /// Keep the person's choice for a program (`None` to go back to having none).
 pub fn choose(config: &Path, program: &str, choice: Option<&str>) -> Result<()> {
     let file = choices_file(config);
-    let mut all: BTreeMap<String, String> =
-        std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    std::fs::create_dir_all(config)?;
+    // Two Crumpet programs may be told at once: neither writes over the other's.
+    let _turn = crate::turn::Turn::wait(&file);
+    let mut all = choices(config);
     match choice {
         Some(id) => drop(all.insert(program.to_string(), id.to_string())),
         None => drop(all.remove(program)),
     }
-    std::fs::create_dir_all(config)?;
-    std::fs::write(file, serde_json::to_string_pretty(&all)?)?;
-    Ok(())
+    crate::library::write_private(&file, serde_json::to_string_pretty(&all)?.as_bytes())
 }
 
 /// Start a run recipe from one of Lutris's install scripts, as its site gives them
@@ -912,6 +1031,31 @@ mod tests {
         assert!(wrong(&|r| r.files[0].path = "/etc/passwd".into()).contains("inside its Windows"));
         assert!(wrong(&|r| r.program = Some("drive_c/../run.exe".into())).contains("\"program\""));
         assert!(wrong(&|r| r.program = Some("drive_c/x.sh".into())).contains("\"program\""));
+        // None of Windows' own programs, wherever a copy of one lies, and however it is
+        // written: they run what they are told.
+        for path in [
+            "drive_c/windows/system32/cmd.exe",
+            "drive_c/Windows/notepad.exe",
+            "drive_c/WINDOWS./notepad.exe",
+            "drive_c/Program Files/App/PowerShell.exe",
+            "drive_c/Program Files/App/cmd .exe",
+        ] {
+            assert!(wrong(&|r| r.program = Some(path.into())).contains("not one of Windows' own"), "{path}");
+        }
+        assert!(may_be_the_program("drive_c/Program Files/Command Center/Command Center.exe"));
+        // Files are settings: none that is run, by the person or by Windows.
+        for path in [
+            "drive_c/Program Files/App/start.bat",
+            "drive_c/Program Files/App/App.EXE",
+            "drive_c/Program Files/App/script.vbs. ",
+            "drive_c/windows/win.ini",
+            "drive_c/users/{user}/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/a.txt",
+        ] {
+            assert!(wrong(&|r| r.files[0].path = path.into()).contains("file of settings"), "{path}");
+        }
+        for path in ["drive_c/Program Files/App/app.ini", "drive_c/users/{user}/AppData/Roaming/App/config"] {
+            assert_eq!(wrong(&|r| r.files[0].path = path.into()), "", "{path}");
+        }
         // It must say what it is for, and in a form this Crumpet Market reads.
         assert!(wrong(&|r| {
             r.installers.clear();
@@ -991,6 +1135,13 @@ mod tests {
         choose(&config, "a", Some("")).unwrap();
         choose(&config, "b", Some("loved")).unwrap();
         assert_eq!((chosen(&config, "a").as_deref(), chosen(&config, "b").as_deref()), (Some(""), Some("loved")));
+        // Cut off half way, it still says what is whole in it, and goes on saying it.
+        let file = choices_file(&config);
+        let whole = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, &whole[..whole.len() - 6]).unwrap();
+        assert_eq!((chosen(&config, "a").as_deref(), chosen(&config, "b")), (Some(""), None));
+        choose(&config, "b", Some("loved")).unwrap();
+        assert_eq!(chosen(&config, "a").as_deref(), Some(""));
         choose(&config, "a", None).unwrap();
         assert_eq!((chosen(&config, "a"), chosen(&config, "b").as_deref()), (None, Some("loved")));
         let _ = std::fs::remove_dir_all(&config);

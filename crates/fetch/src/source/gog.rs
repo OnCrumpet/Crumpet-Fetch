@@ -259,6 +259,49 @@ struct Listed {
     /// What it offers ("Controller support", "Cloud saves"), by slug.
     #[serde(default)]
     features: Vec<Filed>,
+    /// Who it is for, by each of the boards that rated it.
+    #[serde(default, deserialize_with = "super::each")]
+    ratings: Vec<AgeRating>,
+}
+
+/// One board's rating: "pegiRating", "esrbRating", "uskRating", "brRating" or GOG's own.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct AgeRating {
+    name: String,
+    /// An age, whichever board gives it (17 for the ESRB's Mature, 18 for its Adults Only).
+    age_rating: Value,
+}
+
+impl AgeRating {
+    fn age(&self) -> Option<u8> {
+        let age = match &self.age_rating {
+            Value::Number(age) => age.as_u64()?,
+            Value::String(age) => age.trim().trim_end_matches('+').parse().ok()?,
+            _ => return None,
+        };
+        (age <= 21).then_some(age.min(18) as u8)
+    }
+}
+
+/// The youngest age a game is for: as the board of the person's country rates it, else
+/// (no board known for it, or not rated by that one) as the strictest that did. And
+/// whether it is for adults only, which the ESRB alone sets apart from Mature.
+fn age_of(ratings: &[AgeRating], country: &str) -> (Option<u8>, bool) {
+    const PEGI: &[&str] = &[
+        "AT", "BE", "BG", "CH", "CY", "CZ", "DK", "EE", "ES", "FI", "FR", "GB", "GR", "HR", "HU", "IE", "IL", "IS",
+        "IT", "LT", "LU", "LV", "MT", "NL", "NO", "PL", "PT", "RO", "SE", "SI", "SK",
+    ];
+    let board = match country {
+        "US" | "CA" | "MX" => "esrbRating",           // (not shown)
+        "DE" => "uskRating",                          // (not shown)
+        "BR" => "brRating",                           // (not shown)
+        code if PEGI.contains(&code) => "pegiRating", // (not shown)
+        _ => "",
+    };
+    let by = |name: &str| ratings.iter().filter(|rating| rating.name == name).find_map(AgeRating::age);
+    let age = by(board).or_else(|| ratings.iter().filter_map(AgeRating::age).max());
+    (age, by("esrbRating") == Some(18)) // (not shown)
 }
 
 #[derive(Deserialize)]
@@ -428,7 +471,8 @@ impl Listed {
         crate::model::valid_key(SourceKind::Gog, &key).then_some(key)
     }
 
-    fn summary(&self) -> Option<AppSummary> {
+    /// The game as a list shows it, to someone in `country`.
+    fn summary(&self, country: &str) -> Option<AppSummary> {
         let title = self.title.as_deref().map(str::trim).filter(|title| !title.is_empty())?;
         // Games and packs of them; an expansion needs its game and is found on its page.
         if self.product_type.as_deref().is_some_and(|kind| kind == "dlc" || kind == "extras") {
@@ -448,6 +492,7 @@ impl Listed {
             .and_then(|url| wide_card(&url))
             .or_else(|| self.cover_vertical.as_deref().and_then(own_picture));
         app.homepage = "https://www.gog.com/".to_string();
+        (app.min_age, app.adult) = age_of(&self.ratings, country);
         app.categories = vec!["games"];
         // Its kind, from the genres GOG files it under.
         app.game_kind = self.genres.iter().find_map(|genre| crate::categories::map::gog(&genre.slug).game);
@@ -585,8 +630,10 @@ impl Gog {
         builds
             .items
             .into_iter()
-            .filter(|build| !build.version_name.trim().is_empty() && build.date_published.len() >= 10)
-            .map(|build| (build.version_name.trim().to_string(), build.date_published[..10].to_string()))
+            .filter(|build| !build.version_name.trim().is_empty())
+            .filter_map(|build| {
+                Some((build.version_name.trim().to_string(), build.date_published.get(..10)?.to_string()))
+            })
             .collect()
     }
 
@@ -739,7 +786,7 @@ impl Gog {
             .unwrap_or_default()
             .iter()
             .filter(|listed| self.made_for_here(listed) && (except.is_none() || listed.key().as_deref() != except))
-            .filter_map(Listed::summary)
+            .filter_map(|listed| listed.summary(&self.country))
             .take(limit)
             .collect()
     }
@@ -811,7 +858,7 @@ impl Source for Gog {
             .products
             .iter()
             .filter(|listed| self.made_for_here(listed))
-            .filter_map(Listed::summary)
+            .filter_map(|listed| listed.summary(&self.country))
             .take(limit.max(1))
             .collect())
     }
@@ -921,7 +968,7 @@ impl Source for Gog {
             .products
             .iter()
             .filter(|listed| self.made_for_here(listed))
-            .filter_map(Listed::summary)
+            .filter_map(|listed| listed.summary(&self.country))
             .map(|mut app| {
                 app.game_kind = app.game_kind.or(kind);
                 app
@@ -1007,11 +1054,7 @@ impl Source for Gog {
         app.icon_url = images
             .and_then(|i| i.logo2x.as_deref().and_then(own_picture))
             .or_else(|| images.and_then(|i| i.icon.as_deref().and_then(own_picture)));
-        app.version = product
-            .downloads
-            .as_ref()
-            .and_then(|d| d.installers.iter().find_map(|i| i.version.clone()))
-            .filter(|version| !version.trim().is_empty());
+        app.version = product.downloads.as_ref().and_then(|d| self.version_here(&d.installers));
         let systems = product.systems();
         if self.os == Os::Linux && systems.contains(&Os::Windows) && !systems.contains(&Os::Linux) {
             app.warning = Some(ON_LINUX.to_string());
@@ -1029,16 +1072,33 @@ impl Source for Gog {
             developers: Vec<Named>,
             #[serde(default)]
             publisher: Option<Named>,
+            /// The rest of what it holds, for its age ratings.
+            #[serde(flatten)]
+            rest: std::collections::HashMap<String, Value>,
         }
         #[derive(Deserialize)]
         struct Named {
             #[serde(default)]
             name: String,
         }
+        let mut ages = Vec::new();
         let game = self.http.get(&format!("{}/v2/games/{key}", self.api));
         if let Some(makers) = game.ok().and_then(|text| serde_json::from_str::<Game>(&text).ok()) {
             let developer = makers.embedded.developers.into_iter().map(|d| d.name).find(|name| !name.trim().is_empty());
             app.author = developer.or_else(|| makers.embedded.publisher.map(|p| p.name)).unwrap_or_default();
+            // [That the ratings stand here as `esrbRating: {ageRating: 17}` is how GOG's
+            // website used them; not seen in an answer of today. Where they do not, the
+            // catalogue's are used, below.]
+            ages = (makers.embedded.rest.iter())
+                .filter(|(name, _)| name.ends_with("Rating")) // (not shown)
+                .filter_map(|(name, said)| {
+                    let rating = AgeRating {
+                        name: name.clone(),
+                        age_rating: said.get("ageRating").cloned().unwrap_or_default(),
+                    };
+                    rating.age().is_some().then_some(rating)
+                })
+                .collect();
         }
         #[derive(Deserialize)]
         struct Prices {
@@ -1078,6 +1138,12 @@ impl Source for Gog {
                 app.discount = pack.price.as_ref().and_then(listed_discount);
             }
         }
+        // Its age, for Family mode to go by: from its own record, or as the catalogue
+        // lists it (or the pack it is sold in).
+        if ages.is_empty() {
+            ages = pack.or_else(|| self.listed(key)).map(|listed| listed.ratings).unwrap_or_default();
+        }
+        (app.min_age, app.adult) = age_of(&ages, &self.country);
         let average = self.http.get(&format!("{}/products/{rated}/averageRating", self.reviews));
         if let Some(average) = average.ok().and_then(|text| serde_json::from_str::<Average>(&text).ok()) {
             if let Some(rating) = stars(average.value, average.count) {
@@ -1467,11 +1533,7 @@ impl Source for Gog {
             })
             .collect();
         Ok(vec![Release {
-            version: installers
-                .iter()
-                .find_map(|i| i.version.clone())
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or_else(|| "latest".to_string()),
+            version: self.version_here(installers).unwrap_or_else(|| "latest".to_string()),
             published: product.release_date.clone().unwrap_or_default().chars().take(10).collect(),
             prerelease: false,
             downloads: None,
@@ -1482,6 +1544,23 @@ impl Source for Gog {
 }
 
 impl Gog {
+    /// The version of the installer this device would use, picked as the install picks
+    /// it: the one for its own system (Windows' through Proton, where there is none for
+    /// Linux), in English first. Each system's has a version of its own, and the others
+    /// say nothing of when this one was last changed.
+    fn version_here(&self, installers: &[Installer]) -> Option<String> {
+        let has = |named: &str| installers.iter().any(|i| i.os == named);
+        let named = match self.os {
+            Os::MacOs => "mac",
+            Os::Linux if has("linux") => "linux",
+            _ => "windows",
+        };
+        let said = |i: &&Installer| i.version.as_deref().is_some_and(|version| !version.trim().is_empty());
+        // (A game with no installer for this system still says which version it is.)
+        let mine: Vec<&Installer> = installers.iter().filter(|i| i.os == named || !has(named)).filter(said).collect();
+        mine.iter().find(|i| i.language == "en").or(mine.first()).and_then(|i| i.version.clone())
+    }
+
     /// The game a piece of extra content needs, by its number: of those GOG names
     /// (a game sold in several editions has several), the first the person owns,
     /// else the first.
@@ -1660,17 +1739,77 @@ mod tests {
     #[test]
     fn a_game_with_controller_support_is_played_with_a_gamepad() {
         let found: Found = serde_json::from_str(include_str!("../../tests/fixtures/gog_catalog_cp2077.json")).unwrap();
-        let game = found.products.iter().find_map(Listed::summary).unwrap();
+        let game = found.products.iter().find_map(|listed| listed.summary("US")).unwrap();
         assert!(game.controls.gamepad, "{}", game.name);
         // And keeps its saves in GOG's cloud, as it is filed.
         assert!(game.cloud_saves, "{}", game.name);
+    }
+
+    /// Cyberpunk 2077, 18 with PEGI and 17 with the ESRB in GOG's own answer.
+    #[test]
+    fn a_game_has_the_age_its_countrys_board_gives_it() {
+        let found: Found = serde_json::from_str(include_str!("../../tests/fixtures/gog_catalog_cp2077.json")).unwrap();
+        let game = &found.products[0];
+        for (country, age) in [("US", 17), ("FR", 18), ("DE", 18), ("BR", 18), ("JP", 18), ("", 18)] {
+            let listed = game.summary(country).unwrap();
+            assert_eq!((listed.min_age, listed.adult), (Some(age), false), "{country}");
+        }
+        let said = |name: &str, age: Value| AgeRating { name: name.to_string(), age_rating: age };
+        // Not rated by the country's own board: the strictest of the others.
+        let others = [said("pegiRating", 12.into()), said("uskRating", "16".into()), said("esrbRating", Value::Null)];
+        assert_eq!(age_of(&others, "US"), (Some(16), false));
+        assert_eq!(age_of(&others, "GB"), (Some(12), false));
+        assert_eq!(age_of(&[], "GB"), (None, false));
+        assert_eq!(age_of(&[said("esrbRating", 18.into())], "GB"), (Some(18), true), "adults only");
+    }
+
+    /// Each system's installer has a version of its own: Linux' stays behind Windows'.
+    #[test]
+    fn a_games_version_is_that_of_the_installer_for_this_system() {
+        let installer = |os: &str, language: &str, version: &str| Installer {
+            os: os.to_string(),
+            language: language.to_string(),
+            version: (!version.is_empty()).then(|| version.to_string()),
+            total_size: 1,
+        };
+        let all = [
+            installer("windows", "de", "1.5"),
+            installer("windows", "en", "1.7"),
+            installer("mac", "en", ""),
+            installer("mac", "fr", "1.6"),
+            installer("linux", "en", "1.4"),
+        ];
+        let on = |preset: &str, installers: &[Installer]| {
+            struct Nowhere;
+            impl crate::http::Http for Nowhere {
+                fn get(&self, url: &str) -> Result<String> {
+                    Err(Error::NotFound(url.to_string()))
+                }
+                fn download(
+                    &self,
+                    url: &str,
+                    _: &std::path::Path,
+                    _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+                ) -> Result<String> {
+                    Err(Error::NotFound(url.into()))
+                }
+            }
+            Gog::new(Arc::new(Nowhere), &Platform::preset(preset).unwrap()).version_here(installers)
+        };
+        assert_eq!(on("linux-x64-arch", &all).as_deref(), Some("1.4"));
+        assert_eq!(on("windows-x64", &all).as_deref(), Some("1.7"));
+        assert_eq!(on("macos-arm64", &all).as_deref(), Some("1.6"));
+        // Made for Windows only: through Proton, Windows' own.
+        assert_eq!(on("linux-x64-arch", &all[..2]).as_deref(), Some("1.7"));
+        assert_eq!(on("linux-x64-arch", &all[3..4]).as_deref(), Some("1.6"), "none that could be used here");
+        assert_eq!(on("linux-x64-arch", &[]), None);
     }
 
     /// A game's picture is its wide key art, at the size a tile needs.
     #[test]
     fn a_games_picture_is_its_wide_key_art() {
         let found: Found = serde_json::from_str(include_str!("../../tests/fixtures/gog_catalog_cp2077.json")).unwrap();
-        let game = found.products.iter().find_map(Listed::summary).unwrap();
+        let game = found.products.iter().find_map(|listed| listed.summary("US")).unwrap();
         assert_eq!(
             game.icon_url.as_deref(),
             Some("https://images.gog-statics.com/c75e674590b8947542c809924df30bbef2190341163dd08668e243c266be70c5_product_card_v2_mobile_slider_639.jpg")
