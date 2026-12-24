@@ -524,7 +524,7 @@ pub fn stream<R: std::io::Read>(
     impl<'de> Visitor<'de> for Top<'_> {
         type Value = ();
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("an index with repo and packages")
+            f.write_str("an index with repo and packages") // (not shown)
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
             while let Some(key) = map.next_key::<String>()? {
@@ -549,7 +549,7 @@ pub fn stream<R: std::io::Read>(
     impl<'de> Visitor<'de> for Apps<'_> {
         type Value = ();
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("apps by id")
+            f.write_str("apps by id") // (not shown)
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<(), A::Error> {
             while let Some(id) = map.next_key::<String>()? {
