@@ -30,20 +30,31 @@ pub const ALL: [Category; 14] = [
     Category {
         title: "Video",
         key: "video",
-        flathub: &["category/AudioVideo/subcategories?subcategory=Video&subcategory=TV&"],
+        flathub: &[
+            "category/AudioVideo/subcategories?subcategory=Video&",
+            "category/AudioVideo/subcategories?subcategory=TV&",
+        ],
         tv: true,
     },
     Category {
         title: "Music",
         key: "music",
-        flathub: &["category/AudioVideo/subcategories?subcategory=Audio&subcategory=Music&"],
+        flathub: &[
+            "category/AudioVideo/subcategories?subcategory=Audio&",
+            "category/AudioVideo/subcategories?subcategory=Music&",
+        ],
         tv: true,
     },
     Category { title: "Games", key: "games", flathub: &["category/Game?"], tv: true },
     Category {
         title: "Chat and social",
         key: "chat",
-        flathub: &["category/Network/subcategories?subcategory=Chat&subcategory=InstantMessaging&subcategory=Email&subcategory=VideoConference&"],
+        flathub: &[
+            "category/Network/subcategories?subcategory=Chat&",
+            "category/Network/subcategories?subcategory=InstantMessaging&",
+            "category/Network/subcategories?subcategory=Email&",
+            "category/Network/subcategories?subcategory=VideoConference&",
+        ],
         tv: true,
     },
     Category { title: "News and reading", key: "reading", flathub: &[], tv: true },

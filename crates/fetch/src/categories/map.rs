@@ -120,7 +120,14 @@ pub fn freedesktop<S: AsRef<str>>(names: &[S]) -> (Vec<&'static str>, Option<&'s
         }
     }
     found.truncate(2);
-    let kind = if is_game {
+    // What starts, sells or runs other games comes before any kind: Prism Launcher is
+    // filed under ActionGame, AdventureGame and Simulation too, and Supermodel, an
+    // emulator, under ArcadeGame. [Seen on Flathub on 2026-12-24. Some say it nowhere:
+    // ScummVM and the Modrinth App are filed as adventure and action games.]
+    const TOOLS: [&str; 4] = ["launcherstore", "gametool", "packagemanager", "emulator"]; // (not shown)
+    let kind = if is_game && names.iter().any(|name| TOOLS.contains(name)) {
+        Some("launchers")
+    } else if is_game {
         names.iter().find_map(|name| match *name {
             "actiongame" => Some("action"),
             "adventuregame" => Some("adventure"),
@@ -133,7 +140,6 @@ pub fn freedesktop<S: AsRef<str>>(names: &[S]) -> (Vec<&'static str>, Option<&'s
             "simulation" => Some("simulation"),
             "sportsgame" => Some("sports"),
             "strategygame" => Some("strategy"),
-            "launcherstore" | "gametool" => Some("launchers"),
             _ => None,
         })
     } else {

@@ -12,7 +12,7 @@ use super::Source;
 use crate::asset::{AssetInfo, Format, TargetArch, TargetOs};
 use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};
-use crate::model::{AppId, AppSummary, Asset, Controls, Discount, Rating, Release, SourceKind, Video};
+use crate::model::{AppId, AppSummary, Asset, Beside, Controls, Discount, Rating, Release, SourceKind, Video};
 use crate::platform::{FormFactor, Os, Platform};
 use serde::Deserialize;
 use serde_json::Value;
@@ -395,6 +395,9 @@ impl Steam {
         #[serde(default)]
         struct Item {
             appid: u64,
+            /// What it is, as a number (see [`beside`]).
+            #[serde(rename = "type")]
+            kind: Option<serde_json::Value>,
             content_descriptorids: Vec<u32>,
             game_rating: Option<GameRating>,
             assets: Option<Assets>,
@@ -510,6 +513,7 @@ impl Steam {
                     (
                         item.appid,
                         Rated {
+                            beside: number(&item.kind).and_then(beside),
                             adult: adult_only(&item.content_descriptorids),
                             age: rated.max(required),
                             art,
@@ -538,6 +542,7 @@ impl Steam {
     /// Mark an app as Steam rates it, where it does.
     fn mark_rated(app: &mut AppSummary, id: u64, rated: &std::collections::HashMap<u64, Rated>) {
         if let Some(rated) = rated.get(&id) {
+            app.beside = rated.beside;
             app.adult = rated.adult;
             app.min_age = rated.age;
             // How it is played, so that a tile in a list says what its page will.
@@ -674,6 +679,7 @@ impl Steam {
         app.space = space_asked(&d);
         app.icon_url = own_picture(d.header_image.clone());
         app.adult = adult_only(&d.content_descriptors.ids);
+        app.beside = beside_named(&d.kind);
         // Its age in the person's country (the page's own details give every country's).
         // And what players make of it, as a search's tile says it: the page said
         // 87% of 1.0M (every review, in every language, bought anywhere) where the
@@ -682,6 +688,7 @@ impl Steam {
         let rated = self.rated_among(&[d.steam_appid]);
         if let Some(rated) = rated.get(&d.steam_appid) {
             app.adult |= rated.adult;
+            app.beside = app.beside.or(rated.beside);
             app.min_age = rated.age;
             app.rating.clone_from(&rated.rating);
         }
@@ -969,6 +976,9 @@ struct Envelope {
 
 #[derive(Deserialize)]
 struct Details {
+    /// "game", "dlc", "music" (see [`beside_named`]).
+    #[serde(rename = "type", default)]
+    kind: String,
     name: String,
     steam_appid: u64,
     #[serde(default)]
@@ -1238,6 +1248,8 @@ const FALLBACK_RATINGS: &str = "DE"; // (not shown)
 /// Whether a game is for adults only, and the youngest age its rating is for.
 #[derive(Debug, Clone, Default)]
 struct Rated {
+    /// What it is, where it is not a game (see [`beside`]).
+    beside: Option<Beside>,
     adult: bool,
     age: Option<u8>,
     /// The game's picture, which the same answer carries (see [`Assets`]).
@@ -1251,6 +1263,38 @@ struct Rated {
     rating: Option<Rating>,
     price: Option<String>,
     discount: Option<Discount>,
+}
+
+/// What an entry is, where Steam says that it is not a game, by the number its answers
+/// about many at once give as `type`. A mod (2) and a playtest (12) are played like a
+/// game, and a number not known here says nothing.
+/// [0 is a game, 4 an add-on and 6 a program in live answers (see `steam_titles`); the
+/// others are from a published list of Steam's own names for them (`EStoreAppType`, in
+/// the crate steam-enums 0.1.2), and were not seen in an answer. That storesearch calls
+/// a soundtrack "app", as it does a game, was: Hades', 2026-12-24.]
+fn beside(kind: u64) -> Option<Beside> {
+    Some(match kind {
+        1 => Beside::Demo,
+        3 | 7 | 8 | 9 => Beside::Video,
+        4 => Beside::AddOn,
+        5 | 10 | 14 => Beside::Other,
+        6 | 13 => Beside::Program,
+        11 => Beside::Soundtrack,
+        _ => return None,
+    })
+}
+
+/// The same from the word on an entry's own page. [Seen on 2026-12-24: "game", "demo",
+/// "dlc", "music" and "mod". A program may say "game" there: Wallpaper Engine does.]
+fn beside_named(kind: &str) -> Option<Beside> {
+    Some(match kind {
+        "demo" => Beside::Demo,
+        "dlc" => Beside::AddOn,
+        "music" => Beside::Soundtrack,
+        "movie" | "video" | "series" | "episode" => Beside::Video, // (not shown)
+        "hardware" | "advertising" => Beside::Other,               // (not shown)
+        _ => return None,
+    })
 }
 
 /// How a game is played, from what Steam says of it: the controller support its
@@ -3072,6 +3116,46 @@ mod tests {
         listed.price = Some("£7.49".into());
         Steam::mark_rated(&mut listed, 892970, &rated);
         assert_eq!((listed.price.as_deref(), listed.discount), (Some("£7.49"), None));
+    }
+
+    #[test]
+    fn what_a_search_finds_beside_the_games_is_told_apart() {
+        struct Shop(bool);
+        impl Http for Shop {
+            fn get(&self, url: &str) -> Result<String> {
+                if url.contains("/storesearch/") {
+                    // Steam calls each of them "app" here.
+                    let names = ["Moss", "Moss Soundtrack", "Moss Demo", "Moss: The Bog", "Moss Studio", "Moss Remade"];
+                    let items: Vec<String> = (1..)
+                        .zip(names)
+                        .map(|(id, name)| {
+                            format!(r#"{{"type":"app","id":{id},"name":"{name}","platforms":{{"linux":true}}}}"#)
+                        })
+                        .collect();
+                    return Ok(format!(r#"{{"items":[{}]}}"#, items.join(",")));
+                }
+                if url.contains("GetItems") && self.0 {
+                    return Ok(r#"{"response":{"store_items":[{"appid":1,"type":0},{"appid":2,"type":11},
+                        {"appid":3,"type":1},{"appid":4,"type":4},{"appid":5,"type":6},{"appid":6}]}}"#
+                        .to_string());
+                }
+                Err(Error::NotFound(url.to_string()))
+            }
+            fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+        }
+        let linux = Platform::preset("linux-x64-arch").unwrap();
+        let found = |says: bool| {
+            let steam = Steam::with_api(Arc::new(Shop(says)), STEAM_API, &linux, Vec::new(), false);
+            steam.search("moss", 10).unwrap().into_iter().map(|app| app.beside).collect::<Vec<_>>()
+        };
+        use Beside::*;
+        assert_eq!(found(true), [None, Some(Soundtrack), Some(Demo), Some(AddOn), Some(Program), None]);
+        // Without that answer nothing is said of any, and all are still found.
+        assert_eq!(found(false), [None; 6]);
+        assert_eq!(["game", "mod", ""].map(beside_named), [None; 3]);
+        assert_eq!(["music", "dlc"].map(beside_named), [Some(Soundtrack), Some(AddOn)]);
     }
 
     #[test]

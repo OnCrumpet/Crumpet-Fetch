@@ -155,9 +155,6 @@ fn as_listed(releases: &[Release], with_test_builds: bool) -> Vec<&Release> {
 fn describe_source_error(source: SourceKind, error: &Error) -> String {
     match error {
         Error::RateLimited { .. } => error.to_string(),
-        // Not on the internet: said as that, once for all the sources, not as
-        // "GitHub search failed" with what the network library said.
-        Error::Network(said) if crate::told::sounds_offline(said) => crate::told::NO_INTERNET.to_string(),
         other => format!("{} search failed: {other}", source.label()),
     }
 }
@@ -169,15 +166,48 @@ fn downloads_of(releases: &[Release]) -> Option<u64> {
     (!counted.is_empty()).then(|| counted.iter().sum())
 }
 
-/// Add a failed source to what the person is told, once per distinct problem: being
-/// offline fails every source the same way, and one line says it.
-fn report(errors: &mut Vec<String>, offline: &mut bool, source: SourceKind, error: &Error) {
-    let network = matches!(error, Error::Network(_));
-    let message = describe_source_error(source, error);
-    if !(network && *offline) && !errors.contains(&message) {
-        errors.push(message);
+/// What the person is told of the sources that failed: each distinct problem once, and
+/// every store it concerns. Being offline fails them all, and is said as that where the
+/// network said so; where it only did not get through, one line names all it was so for,
+/// since naming the first alone read as if the others had answered.
+fn reported(failed: &[(SourceKind, &Error)]) -> Vec<String> {
+    let said = |error: &Error| match error {
+        Error::Network(said) => said.clone(),
+        _ => String::new(),
+    };
+    let offline = failed.iter().any(|(_, error)| crate::told::sounds_offline(&said(error)));
+    // The stores a kind of failure concerns, by name.
+    let named = |is: &dyn Fn(&str) -> bool| {
+        let mut names: Vec<&str> = Vec::new();
+        for (source, error) in failed {
+            if is(&said(error)) && !names.contains(&source.label()) {
+                names.push(source.label());
+            }
+        }
+        names.join(", ")
+    };
+    let slow = |said: &str| said.contains("took too long to answer"); // (not shown)
+    let mut lines: Vec<String> = Vec::new();
+    for (source, error) in failed {
+        let what = said(error);
+        let line = if crate::told::sounds_unreachable(&what) {
+            match offline {
+                true => crate::told::NO_INTERNET.to_string(),
+                false => {
+                    let stores = named(&crate::told::sounds_unreachable);
+                    format!("No connection to {stores}. Check your internet connection.")
+                }
+            }
+        } else if slow(&what) {
+            format!("{} took too long to answer. Try again.", named(&slow))
+        } else {
+            describe_source_error(*source, error)
+        };
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
     }
-    *offline |= network;
+    lines
 }
 
 /// Where the store itself is published. Its own releases are found, filtered and
@@ -1989,12 +2019,11 @@ impl Catalog {
     /// The sources' answers so far as one list, ranked.
     fn assemble(&self, query: &str, answers: &[Option<Answer>]) -> SearchOutcome {
         let mut outcome = SearchOutcome::default();
-        let mut offline = false;
+        let failed: Vec<(SourceKind, &Error)> =
+            answers.iter().flatten().filter_map(|answer| Some((answer.kind, answer.error.as_ref()?))).collect();
+        outcome.errors = reported(&failed);
         let mut per_source: Vec<Vec<AppSummary>> = Vec::new();
         for answer in answers.iter().flatten() {
-            if let Some(e) = &answer.error {
-                report(&mut outcome.errors, &mut offline, answer.kind, e);
-            }
             outcome.answered |= answer.error.is_none() || !answer.hits.is_empty();
             outcome.hidden += answer.hidden;
             per_source.push(answer.hits.clone());
@@ -2381,11 +2410,32 @@ mod tests {
     }
 
     #[test]
-    fn a_source_that_could_not_be_reached_offline_says_no_internet() {
-        let offline = Error::Network("error sending request: dns error: failed to lookup address information".into());
-        assert_eq!(describe_source_error(SourceKind::GitHub, &offline), crate::told::NO_INTERNET);
-        let down = Error::Network("HTTP 502 from api.github.com".into());
-        assert!(describe_source_error(SourceKind::GitHub, &down).starts_with("GitHub search failed"));
+    fn a_search_without_the_internet_says_so_once_and_otherwise_names_every_store_that_failed() {
+        let network = |said: &str| Error::Network(said.into());
+        let told = |failed: &[(SourceKind, Error)]| {
+            reported(&failed.iter().map(|(source, error)| (*source, error)).collect::<Vec<_>>())
+        };
+        // The network library's own word for it: one line, whatever the others said.
+        let lookup = network("error sending request: dns error: failed to lookup address information");
+        let cut = || network("store.example: the connection was interrupted. Try again.");
+        assert_eq!(told(&[(SourceKind::GitHub, lookup), (SourceKind::Steam, cut())]), [crate::told::NO_INTERNET]);
+        // Not got through to: every store it was so for, not only the first.
+        let none = network("No connection to flathub.example. Check your internet connection.");
+        assert_eq!(
+            told(&[(SourceKind::Steam, cut()), (SourceKind::Flathub, none), (SourceKind::Gog, cut())]),
+            ["No connection to Steam, Flathub, GOG. Check your internet connection."]
+        );
+        let slow = |host: &str| network(&format!("{host} took too long to answer. Try again."));
+        assert_eq!(
+            told(&[(SourceKind::Steam, slow("a.example")), (SourceKind::Gog, slow("b.example"))]),
+            ["Steam, GOG took too long to answer. Try again."]
+        );
+        // Down for a reason of its own: said for itself, beside the rest.
+        let down = network("HTTP 502 from api.github.com");
+        let lines = told(&[(SourceKind::Steam, cut()), (SourceKind::GitHub, down)]);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("Steam") && lines[1].starts_with("GitHub search failed"), "{lines:?}");
+        assert!(told(&[]).is_empty());
     }
 
     #[test]

@@ -89,6 +89,9 @@ struct Described {
     /// Its category, as the ids in Google Play's addresses: "VIDEO_PLAYERS".
     #[serde(rename = "applicationCategory", default)]
     category: Option<String>,
+    /// Who it is for, in the words of the country's board: "Everyone 10+", "PEGI 12".
+    #[serde(rename = "contentRating", default)]
+    content_rating: Option<String>,
     #[serde(default)]
     offers: Option<Vec<Offer>>,
 }
@@ -284,6 +287,12 @@ impl Source for GooglePlay {
                     Some(Rating { stars: stars.min(5.0), count: count.min(u32::MAX as f64) as u32, spread: [0; 5] });
             }
         }
+        // Its age, for Family mode to go by; one rated 18 is for adults, as on Flathub.
+        app.min_age = described
+            .content_rating
+            .as_deref()
+            .and_then(|said| crate::parental::age_on_google_play(said, &self.country));
+        app.adult = app.min_age.is_some_and(|age| age >= 18);
         // How many have installed it says more about an Android app than how many rated it.
         app.downloads = installs(&page);
         app.popularity = app.downloads.or(app.rating.map(|rating| rating.count as u64));
@@ -406,6 +415,37 @@ mod tests {
         assert_eq!(installs(&page("1,000+")), Some(1000));
         assert_eq!(installs(&page("many")), None);
         assert_eq!(installs("<div>no such label</div>"), None);
+    }
+
+    #[test]
+    fn an_apps_age_is_its_rating_in_the_persons_country() {
+        struct Page(&'static str);
+        impl Http for Page {
+            fn get(&self, _: &str) -> Result<String> {
+                Ok(format!(
+                    r#"<script type="application/ld+json">{{"@type":"SoftwareApplication","name":"Moss"{}}}</script>"#,
+                    self.0
+                ))
+            }
+            fn download(
+                &self,
+                url: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+        }
+        let age = |rating, country| {
+            let play = GooglePlay::new(std::sync::Arc::new(Page(rating))).in_country(country);
+            let app = play.summary("org.example.moss").unwrap();
+            (app.min_age, app.adult)
+        };
+        assert_eq!(age(r#","contentRating":"Teen""#, "US"), (Some(13), false));
+        assert_eq!(age(r#","contentRating":"Mature""#, "AU"), (Some(15), false));
+        assert_eq!(age(r#","contentRating":"PEGI 18""#, "GB"), (Some(18), true));
+        assert_eq!(age(r#","contentRating":"Unrated""#, "US"), (None, false));
+        assert_eq!(age("", "US"), (None, false), "nothing said, nothing known");
     }
 
     #[test]

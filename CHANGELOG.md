@@ -7,11 +7,6 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
-- winget's files are read whichever way they are laid out: with the list of installers
-  set further in, with empty lines between them, and with a remark after a value
-  (`exe # Squirrel`). About 775 more of its packages, TIDAL and Robo 3T among them, can be offered on Linux through Proton.
-- `Catalog::pick_release` says so where Windows' own app packages (MSIX) are all there
-  is, instead of only that no file works here.
 - What the system's package manager lists takes less memory, and what is
   installed is read again only once its record changed: `rpm -qa` ran for each search.
   dnf's list is kept from one start to the next, in `dnf-list.txt` in the cache folder,
@@ -42,6 +37,33 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   [patch.crates-io]
   librqbit-tracker-comms = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "..." }
   ```
+
+## 0.10.8 (2026-12-24)
+
+- winget's files are read whichever way they are laid out: with the list of installers
+  set further in, with empty lines between them, and with a remark after a value
+  (`exe # Squirrel`). About 775 more of its packages, TIDAL and Robo 3T among them, can be offered on Linux through Proton.
+- `Catalog::pick_release` says so where Windows' own app packages (MSIX) are all there
+  is, instead of only that no file works here.
+- Family mode goes by Google Play's age ratings: an app's page gives its age
+  (`AppSummary::min_age`) from the rating of the person's country, and one rated 18 is
+  marked as for adults. Google Play's lists do not say it, so an app that is too old is
+  still in them and cannot be opened. An app that an F-Droid repository marks `NSFW` is
+  left out in Family mode; F-Droid's own no longer uses that mark.
+- `flathub::installed_games` has a picture of the games that give theirs only as an SVG:
+  the PNG that was made of it for Flathub's catalog.
+- A game app that is also filed as `PackageManager` or `Emulator` (Heroic, Prism
+  Launcher, RetroArch) has the game kind `launchers`, as `LauncherStore` and `GameTool`
+  already had, whatever kind of game it is filed under besides. It is so in the lists of
+  "Launchers and game tools", and no longer among the games or in a list of one kind.
+- Flathub's lists of puzzle and board games, of music, video and chat apps have all they
+  were meant to: Flathub reads only the first of several subcategories in one address.
+- A search that could not reach its stores names every one of them ("No connection to
+  Steam, Flathub. Check your internet connection."), not only the first, and says "No
+  internet connection." where the network said so. `told::sounds_unreachable` is new.
+- `AppSummary::beside` says what a search at Steam found that is not a game itself: a
+  demo, an add-on, a soundtrack, a video or a program. `None` where Steam does not say.
+  A client that writes out a whole `AppSummary` adds the field.
 
 ## 0.10.7 (2026-12-23)
 

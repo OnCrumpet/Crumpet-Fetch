@@ -253,6 +253,43 @@ pub fn age_of_rating(agency: u32, rating: &str) -> Option<u8> {
     }
 }
 
+/// The same for the words Google Play gives a rating in, which are those of the country's
+/// own board: "Everyone 10+" (the Americas), "PEGI 12", "USK: Ages 12 and above", "Rated
+/// for 12+". One plain word depends on the country: "Mature" is 17 with the ESRB and 15 in
+/// Australia. `None` for a wording not known here, for "Unrated", and for PEGI's "Parental
+/// guidance recommended", which names no age.
+/// [The wordings are from Google's own list (support.google.com/googleplay/answer/6209544,
+/// read 2026-12-24); of them "Everyone 10+" was seen on an app's page.]
+pub fn age_on_google_play(said: &str, country: &str) -> Option<u8> {
+    let said = said.trim().to_lowercase();
+    let digits: String = said.chars().filter(char::is_ascii_digit).collect();
+    let australia = country.eq_ignore_ascii_case("AU");
+    // What is left of it without its age: only wordings that are known count, so that a
+    // figure in some other sentence is never taken for one.
+    let words = said.replace(|c: char| c.is_ascii_digit() || matches!(c, '+' | ':' | '(' | ')'), " ");
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Ok(age) = digits.parse::<u8>() {
+        let known = matches!(
+            words.as_str(),
+            "everyone" | "teen" | "mature" | "adults only" | "pegi" | "usk ages and above" | "ages and above" // (not shown)
+                | "usk" | "rated" | "rated for" | "restricted" | "restricted ma" | "restricted r" // (not shown)
+        );
+        // (Korea's 19 is its rating for adults.)
+        return (known && age <= 21).then(|| age.min(18));
+    }
+    match words.as_str() {
+        "everyone" => age_of_rating(1, "e"),
+        "teen" => age_of_rating(1, "t"),
+        "mature" if australia => age_of_rating(5, "m"),
+        "mature" => age_of_rating(1, "m"),
+        "adults only" => Some(18), // (not shown)
+        "general" => age_of_rating(5, "g"),
+        "parental guidance" => age_of_rating(5, "pg"),      // (not shown)
+        "all ages" | "usk all ages" | "for all" => Some(0), // (not shown)
+        _ => None,
+    }
+}
+
 /// What stands between the person and something guarded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
@@ -352,6 +389,26 @@ mod tests {
         assert_eq!(age_of_rating(1, "rp"), None, "rating pending");
         assert_eq!(age_of_rating(7, "12+"), Some(12));
         assert_eq!(age_of_rating(9, "z"), None);
+    }
+
+    #[test]
+    fn google_plays_ratings_are_read_in_every_boards_words() {
+        let us = |said: &str| age_on_google_play(said, "US");
+        assert_eq!(
+            ["Everyone", "Everyone 10+", "Teen", "Mature 17+", "Adults only 18+"].map(us),
+            [Some(6), Some(10), Some(13), Some(17), Some(18)]
+        );
+        assert_eq!(["PEGI 3", "PEGI 16", "USK: All ages"].map(us), [Some(3), Some(16), Some(0)]);
+        assert_eq!(["USK: Ages 12 and above", "Rated for 3+", "Rated 14+"].map(us), [Some(12), Some(3), Some(14)]);
+        assert_eq!(us("Rated 19+"), Some(18), "Korea's rating for adults");
+        // Australia's "Mature" is not America's.
+        let au = |said: &str| age_on_google_play(said, "au");
+        assert_eq!(["General", "Mature", "Restricted MA15+"].map(au), [Some(0), Some(15), Some(15)]);
+        assert_eq!((au("Restricted R18+"), us("Mature")), (Some(18), Some(17)));
+        // What is not known stays unknown, and so does what names no age.
+        for said in ["", "Unrated", "Parental guidance recommended", "12 people like it", "Rated 4.5", "Pour tous"] {
+            assert_eq!(us(said), None, "{said}");
+        }
     }
 
     #[test]

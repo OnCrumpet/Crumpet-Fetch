@@ -1325,6 +1325,7 @@ fn a_google_play_page_is_read_and_google_play_is_never_searched() {
     assert!(rating.stars > 4.0 && rating.count > 1_000_000, "{rating:?}");
     assert_eq!(app.downloads, Some(100_000_000));
     assert_eq!(app.popularity, Some(100_000_000));
+    assert_eq!((app.min_age, app.adult), (Some(10), false), "\"Everyone 10+\", as its page says");
     // Its page files it under Google Play's "GAME_ARCADE".
     assert_eq!((app.categories.as_slice(), app.game_kind), (&["games"][..], Some("arcade")));
     assert!(app.icon_url.as_deref().unwrap().starts_with("https://play-lh.googleusercontent.com/"));
