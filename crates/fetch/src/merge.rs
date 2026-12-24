@@ -67,15 +67,71 @@ fn squash(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
+/// Last parts of an id that say what kind of thing it is, never what it is called:
+/// `com.dropbox.android` and `nextcloud/android` are not two sources of "android".
+const KINDS_OF_THING: &[&str] = &[
+    // (not shown)
+    "android",
+    "app",
+    "apps",
+    "beta",
+    "browser",
+    "client",
+    "desktop",
+    "dev",
+    "editor",
+    "free",
+    "game",
+    "gui",
+    "ios",
+    "launcher",
+    "linux",
+    "lite",
+    "macos",
+    "mail",
+    "main",
+    "meet",
+    "messenger",
+    "mobile",
+    "music",
+    "nightly",
+    "player",
+    "pro",
+    "server",
+    "stable",
+    "studio",
+    "terminal",
+    "web",
+    "windows",
+];
+
+fn kind_of_thing(word: &str) -> bool {
+    KINDS_OF_THING.contains(&word.to_lowercase().as_str())
+}
+
+/// Does this source name its apps by Android's package ids?
+fn android_store(kind: SourceKind) -> bool {
+    matches!(kind, SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo)
+}
+
 /// The names an app goes by: what it is called, and the last part of its id
 /// (`org.videolan.VLC`, `VideoLAN.VLC` and `videolan/vlc` all end in "vlc").
 fn names(app: &AppSummary) -> Vec<String> {
-    // A code host's project is named whole: "lazy.nvim" is not "nvim".
-    let tail = match app.id.source.is_forge() {
-        true => app.id.key.rsplit('/').next(),
-        false => app.id.key.rsplit(['/', '.']).next(),
+    // A code host's project is named whole: "lazy.nvim" is not "nvim". One named only
+    // for the system it is for is called what its owner is: `nextcloud/android`.
+    let project = app.id.key.rsplit_once('/').map(|(owner, name)| if kind_of_thing(name) { owner } else { name });
+    if let (true, Some(project)) = (app.id.source.is_forge(), project) {
+        let called = if kind_of_thing(app.name.trim()) { project } else { &app.name };
+        let mut names = vec![squash(called), squash(project)];
+        names.retain(|n| n.chars().count() >= 3);
+        names.dedup();
+        return names;
     }
-    .unwrap_or(&app.id.key);
+    // An Android id ends in whatever its maker liked (".android", ".music", ".signal"):
+    // there the whole id says which app it is (see `likeness`), and its end nothing.
+    let tail = Some(app.id.key.rsplit(['/', '.']).next().unwrap_or(&app.id.key))
+        .filter(|tail| !android_store(app.id.source) && !kind_of_thing(tail))
+        .unwrap_or("");
     // An AUR package is named for how it is packaged as well: "heroic-games-launcher-bin"
     // is Heroic Games Launcher as its makers built it. (Not "-git": that is built from
     // their latest code, not the release, and is a choice of its own.) So is one of
@@ -451,7 +507,40 @@ fn winget_app(app: &AppSummary) -> Option<&str> {
 /// its home page, and for a code host (where one host is everybody's) the project
 /// too. `None` where the listing gives no home page.
 fn home(app: &AppSummary) -> Option<String> {
-    let rest = app.homepage.trim().split_once("://").map(|(_, rest)| rest).unwrap_or(app.homepage.trim());
+    // A listing's own page at its store says nothing of its makers; where that is all
+    // the home page is, the website it names among its links is taken.
+    let named = |kind: &str| app.links.iter().find(|(what, _)| *what == kind).map(|(_, url)| url.as_str());
+    std::iter::once(app.homepage.as_str())
+        .chain(named("website")) // (not shown)
+        .chain(named("source")) // (not shown)
+        .find_map(home_at)
+}
+
+/// Hosts of the stores' own pages, one of which is every app's there.
+const STORE_PAGES: &[&str] = &[
+    // (not shown)
+    "flathub.org",
+    "winget.run",
+    "aur.archlinux.org",
+    "store.steampowered.com",
+    "gog.com",
+    "apps.microsoft.com",
+    "microsoft.com/store",
+    "snapcraft.io",
+    "play.google.com",
+    "f-droid.org",
+    "apt.izzysoft.de",
+    "android.izzysoft.de",
+    "formulae.brew.sh",
+    "apps.apple.com",
+];
+
+fn home_at(url: &str) -> Option<String> {
+    let rest = url.trim().split_once("://").map(|(_, rest)| rest).unwrap_or(url.trim());
+    let bare = rest.trim_start_matches("www.").to_lowercase();
+    if STORE_PAGES.iter().any(|page| bare.starts_with(page)) {
+        return None;
+    }
     let mut parts = rest.trim_end_matches('/').split('/');
     let host = parts.next()?.trim_start_matches("www.").to_lowercase();
     if !host.contains('.') {
@@ -579,8 +668,215 @@ pub fn spoken_name(name: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Words so common in the names of makers and in addresses that sharing one says
+/// nothing.
+const ANYONES: &[&str] = &[
+    // (not shown)
+    "com",
+    "org",
+    "net",
+    "app",
+    "dev",
+    "github",
+    "gitlab",
+    "codeberg",
+    "sourceforge",
+    "flathub",
+    "page",
+    "www",
+    "the",
+    "inc",
+    "llc",
+    "ltd",
+    "gmbh",
+    "corp",
+    "corporation",
+    "limited",
+    "team",
+    "project",
+    "projects",
+    "software",
+    "group",
+    "games",
+    "studio",
+    "studios",
+    "foundation",
+    "community",
+    "developers",
+    "contributors",
+    "authors",
+    "technologies",
+    "labs",
+    "media",
+    "open",
+    "source",
+    "android",
+    "steam",
+    "gog",
+    "aur",
+    "winget",
+];
+
+/// Words that name whoever makes an app, from all its listing says: its author, the
+/// maker's part of its id, and the host of its home page.
+fn makers(app: &AppSummary) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut add = |word: &str| {
+        let word = squash(word);
+        if word.chars().count() >= 3 && !ANYONES.contains(&word.as_str()) && !words.contains(&word) {
+            words.push(word);
+        }
+    };
+    let key = app.id.key.as_str();
+    match app.id.source {
+        // Backwards, a maker's address: `org.mozilla.firefox`. One of the code hosts'
+        // own (`io.github.owner.app`) names the owner next.
+        SourceKind::Flathub | SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo => {
+            let id = key.rsplit('/').next().unwrap_or(key);
+            let parts: Vec<&str> = id.split('.').collect();
+            let end = parts.len().saturating_sub(1);
+            parts[1.min(end)..end].iter().for_each(|part| add(part));
+        }
+        SourceKind::Winget => add(key.split('.').next().unwrap_or("")),
+        source if source.is_forge() => add(key.split('/').next().unwrap_or("")),
+        _ => {}
+    }
+    // (An AUR package's author is who packaged it, and a store's hit sometimes names
+    // only the store.)
+    if app.id.source != SourceKind::Aur && app.author != app.id.source.label() {
+        add(&app.author);
+        app.author.split(|c: char| !c.is_alphanumeric()).for_each(&mut add);
+    }
+    if let Some(home) = home(app) {
+        let mut parts = home.split('/');
+        let host = parts.next().unwrap_or("");
+        let labels: Vec<&str> = host.split('.').collect();
+        labels[..labels.len().saturating_sub(1)].iter().for_each(|label| add(label));
+        parts.next().into_iter().for_each(&mut add);
+    }
+    words
+}
+
+/// Do these two listings name the same makers? `None` where one of them names none.
+fn makers_agree(a: &AppSummary, b: &AppSummary) -> Option<bool> {
+    if let (Some(one), Some(other)) = (home(a), home(b)) {
+        if one == other {
+            return Some(true);
+        }
+    }
+    let (one, other) = (makers(a), makers(b));
+    if one.is_empty() || other.is_empty() {
+        return None;
+    }
+    // "audacityteam" and "audacity" are one maker's; three letters inside a longer
+    // word are chance.
+    let alike = |x: &String, y: &String| {
+        x == y
+            || (x.chars().count() >= 4 && y.contains(x.as_str()))
+            || (y.chars().count() >= 4 && x.contains(y.as_str()))
+    };
+    Some(one.iter().any(|x| other.iter().any(|y| alike(x, y))))
+}
+
+/// A game at a store that sells games, as opposed to one of the programs Steam also
+/// has (Blender, OBS Studio), which Steam says of each it lists.
+pub fn is_shop_game(app: &AppSummary) -> bool {
+    match app.id.source {
+        SourceKind::Gog => true,
+        SourceKind::Steam => {
+            app.beside != Some(crate::model::Beside::Program) && !STEAMS_PROGRAMS.contains(&&*app.id.key)
+        }
+        _ => false,
+    }
+}
+
+/// Programs at Steam that are also had elsewhere, for when Steam's word on what each
+/// entry is did not come: Blender, OBS Studio, ShareX, Godot Engine, Krita, Aseprite.
+/// [Read on 2026-12-24 at store.steampowered.com.]
+const STEAMS_PROGRAMS: &[&str] = &["365670", "1905180", "400040", "404790", "280680", "431730"]; // (not shown)
+
+/// Is this website by the makers of this program: "reddit.com" and the Microsoft
+/// Store's Reddit by Reddit Inc.?
+pub fn made_by_site(app: &AppSummary, site: &AppSummary) -> bool {
+    if app.id.source == SourceKind::Web || site.id.source != SourceKind::Web {
+        return false;
+    }
+    let host = site.id.key.split('/').next().unwrap_or("");
+    let labels: Vec<&str> = host.split('.').collect();
+    let site_name = squash(labels.iter().rev().nth(1).unwrap_or(&""));
+    known_same(&app.id, &site.id)
+        || (site_name.chars().count() >= 3
+            && !matches!(app.id.source, SourceKind::Aur | SourceKind::Snap | SourceKind::Torrent)
+            && makers(app).iter().any(|maker| *maker == site_name))
+}
+
+/// Entries that share a name with a better-known app and are something else, which
+/// nothing in the two listings says: a server beside the app that connects to it, a
+/// tool for programmers beside a program for everyone. Kept by hand; each was seen
+/// offered as another source of the other. [Found among 501 well-known apps looked up
+/// on 2026-12-24.]
+const SOMETHING_ELSE: &[&str] = &[
+    // (not shown)
+    "pacman:notion",      // A window manager, not the notes app.
+    "pacman:hwinfo",      // openSUSE's command, not REALiX's HWiNFO.
+    "pacman:nextcloud",   // The server.
+    "pacman:mattermost",  // The server.
+    "aur:owncloud",       // The server.
+    "aur:jitsi-meet",     // The part a server gives to browsers.
+    "aur:jitsi-meet-bin", // The same.
+    "aur:slack",          // Sets a program's timer slack.
+    "aur:ditto",          // Draws a keyboard in the terminal.
+    "winget:Warp.Warp",   // The terminal, not GNOME's file sender.
+    "winget:avborup.kitty",
+    "winget:CE-Programming.CEmu",
+    "winget:Momocrackcorp.JANUS",
+    "winget:itsnateai.SyncthingTray",
+    "winget:StanleyProjects.Insomnia",
+];
+
+fn something_else(app: &AppSummary) -> bool {
+    let id = app.id.to_string();
+    SOMETHING_ELSE.iter().any(|one| one.eq_ignore_ascii_case(&id))
+}
+
+/// A Linux package's name without the word that says it is the part with a window:
+/// "slack-desktop" is Slack, "owncloud-client" ownCloud.
+fn window_part(app: &AppSummary) -> Option<String> {
+    if app.id.source != SourceKind::Aur && !crate::essentials::distribution(app.id.source) {
+        return None;
+    }
+    let name = app.id.key.rsplit('/').next()?.to_lowercase();
+    let name = name.strip_suffix("-bin").unwrap_or(&name); // (not shown)
+    let part = name.strip_suffix("-desktop").or_else(|| name.strip_suffix("-client"))?; // (not shown)
+    Some(squash(part)).filter(|part| part.chars().count() >= 3)
+}
+
+/// How sure it is that two entries are one app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Likeness {
+    /// Two things.
+    No,
+    /// They share a name, and nothing either listing says settles it.
+    Unsure,
+    Yes,
+}
+
+impl From<bool> for Likeness {
+    fn from(same: bool) -> Likeness {
+        if same {
+            Likeness::Yes
+        } else {
+            Likeness::No
+        }
+    }
+}
+
 /// Could these two entries be one app from two sources?
 pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
+    likeness(a, b) == Likeness::Yes
+}
+
+fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
     // A source lists each app once; two entries from it are two apps, but for one
     // game published once per region.
     if a.id.source == b.id.source {
@@ -589,31 +885,35 @@ pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
             // (A maker's own are of its one system, whatever each image is
             // called: Debian's netinst and its live GNOME.)
             if a.verified || b.verified {
-                return a.verified && b.verified && a.author == b.author;
+                return (a.verified && b.verified && a.author == b.author).into();
             }
             let stem = torrent_stem(&a.name);
-            return stem.chars().count() >= 3 && stem == torrent_stem(&b.name);
+            return (stem.chars().count() >= 3 && stem == torrent_stem(&b.name)).into();
         }
         let regional = regional_stem(a).is_some() || regional_stem(b).is_some();
-        return regional
-            && winget_app(a).is_some_and(|stem| winget_app(b).is_some_and(|other| stem.eq_ignore_ascii_case(other)));
+        return (regional
+            && winget_app(a).is_some_and(|stem| winget_app(b).is_some_and(|other| stem.eq_ignore_ascii_case(other))))
+        .into();
     }
     // What the store's own lists say comes before any guessing from names.
     if known_same(&a.id, &b.id) {
-        return true;
+        return Likeness::Yes;
+    }
+    if something_else(a) || something_else(b) {
+        return Likeness::No;
     }
     // A list of the person's own is its own thing, whatever it calls its entries.
     if a.id.source == SourceKind::Own || b.id.source == SourceKind::Own {
-        return false;
+        return Likeness::No;
     }
     // A website is not a program: Plex's site and Plex's desktop app are two things to
     // choose between, not one app from two places.
     if a.id.source == SourceKind::Web || b.id.source == SourceKind::Web {
-        return false;
+        return Likeness::No;
     }
     // A project and a catalog's entry that is certainly it, whatever each calls it.
     if same_project(a, b) {
-        return true;
+        return Likeness::Yes;
     }
     // A torrent is one more source of an app only on evidence (see `torrent_match`):
     // its name names the app and one more fact agrees, or its indexer gave the app's
@@ -625,42 +925,85 @@ pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
         // the makers' websites, by name: Debian's of debian.org's "Debian". Of
         // nothing else: anyone may call a project "Debian".
         if torrent.verified {
-            return other.id.source == SourceKind::Recipe
-                && other.name.trim().eq_ignore_ascii_case(torrent.author.trim());
+            return (other.id.source == SourceKind::Recipe
+                && other.name.trim().eq_ignore_ascii_case(torrent.author.trim()))
+            .into();
         }
-        return crate::torrent_match::joins(&listed_of(other), &offered_of(torrent)).is_some();
+        return crate::torrent_match::joins(&listed_of(other), &offered_of(torrent)).is_some().into();
     }
     // Two game stores: one game, whichever printing of it each sells.
     if game_store(a.id.source) && game_store(b.id.source) {
         let stem = game_stem(&a.name);
-        return stem.chars().count() >= 2 && stem == game_stem(&b.name);
+        return (stem.chars().count() >= 2 && stem == game_stem(&b.name)).into();
     }
-    // A game at a game store and a program filed as something else that is not a
-    // game: one name, two things (Steam's game "Audacity" and the sound editor).
-    // Steam's own programs (Blender, OBS) are not filed as games, and still go by name.
-    let game = |app: &AppSummary| app.categories.contains(&"games") || app.game_kind.is_some(); // (not shown)
-    let not_a_game = |app: &AppSummary| !app.categories.is_empty() && !game(app);
-    if (game_store(a.id.source) && game(a) && not_a_game(b)) || (game_store(b.id.source) && game(b) && not_a_game(a)) {
-        return false;
+    // Android names every app with an id of its own, which is the same wherever the app
+    // is had. Two ids are one app only where the names are the same in full and so are
+    // the makers (F-Droid's build of an app sometimes has an id of its own).
+    if android_store(a.id.source) && android_store(b.id.source) {
+        let package = |app: &AppSummary| app.id.key.rsplit('/').next().unwrap_or("").to_lowercase();
+        let one_name = squash(&a.name) == squash(&b.name) && squash(&a.name).chars().count() >= 3;
+        return (package(a) == package(b) || (one_name && makers_agree(a, b) == Some(true))).into();
     }
     let (names_a, names_b) = (names(a), names(b));
-    let Some(shared) = names_a.iter().find(|n| names_b.contains(n)) else { return false };
+    // A Linux package named for its window ("slack-desktop") goes by the app's name
+    // where the other entry is a program for the desk, not another package or a project.
+    let named_for_window = |package: &AppSummary, names: &[String], other: &AppSummary| {
+        let desk = matches!(
+            other.id.source,
+            SourceKind::Flathub
+                | SourceKind::Winget
+                | SourceKind::Snap
+                | SourceKind::Recipe
+                | SourceKind::MicrosoftStore
+        );
+        window_part(package).filter(|part| desk && names.contains(part))
+    };
+    let shared = names_a
+        .iter()
+        .find(|n| names_b.contains(n))
+        .cloned()
+        .or_else(|| named_for_window(a, &names_b, b))
+        .or_else(|| named_for_window(b, &names_a, a));
+    let Some(shared) = shared else { return Likeness::No };
+    // A game at a game store and a program that is not a game: one name, two things
+    // (Steam's game "Audacity" and the sound editor, "Rust" and the language). Where the
+    // other listing does not say what it is, its makers must be the game's.
+    let game = |app: &AppSummary| app.categories.contains(&"games") || app.game_kind.is_some(); // (not shown)
+    for (one, other) in [(a, b), (b, a)] {
+        if is_shop_game(one) && !game(other) {
+            return match (other.categories.is_empty(), makers_agree(one, other)) {
+                (true, Some(true)) => Likeness::Yes,
+                (true, _) => Likeness::Unsure,
+                (false, _) => Likeness::No,
+            };
+        }
+    }
     match (a.id.source.is_forge(), b.id.source.is_forge()) {
-        // Catalogs are curated: one app per name. Agreement on the name is enough.
-        (false, false) => true,
+        // Catalogs are curated: one app per name. Agreement on the name is enough, but
+        // for the Microsoft Store, where anyone may publish: there the makers must not
+        // be two.
+        (false, false) => {
+            let open = [a, b].iter().any(|app| app.id.source == SourceKind::MicrosoftStore);
+            match open && makers_agree(a, b) == Some(false) {
+                true => Likeness::No,
+                false => Likeness::Yes,
+            }
+        }
         // Two code hosts: the same owner's project, or one says it mirrors the other.
         (true, true) => {
             let mirror = |app: &AppSummary| app.summary.to_lowercase().contains("mirror");
-            owner(a) == owner(b) || mirror(a) || mirror(b)
+            (owner(a) == owner(b) || mirror(a) || mirror(b)).into()
         }
         // A project and a catalog entry: anyone can name a repository "vlc". It counts
         // when the owner's name is part of the story, or the project is plainly the
-        // well-known one.
+        // well-known one: many people use it, and the entry does not name other makers.
+        // (A League of Legends tool called Obsidian led the notes app.)
         _ => {
-            let forge = if a.id.source.is_forge() { a } else { b };
+            let (forge, entry) = if a.id.source.is_forge() { (a, b) } else { (b, a) };
             let owner = owner(forge);
             let related = owner.len() >= 3 && (owner.contains(shared.as_str()) || shared.contains(owner.as_str()));
-            related || forge.popularity.unwrap_or(0) >= 500
+            let famous = forge.popularity.unwrap_or(0) >= 500 && makers_agree(forge, entry) != Some(false);
+            (related || famous).into()
         }
     }
 }
@@ -678,12 +1021,18 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
         // for. And a store's entry goes by the other stores', not by torrents that may
         // be of only one of them.)
         let torrent = |m: &AppSummary| m.id.source == SourceKind::Torrent;
+        // (Where one member's listing says too little to tell, another that says enough
+        // speaks for it: none may say no, and one must say yes.)
+        let agree = |members: &[&AppSummary]| {
+            let said: Vec<Likeness> = members.iter().map(|m| likeness(m, &app)).collect();
+            !said.contains(&Likeness::No) && said.contains(&Likeness::Yes)
+        };
         let home = groups.iter_mut().find(|g| {
             let stores: Vec<&AppSummary> = g.members().filter(|m| !torrent(m)).collect();
             match (torrent(&app), stores.is_empty()) {
                 (true, false) => stores.iter().any(|m| same_app(m, &app)),
-                (false, false) => stores.iter().all(|m| same_app(m, &app)),
-                (_, true) => g.members().all(|m| same_app(m, &app)),
+                (false, false) => agree(&stores),
+                (_, true) => agree(&g.members().collect::<Vec<_>>()),
             }
         });
         match home {
@@ -1070,7 +1419,23 @@ mod tests {
         let mut flathub = app("flathub:com.example.Audacity", "Audacity");
         flathub.categories = vec!["games"];
         assert!(same_app(&game, &flathub));
-        assert!(same_app(&game, &app("winget:Some.Audacity", "Audacity")));
+        // Where the other says nothing of its kind, its makers tell: a search at Steam
+        // files most games as nothing, and "Everything" was led by a game of that name.
+        let mut game = app("steam:3", "Audacity");
+        game.author = "Catastrophe Games".into();
+        assert!(!same_app(&game, &app("winget:Some.Audacity", "Audacity")));
+        assert!(same_app(&game, &app("winget:CatastropheGames.Audacity", "Audacity")));
+        let rust = app("steam:252490", "Rust");
+        assert!(!same_app(&rust, &app("pacman:rust", "rust")));
+        // What Steam says is a program goes by its name, as anywhere else.
+        let mut program = app("steam:9301", "Wallpaper");
+        program.beside = Some(crate::model::Beside::Program);
+        assert!(same_app(&program, &app("winget:Some.Wallpaper", "Wallpaper")));
+        // One listing that says it is a game speaks for a package that says nothing.
+        let mut flathub = app("flathub:org.openttd.OpenTTD", "OpenTTD");
+        flathub.categories = vec!["games"];
+        let all = vec![flathub, app("pacman:openttd", "openttd"), app("steam:1536610", "OpenTTD")];
+        assert_eq!(group(all).len(), 1);
     }
 
     #[test]
@@ -1287,6 +1652,53 @@ mod tests {
         assert!(!same_app(&gitlab, &mirror));
         mirror.summary = "[mirror of https://gitlab.com/veloren/veloren]".into();
         assert!(same_app(&gitlab, &mirror));
+    }
+
+    /// Android ids end in ".android", ".music", ".signal": Dropbox had Nextcloud's
+    /// project as a source, Signal a health tracker, Plex a messenger.
+    #[test]
+    fn the_end_of_an_android_id_is_not_a_name() {
+        let apart = [
+            (("play:com.dropbox.android", "Dropbox"), ("github:nextcloud/android", "android")),
+            (("play:ch.protonmail.android", "Proton Mail"), ("fdroid:net.thunderbird.android", "Thunderbird")),
+            (("play:org.thoughtcrime.securesms", "Signal"), ("fdroid:com.avizitrx.sunrise.signal", "Sunrise Signal")),
+            (("fdroid:org.fdroid.fdroid", "F-Droid"), ("repo:izzyondroid/com.machiav3lli.fdroid", "Neo Store")),
+            (("play:im.vector.app", "Element"), ("repo:izzyondroid/com.signalsense.app", "SignalSense")),
+        ];
+        for ((id, name), (other, called)) in apart {
+            let (mut one, mut two) = (app(id, name), app(other, called));
+            (one.popularity, two.popularity) = (Some(1_000_000), Some(10_000));
+            assert!(!same_app(&one, &two) && !same_app(&two, &one), "{id} and {other}");
+        }
+        // One id is one app, whatever each store calls it; and a project named only
+        // for the system is its owner's.
+        let signal = app("play:org.thoughtcrime.securesms", "Signal Private Messenger");
+        assert!(same_app(&signal, &app("repo:guardian/org.thoughtcrime.securesms", "Signal")));
+        let nextcloud = app("play:com.nextcloud.client", "Nextcloud");
+        assert!(same_app(&nextcloud, &app("github:nextcloud/android", "android")));
+    }
+
+    #[test]
+    fn a_name_in_common_is_not_enough_where_the_makers_are_two() {
+        // A much-starred project of another person's is not the notes app.
+        let notes = app("winget:Obsidian.Obsidian", "Obsidian");
+        let mut tool = app("github:Crauzer/Obsidian", "Obsidian");
+        tool.popularity = Some(2_000);
+        assert!(!same_app(&notes, &tool));
+        // Anyone may publish at the Microsoft Store.
+        let mut game = app("msstore:9WZDNCRFJ4VZ", "Reaper");
+        game.author = "Hexage".into();
+        let mut audio = app("winget:Cockos.REAPER", "REAPER");
+        audio.author = "Cockos Incorporated".into();
+        assert!(!same_app(&game, &audio));
+        let mut sound = app("msstore:XP8K0J757HHRDW", "Audacity");
+        sound.author = "Audacity Team".into();
+        assert!(same_app(&sound, &app("winget:Audacity.Audacity", "Audacity")));
+        // Seen, and kept apart by hand; the package with the window is the app.
+        let chat = app("flathub:com.slack.Slack", "Slack");
+        assert!(!same_app(&chat, &app("aur:slack", "slack")));
+        assert!(same_app(&chat, &app("aur:slack-desktop", "slack-desktop")));
+        assert!(!same_app(&app("pacman:docker", "docker"), &app("aur:docker-desktop", "docker-desktop")));
     }
 
     #[test]

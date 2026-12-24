@@ -34,6 +34,14 @@ const MAKERS_OWN: f32 = 0.30;
 /// lift the real Firefox above its look-alikes, not enough to beat an exact name.
 const ESSENTIAL: f32 = 0.12;
 
+/// How close a hit must be for its fame to count in full: every word typed is in its
+/// name or its description.
+const RESEMBLES: f32 = 0.5;
+
+/// What is left of the fame of a hit that is less close than that. Much-used apps that
+/// share nothing with what was typed came first ("raycast" gave GNOME Weather).
+const UNLIKE: f32 = 0.5;
+
 /// Taken off a Windows program on a Linux device: what is made for this system comes
 /// before what is only run here through Proton. As much as being on the list of what
 /// everyone expects adds and a little more, so that a well-known program's Windows
@@ -94,11 +102,13 @@ pub fn score(query: &str, app: &AppSummary, context: Context) -> f32 {
     CLOSENESS * close
         + if close >= 1.0 { EXACT_NAME } else { 0.0 }
         + if close >= 1.0 && makers_own(app) { MAKERS_OWN } else { 0.0 }
-        + if context.essential { ESSENTIAL } else { 0.0 }
+        // (Not for a word in common with another of its makers' apps: Google Chrome is
+        // not what "google authenticator" is for.)
+        + if context.essential && close >= RESEMBLES { ESSENTIAL } else { 0.0 }
         - if context.foreign { FOREIGN } else { 0.0 }
         + if context.made_for_tv && close >= 0.6 { MADE_FOR_TV } else { 0.0 }
         + if context.made_for_phone && close >= 0.6 { MADE_FOR_PHONE } else { 0.0 }
-        + POPULARITY * popularity(app)
+        + POPULARITY * popularity(app) * if close >= RESEMBLES { 1.0 } else { UNLIKE }
         + POSITION * position
         + NUDGES * nudges(app, context.featured)
 }
@@ -120,28 +130,128 @@ fn words(text: &str) -> Vec<String> {
     text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
 }
 
+/// Words at the end of a name that say how a program is packaged, not what it is
+/// called: "GitHub Desktop" is found by "github", and "brave-bin" by "brave".
+const PACKAGED: &[&str] = &["bin", "git", "appimage", "desktop", "app"]; // (not shown)
+
+/// A name without those words, unless nothing else is left of it.
+fn unpackaged(name: &[String]) -> &[String] {
+    let mut name = name;
+    while name.len() > 1 && name.last().is_some_and(|word| PACKAGED.contains(&word.as_str())) {
+        name = &name[..name.len() - 1];
+    }
+    name
+}
+
+/// Is this app called exactly what was typed? The whole name first: "github desktop"
+/// is GitHub Desktop, which it was not while only what is left of the name without
+/// "desktop" was compared.
+pub fn is_named(query: &str, app: &AppSummary) -> bool {
+    let (wanted, name) = (words(query).concat(), words(&app.name));
+    !wanted.is_empty() && (name.concat() == wanted || unpackaged(&name).concat() == wanted)
+}
+
+/// Is it built from its makers' newest code, not from a release: the AUR's
+/// "alacritty-git"? Never what someone who typed "alacritty" means.
+fn from_newest_code(app: &AppSummary) -> bool {
+    matches!(app.id.source, SourceKind::Aur | SourceKind::Pacman)
+        && [app.name.as_str(), &app.id.key].iter().any(|name| name.to_lowercase().ends_with("-git"))
+}
+
+/// Does the name of this app hold every word that was typed, as whole words?
+fn holds(query: &str, app: &AppSummary) -> bool {
+    let (wanted, name) = (words(query), words(&app.name));
+    !wanted.is_empty() && wanted.iter().all(|word| name.contains(word))
+}
+
+/// May this hit lead a search for its name on the strength of the name alone? Where
+/// anyone may take any name, only when enough people use it.
+fn can_be_taken_at_its_name(app: &AppSummary) -> bool {
+    let used_by = |many: u64| app.popularity.is_some_and(|count| count >= many);
+    let known = match app.id.source {
+        source if source.is_forge() => used_by(500),
+        SourceKind::Aur => used_by(20),
+        SourceKind::Snap => app.verified,
+        SourceKind::Torrent => app.verified,
+        SourceKind::Own | SourceKind::Retro => false,
+        _ => true,
+    };
+    known
+        && app.warning.is_none()
+        && !from_newest_code(app)
+        && app.install_label.as_deref() != Some(crate::catalog::NOT_HERE)
+}
+
+/// A game few people have played: many are called what a well-known program is.
+fn little_known_game(app: &AppSummary) -> bool {
+    crate::merge::is_shop_game(app) && app.popularity.unwrap_or(0) < 5_000
+}
+
+/// Put the hits that bear the name that was typed before every other, and say how many
+/// they are. A website stands after its own makers' program among them; a game hardly
+/// anyone has played stands after a program of its name.
+/// `foreign` says which are made for another system.
+/// Where `holding` is asked for, those whose name holds every word typed follow
+/// ("photoshop" is in "Adobe Photoshop").
+pub fn named_first(
+    query: &str,
+    apps: &mut Vec<AppSummary>,
+    holding: bool,
+    foreign: &dyn Fn(&AppSummary) -> bool,
+) -> usize {
+    let mut named: Vec<AppSummary> = Vec::new();
+    let mut held: Vec<AppSummary> = Vec::new();
+    let mut rest: Vec<AppSummary> = Vec::new();
+    for app in apps.drain(..) {
+        match can_be_taken_at_its_name(&app) {
+            true if is_named(query, &app) => named.push(app),
+            true if holding && holds(query, &app) => held.push(app),
+            _ => rest.push(app),
+        }
+    }
+    let sites_program = |site: &AppSummary, programs: &[AppSummary]| {
+        site.id.source == SourceKind::Web
+            && programs.iter().any(|app| !foreign(app) && crate::merge::made_by_site(app, site))
+    };
+    let order: Vec<u8> =
+        named.iter().map(|app| if little_known_game(app) { 2 } else { u8::from(sites_program(app, &named)) }).collect();
+    let mut placed: Vec<(u8, AppSummary)> = order.into_iter().zip(named).collect();
+    placed.sort_by_key(|(place, _)| *place);
+    apps.extend(placed.into_iter().map(|(_, app)| app).chain(held));
+    let count = apps.len();
+    apps.extend(rest);
+    count
+}
+
 /// How well the app's name (and, failing that, its description) matches the query.
 fn closeness(query: &str, app: &AppSummary) -> f32 {
     let wanted = words(query);
     if wanted.is_empty() {
         return 0.0;
     }
-    // Packaging suffixes are not part of what people call the app.
-    let mut name = words(&app.name);
-    while name.len() > 1 && matches!(name.last().map(String::as_str), Some("bin" | "git" | "appimage" | "desktop")) {
-        name.pop();
+    if is_named(query, app) {
+        // Built from the newest code: as close as can be, but not the app itself.
+        return if from_newest_code(app) { 0.97 } else { 1.0 };
     }
+    // Packaging words are not part of what people call the app, unless they typed one.
+    let whole = words(&app.name);
+    let name = match wanted.last().is_some_and(|word| PACKAGED.contains(&word.as_str())) {
+        true => whole.as_slice(),
+        false => unpackaged(&whole),
+    };
     let joined_name = name.join(" ");
     let joined_query = wanted.join(" ");
     let squashed = |text: &str| text.replace(' ', "");
 
-    if joined_name == joined_query || squashed(&joined_name) == squashed(&joined_query) {
-        return 1.0;
-    }
     if joined_name.starts_with(&joined_query) || squashed(&joined_name).starts_with(&squashed(&joined_query)) {
+        // Two or three letters that only begin a longer word say little: "go" is not
+        // the beginning of "Google" to anyone who typed it as a name.
+        let letters = squashed(&joined_query).chars().count();
+        if letters <= 3 && !joined_name.starts_with(&format!("{joined_query} ")) {
+            return 0.50;
+        }
         // "fire" for "firefox": closer the more of the name was typed.
-        let typed =
-            squashed(&joined_query).chars().count() as f32 / squashed(&joined_name).chars().count().max(1) as f32;
+        let typed = letters as f32 / squashed(&joined_name).chars().count().max(1) as f32;
         return 0.80 + 0.15 * typed;
     }
     let in_name = |w: &String| name.iter().any(|n| n.starts_with(w.as_str()));
