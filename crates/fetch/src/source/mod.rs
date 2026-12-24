@@ -287,6 +287,12 @@ pub trait Source: Send + Sync {
         true
     }
 
+    /// Where what this source goes by for the app can be read as it is written: a
+    /// shared recipe, on GitHub. None for anything else.
+    fn written_at(&self, _key: &str) -> Option<String> {
+        None
+    }
+
     /// The project's own description of itself (its README), as Markdown, when the
     /// source has one. Costs a request, so it is asked for separately from details.
     fn about(&self, _key: &str) -> Result<Option<String>> {

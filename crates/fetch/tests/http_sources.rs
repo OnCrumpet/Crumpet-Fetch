@@ -266,6 +266,88 @@ fn the_remaining_allowance_is_tracked() {
     assert_eq!(cached.quota().unwrap().remaining, 0);
 }
 
+/// GitHub counts searches apart: ten a minute, beside sixty an hour for everything else.
+#[test]
+fn searches_used_up_do_not_close_the_rest_of_github() {
+    let left = |what: &str, remaining: &str| {
+        let resets = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 50;
+        Reply::json("{}")
+            .with("x-ratelimit-resource", what)
+            .with("x-ratelimit-limit", if what == "search" { "10" } else { "60" })
+            .with("x-ratelimit-remaining", remaining)
+            .with("x-ratelimit-reset", &resets.to_string())
+    };
+    let server = Server::start(vec![
+        ("/api/search/repositories?q=a", left("search", "0")),
+        ("/api/repos/a/b", left("core", "41")),
+        ("/api/repos/a/c", left("core", "0")),
+    ]);
+    let http = client(&server, None);
+    http.get(&server.url("/api/search/repositories?q=a")).unwrap();
+    assert!(http.spent().is_empty(), "the hour's allowance is not used up");
+    http.get(&server.url("/api/repos/a/b")).unwrap();
+    assert_eq!(http.quota().unwrap().remaining, 41);
+    let refused = http.get(&server.url("/api/search/repositories?q=a")).unwrap_err();
+    assert!(matches!(&refused, Error::RateLimited { .. }), "{refused:?}");
+    http.get(&server.url("/api/repos/a/c")).unwrap();
+    assert_eq!(http.spent().len(), 1);
+    assert!(http.get(&server.url("/api/repos/a/b")).is_err());
+    assert_eq!(server.requests().len(), 3, "what is used up is not asked for");
+}
+
+/// A file to keep is asked for as it is: packed for the way, it would arrive as
+/// something else than the file its checksum is of.
+#[test]
+fn a_download_is_asked_for_as_it_is() {
+    let file = || Reply { status: 200, headers: vec![], body: b"packed".to_vec(), slow: false };
+    let server = Server::start(vec![("/a.tar.gz", file()), ("/b.tar.gz?x=.json", file()), ("/list.json", file())]);
+    let http = client(&server, None);
+    let dir = temp("as-it-is");
+    http.download(&server.url("/a.tar.gz"), &dir.join("a"), &mut |_, _| true).unwrap();
+    http.download_resuming(&server.url("/b.tar.gz?x=.json"), &dir.join("b"), &mut |_, _| true).unwrap();
+    http.download(&server.url("/list.json"), &dir.join("c"), &mut |_, _| true).unwrap();
+    let asked: Vec<String> =
+        server.requests().into_iter().map(|(_, headers)| headers["accept-encoding"].clone()).collect();
+    assert_eq!(asked, ["identity", "identity", "gzip"], "an app list may come packed");
+}
+
+/// The same file wanted by two programs at once: the second is told, and leaves the
+/// first's unfinished file alone.
+#[test]
+fn a_file_being_fetched_is_not_fetched_over_by_another_program() {
+    let whole = vec![5u8; 400_000];
+    let reply = Reply { status: 200, headers: vec![], body: whole.clone(), slow: true };
+    let server = Server::start(vec![("/app.bin", reply)]);
+    let (one, two) = (client(&server, None), client(&server, None));
+    let dest = temp("two-at-once").join("app.bin");
+    let url = server.url("/app.bin");
+    let mut said = None;
+    one.download_resuming(&url, &dest, &mut |_, _| {
+        if said.is_none() {
+            assert!(crumpet_fetch::http::being_fetched(&dest));
+            said = Some(two.download_resuming(&url, &dest, &mut |_, _| true));
+        }
+        true
+    })
+    .unwrap();
+    let refused = said.unwrap().unwrap_err();
+    assert!(refused.to_string().contains(crumpet_fetch::http::ALREADY_COMING), "{refused}");
+    assert_eq!(std::fs::read(&dest).unwrap(), whole);
+    assert!(!crumpet_fetch::http::being_fetched(&dest));
+    let left: Vec<_> = std::fs::read_dir(dest.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["app.bin"], "no lock and no part is left");
+}
+
+#[test]
+fn a_download_that_cannot_be_kept_leaves_nothing_behind() {
+    let server = Server::start(vec![("/x", Reply::json("{}"))]);
+    // (A folder where the file should go stands in for a disk that refuses it.)
+    let dest = temp("refused").join("x");
+    std::fs::create_dir_all(dest.join("full")).unwrap();
+    assert!(client(&server, None).download(&server.url("/x"), &dest, &mut |_, _| true).is_err());
+    assert_eq!(std::fs::read_dir(dest.parent().unwrap()).unwrap().count(), 1);
+}
+
 #[test]
 fn downloads_report_progress_and_hash_what_they_wrote() {
     let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
@@ -828,6 +910,16 @@ fn the_snap_store_is_searched_and_installs_are_left_to_snapd() {
     let made = plan(&asset);
     assert_eq!(made.command.as_deref(), Some("sudo snap install obsidian --classic"));
     assert!(made.steps.iter().any(|step| step.starts_with("It runs outside the snap sandbox")), "{:?}", made.steps);
+    // One with only a test version: snapd is told which channel, or it refuses.
+    let edge = fixture("snap_info.json").replace("\"risk\": \"stable\"", "\"risk\": \"edge\"");
+    assert_ne!(edge, fixture("snap_info.json"));
+    let info = format!("/snap/info/vlc?fields={fields}");
+    let server = Server::start(vec![(info.as_str(), Reply::json(&edge))]);
+    let source = SnapStore::with_api(Arc::new(client(&server, None)), &server.url("/snap"));
+    let release = source.releases("vlc").unwrap().remove(0);
+    assert!(release.prerelease);
+    let command = plan(&release.assets[0]).command.unwrap();
+    assert_eq!(command, "sudo snap install vlc --channel=latest/edge");
 }
 
 #[test]

@@ -93,7 +93,31 @@ impl Family {
     /// Crumpet Market's own settings say, which is where it was kept up to 0.10: another
     /// app opened before the newer Market must not find a device without its PIN.
     pub fn open(library: &Path) -> Family {
-        Family::read(&Family::file(library)).unwrap_or_else(|| Family::of_market(library).unwrap_or_default())
+        Family::open_told(library).0
+    }
+
+    /// The same, and what became of the file. One that is there and cannot be read is
+    /// no word that nothing was chosen. Where Crumpet Market's own settings say nothing
+    /// either, Family mode is on until somebody says otherwise. The PIN is lost with the
+    /// file: switching Family mode off asks for none then, as before one was set, so
+    /// that a parent is never shut out. A client says so where this answers anything but
+    /// `Read` or `Fresh`. What stands in is written down, so that the next start, which
+    /// finds no damaged file any more, goes by it too.
+    pub fn open_told(library: &Path) -> (Family, crate::library::Opened) {
+        use crate::library::Opened;
+        let file = Family::file(library);
+        let told = match crate::library::read::<Family>(&file) {
+            Ok(Some(family)) => return (family, Opened::Read),
+            Ok(None) => return (Family::of_market(library).unwrap_or_default(), Opened::Fresh),
+            Err(told) => told,
+        };
+        let stand_in = Family::of_market(library).unwrap_or_else(|| Family { family_mode: true, ..Family::default() });
+        if let Opened::SetAside(_) = told {
+            if let Ok(text) = serde_json::to_string_pretty(&stand_in) {
+                let _ = crate::library::write_private(&file, text.as_bytes());
+            }
+        }
+        (stand_in, told)
     }
 
     /// The file itself: `None` where there is none, or it cannot be read.
@@ -350,6 +374,34 @@ mod tests {
         assert_eq!(kept, hash_pin(&a, "0420"));
         assert_ne!(kept, hash_pin(&a, "0421"));
         assert_ne!(kept, hash_pin(&b, "0420"), "the same PIN under another salt looks different");
+    }
+
+    #[test]
+    fn a_damaged_file_keeps_family_mode_on() {
+        use crate::library::Opened;
+        let folder = std::env::temp_dir().join(format!("crumpet-family-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let library = folder.join("library.json");
+        assert_eq!(Family::open_told(&library), (Family::default(), Opened::Fresh), "nothing was ever chosen");
+        let mut chosen = Family { family_mode: true, ..Family::default() };
+        chosen.set_pin("0420");
+        chosen.save_beside(&Family::file(&library), &mut Family::default()).unwrap();
+        assert_eq!(Family::open_told(&library), (chosen, Opened::Read));
+        let whole = std::fs::read(Family::file(&library)).unwrap();
+        std::fs::write(Family::file(&library), &whole[..whole.len() / 2]).unwrap();
+        let (now, told) = Family::open_told(&library);
+        assert!(now.family_mode && !now.has_pin());
+        let Opened::SetAside(aside) = told else { panic!("{told:?}") };
+        assert_eq!(std::fs::read(aside).unwrap(), &whole[..whole.len() / 2], "kept, for whoever can mend it");
+        // And at the next start, with nothing damaged to be seen.
+        assert_eq!(Family::open_told(&library), (now, Opened::Read));
+        // Where Crumpet Market's own settings still say, they are gone by.
+        std::fs::create_dir_all(folder.join("market")).unwrap();
+        std::fs::write(folder.join("market/settings.json"), r#"{"settings":{"pin_hash":"x","pin_salt":"y"}}"#).unwrap();
+        std::fs::write(Family::file(&library), "{").unwrap();
+        assert!(Family::open(&library).has_pin());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

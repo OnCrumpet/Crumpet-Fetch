@@ -57,6 +57,7 @@ use crate::model::{AppId, AppSummary, Asset, Release, SourceKind};
 use crate::platform::Os;
 use crate::safety::{About, Fact, Mark};
 use crate::told::{Action, Section, Told};
+pub use cache::on_metered_connection;
 use cache::{Repo, Row};
 use index::{Package, RepoInfo, Version};
 pub use known::{Built, Known};
@@ -150,11 +151,12 @@ pub fn listed(settings: &Settings) -> Vec<Listed> {
         if known::at(address).is_some() || all.iter().any(|seen| seen.address.eq_ignore_ascii_case(address)) {
             continue;
         }
+        let name = not_anothers(&added.name, address);
         all.push(Listed {
-            id: link::id_for(address, &fingerprint),
-            name: added.name.clone(),
+            id: id_beside(&all, address, &fingerprint),
+            by: name.clone(),
+            name,
             about: ADDED_ABOUT.to_string(),
-            by: added.name.clone(),
             address: address.to_string(),
             fingerprint,
             built: Built::NotKnown,
@@ -163,6 +165,32 @@ pub fn listed(settings: &Settings) -> Vec<Listed> {
         });
     }
     all
+}
+
+/// The id of an added repository beside those listed before it: a short one, or where
+/// that is taken a longer one. (A repository and its archive are on one host and signed
+/// with one key, and both would have the same short one.)
+fn id_beside(before: &[Listed], address: &str, fingerprint: &str) -> String {
+    let short = link::id_for(address, fingerprint);
+    match before.iter().any(|seen| seen.id == short) {
+        true => link::longer_id_for(address, fingerprint),
+        false => short,
+    }
+}
+
+/// The name an added repository gives itself, with where it is where that name is, or
+/// has in it, one of Crumpet's own list: only F-Droid's is called "F-Droid".
+fn not_anothers(name: &str, address: &str) -> String {
+    let plain = |text: &str| text.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let host = address.split_once("://").map_or(address, |(_, rest)| rest).split('/').next().unwrap_or("");
+    let said = plain(name);
+    let taken = std::iter::once(&known::FDROID)
+        .chain(known::KNOWN)
+        .any(|known| said.contains(&plain(known.name)) || said == plain(known.id));
+    match taken && !name.ends_with(&format!("({host})")) {
+        true => format!("{} ({host})", name.trim()),
+        false => name.to_string(),
+    }
 }
 
 /// The person's repositories, each with what is kept of it.
@@ -196,7 +224,18 @@ impl Set {
     }
 
     pub fn get(&self, id: &str) -> Option<&(Listed, Arc<Repo>)> {
-        self.members.iter().find(|(listed, _)| listed.id == id)
+        // (The long id of one that has the short one since another was removed: apps may
+        // be on the device under it.)
+        self.members.iter().find(|(listed, _)| listed.id == id).or_else(|| {
+            self.members
+                .iter()
+                .find(|(listed, _)| !listed.built_in && link::longer_id_for(&listed.address, &listed.fingerprint) == id)
+        })
+    }
+
+    /// The one at this address, if it is among them.
+    fn at(&self, address: &str) -> Option<&(Listed, Arc<Repo>)> {
+        self.members.iter().find(|(listed, _)| listed.address.eq_ignore_ascii_case(address.trim_end_matches('/')))
     }
 }
 
@@ -241,7 +280,14 @@ impl Offer {
 
 /// Fetch and check the repository a link names, and say what adding it would add.
 /// What is fetched is kept, so that agreeing costs nothing more; `forget` drops it.
-pub fn look_at(text: &str, cache: &Path, http: Arc<dyn Http>, language: Arc<RwLock<String>>) -> Result<Offer, Error> {
+/// `there`: the person's repositories as they are.
+pub fn look_at(
+    text: &str,
+    there: Option<&Set>,
+    cache: &Path,
+    http: Arc<dyn Http>,
+    language: Arc<RwLock<String>>,
+) -> Result<Offer, Error> {
     let link = link::parse(text).ok_or_else(|| {
         Told::new("That isn't a link to a repository.").detail(
             "A repository's link looks like https://example.org/fdroid/repo?fingerprint=… or starts with \
@@ -273,7 +319,15 @@ pub fn look_at(text: &str, cache: &Path, http: Arc<dyn Http>, language: Arc<RwLo
             jar::verify(&jar.bytes, None).map_err(|why| refused(&host, &why))?.fingerprint
         }
     };
-    let id = built_in.map_or_else(|| link::id_for(&link.address, &fingerprint), |known| known.id.to_string());
+    let id = match (built_in, there.and_then(|set| set.at(&link.address))) {
+        (Some(known), _) => known.id.to_string(),
+        (None, Some((listed, _))) => listed.id.clone(),
+        (None, None) => {
+            let before: Vec<Listed> =
+                there.iter().flat_map(|set| &set.members).map(|(listed, _)| listed.clone()).collect();
+            id_beside(&before, &link.address, &fingerprint)
+        }
+    };
     let spoken = language.read().map(|l| l.clone()).unwrap_or_default();
     let repo = Repo::new(&id, &host, &link.address, &fingerprint, cache, http, language);
     repo.refresh(true)?;
@@ -281,7 +335,10 @@ pub fn look_at(text: &str, cache: &Path, http: Arc<dyn Http>, language: Arc<RwLo
     let text = |texts: &index::Texts| index::said(texts, &spoken).map(|t| t.trim().to_string()).unwrap_or_default();
     let name = match built_in {
         Some(known) => known.name.to_string(),
-        None => Some(text(&info.name)).filter(|name| !name.is_empty()).unwrap_or(host),
+        None => {
+            let own = Some(text(&info.name)).filter(|name| !name.is_empty()).unwrap_or(host);
+            not_anothers(&own, &link.address)
+        }
     };
     let pinned_by_link = link.fingerprint.is_some();
     // Each a whole text of its own: one sentence glued after another would stay in
@@ -313,8 +370,12 @@ pub fn look_at(text: &str, cache: &Path, http: Arc<dyn Http>, language: Arc<RwLo
     })
 }
 
-/// Drop what [`look_at`] fetched for an offer the person turned down.
-pub fn forget(offer: &Offer, cache: &Path, http: Arc<dyn Http>) {
+/// Drop what [`look_at`] fetched for an offer the person turned down. (Not of a
+/// repository that is among theirs: they looked at one they have.)
+pub fn forget(offer: &Offer, there: Option<&Set>, cache: &Path, http: Arc<dyn Http>) {
+    if there.is_some_and(|set| set.at(&offer.address).is_some()) {
+        return;
+    }
     if offer.built_in.is_none() && known::at(&offer.address).is_none() {
         Repo::new(&offer.id, &offer.name, &offer.address, &offer.fingerprint, cache, http, Default::default()).forget();
     }

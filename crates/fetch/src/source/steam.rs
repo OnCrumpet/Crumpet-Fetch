@@ -698,7 +698,7 @@ impl Steam {
         // A game's kind, or what kind of software it is, from its genres.
         crate::categories::map::file(
             &mut app,
-            d.genres.iter().map(|genre| crate::categories::map::steam(&genre.description)),
+            d.genres.iter().map(|genre| crate::categories::map::steam(genre.in_english())),
         );
         // What the person should know before pressing the button, most important first.
         let mut notices: Vec<String> = Vec::new();
@@ -738,6 +738,34 @@ impl Steam {
             app.warning = Some(notices.join(" "));
         }
         Ok(self.mark_installed(app))
+    }
+
+    /// The day a game came out. Its record has it in words of the person's language,
+    /// read only in English: else Steam's other answer has it as a number (the very one
+    /// the page asks for what `standing` says, so it is one request for both).
+    fn came_out(&self, d: &Details, language: &str) -> String {
+        let Some(said) = d.release_date.as_ref() else { return String::new() };
+        let day = day_of(&said.date);
+        if !day.is_empty() || said.coming_soon || language == "english" {
+            return day;
+        }
+        let answer = self.http.get(&self.standing_address(&d.steam_appid.to_string())).ok();
+        let answer = answer.and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        answer
+            .and_then(|answer| answer.pointer("/response/store_items/0/release/steam_release_date")?.as_i64()) // (not shown)
+            .filter(|day| *day > 0)
+            .map(crate::model::date_from_unix)
+            .unwrap_or_default()
+    }
+
+    /// Where Steam says when a game came out, how long its price lasts and which
+    /// languages it speaks.
+    fn standing_address(&self, key: &str) -> String {
+        let input = format!(
+            "{{\"ids\":[{{\"appid\":{key}}}],\"context\":{{\"language\":\"english\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_basic_info\":true,\"include_release\":true,\"include_supported_languages\":true}}}}",
+            self.country.to_ascii_uppercase()
+        );
+        format!("{}/IStoreBrowseService/GetItems/v1?input_json={}", self.browse, url_encode(&input))
     }
 
     fn mark_installed(&self, mut app: AppSummary) -> AppSummary {
@@ -1109,7 +1137,50 @@ const ADD_ONS: usize = 12;
 
 #[derive(Deserialize)]
 struct Genre {
+    /// Steam's number for it, which is the same in every language.
+    #[serde(default)]
+    id: Value,
+    #[serde(default)]
     description: String,
+}
+
+impl Genre {
+    /// Its name in English, whatever language Steam answered in: what other stores'
+    /// words for a kind are compared with. As Steam wrote it where the number is not
+    /// one known here.
+    /// [The numbers are those appdetails gives beside its English names.]
+    fn in_english(&self) -> &str {
+        let id = match &self.id {
+            Value::String(id) => id.parse().unwrap_or(0),
+            id => id.as_u64().unwrap_or(0),
+        };
+        match id {
+            1 => "Action",
+            2 => "Strategy",
+            3 => "RPG",
+            4 => "Casual",
+            9 => "Racing",
+            18 => "Sports",
+            23 => "Indie",
+            25 => "Adventure",
+            28 => "Simulation",
+            29 => "Massively Multiplayer",
+            37 => "Free To Play",
+            50 => "Accounting",
+            51 => "Animation & Modeling",
+            52 => "Audio Production",
+            53 => "Design & Illustration",
+            54 => "Education",
+            55 => "Photo Editing",
+            56 => "Software Training",
+            57 => "Utilities",
+            58 => "Video Production",
+            59 => "Web Publishing",
+            60 => "Game Development",
+            70 => "Early Access",
+            _ => &self.description,
+        }
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -1608,10 +1679,16 @@ impl Source for Steam {
                 let mut app = AppSummary::new(AppId::new(SourceKind::Steam, hit.id.to_string()), hit.name);
                 Self::mark_rated(&mut app, hit.id, &rated);
                 app.homepage = format!("https://store.steampowered.com/app/{}", hit.id);
-                // A search hit's price being absent means free to play.
-                app.price = price_text(hit.price.as_ref(), true);
-                app.discount = discount_of(hit.price.as_ref());
-                app.controls = controls_of(hit.controller_support.as_deref());
+                // A hit without a price is free, or not out yet, or no longer sold: it
+                // keeps what Steam's other answer says of it, just above, which is
+                // "Free" only for what is.
+                if hit.price.is_some() {
+                    app.price = price_text(hit.price.as_ref(), false);
+                    app.discount = discount_of(hit.price.as_ref());
+                }
+                let listed = controls_of(hit.controller_support.as_deref());
+                app.controls.gamepad |= listed.gamepad;
+                app.controls.partly = (app.controls.partly || listed.partly) && !app.controls.gamepad;
                 app.icon_url = art_or(&rated, hit.id, hit.tiny_image);
                 // (Its rating from the search page only where Steam's count, as its
                 // page has it, did not come: the page's sentence is of reviews in
@@ -1654,10 +1731,11 @@ impl Source for Steam {
     /// it lists, and for Phantom Liberty, which names the game it is for.]
     fn add_ons(&self, key: &str) -> Vec<AppSummary> {
         let Ok(game) = self.details(key) else { return Vec::new() };
-        // Each is asked about by itself: Steam answers for one game at a time.
-        game.dlc
-            .iter()
-            .take(ADD_ONS)
+        let ids: Vec<u64> = game.dlc.iter().take(ADD_ONS).copied().collect();
+        // Which are for adults, and the age each is for: all in one request.
+        let rated = self.rated_among(&ids);
+        // The rest is asked of each by itself: Steam answers for one game at a time.
+        ids.iter()
             .filter_map(|id| {
                 let d = self.details(&id.to_string()).ok()?;
                 let mut app = AppSummary::new(AppId::new(SourceKind::Steam, d.steam_appid.to_string()), d.name);
@@ -1667,6 +1745,11 @@ impl Source for Steam {
                 app.icon_url = own_picture(d.header_image);
                 app.homepage = format!("https://store.steampowered.com/app/{}", d.steam_appid);
                 app.categories = vec!["games"];
+                app.adult = adult_only(&d.content_descriptors.ids);
+                if let Some(rated) = rated.get(id) {
+                    app.adult |= rated.adult;
+                    app.min_age = rated.age;
+                }
                 Some(self.mark_installed(app))
             })
             .collect()
@@ -1765,7 +1848,9 @@ impl Source for Steam {
     }
 
     fn tags(&self, key: &str) -> Vec<String> {
-        self.details(key).map(|d| d.genres.into_iter().map(|genre| genre.description).collect()).unwrap_or_default()
+        self.details(key)
+            .map(|d| d.genres.iter().map(|genre| genre.in_english().to_string()).collect())
+            .unwrap_or_default()
     }
 
     /// Its players' tags, most voted first, in the person's language: what says it is a
@@ -2369,7 +2454,7 @@ impl Source for Steam {
         // day is the one the game came out, not the day it last changed.
         Ok(vec![Release {
             version: String::new(),
-            published: d.release_date.as_ref().map(|r| day_of(&r.date)).unwrap_or_default(),
+            published: self.came_out(&d, &LANGUAGE.read().unwrap().to_string()),
             prerelease: false,
             downloads: None,
             notes: String::new(),
@@ -2493,11 +2578,7 @@ impl Steam {
             supported: bool,
             full_audio: bool,
         }
-        let input = format!(
-            "{{\"ids\":[{{\"appid\":{key}}}],\"context\":{{\"language\":\"english\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_basic_info\":true,\"include_release\":true,\"include_supported_languages\":true}}}}",
-            self.country.to_ascii_uppercase()
-        );
-        let url = format!("{}/IStoreBrowseService/GetItems/v1?input_json={}", self.browse, url_encode(&input));
+        let url = self.standing_address(key);
         let answer = self.http.get(&url).ok().and_then(|text| serde_json::from_str::<Answer>(&text).ok());
         let Some(item) = answer.and_then(|answer| answer.response.store_items.into_iter().next()) else {
             return Standing::default();
@@ -2786,6 +2867,110 @@ mod tests {
         let other = also_needs(Some("2K Account"), None).unwrap();
         assert_eq!((other.account.as_str(), other.launcher), ("2K", None));
         assert_eq!(also_needs(None, Some("Denuvo Anti-tamper")), None);
+    }
+
+    /// Answers by what an address contains, and with nothing for the rest.
+    struct Answers(&'static [(&'static str, &'static str)]);
+    impl Http for Answers {
+        fn get(&self, url: &str) -> Result<String> {
+            let url = url.replace("%22", "\"").replace("%3A", ":").replace("%7D", "}");
+            let found = self.0.iter().find(|(part, _)| url.contains(part));
+            found.map(|(_, body)| body.to_string()).ok_or(Error::NotFound(url))
+        }
+        fn download(
+            &self,
+            url: &str,
+            _: &std::path::Path,
+            _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+        ) -> Result<String> {
+            Err(Error::NotFound(url.into()))
+        }
+    }
+
+    fn steam_that_says(answers: &'static [(&'static str, &'static str)]) -> Steam {
+        let linux = Platform::preset("linux-x64-debian").unwrap();
+        Steam::with_api(Arc::new(Answers(answers)), "https://st/api", &linux, vec![], true)
+    }
+
+    #[test]
+    fn a_kind_and_a_day_are_read_in_every_language() {
+        let steam = steam_that_says(&[(
+            "include_release",
+            r#"{"response":{"store_items":[{"appid":5,"release":{"steam_release_date":1456506000}}]}}"#,
+        )]);
+        let german: Details = serde_json::from_str(
+            r#"{"name":"Tal","steam_appid":5,"genres":[{"id":"3","description":"Rollenspiel"},{"id":"999","description":"Neu"}],
+                "release_date":{"coming_soon":false,"date":"26. Feb. 2016"}}"#,
+        )
+        .unwrap();
+        let words: Vec<&str> = german.genres.iter().map(Genre::in_english).collect();
+        assert_eq!(words, ["RPG", "Neu"]);
+        assert_eq!(crate::categories::map::steam(words[0]).game, Some("rpg"));
+        assert_eq!(steam.came_out(&german, "german"), "2016-02-26");
+        // In English the words say it, and nothing more is asked.
+        assert_eq!(steam.came_out(&german, "english"), "");
+    }
+
+    /// An add-on may be for adults where its game is not.
+    #[test]
+    fn an_add_on_for_adults_is_marked_so_and_left_out_in_family_mode() {
+        let answers = &[
+            ("appids=10&", r#"{"10":{"success":true,"data":{"name":"Cafe","steam_appid":10,"dlc":[11,12,13]}}}"#),
+            (
+                "appids=11&",
+                r#"{"11":{"success":true,"data":{"name":"Cafe 18+","steam_appid":11,"content_descriptors":{"ids":[3]}}}}"#,
+            ),
+            ("appids=12&", r#"{"12":{"success":true,"data":{"name":"Cafe Music","steam_appid":12}}}"#),
+            ("appids=13&", r#"{"13":{"success":true,"data":{"name":"Cafe Noir","steam_appid":13}}}"#),
+            (
+                "include_ratings",
+                r#"{"response":{"store_items":[{"appid":13,"game_rating":{"rating":"16","agency":3}}]}}"#,
+            ),
+        ];
+        let steam = steam_that_says(answers);
+        let told: Vec<_> = steam.add_ons("10").into_iter().map(|a| (a.name, a.adult, a.min_age)).collect();
+        assert_eq!(
+            told,
+            [
+                ("Cafe 18+".to_string(), true, None),
+                ("Cafe Music".to_string(), false, None),
+                ("Cafe Noir".to_string(), false, Some(16))
+            ]
+        );
+        let listed = |parental: crate::parental::Policy| -> Vec<String> {
+            let http: Arc<dyn Http> = Arc::new(Answers(answers));
+            let linux = Platform::preset("linux-x64-debian").unwrap();
+            let sources: Vec<Arc<dyn Source>> = vec![Arc::new(steam_that_says(answers))];
+            let mut catalog = crate::catalog::Catalog::with_sources(linux, http, sources, Default::default());
+            catalog.parental = parental;
+            catalog.add_ons(&AppId::new(SourceKind::Steam, "10")).into_iter().map(|app| app.name).collect()
+        };
+        use crate::parental::Policy;
+        assert_eq!(listed(Policy::default()).len(), 3);
+        let family = Policy { family_mode: true, up_to_age: Some(12), ..Policy::default() };
+        assert_eq!(listed(family), ["Cafe Music"]);
+    }
+
+    /// No price in a search says nothing by itself: a game that is not out has none.
+    #[test]
+    fn a_hit_without_a_price_is_free_only_where_steam_says_so() {
+        let steam = steam_that_says(&[
+            (
+                "storesearch",
+                r#"{"total":3,"items":[
+                    {"type":"app","name":"Soon","id":1,"platforms":{"windows":true}},
+                    {"type":"app","name":"Gratis","id":2,"platforms":{"windows":true}},
+                    {"type":"app","name":"Unknown","id":3,"platforms":{"windows":true}}]}"#,
+            ),
+            (
+                "include_ratings",
+                r#"{"response":{"store_items":[{"appid":1,"is_free":false,"platforms":{"steam_deck_compat_category":3}},{"appid":2,"is_free":true}]}}"#,
+            ),
+        ]);
+        let hits = steam.search("game", 5).unwrap();
+        let prices: Vec<Option<&str>> = hits.iter().map(|hit| hit.price.as_deref()).collect();
+        assert_eq!(prices, [None, Some("Free"), None]);
+        assert!(hits[0].controls.gamepad || hits[0].controls.partly, "what Valve's test says is kept: {:?}", hits[0]);
     }
 
     /// A game Steam files under "Steam Cloud" keeps its saves there; one it does not,

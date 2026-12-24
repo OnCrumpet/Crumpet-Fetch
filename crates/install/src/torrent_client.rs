@@ -85,13 +85,14 @@ impl Own {
     /// Nothing is started, and nothing is sent, until a torrent is added (or
     /// `resume` finds one that was not finished).
     pub fn new(folder: &Path, notes: &Path) -> Own {
+        let asked = pages_kept(notes);
         Own {
             folder: folder.to_path_buf(),
             notes: notes.to_path_buf(),
             share: Arc::new(AtomicBool::new(false)),
-            chosen: Arc::new(Mutex::new(chosen_kept(notes))),
+            chosen: Arc::new(Mutex::new(chosen_kept(notes, &asked))),
             links: Mutex::new(Default::default()),
-            asked: Arc::new(Mutex::new(pages_kept(notes))),
+            asked: Arc::new(Mutex::new(asked)),
             adding: Default::default(),
             putting: Default::default(),
             arrived: Arc::new(Mutex::new(arrived_kept(notes))),
@@ -549,17 +550,33 @@ impl Client for Own {
 /// Each torrent's choice to be shared or not, kept beside the notes.
 const CHOSEN: &str = "sharing.json"; // (not shown)
 
-fn chosen_kept(notes: &Path) -> std::collections::HashMap<String, bool> {
-    std::fs::read_to_string(notes.join(CHOSEN))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+/// The choices that were made. Where they are there and cannot be read (cut off half way,
+/// as an earlier version wrote them), none of the torrents here now is shared until the
+/// person says so: one of them may be one they had stopped.
+fn chosen_kept(
+    notes: &Path,
+    asked: &std::collections::HashMap<String, Option<Id20>>,
+) -> std::collections::HashMap<String, bool> {
+    let text = match std::fs::read(notes.join(CHOSEN)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Default::default(),
+        Err(_) => Vec::new(),
+    };
+    serde_json::from_slice(&text).unwrap_or_else(|_| {
+        let none: std::collections::HashMap<String, bool> = asked.keys().map(|key| (key.clone(), false)).collect();
+        keep_chosen(notes, &none);
+        none
+    })
+}
+
+/// Write one of the notes whole, or leave the one there as it is.
+fn keep(notes: &Path, name: &str, text: &str) {
+    let _ = crumpet_fetch::library::write_private(&notes.join(name), text.as_bytes());
 }
 
 fn keep_chosen(notes: &Path, chosen: &std::collections::HashMap<String, bool>) {
     if let Ok(text) = serde_json::to_string(chosen) {
-        let _ = std::fs::create_dir_all(notes);
-        let _ = std::fs::write(notes.join(CHOSEN), text);
+        keep(notes, CHOSEN, &text);
     }
 }
 
@@ -574,8 +591,7 @@ fn arrived_kept(notes: &Path) -> std::collections::HashSet<String> {
 
 fn keep_arrived(notes: &Path, arrived: &std::collections::HashSet<String>) {
     if let Ok(text) = serde_json::to_string(arrived) {
-        let _ = std::fs::create_dir_all(notes);
-        let _ = std::fs::write(notes.join(ARRIVED), text);
+        keep(notes, ARRIVED, &text);
     }
 }
 
@@ -595,8 +611,7 @@ fn keep_pages(notes: &Path, asked: &std::collections::HashMap<String, Option<Id2
     let known: std::collections::HashMap<&String, String> =
         asked.iter().filter_map(|(page, hash)| Some((page, hash.as_ref()?.as_string()))).collect();
     if let Ok(text) = serde_json::to_string(&known) {
-        let _ = std::fs::create_dir_all(notes);
-        let _ = std::fs::write(notes.join(PAGES), text);
+        keep(notes, PAGES, &text);
     }
 }
 
@@ -751,6 +766,23 @@ mod tests {
         moved.set_sharing("recipe:harbor", false).unwrap();
         assert!(moved.found_in(false, id) && !moved.found_in(true, id));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_damaged_note_of_what_is_shared_shares_none_of_them() {
+        let notes = std::env::temp_dir().join(format!("crumpet-torrent-notes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&notes);
+        std::fs::create_dir_all(&notes).unwrap();
+        let (one, two) = ("a".repeat(40), "b".repeat(40));
+        std::fs::write(notes.join(PAGES), format!(r#"{{"{one}":"{one}","{two}":"{two}"}}"#)).unwrap();
+        std::fs::write(notes.join(CHOSEN), format!(r#"{{"{one}":fal"#)).unwrap();
+        for _ in 0..2 {
+            let client = Own::new(&notes, &notes);
+            client.share.store(true, Ordering::SeqCst);
+            assert!(!client.wants_shared(&one) && !client.wants_shared(&two));
+            assert!(client.wants_shared("another"), "one added later goes by the setting");
+        }
+        let _ = std::fs::remove_dir_all(&notes);
     }
 
     /// One client offers a file and another, told only where the first is, fetches

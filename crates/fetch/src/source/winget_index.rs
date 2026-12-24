@@ -278,13 +278,18 @@ pub fn packages_in(index: &[u8]) -> Result<Vec<Package>> {
     Ok(packages)
 }
 
+/// Whether the index kept in `dir` was fetched within the last day.
+pub fn is_fresh(dir: &Path) -> bool {
+    std::fs::metadata(dir.join("source2.msix")) // (not shown)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|at| SystemTime::now().duration_since(at).is_ok_and(|age| age < MAX_AGE))
+}
+
 /// The index as it was last kept in `dir`, however old, and whether it is fresh
 /// (fetched within the last day). `None` where none has been kept yet.
 pub fn kept(dir: &Path) -> Option<(Vec<Package>, bool)> {
     let kept = dir.join("source2.msix");
-    let fresh = std::fs::metadata(&kept)
-        .and_then(|meta| meta.modified())
-        .is_ok_and(|at| SystemTime::now().duration_since(at).is_ok_and(|age| age < MAX_AGE));
+    let fresh = is_fresh(dir);
     let packages = packages_in(&std::fs::read(&kept).ok()?).ok()?;
     Some((packages, fresh))
 }
@@ -293,9 +298,7 @@ pub fn kept(dir: &Path) -> Option<(Vec<Package>, bool)> {
 /// is still used when a newer one cannot be had.
 pub fn load(http: &dyn Http, dir: &Path) -> Result<Vec<Package>> {
     let kept = dir.join("source2.msix");
-    let fresh = std::fs::metadata(&kept)
-        .and_then(|meta| meta.modified())
-        .is_ok_and(|at| SystemTime::now().duration_since(at).is_ok_and(|age| age < MAX_AGE));
+    let fresh = is_fresh(dir);
     if !fresh {
         std::fs::create_dir_all(dir)?;
         let fetched = dir.join("source2.msix.new");
@@ -370,6 +373,8 @@ pub struct Installer {
     pub sha256: String,
     /// `user` or `machine`, when said.
     pub scope: String,
+    /// The language it sets the program up in (`de-DE`), where there is one for each.
+    pub locale: String,
 }
 
 /// The installers in a version's installer file. What is said once at the top goes
@@ -395,6 +400,9 @@ pub fn installers_in(text: &str) -> Vec<Installer> {
             if let Some(scope) = value_of(line, "Scope") {
                 overall.scope = scope.to_lowercase();
             }
+            if let Some(locale) = value_of(line, "InstallerLocale") {
+                overall.locale = locale.to_lowercase();
+            }
             continue;
         }
         if !listing {
@@ -407,7 +415,7 @@ pub fn installers_in(text: &str) -> Vec<Installer> {
         // An item of the list starts at the list's margin with a dash.
         let Some(line) = margin.filter(|margin| inward >= *margin).map(|margin| &line[margin..]) else { continue };
         if begins(line) {
-            found.push(Installer { kind: String::new(), scope: String::new(), ..Installer::default() });
+            found.push(Installer::default());
         }
         // Only an installer's own lines, not those of something listed inside it.
         let own = line.starts_with("- ") || (line.starts_with("  ") && !line[2..].starts_with([' ', '-']));
@@ -422,6 +430,8 @@ pub fn installers_in(text: &str) -> Vec<Installer> {
             installer.sha256 = sum.to_lowercase();
         } else if let Some(scope) = value_of(line, "Scope") {
             installer.scope = scope.to_lowercase();
+        } else if let Some(locale) = value_of(line, "InstallerLocale") {
+            installer.locale = locale.to_lowercase();
         }
     }
     for installer in &mut found {
@@ -430,6 +440,9 @@ pub fn installers_in(text: &str) -> Vec<Installer> {
         }
         if installer.scope.is_empty() {
             installer.scope = overall.scope.clone();
+        }
+        if installer.locale.is_empty() {
+            installer.locale = overall.locale.clone();
         }
     }
     found
@@ -448,6 +461,12 @@ impl Installer {
 /// checksum to hold it to. Windows' app packages (MSIX, APPX) cannot be used: Proton
 /// has nothing that installs them.
 pub fn for_proton(installers: &[Installer]) -> Option<&Installer> {
+    for_proton_in(installers, "")
+}
+
+/// The same, for someone who speaks `language` ("de"): of installers told apart by
+/// language, theirs, else one for every language, else the English one.
+pub fn for_proton_in<'a>(installers: &'a [Installer], language: &str) -> Option<&'a Installer> {
     let usable = |i: &&Installer| {
         matches!(i.kind.as_str(), "nullsoft" | "inno" | "burn" | "exe" | "portable" | "msi" | "wix")
             && i.url.starts_with("https://")
@@ -469,7 +488,26 @@ pub fn for_proton(installers: &[Installer]) -> Option<&Installer> {
         // through Proton longer.
         Some(2 * (arch + usize::from(i.scope != "user")) + usize::from(i.is_msi()))
     };
-    installers.iter().filter(usable).filter_map(|i| rank(&i).map(|r| (r, i))).min_by_key(|(r, _)| *r).map(|(_, i)| i)
+    // (One in a language nobody asked for comes after all that are not, whatever else
+    // speaks for it.)
+    let first = |tag: &str| tag.split(['-', '_']).next().unwrap_or("").to_lowercase();
+    let spoken = |i: &Installer| match first(&i.locale).as_str() {
+        "" => (false, 2),
+        // Two that are written in two ways: Brazil's and the simplified letters are what
+        // Crumpet itself speaks.
+        said if said == first(language) => (false, u8::from(matches!(i.locale.as_str(), "pt-pt" | "zh-tw" | "zh-hk"))), // (not shown)
+        "en" => (false, 3),
+        _ => (true, 4),
+    };
+    installers
+        .iter()
+        .filter(usable)
+        .filter_map(|i| rank(&i).map(|rank| (i, rank)))
+        .min_by_key(|(i, rank)| {
+            let (foreign, spoken) = spoken(i);
+            (foreign, *rank, spoken)
+        })
+        .map(|(i, _)| i)
 }
 
 /// The licence and agreements a version's description file names (`LicenseUrl`, and
@@ -576,6 +614,31 @@ pub fn addresses_in(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn of_an_installer_for_each_language_the_persons_is_used() {
+        let sum = "ab".repeat(32);
+        let one = |arch: &str, locale: &str| {
+            let locale = if locale.is_empty() { String::new() } else { format!("  InstallerLocale: {locale}\n") };
+            let name = locale.trim().rsplit(' ').next().unwrap_or("").to_string();
+            format!("- Architecture: {arch}\n{locale}  InstallerUrl: https://dl.example/{arch}{name}.exe\n  InstallerSha256: {sum}\n")
+        };
+        let list = |items: &[(&str, &str)]| {
+            let items: String = items.iter().map(|(arch, locale)| one(arch, locale)).collect();
+            installers_in(&format!("InstallerType: nullsoft\nInstallers:\n{items}"))
+        };
+        let chosen = |installers: &[Installer], language: &str| {
+            for_proton_in(installers, language).unwrap().url.trim_start_matches("https://dl.example/").to_string()
+        };
+        let many = list(&[("x64", "ar"), ("x64", "de-DE"), ("x64", "pt-PT"), ("x64", "pt-BR"), ("x64", "en-US")]);
+        assert_eq!(chosen(&many, "de"), "x64de-DE.exe");
+        assert_eq!(chosen(&many, "pt"), "x64pt-BR.exe");
+        assert_eq!(chosen(&many, "fr"), "x64en-US.exe");
+        assert_eq!(chosen(&many, ""), "x64en-US.exe");
+        assert_eq!(chosen(&list(&[("x64", "en-US"), ("x64", "")]), "fr"), "x64.exe", "one for every language");
+        assert_eq!(chosen(&list(&[("x64", "ar"), ("x86", "en-US")]), "fr"), "x86en-US.exe");
+        assert_eq!(chosen(&list(&[("x64", "ar"), ("x64", "ja")]), "fr"), "x64ar.exe", "there is nothing else");
+    }
 
     const INSTALLERS: &str = "# Created using wingetcreate\nPackageIdentifier: WinMerge.WinMerge\nPackageVersion: 2.16.60\nInstallerType: inno\nFileExtensions:\n- winmerge\nInstallers:\n- Architecture: x86\n  Scope: machine\n  InstallerUrl: https://example.invalid/WinMerge-Setup.exe\n  InstallerSha256: 2FBC886BE8B28D8D542AAFE430E4440B449D2E4107BD13CDB5C9238D165A2329\n- Architecture: x64\n  Scope: user\n  InstallerUrl: https://example.invalid/WinMerge-x64-PerUser-Setup.exe\n  InstallerSha256: 35217E6B3BB981E37B7CE3858E686E4EE3AFE5CB7820FF5960258829FEA0BA03\n  Dependencies:\n    PackageDependencies:\n    - PackageIdentifier: Other.Thing\n      InstallerUrl: https://example.invalid/not-this.exe\n- Architecture: x64\n  Scope: machine\n  InstallerUrl: https://example.invalid/WinMerge-x64-Setup.exe\n  InstallerSha256: ED01097F60B63B3E7D58B3036064C40F05504A47C23C231A1081142295815F7F\n- Architecture: arm64\n  InstallerType: msix\n  InstallerUrl: https://example.invalid/WinMerge-ARM64.msix\n  InstallerSha256: 6BD632957D3A89FA8D7BC724D509E000A12BFA8141000A8925C0847BD6457FDE\nManifestType: installer\n";
 

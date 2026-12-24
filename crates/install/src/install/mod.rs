@@ -753,8 +753,12 @@ fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
 pub fn sweep_parcels(dirs: &Dirs) {
     for folder in [dirs.cache.join("bundles"), dirs.cache.join("apks"), dirs.cache.join("packages")] {
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            if entry.file_type().is_ok_and(|kind| kind.is_file()) {
-                let _ = std::fs::remove_file(entry.path());
+            let file = entry.path();
+            // (One the command line is fetching just now is not from before.)
+            let coming = file.extension().is_some_and(|end| end == "part")
+                && crumpet_fetch::http::being_fetched(&file.with_extension(""));
+            if entry.file_type().is_ok_and(|kind| kind.is_file()) && !coming {
+                let _ = std::fs::remove_file(file);
             }
         }
     }
