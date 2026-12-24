@@ -27,6 +27,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 - `Http::download_for_cache` is `download` without waiting for the disk itself, which
   pictures now use. It has a default, so other implementations go on as they are. A
   picture left empty by a power cut is fetched again.
+- The home page's lists, and an app's listings at other sources (`Catalog::elsewhere`),
+  are asked of all the sources at once. What comes back is in the same order, and no
+  source is asked more than it was.
 
 ## 0.10.7 (2026-12-23)
 

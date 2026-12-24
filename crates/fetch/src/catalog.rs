@@ -514,49 +514,85 @@ impl Catalog {
             return Vec::new();
         }
         let game = [Steam, Gog].contains(&app.id.source);
-        let mut found: Vec<AppSummary> = Vec::new();
-        for source in self.sources.iter().filter(|source| source.kind() != app.id.source && self.uses(source.as_ref()))
-        {
-            let kind = source.kind();
-            let asked = match game {
-                true => [Steam, Gog].contains(&kind),
-                false => ![Steam, Gog].contains(&kind) && !apart.contains(&kind) && !kind.is_forge(),
-            };
-            if !asked {
-                continue;
-            }
-            // A project is asked for by its name as words (Flathub finds nothing for
-            // "HeroicGamesLauncher", and Heroic for "Heroic Games Launcher"), then as
-            // it is written, then by its first word (the AUR finds its packages of
-            // Heroic for "heroic" only): each only where the one before found nothing
-            // that fits.
-            let mut asked_for = vec![app.name.clone()];
-            if app.id.source.is_forge() {
-                let spoken = crate::merge::spoken_name(&app.name);
-                let first = spoken.split_whitespace().next().unwrap_or_default().to_string();
-                asked_for = vec![spoken.clone(), app.name.clone()];
-                if first.chars().count() >= 4 && first != spoken {
-                    asked_for.push(first);
-                }
-                asked_for.dedup();
-            }
-            // The same as the app, and as every other listing taken so far: a chain
-            // of near-misses must not pull unrelated things together.
-            let fits = |hit: &AppSummary| match game {
-                true => crate::merge::same_app(app, hit),
+        let asked: Vec<&Arc<dyn Source>> = self
+            .sources
+            .iter()
+            .filter(|source| source.kind() != app.id.source && self.uses(source.as_ref()))
+            .filter(|source| match game {
+                true => [Steam, Gog].contains(&source.kind()),
                 false => {
-                    crate::merge::surely_same(app, hit)
-                        && found
-                            .iter()
-                            .all(|taken| crate::merge::same_app(taken, hit) || crate::merge::same_project(app, hit))
+                    ![Steam, Gog].contains(&source.kind())
+                        && !apart.contains(&source.kind())
+                        && !source.kind().is_forge()
                 }
+            })
+            .collect();
+        // A project is asked for by its name as words (Flathub finds nothing for
+        // "HeroicGamesLauncher", and Heroic for "Heroic Games Launcher"), then as
+        // it is written, then by its first word (the AUR finds its packages of
+        // Heroic for "heroic" only): each only where the one before found nothing
+        // that fits.
+        let mut asked_for = vec![app.name.clone()];
+        if app.id.source.is_forge() {
+            let spoken = crate::merge::spoken_name(&app.name);
+            let first = spoken.split_whitespace().next().unwrap_or_default().to_string();
+            asked_for = vec![spoken.clone(), app.name.clone()];
+            if first.chars().count() >= 4 && first != spoken {
+                asked_for.push(first);
+            }
+            asked_for.dedup();
+        }
+        // The same as the app.
+        let like = |hit: &AppSummary| match game {
+            true => crate::merge::same_app(app, hit),
+            false => crate::merge::surely_same(app, hit),
+        };
+        // All the sources at once: the page waits for the slowest, not for each in turn.
+        // Each asks by the next name only where the one before found nothing like the app;
+        // what it says is the listings like it, and the names it has not asked by.
+        let ask = |source: &Arc<dyn Source>, names: &mut std::slice::Iter<String>| -> Vec<AppSummary> {
+            for name in names.by_ref() {
+                let Ok(hits) = source.search(name, 8) else {
+                    *names = Default::default();
+                    break;
+                };
+                let fitting: Vec<AppSummary> = hits.into_iter().filter(like).collect();
+                if !fitting.is_empty() {
+                    return fitting;
+                }
+            }
+            Vec::new()
+        };
+        let answers = std::thread::scope(|scope| {
+            let (ask, asked_for) = (&ask, &asked_for);
+            let asking: Vec<_> = asked
+                .into_iter()
+                .map(|source| {
+                    scope.spawn(move || {
+                        let mut names = asked_for.iter();
+                        (source, ask(source, &mut names), names)
+                    })
+                })
+                .collect();
+            // (One that failed has nothing to say, as in a search.)
+            asking.into_iter().filter_map(|answer| answer.join().ok()).collect::<Vec<_>>()
+        });
+        // And the same as every other listing taken so far, in the sources' own order: a
+        // chain of near-misses must not pull unrelated things together.
+        let mut found: Vec<AppSummary> = Vec::new();
+        for (source, mut hits, mut names) in answers {
+            let fits = |hit: &AppSummary| {
+                game || found
+                    .iter()
+                    .all(|taken| crate::merge::same_app(taken, hit) || crate::merge::same_project(app, hit))
             };
-            for query in &asked_for {
-                let Ok(hits) = source.search(query, 8) else { break };
-                if let Some(hit) = hits.into_iter().find(|hit| fits(hit)) {
+            // (Where none of those is, the names left are asked by after all.)
+            while !hits.is_empty() {
+                if let Some(hit) = hits.into_iter().find(fits) {
                     found.push(hit);
                     break;
                 }
+                hits = ask(source, &mut names);
             }
         }
         // Known to every page from now on, not only to the one that asked; and none
@@ -948,15 +984,17 @@ impl Catalog {
         *self.interests.write().unwrap() = kinds;
     }
 
-    fn lists_of(&self, lists: impl Fn(&dyn Source) -> Vec<(String, Vec<AppSummary>)>) -> Vec<Section> {
-        let mut sections = Vec::new();
-        for source in &self.sources {
-            if !self.uses(source.as_ref()) {
-                continue;
-            }
-            sections.extend(self.fit_for_home(lists(source.as_ref())));
-        }
-        sections
+    /// Every source asked at the same time, the rows in the sources' own order: the
+    /// page waits for the slowest one, not for all of them one after another.
+    fn lists_of(&self, lists: impl Fn(&dyn Source) -> Vec<(String, Vec<AppSummary>)> + Sync) -> Vec<Section> {
+        let lists = &lists;
+        let given: Vec<Vec<(String, Vec<AppSummary>)>> = std::thread::scope(|scope| {
+            let asked: Vec<_> =
+                self.sources_in_use().into_iter().map(|source| scope.spawn(move || lists(source.as_ref()))).collect();
+            // (One that failed has no rows: the others' are shown.)
+            asked.into_iter().map(|answer| answer.join().unwrap_or_default()).collect()
+        });
+        given.into_iter().flat_map(|lists| self.fit_for_home(lists)).collect()
     }
 
     /// A source's lists as the home page may show them.
@@ -2816,5 +2854,112 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A source that answers each name with what it is told to, after a while, and notes
+    /// what it is asked.
+    struct Told {
+        kind: SourceKind,
+        after: std::time::Duration,
+        answers: Vec<(&'static str, AppSummary)>,
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Told {
+        fn new(kind: SourceKind, millis: u64, answers: Vec<(&'static str, AppSummary)>) -> Arc<Told> {
+            Arc::new(Told { kind, after: std::time::Duration::from_millis(millis), answers, asked: Default::default() })
+        }
+        fn note(&self, what: &str) {
+            std::thread::sleep(self.after);
+            self.asked.lock().unwrap().push(what.to_string());
+        }
+    }
+
+    impl Source for Told {
+        fn kind(&self) -> SourceKind {
+            self.kind
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            true
+        }
+        fn search(&self, query: &str, _: usize) -> Result<Vec<AppSummary>> {
+            self.note(query);
+            if query == "Broken" {
+                return Err(Error::Network(query.to_string()));
+            }
+            Ok(self.answers.iter().filter(|(name, _)| *name == query).map(|(_, app)| app.clone()).collect())
+        }
+        fn collections(&self, _: usize) -> Vec<(String, Vec<AppSummary>)> {
+            self.note("collections");
+            assert!(self.kind != SourceKind::Snap, "a source that fails has no rows, and takes none from the others");
+            self.answers.iter().map(|(name, app)| (name.to_string(), vec![app.clone()])).collect()
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            Err(Error::NotFound(key.to_string()))
+        }
+        fn releases(&self, key: &str) -> Result<Vec<Release>> {
+            Err(Error::NotFound(key.to_string()))
+        }
+    }
+
+    fn listed_by(sources: &[Arc<Told>]) -> Catalog {
+        let sources = sources.iter().map(|source| source.clone() as Arc<dyn Source>).collect();
+        let platform = Platform::preset("linux-x64-arch").unwrap();
+        Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default())
+    }
+
+    fn from(id_: &str, name: &str, homepage: &str) -> AppSummary {
+        let mut app = AppSummary::new(id(id_), name);
+        app.homepage = homepage.to_string();
+        app
+    }
+
+    #[test]
+    fn the_sources_rows_come_in_the_sources_order_whichever_answers_first() {
+        let row = |title, id: &str| vec![(title, from(id, title, ""))];
+        let slow = Told::new(SourceKind::Flathub, 150, row("Slow", "flathub:org.example.Slow"));
+        let failing = Told::new(SourceKind::Snap, 0, row("Failing", "snap:failing"));
+        let quick = Told::new(SourceKind::Homebrew, 0, row("Quick", "brew:quick"));
+        let catalog = listed_by(&[slow.clone(), failing, quick.clone()]);
+        let titles: Vec<String> = catalog.collections(4).into_iter().map(|row| row.title).collect();
+        assert_eq!(titles, ["Slow", "Quick"]);
+        for source in [slow, quick] {
+            assert_eq!(*source.asked.lock().unwrap(), ["collections"], "each asked once");
+        }
+    }
+
+    /// Asked all at once, the sources are asked by the same names as one after another,
+    /// and no more; and the first of them still has the first say on what fits together.
+    #[test]
+    fn an_app_is_looked_for_elsewhere_in_the_sources_order_with_no_more_asking() {
+        let code = "https://github.com/quillworks/PlumEditor";
+        let app = from("github:quillworks/PlumEditor", "PlumEditor", code);
+        // Slowest, and first: the project under a name of its own.
+        let first = Told::new(SourceKind::Flathub, 150, vec![("Plum Editor", from("flathub:org.x.Fig", "Fig", code))]);
+        // One of the same name, which nothing says is that "Fig": not taken. By the next
+        // name but one, the project itself.
+        let second = Told::new(
+            SourceKind::Homebrew,
+            0,
+            vec![
+                ("Plum Editor", from("brew:plum-editor", "Plum Editor", "https://plum.example")),
+                ("Plum", from("brew:plum", "Plum", code)),
+            ],
+        );
+        // Nothing by any name.
+        let third = Told::new(SourceKind::Pacman, 0, Vec::new());
+        let catalog = listed_by(&[first.clone(), second.clone(), third.clone()]);
+        let found: Vec<String> = catalog.elsewhere(&app).iter().map(|app| app.id.to_string()).collect();
+        assert_eq!(found, ["flathub:org.x.Fig", "brew:plum"]);
+        assert_eq!(*first.asked.lock().unwrap(), ["Plum Editor"], "found: not asked by another name");
+        assert_eq!(*second.asked.lock().unwrap(), ["Plum Editor", "PlumEditor", "Plum"]);
+        assert_eq!(*third.asked.lock().unwrap(), ["Plum Editor", "PlumEditor", "Plum"]);
+        assert!(catalog.elsewhere(&app).is_empty(), "asked once in a run");
+        assert_eq!(first.asked.lock().unwrap().len(), 1);
+        // One that cannot be reached is not asked by the other names.
+        let broken = from("github:quillworks/Broken", "Broken", "https://github.com/quillworks/Broken");
+        let silent = Told::new(SourceKind::Flathub, 0, Vec::new());
+        assert!(listed_by(std::slice::from_ref(&silent)).elsewhere(&broken).is_empty());
+        assert_eq!(*silent.asked.lock().unwrap(), ["Broken"]);
     }
 }
