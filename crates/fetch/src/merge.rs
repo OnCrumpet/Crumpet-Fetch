@@ -1253,7 +1253,11 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
     // others cannot run, so nothing changes there.)
     for group in &mut groups {
         if windows_build(&group.lead) {
-            let native = |other: &&AppSummary| !windows_build(other) && runs_here(other) && !by_hand(other);
+            // (Not the website: whether it or the Windows app comes first is for the
+            // system to say, which `Catalog` knows and this does not.)
+            let native = |other: &&AppSummary| {
+                other.id.source != SourceKind::Web && !windows_build(other) && runs_here(other) && !by_hand(other)
+            };
             if let Some(native) = group.others.iter().position(|other| native(&other)) {
                 std::mem::swap(&mut group.lead, &mut group.others[native]);
                 group.why = Why::Native;

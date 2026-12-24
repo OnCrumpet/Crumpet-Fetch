@@ -237,21 +237,28 @@ fn way_through_proton(id: &AppId) -> bool {
     crate::related::family_of(crate::related::families(), &id).is_some_and(|family| family.members.iter().any(is_it))
 }
 
-/// Put each app that the lists know to be the same as a website straight before it.
-fn apps_before_their_sites(apps: &mut Vec<AppSummary>) {
-    for site in 0..apps.len() {
-        if apps[site].id.source != SourceKind::Web {
-            continue;
-        }
-        let its_app = |app: &AppSummary| {
-            !matches!(app.id.source, SourceKind::Web | SourceKind::Torrent)
-                && app.warning.is_none()
-                && app.install_label.as_deref() != Some(NOT_HERE)
-                && crate::merge::known_same(&app.id, &apps[site].id)
+/// Put an app that the lists know to be the same as a website straight before it,
+/// where it is made for this system, and straight after it where it is a Windows build
+/// on Linux.
+fn sites_beside_their_apps(apps: &mut Vec<AppSummary>, linux: bool) {
+    let foreign = |app: &AppSummary| linux && app.id.source == SourceKind::Winget && !way_through_proton(&app.id);
+    let is_app = |app: &AppSummary| {
+        !matches!(app.id.source, SourceKind::Web | SourceKind::Torrent)
+            && app.warning.is_none()
+            && app.install_label.as_deref() != Some(NOT_HERE)
+    };
+    let is_site = |app: &AppSummary| app.id.source == SourceKind::Web;
+    for at in 0..apps.len() {
+        // What stands here, and what ought to stand before it, if that comes later.
+        let here = &apps[at];
+        let sooner = |other: &AppSummary| {
+            (is_site(here) && is_app(other) && !foreign(other)) || (foreign(here) && is_site(other))
         };
-        if let Some(at) = (site + 1..apps.len()).find(|&at| its_app(&apps[at])) {
-            let app = apps.remove(at);
-            apps.insert(site, app);
+        let later = (at + 1..apps.len())
+            .find(|&later| sooner(&apps[later]) && crate::merge::known_same(&here.id, &apps[later].id));
+        if let Some(later) = later {
+            let first = apps.remove(later);
+            apps.insert(at, first);
         }
     }
 }
@@ -2343,10 +2350,11 @@ impl Catalog {
                 apps = ahead;
             }
         }
-        // The makers' own app for Windows or Android before their website: itch.io's app
-        // was only another source of itch.io, the site.
-        if matches!(self.platform.os, crate::platform::Os::Windows | crate::platform::Os::Android) {
-            apps_before_their_sites(&mut apps);
+        // The makers' own app for this system before their website, and that before their
+        // Windows build on Linux: itch.io's app was only another source of itch.io, the
+        // site. (A TV goes by what is made for it.)
+        if !on_tv {
+            sites_beside_their_apps(&mut apps, linux);
         }
         // What does not run here comes after everything that does.
         apps.sort_by_key(|app| app.install_label.as_deref() == Some(NOT_HERE));
@@ -2507,13 +2515,17 @@ mod tests {
         let app = |id: &str| AppSummary::new(AppId::parse(id).unwrap(), "itch".to_string());
         let ids = ["web:itch.io", "winget:Valve.Steam", "winget:ItchIo.Itch", "web:canva.com"];
         let mut apps: Vec<AppSummary> = ids.iter().map(|id| app(id)).collect();
-        apps_before_their_sites(&mut apps);
+        let mut on_linux = apps.clone();
+        on_linux.swap(0, 2);
+        sites_beside_their_apps(&mut on_linux, true);
+        assert_eq!(on_linux[0].id.source, SourceKind::Web, "before its Windows build");
+        sites_beside_their_apps(&mut apps, false);
         let order: Vec<String> = apps.iter().map(|app| app.id.to_string()).collect();
         assert_eq!(order, ["winget:ItchIo.Itch", "web:itch.io", "winget:Valve.Steam", "web:canva.com"]);
         // One with something the matter does not go ahead of the site.
         apps.swap(0, 1);
         apps[1].warning = Some("Out of date".into());
-        apps_before_their_sites(&mut apps);
+        sites_beside_their_apps(&mut apps, false);
         assert_eq!(apps[0].id.source, SourceKind::Web);
     }
 
