@@ -89,6 +89,11 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   only as that account.
 - Taking a Steam Web API key away counts as done only on Steam's own page saying the
   account has none. An error, a request to wait or a sign-in page is no answer.
+- `crumpet-fetch` no longer installs or updates Crumpet Market itself, which checks its own
+  updates. `upgrade` leaves an app whose publisher or build changed since it was installed,
+  and an AppImage kept where the person put it, and says so; `install` says what changed.
+- `crumpet-fetch repos` changes nothing where the command's settings file cannot be read,
+  instead of starting it anew, and says which file and why.
 
 ## 0.10.8 (2026-12-24)
 
