@@ -147,7 +147,9 @@ pub fn owned(answer: &str) -> Result<Vec<EpicGame>> {
                 through: through.unwrap_or_default(),
             };
             let key = crumpet_fetch::model::valid_key(crumpet_fetch::model::SourceKind::Epic, &game.namespace);
-            (key && epic_app_ok(&game.app) && !game.title.is_empty()).then_some(game)
+            // (An account also holds things with nothing to download, that are no games.)
+            let there = game.windows.is_some() || game.mac.is_some() || !game.through.is_empty();
+            (key && there && epic_app_ok(&game.app) && !game.title.is_empty()).then_some(game)
         })
         .collect();
     games.sort_by(|a, b| (&a.namespace, &a.app).cmp(&(&b.namespace, &b.app)));
@@ -197,7 +199,8 @@ mod tests {
           {"app_name":"Orchard","app_title":"Orchard","asset_infos":{},
            "metadata":{"namespace":"bb22","keyImages":[{"type":"DieselGameBox","url":"https://elsewhere.example/a.jpg"}],"customAttributes":{"ThirdPartyManagedApp":{"value":"The EA App"}}},"dlcs":[]},
           {"app_name":"UE_5","app_title":"Unreal Engine","asset_infos":{"Windows":{}},"metadata":{"namespace":"ue","categories":[{"path":"engines"}]}},
-          {"app_name":"../x","app_title":"Not a folder","asset_infos":{},"metadata":{"namespace":"cc"}},
+          {"app_name":"../x","app_title":"Not a folder","asset_infos":{"Windows":{"build_version":"1"}},"metadata":{"namespace":"cc"}},
+          {"app_name":"Coupon","app_title":"A thing with nothing to download","asset_infos":{},"metadata":{"namespace":"dd"}},
           7]"#;
         let games = owned(answer).unwrap();
         assert_eq!(games.iter().map(|g| g.app.as_str()).collect::<Vec<_>>(), ["Tide", "Orchard"]);
