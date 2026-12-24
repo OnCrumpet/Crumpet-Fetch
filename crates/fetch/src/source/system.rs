@@ -2180,6 +2180,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_repository_taken_out_of_pacmans_settings_offers_nothing() {
         let one = |name: &str| tarball(&[(name, "1-1", "An app", "x86_64")]);
         let lists = [("core", one("kept")), ("gone", one("gone-app")), ("mine", one("mine-app"))];

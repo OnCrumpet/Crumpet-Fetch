@@ -1957,7 +1957,7 @@ mod tests {
         windows.install_label = Some("winget package".into());
         let mut flathub = app("flathub:org.gimp.GIMP", "GIMP");
         flathub.install_label = Some("Flathub app".into());
-        let groups = group(vec![windows, flathub]);
+        let groups = group_on(vec![windows, flathub], false);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].lead.id.to_string(), "flathub:org.gimp.GIMP");
         assert_eq!(groups[0].why, Why::Native);
@@ -2002,7 +2002,7 @@ mod tests {
         windows.install_label = Some("winget package".into());
         let mut apt = app("apt:firefox-esr", "firefox-esr");
         apt.install_label = Some("apt package".into());
-        let groups = group(vec![windows, apt]);
+        let groups = group_on(vec![windows, apt], false);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].lead.id.to_string(), "apt:firefox-esr");
         assert_eq!(groups[0].why, Why::Native);
