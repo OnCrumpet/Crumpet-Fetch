@@ -51,6 +51,7 @@ pub fn icon_key(id: &AppId) -> Option<String> {
         | SourceKind::Gog
         | SourceKind::Epic
         | SourceKind::Amazon
+        | SourceKind::Launchers
         | SourceKind::GooglePlay
         | SourceKind::Own
         | SourceKind::Repo

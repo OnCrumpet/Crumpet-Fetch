@@ -261,6 +261,15 @@ pub fn sign_in_to_amazon_again() -> Error {
         .into()
 }
 
+/// A game is played through its maker's launcher, which is not on the device. `page` is
+/// where the launcher is installed from here.
+pub fn launcher_first(launcher: &str, page: Option<crumpet_fetch::model::AppId>) -> Error {
+    Told::new(format!("Install {launcher} first."))
+        .detail(format!("{launcher} installs this game and runs it. Come back here once it is installed."))
+        .action(page.map_or(Action::None, Action::OpenPage))
+        .into()
+}
+
 /// Extra content, and the game it goes into is not on the device.
 pub fn game_first() -> Error {
     Told::new("Install the game first.").detail("This is extra content for a game that isn't installed here.").into()

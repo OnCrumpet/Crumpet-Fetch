@@ -28,6 +28,7 @@ mod flatpak_size;
 pub mod gog;
 pub mod journal;
 mod launch;
+pub mod launcher;
 mod menu;
 pub mod msi;
 pub mod package;
@@ -293,6 +294,9 @@ fn execute_step(
     }
     if plan.action == Action::EpicGame {
         return epic::carry_out(http, dirs, asset, progress);
+    }
+    if plan.action == Action::OpenLauncher {
+        return launcher::carry_out(dirs, asset);
     }
     if plan.action == Action::AmazonGame {
         return amazon::carry_out(http, dirs, asset, progress);
@@ -672,6 +676,7 @@ fn execute_step(
         | Action::GogGame
         | Action::EpicGame
         | Action::AmazonGame
+        | Action::OpenLauncher
         | Action::OpenStore => unreachable!("handled above"), // (not shown)
     }
 }

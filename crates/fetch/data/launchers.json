@@ -1,0 +1,357 @@
+{
+ "format": 2,
+ "launchers": [
+  {
+   "format": 1,
+   "id": "battle-net",
+   "name": "Battle.net",
+   "maker": "Blizzard Entertainment",
+   "games": [
+    {
+     "id": "world-of-warcraft",
+     "name": "World of Warcraft",
+     "kind": "rpg",
+     "code": "WoW",
+     "mac": true
+    },
+    {
+     "id": "hearthstone",
+     "name": "Hearthstone",
+     "kind": "board",
+     "code": "WTCG",
+     "mac": true,
+     "free": true
+    },
+    {
+     "id": "overwatch",
+     "name": "Overwatch",
+     "kind": "shooter",
+     "code": "Pro",
+     "steam": "2357570",
+     "free": true
+    },
+    {
+     "id": "diablo-iv",
+     "name": "Diablo IV",
+     "kind": "rpg",
+     "code": "Fen",
+     "steam": "2344520"
+    },
+    {
+     "id": "diablo-iii",
+     "name": "Diablo III",
+     "kind": "rpg",
+     "code": "D3",
+     "mac": true
+    },
+    {
+     "id": "diablo-ii-resurrected",
+     "name": "Diablo II: Resurrected",
+     "kind": "rpg",
+     "code": "OSI",
+     "steam": "2536520"
+    },
+    {
+     "id": "starcraft-ii",
+     "name": "StarCraft II",
+     "kind": "strategy",
+     "code": "S2",
+     "mac": true,
+     "free": true
+    },
+    {
+     "id": "starcraft",
+     "name": "StarCraft",
+     "kind": "strategy",
+     "code": "S1",
+     "mac": true,
+     "free": true
+    },
+    {
+     "id": "heroes-of-the-storm",
+     "name": "Heroes of the Storm",
+     "kind": "strategy",
+     "code": "Hero",
+     "mac": true,
+     "free": true
+    },
+    {
+     "id": "warcraft-iii-reforged",
+     "name": "Warcraft III: Reforged",
+     "kind": "strategy",
+     "code": "W3",
+     "mac": true
+    }
+   ]
+  },
+  {
+   "format": 1,
+   "id": "ea-app",
+   "name": "EA app",
+   "maker": "Electronic Arts",
+   "games": [
+    {
+     "id": "the-sims-4",
+     "name": "The Sims 4",
+     "kind": "simulation",
+     "steam": "1222670",
+     "mac": true,
+     "free": true
+    },
+    {
+     "id": "apex-legends",
+     "name": "Apex Legends",
+     "kind": "shooter",
+     "steam": "1172470",
+     "free": true
+    },
+    {
+     "id": "battlefield-6",
+     "name": "Battlefield 6",
+     "kind": "shooter",
+     "steam": "2807960"
+    },
+    {
+     "id": "ea-sports-fc-26",
+     "name": "EA SPORTS FC 26",
+     "kind": "sports",
+     "steam": "3405690"
+    },
+    {
+     "id": "skate",
+     "name": "skate.",
+     "kind": "sports",
+     "steam": "3354750",
+     "free": true
+    },
+    {
+     "id": "mass-effect-legendary-edition",
+     "name": "Mass Effect Legendary Edition",
+     "kind": "rpg",
+     "steam": "1328670"
+    },
+    {
+     "id": "dragon-age-the-veilguard",
+     "name": "Dragon Age: The Veilguard",
+     "kind": "rpg",
+     "steam": "1845910"
+    },
+    {
+     "id": "star-wars-jedi-survivor",
+     "name": "STAR WARS Jedi: Survivor",
+     "kind": "action",
+     "steam": "1774580"
+    },
+    {
+     "id": "need-for-speed-unbound",
+     "name": "Need for Speed Unbound",
+     "kind": "racing",
+     "steam": "1846380"
+    },
+    {
+     "id": "dead-space",
+     "name": "Dead Space",
+     "kind": "action",
+     "steam": "1693980"
+    },
+    {
+     "id": "it-takes-two",
+     "name": "It Takes Two",
+     "kind": "action",
+     "steam": "1426210"
+    },
+    {
+     "id": "split-fiction",
+     "name": "Split Fiction",
+     "kind": "action",
+     "steam": "2001120"
+    }
+   ]
+  },
+  {
+   "format": 1,
+   "id": "rockstar-games",
+   "name": "Rockstar Games Launcher",
+   "maker": "Rockstar Games",
+   "games": [
+    {
+     "id": "grand-theft-auto-v",
+     "name": "Grand Theft Auto V Enhanced",
+     "kind": "action",
+     "steam": "3240220"
+    },
+    {
+     "id": "red-dead-redemption-2",
+     "name": "Red Dead Redemption 2",
+     "kind": "action",
+     "steam": "1174180"
+    },
+    {
+     "id": "red-dead-redemption",
+     "name": "Red Dead Redemption",
+     "kind": "action",
+     "steam": "2668510"
+    },
+    {
+     "id": "grand-theft-auto-iv",
+     "name": "Grand Theft Auto IV: The Complete Edition",
+     "kind": "action",
+     "steam": "12210"
+    },
+    {
+     "id": "max-payne-3",
+     "name": "Max Payne 3",
+     "kind": "shooter",
+     "steam": "204100"
+    },
+    {
+     "id": "la-noire",
+     "name": "L.A. Noire",
+     "kind": "action",
+     "steam": "110800"
+    },
+    {
+     "id": "bully",
+     "name": "Bully: Scholarship Edition",
+     "kind": "action",
+     "steam": "12200"
+    }
+   ]
+  },
+  {
+   "format": 1,
+   "id": "ubisoft-connect",
+   "name": "Ubisoft Connect",
+   "maker": "Ubisoft",
+   "games": [
+    {
+     "id": "assassins-creed-shadows",
+     "name": "Assassin's Creed Shadows",
+     "kind": "action",
+     "code": "8006"
+    },
+    {
+     "id": "assassins-creed-mirage",
+     "name": "Assassin's Creed Mirage",
+     "kind": "action",
+     "code": "6100"
+    },
+    {
+     "id": "assassins-creed-valhalla",
+     "name": "Assassin's Creed Valhalla",
+     "kind": "action",
+     "code": "13504"
+    },
+    {
+     "id": "assassins-creed-odyssey",
+     "name": "Assassin's Creed Odyssey",
+     "kind": "action",
+     "code": "5059"
+    },
+    {
+     "id": "assassins-creed-origins",
+     "name": "Assassin's Creed Origins",
+     "kind": "action",
+     "code": "3539"
+    },
+    {
+     "id": "far-cry-6",
+     "name": "Far Cry 6",
+     "kind": "shooter",
+     "code": "5266"
+    },
+    {
+     "id": "far-cry-5",
+     "name": "Far Cry 5",
+     "kind": "shooter",
+     "code": "1803"
+    },
+    {
+     "id": "rainbow-six-siege",
+     "name": "Tom Clancy's Rainbow Six Siege",
+     "kind": "shooter",
+     "code": "635"
+    },
+    {
+     "id": "the-division-2",
+     "name": "Tom Clancy's The Division 2",
+     "kind": "shooter",
+     "code": "4932"
+    },
+    {
+     "id": "ghost-recon-breakpoint",
+     "name": "Tom Clancy's Ghost Recon Breakpoint",
+     "kind": "shooter",
+     "code": "11903"
+    },
+    {
+     "id": "watch-dogs-legion",
+     "name": "Watch Dogs: Legion",
+     "kind": "action",
+     "code": "3353"
+    },
+    {
+     "id": "anno-1800",
+     "name": "Anno 1800",
+     "kind": "strategy",
+     "code": "4553"
+    },
+    {
+     "id": "star-wars-outlaws",
+     "name": "Star Wars Outlaws",
+     "kind": "action",
+     "code": "17903"
+    },
+    {
+     "id": "avatar-frontiers-of-pandora",
+     "name": "Avatar: Frontiers of Pandora",
+     "kind": "action",
+     "code": "4740"
+    },
+    {
+     "id": "prince-of-persia-the-lost-crown",
+     "name": "Prince of Persia: The Lost Crown",
+     "kind": "action",
+     "code": "6145"
+    },
+    {
+     "id": "the-crew-2",
+     "name": "The Crew 2",
+     "kind": "racing",
+     "code": "5037"
+    },
+    {
+     "id": "riders-republic",
+     "name": "Riders Republic",
+     "kind": "sports",
+     "code": "5487"
+    },
+    {
+     "id": "immortals-fenyx-rising",
+     "name": "Immortals Fenyx Rising",
+     "kind": "action",
+     "code": "5405"
+    },
+    {
+     "id": "rayman-legends",
+     "name": "Rayman Legends",
+     "kind": "arcade",
+     "code": "410"
+    },
+    {
+     "id": "skull-and-bones",
+     "name": "Skull and Bones",
+     "kind": "action",
+     "code": "1713"
+    },
+    {
+     "id": "trackmania",
+     "name": "Trackmania",
+     "kind": "racing",
+     "code": "5595",
+     "free": true
+    }
+   ]
+  }
+ ]
+}

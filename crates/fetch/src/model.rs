@@ -62,6 +62,9 @@ pub enum SourceKind {
     Epic,
     /// The games the person's Amazon account owns in Amazon Games, once signed in.
     Amazon,
+    /// Games played through their maker's own launcher (Battle.net, Ubisoft Connect),
+    /// from a list kept by hand: the launcher installs and runs them.
+    Launchers,
 }
 
 impl SourceKind {
@@ -98,6 +101,7 @@ impl SourceKind {
             SourceKind::Retro => "Retro games",
             SourceKind::Epic => "Epic Games",
             SourceKind::Amazon => "Amazon Games",
+            SourceKind::Launchers => "Game launchers",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -132,6 +136,9 @@ impl SourceKind {
             SourceKind::Retro => "Games for older consoles, from your own folders",
             SourceKind::Epic => "Epic's store, which gives away a game every week",
             SourceKind::Amazon => "Games your Amazon account owns, once you sign in",
+            SourceKind::Launchers => {
+                "Games played through Battle.net, Ubisoft Connect, the EA app and Rockstar's launcher"
+            }
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -163,6 +170,7 @@ impl SourceKind {
             SourceKind::Retro => "retro",
             SourceKind::Epic => "epic",
             SourceKind::Amazon => "amazon",
+            SourceKind::Launchers => "launcher",
         }
     }
 }
@@ -209,6 +217,7 @@ impl AppId {
             "retro" => SourceKind::Retro,
             "epic" => SourceKind::Epic,
             "amazon" => SourceKind::Amazon,
+            "launcher" => SourceKind::Launchers,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -362,10 +371,12 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         // website, which its entry carries as its homepage.
         // A torrent has no page anywhere: it is only its own description.
         // A repository's apps have no pages of their own that go by the key.
-        // A file of the person's own has none either, nor has a game at Amazon.
+        // A file of the person's own has none either, nor has a game at Amazon or
+        // on the list of launchers' games.
         SourceKind::Gog
         | SourceKind::Epic
         | SourceKind::Amazon
+        | SourceKind::Launchers
         | SourceKind::Own
         | SourceKind::Recipe
         | SourceKind::Torrent
@@ -467,6 +478,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
             (1..=12).contains(&key.len()) && key.chars().all(|c| c.is_ascii_digit())
         }
         SourceKind::Amazon => crate::account::amazon_key_ok(key),
+        SourceKind::Launchers => crate::launchers::key_ok(key),
         // A namespace of Epic's: 32 letters and digits, or a word for its oldest games.
         SourceKind::Epic => {
             (1..=64).contains(&key.len())
@@ -520,7 +532,10 @@ impl AppSummary {
         self.controls.remote
             || self.controls.gamepad
             || self.categories.iter().any(|kind| matches!(*kind, "video" | "music" | "games"))
-            || matches!(self.id.source, SourceKind::Steam | SourceKind::Gog | SourceKind::Epic | SourceKind::Amazon)
+            || matches!(
+                self.id.source,
+                SourceKind::Steam | SourceKind::Gog | SourceKind::Epic | SourceKind::Amazon | SourceKind::Launchers
+            )
     }
 
     /// The kind of device it was made for, where that is not a TV: "For phones" for

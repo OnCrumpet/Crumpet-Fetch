@@ -690,6 +690,42 @@ pub fn write_launcher_around(
     Ok(path)
 }
 
+/// What starts the program set up in this folder.
+pub fn launcher_of(folder: &Path) -> PathBuf {
+    folder.join(RUN)
+}
+
+/// What starts another program of the same Windows, `program`, exactly as the one set up in
+/// `folder` is started: its Proton, its settings and the words it is always told. (A
+/// launcher is often started by a small program of its own, which does not pass on which
+/// game was asked for.)
+pub fn launcher_for(folder: &Path, program: &Path) -> Result<PathBuf> {
+    let own = folder.join(RUN);
+    let script = std::fs::read_to_string(&own)?;
+    // Both paths stand in single quotes, below the same folder.
+    let start = format!("'{}/", folder.join("prefix").display());
+    let wanted = format!("'{}'", program.display());
+    if wanted.matches('\'').count() != 2 {
+        return Ok(own);
+    }
+    let line = |line: &str| -> String {
+        let other = line.trim_start().starts_with("exec ").then(|| line.find(&start)).flatten();
+        match other.and_then(|at| line[at + 1..].find('\'').map(|end| (at, at + 1 + end))) {
+            Some((at, end)) => format!("{}{wanted}{}", &line[..at], &line[end + 1..]),
+            None => line.to_string(),
+        }
+    };
+    let script: String = script.lines().map(|one| line(one) + "\n").collect();
+    let path = folder.join("open-game");
+    std::fs::write(&path, script)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(path)
+}
+
 /// How often an installer's folder is looked at, and how long nothing may change in
 /// it before the installing is taken to be over.
 const SETTLE_LOOK: std::time::Duration = std::time::Duration::from_secs(5);

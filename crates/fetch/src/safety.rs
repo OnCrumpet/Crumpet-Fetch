@@ -171,6 +171,7 @@ fn cost(candidate: &Candidate) -> Option<u64> {
                 | SourceKind::Gog
                 | SourceKind::Epic
                 | SourceKind::Amazon
+                | SourceKind::Launchers
                 | SourceKind::MicrosoftStore
                 | SourceKind::MacAppStore
                 | SourceKind::GooglePlay
@@ -307,6 +308,9 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Epic => {
             (Note, "Epic's rules ban malware, and it can turn a game down. Makers publish their games themselves.")
         }
+        S::Launchers => {
+            (Note, "The game's maker offers it through a launcher of its own. Nobody else reviews it there.")
+        }
         S::Amazon => (Note, "Amazon chooses the games it gives. How it checks them is not known."),
         S::Winget => (Note, "Microsoft runs automatic checks, and moderators approve each listing."),
         S::Snap => (Note, "The Snap Store runs automatic checks. Few apps are reviewed by a person."),
@@ -333,6 +337,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     };
     let download = match kind {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Flathub | S::Snap | S::FDroid => (Good, signed.as_str()),
+        S::Launchers => (Note, "Its launcher downloads it. Crumpet Market does not see the files."),
         S::Homebrew | S::Winget => (Good, "Crumpet Market checks that the download matches its listing."),
         S::Repo => (Good, "Crumpet Market checks that the download matches the repository's signed list."),
         S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Gog | S::Epic | S::Amazon => {
@@ -361,7 +366,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
             "Not sandboxed. It can access your files and anything else you can, and installing needs administrator rights.",
         )
         }
-        S::Homebrew | S::Steam | S::Gog | S::Epic | S::Amazon => (Note, LOOSE),
+        S::Homebrew | S::Steam | S::Gog | S::Epic | S::Amazon | S::Launchers => (Note, LOOSE),
         S::Winget => (Note, "Not sandboxed. Many installers ask for administrator rights."),
         // On Android each app is kept apart from the rest by Android itself, wherever
         // its file came from: a GitHub project's APK on a phone was said to "access
@@ -377,6 +382,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Epic => (Good, store_updates.as_str()),
         S::Web => (Good, "Always current. A website needs no updates."),
         S::Gog => (Note, "You update it yourself, from GOG."),
+        S::Launchers => (Good, "Its launcher keeps it up to date."),
         S::Amazon => (Note, "You update it yourself, by installing it again."),
         S::Torrent => (Note, "Crumpet Market cannot update it. A newer version is another torrent."),
         // snapd refreshes what it installed, several times a day, and asks nobody.
@@ -808,7 +814,8 @@ mod tests {
         assert!(anyone.iter().any(|fact| fact.text.starts_with("Nobody reviews a torrent")));
     }
 
-    const ALL: [SourceKind; 26] = [
+    const ALL: [SourceKind; 27] = [
+        SourceKind::Launchers,
         SourceKind::Epic,
         SourceKind::Amazon,
         SourceKind::Torrent,

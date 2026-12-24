@@ -46,6 +46,8 @@ pub enum Action {
     EpicGame,
     /// Have Nile download a game the person owns at Amazon.
     AmazonGame,
+    /// Open the launcher of the game's maker on it, which installs and runs it.
+    OpenLauncher,
     /// Hand a downloaded package file (`.deb`, `.rpm`, pacman's) to the system's own
     /// package manager, which installs it with what it needs, through the password
     /// prompt. From then on it is that manager's package: see [`PackageTool`].
@@ -345,6 +347,23 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                     "Each piece is checked against what Epic says it should be".to_string(),
                     last.to_string(),
                 ],
+                command: None,
+            };
+        }
+        Format::LauncherGame => {
+            let launcher = &asset.name;
+            let mut steps = vec![
+                format!("Crumpet Market opens {launcher}, which has to be installed first"),
+                "There you sign in, and the game is installed and started".to_string(),
+                "Crumpet Market downloads nothing itself".to_string(),
+            ];
+            if p.os == crate::platform::Os::Linux {
+                steps.insert(1, format!("{launcher} is a Windows program, and runs through Proton here"));
+            }
+            return InstallPlan {
+                action: Action::OpenLauncher,
+                verb: format!("Open in {launcher}"),
+                steps,
                 command: None,
             };
         }

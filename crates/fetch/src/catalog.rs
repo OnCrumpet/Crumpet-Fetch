@@ -475,6 +475,10 @@ impl Catalog {
                 .owned_by(catalog.epic_owned.clone()),
         ));
         catalog.sources.push(Arc::new(crate::source::amazon::Amazon::new(catalog.amazon_owned.clone(), &platform)));
+        catalog.sources.push(Arc::new(
+            crate::source::launchers::Launchers::new(shared.clone(), &platform)
+                .kept_in(cache_dir.join("launchers-kept.json")),
+        ));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared).in_country(country)));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
@@ -517,6 +521,8 @@ impl Catalog {
             .sources
             .push(Arc::new(crate::source::epic::Epic::new(shared, &platform).owned_by(catalog.epic_owned.clone())));
         catalog.sources.push(Arc::new(crate::source::amazon::Amazon::new(catalog.amazon_owned.clone(), &platform)));
+        let launchers = crate::source::launchers::Launchers::new(shared_github.clone(), &platform).without_bundled();
+        catalog.sources.push(Arc::new(launchers));
         // Its GitHub has no topics to list at the end of the home page.
         if let Some(at) = catalog.sources.iter().position(|source| source.kind() == SourceKind::GitHub) {
             catalog.sources[at] = Arc::new(GitHub::new(shared_github).without_lists());
@@ -1541,6 +1547,7 @@ impl Catalog {
             | SourceKind::Gog
             | SourceKind::Epic
             | SourceKind::Amazon
+            | SourceKind::Launchers
             | SourceKind::GooglePlay
             | SourceKind::Own
             | SourceKind::Repo

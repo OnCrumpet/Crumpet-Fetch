@@ -52,6 +52,7 @@ pub mod http;
 pub mod icons;
 pub mod index;
 pub mod indexers;
+pub mod launchers;
 pub mod library;
 pub mod merge;
 pub mod meta;

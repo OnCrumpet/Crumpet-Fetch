@@ -1250,6 +1250,16 @@ impl Http for DemoHttp {
         if url == "https://bramble.example/download" {
             return Ok("<h1>Bramble 1.3.0 for Linux</h1>".to_string());
         }
+        // The fictional list of launchers' games (the launcher's id is a real one, since
+        // only those are known; everything a person sees is made up).
+        if url == crate::launchers::SHARED {
+            return Ok(json!({ "format": 2, "launchers": [
+                { "format": 1, "id": "battle-net", "name": "Kestrel Launcher", "maker": "Kestrel Works", "games": [
+                    { "id": "copper-tides", "name": "Copper Tides", "kind": "strategy", "code": "CT", "mac": true, "free": true },
+                    { "id": "night-orchard", "name": "Night Orchard", "kind": "rpg", "code": "NO" } ] },
+            ] })
+            .to_string());
+        }
         // The fictional list of run recipes: two that fit Winspect's installer, one
         // that people on Arch say works and one hardly anybody has spoken of.
         if url == crate::runrecipe::SHARED {
