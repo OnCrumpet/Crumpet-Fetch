@@ -30,6 +30,14 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   `remove_placed`. `winrun::folder_for_app` says which folder is an app's, and
   `winrun::chosen_recipe` which run recipe was chosen for it. `winrun::folder_for` is for
   GOG's games: for other addresses its folders have new names.
+- While another program works on an Arch system's packages (pacman, PackageKit for
+  Discover, Manjaro's pamac), `os::check` says that an update is being installed and
+  offers no `Repair` and no restart. Repair and the update run as root look who has
+  pacman's lock open, and leave it and everything else alone (code 78) while somebody
+  does. One of these programs sitting idle holds nothing up.
+- What pacman's `IgnorePkg` and `IgnoreGroup` hold back stays at its version in the
+  update and in Repair, kernels and drivers included. A kernel and the modules that
+  belong to it wait together; the log says so, and `Check::held` names them.
 
 ## 0.10.8 (2026-12-24)
 
