@@ -92,6 +92,13 @@ pub trait Host: Send + Sync {
     fn size(&self, path: &str) -> Option<u64> {
         self.read(path).map(|text| text.len() as u64)
     }
+    /// Where a link points, as it is written in the link. (This and the next have no
+    /// answer of their own here: a machine that passes everything on to another, and
+    /// left one out, would find no app open without a word.)
+    fn link(&self, path: &str) -> Option<String>;
+    /// Ask a running program to close, as the system does when it shuts down: it may
+    /// put its things in order first, or not close at all. Never forced.
+    fn ask_to_close(&self, pid: u32);
 }
 
 /// The computer the store is running on.
@@ -108,6 +115,21 @@ impl Host for RealHost {
 
     fn size(&self, path: &str) -> Option<u64> {
         std::fs::metadata(path).ok().filter(|meta| meta.is_file()).map(|meta| meta.len())
+    }
+
+    fn link(&self, path: &str) -> Option<String> {
+        std::fs::read_link(path).ok().map(|to| to.to_string_lossy().into_owned())
+    }
+
+    fn ask_to_close(&self, pid: u32) {
+        #[cfg(unix)]
+        // (0 and below stand for whole groups of programs: never those.)
+        if let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 1) {
+            // SAFETY: a signal to one process, which the system checks is the person's own.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
+        #[cfg(not(unix))]
+        let _ = pid;
     }
 
     fn modified(&self, path: &str) -> Option<u64> {
@@ -329,6 +351,12 @@ pub struct FakeHost {
     /// Of those, the packages whose scripts set up their maker's software source,
     /// and its host: (`larkspur`, `apt.larkspur.example`).
     pub package_sources: Vec<(String, String)>,
+    /// Links, and where each points.
+    pub links: Mutex<HashMap<String, String>>,
+    /// The programs that were asked to close, in order: gone from `/proc` from then on.
+    pub closed: Mutex<Vec<u32>>,
+    /// Those that do not close when asked.
+    pub stubborn: Vec<u32>,
 }
 
 impl FakeHost {
@@ -357,6 +385,25 @@ impl FakeHost {
     pub fn then(mut self, line: &str, code: i32, stdout: &str) -> Self {
         self.after_update.insert(line.to_string(), Output { code, stdout: stdout.to_string(), stderr: String::new() });
         self
+    }
+
+    pub fn link_to(self, path: &str, to: &str) -> Self {
+        self.links.lock().unwrap().insert(path.to_string(), to.to_string());
+        self
+    }
+
+    /// A program that is running: its number, the one that started it, when it started
+    /// (in hundredths of a second since the machine did), and its file.
+    pub fn running(self, pid: u32, parent: u32, started: u64, exe: &str) -> Self {
+        let name = exe.trim_end_matches(" (deleted)").rsplit('/').next().unwrap_or_default().to_string();
+        let stat = format!("{pid} ({name}) S {parent} {}{started} 0", "0 ".repeat(17)); // (not shown)
+        self.file(&format!("/proc/{pid}/stat"), &stat).link_to(&format!("/proc/{pid}/exe"), exe)
+    }
+
+    /// Is this a file of a made-up program that has been asked to close, and did?
+    fn has_closed(&self, path: &str) -> bool {
+        let pid = path.strip_prefix("/proc/").and_then(|rest| rest.split('/').next()?.parse::<u32>().ok());
+        pid.is_some_and(|pid| !self.stubborn.contains(&pid) && self.closed.lock().unwrap().contains(&pid))
     }
 
     pub fn var(mut self, name: &str, value: &str) -> Self {
@@ -417,7 +464,15 @@ fn command_line(program: &str, args: &[&str]) -> String {
 
 impl Host for FakeHost {
     fn read(&self, path: &str) -> Option<String> {
-        self.files.get(path).cloned()
+        self.files.get(path).filter(|_| !self.has_closed(path)).cloned()
+    }
+
+    fn link(&self, path: &str) -> Option<String> {
+        self.links.lock().unwrap().get(path).filter(|_| !self.has_closed(path)).cloned()
+    }
+
+    fn ask_to_close(&self, pid: u32) {
+        self.closed.lock().unwrap().push(pid);
     }
 
     fn exists(&self, path: &str) -> bool {
@@ -714,7 +769,7 @@ pub fn describe(host: &dyn Host, platform: &Platform) -> Report {
             fact("Supported until", os_release_value(&release, "SUPPORT_END"));
             fact("Linux kernel", kernel.clone());
             fact("Processor type", Some(arch.clone()));
-            fact("Desktop", desktop(host));
+            fact("Desktop environment", desktop(host));
             fact("Processor", host.read("/proc/cpuinfo").as_deref().and_then(processor));
             fact("Memory", host.read("/proc/meminfo").as_deref().and_then(memory));
             // Of where the person's things go: the home folder's disk. On a system that
@@ -4169,7 +4224,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         assert_eq!(fact("Storage"), Some("213 GB free of 466 GB"));
         // And measured again at each check, as an update fills the disk.
         assert_eq!(check(&host, &report).storage.as_deref(), Some("213 GB free of 466 GB"));
-        assert_eq!(fact("Desktop"), Some("KDE (Wayland)"));
+        assert_eq!(fact("Desktop environment"), Some("KDE (Wayland)"));
         assert_eq!(fact("Updates through"), Some("apt, Flatpak"));
         assert_eq!(report.managers, [Manager::Apt, Manager::Flatpak]);
         assert_eq!(report.handoff, None);
@@ -4655,6 +4710,12 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
     struct Noting(FakeHost, std::sync::Mutex<Vec<String>>);
 
     impl Host for Noting {
+        fn link(&self, path: &str) -> Option<String> {
+            self.0.link(path)
+        }
+        fn ask_to_close(&self, pid: u32) {
+            self.0.ask_to_close(pid)
+        }
         fn read(&self, path: &str) -> Option<String> {
             self.0.read(path)
         }
