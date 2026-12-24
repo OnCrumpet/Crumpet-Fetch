@@ -31,7 +31,7 @@
         { "id": "flathub:com.spotify.Client", "label": "Spotify app", "note": "Spotify's own app, packaged by Flathub's volunteers", "official": true },
         { "id": "winget:Spotify.Spotify", "label": "Spotify app", "note": "Spotify's own app", "official": true },
         { "id": "brew:spotify", "label": "Spotify app", "note": "Spotify's own app", "official": true },
-        { "id": "github:KRTirtho/spotube", "label": "Spotube", "note": "A free player that uses Spotify's catalog", "os": [ "linux", "windows", "macos", "android" ] }
+        { "id": "github:KRTirtho/spotube", "label": "Spotube", "note": "An open-source player that looks music up on Spotify", "os": [ "linux", "windows", "macos", "android" ] }
       ]
     },
     {

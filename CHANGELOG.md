@@ -12,6 +12,13 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   (`exe # Squirrel`). About 775 more of its packages, TIDAL and Robo 3T among them, can be offered on Linux through Proton.
 - `Catalog::pick_release` says so where Windows' own app packages (MSIX) are all there
   is, instead of only that no file works here.
+- `SignInWindow::ask_titled` opens a sign-in window under the title the client gives it
+  (`Titles`), so that it can be in the person's language. Without one it is in English,
+  as before.
+- A file for a processor without a name of its own is said to be "Built for another kind
+  of processor", where the sentence did not hold together.
+- The system fact "Desktop" is called "Desktop environment", and Flathub's own list says
+  "catalogue".
 
 ## 0.10.7 (2026-12-23)
 
