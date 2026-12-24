@@ -202,7 +202,7 @@ impl Drop for Session<'_> {
 }
 
 /// The session to lend: the one kept, or a newer one that an app which ended too early
-/// (it crashed, or the computer was switched off) left lying there. Epic no longer takes
+/// (it crashed; what is in memory only does not outlive the computer's own end) left lying there. Epic no longer takes
 /// the one kept once it has given another.
 fn left_over(file: &Path, real: &Path, kept: &dyn Kept, before: String) -> String {
     let found = [real, file].iter().find_map(|at| std::fs::read_to_string(at).ok());
@@ -235,13 +235,27 @@ fn point(_: &Path, _: &Path) -> bool {
 #[cfg(target_os = "linux")]
 fn in_memory(file: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
-    let folder = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    let folder = in_memory_folder()?;
     let meta = std::fs::metadata(&folder).ok()?;
     // Theirs alone, as the specification has it: not a folder anyone may look into.
     if !folder.is_absolute() || meta.mode() & 0o077 != 0 {
         return None;
     }
     Some(folder.join(format!("crumpet-epic-{}.json", crumpet_fetch::http::hex(&digest(file)))))
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+fn in_memory_folder() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+}
+
+/// (One is always there in tests, also where they run without anyone logged in.)
+#[cfg(all(target_os = "linux", test))]
+fn in_memory_folder() -> Option<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let folder = std::env::temp_dir().join(format!("crumpet-in-memory-{}", std::process::id()));
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&folder);
+    Some(folder)
 }
 
 #[cfg(target_os = "linux")]
@@ -446,8 +460,9 @@ pub fn sign_in(
         Err(_) => library(http, dirs, kept, going),
         list => list,
     };
-    if let (Err(_), Some(before)) = (&list, before) {
-        // Said to have failed, it leaves whoever was signed in signed in.
+    if let (Err(_), Some(before), Ok(Some(_))) = (&list, before, kept.session()) {
+        // Said to have failed, it leaves whoever was signed in signed in. (Unless they
+        // signed out while this was going on.)
         let _ = kept.keep(&before);
     }
     list
@@ -527,8 +542,12 @@ fn forget_missing(dirs: &Dirs, app: &str) -> Result<()> {
 
 /// Have Legendary look through a game's files before it does anything else with it. It
 /// notes a game as whole also when a file of it could not be written, and would then have
-/// nothing to fetch the next time.
+/// nothing to fetch the next time. Its list of the files it was done with goes too: that
+/// has such a file in it, and is believed without a look when a download goes on.
 fn doubt(dirs: &Dirs, app: &str) -> Result<()> {
+    for list in ["resume", "repair"] {
+        let _ = std::fs::remove_file(data(dirs).join("tmp").join(format!("{app}.{list}")));
+    }
     let file = data(dirs).join("installed.json");
     let Some(mut all) =
         std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
@@ -647,15 +666,31 @@ fn install(dirs: &Dirs, kept: &dyn Kept, app: &str, words: &[&str], progress: Pr
     let mut session = Some(Session::open(dirs, kept, false)?);
     let (mut far, mut whole) = (Far::default(), Whole::default());
     let news = std::cell::Cell::new((0u64, None));
+    let (mut no_room, mut unwritten) = (false, None);
     let answer = run(
         dirs,
         words,
         &mut |line| {
             whole.hear(line);
-            if far.hear(line) {
+            no_room |= line.contains("No space left"); // (not shown)
+            let broken = "] CRITICAL: Writing for "; // (not shown)
+            if line.contains(broken) {
+                // It would go on for hours, with that file broken.
+                unwritten = error_in(line);
+                return Err(Error::Cancelled);
+            }
+            let told = far.hear(line);
+            if told {
                 news.set((far.done, far.whole));
-                // It has signed in and knows what to fetch: the session is not left lying
-                // there for the hours a download may take, and others may have it.
+            }
+            let looking = line.contains("] INFO: Verifying \""); // (not shown)
+            if looking {
+                crate::install::journal::note("Legendary is looking through the game's files.");
+            }
+            if told || looking {
+                // It has signed in: the session is not left lying there for the hours a
+                // download may take, or the minutes a look through a large game's files
+                // does, and others may have it.
                 if let Some(session) = session.take() {
                     session.close()?;
                 }
@@ -669,8 +704,16 @@ fn install(dirs: &Dirs, kept: &dyn Kept, app: &str, words: &[&str], progress: Pr
     );
     // (Stopped, or with nothing to fetch, it may still be there.)
     let closed = session.take().map_or(Ok(()), |session| session.close().map(|_| ()));
+    if let Some(said) = unwritten {
+        doubt(dirs, app)?;
+        return Err(match no_room {
+            true => crate::said::no_room_for_game(),
+            false => crate::said::not_installed("Legendary", &said),
+        });
+    }
     let answer = answer?;
-    if answer.grave.as_deref().is_some_and(|said| said.contains("installed data lock")) {
+    let at_work = "installed data lock"; // (not shown)
+    if answer.grave.as_deref().is_some_and(|said| said.contains(at_work)) {
         return Err(crate::said::epic_is_busy());
     }
     if answer.ended_well && answer.grave.is_none() && whole.is_so() {
@@ -687,7 +730,8 @@ fn install(dirs: &Dirs, kept: &dyn Kept, app: &str, words: &[&str], progress: Pr
     // Why it will not begin is in its answer, one line for each reason.
     let why: Vec<&str> =
         answer.out.lines().filter_map(|line| line.trim().strip_prefix("! Failure:")).map(str::trim).collect();
-    if why.iter().any(|why| why.contains("disk space")) {
+    let full = "disk space"; // (not shown)
+    if why.iter().any(|why| why.contains(full)) {
         return Err(crate::said::no_room_for_game());
     }
     let said = match (why.is_empty(), answer.wrong.is_empty()) {

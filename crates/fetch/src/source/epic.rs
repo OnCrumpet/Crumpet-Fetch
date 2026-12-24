@@ -45,7 +45,7 @@ const NOT_SOLD: &str = "Epic has a page for it, but does not sell it right now."
 
 /// What is said where one page is several downloads the account owns. The library knows a
 /// game by its page, so that a second one would take the first one's place there.
-const SEVERAL: &str = "Epic has more than one download for this game. Crumpet Market offers the main one.";
+const SEVERAL: &str = "Epic has more than one download for this game. Crumpet Market offers one of them.";
 
 /// The kind of thing Epic calls a game itself, as opposed to an edition or an add-on.
 const GAMES: &str = "games/edition/base";
@@ -534,7 +534,9 @@ impl Epic {
         mine.retain(|game| {
             game.through.is_empty() && if self.os == Os::MacOs { game.mac.is_some() } else { game.windows.is_some() }
         });
-        mine.sort_by_key(|game| !game.title.trim().eq_ignore_ascii_case(title.trim()));
+        // (The account's list and the shop do not write a name's marks alike: "®", ":".)
+        let plain = |name: &str| name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+        mine.sort_by_key(|game| plain(&game.title) != plain(title));
         mine
     }
 

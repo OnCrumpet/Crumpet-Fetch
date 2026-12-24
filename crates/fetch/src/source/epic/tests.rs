@@ -293,7 +293,7 @@ fn a_page_with_several_downloads_offers_the_game_and_says_so() {
         windows: Some(version.into()),
         ..Default::default()
     };
-    let games = vec![owned("Alpha", "Tidewater Test Server", "0.9"), owned("Tide", "Tidewater", "1.2")];
+    let games = vec![owned("Alpha", "Tidewater Test Server", "0.9"), owned("Tide", "Tidewater®", "1.2")];
     let epic = epic(&store, "linux-x64-arch").owned_by(Arc::new(std::sync::RwLock::new(games)));
     let release = epic.releases(TIDE).unwrap().remove(0);
     let own: Vec<&str> = release.assets.iter().map(|a| a.url.as_str()).filter(|url| url.starts_with("epic-")).collect();

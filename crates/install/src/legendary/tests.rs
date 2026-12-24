@@ -65,6 +65,10 @@ elif words[0] == "install":
     folder = os.path.join(base, name)
     notes = os.path.join(home, "installed.json")
     known = json.load(open(notes)).get("Tide") if os.path.exists(notes) else None
+    if known and known.get("needs_verification"):
+        log('[cli] INFO: Verifying "Tidewater" version "1.2"')
+        time.sleep(0.8)
+        open(os.path.join(home, "..", "looked"), "w").write(str(os.path.lexists(user)))
     if known and not known.get("needs_verification"):
         log("[cli] INFO: Download size is 0, the game is either already up to date or has not changed. Exiting...")
         sys.exit(0)
@@ -84,7 +88,12 @@ elif words[0] == "install":
     json.dump({"Tide": {"install_path": folder, "executable": "Bin\\\\Tide.exe", "launch_parameters": "-windowed \"-name=a b\"",
                         "version": "1.2"}}, open(notes, "w"))
     if set_to("cannot-write"):
+        os.makedirs(os.path.join(home, "tmp"), exist_ok=True)
+        open(os.path.join(home, "tmp", "Tide.resume"), "w").write("hash:bin/tide.exe")
+        if set_to("no-room"):
+            log("[FileWorker] WARNING: Writing file \"bin/tide.exe\" failed: OSError(28, 'No space left on device')")
         log("[DLManager] CRITICAL: Writing for bin/tide.exe failed!")
+        time.sleep(60)
     if not set_to("dies"):
         log("[DLManager] INFO: All done! Download manager quitting...")
     log("[cli] INFO: Finished installation process in 1.00 seconds.")
@@ -261,11 +270,18 @@ fn a_download_that_failed_is_not_told_as_done_though_legendary_ends_well() {
         let failed = told(get());
         assert!(failed.detail.contains(said), "{failed:?}");
         assert!(noted().contains(r#""needs_verification":true"#), "{}", noted());
+        assert!(!data(&dirs).join("tmp/Tide.resume").exists(), "a list that is believed without a look");
         set(name, false);
         assert_eq!(get().unwrap().version, "1.2");
+        let there = std::fs::read_to_string(home(&dirs).join("looked")).unwrap();
+        assert_eq!(there, "False", "no session lay there while the files were looked through");
         assert!(!noted().contains("needs_verification"));
         std::fs::remove_file(data(&dirs).join("installed.json")).unwrap();
     }
+    set("cannot-write", true);
+    set("no-room", true);
+    assert_eq!(told(get()).action, crumpet_fetch::told::Action::FreeRoom, "the disk filled on the way");
+    set("cannot-write", false);
     // Up to date already: nothing to fetch is no failure.
     get().unwrap();
     get().unwrap();
