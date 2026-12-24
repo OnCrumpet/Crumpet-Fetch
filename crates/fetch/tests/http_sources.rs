@@ -904,6 +904,16 @@ fn the_snap_store_is_searched_and_installs_are_left_to_snapd() {
     let made = plan(&asset);
     assert_eq!(made.command.as_deref(), Some("sudo snap install obsidian --classic"));
     assert!(made.steps.iter().any(|step| step.starts_with("It runs outside the snap sandbox")), "{:?}", made.steps);
+    // One with only a test version: snapd is told which channel, or it refuses.
+    let edge = fixture("snap_info.json").replace("\"risk\": \"stable\"", "\"risk\": \"edge\"");
+    assert_ne!(edge, fixture("snap_info.json"));
+    let info = format!("/snap/info/vlc?fields={fields}");
+    let server = Server::start(vec![(info.as_str(), Reply::json(&edge))]);
+    let source = SnapStore::with_api(Arc::new(client(&server, None)), &server.url("/snap"));
+    let release = source.releases("vlc").unwrap().remove(0);
+    assert!(release.prerelease);
+    let command = plan(&release.assets[0]).command.unwrap();
+    assert_eq!(command, "sudo snap install vlc --channel=latest/edge");
 }
 
 #[test]

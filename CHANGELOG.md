@@ -118,6 +118,10 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   take the person's `Set`; `Catalog`'s own functions are as they were.
 - An added repository that calls itself what one of the built-in ones is called is shown
   with its address: "F-Droid (example.org)".
+- On Arch and its relatives, packages of a repository that was taken out of pacman.conf are
+  no longer offered; repositories that a file named with `Include` brings in still are.
+- A snap that has only a test version is installed from the channel that has it, instead
+  of with a command snapd refuses.
 
 ## 0.10.8 (2026-12-24)
 
