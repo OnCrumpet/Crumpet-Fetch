@@ -290,6 +290,8 @@ struct Shown {
     /// Each of its agreements, as `winget show` lists them: what it is called and
     /// its address, or its text.
     agreements: Vec<(String, String)>,
+    /// Every address among its own fields: its home page, its licence's, its makers'.
+    addresses: Vec<String>,
 }
 
 /// Read `winget show`: a `Found Name [Id]` line, then `Field: value` lines.
@@ -318,6 +320,9 @@ fn parse_show(text: &str, key: &str) -> Option<Shown> {
         // Only top-level fields: the installer's details are indented.
         let Some((field, value)) = line.split_once(':') else { continue };
         let value = value.trim().to_string();
+        if !field.starts_with(' ') && value.starts_with("https://") {
+            shown.addresses.push(value.clone());
+        }
         match field {
             "Version" => shown.version = value,
             "Publisher" => shown.publisher = value,
@@ -437,6 +442,16 @@ impl Source for Winget {
             .take(limit)
             .map(|row| summary_of(&row.id, &row.name, &row.version))
             .collect())
+    }
+
+    fn addresses(&self, key: &str) -> Vec<String> {
+        if let Some(web) = &self.web {
+            let package = web.package(key).ok();
+            let url = package.and_then(|package| super::winget_index::description_url(&package.id, &package.version));
+            let text = url.and_then(|url| web.http.get(&url).ok()).unwrap_or_default();
+            return super::winget_index::addresses_in(&text);
+        }
+        self.show(key).map(|shown| shown.addresses).unwrap_or_default()
     }
 
     fn summary(&self, key: &str) -> Result<AppSummary> {
@@ -707,6 +722,7 @@ mod tests {
         let app = source.summary("VideoLAN.VLC").unwrap();
         assert_eq!((app.author.as_str(), app.license.as_deref()), ("VideoLAN", Some("GPL-2.0")));
         assert_eq!(app.homepage, "https://www.videolan.org/vlc/");
+        assert!(source.addresses("VideoLAN.VLC").contains(&app.homepage));
         assert!(app.agreements.is_empty(), "no licence address, no agreements: nothing named");
         // A package that names its licence and an agreement: both, with their addresses.
         let shown = parse_show(
@@ -714,6 +730,8 @@ mod tests {
             "Example.Tool",
         )
         .unwrap();
+        // (Its own fields only, not an agreement's or its installer's.)
+        assert_eq!(shown.addresses, ["https://tool.example/licence"]);
         let mut tool = AppSummary::new(AppId::new(SourceKind::Winget, "Example.Tool"), "Tool");
         tool.homepage = "https://tool.example/".into();
         let named: Vec<(String, String)> =

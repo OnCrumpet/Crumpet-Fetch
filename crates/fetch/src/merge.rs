@@ -6,10 +6,13 @@
 //!
 //! No source says "this is the same app as that one over there", so it is judged from
 //! names, cautiously: two entries are the same app when their names agree and nothing
-//! suggests otherwise. Two unrelated people's projects that happen to share a name are
-//! the case to avoid, so code hosts are held to a stricter test than curated catalogs.
+//! suggests otherwise. A project on a code host is held to a stricter test than an entry
+//! of a curated catalog: anyone can make one, and chooses its name, its owner's name,
+//! its description and the website it says it has. It is an app's own project only
+//! where something else says so: the catalog's entry names it, or the store's own lists
+//! do (see `same_project`, `vouched`). Any other is a result of its own.
 
-use crate::model::{AppSummary, SourceKind};
+use crate::model::{AppId, AppSummary, SourceKind};
 
 /// An app as one result: the entry to show, and the same app from other sources.
 #[derive(Debug, Clone, PartialEq)]
@@ -173,6 +176,57 @@ pub struct Member {
     pub id: String,
     /// What to call this source beside the others (see [`source_label`]).
     pub label: String,
+    /// For a code host's project: the ids of the other sources whose entry, or the
+    /// store's own lists, say it is this app's (see `vouched`). Kept with it, so that
+    /// what is taken back after a restart still stands on that and not on a name.
+    /// Empty in what versions before this one kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named_by: Vec<String>,
+}
+
+/// Does anyone publish here under any name they like, with nobody to look at it
+/// first (or only the keeper of a repository the person added)? What such an entry
+/// says of a project holds for that entry alone.
+fn open_to_all(kind: SourceKind) -> bool {
+    matches!(kind, SourceKind::Aur | SourceKind::Snap | SourceKind::Repo | SourceKind::Own)
+}
+
+/// Does something other than the code host's `project` itself say it is the software
+/// of these `entries` (none of them a code host's or a torrent)? One entry of a
+/// catalog that is looked after is enough to say it for all of them, which are one
+/// app already. What an entry anyone may write says (an AUR package's, a snap's)
+/// goes for that entry only: a stranger could otherwise tie a project to a
+/// shop's app by publishing a package of that name too.
+fn vouched<T>(entries: &[T], says_so: impl Fn(&T) -> bool, kind: impl Fn(&T) -> Option<SourceKind>) -> bool {
+    entries.iter().any(|entry| kind(entry).is_some_and(|kind| !open_to_all(kind)) && says_so(entry))
+        || entries.iter().all(says_so)
+}
+
+/// These members without the code hosts' projects that nothing ties to the others.
+fn settled(members: Vec<Member>) -> Vec<Member> {
+    let kind = |member: &&Member| AppId::parse(&member.id).map(|id| id.source);
+    let ties = |project: &Member, project_id: &AppId| {
+        let says_so = |entry: &&Member| {
+            project.named_by.iter().any(|id| id.eq_ignore_ascii_case(&entry.id))
+                || AppId::parse(&entry.id)
+                    .is_some_and(|id| known_same(project_id, &id) || by_flathubs_id(project_id, &id))
+        };
+        let others =
+            || members.iter().filter(|other| other.id != project.id && kind(other) != Some(SourceKind::Torrent));
+        let entries: Vec<&Member> = others().filter(|other| kind(other).is_none_or(|kind| !kind.is_forge())).collect();
+        match entries.is_empty() {
+            true => others().all(|other| says_so(&other)),
+            false => vouched(&entries, says_so, kind),
+        }
+    };
+    let stays: Vec<bool> = members
+        .iter()
+        .map(|member| match AppId::parse(&member.id) {
+            Some(id) if id.source.is_forge() => ties(member, &id),
+            _ => true,
+        })
+        .collect();
+    members.into_iter().zip(stays).filter_map(|(member, stays)| stays.then_some(member)).collect()
 }
 
 /// Which entries have been found to be one piece of software, for as long as the
@@ -189,17 +243,25 @@ static SAME: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync
 
 /// These entries are one piece of software. Whatever was known of any of them
 /// before is joined to it, so that a game found at a second store by a search and
-/// at a third by its page has all three.
+/// at a third by its page has all three. A code host's project joins only what
+/// something other than itself ties it to (see `vouched`), also where what was known
+/// before would have brought it along.
 pub fn remember<'a>(members: impl IntoIterator<Item = &'a AppSummary>) {
+    let members: Vec<&AppSummary> = members.into_iter().collect();
     let mut joined: Vec<Member> = Vec::new();
-    let mut add = |member: Member| {
-        if !joined.iter().any(|known| known.id.eq_ignore_ascii_case(&member.id)) {
-            joined.push(member);
+    let mut add = |member: Member| match joined.iter_mut().find(|known| known.id.eq_ignore_ascii_case(&member.id)) {
+        Some(known) => {
+            for id in member.named_by {
+                if !known.named_by.contains(&id) {
+                    known.named_by.push(id);
+                }
+            }
         }
+        None => joined.push(member),
     };
     let mut index = SAME.lock().unwrap();
     let index = index.get_or_insert_with(Default::default);
-    for app in members {
+    for app in &members {
         let id = app.id.to_string();
         let mut said = app.controls;
         said.phone_tested |= crate::phoneapps::tested(app);
@@ -207,11 +269,15 @@ pub fn remember<'a>(members: impl IntoIterator<Item = &'a AppSummary>) {
             let mut noted = DRIVEN.lock().unwrap();
             noted.get_or_insert_with(Default::default).entry(id.to_lowercase()).or_default().join(said);
         }
-        add(Member { label: source_label(app), id: id.clone() });
+        // (Two of them are never one app for what a project says of itself.)
+        let ties = |other: &&&AppSummary| app.id.source.is_forge() && other.id != app.id && same_app(app, other);
+        let named_by = members.iter().filter(ties).map(|other| other.id.to_string()).collect();
+        add(Member { label: source_label(app), id: id.clone(), named_by });
         for known in index.get(&id.to_lowercase()).map(|known| known.to_vec()).unwrap_or_default() {
             add(known);
         }
     }
+    let joined = settled(joined);
     if joined.len() < 2 {
         return;
     }
@@ -271,11 +337,14 @@ pub fn known() -> Vec<Vec<Member>> {
 }
 
 /// Take back what [`known`] gave, from before a restart. What was found this run
-/// stands: a kept group joins nothing that is already known.
+/// stands: a kept group joins nothing that is already known. A code host's project
+/// comes back only with what ties it to the rest (see [`Member::named_by`]): one that
+/// was kept for its name alone is a result of its own again, until a search finds an
+/// entry that names it.
 pub fn restore(groups: Vec<Vec<Member>>) {
     let mut index = SAME.lock().unwrap();
     let index = index.get_or_insert_with(Default::default);
-    for group in groups.into_iter().filter(|group| group.len() > 1) {
+    for group in groups.into_iter().map(settled).filter(|group| group.len() > 1) {
         if group.iter().any(|member| index.contains_key(&member.id.to_lowercase())) {
             continue;
         }
@@ -392,11 +461,6 @@ fn torrent_words(title: &str) -> Vec<String> {
     words
 }
 
-/// Who a code-host project belongs to: the part of its id before the name.
-fn owner(app: &AppSummary) -> String {
-    squash(app.id.key.rsplit_once('/').map(|(owner, _)| owner).unwrap_or(""))
-}
-
 /// The store's own lists say these two are one app at two sources: both are ids of
 /// one well-known app (`essentials`), of one app of a kind (`alike`), or carry the
 /// same name among the ways to use one service (`related`). A person's judgement,
@@ -496,61 +560,73 @@ pub fn surely_same(a: &AppSummary, b: &AppSummary) -> bool {
     agree || (a.verified && a.id.source == SourceKind::Snap) || (b.verified && b.id.source == SourceKind::Snap)
 }
 
+/// An address as plain words to compare: no scheme, "www.", ".git" or slash at the end.
+fn plain(url: &str) -> Option<String> {
+    let url = url.trim().to_lowercase();
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest).trim_end_matches('/');
+    Some(rest.strip_suffix(".git").unwrap_or(rest).to_string())
+}
+
+/// Is this Flathub's id for that very GitHub project (`io.github.owner.repo`)?
+/// Flathub gives such an id only to whoever has the project.
+fn by_flathubs_id(project: &AppId, entry: &AppId) -> bool {
+    project.source == SourceKind::GitHub
+        && entry.source == SourceKind::Flathub
+        && entry.key.to_lowercase() == format!("io.github.{}", project.key.to_lowercase().replace('/', "."))
+}
+
+/// How a link is marked that a catalog's entry names for something other than its
+/// home page or its code: where its licence is, or its file comes from. It says whose
+/// project it is only together with the name: an entry may give the address of a
+/// licence that is kept in somebody else's project.
+pub(crate) const NAMED: &str = "named"; // (not shown)
+
+/// Are these called alike: one name in common, or one within the other ("Heroic" and
+/// "HeroicGamesLauncher")? Never enough to say they are one app; enough to ask.
+pub(crate) fn alike_in_name(a: &AppSummary, b: &AppSummary) -> bool {
+    let (one, other) = (names(a), names(b));
+    one.iter().any(|name| other.iter().any(|theirs| name.contains(theirs.as_str()) || theirs.contains(name.as_str())))
+}
+
+/// Have these two a whole name in common?
+pub(crate) fn share_a_name(a: &AppSummary, b: &AppSummary) -> bool {
+    let theirs = names(b);
+    names(a).iter().any(|name| theirs.contains(name))
+}
+
 /// Is one of these a code host's project and the other a catalog's entry for that
 /// very project, by something that ties the two for certain, not by their names:
-/// the entry names the project's code as its homepage or among its links; or it is
-/// Flathub's, with the id GitHub's projects are given there (`io.github.owner.repo`),
-/// or with an id made from the project's own website, written backwards
-/// (`com.heroicgameslauncher.hgl` for heroicgameslauncher.com) where their names
-/// agree too. Heroic's project on GitHub, "HeroicGamesLauncher", and Flathub's
-/// "Heroic" share no name.
+/// the entry names the project's code as its home page or among its links, or it is
+/// Flathub's, with the id GitHub's projects are given there (`io.github.owner.repo`).
+/// Heroic's project on GitHub, "HeroicGamesLauncher", and Flathub's "Heroic" share no
+/// name. What the project says of itself counts for nothing, the website it names
+/// least of all: its owner can write any address there.
 pub fn same_project(a: &AppSummary, b: &AppSummary) -> bool {
     let (forge, other) = match (a.id.source.is_forge(), b.id.source.is_forge()) {
         (true, false) => (a, b),
         (false, true) => (b, a),
         _ => return false,
     };
-    // An address as plain words to compare: no scheme, "www." or slash at the end.
-    let plain = |url: &str| -> Option<String> {
-        let url = url.trim().to_lowercase();
-        let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
-        let rest = rest.strip_prefix("www.").unwrap_or(rest);
-        let rest = rest.split(['?', '#']).next().unwrap_or(rest).trim_end_matches('/');
-        Some(rest.strip_suffix(".git").unwrap_or(rest).to_string())
-    };
+    if by_flathubs_id(&forge.id, &other.id) {
+        return true;
+    }
     // Where the project's code is: "github.com/owner/repo".
     let Some(code) = plain(&forge.homepage).filter(|code| code.matches('/').count() == 2) else { return false };
     let names_code = |url: &str| plain(url).is_some_and(|url| url == code || url.starts_with(&format!("{code}/")));
-    if names_code(&other.homepage) || other.links.iter().any(|(_, url)| names_code(url)) {
-        return true;
-    }
-    // The entry's home page is the project's own website, and they go by one name
-    // ("heroic-games-launcher-bin", packaged, is "HeroicGamesLauncher").
-    let website = forge.links.iter().find(|(kind, _)| *kind == "website").and_then(|(_, url)| plain(url)); // (not shown)
-    let named_alike = names(forge).iter().any(|name| names(other).contains(name));
-    let theirs = std::iter::once(other.homepage.as_str())
-        .chain(other.links.iter().filter(|(kind, _)| *kind == "website").map(|(_, url)| url.as_str())); // (not shown)
-    if named_alike && website.is_some() && theirs.into_iter().any(|url| plain(url) == website) {
-        return true;
-    }
-    if other.id.source != SourceKind::Flathub {
-        return false;
-    }
-    let id = other.id.key.to_lowercase();
-    if forge.id.source == SourceKind::GitHub
-        && id == format!("io.github.{}", forge.id.key.to_lowercase().replace('/', "."))
-    {
-        return true;
-    }
-    let host = website.as_deref().and_then(|site| site.split('/').next()).unwrap_or_default().to_string();
-    let parts: Vec<&str> = id.split('.').collect();
-    let domain = match parts.as_slice() {
-        [top, name, _, ..] => format!("{name}.{top}"),
-        _ => return false,
-    };
-    let (one, two) = (squash(&forge.name), squash(&other.name));
-    let agree = one.chars().count() >= 3 && two.chars().count() >= 3 && (one.contains(&two) || two.contains(&one));
-    (host == domain || host.ends_with(&format!(".{domain}"))) && agree
+    names_code(&other.homepage)
+        || other.links.iter().any(|(kind, url)| names_code(url) && (*kind != NAMED || alike_in_name(forge, other)))
+}
+
+/// Is this code host's project in the store's own index of apps? Then a person has
+/// looked at whose it is, and the name counts as it does between catalogs. (The
+/// other lists have an app under each of its ids: see `known_same`. A project there
+/// can be somebody else's program for a service, as YouTube Music's are, and is not
+/// the service's own app of that name.)
+fn listed(project: &AppId) -> bool {
+    static INDEX: std::sync::OnceLock<crate::index::Index> = std::sync::OnceLock::new();
+    INDEX.get_or_init(crate::index::Index::bundled).name_of(project).is_some()
 }
 
 /// A project's name as words, as a person would write it: "HeroicGamesLauncher" and
@@ -643,52 +719,65 @@ pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
     if (game_store(a.id.source) && game(a) && not_a_game(b)) || (game_store(b.id.source) && game(b) && not_a_game(a)) {
         return false;
     }
-    let (names_a, names_b) = (names(a), names(b));
-    let Some(shared) = names_a.iter().find(|n| names_b.contains(n)) else { return false };
+    if !share_a_name(a, b) {
+        return false;
+    }
     match (a.id.source.is_forge(), b.id.source.is_forge()) {
         // Catalogs are curated: one app per name. Agreement on the name is enough.
         (false, false) => true,
-        // Two code hosts: the same owner's project, or one says it mirrors the other.
-        (true, true) => {
-            let mirror = |app: &AppSummary| app.summary.to_lowercase().contains("mirror");
-            owner(a) == owner(b) || mirror(a) || mirror(b)
-        }
-        // A project and a catalog entry: anyone can name a repository "vlc". It counts
-        // when the owner's name is part of the story, or the project is plainly the
-        // well-known one.
-        _ => {
-            let forge = if a.id.source.is_forge() { a } else { b };
-            let owner = owner(forge);
-            let related = owner.len() >= 3 && (owner.contains(shared.as_str()) || shared.contains(owner.as_str()));
-            related || forge.popularity.unwrap_or(0) >= 500
-        }
+        // Two code hosts: the owner's name, the project's and a description that says
+        // "mirror" are all the projects' own words. Only the lists (above) join them.
+        (true, true) => false,
+        // A project and a catalog's entry that does not name it: anyone can call a
+        // repository "vlc", as "vlc-official", and have it starred. Its name counts
+        // only where the store's own lists have the project.
+        _ => listed(if a.id.source.is_forge() { &a.id } else { &b.id }),
     }
 }
 
 /// Group results, keeping their order: each group stands where its best-placed entry
 /// stood, and that entry leads it.
 pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
-    let mut groups: Vec<Group> = Vec::new();
-    for app in apps {
+    // Each with its place among the results. The catalogs' entries are put together
+    // first, then the code hosts' projects with those that name them, then the
+    // torrents: which of an app's entries came first does not change what is one app.
+    let torrent = |app: &AppSummary| app.id.source == SourceKind::Torrent;
+    let mut placed: Vec<(usize, AppSummary)> = apps.into_iter().enumerate().collect();
+    placed.sort_by_key(|(at, app)| (torrent(app), app.id.source.is_forge(), *at));
+    let mut found: Vec<Vec<(usize, AppSummary)>> = Vec::new();
+    for (at, app) in placed {
         // The same app must agree with everything already in the group, so a chain of
         // near-misses cannot pull unrelated things together.
         // (A torrent goes by the stores' entries alone: one store's entry that it is
         // a copy of, on evidence, is enough, where every other store's entry of the
         // app would have had to say so too, and none of them says what systems it is
-        // for. And a store's entry goes by the other stores', not by torrents that may
-        // be of only one of them.)
-        let torrent = |m: &AppSummary| m.id.source == SourceKind::Torrent;
-        let home = groups.iter_mut().find(|g| {
-            let stores: Vec<&AppSummary> = g.members().filter(|m| !torrent(m)).collect();
-            match (torrent(&app), stores.is_empty()) {
-                (true, false) => stores.iter().any(|m| same_app(m, &app)),
-                (false, false) => stores.iter().all(|m| same_app(m, &app)),
-                (_, true) => g.members().all(|m| same_app(m, &app)),
+        // for. A code host's project goes by the catalogs' entries: see `vouched`.)
+        let home = found.iter_mut().find(|group| {
+            let members = || group.iter().map(|(_, member)| member);
+            let stores: Vec<&AppSummary> = members().filter(|member| !torrent(member)).collect();
+            let entries: Vec<&AppSummary> = stores.iter().copied().filter(|m| !m.id.source.is_forge()).collect();
+            if torrent(&app) && !stores.is_empty() {
+                stores.iter().any(|m| same_app(m, &app))
+            } else if app.id.source.is_forge() && !entries.is_empty() {
+                vouched(&entries, |entry| same_app(entry, &app), |entry| Some(entry.id.source))
+            } else {
+                members().all(|m| same_app(m, &app))
             }
         });
         match home {
-            Some(group) => group.others.push(app),
-            None => groups.push(Group { lead: app, others: Vec::new(), why: Why::Ranked }),
+            Some(group) => group.push((at, app)),
+            None => found.push(vec![(at, app)]),
+        }
+    }
+    for group in &mut found {
+        group.sort_by_key(|(at, _)| *at);
+    }
+    found.sort_by_key(|group| group[0].0);
+    let mut groups: Vec<Group> = Vec::new();
+    for group in found {
+        let mut members = group.into_iter().map(|(_, app)| app);
+        if let Some(lead) = members.next() {
+            groups.push(Group { lead, others: members.collect(), why: Why::Ranked });
         }
     }
     // One app's card is of the kinds any of its sources files it under: Steam may say
@@ -874,8 +963,9 @@ mod tests {
         assert_eq!((groups[0].lead.id.source, groups[0].others.len()), (SourceKind::Recipe, 2));
     }
 
-    /// Heroic's project on GitHub and Flathub's Heroic are one project, by Flathub's
-    /// id made from Heroic's website; another app at another site is not.
+    /// Heroic's project on GitHub and Flathub's Heroic are one project, by the code
+    /// Flathub's entry names; another app is not, nor is the website a project names
+    /// for itself anything to go by.
     #[test]
     fn a_project_and_a_catalogs_entry_for_it_are_one_project() {
         let mut project = AppSummary::new(
@@ -884,7 +974,10 @@ mod tests {
         );
         project.homepage = "https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher".into();
         project.links = vec![("website", "https://heroicgameslauncher.com/".into())];
-        let flathub = AppSummary::new(AppId::new(SourceKind::Flathub, "com.heroicgameslauncher.hgl"), "Heroic");
+        let mut flathub = AppSummary::new(AppId::new(SourceKind::Flathub, "com.heroicgameslauncher.hgl"), "Heroic");
+        flathub.homepage = "https://heroicgameslauncher.com".into();
+        assert!(!same_project(&project, &flathub) && !same_app(&project, &flathub));
+        flathub.links = vec![(NAMED, "https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher".into())];
         assert!(same_project(&project, &flathub) && same_project(&flathub, &project));
         let lutris = AppSummary::new(AppId::new(SourceKind::Flathub, "net.lutris.Lutris"), "Lutris");
         assert!(!same_project(&project, &lutris));
@@ -900,8 +993,9 @@ mod tests {
         assert!(!same_project(&localsend, &project));
     }
 
-    /// Heroic's AUR package is Heroic, by its makers' website and its packaged name;
-    /// its GOG downloader and a build of Legendary for it are not.
+    /// An AUR package of a project is the project where it names its code; a
+    /// downloader made for it and another program built for it, which name their own,
+    /// are not.
     #[test]
     fn a_packaged_listing_of_a_project_is_the_project_and_its_parts_are_not() {
         let mut project = AppSummary::new(
@@ -914,7 +1008,10 @@ mod tests {
         let mut bin =
             AppSummary::new(AppId::new(SourceKind::Aur, "heroic-games-launcher-bin"), "heroic-games-launcher-bin");
         bin.homepage = "https://aur.archlinux.org/packages/heroic-games-launcher-bin".into();
+        // (A package that gives the makers' website says nothing of whose project it is.)
         bin.links = vec![("website", "https://heroicgameslauncher.com/".into())];
+        assert!(!same_app(&project, &bin) && !surely_same(&project, &bin));
+        bin.links = vec![("website", "https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher".into())];
         assert!(same_app(&project, &bin) && surely_same(&project, &bin));
         let mut gogdl = AppSummary::new(AppId::new(SourceKind::Aur, "heroic-gogdl"), "heroic-gogdl");
         gogdl.links = vec![("website", "https://github.com/Heroic-Games-Launcher/heroic-gogdl".into())];
@@ -930,8 +1027,6 @@ mod tests {
         assert_eq!(spoken_name("yt-dlp"), "yt dlp");
         assert_eq!(spoken_name("VLC media player"), "VLC media player");
     }
-    use crate::model::AppId;
-
     fn app(id: &str, name: &str) -> AppSummary {
         AppSummary::new(AppId::parse(id).unwrap(), name)
     }
@@ -1040,7 +1135,7 @@ mod tests {
 
     #[test]
     fn what_was_found_to_be_one_app_can_be_kept_and_taken_back() {
-        let member = |id: &str, label: &str| Member { id: id.to_string(), label: label.to_string() };
+        let member = |id: &str, label: &str| Member { id: id.into(), label: label.into(), named_by: Vec::new() };
         let kept = vec![member("steam:77001", "Steam"), member("flathub:org.example.Kept", "Flathub")];
         restore(vec![kept.clone(), vec![member("steam:77002", "Steam")]]);
         assert_eq!(sources_of("STEAM:77001"), kept, "by any member, in any case");
@@ -1219,17 +1314,22 @@ mod tests {
         let labelled = |id: &str, name: &str, label: &str| {
             let mut entry = app(id, name);
             entry.install_label = Some(label.to_string());
+            if entry.id.source == SourceKind::GitHub {
+                entry.homepage = format!("https://github.com/{}", entry.id.key);
+            }
             entry
         };
         let zip = labelled("github:jellyfin/jellyfin-desktop", "jellyfin-desktop", "Portable archive · x86_64");
-        let flatpak = labelled("flathub:org.jellyfin.JellyfinDesktop", "Jellyfin Desktop", "Flatpak");
+        let mut flatpak = labelled("flathub:org.jellyfin.JellyfinDesktop", "Jellyfin Desktop", "Flatpak");
+        flatpak.links = vec![("source", "https://github.com/jellyfin/jellyfin-desktop".into())];
         let groups = group(vec![zip.clone(), flatpak.clone()]);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].lead.id.to_string(), "flathub:org.jellyfin.JellyfinDesktop");
         assert_eq!(groups[0].others[0].id.to_string(), "github:jellyfin/jellyfin-desktop");
         assert_eq!(groups[0].why, Why::Easier, "and why it leads is kept");
         // Not for one that does not run here, and not when the first entry installs itself.
-        let elsewhere = labelled("flathub:org.jellyfin.JellyfinDesktop", "Jellyfin Desktop", crate::catalog::NOT_HERE);
+        let mut elsewhere = flatpak.clone();
+        elsewhere.install_label = Some(crate::catalog::NOT_HERE.to_string());
         assert_eq!(group(vec![zip, elsewhere])[0].lead.id.to_string(), "github:jellyfin/jellyfin-desktop");
         // An AppImage installs itself too; Flathub's still leads, for what it does to
         // keep the person safe.
@@ -1272,21 +1372,114 @@ mod tests {
         let package = app("apt:notes", "notes");
         let stranger = app("github:someone/notes", "notes");
         assert!(!same_app(&package, &stranger), "anyone can call a repository 'notes'");
-        // The owner's name ties it to the app, or it is plainly the well-known project.
-        let own = app("github:notes-app/notes", "notes");
-        assert!(same_app(&package, &own));
-        let mut famous = app("github:someone/notes", "notes");
-        famous.popularity = Some(12_000);
-        assert!(same_app(&package, &famous));
+        // Nor does what whoever made it chose or could have had done: the owner's name,
+        // the stars, the website it names.
+        let mut dressed = app("github:notes-app/notes", "notes");
+        dressed.popularity = Some(12_000);
+        dressed.links = vec![("website", "https://notes.example".into())];
+        let mut cask = app("brew:notes", "Notes");
+        cask.homepage = "https://notes.example/".into();
+        assert!(!same_app(&package, &dressed) && !same_app(&cask, &dressed));
+        // The entry's own word does, wherever it names the code.
+        dressed.homepage = "https://github.com/notes-app/notes".into();
+        for link in ["https://github.com/Notes-App/notes.git", "https://www.github.com/notes-app/notes/issues"] {
+            cask.links = vec![("source", link.into())];
+            assert!(same_app(&cask, &dressed), "{link}");
+        }
+        for link in ["https://github.com/notes-app/notes-server", "https://github.com/notes-app"] {
+            cask.links = vec![("source", link.into())];
+            assert!(!same_app(&cask, &dressed), "{link}");
+        }
+        // Where its licence is kept, or its file comes from, only with the name: a
+        // licence may be kept in somebody else's project.
+        cask.links = vec![(NAMED, "https://github.com/notes-app/notes/releases/download/v1/notes.dmg".into())];
+        assert!(same_app(&cask, &dressed));
+        let mut other = app("brew:paperlark", "Paperlark");
+        other.links = cask.links.clone();
+        assert!(!same_app(&other, &dressed));
+        // And the store's own list does: Helix's project is on it.
+        assert!(same_app(&app("snap:helix", "Helix"), &app("github:helix-editor/helix", "Helix")));
+        assert!(!same_app(&app("snap:helix", "Helix"), &app("github:helix-app/helix", "Helix")));
+        // Somebody's own program for a service is on a list too, and is not the
+        // service's app.
+        let googles = app("play:com.google.android.apps.youtube.music", "YouTube Music");
+        assert!(!same_app(&googles, &app("github:th-ch/youtube-music", "YouTube Music")));
 
-        // Two code hosts: the same owner, or a stated mirror.
-        let gitlab = app("gitlab:veloren/veloren", "veloren");
+        // Two code hosts: anyone may take the owner's name at the other, and write
+        // "mirror".
         let mut mirror = app("github:veloren/veloren", "veloren");
-        assert!(same_app(&gitlab, &mirror));
-        mirror = app("github:fan/veloren", "veloren");
-        assert!(!same_app(&gitlab, &mirror));
         mirror.summary = "[mirror of https://gitlab.com/veloren/veloren]".into();
-        assert!(same_app(&gitlab, &mirror));
+        assert!(!same_app(&app("gitlab:veloren/veloren", "veloren"), &mirror));
+    }
+
+    /// A project joins a card where an entry that is looked after names it, whichever
+    /// of them was found first; not on the word of an entry anyone may publish.
+    #[test]
+    fn a_project_joins_the_card_of_the_app_whose_entry_names_it() {
+        let ids = |groups: &[Group]| -> Vec<Vec<String>> {
+            groups.iter().map(|group| group.members().map(|m| m.id.to_string()).collect()).collect()
+        };
+        let mut project = app("github:harbour/tern", "Tern");
+        project.homepage = "https://github.com/harbour/tern".into();
+        let mut flathub = app("flathub:org.harbour.Tern", "Tern");
+        flathub.links = vec![("source", "https://github.com/harbour/tern".into())];
+        let apt = app("apt:tern", "tern");
+        let stranger = app("github:tern-app/tern", "Tern");
+        let groups = group(vec![project.clone(), stranger, apt.clone(), flathub]);
+        let found = ids(&groups);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[1], ["github:tern-app/tern"]);
+        for id in ["flathub:org.harbour.Tern", "apt:tern", "github:harbour/tern"] {
+            assert!(found[0].iter().any(|one| one == id), "{id}: {found:?}");
+        }
+
+        // A shop's app, and an AUR package by the name with a project of its own: the
+        // package and its project may be one thing, but that project is not the game.
+        let mut package = app("aur:night-ferry-bin", "night-ferry-bin");
+        package.links = vec![("website", "https://github.com/ferry-dev/night-ferry".into())];
+        let mut theirs = app("github:ferry-dev/night-ferry", "night-ferry");
+        theirs.homepage = "https://github.com/ferry-dev/night-ferry".into();
+        assert_eq!(ids(&group(vec![package.clone(), theirs.clone()])).len(), 1);
+        let game = app("steam:9301", "Night Ferry");
+        let groups = group(vec![theirs.clone(), game.clone(), package.clone()]);
+        assert_eq!(ids(&groups), [vec!["github:ferry-dev/night-ferry"], vec!["steam:9301", "aur:night-ferry-bin"]]);
+        // Nor through what was found on two different days.
+        assert!(sources_of("steam:9301").iter().all(|member| !member.id.starts_with("github:")));
+        remember([&package, &theirs]);
+        remember([&game, &package]);
+        assert!(sources_of("steam:9301").iter().all(|member| !member.id.starts_with("github:")));
+    }
+
+    /// What was kept by a version that went by names is looked at again: a project
+    /// stays with an app only on something kept with it or known by the ids alone.
+    #[test]
+    fn a_project_kept_for_its_name_alone_does_not_come_back() {
+        let kept = r#"[
+            [{"id":"github:quill-app/quill","label":"GitHub"},{"id":"msstore:9QUILL000001","label":"Microsoft Store"},{"id":"winget:Quill.Quill","label":"winget"}],
+            [{"id":"github:sandpiper/sandpiper","label":"GitHub"},{"id":"brew:sandpiper","label":"Homebrew"}],
+            [{"id":"github:avocet/Avocet","label":"GitHub"},{"id":"flathub:io.github.avocet.Avocet","label":"Flathub"}],
+            [{"id":"github:dunlin/dunlin","label":"GitHub","named_by":["brew:dunlin"]},{"id":"brew:dunlin","label":"Homebrew"}],
+            [{"id":"github:TeamNewPipe/NewPipe","label":"GitHub"},{"id":"fdroid:org.schabi.newpipe","label":"F-Droid"}]
+        ]"#;
+        restore(serde_json::from_str(kept).unwrap());
+        let ids = |id: &str| sources_of(id).into_iter().map(|member| member.id).collect::<Vec<_>>();
+        // The shops' entries stay together without it.
+        assert_eq!(ids("msstore:9QUILL000001"), ["msstore:9QUILL000001", "winget:Quill.Quill"]);
+        assert!(ids("github:quill-app/quill").is_empty());
+        assert!(ids("github:sandpiper/sandpiper").is_empty() && ids("brew:sandpiper").is_empty());
+        // By Flathub's id, by what was kept with it, by the store's own list.
+        assert_eq!(ids("github:avocet/Avocet").len(), 2);
+        assert_eq!(ids("brew:dunlin"), ["github:dunlin/dunlin", "brew:dunlin"]);
+        assert_eq!(ids("github:TeamNewPipe/NewPipe").len(), 2);
+        // And what ties a project is kept for the next time.
+        let mut project = app("github:whimbrel/whimbrel", "Whimbrel");
+        project.homepage = "https://github.com/whimbrel/whimbrel".into();
+        let mut cask = app("brew:whimbrel", "Whimbrel");
+        cask.homepage = project.homepage.clone();
+        remember([&project, &cask]);
+        let known = known().into_iter().find(|group| group.iter().any(|m| m.id == "brew:whimbrel")).unwrap();
+        assert_eq!(known[0].named_by, ["brew:whimbrel"]);
+        assert_eq!(settled(known.clone()), known);
     }
 
     #[test]

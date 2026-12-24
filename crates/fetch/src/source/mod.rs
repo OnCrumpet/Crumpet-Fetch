@@ -220,6 +220,14 @@ pub trait Source: Send + Sync {
 
     fn summary(&self, key: &str) -> Result<AppSummary>;
 
+    /// The addresses an app's entry names (its home page, its code, its licence) that
+    /// a search's hit does not carry: what says whether a project on a code host is
+    /// this app's own (see `merge::same_project`). Empty for a source whose hits have
+    /// them already, or that names none.
+    fn addresses(&self, _key: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// What each of these costs now, for a watch on prices: the key, the price as the
     /// store words it, and the cut, for each the store answered for. A key left out
     /// was not answered (which is not "not on sale"). Stores that sell things ask only

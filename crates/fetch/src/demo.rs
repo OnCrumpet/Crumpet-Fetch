@@ -568,10 +568,21 @@ fn releases_json(app: &DemoApp) -> Value {
     )
 }
 
+/// What a made-up package gives as its home page. The two that are one app with a
+/// project of this catalog name its code, as real packages do: that is what makes
+/// them one (see `merge::same_project`).
+fn packaged_from(name: &str) -> String {
+    match name {
+        "relay" => "https://github.com/relay-app/relay".to_string(),
+        "lumen-bin" => "https://github.com/lumen-labs/lumen".to_string(),
+        _ => format!("https://example.invalid/{name}"),
+    }
+}
+
 fn aur_json(p: &DemoAurPackage) -> Value {
     json!({
         "Name": p.name, "PackageBase": p.name, "Version": p.version, "Description": p.summary,
-        "URL": "https://example.invalid/", "NumVotes": p.votes, "Popularity": 1.0, "Maintainer": p.maintainer,
+        "URL": packaged_from(p.name), "NumVotes": p.votes, "Popularity": 1.0, "Maintainer": p.maintainer,
         "OutOfDate": if p.out_of_date { json!(1_792_000_000i64) } else { Value::Null }, "LastModified": 1_793_000_000i64, "URLPath": format!("/cgit/aur.git/snapshot/{}.tar.gz", p.name),
         "License": ["MIT"],
     })
@@ -1880,7 +1891,7 @@ pub fn system_repos() -> Vec<crate::source::system::Backend> {
         summary: summary.to_string(),
         repo: repo.to_string(),
         arch: arch.to_string(),
-        homepage: format!("https://example.invalid/{name}"),
+        homepage: packaged_from(name),
         license: "GPL-3.0-or-later".to_string(),
         size: 18 * 1024 * 1024,
         installed: 64 * 1024 * 1024,
