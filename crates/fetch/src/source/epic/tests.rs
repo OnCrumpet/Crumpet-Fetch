@@ -381,3 +381,42 @@ fn the_demos_epic_answers_as_the_real_one_does() {
     assert_eq!(epic.collections(10)[0].1[0].name, "The Clockmaker's Stair");
     assert_eq!(epic.summary(&found[0].id.key).unwrap().name, "Saltmarsh Couriers");
 }
+
+/// A game is for the age the board of the person's country says. The boards and their ages
+/// are as Epic gave them for "Control" and others on 2026-12-24.
+#[test]
+fn a_game_is_rated_as_the_persons_own_country_rates_it() {
+    let rated = |ratings: Value, country: &str| {
+        let mut offer = game("aa11", "Glasswing", "glasswing", "2021-01-01T00:00:00.000Z", (999, 999), &[]);
+        offer["catalogNs"]["ageGatings"] = ratings;
+        let offer: Offer = serde_json::from_value(offer).unwrap();
+        let app = offer.summary(now_unix(), &[], country).unwrap();
+        (app.min_age, app.adult)
+    };
+    let board = |name: &str, age: i32| json!({ "ratingSystem": name, "ageControl": age });
+    let many = json!([board("PEGI", 16), board("GRAC", 19), board("USK", 12), board("ESRB", 17)]);
+    for (country, age) in [("US", 17), ("DE", 12), ("FR", 16), ("KR", 18)] {
+        assert_eq!(rated(many.clone(), country), (Some(age), false), "{country}");
+    }
+    assert_eq!(rated(many, "AU"), (Some(18), false), "not rated there: the strictest that did");
+    let general = json!([board("Russia", 16), board("Generic", 7)]);
+    assert_eq!(rated(general, "IN"), (Some(7), false), "the rating for countries without a board");
+    // Refused is not "for everyone", and another country's refusal is no rating.
+    let refused = json!([board("GRAC", -1), board("ESRB", 0)]);
+    assert_eq!(rated(refused.clone(), "KR"), (Some(18), false));
+    assert_eq!(rated(refused, "FR"), (Some(0), false));
+    // The ESRB alone tells adults only from mature.
+    assert_eq!(rated(json!([board("ESRB", 18), board("PEGI", 18)]), "FR"), (Some(18), true));
+    // None at all, or not said of a board that was asked.
+    for none in [json!([]), Value::Null, json!([{ "ratingSystem": "ACB", "ageControl": null }])] {
+        assert_eq!(rated(none, "US"), (None, false));
+    }
+}
+
+#[test]
+fn epics_ratings_are_asked_for() {
+    let store = store();
+    epic(&store, "linux-x64-arch").search("tide", 5).unwrap();
+    let asked = store.asked.lock().unwrap();
+    assert!(asked[0]["query"].as_str().unwrap().contains("ageGatings{ratingSystem ageControl}"));
+}

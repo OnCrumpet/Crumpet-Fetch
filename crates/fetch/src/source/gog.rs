@@ -288,15 +288,11 @@ impl AgeRating {
 /// (no board known for it, or not rated by that one) as the strictest that did. And
 /// whether it is for adults only, which the ESRB alone sets apart from Mature.
 fn age_of(ratings: &[AgeRating], country: &str) -> (Option<u8>, bool) {
-    const PEGI: &[&str] = &[
-        "AT", "BE", "BG", "CH", "CY", "CZ", "DK", "EE", "ES", "FI", "FR", "GB", "GR", "HR", "HU", "IE", "IL", "IS",
-        "IT", "LT", "LU", "LV", "MT", "NL", "NO", "PL", "PT", "RO", "SE", "SI", "SK",
-    ];
     let board = match country {
-        "US" | "CA" | "MX" => "esrbRating",           // (not shown)
-        "DE" => "uskRating",                          // (not shown)
-        "BR" => "brRating",                           // (not shown)
-        code if PEGI.contains(&code) => "pegiRating", // (not shown)
+        "US" | "CA" | "MX" => "esrbRating",                            // (not shown)
+        "DE" => "uskRating",                                           // (not shown)
+        "BR" => "brRating",                                            // (not shown)
+        code if crate::parental::PEGI.contains(&code) => "pegiRating", // (not shown)
         _ => "",
     };
     let by = |name: &str| ratings.iter().filter(|rating| rating.name == name).find_map(AgeRating::age);

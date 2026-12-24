@@ -235,12 +235,21 @@ impl Misses {
 /// (PEGI 7, 12 and 16; ESRB's Teen falls above 12).
 pub const AGES: [u8; 3] = [7, 12, 16];
 
+/// The countries whose games are rated by PEGI.
+pub(crate) const PEGI: &[&str] = &[
+    "AT", "BE", "BG", "CH", "CY", "CZ", "DK", "EE", "ES", "FI", "FR", "GB", "GR", "HR", "HU", "IE", "IL", "IS", "IT",
+    "LT", "LU", "LV", "MT", "NL", "NO", "PL", "PT", "RO", "SE", "SI", "SK",
+];
+
 impl Policy {
     /// Is this left out in Family mode for its age? Something with no rating is not:
     /// most apps have none, and hiding them all would leave little. (What is for
-    /// adults is left out whatever its rating says.)
+    /// adults is left out whatever its rating says.) A game of Epic's with none is: nearly
+    /// all of its games are rated, so one that is not leaves little out, and says
+    /// something. [397 of its 400 newest had a rating on 2026-12-24.]
     pub fn too_old(&self, app: &crate::model::AppSummary) -> bool {
-        self.family_mode && self.up_to_age.is_some_and(|age| app.min_age.is_some_and(|min| min > age))
+        let Some(age) = self.up_to_age.filter(|_| self.family_mode) else { return false };
+        app.min_age.map_or(app.id.source == crate::model::SourceKind::Epic, |min| min > age)
     }
 }
 
@@ -429,6 +438,14 @@ mod tests {
         assert!(twelve.too_old(&rated(Some(16))));
         assert!(!twelve.too_old(&rated(Some(12))), "rated for twelve is for twelve");
         assert!(!twelve.too_old(&rated(None)), "no rating, nothing to go by");
+        let epic = |age| crate::model::AppSummary {
+            id: crate::model::AppId::new(crate::model::SourceKind::Epic, "aa11"),
+            ..rated(age)
+        };
+        assert!(twelve.too_old(&epic(None)), "Epic rates nearly all of its games");
+        assert!(!twelve.too_old(&epic(Some(12))));
+        assert!(!Policy { up_to_age: None, ..twelve }.too_old(&epic(None)), "no age chosen");
+        assert!(!Policy { family_mode: false, ..twelve }.too_old(&epic(None)), "only in Family mode");
         assert!(!Policy { family_mode: false, ..twelve }.too_old(&rated(Some(18))), "only in Family mode");
         assert!(!Policy { up_to_age: None, ..twelve }.too_old(&rated(Some(16))), "no age chosen");
         // Ratings as Steam gives them in the UK, the US, Germany and Australia.
