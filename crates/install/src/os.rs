@@ -5537,7 +5537,8 @@ esac
         let left: Vec<String> = RealHost
             .list(&std::env::temp_dir().display().to_string())
             .into_iter()
-            .filter(|name| name.starts_with(&format!("crumpet-run-{}-", std::process::id())))
+            // (Its own are `.log`: other tests of this run have programs going too.)
+            .filter(|name| name.starts_with(&format!("crumpet-run-{}-", std::process::id())) && name.ends_with(".log"))
             .collect();
         assert!(left.is_empty(), "{left:?}");
         assert!(RealHost.list("/no/such/folder").is_empty());
@@ -6075,7 +6076,6 @@ esac
     #[cfg(unix)]
     #[test]
     fn the_arch_update_script_downloads_then_measures_then_installs() {
-        use std::os::unix::fs::PermissionsExt;
         let run = |root_free_kb: u64, boot_own: bool, download_code: i32| {
             let dir = std::env::temp_dir()
                 .join(format!("crumpet-archupdate-{root_free_kb}-{boot_own}-{download_code}-{}", std::process::id()));
@@ -6089,9 +6089,7 @@ esac
                 ("df", format!("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\nif [ \"$2\" = /boot ]; then echo \"/dev/b 1 1 102400 1% {boot}\"; else echo \"/dev/r 1 1 {root_free_kb} 1% /\"; fi\n")),
             ];
             for (name, text) in tools {
-                let path = bin.join(name);
-                std::fs::write(&path, text).unwrap();
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                crate::test_program::a_program(&bin.join(name), &text);
             }
             let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
             let status = Command::new("sh")

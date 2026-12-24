@@ -1125,14 +1125,12 @@ mod launch_tests {
     #[cfg(unix)]
     #[test]
     fn a_flatpak_install_says_how_far_it_is_whatever_the_language() {
-        use std::os::unix::fs::PermissionsExt;
         let mut dirs = super::planning_and_installing::temp_dirs("flatpak-language");
         std::fs::create_dir_all(&dirs.downloads).unwrap();
         dirs.flatpak = dirs.downloads.join("flatpak");
         let script = "#!/bin/sh\n[ -z \"$LC_ALL\" ] && [ \"$LC_MESSAGES\" = C ] && say=Installing || say=正在安装\n\
                       echo \"$say… ██████████            50%\"\nsleep 1\n";
-        std::fs::write(&dirs.flatpak, script).unwrap();
-        std::fs::set_permissions(&dirs.flatpak, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_program::a_program(&dirs.flatpak, script);
         let mut seen = Vec::new();
         run_flatpak(&dirs, &["install"], &mut |done, of| {
             seen.push((done, of));
