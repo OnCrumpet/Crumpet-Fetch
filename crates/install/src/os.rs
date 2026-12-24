@@ -1746,15 +1746,16 @@ pub fn turn_on_multilib(host: &dyn Host) -> Result<()> {
 }
 
 /// Run as root by `turn_on_multilib`. Its paths start at `$CRUMPET_TEST_ROOT` (unset as
-/// root) for tests. Fixed text.
-const MULTILIB_ON: &str = "R=${CRUMPET_TEST_ROOT:-}; c=\"$R/etc/pacman.conf\"; \
+/// root) for tests. The new file is readable by everyone, whatever umask reaches this:
+/// pacman reads it as the person too, for every check. Fixed text.
+const MULTILIB_ON: &str = "umask 022; R=${CRUMPET_TEST_ROOT:-}; c=\"$R/etc/pacman.conf\"; \
     awk 'BEGIN { m = 0 } \
         /^[[:space:]]*#[[:space:]]*\\[multilib\\][[:space:]]*$/ { print \"[multilib]\"; m = 1; next } \
         /^[[:space:]]*#?[[:space:]]*\\[/ { m = 0 } \
         m && /^[[:space:]]*#[[:space:]]*Include[[:space:]]*=/ { sub(/^[[:space:]]*#[[:space:]]*/, \"\"); print; m = 0; next } \
         { print }' \"$c\" > \"$c.crumpet-new\" || exit 1; \
     grep -qx '\\[multilib\\]' \"$c.crumpet-new\" || { rm -f \"$c.crumpet-new\"; exit 1; }; \
-    cp -p \"$c\" \"$c.crumpet-old\" && mv -f \"$c.crumpet-new\" \"$c\" || exit 1; \
+    chmod 644 \"$c.crumpet-new\" && cp -p \"$c\" \"$c.crumpet-old\" && mv -f \"$c.crumpet-new\" \"$c\" || exit 1; \
     pacman -Sy --noconfirm"; // (not shown)
 
 /// Run as root by `switch_off_source`, with its steps after the text in threes:
@@ -2776,8 +2777,8 @@ fn pending_for(host: &dyn Host, manager: Manager) -> Result<Vec<Pending>> {
 /// system's, with the system's record of what is installed linked in, and what is
 /// newer printed. Ends with 3 where the lists could not be fetched. Fixed text.
 /// [Learnt from checkupdates' own script; run here only against stand-ins.]
-const PACMAN_FRESH_LISTS: &str = "db=\"${TMPDIR:-/tmp}/crumpet-checkup-db-$(id -u)\"; \
-    mkdir -p \"$db\" && ln -sfn /var/lib/pacman/local \"$db/local\" || exit 3; \
+const PACMAN_FRESH_LISTS: &str = "db=\"${XDG_CACHE_HOME:-${HOME:?}/.cache}/crumpet-checkup-db\"; \
+    umask 077; mkdir -p \"$db\" && ln -sfn /var/lib/pacman/local \"$db/local\" || exit 3; \
     { fakeroot -- pacman -Sy --disable-sandbox --dbpath \"$db\" --logfile /dev/null >/dev/null 2>&1 || \
       fakeroot -- pacman -Sy --dbpath \"$db\" --logfile /dev/null >/dev/null 2>&1; } || exit 3; \
     exec pacman -Qu --dbpath \"$db\""; // (not shown)
@@ -2887,6 +2888,8 @@ fn newer_deb_kernel_installed(running: &str, boot: &[String]) -> bool {
     boot.iter()
         .filter_map(|name| name.strip_prefix("vmlinuz-"))
         .filter_map(split)
+/// In the person's own cache folder, never the shared temporary one, where somebody
+/// else on the computer could have made it first and chosen what the check finds.
         .any(|(version, other)| other == flavour && crumpet_fetch::version::compare_deb(&version, &mine).is_gt())
 }
 
@@ -5070,6 +5073,35 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         // Restarted, and the new image is the one running: all is well, and forgotten.
         let fine = look("run-2", took);
         assert!(!fine.restart_needed && fine.restart_failed.is_none());
+    /// The copy of pacman's lists is made in the person's own folder, for them alone:
+    /// never in the temporary folder that everyone on the computer can write to.
+    #[cfg(unix)]
+    #[test]
+    fn the_copy_of_pacman_s_lists_is_in_the_person_s_own_cache() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("crumpet-checkup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        for name in ["fakeroot", "pacman"] {
+            let path = dir.join("bin").join(name);
+            std::fs::write(&path, format!("#!/bin/sh\necho \"{name} $*\" >> '{}'\n", dir.join("ran").display()))
+                .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+        let mut command = Command::new("sh");
+        command.args(["-c", PACMAN_FRESH_LISTS]).env("PATH", path).env("TMPDIR", dir.join("tmp"));
+        let status = command.env("HOME", dir.join("home")).env_remove("XDG_CACHE_HOME").status().unwrap();
+        let db = dir.join("home/.cache/crumpet-checkup-db");
+        let mode = std::fs::metadata(&db).map(|about| about.permissions().mode() & 0o777).ok();
+        let ran = std::fs::read_to_string(dir.join("ran")).unwrap_or_default();
+        let shared = dir.join("tmp").exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(status.success() && !shared);
+        assert_eq!(mode, Some(0o700));
+        assert_eq!(ran.matches(&format!("--dbpath {}", db.display())).count(), 2, "{ran}");
+    }
+
         assert!(!notes.join("restart-waiting").exists());
 
         // Again, and this time the system came back up on the old image, the new one
@@ -6236,7 +6268,7 @@ esac
         }
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
         let status = Command::new("sh")
-            .args(["-c", MULTILIB_ON])
+            .args(["-c", &format!("umask 077; {MULTILIB_ON}")])
             .env("PATH", path)
             .env("CRUMPET_TEST_ROOT", &root)
             .status()
@@ -6408,3 +6440,8 @@ esac
         assert_eq!(run(4_000_000, false, 1), (Some(1), "pacman -Syuw --noconfirm\n".to_string()));
     }
 }
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(root.join("etc/pacman.conf")).unwrap().permissions().mode() & 0o777
+        };
+        assert_eq!(mode, 0o644, "the person's own checks read it too, under any umask");
