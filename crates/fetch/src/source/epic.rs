@@ -21,6 +21,7 @@ use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::library::now_unix;
 use crate::model::{AppId, AppSummary, Asset, Discount, Release, SourceKind};
+use crate::parental::Rating;
 use crate::platform::{Os, Platform};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -216,43 +217,6 @@ struct AgeRating {
     /// The age from which it may be played, whichever board says it. -1 where the board
     /// refused to rate it, and nothing where it was not asked.
     age_control: Option<i32>,
-}
-
-/// The board whose ratings count in a country, as Epic names it. [Read from the ratings of
-/// its 400 newest games and some known ones on 2026-12-24; that Gmedia and GCAM are both
-/// Saudi Arabia's, and CSRR and DGSC both Taiwan's, is worked out from their wording.]
-fn boards(country: &str) -> &'static [&'static str] {
-    match country {
-        "US" | "CA" | "MX" => &["ESRB"],
-        "DE" => &["USK"],
-        "BR" => &["ClassInd"],
-        "AU" => &["ACB"],
-        "NZ" => &["OFLC"],
-        "KR" => &["GRAC"],
-        "JP" => &["CERO"],
-        "TW" => &["DGSC", "CSRR"],
-        "RU" => &["Russia"],
-        "SA" => &["Gmedia", "GCAM"],
-        "ZA" => &["FPB"],
-        "MY" => &["MRO"],
-        code if crate::parental::PEGI.contains(&code) => &["PEGI"],
-        _ => &[],
-    }
-}
-
-/// The youngest age a game is for: as the board of the person's country rates it, else as
-/// the rating made for countries without a board does, else as the strictest that rated
-/// it. And whether it is for adults only, which the ESRB alone sets apart from Mature.
-fn age_of(ratings: &[AgeRating], country: &str) -> (Option<u8>, bool) {
-    let by = |board: &str| {
-        let own = ratings.iter().find(|rating| rating.rating_system == board);
-        own.and_then(|rating| rating.age_control)
-    };
-    // (One's own board that refused a game leaves it to nobody; another's says nothing here.)
-    let own = boards(country).iter().find_map(|board| by(board)).map(|age| if age < 0 { 18 } else { age });
-    let any = || ratings.iter().filter_map(|rating| rating.age_control).filter(|age| *age >= 0).max();
-    let age = own.or_else(|| by("Generic").filter(|age| *age >= 0)).or_else(any);
-    (age.map(|age| age.min(18) as u8), by("ESRB") == Some(18))
 }
 
 #[derive(Deserialize, Clone)]
@@ -472,7 +436,11 @@ impl Offer {
         app.controls.gamepad = self.tagged("9549");
         app.cloud_saves = self.tagged("21894");
         let ratings = self.catalog_ns.as_ref().and_then(|ns| ns.ratings.as_deref()).unwrap_or_default();
-        (app.min_age, app.adult) = age_of(ratings, country);
+        let ratings: Vec<Rating> = ratings
+            .iter()
+            .filter_map(|rating| Some(Rating { board: rating.rating_system.clone(), age: rating.age_control? }))
+            .collect();
+        (app.min_age, app.adult) = crate::parental::age_in(&ratings, country);
         app.icon_url = self
             .picture(&["OfferImageWide", "DieselStoreFrontWide", "featuredMedia", "OfferImageTall", "Thumbnail"])
             .map(|url| sized(&url, 854, 480));
