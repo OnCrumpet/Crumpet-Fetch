@@ -1091,9 +1091,55 @@ mod launch_tests {
         assert_eq!(flatpak_progress("Installing 4/5… ██████████▌           53%  30.9 MB/s"), Some(706));
         assert_eq!(flatpak_progress("Updating 2/2… ████████████████████ 100%  1.0 MB/s"), Some(990));
         assert_eq!(flatpak_progress("Installing 1/1… ████████████████████ 100%"), Some(990));
+        // One thing to install is not counted.
+        assert_eq!(flatpak_progress("Installing…"), Some(0));
+        assert_eq!(flatpak_progress("Installing… █████▍                27%  8.5 MB/s  00:13"), Some(270));
+        assert_eq!(flatpak_progress("Updating… ████████████████████ 100%"), Some(990));
+        // A system without a language of its own set has no "…" to print.
+        assert_eq!(flatpak_progress("Installing 6/6? ???????????           51%"), Some(918));
+        assert_eq!(flatpak_progress("Installing? ???????????           51%"), Some(510));
+        assert_eq!(flatpak_progress("Installation complete."), None);
         assert_eq!(flatpak_progress("Looking for matches…"), None);
         assert_eq!(flatpak_progress("Installing runtime/org.freedesktop.Platform/x86_64/23.08"), None);
         assert_eq!(flatpak_progress(" 1.\t   \ttv.plex.PlexHTPC\tstable\ti\tflathub\t< 150.7 MB"), None);
+    }
+
+    /// Flatpak speaks the person's language, and is asked for English; but not with
+    /// `LC_ALL`, by which it would fetch every language's translations.
+    #[test]
+    fn flatpak_answers_in_english_and_still_knows_the_persons_language() {
+        let set = |all: Option<&str>| {
+            let mut command = std::process::Command::new("flatpak");
+            flatpak::messages_in_english(&mut command, all.map(Into::into));
+            let named = |name: &str| command.get_envs().find(|(key, _)| *key == name).map(|(_, value)| value);
+            let owned = |name: &str| named(name).map(|value| value.map(|v| v.to_string_lossy().into_owned()));
+            (owned("LC_ALL"), owned("LC_MESSAGES"), owned("LANG"))
+        };
+        let english = Some(Some("C".to_string()));
+        assert_eq!(set(None), (Some(None), english.clone(), None));
+        assert_eq!(set(Some("")), (Some(None), english.clone(), None));
+        assert_eq!(set(Some("zh_CN.UTF-8")), (Some(None), english, Some(Some("zh_CN.UTF-8".to_string()))));
+    }
+
+    /// The whole way: a stand-in that speaks Chinese unless it is asked not to.
+    #[cfg(unix)]
+    #[test]
+    fn a_flatpak_install_says_how_far_it_is_whatever_the_language() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut dirs = super::planning_and_installing::temp_dirs("flatpak-language");
+        std::fs::create_dir_all(&dirs.downloads).unwrap();
+        dirs.flatpak = dirs.downloads.join("flatpak");
+        let script = "#!/bin/sh\n[ -z \"$LC_ALL\" ] && [ \"$LC_MESSAGES\" = C ] && say=Installing || say=正在安装\n\
+                      echo \"$say… ██████████            50%\"\nsleep 1\n";
+        std::fs::write(&dirs.flatpak, script).unwrap();
+        std::fs::set_permissions(&dirs.flatpak, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut seen = Vec::new();
+        run_flatpak(&dirs, &["install"], &mut |done, of| {
+            seen.push((done, of));
+            true
+        })
+        .unwrap();
+        assert!(seen.contains(&(500, Some(1000))), "{seen:?}");
     }
 
     #[test]

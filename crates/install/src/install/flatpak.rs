@@ -55,14 +55,40 @@ pub fn turn_on_flathub(dirs: &Dirs) -> Result<()> {
     super::launch::run_program(&dirs.elevate, &args, args[0], &mut |_, _| true)
 }
 
+/// Have Flatpak say what it says in English, for its words are read here: how far it
+/// has got, and why it stopped. Only its messages: Flatpak also goes by the person's
+/// language to choose which translations to fetch with an app installed for them alone,
+/// and with `LC_ALL` set to English it fetches every language there is.
+/// [Both seen with Flatpak 1.14.6 on 2026-12-24, on a system in Chinese.]
+pub(crate) fn say_it_in_english(command: &mut std::process::Command) {
+    messages_in_english(command, std::env::var_os("LC_ALL"));
+}
+
+/// [`say_it_in_english`], for a person whose `LC_ALL` is this. It goes over
+/// `LC_MESSAGES`, so where it is set, the language in it is passed on as `LANG`.
+pub(super) fn messages_in_english(command: &mut std::process::Command, all: Option<std::ffi::OsString>) {
+    if let Some(all) = all.filter(|all| !all.is_empty()) {
+        command.env("LANG", all);
+    }
+    command.env_remove("LC_ALL").env("LC_MESSAGES", "C");
+}
+
 /// How far a Flatpak install has got, in thousandths, from a line it prints as it
 /// goes: "Installing 2/5… ████  47%  30.9 MB/s" is the second of five things (the
-/// app and what it needs), 47% fetched.
+/// app and what it needs), 47% fetched. Where there is only one thing to install it is
+/// not counted: "Installing… ████  47%".
 pub fn flatpak_progress(line: &str) -> Option<u64> {
-    let rest = ["Installing ", "Updating "].iter().find_map(|start| line.trim_start().strip_prefix(start))?;
-    let count: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '/').collect();
-    let (at, of) = count.split_once('/')?;
-    let (at, of): (u64, u64) = (at.parse().ok()?, of.parse().ok()?);
+    let rest = ["Installing", "Updating"].iter().find_map(|start| line.trim_start().strip_prefix(start))?;
+    let (at, of): (u64, u64) = match rest.strip_prefix(' ') {
+        Some(rest) => {
+            let count: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '/').collect();
+            let (at, of) = count.split_once('/')?;
+            (at.parse().ok()?, of.parse().ok()?)
+        }
+        // (Where the system's letters have no "…", a "?" or dots are printed for it.)
+        None if rest.starts_with(['…', '.', '?']) => (1, 1),
+        None => return None,
+    };
     if at == 0 || of == 0 || at > of {
         return None;
     }
