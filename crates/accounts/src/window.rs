@@ -190,6 +190,7 @@ impl SignInWindow {
         // Signed out before, and the session could not be cleared then: never shown to
         // whoever signs in next.
         self.settle(if site.contains("gog") { "gog" } else { "steam" }, data_dir)?; // (not shown)
+
         // Asking Steam again, unseen: never in place of a window the person is using. That
         // one is left alone, and this waits for another time.
         let unseen = site == "steam-refresh"; // (not shown)
