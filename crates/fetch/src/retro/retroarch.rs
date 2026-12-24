@@ -46,8 +46,8 @@ impl Core {
             databases: list("database"),
             endings: list("supported_extensions"),
             needs: (0..files)
-                .filter(|n| get(&format!("firmware{n}_opt")) != "true")
-                .map(|n| get(&format!("firmware{n}_path")))
+                .filter(|n| get(&format!("firmware{n}_opt")) != "true") // (not shown)
+                .map(|n| get(&format!("firmware{n}_path"))) // (not shown)
                 .filter(|path| !path.is_empty())
                 .collect(),
             experimental: get("is_experimental") == "true",

@@ -324,6 +324,7 @@ pub(super) fn install_bundle(
         // one, goes through.
         let path = clean.display().to_string();
         let args = ["install", "--user", "--noninteractive", "--reinstall", &path];
+        super::stage::on(super::stage::Stage::Installing);
         run_program_said(&dirs.flatpak, &args, "Flatpak", &clean.with_extension("log"), progress)
     });
     // Whether or not it went through, the copy has done its work.

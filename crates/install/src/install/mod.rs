@@ -31,6 +31,7 @@ pub mod msi;
 pub mod package;
 pub mod providers;
 mod remove;
+pub mod stage;
 
 pub use appimage::*;
 pub use browser::*;

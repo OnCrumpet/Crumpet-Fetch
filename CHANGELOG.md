@@ -7,65 +7,45 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+- On Crumpet OS, `os::Check::changes` says what the person added to the tested system and
+  which update that holds back, and `os::change_system` changes it: packages added or
+  taken away, everything moved to Arch's newest, and back to the tested system. An
+  update known not to fit is no longer offered as if it would install.
+- `arch_packages::search` finds packages in Arch's own repositories. Nothing of the AUR.
+- What the system's package manager lists takes less memory, and what is
+  installed is read again only once its record changed: `rpm -qa` ran for each search.
+  dnf's list is kept from one start to the next, in `dnf-list.txt` in the cache folder,
+  while dnf's own lists and settings are what they were. `SystemPackage`'s `repo`, `arch`,
+  `homepage` and `license` are `Arc<str>` now.
+- `Source::warm_up` reads the package manager's lists too, and may take seconds: it is not
+  for the thread that draws. `Source::ready` says whether a summary can be had without a
+  long list being read first.
+- The bundled lists of sites for adults, for gambling and for piracy are kept as the text
+  they are and take a fraction of the memory.
+- Answers kept in the cache's `http` folder that nobody asked for again in 30 days are
+  dropped at a start (`http::forget_older_than`). Nothing cleared them before.
+- `Http::download_for_cache` is `download` without waiting for the disk itself, which
+  pictures now use. It has a default, so other implementations go on as they are. A
+  picture left empty by a power cut is fetched again.
+- The home page's lists, and an app's listings at other sources (`Catalog::elsewhere`),
+  are asked of all the sources at once. What comes back is in the same order, and no
+  source is asked more than it was.
+- `Catalog::featured_at_once` gives the first page without waiting for the package
+  manager's lists; `featured` gives it in full once `Catalog::warm_up` is done. `warm_up`
+  gets the sources ready at the same time as each other, and waits for them.
+- A check for updates runs apt's simulation once, not twice.
+- The torrent client starts where the system has no IPv6. Part of that is a changed copy
+  of `librqbit-tracker-comms`, in `vendor`: a client built on Fetch needs the line in its
+  own `Cargo.toml` as well, or its torrents still do not start there:
+
+  ```toml
+  [patch.crates-io]
+  librqbit-tracker-comms = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "..." }
+  ```
 - The pages of Steam's and GOG's games can be read on Android too (`Source::readable_on`):
   pictures, facts, tags, reviews and news, for a client that shows the games a person has
   there and plays them from their computer. Nothing of theirs is found by a search or
   offered to install there, as before.
-- An update of a Windows program on Linux keeps the Windows it has, with its settings
-  and everything saved in it, whatever the new version's file is called. It goes only
-  when the person removes the app.
-- After an update in place, or an install tried again, a Windows program is what
-  starts, not its installer, and an `.msi` that was put over an older version no longer
-  counts as failed.
-- Each Windows program has a folder of its own, named after the app. Programs that are
-  installed already stay where they are. Where two were set up in one folder, removing
-  one leaves the folder to the other.
-- A GOG game that was removed and is installed again gets its saves back from GOG's
-  cloud, or the person is asked where the two sides differ: what was last agreed with
-  the cloud is now kept in the game's folder and goes with it.
-- For clients: `install::execute_for` takes which app an install is for (`ForApp`: its id
-  and the library's entry) and is what finds a Windows program its folder; the other
-  `execute` functions go by the address, and an update through them may start in an empty
-  Windows. `install::remove_app` removes what was placed for an app, in place of
-  `remove_placed`. `winrun::folder_for_app` says which folder is an app's, and
-  `winrun::chosen_recipe` which run recipe was chosen for it. `winrun::folder_for` is for
-  GOG's games: for other addresses its folders have new names.
-- While another program works on an Arch system's packages (pacman, PackageKit for
-  Discover, Manjaro's pamac), `os::check` says that an update is being installed and
-  offers no `Repair` and no restart. Repair and the update run as root look who has
-  pacman's lock open, and leave it and everything else alone (code 78) while somebody
-  does. One of these programs sitting idle holds nothing up.
-- What pacman's `IgnorePkg` and `IgnoreGroup` hold back stays at its version in the
-  update and in Repair, kernels and drivers included. A kernel and the modules that
-  belong to it wait together; the log says so, and `Check::held` names them.
-- A downloaded Flatpak file is read before Flatpak is given it. One that goes by the name
-  of an app already on the device, and is not a new version of what the library's entry
-  holds, is not installed: `told::Action::AllowReplacing` names that app, for a client to
-  ask, and `install::may_replace` passes on the yes. `install::holds` says what an entry
-  has (`InstalledApp::flatpak`); without it every new version is asked about. Code that
-  matches every `told::Action` needs a case for it.
-- Such a file is installed as an app only, never as a runtime, and without the sources
-  it names: later versions come through the client, not through `flatpak update`. An app
-  installed from a file before keeps the address it had.
-- Flathub's apps are never installed from a source of the person's own that is called
-  `flathub` and points somewhere else. The system's Flathub is used, or the person is told.
-- Installing from Flathub works and shows how far it has got in every language: Flatpak's
-  own messages, which are read for both, are asked for untranslated.
-- `crumpet-fetch remove` takes off the person's own copy of an app that came from a
-  Flatpak file, where there is another for everyone.
-- A project on GitHub, GitLab or Codeberg is one of an app's sources only where
-  something other than the project says so: the app's entry in a catalog names it (its
-  code, its home page, its licence or its download is there), Flathub's id is made from
-  it, or Crumpet Market's own lists have it. Its name, its owner's name, its stars, its
-  description and the website it gives for itself no longer count. Any other is a
-  result of its own. What an AUR package, a snap or an added repository says of a
-  project holds for that entry alone.
-- To know, a search asks the entries of Flathub, winget and F-Droid that are named like
-  a project it found, four at most, which addresses they name (`Source::addresses`).
-  `Catalog::search_with` says what it has before it asks.
-- `merge::Member::named_by` is new and says which entries tie a project to an app.
-  `merge::restore` takes a project back only with that, or where the ids alone tell: a
-  client's kept list from an earlier version is put right as it is read.
 
 ## 0.10.8 (2026-12-24)
 

@@ -34,6 +34,7 @@
 //! downloads and 2.1 GB of disk. One program on one machine with no graphics card:
 //! games, and installers that ask questions, have not been tried.]
 
+use crate::install::stage::{Stage, Umu};
 use crate::install::Dirs;
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
@@ -770,7 +771,13 @@ pub fn run_with(
         .stderr(said)
         .spawn()
         .map_err(|e| Error::Unsupported(format!("What runs Windows programs could not be started: {e}")))?;
+    // The first time, it fetches Proton and what Proton needs before the program runs.
+    let mut umu = Umu::new(match program == Path::new("winetricks") {
+        true => Stage::AddingPieces,
+        false => Stage::Installing,
+    });
     loop {
+        umu.look(&log, child.id());
         match child.try_wait()? {
             Some(status) if status.success() => return Ok(()),
             Some(_) => {
@@ -901,6 +908,7 @@ pub fn install_in(
             crumpet_fetch::told::Helper::Python,
         ));
     }
+    crate::install::stage::on(Stage::GettingReady);
     let runner = match find_runner(dirs) {
         Some(runner) => runner,
         None => fetch_runner(http, dirs, progress)?,
@@ -1085,6 +1093,7 @@ pub fn add_to(
         return Err(not_here());
     }
     let runner = find_runner(dirs).ok_or_else(not_here)?;
+    crate::install::stage::on(Stage::GettingReady);
     let prefix = folder.join("prefix");
     let mut last_look = std::time::Instant::now();
     let mut still: Option<(u64, std::time::Instant)> = None;
