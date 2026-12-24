@@ -93,6 +93,7 @@
     {"host": "docs.google.com", "name": "Google Docs", "summary": "Google's documents, with Google Sheets for spreadsheets and Google Slides.", "kind": "tools"},
     {"host": "gemini.google.com", "name": "Google Gemini", "summary": "A chat assistant from Google.", "kind": "tools"},
     {"host": "keep.google.com", "name": "Google Keep", "summary": "Short notes and lists kept by Google.", "kind": "tools"},
+    {"host": "meet.google.com", "name": "Google Meet", "summary": "Video calls and meetings.", "kind": "social"},
     {"host": "messages.google.com", "name": "Google Messages", "summary": "The text messages of your Android phone, on another screen.", "kind": "tools"},
     {"host": "home.google.com", "name": "Google Home", "summary": "The lights, cameras and speakers of your home.", "kind": "tools"},
     {"host": "m365.cloud.microsoft", "name": "Microsoft 365", "summary": "Word, Excel and PowerPoint in the browser.", "kind": "tools"},

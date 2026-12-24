@@ -301,6 +301,41 @@
         {"name": "foobar2000", "words": ["foobar"]},
         {"name": "Rhythmbox", "summary": "A music player for your own collection.", "ids": ["flathub:org.gnome.Rhythmbox3"]}
       ]
+    },
+    {
+      "name": "What is in this computer",
+      "words": ["hardware", "system", "information", "processor"],
+      "members": [
+        {"name": "CPU-X", "summary": "See the processor, memory and graphics card in this computer.", "ids": ["flathub:io.github.thetumultuousunicornofdarkness.cpu-x"]},
+        {"name": "CPU-Z", "summary": "See the processor and memory in a Windows computer.", "ids": ["winget:CPUID.CPU-Z"]},
+        {"name": "HWiNFO", "summary": "See everything in a Windows computer, and how warm it runs.", "ids": ["winget:REALiX.HWiNFO"]},
+        {"name": "HWMonitor", "summary": "See how warm a Windows computer runs.", "ids": ["winget:CPUID.HWMonitor"]},
+        {"name": "GPU-Z", "summary": "See the graphics card in a Windows computer.", "ids": ["winget:TechPowerUp.GPU-Z"]}
+      ]
+    },
+    {
+      "name": "Cleaning up",
+      "words": ["junk", "cleaner", "computer"],
+      "members": [
+        {"name": "BleachBit", "summary": "Clear out files that are no longer needed.", "ids": ["pacman:bleachbit", "apt:bleachbit", "dnf:bleachbit", "flathub:org.bleachbit.BleachBit", "winget:BleachBit.BleachBit"]},
+        {"name": "CCleaner", "summary": "Clear out files Windows no longer needs.", "ids": ["winget:Piriform.CCleaner", "winget:Piriform.CCleaner.Slim", "brew:ccleaner"]}
+      ]
+    },
+    {
+      "name": "Setting up a Logitech mouse or keyboard",
+      "members": [
+        {"name": "Logitech G HUB", "words": ["g hub", "ghub", "logitech ghub"], "summary": "Set up Logitech's mice, keyboards and headsets for games.", "ids": ["winget:Logitech.GHUB", "brew:logitech-g-hub"]},
+        {"name": "Piper", "summary": "Set up a gaming mouse: its buttons, lights and speed.", "ids": ["flathub:org.freedesktop.Piper"]},
+        {"name": "Solaar", "summary": "Pair and set up Logitech's wireless mice and keyboards.", "ids": ["flathub:io.github.pwr_solaar.solaar"]}
+      ]
+    },
+    {
+      "name": "Streaming and recording",
+      "words": ["stream", "record", "screen", "live"],
+      "members": [
+        {"name": "OBS Studio", "words": ["obs"]},
+        {"name": "Streamlabs", "words": ["streamlabs desktop", "streamlabs obs"], "summary": "Stream live, built on OBS Studio.", "ids": ["winget:Streamlabs.Streamlabs", "brew:streamlabs"]}
+      ]
     }
   ]
 }

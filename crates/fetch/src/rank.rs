@@ -147,10 +147,18 @@ fn unpackaged(name: &[String]) -> &[String] {
 /// is GitHub Desktop, which it was not while only what is left of the name without
 /// "desktop" was compared.
 pub fn is_named(query: &str, app: &AppSummary) -> bool {
-    // What a listing adds in brackets is of the build ("Mozilla Thunderbird (en-US)"),
-    // unless it says that it is a test one.
+    // A listing may add which language or processor the build is for ("Mozilla
+    // Thunderbird (en-US)"). Whatever else stands in brackets tells it apart from the
+    // app itself: "(Beta)", "(AVX2)".
+    let which_build = |said: &str| {
+        let said = said.trim().to_lowercase();
+        let processors = ["x64", "x86", "arm64", "64-bit", "32-bit", "64 bit", "32 bit"]; // (not shown)
+        let (language, region) = said.split_once('-').unwrap_or((&said, "us"));
+        let short = |part: &str| part.len() == 2 && part.bytes().all(|b| b.is_ascii_lowercase());
+        processors.contains(&said.as_str()) || (short(language) && short(region))
+    };
     let called = match app.name.trim().strip_suffix(')').and_then(|name| name.rsplit_once('(')) {
-        Some((name, said)) if !name.trim().is_empty() && !crate::version::is_prerelease(said) => name,
+        Some((name, said)) if !name.trim().is_empty() && which_build(said) => name,
         _ => &app.name,
     };
     let (wanted, name) = (words(query).concat(), words(called));
@@ -165,7 +173,7 @@ fn from_newest_code(app: &AppSummary) -> bool {
 }
 
 /// Does the name of this app hold every word that was typed, as whole words?
-fn holds(query: &str, app: &AppSummary) -> bool {
+pub fn holds(query: &str, app: &AppSummary) -> bool {
     let (wanted, name) = (words(query), words(&app.name));
     !wanted.is_empty() && wanted.iter().all(|word| name.contains(word))
 }
@@ -180,10 +188,12 @@ fn can_be_taken_at_its_name(app: &AppSummary) -> bool {
         SourceKind::Snap => app.verified,
         SourceKind::Torrent => app.verified,
         SourceKind::Own | SourceKind::Retro => false,
+        // A test version is not the app someone typed the name of.
+        SourceKind::Winget => crate::cautions::finished_of(&app.id).is_none(),
         _ => true,
     };
     known
-        && app.warning.is_none()
+        && app.warning.as_deref().is_none_or(crate::cautions::still_the_app)
         && !from_newest_code(app)
         && app.install_label.as_deref() != Some(crate::catalog::NOT_HERE)
 }
@@ -205,8 +215,16 @@ pub fn named_first(
     holding: bool,
     foreign: &dyn Fn(&AppSummary) -> bool,
 ) -> usize {
-    let (named, rest): (Vec<AppSummary>, Vec<AppSummary>) =
+    let (mut named, mut rest): (Vec<AppSummary>, Vec<AppSummary>) =
         apps.drain(..).partition(|app| is_named(query, app) && can_be_taken_at_its_name(app));
+    // Where only games that few have played bear it, a program that bears it and few
+    // are known to use is the likelier one: "affinity" is not the puzzle game.
+    if !named.is_empty() && named.iter().all(little_known_game) {
+        let program = rest.iter().position(|app| {
+            is_named(query, app) && app.id.source == SourceKind::Aur && app.warning.is_none() && !from_newest_code(app)
+        });
+        named.extend(program.map(|at| rest.remove(at)));
+    }
     let fits =
         |app: &AppSummary| holds(query, app) && can_be_taken_at_its_name(app) && !crate::merge::is_shop_game(app);
     let mut held = Vec::new();
@@ -632,6 +650,7 @@ mod tests {
         assert!(c("docker desktop", "pacman:docker", "docker") < 0.8);
         assert_eq!(c("thunderbird", "winget:Mozilla.Thunderbird", "Thunderbird (en-US)"), 1.0);
         assert!(c("stremio", "winget:Stremio.Stremio.Beta", "Stremio (Beta)") < 1.0, "a test version is another");
+        assert!(c("0 a.d.", "recipe:0ad-torrent", "0 A.D. (by torrent)") < 1.0);
         assert!(c("go", "pacman:go", "go") > c("go", "flathub:com.google.Chrome", "Google Chrome") + 0.4);
         // Built from the newest code: not what was meant while a release is there.
         assert!(c("alacritty", "aur:alacritty-git", "alacritty-git") < 1.0);
@@ -662,6 +681,15 @@ mod tests {
             false,
         );
         assert_eq!((count, ids[0].as_str(), ids[1].as_str()), (2, "msstore:9NBLGGH4X0AB", "steam:582270"));
+        let (_, ids) = first(
+            "affinity",
+            vec![
+                app("steam:1128610", "Affinity", "A game", None),
+                app("aur:affinity-bin", "affinity-bin", "", Some(2)),
+            ],
+            false,
+        );
+        assert_eq!(ids[0], "aur:affinity-bin");
         // The makers' own program before their website, and a stranger's after it.
         let mut reddit = app("msstore:9WZDNCRFHWHB", "Reddit", "", None);
         reddit.author = "Reddit Inc.".into();

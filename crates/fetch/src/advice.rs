@@ -187,7 +187,8 @@ pub fn runs_here(warning: &str) -> Option<(Runs, Vec<String>, String)> {
 ///    test beats a list kept by hand, which is behind as often as Valve is.
 /// 2. Otherwise a game whose anti-cheat keeps it from Linux (`anticheat`), by the
 ///    word of AreWeAntiCheatYet.
-/// 3. Then what players report at ProtonDB (`runs_here`), which adds to either of the
+/// 3. Otherwise what is known of a Windows program that is no game (`cautions`).
+/// 4. Then what players report at ProtonDB (`runs_here`), which adds to either of the
 ///    above and decides alone where neither has a word.
 ///
 /// How well, the sentences that say so, and what is left of the source's other words.
@@ -198,6 +199,11 @@ pub fn runs_line(warning: &str, blocked: Option<&crate::anticheat::Blocked>) -> 
         Some((_, said)) => warning.replacen(said, "", 1).split_whitespace().collect::<Vec<_>>().join(" "),
         None => warning.to_string(),
     };
+    // A program made for Windows that is known to have trouble here (`cautions`).
+    let known = crate::cautions::on_linux(&rest);
+    if let (None, None, Some((said, rest))) = (valve, blocked, known) {
+        return Some((Runs::Badly, vec![said.to_string()], rest));
+    }
     let players = runs_here(&rest);
     let (players_runs, players_line, rest) = match players {
         Some((runs, line, rest)) => (Some(runs), line, rest),

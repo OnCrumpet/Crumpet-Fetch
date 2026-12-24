@@ -359,11 +359,26 @@ fn agreements_shown(shown: &Shown, app: &AppSummary) -> Vec<crate::agreements::A
     found
 }
 
+/// Packages whose own name is another program's, or not one a person would know them
+/// by. [Seen among 501 well-known apps looked up on 2026-12-24.]
+const CALLED: &[(&str, &str)] = &[
+    // (not shown)
+    ("Microsoft.Git", "Microsoft Git"), // Microsoft's own variant, for very large projects.
+    ("Threema.Threema", "Threema"),     // "threema-web"
+    ("Threema.Threema.Work", "Threema Work"),
+    ("Sonos.S1Controller", "Sonos S1 Controller"), // For old speakers only.
+    ("DominikReichl.KeePass.Classic", "KeePass Classic"),
+    ("Kingsoft.WPSOffice.CN", "WPS Office (China)"),
+];
+
 /// What a package is called, not what its file is: some makers name the package
 /// after the installer it fetches ("Battle.net Setup"), which is not what anyone
 /// searches for or calls the app. Where the package's own id has the word too
 /// (`JRSoftware.InnoSetup`), it is the app's name and stays.
 fn app_name<'a>(id: &str, name: &'a str) -> &'a str {
+    if let Some((_, called)) = CALLED.iter().find(|(known, _)| known.eq_ignore_ascii_case(id)) {
+        return called;
+    }
     let trimmed = name.trim();
     let package = id.rsplit('.').next().unwrap_or(id).to_lowercase();
     if package.contains("setup") || package.contains("installer") {

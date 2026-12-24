@@ -1325,10 +1325,21 @@ impl Catalog {
         // set up to run here, even where the first is a file to unpack: its own
         // build is the one that is known to work.
         let borrowed = |o: &InstallOption| o.verdict.note.as_deref() == Some(crate::compat::VIA_PROTON);
+        // (A code host's address for a file names the project it is of.)
+        let project = |o: &InstallOption| {
+            let path = o.asset.url.split_once("://")?.1.split_once("/releases/")?.0;
+            path.rsplit('/').next().map(crate::merge::squashed)
+        };
+        let helper = |o: &InstallOption| {
+            project(o).is_some_and(|name| !crate::merge::squashed(&o.asset.name).starts_with(name.as_str()))
+        };
         options.sort_by(|a, b| {
             borrowed(a)
                 .cmp(&borrowed(b))
                 .then_with(|| by_hand(a).cmp(&by_hand(b)))
+                // Of files to unpack, the one named for the project before its helpers:
+                // Zed's "zed-linux-x86_64.tar.gz", not "bwrap-linux-x86_64.gz".
+                .then_with(|| (by_hand(a) && helper(a)).cmp(&(by_hand(b) && helper(b))))
                 .then_with(|| b.verdict.score.cmp(&a.verdict.score))
                 .then_with(|| a.asset.name.cmp(&b.asset.name))
         });
@@ -1771,7 +1782,7 @@ impl Catalog {
             return Err(Error::Unsupported("This is not available while Family mode is on.".into()));
         }
         let releases = source.releases(&id.key).map_err(named)?;
-        let (release, unavailable_reason) = self.pick_release(&releases);
+        let (mut release, unavailable_reason) = self.pick_release(&releases);
         if let Some(r) = &release {
             summary.version = Some(r.version.clone());
             summary.install_label = r.options.first().map(|o| o.label());
@@ -1800,11 +1811,28 @@ impl Catalog {
         // In the order the offered one is chosen by: the page's "newest" is the same one.
         // (Real versions before test builds, as there, unless the person asked for those:
         // the newest stable one is not "older" because a release candidate is out.)
-        let versions: Vec<ResolvedRelease> = as_listed(&releases, self.include_prereleases)
+        let mut versions: Vec<ResolvedRelease> = as_listed(&releases, self.include_prereleases)
             .into_iter()
             .map(|r| self.resolve_release(r))
             .filter(|r| !r.options.is_empty())
             .collect();
+        // What a person should know of it first (see `cautions`).
+        crate::cautions::note(&mut summary, &self.platform);
+        if let Some(finished) = crate::cautions::finished_of(&summary.id) {
+            let ahead = source.summary(&finished.key).ok().and_then(|app| app.version);
+            crate::cautions::behind(&mut summary, ahead.as_deref());
+        }
+        // Where that, or the game's anti-cheat, says it will hardly work here, the
+        // file does not say beside it that most programs do.
+        if crate::cautions::not_for_linux(&summary)
+            || crate::anticheat::of(&summary.id, &summary.name, &self.platform).is_some()
+        {
+            for option in release.iter_mut().chain(&mut versions).flat_map(|r| &mut r.options) {
+                if option.verdict.note.as_deref() == Some(crate::compat::VIA_PROTON) {
+                    option.verdict.note = Some(crate::compat::VIA_PROTON_ONLY.to_string());
+                }
+            }
+        }
         // Test builds come and go at their own pace: the pace is of real versions.
         let history: Vec<String> =
             releases.iter().filter(|r| !r.prerelease && !r.published.is_empty()).map(|r| r.published.clone()).collect();
@@ -2005,6 +2033,15 @@ impl Catalog {
         let open_to_all = kind.is_forge() || matches!(kind, SourceKind::Aur | SourceKind::Repo);
         let hits: Vec<AppSummary> =
             hits.into_iter().filter(|app| !(open_to_all && crate::declined::declined(app))).collect();
+        // winget lists a build for ARM processors beside the usual one, and says so only
+        // in its id. An ordinary PC cannot run it.
+        let before = hits.len();
+        let arm = self.platform.arch == crate::platform::Arch::Aarch64;
+        let hits: Vec<AppSummary> = hits
+            .into_iter()
+            .filter(|app| arm || self.show_everything || !crate::merge::for_arm_only(&app.id))
+            .collect();
+        let not_here = before - hits.len();
         // Another system's store: everything it has is for that system.
         let here = source.available_on(&self.platform);
         if let Some(label) = source.search_hits_are_final().or((!here).then_some(NOT_HERE)) {
@@ -2013,7 +2050,7 @@ impl Catalog {
                 app.install_label = Some(label.to_string());
                 app
             });
-            return Answer { kind, hits: finished.collect(), hidden: 0, error: None };
+            return Answer { kind, hits: self.with_cautions(finished.collect()), hidden: not_here, error: None };
         }
         // Each hit is checked in parallel: one request each, bounded by check_limit,
         // and for GitHub without signing in by less: its allowance is sixty an
@@ -2022,14 +2059,19 @@ impl Catalog {
             (SourceKind::GitHub, false) => self.check_limit.min(5),
             _ => self.check_limit,
         };
+        // What is wrong with a recipe for something else is not worth a word: a search
+        // for "opera" said that Linux Mint's recipe needs mending.
+        let meant: Vec<bool> =
+            hits.iter().map(|app| kind != SourceKind::Recipe || crate::rank::holds(query, app)).collect();
         let checked: Vec<Result<Option<AppSummary>>> = std::thread::scope(|scope| {
             let handles: Vec<_> =
                 hits.into_iter().take(limit).map(|app| scope.spawn(move || self.check(source, app))).collect();
             handles.into_iter().map(|h| h.join().expect("check thread panicked")).collect()
         });
-        let mut answer = Answer { kind, hits: Vec::new(), hidden: 0, error: None };
-        for result in checked {
+        let mut answer = Answer { kind, hits: Vec::new(), hidden: not_here, error: None };
+        for (result, meant) in checked.into_iter().zip(meant) {
             match result {
+                Err(_) if !meant => {}
                 Ok(Some(app)) => answer.hits.push(app),
                 Ok(None) => answer.hidden += 1,
                 // A repository without releases answers 404-free with [], so errors
@@ -2037,7 +2079,23 @@ impl Catalog {
                 Err(e) => answer.error = answer.error.or(Some(e)),
             }
         }
+        answer.hits = self.with_cautions(answer.hits);
         answer
+    }
+
+    /// One source's hits, each saying what a person should know of it first (see
+    /// `cautions`): a test version is held against the finished one among them.
+    fn with_cautions(&self, mut hits: Vec<AppSummary>) -> Vec<AppSummary> {
+        let versions: Vec<(AppId, Option<String>)> =
+            hits.iter().map(|app| (app.id.clone(), app.version.clone())).collect();
+        for app in &mut hits {
+            crate::cautions::note(app, &self.platform);
+            let finished = crate::cautions::finished_of(&app.id);
+            let ahead = finished.and_then(|id| versions.iter().find(|(known, _)| *known == id));
+            crate::cautions::behind(app, ahead.and_then(|(_, version)| version.as_deref()));
+            crate::cautions::older_line(app, &versions);
+        }
+        hits
     }
 
     /// The sources' answers so far as one list, ranked.
@@ -2161,13 +2219,26 @@ impl Catalog {
         // with that setting.
         if let Some(crate::alike::Named { group, at, stands_in }) = alike {
             let sources = self.active_sources();
+            // Standing in for a program not on the list, one made for this system
+            // before one that is not: Flameshot for "greenshot" on Linux, not ShareX.
+            let made_here = |member: &crate::alike::Member| {
+                member.here(&sources, &self.platform).is_some_and(|app| !windows_build(&app))
+            };
+            let at = match stands_in && !made_here(&group.members[at]) {
+                true => group.members.iter().position(made_here).unwrap_or(at),
+                false => at,
+            };
             let named = &group.members[at];
             // The one that was named leads the others, and leads the list: "epic" is
             // Epic's launcher before any project that happens to be called that. No
             // source may have found it, when it was named by another word ("media
             // center" for Kodi): it is put in. Where it stands in for a program not on
             // the list ("photoshop"), that program is first, if any source has it.
-            let after = match apps.iter().position(|app| named.is(&app.id)) {
+            // (On Linux its Windows build only where nothing else is there: figma.com
+            // before Figma for Windows.)
+            let is_it = |app: &AppSummary| named.is(&app.id);
+            let found = apps.iter().position(|app| is_it(app) && !windows_build(app));
+            let after = match found.or_else(|| apps.iter().position(is_it)) {
                 Some(found) if stands_in => {
                     let app = apps.remove(found);
                     let place = if found < first { first - 1 } else { first };
@@ -2202,6 +2273,26 @@ impl Catalog {
                 others.extend(other.filter(|app| !windows_build(app)));
             }
             apps.extend(others.into_iter().chain(left));
+        }
+        // A Windows program that cannot do its job on Linux, after what can: the others
+        // of its kind, and what is made for Linux and bears its name ("onedrive" is in
+        // onedrive-abraunegg). It stays where it is where nothing does.
+        if linux && apps.first().is_some_and(crate::cautions::not_for_linux) {
+            let of_its_kind = |app: &AppSummary| {
+                alike.is_some_and(|named| named.group.members.iter().any(|member| member.is(&app.id)))
+                    || crate::rank::holds(query, app)
+            };
+            let does_it = |app: &AppSummary| {
+                !windows_build(app) && app.warning.is_none() && !crate::merge::is_shop_game(app) && of_its_kind(app)
+            };
+            if let Some(last) = apps.iter().take(8).rposition(does_it) {
+                let after = apps.split_off(last + 1);
+                let (mut ahead, behind): (Vec<AppSummary>, Vec<AppSummary>) =
+                    apps.into_iter().partition(|app| !crate::cautions::not_for_linux(app));
+                ahead.extend(behind);
+                ahead.extend(after);
+                apps = ahead;
+            }
         }
         // What does not run here comes after everything that does.
         apps.sort_by_key(|app| app.install_label.as_deref() == Some(NOT_HERE));
