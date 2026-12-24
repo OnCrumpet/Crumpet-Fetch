@@ -548,6 +548,7 @@ const ONE_APP: &[&[&str]] = &[
     &["flathub:org.raspberrypi.rpi-imager", "winget:RaspberryPiFoundation.RaspberryPiImager", "pacman:rpi-imager"],
     &["flathub:network.loki.Session", "winget:Session.Session"],
     &["web:canva.com", "winget:Canva.Canva", "msstore:XP8K17RNMM8MTN"],
+    &["web:onenote.cloud.microsoft", "msstore:XPFFZHVGQWWLHB", "play:com.microsoft.office.onenote"],
     &["web:wikipedia.org", "msstore:9WZDNCRFHWM4", "play:org.wikipedia", "fdroid:org.wikipedia"],
     &[
         "flathub:org.torproject.torbrowser-launcher",
@@ -1297,14 +1298,14 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
     }
     // Then the one that does most to keep the person safe, of those that install the
     // app here as well as the lead does: Flathub's Heroic before the project's own
-    // AppImage. (A Windows build never leads one made for here; the first found wins a
-    // tie.)
+    // AppImage. (A Windows build never leads one made for here, nor the website the app
+    // itself; the first found wins a tie.)
     for group in &mut groups {
         let lead = (crate::safety::merit(group.lead.id.source), windows_build(&group.lead));
         let fits = |other: &AppSummary| {
             runs_here(other)
                 && !by_hand(other)
-                && other.id.source != SourceKind::Torrent
+                && !matches!(other.id.source, SourceKind::Torrent | SourceKind::Web)
                 && (!windows_build(other) || lead.1)
                 && crate::safety::merit(other.id.source) > lead.0
         };
@@ -1886,6 +1887,18 @@ mod tests {
         assert_eq!(groups[0].why, Why::Safer);
         let others: Vec<String> = groups[0].others.iter().map(|a| a.id.to_string()).collect();
         assert_eq!(others, ["apt:vlc", "snap:vlc", "winget:VideoLAN.VLC"]);
+    }
+
+    /// itch.io on Windows: its site led and its app was only another source.
+    #[test]
+    fn the_website_gives_way_to_the_same_makers_app() {
+        let (site, mut own) = (app("web:itch.io", "itch.io"), app("winget:ItchIo.Itch", "itch"));
+        let on_windows = group(vec![site.clone(), own.clone()]);
+        assert_eq!((on_windows[0].lead.id.source, on_windows[0].why), (SourceKind::Winget, Why::Program));
+        // On Linux the same entry is a Windows build, and the site stays first.
+        own.through_proton = true;
+        let on_linux = group(vec![site, own]);
+        assert_eq!((on_linux.len(), on_linux[0].lead.id.source), (1, SourceKind::Web));
     }
 
     #[test]

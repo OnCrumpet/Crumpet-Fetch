@@ -223,7 +223,7 @@ mod tests {
                 assert!(crate::model::valid_key(whole.source, &whole.key), "{id}");
                 assert!(seen.insert(id.to_lowercase()), "{id} is there twice");
                 // (Or the project itself, where all it makes is for Windows.)
-                let for_windows = matches!(whole.source, SourceKind::Winget | SourceKind::Github);
+                let for_windows = matches!(whole.source, SourceKind::Winget | SourceKind::GitHub);
                 assert!(!program.why.on_linux_only() || for_windows, "{id}");
             }
         }

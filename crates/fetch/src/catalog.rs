@@ -229,6 +229,14 @@ pub enum UpdateStatus {
 /// What an app is labelled when it is shown although it does not run on this device.
 pub const NOT_HERE: &str = "Not for this device";
 
+/// Is this Windows build the way to use its service on Linux, by the list of such
+/// (`related`): Battle.net, which Blizzard makes for Windows only?
+fn way_through_proton(id: &AppId) -> bool {
+    let id = id.to_string();
+    let is_it = |member: &crate::related::Member| member.proton && member.id.eq_ignore_ascii_case(&id);
+    crate::related::family_of(crate::related::families(), &id).is_some_and(|family| family.members.iter().any(is_it))
+}
+
 impl Catalog {
     pub fn new(platform: Platform, http: Arc<dyn Http>, index: Index) -> Catalog {
         let sources: Vec<Arc<dyn Source>> = vec![
@@ -2134,9 +2142,7 @@ impl Catalog {
                 // (Battle.net, which Blizzard makes for Windows only).
                 let foreign = self.platform.os == crate::platform::Os::Linux
                     && app.id.source == SourceKind::Winget
-                    && !crate::related::family_of(crate::related::families(), &app.id.to_string()).is_some_and(|f| {
-                        f.members.iter().any(|m| m.proton && m.id.eq_ignore_ascii_case(&app.id.to_string()))
-                    });
+                    && !way_through_proton(&app.id);
                 let featured = featured.contains(&app.id);
                 // On a TV, what is made for one comes before the phone's of that name,
                 // and a phone's app (made for a touch screen) stands back as a Windows
@@ -2228,7 +2234,9 @@ impl Catalog {
             // Standing in for a program not on the list, one made for this system
             // before one that is not: Flameshot for "greenshot" on Linux, not ShareX.
             let made_here = |member: &crate::alike::Member| {
-                member.here(&sources, &self.platform).is_some_and(|app| !windows_build(&app))
+                member
+                    .here(&sources, &self.platform)
+                    .is_some_and(|app| !windows_build(&app) || way_through_proton(&app.id))
             };
             let at = match stands_in && !made_here(&group.members[at]) {
                 true => group.members.iter().position(made_here).unwrap_or(at),
