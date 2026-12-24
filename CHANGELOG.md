@@ -11,6 +11,7 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
   which update that holds back, and `os::change_system` changes it: packages added or
   taken away, everything moved to Arch's newest, and back to the tested system. An
   update known not to fit is no longer offered as if it would install.
+  `os::SAYS` has what the system's command answers, to translate, also where a PIN was asked for.
 - `arch_packages::search` finds packages in Arch's own repositories. Nothing of the AUR.
 - What the system's package manager lists takes less memory, and what is
   installed is read again only once its record changed: `rpm -qa` ran for each search.
