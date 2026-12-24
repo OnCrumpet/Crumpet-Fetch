@@ -132,8 +132,8 @@ struct Rated {
 /// an old line (Godot 3.6.3) published after a new one (4.7.2) does not come before
 /// it. Only where every version can be read; otherwise the source's own order, newest
 /// first, stands.
-fn by_version(releases: &[Release]) -> Vec<&Release> {
-    let mut ordered: Vec<&Release> = releases.iter().collect();
+fn by_version<'a>(releases: &[&'a Release]) -> Vec<&'a Release> {
+    let mut ordered: Vec<&Release> = releases.to_vec();
     if releases.iter().all(|r| crate::version::compare(&r.version, &r.version).is_some()) {
         ordered.sort_by(|a, b| crate::version::compare(&b.version, &a.version).unwrap_or(std::cmp::Ordering::Equal));
     }
@@ -143,7 +143,7 @@ fn by_version(releases: &[Release]) -> Vec<&Release> {
 /// The versions as an app's page lists them: highest first, real versions before test
 /// builds unless the person asked for those too.
 fn as_listed(releases: &[Release], with_test_builds: bool) -> Vec<&Release> {
-    let mut ordered = by_version(releases);
+    let mut ordered = by_version(&releases.iter().collect::<Vec<_>>());
     if !with_test_builds {
         ordered.sort_by_key(|r| r.prerelease);
     }
@@ -1273,6 +1273,57 @@ impl Catalog {
     /// pre-releases. If nothing fits, the newest release is returned with no options so
     /// the UI can explain why.
     pub fn pick_release(&self, releases: &[Release]) -> (Option<ResolvedRelease>, Option<String>) {
+        self.pick_release_for(releases, None)
+    }
+
+    /// The same for something that is installed: where the project releases several
+    /// programs side by side, only the releases of the one it is of count. For a first
+    /// install there, a program with an installer for this device comes before one that
+    /// is only an archive of files to put somewhere (a command-line tool, mostly),
+    /// whichever has the higher number.
+    pub fn pick_release_for(
+        &self,
+        releases: &[Release],
+        installed: Option<&str>,
+    ) -> (Option<ResolvedRelease>, Option<String>) {
+        let all: Vec<&Release> = releases.iter().collect();
+        let programs = crate::several::programs(releases);
+        if programs.len() < 2 {
+            return self.pick_among(&all);
+        }
+        if let Some(mine) = installed.and_then(|version| crate::several::of_installed(&programs, version)) {
+            return self.pick_among(mine);
+        }
+        let first = self.pick_among(&all);
+        let handed_over = |release: &ResolvedRelease| {
+            use crate::asset::Format;
+            release.options.first().is_none_or(|o| matches!(o.info.format, Format::Archive | Format::Binary))
+        };
+        let Some(top) = first.0.as_ref().filter(|top| handed_over(top)) else { return first };
+        // (Not one given up long ago, nor a test build before a real version.)
+        let year = |published: &str| published.get(..4).and_then(|year| year.parse::<i32>().ok());
+        let recent = |one: &ResolvedRelease| match (year(&one.published), year(&top.published)) {
+            (Some(one), Some(top)) => one + 1 >= top,
+            _ => true,
+        };
+        let better = programs
+            .iter()
+            .filter_map(|program| match self.pick_among(program) {
+                (Some(one), None) => Some(one),
+                _ => None,
+            })
+            .filter(|one| !handed_over(one) && recent(one) && (top.prerelease || !one.prerelease))
+            .reduce(|best, one| match crate::version::compare(&one.version, &best.version) {
+                Some(std::cmp::Ordering::Greater) => one,
+                _ => best,
+            });
+        match better {
+            Some(better) => (Some(better), None),
+            None => first,
+        }
+    }
+
+    fn pick_among(&self, releases: &[&Release]) -> (Option<ResolvedRelease>, Option<String>) {
         if releases.is_empty() {
             return (None, Some("This project has not published any releases.".to_string()));
         }
@@ -1674,6 +1725,13 @@ impl Catalog {
     }
 
     pub fn details(&self, id: &AppId) -> Result<AppDetails> {
+        self.details_for(id, None)
+    }
+
+    /// The same for something that is installed, by the version it is: what `release`
+    /// then holds is never another program of the same project (see
+    /// [`Catalog::pick_release_for`]). To be asked where an update is made.
+    pub fn details_for(&self, id: &AppId, installed: Option<&str>) -> Result<AppDetails> {
         // Something from another system's store, found because everything is shown:
         // its page says what it is and that it is not for this device.
         let elsewhere = self
@@ -1710,7 +1768,7 @@ impl Catalog {
             return Err(Error::Unsupported("This is not available while Family mode is on.".into()));
         }
         let releases = source.releases(&id.key).map_err(named)?;
-        let (release, unavailable_reason) = self.pick_release(&releases);
+        let (release, unavailable_reason) = self.pick_release_for(&releases, installed);
         if let Some(r) = &release {
             summary.version = Some(r.version.clone());
             summary.install_label = r.options.first().map(|o| o.label());
@@ -1757,7 +1815,7 @@ impl Catalog {
             Ok(releases) => releases,
             Err(e) => return UpdateStatus::Unknown(e.to_string()),
         };
-        match self.pick_release(&releases) {
+        match self.pick_release_for(&releases, Some(installed_version)) {
             (Some(release), None) if crate::version::offers_newer(id.source, &release.version, installed_version) => {
                 let label = release.options.first().map(|o| o.label()).unwrap_or_default();
                 UpdateStatus::Available { version: release.version, label }
@@ -2887,7 +2945,8 @@ mod tests {
         assert_eq!(c.pick_release(&releases).0.unwrap().version, "v2.0.0");
         // And the page's list of versions in the same order, so that what it calls the
         // newest is what it offers (it called Godot 4.7.2 older than 3.6.3).
-        let listed: Vec<&str> = by_version(&releases).iter().map(|r| r.version.as_str()).collect();
+        let listed: Vec<&str> =
+            by_version(&releases.iter().collect::<Vec<_>>()).iter().map(|r| r.version.as_str()).collect();
         assert_eq!(listed, ["v2.0.0", "v1.9.5", "v1.9.4"]);
         // A release candidate out for the next version does not make the newest real
         // one "older": the page lists real versions first, as the choice is made.
@@ -2901,6 +2960,60 @@ mod tests {
         // Where a version cannot be read, the source's own order stands.
         let odd = [release("nightly"), release("v2.0.0")];
         assert_eq!(c.pick_release(&odd).0.unwrap().version, "nightly");
+    }
+
+    #[test]
+    fn a_project_of_several_programs_offers_each_its_own_updates() {
+        use crate::model::{Asset, Release};
+        let release = |version: &str, published: &str, files: &[&str]| Release {
+            version: version.to_string(),
+            published: published.to_string(),
+            prerelease: false,
+            downloads: None,
+            notes: String::new(),
+            assets: files.iter().map(|name| Asset { name: name.to_string(), size: 1, ..Asset::default() }).collect(),
+        };
+        let cli = release("cli-v2025.12.0", "2025-12-03", &["hbr-linux-2025.12.0.zip", "hbr-windows-2025.12.0.zip"]);
+        let desktop = release(
+            "desktop-v2025.11.2",
+            "2025-11-20",
+            &["Harbor-2025.11.2-x86_64.AppImage", "harbor_2025.11.2_amd64.deb", "Harbor-Installer-2025.11.2.exe"],
+        );
+        let older = release("desktop-v2025.11.0", "2025-11-02", &["Harbor-2025.11.0-x86_64.AppImage"]);
+        let both = [cli.clone(), desktop.clone(), older.clone()];
+        for preset in ["linux-x64-debian", "windows-x64"] {
+            let c = demo(preset);
+            let picked = |installed: Option<&str>| c.pick_release_for(&both, installed).0.unwrap().version;
+            assert_eq!(picked(None), "desktop-v2025.11.2", "the program with an installer");
+            assert_eq!(picked(Some("desktop-v2025.11.2")), "desktop-v2025.11.2", "its own newest");
+            assert_eq!(picked(Some("cli-v2025.11.0")), "cli-v2025.12.0", "the tool, to who has the tool");
+        }
+        let c = demo("linux-x64-debian");
+        let version = |releases: &[Release], installed: Option<&str>| {
+            c.pick_release_for(releases, installed).0.map(|picked| picked.version).unwrap()
+        };
+        // The one with the installer, given up years ago, is not brought back.
+        let long_ago = release("desktop-v1.0", "2019-01-01", &["Harbor-1.0-x86_64.AppImage"]);
+        assert_eq!(version(&[cli.clone(), long_ago], None), "cli-v2025.12.0");
+        // A project that only changed how it names its releases is one program.
+        let renamed = release("v2026.1", "2026-01-10", &["Harbor-2026.1-x86_64.AppImage"]);
+        let all = [renamed, cli, desktop, older];
+        assert_eq!(version(&all, None), "v2026.1");
+        assert_eq!(version(&all, Some("desktop-v2025.11.2")), "v2026.1");
+        // Tags without files beside it change nothing.
+        let mut mixed = all.to_vec();
+        mixed.insert(0, release("docs-v9.0", "2026-02-01", &[]));
+        assert_eq!(version(&mixed[..3], Some("desktop-v2025.11.2")), "v2026.1");
+        assert_eq!(version(&[mixed[0].clone(), both[0].clone(), both[1].clone()], None), "desktop-v2025.11.2");
+        // Builds named after commits: the source's own order, the newest first.
+        let build = |tag: &str| release(tag, "", &["rpcs3-linux64.AppImage"]);
+        let (new, old) =
+            ("build-10714e5f6158ae72c1cd444dda3d524ce29b156b", "build-63128b42f1cf3d6b2ac2e5a7b2a12abf029a32e4");
+        assert_eq!(version(&[build(new), build(old)], Some(old)), new);
+        // A beta marked by nothing but its name is not offered over what followed it.
+        let plain = |tag: &str| release(tag, "", &["harbor-x86_64.AppImage"]);
+        assert_eq!(version(&[plain("2.0b3"), plain("2.0")], Some("2.0b3")), "2.0");
+        assert_eq!(version(&[plain("3.5a"), plain("3.5")], Some("3.5")), "3.5a");
     }
 
     #[test]
