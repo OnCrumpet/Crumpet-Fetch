@@ -677,7 +677,9 @@ pub fn clear_left_behind(
         for left in &app.left_behind {
             let file = Path::new(left);
             let not_ours = !file.exists() || !file.starts_with(&dirs.applications);
-            let spare = there && running != Some(file) && !named(left);
+            // (A Windows program's own Windows holds what the person saved in it: it
+            // goes only when they remove the app, see `remove_app`.)
+            let spare = there && running != Some(file) && !named(left) && !crate::winrun::is_launcher(file);
             if not_ours || (spare && super::remove_placed(dirs, file)) {
                 done.push(left.clone());
             }

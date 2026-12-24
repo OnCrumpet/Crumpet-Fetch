@@ -590,7 +590,13 @@ fn install_cmd(
     }
     let http = catalog.http();
     let mut last = 0;
-    let outcome = install::execute(
+    // (Under the name its project had before, too: it is the same app.)
+    let library = Library::open(&state_path.library).0;
+    let own = details.summary.id.to_string();
+    let here = library.installed(&own).or_else(|| library.installed(id));
+    let outcome = install::execute_for(
+        Some(install::ForApp { id: &own, here }),
+        &crumpet_fetch_install::os::RealHost,
         &option.plan,
         &option.asset,
         http.as_ref(),
@@ -600,6 +606,7 @@ fn install_cmd(
             Some(_) => Ok(()),
             None => install::open_with_system(path),
         },
+        &[],
         &mut |done, total| {
             if let Some(total) = total.filter(|t| *t > 0) {
                 let pct = done * 100 / total;
@@ -712,7 +719,9 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String])
                 details.release.clone().ok_or_else(|| details.unavailable_reason.clone().unwrap_or_default())?;
             let option = release.options.first().ok_or("nothing for this computer in the new version")?;
             let http = catalog.http();
-            let outcome = install::execute(
+            let outcome = install::execute_for(
+                Some(install::ForApp { id: &details.summary.id.to_string(), here: Some(app) }),
+                &crumpet_fetch_install::os::RealHost,
                 &option.plan,
                 &option.asset,
                 http.as_ref(),
@@ -721,6 +730,7 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String])
                     Some(_) => Ok(()),
                     None => install::open_with_system(path),
                 },
+                &[],
                 &mut |_, _| true,
             )
             .map_err(|e| e.to_string())?;
@@ -751,10 +761,8 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String])
 fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
     let (mut state, mut was) = state_to_change(state_path)?;
     let entry = state.remove(id).ok_or_else(|| format!("{id} is not in the library; see `crumpet-fetch library`"))?;
-    if let (true, Some(path)) = (entry.store_managed, entry.path.as_deref()) {
-        if install::remove_placed(dirs, Path::new(path)) {
-            println!("Removed {path}");
-        }
+    if install::remove_app(dirs, &state, &entry) {
+        println!("Removed {}", entry.path.as_deref().unwrap_or_default());
     }
     install::remove_menu_entry(dirs, &entry.id);
     let bundled = Some(entry.flatpak.as_str()).filter(|f| install::flatpak_app_id_ok(f));

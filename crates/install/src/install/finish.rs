@@ -105,12 +105,14 @@ pub fn finish(done: Done) -> Finished {
     let mut steps = Vec::new();
     let mut message = None;
     // The file of the version before, where the store placed it and this one is another.
+    // Never a Windows program: beside what starts it is its whole Windows, with what
+    // the person saved in it. That goes only when they remove the app.
     let old = |file: &PathBuf| {
         done.before
             .filter(|before| before.store_managed)
             .and_then(|before| before.path.as_ref())
             .map(PathBuf::from)
-            .filter(|old| old != file)
+            .filter(|old| old != file && !crate::winrun::is_launcher(old))
     };
     match (&done.kept_at, done.outcome.file.as_ref()) {
         // A newer copy of the store itself: its own menu entry, not a second one.
