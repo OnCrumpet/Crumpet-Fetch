@@ -714,7 +714,8 @@ impl Library {
     /// owner, where it is published. Its entry and its place among the favourites
     /// follow it, and where an update was already recorded under the new name, the
     /// two become one. Only on the sites that send a request for the old name on to
-    /// the new one; the store itself stays under its own id (see `join_own`). Says
+    /// the new one; an app of a project that publishes several gets its own id the same
+    /// way (see `Catalog::details_for`); the store itself stays under its own id (see `join_own`). Says
     /// whether anything changed. Who published it is kept as it was seen
     /// ([`crate::guard`]), so a change of hands is still asked about.
     pub fn follow_rename(&mut self, from: &AppId, to: &AppId) -> bool {
@@ -723,12 +724,12 @@ impl Library {
             return false;
         }
         let parts = |id: &AppId| {
-            let (owner, name) = id.key.rsplit_once('/').unwrap_or(("", &id.key));
+            let (owner, name) = id.project().rsplit_once('/').unwrap_or(("", id.project()));
             (owner.to_string(), name.to_string())
         };
         let ((old_owner, old_name), (new_owner, new_name)) = (parts(from), parts(to));
         let rename = |name: &mut String, author: &mut String| {
-            if name.eq_ignore_ascii_case(&old_name) {
+            if name.eq_ignore_ascii_case(&old_name) && old_name != new_name {
                 *name = new_name.clone();
             }
             if author.eq_ignore_ascii_case(&old_owner) {
@@ -1260,6 +1261,14 @@ mod tests {
         assert_eq!(moved.seen.as_ref().unwrap().publisher, "ann");
         assert!(library.is_favourite("github:lamp-org/Lantern") && library.favourites[0].name == "My lamp");
         assert!(!library.follow_rename(&old, &new), "nothing is left under the old name");
+
+        // One of its project's several apps now has an id of its own.
+        let mut one =
+            Library { library: vec![entry("github:ann/lamp", "desk-v1", "/apps/lamp")], ..Default::default() };
+        one.library[0].name = "Lamp".into();
+        assert!(one.follow_rename(&old, &id("github:ann/lamp#desk")));
+        let moved = &one.library[0];
+        assert_eq!((moved.id.as_str(), moved.name.as_str()), ("github:ann/lamp#desk", "Lamp"));
 
         // One installed before that was kept: its owner until now is put down as it moves,
         // and only where the owner is another.
