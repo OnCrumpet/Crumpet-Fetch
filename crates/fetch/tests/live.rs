@@ -116,6 +116,27 @@ fn live_epic() {
     assert!(free.iter().all(|(_, apps)| apps.iter().all(|app| app.price.as_deref() == Some("Free"))));
 }
 
+/// Microsoft's lists of Game Pass, which are not documented either: the games in the cloud,
+/// and each list still at the number it has here.
+#[test]
+#[ignore]
+fn live_xbox_cloud() {
+    use crumpet_fetch::gamepass::{listed, List};
+    let cloud = crumpet_fetch::source::xcloud::XboxCloud::new(net(), &linux());
+    let web = net();
+    for list in [List::Pc, List::PcNew, List::Cloud, List::XboxNew] {
+        assert!(!listed(&*web, list, "US").unwrap().is_empty(), "{list:?}");
+    }
+    finds(&cloud, "halo", "halo");
+}
+
+/// The launchers' games: the list comes with Crumpet Fetch, so this asks for Steam's part.
+#[test]
+#[ignore]
+fn live_launchers() {
+    finds(&crumpet_fetch::source::launchers::Launchers::new(net(), &linux()), "far cry 6", "far cry");
+}
+
 #[test]
 #[ignore]
 fn live_mac_app_store() {

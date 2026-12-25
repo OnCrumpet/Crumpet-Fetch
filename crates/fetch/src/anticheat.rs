@@ -256,6 +256,15 @@ mod tests {
     }
 
     #[test]
+    fn a_game_known_by_its_name_is_the_same_game_at_each_of_the_shops() {
+        let known = known().by_name.keys().next().unwrap().clone();
+        for shop in ["epic:a", "amazon:0a-1", "launcher:ea-app/a"] {
+            assert!(of(&id(shop), &known, &linux()).is_some(), "{shop}");
+        }
+        assert!(of(&id("xcloud:9AAAAAAAAAA1"), &known, &linux()).is_none(), "it runs at Microsoft's");
+    }
+
+    #[test]
     fn riots_games_and_others_that_turn_linux_away_are_marked_on_linux_only() {
         let lol = of(&id("winget:RiotGames.LeagueOfLegends.EUW"), "League of Legends", &linux()).unwrap();
         assert_eq!((lol.block, lol.anticheats.as_slice()), (Block::Denied, ["Vanguard".to_string()].as_slice()));

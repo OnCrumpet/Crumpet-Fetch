@@ -159,6 +159,21 @@ impl Program {
     }
 }
 
+/// The numbers at Steam of the launchers' games shown so far, by their keys here: for
+/// whoever has only the game and asks whether Steam's of the same name is it.
+static AT_STEAM: std::sync::RwLock<std::collections::BTreeMap<String, String>> =
+    std::sync::RwLock::new(std::collections::BTreeMap::new());
+
+pub(crate) fn note_at_steam(key: &str, number: &str) {
+    if !number.is_empty() && at_steam(key).as_deref() != Some(number) {
+        AT_STEAM.write().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), number.to_string());
+    }
+}
+
+pub(crate) fn at_steam(key: &str) -> Option<String> {
+    AT_STEAM.read().unwrap_or_else(|e| e.into_inner()).get(key).cloned()
+}
+
 fn id_ok(id: &str) -> bool {
     (1..=60).contains(&id.len())
         && !id.starts_with('-')

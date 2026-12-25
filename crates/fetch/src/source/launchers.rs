@@ -16,7 +16,8 @@ use crate::launchers::{self, Game, Launcher};
 use crate::model::{AppId, AppSummary, Art, Asset, Release, SourceKind};
 use crate::platform::{Arch, Os, Platform};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub struct Launchers {
     http: Arc<dyn Http>,
@@ -26,7 +27,12 @@ pub struct Launchers {
     kept: Option<PathBuf>,
     steam: Steam,
     os: Os,
+    /// The list as last put together, and when: a page asks for it a dozen times over.
+    last: Mutex<Option<(Instant, Vec<Launcher>)>>,
 }
+
+/// For how long the list is not asked for again.
+const FRESH: Duration = Duration::from_secs(600);
 
 /// What is said of one on Linux.
 pub const ON_LINUX: &str = "Made for Windows: its launcher and the game run on Linux through Proton, which works for most games but not all. An update of the launcher can stop it until Proton catches up.";
@@ -34,7 +40,7 @@ pub const ON_LINUX: &str = "Made for Windows: its launcher and the game run on L
 impl Launchers {
     pub fn new(http: Arc<dyn Http>, platform: &Platform) -> Launchers {
         let steam = Steam::new(http.clone(), platform);
-        Launchers { http, bundled: true, kept: None, steam, os: platform.os }
+        Launchers { http, bundled: true, kept: None, steam, os: platform.os, last: Mutex::new(None) }
     }
 
     /// Whose board's rating counts, and the catalog's word on whether ages matter (see
@@ -58,6 +64,16 @@ impl Launchers {
     /// Every launcher known here with its games: as published, else as it last was, else
     /// as it came with this version, each launcher by itself.
     fn all(&self) -> Vec<Launcher> {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, all)) = last.as_ref().filter(|(at, _)| at.elapsed() < FRESH) {
+            return all.clone();
+        }
+        let all = self.read();
+        *last = Some((Instant::now(), all.clone()));
+        all
+    }
+
+    fn read(&self) -> Vec<Launcher> {
         let kept: Vec<Launcher> = self
             .kept
             .as_deref()
@@ -107,6 +123,7 @@ impl Launchers {
         app.origin = Some(launcher.name.clone());
         app.categories = vec!["games"];
         app.game_kind = crate::categories::GAME_KINDS.iter().map(|kind| kind.key).find(|key| *key == game.kind);
+        launchers::note_at_steam(&app.id.key, &game.steam);
         app.price = game.free.then(|| "Free".to_string()); // (not shown)
         app
     }
@@ -126,7 +143,7 @@ impl Source for Launchers {
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
-        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let words: Vec<String> = super::searched(query).split_whitespace().map(str::to_string).collect();
         if words.concat().chars().count() < 2 {
             return Ok(Vec::new());
         }
@@ -134,7 +151,7 @@ impl Source for Launchers {
         for launcher in self.all() {
             for game in launcher.games.iter().filter(|game| self.here(game)) {
                 // (By its launcher's name and its maker's too: "ubisoft" finds them all.)
-                let text = format!("{} {} {}", game.name, launcher.name, launcher.maker).to_lowercase();
+                let text = super::searched(&format!("{} {} {}", game.name, launcher.name, launcher.maker));
                 if words.iter().all(|word| text.contains(word.as_str())) {
                     hits.push((self.summary_of(&launcher, game), game.steam.clone()));
                 }
@@ -194,9 +211,9 @@ impl Source for Launchers {
     /// One entry: the launcher, opened on the game. The list says no version.
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         let (launcher, game) = self.find(key)?;
-        if !self.here(&game) {
-            return Ok(Vec::new());
-        }
+        // (Where it has no version for this system, the one it has is said, for the page to
+        // give the reason.)
+        let os = if self.here(&game) { self.os } else { Os::Windows };
         Ok(vec![Release {
             version: "latest".to_string(),
             published: String::new(),
@@ -210,7 +227,7 @@ impl Source for Launchers {
                 digest: None,
                 info: Some(AssetInfo {
                     format: Format::LauncherGame,
-                    os: TargetOs::Known(self.os),
+                    os: TargetOs::Known(os),
                     arch: TargetArch::Unknown,
                     libc: None,
                     tv: false,
@@ -263,6 +280,9 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id.to_string(), "launcher:battle-net/hearthstone");
         assert_eq!((hits[0].origin.as_deref(), hits[0].price.as_deref()), (Some("Battle.net"), Some("Free")));
+        for typed in ["assassin's creed", "assassin’s creed", "assassins creed"] {
+            assert!(!source.search(typed, 5).unwrap().is_empty(), "{typed}");
+        }
         assert!(source.search("ubisoft", 50).unwrap().len() > 10);
         assert!(source.search("h", 5).unwrap().is_empty());
         let asset = source.releases("battle-net/hearthstone").unwrap().remove(0).assets.remove(0);
@@ -292,7 +312,10 @@ mod tests {
         let source = on("macos-arm64", Web(None));
         assert_eq!(source.search("hearthstone", 5).unwrap().len(), 1);
         assert!(source.search("diablo iv", 5).unwrap().is_empty());
-        assert!(source.releases("battle-net/diablo-iv").unwrap().is_empty());
+        // Its page, reached by a link or a favourite, says that it is made for Windows.
+        let made_for = |key: &str| source.releases(key).unwrap()[0].assets[0].info.as_ref().unwrap().os.clone();
+        assert_eq!(made_for("battle-net/diablo-iv"), TargetOs::Known(Os::Windows));
+        assert_eq!(made_for("battle-net/hearthstone"), TargetOs::Known(Os::MacOs));
         assert!(!source.available_on(&Platform::preset("android-arm64").unwrap()));
     }
 

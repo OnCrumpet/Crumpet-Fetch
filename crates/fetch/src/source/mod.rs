@@ -147,6 +147,16 @@ pub(crate) fn kind_shelf(source: &dyn Source, key: &str, page: usize) -> Result<
 
 const KIND_SHELF: usize = 24;
 
+/// A name, or what was typed to find one, as the two are compared: in small letters, and
+/// without what is typed in more than one way or not at all ("Miller’s", "Millers",
+/// "Copper Tides™").
+pub(crate) fn searched(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(c, '\'' | '’' | '‘' | 'ʼ' | '`' | '´' | '™' | '®' | '©'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 /// The address an app of the person's opens at in a browser, by its id and its name: a
 /// website, or a game in Xbox Cloud Gaming. `None` for anything that is on the device.
 pub fn in_a_browser(id: &str, name: &str) -> Option<String> {

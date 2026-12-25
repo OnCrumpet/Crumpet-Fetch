@@ -247,11 +247,14 @@ pub fn best_here_on(candidates: &[Candidate], lowest_price: bool, image: bool) -
     // owned: those come first.)
     let free_elsewhere = usable.iter().any(|(_, c)| named(c) && cost(c) == Some(0));
     let unpaid = |c: &Candidate| !(free_elsewhere && cost(c).is_some_and(|cents| cents > 0));
+    // A game streamed to a browser, for as long as a membership is paid, comes after one to
+    // have, however much Microsoft reviews (see `merge::Why::ToHave`).
+    let to_have = |c: &Candidate| c.kind != Some(SourceKind::XboxCloud);
     let best = usable.iter().max_by_key(|(at, c)| {
         let named = named(c);
         let key = match lowest_price {
-            false => (c.installed, c.owned, named, !c.through_proton, unpaid(c), score(c), cheapness(c), 0),
-            true => (c.installed, c.owned, named, !c.through_proton, unpaid(c), 0, cheapness(c), score(c)),
+            false => (c.installed, c.owned, named, to_have(c), !c.through_proton, unpaid(c), score(c), cheapness(c), 0),
+            true => (c.installed, c.owned, named, to_have(c), !c.through_proton, unpaid(c), 0, cheapness(c), score(c)),
         };
         (key, std::cmp::Reverse(*at))
     })?;

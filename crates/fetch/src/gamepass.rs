@@ -64,11 +64,19 @@ pub fn address(list: List, country: &str) -> String {
     format!("https://catalog.gamepass.com/sigls/v2?id={}&language=en-us&market={country}", list.id())
 }
 
-/// The ids on a list, in Microsoft's order. None where Game Pass is not sold.
+/// The ids on a list, in Microsoft's order. None where Game Pass is not sold; an error where
+/// the list is not found in the United States either, where it is: its number is then
+/// another one now, which is nothing to do with the country.
 pub fn listed(http: &dyn Http, list: List, country: &str) -> Result<Vec<String>> {
     let text = match http.get(&address(list, country)) {
         Ok(text) => text,
-        Err(Error::NotFound(_)) => return Ok(Vec::new()),
+        Err(Error::NotFound(_)) => {
+            let moved = country == "US" || matches!(http.get(&address(list, "US")), Err(Error::NotFound(_)));
+            return match moved {
+                true => Err(Error::Parse("Microsoft's list of games is no longer where it was.".to_string())),
+                false => Ok(Vec::new()),
+            };
+        }
         Err(e) => return Err(e),
     };
     let entries: Vec<Value> = serde_json::from_str(&text)?;
@@ -282,9 +290,28 @@ pub(crate) mod tests {
         assert_eq!((rating("ESRB:RP"), rating("nothing")), (None, None), "still to be rated");
     }
 
+    struct Nowhere;
+    impl Http for Nowhere {
+        fn get(&self, url: &str) -> Result<String> {
+            Err(Error::NotFound(url.to_string()))
+        }
+        fn download(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+            _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+        ) -> Result<String> {
+            Err(Error::Cancelled)
+        }
+    }
+
     #[test]
     fn a_country_without_game_pass_has_no_games_and_that_is_no_fault() {
         assert!(listed(&*xbox(), List::Cloud, "AE").unwrap().is_empty(), "no cloud there");
         assert!(listed(&*xbox(), List::Cloud, "CN").unwrap().is_empty(), "not sold there");
+        // Found nowhere, not even where it is sold: that is not about the country.
+        for country in ["US", "CN"] {
+            assert!(matches!(listed(&Nowhere, List::Cloud, country), Err(Error::Parse(_))), "{country}");
+        }
     }
 }

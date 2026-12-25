@@ -113,9 +113,14 @@ impl XboxCloud {
                 }
                 Ok(_) => {}
                 // With the names of most of them, the few new ones can wait.
-                Err(_) if unnamed * 10 < ids.len() => {}
+                Err(_) if unnamed * 10 < ids.len() => {
+                    // (The first time is still to come: `known` is what the file has.)
+                    let games = known.iter().filter(|game| ids.contains(&game.id)).cloned().collect();
+                    *names = (!first).then_some(known);
+                    return Ok(games);
+                }
                 Err(e) => {
-                    *names = Some(known);
+                    *names = (!first).then_some(known);
                     return Err(e);
                 }
             }
@@ -177,7 +182,7 @@ impl Source for XboxCloud {
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
-        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let words: Vec<String> = super::searched(query).split_whitespace().map(str::to_string).collect();
         if words.concat().chars().count() < 2 {
             return Ok(Vec::new());
         }
@@ -185,7 +190,7 @@ impl Source for XboxCloud {
             .games()?
             .into_iter()
             .filter(|game| {
-                let name = game.name.to_lowercase();
+                let name = super::searched(&game.name);
                 words.iter().all(|word| name.contains(word.as_str()))
             })
             .collect();
@@ -321,10 +326,11 @@ mod tests {
         // Where Microsoft does not answer, it is still found, by the name kept.
         let kept = std::fs::read_to_string(&file).unwrap();
         *web.silent.lock().unwrap() = true;
-        assert_eq!(cloud(&web, Some(file.clone())).search("orchard", 10).unwrap()[0].min_age, None);
+        let source = cloud(&web, Some(file.clone()));
+        assert_eq!(source.search("orchard", 10).unwrap()[0].min_age, None);
         *web.silent.lock().unwrap() = false;
         assert_eq!(std::fs::read_to_string(&file).unwrap(), kept);
-        let source = cloud(&web, Some(file));
+        // And asked about again once it does, without starting anew.
         assert_eq!(source.search("orchard", 10).unwrap()[0].min_age, Some(13));
         assert_eq!(source.search("copper", 10).unwrap()[0].min_age, Some(10));
         let asked = web.asked.lock().unwrap();

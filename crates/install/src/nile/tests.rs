@@ -60,7 +60,9 @@ elif words[0] == "install":
         sys.exit(0)
     log("INFO [PROGRESS]:\t = Progress: 0.00 0/5, Running for: 00:00:00, ETA: 00:00:00")
     if told("slow"):
-        time.sleep(0.8)
+        until = time.time() + 20
+        while os.path.exists(at("user.json")) and time.time() < until:
+            time.sleep(0.1)
         open(os.path.join(home, "left"), "w").write(str(os.path.exists(at("user.json"))))
         time.sleep(60)
     os.makedirs(os.path.join(folder, "Bin"), exist_ok=True)

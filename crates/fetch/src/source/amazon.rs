@@ -83,14 +83,18 @@ impl Source for Amazon {
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
-        let query = query.trim().to_lowercase();
-        if query.chars().count() < 2 {
+        let query = super::searched(query);
+        let words: Vec<&str> = query.split_whitespace().collect();
+        if words.concat().chars().count() < 2 {
             return Ok(Vec::new());
         }
         let owned = self.owned.read().unwrap();
         Ok(owned
             .iter()
-            .filter(|g| g.title.to_lowercase().contains(&query))
+            .filter(|game| {
+                let title = super::searched(&game.title);
+                words.iter().all(|word| title.contains(word))
+            })
             .take(limit.max(1))
             .map(|game| summary(game, &self.country))
             .collect())
@@ -180,6 +184,11 @@ mod tests {
             ..AmazonGame::default()
         };
         let source = amazon(vec![game]);
+        let marked =
+            AmazonGame { key: "0b".into(), title: "Miller’s Tides™ 3: The Isle".into(), ..Default::default() };
+        for typed in ["miller's tides 3", "millers tides", "isle tides"] {
+            assert_eq!(amazon(vec![marked.clone()]).search(typed, 5).unwrap().len(), 1, "{typed}");
+        }
         let found = source.search("tide", 5).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].summary.as_str(), found[0].game_kind), ("Boats.", Some("strategy")));
