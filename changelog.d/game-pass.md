@@ -6,3 +6,5 @@
 - The Microsoft Store has two lists for the end of the home page: what PC Game Pass has, and
   what is new to it. Both come from Microsoft's own public lists (`gamepass`), which need no
   account.
+- Family mode's age limit goes by the age ratings the Microsoft Store has for the person's
+  country, for its apps and for Xbox Cloud Gaming's games.

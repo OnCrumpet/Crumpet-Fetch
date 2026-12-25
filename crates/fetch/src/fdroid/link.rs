@@ -101,3 +101,11 @@ pub fn id_for(address: &str, fingerprint: &str) -> String {
     let name: String = crate::source::own::slug(host).chars().take(24).collect();
     format!("{}-{}", name.trim_end_matches('-'), fingerprint.get(..6).unwrap_or("000000"))
 }
+
+/// The same with the whole of its address in it, for one whose short name another
+/// repository of the person's has.
+pub fn longer_id_for(address: &str, fingerprint: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let whole = Sha256::digest(address.trim_end_matches('/').as_bytes());
+    format!("{}-{}", id_for(address, fingerprint), &crate::http::hex(&whole)[..8])
+}

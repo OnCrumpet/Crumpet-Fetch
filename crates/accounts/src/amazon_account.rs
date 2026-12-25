@@ -20,6 +20,7 @@
 
 use crumpet_fetch::account::{amazon_key_ok, AmazonGame, AMAZON_PRODUCT};
 use crumpet_fetch::error::{Error, Result};
+use crumpet_fetch::parental::Rating;
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
@@ -212,6 +213,10 @@ pub fn owned(library: &str) -> Result<Vec<AmazonGame>> {
                     .find(|url| !url.is_empty())
                     .unwrap_or_default(),
                 pictures: pictures.iter().map(address).filter(|url| !url.is_empty()).take(8).collect(),
+                ratings: [("ESRB", "esrbRating"), ("PEGI", "pegiRating"), ("USK", "uskRating")]
+                    .into_iter()
+                    .filter_map(|(board, said)| rating(board, &details[said]))
+                    .collect(),
             };
             (amazon_key_ok(&game.key) && !game.title.is_empty()).then_some(game)
         })
@@ -219,6 +224,28 @@ pub fn owned(library: &str) -> Result<Vec<AmazonGame>> {
     games.sort_by(|a, b| a.key.cmp(&b.key));
     games.dedup_by(|a, b| a.key == b.key);
     Ok(games)
+}
+
+/// What a board says of a game: "Teen" and "PEGI 12", or "EVERYONE_10_PLUS" and 12. None for
+/// what names no age ("Unrated", "RATING_PENDING").
+/// [Both ways of writing are from other programs that read this list, luducat and Irori, on
+/// 2026-12-24: none was seen here, for want of an account.]
+fn rating(board: &str, said: &Value) -> Option<Rating> {
+    let said = said.as_str().map(str::to_string).or_else(|| said.as_u64().map(|age| age.to_string()))?;
+    let digits: String = said.chars().filter(char::is_ascii_digit).collect();
+    let words = said.to_ascii_lowercase().replace(['_', '-'], " ");
+    let age = match digits.parse::<i32>() {
+        Ok(age) => age,
+        Err(_) if board == "ESRB" => match words.trim() {
+            "everyone" => 0,
+            "teen" => 13,
+            "mature" => 17,
+            "adults only" => 18,
+            _ => return None,
+        },
+        Err(_) => return None,
+    };
+    (0..=21).contains(&age).then(|| Rating { board: board.to_string(), age })
 }
 
 #[cfg(test)]
@@ -264,7 +291,7 @@ mod tests {
         let library = r#"[
           {"id":"e1","product":{"id":"amzn1.adg.product.0a1b-2c","title":"Tidewater","sku":"S","productDetail":{
             "iconUrl":"https://m.example.com/i.png","details":{"shortDescription":"Boats.","developer":"","publisher":"Tarn",
-            "genres":["Strategy"],"releaseDate":"2019-03-04T00:00:00Z","backgroundUrl2":"https://m.example.com/w.jpg",
+            "genres":["Strategy"],"esrbRating":"Teen","pegiRating":"PEGI 12","uskRating":"Unrated","releaseDate":"2019-03-04T00:00:00Z","backgroundUrl2":"https://m.example.com/w.jpg",
             "screenshots":["https://m.example.com/1.jpg","javascript:x"]}}}},
           {"id":"e2","product":{"id":"amzn1.adg.product.0a1b-2c","title":"Tidewater"}},
           {"id":"e3","product":{"id":"amzn1.adg.product.no-name"}},
@@ -275,6 +302,14 @@ mod tests {
         let game = &games[0];
         assert_eq!((game.key.as_str(), game.maker.as_str(), game.released.as_str()), ("0a1b-2c", "Tarn", "2019-03-04"));
         assert_eq!((game.wide.as_str(), game.pictures.len()), ("https://m.example.com/w.jpg", 1));
+        let rated: Vec<_> = game.ratings.iter().map(|said| (said.board.as_str(), said.age)).collect();
+        assert_eq!(rated, [("ESRB", 13), ("PEGI", 12)]);
+        let read = |board: &str, said: Value| rating(board, &said).map(|said| said.age);
+        assert_eq!(read("ESRB", json!("EVERYONE_10_PLUS")), Some(10));
+        assert_eq!(read("ESRB", json!("Mature 17+")), Some(17));
+        assert_eq!(read("ESRB", json!("ADULTS_ONLY")), Some(18));
+        assert_eq!((read("PEGI", json!(16)), read("USK", json!("USK_6"))), (Some(16), Some(6)));
+        assert_eq!((read("ESRB", json!("RATING_PENDING")), read("PEGI", Value::Null)), (None, None));
         assert!(owned("Traceback (most recent call last):").is_err());
     }
 }

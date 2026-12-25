@@ -53,7 +53,7 @@ warns the person that anyone on the way could change it, and asks.
 | `releases` | yes | Newest first. Each needs a `version` and at least one file |
 | `files[].url` | yes | A full address, a path from the server's root (`/files/x`), or a name beside the list (`x.AppImage`) |
 | `files[].name` | no | The file's name, when the address does not end in it |
-| `files[].sha256` | no | The file's SHA-256. When given, Crumpet Market checks the download against it and refuses a file that differs. Give one above all for a file at an `http://` address: it is what catches a file changed on the way |
+| `files[].sha256` | no | The file's SHA-256. When given, Crumpet Market checks the download against it and refuses a file that differs. One that is not 64 hex digits (with or without `sha256:` in front) leaves the file out. Give one above all for a file at an `http://` address: it is what catches a file changed on the way |
 | `files[].size` | no | In bytes, for showing the size before downloading |
 
 ## How Crumpet Market picks the file

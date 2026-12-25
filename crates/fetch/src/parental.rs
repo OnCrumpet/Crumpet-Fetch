@@ -93,7 +93,31 @@ impl Family {
     /// Crumpet Market's own settings say, which is where it was kept up to 0.10: another
     /// app opened before the newer Market must not find a device without its PIN.
     pub fn open(library: &Path) -> Family {
-        Family::read(&Family::file(library)).unwrap_or_else(|| Family::of_market(library).unwrap_or_default())
+        Family::open_told(library).0
+    }
+
+    /// The same, and what became of the file. One that is there and cannot be read is
+    /// no word that nothing was chosen. Where Crumpet Market's own settings say nothing
+    /// either, Family mode is on until somebody says otherwise. The PIN is lost with the
+    /// file: switching Family mode off asks for none then, as before one was set, so
+    /// that a parent is never shut out. A client says so where this answers anything but
+    /// `Read` or `Fresh`. What stands in is written down, so that the next start, which
+    /// finds no damaged file any more, goes by it too.
+    pub fn open_told(library: &Path) -> (Family, crate::library::Opened) {
+        use crate::library::Opened;
+        let file = Family::file(library);
+        let told = match crate::library::read::<Family>(&file) {
+            Ok(Some(family)) => return (family, Opened::Read),
+            Ok(None) => return (Family::of_market(library).unwrap_or_default(), Opened::Fresh),
+            Err(told) => told,
+        };
+        let stand_in = Family::of_market(library).unwrap_or_else(|| Family { family_mode: true, ..Family::default() });
+        if let Opened::SetAside(_) = told {
+            if let Ok(text) = serde_json::to_string_pretty(&stand_in) {
+                let _ = crate::library::write_private(&file, text.as_bytes());
+            }
+        }
+        (stand_in, told)
     }
 
     /// The file itself: `None` where there is none, or it cannot be read.
@@ -211,12 +235,71 @@ impl Misses {
 /// (PEGI 7, 12 and 16; ESRB's Teen falls above 12).
 pub const AGES: [u8; 3] = [7, 12, 16];
 
+/// The countries whose games are rated by PEGI.
+pub(crate) const PEGI: &[&str] = &[
+    "AT", "BE", "BG", "CH", "CY", "CZ", "DK", "EE", "ES", "FI", "FR", "GB", "GR", "HR", "HU", "IE", "IL", "IS", "IT",
+    "LT", "LU", "LV", "MT", "NL", "NO", "PL", "PT", "RO", "SE", "SI", "SK",
+];
+
+/// What one ratings board says of a game, for the stores that pass on every board's word.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rating {
+    /// As Epic names it (see `boards`).
+    pub board: String,
+    /// The youngest age it is for, whichever board says it. Below nought where the board
+    /// refused to rate it.
+    pub age: i32,
+}
+
+/// The board whose ratings count in a country, as Epic names it. [Read from the ratings of
+/// its 400 newest games and some known ones on 2026-12-24; that Gmedia and GCAM are both
+/// Saudi Arabia's, and CSRR and DGSC both Taiwan's, is worked out from their wording.]
+fn boards(country: &str) -> &'static [&'static str] {
+    match country {
+        "US" | "CA" | "MX" => &["ESRB"],
+        "DE" => &["USK"],
+        "BR" => &["ClassInd"],
+        "AU" => &["ACB"],
+        "NZ" => &["OFLC"],
+        "KR" => &["GRAC"],
+        "JP" => &["CERO"],
+        "TW" => &["DGSC", "CSRR"],
+        "RU" => &["Russia"],
+        "SA" => &["Gmedia", "GCAM"],
+        "ZA" => &["FPB"],
+        "MY" => &["MRO"],
+        code if PEGI.contains(&code) => &["PEGI"],
+        _ => &[],
+    }
+}
+
+/// The youngest age a game is for: as the board of the person's country rates it, else as
+/// the rating made for countries without a board does ("Generic"), else as the strictest
+/// that rated it. And whether it is for adults only, which the ESRB alone sets apart from
+/// Mature.
+pub fn age_in(ratings: &[Rating], country: &str) -> (Option<u8>, bool) {
+    let by = |board: &str| ratings.iter().find(|rating| rating.board == board).map(|rating| rating.age);
+    // (One's own board that refused a game leaves it to nobody; another's says nothing here.)
+    let own = boards(country).iter().find_map(|board| by(board)).map(|age| if age < 0 { 18 } else { age });
+    let any = || ratings.iter().map(|rating| rating.age).filter(|age| *age >= 0).max();
+    let age = own.or_else(|| by("Generic").filter(|age| *age >= 0)).or_else(any);
+    (age.map(|age| age.min(18) as u8), by("ESRB") == Some(18))
+}
+
 impl Policy {
     /// Is this left out in Family mode for its age? Something with no rating is not:
     /// most apps have none, and hiding them all would leave little. (What is for
-    /// adults is left out whatever its rating says.)
+    /// adults is left out whatever its rating says.) A game of Epic's, of a launcher's
+    /// or in Xbox's cloud with none is: nearly all of those are rated, so little is left out. [397 of Epic's
+    /// 400 newest had a rating on 2026-12-24, and of 200 it put first only what is not sold
+    /// yet had none. Of the launchers' 50, seven are not at Steam, which rates the others.]
     pub fn too_old(&self, app: &crate::model::AppSummary) -> bool {
-        self.family_mode && self.up_to_age.is_some_and(|age| app.min_age.is_some_and(|min| min > age))
+        let Some(age) = self.up_to_age.filter(|_| self.family_mode) else { return false };
+        let nearly_all_rated = matches!(
+            app.id.source,
+            crate::model::SourceKind::Epic | crate::model::SourceKind::Launchers | crate::model::SourceKind::XboxCloud
+        );
+        app.min_age.map_or(nearly_all_rated, |min| min > age)
     }
 }
 
@@ -353,6 +436,34 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_file_keeps_family_mode_on() {
+        use crate::library::Opened;
+        let folder = std::env::temp_dir().join(format!("crumpet-family-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let library = folder.join("library.json");
+        assert_eq!(Family::open_told(&library), (Family::default(), Opened::Fresh), "nothing was ever chosen");
+        let mut chosen = Family { family_mode: true, ..Family::default() };
+        chosen.set_pin("0420");
+        chosen.save_beside(&Family::file(&library), &mut Family::default()).unwrap();
+        assert_eq!(Family::open_told(&library), (chosen, Opened::Read));
+        let whole = std::fs::read(Family::file(&library)).unwrap();
+        std::fs::write(Family::file(&library), &whole[..whole.len() / 2]).unwrap();
+        let (now, told) = Family::open_told(&library);
+        assert!(now.family_mode && !now.has_pin());
+        let Opened::SetAside(aside) = told else { panic!("{told:?}") };
+        assert_eq!(std::fs::read(aside).unwrap(), &whole[..whole.len() / 2], "kept, for whoever can mend it");
+        // And at the next start, with nothing damaged to be seen.
+        assert_eq!(Family::open_told(&library), (now, Opened::Read));
+        // Where Crumpet Market's own settings still say, they are gone by.
+        std::fs::create_dir_all(folder.join("market")).unwrap();
+        std::fs::write(folder.join("market/settings.json"), r#"{"settings":{"pin_hash":"x","pin_salt":"y"}}"#).unwrap();
+        std::fs::write(Family::file(&library), "{").unwrap();
+        assert!(Family::open(&library).has_pin());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
     fn adult_content_is_asked_about_once_or_guarded_by_the_pin_or_blocked() {
         let usual = Policy::default();
         assert_eq!(to_open_adult(usual, false, false, false), Gate::ConfirmAdult);
@@ -377,6 +488,14 @@ mod tests {
         assert!(twelve.too_old(&rated(Some(16))));
         assert!(!twelve.too_old(&rated(Some(12))), "rated for twelve is for twelve");
         assert!(!twelve.too_old(&rated(None)), "no rating, nothing to go by");
+        let epic = |age| crate::model::AppSummary {
+            id: crate::model::AppId::new(crate::model::SourceKind::Epic, "aa11"),
+            ..rated(age)
+        };
+        assert!(twelve.too_old(&epic(None)), "Epic rates nearly all of its games");
+        assert!(!twelve.too_old(&epic(Some(12))));
+        assert!(!Policy { up_to_age: None, ..twelve }.too_old(&epic(None)), "no age chosen");
+        assert!(!Policy { family_mode: false, ..twelve }.too_old(&epic(None)), "only in Family mode");
         assert!(!Policy { family_mode: false, ..twelve }.too_old(&rated(Some(18))), "only in Family mode");
         assert!(!Policy { up_to_age: None, ..twelve }.too_old(&rated(Some(16))), "no age chosen");
         // Ratings as Steam gives them in the UK, the US, Germany and Australia.

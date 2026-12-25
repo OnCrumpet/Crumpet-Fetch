@@ -169,6 +169,18 @@ struct Product {
     approximate_size_in_bytes: Option<Value>,
     #[serde(default)]
     version: Option<String>,
+    /// What the board of the country that was asked about says; one as a rule.
+    #[serde(default)]
+    product_ratings: Option<Vec<ProductRating>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct ProductRating {
+    /// The board and its rating: "ESRB:M", "USK:16".
+    rating_id: Option<String>,
+    /// The age that is, whichever board says it.
+    rating_age: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -272,6 +284,10 @@ impl Product {
         app.homepage = format!("https://apps.microsoft.com/detail/{id}");
         app.version = self.version.clone().filter(|version| !version.trim().is_empty());
         app.price = self.price();
+        let boards = || self.product_ratings.iter().flatten();
+        let ages = boards().filter_map(|board| board.rating_age.as_ref()?.as_f64()).filter(|age| *age >= 0.0);
+        app.min_age = ages.map(|age| age.min(18.0) as u8).max();
+        app.adult = boards().any(|board| board.rating_id.as_deref() == Some("ESRB:AO")); // (not shown)
         app.icon_url = self.icon();
         let filed: Vec<_> =
             self.categories.iter().flatten().map(|name| crate::categories::map::msstore(name)).collect();
@@ -347,6 +363,7 @@ impl Source for MicrosoftStore {
         let shown = games.into_iter().map(|game| {
             let mut app = AppSummary::new(AppId::new(SourceKind::MicrosoftStore, game.id.clone()), game.name);
             app.homepage = format!("https://apps.microsoft.com/detail/{}", game.id);
+            (app.min_age, app.adult) = crate::parental::age_in(&game.ratings, &self.country);
             app.icon_url = game.icon;
             app.popularity = (game.rated > 0).then_some(game.rated);
             app.price = Some("Included with PC Game Pass".to_string());
@@ -524,5 +541,23 @@ mod tests {
         assert!(!own_picture("https://store-images.s-microsoft.com.example.org/image/apps.1"));
         assert!(!own_picture("https://example.org/store-images.s-microsoft.com/a.png"));
         assert!(!own_picture("https://store-images.s-microsoft.com/image/a?redirect=elsewhere"));
+    }
+
+    /// As the service wrote them on 2026-12-24 (an app in a search, a game in Germany),
+    /// under made-up names.
+    #[test]
+    fn an_app_is_for_the_age_its_countrys_board_says() {
+        let read = |ratings: &str| {
+            let text = format!(r#"{{"ProductId":"9AAAAAAAAAA1","Title":"Tern","ProductRatings":{ratings}}}"#);
+            let app = serde_json::from_str::<Product>(&text).unwrap().summary();
+            (app.min_age, app.adult)
+        };
+        assert_eq!(read(r#"[{"RatingSystem":"x","RatingId":"ESRB:M","RatingAge":17}]"#), (Some(17), false));
+        assert_eq!(read(r#"[{"RatingId":"USK:16","RatingAge":16.0}]"#), (Some(16), false));
+        assert_eq!(read(r#"[{"RatingId":"ESRB:AO","RatingAge":18}]"#), (Some(18), true));
+        assert_eq!(
+            (read("null"), read("[]"), read(r#"[{"RatingId":null}]"#)),
+            ((None, false), (None, false), (None, false))
+        );
     }
 }

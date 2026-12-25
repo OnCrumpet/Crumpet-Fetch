@@ -37,6 +37,13 @@ impl Launchers {
         Launchers { http, bundled: true, kept: None, steam, os: platform.os }
     }
 
+    /// Whose board's rating counts, and the catalog's word on whether ages matter (see
+    /// `Steam::rating_for`).
+    pub fn rated_in(mut self, country: &str, ages_matter: Arc<std::sync::atomic::AtomicBool>) -> Launchers {
+        self.steam = self.steam.in_country(country).rating_for(ages_matter);
+        self
+    }
+
     pub fn kept_in(mut self, file: PathBuf) -> Launchers {
         self.kept = Some(file);
         self
@@ -129,12 +136,13 @@ impl Source for Launchers {
                 // (By its launcher's name and its maker's too: "ubisoft" finds them all.)
                 let text = format!("{} {} {}", game.name, launcher.name, launcher.maker).to_lowercase();
                 if words.iter().all(|word| text.contains(word.as_str())) {
-                    hits.push(self.summary_of(&launcher, game));
+                    hits.push((self.summary_of(&launcher, game), game.steam.clone()));
                 }
             }
         }
         hits.truncate(limit.max(1));
-        Ok(hits)
+        self.steam.rate(&mut hits);
+        Ok(hits.into_iter().map(|(app, _)| app).collect())
     }
 
     fn search_hits_are_final(&self) -> Option<&'static str> {
@@ -226,6 +234,11 @@ mod tests {
         fn get(&self, url: &str) -> Result<String> {
             match self.0 {
                 Some(list) if url == launchers::SHARED => Ok(list.to_string()),
+                // Steam's word on Far Cry 6, and on nothing else.
+                _ if url.contains("GetItems") && url.contains("2369390") => {
+                    Ok(r#"{"response":{"store_items":[{"appid":2369390,"game_rating":{"rating":"m","agency":1}}]}}"#
+                        .into())
+                }
                 _ => Err(Error::NotFound(url.to_string())),
             }
         }
@@ -256,6 +269,16 @@ mod tests {
         assert_eq!(asset.url, "crumpet-launcher:battle-net/WTCG");
         assert!(source.summary("battle-net/hearthstone").unwrap().warning.is_some());
         assert!(matches!(source.summary("battle-net/nothing"), Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    fn a_game_is_rated_as_at_steam_and_one_that_is_not_there_is_for_nobody_yet() {
+        let source = on("windows-x64", Web(None)).rated_in("US", Default::default());
+        let rated = |name: &str| source.search(name, 5).unwrap().remove(0);
+        assert_eq!(rated("far cry 6").min_age, Some(17));
+        assert_eq!(rated("hearthstone").min_age, None);
+        let sixteen = crate::parental::Policy { family_mode: true, adult_on_home: false, up_to_age: Some(16) };
+        assert!(sixteen.too_old(&rated("far cry 6")) && sixteen.too_old(&rated("hearthstone")));
     }
 
     #[test]

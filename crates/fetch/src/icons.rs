@@ -299,13 +299,13 @@ fn write_from(dir: &Path, key: &str, url: &str, etag: Option<&str>, modified: Op
 /// if it changed, where the server can say. The one kept stays until a new one has
 /// arrived whole, and is replaced only if it differs. Trouble asking leaves it as
 /// it is, to be asked another time. Says where the picture now is.
-fn asked_again(http: &dyn Http, dir: &Path, key: &str, kept: PathBuf, url: &str, max_bytes: u64) -> PathBuf {
+fn asked_again(http: &dyn Http, dir: &Path, key: &str, kept: PathBuf, given: &str, max_bytes: u64) -> PathBuf {
     let note = from_note(dir, key);
     let noted = std::fs::read_to_string(&note).ok();
     let mut lines = noted.as_deref().unwrap_or_default().lines();
     let (from, etag, modified) = (lines.next(), lines.next(), lines.next());
     // Where it was found, if that was noted; else the address asked for.
-    let url = from.filter(|from| !from.is_empty()).unwrap_or(url).to_string();
+    let url = from.filter(|from| !from.is_empty()).unwrap_or(given).to_string();
     if !may_change(&url) {
         return kept;
     }
@@ -316,6 +316,11 @@ fn asked_again(http: &dyn Http, dir: &Path, key: &str, kept: PathBuf, url: &str,
     if !due {
         return kept;
     }
+    // Flathub keeps an app's larger icon in a folder named anew whenever the app's
+    // details change: the address noted would go on giving the old one, or nothing.
+    // Where it is now is asked first; where that is not answered, the noted one stands.
+    let now = flathub_listed(given).and_then(|_| candidates(http, given).into_iter().find(|url| better_kind(url)));
+    let url = now.unwrap_or(url);
     let same_url = from == Some(url.as_str());
     let some = |text: Option<&str>| text.filter(|t| same_url && !t.is_empty()).map(str::to_string);
     let (etag, modified) = (some(etag), some(modified));
@@ -1530,6 +1535,57 @@ mod tests {
 
     /// A project without a preview of its own has no wide picture, and is not asked
     /// about again within the week; one GitHub could not be asked about is.
+    #[test]
+    fn an_icon_flathub_moved_is_looked_for_where_it_is_now() {
+        use std::sync::Mutex;
+        /// Flathub as it stands: the folder the app's icon is in, and what was asked.
+        struct Flathub(Mutex<(&'static str, Vec<String>)>);
+        impl Flathub {
+            fn picture(&self, url: &str) -> Result<Vec<u8>> {
+                let mut now = self.0.lock().unwrap();
+                now.1.push(url.to_string());
+                match url.contains(now.0) {
+                    true => Ok([b"\x89PNG\r\n\x1a\n", now.0.as_bytes()].concat()),
+                    false => Err(Error::NotFound(url.to_string())),
+                }
+            }
+        }
+        impl Http for Flathub {
+            fn get(&self, url: &str) -> Result<String> {
+                assert!(url.ends_with("/appstream/org.example.Harbor"), "{url}");
+                let folder = self.0.lock().unwrap().0;
+                Ok(format!(
+                    r#"{{"icon":"https://dl.flathub.org/media/org/example/Harbor/{folder}/icons/128x128/org.example.Harbor.png"}}"#
+                ))
+            }
+            fn download(&self, url: &str, to: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                std::fs::write(to, self.picture(url)?)?;
+                Ok(String::new())
+            }
+            fn get_if_changed(
+                &self,
+                url: &str,
+                _: Option<&str>,
+                _: Option<&str>,
+                _: u64,
+            ) -> Result<Option<crate::http::Changed>> {
+                Ok(Some(crate::http::Changed { bytes: self.picture(url)?, etag: None, modified: None }))
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("crumpet-icons-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let http = Flathub(Mutex::new(("before", Vec::new())));
+        let url = "https://dl.flathub.org/repo/appstream/x86_64/icons/128x128/org.example.Harbor.png";
+        let kept = fetch_picture(&http, &dir, "harbor", url, 1024).unwrap().unwrap();
+        assert!(std::fs::read(&kept).unwrap().ends_with(b"before"));
+        http.0.lock().unwrap().0 = "after";
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 3600);
+        std::fs::File::options().write(true).open(from_note(&dir, "harbor")).unwrap().set_modified(then).unwrap();
+        let kept = fetch_picture(&http, &dir, "harbor", url, 1024).unwrap().unwrap();
+        assert!(std::fs::read(&kept).unwrap().ends_with(b"after"), "{:?}", http.0.lock().unwrap().1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_project_without_its_own_preview_is_asked_about_once_a_week() {
         struct Card(std::sync::atomic::AtomicUsize, bool);

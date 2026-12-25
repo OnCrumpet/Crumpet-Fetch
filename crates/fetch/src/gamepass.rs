@@ -4,8 +4,9 @@
 //!   list, as `[{"title": …}, {"id": "9P8LR42PTRGJ"}, …]`. The ids are the Microsoft
 //!   Store's. Where Game Pass is not sold the answer is "not found", and where it has no
 //!   games in the cloud that list is empty.
-//! * `GET https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds=<ids>&market=US&languages=en-us&fieldsTemplate=Browse`:
-//!   the names and pictures of many at once, some 15 KB for each.
+//! * `GET https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds=<ids>&market=US&languages=en-us&fieldsTemplate=Details`:
+//!   the names, pictures and age ratings of many at once, some 70 KB for each and 14 as it
+//!   is sent. ("Browse" is a fifth of that, and says nothing of ages.)
 //!
 //! Neither needs an account, and Microsoft documents neither for others, so they are read
 //! loosely and asked as little as will do. [Read from the live service on 2026-12-24, in
@@ -14,6 +15,7 @@
 use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::model::{valid_key, SourceKind};
+use crate::parental::{age_of_rating, Rating};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -42,7 +44,7 @@ impl List {
 }
 
 /// How many games are asked about at once.
-const AT_ONCE: usize = 100;
+const AT_ONCE: usize = 25;
 
 /// A game as a list shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +54,9 @@ pub struct Game {
     pub icon: Option<String>,
     /// How many people have rated it, on the Xbox and on Windows.
     pub rated: u64,
+    /// What every country's board says of it.
+    #[serde(default)]
+    pub ratings: Vec<Rating>,
 }
 
 /// The address of a list in one country.
@@ -77,7 +82,7 @@ pub fn games(http: &dyn Http, ids: &[String], country: &str) -> Result<Vec<Game>
     let mut found = Vec::new();
     for some in ids.chunks(AT_ONCE) {
         let url = format!(
-            "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds={}&market={country}&languages=en-us&fieldsTemplate=Browse",
+            "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds={}&market={country}&languages=en-us&fieldsTemplate=Details",
             some.join(",")
         );
         let answer: Value = serde_json::from_str(&http.get(&url)?)?;
@@ -103,10 +108,51 @@ fn read(product: &Value) -> Option<Game> {
         let url = format!("https:{}", text(one, "Uri"));
         crate::source::msstore::own_picture(&url).then(|| format!("{url}?w=256&h=256"))
     });
-    let counted = product.get("MarketProperties").and_then(|markets| markets.get(0)?.get("UsageData")?.as_array());
+    let market = |key: &str| product.get("MarketProperties")?.get(0)?.get(key)?.as_array();
+    let counted = market("UsageData");
     let ever = counted.and_then(|all| all.iter().find(|one| text(one, "AggregateTimeSpan") == "AllTime"));
     let rated = ever.and_then(|one| one.get("RatingCount")?.as_u64()).unwrap_or(0);
-    Some(Game { id, name, icon, rated })
+    let boards = market("ContentRatings").into_iter().flatten();
+    let ratings = boards.filter_map(|one| rating(one.get("RatingId")?.as_str()?)).collect();
+    Some(Game { id, name, icon, rated, ratings })
+}
+
+/// What a board says, from how Microsoft writes it ("PEGI:16", "ESRB:M", "USK:Everyone"),
+/// with the board named as Epic names it.
+/// [Read from the ratings of 20 games on 2026-12-24; the letters not seen there are the
+/// boards' own.]
+fn rating(said: &str) -> Option<Rating> {
+    let (board, said) = said.split_once(':')?;
+    let (board, letters) = match board {
+        "ESRB" => ("ESRB", Some(1)),
+        "COB-AU" => ("ACB", Some(5)),
+        "CERO" => ("CERO", Some(7)),
+        "DJCTQ" => ("ClassInd", None),
+        "OFLC-NZ" => ("OFLC", None),
+        "GRB" => ("GRAC", None),
+        "TCA" => ("DGSC", None),
+        "GAMR" => ("Gmedia", None),
+        "PCBP" => ("Russia", None),
+        "IARC" => ("Generic", None),
+        own => (own, None),
+    };
+    // (Australia's 15 and over is "MA" here, and "MA15" elsewhere.)
+    let said = said.to_ascii_lowercase();
+    let known = letters.and_then(|board| match said.as_str() {
+        "ma" => Some(15),
+        "r" => Some(18),
+        said => age_of_rating(board, said),
+    });
+    let digits: String = said.chars().filter(char::is_ascii_digit).collect();
+    let age = known.map(i32::from).or_else(|| digits.parse().ok()).or(match said.as_str() {
+        "everyone" | "all" | "l" | "g" => Some(0),
+        "p" => Some(6),
+        "pg" => Some(8),
+        "m" => Some(15),
+        "r" => Some(18),
+        _ => None,
+    })?;
+    (0..=21).contains(&age).then(|| Rating { board: board.to_string(), age })
 }
 
 #[cfg(test)]
@@ -166,7 +212,7 @@ pub(crate) mod tests {
                             "MarketProperties": [{ "UsageData": [
                                 { "AggregateTimeSpan": "7Days", "RatingCount": 1 },
                                 { "AggregateTimeSpan": "AllTime", "RatingCount": rated },
-                            ] }],
+                            ], "ContentRatings": [{ "RatingId": "ESRB:T" }, { "RatingId": "USK:16" }] }],
                         })
                     })
                     .collect();
@@ -196,6 +242,34 @@ pub(crate) mod tests {
             Some("https://store-images.s-microsoft.com/image/9AAAAAAAAAA1?w=256&h=256")
         );
         assert_eq!(found[1].rated, 12, "of all time, not of the week");
+        let age = |country: &str| crate::parental::age_in(&found[1].ratings, country);
+        assert_eq!((age("US"), age("DE")), ((Some(13), false), (Some(16), false)));
+    }
+
+    /// As Microsoft wrote them for twenty games on 2026-12-24.
+    #[test]
+    fn a_boards_word_is_read_as_the_age_it_means() {
+        let all = [
+            ("ESRB:E10", "ESRB", 10),
+            ("ESRB:M", "ESRB", 17),
+            ("ESRB:AO", "ESRB", 18),
+            ("COB-AU:PG", "ACB", 8),
+            ("COB-AU:MA", "ACB", 15),
+            ("COB-AU:R", "ACB", 18),
+            ("CERO:Z", "CERO", 18),
+            ("USK:Everyone", "USK", 0),
+            ("USK:12", "USK", 12),
+            ("DJCTQ:L", "ClassInd", 0),
+            ("GRB:All", "GRAC", 0),
+            ("OFLC-NZ:R13", "OFLC", 13),
+            ("CSRR:PG12", "CSRR", 12),
+            ("TCA:R", "DGSC", 18),
+            ("IARC:16", "Generic", 16),
+        ];
+        for (said, board, age) in all {
+            assert_eq!(rating(said), Some(Rating { board: board.to_string(), age }), "{said}");
+        }
+        assert_eq!((rating("ESRB:RP"), rating("nothing")), (None, None), "still to be rated");
     }
 
     #[test]

@@ -116,6 +116,60 @@ fn each_failed_source_is_found_in_its_own_file_and_only_that_entry_switched_off(
     assert_eq!(off, list.replace("deb [arch", "# deb [arch"));
 }
 
+/// Only what failed is taken out of a stanza that has more, with a note of it, and what
+/// is left still reads as apt reads it.
+#[test]
+fn a_stanza_keeps_what_did_not_fail() {
+    let file = "/etc/apt/sources.list.d/tools.sources";
+    let off = |text: &str, suites: &[(&str, &str)]| {
+        let failed: Vec<Failed> = suites.iter().map(|(address, suite)| failed_at(address, suite)).collect();
+        switch_off(file, text, &failed).unwrap()
+    };
+    let (one, two) = ("https://one.example.org/apt", "https://two.example.org/apt");
+    let text = format!("Types: deb\nURIs: {one}/\nSuites: noble\n noble-updates\n# Slow\n noble-backports\n# Parts\nComponents: main\n");
+    let new = off(&text, &[(one, "noble-backports")]);
+    assert_eq!(new, format!("Types: deb\nURIs: {one}/\n# Switched off by Crumpet Market: noble-backports\nSuites: noble noble-updates\n# Parts\nComponents: main\n"));
+    let host = FakeHost::default().file(file, &new);
+    let left: Vec<String> = switched_on(&host).into_iter().map(|(_, suite)| suite).collect();
+    assert_eq!(left, ["noble", "noble-updates"]);
+    // Every suite gone: the stanza as a whole.
+    let new = off(&text, &[(one, "noble"), (one, "noble-updates"), (one, "noble-backports")]);
+    assert_eq!(new, format!("{text}Enabled: no\n"));
+    // One address of two gone; and one suite at one address only.
+    let text = format!("Types: deb\nURIs: {one} {two}\nSuites: a b\nComponents: main\n");
+    let new = off(&text, &[(one, "a"), (one, "b")]);
+    assert!(new.contains(&format!("\nURIs: {two}\nSuites: a b\n")), "{new}");
+    let host = FakeHost::default().file(file, &off(&text, &[(one, "b")]));
+    let left = switched_on(&host);
+    let pair = |address: &str, suite: &str| (address.to_string(), suite.to_string());
+    assert_eq!(left, [pair(one, "a"), pair(two, "a"), pair(two, "b")]);
+}
+
+#[test]
+fn the_system_s_own_archive_is_known_by_its_server_and_its_release() {
+    let system = |about: &str| FakeHost::default().file("/etc/os-release", about);
+    let mint = system("ID=linuxmint\nVERSION_CODENAME=zena\nUBUNTU_CODENAME=noble\n");
+    let debian = system("ID=debian\nVERSION_CODENAME=trixie\n");
+    let own = |host: &FakeHost, address: &str, suite: &str| is_the_system_s(host, &failed_at(address, suite));
+    assert!(own(&mint, "http://archive.ubuntu.com/ubuntu", "noble-updates"));
+    assert!(own(&mint, "http://de.archive.ubuntu.com/ubuntu", "noble"));
+    assert!(own(&mint, "http://packages.linuxmint.com", "zena"));
+    // A suite that server never had will not come back: it may be switched off.
+    assert!(!own(&mint, "http://archive.ubuntu.com/ubuntu", "zena"));
+    assert!(own(&debian, "https://deb.debian.org/debian", "trixie-updates"));
+    assert!(own(&debian, "http://security.debian.org/debian-security", "trixie-security"));
+    assert!(!own(&debian, "https://deb.debian.org/debian", "bookworm-backports"));
+    assert!(!own(&debian, "https://notdebian.org/debian", "trixie"));
+    // A mirror of it in the main list, and somebody else's packages there.
+    let list = "deb http://mirror.example.edu/debian trixie main\ndeb [arch=amd64] https://download.example.org/tool/debian trixie contrib\n";
+    let debian = debian
+        .file(MAIN_LIST, list)
+        .file("/etc/apt/sources.list.d/x.list", "deb https://x.example.org/debian trixie main\n");
+    assert!(own(&debian, "http://mirror.example.edu/debian", "trixie"));
+    assert!(!own(&debian, "https://download.example.org/tool/debian", "trixie"));
+    assert!(!own(&debian, "https://x.example.org/debian", "trixie"));
+}
+
 #[test]
 fn what_is_switched_off_is_said_as_one_word_and_read_back_safely() {
     let declared = Declared {

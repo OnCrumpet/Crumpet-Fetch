@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a tag like v0.6.0 builds the crumpet-fetch command for each desktop system
+# Pushing a tag like v0.6.0, on a commit that is on main, builds the crumpet-fetch command for each desktop system
 # and attaches it to a GitHub release. Clients take the library from the tag itself
 # (see the README); the release is for the command, which the recipe repositories'
 # checks and people at a terminal use.
@@ -37,6 +37,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history, to tell whether the tag is on main.
+          fetch-depth: 0
+      # A tag can be put on any commit, also one that nobody has reviewed. This stops a
+      # slip; who may make a `v` tag at all is for the repository's settings.
+      - name: The tagged commit must be on main
+        shell: bash
+        run: |
+          git fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$VERSION is not on main"; exit 1; }
       - name: Check the version
         shell: bash
         run: |
@@ -59,6 +69,18 @@ jobs:
           cp README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md "$name/"
           if [ "${{ matrix.archive }}" = "zip" ]; then
             cp "target/${{ matrix.target }}/release/crumpet-fetch.exe" "$name/"
+            # The Visual C++ runtime beside the program: a new Windows has none of its own,
+            # and without it the command does not start. Microsoft's terms for the Visual
+            # C++ redistributable allow copies of these files next to the program that
+            # uses them ("app-local"); taken from this runner's own Visual Studio, as
+            # Crumpet Market's release does.
+            powershell -NoProfile -Command '
+              $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+              $crt = Get-ChildItem "$vs\VC\Redist\MSVC\1*\x64\Microsoft.VC14*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
+              if (-not $crt) { throw "No Visual C++ runtime found in $vs" }
+              foreach ($dll in "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll") { Copy-Item (Join-Path $crt.FullName $dll) "'"$name"'" }
+            '
+            ls "$name"/msvcp140.dll "$name"/vcruntime140.dll "$name"/vcruntime140_1.dll
             7z a "$name.zip" "$name"
           else
             cp "target/${{ matrix.target }}/release/crumpet-fetch" "$name/"

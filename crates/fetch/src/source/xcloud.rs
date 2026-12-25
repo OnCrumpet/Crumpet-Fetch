@@ -150,6 +150,7 @@ impl XboxCloud {
         let mut app = AppSummary::new(AppId::new(SourceKind::XboxCloud, game.id.clone()), game.name.clone());
         app.icon_url = game.icon.clone();
         app.popularity = (game.rated > 0).then_some(game.rated);
+        (app.min_age, app.adult) = crate::parental::age_in(&game.ratings, &self.country);
         self.as_cloud(app)
     }
 

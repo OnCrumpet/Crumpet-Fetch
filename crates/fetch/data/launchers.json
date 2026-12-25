@@ -228,128 +228,149 @@
      "id": "assassins-creed-shadows",
      "name": "Assassin's Creed Shadows",
      "kind": "action",
-     "code": "8006"
+     "code": "8006",
+     "steam": "3159330"
     },
     {
      "id": "assassins-creed-mirage",
      "name": "Assassin's Creed Mirage",
      "kind": "action",
-     "code": "6100"
+     "code": "6100",
+     "steam": "3035570"
     },
     {
      "id": "assassins-creed-valhalla",
      "name": "Assassin's Creed Valhalla",
      "kind": "action",
-     "code": "13504"
+     "code": "13504",
+     "steam": "2208920"
     },
     {
      "id": "assassins-creed-odyssey",
      "name": "Assassin's Creed Odyssey",
      "kind": "action",
-     "code": "5059"
+     "code": "5059",
+     "steam": "812140"
     },
     {
      "id": "assassins-creed-origins",
      "name": "Assassin's Creed Origins",
      "kind": "action",
-     "code": "3539"
+     "code": "3539",
+     "steam": "582160"
     },
     {
      "id": "far-cry-6",
      "name": "Far Cry 6",
      "kind": "shooter",
-     "code": "5266"
+     "code": "5266",
+     "steam": "2369390"
     },
     {
      "id": "far-cry-5",
      "name": "Far Cry 5",
      "kind": "shooter",
-     "code": "1803"
+     "code": "1803",
+     "steam": "552520"
     },
     {
      "id": "rainbow-six-siege",
      "name": "Tom Clancy's Rainbow Six Siege",
      "kind": "shooter",
-     "code": "635"
+     "code": "635",
+     "steam": "359550"
     },
     {
      "id": "the-division-2",
      "name": "Tom Clancy's The Division 2",
      "kind": "shooter",
-     "code": "4932"
+     "code": "4932",
+     "steam": "2221490"
     },
     {
      "id": "ghost-recon-breakpoint",
      "name": "Tom Clancy's Ghost Recon Breakpoint",
      "kind": "shooter",
-     "code": "11903"
+     "code": "11903",
+     "steam": "2231380"
     },
     {
      "id": "watch-dogs-legion",
      "name": "Watch Dogs: Legion",
      "kind": "action",
-     "code": "3353"
+     "code": "3353",
+     "steam": "2239550"
     },
     {
      "id": "anno-1800",
      "name": "Anno 1800",
      "kind": "strategy",
-     "code": "4553"
+     "code": "4553",
+     "steam": "916440"
     },
     {
      "id": "star-wars-outlaws",
      "name": "Star Wars Outlaws",
      "kind": "action",
-     "code": "17903"
+     "code": "17903",
+     "steam": "2842040"
     },
     {
      "id": "avatar-frontiers-of-pandora",
      "name": "Avatar: Frontiers of Pandora",
      "kind": "action",
-     "code": "4740"
+     "code": "4740",
+     "steam": "2840770"
     },
     {
      "id": "prince-of-persia-the-lost-crown",
      "name": "Prince of Persia: The Lost Crown",
      "kind": "action",
-     "code": "6145"
+     "code": "6145",
+     "steam": "2751000"
     },
     {
      "id": "the-crew-2",
      "name": "The Crew 2",
      "kind": "racing",
-     "code": "5037"
+     "code": "5037",
+     "steam": "646910"
     },
     {
      "id": "riders-republic",
      "name": "Riders Republic",
      "kind": "sports",
-     "code": "5487"
+     "code": "5487",
+     "steam": "2290180"
     },
     {
      "id": "immortals-fenyx-rising",
      "name": "Immortals Fenyx Rising",
      "kind": "action",
-     "code": "5405"
+     "code": "5405",
+     "steam": "2221920"
     },
     {
      "id": "rayman-legends",
      "name": "Rayman Legends",
      "kind": "arcade",
-     "code": "410"
+     "code": "410",
+     "steam": "242550"
     },
     {
      "id": "skull-and-bones",
      "name": "Skull and Bones",
      "kind": "action",
-     "code": "1713"
+     "code": "1713",
+     "steam": "2853730"
     },
     {
      "id": "trackmania",
      "name": "Trackmania",
      "kind": "racing",
      "code": "5595",
-     "free": true
+     "free": true,
+     "steam": "2225070"
     }
    ]
   }
