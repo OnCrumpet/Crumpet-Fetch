@@ -714,7 +714,8 @@ impl Library {
     /// owner, where it is published. Its entry and its place among the favourites
     /// follow it, and where an update was already recorded under the new name, the
     /// two become one. Only on the sites that send a request for the old name on to
-    /// the new one; the store itself stays under its own id (see `join_own`). Says
+    /// the new one; an app of a project that publishes several gets its own id the same
+    /// way (see `Catalog::details_for`); the store itself stays under its own id (see `join_own`). Says
     /// whether anything changed. Who published it is kept as it was seen
     /// ([`crate::guard`]), so a change of hands is still asked about.
     pub fn follow_rename(&mut self, from: &AppId, to: &AppId) -> bool {
@@ -723,12 +724,12 @@ impl Library {
             return false;
         }
         let parts = |id: &AppId| {
-            let (owner, name) = id.key.rsplit_once('/').unwrap_or(("", &id.key));
+            let (owner, name) = id.project().rsplit_once('/').unwrap_or(("", id.project()));
             (owner.to_string(), name.to_string())
         };
         let ((old_owner, old_name), (new_owner, new_name)) = (parts(from), parts(to));
         let rename = |name: &mut String, author: &mut String| {
-            if name.eq_ignore_ascii_case(&old_name) {
+            if name.eq_ignore_ascii_case(&old_name) && old_name != new_name {
                 *name = new_name.clone();
             }
             if author.eq_ignore_ascii_case(&old_owner) {
@@ -966,7 +967,17 @@ fn named_as_its_package(name: &str, id: &str) -> String {
     let Some(id) = AppId::parse(id) else { return name.to_string() };
     let by_package = matches!(
         id.source,
-        S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Aur | S::Flathub | S::Snap | S::Winget | S::Homebrew
+        S::Pacman
+            | S::Apt
+            | S::Dnf
+            | S::Zypper
+            | S::Apk
+            | S::Aur
+            | S::Flathub
+            | S::Snap
+            | S::OpenStore
+            | S::Winget
+            | S::Homebrew
     );
     let plain = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     let (whole, key): (String, String) = (plain(name), plain(&id.key));
@@ -990,13 +1001,17 @@ mod tests {
             {"id":"github:mozilla/firefox","name":"Firefox","version":"1","package":"apt:libreoffice","source":"x","inside":"y"},
             {"id":"apt:libreoffice","name":"Firefox","version":"1"},
             {"id":"apt:vlc","name":"VLC media player","version":"1"},
+            {"id":"openstore:tool.somebody","name":"Signal","version":"1"},
             {"id":"flathub:org.mozilla.Thunderbird","name":"Thunderbird","version":"1"}]}"#;
         let mut library = Library::default();
-        assert_eq!(library.restore(text).unwrap(), (4, 0));
+        assert_eq!(library.restore(text).unwrap(), (5, 0));
         let first = &library.library[0];
         assert!(first.package.is_empty() && first.source.is_empty() && first.inside.is_empty());
         let names: Vec<&str> = library.library.iter().map(|app| app.name.as_str()).collect();
-        assert_eq!(names, ["Firefox", "Firefox (libreoffice)", "VLC media player", "Thunderbird"]);
+        assert_eq!(
+            names,
+            ["Firefox", "Firefox (libreoffice)", "VLC media player", "Signal (tool.somebody)", "Thunderbird"]
+        );
     }
 
     /// A Windows program whose next version runs here by itself: the Windows it had is
@@ -1260,6 +1275,14 @@ mod tests {
         assert_eq!(moved.seen.as_ref().unwrap().publisher, "ann");
         assert!(library.is_favourite("github:lamp-org/Lantern") && library.favourites[0].name == "My lamp");
         assert!(!library.follow_rename(&old, &new), "nothing is left under the old name");
+
+        // One of its project's several apps now has an id of its own.
+        let mut one =
+            Library { library: vec![entry("github:ann/lamp", "desk-v1", "/apps/lamp")], ..Default::default() };
+        one.library[0].name = "Lamp".into();
+        assert!(one.follow_rename(&old, &id("github:ann/lamp#desk")));
+        let moved = &one.library[0];
+        assert_eq!((moved.id.as_str(), moved.name.as_str()), ("github:ann/lamp#desk", "Lamp"));
 
         // One installed before that was kept: its owner until now is put down as it moves,
         // and only where the owner is another.

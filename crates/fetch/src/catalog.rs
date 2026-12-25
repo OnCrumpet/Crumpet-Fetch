@@ -428,6 +428,12 @@ impl Catalog {
         catalog.sources.push(Arc::new(crate::source::gitlab::GitLab::new(shared.clone())));
         catalog.sources.push(Arc::new(crate::source::homebrew::Homebrew::new(shared.clone(), &platform)));
         catalog.sources.push(Arc::new(crate::source::snap::SnapStore::new(shared.clone()).for_arch(platform.arch)));
+        // Ubuntu Touch's own store, on Ubuntu Touch.
+        if platform.linux.as_ref().is_some_and(|l| l.ubuntu_touch) {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+            let store = crate::source::openstore::OpenStore::new(shared.clone(), platform.arch, &home);
+            catalog.sources.push(Arc::new(store));
+        }
         // F-Droid's signed index is 78 MB the first time: read only where its apps
         // can be installed. Anywhere else F-Droid is only looked at.
         let fdroid = crate::source::fdroid::FDroid::new(shared);
@@ -1089,8 +1095,11 @@ impl Catalog {
             (Some((apps, last)), None) => {
                 let most = if github && !self.github_signed_in { 3 } else { 8 };
                 let checked: Vec<AppSummary> = std::thread::scope(|scope| {
-                    let asked: Vec<_> =
-                        apps.into_iter().take(most).map(|app| scope.spawn(move || self.check(source, app))).collect();
+                    let asked: Vec<_> = apps
+                        .into_iter()
+                        .take(most)
+                        .map(|app| scope.spawn(move || self.check_one(source, app)))
+                        .collect();
                     asked.into_iter().filter_map(|h| h.join().ok().and_then(|r| r.ok().flatten())).collect()
                 });
                 Some((checked, last))
@@ -1583,6 +1592,8 @@ impl Catalog {
             SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper | SourceKind::Apk => {
                 rated.components.id_of_package(&id.key)?
             }
+            // (Of a project's several programs, nothing says which the ratings are of.)
+            SourceKind::GitHub if id.program().is_some() => return None,
             SourceKind::GitHub => rated.components.id_of_repo(&id.key)?,
             SourceKind::Codeberg
             | SourceKind::Aur
@@ -1591,6 +1602,7 @@ impl Catalog {
             | SourceKind::Homebrew
             | SourceKind::Winget
             | SourceKind::Snap
+            | SourceKind::OpenStore
             | SourceKind::FDroid
             | SourceKind::Torrent
             | SourceKind::Steam
@@ -1919,8 +1931,19 @@ impl Catalog {
         if ((summary.adult || summary.restricted) && self.parental.family_mode) || self.parental.too_old(&summary) {
             return Err(Error::Unsupported("This is not available while Family mode is on.".into()));
         }
-        let releases = source.releases(&id.key).map_err(named)?;
+        let mut releases = source.releases(&id.key).map_err(named)?;
         let (mut release, unavailable_reason) = self.pick_release_for(&releases, installed);
+        // A project of several apps, asked for as a whole (a pasted address, or an app
+        // installed before each had a page): what is told of it is of the one that is
+        // offered. One that is installed is known to be that one, and goes by its own id
+        // from here on, as a renamed project does (`Library::follow_rename`).
+        let picked = release.as_ref().map(|release| release.version.clone()).unwrap_or_default();
+        if let Some(page) = self.pages_of(&summary.id, &releases).into_iter().find(|page| page.has(&picked)) {
+            releases.retain(|release| page.has(&release.version));
+            if installed.is_some_and(|version| page.installed_at(version)) {
+                summary = page.of(&summary);
+            }
+        }
         if let Some(r) = &release {
             summary.version = Some(r.version.clone());
             summary.install_label = r.options.first().map(|o| o.label());
@@ -2010,31 +2033,60 @@ impl Catalog {
 
     /// The same check, for the other parts of the catalog (see `similar`).
     pub(crate) fn check_here(&self, source: &dyn Source, app: AppSummary) -> Result<Option<AppSummary>> {
-        self.check(source, app)
+        self.check_one(source, app)
     }
 
-    /// Check one search hit against this machine. `Ok(None)` means "nothing for you here".
-    fn check(&self, source: &dyn Source, mut app: AppSummary) -> Result<Option<AppSummary>> {
+    /// The same for a list that suggests one app of a project: where that publishes
+    /// several, the one its releases put first here.
+    fn check_one(&self, source: &dyn Source, app: AppSummary) -> Result<Option<AppSummary>> {
+        Ok(self.check(source, app)?.into_iter().next())
+    }
+
+    /// Check one search hit against this machine. Nothing in the answer means "nothing for
+    /// you here". A project that publishes several apps is each of those that has
+    /// something (see `several`), the one it would offer as a single app first.
+    fn check(&self, source: &dyn Source, app: AppSummary) -> Result<Vec<AppSummary>> {
         if (app.id.source.is_forge() || matches!(app.id.source, SourceKind::Aur | SourceKind::Repo))
             && crate::declined::declined(&app)
         {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let releases = source.releases(&app.id.key)?;
-        let (release, reason) = self.pick_release(&releases);
-        match (release, reason) {
+        let pages = self.pages_of(&app.id, &releases);
+        if pages.is_empty() {
+            return Ok(self.checked(app, &releases).into_iter().collect());
+        }
+        let first = self.pick_release(&releases).0.map(|release| release.version).unwrap_or_default();
+        let (first, others): (Vec<_>, Vec<_>) = pages.into_iter().partition(|page| page.has(&first));
+        let mine = |page: &crate::several::Page| -> Vec<Release> {
+            releases.iter().filter(|release| page.has(&release.version)).cloned().collect()
+        };
+        Ok(first.iter().chain(&others).filter_map(|page| self.checked(page.of(&app), &mine(page))).collect())
+    }
+
+    /// The apps a project publishes, where they are several and `id` names none of them.
+    fn pages_of(&self, id: &AppId, releases: &[Release]) -> Vec<crate::several::Page> {
+        match (id.source, id.program()) {
+            (SourceKind::GitHub, None) => crate::several::pages(&id.key, releases),
+            _ => Vec::new(),
+        }
+    }
+
+    /// An app with what these releases of it have for this device, if anything.
+    fn checked(&self, mut app: AppSummary, releases: &[Release]) -> Option<AppSummary> {
+        match self.pick_release(releases) {
             (Some(r), None) => {
-                app.downloads = downloads_of(&releases).or(app.downloads);
+                app.downloads = downloads_of(releases).or(app.downloads);
                 app.version = Some(r.version.clone());
                 app.install_label = r.options.first().map(|o| o.label());
-                Ok(Some(app))
+                Some(app)
             }
             // Nothing for this device, and everything is to be shown: said so.
             _ if self.show_everything => {
                 app.install_label = Some(NOT_HERE.to_string());
-                Ok(Some(app))
+                Some(app)
             }
-            _ => Ok(None),
+            _ => None,
         }
     }
 
@@ -2256,7 +2308,7 @@ impl Catalog {
         // for "opera" said that Linux Mint's recipe needs mending.
         let meant: Vec<bool> =
             hits.iter().map(|app| kind != SourceKind::Recipe || crate::rank::holds(query, app)).collect();
-        let checked: Vec<Result<Option<AppSummary>>> = std::thread::scope(|scope| {
+        let checked: Vec<Result<Vec<AppSummary>>> = std::thread::scope(|scope| {
             let handles: Vec<_> =
                 hits.into_iter().take(limit).map(|app| scope.spawn(move || self.check(source, app))).collect();
             handles.into_iter().map(|h| h.join().expect("check thread panicked")).collect()
@@ -2265,8 +2317,8 @@ impl Catalog {
         for (result, meant) in checked.into_iter().zip(meant) {
             match result {
                 Err(_) if !meant => {}
-                Ok(Some(app)) => answer.hits.push(app),
-                Ok(None) => answer.hidden += 1,
+                Ok(apps) if apps.is_empty() => answer.hidden += 1,
+                Ok(apps) => answer.hits.extend(apps),
                 // A repository without releases answers 404-free with [], so errors
                 // here are real (rate limit, network). Reported once per source.
                 Err(e) => answer.error = answer.error.or(Some(e)),
@@ -3326,6 +3378,102 @@ mod tests {
         let plain = |tag: &str| release(tag, "", &["harbor-x86_64.AppImage"]);
         assert_eq!(version(&[plain("2.0b3"), plain("2.0")], Some("2.0b3")), "2.0");
         assert_eq!(version(&[plain("3.5a"), plain("3.5")], Some("3.5")), "3.5a");
+    }
+
+    /// A project on GitHub that publishes three apps, two of them for Android.
+    struct Lamps;
+    impl Lamps {
+        fn all() -> Vec<Release> {
+            let release = |version: &str, files: &[&str]| Release {
+                version: version.to_string(),
+                published: "2026-12-01".into(),
+                prerelease: false,
+                downloads: Some(files.len() as u64),
+                notes: String::new(),
+                assets: files
+                    .iter()
+                    .map(|name| crate::model::Asset { name: name.to_string(), size: 1, ..Default::default() })
+                    .collect(),
+            };
+            vec![
+                release("wall-v3.0", &["lamps-wall-3.0.apk"]),
+                release("cli-v0.4", &["lamps-cli-linux-amd64.tar.gz"]),
+                release("desk-v1.2", &["lamps-desk-1.2.apk", "lamps-desk-1.2-x86_64.AppImage"]),
+                release("desk-v1.1", &["lamps-desk-1.1.apk", "lamps-desk-1.1-x86_64.AppImage"]),
+            ]
+        }
+    }
+    impl Source for Lamps {
+        fn kind(&self) -> SourceKind {
+            SourceKind::GitHub
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            true
+        }
+        fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+            Ok(vec![self.summary("ann/lamps")?])
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            let mut app = AppSummary::new(AppId::new(SourceKind::GitHub, key), "lamps");
+            app.homepage = "https://github.com/ann/lamps".into();
+            Ok(app)
+        }
+        fn releases(&self, key: &str) -> Result<Vec<Release>> {
+            match key.split_once('#') {
+                Some((project, word)) => Ok(crate::several::of_word(project, word, Lamps::all()).unwrap()),
+                None => Ok(Lamps::all()),
+            }
+        }
+    }
+
+    #[test]
+    fn a_projects_several_apps_are_found_each_by_itself() {
+        let on = |preset: &str| {
+            let platform = Platform::preset(preset).unwrap();
+            let sources: Vec<Arc<dyn Source>> = vec![Arc::new(Lamps)];
+            Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default())
+        };
+        let found = |catalog: &Catalog| -> Vec<(String, String, String)> {
+            let apps = catalog.search("lamps").apps;
+            let mut found: Vec<_> = apps
+                .into_iter()
+                .filter(|app| app.id.source == SourceKind::GitHub)
+                .map(|app| (app.id.key.clone(), app.name.clone(), app.version.unwrap_or_default()))
+                .collect();
+            found.sort();
+            found
+        };
+        let app = |key: &str, name: &str, version: &str| (key.to_string(), name.to_string(), version.to_string());
+        let (phone, computer) = (on("android-arm64"), on("linux-x64-debian"));
+        let desk = app("ann/lamps#desk", "Lamps Desk", "desk-v1.2");
+        assert_eq!(found(&phone), [desk.clone(), app("ann/lamps#wall", "Lamps Wall", "wall-v3.0")]);
+        assert_eq!(found(&computer), [app("ann/lamps#cli", "Lamps CLI", "cli-v0.4"), desk]);
+
+        // Its page and its updates are of that app alone.
+        let id = |key: &str| AppId::new(SourceKind::GitHub, key);
+        let versions = |details: AppDetails| details.versions.into_iter().map(|v| v.version).collect::<Vec<_>>();
+        let page = phone.details(&id("ann/lamps#desk")).unwrap();
+        assert_eq!((page.summary.downloads, page.release.as_ref().unwrap().version.as_str()), (Some(4), "desk-v1.2"));
+        assert_eq!(versions(page), ["desk-v1.2", "desk-v1.1"]);
+        assert_eq!(phone.check_update(&id("ann/lamps#desk"), "desk-v1.2"), UpdateStatus::UpToDate);
+        let newer = phone.check_update(&id("ann/lamps#desk"), "desk-v1.1");
+        assert!(matches!(newer, UpdateStatus::Available { version, .. } if version == "desk-v1.2"));
+
+        // Installed before each had a page: it gets the page of the app that it is.
+        let whole = id("ann/lamps");
+        for (installed, now) in [("desk-v1.1", "ann/lamps#desk"), ("wall-v2.0", "ann/lamps#wall")] {
+            let details = phone.details_for(&whole, Some(installed)).unwrap();
+            assert_eq!(details.summary.id, id(now), "{installed}");
+            let word = now.rsplit('#').next().unwrap();
+            assert!(versions(details).iter().all(|version| version.starts_with(word)));
+        }
+        // Where nothing says which it is, and where only its address was opened, the
+        // id stays; what is told is of one app all the same.
+        for installed in [Some("2.0"), None] {
+            let details = phone.details_for(&whole, installed).unwrap();
+            assert_eq!(details.summary.id, whole);
+            assert_eq!(versions(details), ["wall-v3.0"]);
+        }
     }
 
     #[test]
