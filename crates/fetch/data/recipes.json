@@ -648,7 +648,7 @@
       "name": "Linux Mint",
       "summary": "The Linux Mint operating system with the Cinnamon desktop, as an image to install from.",
       "version": {
-        "find": "Linux Mint ([0-9]+\\.[0-9]+)",
+        "find": "Linux Mint ([0-9]+(?:\\.[0-9]+)?)",
         "page": "https://www.linuxmint.com/download.php"
       }
     },
@@ -1508,13 +1508,13 @@
       "author": "VideoLAN",
       "files": [
         {
-          "url": "https://get.videolan.org/vlc-android/{version}/VLC-Android-{version}-arm64-v8a.apk"
+          "url": "https://download.videolan.org/pub/videolan/vlc-android/{version}/VLC-Android-{version}-arm64-v8a.apk"
         },
         {
-          "url": "https://get.videolan.org/vlc-android/{version}/VLC-Android-{version}-armeabi-v7a.apk"
+          "url": "https://download.videolan.org/pub/videolan/vlc-android/{version}/VLC-Android-{version}-armeabi-v7a.apk"
         },
         {
-          "url": "https://get.videolan.org/vlc-android/{version}/VLC-Android-{version}-x86_64.apk"
+          "url": "https://download.videolan.org/pub/videolan/vlc-android/{version}/VLC-Android-{version}-x86_64.apk"
         }
       ],
       "format": 1,
@@ -1528,7 +1528,7 @@
       "summary": "Plays almost any video or music file, and streams. The version from VideoLAN's own website.",
       "version": {
         "find": "href=\"([0-9.]+)/\"",
-        "page": "https://get.videolan.org/vlc-android/",
+        "page": "https://download.videolan.org/pub/videolan/vlc-android/",
         "pick": "newest"
       }
     },
