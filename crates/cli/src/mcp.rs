@@ -316,18 +316,19 @@ impl Told {
             looked_at += next.len();
             let each: Vec<Vec<AppSummary>> =
                 next.into_iter().map(|group| std::iter::once(group.lead).chain(group.others).collect()).collect();
-            let mut vouched = catalog.vouched_for(&each.concat()).into_iter();
+            let vouched = catalog.vouched_for(&each.concat());
+            let mut vouched = vouched.into_iter();
             for apps in each {
+                let mut said: Vec<_> = apps.into_iter().zip(vouched.by_ref()).collect();
+                said.retain(|(_, vouched)| *vouched != Vouched::Gone);
+                let says = |what| said.iter().any(|(_, vouched)| *vouched == what);
                 // One store speaks for all that have the app: most cannot say its age.
-                let said: Vec<Vouched> = vouched.by_ref().take(apps.len()).collect();
-                if said.contains(&Vouched::No) {
-                    told.left_out += 1;
-                } else if said.contains(&Vouched::NotKnown) {
-                    told.not_known += 1;
-                } else if told.apps.len() < limit {
-                    told.apps.push(listed(catalog, &apps[0]));
-                } else {
-                    told.more += 1;
+                match said.first() {
+                    None => {}
+                    Some(_) if told.apps.len() == limit => told.more += 1,
+                    Some(_) if says(Vouched::No) => told.left_out += 1,
+                    Some(_) if says(Vouched::NotKnown) => told.not_known += 1,
+                    Some((app, _)) => told.apps.push(listed(catalog, app)),
                 }
             }
         }
@@ -602,23 +603,29 @@ fn as_shown(markdown: &str) -> String {
     lines.join("\n").trim().to_string()
 }
 
-/// Is there anything in this piece of HTML that may keep text from being seen? Looked for
-/// by its letters alone, wherever they stand: telling a tag from what only looks like one
-/// is where such a check is led astray. So it says yes too often rather than too seldom.
+/// Is there anything in this piece of HTML that may keep text from being seen? Any tag but
+/// the usual ones, an attribute that hides, or something left open. Looked for by its
+/// letters alone, in comments and addresses too: telling a tag from what only looks like
+/// one is where such a check is led astray. So it says yes too often rather than too seldom.
 fn may_hide(html: &str) -> bool {
-    // (Those that fold up, run, or hold something other than the page's text.)
-    const TAGS: [&str; 19] = [
-        "audio", "canvas", "datalist", "details", "dialog", "iframe", "math", "noembed", "noframes", "noscript",
-        "object", "optgroup", "script", "select", "style", "svg", "template", "textarea", "title",
-    ];
+    const USUAL: &str = " a abbr b blockquote br center code dd del div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 \
+                         hr i img ins kbd li mark ol p picture pre q s samp small source span strike strong sub sup \
+                         table tbody td tfoot th thead tr tt u ul var ";
     let html = html.to_ascii_lowercase();
-    let opens = |tag: &str| html.match_indices(tag).any(|(at, _)| html[..at].ends_with('<'));
+    let unusual = html.split('<').skip(1).any(|tag| {
+        let name = tag.trim_start_matches('/');
+        let name = &name[..name.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(name.len())];
+        !tag.starts_with("!--") && !USUAL.contains(&format!(" {name} "))
+    });
     // An attribute's name stands after a space, a slash or a quote. (`?style=flat` in the
     // address of a badge does not.)
     let names = |word: &str| {
         html.match_indices(word).any(|(at, _)| html[..at].ends_with(|c: char| c.is_whitespace() || "/\"'".contains(c)))
     };
-    TAGS.iter().any(|tag| opens(tag)) || names("hidden") || names("style") || names("popover")
+    let left_open =
+        |opens: &str, closes: &str| html.rfind(opens).is_some_and(|at| !html[at + opens.len()..].contains(closes));
+    let open = left_open("<", ">") || left_open("<!--", "-->") || left_open("='", "'");
+    unusual || names("hidden") || names("style") || names("popover") || open || html.matches('"').count() % 2 == 1
 }
 
 /// Takes no room on the screen, or turns the letters after it round. (The joiners some

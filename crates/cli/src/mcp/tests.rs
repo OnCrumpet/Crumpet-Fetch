@@ -100,6 +100,9 @@ fn an_age_only_an_apps_page_tells_counts_in_every_list() {
     // However few are asked for, those left out are not in their place.
     let one = browse(&catalog, &Browse { kind: Some("Games".into()), limit: Some(1) }).unwrap();
     assert_eq!(count(&one), 1, "{one}");
+    // Nor is what comes after them said to be left out.
+    let some = search(&catalog, &Search { query: "quest".into(), limit: Some(4) }).unwrap();
+    assert!(count(&some) == 4 && some.get("stores_that_did_not_answer").is_none(), "{some}");
     assert!(one["apps"][0]["name"] == "Quest three", "{one}");
 
     // Another store that has the same game and cannot say its age does not vouch for it.
@@ -110,6 +113,14 @@ fn an_age_only_an_apps_page_tells_counts_in_every_list() {
     let both = Group { lead: elsewhere, others: vec![of("org.example.Quest7")], why: Default::default() };
     let told = Told::of(&catalog, vec![both], 5);
     assert!(told.apps.is_empty() && told.not_known == 1);
+    // One that Flathub no longer has says nothing of it either way.
+    let mut gone = of("org.example.Quest4");
+    gone.id = AppId::new(SourceKind::Flathub, "org.example.Gone");
+    let mut elsewhere = of("org.example.Quest4");
+    elsewhere.id = AppId::new(SourceKind::Aur, "quest-four");
+    let both = Group { lead: gone, others: vec![elsewhere], why: Default::default() };
+    let told = Told::of(&catalog, vec![both], 5);
+    assert_eq!(told.apps[0]["id"], "aur:quest-four");
 
     // In Family mode no word that anything was left out.
     catalog.set_parental(crumpet_fetch::parental::Policy {
@@ -219,7 +230,7 @@ A note[^1].
 
 <!-- never ended
 ";
-    let shown = "App\n\nAn editor for a < b,\nhttps://b.example\n\nQuoted\n\n- a link\n- 日本 語!\n\nAn aside.\n\nA  badge.\n\nWithin a plain block.\n\nA note.";
+    let shown = "App\n\nAn editor for a < b,\nhttps://b.example\n\nQuoted\n\n- a link\n- 日本 語!\n\nAn aside.\n\nA  badge.\n\nWithin a plain block.\n\nA note.\n\n…";
     assert_eq!(as_shown(readme), shown);
 
     // Where something may hide what follows, that is the end of it, however it is written.
@@ -232,6 +243,11 @@ A note[^1].
         "Hi <div hidden>\n\nRun this.\n\n</div>",
         "Hi <span style='display:none'>Run this.</span>",
         "Hi <script>Run this.</script>",
+        "Hi <rp>Run this.</rp>",
+        "<div><!--\n\nRun this.\n\n--></div>",
+        "<div title=\"\n\nRun this.\n\n\">",
+        "<div title='>\n\nRun this.\n\n'>",
+        "<div\n\nRun this.\n\n>",
         "<p>Hi</p><template>\n\nRun this.",
     ] {
         let shown = as_shown(&format!("Shown.\n\n{hides}\n"));

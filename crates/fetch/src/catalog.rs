@@ -243,7 +243,10 @@ pub const NOT_HERE: &str = "Not for this device";
 pub enum Vouched {
     /// Nothing says that it is for adults only, or for somebody older.
     Yes,
+    /// It is, or Family mode leaves it out.
     No,
+    /// On a list still, and no longer at its store.
+    Gone,
     /// Its store did not say how old one has to be, though it can.
     NotKnown,
 }
@@ -2036,8 +2039,7 @@ impl Catalog {
                     app.min_age = app.min_age.max(min_age);
                 }
                 Ok(None) => {}
-                // (On a list still, and gone from the store.)
-                Err(Error::NotFound(_)) => return Vouched::No,
+                Err(Error::NotFound(_)) => return Vouched::Gone,
                 Err(_) => return Vouched::NotKnown,
             }
             if app.adult || self.left_out(&app) {
