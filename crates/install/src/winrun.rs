@@ -1028,12 +1028,17 @@ pub fn launcher_for(folder: &Path, program: Option<&Path>) -> Result<PathBuf> {
     let at = lines.iter().position(|line| line.starts_with("if [ ")).unwrap_or(1);
     lines.insert(at, "export PROTON_VERB=run".to_string());
     let path = folder.join("open-game");
-    std::fs::write(&path, lines.join("\n") + "\n")?;
+    // (Put in place whole: a second press may be starting it.)
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let part = folder.join(format!("open-game.{}-{count}", std::process::id())); // (not shown)
+    std::fs::write(&part, lines.join("\n") + "\n")?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))?;
     }
+    std::fs::rename(&part, &path)?;
     Ok(path)
 }
 
@@ -1045,12 +1050,17 @@ const SETTLED_AFTER: std::time::Duration = std::time::Duration::from_secs(45);
 /// How much an installer has written below a folder: the sizes of its files and how many
 /// there are, as one number that changes when anything is written. Links are not followed.
 ///
-/// What a program writes as it runs is left out: its logs, its caches and, unless the
-/// program itself is there (`at_home`), what it keeps for the person. Of that, only what is
-/// large in the folder installers unpack in counts: a page that is open leaves small files
-/// there every few seconds. An installer that opens what it installed (Battle.net's and
+/// What a program writes as it runs is left out: its logs, the small files of its caches and,
+/// unless the program itself is there (`at_home`), what it keeps for the person. Of that,
+/// only what is large in the folder installers unpack in counts: a page that is open leaves
+/// small files there every few seconds. (Large ones in a folder called a cache do count:
+/// installers keep their parts in one, "Package Cache", and a program may be called that.) An installer that opens what it installed (Battle.net's and
 /// the EA app's do) would otherwise not be over until the person closed it.
 fn written(folder: &Path, at_home: bool, depth: usize) -> u64 {
+    written_in(folder, at_home, false, depth)
+}
+
+fn written_in(folder: &Path, at_home: bool, passing: bool, depth: usize) -> u64 {
     if depth > 24 {
         return 0;
     }
@@ -1064,16 +1074,16 @@ fn written(folder: &Path, at_home: bool, depth: usize) -> u64 {
         let name = entry.file_name().to_string_lossy().to_lowercase();
         // (The last is where the engine in most launchers' windows fetches its own parts,
         // beside the programs: "chrome_BITS_1248_1941187043".)
-        let passing = name == "logs" || name.contains("cache") || name.starts_with("chrome_bits");
-        let running = name.ends_with(".log") || (kind.is_dir() && passing);
+        let running = name.ends_with(".log") || (kind.is_dir() && name.starts_with("chrome_bits"));
         if running || (kept && name != "temp") {
             continue;
         }
         if kind.is_dir() {
-            total = total.wrapping_add(written(&entry.path(), at_home, depth + 1));
+            let passing = passing || name == "logs" || name.contains("cache");
+            total = total.wrapping_add(written_in(&entry.path(), at_home, passing, depth + 1));
         } else if kind.is_file() {
             let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
-            if !unpacked || size >= LARGE {
+            if (!unpacked && !passing) || size >= LARGE {
                 total = total.wrapping_add(size).wrapping_add(1);
             }
         }
@@ -1421,6 +1431,12 @@ mod tests {
         write("users/me/AppData/Local/Temp/page.tmp", "a page's");
         assert_eq!(written(&drive, false, 0), more);
         write("users/me/AppData/Local/Temp/next.msi", &"still to be put in".repeat(100_000));
+        assert_ne!(written(&drive, false, 0), more);
+        // An installer's own store of parts is no program's cache.
+        let more = written(&drive, false, 0);
+        write("ProgramData/Package Cache/{1}/state.rsm", "small");
+        assert_eq!(written(&drive, false, 0), more);
+        write("ProgramData/Package Cache/{1}/next.msi", &"still to be put in".repeat(100_000));
         assert_ne!(written(&drive, false, 0), more);
         // One that installs into the person's own folder is seen there.
         let theirs = written(&drive, true, 0);

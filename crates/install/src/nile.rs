@@ -26,8 +26,12 @@
 //!
 //! **What Nile leaves out.** A file it could not fetch is no error to it: it says the game is
 //! downloaded all the same. So each run is followed by a look at whether every file on
-//! Amazon's list is there at its full size, and anything missing is asked for again. (That
-//! each is the right one, by its SHA-256, Nile does see to, and says where it is not.)
+//! Amazon's list is there at its full size, and anything missing is asked for again. Nile
+//! sees to it that each file it fetched is the right one, by its SHA-256, and says where it
+//! is not. Of one it could not fetch while an older one lay there it says nothing: so each
+//! that is on the list and was not written in that run is read here.
+//!
+//! **Room.** Nile starts only with room for the whole game, also where most of it is here.
 //!
 //! [Read from Nile 1.2.0's source, and that version run on 2026-12-24 with a made-up
 //! account: it starts, takes over the sign-in it is given, and says how a game is started.
@@ -40,7 +44,7 @@ use crate::side_program::{self, private, Answer, Progress};
 use crumpet_fetch::account::{amazon_key_ok, AmazonAccount, AMAZON_PRODUCT};
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
-use crumpet_fetch::turn::Turn;
+use crumpet_fetch::turn::{lock_of, Turn};
 use crumpet_fetch_accounts::amazon_account::{self, client_id, for_nile, from_nile, name_in, store_name, SignedIn};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -103,6 +107,8 @@ fn put(file: &Path, bytes: &[u8]) -> Result<()> {
 
 /// The folder one run of Nile has for itself: gone when this is.
 struct Room {
+    /// Held for as long as the two folders are in use: see [`clear_away`].
+    _turns: [Turn; 2],
     /// What Nile is told its settings are in; it makes a `nile` in there.
     folder: PathBuf,
     /// Where it unpacks itself to run: on the disk, since it is some thirty megabytes.
@@ -118,16 +124,13 @@ impl Room {
         let home = home(dirs);
         std::fs::create_dir_all(&home)?;
         let named = |start: &str| format!("{start}{own}");
+        clear_away(dirs);
         let folder = match in_memory() {
-            Some(memory) => {
-                forget_old(&memory, IN_MEMORY);
-                memory.join(named(IN_MEMORY))
-            }
+            Some(memory) => memory.join(named(IN_MEMORY)),
             None => home.join(named(ON_DISK)),
         };
-        forget_old(&home, ON_DISK);
-        forget_old(&home, UNPACKED);
-        let room = Room { folder, unpacked: home.join(named(UNPACKED)) };
+        let unpacked = home.join(named(UNPACKED));
+        let room = Room { _turns: [Turn::wait(&folder), Turn::wait(&unpacked)], folder, unpacked };
         for new in [&room.folder, &room.unpacked] {
             let _ = std::fs::remove_dir_all(new);
             std::fs::create_dir(new)?;
@@ -187,7 +190,10 @@ impl Room {
             command,
             &error_in,
             &mut |said| {
-                refused |= said.contains("Failed to refresh the token <Response [4"); // (not shown)
+                // (Not 408 or 429, which are about the moment and not about the sign-in.)
+                refused |= ["400", "401", "403"]
+                    .iter()
+                    .any(|code| said.contains(&format!("Failed to refresh the token <Response [{code}]"))); // (not shown)
                 line(said)
             },
             going,
@@ -201,8 +207,10 @@ impl Room {
 
 impl Drop for Room {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.folder);
-        let _ = std::fs::remove_dir_all(&self.unpacked);
+        for folder in [&self.folder, &self.unpacked] {
+            let _ = std::fs::remove_dir_all(folder);
+            let _ = std::fs::remove_file(lock_of(folder));
+        }
     }
 }
 
@@ -225,14 +233,21 @@ fn in_memory() -> Option<PathBuf> {
     None
 }
 
-/// Clear away what an app that was ended in the middle of a run left behind. A week old:
-/// no run still going is taken for one.
-fn forget_old(folder: &Path, called: &str) {
-    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-        let old = entry.metadata().and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok());
-        let old = old.is_some_and(|age| age.as_secs() > 7 * 86_400);
-        if old && entry.file_name().to_string_lossy().starts_with(called) {
-            let _ = std::fs::remove_dir_all(entry.path());
+/// Clear away what an app that was ended in the middle of a run left behind, the sign-in
+/// that run had among it. Whose folder is still in use is told by the lock beside it, which
+/// the system lets go of however an app ends.
+pub fn clear_away(dirs: &Dirs) {
+    let home = home(dirs);
+    let places = [(in_memory(), IN_MEMORY), (Some(home.clone()), ON_DISK), (Some(home), UNPACKED)];
+    for (folder, called) in places.iter().filter_map(|(folder, called)| Some((folder.as_ref()?, called))) {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            if !entry.file_name().to_string_lossy().starts_with(called) || !entry.path().is_dir() {
+                continue;
+            }
+            if Turn::now(&entry.path()).is_some_and(|turn| turn.is_held()) {
+                let _ = std::fs::remove_dir_all(entry.path());
+                let _ = std::fs::remove_file(lock_of(&entry.path()));
+            }
         }
     }
 }
@@ -278,12 +293,33 @@ pub fn sign_in(
         "--serial",
         &said.serial,
     ];
+    // Between asking Amazon and having written down what it answered, it is not stopped: the
+    // device would be on the account's list, and nobody would have the key to take it off.
+    let asking = std::cell::Cell::new(None::<std::time::Instant>);
+    let mut hear = |line: &str| {
+        // (Its own spelling.)
+        if line.contains("Registerring a device") {
+            asking.set(Some(std::time::Instant::now()));
+        } else if line.contains("Written data to the config") {
+            asking.set(None);
+        }
+        Ok(())
+    };
+    let mut on = || asking.get().is_some_and(|since| since.elapsed().as_secs() < 30) || going();
     // (What it prints when Amazon refuses is Amazon's whole answer, and goes nowhere.)
-    room.run(dirs, &words, &mut quiet(), going)?;
+    let ended = room.run(dirs, &words, &mut hear, &mut on);
     let kept = std::fs::read_to_string(room.at("current_user.json")).ok().and_then(|current| {
         let stored = std::fs::read(room.at(&store_name(&current)?)).ok()?;
         from_nile(&current, &stored)
     });
+    if let Err(e) = ended {
+        // Stopped while it read the account's list, which it does before it ends.
+        drop(room);
+        if kept.is_some() {
+            signed_out(dirs, kept.as_deref());
+        }
+        return Err(e);
+    }
     let kept = kept.ok_or_else(|| Error::NotFound("Amazon did not know that sign-in. Try signing in again.".into()))?;
     drop(room);
     match library(http, dirs, &kept, going) {
@@ -325,6 +361,7 @@ pub fn signed_out(dirs: &Dirs, kept: Option<&str>) -> bool {
         let ended = room.run(dirs, &["auth", "--logout"], &mut hear, &mut || std::time::Instant::now() < until);
         ended.is_ok() && done
     });
+    clear_away(dirs);
     let _turn = turn(dirs);
     let _ = std::fs::remove_file(data(dirs).join("library.json"));
     taken_off
@@ -439,13 +476,22 @@ pub fn download(
         .to_str()
         .ok_or_else(|| Error::Unsupported("The folder for the game has a name that cannot be used.".into()))?;
     std::fs::create_dir_all(folder)?;
+    std::fs::create_dir_all(data(dirs))?;
+    // (Two at once would write the same files.)
+    let _alone = Turn::now(&data(dirs).join(format!("game-{key}"))).ok_or_else(crate::said::already_downloading)?; // (not shown)
     if !data(dirs).join("library.json").is_file() {
         library(http, dirs, kept, &mut || progress(0, None))?;
     }
     let what_is_in_it = format!("manifests/{product}.raw"); // (not shown)
     let noted = noted_at(dirs, &product).is_some_and(|at| at == folder);
     const ROUNDS: usize = 3;
+    // The files known to be the ones on the list.
+    let mut right = std::collections::HashSet::new();
+    let was = if noted { std::fs::read(data(dirs).join(&what_is_in_it)).ok() } else { None };
+    let was = was.and_then(|list| files_in(&list)).unwrap_or_default();
     for round in 1..=ROUNDS {
+        let begun = std::time::SystemTime::now();
+        let some_here = std::fs::read_dir(folder)?.next().is_some();
         let room = Room::open(dirs, Some(kept))?;
         std::fs::create_dir(room.at("manifests"))?;
         if noted && round == 1 {
@@ -482,14 +528,39 @@ pub fn download(
                 crate::install::journal::note(format!("Amazon's own parts for games were left out: {e}"));
             }
         }
-        // (It ends well also when it says that there is no room for the game.)
+        if answer.wrong.contains("Not enough space available") {
+            return Err(match some_here {
+                true => crate::said::no_room_to_go_on(into),
+                false => crate::said::no_room_for_game(),
+            });
+        }
+        // (It ends well also after some errors.)
         let ended_well = answer.ended_well && answer.wrong.is_empty();
         let wrong_ones = answer.out.lines().any(|line| line.starts_with("Checksum error")); // (not shown)
         well(Answer { ended_well, ..answer })?;
         let list = std::fs::read(room.at(&what_is_in_it))?;
         let files = files_in(&list)
             .ok_or_else(|| Error::Parse("Amazon's list of the game's files could not be read.".into()))?;
-        if !wrong_ones && files.iter().all(|(name, size)| is_whole(folder, name, *size)) {
+        if round == 1 {
+            // What did not change since the last time was not asked for, and is not read again.
+            let same = files.iter().filter(|file| was.contains(file)).map(|file| file.name.clone());
+            right.extend(same);
+        }
+        let mut whole = true;
+        for file in &files {
+            let Some(at) = here_whole(folder, file) else {
+                right.remove(&file.name);
+                whole = false;
+                continue;
+            };
+            // Written in this run: Nile has read it, and found nothing wrong with any.
+            let fetched = !wrong_ones && at.metadata()?.modified().is_ok_and(|when| when >= begun);
+            if !right.contains(&file.name) && (fetched || is_right(&at, file, &mut || progress(0, None))?) {
+                right.insert(file.name.clone());
+            }
+            whole &= right.contains(&file.name);
+        }
+        if whole {
             let here = how_to_start(dirs, &room, &product, folder, &name_in(kept))?;
             let _turn = turn(dirs)?;
             put(&data(dirs).join(&what_is_in_it), &list)?;
@@ -505,8 +576,31 @@ pub fn download(
         .into())
 }
 
-fn is_whole(folder: &Path, name: &str, size: u64) -> bool {
-    within(folder, name).and_then(|file| file.metadata().ok()).is_some_and(|meta| meta.is_file() && meta.len() == size)
+/// Where a file of the list is, if it is here at its full size.
+fn here_whole(folder: &Path, file: &Listed) -> Option<PathBuf> {
+    let at = within(folder, &file.name)?;
+    let meta = at.metadata().ok()?;
+    (meta.is_file() && meta.len() == file.size).then_some(at)
+}
+
+/// Is it the one on the list, by what is in it?
+fn is_right(at: &Path, file: &Listed, going: &mut dyn FnMut() -> bool) -> Result<bool> {
+    use sha2::Digest;
+    use std::io::Read;
+    let Some(wanted) = &file.sha256 else { return Ok(true) };
+    let mut from = std::fs::File::open(at)?;
+    let mut sum = sha2::Sha256::new();
+    let mut some = vec![0u8; 1 << 20];
+    loop {
+        let read = from.read(&mut some)?;
+        if read == 0 {
+            return Ok(sum.finalize().as_slice() == wanted.as_slice());
+        }
+        sum.update(&some[..read]);
+        if !going() {
+            return Err(Error::Cancelled);
+        }
+    }
 }
 
 /// Move Amazon's own parts from a run's folder to where they stay. (Copied: the two are
@@ -524,6 +618,12 @@ fn keep_parts(dirs: &Dirs, from: &Path) -> Result<()> {
             if kind.is_dir() {
                 copy(&entry.path(), &there)?;
             } else if kind.is_file() {
+                // Nile keeps whatever it was answered, a page that says "not now" as well.
+                let mut start = [0u8; 2];
+                std::io::Read::read_exact(&mut std::fs::File::open(entry.path())?, &mut start)?;
+                if &start != b"MZ" {
+                    return Err(std::io::Error::other("one of them is no program for Windows"));
+                }
                 std::fs::copy(entry.path(), &there)?;
             }
         }
@@ -558,10 +658,20 @@ fn note_installed(dirs: &Dirs, product: &str, said: Option<Value>) -> Result<()>
     put(&data(dirs).join("installed.json"), json!(all).to_string().as_bytes())
 }
 
-/// The files of a game and how large each is, from Amazon's list of them: a short heading,
+/// A file on Amazon's list of what a game is made of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Listed {
+    name: String,
+    size: u64,
+    /// `None` where Amazon gives a sum of another kind, which neither Nile nor this reads:
+    /// only its size is known then. [Never seen.]
+    sha256: Option<Vec<u8>>,
+}
+
+/// The files of a game, how large each is and its SHA-256, from Amazon's list of them: a short heading,
 /// then the list itself, packed (LZMA) or not, both as Protocol Buffers. (Nile has seen to
 /// it that Amazon signed it.)
-fn files_in(list: &[u8]) -> Option<Vec<(String, u64)>> {
+fn files_in(list: &[u8]) -> Option<Vec<Listed>> {
     let length = u32::from_be_bytes(list.get(..4)?.try_into().ok()?) as usize;
     let heading = list.get(4..4usize.checked_add(length)?)?;
     let rest = list.get(4 + length..)?;
@@ -579,8 +689,15 @@ fn files_in(list: &[u8]) -> Option<Vec<(String, u64)>> {
         let parts = parts_of(file.bytes()?)?;
         let part = |wanted: u64| parts.iter().find(|(number, _)| *number == wanted).map(|(_, part)| part);
         let name = String::from_utf8(part(1)?.bytes()?.to_vec()).ok()?;
+        let sum = part(5).and_then(Part::bytes).and_then(parts_of).unwrap_or_default();
+        let kind = sum.iter().find(|(number, _)| *number == 1).and_then(|(_, part)| part.number()).unwrap_or(0);
+        let sum = sum.iter().find(|(number, _)| *number == 2).and_then(|(_, part)| part.bytes());
         // (An empty file's size is left out.)
-        files.push((name, part(3).and_then(Part::number).unwrap_or(0)));
+        files.push(Listed {
+            name,
+            size: part(3).and_then(Part::number).unwrap_or(0),
+            sha256: sum.filter(|sum| kind == 0 && sum.len() == 32).map(<[u8]>::to_vec),
+        });
     }
     Some(files)
 }

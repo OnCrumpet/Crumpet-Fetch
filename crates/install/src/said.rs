@@ -323,6 +323,26 @@ pub fn no_room_for_game() -> Error {
         .into()
 }
 
+/// The same, where part of the game is here already, in `folder`: Nile goes on only with
+/// room for all of it.
+pub fn no_room_to_go_on(folder: &str) -> Error {
+    Told::new(format!("{NAME} could not be installed."))
+        .plain("This could not be installed.")
+        .detail(format!(
+            "Going on with this download needs room for the whole game, also for the part that is already here. Free some room, or delete this folder to start again: {folder}"
+        ))
+        .action(Action::FreeRoom)
+        .into()
+}
+
+/// The same game is being downloaded, by this app or another of Crumpet's.
+pub fn already_downloading() -> Error {
+    Told::new("This game is already being downloaded.")
+        .detail("Try again when it is done.")
+        .action(Action::TryAgain)
+        .into()
+}
+
 /// Extra content, and the game it goes into is not on the device.
 pub fn game_first() -> Error {
     Told::new("Install the game first.").detail("This is extra content for a game that isn't installed here.").into()

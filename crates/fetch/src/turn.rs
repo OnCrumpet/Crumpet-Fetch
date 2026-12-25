@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 ///
 /// Where the lock cannot be had (a folder that keeps no locks, or cannot be written),
 /// the turn is given all the same: the app then works as it would alone.
-pub struct Turn(#[allow(dead_code)] Option<std::fs::File>);
+pub struct Turn(Option<std::fs::File>);
 
 impl Turn {
     /// Wait for the turn, for as long as another holds it.
@@ -27,6 +27,11 @@ impl Turn {
             Err(std::fs::TryLockError::WouldBlock) => None,
             Err(std::fs::TryLockError::Error(_)) => Some(Turn(None)),
         }
+    }
+
+    /// Is there a lock behind it, so that it says that nobody else has the turn?
+    pub fn is_held(&self) -> bool {
+        self.0.is_some()
     }
 }
 
@@ -64,7 +69,7 @@ mod tests {
         waiting.join().unwrap();
         assert!(Turn::now(&file).is_some());
         // A folder that is not there: no lock, and no waiting either.
-        let _turn = Turn::wait(&dir.join("nowhere").join("shared.json"));
+        assert!(!Turn::wait(&dir.join("nowhere").join("shared.json")).is_held());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
