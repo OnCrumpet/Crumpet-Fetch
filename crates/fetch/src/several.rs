@@ -122,6 +122,12 @@ impl<'a> Program<'a> {
         if self.files.is_disjoint(&other.files) {
             return false;
         }
+        // Named alike but for the device ("harbor", "harbor-android").
+        let bare = |label: &String| label.split('-').filter(|word| !for_any(word)).collect::<Vec<_>>().join("-");
+        let theirs: BTreeSet<String> = other.labels.iter().map(bare).collect();
+        if self.labels.iter().map(bare).any(|label| !label.is_empty() && theirs.contains(&label)) {
+            return true;
+        }
         let alone = |one: &Program, beside: &Program| -> (bool, bool) {
             // ("app-release.apk" is no name, unless its release has one of its own.)
             let unnamed = one.labels.iter().any(|label| label.split('-').all(for_any));
@@ -415,10 +421,13 @@ pub(crate) fn whose<'a>(project: &str, releases: &'a [Release], installed: &str)
                 its_labels.contains(&label(&release.version)) || !named(release).is_disjoint(&its_files)
             };
             let more: Vec<&Release> = group.iter().copied().filter(ours).collect();
-            if more.len() <= kept.len() {
+            let grew = more.len() > kept.len();
+            kept = more;
+            // (No further than one step from a program with a name of its own: a release
+            // that once held two of them would lead on to the other.)
+            if !grew || !kin(project, &mine, "") {
                 break;
             }
-            kept = more;
         }
         match kept.len() {
             0 => Whose::Nobodys,
@@ -659,6 +668,13 @@ mod tests {
             release("auth-v1.1", &["app-release.apk", "harbor-auth-1.1.deb"]),
         ];
         assert_eq!(mine("ann/harbor", &half, "auth-v1.0").unwrap(), ["auth-v1.1"]);
+        // Once released together, and each by itself since.
+        let since = [
+            release("auth-v3.0", &["harbor-auth.apk"]),
+            release("photos-v2.0", &["harbor-photos.apk"]),
+            release("v1.0", &["harbor-photos.apk", "harbor-auth.apk"]),
+        ];
+        assert_eq!(mine("ann/harbor", &since, "photos-v2.0").unwrap(), ["photos-v2.0", "v1.0"]);
         let shared = "completions.tar.gz";
         let two = [
             release("cli-v2.0", &["lamps-cli-linux-amd64.tar.gz", shared]),
@@ -702,6 +718,12 @@ mod tests {
             assert_eq!(one(now, &["harbor.deb"], "v1.0").unwrap(), [now]);
         }
         assert_eq!(one("studio-v2.1", &["studio.deb"], "2.0").unwrap(), ["studio-v2.1"]);
+        let command = "harbor-cli-linux-amd64.tar.gz";
+        let device = [
+            release("harbor-v2.0", &["Harbor-2.0.apk", command]),
+            release("harbor-android-v1.0", &["app-release.apk", command]),
+        ];
+        assert_eq!(mine("ann/harbor", &device, "harbor-android-v1.0").unwrap().len(), 2);
         // First the name changed, then the file.
         let steps = [
             release("studio-v3.0", &["studio.deb"]),
@@ -717,7 +739,6 @@ mod tests {
         let beside = release("v2.0", &["Harbor_x64-setup.exe", "harbor-cli-linux.tar.gz"]);
         let grown = [beside, release("app-v1.0", &["Harbor_x64-setup.exe", "Harbor.app.tar.gz"])];
         assert_eq!(mine("ann/harbor", &grown, "app-v1.0").unwrap().len(), 2);
-        let command = "harbor-cli-linux-amd64.tar.gz";
         let thrice = [
             release("harbor-v3.0", &["Harbor-3.0.apk", command]),
             release("app-v2.0", &["app-release.apk", command]),
