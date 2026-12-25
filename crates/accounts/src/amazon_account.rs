@@ -20,7 +20,7 @@
 
 use crumpet_fetch::account::{amazon_key_ok, AmazonGame, AMAZON_PRODUCT};
 use crumpet_fetch::error::{Error, Result};
-use crumpet_fetch::parental::Rating;
+use crumpet_fetch::parental::{age_of_rating, Rating};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
@@ -231,17 +231,19 @@ pub fn owned(library: &str) -> Result<Vec<AmazonGame>> {
 /// [Both ways of writing are from other programs that read this list, luducat and Irori, on
 /// 2026-12-24: none was seen here, for want of an account.]
 fn rating(board: &str, said: &Value) -> Option<Rating> {
-    let said = said.as_str().map(str::to_string).or_else(|| said.as_u64().map(|age| age.to_string()))?;
+    let number = || said.as_f64().filter(|age| *age >= 0.0).map(|age| (age as i64).to_string());
+    let said = said.as_str().map(str::to_string).or_else(number)?;
     let digits: String = said.chars().filter(char::is_ascii_digit).collect();
     let words = said.to_ascii_lowercase().replace(['_', '-'], " ");
     let age = match digits.parse::<i32>() {
         Ok(age) => age,
         Err(_) if board == "ESRB" => match words.trim() {
-            "everyone" => 0,
+            "early childhood" => 3,
+            "everyone" => 6,
             "teen" => 13,
             "mature" => 17,
             "adults only" => 18,
-            _ => return None,
+            letter => age_of_rating(1, letter)?.into(),
         },
         Err(_) => return None,
     };
@@ -308,6 +310,8 @@ mod tests {
         assert_eq!(read("ESRB", json!("EVERYONE_10_PLUS")), Some(10));
         assert_eq!(read("ESRB", json!("Mature 17+")), Some(17));
         assert_eq!(read("ESRB", json!("ADULTS_ONLY")), Some(18));
+        assert_eq!((read("ESRB", json!("M")), read("ESRB", json!("Early Childhood"))), (Some(17), Some(3)));
+        assert_eq!((read("PEGI", json!(16.0)), read("PEGI", json!(-1))), (Some(16), None));
         assert_eq!((read("PEGI", json!(16)), read("USK", json!("USK_6"))), (Some(16), Some(6)));
         assert_eq!((read("ESRB", json!("RATING_PENDING")), read("PEGI", Value::Null)), (None, None));
         assert!(owned("Traceback (most recent call last):").is_err());
