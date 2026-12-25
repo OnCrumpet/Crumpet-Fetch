@@ -124,13 +124,11 @@ impl<'a> Program<'a> {
         }
         // Named alike but for the device ("harbor", "harbor-android").
         let bare = |label: &String| label.split('-').filter(|word| !for_any(word)).collect::<Vec<_>>().join("-");
-        let theirs: BTreeSet<String> = other.labels.iter().map(bare).collect();
-        if self.labels.iter().map(bare).any(|label| !label.is_empty() && theirs.contains(&label)) {
-            return true;
-        }
+        let bares = |one: &Program| -> BTreeSet<String> { one.labels.iter().map(bare).collect() };
+        let alike = !bares(self).is_disjoint(&bares(other));
         let alone = |one: &Program, beside: &Program| -> (bool, bool) {
             // ("app-release.apk" is no name, unless its release has one of its own.)
-            let unnamed = one.labels.iter().any(|label| label.split('-').all(for_any));
+            let unnamed = alike || one.labels.iter().any(|label| label.split('-').all(for_any));
             let counts = |file: &&String| !unnamed || *file != "app"; // (not shown)
             let own: Vec<&String> = one.files.difference(&beside.files).filter(counts).collect();
             // (A word that the other's own files have as well is the project's name.)
@@ -681,6 +679,11 @@ mod tests {
             release("desk-v1.2", &["app-x86_64.AppImage", shared]),
         ];
         assert_eq!(mine("ann/lamps", &two, "desk-v1.2").unwrap(), ["desk-v1.2"]);
+        let named = [
+            release("harbor-v3.0", &["harbor-linux-amd64.tar.gz", shared]),
+            release("harbor-desktop-v1.0", &["harbor-desktop_1.0_amd64.deb", shared]),
+        ];
+        assert_eq!(mine("ann/harbor", &named, "harbor-desktop-v1.0").unwrap(), ["harbor-desktop-v1.0"]);
         // Files that are called alike, or by no name, say nothing: the releases' names do.
         for file in ["app-release.apk", "x86_64.AppImage"] {
             let alike = [release("photos-v3.0", &[file]), release("auth-v1.1", &[file])];
