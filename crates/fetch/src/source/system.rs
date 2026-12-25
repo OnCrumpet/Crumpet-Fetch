@@ -465,12 +465,20 @@ impl Backend {
             }
             Backend::Pacman { conf, off_dir, .. } => {
                 let conf_text = std::fs::read_to_string(conf).unwrap_or_default();
-                let order = pacman_repo_order(&conf_text);
+                // pacman keeps the list of a repository that was taken out of its
+                // settings, and can install nothing from it any more. Where the settings
+                // cannot be read whole, every list counts: hiding a repository that works
+                // is worse than showing one that does not.
+                let in_use = pacman_repos_in_use(conf);
+                let order = in_use.clone().unwrap_or_else(|| pacman_repo_order(&conf_text));
                 let mut by_repo: Vec<(String, Vec<SystemPackage>)> = self
                     .files()
                     .into_iter()
                     .filter_map(|(path, _, _)| {
                         let repo = path.file_stem()?.to_string_lossy().into_owned();
+                        if in_use.as_ref().is_some_and(|names| !names.contains(&repo)) {
+                            return None;
+                        }
                         let packages = read_pacman_db(&path, &repo).ok()?;
                         Some((repo, packages))
                     })
@@ -608,6 +616,7 @@ pub fn menu_entry_name(text: &str) -> Option<String> {
 pub fn menu_entry_command(text: &str) -> Option<(String, Vec<String>)> {
     let mut in_main = false;
     let mut exec = None;
+    let mut lomiri = None;
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') {
@@ -617,8 +626,17 @@ pub fn menu_entry_command(text: &str) -> Option<(String, Vec<String>)> {
         if let Some((key, value)) = line.split_once('=').filter(|_| in_main) {
             if key.trim() == "Exec" {
                 exec = Some(value.trim().to_string());
+            } else if key.trim() == "X-Lomiri-Application-ID" {
+                lomiri = Some(value.trim().to_string());
             }
         }
+    }
+    // Ubuntu Touch shows only the windows of apps it started itself, by their id.
+    let id = lomiri.filter(|id| {
+        !id.starts_with('-') && !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-+~".contains(c))
+    });
+    if let Some(id) = id {
+        return Some(("lomiri-app-launch".to_string(), vec![id])); // (not shown)
     }
     // Words are split at spaces; double quotes keep a word with spaces in it whole,
     // and a backslash inside them takes the next character as it is.
@@ -857,6 +875,58 @@ pub fn pacman_repo_order(conf: &str) -> Vec<String> {
         .filter(|section| *section != "options")
         .map(str::to_string)
         .collect()
+}
+
+/// The repositories pacman uses, in its order, with those its settings bring in with
+/// `Include`. None where a file named there cannot be read, or none is named at all.
+/// [Written from pacman.conf's manual, tried with made-up files.]
+fn pacman_repos_in_use(conf: &Path) -> Option<Vec<String>> {
+    fn read(path: &Path, depth: usize, names: &mut Vec<String>) -> Option<()> {
+        // (pacman itself stops at ten files, one inside the other.)
+        if depth > 10 {
+            return None;
+        }
+        for line in std::fs::read_to_string(path).ok()?.lines().map(str::trim) {
+            if let Some(section) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+                if section != "options" && !names.iter().any(|name| name == section) {
+                    names.push(section.to_string());
+                }
+            } else if let Some((_, named)) = line.split_once('=').filter(|(key, _)| key.trim() == "Include") {
+                let named = Path::new(named.trim());
+                let (folder, file) = (named.parent()?, named.file_name()?.to_str()?);
+                let special = |text: &str| text.contains(['?', '[', '{', '~']);
+                if special(named.to_str()?) || folder.to_str()?.contains('*') {
+                    return None;
+                }
+                if !file.contains('*') {
+                    read(named, depth + 1, names)?;
+                    continue;
+                }
+                // Several files by one pattern, in the order of their names. No file at
+                // all is nothing to include, as pacman has it.
+                if !folder.exists() {
+                    continue;
+                }
+                let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
+                    .ok()?
+                    .flatten()
+                    .filter(|entry| {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        !name.starts_with('.') && super::apt_pin::glob(file, &name)
+                    })
+                    .map(|entry| entry.path())
+                    .collect();
+                files.sort();
+                for file in files {
+                    read(&file, depth + 1, names)?;
+                }
+            }
+        }
+        Some(())
+    }
+    let mut names = Vec::new();
+    read(conf, 0, &mut names)?;
+    (!names.is_empty()).then_some(names)
 }
 
 /// Read a file that may be gzip, zstd or lz4 compressed, going by its first bytes.
@@ -1478,7 +1548,13 @@ impl SystemRepos {
     /// Every package the system's package manager could install, parsed once and
     /// re-read when the database files change (after `pacman -Sy` / `apt update`).
     pub fn packages(&self) -> Arc<Vec<SystemPackage>> {
-        let fingerprint = self.backend.files();
+        let mut fingerprint = self.backend.files();
+        // A repository taken out of pacman.conf leaves its list where it was.
+        if let Backend::Pacman { conf, .. } = &self.backend {
+            if let Ok(meta) = std::fs::metadata(conf) {
+                fingerprint.push((conf.clone(), meta.len(), meta.modified().ok()));
+            }
+        }
         let mut cache = self.cache.lock().unwrap();
         if let Some((seen, packages)) = cache.as_ref() {
             if *seen == fingerprint {
@@ -1516,6 +1592,7 @@ impl SystemRepos {
     /// Without reading the installed-package records (callers that list many do it once).
     fn summary_of_without_lookup(&self, package: &SystemPackage) -> AppSummary {
         let mut app = AppSummary {
+            project: None,
             id: AppId::new(self.backend.kind(), package.name.clone()),
             name: package.name.clone(),
             // (A repository is no maker: "extra" or "fedora" was read as one. The
@@ -2110,6 +2187,31 @@ mod tests {
     fn repositories_are_read_in_pacman_conf_order() {
         assert_eq!(pacman_repo_order(CACHY_CONF), ["cachyos-v3", "cachyos-core-v3", "cachyos", "core", "extra"]);
         assert_eq!(pacman_repo_order("# [commented]\n  [core]  \n[extra]\n"), ["core", "extra"]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_repository_taken_out_of_pacmans_settings_offers_nothing() {
+        let one = |name: &str| tarball(&[(name, "1-1", "An app", "x86_64")]);
+        let lists = [("core", one("kept")), ("gone", one("gone-app")), ("mine", one("mine-app"))];
+        let names = |repos: &SystemRepos| -> Vec<String> {
+            repos.packages().iter().map(|package| package.name.clone()).collect()
+        };
+        let repos = arch_system("left-behind", "[core]\nServer = https://example.org\n", &lists);
+        assert_eq!(names(&repos), ["kept"]);
+        // One the settings bring in from a file of its own is in use, also as soon as it is.
+        let d = std::env::temp_dir().join("crumpet-left-behind-conf");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("mine.conf"), "[mine]\nServer = https://example.org\n").unwrap();
+        let conf = format!("[core]\nServer = https://example.org\nInclude = {}/*.conf\n", d.display());
+        let Backend::Pacman { conf: file, .. } = &repos.backend else { unreachable!() };
+        std::fs::write(file, &conf).unwrap();
+        assert_eq!(names(&repos), ["kept", "mine-app"]);
+        // One that names a file that is not there: every list counts, as before.
+        std::fs::write(file, format!("{conf}Include = {}/not-there\n", d.display())).unwrap();
+        assert_eq!(names(&repos).len(), 3);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

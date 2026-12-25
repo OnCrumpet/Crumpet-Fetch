@@ -4,6 +4,8 @@
 use super::launch::not_while_busy;
 use crumpet_fetch::dirs::Dirs;
 use crumpet_fetch::error::{Error, Result};
+use crumpet_fetch::library::{InstalledApp, Library};
+use crumpet_fetch::model::{AppId, SourceKind};
 use std::path::{Path, PathBuf};
 
 /// The folder of an app that was unpacked, when `program` is the `AppRun` inside one.
@@ -12,6 +14,35 @@ pub fn unpacked_folder(program: &Path) -> Option<PathBuf> {
     let is_one = program.file_name().is_some_and(|name| name == "AppRun")
         && folder.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("AppDir"));
     is_one.then(|| folder.to_path_buf())
+}
+
+/// Where an AppImage called `name` goes in the person's Applications folder: by that
+/// name, unless a file there has it that is not this same app's (`mine`, what its entry
+/// in the library is started by). Other apps publish under the same names, and people
+/// keep programs of their own there: neither is ever replaced. Nor is the folder another
+/// app was unpacked into, which this one would be if it were (see [`unpack_appimage`]).
+pub(super) fn place_of_program(folder: &Path, name: &str, mine: Option<&Path>) -> PathBuf {
+    super::name_not(folder, name, &|path| {
+        let unpacked = path.with_extension("AppDir"); // (not shown)
+        let anothers = |there: &Path, starts: &Path| std::fs::symlink_metadata(there).is_ok() && mine != Some(starts);
+        anothers(path, path) || anothers(&unpacked, &unpacked.join("AppRun"))
+    })
+}
+
+/// Copy a program to where it is started from, in one step: written beside it under
+/// another name and moved there whole. A copy that fails (the disk is full) leaves the
+/// version that was there, and one that is running is replaced all the same.
+pub(super) fn copy_into_place(from: &Path, to: &Path) -> std::io::Result<()> {
+    let name = to.file_name().unwrap_or_default().to_string_lossy();
+    let beside = to.with_file_name(format!(".{name}.{}.coming", std::process::id())); // (not shown)
+    let copied = std::fs::copy(from, &beside).and_then(|_| {
+        crumpet_fetch::library::on_disk(&beside);
+        std::fs::rename(&beside, to)
+    });
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    copied
 }
 
 /// Unpack an AppImage into a folder beside it and give back the program to start.
@@ -65,6 +96,45 @@ pub fn unpack_appimage(appimage: &Path) -> Result<PathBuf> {
         }
     }
     Ok(program)
+}
+
+/// The person removed an app: remove what the store placed for it (see
+/// [`remove_placed`]), and whether that went. `entry` is what the library kept of it,
+/// and `library` what is in it still. What another app there is started by too stays:
+/// earlier versions could set two Windows programs up in one folder, and the other's
+/// files are the other's. An app that was a Windows program before a version of it was
+/// made for this system leaves that Windows behind too, which goes with it.
+pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool {
+    let anothers = |path: &Path| started_by_another(library, &entry.id, path);
+    let own = entry.path.as_deref().filter(|_| entry.store_managed).map(Path::new);
+    let gone = own.is_some_and(|path| !anothers(path) && remove_placed(dirs, path));
+    let windows = match AppId::parse(&entry.id) {
+        Some(app) if app.source == SourceKind::Gog => {
+            crate::winrun::folder_for(dirs, &format!("gog-game://{}/windows", app.key))
+        }
+        _ => crate::winrun::folder_for_app(dirs, &entry.id, None),
+    };
+    let left = entry.left_behind.iter().map(PathBuf::from).filter(|left| crate::winrun::is_launcher(left));
+    for left in left.chain([windows.join("run")]) {
+        if left.is_file() && !anothers(&left) {
+            remove_placed(dirs, &left);
+        }
+    }
+    gone
+}
+
+/// Is this what another app in the library than `id` is started by? Earlier versions
+/// could put two apps in one place.
+fn started_by_another(library: &Library, id: &str, path: &Path) -> bool {
+    let others = library.library.iter().filter(|app| !crumpet_fetch::model::same_app(&app.id, id));
+    others.filter_map(|app| app.path.as_deref()).any(|other| Path::new(other) == path)
+}
+
+/// A newer version of the app `id` is in place under another name: remove the file of
+/// the one before (`finish::Step::RemoveOld`), unless another app in `library` is
+/// started by it. Whether it went.
+pub fn remove_replaced(dirs: &Dirs, library: &Library, id: &str, old: &Path) -> bool {
+    !started_by_another(library, id, old) && remove_placed(dirs, old)
 }
 
 /// Remove what the store placed for an app: the file, or the whole folder of an app

@@ -194,8 +194,27 @@ pub fn pick_folder(start: &Path) -> Option<PathBuf> {
     None
 }
 
-/// How much of what a program prints is kept for the person to read afterwards.
-const KEPT_OF_OUTPUT: usize = 64 * 1024;
+/// A new file for a program to print into, readable by this person alone. The folder is
+/// one every account on the computer may write to: a file or a link somebody else put
+/// there under this name is never opened, another name is taken instead.
+/// `crumpet-run-<this program's number>-…<ending>` (see `os::sweep_run_files`).
+pub(crate) fn run_file(ending: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    use std::hash::{BuildHasher, Hasher};
+    let mut tries = 0;
+    loop {
+        let chance = std::collections::hash_map::RandomState::new().build_hasher().finish();
+        let path = std::env::temp_dir().join(format!("crumpet-run-{}-{chance:016x}{ending}", std::process::id())); // (not shown)
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 20 => tries += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
 
 /// Run a program and wait for it, giving up (and stopping it) when `keep_going` says
 /// so. `name` is what to call it when it fails.
@@ -229,19 +248,13 @@ pub(super) fn run_watched(
     // What it prints goes to two files that are read as they grow, not down pipes
     // to this program: were this program to die, a pipe would end the other at its
     // next line, and for a package manager that is the middle of changing the system.
-    static RUNS: AtomicU64 = AtomicU64::new(0);
-    let run = RUNS.fetch_add(1, Ordering::SeqCst);
-    let said_in = |kind: &str| std::env::temp_dir().join(format!("crumpet-run-{}-{run}.{kind}", std::process::id())); // (not shown)
-    let (out_path, err_path) = (said_in("out"), said_in("err")); // (not shown)
+    let (out_path, out_file) = run_file(".out")?; // (not shown)
+    let (err_path, err_file) = run_file(".err")?; // (not shown)
     let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let tidy = |paths: [&std::path::PathBuf; 2]| paths.iter().for_each(|path| drop(std::fs::remove_file(path)));
     let delicate = changes_the_system(program, args);
     let mut command = Command::new(program);
-    cache_back(&mut command)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(std::fs::File::create(&out_path)?)
-        .stderr(std::fs::File::create(&err_path)?);
+    cache_back(&mut command).args(args).stdin(Stdio::null()).stdout(out_file).stderr(err_file);
     if name == "Flatpak" {
         super::flatpak::say_it_in_english(&mut command);
     }
@@ -279,7 +292,7 @@ pub(super) fn run_watched(
         |path: &std::path::PathBuf| std::fs::File::open(path).ok().map(|file| Following { file, ended: ended.clone() });
     // Both of the things it writes to are read as it goes: a program that is not
     // listened to stops when it has said enough to fill the pipe.
-    let printed = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let printed = std::sync::Arc::new(std::sync::Mutex::new(journal::Printed::default()));
     let mut readers = Vec::new();
     if let Some(mut out) = following(&out_path) {
         let (done, printed) = (done.clone(), printed.clone());
@@ -296,11 +309,7 @@ pub(super) fn run_watched(
                         // A line that is drawn over is how far it has got, not
                         // something it said: only finished lines are kept.
                         if *byte == b'\n' {
-                            let mut printed = printed.lock().unwrap();
-                            if printed.len() < KEPT_OF_OUTPUT {
-                                printed.push_str(&text);
-                                printed.push('\n');
-                            }
+                            printed.lock().unwrap().line(&text);
                         }
                         line.clear();
                     } else if line.len() < 4096 {
@@ -310,16 +319,13 @@ pub(super) fn run_watched(
             }
         }));
     }
-    let errors = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let errors = std::sync::Arc::new(std::sync::Mutex::new(journal::Printed::default()));
     if let Some(mut err) = following(&err_path) {
         let errors = errors.clone();
         readers.push(std::thread::spawn(move || {
             let mut buffer = [0u8; 4096];
             while let Ok(count @ 1..) = std::io::Read::read(&mut err, &mut buffer) {
-                let mut errors = errors.lock().unwrap();
-                if errors.len() < KEPT_OF_OUTPUT {
-                    errors.push_str(&String::from_utf8_lossy(&buffer[..count]));
-                }
+                errors.lock().unwrap().push(&String::from_utf8_lossy(&buffer[..count]));
             }
         }));
     }
@@ -329,8 +335,8 @@ pub(super) fn run_watched(
         for reader in readers.drain(..) {
             let _ = reader.join();
         }
-        let said = errors.lock().unwrap().clone();
-        journal::note_said("It printed", &printed.lock().unwrap()); // (not shown)
+        let said = errors.lock().unwrap().text();
+        journal::note_said("It printed", &printed.lock().unwrap().text()); // (not shown)
         journal::note_said("It reported", &said); // (not shown)
         journal::note(how);
         tidy([&out_path, &err_path]);
@@ -363,7 +369,7 @@ pub(super) fn run_watched(
                 let said = finished(format!("It ended with {status}")); // (not shown)
                 let code = status.code().map(|code| code as u32);
                 // (winget says it on its own output, not among its errors.)
-                let lower = format!("{}\n{said}", printed.lock().unwrap()).to_lowercase();
+                let lower = format!("{}\n{said}", printed.lock().unwrap().text()).to_lowercase();
                 if code == Some(WINGET_ALREADY_INSTALLED) || lower.contains("0x8a15002b") {
                     return Ok(());
                 }
@@ -453,8 +459,21 @@ impl std::io::Read for Following {
 /// prompt or as it is)? Stopping one half way can leave the system broken, so such
 /// a program is never stopped once started (see `run_watched`).
 pub fn changes_the_system(program: &Path, args: &[&str]) -> bool {
-    const MANAGERS: [&str; 12] =
-        ["pacman", "apt-get", "apt", "dpkg", "dnf", "dnf5", "yum", "zypper", "rpm-ostree", "rpm", "snap", "winget"];
+    const MANAGERS: [&str; 13] = [
+        "pacman",
+        "apt-get",
+        "apt",
+        "dpkg",
+        "dnf",
+        "dnf5",
+        "yum",
+        "zypper",
+        "rpm-ostree",
+        "rpm",
+        "snap",
+        "winget",
+        "busctl",
+    ];
     let named = |text: &str| {
         let name = Path::new(text).file_stem().and_then(|stem| stem.to_str()).unwrap_or(text).to_ascii_lowercase();
         MANAGERS.contains(&name.as_str())
@@ -465,7 +484,8 @@ pub fn changes_the_system(program: &Path, args: &[&str]) -> bool {
     named(&program) || args.iter().take(6).any(|arg| arg.split_whitespace().take(8).any(named))
 }
 
-/// [`run_program`], also returning what the program printed. It is written to `log`
+/// [`run_program`], also returning what the program printed, in its own words
+/// ([`super::flatpak::say_it_in_english`]). It is written to `log`
 /// as the program runs (a pipe nobody reads would stop it), and the file is removed.
 pub(super) fn run_program_said(
     program: &Path,
@@ -477,9 +497,7 @@ pub(super) fn run_program_said(
     use std::process::{Command, Stdio};
     let mut command = Command::new(program);
     cache_back(&mut command).args(args).stdin(Stdio::null()).stdout(std::fs::File::create(log)?).stderr(Stdio::piped());
-    if name == "Flatpak" {
-        super::flatpak::say_it_in_english(&mut command);
-    }
+    super::flatpak::say_it_in_english(&mut command);
     journal::note(format!("Running {} {}", program.display(), args.join(" "))); // (not shown)
     let finish = |result: Result<()>| {
         let said = std::fs::read_to_string(log).unwrap_or_default();
@@ -791,7 +809,15 @@ pub(crate) fn custom_scheme(text: &str) -> Option<&str> {
 
 /// Open with the desktop's default handler, whatever it is.
 fn system_open(path: &Path) -> Result<()> {
-    if cfg!(target_os = "linux") {
+    let link = path.to_str().is_some_and(|text| text.starts_with("https://") || custom_scheme(text).is_some());
+    let lomiri = match cfg!(target_os = "linux") && link {
+        true => {
+            let programs = std::env::var_os("PATH").unwrap_or_default();
+            super::menu::link_opener(&programs).filter(|opener| opener.ends_with(super::menu::LOMIRI_OPENER))
+        }
+        false => None,
+    };
+    if cfg!(target_os = "linux") && lomiri.is_none() {
         if let Some(scheme) = path.to_str().and_then(custom_scheme) {
             let named = std::process::Command::new("xdg-mime")
                 .args(["query", "default", &format!("x-scheme-handler/{scheme}")])
@@ -823,6 +849,8 @@ fn system_open(path: &Path) -> Result<()> {
         std::process::Command::new("explorer")
     } else if cfg!(target_os = "macos") {
         std::process::Command::new("open")
+    } else if let Some(opener) = lomiri {
+        std::process::Command::new(opener)
     } else {
         std::process::Command::new("xdg-open")
     };
@@ -838,4 +866,33 @@ pub fn open_url(url: &str) -> Result<()> {
         return Err(Error::Unsupported(format!("Refusing to open \"{url}\": not an https link")));
     }
     open_with_system(Path::new(url))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a tool prints goes to a new file of this person's own, each time another.
+    #[test]
+    fn what_a_program_prints_goes_to_a_new_file_nobody_else_can_read() {
+        let (one, _) = run_file(".out").unwrap();
+        let (other, _) = run_file(".out").unwrap();
+        assert_ne!(one, other);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&one).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let _ = std::fs::remove_file(one);
+        let _ = std::fs::remove_file(other);
+    }
+
+    /// The reason a tool gives as it stops is told, however much it printed before.
+    #[test]
+    #[cfg(unix)]
+    fn the_reason_at_the_end_of_a_long_output_is_the_one_told() {
+        let script = "i=0; while [ $i -lt 9000 ]; do echo \"Unpacking library $i\" >&2; i=$((i+1)); done; echo 'No space left on device' >&2; exit 1";
+        let said = run_program(Path::new("/bin/sh"), &["-c", script], "Tool", &mut |_, _| true).unwrap_err();
+        assert!(said.told("").detail.contains("No space left on device"), "{:?}", said.told(""));
+    }
 }

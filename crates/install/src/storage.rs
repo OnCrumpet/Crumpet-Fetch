@@ -91,14 +91,20 @@ pub fn measure(dirs: &Dirs, downloads: &Path, library: &[InstalledApp]) -> Repor
     // An installer by the name the library has for an app's file, lying in the
     // downloads folder, while the app itself is somewhere else (or handed to the
     // system, which keeps its own copy).
+    // (Never one that any app is started by, whoever's installer it is named like: two
+    // projects can publish files of the same name.)
+    let used = |lying: &Path| {
+        library.iter().any(|app| {
+            app.path.as_deref().is_some_and(|path| Path::new(path) == lying)
+                || (!app.found_at.is_empty() && Path::new(&app.found_at) == lying)
+        })
+    };
     for app in library {
         if app.file.is_empty() || app.file.contains(['/', '\\']) {
             continue;
         }
         let lying = downloads.join(&app.file);
-        let is_the_app = app.path.as_deref().is_some_and(|path| Path::new(path) == lying)
-            || (!app.found_at.is_empty() && Path::new(&app.found_at) == lying);
-        if is_the_app || !lying.is_file() {
+        if used(&lying) || !lying.is_file() {
             continue;
         }
         if !report.leftovers.iter().any(|(known, _)| *known == lying) {
@@ -179,7 +185,10 @@ mod tests {
         let mut tidewave = installed("github:tidewave/tidewave", "Tidewave.AppImage");
         tidewave.path = Some(dirs.applications.join("Tidewave.AppImage").display().to_string());
         tidewave.store_managed = true;
-        let library = [harbor, glacier, tidewave];
+        // Another project's archive of that same name, saved beside it.
+        let mut moraine = installed("github:moraine/glacier", "glacier.tar.gz");
+        moraine.path = Some(dirs.downloads.join("glacier (2).tar.gz").display().to_string());
+        let library = [harbor, glacier, tidewave, moraine];
 
         let report = measure(&dirs, &dirs.downloads, &library);
         let rooms: Vec<(&str, u64)> = report.rooms.iter().map(|room| (room.what, room.bytes)).collect();

@@ -143,11 +143,15 @@ impl Essential {
         // An Android TV's build of an app often goes by another name on Google Play
         // than the phone's, which is the one the list has: a TV is not offered those.
         let on_tv = platform.form_factor == FormFactor::Tv;
+        let touch = platform.linux.as_ref().is_some_and(|linux| linux.ubuntu_touch);
         let usable: Vec<AppId> = self
             .ids
             .iter()
             .filter_map(|id| AppId::parse(id))
             .filter(|id| !(on_tv && id.source == SourceKind::GooglePlay))
+            // Makers publish .deb and .rpm packages, neither of which Ubuntu Touch
+            // installs: Google Chrome led its home page with nothing to install.
+            .filter(|id| !(touch && id.source == SourceKind::Recipe))
             .filter(|id| sources.contains(&id.source))
             .filter(|id| id.source != SourceKind::Recipe || crate::recipe::made_for(&id.key, platform))
             .collect();
@@ -409,6 +413,8 @@ mod tests {
         ] {
             assert_eq!(on_debian(name).as_deref(), Some(id), "{name}");
         }
+        // Ubuntu Touch installs no maker's package.
+        assert_eq!(chrome(&[SourceKind::Recipe, SourceKind::OpenStore], "ubuntu-touch"), None);
     }
 
     #[test]

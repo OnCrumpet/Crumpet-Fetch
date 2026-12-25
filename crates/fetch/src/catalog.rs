@@ -16,7 +16,7 @@ use crate::source::system::SystemRepos;
 use crate::source::{aur::Aur, github::GitHub, Source};
 use std::sync::Arc;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct SearchOutcome {
     /// Only apps with something installable on this machine.
     pub apps: Vec<AppSummary>,
@@ -114,6 +114,8 @@ pub struct Catalog {
     fdroid_index: Option<Arc<crate::fdroid::cache::Repo>>,
     /// The person's other repositories (see `source::repos`).
     repositories: Option<Arc<crate::fdroid::Set>>,
+    /// The apps that are part of the system itself (see `built_in`).
+    built_in: Vec<crate::built_in::BuiltIn>,
 }
 
 /// The home page's rows, and what they were worked out from.
@@ -132,8 +134,8 @@ struct Rated {
 /// an old line (Godot 3.6.3) published after a new one (4.7.2) does not come before
 /// it. Only where every version can be read; otherwise the source's own order, newest
 /// first, stands.
-fn by_version(releases: &[Release]) -> Vec<&Release> {
-    let mut ordered: Vec<&Release> = releases.iter().collect();
+fn by_version<'a>(releases: &[&'a Release]) -> Vec<&'a Release> {
+    let mut ordered: Vec<&Release> = releases.to_vec();
     if releases.iter().all(|r| crate::version::compare(&r.version, &r.version).is_some()) {
         ordered.sort_by(|a, b| crate::version::compare(&b.version, &a.version).unwrap_or(std::cmp::Ordering::Equal));
     }
@@ -143,7 +145,7 @@ fn by_version(releases: &[Release]) -> Vec<&Release> {
 /// The versions as an app's page lists them: highest first, real versions before test
 /// builds unless the person asked for those too.
 fn as_listed(releases: &[Release], with_test_builds: bool) -> Vec<&Release> {
-    let mut ordered = by_version(releases);
+    let mut ordered = by_version(&releases.iter().collect::<Vec<_>>());
     if !with_test_builds {
         ordered.sort_by_key(|r| r.prerelease);
     }
@@ -229,6 +231,13 @@ pub enum UpdateStatus {
 /// What an app is labelled when it is shown although it does not run on this device.
 pub const NOT_HERE: &str = "Not for this device";
 
+/// Of an app whose project publishes several, where none of the releases looked at is
+/// known to be of it.
+const NOT_AMONG_THEM: &str = "None of this project's newest releases is of the app you have.";
+
+/// The release that is offered, or why there is none.
+type Picked = (Option<ResolvedRelease>, Option<String>);
+
 /// Is this Windows build the way to use its service on Linux, by the list of such
 /// (`related`): Battle.net, which Blizzard makes for Windows only?
 fn way_through_proton(id: &AppId) -> bool {
@@ -304,6 +313,7 @@ impl Catalog {
             repos_cache: None,
             fdroid_index: None,
             repositories: None,
+            built_in: Vec::new(),
             ratings: Arc::default(),
             appstream_dirs: Vec::new(),
         }
@@ -361,6 +371,7 @@ impl Catalog {
             repos_cache: None,
             fdroid_index: None,
             repositories: None,
+            built_in: Vec::new(),
             ratings: Arc::default(),
             appstream_dirs: Vec::new(),
         }
@@ -424,6 +435,12 @@ impl Catalog {
         catalog.sources.push(Arc::new(crate::source::gitlab::GitLab::new(shared.clone())));
         catalog.sources.push(Arc::new(crate::source::homebrew::Homebrew::new(shared.clone(), &platform)));
         catalog.sources.push(Arc::new(crate::source::snap::SnapStore::new(shared.clone()).for_arch(platform.arch)));
+        // Ubuntu Touch's own store, on Ubuntu Touch.
+        if platform.linux.as_ref().is_some_and(|l| l.ubuntu_touch) {
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+            let store = crate::source::openstore::OpenStore::new(shared.clone(), platform.arch, &home);
+            catalog.sources.push(Arc::new(store));
+        }
         // F-Droid's signed index is 78 MB the first time: read only where its apps
         // can be installed. Anywhere else F-Droid is only looked at.
         let fdroid = crate::source::fdroid::FDroid::new(shared);
@@ -442,6 +459,7 @@ impl Catalog {
         catalog.sources.push(Arc::new(match platform.os {
             crate::platform::Os::Linux => {
                 crate::source::winget::Winget::from_the_catalog(catalog.http.clone(), cache_dir.join("winget"))
+                    .speaking(catalog.language.clone())
             }
             _ => crate::source::winget::Winget::new(),
         }));
@@ -476,7 +494,24 @@ impl Catalog {
         }
         catalog.use_flatpak_roots(dirs.flatpak_roots.clone());
         catalog.appstream_dirs = crate::appstream::system_dirs();
+        catalog.look_for_built_in(std::path::Path::new("/usr/share/applications"));
         catalog
+    }
+
+    /// Note the apps that came with the system as part of it, by their entries in its app
+    /// menu (`menu`). See `built_in`.
+    pub fn look_for_built_in(&mut self, menu: &std::path::Path) {
+        self.built_in = crate::built_in::found(&self.platform, menu);
+    }
+
+    /// Is this app part of the system itself, which then also brings its new versions?
+    pub fn is_built_in(&self, id: &AppId) -> bool {
+        self.built_in.iter().any(|app| app.is(id))
+    }
+
+    /// The name the system's app menu shows such an app under.
+    pub fn built_in_name(&self, id: &AppId) -> Option<String> {
+        self.built_in.iter().find(|app| app.is(id)).map(|app| app.name.clone())
     }
 
     /// Self-contained catalog of fictional apps: no network, used for demos and tests.
@@ -625,10 +660,16 @@ impl Catalog {
         // what it says is the listings like it, and the names it has not asked by.
         let ask = |source: &Arc<dyn Source>, names: &mut std::slice::Iter<String>| -> Vec<AppSummary> {
             for name in names.by_ref() {
-                let Ok(hits) = source.search(name, 8) else {
+                let Ok(mut hits) = source.search(name, 8) else {
                     *names = Default::default();
                     break;
                 };
+                // (For a project, what the entries named like it say of whose it is.)
+                if app.id.source.is_forge() {
+                    hits.push(app.clone());
+                    self.ask_whose(&mut hits);
+                    hits.pop();
+                }
                 let fitting: Vec<AppSummary> = hits.into_iter().filter(like).collect();
                 if !fitting.is_empty() {
                     return fitting;
@@ -903,13 +944,13 @@ impl Catalog {
                     .detail("This is a demonstration, or a preview of another device, which keeps no repositories."),
             )
         })?;
-        crate::fdroid::look_at(link, cache, self.http.clone(), self.language.clone())
+        crate::fdroid::look_at(link, self.repositories.as_deref(), cache, self.http.clone(), self.language.clone())
     }
 
     /// Drop what was fetched to look at a repository the person then did not add.
     pub fn forget_repository(&self, offer: &crate::fdroid::Offer) {
         if let Some(cache) = &self.repos_cache {
-            crate::fdroid::forget(offer, cache, self.http.clone());
+            crate::fdroid::forget(offer, self.repositories.as_deref(), cache, self.http.clone());
         }
     }
 
@@ -948,9 +989,11 @@ impl Catalog {
     /// app menu shows them under and the menu entry that starts them. One that the
     /// system's repositories do not list is taken to be from the AUR where that is a
     /// source here, and left out otherwise: there would be no page to show for it.
+    /// With them, what came with the system as part of it.
     pub fn installed_programs(&self) -> Vec<(AppId, String, Option<std::path::PathBuf>)> {
         let has_aur = self.sources.iter().any(|s| s.kind() == SourceKind::Aur && self.uses(s.as_ref()));
-        let mut found = Vec::new();
+        let mut found: Vec<_> =
+            self.built_in.iter().map(|app| (app.id.clone(), app.name.clone(), Some(app.entry.clone()))).collect();
         for source in self.sources.iter().filter(|s| self.uses(s.as_ref())) {
             for crate::source::OnDevice { key, name, offered, entry } in source.installed_apps() {
                 let kind = match (offered, has_aur) {
@@ -1059,8 +1102,11 @@ impl Catalog {
             (Some((apps, last)), None) => {
                 let most = if github && !self.github_signed_in { 3 } else { 8 };
                 let checked: Vec<AppSummary> = std::thread::scope(|scope| {
-                    let asked: Vec<_> =
-                        apps.into_iter().take(most).map(|app| scope.spawn(move || self.check(source, app))).collect();
+                    let asked: Vec<_> = apps
+                        .into_iter()
+                        .take(most)
+                        .map(|app| scope.spawn(move || self.check_one(source, app)))
+                        .collect();
                     asked.into_iter().filter_map(|h| h.join().ok().and_then(|r| r.ok().flatten())).collect()
                 });
                 Some((checked, last))
@@ -1396,6 +1442,57 @@ impl Catalog {
     /// pre-releases. If nothing fits, the newest release is returned with no options so
     /// the UI can explain why.
     pub fn pick_release(&self, releases: &[Release]) -> (Option<ResolvedRelease>, Option<String>) {
+        self.pick_release_for(releases, None)
+    }
+
+    /// The same for something that is installed: where the project releases several
+    /// programs side by side, only the releases of the one it is of count. For a first
+    /// install there, a program with an installer for this device comes before one that
+    /// is only an archive of files to put somewhere (a command-line tool, mostly),
+    /// whichever has the higher number.
+    pub fn pick_release_for(
+        &self,
+        releases: &[Release],
+        installed: Option<&str>,
+    ) -> (Option<ResolvedRelease>, Option<String>) {
+        let all: Vec<&Release> = releases.iter().collect();
+        let programs = crate::several::programs(releases);
+        if programs.len() < 2 {
+            return self.pick_among(&all);
+        }
+        if let Some(mine) = installed.and_then(|version| crate::several::of_installed(&programs, version)) {
+            return self.pick_among(mine);
+        }
+        let first = self.pick_among(&all);
+        let handed_over = |release: &ResolvedRelease| {
+            use crate::asset::Format;
+            release.options.first().is_none_or(|o| matches!(o.info.format, Format::Archive | Format::Binary))
+        };
+        let Some(top) = first.0.as_ref().filter(|top| handed_over(top)) else { return first };
+        // (Not one given up long ago, nor a test build before a real version.)
+        let year = |published: &str| published.get(..4).and_then(|year| year.parse::<i32>().ok());
+        let recent = |one: &ResolvedRelease| match (year(&one.published), year(&top.published)) {
+            (Some(one), Some(top)) => one + 1 >= top,
+            _ => true,
+        };
+        let better = programs
+            .iter()
+            .filter_map(|program| match self.pick_among(program) {
+                (Some(one), None) => Some(one),
+                _ => None,
+            })
+            .filter(|one| !handed_over(one) && recent(one) && (top.prerelease || !one.prerelease))
+            .reduce(|best, one| match crate::version::compare(&one.version, &best.version) {
+                Some(std::cmp::Ordering::Greater) => one,
+                _ => best,
+            });
+        match better {
+            Some(better) => (Some(better), None),
+            None => first,
+        }
+    }
+
+    fn pick_among(&self, releases: &[&Release]) -> (Option<ResolvedRelease>, Option<String>) {
         if releases.is_empty() {
             return (None, Some("This project has not published any releases.".to_string()));
         }
@@ -1432,6 +1529,13 @@ impl Catalog {
             None => format!("None of the files in recent releases work on {}.", self.platform.title()),
         };
         (Some(newest), Some(reason))
+    }
+
+    /// Where the recipe an app is fetched by can be read, as it is written. None for one
+    /// of the person's own, also where a shared one goes by the same id: what is read
+    /// there must be what is followed here. Asks nobody.
+    pub fn recipe_page(&self, id: &AppId) -> Option<String> {
+        self.to_read(id.source).ok()?.written_at(&id.key)
     }
 
     /// The project's README as Markdown, or `None` when there is none to show.
@@ -1500,6 +1604,8 @@ impl Catalog {
             SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper | SourceKind::Apk => {
                 rated.components.id_of_package(&id.key)?
             }
+            // (Of a project's several programs, nothing says which the ratings are of.)
+            SourceKind::GitHub if id.program().is_some() => return None,
             SourceKind::GitHub => rated.components.id_of_repo(&id.key)?,
             SourceKind::Codeberg
             | SourceKind::Aur
@@ -1508,6 +1614,7 @@ impl Catalog {
             | SourceKind::Homebrew
             | SourceKind::Winget
             | SourceKind::Snap
+            | SourceKind::OpenStore
             | SourceKind::FDroid
             | SourceKind::Torrent
             | SourceKind::Steam
@@ -1685,9 +1792,14 @@ impl Catalog {
         apps
     }
 
-    /// What there is to add to a game or an app, at the store its page is from.
+    /// What there is to add to a game or an app, at the store its page is from. (Family
+    /// mode holds here as in every list: an ordinary game may have an add-on that is
+    /// for adults.)
     pub fn add_ons(&self, id: &AppId) -> Vec<AppSummary> {
-        self.source(id.source).map(|s| s.add_ons(&id.key)).unwrap_or_default()
+        let mut found = self.source(id.source).map(|s| s.add_ons(&id.key)).unwrap_or_default();
+        found
+            .retain(|app| !(self.parental.family_mode && (app.adult || app.restricted)) && !self.parental.too_old(app));
+        found
     }
 
     /// The game or app an add-on is for.
@@ -1785,6 +1897,13 @@ impl Catalog {
     }
 
     pub fn details(&self, id: &AppId) -> Result<AppDetails> {
+        self.details_for(id, None)
+    }
+
+    /// The same for something that is installed, by the version it is: what `release`
+    /// then holds is never another program of the same project (see
+    /// [`Catalog::pick_release_for`]). To be asked where an update is made.
+    pub fn details_for(&self, id: &AppId, installed: Option<&str>) -> Result<AppDetails> {
         // Something from another system's store, found because everything is shown:
         // its page says what it is and that it is not for this device.
         let elsewhere = self
@@ -1817,11 +1936,26 @@ impl Catalog {
         };
         let mut summary = source.summary(&id.key).map_err(named)?;
         self.name_as_listed(&mut summary);
+        // Part of the system: no source here installed it, so none of them says it is here.
+        if summary.installed_version.is_none() && self.is_built_in(&summary.id) {
+            summary.installed_version = Some("installed".to_string());
+        }
         if ((summary.adult || summary.restricted) && self.parental.family_mode) || self.parental.too_old(&summary) {
             return Err(Error::Unsupported("This is not available while Family mode is on.".into()));
         }
-        let releases = source.releases(&id.key).map_err(named)?;
-        let (mut release, unavailable_reason) = self.pick_release(&releases);
+        let (mut releases, (mut release, unavailable_reason)) =
+            self.newest_for(source.as_ref(), id, installed).map_err(named)?;
+        // A project of several apps, asked for as a whole (a pasted address, or an app
+        // installed before each had a page): what is told of it is of the one that is
+        // offered. One that is installed is known to be that one, and goes by its own id
+        // from here on, as a renamed project does (`Library::follow_rename`).
+        let picked = release.as_ref().map(|release| release.version.clone()).unwrap_or_default();
+        if let Some(page) = self.pages_of(&summary.id, &releases).into_iter().find(|page| page.has(&picked)) {
+            releases.retain(|release| page.has(&release.version));
+            if installed.is_some() {
+                summary = page.of(&summary);
+            }
+        }
         if let Some(r) = &release {
             summary.version = Some(r.version.clone());
             summary.install_label = r.options.first().map(|o| o.label());
@@ -1878,14 +2012,99 @@ impl Catalog {
         Ok(AppDetails { summary, release, unavailable_reason, versions, history })
     }
 
+    /// The releases of an app, and which of them is offered: where it is installed under
+    /// the id of a project that publishes several, one of that app or none at all (see
+    /// `several::whose`).
+    fn newest_for(&self, source: &dyn Source, id: &AppId, installed: Option<&str>) -> Result<(Vec<Release>, Picked)> {
+        let releases = source.releases(&id.key)?;
+        let several = id.source.is_forge() && id.program().is_none();
+        let Some(version) = installed.filter(|_| several) else {
+            let picked = self.pick_release_for(&releases, installed);
+            return Ok((releases, picked));
+        };
+        let picked = match crate::several::whose(&id.key, &releases, version) {
+            crate::several::Whose::TheProjects => self.pick_release_for(&releases, installed),
+            crate::several::Whose::Of(mine) => self.pick_among(&mine),
+            crate::several::Whose::Nobodys => {
+                // Asked for by its own word, a program is looked for further back.
+                let word = crate::version::label(version);
+                if id.source == SourceKind::GitHub && crate::several::valid_word(&word) {
+                    match source.releases(&format!("{}#{word}", id.key)) {
+                        // (Its files may be called like another's: told apart again.)
+                        Ok(more) => {
+                            let picked = match crate::several::whose(&id.key, &more, version) {
+                                crate::several::Whose::TheProjects => self.pick_release_for(&more, installed),
+                                crate::several::Whose::Of(mine) => self.pick_among(&mine),
+                                crate::several::Whose::Nobodys => (None, Some(NOT_AMONG_THEM.to_string())),
+                            };
+                            return Ok((more, picked));
+                        }
+                        Err(Error::NotFound(_)) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                (None, Some(NOT_AMONG_THEM.to_string()))
+            }
+        };
+        Ok((releases, picked))
+    }
+
+    /// The page of `id` where the library has `here` of the same project (see
+    /// `Library::of_project`): an app of a project that publishes several may be there
+    /// under the project's own id, or be asked for by it. Beside the page, the id the
+    /// library has this very app by, where that is another: its entry is to follow
+    /// (`Library::follow_rename`), or the app would be installed a second time.
+    pub fn details_here(&self, id: &AppId, here: &[(AppId, String)]) -> Result<(AppDetails, Option<AppId>)> {
+        if let Some((_, version)) = here.iter().find(|(known, _)| known.same(id)) {
+            return Ok((self.details_for(id, Some(version))?, None));
+        }
+        let of_it = |known: &AppId| {
+            known.source == SourceKind::GitHub
+                && id.source == known.source
+                && known.project().eq_ignore_ascii_case(id.project())
+        };
+        let here: Vec<&(AppId, String)> = here.iter().filter(|(known, _)| of_it(known)).collect();
+        let details = self.details(id)?;
+        if here.is_empty() {
+            return Ok((details, None));
+        }
+        let source = self.source(id.source)?;
+        if id.program().is_none() {
+            // The project's address offers one of its apps. Where that one is here, its
+            // own page is meant.
+            let Some(offered) = details.release.as_ref().map(|release| release.version.clone()) else {
+                return Ok((details, None));
+            };
+            for (known, version) in here {
+                let mine = source.releases(&known.key);
+                if mine.is_ok_and(|mine| mine.iter().any(|release| release.version == offered)) {
+                    return Ok((self.details_for(known, Some(version))?, None));
+                }
+            }
+            return Ok((details, None));
+        }
+        let releases = source.releases(&id.key)?;
+        let programs = [releases.iter().collect::<Vec<_>>()];
+        for (known, version) in here {
+            let is_it = crate::several::of_installed(&programs, version).is_some();
+            if is_it {
+                return Ok((self.details_for(id, Some(version))?, Some(known.clone())));
+            }
+        }
+        Ok((details, None))
+    }
+
     /// Is there a newer release than `installed_version` with a file for this machine?
-    /// One request per app.
+    /// One request per app, and a few more where its project publishes several.
     pub fn check_update(&self, id: &AppId, installed_version: &str) -> UpdateStatus {
-        let releases = match self.source(id.source).and_then(|s| s.releases(&id.key)) {
-            Ok(releases) => releases,
+        let found =
+            self.source(id.source).and_then(|source| self.newest_for(source.as_ref(), id, Some(installed_version)));
+        let picked = match found {
+            Ok((_, (None, Some(why)))) if why == NOT_AMONG_THEM => return UpdateStatus::Unknown(why),
+            Ok((_, picked)) => picked,
             Err(e) => return UpdateStatus::Unknown(e.to_string()),
         };
-        match self.pick_release(&releases) {
+        match picked {
             (Some(release), None) if crate::version::offers_newer(id.source, &release.version, installed_version) => {
                 let label = release.options.first().map(|o| o.label()).unwrap_or_default();
                 UpdateStatus::Available { version: release.version, label }
@@ -1911,31 +2130,62 @@ impl Catalog {
 
     /// The same check, for the other parts of the catalog (see `similar`).
     pub(crate) fn check_here(&self, source: &dyn Source, app: AppSummary) -> Result<Option<AppSummary>> {
-        self.check(source, app)
+        self.check_one(source, app)
     }
 
-    /// Check one search hit against this machine. `Ok(None)` means "nothing for you here".
-    fn check(&self, source: &dyn Source, mut app: AppSummary) -> Result<Option<AppSummary>> {
+    /// The same for a list that suggests one app of a project: where that publishes
+    /// several, the one its releases put first here.
+    fn check_one(&self, source: &dyn Source, app: AppSummary) -> Result<Option<AppSummary>> {
+        Ok(self.check(source, app)?.into_iter().next())
+    }
+
+    /// Check one search hit against this machine. Nothing in the answer means "nothing for
+    /// you here". A project that publishes several apps is each of those that has
+    /// something (see `several`), the one it would offer as a single app first.
+    fn check(&self, source: &dyn Source, app: AppSummary) -> Result<Vec<AppSummary>> {
         if (app.id.source.is_forge() || matches!(app.id.source, SourceKind::Aur | SourceKind::Repo))
             && crate::declined::declined(&app)
         {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let releases = source.releases(&app.id.key)?;
-        let (release, reason) = self.pick_release(&releases);
-        match (release, reason) {
+        let pages = self.pages_of(&app.id, &releases);
+        if pages.is_empty() {
+            return Ok(self.checked(app, &releases).into_iter().collect());
+        }
+        let first = self.pick_release(&releases).0.map(|release| release.version).unwrap_or_default();
+        let (first, others): (Vec<_>, Vec<_>) = pages.into_iter().partition(|page| page.has(&first));
+        let allowed = |app: &AppSummary| !crate::declined::declined(app);
+        let mine = |page: &crate::several::Page| -> Vec<Release> {
+            releases.iter().filter(|release| page.has(&release.version)).cloned().collect()
+        };
+        let apps = first.iter().chain(&others).map(|page| (page.of(&app), mine(page)));
+        Ok(apps.filter(|(app, _)| allowed(app)).filter_map(|(app, mine)| self.checked(app, &mine)).collect())
+    }
+
+    /// The apps a project publishes, where they are several and `id` names none of them.
+    fn pages_of(&self, id: &AppId, releases: &[Release]) -> Vec<crate::several::Page> {
+        match (id.source, id.program()) {
+            (SourceKind::GitHub, None) => crate::several::pages(&id.key, releases),
+            _ => Vec::new(),
+        }
+    }
+
+    /// An app with what these releases of it have for this device, if anything.
+    fn checked(&self, mut app: AppSummary, releases: &[Release]) -> Option<AppSummary> {
+        match self.pick_release(releases) {
             (Some(r), None) => {
-                app.downloads = downloads_of(&releases).or(app.downloads);
+                app.downloads = downloads_of(releases).or(app.downloads);
                 app.version = Some(r.version.clone());
                 app.install_label = r.options.first().map(|o| o.label());
-                Ok(Some(app))
+                Some(app)
             }
             // Nothing for this device, and everything is to be shown: said so.
             _ if self.show_everything => {
                 app.install_label = Some(NOT_HERE.to_string());
-                Ok(Some(app))
+                Some(app)
             }
-            _ => Ok(None),
+            _ => None,
         }
     }
 
@@ -1959,7 +2209,8 @@ impl Catalog {
     }
 
     /// The same, saying what has been found so far (to `partial`) each time one
-    /// source answers while others have yet to. The last word is what this returns.
+    /// source answers while others have yet to, and before the last thing asked: whose
+    /// project one on a code host is. The last word is what this returns.
     pub fn search_with(&self, query: &str, partial: &(dyn Fn(SearchOutcome) + Sync)) -> SearchOutcome {
         let mut outcome = self.search_as_typed_with(query, partial);
         // Part of recommending what everyone knows, so it goes with that setting.
@@ -2059,8 +2310,56 @@ impl Catalog {
                     partial(self.assemble(query, &answers));
                 }
             }
-            self.assemble(query, &answers)
+            let mut outcome = self.assemble(query, &answers);
+            // (What was found is shown while the last of it is asked for.)
+            if !self.unnamed(&outcome.apps).is_empty() {
+                partial(outcome.clone());
+                self.ask_whose(&mut outcome.apps);
+            }
+            outcome
         })
+    }
+
+    /// The catalogs' entries among these that a code host's project here could be the
+    /// project of, by their names, where the hits do not say: the likeliest few, by
+    /// their place in the list.
+    fn unnamed(&self, apps: &[AppSummary]) -> Vec<usize> {
+        // Each is a request or two more for a search, beside the dozens it makes.
+        const MOST: usize = 4;
+        let projects: Vec<&AppSummary> = apps.iter().filter(|app| app.id.source.is_forge()).collect();
+        let says = |app: &AppSummary| {
+            matches!(app.id.source, SourceKind::Flathub | SourceKind::Winget | SourceKind::FDroid | SourceKind::Repo)
+        };
+        let open = |app: &AppSummary, project: &AppSummary| {
+            crate::merge::alike_in_name(app, project) && !crate::merge::same_app(app, project)
+        };
+        let mut asked: Vec<usize> = (0..apps.len())
+            .filter(|at| says(&apps[*at]) && projects.iter().any(|project| open(&apps[*at], project)))
+            .collect();
+        // Those that share a whole name with one of them before those that only
+        // sound like it.
+        asked.sort_by_key(|at| !projects.iter().any(|project| crate::merge::share_a_name(&apps[*at], project)));
+        asked.truncate(MOST);
+        asked
+    }
+
+    /// Ask those entries which addresses they name, all at once, so that a project on
+    /// a code host is put with the app whose entry names it and with no other (see
+    /// `merge::same_project`).
+    fn ask_whose(&self, apps: &mut [AppSummary]) {
+        let asked = self.unnamed(apps);
+        let said: Vec<(usize, Vec<String>)> = std::thread::scope(|scope| {
+            let asked: Vec<_> = asked
+                .into_iter()
+                .map(|at| (at, &apps[at].id))
+                .filter_map(|(at, id)| Some((at, id, self.source(id.source).ok()?)))
+                .map(|(at, id, source)| scope.spawn(move || (at, source.addresses(&id.key))))
+                .collect();
+            asked.into_iter().filter_map(|asked| asked.join().ok()).collect()
+        });
+        for (at, urls) in said {
+            apps[at].links.extend(urls.into_iter().map(|url| (crate::merge::NAMED, url)));
+        }
     }
 
     /// One source's answer to a search: its hits, each checked against this device
@@ -2108,7 +2407,7 @@ impl Catalog {
         // for "opera" said that Linux Mint's recipe needs mending.
         let meant: Vec<bool> =
             hits.iter().map(|app| kind != SourceKind::Recipe || crate::rank::holds(query, app)).collect();
-        let checked: Vec<Result<Option<AppSummary>>> = std::thread::scope(|scope| {
+        let checked: Vec<Result<Vec<AppSummary>>> = std::thread::scope(|scope| {
             let handles: Vec<_> =
                 hits.into_iter().take(limit).map(|app| scope.spawn(move || self.check(source, app))).collect();
             handles.into_iter().map(|h| h.join().expect("check thread panicked")).collect()
@@ -2117,8 +2416,8 @@ impl Catalog {
         for (result, meant) in checked.into_iter().zip(meant) {
             match result {
                 Err(_) if !meant => {}
-                Ok(Some(app)) => answer.hits.push(app),
-                Ok(None) => answer.hidden += 1,
+                Ok(apps) if apps.is_empty() => answer.hidden += 1,
+                Ok(apps) => answer.hits.extend(apps),
                 // A repository without releases answers 404-free with [], so errors
                 // here are real (rate limit, network). Reported once per source.
                 Err(e) => answer.error = answer.error.or(Some(e)),
@@ -3141,7 +3440,8 @@ mod tests {
         assert_eq!(c.pick_release(&releases).0.unwrap().version, "v2.0.0");
         // And the page's list of versions in the same order, so that what it calls the
         // newest is what it offers (it called Godot 4.7.2 older than 3.6.3).
-        let listed: Vec<&str> = by_version(&releases).iter().map(|r| r.version.as_str()).collect();
+        let listed: Vec<&str> =
+            by_version(&releases.iter().collect::<Vec<_>>()).iter().map(|r| r.version.as_str()).collect();
         assert_eq!(listed, ["v2.0.0", "v1.9.5", "v1.9.4"]);
         // A release candidate out for the next version does not make the newest real
         // one "older": the page lists real versions first, as the choice is made.
@@ -3155,6 +3455,190 @@ mod tests {
         // Where a version cannot be read, the source's own order stands.
         let odd = [release("nightly"), release("v2.0.0")];
         assert_eq!(c.pick_release(&odd).0.unwrap().version, "nightly");
+    }
+
+    #[test]
+    fn a_project_of_several_programs_offers_each_its_own_updates() {
+        use crate::model::{Asset, Release};
+        let release = |version: &str, published: &str, files: &[&str]| Release {
+            version: version.to_string(),
+            published: published.to_string(),
+            prerelease: false,
+            downloads: None,
+            notes: String::new(),
+            assets: files.iter().map(|name| Asset { name: name.to_string(), size: 1, ..Asset::default() }).collect(),
+        };
+        let cli = release("cli-v2025.12.0", "2025-12-03", &["hbr-linux-2025.12.0.zip", "hbr-windows-2025.12.0.zip"]);
+        let desktop = release(
+            "desktop-v2025.11.2",
+            "2025-11-20",
+            &["Harbor-2025.11.2-x86_64.AppImage", "harbor_2025.11.2_amd64.deb", "Harbor-Installer-2025.11.2.exe"],
+        );
+        let older = release("desktop-v2025.11.0", "2025-11-02", &["Harbor-2025.11.0-x86_64.AppImage"]);
+        let both = [cli.clone(), desktop.clone(), older.clone()];
+        for preset in ["linux-x64-debian", "windows-x64"] {
+            let c = demo(preset);
+            let picked = |installed: Option<&str>| c.pick_release_for(&both, installed).0.unwrap().version;
+            assert_eq!(picked(None), "desktop-v2025.11.2", "the program with an installer");
+            assert_eq!(picked(Some("desktop-v2025.11.2")), "desktop-v2025.11.2", "its own newest");
+            assert_eq!(picked(Some("cli-v2025.11.0")), "cli-v2025.12.0", "the tool, to who has the tool");
+        }
+        let c = demo("linux-x64-debian");
+        let version = |releases: &[Release], installed: Option<&str>| {
+            c.pick_release_for(releases, installed).0.map(|picked| picked.version).unwrap()
+        };
+        // The one with the installer, given up years ago, is not brought back.
+        let long_ago = release("desktop-v1.0", "2019-01-01", &["Harbor-1.0-x86_64.AppImage"]);
+        assert_eq!(version(&[cli.clone(), long_ago], None), "cli-v2025.12.0");
+        // A project that only changed how it names its releases is one program.
+        let renamed = release("v2026.1", "2026-01-10", &["Harbor-2026.1-x86_64.AppImage"]);
+        let all = [renamed, cli, desktop, older];
+        assert_eq!(version(&all, None), "v2026.1");
+        assert_eq!(version(&all, Some("desktop-v2025.11.2")), "v2026.1");
+        // Tags without files beside it change nothing.
+        let mut mixed = all.to_vec();
+        mixed.insert(0, release("docs-v9.0", "2026-02-01", &[]));
+        assert_eq!(version(&mixed[..3], Some("desktop-v2025.11.2")), "v2026.1");
+        assert_eq!(version(&[mixed[0].clone(), both[0].clone(), both[1].clone()], None), "desktop-v2025.11.2");
+        // Builds named after commits: the source's own order, the newest first.
+        let build = |tag: &str| release(tag, "", &["rpcs3-linux64.AppImage"]);
+        let (new, old) =
+            ("build-10714e5f6158ae72c1cd444dda3d524ce29b156b", "build-63128b42f1cf3d6b2ac2e5a7b2a12abf029a32e4");
+        assert_eq!(version(&[build(new), build(old)], Some(old)), new);
+        // A beta marked by nothing but its name is not offered over what followed it.
+        let plain = |tag: &str| release(tag, "", &["harbor-x86_64.AppImage"]);
+        assert_eq!(version(&[plain("2.0b3"), plain("2.0")], Some("2.0b3")), "2.0");
+        assert_eq!(version(&[plain("3.5a"), plain("3.5")], Some("3.5")), "3.5a");
+    }
+
+    /// A project on GitHub that publishes three apps, two of them for Android.
+    struct Lamps;
+    impl Lamps {
+        fn all() -> Vec<Release> {
+            let release = |version: &str, files: &[&str]| Release {
+                version: version.to_string(),
+                published: "2026-12-01".into(),
+                prerelease: false,
+                downloads: Some(files.len() as u64),
+                notes: String::new(),
+                assets: files
+                    .iter()
+                    .map(|name| crate::model::Asset { name: name.to_string(), size: 1, ..Default::default() })
+                    .collect(),
+            };
+            vec![
+                release("wall-v3.0", &["lamps-wall-3.0.apk"]),
+                release("cli-v0.4", &["lamps-cli-linux-amd64.tar.gz"]),
+                release("desk-v1.2", &["lamps-desk-1.2.apk", "lamps-desk-1.2-x86_64.AppImage"]),
+                release("desk-v1.1", &["lamps-desk-1.1.apk", "lamps-desk-1.1-x86_64.AppImage"]),
+            ]
+        }
+    }
+    impl Source for Lamps {
+        fn kind(&self) -> SourceKind {
+            SourceKind::GitHub
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            true
+        }
+        fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+            Ok(vec![self.summary("ann/lamps")?])
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            let mut app = AppSummary::new(AppId::new(SourceKind::GitHub, key), "lamps");
+            app.homepage = "https://github.com/ann/lamps".into();
+            Ok(app)
+        }
+        fn releases(&self, key: &str) -> Result<Vec<Release>> {
+            match key.split_once('#') {
+                Some((project, word)) => {
+                    crate::several::of_word(project, word, Lamps::all()).ok_or_else(|| Error::NotFound(key.to_string()))
+                }
+                None => Ok(Lamps::all()),
+            }
+        }
+    }
+
+    #[test]
+    fn a_projects_several_apps_are_found_each_by_itself() {
+        let on = |preset: &str| {
+            let platform = Platform::preset(preset).unwrap();
+            let sources: Vec<Arc<dyn Source>> = vec![Arc::new(Lamps)];
+            Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default())
+        };
+        let found = |catalog: &Catalog| -> Vec<(String, String, String)> {
+            let apps = catalog.search("lamps").apps;
+            let mut found: Vec<_> = apps
+                .into_iter()
+                .filter(|app| app.id.source == SourceKind::GitHub)
+                .map(|app| (app.id.key.clone(), app.name.clone(), app.version.unwrap_or_default()))
+                .collect();
+            found.sort();
+            found
+        };
+        let app = |key: &str, name: &str, version: &str| (key.to_string(), name.to_string(), version.to_string());
+        let (phone, computer) = (on("android-arm64"), on("linux-x64-debian"));
+        let desk = app("ann/lamps#desk", "Lamps Desk", "desk-v1.2");
+        assert_eq!(found(&phone), [desk.clone(), app("ann/lamps#wall", "Lamps Wall", "wall-v3.0")]);
+        assert_eq!(found(&computer), [app("ann/lamps#cli", "Lamps CLI", "cli-v0.4"), desk]);
+
+        // Its page and its updates are of that app alone.
+        let id = |key: &str| AppId::new(SourceKind::GitHub, key);
+        let versions = |details: AppDetails| details.versions.into_iter().map(|v| v.version).collect::<Vec<_>>();
+        let page = phone.details(&id("ann/lamps#desk")).unwrap();
+        assert_eq!((page.summary.downloads, page.release.as_ref().unwrap().version.as_str()), (Some(4), "desk-v1.2"));
+        assert_eq!(versions(page), ["desk-v1.2", "desk-v1.1"]);
+        assert_eq!(phone.check_update(&id("ann/lamps#desk"), "desk-v1.2"), UpdateStatus::UpToDate);
+        let newer = phone.check_update(&id("ann/lamps#desk"), "desk-v1.1");
+        assert!(matches!(newer, UpdateStatus::Available { version, .. } if version == "desk-v1.2"));
+
+        // Installed before each had a page: it gets the page of the app that it is.
+        let whole = id("ann/lamps");
+        for (installed, now) in [("desk-v1.1", "ann/lamps#desk"), ("wall-v2.0", "ann/lamps#wall")] {
+            let details = phone.details_for(&whole, Some(installed)).unwrap();
+            assert_eq!(details.summary.id, id(now), "{installed}");
+            let word = now.rsplit('#').next().unwrap();
+            assert!(versions(details).iter().all(|version| version.starts_with(word)));
+        }
+        // Where only its address was opened, the id stays; what is told is of one app
+        // all the same.
+        let details = phone.details(&whole).unwrap();
+        assert_eq!(details.summary.id, whole);
+        assert_eq!(versions(details), ["wall-v3.0"]);
+        // Where nothing says which it is, it is offered none of them.
+        for unknown in ["2.0", "1.1", "torch-v0.1"] {
+            let details = phone.details_for(&whole, Some(unknown)).unwrap();
+            assert_eq!((details.summary.id, details.release.is_none()), (whole.clone(), true), "{unknown}");
+            assert_eq!(details.unavailable_reason.as_deref(), Some(NOT_AMONG_THEM));
+            assert!(matches!(phone.check_update(&whole, unknown), UpdateStatus::Unknown(_)), "{unknown}");
+        }
+    }
+
+    #[test]
+    fn an_app_that_is_here_is_known_by_either_address() {
+        let platform = Platform::preset("android-arm64").unwrap();
+        let sources: Vec<Arc<dyn Source>> = vec![Arc::new(Lamps)];
+        let phone = Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default());
+        let id = |key: &str| AppId::new(SourceKind::GitHub, key);
+        // The id its page has, the one its entry is to follow it from, and what is offered.
+        let page = |asked: &str, here: &[(&str, &str)]| {
+            let here: Vec<_> = here.iter().map(|(key, version)| (id(key), version.to_string())).collect();
+            let (details, known) = phone.details_here(&id(asked), &here).unwrap();
+            (details.summary.id.key, known.map(|known| known.key), details.release.unwrap().version)
+        };
+        let told = |id: &str, known: Option<&str>, version: &str| (id.into(), known.map(String::from), version.into());
+        let (whole, desk, wall) = ("ann/lamps", "ann/lamps#desk", "ann/lamps#wall");
+        // Its own page, and it is here under the project's address.
+        assert_eq!(page(desk, &[(whole, "desk-v1.1")]), told(desk, Some(whole), "desk-v1.2"));
+        // The project's address, and the app that offers is here under its own.
+        assert_eq!(page(whole, &[(wall, "wall-v2.0")]), told(wall, None, "wall-v3.0"));
+        // Another app of the project is another app.
+        assert_eq!(page(desk, &[(whole, "wall-v3.0")]), told(desk, None, "desk-v1.2"));
+        assert_eq!(page(desk, &[(wall, "wall-v3.0")]), told(desk, None, "desk-v1.2"));
+        assert_eq!(page(whole, &[(desk, "desk-v1.1")]), told(whole, None, "wall-v3.0"));
+        // Here under the very id that was asked for, and nothing here at all.
+        assert_eq!(page(desk, &[(desk, "desk-v1.1")]), told(desk, None, "desk-v1.2"));
+        assert_eq!(page(desk, &[]), told(desk, None, "desk-v1.2"));
     }
 
     #[test]

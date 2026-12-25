@@ -61,8 +61,9 @@ impl Index {
     /// tile in the "Made for TV" row does: the page asked its source, which knows
     /// nothing of the list, and called it a desktop program.
     pub fn made_for_tv(&self, id: &AppId) -> bool {
-        let id = id.to_string();
-        self.apps.iter().any(|entry| entry.tv && entry.id.eq_ignore_ascii_case(&id))
+        let (id, project) = (id.to_string(), id.of_whole_project().to_string());
+        let is_it = |known: &str| known.eq_ignore_ascii_case(&id) || known.eq_ignore_ascii_case(&project);
+        self.apps.iter().any(|entry| entry.tv && is_it(&entry.id))
     }
 
     /// The index compiled into the binary.
@@ -121,6 +122,7 @@ impl Index {
                 Some((
                     e,
                     AppSummary {
+                        project: None,
                         id,
                         name: e.name.clone(),
                         author: e.author.clone(),

@@ -119,7 +119,8 @@ fn names(known: &str, id: &str) -> bool {
 
 /// What is the matter with this app at this version on this device, if anything is.
 pub fn of(id: &AppId, version: Option<&str>, platform: &Platform) -> Option<Why> {
-    let text = id.to_string();
+    // (Said of a project, it is said of each app it publishes.)
+    let (text, project) = (id.to_string(), id.of_whole_project().to_string());
     let newer = |program: &Program| match (&program.up_to, version) {
         (Some(up_to), Some(version)) => crate::version::is_newer(version, up_to),
         _ => false,
@@ -127,7 +128,9 @@ pub fn of(id: &AppId, version: Option<&str>, platform: &Platform) -> Option<Why>
     programs()
         .iter()
         .filter(|program| !program.why.on_linux_only() || platform.os == Os::Linux)
-        .find(|program| program.ids.iter().any(|known| names(known, &text)) && !newer(program))
+        .find(|program| {
+            program.ids.iter().any(|known| names(known, &text) || names(known, &project)) && !newer(program)
+        })
         .map(|program| program.why)
 }
 
@@ -207,6 +210,17 @@ mod tests {
 
     fn at(id: &str, version: &str, device: &str) -> Option<Why> {
         of(&AppId::parse(id).unwrap(), Some(version), &Platform::preset(device).unwrap())
+    }
+
+    #[test]
+    fn what_is_said_of_a_project_is_said_of_each_app_it_publishes() {
+        for id in programs().iter().flat_map(|program| &program.ids).filter(|id| id.starts_with("github:")) {
+            for device in ["linux-x64-debian", "windows-x64"] {
+                assert_eq!(at(&format!("{id}#desk"), "desk-v1", device), at(id, "desk-v1", device), "{id}");
+            }
+        }
+        assert_eq!(at("github:Upload/ShareX#desk", "desk-v1", "windows-x64"), Some(Why::Copy));
+        assert_eq!(at("github:ann/lamps#desk", "desk-v1", "windows-x64"), None);
     }
 
     #[test]

@@ -74,6 +74,18 @@ fn a_placed_app_goes_in_the_menu_and_its_old_file_goes() {
         .any(|step| matches!(step, Step::RemoveOld(_))));
 }
 
+/// Now made for Linux too: the program's own Windows, with what was saved in it, is
+/// not taken for an old file. It goes when the person removes the app.
+#[test]
+fn a_windows_programs_own_windows_is_not_an_old_file_to_take_away() {
+    let (summary, outcome) = (summary(), placed("/apps/Kestrel-2.1.0.AppImage"));
+    let mut before = InstalledApp::new(&summary, "2.0.0", "Windows installer", "Kestrel-Setup.exe", 1);
+    before.store_managed = true;
+    before.path = Some("/apps/Windows/kestrel/run".into());
+    let finished = finish(Done { before: Some(&before), ..done(&summary, &outcome) });
+    assert!(matches!(finished.steps.as_slice(), [Step::MenuEntry { .. }]), "{:?}", finished.steps);
+}
+
 #[test]
 fn bilby_itself_points_its_own_entry_at_the_new_copy() {
     let (summary, outcome) = (summary(), placed("/apps/Bilby-0.3.0.AppImage"));

@@ -95,6 +95,34 @@ impl Connection {
     fn key(&self) -> String {
         url_encode(self.key.trim())
     }
+
+    /// The address of a torrent's file as it can be fetched: one that this Prowlarr or
+    /// Jackett gave was kept without the person's key (see `torrent::without_key`),
+    /// and gets it back here. The key goes nowhere but to the very server it is for:
+    /// any other address is answered as it is.
+    /// [The names of the key are those the two put in their own answers. A file kept
+    /// without its key was not fetched again from a real one.]
+    pub fn with_key(&self, address: &str) -> String {
+        let server = |url: &str| -> Option<String> {
+            let (scheme, rest) = url.split_once("://")?;
+            let host = rest.split(['/', '?', '#']).next()?;
+            (!host.contains('@')).then(|| format!("{scheme}://{host}").to_ascii_lowercase())
+        };
+        let ours = self.base().ok().as_deref().and_then(server);
+        if self.key.trim().is_empty()
+            || ours.is_none()
+            || server(address) != ours
+            || crate::torrent::without_key(address) != address
+        {
+            return address.to_string();
+        }
+        let (whole, rest) = address.split_once('#').map_or((address, None), |(a, r)| (a, Some(r)));
+        let path = whole.split('?').next().unwrap_or(whole);
+        let name = if path.contains("/dl/") { "jackett_apikey" } else { "apikey" }; // (not shown)
+        let joint = if whole.contains('?') { '&' } else { '?' };
+        let rest = rest.map(|rest| format!("#{rest}")).unwrap_or_default();
+        format!("{whole}{joint}{name}={}{rest}", self.key())
+    }
 }
 
 /// Why asking did not work, in words that never hold the address asked: the key is
@@ -378,7 +406,9 @@ fn unescape(text: &str) -> String {
 pub(crate) fn unix_of_date(text: &str) -> Option<i64> {
     let text = text.trim();
     let (year, month, day) = if text.len() >= 10 && text.as_bytes()[4] == b'-' && text.as_bytes()[7] == b'-' {
-        (text[..4].parse::<i64>().ok()?, text[5..7].parse::<i64>().ok()?, text[8..10].parse::<i64>().ok()?)
+        // (`get`: what an index sends may have a letter of several bytes just there.)
+        let number = |at: std::ops::Range<usize>| text.get(at)?.parse::<i64>().ok();
+        (number(0..4)?, number(5..7)?, number(8..10)?)
     } else {
         let mut words = text.split_whitespace().skip_while(|word| word.ends_with(','));
         let day = words.next()?.parse::<i64>().ok()?;

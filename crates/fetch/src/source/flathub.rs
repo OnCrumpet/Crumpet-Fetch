@@ -571,6 +571,22 @@ struct Permissions {
     devices: Vec<String>,
     #[serde(default)]
     shared: Vec<String>,
+    /// The programs of the person's session it may talk to.
+    #[serde(default, rename = "session-bus", alias = "session_bus")] // (not shown)
+    session: serde_json::Value,
+}
+
+impl Permissions {
+    /// The names it may talk to or go by. Read leniently: this list being written some
+    /// other way must not cost the others.
+    fn talks(&self) -> Vec<String> {
+        ["talk", "own"] // (not shown)
+            .iter()
+            .filter_map(|how| self.session.get(how)?.as_array())
+            .flatten()
+            .filter_map(|name| name.as_str().map(str::to_string))
+            .collect()
+    }
 }
 
 /// Flathub serves pictures from its own media host; nothing else is ever fetched.
@@ -589,6 +605,7 @@ fn number(value: &Option<serde_json::Value>) -> Option<u64> {
 impl Flathub {
     fn summary_from(&self, id: String, name: String, summary: String, developer: Option<String>) -> AppSummary {
         AppSummary {
+            project: None,
             name: if name.is_empty() { id.rsplit('.').next().unwrap_or(&id).to_string() } else { name },
             author: developer.unwrap_or_default(),
             summary,
@@ -753,15 +770,17 @@ impl Source for Flathub {
         SourceKind::Flathub
     }
 
-    /// Wherever Flatpak is set up, or can be from the system's own packages. (Where
+    /// Wherever Flatpak is set up, or can be from the system's own packages (which no
+    /// system that is one read-only image takes). (Where
     /// it is not set up yet, or Flathub is turned off in it, its apps are still shown,
     /// each with the way to set it up or turn it on: see `compat::NO_FLATPAK` and
     /// `compat::NO_FLATHUB`. They are no option to install until then, so never
     /// "Best here" either.)
     fn available_on(&self, platform: &Platform) -> bool {
         use crate::platform::LinuxFamily;
-        let can_have =
-            |l: &crate::platform::LinuxInfo| l.flatpak || !matches!(l.family, LinuxFamily::Alpine | LinuxFamily::Other);
+        let can_have = |l: &crate::platform::LinuxInfo| {
+            l.flatpak || !(l.image || matches!(l.family, LinuxFamily::Alpine | LinuxFamily::Other))
+        };
         platform.os == Os::Linux && platform.linux.as_ref().is_some_and(can_have)
     }
 
@@ -957,6 +976,12 @@ impl Source for Flathub {
             .then(|| super::Browsed { order: "Flathub's catalogue on this computer, A to Z".to_string(), apps })
     }
 
+    fn addresses(&self, key: &str) -> Vec<String> {
+        let urls = self.appstream(key).ok().and_then(|app| app.urls);
+        let urls = urls.map(|urls| [urls.homepage, urls.vcs_browser, urls.bugtracker, urls.help]);
+        urls.into_iter().flatten().flatten().collect()
+    }
+
     fn summary(&self, key: &str) -> Result<AppSummary> {
         let a = self.appstream(key)?;
         let verified = a.verified();
@@ -1097,7 +1122,7 @@ impl Source for Flathub {
         let Some(asked) = summary.and_then(|summary| summary.metadata).map(|metadata| metadata.permissions) else {
             return Vec::new();
         };
-        crate::safety::of_flatpak(&asked.filesystems, &asked.devices, &asked.shared)
+        crate::safety::of_flatpak(key, &asked.filesystems, &asked.devices, &asked.shared, &asked.talks())
     }
 
     fn search_hits_are_final(&self) -> Option<&'static str> {

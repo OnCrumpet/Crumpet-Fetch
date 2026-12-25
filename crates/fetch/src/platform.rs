@@ -124,6 +124,10 @@ pub struct LinuxInfo {
     /// SteamOS): packages are not installed into it in the ordinary way, and apps are
     /// meant to come as Flatpaks.
     pub image: bool,
+    /// This is Ubuntu Touch: a read-only image, looked after by its own updater, whose
+    /// apps are click packages. It has Debian's tools but no use for them, and no
+    /// Flatpak, nor a way to set it up.
+    pub ubuntu_touch: bool,
     /// Windows programs can be set up to run here through Proton (see `winrun`): the
     /// store was told to offer them, and what that needs is on the device.
     pub windows: bool,
@@ -221,6 +225,7 @@ pub const PRESETS: &[&str] = &[
     "linux-x64-arch",
     "linux-x64-alpine",
     "linux-arm64-debian",
+    "ubuntu-touch",
     "macos-arm64",
     "macos-x64",
     "android-arm64",
@@ -297,6 +302,9 @@ impl Platform {
             if l.flatpak {
                 formats.push("Flatpak");
             }
+            if l.ubuntu_touch {
+                formats.push("Ubuntu Touch apps");
+            }
             if l.snap {
                 formats.push("Snap");
             }
@@ -326,11 +334,14 @@ impl Platform {
     }
 
     /// Could Windows programs be set up here? An ordinary 64-bit Linux with the
-    /// usual C library, and Python for the launcher (or the launcher itself).
+    /// usual C library, and Python for the launcher (or the launcher itself). Not a
+    /// device with Ubuntu Touch, though its image for PCs has all three: Proton draws
+    /// for a desktop's window system, and a phone's has no place for its windows.
+    /// [Not tried there: left out, since nothing was seen to work.]
     pub fn could_run_windows(&self) -> bool {
         self.os == Os::Linux
             && self.arch == Arch::X86_64
-            && self.linux.as_ref().is_some_and(|linux| linux.libc == Libc::Gnu)
+            && self.linux.as_ref().is_some_and(|linux| linux.libc == Libc::Gnu && !linux.ubuntu_touch)
             && (on_path("python3") || on_path("umu-run"))
     }
 
@@ -365,6 +376,7 @@ impl Platform {
                 snap: false,
                 aur_helper: (family == LinuxFamily::Arch).then(|| "paru".to_string()),
                 image: false,
+                ubuntu_touch: false,
                 windows: false,
                 flathub_off: false,
                 multilib_off: false,
@@ -406,6 +418,16 @@ impl Platform {
             }
             "linux-arm64-debian" => {
                 p(Os::Linux, Aarch64, &[], linux("Debian 13", LinuxFamily::Debian, Libc::Gnu), Desktop, "")
+            }
+            // A phone with Ubuntu Touch.
+            "ubuntu-touch" => {
+                let mut phone =
+                    p(Os::Linux, Aarch64, &[], linux("Ubuntu Touch 24.04", LinuxFamily::Debian, Libc::Gnu), Mobile, "");
+                if let Some(linux) = &mut phone.linux {
+                    (linux.ubuntu_touch, linux.image) = (true, true);
+                    (linux.dpkg, linux.flatpak) = (false, false);
+                }
+                phone
             }
             "macos-arm64" => p(Os::MacOs, Aarch64, &[X86_64], None, Desktop, "macOS (Apple silicon)"),
             "macos-x64" => p(Os::MacOs, X86_64, &[], None, Desktop, "macOS (Intel)"),
@@ -616,7 +638,7 @@ fn detect_form_factor(os: Os) -> FormFactor {
             let running = running_commands();
             match couch_session(&env, &running) {
                 Some(_) => FormFactor::Tv,
-                None if phone_session(&env, &machine, &running) => FormFactor::Mobile,
+                None if phone_session(&env, &machine, &running) || ubuntu_touch(&os_release()) => FormFactor::Mobile,
                 None => FormFactor::Desktop,
             }
         }
@@ -784,6 +806,22 @@ pub fn has_controller_buttons(keys: &str) -> bool {
     (0x120..=0x13f_usize).any(|button| words.get(button / bits).is_some_and(|word| word >> (button % bits) & 1 == 1))
 }
 
+/// What the system says about itself.
+fn os_release() -> String {
+    std::fs::read_to_string("/etc/os-release")
+        .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
+        .unwrap_or_default()
+}
+
+/// Is this Ubuntu Touch, going by its `os-release`? Everything else there reads as the
+/// Ubuntu it is built from. [Seen on 24.04-2.x.]
+pub fn ubuntu_touch(os_release: &str) -> bool {
+    os_release.lines().any(|line| {
+        line.trim().strip_prefix("VARIANT_ID=").is_some_and(|v| v.trim_matches(['"', '\'']) == "touch")
+        // (not shown)
+    })
+}
+
 /// Parse the contents of `/etc/os-release` into (pretty name, family).
 pub fn parse_os_release(text: &str) -> (String, LinuxFamily) {
     let mut id = String::new();
@@ -831,11 +869,30 @@ fn on_path(program: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Which package managers this is a system of: dpkg's (Debian's), rpm's, pacman's. By
+/// the distribution first, for one it is known to be of: another's tools can be
+/// installed on it (dpkg on Fedora, to look into packages; a game called `pacman` on
+/// Debian) and install nothing there. Only an unknown one goes by the tools it has.
+fn package_managers(family: LinuxFamily, has: &dyn Fn(&str) -> bool) -> (bool, bool, bool) {
+    match family {
+        LinuxFamily::Debian => (has("dpkg"), false, false),
+        LinuxFamily::Fedora | LinuxFamily::Suse => (false, has("rpm"), false),
+        LinuxFamily::Arch => (false, false, has("pacman")),
+        // (Crumpet OS has pacman in its image, which came with the packages it is built
+        // from. It has nothing it could change there. Alpine's own is apk.)
+        LinuxFamily::Alpine | LinuxFamily::CrumpetOs => (false, false, false),
+        LinuxFamily::Other => (has("dpkg"), has("rpm") && !has("dpkg"), has("pacman")),
+    }
+}
+
 fn detect_linux() -> LinuxInfo {
-    let text = std::fs::read_to_string("/etc/os-release")
-        .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
-        .unwrap_or_default();
-    let (distro, family) = parse_os_release(&text);
+    let text = os_release();
+    let (mut distro, family) = parse_os_release(&text);
+    let ubuntu_touch = ubuntu_touch(&text);
+    if ubuntu_touch {
+        // (It calls itself by the name of the Ubuntu it is built from.)
+        distro = distro.replacen("Ubuntu", "Ubuntu Touch", 1);
+    }
     // A musl system has musl's loader and no glibc one.
     let has_musl_loader = std::fs::read_dir("/lib")
         .map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("ld-musl-")))
@@ -847,21 +904,22 @@ fn detect_linux() -> LinuxInfo {
     // name beside musl's: that runs some glibc programs, not all.)
     let alpine = family == LinuxFamily::Alpine;
     let libc = if has_musl_loader && (alpine || !has_glibc_loader) { Libc::Musl } else { Libc::Gnu };
-    // (Crumpet OS has pacman in its image, which came with the packages it is built
-    // from. It has nothing it could change there.)
     let own = family == LinuxFamily::CrumpetOs;
-    let pacman = on_path("pacman") && !own;
+    let (dpkg, rpm, pacman) = package_managers(family, &on_path);
     LinuxInfo {
         distro,
         family,
         libc,
-        dpkg: on_path("dpkg"),
-        rpm: on_path("rpm") && !on_path("dpkg"),
+        dpkg: dpkg && !ubuntu_touch,
+        rpm,
         pacman,
         flatpak: on_path("flatpak"),
-        snap: on_path("snap"),
+        // (Ubuntu Touch comes with snapd, but not with `pkexec`, which snaps are set up
+        // through here, and snapd refuses a program that asks for itself.)
+        snap: on_path("snap") && !ubuntu_touch,
         aur_helper: ["paru", "yay", "pikaur", "aura"].iter().find(|h| on_path(h)).map(|h| h.to_string()),
-        image: own || Path::new("/run/ostree-booted").exists() || on_path("steamos-update"),
+        image: own || Path::new("/run/ostree-booted").exists() || on_path("steamos-update") || ubuntu_touch,
+        ubuntu_touch,
         // Off until the settings say otherwise; see `Platform::offer_windows`.
         windows: false,
         flathub_off: {
@@ -925,6 +983,22 @@ mod tests {
         assert!(!phone_session(&with(&[]), "", &running("vi /usr/libexec/phosh")));
     }
 
+    #[test]
+    fn ubuntu_touch_is_a_phone_without_debians_packages() {
+        let about =
+            "PRETTY_NAME=\"Ubuntu 24.04.5 LTS\"\nNAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\nVARIANT_ID=touch\n";
+        assert!(ubuntu_touch(about) && ubuntu_touch("VARIANT_ID=\"touch\""));
+        assert!(!ubuntu_touch("NAME=\"Ubuntu\"\nID=ubuntu\n") && !ubuntu_touch("VARIANT_ID=touchpad"));
+        let phone = Platform::preset("ubuntu-touch").unwrap();
+        assert_eq!(phone.friendly(), "This phone");
+        let formats = phone.facts().into_iter().find(|(name, _)| name == "Installable formats").unwrap().1;
+        assert!(!formats.contains(".deb") && !formats.contains("Flatpak"), "{formats}");
+        // The image for PCs has what Windows programs need elsewhere.
+        let mut pc = Platform::preset("linux-x64-debian").unwrap();
+        pc.linux.as_mut().unwrap().ubuntu_touch = true;
+        assert!(!pc.could_run_windows());
+    }
+
     use super::*;
 
     #[test]
@@ -982,6 +1056,19 @@ mod tests {
             parse_os_release("PRETTY_NAME=\"Crumpet OS 2\"\nID=crumpetos\nID_LIKE=arch\n"),
             ("Crumpet OS 2".to_string(), LinuxFamily::CrumpetOs)
         );
+    }
+
+    #[test]
+    fn another_distributions_tools_do_not_make_it_that_distribution() {
+        let everything = |_: &str| true;
+        assert_eq!(package_managers(LinuxFamily::Debian, &everything), (true, false, false));
+        assert_eq!(package_managers(LinuxFamily::Fedora, &everything), (false, true, false));
+        assert_eq!(package_managers(LinuxFamily::Suse, &everything), (false, true, false));
+        assert_eq!(package_managers(LinuxFamily::Arch, &everything), (false, false, true));
+        assert_eq!(package_managers(LinuxFamily::CrumpetOs, &everything), (false, false, false));
+        // One of no known family: by what it has.
+        assert_eq!(package_managers(LinuxFamily::Other, &|tool| tool == "rpm"), (false, true, false));
+        assert_eq!(package_managers(LinuxFamily::Other, &|tool| tool != "pacman"), (true, false, false));
     }
 
     #[test]
