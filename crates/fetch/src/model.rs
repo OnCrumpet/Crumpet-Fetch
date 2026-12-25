@@ -67,7 +67,7 @@ pub enum SourceKind {
 impl SourceKind {
     /// Does this store sell or give games and nothing else? No app is looked for there.
     pub fn has_only_games(self) -> bool {
-        matches!(self, SourceKind::Steam | SourceKind::Gog | SourceKind::Epic)
+        matches!(self, SourceKind::Steam | SourceKind::Gog | SourceKind::Epic | SourceKind::Amazon)
     }
 
     /// A code host whose projects publish release files (as opposed to a package repository).
