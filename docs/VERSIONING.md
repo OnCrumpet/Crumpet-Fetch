@@ -28,10 +28,10 @@ built from that release's tag (the recipes repository's `scripts/readers.sh`).
    one entry (one id) may stand side by side for versions that do not overlap; a
    reader takes the one that fits it (should two fit, the one starting later).
 2. **A change of the list's form goes in a new file.** The form a file is in never
-   changes while a supported release reads it. Releases before 0.11 read
-   `index.json` (form 1); from 0.11 on, `index-v2.json` (form 2), and `index.json`
+   changes while a supported release reads it. Releases before 0.10.2 read
+   `index.json` (form 1); from 0.10.2 on, `index-v2.json` (form 2), and `index.json`
    only where `index-v2.json` cannot be had. A form 3 would be `index-v3.json`.
-3. **The reader is tolerant** (from 0.11):
+3. **The reader is tolerant** (from 0.10.2):
    - an entry it cannot use is skipped alone, never the whole list;
    - the copy of each entry that last worked is kept (`recipes-kept.json` in the
      cache), and stands in for an entry that comes in a form it cannot use, and for
@@ -50,14 +50,14 @@ built from that release's tag (the recipes repository's `scripts/readers.sh`).
 ## The support window
 
 The latest two minor versions of Crumpet Fetch, every release of each, and `main`.
-Now that is 0.10.0, 0.10.1 and `main`; once 0.11.0 is out, 0.10.x and 0.11.x. A file
+Now that is every 0.10 and `main`; once 0.11.0 is out, 0.10.x and 0.11.x. A file
 read only by releases that have left the window is frozen: it stays where it is and
 is no longer updated. Copies of those releases keep what it last held.
 
 Crumpet Market names the Fetch tag it is built on, so a Market release is in the
 window when its Fetch is.
 
-## How the releases before 0.11 read a list
+## How the releases before 0.10.2 read a list
 
 Found with their own code (tags v0.10.0 and v0.10.1, which read recipes and run
 recipes the same way), and what the recipes repository therefore puts in
@@ -76,11 +76,12 @@ recipes the same way), and what the recipes repository therefore puts in
 | A recipe that worked and now cannot be read | Gone until the list is mended: nothing is kept but what came with the release |
 
 So `index.json` holds, for each id, only the copy for those releases, with no
-`fetch`. Copies side by side need `index-v2.json`, which only 0.11 on reads.
+`fetch`. Copies side by side need `index-v2.json`, which only 0.10.2 on reads.
 
 ## Adding a release, or a form
 
-- A new release joins the window in the recipes repository's `scripts/readers.sh`;
+- A new release joins the window in the recipes repository's `scripts/readers.sh`
+  (`READERS`) as soon as it is out, the small ones too;
   the oldest minor's releases leave it there. The file only they read is then frozen.
 - A new form: a new file name in `recipe::SHARED` (and `runrecipe::SHARED`), the
   newer reader added to `scripts/readers.sh`, and the previous file still put

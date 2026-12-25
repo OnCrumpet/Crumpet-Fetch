@@ -39,9 +39,33 @@ pub(super) fn put_on_desktop(dirs: &Dirs, id: &str, entry: &Path) {
     }
 }
 
-/// Where an app's entry in the app menu is.
+/// Where an app's entry in the app menu is: named after its id. Two ids can come out as
+/// one name (`foo-bar/baz` and `foo/bar-baz`): the entry that is there is then the
+/// other's, and this one has a name with the sum of its id in it. Entries that are there
+/// already keep their names.
 pub fn menu_entry_path(dirs: &Dirs, id: &str) -> PathBuf {
-    dirs.menu.join(format!("crumpet-{}.desktop", slug_of(id)))
+    let plain = dirs.menu.join(format!("crumpet-{}.desktop", slug_of(id)));
+    let sum: String = Sha256::digest(id.to_ascii_lowercase()).iter().take(4).map(|b| format!("{b:02x}")).collect();
+    let own = dirs.menu.join(format!("crumpet-{}-{sum}.desktop", slug_of(id)));
+    match own.is_file() || of_another(&plain, id) {
+        true => own,
+        false => plain,
+    }
+}
+
+/// Is this a menu entry the store wrote for another app than `id`?
+fn of_another(path: &Path, id: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let whose =
+        text.lines().find_map(|line| line.strip_prefix("X-Crumpet-App=").or_else(|| line.strip_prefix("X-Bilby-App=")));
+    whose.is_some_and(|whose| !crumpet_fetch::model::same_app(whose, id))
+}
+
+/// The name an app's own files beside the entry have (its picture): the entry's.
+fn name_of_entry(dirs: &Dirs, id: &str) -> String {
+    let entry = menu_entry_path(dirs, id);
+    let stem = entry.file_stem().unwrap_or_default().to_string_lossy();
+    stem.strip_prefix("crumpet-").unwrap_or(&stem).to_string()
 }
 
 /// Where Bilby put it, before it became Crumpet Store: an entry it made is still
@@ -149,8 +173,7 @@ pub(super) fn appimage_icon(dirs: &Dirs, id: &str, appimage: &Path) -> Option<Pa
         if !icon.starts_with(&whole) || !icon.is_file() {
             return None;
         }
-        let slug: String =
-            id.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+        let slug = name_of_entry(dirs, id);
         let kept = dirs.applications.join(".icons");
         std::fs::create_dir_all(&kept).ok()?;
         let to = kept.join(format!("{slug}.png"));
@@ -167,16 +190,14 @@ pub(super) fn appimage_icon(dirs: &Dirs, id: &str, appimage: &Path) -> Option<Pa
             .ok()
             .filter(|icon| icon.starts_with(&folder) && icon.is_file())?;
         let svg = std::fs::read(&icon).is_ok_and(|bytes| !bytes.starts_with(b"\x89PNG"));
-        let slug: String =
-            id.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+        let slug = name_of_entry(dirs, id);
         let kept = dirs.applications.join(".icons");
         std::fs::create_dir_all(&kept).ok()?;
         let to = kept.join(format!("{slug}.{}", if svg { "svg" } else { "png" }));
         std::fs::copy(&icon, &to).ok()?;
         return Some(to);
     }
-    let slug: String =
-        id.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    let slug = name_of_entry(dirs, id);
     let work = dirs.cache.join(format!("icon-of-{slug}"));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).ok()?;
@@ -278,7 +299,7 @@ pub(super) fn write_menu_entry(
     std::fs::write(&path, entry)?;
     // One entry per app: the one Bilby wrote for it makes way.
     let old = bilbys_menu_entry_path(dirs, id);
-    if ours(&old) {
+    if ours(&old) && !of_another(&old, id) {
         let _ = std::fs::remove_file(old);
     }
     Ok(path)
@@ -618,17 +639,17 @@ pub fn unregister_self(dirs: &Dirs) {
 
 /// Take an app's entry out of the app menu, if the store put one there.
 pub fn remove_menu_entry(dirs: &Dirs, id: &str) {
+    // (Named before the entry goes: which name it has is seen from the entry.)
+    let on_desktop = desktop_icon_path(dirs, id);
     // Only files this store wrote: the name is ours, and so is the marker inside.
     for path in [menu_entry_path(dirs, id), bilbys_menu_entry_path(dirs, id)] {
-        if ours(&path) {
+        if ours(&path) && !of_another(&path, id) {
             let _ = std::fs::remove_file(path);
         }
     }
     // And its icon on the desktop, by the same test.
-    if let Some(icon) = desktop_icon_path(dirs, id) {
-        if ours(&icon) {
-            let _ = std::fs::remove_file(icon);
-        }
+    if let Some(icon) = on_desktop.filter(|icon| ours(icon) && !of_another(icon, id)) {
+        let _ = std::fs::remove_file(icon);
     }
 }
 
@@ -677,7 +698,9 @@ pub fn clear_left_behind(
         for left in &app.left_behind {
             let file = Path::new(left);
             let not_ours = !file.exists() || !file.starts_with(&dirs.applications);
-            let spare = there && running != Some(file) && !named(left);
+            // (A Windows program's own Windows holds what the person saved in it: it
+            // goes only when they remove the app, see `remove_app`.)
+            let spare = there && running != Some(file) && !named(left) && !crate::winrun::is_launcher(file);
             if not_ours || (spare && super::remove_placed(dirs, file)) {
                 done.push(left.clone());
             }

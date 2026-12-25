@@ -48,16 +48,15 @@ pub(crate) fn of<T: Named>(
     // Not written once told to stop: signed out meanwhile, nothing of the account is
     // to be kept.
     if learnt && going() {
-        // Only what the account owns now is kept. Written beside and moved into
-        // place, so that a half-written file is never read.
+        // Only what the account owns now is kept, in a file only the person can read:
+        // it says what is theirs.
         let mut keep: Vec<&T> = owned.iter().filter_map(|id| known.get(id)).collect();
         keep.sort_by_key(|one| one.id());
-        if let (Some(folder), Ok(text)) = (kept.parent(), serde_json::to_string(&keep)) {
-            let beside = kept.with_extension("writing");
-            if std::fs::create_dir_all(folder).is_ok() && std::fs::write(&beside, text).is_ok() {
-                let _ = std::fs::rename(&beside, kept);
-            }
+        if let Ok(text) = serde_json::to_string(&keep) {
+            let _ = crate::library::write_private(kept, text.as_bytes());
         }
+    } else {
+        crate::library::keep_private(kept);
     }
     let mut all: Vec<T> = owned.iter().filter_map(|id| known.get(id).cloned()).collect();
     all.sort_by(|a, b| a.name().to_lowercase().cmp(&b.name().to_lowercase()).then(a.id().cmp(&b.id())));

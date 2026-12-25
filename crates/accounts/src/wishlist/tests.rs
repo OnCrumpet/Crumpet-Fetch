@@ -25,8 +25,10 @@ fn look(
     ids
 }
 
+/// A store that answers about every one, and does not know 9 or 19.
 fn named(asked: &[String]) -> Vec<(String, String)> {
-    asked.iter().filter(|key| *key != "9").map(|key| (key.clone(), format!("Game {key}"))).collect()
+    let name = |key: &str| if matches!(key, "9" | "19") { String::new() } else { format!("Game {key}") };
+    asked.iter().map(|key| (key.clone(), name(key))).collect()
 }
 
 #[test]
@@ -65,6 +67,17 @@ fn a_game_new_to_the_wishlist_is_brought_once() {
     // The store not answering at all: nothing given up, asked again next time.
     assert!(look(steam, "steam:a", &["6"], &mut favourites, &seen, |_: &[String]| Vec::new()).is_empty());
     assert_eq!(look(steam, "steam:a", &["6"], &mut favourites, &seen, named), ["steam:6"]);
+
+    // Answering about some of them only: the others are asked about again.
+    let some = |asked: &[String]| named(&asked[..2]);
+    assert_eq!(look(steam, "steam:a", &["10", "19", "11", "12"], &mut favourites, &seen, some), ["steam:10"]);
+    assert_eq!(
+        look(steam, "steam:a", &["10", "19", "11", "12"], &mut favourites, &seen, |asked: &[String]| {
+            assert_eq!(asked, ["11", "12"], "not the one it did not know");
+            named(asked)
+        }),
+        ["steam:11", "steam:12"]
+    );
 
     // Each wishlist is its own: another store's, and another account's.
     assert_eq!(look(SourceKind::Gog, "gog:u", &["5"], &mut favourites, &seen, named), ["gog:5"]);

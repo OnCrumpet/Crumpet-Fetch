@@ -44,9 +44,10 @@ pub struct Found {
 /// `steam:<account>`). A game is brought when it was not seen on that wishlist
 /// before, is not a favourite already, is not the person's own (`theirs`, by id),
 /// and `names` knows what it is called (`names` is asked for at most `MOST` at once,
-/// and answers with the key and the name of each it knows). Where `names` answered
-/// at all, one it did not name (no longer sold, say) is given up; where it did not
-/// (no network), all are asked for again at a later look, as is what is past `MOST`.
+/// and answers with the key and the name of each, an empty name for one the store
+/// answered about and does not know). One without a name (no longer sold, say) is given
+/// up; one there was no answer about (no network, or for some of them only) is asked
+/// for again at a later look, as is what is past `MOST`.
 pub fn bring(
     kind: SourceKind,
     list: &str,
@@ -82,10 +83,10 @@ pub fn bring(
             })
         })
         .collect();
-    let later = |key: &String| {
-        fresh.contains(&key)
+    let later = |key: &&String| {
+        fresh.contains(key)
             && !favourites.iter().any(|favourite| favourite.id == id_of(key))
-            && (named.is_empty() || !asked.contains(key))
+            && !named.iter().any(|(named, _)| named == *key)
     };
     let seen = wished.iter().filter(|key| !later(key)).cloned().collect();
     Found { favourites, seen }

@@ -19,6 +19,7 @@ use std::sync::{Arc, RwLock};
 pub struct Amazon {
     owned: Arc<RwLock<Vec<AmazonGame>>>,
     os: Os,
+    country: String,
 }
 
 /// What is said of one on Linux.
@@ -27,7 +28,16 @@ pub const ON_LINUX: &str = "Made for Windows: Amazon has no Linux version of it.
 impl Amazon {
     /// `owned` is what the person's account owns, kept up to date by whoever signs in.
     pub fn new(owned: Arc<RwLock<Vec<AmazonGame>>>, platform: &Platform) -> Amazon {
-        Amazon { owned, os: platform.os }
+        Amazon { owned, os: platform.os, country: "US".to_string() }
+    }
+
+    /// Whose board's rating counts (two letters, as in `CA`); anything that is not a country
+    /// code leaves it as it was.
+    pub fn in_country(mut self, code: &str) -> Self {
+        if let Some(country) = crate::region::country(code) {
+            self.country = country;
+        }
+        self
     }
 
     fn game(&self, key: &str) -> Result<AmazonGame> {
@@ -44,13 +54,14 @@ fn picture(url: &str) -> Option<String> {
     url.starts_with("https://").then(|| url.to_string())
 }
 
-fn summary(game: &AmazonGame) -> AppSummary {
+fn summary(game: &AmazonGame, country: &str) -> AppSummary {
     let mut app = AppSummary::new(AppId::new(SourceKind::Amazon, game.key.clone()), game.title.clone());
     app.author = game.maker.clone();
     app.summary = game.about.lines().next().unwrap_or_default().chars().take(160).collect();
     app.icon_url = picture(&game.icon).or_else(|| picture(&game.wide));
     app.categories = vec!["games"];
     app.game_kind = game.genres.iter().find_map(|genre| crate::categories::map::game_kind(genre));
+    (app.min_age, app.adult) = crate::parental::age_in(&game.ratings, country);
     app
 }
 
@@ -77,7 +88,12 @@ impl Source for Amazon {
             return Ok(Vec::new());
         }
         let owned = self.owned.read().unwrap();
-        Ok(owned.iter().filter(|g| g.title.to_lowercase().contains(&query)).take(limit.max(1)).map(summary).collect())
+        Ok(owned
+            .iter()
+            .filter(|g| g.title.to_lowercase().contains(&query))
+            .take(limit.max(1))
+            .map(|game| summary(game, &self.country))
+            .collect())
     }
 
     fn search_hits_are_final(&self) -> Option<&'static str> {
@@ -89,7 +105,7 @@ impl Source for Amazon {
     }
 
     fn summary(&self, key: &str) -> Result<AppSummary> {
-        let mut app = summary(&self.game(key)?);
+        let mut app = summary(&self.game(key)?, &self.country);
         app.warning = (self.os == Os::Linux).then(|| ON_LINUX.to_string());
         Ok(app)
     }
@@ -160,12 +176,14 @@ mod tests {
             genres: vec!["Strategy".into()],
             icon: "http://example.org/not-secure.png".into(),
             wide: "https://example.org/wide.jpg".into(),
+            ratings: vec![crate::parental::Rating { board: "USK".into(), age: 12 }],
             ..AmazonGame::default()
         };
         let source = amazon(vec![game]);
         let found = source.search("tide", 5).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].summary.as_str(), found[0].game_kind), ("Boats.", Some("strategy")));
+        assert_eq!((found[0].min_age, found[0].adult), (Some(12), false));
         assert_eq!(found[0].icon_url.as_deref(), Some("https://example.org/wide.jpg"));
         assert!(source.search("t", 5).unwrap().is_empty() && source.search("orchard", 5).unwrap().is_empty());
         let release = source.releases("0a1b-2c").unwrap().remove(0);

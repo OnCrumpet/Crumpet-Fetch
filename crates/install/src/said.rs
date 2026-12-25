@@ -146,6 +146,24 @@ pub fn kernel_files_missing() -> Error {
         .into()
 }
 
+/// Repair on Arch did all the rest, and these packages (names and versions) still miss
+/// files or have damaged ones: no archive of the version they are at was to be had.
+pub fn not_put_back(packages: &str) -> Error {
+    Told::new("Repaired, except for some packages.")
+        .detail(format!("These lost some of their files, and their version could not be found to put them back: {packages}. Install them again from where they came from, or, where pacman's settings hold them back, let them be updated."))
+        .with_log()
+        .into()
+}
+
+/// Repair stopped, with what the tool itself gave as the reason.
+pub fn repair_stopped(tool: &str, cause: &str) -> Error {
+    Told::new("The repair could not finish.")
+        .detail(format!("{tool} said: {cause}"))
+        .action(Action::Repair)
+        .with_log()
+        .into()
+}
+
 /// An update stopped part way through changing the system: Repair finishes it.
 pub fn stopped_partway(cause: &str) -> Error {
     let detail = match cause.is_empty() {
@@ -188,6 +206,24 @@ pub fn broken_source(named: &str, off: Option<&str>) -> Error {
         Some(off) => told.action(Action::SwitchOffSource(off.to_string())).into(),
         None => told.into(),
     }
+}
+
+/// The system's own software source could not be read: never one to switch off.
+pub fn system_source_unread(named: &str) -> Error {
+    Told::new("The system's own software source could not be read.")
+        .detail(format!("The source: {named}. Its server may be busy: try again later. If it stays like this for days, this release of the system may have ended."))
+        .action(Action::TryAgain)
+        .with_log()
+        .into()
+}
+
+/// The lists of updates were asked for again, and all or some of them did not come.
+pub fn lists_not_fetched() -> Error {
+    Told::new("The list of updates could not be fetched.")
+        .detail("Some or all of the software sources could not be reached, so there may be updates that are not shown. Check the connection, then try again.")
+        .action(Action::TryAgain)
+        .with_log()
+        .into()
 }
 
 /// Windows asked for permission to install it (its own prompt), and it was not given.
@@ -295,6 +331,43 @@ pub fn game_first() -> Error {
 /// Something this needs is not on the device, and can be put there.
 pub fn needs(summary: &str, detail: &str, helper: crumpet_fetch::told::Helper) -> Error {
     Told::new(summary).detail(detail).action(Action::Install(helper)).into()
+}
+
+/// A downloaded Flatpak file goes by the name of an app the device has from somewhere
+/// else (`there`, `id` to Flatpak), and would take its place.
+pub fn would_replace(id: &str, there: &str) -> Error {
+    Told::new(format!("{NAME} was not installed, because it would take the place of the {there} already on this device."))
+        .plain(format!("This was not installed, because it would take the place of the {there} already on this device."))
+        .detail(format!(
+            "The file goes by the name {id}, and so does the {there} you have. Press Install on the app's page to decide which one you want."
+        ))
+        .action(Action::AllowReplacing { id: id.to_string(), there: there.to_string() })
+        .into()
+}
+
+/// The same, where Flatpak itself will not put one over the other.
+pub fn uninstall_first(there: &str) -> Error {
+    Told::new(format!("Uninstall {there} first to install {NAME}."))
+        .plain(format!("Uninstall {there} first to install this."))
+        .detail(format!("{there} comes from a source that signs its apps, and Flatpak does not replace it with a file that source did not sign."))
+        .into()
+}
+
+/// A downloaded Flatpak file that holds no app but something apps run on.
+pub fn not_an_app(reference: &str) -> Error {
+    Told::new("This Flatpak file is not an app, so it was not installed.")
+        .detail(format!("It holds {reference}, a part that other Flatpak apps run on. A downloaded file could change all of those apps, so Crumpet Market installs such parts only from the sources set up on this device."))
+        .into()
+}
+
+/// The person's own Flatpak sources have one called `remote` that is not the real one.
+pub fn not_the_real_source(name: &str, remote: &str, address: &str) -> Error {
+    let command = format!("flatpak remote-delete --user {remote}"); // (not shown)
+    Told::new(format!("The source called {name} in Flatpak is not {name}'s own."))
+        .detail(format!(
+            "It gets its apps from {address}, so Crumpet Market does not install from it. To remove it, run this in a terminal, then try again: {command}"
+        ))
+        .into()
 }
 
 /// The same error, where what was being done was taking an app off the device:

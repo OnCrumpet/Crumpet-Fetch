@@ -21,6 +21,7 @@ use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::library::now_unix;
 use crate::model::{AppId, AppSummary, Asset, Discount, Release, SourceKind};
+use crate::parental::Rating;
 use crate::platform::{Os, Platform};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -53,7 +54,7 @@ const GAMES: &str = "games/edition/base";
 /// What is asked of every game.
 const FIELDS: &str = "namespace title description longDescription effectiveDate releaseDate \
     developerDisplayName publisherDisplayName seller{name} keyImages{type url} tags{id name groupName} \
-    categories{path} catalogNs{mappings(pageType:\"productHome\"){pageSlug}} productSlug \
+    categories{path} catalogNs{mappings(pageType:\"productHome\"){pageSlug} ageGatings{ratingSystem ageControl}} productSlug \
     price(country:$country){totalPrice{discountPrice originalPrice currencyCode currencyInfo{decimals}} \
     lineOffers{appliedRules{endDate}}}";
 
@@ -204,6 +205,18 @@ struct Category {
 struct Mapped {
     #[serde(default)]
     mappings: Option<Vec<Mapping>>,
+    #[serde(default, rename = "ageGatings")]
+    ratings: Option<Vec<AgeRating>>,
+}
+
+/// What one ratings board says of a game.
+#[derive(Deserialize, Clone, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct AgeRating {
+    rating_system: String,
+    /// The age from which it may be played, whichever board says it. -1 where the board
+    /// refused to rate it, and nothing where it was not asked.
+    age_control: Option<i32>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -401,7 +414,7 @@ impl Offer {
         sentence.map(str::to_string).unwrap_or(said)
     }
 
-    fn summary(&self, now: u64, gifts: &[Gift]) -> Option<AppSummary> {
+    fn summary(&self, now: u64, gifts: &[Gift], country: &str) -> Option<AppSummary> {
         let title = self.title.trim();
         let slug = self.slug();
         if title.is_empty() {
@@ -422,6 +435,12 @@ impl Offer {
         app.game_kind = self.named("genre").find_map(crate::categories::map::game_kind);
         app.controls.gamepad = self.tagged("9549");
         app.cloud_saves = self.tagged("21894");
+        let ratings = self.catalog_ns.as_ref().and_then(|ns| ns.ratings.as_deref()).unwrap_or_default();
+        let ratings: Vec<Rating> = ratings
+            .iter()
+            .filter_map(|rating| Some(Rating { board: rating.rating_system.clone(), age: rating.age_control? }))
+            .collect();
+        (app.min_age, app.adult) = crate::parental::age_in(&ratings, country);
         app.icon_url = self
             .picture(&["OfferImageWide", "DieselStoreFrontWide", "featuredMedia", "OfferImageTall", "Thumbnail"])
             .map(|url| sized(&url, 854, 480));
@@ -702,7 +721,7 @@ impl Epic {
         let (now, gifts) = (now_unix(), self.gifts());
         let mut seen = std::collections::HashSet::new();
         here.into_iter()
-            .filter_map(|offer| offer.summary(now, &gifts))
+            .filter_map(|offer| offer.summary(now, &gifts, &self.country))
             .filter(|app| seen.insert(app.id.clone()))
             .collect()
     }
@@ -831,7 +850,7 @@ impl Source for Epic {
         let now = now_unix();
         keys.chunks(AT_ONCE)
             .flat_map(|some| self.many(some).unwrap_or_default())
-            .filter_map(|offer| offer.summary(now, &gifts))
+            .filter_map(|offer| offer.summary(now, &gifts, &self.country))
             .map(|app| (app.id.key, app.price, app.discount))
             .collect()
     }
@@ -844,8 +863,9 @@ impl Source for Epic {
     fn summary(&self, key: &str) -> Result<AppSummary> {
         let offer = self.lookup(key)?;
         let (now, gifts) = (now_unix(), self.gifts());
-        let mut app =
-            offer.summary(now, &gifts).ok_or_else(|| Error::NotFound(format!("Epic has no game under \"{key}\".")))?;
+        let mut app = offer
+            .summary(now, &gifts, &self.country)
+            .ok_or_else(|| Error::NotFound(format!("Epic has no game under \"{key}\".")))?;
         app.warning = if !offer.sold(now) && app.price.is_none() {
             Some(NOT_SOLD.to_string())
         } else if self.to_download(key, &offer.title).len() > 1 {
