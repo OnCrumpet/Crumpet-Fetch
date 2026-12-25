@@ -2767,7 +2767,10 @@ impl Catalog {
         // way to use a service here.
         let sofa = on_tv && !self.platform.handheld;
         let for_a_desk = |app: &AppSummary| {
-            sofa && windows_build(app) && !way_through_proton(&app.id) && !crate::rank::is_named(query, app)
+            // (Also by another of its names: "ghub" is Logitech G HUB.)
+            let by_name = crate::rank::is_named(query, app)
+                || alike.is_some_and(|named| !named.stands_in && named.group.members[named.at].is(&app.id));
+            sofa && windows_build(app) && !way_through_proton(&app.id) && !by_name
         };
         // What does not run here comes after everything that does.
         apps.sort_by_key(|app| (app.install_label.as_deref() == Some(NOT_HERE), for_a_desk(app)));
@@ -2887,6 +2890,15 @@ mod tests {
         assert_eq!(first("crumpet-os-tv", "player"), "web:music.example");
         assert_eq!(first("crumpet-os-tv", "harbor player"), "winget:Harbor.Player", "it was named");
         assert_eq!(first("linux-x64-arch", "player"), "winget:Harbor.Player", "a desk has a mouse");
+        // Another of its names is its name too.
+        let now = std::time::Duration::ZERO;
+        let sources: Vec<Arc<dyn Source>> = vec![
+            Arc::new(Slow(SourceKind::Winget, "Logitech.GHUB", now)),
+            Arc::new(Slow(SourceKind::Web, "music.example", now)),
+        ];
+        let platform = Platform::preset("crumpet-os-tv").unwrap();
+        let catalog = Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default());
+        assert_eq!(catalog.search("ghub").apps[0].id.to_string(), "winget:Logitech.GHUB");
     }
 
     /// A source that lists three games of each kind it is asked for, in its own order.

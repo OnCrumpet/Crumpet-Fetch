@@ -129,7 +129,14 @@ fn to_be_bought(app: &AppSummary) -> bool {
 /// Is what was typed the beginning of this app's name, and no whole word of it yet?
 fn only_begins(query: &str, app: &AppSummary) -> bool {
     let typed = words(query).concat();
-    !typed.is_empty() && words(&app.name).concat().starts_with(&typed) && !is_named(query, app) && !holds(query, app)
+    // (Thai, Chinese, Japanese and Korean are written with no spaces, or few: where a word
+    // ends cannot be told.)
+    let spaced = !typed.chars().any(|c| matches!(c, '\u{e00}'..='\u{eff}' | '\u{1100}'..='\u{11ff}' | '\u{2e80}'..));
+    spaced
+        && !typed.is_empty()
+        && words(&app.name).concat().starts_with(&typed)
+        && !is_named(query, app)
+        && !holds(query, app)
 }
 
 /// From its maker itself, as Crumpet Market knows: a maker's website it lists, or a
@@ -641,6 +648,10 @@ mod tests {
         let both = |price: &str| order("recip", vec![disaster(price), recipes()]);
         assert_eq!(both("$19.99")[0], "flathub:org.example.Recipes");
         assert_eq!(both("Free")[0], "steam:1", "one that costs nothing keeps its place");
+        // Where words are written together, half of one cannot be told from the whole.
+        let climb = |price: &str| game("steam:3", "登山模拟器", price, 4_000);
+        let map = || app("flathub:org.example.Map", "登山地图", "Paths", Some(600));
+        assert_eq!(order("登山", vec![climb("$19.99"), map()]), order("登山", vec![climb("Free"), map()]));
         // The whole word, or the whole name: the game more people have is first again.
         assert_eq!(order("recipe for", vec![recipes(), disaster("$19.99")])[0], "steam:1");
         // And a game everyone knows is found before it is typed to the end.
