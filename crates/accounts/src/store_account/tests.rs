@@ -23,6 +23,8 @@ struct State {
     asked: Vec<String>,
     /// The pages the code is typed on, where a test says other ones.
     pages: Option<(String, String)>,
+    /// What happens while a sign-in is being renewed.
+    meanwhile: Option<Box<dyn FnOnce() + Send>>,
 }
 
 const AT: &str = "https://meadow.example";
@@ -84,6 +86,9 @@ impl Http for Meadow {
     }
 
     fn ask_form(&self, url: &str, body: &str) -> Result<String> {
+        let renewing = body.contains("grant_type=refresh_token");
+        let meanwhile = renewing.then(|| self.state.lock().unwrap().meanwhile.take()).flatten();
+        meanwhile.into_iter().for_each(|meanwhile| meanwhile());
         let mut state = self.state.lock().unwrap();
         state.asked.push(url.to_string());
         assert!(body.contains("client_id=crumpet"), "{body}");
@@ -281,6 +286,20 @@ fn a_store_signs_people_in_on_one_server_only() {
     assert_eq!(problems.len(), 2, "{problems:?}");
 }
 
+/// A store on the internet has no business with the programs on this device.
+#[test]
+fn only_a_store_on_this_device_answers_on_it() {
+    let live = Live { search: "http://127.0.0.1:631/x".into(), ..Default::default() };
+    for (base, wrong) in [
+        ("https://meadow.example/s.json", 1),
+        ("http://192.168.1.2/s.json", 1),
+        ("http://127.0.0.1:8000/s.json", 0),
+        ("http://localhost:8000/s.json", 0),
+    ] {
+        assert_eq!(live.problems(base).len(), wrong, "{base}");
+    }
+}
+
 #[test]
 fn the_code_is_typed_on_the_stores_own_server_or_nowhere() {
     let (web, added) = Meadow::new();
@@ -309,7 +328,7 @@ fn a_store_that_does_not_answer_is_named_and_the_others_are_not_lost() {
         AddedStore { slug: "quiet".into(), id: "quiet".into(), name: "Quiet".into(), live: store.live.clone() };
     quiet.live.owned = format!("{AT}/api/nothing");
     let kept = all(&keeper).remove(&store.id);
-    keep(&keeper, "quiet", kept).unwrap();
+    keep(&keeper, "quiet", kept, None).unwrap();
     let (known, silent) = all_owned(web.as_ref(), &keeper, &[quiet.clone(), store.clone()]);
     assert_eq!((known.len(), known["meadow"].len()), (1, 1));
     assert_eq!(silent, ["Quiet"]);
@@ -342,9 +361,9 @@ fn a_keyring_that_does_not_answer_loses_nothing() {
     let vault = Arc::new(Stuck(Drawer::default(), false.into()));
     let keeper = Keeper::new(vault.clone());
     let one = || Some(Kept { access: "a".into(), ..Kept::default() });
-    keep(&keeper, "one", one()).unwrap();
+    keep(&keeper, "one", one(), None).unwrap();
     vault.1.store(true, std::sync::atomic::Ordering::SeqCst);
-    assert!(keep(&keeper, "two", one()).is_err());
+    assert!(keep(&keeper, "two", one(), None).is_err());
     vault.1.store(false, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(all(&keeper).into_keys().collect::<Vec<_>>(), ["one"]);
 }
@@ -364,16 +383,15 @@ fn a_sign_in_is_lent_to_the_installs_of_its_own_store_until_each_is_over() {
     };
     let (mine, others) = (file("lender"), file("another"));
     let all = [store.clone()];
-    lend_for(web.as_ref(), &keeper, &all, &mine.written()).unwrap();
+    let first = lend_for(web.as_ref(), &keeper, &all, &mine.written()).unwrap();
     assert!(file_address(web.as_ref(), &others).is_err(), "a sign-in for one store is not used at another");
     assert!(lend_for(web.as_ref(), &keeper, &all, &others.written()).is_err());
     // Two at once: the end of one is not the end of the other's, nor is an ordinary file's.
-    lend_for(web.as_ref(), &keeper, &all, &mine.written()).unwrap();
-    take_back(&mine.written());
-    take_back("https://example.org/plain.zip");
-    take_back(&others.written());
+    let second = lend_for(web.as_ref(), &keeper, &all, &mine.written()).unwrap();
+    drop(first);
+    drop(lend_for(web.as_ref(), &keeper, &all, "https://example.org/plain.zip").unwrap());
     file_address(web.as_ref(), &mine).unwrap();
-    take_back(&mine.written());
+    drop(second);
     assert!(file_address(web.as_ref(), &mine).is_err());
 }
 
@@ -401,12 +419,11 @@ fn an_app_that_is_sold_is_a_page_until_it_is_bought_and_a_file_after() {
     assert_eq!((bought.app.as_str(), bought.file.as_str()), ("almanac", "almanac-x86_64.AppImage"));
 
     // Only at an address that can be used.
-    lend(web.as_ref(), &keeper, &store).unwrap();
+    let _lent = lend(web.as_ref(), &keeper, &store).unwrap();
     assert_eq!(file_address(web.as_ref(), &bought).unwrap(), "https://files.meadow.example/one-time");
     assert!(file_address(web.as_ref(), &Bought::read(&assets[1].url).unwrap()).is_err(), "a file: address");
     let refused = file_address(web.as_ref(), &Bought { app: "other".into(), ..bought }).unwrap_err();
     assert!(refused.to_string().contains("haven't bought"), "{refused}");
-    take_back(&assets[0].url);
 }
 
 #[test]
@@ -435,4 +452,36 @@ fn a_review_is_posted_as_the_person_and_a_refusal_is_the_stores_own() {
     assert_eq!(web.state.lock().unwrap().reviews[0]["stars"], 4);
     let why = write_review(web.as_ref(), &keeper, &store, "almanac", &draft, "1", "en").unwrap_err();
     assert!(why.to_string().contains("Only for apps you have."), "{why}");
+}
+
+/// Nobody waits for a store that takes its time over a renewal, and what it hands out
+/// for a sign-in that is no more is not kept.
+#[test]
+fn signing_out_while_a_sign_in_is_renewed_holds() {
+    let (web, added) = Meadow::new();
+    let (_, store) = stores(&web, &added);
+    let vault = Arc::new(Drawer::default());
+    let keeper = Keeper::new(vault.clone());
+    let code = start(web.as_ref(), &store).unwrap();
+    web.state.lock().unwrap().approved = true;
+    poll(web.as_ref(), &keeper, &store, &code).unwrap();
+    let mut kept = all(&keeper);
+    kept.get_mut(&store.id).unwrap().until = now() + 5;
+    keeper.put(ADDED_STORES, &serde_json::to_string(&kept).unwrap()).unwrap();
+
+    let (done, signed_out) = std::sync::mpsc::channel();
+    let (theirs, id) = (vault.clone(), store.id.clone());
+    web.state.lock().unwrap().meanwhile = Some(Box::new(move || {
+        std::thread::spawn(move || {
+            let keeper = Keeper::new(theirs);
+            keep(&keeper, "another", Some(Kept { access: "b".into(), ..Kept::default() }), None).unwrap();
+            forget(&keeper, &id).unwrap();
+            done.send(()).unwrap();
+        });
+        // (A limit, so that one that waits by mistake fails and does not hang.)
+        signed_out.recv_timeout(Duration::from_secs(10)).expect("signing out waited for the store");
+    }));
+    assert!(owned(web.as_ref(), &keeper, &store).unwrap_err().to_string().contains("Sign in to Meadow first"));
+    let keeper = Keeper::new(vault);
+    assert_eq!(all(&keeper).into_keys().collect::<Vec<_>>(), ["another"]);
 }

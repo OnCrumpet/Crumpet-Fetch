@@ -78,6 +78,7 @@ pub fn add_store(dirs: &Dirs, described: &flatpaks::Described) -> Result<flatpak
     let theirs = dirs.flatpak_roots.last().map(|root| flatpaks::remotes(root)).unwrap_or_default();
     let known = theirs.into_iter().find(|remote| remote.address.trim_end_matches('/') == described.address);
     let mut added = described.accept(&dirs.flatpak_roots);
+    let mut ours = Ours::read(dirs);
     match known.filter(|known| flatpaks::valid_remote(&known.name)) {
         Some(known) if known.unchecked => {
             return Err(crumpet_fetch::told::Told::new("The store could not be added.")
@@ -90,14 +91,22 @@ pub fn add_store(dirs: &Dirs, described: &flatpaks::Described) -> Result<flatpak
         }
         Some(known) => {
             added.remote = known.name;
-            added.was_here = true;
+            added.was_here = !ours.has(&added);
         }
         None => {
             let file = dirs.cache.join(format!("{}.flatpakrepo", added.remote));
             std::fs::create_dir_all(&dirs.cache)?;
             std::fs::write(&file, described.written())?;
             let path = file.display().to_string();
-            let said = told_by_flatpak(dirs, &["remote-add", "--user", "--from", &added.remote, &path]);
+            // (First: cut off in between, it is still known whose it is.)
+            ours.set(&added, true)?;
+            // Never where another app's runtime is looked for: by that road, whoever runs
+            // one store could put their programs under an app from elsewhere.
+            let args = ["remote-add", "--user", "--no-use-for-deps", "--from", &added.remote, &path];
+            let said = told_by_flatpak(dirs, &args);
+            if said.is_err() {
+                let _ = ours.set(&added, false);
+            }
             let _ = std::fs::remove_file(&file);
             said.map_err(failed)?;
         }
@@ -112,6 +121,40 @@ pub fn add_store(dirs: &Dirs, described: &flatpaks::Described) -> Result<flatpak
     Ok(added)
 }
 
+/// The stores Flatpak was told of here, as `<config>/flatpak-stores.json` has them, so
+/// that one which had to stay, and is added again later, is not taken for the person's.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Ours {
+    #[serde(skip)]
+    file: std::path::PathBuf,
+    /// Flatpak's name for each, and its address.
+    stores: Vec<(String, String)>,
+}
+
+impl Ours {
+    fn read(dirs: &Dirs) -> Ours {
+        let file = dirs.config.join("flatpak-stores.json");
+        let kept = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice::<Ours>(&text).ok());
+        Ours { file, ..kept.unwrap_or_default() }
+    }
+
+    fn has(&self, added: &flatpaks::Added) -> bool {
+        self.stores.iter().any(|(remote, address)| *remote == added.remote && *address == added.address)
+    }
+
+    fn set(&mut self, added: &flatpaks::Added, ours: bool) -> Result<()> {
+        if self.has(added) == ours {
+            return Ok(());
+        }
+        self.stores.retain(|(remote, _)| *remote != added.remote);
+        if ours {
+            self.stores.push((added.remote.clone(), added.address.clone()));
+        }
+        crumpet_fetch::library::write_private(&self.file, &serde_json::to_vec_pretty(self)?)
+    }
+}
+
 /// What became of a store in Flatpak when the person took it out of Crumpet Market, which
 /// stops showing its apps in any case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +166,8 @@ pub enum Removed {
     InUse,
     /// Flatpak knew it before it was added here, and nothing was changed.
     WasThere,
+    /// Flatpak did not take it out, or could not be asked.
+    Failed,
 }
 
 /// Have Flatpak forget a store that was added with [`add_store`].
@@ -130,21 +175,36 @@ pub fn remove_store(dirs: &Dirs, added: &flatpaks::Added) -> Removed {
     if added.was_here {
         return Removed::WasThere;
     }
-    let asked = flatpaks::valid_remote(&added.remote)
-        && told_by_flatpak(dirs, &["remote-delete", "--user", &added.remote]).is_ok();
-    if asked {
-        Removed::Gone
-    } else {
-        Removed::InUse
+    if !flatpaks::valid_remote(&added.remote) {
+        return Removed::Failed;
+    }
+    let deleted = told_by_flatpak(dirs, &["remote-delete", "--user", &added.remote]).is_ok();
+    let column = |args: &[&str]| -> Option<bool> {
+        says(dirs, args).map(|said| said.lines().any(|line| line.trim() == added.remote))
+    };
+    // (Why it was not: by what there is, not by Flatpak's words. It may be gone already.)
+    let left = |deleted: bool| match deleted {
+        true => Some(false),
+        false => column(&["remotes", "--user", "--show-disabled", "--columns=name"]),
+    };
+    if left(deleted) == Some(false) {
+        let _ = Ours::read(dirs).set(added, false);
+        return Removed::Gone;
+    }
+    match column(&["list", "--user", "--columns=origin"]) {
+        Some(true) => Removed::InUse,
+        _ => Removed::Failed,
     }
 }
 
 /// Install an app from a store the person added, for them alone. What it needs to run
 /// is often on Flathub only, and Flatpak looks for that only among the places this
 /// person's own installation knows: where it finds none, Flathub is added there, and
-/// it is tried once more.
+/// it is tried once more. What Flathub does not have is taken from the app's own store,
+/// and from no other: Flatpak is told not to look there by itself (`add_store`).
 /// [Seen with Flatpak 1.14.6 on 2026-12-24: "requires the runtime … which was not
-/// found", and the same install going through once Flathub was there.]
+/// found", and the same install going through once Flathub was there. The commands for a
+/// runtime of the store's own were run by hand on 2026-12-25, with two made-up stores.]
 pub(super) fn install_from_store(
     dirs: &Dirs,
     remote: &str,
@@ -166,7 +226,35 @@ pub(super) fn install_from_store(
     if told_by_flatpak(dirs, &["remote-add", "--user", "--if-not-exists", "flathub", FLATHUB_REPO]).is_err() {
         return done;
     }
+    let again = run_flatpak(dirs, &args, progress);
+    let said = match &again {
+        Err(e) => e.told("").detail,
+        Ok(()) => return Ok(()),
+    };
+    let Some(runtime) = runtime_missing(&said) else { return again };
+    let runtime = format!("runtime/{runtime}"); // (not shown)
+                                                // One that Flathub has comes from Flathub, or not at all: once here, other apps would
+                                                // run on it too.
+    let on_flathub = says(dirs, &["remote-ls", "--user", "flathub", "--all", "--columns=ref"]); // (not shown)
+    if on_flathub.is_none_or(|all| all.trim().is_empty() || all.lines().any(|line| line.trim() == runtime)) {
+        return again;
+    }
+    super::journal::note(format!("Flathub does not have {runtime}. Taking it from {remote}.")); // (not shown)
+    run_flatpak(dirs, &["install", "--user", "--assumeyes", "--or-update", remote, &runtime], progress)?;
     run_flatpak(dirs, &args, progress)
+}
+
+/// The runtime Flatpak says it did not find, as `org.example.Platform/x86_64/1`.
+fn runtime_missing(said: &str) -> Option<&str> {
+    let name = said.split("requires the runtime ").nth(1)?.split_whitespace().next()?; // (not shown)
+    let name = name.strip_prefix("runtime/").unwrap_or(name);
+    let parts: Vec<&str> = name.split('/').collect();
+    let plain = |part: &&str| {
+        !part.is_empty()
+            && !part.starts_with(['-', '.'])
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    };
+    (parts.len() == 3 && parts.iter().all(plain)).then_some(name)
 }
 
 /// Turn Flathub on where the system ships it turned off (Fedora), as its own

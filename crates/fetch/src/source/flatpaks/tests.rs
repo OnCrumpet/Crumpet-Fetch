@@ -200,8 +200,10 @@ fn a_file_with_more_than_one_key_is_refused_and_a_field_written_twice_is_read_as
         read(&described(&format!("Url=https://apps.example.org/repo\nGPGKey={}\n", crate::b64::encode(key))))
     };
     assert_eq!(with(&key).unwrap().fingerprint, FINGERPRINT);
-    // A second key would be trusted as the first is, and only the first is shown.
-    for more in [&key[..], b"\x99", b"more"] {
+    assert_eq!(with(&[&key[..], b"\xb4\x01a"].concat()).unwrap().fingerprint, FINGERPRINT, "a name belongs to it");
+    // A second key would be trusted as the first is, and only the first is shown. It may
+    // also be a secret one (5), packed (8), or in a packet nobody knows.
+    for more in [&key[..], b"\x99", b"more", b"\x94\x01a", b"\xa0\x01a", b"\xfc\x01a"] {
         let refused = with(&[&key[..], more].concat()).unwrap_err().told("");
         assert!(refused.summary.contains("key can't be read"), "{refused:?}");
     }
@@ -264,8 +266,40 @@ fn an_old_catalog_is_fetched_before_an_app_is_called_up_to_date() {
     let (said, asked) = check("exit 1");
     assert!(matches!(said, UpdateStatus::Unknown(why) if why.contains("Teapot apps")) && asked == 1);
     assert_eq!(check("exit 0"), (UpdateStatus::UpToDate, 1));
+    // What it brings is what is gone by, at once.
+    let teapot = root.join("appstream/teapot/x86_64").display().to_string();
+    let newer = format!(
+        "[ -L '{teapot}/active' ] || {{ cp -r '{teapot}/active' '{teapot}/second'; mv '{teapot}/active' '{teapot}/first'; \
+         sed -i.was 's/version=\"2.0\"/version=\"9.0\"/' '{teapot}/second/appstream.xml'; ln -s second '{teapot}/active'; }}"
+    );
+    assert!(matches!(check(&newer), (UpdateStatus::Available { version, .. }, 1) if version == "9.0"));
     // From today, it is not fetched at all.
     std::fs::write(root.join("appstream/teapot/x86_64/.timestamp"), "").unwrap();
     assert_eq!(check("exit 1"), (UpdateStatus::UpToDate, 0));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_that_stalls_holds_up_only_its_own_apps_and_not_for_ever() {
+    let root = installation("stalls");
+    let program = program(&root, "case \"$*\" in *slow) exec sleep 30;; esac");
+    let begun = Instant::now();
+    assert!(!refresh_within(&program, "slow", Duration::from_millis(200)));
+    assert!(begun.elapsed() < Duration::from_secs(20));
+    assert!(refresh_within(&program, "teapot", Duration::from_secs(20)));
+
+    let slow = Added { remote: "slow".into(), ..teapot() };
+    let source =
+        Arc::new(FlatpakStores::new(vec![slow, teapot()], program, vec![root.clone()], Arch::X86_64, Arc::default()));
+    let behind = source.clone();
+    // (Left to itself: its Flatpak ends by itself.)
+    std::thread::spawn(move || behind.up_to_date("slow/org.example.Kettle"));
+    while source.refreshed.lock().unwrap().is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let begun = Instant::now();
+    assert!(source.up_to_date("teapot/org.example.Kettle").is_ok());
+    assert!(begun.elapsed() < Duration::from_secs(15));
     let _ = std::fs::remove_dir_all(root);
 }

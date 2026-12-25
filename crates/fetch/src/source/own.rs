@@ -317,9 +317,10 @@ pub fn problems(text: &str, address: &str, signed: bool) -> Vec<String> {
                     "nothing can tell from the name {name} what the file is for" // (not shown)
                 ));
             }
-            match (file.sha256.as_deref().and_then(sha256), signed) {
-                (None, true) => say(format!("{name} has no sha256, and is left out")), // (not shown)
-                (None, false) => say(format!("{name} has no sha256, so its download can't be checked")), // (not shown)
+            match (checksum(file.sha256.as_deref()), signed) {
+                (None, _) => say(format!("{name}'s sha256 is not one, and it is left out")), // (not shown)
+                (Some(None), true) => say(format!("{name} has no sha256, and is left out")), // (not shown)
+                (Some(None), false) => say(format!("{name} has no sha256, so its download can't be checked")), // (not shown)
                 _ => {}
             }
         }
@@ -331,7 +332,7 @@ pub fn problems(text: &str, address: &str, signed: bool) -> Vec<String> {
 /// signature would say nothing.
 fn only_with_checksums(app: &mut App) {
     for release in &mut app.releases {
-        release.files.retain(|file| file.sha256.as_deref().and_then(sha256).is_some());
+        release.files.retain(|file| checksum(file.sha256.as_deref()).flatten().is_some());
     }
 }
 
@@ -380,12 +381,6 @@ fn for_sale(added: &Added, app: &App) -> Vec<Release> {
     releases
 }
 
-/// A checksum as it should be written: 64 small hex digits.
-fn sha256(given: &str) -> Option<String> {
-    let hex = given.trim().to_lowercase();
-    (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())).then_some(hex)
-}
-
 fn usable(app: &App) -> bool {
     let id_ok = !app.id.is_empty()
         && app.id.len() <= 80
@@ -401,6 +396,8 @@ pub struct OwnSources {
     added: Vec<Added>,
     /// Where signed stores' lists are kept (see `source::signed`).
     places: Option<Places>,
+    /// For each signed store, by its id (see `Places::since`).
+    since: BTreeMap<String, u64>,
     owned: Owned,
 }
 
@@ -409,11 +406,14 @@ pub type Owned = Arc<std::sync::RwLock<BTreeMap<String, BTreeSet<String>>>>;
 
 impl OwnSources {
     pub fn new(http: Arc<dyn Http>, added: Vec<Added>) -> OwnSources {
-        OwnSources { http, added, places: None, owned: Owned::default() }
+        OwnSources { http, added, places: None, since: BTreeMap::new(), owned: Owned::default() }
     }
 
     /// Keep what signed stores send in these folders.
     pub fn kept_in(mut self, places: Option<Places>) -> OwnSources {
+        let signed = self.added.iter().filter(|added| !added.key.is_empty());
+        let since = signed.filter_map(|added| Some((added.id(), places.as_ref()?.since(&added.url, &added.key))));
+        self.since = since.collect();
         self.places = places;
         self
     }
@@ -425,7 +425,13 @@ impl OwnSources {
     }
 
     fn signed<'a>(&'a self, added: &'a Added) -> super::signed::Store<'a> {
-        super::signed::Store { name: &added.name, url: &added.url, key: &added.key, places: self.places.as_ref() }
+        super::signed::Store {
+            name: &added.name,
+            url: &added.url,
+            key: &added.key,
+            places: self.places.as_ref(),
+            since: self.since.get(&added.id()).copied().unwrap_or(0),
+        }
     }
 
     /// What one of the stores answers itself. Nothing for a list that is not signed.
@@ -657,12 +663,18 @@ impl Source for OwnSources {
         }
     }
 
-    /// A signed store that fails, or is refused, is read as it last was: true of the
+    /// A store or list that fails, or is refused, is read as it last was: true of the
     /// past, and no word on whether there is anything newer.
     fn up_to_date(&self, key: &str) -> Result<()> {
         let (source, _) = key.split_once('/').unwrap_or((key, ""));
-        let signed = self.added.iter().find(|added| slug(&added.name) == source && !added.key.is_empty());
-        let Some(added) = signed else { return Ok(()) };
+        let Some(added) = self.added.iter().find(|added| slug(&added.name) == source) else { return Ok(()) };
+        if added.key.is_empty() {
+            self.http.get(&added.url)?;
+            return match self.http.stale(&added.url) {
+                true => Err(Error::Network(format!("“{}” could not be read just now.", added.name))),
+                false => Ok(()),
+            };
+        }
         match self.signed(added).read(self.http.as_ref())?.old {
             Some(why) => Err(Error::Network(why)),
             None => Ok(()),

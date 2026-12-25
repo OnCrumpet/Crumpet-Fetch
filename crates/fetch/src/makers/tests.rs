@@ -167,10 +167,10 @@ fn a_listing_counts_only_when_it_names_the_project_too() {
     assert!(crate::merge::names_project(&theirs, &forge));
     assert!(!crate::merge::names_project(&others, &forge));
     let makers =
-        read(r#"{"listings":["flathub:org.a.B","github:x/y","flatpak:teapot/org.a.B","own:shop/b","nonsense"]}"#)
+        read(r#"{"listings":["flathub:org.a.B","github:x/y","flatpak:teapot/org.a.B","own:shop/b","repo:shop/org.a.B","nonsense"]}"#)
             .unwrap();
     assert_eq!(makers.listings().map(|id| id.to_string()).collect::<Vec<_>>(), ["flathub:org.a.B"]);
-    assert_eq!(makers.problems(None).iter().filter(|line| line.contains("the listing")).count(), 4);
+    assert_eq!(makers.problems(None).iter().filter(|line| line.contains("the listing")).count(), 5);
 }
 
 fn blank(id: &str) -> AppSummary {
@@ -282,6 +282,18 @@ fn an_app_its_makers_placed_gets_its_updates() {
     // An older one that fits by its name does not stand for the newest.
     let mixed = || vec![version("2.0", "app-2.0-linux.AppImage"), version("1.0", "app-1.0-linux-arm64.AppImage")];
     assert!(newer(&check(mixed(), Ok(placed.into())).0));
+    // Out of reach, what is there by its name is offered; and "up to date" is not said.
+    let three = |old: &str| {
+        let mut all = mixed();
+        all[1] = version(old, &format!("app-{old}-linux-arm64.AppImage"));
+        all
+    };
+    let (said, _) = check(three("1.5"), Err(Error::Cancelled));
+    assert!(matches!(said, UpdateStatus::Available { version, .. } if version == "1.5"));
+    assert!(matches!(check(mixed(), Err(Error::Cancelled)).0, UpdateStatus::Unknown(_)));
+    // A file for another system is nothing its makers could place here.
+    let elsewhere = vec![version("2.0", "app-2.0-setup.exe"), version("1.0", "app-1.0-linux-arm64.AppImage")];
+    assert_eq!(check(elsewhere, Ok(placed.into())), (UpdateStatus::UpToDate, 0));
     // Where the names say it all, nobody is asked.
     let plain = vec![version("2.0", "app-2.0-linux-arm64.AppImage")];
     let (said, asked) = check(plain, Ok(placed.into()));

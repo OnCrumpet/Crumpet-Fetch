@@ -204,16 +204,68 @@ const TAKEN: [SourceKind; 17] = {
     ]
 };
 
+/// A letter that is not seen, or turns the ones around it about: a name with one in it
+/// looks like another.
+fn unseen(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+        | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+        | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+        | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// A name as the eye takes it, to compare: without what is not seen, and with letters
+/// of other alphabets as the Latin ones they look like. [The ones that come up in names
+/// people were fooled by, not Unicode's whole list of them (UTS 39).]
+fn looks(name: &str) -> String {
+    let plain = |c: char| match c {
+        // (Wide letters, as in Japanese text.)
+        '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+        c => c,
+    };
+    let like = |c: char| match c {
+        'а' | 'α' | 'ɑ' => 'a',
+        'в' | 'β' => 'b',
+        'с' | 'ϲ' => 'c',
+        'ԁ' => 'd',
+        'е' | 'ε' | 'ҽ' => 'e',
+        'ɡ' => 'g',
+        'н' | 'һ' | 'η' => 'h',
+        'і' | 'ӏ' | 'ι' | 'ı' | 'i' | '1' | '|' | 'ⅼ' | 'ǀ' | 'ℓ' => 'l',
+        'ј' => 'j',
+        'к' | 'κ' => 'k',
+        'м' | 'μ' => 'm',
+        'п' | 'ո' => 'n',
+        'о' | 'ο' | 'σ' | 'օ' | '0' => 'o',
+        'р' | 'ρ' => 'p',
+        'ѕ' => 's',
+        'т' | 'τ' => 't',
+        'υ' | 'ս' => 'u',
+        'ν' | 'ѵ' => 'v',
+        'ԝ' | 'ω' => 'w',
+        'х' | 'χ' => 'x',
+        'у' | 'γ' | 'ү' => 'y',
+        c => c,
+    };
+    let seen = name.chars().filter(|c| !unseen(*c)).map(plain).flat_map(char::to_lowercase).map(like);
+    // (Whatever stands between words, and however much of it.)
+    let words: String = seen.map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// A store's name, told apart from those there are, the built-in sources' too: app ids
 /// are made from it, and it is what an app says it is from.
 fn own_name(name: &str, address: &str, have: &Have) -> String {
-    let name: String = name.trim().chars().filter(|c| !c.is_control()).take(60).collect();
+    // (Joiners and the like stay where a script or a picture needs them.)
+    let shown = |c: &char| !c.is_control() && (!unseen(*c) || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0f}'));
+    let name: String = name.trim().chars().filter(shown).take(60).collect();
+    let name = name.trim().to_string();
     let name = if name.is_empty() { host(address).to_string() } else { name };
     let taken: Vec<&str> = (have.lists.iter().map(|known| known.name.as_str()))
         .chain(have.flatpaks.iter().map(|known| known.name.as_str()))
         .chain(TAKEN.map(SourceKind::label))
         .collect();
-    match taken.iter().any(|known| slug(known) == slug(&name)) {
+    let same = |known: &str| slug(known) == slug(&name) || looks(known) == looks(&name);
+    match taken.iter().any(|known| same(known)) {
         // (The site first: a name in app ids is cut short. One site can have two.)
         true => own::free_name(&format!("{} {name}", host(address)), &taken),
         false => name,
@@ -431,13 +483,14 @@ mod tests {
         assert!(with.added_store_of(&almanac).unwrap().live.sells());
         with.set_stores_owned([("meadow".to_string(), ["almanac".to_string()].into())].into());
         assert_eq!(price(&with), "Install");
-        // An update of something bought, with nobody signed in to say so.
+        // An update of something bought, with nobody signed in to say so. That there is
+        // none can be told all the same.
         with.set_stores_owned(Default::default());
+        use crate::catalog::UpdateStatus;
+        let newest = with.details(&almanac).unwrap().release.unwrap().version;
         let said = with.check_update(&almanac, "0.1");
-        assert!(
-            matches!(&said, crate::catalog::UpdateStatus::Unknown(why) if why.contains("Sign in to the store")),
-            "{said:?}"
-        );
+        assert!(matches!(&said, UpdateStatus::Unknown(why) if why.contains("Meadow didn't say")), "{said:?}");
+        assert_eq!(with.check_update(&almanac, &newest), UpdateStatus::UpToDate);
         assert!(look(demo::FLATPAK_STORE).fingerprint.is_some());
         assert!(look(demo::OWN_SOURCE).fingerprint.is_none());
     }
@@ -470,6 +523,22 @@ mod tests {
             flatpaks::Added { name: "Teapot".into(), address: "https://a.example/r".into(), ..Default::default() };
         let have = Have { flatpaks: vec![teapot], ..Default::default() };
         assert_eq!(name("b.example/teapot.flatpakrepo", &have), "apps.example.org Teapot");
+    }
+
+    #[test]
+    fn a_name_that_only_looks_like_another_is_told_apart_too() {
+        let named = |name: &str| own_name(name, "https://b.example/x", &Have::default());
+        for posing in
+            ["Flat\u{200b}hub", "Git\u{2060}Hub", "Fl\u{430}thub", "FIathub", "ＧｉｔＨｕｂ", "Sn\u{430}p  St\u{43e}re"]
+        {
+            assert!(named(posing).starts_with("b.example "), "{posing}");
+        }
+        assert!(!named("\u{202e}buhtalF").contains('\u{202e}'));
+        // Names people really use stay as they are.
+        for own in ["Чайник", "Мой магазин", "فروشگاه\u{200c}ها", "工房", "Flathub Beta", "Teapot 2"]
+        {
+            assert_eq!(named(own), own);
+        }
     }
 
     #[test]

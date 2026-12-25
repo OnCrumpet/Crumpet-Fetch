@@ -988,12 +988,16 @@ impl Catalog {
         self.sources.extend(self.own.clone().map(|own| own as Arc<dyn Source>));
     }
 
-    /// Forget what was kept of a signed store the person takes out. (Shared by the clients
-    /// on this device: another that has the store too goes on from the key it was added by.)
-    pub fn forget_store(&self, store: &crate::source::own::Added) {
-        if let Some(places) = self.stores_at.as_ref().filter(|_| !store.key.is_empty()) {
-            places.forget(&store.url, &store.key);
+    /// Forget what was kept of a signed store the person takes out, once it is out of the
+    /// client's own settings. False where another Crumpet app on this device has the store
+    /// too, by its settings: what is kept is for both, the sign-in as well
+    /// (`store_account::forget`), so it stays.
+    pub fn forget_store(&self, store: &crate::source::own::Added) -> Result<bool> {
+        let Some(places) = self.stores_at.as_ref().filter(|_| !store.key.is_empty()) else { return Ok(true) };
+        if places.still_wanted(&store.url, &store.key) {
+            return Ok(false);
         }
+        places.forget(&store.url, &store.key).map(|()| true)
     }
 
     /// Use the Flatpak stores the person added (see `source::flatpaks`): `program` is
@@ -2409,7 +2413,15 @@ impl Catalog {
                     self.newest_among(source.as_ref(), id, releases, Some(installed_version))
                 }
                 Ok(None) => Ok((releases, picked)),
-                Err(e) => Err(e),
+                // (Something newer is there all the same, if not perhaps the newest.)
+                Err(e) => match &picked {
+                    (Some(release), None)
+                        if crate::version::offers_newer(id.source, &release.version, installed_version) =>
+                    {
+                        Ok((releases, picked))
+                    }
+                    _ => Err(e),
+                },
             },
             found => found,
         };
@@ -2418,23 +2430,29 @@ impl Catalog {
             Ok((_, picked)) => picked,
             Err(e) => return UpdateStatus::Unknown(e.to_string()),
         };
+        let newer =
+            |release: &ResolvedRelease| crate::version::offers_newer(id.source, &release.version, installed_version);
+        // The name of the store, where all there is to have is its page.
+        let bought_at = |release: &ResolvedRelease| {
+            let first = &release.options.first()?.asset;
+            crate::source::live::buying_page(&first.url).map(|_| first.name.clone())
+        };
         match picked {
-            // What was bought, with nobody signed in to say so: the new version is the
-            // store's to hand out.
-            (Some(release), None)
-                if release
-                    .options
-                    .first()
-                    .is_some_and(|o| crate::source::live::buying_page(&o.asset.url).is_some()) =>
-            {
-                UpdateStatus::Unknown("Sign in to the store it was bought at to get its updates.".into())
+            // What was bought, with nobody signed in to say so, or a store that did not
+            // answer: the new version is the store's to hand out.
+            (Some(release), None) if newer(&release) && bought_at(&release).is_some() => {
+                let store = bought_at(&release).unwrap_or_default();
+                UpdateStatus::Unknown(match old {
+                    Some(why) => why.to_string(),
+                    None => format!("{store} didn't say that you bought this app. Sign in there, or try again later."),
+                })
             }
             // Epic says a version only of what the account owns. Signed out, there is none
             // to compare with, and nothing here to update the game with.
             (Some(release), None) if id.source == SourceKind::Epic && release.version == "latest" => {
                 UpdateStatus::Unknown("Sign in to Epic to check this game for updates.".to_string())
             }
-            (Some(release), None) if crate::version::offers_newer(id.source, &release.version, installed_version) => {
+            (Some(release), None) if newer(&release) => {
                 let label = release.options.first().map(|o| o.label()).unwrap_or_default();
                 UpdateStatus::Available { version: release.version, label }
             }
@@ -2448,13 +2466,18 @@ impl Catalog {
 
     /// Could a word from an app's makers on what its files are for change which release is
     /// picked: none has a file for this device, or one newer than the pick has only files
-    /// whose names do not say.
+    /// whose names do not say. (A name that says it is for another system is not one:
+    /// only what a name leaves out is the makers' to add.)
     fn names_leave_open(&self, releases: &[Release], picked: &Picked) -> bool {
         let unclear = |release: &Release| {
             release.assets.iter().any(|asset| {
                 let info = asset.info.clone().or_else(|| crate::asset::classify(&asset.name));
-                info.is_some_and(|info| {
-                    info.os == crate::asset::TargetOs::Unknown || info.arch == crate::asset::TargetArch::Unknown
+                info.is_some_and(|info| match info.os {
+                    crate::asset::TargetOs::Unknown => true,
+                    crate::asset::TargetOs::Known(os) => {
+                        os == self.platform.os && info.arch == crate::asset::TargetArch::Unknown
+                    }
+                    crate::asset::TargetOs::Foreign(_) => false,
                 })
             })
         };

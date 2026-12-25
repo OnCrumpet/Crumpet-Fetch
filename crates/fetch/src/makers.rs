@@ -234,8 +234,12 @@ impl Makers {
 /// A listing that can be the project's: not another project, nor anything in a store
 /// somebody added, whose entry would name any project it likes.
 fn a_listing(id: &str) -> Option<AppId> {
-    use crate::model::SourceKind::{FlatpakStore, Own, Torrent, Web};
-    AppId::parse(id).filter(|id| !id.source.is_forge() && ![FlatpakStore, Own, Torrent, Web].contains(&id.source))
+    use crate::model::SourceKind::{FlatpakStore, Own, Repo, Torrent, Web};
+    let known =
+        |id: &AppId| id.key.split_once('/').is_some_and(|(repo, _)| crate::fdroid::known::by_id(repo).is_some());
+    AppId::parse(id)
+        .filter(|id| !id.source.is_forge() && ![FlatpakStore, Own, Torrent, Web].contains(&id.source))
+        .filter(|id| id.source != Repo || known(id))
 }
 
 /// The links a page has a place for.

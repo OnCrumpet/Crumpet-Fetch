@@ -427,3 +427,63 @@ fn where_the_settings_cannot_be_written_flatpak_is_told_nothing() {
     assert!(added.status.success() && told(), "{}", String::from_utf8_lossy(&added.stderr));
     let _ = std::fs::remove_dir_all(home);
 }
+
+/// Taking a store out takes the sign-in too, unless another Crumpet app here has the
+/// store. (On Linux, where the test can be sure of not reaching a real keyring.)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_store_that_is_taken_out_takes_its_sign_in_along() {
+    use crumpet_fetch::source::signed;
+    let files = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let at = server(files.clone());
+    let home = home();
+    let store = |args: &[&str]| {
+        let done = Command::new(env!("CARGO_BIN_EXE_crumpet-fetch"))
+            .arg("store")
+            .args(args)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_CACHE_HOME", home.join("cache"))
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&done.stdout).to_string() + &String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{said}");
+        said
+    };
+    let (secret, key) = signed::new_key().unwrap();
+    let list = format!(
+        r#"{{"apps":[{{"id":"a","name":"A","releases":[{{"version":"1","files":[{{"url":"a.zip","sha256":"{}"}}]}}]}}]}}"#,
+        "ab".repeat(32)
+    );
+    let file = r#"{"name":"Workshop","apps":[{"url":"apps.json"}],"live":{"sign_in":{"device":"device","token":"token","client_id":"c"}}}"#;
+    let (file, sig) = signed::publish(&[&secret], file, |_| Some(list.clone().into_bytes())).unwrap();
+    let code = format!(r#"{{"device_code":"d","user_code":"ABCD","verification_uri":"{at}/code","interval":1}}"#);
+    files.lock().unwrap().extend([
+        ("s.json".into(), file),
+        ("s.json.sig".into(), sig),
+        ("apps.json".into(), list),
+        ("device".into(), code),
+        ("token".into(), r#"{"access_token":"open-sesame"}"#.into()),
+    ]);
+    let address = format!("{at}/s.json");
+    let secrets =
+        || find(&home, "secrets.json").and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+    let learned = || home.join(format!("config/crumpet/stores/{}.json", signed::id(&address, &key))).exists();
+
+    store(&["add", &address]);
+    assert!(store(&["sign-in", "Workshop"]).contains("Signed in to Workshop"));
+    assert!(secrets().contains("open-sesame") && learned());
+    // Another app here has it too: what is kept is for both.
+    let other = home.join("config/crumpet/another/settings.json");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, format!(r#"{{"stores":[{{"url":"{address}","key":"{key}"}}]}}"#)).unwrap();
+    assert!(store(&["remove", "Workshop"]).contains("another Crumpet app here has it too"));
+    assert!(secrets().contains("open-sesame") && learned());
+
+    std::fs::remove_file(other).unwrap();
+    store(&["add", &address]);
+    store(&["remove", "Workshop"]);
+    assert!(!secrets().contains("open-sesame") && !learned(), "{}", secrets());
+    let _ = std::fs::remove_dir_all(home);
+}

@@ -353,10 +353,10 @@ mod planning_and_installing {
         let refused = install(&genuine).unwrap_err().to_string();
         assert!(refused.contains("Sign in to orchard first"), "{refused}");
         let keeper = Keeper::new(std::sync::Arc::new(SignedIn));
-        store_account::lend_for(&Orchard(b""), &keeper, &[store], &genuine.url).unwrap();
+        let lent = store_account::lend_for(&Orchard(b""), &keeper, &[store], &genuine.url).unwrap();
         let other = install(&file(b"something else"));
         let done = install(&genuine);
-        store_account::take_back(&genuine.url);
+        drop(lent);
         assert!(matches!(other, Err(Error::DigestMismatch { .. })), "{other:?}");
         assert!(done.unwrap().message.contains("Checksum verified"));
 
@@ -2468,11 +2468,16 @@ fn a_flatpak(tag: &str) -> (Dirs, std::path::PathBuf) {
     let script = format!(
         "#!/bin/sh\nhere='{}'\necho \"$*\" >> \"$here/asked\"\ncase \"$*\" in\n\
         *'--if-not-exists flathub'*) touch \"$here/flathub\";;\n\
-        'remote-add --user --from'*) cp \"$5\" \"$here/given\";;\n\
+        'remote-add --user --no-use-for-deps --from refused'*) exit 1;;\n\
+        'remote-add --user --no-use-for-deps --from'*) cp \"$6\" \"$here/given\";;\n\
         'remote-delete --user in-use') echo \"error: Can't remove remote 'in-use' with installed refs\" >&2; exit 1;;\n\
+        *'install --user --assumeyes --or-update kiln runtime/'*) touch \"$here/clay\";;\n\
+        *'--or-update kiln '*) [ -e \"$here/clay\" ] || {{ echo 'error: The application app/x requires the runtime org.kiln.Clay/x86_64/1 which was not found' >&2; exit 1; }};;\n\
         install*) [ -e \"$here/flathub\" ] || {{ echo 'error: The application app/x requires the runtime org.y/x86_64/1 which was not found' >&2; exit 1; }};;\n\
         *'--appstream broken') exit 1;;\n\
-        remotes*) cat \"$here/remotes\" 2>/dev/null;;\nesac\n",
+        'remote-ls --user flathub '*) cat \"$here/on-flathub\";;\n\
+        'list --user --columns=origin') cat \"$here/origins\" 2>/dev/null; exit 0;;\n\
+        remotes*) cat \"$here/remotes\" 2>/dev/null; exit 0;;\nesac\n",
         root.display()
     );
     dirs.flatpak = root.join("flatpak");
@@ -2500,6 +2505,33 @@ fn an_app_from_an_added_flatpak_store_gets_its_runtime_from_flathub() {
     assert!(super::flatpak::install_from_store(&dirs, "teapot", app, &mut |_, _| true).is_err());
     assert!(!std::fs::read_to_string(&log).unwrap().contains("install --user"));
     let _ = std::fs::remove_dir_all(log.parent().unwrap());
+}
+
+/// What only the store itself has to run its app on comes from there, and Flathub is
+/// asked first: what it has never comes from anywhere else.
+#[cfg(unix)]
+#[test]
+fn a_runtime_flathub_does_not_have_comes_from_the_apps_own_store() {
+    let app = "app/org.kiln.Pot/x86_64/1";
+    let runtime = "install --user --assumeyes --or-update kiln runtime/org.kiln.Clay/x86_64/1";
+    for (n, (on_flathub, goes)) in [
+        (Some("app/org.a.B/x86_64/stable\nruntime/org.y/x86_64/1\n"), true),
+        (Some("app/org.a.B/x86_64/stable\nruntime/org.kiln.Clay/x86_64/1\n"), false),
+        // Its list could not be had: nobody knows whether it is there.
+        (Some(""), false),
+        (None, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (dirs, log) = a_flatpak(&format!("own-runtime-{n}"));
+        on_flathub.into_iter().for_each(|all| std::fs::write(log.with_file_name("on-flathub"), all).unwrap());
+        let done = super::flatpak::install_from_store(&dirs, "kiln", app, &mut |_, _| true);
+        let asked = std::fs::read_to_string(&log).unwrap();
+        assert_eq!((done.is_ok(), asked.contains(runtime)), (goes, goes), "{n}: {asked}");
+        assert!(!goes || asked.ends_with(&format!("{runtime}\ninstall --user --assumeyes --or-update kiln {app}\n")));
+        let _ = std::fs::remove_dir_all(log.parent().unwrap());
+    }
 }
 
 #[cfg(unix)]
@@ -2530,13 +2562,39 @@ fn a_flatpak_store_is_added_for_this_person_alone_and_taken_out_again() {
 
     let called = |remote: &str| flatpaks::Added { remote: remote.into(), ..added.clone() };
     assert_eq!(remove_store(&dirs, &added), Removed::Gone);
+    std::fs::write(log.with_file_name("remotes"), "flathub\nin-use\n").unwrap();
+    std::fs::write(log.with_file_name("origins"), "flathub\nin-use\n").unwrap();
     assert_eq!(remove_store(&dirs, &called("in-use")), Removed::InUse, "an app from it is still installed");
-    assert_eq!(remove_store(&dirs, &called("--force")), Removed::InUse);
+    std::fs::write(log.with_file_name("origins"), "flathub\n").unwrap();
+    assert_eq!(remove_store(&dirs, &called("in-use")), Removed::Failed, "not for an app's sake");
+    std::fs::write(log.with_file_name("remotes"), "flathub\n").unwrap();
+    assert_eq!(remove_store(&dirs, &called("in-use")), Removed::Gone, "somebody took it out before");
+    let none = Dirs { flatpak: "/no/such/flatpak".into(), ..dirs.clone() };
+    assert_eq!(remove_store(&none, &added), Removed::Failed, "nobody was asked");
+    assert_eq!(remove_store(&dirs, &called("--force")), Removed::Failed);
     assert!(!asked().contains("--force"));
 
-    // One this person's Flatpak has already is not added a second time.
+    // One that had to stay for its apps, and is added again, is still not the person's.
     let repo = dirs.flatpak_roots[1].join("repo");
     std::fs::create_dir_all(&repo).unwrap();
+    let kept = add_store(&dirs, &described("In use")).unwrap();
+    std::fs::write(log.with_file_name("remotes"), "in-use\n").unwrap();
+    std::fs::write(log.with_file_name("origins"), "in-use\n").unwrap();
+    assert_eq!(remove_store(&dirs, &kept), Removed::InUse);
+    std::fs::write(repo.join("config"), "[remote \"in-use\"]\nurl=https://apps.example.org/repo\n").unwrap();
+    let again = add_store(&dirs, &described("Teapot apps")).unwrap();
+    assert_eq!((again.remote.as_str(), again.was_here), ("in-use", false));
+    std::fs::write(log.with_file_name("remotes"), "").unwrap();
+    assert_eq!(remove_store(&dirs, &again), Removed::Gone);
+    // Gone is gone: one of that name that is there later is the person's own. So is one
+    // that Flatpak did not take from here.
+    assert!(add_store(&dirs, &described("Teapot apps")).unwrap().was_here);
+    std::fs::remove_file(repo.join("config")).unwrap();
+    assert!(add_store(&dirs, &described("Refused")).is_err());
+    std::fs::write(repo.join("config"), "[remote \"refused\"]\nurl=https://apps.example.org/repo\n").unwrap();
+    assert!(add_store(&dirs, &described("Teapot apps")).unwrap().was_here);
+
+    // One this person's Flatpak has already is not added a second time.
     std::fs::write(repo.join("config"), "[remote \"mine\"]\nurl=https://apps.example.org/repo/\n").unwrap();
     let changes = || asked().lines().filter(|line| line.starts_with("remote-")).count();
     let before = changes();

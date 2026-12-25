@@ -18,7 +18,7 @@ use crumpet_fetch::source::live::{self, AddedStore, Bought, Live, SignIn};
 use crumpet_fetch::told::Told;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// What to show, and what to ask the store with.
@@ -60,7 +60,7 @@ pub enum Poll {
 }
 
 /// One store's sign-in, as it is kept, by the store's `id`.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Kept {
     access: String,
@@ -82,9 +82,18 @@ struct Answer {
     error_description: String,
 }
 
-/// One at a time: a store may take back the old key when it hands out a new one, and
-/// all stores' sign-ins are kept in one place.
-static TURN: Mutex<()> = Mutex::new(());
+/// All stores' sign-ins are kept in one place: held while one of them is changed, and
+/// never while a store is asked.
+static KEEPING: Mutex<()> = Mutex::new(());
+
+/// By the store's id, held while its sign-in is renewed: a store may take back the old
+/// key when it hands out a new one. One for each, so that a slow store holds up only
+/// itself.
+static RENEWING: Mutex<BTreeMap<String, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+
+fn renewing(id: &str) -> Arc<Mutex<()>> {
+    RENEWING.lock().unwrap_or_else(|e| e.into_inner()).entry(id.to_string()).or_default().clone()
+}
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs()
@@ -141,8 +150,7 @@ pub fn poll(http: &dyn Http, keeper: &Keeper, store: &AddedStore, code: &Code) -
     );
     let answer: Answer = serde_json::from_str(&http.ask_form(&sign_in.token, &body)?)?;
     if !answer.access_token.is_empty() {
-        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-        keep(keeper, &store.id, Some(kept_from(sign_in, answer, String::new())))?;
+        keep(keeper, &store.id, Some(kept_from(sign_in, answer, String::new())), None)?;
         return Ok(Poll::Done);
     }
     Ok(match answer.error.as_str() {
@@ -170,22 +178,28 @@ fn all(keeper: &Keeper) -> BTreeMap<String, Kept> {
     keeper.take(ADDED_STORES).and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default()
 }
 
-fn keep(keeper: &Keeper, id: &str, kept: Option<Kept>) -> Result<()> {
+/// `instead`: only where this is still the sign-in that is kept, which is said. The
+/// person may have signed out, or in anew, while the store was asked.
+fn keep(keeper: &Keeper, id: &str, kept: Option<Kept>, instead: Option<&Kept>) -> Result<bool> {
+    let _alone = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
     // (A keyring that does not answer is not one with nothing in it: writing then would
     // lose the other stores' sign-ins.)
     let was = keeper.look(ADDED_STORES);
     let was = was.ok_or_else(|| Error::Unsupported("The system's keyring did not answer.".into()))?;
     let mut all: BTreeMap<String, Kept> = was.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default();
+    if instead.is_some_and(|instead| all.get(id) != Some(instead)) {
+        return Ok(false);
+    }
     match kept {
         Some(kept) => all.insert(id.to_string(), kept),
-        None if !all.contains_key(id) => return Ok(()),
+        None if !all.contains_key(id) => return Ok(true),
         None => all.remove(id),
     };
     if all.is_empty() {
         keeper.forget(ADDED_STORES);
-        return Ok(());
+        return Ok(true);
     }
-    keeper.put(ADDED_STORES, &serde_json::to_string(&all)?)
+    keeper.put(ADDED_STORES, &serde_json::to_string(&all)?).map(|()| true)
 }
 
 fn kept_for(keeper: &Keeper, store: &AddedStore) -> Option<Kept> {
@@ -204,10 +218,9 @@ pub fn sign_out(keeper: &Keeper, store: &AddedStore) -> Result<()> {
 }
 
 /// The same by the store's `own::Added::id`, for one that is taken out: whether or not it
-/// can be reached.
+/// can be reached. (Not where `Catalog::forget_store` says another Crumpet app has it.)
 pub fn forget(keeper: &Keeper, id: &str) -> Result<()> {
-    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    keep(keeper, id, None)
+    keep(keeper, id, None, None).map(|_| ())
 }
 
 fn sign_in_first(store: &str) -> Error {
@@ -216,7 +229,8 @@ fn sign_in_first(store: &str) -> Error {
 
 /// A key that works now, renewed where the old one has run out or `anew` is asked for.
 fn working(http: &dyn Http, keeper: &Keeper, store: &AddedStore, anew: bool) -> Result<String> {
-    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let turn = renewing(&store.id);
+    let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
     let kept = kept_for(keeper, store).ok_or_else(|| sign_in_first(&store.name))?;
     let good = kept.until == 0 || kept.until > now() + 60;
     if good && !anew {
@@ -224,7 +238,7 @@ fn working(http: &dyn Http, keeper: &Keeper, store: &AddedStore, anew: bool) -> 
     }
     let sign_in = sign_in_of(store)?;
     if kept.refresh.is_empty() {
-        keep(keeper, &store.id, None)?;
+        keep(keeper, &store.id, None, Some(&kept))?;
         return Err(sign_in_first(&store.name));
     }
     let body = format!(
@@ -236,15 +250,17 @@ fn working(http: &dyn Http, keeper: &Keeper, store: &AddedStore, anew: bool) -> 
     if answer.access_token.is_empty() {
         // The store ended it: said once, and not asked with again.
         if answer.error == "invalid_grant" {
-            keep(keeper, &store.id, None)?;
+            keep(keeper, &store.id, None, Some(&kept))?;
             return Err(sign_in_first(&store.name));
         }
         return Err(refused(store, &answer.error, &answer.error_description));
     }
-    let new = kept_from(sign_in, answer, kept.refresh);
+    let new = kept_from(sign_in, answer, kept.refresh.clone());
     let access = new.access.clone();
-    keep(keeper, &store.id, Some(new))?;
-    Ok(access)
+    match keep(keeper, &store.id, Some(new), Some(&kept))? {
+        true => Ok(access),
+        false => kept_for(keeper, store).map(|kept| kept.access).ok_or_else(|| sign_in_first(&store.name)),
+    }
 }
 
 /// Do something there as the person: with the key that is kept, and once more with a
@@ -311,6 +327,19 @@ pub fn write_review(
 
 /// A sign-in lent to the install that is about to start, as GOG's is
 /// (`gog_account::lend`): kept in memory only, and taken back when it is over.
+#[must_use = "it is taken back when this is dropped"]
+pub struct Loan(Option<String>);
+
+impl Drop for Loan {
+    fn drop(&mut self) {
+        let Some(store) = &self.0 else { return };
+        let mut lent = lent();
+        if let Some(at) = lent.iter().position(|lent| lent.store == *store) {
+            lent.remove(at);
+        }
+    }
+}
+
 struct Lent {
     store: String,
     live: Live,
@@ -325,31 +354,21 @@ fn lent() -> std::sync::MutexGuard<'static, Vec<Lent>> {
 }
 
 /// Lend the sign-in to the install of an app from this store.
-fn lend(http: &dyn Http, keeper: &Keeper, store: &AddedStore) -> Result<()> {
+fn lend(http: &dyn Http, keeper: &Keeper, store: &AddedStore) -> Result<Loan> {
     // Asked for something first, so that a key the store ended is renewed here, where
     // the keyring is at hand.
     owned(http, keeper, store)?;
     let access = working(http, keeper, store, false)?;
     lent().push(Lent { store: store.slug.clone(), live: store.live.clone(), access });
-    Ok(())
+    Ok(Loan(Some(store.slug.clone())))
 }
 
-/// The same for whichever of these stores the file at `address` is from. Nothing where
-/// it is an ordinary file.
-pub fn lend_for(http: &dyn Http, keeper: &Keeper, stores: &[AddedStore], address: &str) -> Result<()> {
-    let Some(bought) = Bought::read(address) else { return Ok(()) };
+/// The same for whichever of these stores the file at `address` is from, for as long as
+/// the loan is held: until the install is over. Nothing is lent for an ordinary file.
+pub fn lend_for(http: &dyn Http, keeper: &Keeper, stores: &[AddedStore], address: &str) -> Result<Loan> {
+    let Some(bought) = Bought::read(address) else { return Ok(Loan(None)) };
     let store = stores.iter().find(|store| store.slug == bought.store).ok_or_else(|| sign_in_first(&bought.store))?;
     lend(http, keeper, store)
-}
-
-/// The install of the file at `address` is over: what was lent for it is taken back.
-/// Nothing where nothing was, or it is an ordinary file.
-pub fn take_back(address: &str) {
-    let Some(bought) = Bought::read(address) else { return };
-    let mut lent = lent();
-    if let Some(at) = lent.iter().position(|lent| lent.store == bought.store) {
-        lent.remove(at);
-    }
 }
 
 /// Where a bought file can be fetched from now, by the sign-in that is lent.

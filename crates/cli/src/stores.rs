@@ -119,10 +119,8 @@ pub fn with_sign_in<T>(
     if Bought::read(address).is_none() {
         return install();
     }
-    store_account::lend_for(catalog.http().as_ref(), keeper, &catalog.added_stores(), address)?;
-    let done = install();
-    store_account::take_back(address);
-    done
+    let _lent = store_account::lend_for(catalog.http().as_ref(), keeper, &catalog.added_stores(), address)?;
+    install()
 }
 
 /// Know what the person bought at the stores they are signed in to.
@@ -243,11 +241,20 @@ pub fn run(
             match taken {
                 Taken::List(list) => {
                     let list = list.for_fetch();
-                    catalog.forget_store(&list);
-                    // (A plain list has no accounts.)
-                    let forgotten = if list.key.is_empty() { Ok(()) } else { store_account::forget(keeper, &list.id()) };
-                    if let Err(e) = forgotten {
-                        eprintln!("Your sign-in there could not be taken off this device: {}", said(e));
+                    match catalog.forget_store(&list) {
+                        Ok(false) => {
+                            println!("What is kept of it, and any sign-in, stays: another Crumpet app here has it too.")
+                        }
+                        forgotten => {
+                            if let Err(e) = forgotten {
+                                eprintln!("What was kept of it could not be deleted: {}", said(e));
+                            }
+                            // (A plain list has no accounts.)
+                            let signed = !list.key.is_empty();
+                            if let Some(e) = signed.then(|| store_account::forget(keeper, &list.id()).err()).flatten() {
+                                eprintln!("Your sign-in there could not be taken off this device: {}", said(e));
+                            }
+                        }
                     }
                 }
                 Taken::Flatpak(store) => match install::remove_store(dirs, &store.for_fetch()) {
@@ -259,6 +266,10 @@ pub fn run(
                     install::Removed::WasThere => {
                         println!("Flatpak keeps {}: it was there before you added it here.", store.remote)
                     }
+                    install::Removed::Failed => println!(
+                        "Flatpak did not take {0} out. To do it yourself: flatpak remote-delete --user {0}",
+                        store.remote
+                    ),
                 },
             }
             println!("{name}: removed");
@@ -303,9 +314,9 @@ pub fn run(
                 }
                 Accepted::List(added) => {
                     let (file, lists) = signed::as_published(&now, &added.name, &added.url, &added.key).map_err(said)?;
-                    let live = file.live.map(|live| live.problems(&added.url)).unwrap_or_default();
+                    let of_file = file.problems(&added.url);
                     let lists = lists.iter().flat_map(|(address, text)| own::problems(text, address, true));
-                    live.into_iter().chain(lists).collect()
+                    of_file.into_iter().chain(lists).collect()
                 }
                 _ => Vec::new(),
             };

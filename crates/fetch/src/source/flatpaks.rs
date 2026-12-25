@@ -125,16 +125,19 @@ fn packet(key: &[u8]) -> Option<(u8, &[u8], &[u8])> {
 /// The fingerprint of a binary OpenPGP key, as `gpg` shows it: forty capital hex digits.
 /// Only version 4 keys, which is what everyone signs with (RFC 4880, 12.2: the SHA-1 of
 /// 0x99, the length, and the key's own packet). None where it is more than one key:
-/// Flatpak would trust each of them, and only one can be shown and compared.
+/// Flatpak would trust each of them, and only one can be shown and compared. So only what
+/// belongs to one key may follow it: a second can also come packed, or as a secret one.
 fn fingerprint(key: &[u8]) -> Option<String> {
     const PUBLIC_KEY: u8 = 6;
+    /// Signatures, names, subkeys, pictures.
+    const PARTS_OF_ONE: [u8; 4] = [2, 13, 14, 17];
     let (kind, first, mut rest) = packet(key)?;
     if kind != PUBLIC_KEY || first.first() != Some(&4) {
         return None;
     }
     while !rest.is_empty() {
         let (kind, _, after) = packet(rest)?;
-        if kind == PUBLIC_KEY {
+        if !PARTS_OF_ONE.contains(&kind) {
             return None;
         }
         rest = after;
@@ -323,6 +326,9 @@ struct Asked {
     installed: u64,
 }
 
+/// When a store's catalog was fetched last in this run, and whether it came.
+type Refreshed = Arc<Mutex<Option<(Instant, bool)>>>;
+
 pub struct FlatpakStores {
     stores: Vec<Added>,
     program: PathBuf,
@@ -333,11 +339,13 @@ pub struct FlatpakStores {
     asked: Mutex<HashMap<String, Asked>>,
     /// The stores whose catalog was asked for on being asked whether it is from now, when,
     /// and whether it came.
-    refreshed: Mutex<HashMap<String, (Instant, bool)>>,
+    refreshed: Mutex<HashMap<String, Refreshed>>,
 }
 
 /// How long a store whose catalog did not come is left alone.
-const AGAIN_AFTER: Duration = Duration::from_secs(5 * 60);
+const AGAIN_AFTER: Duration = Duration::from_secs(60);
+/// How long fetching a store's catalog may take.
+const REFRESH_WITHIN: Duration = Duration::from_secs(3 * 60);
 
 /// A processor as Flatpak names it.
 fn arch_name(arch: Arch) -> &'static str {
@@ -636,17 +644,20 @@ impl Source for FlatpakStores {
         if !self.due(&store.remote) {
             return Ok(());
         }
-        // (Held while Flatpak fetches: several of a store's apps are asked about at once.)
-        let mut refreshed = self.refreshed.lock().unwrap_or_else(|e| e.into_inner());
-        let known = refreshed.get(&store.remote);
-        let came = match known.filter(|(at, came)| at.elapsed() < if *came { ASK_EVERY } else { AGAIN_AFTER }) {
-            Some((_, came)) => *came,
-            None => {
-                let came = refresh(&self.program, &store.remote);
-                refreshed.insert(store.remote.clone(), (Instant::now(), came));
-                came
-            }
-        };
+        // (Held while Flatpak fetches: several of a store's apps are asked about at once.
+        // One store at a time, so that a slow one holds up only its own.)
+        let of_store =
+            self.refreshed.lock().unwrap_or_else(|e| e.into_inner()).entry(store.remote.clone()).or_default().clone();
+        let mut refreshed = of_store.lock().unwrap_or_else(|e| e.into_inner());
+        let came =
+            match refreshed.as_ref().filter(|(at, came)| at.elapsed() < if *came { ASK_EVERY } else { AGAIN_AFTER }) {
+                Some((_, came)) => *came,
+                None => {
+                    let came = refresh(&self.program, &store.remote);
+                    *refreshed = Some((Instant::now(), came));
+                    came
+                }
+            };
         match came {
             true => Ok(()),
             false => Err(Error::Network(format!("The list of apps from {} could not be fetched.", store.name))),
@@ -774,6 +785,12 @@ impl Source for FlatpakStores {
 
 /// Have Flatpak fetch a store's catalog now. It changes nothing that is installed.
 pub fn refresh(program: &Path, remote: &str) -> bool {
+    refresh_within(program, remote, REFRESH_WITHIN)
+}
+
+/// The same, stopping Flatpak where it takes longer: it waits for a server that stalls
+/// as long as that likes.
+fn refresh_within(program: &Path, remote: &str, limit: Duration) -> bool {
     if !valid_remote(remote) {
         return false;
     }
@@ -784,9 +801,18 @@ pub fn refresh(program: &Path, remote: &str) -> bool {
         .args(["update", "--user", "--appstream", remote]) // (not shown)
         .stdin(quiet())
         .stdout(quiet())
-        .stderr(quiet())
-        .status()
-        .is_ok_and(|status| status.success())
+        .stderr(quiet());
+    let Ok(mut child) = command.spawn() else { return false };
+    let until = Instant::now() + limit;
+    while Instant::now() < until {
+        match child.try_wait() {
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            ended => return ended.is_ok_and(|status| status.is_some_and(|status| status.success())),
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
 }
 
 #[cfg(test)]

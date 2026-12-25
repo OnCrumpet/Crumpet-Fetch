@@ -67,11 +67,12 @@ pub struct AddedStore {
 const IDS_AT_MOST: usize = 100;
 const REVIEWS_AT_MOST: usize = 50;
 
-/// Only `https`, or this device itself, for whoever is building a store: a sign-in
-/// must not cross a network in the open.
-fn safe(url: &str) -> bool {
-    let here = ["http://127.0.0.1:", "http://localhost:"].iter().any(|here| url.starts_with(here));
-    valid_address(url) && (here || url.starts_with("https://"))
+/// Only `https`, or this device itself, for whoever is building a store on it: a sign-in
+/// must not cross a network in the open, and a store elsewhere has no business with the
+/// programs that run here.
+fn safe(base: &str, url: &str) -> bool {
+    let here = |url: &str| ["http://127.0.0.1:", "http://localhost:"].iter().any(|here| url.starts_with(here));
+    valid_address(url) && (url.starts_with("https://") || (here(url) && here(base)))
 }
 
 /// The server an address is on, with its port, to compare. (`valid_address` lets no
@@ -127,7 +128,7 @@ impl Live {
             if url.is_empty() {
                 return;
             }
-            let whole = whole(base, url).filter(|url| safe(url)).unwrap_or_default();
+            let whole = whole(base, url).filter(|url| safe(base, url)).unwrap_or_default();
             let written = std::mem::replace(url, whole);
             if url.is_empty() {
                 unusable.push((part, written));
@@ -282,7 +283,9 @@ pub fn file_address(http: &dyn Http, live: &Live, access: &str, wanted: &Bought)
     }
     let question = [("app", wanted.app.as_str()), ("version", &wanted.version), ("file", &wanted.file)];
     let at: At = serde_json::from_str(&http.get_signed(&ask(&live.files, &question), &bearer(access))?)?;
-    safe(&at.url).then_some(at.url).ok_or_else(|| Error::Parse("The store gave no address to download from.".into()))
+    safe(&live.files, &at.url)
+        .then_some(at.url)
+        .ok_or_else(|| Error::Parse("The store gave no address to download from.".into()))
 }
 
 /// Post a review under the person's account there, at their word. The store's own
