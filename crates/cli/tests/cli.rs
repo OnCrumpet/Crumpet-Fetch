@@ -31,7 +31,12 @@ fn find(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn run_in(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_crumpet-fetch"))
+    command_in(home, args).output().unwrap()
+}
+
+fn command_in(home: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_crumpet-fetch"));
+    command
         .args(args)
         .env("HOME", home)
         .env("CRUMPET_NO_OPEN", "1")
@@ -41,9 +46,8 @@ fn run_in(home: &Path, args: &[&str]) -> Output {
         .env("XDG_DOWNLOAD_DIR", home.join("downloads"))
         .env("APPDATA", home.join("config"))
         .env("LOCALAPPDATA", home.join("cache"))
-        .env_remove("GITHUB_TOKEN")
-        .output()
-        .unwrap()
+        .env_remove("GITHUB_TOKEN");
+    command
 }
 
 fn out(args: &[&str]) -> String {
@@ -289,4 +293,136 @@ fn a_slip_in_the_settings_file_costs_nothing_written_there() {
     assert!(repos(&["on", "izzyondroid"]).status.success());
     let now: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!((now["country"].as_str(), now["repositories"]["switched"][0][1].as_bool()), (Some("NZ"), Some(true)));
+}
+
+/// An AI assistant's end of `crumpet-fetch mcp`: a line to its input, a line from its output.
+struct Assistant {
+    command: std::process::Child,
+    says: std::io::BufReader<std::process::ChildStdout>,
+    /// Added to every request: what an assistant of the protocol of July 2026 sends.
+    meta: Option<serde_json::Value>,
+    asked: u64,
+}
+
+impl Assistant {
+    fn start(home: &Path) -> Assistant {
+        let mut command = command_in(home, &["--demo", "--as", "linux-x64-arch", "mcp"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let says = std::io::BufReader::new(command.stdout.take().unwrap());
+        Assistant { command, says, meta: None, asked: 0 }
+    }
+
+    fn send(&mut self, line: &serde_json::Value) {
+        use std::io::Write;
+        writeln!(self.command.stdin.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    fn ask(&mut self, method: &str, mut params: serde_json::Value) -> serde_json::Value {
+        use std::io::BufRead;
+        self.asked += 1;
+        if let Some(meta) = &self.meta {
+            params["_meta"] = meta.clone();
+        }
+        self.send(&serde_json::json!({ "jsonrpc": "2.0", "id": self.asked, "method": method, "params": params }));
+        let mut line = String::new();
+        self.says.read_line(&mut line).unwrap();
+        let answer: serde_json::Value = serde_json::from_str(&line).expect("only the protocol on its output");
+        assert_eq!(answer["id"], self.asked, "{answer}");
+        answer
+    }
+
+    fn call(&mut self, tool: &str, arguments: serde_json::Value) -> serde_json::Value {
+        self.ask("tools/call", serde_json::json!({ "name": tool, "arguments": arguments }))["result"].take()
+    }
+
+    fn greet(&mut self) {
+        let hello = serde_json::json!({
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" }
+        });
+        let answer = self.ask("initialize", hello);
+        assert_eq!(answer["result"]["protocolVersion"], "2025-06-18", "{answer}");
+        self.send(&serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    }
+}
+
+#[test]
+fn an_assistant_searches_the_catalog_and_only_reads() {
+    let home = home();
+    let mut assistant = Assistant::start(&home);
+    assistant.greet();
+    let tools = assistant.ask("tools/list", serde_json::json!({}));
+    let tools = tools["result"]["tools"].as_array().unwrap();
+    let names: Vec<_> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["search_apps", "app_details", "browse_apps"]);
+    assert!(tools.iter().all(|tool| tool["annotations"]["readOnlyHint"] == true));
+
+    let found = assistant.call("search_apps", serde_json::json!({ "query": "lumen" }));
+    let apps = found["structuredContent"]["apps"].as_array().unwrap();
+    assert!(apps.iter().any(|app| app["id"] == "github:lumen-labs/lumen"), "{found}");
+    let none = assistant.call("search_apps", serde_json::json!({ "query": "winspect" }));
+    assert_eq!(none["structuredContent"]["found_but_nothing_for_this_device"], 1, "{none}");
+
+    let shown = assistant.call("app_details", serde_json::json!({ "id": "github:lumen-labs/lumen" }));
+    let shown = &shown["structuredContent"];
+    let files = shown["files_for_this_device"].to_string();
+    assert!(files.contains("AppImage") && !files.contains(".exe") && !files.contains("arm64"), "{files}");
+    assert!(shown["hidden_files"].to_string().contains("Built for Windows"), "{shown}");
+
+    // What went wrong is told, and the next question is answered all the same.
+    let wrong = assistant.call("app_details", serde_json::json!({ "id": "github:nobody/nothing" }));
+    assert_eq!(wrong["isError"], true, "{wrong}");
+    let unknown = assistant.ask("tools/call", serde_json::json!({ "name": "install", "arguments": {} }));
+    assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
+    assert!(assistant.call("browse_apps", serde_json::json!({}))["structuredContent"]["kinds"].is_array());
+
+    // The assistant leaving is the end of it.
+    drop(assistant.command.stdin.take());
+    assert!(assistant.command.wait().unwrap().success());
+    assert!(find(&home, "demo-library.json").is_none(), "nothing is written of the person's");
+}
+
+#[test]
+fn an_assistant_of_the_newer_protocol_is_answered_without_a_greeting() {
+    let mut assistant = Assistant::start(&home());
+    assistant.meta = Some(serde_json::json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {}
+    }));
+    let itself = assistant.ask("server/discover", serde_json::json!({}));
+    assert!(itself["result"]["supportedVersions"].to_string().contains("2026-07-28"), "{itself}");
+    let found = assistant.call("search_apps", serde_json::json!({ "query": "lumen" }));
+    assert_eq!(found["resultType"], "complete");
+    assert!(!found["structuredContent"]["apps"].as_array().unwrap().is_empty(), "{found}");
+    drop(assistant.command.stdin.take());
+    assert!(assistant.command.wait().unwrap().success());
+}
+
+#[test]
+fn family_mode_counts_for_an_assistant_from_the_moment_it_is_switched_on() {
+    let home = home();
+    // Something is put in the library, to learn where on this system it is kept.
+    assert!(run_in(&home, &["--demo", "--as", "linux-x64-arch", "install", "github:tidewave/tidewave"])
+        .status
+        .success());
+    let library = find(&home, "demo-library.json").expect("the library");
+    let mut assistant = Assistant::start(&home);
+    assistant.greet();
+    let games = serde_json::json!({ "kind": "Games" });
+    let before = assistant.call("browse_apps", games.clone())["structuredContent"]["apps"].take();
+    let game =
+        before.as_array().unwrap().iter().filter_map(|app| app["id"].as_str()).find(|id| id.starts_with("epic:"));
+    let game = serde_json::json!({ "id": game.expect("a game of the made-up Epic") });
+    assert_eq!(assistant.call("app_details", game.clone())["isError"], false);
+
+    // (The made-up Epic's games are rated 3: this is for somebody younger still.)
+    std::fs::write(library.with_file_name("demo-family.json"), r#"{"family_mode": true, "family_age": 2}"#).unwrap();
+    let after = assistant.call("browse_apps", games);
+    assert!(!after.to_string().contains("epic:"), "{after}");
+    let refused = assistant.call("app_details", game);
+    assert!(refused["isError"] == true && refused.to_string().contains("Family mode"), "{refused}");
+    drop(assistant.command.stdin.take());
+    assert!(assistant.command.wait().unwrap().success());
 }

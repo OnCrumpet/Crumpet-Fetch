@@ -10,6 +10,7 @@ use crumpet_fetch_install::install::{self, Dirs};
 use std::path::Path;
 use std::process::ExitCode;
 
+mod mcp;
 mod meta;
 
 const USAGE: &str = "\
@@ -68,6 +69,11 @@ COMMANDS:
                            Say which of the offered candidates an app is
     scan [folder]...       Find AppImages already on this computer and where each
                            says its updates come from
+
+    mcp                    Let an AI assistant on this computer search the catalog and
+                           read about apps (Model Context Protocol). The assistant
+                           starts it; it installs nothing, and tells nothing of what
+                           you have. See the README
 
     <id> is github:owner/repo or aur:package; a repository URL works too
 
@@ -325,6 +331,7 @@ fn main() -> ExitCode {
             run_recipe_from_lutris(&catalog, &args[2], args.get(3))
         }
         Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
+        Some("mcp") if args.len() == 1 => mcp::run(catalog, &state_path),
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
         Some("classify") if args.len() == 2 => {
             classify(&catalog, &args[1]);
