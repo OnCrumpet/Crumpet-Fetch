@@ -143,6 +143,41 @@ fn the_version_offered_counts_before_a_newer_test_of_another() {
     // One of this version that is too old to count hides no newer one.
     let long_ago = [of("1.4.0", "2025-12-01", Outcome::Works), of("1.5", "2026-12-20", Outcome::Works)];
     assert_eq!(on(Some("1.4.0"), &long_ago), passed);
+    let here = Platform::preset("linux-x64-fedora").unwrap();
+    let told = Known { tests: long_ago.to_vec() }.told(&AppId::parse(APP).unwrap(), Some("1.4.0"), &here, NOW);
+    assert_eq!((told[0].test.version.as_str(), told[0].past), ("1.5", false));
+}
+
+#[test]
+fn a_packages_version_is_the_apps_own_with_more_in_it() {
+    let here = Platform::preset("linux-x64-fedora").unwrap();
+    let mark = |app: &str, tried: &str, offered| {
+        let test = Test { app: app.into(), version: tried.into(), ..fedora("2026-12-20", Outcome::Fails) };
+        Known { tests: vec![test] }.mark(&AppId::parse(app).unwrap(), Some(offered), &here, NOW)
+    };
+    for offered in ["1.4.0", "1.4.0-1.fc43", "2:1.4.0-3", "1.4.0-1ubuntu2", "1.4.0+dfsg-1"] {
+        assert_eq!(mark("dnf:kestrel", "1.4.0", offered), Some(Mark::Failed), "{offered}");
+    }
+    assert_eq!(mark("dnf:kestrel", "1.4.0", "1.4.1-1.fc43"), None);
+    // Who wrote the package's whole version meant that package.
+    assert_eq!(mark("dnf:kestrel", "1.4.0-1.fc43", "1.4.0-2.fc43"), None);
+    // Elsewhere what follows is the maker's own: a test build is not the release.
+    assert_eq!(mark("github:kestrel-sh/kestrel", "1.4.0", "1.4.0-beta2"), None);
+}
+
+#[test]
+fn an_old_pass_here_hides_no_fresh_one_nearby_but_a_failure_does() {
+    let nearby = test("2026-12-20", "linux-x64-debian", "Ubuntu 26.04", Outcome::Works);
+    let on = |here| mark_on("linux-x64-fedora", Some("1.5"), vec![here, nearby.clone()]);
+    assert_eq!(on(fedora("2026-04-20", Outcome::Works)), Some(Mark::TestedNear("Linux".into())));
+    assert_eq!(on(fedora("2026-12-01", Outcome::Fails)), None);
+}
+
+#[test]
+fn a_handheld_is_the_same_one_whichever_way_it_is_used() {
+    let deck = vec![test("2026-12-20", "steam-deck-desktop", "SteamOS 3.7", Outcome::Works)];
+    assert_eq!(mark_on("steam-deck-desktop", None, deck.clone()), Some(Mark::Tested("SteamOS".into())));
+    assert_eq!(mark_on("steam-deck", None, deck), Some(Mark::TestedNear("Linux".into())));
 }
 
 #[test]

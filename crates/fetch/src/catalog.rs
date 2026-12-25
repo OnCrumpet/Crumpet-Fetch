@@ -2826,23 +2826,34 @@ mod tests {
     fn a_search_counts_our_own_tests_unless_they_are_switched_off() {
         let device = "linux-x64-fedora";
         let mut catalog = demo(device);
-        let first = |catalog: &Catalog| catalog.search("notes").apps[0].id.to_string();
-        assert_eq!(first(&catalog), "github:driftnotes/drift");
+        let use_test = |app: &str, version: &str, result: &str| {
+            let date = crate::model::date_from_unix(crate::library::now_unix() as i64);
+            let list = serde_json::json!({ "format": 2, "tests": [{
+                "format": 1, "id": crate::tested::Test::id_for(&date, app, device), "app": app,
+                "name": "Made up", "version": version, "device": device, "system": "Fedora 43",
+                "machine": "virtual", "by": "ai", "date": date, "result": result, "notes": "Made up.",
+            }] });
+            let known = crate::tested::Known::parse(&list.to_string()).unwrap();
+            crate::tested::tests::FOR_THIS_TEST.set(Some(std::sync::Arc::new(known)));
+        };
+        let first = |catalog: &Catalog| catalog.search("notes").apps[0].clone();
+        let (drift, quillpad) = ("github:driftnotes/drift", "flathub:io.quillpad.Quillpad");
+        let before = first(&catalog);
+        assert_eq!(before.id.to_string(), drift);
 
         // A close second that Crumpet's testers tried on this system goes first.
-        let app = "flathub:io.quillpad.Quillpad";
-        let date = crate::model::date_from_unix(crate::library::now_unix() as i64);
-        let list = serde_json::json!({ "format": 2, "tests": [{
-            "format": 1, "id": crate::tested::Test::id_for(&date, app, device), "app": app,
-            "name": "Quillpad", "version": "1", "device": device, "system": "Fedora 43",
-            "machine": "virtual", "by": "ai", "date": date, "result": "works",
-        }] });
-        let known = crate::tested::Known::parse(&list.to_string()).unwrap();
-        crate::tested::tests::FOR_THIS_TEST.set(Some(std::sync::Arc::new(known)));
-        assert_eq!(first(&catalog), app);
+        use_test(quillpad, "1", "works");
+        assert_eq!(first(&catalog).id.to_string(), quillpad);
+        // And the first no longer is, where the version it has did not work.
+        let version = before.version.expect("the made-up project's search says its version");
+        use_test(drift, &version, "fails");
+        assert_ne!(first(&catalog).id.to_string(), drift);
+        use_test(drift, "0.0.1", "fails");
+        assert_eq!(first(&catalog).id.to_string(), drift);
 
+        use_test(quillpad, "1", "works");
         catalog.own_tests = false;
-        assert_eq!(first(&catalog), "github:driftnotes/drift");
+        assert_eq!(first(&catalog).id.to_string(), drift);
     }
 
     /// Signed out of Amazon, a game that is still on this device keeps its page.

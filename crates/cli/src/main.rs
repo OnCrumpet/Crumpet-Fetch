@@ -332,7 +332,7 @@ fn main() -> ExitCode {
         Some("run-recipe") if (3..=4).contains(&args.len()) && args[1] == "from-lutris" => {
             run_recipe_from_lutris(&catalog, &args[2], args.get(3))
         }
-        Some("tested") if args.len() >= 8 && args[1] == "new" && !demo => tested_new(&catalog, &args[2..]),
+        Some("tested") if args.len() >= 8 && args[1] == "new" => tested_new(&catalog, &args[2..]),
         Some("tested") if args.len() >= 3 && args[1] == "check" => tested_check(&args[2..]),
         Some("tested") if (3..=4).contains(&args.len()) && args[1] == "index" => tested_index(&args[2], args.get(3)),
         Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),

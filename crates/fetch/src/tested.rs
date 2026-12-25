@@ -22,7 +22,7 @@
 //! they stay theirs, by name.
 
 use crate::http::Http;
-use crate::model::{days_since, AppId};
+use crate::model::{days_since, AppId, SourceKind};
 use crate::platform::{Os, Platform, PRESETS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -125,7 +125,8 @@ const KEYS: [&str; 14] = [
 pub enum Reach {
     /// The same system, processor and kind of device, and on Linux the same family.
     Like,
-    /// The same but for the family of Linux, or the edition of Windows.
+    /// The same but for the family of Linux, the edition of Windows, or the mode a
+    /// handheld is in.
     Near,
     Elsewhere,
 }
@@ -195,7 +196,7 @@ impl Told {
             match self.reach {
                 Reach::Like => "Your own device was not part of the test.",
                 Reach::Near => "Your system is a little different.",
-                Reach::Elsewhere => "That is another kind of device than yours.",
+                Reach::Elsewhere => "That is another kind of device or system than yours.",
             }
             .to_string(),
         );
@@ -268,11 +269,21 @@ impl Test {
         Platform::preset(&self.device).map_or(Reach::Elsewhere, |device| reach(&device, platform))
     }
 
+    /// Is it of a package made by the system's own people, whose version has more in it than
+    /// the app says of itself?
+    fn packaged(&self) -> bool {
+        use SourceKind::{Apk, Apt, Aur, Dnf, Pacman, Zypper};
+        AppId::parse(&self.app).is_some_and(|id| matches!(id.source, Apk | Apt | Aur | Dnf | Pacman | Zypper))
+    }
+
     /// Is it of the very version offered? `None` where nobody can say: the source does not
     /// tell its version, or calls every build the same ("nightly", "latest").
     fn of_version(&self, offered: Option<&str>) -> Option<bool> {
         let offered = offered.filter(|offered| offered.contains(|c: char| c.is_ascii_digit()))?;
-        Some(offered == self.version || crate::version::compare(offered, &self.version) == Some(Ordering::Equal))
+        let same = |offered: &str| {
+            offered == self.version || crate::version::compare(offered, &self.version) == Some(Ordering::Equal)
+        };
+        Some(same(offered) || self.packaged() && same(upstream(offered)))
     }
 
     /// Does it still say something of what is offered now?
@@ -285,6 +296,15 @@ impl Test {
     }
 }
 
+/// The app's own version in a package's: "1.4.0" of "2:1.4.0-3.fc43".
+fn upstream(version: &str) -> &str {
+    let rest = match version.split_once(':') {
+        Some((epoch, rest)) if epoch.chars().all(|c| c.is_ascii_digit()) => rest,
+        _ => version,
+    };
+    rest.rsplit_once('-').map_or(rest, |(own, _)| own)
+}
+
 /// `YYYY-MM-DD`, and a day there is.
 fn real_date(date: &str) -> bool {
     let days = days_since(date, u64::from(u32::MAX) * 4);
@@ -294,9 +314,11 @@ fn real_date(date: &str) -> bool {
 
 /// How like this device another is.
 fn reach(tested: &Platform, here: &Platform) -> Reach {
+    // A handheld is the same one in its gaming mode and on its desktop.
+    let both_ways = tested.handheld && here.handheld;
     let same = tested.os == here.os
         && tested.arch == here.arch
-        && tested.form_factor == here.form_factor
+        && (tested.form_factor == here.form_factor || both_ways)
         && tested.handheld == here.handheld;
     if !same {
         return Reach::Elsewhere;
@@ -307,6 +329,7 @@ fn reach(tested: &Platform, here: &Platform) -> Reach {
         (Some(a), Some(b)) if a.libc != b.libc || a.ubuntu_touch != b.ubuntu_touch => Reach::Elsewhere,
         (Some(a), Some(b)) if a.family != b.family => Reach::Near,
         _ if tested.windows_store != here.windows_store => Reach::Near,
+        _ if tested.form_factor != here.form_factor => Reach::Near,
         _ => Reach::Like,
     }
 }
@@ -362,7 +385,7 @@ impl Known {
             .filter(|test| test.withdrawn.is_none() && test.app.eq_ignore_ascii_case(&id))
             .map(|test| (test.reach(platform), test))
             .collect();
-        found.sort_by_key(|(reach, test)| {
+        found.sort_by_cached_key(|(reach, test)| {
             let of_this = test.of_version(offered) == Some(true) && test.holds(offered, now);
             (*reach, !of_this, Reverse(test.date.clone()), test.result != Outcome::Fails)
         });
@@ -370,10 +393,14 @@ impl Known {
     }
 
     /// What a tile says of the app, by the test of the version offered on a device like
-    /// this one, or else by the newest there; where there is none, by those on another
-    /// kind of the same system.
+    /// this one, or else by the newest there; where there is none, or only a pass too old
+    /// to count, by those on another kind of the same system. (A failure here, also of
+    /// another version, promises nothing by what worked elsewhere.)
     pub fn mark(&self, id: &AppId, offered: Option<&str>, platform: &Platform, now: u64) -> Option<Mark> {
-        let (reach, test) = self.of(id, offered, platform, now).into_iter().next()?;
+        let (reach, test) = self
+            .of(id, offered, platform, now)
+            .into_iter()
+            .find(|(_, test)| test.result == Outcome::Fails || test.holds(offered, now))?;
         if reach == Reach::Elsewhere || !test.holds(offered, now) {
             return None;
         }

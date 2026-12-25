@@ -441,7 +441,12 @@ impl Platform {
             }
             // The same with Fedora: Plasma Bigscreen on Kinoite.
             "linux-tv-fedora" => {
-                p(Os::Linux, X86_64, &[], linux("Fedora Linux 43", LinuxFamily::Fedora, Libc::Gnu), Tv, "")
+                let mut tv =
+                    p(Os::Linux, X86_64, &[], linux("Fedora Linux 43", LinuxFamily::Fedora, Libc::Gnu), Tv, "");
+                if let Some(linux) = &mut tv.linux {
+                    linux.image = true;
+                }
+                tv
             }
             // A Steam Deck in its gaming mode, and on its desktop.
             "steam-deck" | "steam-deck-desktop" => {
