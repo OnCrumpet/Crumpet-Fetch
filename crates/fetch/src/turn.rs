@@ -35,6 +35,17 @@ impl Turn {
     }
 }
 
+impl Drop for Turn {
+    /// The lock is let go of by name, not only by closing the file. On Linux and macOS, a
+    /// program that this app starts at the same moment, on another thread, has the open file
+    /// too until it runs its own code, and the system would keep the lock for as long.
+    fn drop(&mut self) {
+        if let Some(file) = &self.0 {
+            let _ = file.unlock();
+        }
+    }
+}
+
 /// The file the lock is on, for whoever wants it gone once nothing uses it again.
 pub fn lock_of(beside: &Path) -> PathBuf {
     let mut name = beside.file_name().unwrap_or_default().to_os_string();
@@ -68,6 +79,12 @@ mod tests {
         second.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
         waiting.join().unwrap();
         assert!(Turn::now(&file).is_some());
+        // A program being started at that moment still has the file open.
+        let third = Turn::now(&file).unwrap();
+        let starting = third.0.as_ref().unwrap().try_clone().unwrap();
+        drop(third);
+        assert!(Turn::now(&file).is_some(), "the turn is over all the same");
+        drop(starting);
         // A folder that is not there: no lock, and no waiting either.
         assert!(!Turn::wait(&dir.join("nowhere").join("shared.json")).is_held());
         let _ = std::fs::remove_dir_all(&dir);
