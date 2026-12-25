@@ -1028,8 +1028,26 @@ impl Catalog {
         *self.epic_owned.write().unwrap() = owned;
     }
 
-    /// The games the person's Amazon account owns (none, signed out).
-    pub fn set_amazon_owned(&self, owned: Vec<crate::account::AmazonGame>) {
+    /// The games the person's Amazon account owns (none, signed out), and what is installed:
+    /// a game that is still here keeps its page without the account, which nothing else of
+    /// Amazon's would give it.
+    pub fn set_amazon_owned(
+        &self,
+        mut owned: Vec<crate::account::AmazonGame>,
+        installed: &[crate::library::InstalledApp],
+    ) {
+        for app in installed {
+            let Some(id) = AppId::parse(&app.id).filter(|id| id.source == SourceKind::Amazon) else { continue };
+            if !owned.iter().any(|game| game.key == id.key) {
+                owned.push(crate::account::AmazonGame {
+                    key: id.key,
+                    title: app.name.clone(),
+                    about: app.summary.clone(),
+                    maker: app.author.clone(),
+                    ..Default::default()
+                });
+            }
+        }
         *self.amazon_owned.write().unwrap() = owned;
     }
 
@@ -2658,6 +2676,26 @@ mod tests {
         fn releases(&self, key: &str) -> Result<Vec<Release>> {
             Err(Error::NotFound(key.to_string()))
         }
+    }
+
+    /// Signed out of Amazon, a game that is still on this device keeps its page.
+    #[test]
+    fn an_installed_amazon_game_has_its_page_without_the_account() {
+        use crate::account::AmazonGame;
+        let catalog = demo("linux-x64-debian");
+        let here: Vec<crate::library::InstalledApp> = serde_json::from_value(serde_json::json!([
+            { "id": "amazon:tide-1", "name": "Tidewater Lanterns", "version": "latest" },
+            { "id": "flathub:org.example.Boats", "name": "Boats", "version": "1" },
+        ]))
+        .unwrap();
+        let named = |key: &str| catalog.details(&AppId::new(SourceKind::Amazon, key)).map(|page| page.summary.name);
+        catalog.set_amazon_owned(Vec::new(), &here);
+        assert_eq!(named("tide-1").unwrap(), "Tidewater Lanterns");
+        assert!(named("org.example.Boats").is_err());
+        // Signed in, what the account says of it is what counts.
+        let owned = AmazonGame { key: "tide-1".into(), title: "Tidewater".into(), ..Default::default() };
+        catalog.set_amazon_owned(vec![owned], &here);
+        assert_eq!(named("tide-1").unwrap(), "Tidewater");
     }
 
     /// What a quick source found is shown before a slow one has answered; the last

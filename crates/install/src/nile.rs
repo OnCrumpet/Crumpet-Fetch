@@ -80,6 +80,15 @@ fn program(dirs: &Dirs) -> PathBuf {
     home(dirs).join(format!("nile-{VERSION}{}", std::env::consts::EXE_SUFFIX)) // (not shown)
 }
 
+/// What Nile writes, in its own spelling: as it asks Amazon to take this device on, once it
+/// has kept the key, and where a game does not fit.
+const REGISTERS: &str = "Registerring a device"; // (not shown)
+const WRITTEN_DOWN: &str = "Written data to the config"; // (not shown)
+const NO_ROOM: &str = "Not enough space available"; // (not shown)
+
+/// For the log: see [`keep_parts`].
+const NO_PROGRAM: &str = "one of them is no program for Windows"; // (not shown)
+
 /// Fetch Nile unless it is here.
 pub fn fetch(http: &dyn Http, dirs: &Dirs, progress: Progress) -> Result<PathBuf> {
     let (url, sha256) =
@@ -297,10 +306,9 @@ pub fn sign_in(
     // device would be on the account's list, and nobody would have the key to take it off.
     let asking = std::cell::Cell::new(None::<std::time::Instant>);
     let mut hear = |line: &str| {
-        // (Its own spelling.)
-        if line.contains("Registerring a device") {
+        if line.contains(REGISTERS) {
             asking.set(Some(std::time::Instant::now()));
-        } else if line.contains("Written data to the config") {
+        } else if line.contains(WRITTEN_DOWN) {
             asking.set(None);
         }
         Ok(())
@@ -528,7 +536,7 @@ pub fn download(
                 crate::install::journal::note(format!("Amazon's own parts for games were left out: {e}"));
             }
         }
-        if answer.wrong.contains("Not enough space available") {
+        if answer.wrong.contains(NO_ROOM) {
             return Err(match some_here {
                 true => crate::said::no_room_to_go_on(into),
                 false => crate::said::no_room_for_game(),
@@ -622,7 +630,7 @@ fn keep_parts(dirs: &Dirs, from: &Path) -> Result<()> {
                 let mut start = [0u8; 2];
                 std::io::Read::read_exact(&mut std::fs::File::open(entry.path())?, &mut start)?;
                 if &start != b"MZ" {
-                    return Err(std::io::Error::other("one of them is no program for Windows"));
+                    return Err(std::io::Error::other(NO_PROGRAM));
                 }
                 std::fs::copy(entry.path(), &there)?;
             }

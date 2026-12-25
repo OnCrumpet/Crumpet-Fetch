@@ -58,11 +58,11 @@ pub fn cost(app: &AppSummary) -> Option<u64> {
     if app.id.source == SourceKind::Torrent {
         return None;
     }
+    const MEMBERSHIP: &str = "Included with "; // (not shown)
     let Some(text) = app.price.as_deref().map(str::trim).filter(|text| !text.is_empty()) else {
         return (!sells(app.id.source)).then_some(0);
     };
-    if text.starts_with("Included with ") {
-        // (not shown)
+    if text.starts_with(MEMBERSHIP) {
         return None;
     }
     let figures: String = text.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',')).collect();
