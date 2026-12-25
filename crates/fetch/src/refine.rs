@@ -33,25 +33,38 @@ impl Order {
 }
 
 /// Does this source sell things? One that does not gives everything away, and an
-/// app of its without a price costs nothing.
+/// app of its without a price costs nothing. (What is seen of Amazon's games was paid
+/// for, by itself or with a subscription.)
 fn sells(source: SourceKind) -> bool {
     matches!(
         source,
-        SourceKind::Steam | SourceKind::Gog | SourceKind::Epic | SourceKind::MicrosoftStore | SourceKind::MacAppStore
+        SourceKind::Steam
+            | SourceKind::Gog
+            | SourceKind::Epic
+            | SourceKind::Amazon
+            | SourceKind::Launchers
+            | SourceKind::XboxCloud
+            | SourceKind::MicrosoftStore
+            | SourceKind::MacAppStore
     )
 }
 
 /// What an app costs, in hundredths of whatever money its store named. `None`
 /// where a store that sells things did not say, and for a torrent: a torrent is a
 /// way to download files other people share, not something offered at a price, so
-/// it is never "Free" and has no place in a sort by price.
+/// it is never "Free" and has no place in a sort by price. Nor has what a membership
+/// includes ("Included with Xbox Game Pass"): the membership is paid for.
 pub fn cost(app: &AppSummary) -> Option<u64> {
     if app.id.source == SourceKind::Torrent {
         return None;
     }
+    const MEMBERSHIP: &str = "Included with "; // (not shown)
     let Some(text) = app.price.as_deref().map(str::trim).filter(|text| !text.is_empty()) else {
         return (!sells(app.id.source)).then_some(0);
     };
+    if text.starts_with(MEMBERSHIP) {
+        return None;
+    }
     let figures: String = text.chars().filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',')).collect();
     if !figures.chars().any(|c| c.is_ascii_digit()) {
         // "Free", "Free to play", in words.
@@ -117,6 +130,7 @@ mod tests {
         assert_eq!(cost_of("$5"), Some(500));
         assert_eq!(cost_of("Free"), Some(0));
         assert_eq!(cost_of("Free to Play"), Some(0));
+        assert_eq!(cost_of("Included with Xbox Game Pass"), None, "a membership is not free");
         // A store that sells things and names no price has not said; a source that
         // gives everything away has nothing to say.
         assert_eq!(cost(&app("gog:1", None, None)), None);

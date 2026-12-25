@@ -10,11 +10,13 @@ pub mod gog_saves;
 pub mod install;
 pub mod legendary;
 pub mod needs;
+pub mod nile;
 pub mod openh264;
 pub mod os;
 pub mod qbittorrent;
 pub mod running;
 pub mod said;
+mod side_program;
 pub mod storage;
 #[cfg(all(test, unix))]
 mod test_program;

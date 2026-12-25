@@ -3,6 +3,7 @@
 //! (what is owned, wishlists, how long something was played, the same library on
 //! every device). Built on finding (`crumpet-fetch`); installing builds on this.
 
+pub mod amazon_account;
 pub mod bundle;
 pub mod epic_account;
 pub mod github_login;

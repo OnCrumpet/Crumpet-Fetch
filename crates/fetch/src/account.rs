@@ -173,9 +173,83 @@ pub mod github {
     pub const TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
 }
 
+/// An Amazon account, as kept: the name it shows and the games it owns in Amazon Games
+/// (see `amazon_account`). Nothing here can act as the account.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AmazonAccount {
+    pub name: String,
+    pub owned: Vec<AmazonGame>,
+}
+
+impl AmazonAccount {
+    /// Does the account own this game? `key` as in `amazon:<key>`.
+    pub fn owns_key(&self, key: &str) -> bool {
+        self.owned.iter().any(|game| game.key == key)
+    }
+}
+
+/// A game an Amazon account owns. Amazon has no list of its games that can be read without
+/// an account, so what is said here is all its page here has to go by.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AmazonGame {
+    /// The end of what Amazon calls it (see [`AMAZON_PRODUCT`]): the key of its page here.
+    pub key: String,
+    pub title: String,
+    pub about: String,
+    pub maker: String,
+    pub genres: Vec<String>,
+    /// The day it came out, as `2019-03-04`; empty where it is not said.
+    pub released: String,
+    /// Pictures at Amazon: a square one, a wide one, and some of the game itself.
+    pub icon: String,
+    pub wide: String,
+    pub pictures: Vec<String>,
+    /// What the boards whose word Amazon passes on say: the ESRB, PEGI and the USK.
+    pub ratings: Vec<crate::parental::Rating>,
+}
+
+/// What every one of Amazon's own names for a game begins with.
+pub const AMAZON_PRODUCT: &str = "amzn1.adg.product."; // (not shown)
+
+/// The name of an Amazon download on a game's page, which is not an address: only a name,
+/// read back by installing.
+pub fn amazon_download(key: &str) -> String {
+    format!("amazon-game://{key}/windows")
+}
+
+/// Which game is to be fetched, from that name.
+pub fn amazon_key_in(name: &str) -> Option<&str> {
+    name.strip_prefix("amazon-game://")?.strip_suffix("/windows").filter(|key| amazon_key_ok(key))
+}
+
+/// The end of a name Amazon could have given a game: it becomes a file's name and part of
+/// a word on a command line.
+pub fn amazon_key_ok(key: &str) -> bool {
+    (1..=64).contains(&key.len())
+        && !key.starts_with('-')
+        && key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_amazon_download_is_a_plain_name_and_nothing_else() {
+        let key = "0a1b2c3d-0000-4000-8000-00000000000f";
+        assert_eq!(amazon_key_in(&amazon_download(key)), Some(key));
+        for no in [
+            "amazon-game:///windows",
+            "amazon-game://../x/windows",
+            "amazon-game://--help/windows",
+            "amazon-game://a",
+            "epic-game://a/windows",
+        ] {
+            assert_eq!(amazon_key_in(no), None, "{no}");
+        }
+    }
 
     #[test]
     fn an_epic_download_is_a_plain_name_and_nothing_else() {

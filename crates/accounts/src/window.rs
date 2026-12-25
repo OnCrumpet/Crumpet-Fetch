@@ -285,7 +285,7 @@ impl SignInWindow {
 
 /// Whose session a page of the window is part of: "post-gog" is GOG's.
 fn store_of(site: &str) -> &'static str {
-    ["gog", "epic"].into_iter().find(|store| site.contains(store)).unwrap_or("steam")
+    ["gog", "epic", "amazon"].into_iter().find(|store| site.contains(store)).unwrap_or("steam")
     // (not shown)
 }
 
@@ -439,7 +439,9 @@ mod tests {
 
     #[test]
     fn each_page_belongs_to_its_own_store() {
-        for (site, store) in [("epic", "epic"), ("gog", "gog"), ("post-gog", "gog"), ("steam-refresh", "steam")] {
+        for (site, store) in
+            [("amazon", "amazon"), ("epic", "epic"), ("gog", "gog"), ("post-gog", "gog"), ("steam-refresh", "steam")]
+        {
             assert_eq!(store_of(site), store, "{site}");
         }
     }

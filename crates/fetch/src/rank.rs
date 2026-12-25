@@ -366,7 +366,7 @@ fn liked(app: &AppSummary) -> f32 {
         SourceKind::Steam => 100_000.0,
         SourceKind::MacAppStore => 5_000.0,
         // Ratings on the Microsoft Store, which has many more people rating.
-        SourceKind::MicrosoftStore => 20_000.0,
+        SourceKind::MicrosoftStore | SourceKind::XboxCloud => 20_000.0,
         // Ratings on GOG.
         SourceKind::Gog => 5_000.0,
         // Installs on Google Play, where the well-known are counted in hundreds of millions.
@@ -376,8 +376,10 @@ fn liked(app: &AppSummary) -> f32 {
         SourceKind::Aur => 1_500.0,
         // People who have the whole of a torrent.
         SourceKind::Torrent => 2_000.0,
-        // Epic and distribution repositories publish no such number.
+        // Epic, Amazon, makers' launchers and distribution repositories publish no such number.
         SourceKind::Epic
+        | SourceKind::Amazon
+        | SourceKind::Launchers
         | SourceKind::Pacman
         | SourceKind::Apt
         | SourceKind::Dnf

@@ -872,6 +872,7 @@ dependencies = [
  "qrcode",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -896,6 +897,7 @@ dependencies = [
  "getrandom 0.3.4",
  "libc",
  "librqbit",
+ "lzma-rust2",
  "md-5",
  "serde",
  "serde_json",
@@ -910,7 +912,9 @@ dependencies = [
 name = "crumpet-fetch-signin"
 version = "0.11.0"
 dependencies = [
+ "getrandom 0.3.4",
  "serde_json",
+ "sha2",
  "tao",
  "wry",
 ]
@@ -2848,6 +2852,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 dependencies = [
  "twox-hash",
+]
+
+[[package]]
+name = "lzma-rust2"
+version = "0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]

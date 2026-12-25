@@ -86,7 +86,7 @@ pub fn carry_out(
         Some(runner) => {
             std::fs::create_dir_all(windows.join("prefix"))?;
             std::fs::write(windows.join(NOTE), app)?;
-            know_game(http, &windows, app);
+            know_game(http, &windows, "egs", app); // (not shown)
             let from = game.program.parent().unwrap_or(&game.folder);
             crate::winrun::write_launcher_from(&windows, runner, &game.program, &game.words, Some(from))?
         }
@@ -105,10 +105,9 @@ pub fn carry_out(
     })
 }
 
-/// Which game it is to the fixes Proton shares with Lutris and Heroic, as for GOG's.
-/// None of this can fail an install that is otherwise done.
-fn know_game(http: &dyn Http, folder: &Path, app: &str) {
-    let store = "egs"; // (not shown)
+/// Which game it is to the fixes Proton shares with Lutris and Heroic, as for GOG's: by the
+/// store and what the store calls it. None of this can fail an install that is otherwise done.
+pub(super) fn know_game(http: &dyn Http, folder: &Path, store: &str, app: &str) {
     match crate::umu::lookup(http, store, app) {
         Ok(known) => {
             if let Err(e) = crate::winrun::set_game(folder, known.as_deref().map(|game| (game, store))) {

@@ -213,7 +213,7 @@ const PROGRAMS: &[(&str, &str)] = &[
 
 /// Is this a game whose anti-cheat keeps it from being played on this device? Only
 /// on Linux, where Windows games run through Proton; a game is matched by its Steam
-/// number, by its name at GOG or Epic (shops of games only, where a name is a game's), or by
+/// number, by its name at GOG, Epic or Amazon or among the launchers' games (games only, where a name is a game's), or by
 /// a program's id that is known to be one (`PROGRAMS`).
 pub fn of(id: &AppId, name: &str, platform: &Platform) -> Option<Blocked> {
     if platform.os != Os::Linux {
@@ -222,7 +222,9 @@ pub fn of(id: &AppId, name: &str, platform: &Platform) -> Option<Blocked> {
     let known = known();
     match id.source {
         SourceKind::Steam => known.by_steam.get(&id.key).cloned(),
-        SourceKind::Gog | SourceKind::Epic => known.by_name.get(&squash(name)).cloned(),
+        SourceKind::Gog | SourceKind::Epic | SourceKind::Amazon | SourceKind::Launchers => {
+            known.by_name.get(&squash(name)).cloned()
+        }
         SourceKind::Winget => {
             let text = id.to_string();
             let game = PROGRAMS.iter().find_map(|(known_id, game)| {
@@ -251,6 +253,15 @@ mod tests {
 
     fn id(text: &str) -> AppId {
         AppId::parse(text).unwrap()
+    }
+
+    #[test]
+    fn a_game_known_by_its_name_is_the_same_game_at_each_of_the_shops() {
+        let known = known().by_name.keys().next().unwrap().clone();
+        for shop in ["epic:a", "amazon:0a-1", "launcher:ea-app/a"] {
+            assert!(of(&id(shop), &known, &linux()).is_some(), "{shop}");
+        }
+        assert!(of(&id("xcloud:9AAAAAAAAAA1"), &known, &linux()).is_none(), "it runs at Microsoft's");
     }
 
     #[test]

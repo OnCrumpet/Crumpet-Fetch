@@ -10,7 +10,8 @@ publishes for Crumpet Fetch to read:
   (`crate::recipe`);
 - the shared run recipes, from
   [Crumpet-Fetch-Run-Recipes](https://github.com/OnCrumpet/Crumpet-Fetch-Run-Recipes)
-  (`crate::runrecipe`).
+  (`crate::runrecipe`), and beside them the list of the games played through their
+  makers' launchers (`launchers.json`, `crate::launchers`; form 2 from its start).
 
 The way they are read is in `crates/fetch/src/published.rs`.
 
@@ -85,5 +86,5 @@ So `index.json` holds, for each id, only the copy for those releases, with no
 - A new form: a new file name in `recipe::SHARED` (and `runrecipe::SHARED`), the
   newer reader added to `scripts/readers.sh`, and the previous file still put
   together for as long as a release in the window reads it.
-- Before a release, the bundled lists (`data/recipes.json`, `data/run-recipes.json`)
+- Before a release, the bundled lists (`data/recipes.json`, `data/run-recipes.json`, `data/launchers.json`)
   are refreshed from the published newest file.

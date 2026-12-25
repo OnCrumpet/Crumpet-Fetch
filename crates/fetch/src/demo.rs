@@ -1273,6 +1273,45 @@ impl Http for DemoHttp {
         if url == "https://bramble.example/download" {
             return Ok("<h1>Bramble 1.3.0 for Linux</h1>".to_string());
         }
+        // The fictional list of launchers' games (the launcher's id is a real one, since
+        // only those are known; everything a person sees is made up).
+        if url == crate::launchers::SHARED {
+            return Ok(json!({ "format": 2, "launchers": [
+                { "format": 1, "id": "battle-net", "name": "Marlin Launcher", "maker": "Marlin Works", "games": [
+                    { "id": "copper-tides", "name": "Copper Tides", "kind": "strategy", "code": "CT", "mac": true, "free": true },
+                    { "id": "night-orchard", "name": "Night Orchard", "kind": "rpg", "code": "NO" } ] },
+            ] })
+            .to_string());
+        }
+        // The fictional games in the cloud, and what the Microsoft Store says of them.
+        const CLOUD: [(&str, &str, &str, u64); 2] = [
+            ("9DEMOCLOUD01", "Glass Tramway", "Drive the last night tram of a city made of glass.", 5200),
+            ("9DEMOCLOUD02", "Moth Garden", "Grow a garden that only opens after dark.", 830),
+        ];
+        use crate::gamepass::{address, List};
+        if [List::Cloud, List::XboxNew].iter().any(|list| url == address(*list, "US")) {
+            let games = CLOUD.iter().map(|(id, ..)| json!({ "id": id }));
+            return Ok(Value::Array(games.collect()).to_string());
+        }
+        if url.starts_with("https://displaycatalog.mp.microsoft.com/v7.0/products?") {
+            let asked = CLOUD.iter().filter(|(id, ..)| url.contains(id));
+            let games = asked.map(|(id, name, _, rated)| {
+                json!({ "ProductId": id, "ProductKind": "Game", "LocalizedProperties": [{ "ProductTitle": name }],
+                    "MarketProperties": [{ "UsageData": [{ "AggregateTimeSpan": "AllTime", "RatingCount": rated }],
+                                           "ContentRatings": [{ "RatingId": "IARC:7" }] }] })
+            });
+            return Ok(json!({ "Products": games.collect::<Vec<_>>() }).to_string());
+        }
+        if let Some((id, name, about, _)) = CLOUD.iter().find(|(id, ..)| {
+            url.starts_with(&format!("{}/products/{id}?", crate::source::msstore::STORE_API))
+            // (not shown)
+        }) {
+            return Ok(json!({ "Payload": { "ProductId": id, "Title": name, "PublisherName": "Lamplight Works",
+                "Description": about, "Categories": ["Adventure"], "DisplayPrice": "$19.99",
+                "AverageRating": 4.4, "RatingCount": 5200,
+                "ProductRatings": [{ "RatingId": "IARC:7", "RatingAge": 7 }] } })
+            .to_string());
+        }
         // The fictional list of run recipes: two that fit Winspect's installer, one
         // that people on Arch say works and one hardly anybody has spoken of.
         if url == crate::runrecipe::SHARED {

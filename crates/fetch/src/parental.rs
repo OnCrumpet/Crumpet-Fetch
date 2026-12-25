@@ -290,12 +290,18 @@ pub fn age_in(ratings: &[Rating], country: &str) -> (Option<u8>, bool) {
 impl Policy {
     /// Is this left out in Family mode for its age? Something with no rating is not:
     /// most apps have none, and hiding them all would leave little. (What is for
-    /// adults is left out whatever its rating says.) A game of Epic's with none is: nearly
-    /// all it sells is rated, so little is left out. [397 of its 400 newest had a rating
-    /// on 2026-12-24, and of 200 it put first only what is not sold yet had none.]
+    /// adults is left out whatever its rating says.) A game of Epic's, Amazon's,
+    /// a launcher's or Xbox's cloud with none is. Nearly all that Epic sells and Xbox streams
+    /// is rated, so little is left out.
+    /// [397 of Epic's 400 newest had a rating on 2026-12-24, and of 200 it put first only
+    /// what is not sold yet had none. Of the launchers' 50, seven are not at Steam, which
+    /// rates the others. How many of Amazon's have one is not known here, for want of an
+    /// account.]
     pub fn too_old(&self, app: &crate::model::AppSummary) -> bool {
+        use crate::model::SourceKind::{Amazon, Epic, Launchers, XboxCloud};
         let Some(age) = self.up_to_age.filter(|_| self.family_mode) else { return false };
-        app.min_age.map_or(app.id.source == crate::model::SourceKind::Epic, |min| min > age)
+        let hidden_unrated = matches!(app.id.source, Epic | Amazon | Launchers | XboxCloud);
+        app.min_age.map_or(hidden_unrated, |min| min > age)
     }
 }
 
@@ -484,11 +490,12 @@ mod tests {
         assert!(twelve.too_old(&rated(Some(16))));
         assert!(!twelve.too_old(&rated(Some(12))), "rated for twelve is for twelve");
         assert!(!twelve.too_old(&rated(None)), "no rating, nothing to go by");
-        let epic = |age| crate::model::AppSummary {
-            id: crate::model::AppId::new(crate::model::SourceKind::Epic, "aa11"),
-            ..rated(age)
-        };
+        let of = |store, age| crate::model::AppSummary { id: crate::model::AppId::new(store, "aa11"), ..rated(age) };
+        let epic = |age| of(crate::model::SourceKind::Epic, age);
         assert!(twelve.too_old(&epic(None)), "Epic rates nearly all of its games");
+        assert!(twelve.too_old(&of(crate::model::SourceKind::Amazon, None)));
+        assert!(twelve.too_old(&of(crate::model::SourceKind::XboxCloud, None)));
+        assert!(twelve.too_old(&of(crate::model::SourceKind::Launchers, None)));
         assert!(!twelve.too_old(&epic(Some(12))));
         assert!(!Policy { up_to_age: None, ..twelve }.too_old(&epic(None)), "no age chosen");
         assert!(!Policy { family_mode: false, ..twelve }.too_old(&epic(None)), "only in Family mode");

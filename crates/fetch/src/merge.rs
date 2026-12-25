@@ -42,6 +42,9 @@ pub enum Why {
     /// It stood lower, but nothing is the matter with it, where the one above it is
     /// closed, unmaintained or out of date there.
     Current,
+    /// It stood lower, but is a game to have, where the one above it streams the same
+    /// game to a browser with a membership.
+    ToHave,
     /// The app is here already, installed from it.
     Installed,
     /// The person owns it there.
@@ -62,6 +65,7 @@ impl Why {
             Why::Ranked => "This source is shown first because it matched your search best: how close its name is, and how many people use it there. That is an order, not a verdict on the others.",
             Why::Easier => "This source is shown first because it installs the app for you. Another came higher in the search, but would have left you a file to unpack and set up yourself.",
             Why::Native => "This source is shown first because it is made for this system. Another came higher in the search, but is made for Windows and would run here through Proton.",
+            Why::ToHave => "This source is shown first because the game is then on your device. Another came higher in the search, but plays it in a browser and needs a membership.",
             Why::Current => "This source is shown first because nothing is the matter with it. Another came higher in the search, but is out of date or no longer maintained there.",
             Why::Safer => "This source is shown first because it does more to keep you safe: it reviews what it lists, keeps apps in a sandbox, or is updated with your system. Another came higher in the search.",
             Why::Installed => "This source is shown first because you have the app from it.",
@@ -273,9 +277,22 @@ fn game_stem(name: &str) -> String {
     }
 }
 
+/// Is it opened in a browser, and nothing of it is on the device?
+fn in_a_browser(app: &AppSummary) -> bool {
+    matches!(app.id.source, SourceKind::Web | SourceKind::XboxCloud)
+}
+
 /// Is this one of the stores that sell games (and so name them with editions)?
 fn game_store(kind: SourceKind) -> bool {
-    matches!(kind, SourceKind::Steam | SourceKind::Gog | SourceKind::Epic)
+    matches!(
+        kind,
+        SourceKind::Steam
+            | SourceKind::Gog
+            | SourceKind::Epic
+            | SourceKind::Amazon
+            | SourceKind::Launchers
+            | SourceKind::XboxCloud
+    )
 }
 
 /// What two entries must share to be one game at two stores: the game's name without
@@ -599,6 +616,11 @@ pub fn known_same(a: &crate::model::AppId, b: &crate::model::AppId) -> bool {
     if listed_as_one(a, b) {
         return true;
     }
+    // Microsoft numbers a game once, to have and in the cloud.
+    let microsofts = |id: &crate::model::AppId| matches!(id.source, SourceKind::MicrosoftStore | SourceKind::XboxCloud);
+    if microsofts(a) && microsofts(b) && a.key.eq_ignore_ascii_case(&b.key) {
+        return true;
+    }
     let (a, b) = (a.to_string(), b.to_string());
     let both = |ids: &mut dyn Iterator<Item = &String>| {
         let mut found = (false, false);
@@ -817,6 +839,7 @@ const STORE_PAGES: &[&str] = &[
     "gog.com",
     "apps.microsoft.com",
     "microsoft.com/store",
+    "xbox.com/play",
     "snapcraft.io",
     "play.google.com",
     "f-droid.org",
@@ -1090,7 +1113,7 @@ fn makers_agree(a: &AppSummary, b: &AppSummary) -> Option<bool> {
 /// has (Blender, OBS Studio), which Steam says of each it lists.
 pub fn is_shop_game(app: &AppSummary) -> bool {
     match app.id.source {
-        SourceKind::Gog | SourceKind::Epic => true,
+        SourceKind::Gog | SourceKind::Epic | SourceKind::Amazon | SourceKind::Launchers | SourceKind::XboxCloud => true,
         SourceKind::Steam => {
             app.beside != Some(crate::model::Beside::Program) && !STEAMS_PROGRAMS.contains(&&*app.id.key)
         }
@@ -1244,6 +1267,15 @@ fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
             .into();
         }
         return crate::torrent_match::joins(&listed_of(other), &offered_of(torrent)).is_some().into();
+    }
+    // A launcher's game with a number at Steam is that one there, and no other of its name:
+    // the EA app's "Dead Space" is the new one, and Steam has the old one too.
+    for (one, other) in [(a, b), (b, a)] {
+        if one.id.source == SourceKind::Launchers && other.id.source == SourceKind::Steam {
+            if let Some(number) = crate::launchers::at_steam(&one.id.key) {
+                return (number == other.id.key).into();
+            }
+        }
     }
     // Two game stores: one game, whichever printing of it each sells.
     if game_store(a.id.source) && game_store(b.id.source) {
@@ -1427,11 +1459,24 @@ pub fn group_on(apps: Vec<AppSummary>, windows: bool) -> Vec<Group> {
             // (Not the website: whether it or the Windows app comes first is for the
             // system to say, which `Catalog` knows and this does not.)
             let native = |other: &&AppSummary| {
-                other.id.source != SourceKind::Web && !windows_build(other) && runs_here(other) && !by_hand(other)
+                !in_a_browser(other) && !windows_build(other) && runs_here(other) && !by_hand(other)
             };
             if let Some(native) = group.others.iter().position(|other| native(&other)) {
                 std::mem::swap(&mut group.lead, &mut group.others[native]);
                 group.why = Why::Native;
+            }
+        }
+    }
+    // A game to have does not come after the same game streamed to a browser, which takes
+    // a membership.
+    for group in &mut groups {
+        if group.lead.id.source == SourceKind::XboxCloud {
+            let to_have = |other: &AppSummary| {
+                runs_here(other) && !in_a_browser(other) && !by_hand(other) && other.id.source != SourceKind::Torrent
+            };
+            if let Some(one) = group.others.iter().position(to_have) {
+                std::mem::swap(&mut group.lead, &mut group.others[one]);
+                group.why = Why::ToHave;
             }
         }
     }
@@ -1458,7 +1503,8 @@ pub fn group_on(apps: Vec<AppSummary>, windows: bool) -> Vec<Group> {
         let fits = |other: &AppSummary| {
             runs_here(other)
                 && !by_hand(other)
-                && !matches!(other.id.source, SourceKind::Torrent | SourceKind::Web)
+                && other.id.source != SourceKind::Torrent
+                && !in_a_browser(other)
                 && (!windows_build(other) || lead.1)
                 && crate::safety::merit(other.id.source) > lead.0
         };
@@ -1911,7 +1957,7 @@ mod tests {
     #[test]
     fn epics_games_are_told_apart_and_joined_as_the_other_shops_are() {
         let editor = app("flathub:org.audacityteam.Audacity", "Audacity");
-        for shop in ["steam:3", "gog:3", "epic:0a1b"] {
+        for shop in ["steam:3", "gog:3", "epic:0a1b", "amazon:0a1b2c3d-0a1b-0a1b-0a1b-0a1b2c3d4e5f"] {
             assert!(!same_app(&app(shop, "Audacity"), &editor), "{shop}: a game and a sound editor");
         }
         assert!(same_app(&app("epic:0a1b", "Tall Tale"), &app("steam:77", "Tall Tale")));
@@ -2059,6 +2105,62 @@ mod tests {
         assert_eq!((groups[0].lead.id.to_string().as_str(), groups[0].why), ("brew:harbor", Why::Installed));
         groups[0].lead_with(7, BestBecause::Merit, false);
         assert_eq!(groups[0].why, Why::Installed, "there is no such entry");
+    }
+
+    #[test]
+    fn a_game_to_have_leads_the_same_game_played_in_a_browser() {
+        use crate::safety::{best_here_on, Candidate};
+        let game = |kind: SourceKind, key: &str| {
+            let mut app = AppSummary::new(AppId::new(kind, key), "Copper Tides");
+            app.categories = vec!["games"];
+            app
+        };
+        let cloud = game(SourceKind::XboxCloud, "9AAAAAAAAAA1");
+        let groups = group(vec![cloud.clone(), game(SourceKind::Steam, "4000")]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!((groups[0].lead.id.source, groups[0].why), (SourceKind::Steam, Why::ToHave));
+        // Nor is it the best here, whatever is said of each: an app asks this of every group.
+        let steam = Candidate { kind: Some(SourceKind::Steam), price: "$19.99".into(), ..Default::default() };
+        let streamed = Candidate {
+            kind: Some(SourceKind::XboxCloud),
+            price: "Included with Xbox Game Pass".into(),
+            ..Default::default()
+        };
+        for lowest_price in [false, true] {
+            let best = best_here_on(&[steam.clone(), streamed.clone()], lowest_price, false).unwrap();
+            assert_eq!(best.0, 0, "{lowest_price}");
+        }
+        // Alone, or beside a torrent, it is what there is.
+        assert_eq!(group(vec![cloud])[0].why, Why::Ranked);
+    }
+
+    /// Microsoft's own number says it, though its page for playing is no page of the maker's.
+    #[test]
+    fn a_game_in_microsofts_store_and_in_its_cloud_is_one() {
+        let game = |kind: SourceKind, key: &str| {
+            let mut app = AppSummary::new(AppId::new(kind, key), "Copper Tides");
+            app.author = "Lamplight Works".into();
+            app.categories = vec!["games"];
+            app
+        };
+        let mut cloud = game(SourceKind::XboxCloud, "9AAAAAAAAAA1");
+        // (A search there says no maker.)
+        cloud.author = String::new();
+        cloud.homepage = "https://www.xbox.com/play/games/copper-tides/9AAAAAAAAAA1".into();
+        let groups = group_on(vec![cloud.clone(), game(SourceKind::MicrosoftStore, "9AAAAAAAAAA1")], true);
+        assert_eq!((groups.len(), groups[0].lead.id.source), (1, SourceKind::MicrosoftStore));
+        // Another number of the same makers' and the same name: by its makers, then.
+        assert_eq!(group_on(vec![cloud, game(SourceKind::MicrosoftStore, "9AAAAAAAAAA7")], true).len(), 1);
+    }
+
+    #[test]
+    fn a_launchers_game_is_the_one_of_its_number_at_steam_and_no_other_of_its_name() {
+        crate::launchers::note_at_steam("ea-app/tide-of-old", "1693980");
+        let game = |kind: SourceKind, key: &str| AppSummary::new(AppId::new(kind, key), "Tide of Old");
+        let launcher = game(SourceKind::Launchers, "ea-app/tide-of-old");
+        assert!(!same_app(&launcher, &game(SourceKind::Steam, "17470")));
+        assert!(same_app(&game(SourceKind::Steam, "1693980"), &launcher));
+        assert!(same_app(&launcher, &game(SourceKind::Epic, "tide")), "by its name elsewhere");
     }
 
     /// Debian's Firefox is `firefox-esr`, which no comparing of names joins to

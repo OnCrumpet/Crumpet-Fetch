@@ -87,6 +87,8 @@ pub struct Catalog {
     gog_owned: Arc<std::sync::RwLock<Vec<u64>>>,
     /// The games the person's Epic account owns, shared with the Epic source likewise.
     epic_owned: Arc<std::sync::RwLock<Vec<crate::account::EpicGame>>>,
+    /// The games the person's Amazon account owns, which are all the Amazon source has.
+    amazon_owned: Arc<std::sync::RwLock<Vec<crate::account::AmazonGame>>>,
     /// How far each source's lists have been followed at the end of the home page,
     /// and the kinds of app the person has, whose lists come first (see `shelves`).
     turns: std::sync::Mutex<std::collections::HashMap<SourceKind, crate::shelves::Turns>>,
@@ -307,6 +309,7 @@ impl Catalog {
             ages_matter: Default::default(),
             gog_owned: Default::default(),
             epic_owned: Default::default(),
+            amazon_owned: Default::default(),
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -366,6 +369,7 @@ impl Catalog {
             ages_matter: Default::default(),
             gog_owned: Default::default(),
             epic_owned: Default::default(),
+            amazon_owned: Default::default(),
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -488,6 +492,19 @@ impl Catalog {
                 .in_country(country)
                 .owned_by(catalog.epic_owned.clone()),
         ));
+        catalog.sources.push(Arc::new(
+            crate::source::launchers::Launchers::new(shared.clone(), &platform)
+                .rated_in(country, catalog.ages_matter.clone())
+                .kept_in(cache_dir.join("launchers-kept.json")),
+        ));
+        catalog.sources.push(Arc::new(
+            crate::source::xcloud::XboxCloud::new(shared.clone(), &platform)
+                .in_country(country)
+                .kept_in(cache_dir.join("game-pass-names.json")),
+        ));
+        catalog.sources.push(Arc::new(
+            crate::source::amazon::Amazon::new(catalog.amazon_owned.clone(), &platform).in_country(country),
+        ));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared).in_country(country)));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
@@ -546,6 +563,10 @@ impl Catalog {
         catalog
             .sources
             .push(Arc::new(crate::source::epic::Epic::new(shared, &platform).owned_by(catalog.epic_owned.clone())));
+        catalog.sources.push(Arc::new(crate::source::amazon::Amazon::new(catalog.amazon_owned.clone(), &platform)));
+        let launchers = crate::source::launchers::Launchers::new(shared_github.clone(), &platform).without_bundled();
+        catalog.sources.push(Arc::new(launchers));
+        catalog.sources.push(Arc::new(crate::source::xcloud::XboxCloud::new(shared_github.clone(), &platform)));
         // Its GitHub has no topics to list at the end of the home page.
         if let Some(at) = catalog.sources.iter().position(|source| source.kind() == SourceKind::GitHub) {
             catalog.sources[at] = Arc::new(GitHub::new(shared_github).without_lists());
@@ -1041,6 +1062,29 @@ impl Catalog {
     /// downloaded with their sign-in, and have a page also where Epic no longer sells them.
     pub fn set_epic_owned(&self, owned: Vec<crate::account::EpicGame>) {
         *self.epic_owned.write().unwrap() = owned;
+    }
+
+    /// The games the person's Amazon account owns (none, signed out), and what is installed:
+    /// a game that is still here keeps its page without the account, which nothing else of
+    /// Amazon's would give it.
+    pub fn set_amazon_owned(
+        &self,
+        mut owned: Vec<crate::account::AmazonGame>,
+        installed: &[crate::library::InstalledApp],
+    ) {
+        for app in installed {
+            let Some(id) = AppId::parse(&app.id).filter(|id| id.source == SourceKind::Amazon) else { continue };
+            if !owned.iter().any(|game| game.key == id.key) {
+                owned.push(crate::account::AmazonGame {
+                    key: id.key,
+                    title: app.name.clone(),
+                    about: app.summary.clone(),
+                    maker: app.author.clone(),
+                    ..Default::default()
+                });
+            }
+        }
+        *self.amazon_owned.write().unwrap() = owned;
     }
 
     /// What the person chose about adult things and ages.
@@ -1649,6 +1693,9 @@ impl Catalog {
             | SourceKind::MicrosoftStore
             | SourceKind::Gog
             | SourceKind::Epic
+            | SourceKind::Amazon
+            | SourceKind::Launchers
+            | SourceKind::XboxCloud
             | SourceKind::GooglePlay
             | SourceKind::Own
             | SourceKind::Repo
@@ -2009,7 +2056,8 @@ impl Catalog {
             summary.version = Some(r.version.clone());
             summary.install_label = r.options.first().map(|o| o.label());
             // Made for a TV (an Android TV build, a site in Crumpet Browser): a remote works it.
-            if r.options.first().is_some_and(|o| o.info.tv) {
+            // (Not a game in the cloud, which takes a controller there as anywhere.)
+            if id.source != SourceKind::XboxCloud && r.options.first().is_some_and(|o| o.info.tv) {
                 summary.controls.remote = true;
             }
         }
@@ -2763,6 +2811,26 @@ mod tests {
         }
     }
 
+    /// Signed out of Amazon, a game that is still on this device keeps its page.
+    #[test]
+    fn an_installed_amazon_game_has_its_page_without_the_account() {
+        use crate::account::AmazonGame;
+        let catalog = demo("linux-x64-debian");
+        let here: Vec<crate::library::InstalledApp> = serde_json::from_value(serde_json::json!([
+            { "id": "amazon:tide-1", "name": "Tidewater Lanterns", "version": "latest" },
+            { "id": "flathub:org.example.Boats", "name": "Boats", "version": "1" },
+        ]))
+        .unwrap();
+        let named = |key: &str| catalog.details(&AppId::new(SourceKind::Amazon, key)).map(|page| page.summary.name);
+        catalog.set_amazon_owned(Vec::new(), &here);
+        assert_eq!(named("tide-1").unwrap(), "Tidewater Lanterns");
+        assert!(named("org.example.Boats").is_err());
+        // Signed in, what the account says of it is what counts.
+        let owned = AmazonGame { key: "tide-1".into(), title: "Tidewater".into(), ..Default::default() };
+        catalog.set_amazon_owned(vec![owned], &here);
+        assert_eq!(named("tide-1").unwrap(), "Tidewater");
+    }
+
     /// What a quick source found is shown before a slow one has answered; the last
     /// word has both.
     #[test]
@@ -2845,6 +2913,13 @@ mod tests {
 
     fn demo(preset: &str) -> Catalog {
         Catalog::demo(Platform::preset(preset).unwrap())
+    }
+
+    #[test]
+    fn a_game_in_the_cloud_is_not_said_to_be_made_for_a_remote() {
+        let game = demo("linux-tv").details(&AppId::parse("xcloud:9DEMOCLOUD01").unwrap()).unwrap();
+        assert!(game.release.unwrap().options[0].info.tv, "it opens in the TV's own browser");
+        assert_eq!(game.summary.fit_for_tv(), crate::model::Fit::TvWorkable, "most take a controller");
     }
     fn id(s: &str) -> AppId {
         AppId::parse(s).unwrap()

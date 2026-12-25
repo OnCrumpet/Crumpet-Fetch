@@ -33,21 +33,21 @@
 //! and starting a real game have not been tried, nor anything on Windows or macOS.]
 
 use crate::install::Dirs;
+use crate::side_program::{self, private, Answer};
 use crumpet_fetch::account::{epic_app_ok, EpicAccount};
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::turn::Turn;
 use crumpet_fetch_accounts::epic_account::{self, Kept};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 /// The version of Legendary that is fetched.
 pub const VERSION: &str = "0.21.1";
 
-/// Told of what has come in, of how much; answers whether to go on.
-pub type Progress<'a> = &'a mut dyn FnMut(u64, Option<u64>) -> bool;
+pub use crate::side_program::Progress;
 
 /// Its program for this computer, and the SHA-256 it must have.
 pub fn release() -> Option<(String, &'static str)> {
@@ -90,8 +90,6 @@ fn program(dirs: &Dirs) -> PathBuf {
     // (not shown)
 }
 
-static FETCHING: Mutex<()> = Mutex::new(());
-
 /// Fetch Legendary unless it is here, check it is the file that was pinned, and put it in
 /// place. Older versions are removed.
 pub fn fetch(http: &dyn Http, dirs: &Dirs, progress: Progress) -> Result<PathBuf> {
@@ -101,30 +99,8 @@ pub fn fetch(http: &dyn Http, dirs: &Dirs, progress: Progress) -> Result<PathBuf
 }
 
 pub fn fetch_from(http: &dyn Http, dirs: &Dirs, url: &str, sha256: &str, progress: Progress) -> Result<PathBuf> {
-    let _one_at_a_time = FETCHING.lock().unwrap_or_else(|e| e.into_inner());
-    let (home, target) = (home(dirs), program(dirs));
-    if target.is_file() {
-        return Ok(target);
-    }
-    std::fs::create_dir_all(&home)?;
-    let part = home.join(format!(".fetching-{}", std::process::id())); // (not shown)
-    let actual = http.download(url, &part, progress)?;
-    if !actual.eq_ignore_ascii_case(sha256) {
-        let _ = std::fs::remove_file(&part);
-        return Err(Error::DigestMismatch { expected: sha256.to_string(), actual });
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))?;
-    }
-    std::fs::rename(&part, &target)?;
-    for entry in std::fs::read_dir(&home)?.flatten() {
-        if entry.file_name().to_string_lossy().starts_with("legendary-") && entry.path() != target {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-    Ok(target)
+    side_program::fetch(http, &program(dirs), "legendary-", url, sha256, progress)
+    // (not shown)
 }
 
 /// One use of the session at a time in this app; [`Turn`] keeps the others away.
@@ -269,42 +245,8 @@ fn in_memory(_: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Write a file only the person can read, from its first byte.
-fn private(file: &Path, text: &str) -> Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(file)?.write_all(text.as_bytes())?;
-    Ok(())
-}
-
-/// What Legendary said, once it has ended.
-struct Answer {
-    /// Its answer proper.
-    out: String,
-    ended_well: bool,
-    /// The last thing it called an error.
-    wrong: String,
-    /// The last thing it called worse than one, which it can say and still end well.
-    grave: Option<String>,
-}
-
-impl Answer {
-    fn well(self) -> Result<String> {
-        if self.ended_well {
-            return Ok(self.out);
-        }
-        let said = if self.wrong.is_empty() { "It stopped without saying why.".to_string() } else { self.wrong };
-        Err(crumpet_fetch::told::Told::new("Epic's games could not be reached.")
-            .detail(format!("Legendary said: {said}"))
-            .action(crumpet_fetch::told::Action::TryAgain)
-            .into())
-    }
+fn well(answer: Answer) -> Result<String> {
+    answer.well("Epic's games could not be reached.", "Legendary") // (the second not shown)
 }
 
 /// What it calls an error, from a line of its log: `[cli] ERROR: …`. Never with an
@@ -342,90 +284,7 @@ fn run(
     };
     command.args(words).env("LEGENDARY_CONFIG_PATH", data(dirs)).env("PYTHONUTF8", "1").env("PYTHONUNBUFFERED", "1");
     command.current_dir(home(dirs));
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        // It starts helpers of its own to download with: stopped together.
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // no window of its own
-    }
-    let mut child = command.spawn()?;
-    let (out, log) = (child.stdout.take(), child.stderr.take());
-    let answer = std::thread::spawn(move || {
-        let mut text = Vec::new();
-        if let Some(mut out) = out {
-            let _ = std::io::Read::read_to_end(&mut out, &mut text);
-        }
-        String::from_utf8_lossy(&text).to_string()
-    });
-    let (said, lines) = std::sync::mpsc::channel::<String>();
-    std::thread::spawn(move || {
-        use std::io::BufRead;
-        let Some(log) = log else { return };
-        let mut log = std::io::BufReader::new(log);
-        let mut one = Vec::new();
-        while log.read_until(b'\n', &mut one).is_ok_and(|read| read > 0) {
-            if said.send(String::from_utf8_lossy(&one).trim_end().to_string()).is_err() {
-                return;
-            }
-            one.clear();
-        }
-    });
-    let (mut wrong, mut grave) = (String::new(), None);
-    let stopped = loop {
-        match lines.recv_timeout(Duration::from_millis(500)) {
-            Ok(one) => {
-                if let Some(error) = error_in(&one) {
-                    if one.contains("] CRITICAL: ") {
-                        grave = Some(error.clone());
-                    }
-                    wrong = error;
-                }
-                if let Err(e) = line(&one) {
-                    break Some(e);
-                }
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
-        }
-        if !going() {
-            break Some(Error::Cancelled);
-        }
-    };
-    if let Some(why) = stopped {
-        stop(&mut child);
-        return Err(why);
-    }
-    let ended_well = child.wait()?.success();
-    Ok(Answer { out: answer.join().unwrap_or_default(), ended_well, wrong, grave })
-}
-
-/// Ask Legendary to stop, as Ctrl+C would, so that it notes how far it came and can go
-/// on from there; and make it, with all it started, if it has not in ten seconds.
-fn stop(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    if let Ok(group) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: signals to the group of the program started here, which is its own
-        // leader and has not been waited for, so the number is still its.
-        unsafe { libc::kill(-group, libc::SIGINT) };
-        let until = std::time::Instant::now() + Duration::from_secs(10);
-        while std::time::Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        if matches!(child.try_wait(), Ok(None)) {
-            // SAFETY: as above.
-            unsafe { libc::kill(-group, libc::SIGKILL) };
-        }
-    }
-    #[cfg(windows)]
-    let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()]).output();
-    let _ = child.kill();
-    let _ = child.wait();
+    side_program::run(command, &error_in, line, going)
 }
 
 fn quiet() -> impl FnMut(&str) -> Result<()> {
@@ -488,7 +347,7 @@ pub fn library(http: &dyn Http, dirs: &Dirs, kept: &dyn Kept, going: &mut dyn Fn
     // or that nobody waits for any more.
     let session = session.close();
     let (answer, session) = (answer?, session?);
-    Ok(EpicAccount { name: epic_account::name_in(&session), owned: epic_account::owned(&answer.well()?)? })
+    Ok(EpicAccount { name: epic_account::name_in(&session), owned: epic_account::owned(&well(answer)?)? })
 }
 
 /// Signed out: nothing of the account is left with Legendary. The games stay. (The
@@ -821,7 +680,7 @@ pub fn words_to_start(dirs: &Dirs, kept: &dyn Kept, app: &str) -> Result<Vec<Str
     let words = ["launch", app, "--json", "--skip-version-check"];
     let answer = run(dirs, &words, &mut quiet(), &mut || std::time::Instant::now() < until);
     session.close()?;
-    let said: serde_json::Value = serde_json::from_str(answer?.well()?.trim())
+    let said: serde_json::Value = serde_json::from_str(well(answer?)?.trim())
         .map_err(|_| Error::Parse("Legendary's answer could not be read.".into()))?;
     let words = said["egl_parameters"].as_array().into_iter().flatten();
     Ok(words.filter_map(|word| word.as_str().map(str::to_string)).collect())
