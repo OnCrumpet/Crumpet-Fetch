@@ -280,7 +280,7 @@ fn an_app_that_is_there_twice_is_uninstalled_where_it_was_installed_from() {
             d.root.display()
         );
         std::fs::write(&d.dirs.flatpak, script.trim_end().strip_suffix("\nesac").unwrap().to_string() + &adds).unwrap();
-        let done = uninstall_flatpak(&d.dirs, HARBOR, from_file);
+        let done = uninstall_flatpak(&d.dirs, HARBOR, from_file, &[]);
         (done.is_ok(), d.asked())
     };
     let plain = format!("uninstall --noninteractive --assumeyes {HARBOR}");
@@ -302,8 +302,8 @@ fn an_app_that_is_there_twice_is_uninstalled_where_it_was_installed_from() {
     // It answers no: said, never taken for done.
     let d = device("un-refused", Vec::new(), "", "", "", "");
     std::fs::write(&d.dirs.flatpak, "#!/bin/sh\necho 'error: it is in use' >&2\nexit 1\n").unwrap();
-    assert!(uninstall_flatpak(&d.dirs, HARBOR, false).is_err());
-    assert!(uninstall_flatpak(&d.dirs, "--all", false).is_err());
+    assert!(uninstall_flatpak(&d.dirs, HARBOR, false, &[]).is_err());
+    assert!(uninstall_flatpak(&d.dirs, "--all", false, &[]).is_err());
 }
 
 /// One app from a store the person added, from Flathub and from a file: each is taken
@@ -326,14 +326,28 @@ fn an_app_from_an_added_store_is_uninstalled_alone() {
     let all = line("system", "flathub", "stable")
         + &line("user", "teapot", "beta")
         + &line("user", "harbor-origin", "master");
-    let from_teapot = |dirs: &Dirs| uninstall_from_store(dirs, "teapot", HARBOR);
+    // (And whether anything was taken off is said.)
+    let taken = std::cell::Cell::new(false);
+    let from_teapot = |dirs: &Dirs| {
+        taken.set(uninstall_from_store(dirs, "teapot", HARBOR)?);
+        Ok(())
+    };
     assert_eq!(uninstall("store-un", &all, &from_teapot), [format!("{user}//beta")]);
+    assert!(taken.get());
     assert_eq!(
-        uninstall("store-un-file", &all, &|dirs| uninstall_flatpak(dirs, HARBOR, true)),
+        uninstall("store-un-file", &all, &|dirs| uninstall_flatpak(dirs, HARBOR, true, &[])),
         [format!("{user}//master")]
     );
+    // Asked for any other than the store's: that one stays, whatever else there is.
+    let teapot = crumpet_fetch::source::flatpaks::Added { remote: "teapot".into(), ..Default::default() };
+    let others = |dirs: &Dirs| uninstall_flatpak(dirs, HARBOR, false, std::slice::from_ref(&teapot));
+    let nightly = line("user", "teapot", "beta") + &line("system", "nightly", "master");
+    let system = format!("uninstall --noninteractive --assumeyes {HARBOR}");
+    assert_eq!(uninstall("store-un-other", &nightly, &others), [system]);
+    assert!(uninstall("store-un-only", &line("user", "teapot", "beta"), &others).is_empty());
     // Flathub's is the only one there: it stays.
     assert!(uninstall("store-un-gone", &line("system", "flathub", "stable"), &from_teapot).is_empty());
+    assert!(!taken.get());
     // Nothing could be listed.
     assert_eq!(uninstall("store-un-blind", "", &from_teapot), [user]);
 }

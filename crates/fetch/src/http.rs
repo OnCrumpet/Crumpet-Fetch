@@ -196,6 +196,39 @@ pub trait Http: Send + Sync {
     fn fresh(&self, _url: &str) -> bool {
         false
     }
+
+    /// Is what is kept for this address an old answer? Said just after asking, it means
+    /// that nothing newer came and the old one was given. (Only a cache knows.)
+    fn stale(&self, _url: &str) -> bool {
+        false
+    }
+
+    /// The answer that is kept for this address, however old, without asking. (Only a
+    /// cache has one.)
+    fn kept(&self, _url: &str) -> Option<String> {
+        None
+    }
+}
+
+/// Asks what is there now, past the cache of answers: for whoever has just published
+/// something and wants to see it checked.
+pub struct Now(pub std::sync::Arc<dyn Http>);
+
+impl Http for Now {
+    fn get(&self, url: &str) -> Result<String> {
+        match self.0.get_if_changed(url, None, None, 64 << 20) {
+            Ok(Some(answer)) => {
+                String::from_utf8(answer.bytes).map_err(|_| Error::Parse(format!("{url} is not text.")))
+            }
+            Ok(None) | Err(Error::Unsupported(_)) => self.0.get(url),
+            Err(Error::Status { code: 404, .. }) => Err(Error::NotFound(format!("Nothing was found at {url}"))),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn download(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        self.0.download(url, dest, progress)
+    }
 }
 
 pub fn url_encode(s: &str) -> String {
@@ -386,7 +419,12 @@ pub const CLIENT: &str =
     concat!("crumpet-fetch/", env!("CARGO_PKG_VERSION"), " (+https://github.com/OnCrumpet/Crumpet-Fetch)"); // (not shown)
 
 /// The longest one request for an answer (not a download) may take in all.
-pub const ANSWER_DEADLINE: Duration = Duration::from_secs(45);
+pub const ANSWER_DEADLINE: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 45 });
+/// The same for an answer that may be large (a list of apps of many megabytes), so that a
+/// slow connection has time for it, and a server that trickles is not waited for all day.
+const LARGE_DEADLINE: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 5 * 60 });
+/// From how many bytes on one counts as large.
+const LARGE: u64 = 4 << 20;
 /// How long a part of a file may take in all (see [`Http::get_range`]).
 const RANGE_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -752,6 +790,8 @@ impl Http for NetHttp {
         if let Some(modified) = modified {
             request = request.header("If-Modified-Since", modified);
         }
+        let deadline = if max > LARGE { LARGE_DEADLINE } else { ANSWER_DEADLINE };
+        let request = request.config().timeout_global(Some(deadline)).build();
         let mut answer = request.call().map_err(|e| Error::Network(describe_transport_error(url, &e)))?;
         self.note_quota(url, &answer);
         let code = answer.status().as_u16();
@@ -861,6 +901,7 @@ impl Http for NetHttp {
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
         let request =
             self.agent_for(url).get(url).header("Authorization", authorization).header("Accept", "application/json");
+        let request = request.config().timeout_global(Some(LARGE_DEADLINE)).build();
         text_of(url, request.call()).map_err(|e| match e {
             // As before: a missing thing is a status like any other here.
             Error::NotFound(_) => Error::Status { code: 404, url: url.to_string() },
@@ -954,7 +995,10 @@ impl Http for NetHttp {
             .agent_for(url)
             .post(url)
             .header("Content-Type", "application/x-www-form-urlencoded")
-            .header("Accept", "application/json");
+            .header("Accept", "application/json")
+            .config()
+            .timeout_global(Some(ANSWER_DEADLINE))
+            .build();
         match request.send(body) {
             Ok(mut resp) if (400..500).contains(&resp.status().as_u16()) => {
                 let code = resp.status().as_u16();
@@ -1589,6 +1633,21 @@ impl<H: Http> Http for CachedHttp<H> {
         self.inner.get_if_changed(url, etag, modified, max)
     }
 
+    fn kept(&self, url: &str) -> Option<String> {
+        std::fs::read_to_string(self.path_for(url)).ok().filter(|text| !text.is_empty())
+    }
+
+    fn stale(&self, url: &str) -> bool {
+        // (By a minute at least: one that has just come is new, however short answers are
+        // kept. The disk's clock and this one's can be a little apart.)
+        let minute = Duration::from_secs(60);
+        let kept = std::fs::metadata(self.path_for(url)).ok().filter(|m| m.len() > 0).and_then(|m| m.modified().ok());
+        kept.is_some_and(|at| match SystemTime::now().duration_since(at) {
+            Ok(age) => age >= self.ttl.max(minute),
+            Err(ahead) => ahead.duration() > minute,
+        })
+    }
+
     fn fresh(&self, url: &str) -> bool {
         let path = self.path_for(url);
         let young = std::fs::metadata(&path)
@@ -1619,6 +1678,14 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
 
     fn quota(&self) -> Option<Quota> {
         (**self).quota()
+    }
+
+    fn stale(&self, url: &str) -> bool {
+        (**self).stale(url)
+    }
+
+    fn kept(&self, url: &str) -> Option<String> {
+        (**self).kept(url)
     }
 
     fn fresh(&self, url: &str) -> bool {
@@ -1865,6 +1932,39 @@ mod tests {
         assert!(matches!(http.get("http://127.0.0.1:9/repos/a/b"), Err(Error::Network(_))));
     }
 
+    /// What a sign-in goes by, with the cache in between as it is in a client: a refusal
+    /// is read ("not yet" is one), and no answer is the one from before. And past the
+    /// cache, what is there now.
+    #[test]
+    #[cfg(feature = "net")]
+    fn a_form_is_asked_each_time_and_a_page_past_the_cache_too() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            for (n, talk) in listener.incoming().enumerate() {
+                let mut talk = talk.unwrap();
+                let _ = talk.read(&mut [0u8; 4096]);
+                let status = if n < 2 { "400 Bad Request" } else { "200 OK" };
+                let body = format!("{{\"n\":{n}}}");
+                let head = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+                let _ = talk.write_all((head + &body).as_bytes());
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("crumpet-now-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ttl = std::time::Duration::from_secs(3600);
+        let http: std::sync::Arc<dyn Http> =
+            std::sync::Arc::new(CachedHttp::new(NetHttp::with_options(None, GITHUB_API, false), dir.clone(), ttl));
+        for n in 0..2 {
+            assert_eq!(http.ask_form(&format!("{at}/token"), "a=b").unwrap(), format!("{{\"n\":{n}}}"));
+        }
+        let page = format!("{at}/list.json");
+        assert_eq!((http.get(&page).unwrap(), http.get(&page).unwrap()), ("{\"n\":2}".into(), "{\"n\":2}".into()));
+        assert_eq!(Now(http).get(&page).unwrap(), "{\"n\":3}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Asked over plain http, an address on the internet is refused before anything
     /// is sent, and the person is told why.
     #[cfg(feature = "net")]
@@ -1932,6 +2032,61 @@ mod tests {
         inner.fail.store(true, Ordering::SeqCst);
         assert!(expired.get("https://x/a").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_answer_given_for_want_of_a_new_one_is_known_as_one() {
+        let dir = std::env::temp_dir().join(format!("crumpet-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let inner = std::sync::Arc::new(Counting { calls: AtomicUsize::new(0), fail: false.into() });
+        for ttl in [Duration::ZERO, Duration::from_secs(3600)] {
+            let cache = CachedHttp::new(inner.clone(), dir.clone(), ttl);
+            assert!(!cache.stale("https://x/never-asked"));
+            assert!(cache.kept("https://x/never-asked").is_none());
+            inner.fail.store(false, Ordering::SeqCst);
+            cache.get("https://x/a").unwrap();
+            assert!(!cache.stale("https://x/a"));
+            let day_ago = SystemTime::now() - Duration::from_secs(24 * 3600);
+            let file = std::fs::File::options().write(true).open(cache.path_for("https://x/a")).unwrap();
+            file.set_modified(day_ago).unwrap();
+            inner.fail.store(true, Ordering::SeqCst);
+            cache.get("https://x/a").unwrap();
+            assert!(cache.stale("https://x/a"));
+            assert!(cache.kept("https://x/a").is_some());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A server that sends a letter now and then is never quiet for long, and never done.
+    #[cfg(feature = "net")]
+    #[test]
+    fn a_server_that_trickles_is_not_waited_for_all_day() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}/x", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut talk in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let _ = talk.read(&mut [0u8; 2048]);
+                    let _ = talk.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 300\r\n\r\n");
+                    while talk.write_all(b" ").is_ok() {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                });
+            }
+        });
+        let http = NetHttp::with_options(None, "https://api.invalid", false);
+        let begun = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            let asked = [
+                scope.spawn(|| http.get_if_changed(&at, None, None, 1 << 20).is_err()),
+                scope.spawn(|| http.get_if_changed(&at, None, None, 64 << 20).is_err()),
+                scope.spawn(|| http.ask_form(&at, "a=b").is_err()),
+                scope.spawn(|| http.get_signed(&at, "Bearer x").is_err()),
+            ];
+            asked.into_iter().for_each(|asked| assert!(asked.join().unwrap()));
+        });
+        assert!(begun.elapsed() < Duration::from_secs(60));
     }
 
     /// A folder of kept answers, among them what must stay: only answers go, and only old

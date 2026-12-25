@@ -6,6 +6,8 @@
 //! [Written from the registry's layout as Windows documents it and `reg query`'s
 //! output format; parsing tested with made-up output, not run on Windows.]
 
+use crumpet_fetch::{Error, Result};
+
 /// The places Windows records installed programs: for everyone, for 32-bit
 /// programs on a 64-bit Windows, and for this person.
 const UNINSTALL: [&str; 3] = [
@@ -106,12 +108,61 @@ pub fn uninstall_command(name: &str) -> Option<Vec<String>> {
     }
     // (All three places, so that one in another of them counts too.)
     let codes = UNINSTALL.iter().flat_map(|key| {
-        let out =
-            std::process::Command::new("reg").args(["query", key, "/s"]).stdin(std::process::Stdio::null()).output();
+        let mut command = std::process::Command::new("reg");
+        let out = crumpet_fetch::platform::no_window(&mut command)
+            .args(["query", key, "/s"])
+            .stdin(std::process::Stdio::null())
+            .output();
         out.map(|out| product_codes(&String::from_utf8_lossy(&out.stdout), name)).unwrap_or_default()
     });
     let code = only(codes.collect())?;
     Some(vec!["/x".to_string(), code, "/passive".to_string(), "/norestart".to_string()])
+}
+
+/// Does this Windows list a program called `name` among its installed ones, whatever
+/// put it there? Asked where winget has nothing by an app's name: it may be gone, or
+/// installed in a way winget does not recognise.
+fn is_listed(name: &str) -> bool {
+    cfg!(windows)
+        && UNINSTALL.iter().any(|key| {
+            let mut command = std::process::Command::new("reg");
+            command.args(["query", key, "/s"]).stdin(std::process::Stdio::null());
+            crumpet_fetch::platform::no_window(&mut command)
+                .output()
+                .is_ok_and(|out| lists(&String::from_utf8_lossy(&out.stdout), name))
+        })
+}
+
+/// How taking an app off with winget went (`ran`), where winget has nothing by its name:
+/// an app Windows still lists as `name` is said to be still installed. One it does not
+/// list stays [`Error::NotFound`], which is not proof that it is gone: apps from the
+/// Microsoft Store are not in that list, and an app can be listed under another name.
+pub fn unless_listed(ran: Result<()>, name: &str) -> Result<()> {
+    unless(ran, || is_listed(name))
+}
+
+fn unless(ran: Result<()>, listed: impl FnOnce() -> bool) -> Result<()> {
+    match ran {
+        Err(Error::NotFound(_)) if listed() => Err(crate::said::still_installed()),
+        ran => ran,
+    }
+}
+
+/// Of `reg query <key> /s` output: is a program called `name` in it (see [`is_called`])?
+/// Whatever its installer adds in brackets at the end is passed over: "Mozilla Firefox
+/// (x64 en-US)", "Visual Studio Code (User)". (To be told an app is there costs nothing,
+/// where [`product_codes`] would take off the wrong one.)
+fn lists(said: &str, name: &str) -> bool {
+    !name.trim().is_empty()
+        && said.lines().any(|line| {
+            let value = line.trim().strip_prefix("DisplayName").and_then(|rest| rest.split_once("REG_SZ")); // (not shown)
+            value.is_some_and(|(before, shown)| {
+                let shown = shown.trim();
+                let short =
+                    shown.strip_suffix(')').and_then(|rest| rest.rsplit_once('(')).map_or(shown, |(short, _)| short);
+                before.trim().is_empty() && (is_called(shown, name) || is_called(short, name))
+            })
+        })
 }
 
 #[cfg(test)]
@@ -127,6 +178,28 @@ mod tests {
         assert_eq!(product_code(SAID, "7-Zip"), None);
         assert_eq!(product_code(SAID, "Kestrel"), None);
         assert_eq!(product_code(SAID, "L"), None, "too short to go by");
+    }
+
+    #[test]
+    fn a_program_is_known_to_be_there_whatever_put_it_there() {
+        assert!(lists(SAID, "7-Zip") && lists(SAID, "Lumen"));
+        assert!(!lists(SAID, "Kestrel") && !lists(SAID, "Lum") && !lists(SAID, ""));
+        let shown = |shown: &str| format!("    DisplayName    REG_SZ    {shown}\r\n");
+        for there in ["Harbor Notes (x64 en-US)", "Harbor Notes (User)", "Harbor Notes 2.1 (System)"] {
+            assert!(lists(&shown(there), "Harbor Notes"), "{there}");
+        }
+        assert!(!lists(&shown("Harbor Notes Accounts (User)"), "Harbor Notes"));
+    }
+
+    #[test]
+    fn an_app_winget_does_not_know_is_still_installed_where_windows_lists_it() {
+        let none = || Err(Error::NotFound("winget".to_string()));
+        let said = unless(none(), || true).unwrap_err().told("Notes").summary;
+        assert_eq!(said, "Notes is still installed. Uninstall it in Windows' Settings, under Apps.");
+        assert!(matches!(unless(none(), || false), Err(Error::NotFound(_))));
+        // Any other answer is passed on, and Windows is not asked.
+        assert!(unless(Ok(()), || unreachable!()).is_ok());
+        assert!(matches!(unless(Err(Error::Cancelled), || unreachable!()), Err(Error::Cancelled)));
     }
 
     #[test]

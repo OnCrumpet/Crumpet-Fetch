@@ -17,17 +17,20 @@ use crumpet_fetch::http::Http;
 use crumpet_fetch::model::Asset;
 use std::path::{Path, PathBuf};
 
+pub mod amazon;
 mod appimage;
 pub mod aur;
 mod browser;
 mod bundle;
 mod click;
+pub mod epic;
 pub mod finish;
 mod flatpak;
 mod flatpak_size;
 pub mod gog;
 pub mod journal;
 mod launch;
+pub mod launcher;
 mod menu;
 pub mod msi;
 pub mod package;
@@ -187,6 +190,16 @@ pub fn execute_accepting(
     execute_on(&crate::os::RealHost, plan, asset, http, dirs, open, accepted, progress)
 }
 
+/// Which app a web address stands for in the person's library: a game in Xbox Cloud
+/// Gaming, else the site itself, whichever of its pages the app opens on.
+fn site_id(url: &str) -> String {
+    if let Some(game) = crumpet_fetch::source::xcloud::game_at(url) {
+        return game.to_string();
+    }
+    let host = url.trim_start_matches("https://").split('/').next().unwrap_or_default();
+    format!("web:{host}") // (not shown)
+}
+
 /// [`execute_accepting`] on the computer `host` is: a package file's install asks
 /// it what the file is and runs its package manager through it (see `package`).
 /// A client gives the one it uses for system updates, which on a TV asks for the
@@ -326,6 +339,15 @@ fn execute_step(
     if plan.action == Action::GogGame {
         return gog::carry_out(http, dirs, asset, open, accepted, false, progress);
     }
+    if plan.action == Action::EpicGame {
+        return epic::carry_out(http, dirs, asset, progress);
+    }
+    if plan.action == Action::OpenLauncher {
+        return launcher::carry_out(dirs, asset);
+    }
+    if plan.action == Action::AmazonGame {
+        return amazon::carry_out(http, dirs, asset, progress);
+    }
 
     if plan.action == Action::Torrent {
         // Only ever a magnet link this store wrote out itself (see `torrent`).
@@ -463,9 +485,7 @@ fn execute_step(
     }
     // On a computer or phone a web app is a shortcut to the site in the usual browser.
     if plan.action == Action::WebApp && !asset.info.as_ref().is_some_and(|info| info.tv) {
-        // The site itself, whichever of its pages the app opens on.
-        let host = asset.url.trim_start_matches("https://").split('/').next().unwrap_or_default();
-        let entry = write_web_shortcut(dirs, &format!("web:{host}"), &asset.name, &asset.url)?;
+        let entry = write_web_shortcut(dirs, &site_id(&asset.url), &asset.name, &asset.url)?;
         let how = match web_opener(dirs) {
             Some(browser) if browser.browser.own_window() => "It opens in a window of its own.",
             _ => "It opens in your browser.",
@@ -480,8 +500,6 @@ fn execute_step(
         });
     }
     if plan.action == Action::WebApp {
-        // The site itself, whichever of its pages the app opens on.
-        let host = asset.url.trim_start_matches("https://").split('/').next().unwrap_or_default();
         // The store installs Crumpet Browser itself before it gets here; this is for a caller
         // that did not.
         let browser = find_tv_browser(dirs).ok_or_else(|| {
@@ -491,7 +509,7 @@ fn execute_step(
                 crumpet_fetch::told::Helper::Browser,
             )
         })?;
-        let entry = menu::tv_web_entry(dirs, &format!("web:{host}"), &asset.name, &asset.url, &browser)?;
+        let entry = menu::tv_web_entry(dirs, &site_id(&asset.url), &asset.name, &asset.url, &browser)?;
         return Ok(Outcome {
             message: format!("{} is in this TV's app list. It opens in Crumpet Browser.", asset.name),
             file: Some(entry),
@@ -649,7 +667,8 @@ fn execute_step(
         Action::RunSilently => {
             // Started, not waited for: it starts the new copy itself once it is done,
             // and this one leaves first. ("/S" is NSIS's word for asking nothing.)
-            // [Not yet run on a real Windows.]
+            // [The installer was run this way over a running copy on Windows Server 2025:
+            // it put the other version in place and started it. Not yet from here.]
             std::process::Command::new(&dest).arg("/S").stdin(std::process::Stdio::null()).spawn()?;
             Ok(Outcome {
                 message: format!("{verified}Updating Crumpet Market…"),
@@ -753,6 +772,9 @@ fn execute_step(
         | Action::Flatpak
         | Action::Torrent
         | Action::GogGame
+        | Action::EpicGame
+        | Action::AmazonGame
+        | Action::OpenLauncher
         | Action::OpenStore => unreachable!("handled above"), // (not shown)
     }
 }

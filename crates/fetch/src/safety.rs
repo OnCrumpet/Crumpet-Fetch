@@ -169,6 +169,10 @@ fn cost(candidate: &Candidate) -> Option<u64> {
         Some(
             SourceKind::Steam
                 | SourceKind::Gog
+                | SourceKind::Epic
+                | SourceKind::Amazon
+                | SourceKind::Launchers
+                | SourceKind::XboxCloud
                 | SourceKind::MicrosoftStore
                 | SourceKind::MacAppStore
                 | SourceKind::GooglePlay
@@ -246,11 +250,14 @@ pub fn best_here_on(candidates: &[Candidate], lowest_price: bool, image: bool) -
     // owned: those come first.)
     let free_elsewhere = usable.iter().any(|(_, c)| named(c) && cost(c) == Some(0));
     let unpaid = |c: &Candidate| !(free_elsewhere && cost(c).is_some_and(|cents| cents > 0));
+    // A game streamed to a browser, for as long as a membership is paid, comes after one to
+    // have, however much Microsoft reviews (see `merge::Why::ToHave`).
+    let to_have = |c: &Candidate| c.kind != Some(SourceKind::XboxCloud);
     let best = usable.iter().max_by_key(|(at, c)| {
         let named = named(c);
         let key = match lowest_price {
-            false => (c.installed, c.owned, named, !c.through_proton, unpaid(c), score(c), cheapness(c), 0),
-            true => (c.installed, c.owned, named, !c.through_proton, unpaid(c), 0, cheapness(c), score(c)),
+            false => (c.installed, c.owned, named, to_have(c), !c.through_proton, unpaid(c), score(c), cheapness(c), 0),
+            true => (c.installed, c.owned, named, to_have(c), !c.through_proton, unpaid(c), 0, cheapness(c), score(c)),
         };
         (key, std::cmp::Reverse(*at))
     })?;
@@ -306,10 +313,17 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::FDroid => (Good, "F-Droid's volunteers read the source code of every app."),
         S::Homebrew => (Good, "Homebrew's maintainers review every change."),
         S::MacAppStore => (Good, "Apple reviews every release."),
-        S::MicrosoftStore => (Good, "Microsoft reviews apps before listing them."),
+        S::MicrosoftStore | S::XboxCloud => (Good, "Microsoft reviews apps before listing them."),
         S::GooglePlay => (Good, "Google reviews apps before listing them."),
         S::Steam => (Good, "Steam reviews games before they go on sale."),
         S::Gog => (Good, "GOG picks and tests every game it sells."),
+        S::Epic => {
+            (Note, "Epic's rules ban malware, and it can turn a game down. Makers publish their games themselves.")
+        }
+        S::Launchers => {
+            (Note, "The game's maker offers it through a launcher of its own. Nobody else reviews it there.")
+        }
+        S::Amazon => (Note, "Amazon chooses the games it gives. How it checks them is not known."),
         S::Winget => (Note, "Microsoft runs automatic checks, and moderators approve each listing."),
         S::Snap => (Note, "The Snap Store runs automatic checks. Few apps are reviewed by a person."),
         S::Recipe => (Note, "Crumpet Market's maintainers review the recipe, but nobody reviews the app."),
@@ -328,6 +342,9 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Flathub => (Note, "Flathub builds it, sometimes by repackaging the developer's own build."),
         S::Aur => (Note, "Your computer builds it, using a script written by a volunteer."),
         S::Web => (Note, "Nothing is installed. The website runs in a browser."),
+        S::XboxCloud => {
+            (Note, "Nothing is installed. The game runs on Microsoft's computers, and you see it in a browser.")
+        }
         S::Own => (Note, "The list's owner decides where the files come from."),
         S::Repo => (Note, "Some repositories build from source. Others pass on the developer's own file."),
         S::FlatpakStore => (Note, "Whoever runs the store builds it, or passes on the developer's own build."),
@@ -338,11 +355,14 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     let download = match kind {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Flathub | S::Snap | S::FDroid => (Good, signed.as_str()),
         S::FlatpakStore => (Good, "Signed by the store and checked before it is installed."),
+        S::Launchers => (Note, "Its launcher downloads it. Crumpet Market does not see the files."),
         S::Homebrew | S::Winget | S::OpenStore => {
             (Good, "Crumpet Market checks that the download matches its listing.")
         }
         S::Repo => (Good, "Crumpet Market checks that the download matches the repository's signed list."),
-        S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Gog => (Good, by_store.as_str()),
+        S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Gog | S::Epic | S::Amazon => {
+            (Good, by_store.as_str())
+        }
         S::GitHub | S::GitLab | S::Codeberg | S::Own | S::Recipe => {
             (Note, "Crumpet Market verifies the download when the developer publishes a checksum.")
         }
@@ -351,13 +371,13 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
             Note,
             "Every piece is checked against the torrent. That does not prove the files are what their names say.",
         ),
-        S::Web | S::Retro => (Note, "Nothing is downloaded."),
+        S::Web | S::Retro | S::XboxCloud => (Note, "Nothing is downloaded."),
     };
     let reach = match kind {
         S::Flathub | S::FlatpakStore => (Good, "Sandboxed. Each app is limited to its own permissions, shown on its page."),
         S::FDroid | S::GooglePlay | S::Repo => (Good, "Sandboxed. It can only access what you allow."),
         S::MacAppStore => (Good, "Sandboxed by macOS."),
-        S::Web => (Good, "It can only do what a browser lets a website do."),
+        S::Web | S::XboxCloud => (Good, "It can only do what a browser lets a website do."),
         S::Snap | S::OpenStore => (Note, "Usually sandboxed. Some apps ask for full access."),
         S::MicrosoftStore => (Note, "Some apps are sandboxed. Others are ordinary programs."),
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => {
@@ -366,7 +386,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
             "Not sandboxed. It can access your files and anything else you can, and installing needs administrator rights.",
         )
         }
-        S::Homebrew | S::Steam | S::Gog => (Note, LOOSE),
+        S::Homebrew | S::Steam | S::Gog | S::Epic | S::Amazon | S::Launchers => (Note, LOOSE),
         S::Winget => (Note, "Not sandboxed. Many installers ask for administrator rights."),
         // On Android each app is kept apart from the rest by Android itself, wherever
         // its file came from: a GitHub project's APK on a phone was said to "access
@@ -383,6 +403,13 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Web => (Good, "Always current. A website needs no updates."),
         S::OpenStore => (Good, "Ubuntu Touch updates it, from its System Settings."),
         S::Gog => (Note, "You update it yourself, from GOG."),
+        S::Launchers => (Good, "Its launcher keeps it up to date."),
+        S::XboxCloud => (Good, "Always current. Microsoft updates the game on its own computers."),
+        S::Amazon => (Note, "You update it yourself, by installing it again."),
+        S::Epic => (
+            Note,
+            "Crumpet Market updates a game it downloaded itself. One that Epic's launcher installed is updated there.",
+        ),
         S::Torrent => (Note, "Crumpet Market cannot update it. A newer version is another torrent."),
         // snapd refreshes what it installed, several times a day, and asks nobody.
         S::Snap => (Good, "Updates by itself in the background. You do not need to do anything."),
@@ -678,8 +705,8 @@ fn is_its_own(id: &str, folder: &str) -> bool {
 
 /// What a Flatpak may reach beyond its sandbox, from the permissions Flathub lists for
 /// the app `id`: `filesystems` ("host", "home:ro", "xdg-download"), `devices` ("all",
-/// "dri"), `shared` ("network", "ipc") and `talks`, the programs of the session it may
-/// give orders to. One fact, that it is sandboxed, with what it asks for under it:
+/// "dri"), `shared` ("network", "ipc"), `sockets` ("wayland", "session-bus") and `talks`,
+/// the programs of the session it may give orders to. One fact, that it is sandboxed, with what it asks for under it:
 /// always its files and the network, so that "its permissions" is never left for the
 /// person to look up.
 pub fn of_flatpak(
@@ -687,6 +714,7 @@ pub fn of_flatpak(
     filesystems: &[String],
     devices: &[String],
     shared: &[String],
+    sockets: &[String],
     talks: &[String],
 ) -> Vec<Fact> {
     // ("!host" takes a permission away.)
@@ -698,15 +726,18 @@ pub fn of_flatpak(
         reaches.iter().filter(|(reach, _)| *reach == Reach::Everything).map(|(_, entry)| *entry).collect();
     let mut permissions = Vec::new();
     // Flatpak's own helper, and the one that starts the session's services: whoever may
-    // ask them something can have any command run as the person, sandbox or not.
-    let runs_outside = talks.iter().any(|name| {
-        let name = name.trim_end_matches(".*"); // (not shown)
-        ["org.freedesktop.Flatpak", "org.freedesktop.systemd1"] // (not shown)
-            .iter()
-            .any(|helper| {
-                *helper == name || name == "*" || helper.strip_prefix(name).is_some_and(|r| r.starts_with('.'))
-            })
-    });
+    // ask them something can have any command run as the person, sandbox or not. So can
+    // whoever has a whole bus, which has no list of whom it may ask.
+    let whole_bus = sockets.iter().any(|socket| ["session-bus", "system-bus"].contains(&socket.as_str())); // (not shown)
+    let runs_outside = whole_bus
+        || talks.iter().any(|name| {
+            let name = name.trim_end_matches(".*"); // (not shown)
+            ["org.freedesktop.Flatpak", "org.freedesktop.systemd1"] // (not shown)
+                .iter()
+                .any(|helper| {
+                    *helper == name || name == "*" || helper.strip_prefix(name).is_some_and(|r| r.starts_with('.'))
+                })
+        });
     if runs_outside {
         permissions.push(asks(
             Mark::Risk,
@@ -1044,7 +1075,7 @@ mod tests {
     fn a_flatpak_says_what_it_may_reach() {
         let asks = |files: &[&str], devices: &[&str], shared: &[&str]| -> (Mark, Vec<(Mark, &'static str, String)>) {
             let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-            let mut facts = of_flatpak("org.example.App", &owned(files), &owned(devices), &owned(shared), &[]);
+            let mut facts = of_flatpak("org.example.App", &owned(files), &owned(devices), &owned(shared), &[], &[]);
             assert_eq!(facts.len(), 1, "one fact, with the permissions under it");
             let fact = facts.remove(0);
             assert_eq!(fact.text, "Sandboxed. It can reach only what it has permission for.");
@@ -1078,7 +1109,7 @@ mod tests {
     fn a_flatpak_only_opens_chosen_files_where_every_permission_is_known_to_be_harmless() {
         let said = |files: &[&str], talks: &[&str]| -> Vec<(Mark, String)> {
             let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-            let facts = of_flatpak("org.gimp.GIMP", &owned(files), &[], &[], &owned(talks));
+            let facts = of_flatpak("org.gimp.GIMP", &owned(files), &[], &[], &[], &owned(talks));
             facts[0].permissions.iter().map(|p| (p.mark, p.text.clone())).collect()
         };
         let harmless = [

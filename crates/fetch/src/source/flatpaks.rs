@@ -29,7 +29,7 @@ use crate::told::Told;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What the address of an asset begins with when it comes from a Flatpak remote that
 /// is not Flathub: the remote's name follows, then what to install from it.
@@ -50,6 +50,9 @@ pub struct Added {
     /// Switched off: its apps are in no search and on no page of lists. One can still be
     /// opened by its link, and what is installed from it still gets its updates.
     pub off: bool,
+    /// Flatpak knew it before the person added it here, so it stays Flatpak's when they
+    /// take it out here.
+    pub was_here: bool,
 }
 
 /// What a store's `.flatpakrepo` file says of it.
@@ -87,10 +90,16 @@ fn group<'a>(text: &'a str, name: &str) -> Vec<(&'a str, &'a str)> {
     fields
 }
 
-/// The fingerprint of the first key in a binary OpenPGP key, as `gpg` shows it: forty
-/// capital hex digits. Only version 4 keys, which is what everyone signs with
-/// (RFC 4880, 12.2: the SHA-1 of 0x99, the length, and the key's own packet).
-fn fingerprint(key: &[u8]) -> Option<String> {
+/// What a field says. Where it is written twice the last one holds, as it does for
+/// Flatpak, which reads these files with GLib: anything else would have the person shown
+/// one thing and Flatpak told another.
+fn field<'a>(fields: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {
+    fields.iter().rfind(|(name, _)| *name == key).map(|(_, value)| *value)
+}
+
+/// One packet of a binary OpenPGP key: its kind, what is in it, and what follows it
+/// (RFC 4880, 4.2). None for one whose length is not said in front, which no key has.
+fn packet(key: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     let tag = *key.first()?;
     if tag & 0x80 == 0 {
         return None;
@@ -112,15 +121,35 @@ fn fingerprint(key: &[u8]) -> Option<String> {
             _ => return None,
         },
     };
-    let packet = key.get(start..usize::checked_add(start, len)?)?;
-    if kind != 6 || packet.first() != Some(&4) {
+    let end = usize::checked_add(start, len)?;
+    Some((kind, key.get(start..end)?, &key[end..]))
+}
+
+/// The fingerprint of a binary OpenPGP key, as `gpg` shows it: forty capital hex digits.
+/// Only version 4 keys, which is what everyone signs with (RFC 4880, 12.2: the SHA-1 of
+/// 0x99, the length, and the key's own packet). None where it is more than one key:
+/// Flatpak would trust each of them, and only one can be shown and compared. So only what
+/// belongs to one key may follow it: a second can also come packed, or as a secret one.
+fn fingerprint(key: &[u8]) -> Option<String> {
+    const PUBLIC_KEY: u8 = 6;
+    /// Signatures, names, subkeys, pictures.
+    const PARTS_OF_ONE: [u8; 4] = [2, 13, 14, 17];
+    let (kind, first, mut rest) = packet(key)?;
+    if kind != PUBLIC_KEY || first.first() != Some(&4) {
         return None;
+    }
+    while !rest.is_empty() {
+        let (kind, _, after) = packet(rest)?;
+        if !PARTS_OF_ONE.contains(&kind) {
+            return None;
+        }
+        rest = after;
     }
     use sha1::Digest;
     let mut sum = sha1::Sha1::new();
     sum.update([0x99]);
-    sum.update(u16::try_from(len).ok()?.to_be_bytes());
-    sum.update(packet);
+    sum.update(u16::try_from(first.len()).ok()?.to_be_bytes());
+    sum.update(first);
     Some(crate::http::hex(&sum.finalize()).to_uppercase())
 }
 
@@ -128,7 +157,7 @@ fn fingerprint(key: &[u8]) -> Option<String> {
 pub fn read(text: &str) -> Result<Described> {
     let fields = group(text, "Flatpak Repo"); // (not shown)
     let said = |key: &str| {
-        let value = fields.iter().find(|(name, _)| *name == key).map_or("", |(_, value)| *value);
+        let value = field(&fields, key).unwrap_or_default();
         value.chars().filter(|c| !c.is_control()).take(400).collect::<String>().trim().to_string()
     };
     let address = said("Url").trim_end_matches('/').to_string();
@@ -145,17 +174,16 @@ pub fn read(text: &str) -> Result<Described> {
             .into());
     }
     // (Not through `said`, which cuts long texts short.)
-    let key = fields.iter().find(|(name, _)| *name == "GPGKey").map_or("", |(_, value)| *value).to_string();
+    let key = field(&fields, "GPGKey").unwrap_or_default().to_string(); // (not shown)
     if key.is_empty() {
         return Err(Told::new("This store doesn't sign its apps, so it can't be added.")
             .detail("Its file names no key. Without one, nothing shows that an app really comes from this store.")
             .into());
     }
     let fingerprint = crate::b64::decode(&key).and_then(|key| fingerprint(&key)).ok_or_else(|| {
-        Error::from(
-            Told::new("This store's key can't be read, so it can't be added.")
-                .detail("Its file holds a key Crumpet Market can't make sense of. Ask whoever runs the store."),
-        )
+        Error::from(Told::new("This store's key can't be read, so it can't be added.").detail(
+            "Its file holds a key Crumpet Market can't make sense of, or more than one. Ask whoever runs the store.",
+        ))
     })?;
     let host = address.trim_start_matches("https://").split('/').next().unwrap_or("").to_string();
     let homepage = Some(said("Homepage")).filter(|page| page.starts_with("https://")).unwrap_or_default();
@@ -197,6 +225,7 @@ impl Described {
             address: self.address.clone(),
             fingerprint: self.fingerprint.clone(),
             off: false,
+            was_here: false,
         }
     }
 }
@@ -207,6 +236,8 @@ pub struct Remote {
     pub name: String,
     pub address: String,
     pub title: String,
+    /// Flatpak was told not to check what comes from it.
+    pub unchecked: bool,
 }
 
 /// The places this installation of Flatpak knows.
@@ -216,9 +247,9 @@ pub fn remotes(root: &Path) -> Vec<Remote> {
     names
         .map(|name| {
             let fields = group(&config, &format!("remote \"{name}\"")); // (not shown)
-            let said =
-                |key: &str| fields.iter().find(|(k, _)| *k == key).map(|(_, v)| v.to_string()).unwrap_or_default();
-            Remote { name: name.to_string(), address: said("url"), title: said("xa.title") }
+            let said = |key: &str| field(&fields, key).unwrap_or_default().to_string();
+            let unchecked = said("gpg-verify").eq_ignore_ascii_case("false") || said("gpg-verify") == "0"; // (not shown)
+            Remote { name: name.to_string(), address: said("url"), title: said("xa.title"), unchecked }
         })
         .collect()
 }
@@ -233,19 +264,30 @@ pub fn title(roots: &[PathBuf], remote: &str) -> String {
 /// first thing in the file Flatpak keeps beside the app (`deploy`, a GVariant that
 /// begins with it), which anybody may read and which costs no run of Flatpak.
 pub fn origin(roots: &[PathBuf], id: &str) -> Option<String> {
-    use std::io::Read;
     if !valid_key(SourceKind::Flathub, id) {
         return None;
     }
-    let read = |root: &PathBuf| {
-        let mut start = Vec::new();
-        let file = std::fs::File::open(root.join("app").join(id).join("current/active/deploy")).ok()?;
-        file.take(300).read_to_end(&mut start).ok()?;
-        let end = start.iter().position(|byte| *byte == 0)?;
-        String::from_utf8(start[..end].to_vec()).ok().filter(|name| !name.is_empty())
-    };
     // The person's own copy is the one Flatpak starts where there are two.
-    roots.iter().rev().find_map(read)
+    roots.iter().rev().find_map(|root| origin_of(&root.join("app").join(id).join("current")))
+}
+
+/// Where one branch of an app, in this folder, came from.
+fn origin_of(branch: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut start = Vec::new();
+    std::fs::File::open(branch.join("active/deploy")).ok()?.take(300).read_to_end(&mut start).ok()?;
+    let end = start.iter().position(|byte| *byte == 0)?;
+    String::from_utf8(start[..end].to_vec()).ok().filter(|name| !name.is_empty())
+}
+
+/// Where every copy of an app (`kind` is "app"), or of an add-on ("runtime"), in this installation came from: it can have several
+/// branches of one, each from another place, of which `current` is the one started.
+pub(super) fn origins(root: &Path, kind: &str, id: &str) -> Vec<String> {
+    let app = root.join(kind).join(id);
+    let inside = |folder: &Path| std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+    // (By processor, then by branch.)
+    let branches = inside(&app).flat_map(|processor| inside(&processor).collect::<Vec<_>>());
+    std::iter::once(app.join("current")).chain(branches).filter_map(|branch| origin_of(&branch)).collect()
 }
 
 /// The app's id among the stores the person added, for one Flatpak installed: `None`
@@ -299,6 +341,9 @@ struct Asked {
     installed: u64,
 }
 
+/// When a store's catalog was fetched last in this run, and whether it came.
+type Refreshed = Arc<Mutex<Option<(Instant, bool)>>>;
+
 pub struct FlatpakStores {
     stores: Vec<Added>,
     program: PathBuf,
@@ -307,7 +352,15 @@ pub struct FlatpakStores {
     language: Arc<RwLock<String>>,
     kept: Mutex<HashMap<String, Kept>>,
     asked: Mutex<HashMap<String, Asked>>,
+    /// The stores whose catalog was asked for on being asked whether it is from now, when,
+    /// and whether it came.
+    refreshed: Mutex<HashMap<String, Refreshed>>,
 }
+
+/// How long a store whose catalog did not come is left alone.
+const AGAIN_AFTER: Duration = Duration::from_secs(60);
+/// How long fetching a store's catalog may take.
+const REFRESH_WITHIN: Duration = Duration::from_secs(3 * 60);
 
 /// A processor as Flatpak names it.
 fn arch_name(arch: Arch) -> &'static str {
@@ -346,7 +399,16 @@ impl FlatpakStores {
     ) -> FlatpakStores {
         // (A name out of a settings file ends up in a path and on a command line.)
         let stores = stores.into_iter().filter(|store| valid_remote(&store.remote)).collect();
-        FlatpakStores { stores, program, roots, arch, language, kept: Mutex::default(), asked: Mutex::default() }
+        FlatpakStores {
+            stores,
+            program,
+            roots,
+            arch,
+            language,
+            kept: Mutex::default(),
+            asked: Mutex::default(),
+            refreshed: Mutex::default(),
+        }
     }
 
     fn language(&self) -> String {
@@ -469,6 +531,13 @@ impl FlatpakStores {
         Ok((active, row))
     }
 
+    /// Is the copy of its catalog here more than a day old?
+    fn due(&self, remote: &str) -> bool {
+        let asked = self.folder(remote).map(|folder| folder.join(".timestamp"));
+        let age = asked.and_then(|file| std::fs::metadata(file).ok()?.modified().ok()?.elapsed().ok());
+        age.is_none_or(|age| age > ASK_EVERY)
+    }
+
     /// Everything the catalog says of one app.
     fn whole(&self, key: &str) -> Result<Component> {
         let (active, row) = self.row(key)?;
@@ -578,12 +647,7 @@ impl Source for FlatpakStores {
         let due: Vec<String> = self
             .stores
             .iter()
-            .filter(|store| !store.off)
-            .filter(|store| {
-                let asked = self.folder(&store.remote).map(|folder| folder.join(".timestamp"));
-                let age = asked.and_then(|file| std::fs::metadata(file).ok()?.modified().ok()?.elapsed().ok());
-                age.is_none_or(|age| age > ASK_EVERY)
-            })
+            .filter(|store| !store.off && self.due(&store.remote))
             .map(|store| store.remote.clone())
             .collect();
         if due.is_empty() {
@@ -595,6 +659,31 @@ impl Source for FlatpakStores {
                 let _ = refresh(&program, &remote);
             }
         });
+    }
+
+    fn up_to_date(&self, key: &str) -> Result<()> {
+        let store = self.store(key)?;
+        if !self.due(&store.remote) {
+            return Ok(());
+        }
+        // (Held while Flatpak fetches: several of a store's apps are asked about at once.
+        // One store at a time, so that a slow one holds up only its own.)
+        let of_store =
+            self.refreshed.lock().unwrap_or_else(|e| e.into_inner()).entry(store.remote.clone()).or_default().clone();
+        let mut refreshed = of_store.lock().unwrap_or_else(|e| e.into_inner());
+        let came =
+            match refreshed.as_ref().filter(|(at, came)| at.elapsed() < if *came { ASK_EVERY } else { AGAIN_AFTER }) {
+                Some((_, came)) => *came,
+                None => {
+                    let came = refresh(&self.program, &store.remote);
+                    *refreshed = Some((Instant::now(), came));
+                    came
+                }
+            };
+        match came {
+            true => Ok(()),
+            false => Err(Error::Network(format!("The list of apps from {} could not be fetched.", store.name))),
+        }
     }
 
     fn summary(&self, key: &str) -> Result<AppSummary> {
@@ -668,7 +757,7 @@ impl Source for FlatpakStores {
         let Some(said) = self.ask(key).permissions else { return Vec::new() };
         let context = group(&said, "Context");
         let list = |key: &str| -> Vec<String> {
-            let value = context.iter().find(|(name, _)| *name == key).map_or("", |(_, value)| *value);
+            let value = field(&context, key).unwrap_or_default();
             value.split(';').filter(|entry| !entry.is_empty()).map(str::to_string).collect()
         };
         // Who in the person's session it may give orders to ("see" only looks).
@@ -678,7 +767,7 @@ impl Source for FlatpakStores {
             .map(|(name, _)| name.to_string())
             .collect();
         let id = key.split_once('/').map_or(key, |(_, id)| id);
-        crate::safety::of_flatpak(id, &list("filesystems"), &list("devices"), &list("shared"), &talks)
+        crate::safety::of_flatpak(id, &list("filesystems"), &list("devices"), &list("shared"), &list("sockets"), &talks)
     }
 
     fn lists_kind(&self, key: &str) -> bool {
@@ -718,6 +807,12 @@ impl Source for FlatpakStores {
 
 /// Have Flatpak fetch a store's catalog now. It changes nothing that is installed.
 pub fn refresh(program: &Path, remote: &str) -> bool {
+    refresh_within(program, remote, REFRESH_WITHIN)
+}
+
+/// The same, stopping Flatpak where it takes longer: it waits for a server that stalls
+/// as long as that likes.
+fn refresh_within(program: &Path, remote: &str, limit: Duration) -> bool {
     if !valid_remote(remote) {
         return false;
     }
@@ -728,9 +823,18 @@ pub fn refresh(program: &Path, remote: &str) -> bool {
         .args(["update", "--user", "--appstream", remote]) // (not shown)
         .stdin(quiet())
         .stdout(quiet())
-        .stderr(quiet())
-        .status()
-        .is_ok_and(|status| status.success())
+        .stderr(quiet());
+    let Ok(mut child) = command.spawn() else { return false };
+    let until = Instant::now() + limit;
+    while Instant::now() < until {
+        match child.try_wait() {
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            ended => return ended.is_ok_and(|status| status.is_some_and(|status| status.success())),
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
 }
 
 #[cfg(test)]

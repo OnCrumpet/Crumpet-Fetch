@@ -92,6 +92,7 @@ impl Makers {
         }
         // Only ever to an older age than is already known: a family goes by it.
         app.min_age = app.min_age.max(self.min_age);
+        app.adult |= app.min_age.is_some_and(|age| age >= 18);
         app.controls.join(self.controls());
         for kind in LINKS {
             let Some(url) = self.links.get(kind).filter(|url| https(url)) else { continue };
@@ -149,7 +150,7 @@ impl Makers {
     /// The other listings they name, which count only once each is seen to name the
     /// project as its own (see `Catalog::elsewhere`).
     pub(crate) fn listings(&self) -> impl Iterator<Item = AppId> + '_ {
-        self.listings.iter().filter_map(|id| AppId::parse(id)).filter(|id| !id.source.is_forge()).take(LISTINGS_AT_MOST)
+        self.listings.iter().filter_map(|id| a_listing(id)).take(LISTINGS_AT_MOST)
     }
 
     /// What would be left out, for whoever writes the file: a line for each. `key` is
@@ -216,7 +217,7 @@ impl Makers {
                 ));
             }
         }
-        for id in self.listings.iter().filter(|id| AppId::parse(id).is_none_or(|id| id.source.is_forge())) {
+        for id in self.listings.iter().filter(|id| a_listing(id).is_none()) {
             found.push(format!(
                 "the listing {id} is not used: write it as flathub:org.example.App" // (not shown)
             ));
@@ -228,6 +229,17 @@ impl Makers {
         }
         found
     }
+}
+
+/// A listing that can be the project's: not another project, nor anything in a store
+/// somebody added, whose entry would name any project it likes.
+fn a_listing(id: &str) -> Option<AppId> {
+    use crate::model::SourceKind::{FlatpakStore, Own, Repo, Torrent, Web};
+    let known =
+        |id: &AppId| id.key.split_once('/').is_some_and(|(repo, _)| crate::fdroid::known::by_id(repo).is_some());
+    AppId::parse(id)
+        .filter(|id| !id.source.is_forge() && ![FlatpakStore, Own, Torrent, Web].contains(&id.source))
+        .filter(|id| id.source != Repo || known(id))
 }
 
 /// The links a page has a place for.

@@ -72,6 +72,10 @@ const KEPT: [(&str, &str, Field); 5] = [
 /// Sign-ins that have no place in the settings, each a store's key to the person's
 /// account there: the name it is kept under and what the keyring's list calls it.
 pub const GOG: &str = "gog"; // (not shown)
+/// The person's Epic session, as Legendary has it (see `epic_account`).
+pub const EPIC: &str = "epic"; // (not shown)
+/// The person's Amazon Games sign-in (see `amazon_account`).
+pub const AMAZON: &str = "amazon"; // (not shown)
 /// The person's own Steam Web API key, which reads what the account owns and how
 /// long each game was played (it cannot buy or sell, nor change the account's
 /// settings; it can also see and decline the account's trade offers).
@@ -85,7 +89,9 @@ pub const ITAD_KEY: &str = "isthereanydeal-api-key"; // (not shown)
 /// The sign-ins to the signed stores the person added, all under one name (see
 /// `store_account`).
 pub const ADDED_STORES: &str = "added-stores"; // (not shown)
-const STORES: [(&str, &str); 5] = [
+const STORES: [(&str, &str); 7] = [
+    (AMAZON, "Amazon Games sign-in"),         // (not shown)
+    (EPIC, "Epic Games sign-in"),             // (not shown)
     (GOG, "GOG sign-in"),                     // (not shown)
     (STEAM_KEY, "Steam Web API key"),         // (not shown)
     (STEAMGRIDDB_KEY, "SteamGridDB API key"), // (not shown)
@@ -320,6 +326,13 @@ impl Keeper {
                 owed.push(name);
             }
         }
+    }
+
+    /// A sign-out that could not be written down did not happen: what [`Keeper::forget`] still
+    /// owed is not carried out later, and the key is there again if the keyring has it.
+    pub fn not_forgotten(&self, name: &'static str) {
+        self.owed.lock().unwrap().retain(|other| *other != name);
+        self.away.lock().unwrap().retain(|other| *other != name);
     }
 
     /// After the settings are read. With a keyring: a sign-out still owed is carried

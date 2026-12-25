@@ -882,6 +882,60 @@ impl crate::source::Source for NewOnFDroid {
     }
 }
 
+/// The made-up Epic's games: key, name, what it is, the usual price and today's, in cents,
+/// and whether it is given away right now.
+const EPIC_GAMES: [(&str, &str, &str, u64, u64, bool); 3] = [
+    (
+        "d1f00000000000000000000000000001",
+        "Saltmarsh Couriers",
+        "Carry the post across a tidal marsh, by bicycle and by boat.",
+        1999,
+        1299,
+        false,
+    ),
+    (
+        "d1f00000000000000000000000000002",
+        "Orbital Allotment",
+        "Grow vegetables on a small space station with three neighbours.",
+        1499,
+        1499,
+        false,
+    ),
+    (
+        "d1f00000000000000000000000000003",
+        "The Clockmaker's Stair",
+        "A puzzle in a tower whose floors turn with the hour.",
+        999,
+        999,
+        true,
+    ),
+];
+
+/// One of them, as Epic's shop describes a game.
+fn epic_game(game: &(&str, &str, &str, u64, u64, bool)) -> Value {
+    let slug = game.1.to_lowercase().replace(' ', "-").replace('\'', "");
+    let day = |from_now: i64| crate::model::date_from_unix(crate::library::now_unix() as i64 + from_now * 86_400);
+    let ends = format!("{}T16:00:00.000Z", day(6));
+    let mut said = json!({
+        "namespace": game.0, "title": game.1, "description": game.2, "longDescription": game.2,
+        "effectiveDate": "2025-03-04T15:00:00.000Z", "releaseDate": "2025-03-04T15:00:00.000Z",
+        "developerDisplayName": "Tarn Studio", "seller": { "name": "Tarn Studio" },
+        "keyImages": [{ "type": "OfferImageWide", "url": format!("https://cdn1.epicgames.com/demo/{slug}.jpg") }],
+        "tags": [{ "id": "9547", "name": "Windows", "groupName": "platform" }],
+        "catalogNs": { "mappings": [{ "pageSlug": slug }],
+                       "ageGatings": [{ "ratingSystem": "Generic", "ageControl": 3 }] },
+        "price": { "totalPrice": { "discountPrice": game.4, "originalPrice": game.3, "currencyCode": "USD",
+                                   "currencyInfo": { "decimals": 2 } },
+                   "lineOffers": [{ "appliedRules": [{ "endDate": ends }] }] },
+    });
+    if game.5 {
+        said["promotions"] = json!({ "promotionalOffers": [{ "promotionalOffers": [{
+            "startDate": format!("{}T16:00:00.000Z", day(-2)), "endDate": ends,
+            "discountSetting": { "discountPercentage": 0 } }] }] });
+    }
+    said
+}
+
 /// Made-up games on a made-up Steam: four on sale, one new at its full price, so a
 /// sale shows the way a real one does. (id, name, maker, summary, usual and present
 /// price in cents, whether there is a Linux build.)
@@ -1281,6 +1335,45 @@ impl Http for DemoHttp {
         if url == "https://bramble.example/download" {
             return Ok("<h1>Bramble 1.3.0 for Linux</h1>".to_string());
         }
+        // The fictional list of launchers' games (the launcher's id is a real one, since
+        // only those are known; everything a person sees is made up).
+        if url == crate::launchers::SHARED {
+            return Ok(json!({ "format": 2, "launchers": [
+                { "format": 1, "id": "battle-net", "name": "Marlin Launcher", "maker": "Marlin Works", "games": [
+                    { "id": "copper-tides", "name": "Copper Tides", "kind": "strategy", "code": "CT", "mac": true, "free": true },
+                    { "id": "night-orchard", "name": "Night Orchard", "kind": "rpg", "code": "NO" } ] },
+            ] })
+            .to_string());
+        }
+        // The fictional games in the cloud, and what the Microsoft Store says of them.
+        const CLOUD: [(&str, &str, &str, u64); 2] = [
+            ("9DEMOCLOUD01", "Glass Tramway", "Drive the last night tram of a city made of glass.", 5200),
+            ("9DEMOCLOUD02", "Moth Garden", "Grow a garden that only opens after dark.", 830),
+        ];
+        use crate::gamepass::{address, List};
+        if [List::Cloud, List::XboxNew].iter().any(|list| url == address(*list, "US")) {
+            let games = CLOUD.iter().map(|(id, ..)| json!({ "id": id }));
+            return Ok(Value::Array(games.collect()).to_string());
+        }
+        if url.starts_with("https://displaycatalog.mp.microsoft.com/v7.0/products?") {
+            let asked = CLOUD.iter().filter(|(id, ..)| url.contains(id));
+            let games = asked.map(|(id, name, _, rated)| {
+                json!({ "ProductId": id, "ProductKind": "Game", "LocalizedProperties": [{ "ProductTitle": name }],
+                    "MarketProperties": [{ "UsageData": [{ "AggregateTimeSpan": "AllTime", "RatingCount": rated }],
+                                           "ContentRatings": [{ "RatingId": "IARC:7" }] }] })
+            });
+            return Ok(json!({ "Products": games.collect::<Vec<_>>() }).to_string());
+        }
+        if let Some((id, name, about, _)) = CLOUD.iter().find(|(id, ..)| {
+            url.starts_with(&format!("{}/products/{id}?", crate::source::msstore::STORE_API))
+            // (not shown)
+        }) {
+            return Ok(json!({ "Payload": { "ProductId": id, "Title": name, "PublisherName": "Lamplight Works",
+                "Description": about, "Categories": ["Adventure"], "DisplayPrice": "$19.99",
+                "AverageRating": 4.4, "RatingCount": 5200,
+                "ProductRatings": [{ "RatingId": "IARC:7", "RatingAge": 7 }] } })
+            .to_string());
+        }
         // The fictional list of run recipes: two that fit Winspect's installer, one
         // that people on Arch say works and one hardly anybody has spoken of.
         if url == crate::runrecipe::SHARED {
@@ -1494,6 +1587,11 @@ impl Http for DemoHttp {
             let results: Vec<Value> = AUR.iter().filter(|p| p.name == name).map(aur_json).collect();
             return Ok(json!({ "resultcount": results.len(), "results": results, "type": "multiinfo", "version": 5 })
                 .to_string());
+        }
+        // What a made-up Epic gives away this week.
+        if url.starts_with("https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?") {
+            let given: Vec<Value> = EPIC_GAMES.iter().filter(|game| game.5).map(epic_game).collect();
+            return Ok(json!({ "data": { "Catalog": { "searchStore": { "elements": given } } } }).to_string());
         }
         // A made-up Steam's front page, and its games' pages.
         if url.starts_with("https://store.steampowered.com/api/featuredcategories?") {
@@ -1872,6 +1970,27 @@ impl Http for DemoHttp {
             let hits: Vec<Value> =
                 FLATPAKS.iter().filter(|a| matches(&query, &[a.name, a.summary, a.id])).map(flatpak_hit).collect();
             return Ok(json!({ "hits": hits, "query": query, "totalHits": hits.len() }).to_string());
+        }
+        if url == "https://store.epicgames.com/graphql" {
+            let asked = serde_json::from_str::<Value>(body)?;
+            let (query, words) = (asked["query"].as_str().unwrap_or_default(), &asked["variables"]);
+            // By their keys, each under a name of its own (`g0:`, `g1:`), or by words.
+            let mut parts = serde_json::Map::new();
+            for (at, rest) in query.split("namespace:\"").skip(1).enumerate() {
+                let key = rest.split('"').next().unwrap_or_default();
+                let found: Vec<Value> = EPIC_GAMES.iter().filter(|game| game.0 == key).map(epic_game).collect();
+                parts.insert(format!("g{at}"), json!({ "elements": found }));
+            }
+            if parts.is_empty() {
+                let found: Vec<Value> = EPIC_GAMES
+                    .iter()
+                    .filter(|game| words["keywords"].as_str().is_none_or(|said| matches(said, &[game.1, game.2])))
+                    .filter(|game| words["sale"] != true || game.4 < game.3)
+                    .map(epic_game)
+                    .collect();
+                parts.insert("searchStore".into(), json!({ "paging": { "total": found.len() }, "elements": found }));
+            }
+            return Ok(json!({ "data": { "Catalog": parts } }).to_string());
         }
         if url == crate::ratings::ODRS_FETCH {
             let asked = serde_json::from_str::<Value>(body)

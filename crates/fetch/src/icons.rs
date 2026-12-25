@@ -50,6 +50,10 @@ pub fn icon_key(id: &AppId) -> Option<String> {
         | SourceKind::MacAppStore
         | SourceKind::MicrosoftStore
         | SourceKind::Gog
+        | SourceKind::Epic
+        | SourceKind::Amazon
+        | SourceKind::Launchers
+        | SourceKind::XboxCloud
         | SourceKind::GooglePlay
         | SourceKind::Own
         | SourceKind::Repo
@@ -509,6 +513,9 @@ pub fn larger(url: &str) -> Option<String> {
             format!("https://dl.flathub.org/media/{}", rest.replacen("/icons/128x128/", "/icons/128x128@2/", 1))
         });
     }
+    if let Some(large) = crate::source::epic::larger(url) {
+        return Some(large);
+    }
     let rest = url.strip_prefix("https://")?;
     let (host, path) = rest.split_once('/')?;
     // GOG names a game's pictures after one number, with the size at the end: the
@@ -663,6 +670,12 @@ fn download_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_bytes
     // A Flatpak store's icons are often only in the catalog Flatpak keeps here (see
     // `source::flatpaks`): copied, as if they had been fetched.
     if let Some(file) = url.strip_prefix("file://") {
+        // (Only from there: an address in a list has no business with other files here.)
+        let kept_by_flatpak = Path::new(file).components().any(|part| part.as_os_str() == "appstream")
+            && !Path::new(file).components().any(|part| part == std::path::Component::ParentDir);
+        if !kept_by_flatpak {
+            return Ok(None);
+        }
         let small = std::fs::metadata(file).is_ok_and(|file| file.is_file() && file.len() < max_bytes);
         if !small || std::fs::copy(file, &download).is_err() {
             return Ok(None);
@@ -1801,6 +1814,22 @@ mod tests {
         assert_eq!(fetch(&http, &d, &AppId::new(SourceKind::GitHub, "octo-org/other")).unwrap(), Some(path));
         assert_eq!(http.calls.load(Ordering::SeqCst), 1);
         assert!(!d.join("octo-org.download").exists());
+    }
+
+    #[test]
+    fn of_the_files_here_only_what_flatpak_keeps_of_a_stores_icons_is_read() {
+        let d = dir("files");
+        let http = Serves::new(b"");
+        let png = b"\x89PNG\r\n\x1a\n";
+        let read = |file: &Path| {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, png).unwrap();
+            download_picture(&http, &d, "key", &format!("file://{}", file.display()), 1000).unwrap()
+        };
+        assert!(read(&d.join("flatpak/appstream/teapot/x86_64/active/icons/64x64/a.png")).is_some());
+        assert_eq!(read(&d.join("Pictures/me.png")), None);
+        assert_eq!(read(&d.join("flatpak/appstream/../../Pictures/me.png")), None);
+        assert_eq!(http.calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]

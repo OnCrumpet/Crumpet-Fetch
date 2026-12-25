@@ -58,6 +58,7 @@ fn teapot() -> Added {
         address: "https://apps.example.org/repo".into(),
         fingerprint: FINGERPRINT.into(),
         off: false,
+        was_here: false,
     }
 }
 
@@ -127,6 +128,32 @@ fn what_is_installed_says_which_store_it_came_from() {
     assert_eq!(id("org.example.Spoon"), None, "Flathub's");
     assert_eq!((title(&roots, "teapot").as_str(), title(&roots, "gone").as_str()), ("Teapot apps", "gone"));
 
+    // Flathub's page of an app counts only a copy that isn't one of these stores'.
+    let here = |added: &[Added], app: &str| crate::source::flathub::is_here(&roots, added, app);
+    assert!(!here(&[teapot()], "org.example.Cup") && here(&[], "org.example.Cup"));
+    assert!(here(&[teapot()], "org.example.Spoon"));
+    std::fs::create_dir_all(root.join("runtime/org.example.Spoon.Tool.Lid")).unwrap();
+    assert!(here(&[teapot()], "org.example.Spoon.Tool.Lid"), "an add-on");
+    // One from each: Flathub's for everyone, and the store's for this person.
+    let both = root.join("own/app/org.example.Spoon/current/active");
+    std::fs::create_dir_all(&both).unwrap();
+    std::fs::write(both.join("deploy"), "teapot\0abc\0").unwrap();
+    let two = [root.clone(), root.join("own")];
+    assert!(crate::source::flathub::is_here(&two, &[teapot()], "org.example.Spoon"));
+    let lid = root.join("runtime/org.example.Spoon.Tool.Lid/x86_64/stable/active");
+    std::fs::create_dir_all(&lid).unwrap();
+    std::fs::write(lid.join("deploy"), "teapot\0abc\0").unwrap();
+    assert!(!here(&[teapot()], "org.example.Spoon.Tool.Lid"), "the store's own add-on");
+
+    // And both for this person, as two branches, where the store's is the one started.
+    let stable = root.join("own/app/org.example.Spoon/x86_64/stable/active");
+    std::fs::create_dir_all(&stable).unwrap();
+    let only_own = &two[1..];
+    std::fs::write(stable.join("deploy"), "teapot\0abc\0").unwrap();
+    assert!(!crate::source::flathub::is_here(only_own, &[teapot()], "org.example.Spoon"));
+    std::fs::write(stable.join("deploy"), "flathub\0abc\0").unwrap();
+    assert!(crate::source::flathub::is_here(only_own, &[teapot()], "org.example.Spoon"));
+
     // One with a name that is taken gets another.
     let text = described(&format!("Title=Teapot\nUrl=https://b.example.org/r\nGPGKey={KEY}"));
     assert_eq!(read(&text).unwrap().accept(&roots).remote, "teapot-2");
@@ -190,5 +217,116 @@ fn an_app_of_such_a_store_can_be_installed_where_flathub_is_off() {
         option.plan.command.as_deref(),
         Some("flatpak install --user teapot app/org.example.Kettle/x86_64/beta")
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_file_with_more_than_one_key_is_refused_and_a_field_written_twice_is_read_as_flatpak_does() {
+    let key = crate::b64::decode(KEY).unwrap();
+    let with = |key: &[u8]| {
+        read(&described(&format!("Url=https://apps.example.org/repo\nGPGKey={}\n", crate::b64::encode(key))))
+    };
+    assert_eq!(with(&key).unwrap().fingerprint, FINGERPRINT);
+    assert_eq!(with(&[&key[..], b"\xb4\x01a"].concat()).unwrap().fingerprint, FINGERPRINT, "a name belongs to it");
+    // A second key would be trusted as the first is, and only the first is shown. It may
+    // also be a secret one (5), packed (8), or in a packet nobody knows.
+    for more in [&key[..], b"\x99", b"more", b"\x94\x01a", b"\xa0\x01a", b"\xfc\x01a"] {
+        let refused = with(&[&key[..], more].concat()).unwrap_err().told("");
+        assert!(refused.summary.contains("key can't be read"), "{refused:?}");
+    }
+    let twice = described(&format!(
+        "Title=One\nTitle=Two\nUrl=https://a.example/repo\nUrl=https://b.example/repo\nGPGKey=AAAA\nGPGKey={KEY}\n"
+    ));
+    let store = read(&twice).unwrap();
+    assert_eq!((store.name.as_str(), store.address.as_str()), ("Two", "https://b.example/repo"));
+}
+
+/// A stand-in for Flatpak, which does what this script says.
+#[cfg(unix)]
+fn program(root: &Path, script: &str) -> PathBuf {
+    let program = root.join("flatpak");
+    let write = "printf '#!/bin/sh\n%s\n' \"$1\" > \"$0\" && chmod 755 \"$0\"";
+    let mut shell = std::process::Command::new("sh");
+    assert!(shell.arg("-c").arg(write).arg(&program).arg(script).status().unwrap().success());
+    program
+}
+
+#[cfg(unix)]
+#[test]
+fn a_permission_written_twice_or_as_a_whole_bus_is_not_missed() {
+    let root = installation("permissions");
+    let text = |context: &str| {
+        let script = format!("case \"$*\" in *show-metadata*) printf '[Context]\\n{context}\\n';; esac");
+        let source = stores(&root, program(&root, &script).to_str().unwrap());
+        let said = source.safety("teapot/org.example.Kettle").remove(0).permissions;
+        said.into_iter().map(|permission| permission.text).collect::<Vec<_>>().join(" ")
+    };
+    assert!(text("filesystems=\\nfilesystems=host;").contains("change all your files"));
+    let outside = "It can run programs outside its sandbox";
+    assert!(!text("sockets=wayland;").contains(outside));
+    assert!(text("sockets=wayland;session-bus;").contains(outside));
+    assert!(text("sockets=system-bus;").contains(outside));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_old_catalog_is_fetched_before_an_app_is_called_up_to_date() {
+    use crate::catalog::UpdateStatus;
+    let root = installation("old");
+    let counted = root.join("asked").display().to_string();
+    let check = |script: &str| {
+        let _ = std::fs::remove_file(root.join("asked"));
+        let program = program(&root, &format!("case \"$*\" in update*) echo x >> '{counted}'; {script};; esac"));
+        let source: Arc<dyn Source> = Arc::new(stores(&root, program.to_str().unwrap()));
+        let platform = Platform::preset("linux-x64-arch").unwrap();
+        let catalog =
+            crate::Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), vec![source], Default::default());
+        let kettle = AppId::new(SourceKind::FlatpakStore, "teapot/org.example.Kettle");
+        let version = catalog.details(&kettle).unwrap().release.unwrap().version;
+        let said = [0, 1].map(|_| catalog.check_update(&kettle, &version));
+        assert_eq!(said[0], said[1]);
+        let asked = std::fs::read_to_string(root.join("asked")).unwrap_or_default().lines().count();
+        (said[0].clone(), asked)
+    };
+    // Asked once for both, whether it came or not.
+    let (said, asked) = check("exit 1");
+    assert!(matches!(said, UpdateStatus::Unknown(why) if why.contains("Teapot apps")) && asked == 1);
+    assert_eq!(check("exit 0"), (UpdateStatus::UpToDate, 1));
+    // What it brings is what is gone by, at once.
+    let teapot = root.join("appstream/teapot/x86_64").display().to_string();
+    let newer = format!(
+        "[ -L '{teapot}/active' ] || {{ cp -r '{teapot}/active' '{teapot}/second'; mv '{teapot}/active' '{teapot}/first'; \
+         sed -i.was 's/version=\"2.0\"/version=\"9.0\"/' '{teapot}/second/appstream.xml'; ln -s second '{teapot}/active'; }}"
+    );
+    assert!(matches!(check(&newer), (UpdateStatus::Available { version, .. }, 1) if version == "9.0"));
+    // From today, it is not fetched at all.
+    std::fs::write(root.join("appstream/teapot/x86_64/.timestamp"), "").unwrap();
+    assert_eq!(check("exit 1"), (UpdateStatus::UpToDate, 0));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_store_that_stalls_holds_up_only_its_own_apps_and_not_for_ever() {
+    let root = installation("stalls");
+    let program = program(&root, "case \"$*\" in *slow) exec sleep 30;; esac");
+    let begun = Instant::now();
+    assert!(!refresh_within(&program, "slow", Duration::from_millis(200)));
+    assert!(begun.elapsed() < Duration::from_secs(20));
+    assert!(refresh_within(&program, "teapot", Duration::from_secs(20)));
+
+    let slow = Added { remote: "slow".into(), ..teapot() };
+    let source =
+        Arc::new(FlatpakStores::new(vec![slow, teapot()], program, vec![root.clone()], Arch::X86_64, Arc::default()));
+    let behind = source.clone();
+    // (Left to itself: its Flatpak ends by itself.)
+    std::thread::spawn(move || behind.up_to_date("slow/org.example.Kettle"));
+    while source.refreshed.lock().unwrap().is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let begun = Instant::now();
+    assert!(source.up_to_date("teapot/org.example.Kettle").is_ok());
+    assert!(begun.elapsed() < Duration::from_secs(15));
     let _ = std::fs::remove_dir_all(root);
 }

@@ -37,11 +37,11 @@ it is optional.
 | `description` | Shown above the README |
 | `icon`, `screenshots` | Paths of PNG, JPEG or WebP pictures in the project, from its top. Up to ten screenshots. Addresses elsewhere are not used: they would tell that server who looks at the page |
 | `categories` | The most telling first, at most two. `crumpet-fetch makers` lists the ones there are |
-| `min_age` | The youngest age it is for. It can raise an age already known, never lower it |
+| `min_age` | The youngest age it is for. It can raise an age already known, never lower it. From 18 on, the app is marked as one for adults |
 | `controls` | What it can be worked with besides a mouse and keyboard: `remote`, `gamepad`, `touch` |
 | `links` | `bugs`, `donate`, `source` and `help`, each at an `https://` address |
 | `files` | Which system and processor a release file is for, by its name; `*` stands for anything, such as the version. `os` is `linux`, `windows`, `macos`, `android` or `ios`; `arch` is `x86_64`, `arm64`, `x86`, `armv7`, `riscv64` or `any` |
-| `listings` | The same app elsewhere, so that its page offers all of them. Each counts only if that listing names the project as its home page or among its links |
+| `listings` | The same app elsewhere, so that its page offers all of them. Each counts only if that listing names the project as its home page or among its links. Listings in stores people added themselves don't count |
 
 ## What it can't do
 
@@ -51,6 +51,10 @@ file named for Windows is not offered on Linux whatever is written here. The bet
 is a name that says it, such as `gauge-2.1-linux-x86_64.zip`, which every other store and
 person can read too.
 
+It is read when somebody opens the app's page or looks for updates, not for searches: an
+app whose files need `files` to be told apart can be found by its page's address, and is
+missing from a search until its files' names say it.
+
 ## Checking it
 
 ```sh
@@ -58,4 +62,5 @@ crumpet-fetch makers crumpet.json            # before publishing it
 crumpet-fetch makers github:example/gauge    # as everyone sees it
 ```
 
-It lists whatever would be left out, and why. Changes show within an hour or two.
+It lists whatever would be left out, and why, in the file as it is at that moment. In
+Crumpet Market a change shows within an hour or two.

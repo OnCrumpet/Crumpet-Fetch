@@ -16,7 +16,7 @@
 //! `github:ente/ente#auth`.
 
 use crate::model::{AppSummary, Release};
-use crate::version::label;
+use crate::version::{label, number};
 use std::collections::BTreeSet;
 
 /// Words of a file's name that say what it is for or how it is packed, not whose it is.
@@ -110,6 +110,37 @@ impl<'a> Program<'a> {
             .collect()
     }
 
+    /// Is this one and the same program as `other`? By a label they share, or by what
+    /// their files are called: a project that only changed how it names its releases.
+    /// Two programs may each bring a file of one name (the shell's completions): where
+    /// both have files the other has not, and one of those is called by its program's
+    /// own label, they are two.
+    fn same(&self, other: &Program) -> bool {
+        if !self.labels.is_disjoint(&other.labels) {
+            return true;
+        }
+        if self.files.is_disjoint(&other.files) {
+            return false;
+        }
+        // Named alike but for the device ("harbor", "harbor-android").
+        let bare = |label: &String| label.split('-').filter(|word| !for_any(word)).collect::<Vec<_>>().join("-");
+        let bares = |one: &Program| -> BTreeSet<String> { one.labels.iter().map(bare).collect() };
+        let alike = !bares(self).is_disjoint(&bares(other));
+        let alone = |one: &Program, beside: &Program| -> (bool, bool) {
+            // ("app-release.apk" is no name, unless its release has one of its own.)
+            let unnamed = alike || one.labels.iter().any(|label| label.split('-').all(for_any));
+            let counts = |file: &&String| !unnamed || *file != "app"; // (not shown)
+            let own: Vec<&String> = one.files.difference(&beside.files).filter(counts).collect();
+            // (A word that the other's own files have as well is the project's name.)
+            let theirs = |label: &str| beside.files.difference(&one.files).any(|file| has_words(file, label));
+            let says = |label: &str| !label.split('-').all(for_any) && !theirs(label);
+            let called = |file: &str| one.labels.iter().any(|label| has_words(file, label) && says(label));
+            (!own.is_empty(), own.iter().any(|file| called(file)))
+        };
+        let ((mine, by_mine), (theirs, by_theirs)) = (alone(self, other), alone(other, self));
+        !(mine && theirs && (by_mine || by_theirs))
+    }
+
     /// The word its page goes by: the shortest of its releases' ("cli", not the
     /// "cli-hotfix" there was once), so that it stays the same whichever of them are
     /// among the newest. Empty where some of its releases are named after nothing but
@@ -117,6 +148,11 @@ impl<'a> Program<'a> {
     fn word(&self) -> &str {
         self.labels.iter().min_by_key(|label| (label.len(), label.as_str())).map_or("", String::as_str)
     }
+}
+
+/// Are the words of `label` ("ente-cli") among those of a file's name, in a row?
+fn has_words(file: &str, label: &str) -> bool {
+    !label.is_empty() && format!("-{file}-").contains(&format!("-{label}-"))
 }
 
 fn found(releases: &[Release]) -> Vec<Program<'_>> {
@@ -129,9 +165,7 @@ fn found(releases: &[Release]) -> Vec<Program<'_>> {
             releases: vec![(at, release)],
         };
         // Taken together with every group it has the label or a file's name in common with.
-        let (same, others): (Vec<Program>, Vec<Program>) = groups
-            .into_iter()
-            .partition(|had| !had.labels.is_disjoint(&group.labels) || !had.files.is_disjoint(&group.files));
+        let (same, others): (Vec<Program>, Vec<Program>) = groups.into_iter().partition(|had| had.same(&group));
         for had in same {
             group.join(had);
         }
@@ -148,8 +182,10 @@ fn found(releases: &[Release]) -> Vec<Program<'_>> {
 /// nearly every project there is.
 pub(crate) fn programs(releases: &[Release]) -> Vec<Vec<&Release>> {
     let groups = found(releases);
-    // One whose files say nothing of whose they are is no program of its own.
-    if groups.iter().any(|group| group.files.is_empty()) {
+    // One whose files say nothing of whose they are is no program of its own. (Unless
+    // they are for no system at all: an editor's extension, a server's `.jar`. Those
+    // say nothing against the others being programs.)
+    if groups.iter().any(|group| group.files.is_empty() && !group.systems().is_empty()) {
         return vec![releases.iter().collect()];
     }
     groups.into_iter().map(|group| group.releases.into_iter().map(|(_, release)| release).collect()).collect()
@@ -158,6 +194,11 @@ pub(crate) fn programs(releases: &[Release]) -> Vec<Vec<&Release>> {
 /// Words of a release's name that say which devices it is for, not which program it is.
 const FOR_A_DEVICE: [&str; 10] =
     ["android", "desktop", "ios", "linux", "mac", "macos", "mobile", "phone", "windows", "win"]; // (not shown)
+
+/// Does this word of a release's name say nothing of which program it is?
+fn for_any(word: &str) -> bool {
+    word.is_empty() || word == "app" || FOR_A_DEVICE.contains(&word) // (not shown)
+}
 
 /// What a project publishes beside its app that is no app to look for, though its files
 /// alone would give it a page. Kept by hand, as `owner/repo#word`.
@@ -181,13 +222,6 @@ pub(crate) struct Page {
 impl Page {
     pub fn has(&self, version: &str) -> bool {
         self.versions.contains(version)
-    }
-
-    /// Is an app installed at `version` this one? (Its release may be long gone from the
-    /// list. A version read from the program itself, "2.1.0", says nothing of which.)
-    pub fn installed_at(&self, version: &str) -> bool {
-        let mine = label(version);
-        self.has(version) || (!mine.is_empty() && self.labels.contains(&mine))
     }
 
     /// The project's `app` as this one of its programs.
@@ -332,6 +366,112 @@ pub(crate) fn of_installed<'a, 'b>(programs: &'b [Vec<&'a Release>], installed: 
     })
 }
 
+/// Which of a project's releases are of the app that is installed.
+#[derive(Debug)]
+pub(crate) enum Whose<'a> {
+    /// The project is one app, as nearly every project is, or its files do not tell.
+    TheProjects,
+    /// It has several, and these are the installed one's.
+    Of(Vec<&'a Release>),
+    /// None of these is known to be: the app may have releases further back.
+    Nobodys,
+}
+
+/// By the names of two releases of `project` alone (their labels): may they be of one
+/// program? Not where one has a word the other has not that is neither the project's or
+/// its owner's name nor a device's: "cli" and "photos", or "cli" and nothing.
+fn kin(project: &str, one: &str, other: &str) -> bool {
+    let project = project.to_lowercase();
+    let of_project: BTreeSet<&str> = project.split(|c: char| !c.is_alphanumeric()).collect();
+    let words = |label| -> BTreeSet<&str> { str::split(label, '-').filter(|word| !for_any(word)).collect() };
+    let (one, other) = (words(one), words(other));
+    let beyond =
+        |words: &BTreeSet<&'_ str>| words.difference(&of_project).map(|w| w.to_string()).collect::<BTreeSet<_>>();
+    let (more, others_more) = (beyond(&one), beyond(&other));
+    // (A project called `photos-auth` may have a program for each of the two words.)
+    let two_parts = !one.is_empty() && !other.is_empty() && one.is_disjoint(&other);
+    !two_parts
+        && more.is_empty() == others_more.is_empty()
+        && (more.is_subset(&others_more) || others_more.is_subset(&more))
+}
+
+/// Whose of `project`'s releases an app installed at `installed` is. An app that was
+/// installed under the project's own id, before each had a page, is known by its version
+/// alone. Where that is not sure, it is said: it is not to be updated to another app.
+pub(crate) fn whose<'a>(project: &str, releases: &'a [Release], installed: &str) -> Whose<'a> {
+    let programs = programs(releases);
+    let mine = label(installed);
+    // Files called by no name, or by one that many have ("app-release.apk"), make one
+    // program of whatever there is. There the releases' names tell, and a file with a
+    // name that one of another name has in common with them.
+    let named = |release: &Release| -> BTreeSet<String> {
+        files(std::slice::from_ref(release)).into_iter().filter(|name| name != "app").collect()
+        // (not shown)
+    };
+    let of = |group: &[&'a Release]| {
+        let mut kept: Vec<&'a Release> =
+            group.iter().copied().filter(|release| kin(project, &label(&release.version), &mine)).collect();
+        // (Step by step: first the name changed and then the file.)
+        loop {
+            let its_files: BTreeSet<String> = kept.iter().flat_map(|release| named(release)).collect();
+            let its_labels: BTreeSet<String> = kept.iter().map(|release| label(&release.version)).collect();
+            let ours = |release: &&Release| {
+                its_labels.contains(&label(&release.version)) || !named(release).is_disjoint(&its_files)
+            };
+            let more: Vec<&Release> = group.iter().copied().filter(ours).collect();
+            let grew = more.len() > kept.len();
+            kept = more;
+            // (No further than one step from a program with a name of its own: a release
+            // that once held two of them would lead on to the other.)
+            if !grew || !kin(project, &mine, "") {
+                break;
+            }
+        }
+        match kept.len() {
+            0 => Whose::Nobodys,
+            all if all == releases.len() => Whose::TheProjects,
+            _ => Whose::Of(kept),
+        }
+    };
+    if let Some(group) = of_installed(&programs, installed) {
+        return of(group);
+    }
+    // A program with a name of its own, and none of these releases has it.
+    if !kin(project, &mine, "") {
+        return Whose::Nobodys;
+    }
+    let is_main = |program: &&Vec<&Release>| program.iter().any(|one| kin(project, &label(&one.version), &mine));
+    let bare = installed.starts_with(|c: char| c.is_ascii_digit());
+    if programs.len() < 2 {
+        // (Named `v1.0` once and `desktop-v2.0` now, it is that. Named `cli-v2.0` now, the
+        // main program may only have had no release for long. Only a number may have been
+        // read from the program itself, which then is most likely the one there is.)
+        return match programs.first() {
+            Some(only) if is_main(&only) => of(only),
+            Some(_) if !bare => Whose::Nobodys,
+            _ => Whose::TheProjects,
+        };
+    }
+    // Where another program had a release of that number, it may be that one: which of
+    // them is not known.
+    let anothers = programs
+        .iter()
+        .filter(|program| !is_main(program))
+        .any(|program| program.iter().any(|release| number(&release.version) == number(installed)));
+    let mains: Vec<_> = programs.iter().filter(is_main).collect();
+    match mains[..] {
+        [main] if !(bare && anothers) => of(main),
+        // A release per system is one app, whichever of them it was.
+        [_, _, ..] if pages(project, releases).is_empty() => {
+            let theirs =
+                releases.iter().filter(|one| mains.iter().any(|main| main.iter().any(|had| std::ptr::eq(*had, *one))));
+            Whose::Of(theirs.collect())
+        }
+        [] if bare && pages(project, releases).is_empty() => Whose::TheProjects,
+        _ => Whose::Nobodys,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,5 +601,161 @@ mod tests {
         assert_eq!(of("cast", ente()), None);
         assert!(may_be("ente/ente", &ente()[..2]) && !may_be("ann/harbor", &[release("harbor-v1", &[])]));
         assert!(!may_be("ann/harbor", &[release("v1.0", &[]), release("release-0.9", &[])]));
+    }
+
+    #[test]
+    fn a_file_that_two_programs_both_bring_does_not_make_them_one() {
+        let shared = "completions.tar.gz";
+        let of = |word: &str, releases: &[Release]| -> Vec<String> {
+            let mine = of_word("ann/lamps", word, releases.to_vec()).unwrap();
+            mine.into_iter().map(|release| release.version).collect()
+        };
+        // Whether both are called by their own name or only one is.
+        for desk in ["lamps-desk-1.2.deb", "lamps-1.2.deb"] {
+            let both = [
+                release("cli-v2.0", &["lamps-cli-linux-amd64.tar.gz", shared]),
+                release("desk-v1.2", &[desk, shared]),
+                release("cli-v1.9", &["lamps-cli-linux-amd64.tar.gz", shared]),
+            ];
+            assert_eq!(programs(&both).len(), 2, "{desk}");
+            assert_eq!(of("desk", &both), ["desk-v1.2"], "{desk}");
+            assert_eq!(of("cli", &both), ["cli-v2.0", "cli-v1.9"], "{desk}");
+        }
+        // One that changed how it names its releases, and brings one file more, is one.
+        let renamed = [release("v1.1", &["harbor.deb", shared]), release("harbor-app-1.0", &["harbor.deb"])];
+        assert_eq!(programs(&renamed).len(), 1);
+    }
+
+    /// The releases that are an installed app's, by its version alone.
+    fn mine(project: &str, releases: &[Release], installed: &str) -> Option<Vec<String>> {
+        let names = |mine: Vec<&Release>| mine.into_iter().map(|release| release.version.clone()).collect();
+        match whose(project, releases, installed) {
+            Whose::TheProjects => Some(names(releases.iter().collect())),
+            Whose::Of(mine) => Some(names(mine)),
+            Whose::Nobodys => None,
+        }
+    }
+
+    #[test]
+    fn an_installed_app_is_never_taken_for_another_of_its_project() {
+        // Its own releases are too far back to be among these.
+        assert_eq!(mine("ente/ente", &ente()[1..3], "auth-v4.4.0"), None);
+        assert_eq!(mine("ente/ente", &ente()[2..3], "auth-v4.4.0"), None);
+        assert_eq!(mine("ente/ente", &ente(), "auth-v4.4.0").unwrap(), ["auth-v4.4.27"]);
+        // A number says nothing: another of them may have had it too, further back.
+        assert_eq!(mine("ente/ente", &ente(), "4.4.27"), None);
+        assert_eq!(mine("ente/ente", &ente(), "9.9"), None);
+        // Something beside them that no device takes changes nothing.
+        let (cli, app) = (release("cli-v3.0", &["hbr-linux-amd64.zip"]), release("v1.2", &["harbor-1.2.deb"]));
+        let beside = [release("code-v9.0", &["9.0.vsix"]), cli.clone(), app.clone()];
+        assert_eq!(mine("ann/harbor", &beside, "cli-v2.0").unwrap(), ["cli-v3.0"]);
+        // The main program goes by the project's name or by none.
+        for old in ["v1.0", "harbor-v1.0", "release-1.0"] {
+            assert_eq!(mine("ann/harbor", &beside, old).unwrap(), ["v1.2"], "{old}");
+        }
+        // (A number read from the program, which the command had, and one nobody had.)
+        assert_eq!(mine("ann/harbor", &beside, "3.0"), None);
+        assert_eq!(mine("ann/harbor", &beside, "0.9").unwrap(), ["v1.2"]);
+        // Nor is the only one with a file for a device taken for the one that is missing.
+        let others = [release("cli-v3.0", &["hbr-linux-amd64.zip"]), release("code-v9.0", &["9.0.vsix"])];
+        for old in ["v1.0", "desktop-v1.0"] {
+            assert_eq!(mine("ann/harbor", &others, old), None, "{old}");
+        }
+        let half = [
+            release("photos-v3.0", &["app-release.apk"]),
+            release("auth-v1.1", &["app-release.apk", "harbor-auth-1.1.deb"]),
+        ];
+        assert_eq!(mine("ann/harbor", &half, "auth-v1.0").unwrap(), ["auth-v1.1"]);
+        // Once released together, and each by itself since.
+        let since = [
+            release("auth-v3.0", &["harbor-auth.apk"]),
+            release("photos-v2.0", &["harbor-photos.apk"]),
+            release("v1.0", &["harbor-photos.apk", "harbor-auth.apk"]),
+        ];
+        assert_eq!(mine("ann/harbor", &since, "photos-v2.0").unwrap(), ["photos-v2.0", "v1.0"]);
+        let shared = "completions.tar.gz";
+        let two = [
+            release("cli-v2.0", &["lamps-cli-linux-amd64.tar.gz", shared]),
+            release("desk-v1.2", &["app-x86_64.AppImage", shared]),
+        ];
+        assert_eq!(mine("ann/lamps", &two, "desk-v1.2").unwrap(), ["desk-v1.2"]);
+        let named = [
+            release("harbor-v3.0", &["harbor-linux-amd64.tar.gz", shared]),
+            release("harbor-desktop-v1.0", &["harbor-desktop_1.0_amd64.deb", shared]),
+        ];
+        assert_eq!(mine("ann/harbor", &named, "harbor-desktop-v1.0").unwrap(), ["harbor-desktop-v1.0"]);
+        // Files that are called alike, or by no name, say nothing: the releases' names do.
+        for file in ["app-release.apk", "x86_64.AppImage"] {
+            let alike = [release("photos-v3.0", &[file]), release("auth-v1.1", &[file])];
+            assert_eq!(mine("ann/harbor", &alike, "auth-v1.0").unwrap(), ["auth-v1.1"], "{file}");
+            let command = [release("cli-v3.0", &[file]), release("v1.1", &[file])];
+            for old in ["v1.0", "v1.1"] {
+                assert_eq!(mine("ann/harbor", &command, old).unwrap(), ["v1.1"], "{file}, {old}");
+            }
+        }
+        // Only the command had a release lately: it is not the main program's next.
+        assert_eq!(mine("ann/harbor", &[cli], "v1.0"), None);
+    }
+
+    #[test]
+    fn a_project_named_after_two_programs_has_two() {
+        assert_eq!(mine("ann/photos-auth", &[release("auth-v2.0", &["auth.apk"])], "photos-v1.0"), None);
+    }
+
+    #[test]
+    fn one_app_goes_on_being_updated_however_its_releases_are_named() {
+        let one =
+            |version: &str, files: &[&str], installed: &str| mine("ann/harbor", &[release(version, files)], installed);
+        for (now, old) in [("v2.0", "v1.0"), ("v2.0", "1.0"), ("v2.0", "harbor-1.0"), ("desktop-v2.0", "v1.0")] {
+            assert_eq!(one(now, &["harbor.deb"], old).unwrap(), [now], "{old}");
+        }
+        // Named for a part of the project's name, on any site.
+        let named = [release("harbor-v2.1", &["Harbor-2.1.AppImage"])];
+        for old in ["2.0", "v1.0", "harbor-1.0"] {
+            assert_eq!(mine("ann/harbor-app", &named, old).unwrap(), ["harbor-v2.1"], "{old}");
+        }
+        assert_eq!(mine("ann/harbor-app", &[release("v2.5", &["Harbor.AppImage"])], "harbor-1.0").unwrap(), ["v2.5"]);
+        // By the project's name, its owner's and a device's together, on a site where only
+        // a few releases are looked at; and by a name that is neither.
+        for now in ["harbor-desktop-v2.0", "app-android-v2.0", "@ann/desktop@2.0"] {
+            assert_eq!(one(now, &["harbor.deb"], "v1.0").unwrap(), [now]);
+        }
+        assert_eq!(one("studio-v2.1", &["studio.deb"], "2.0").unwrap(), ["studio-v2.1"]);
+        let command = "harbor-cli-linux-amd64.tar.gz";
+        let device = [
+            release("harbor-v2.0", &["Harbor-2.0.apk", command]),
+            release("harbor-android-v1.0", &["app-release.apk", command]),
+        ];
+        assert_eq!(mine("ann/harbor", &device, "harbor-android-v1.0").unwrap().len(), 2);
+        // First the name changed, then the file.
+        let steps = [
+            release("studio-v3.0", &["studio.deb"]),
+            release("studio-v2.0", &["harbor.deb"]),
+            release("v1.0", &["harbor.deb"]),
+        ];
+        for old in ["2.0", "v1.0"] {
+            assert_eq!(mine("ann/harbor", &steps, old).unwrap().len(), 3, "{old}");
+        }
+        // The files stayed the same while the name changed, twice over.
+        let renamed = [release("borealis-2.0", &["harbor.deb"]), release("aurora-1.0", &["harbor.deb"])];
+        assert_eq!(mine("ann/harbor", &renamed, "aurora-1.0").unwrap().len(), 2);
+        let beside = release("v2.0", &["Harbor_x64-setup.exe", "harbor-cli-linux.tar.gz"]);
+        let grown = [beside, release("app-v1.0", &["Harbor_x64-setup.exe", "Harbor.app.tar.gz"])];
+        assert_eq!(mine("ann/harbor", &grown, "app-v1.0").unwrap().len(), 2);
+        let thrice = [
+            release("harbor-v3.0", &["Harbor-3.0.apk", command]),
+            release("app-v2.0", &["app-release.apk", command]),
+            release("v1.0", &["app-release.apk", command]),
+        ];
+        assert_eq!(mine("ann/harbor", &thrice, "v1.0").unwrap().len(), 3);
+        // A command of its own beside the app, and the app's file renamed with the tags.
+        let command = "lamp-cli-linux-amd64.tar.gz";
+        let now = release("lamp-v2.0", &["Lamp-Desktop-2.0.deb", command]);
+        let both = [now, release("v1.0", &["Lamp-1.0.deb", command])];
+        assert_eq!(mine("ann/lamp", &both, "v1.0").unwrap().len(), 2);
+        // A release per system, and only a number to go by.
+        let phone = release("android-v3.1", &["harbor-3.1.apk"]);
+        let both = [phone, release("desktop-v2.0", &["harbor-desk-2.0.deb"])];
+        assert_eq!(mine("ann/harbor", &both, "1.0").unwrap().len(), 2);
     }
 }

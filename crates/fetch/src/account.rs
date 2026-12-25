@@ -99,6 +99,61 @@ impl GogAccount {
     }
 }
 
+/// An Epic account, as kept: the name it shows and what it owns (see `epic_account`).
+/// Nothing here can act as the account.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EpicAccount {
+    pub name: String,
+    pub owned: Vec<EpicGame>,
+}
+
+impl EpicAccount {
+    /// Does the account own this game? `key` is its namespace, as in `epic:<key>`.
+    pub fn owns_key(&self, key: &str) -> bool {
+        self.owned.iter().any(|game| game.namespace == key)
+    }
+}
+
+/// A game an Epic account owns.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EpicGame {
+    /// What Epic downloads and starts it by ("Sugar"). Not what its shop knows it by.
+    pub app: String,
+    /// What its shop knows it by: the key of its page here.
+    pub namespace: String,
+    pub title: String,
+    /// One of Epic's own pictures, wide; empty with none.
+    pub picture: String,
+    /// The build Epic has now for each system it has one for.
+    pub windows: Option<String>,
+    pub mac: Option<String>,
+    /// The launcher of another company it is installed by ("The EA App"), where it is:
+    /// Epic then has nothing to download.
+    pub through: String,
+}
+
+/// The name of an Epic download on a game's page, which is not an address: only a name,
+/// read back by installing (`epic-game://Sugar/windows`).
+pub fn epic_download(app: &str, os: &str) -> String {
+    format!("epic-game://{app}/{os}")
+}
+
+/// What is to be fetched, and for which system, from that name.
+pub fn epic_parts(name: &str) -> Option<(&str, &str)> {
+    let (app, os) = name.strip_prefix("epic-game://")?.split_once('/')?;
+    (epic_app_ok(app) && matches!(os, "windows" | "mac")).then_some((app, os))
+}
+
+/// A name Epic could have given a download: it becomes a folder's name and a word on a
+/// command line, so nothing that means something in either.
+pub fn epic_app_ok(app: &str) -> bool {
+    (1..=100).contains(&app.len())
+        && !app.starts_with(['-', '.'])
+        && app.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 /// Steam's own interface for signing in with a QR code, and for what an account owns.
 pub mod steam {
     pub const BEGIN_URL: &str = "https://api.steampowered.com/IAuthenticationService/BeginAuthSessionViaQR/v1/";
@@ -116,4 +171,99 @@ pub mod gog {
 pub mod github {
     pub const CODE_URL: &str = "https://github.com/login/device/code";
     pub const TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
+}
+
+/// An Amazon account, as kept: the name it shows and the games it owns in Amazon Games
+/// (see `amazon_account`). Nothing here can act as the account.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AmazonAccount {
+    pub name: String,
+    pub owned: Vec<AmazonGame>,
+}
+
+impl AmazonAccount {
+    /// Does the account own this game? `key` as in `amazon:<key>`.
+    pub fn owns_key(&self, key: &str) -> bool {
+        self.owned.iter().any(|game| game.key == key)
+    }
+}
+
+/// A game an Amazon account owns. Amazon has no list of its games that can be read without
+/// an account, so what is said here is all its page here has to go by.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AmazonGame {
+    /// The end of what Amazon calls it (see [`AMAZON_PRODUCT`]): the key of its page here.
+    pub key: String,
+    pub title: String,
+    pub about: String,
+    pub maker: String,
+    pub genres: Vec<String>,
+    /// The day it came out, as `2019-03-04`; empty where it is not said.
+    pub released: String,
+    /// Pictures at Amazon: a square one, a wide one, and some of the game itself.
+    pub icon: String,
+    pub wide: String,
+    pub pictures: Vec<String>,
+    /// What the boards whose word Amazon passes on say: the ESRB, PEGI and the USK.
+    pub ratings: Vec<crate::parental::Rating>,
+}
+
+/// What every one of Amazon's own names for a game begins with.
+pub const AMAZON_PRODUCT: &str = "amzn1.adg.product."; // (not shown)
+
+/// The name of an Amazon download on a game's page, which is not an address: only a name,
+/// read back by installing.
+pub fn amazon_download(key: &str) -> String {
+    format!("amazon-game://{key}/windows")
+}
+
+/// Which game is to be fetched, from that name.
+pub fn amazon_key_in(name: &str) -> Option<&str> {
+    name.strip_prefix("amazon-game://")?.strip_suffix("/windows").filter(|key| amazon_key_ok(key))
+}
+
+/// The end of a name Amazon could have given a game: it becomes a file's name and part of
+/// a word on a command line.
+pub fn amazon_key_ok(key: &str) -> bool {
+    (1..=64).contains(&key.len())
+        && !key.starts_with('-')
+        && key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_amazon_download_is_a_plain_name_and_nothing_else() {
+        let key = "0a1b2c3d-0000-4000-8000-00000000000f";
+        assert_eq!(amazon_key_in(&amazon_download(key)), Some(key));
+        for no in [
+            "amazon-game:///windows",
+            "amazon-game://../x/windows",
+            "amazon-game://--help/windows",
+            "amazon-game://a",
+            "epic-game://a/windows",
+        ] {
+            assert_eq!(amazon_key_in(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn an_epic_download_is_a_plain_name_and_nothing_else() {
+        assert_eq!(epic_parts(&epic_download("Sugar", "windows")), Some(("Sugar", "windows")));
+        for no in [
+            "epic-game://../x/windows",
+            "epic-game://--help/windows",
+            "epic-game://.legendary/mac",
+            "epic-game://a b/windows",
+            "epic-game:///windows",
+            "epic-game://Sugar/linux",
+            "https://Sugar/windows",
+        ] {
+            assert_eq!(epic_parts(no), None, "{no}");
+        }
+    }
 }

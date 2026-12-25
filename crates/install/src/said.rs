@@ -261,6 +261,88 @@ pub fn sign_in_to_gog_again() -> Error {
         .into()
 }
 
+/// A game from Epic can only be fetched by the account that owns it.
+pub fn sign_in_to_epic() -> Error {
+    use crumpet_fetch::told::Account;
+    Told::new("Sign in to Epic to install this game.")
+        .detail("Epic gives the game only to the account that owns it.")
+        .action(Action::SignIn(Account::Epic))
+        .into()
+}
+
+/// Epic no longer takes the sign-in that was kept.
+pub fn sign_in_to_epic_again() -> Error {
+    use crumpet_fetch::told::Account;
+    Told::new("Sign in to Epic again.")
+        .detail("Epic no longer knows this sign-in.")
+        .action(Action::SignIn(Account::Epic))
+        .into()
+}
+
+/// A game from Amazon can only be fetched by the account that owns it.
+pub fn sign_in_to_amazon() -> Error {
+    use crumpet_fetch::told::Account;
+    Told::new("Sign in to Amazon to install this game.")
+        .detail("Amazon gives the game only to the account that owns it.")
+        .action(Action::SignIn(Account::Amazon))
+        .into()
+}
+
+/// Amazon no longer takes the sign-in that was kept.
+pub fn sign_in_to_amazon_again() -> Error {
+    use crumpet_fetch::told::Account;
+    Told::new("Sign in to Amazon again.")
+        .detail("Amazon no longer knows this sign-in.")
+        .action(Action::SignIn(Account::Amazon))
+        .into()
+}
+
+/// A game is played through its maker's launcher, which is not on the device. `page` is
+/// where the launcher is installed from here.
+pub fn launcher_first(launcher: &str, page: Option<crumpet_fetch::model::AppId>) -> Error {
+    Told::new(format!("Install {launcher} first."))
+        .detail(format!("{launcher} installs this game and runs it. Come back here once it is installed."))
+        .action(page.map_or(Action::None, Action::OpenPage))
+        .into()
+}
+
+/// Another of Crumpet's apps is downloading a game from Epic: one at a time can.
+pub fn epic_is_busy() -> Error {
+    Told::new("Another game from Epic is being downloaded.")
+        .detail("Only one at a time can be. Try again when it is done.")
+        .action(Action::TryAgain)
+        .into()
+}
+
+/// The game is larger than what is left on the disk.
+pub fn no_room_for_game() -> Error {
+    Told::new(format!("{NAME} could not be installed."))
+        .plain("This could not be installed.")
+        .detail("There is not enough room left on this device.")
+        .action(Action::FreeRoom)
+        .into()
+}
+
+/// The same, where part of the game is here already, in `folder`: Nile goes on only with
+/// room for all of it.
+pub fn no_room_to_go_on(folder: &str) -> Error {
+    Told::new(format!("{NAME} could not be installed."))
+        .plain("This could not be installed.")
+        .detail(format!(
+            "Going on with this download needs room for the whole game, also for the part that is already here. Free some room, or delete this folder to start again: {folder}"
+        ))
+        .action(Action::FreeRoom)
+        .into()
+}
+
+/// The same game is being downloaded, by this app or another of Crumpet's.
+pub fn already_downloading() -> Error {
+    Told::new("This game is already being downloaded.")
+        .detail("Try again when it is done.")
+        .action(Action::TryAgain)
+        .into()
+}
+
 /// Extra content, and the game it goes into is not on the device.
 pub fn game_first() -> Error {
     Told::new("Install the game first.").detail("This is extra content for a game that isn't installed here.").into()
@@ -306,6 +388,21 @@ pub fn not_the_real_source(name: &str, remote: &str, address: &str) -> Error {
             "It gets its apps from {address}, so Crumpet Market does not install from it. To remove it, run this in a terminal, then try again: {command}"
         ))
         .into()
+}
+
+/// The tool that takes an app off ended well, and the app is still there.
+pub fn still_there() -> Error {
+    Told::new(format!("{NAME} is still on this device")).into()
+}
+
+/// Its own tool has nothing to take off, and Windows still lists it as installed.
+pub fn still_installed() -> Error {
+    Told::new(format!("{NAME} is still installed. Uninstall it in Windows' Settings, under Apps.")).into()
+}
+
+/// The tool that takes an app off ended well, and did not answer whether the app went.
+pub fn not_known_to_be_gone() -> Error {
+    Told::new(format!("It is not known whether {NAME} is gone. Try again.")).into()
 }
 
 /// The same error, where what was being done was taking an app off the device:

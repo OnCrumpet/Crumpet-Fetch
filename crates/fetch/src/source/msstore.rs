@@ -23,12 +23,20 @@
 use super::Source;
 use crate::asset::{AssetInfo, Format, TargetArch, TargetOs};
 use crate::error::{Error, Result};
+use crate::gamepass::{self, List};
 use crate::http::{url_encode, Http};
 use crate::model::{AppId, AppSummary, Asset, Rating, Release, SourceKind};
 use crate::platform::{Os, Platform};
+use crate::shelves::Shelf;
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::Arc;
+
+/// Two of Game Pass's own lists (see [`gamepass`]), for the end of the home page.
+const PASS_SHELVES: [Shelf; 2] = [
+    Shelf { key: "new", title: "New on PC Game Pass", per: 50, first: 1 },
+    Shelf { key: "games", title: "On PC Game Pass", per: 50, first: 1 },
+];
 
 pub const STORE_API: &str = "https://storeedgefd.dsx.mp.microsoft.com/v9.0";
 
@@ -161,6 +169,9 @@ struct Product {
     approximate_size_in_bytes: Option<Value>,
     #[serde(default)]
     version: Option<String>,
+    /// What the board of the country that was asked about says; one as a rule.
+    #[serde(default)]
+    product_ratings: Value,
 }
 
 #[derive(Deserialize)]
@@ -176,8 +187,29 @@ struct Image {
     height: u32,
 }
 
+/// The youngest age that what is said of an app is for, and whether it is for adults only.
+/// Each is a board's rating ("ESRB:M", "USK:16") and the age that is; where the age is
+/// missing the rating says it, and what neither says is left out.
+fn age_of(ratings: &Value) -> (Option<u8>, bool) {
+    let each = || ratings.as_array().into_iter().flatten();
+    let board = |one: &Value| gamepass::rating(one["RatingId"].as_str()?);
+    let age = |one: &Value| {
+        // Still to be rated: no age, whatever number stands beside it.
+        if one["RatingId"].as_str().is_some_and(|rating| rating.ends_with(":RP")) {
+            return None;
+        }
+        let said = &one["RatingAge"];
+        let number = said.as_f64().or_else(|| said.as_str()?.trim().parse().ok()).filter(|age| *age >= 0.0);
+        // (One's own board that refused it leaves it to nobody.)
+        let by_board = || board(one).map(|rating| if rating.age < 0 { 18.0 } else { rating.age.into() });
+        Some(number.or_else(by_board)?.min(18.0) as u8)
+    };
+    let adults_only = each().any(|one| one["RatingId"] == "ESRB:AO"); // (not shown)
+    (each().filter_map(age).max(), adults_only)
+}
+
 /// Only pictures Microsoft's store itself serves.
-fn own_picture(url: &str) -> bool {
+pub(crate) fn own_picture(url: &str) -> bool {
     url.strip_prefix("https://")
         .and_then(|rest| rest.split('/').next())
         .is_some_and(|host| host == "store-images.s-microsoft.com" || host == "store-images.microsoft.com")
@@ -264,6 +296,7 @@ impl Product {
         app.homepage = format!("https://apps.microsoft.com/detail/{id}");
         app.version = self.version.clone().filter(|version| !version.trim().is_empty());
         app.price = self.price();
+        (app.min_age, app.adult) = age_of(&self.product_ratings);
         app.icon_url = self.icon();
         let filed: Vec<_> =
             self.categories.iter().flatten().map(|name| crate::categories::map::msstore(name)).collect();
@@ -320,6 +353,33 @@ impl Source for MicrosoftStore {
         let answer: Answer<Found> = serde_json::from_str(&self.http.get(&url)?)?;
         let found = answer.payload.map(|found| found.search_results).unwrap_or_default();
         Ok(found.iter().filter(|product| product.stands_alone()).take(limit.max(1)).map(Product::summary).collect())
+    }
+
+    /// What PC Game Pass has, which is sold and installed through the Store.
+    fn shelves(&self) -> Vec<Shelf> {
+        PASS_SHELVES.to_vec()
+    }
+
+    fn shelf(&self, key: &str, page: usize) -> Result<Option<(Vec<AppSummary>, bool)>> {
+        let Some(shelf) = PASS_SHELVES.iter().find(|shelf| shelf.key == key) else { return Ok(None) };
+        let list = if key == "new" { List::PcNew } else { List::Pc };
+        let all = gamepass::listed(&*self.http, list, &self.country)?;
+        let some: Vec<String> = all.iter().skip(page.saturating_sub(1) * shelf.per).take(shelf.per).cloned().collect();
+        if some.is_empty() {
+            return Ok(None);
+        }
+        let games = gamepass::games(&*self.http, &some, &self.country)?;
+        let shown = games.into_iter().map(|game| {
+            let mut app = AppSummary::new(AppId::new(SourceKind::MicrosoftStore, game.id.clone()), game.name);
+            app.homepage = format!("https://apps.microsoft.com/detail/{}", game.id);
+            (app.min_age, app.adult) = crate::parental::age_in(&game.ratings, &self.country);
+            app.icon_url = game.icon;
+            app.popularity = (game.rated > 0).then_some(game.rated);
+            app.price = Some("Included with PC Game Pass".to_string());
+            app.categories = vec!["games"];
+            app
+        });
+        Ok(Some((shown.collect(), page * shelf.per >= all.len())))
     }
 
     fn lists_kind(&self, key: &str) -> bool {
@@ -464,6 +524,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_pc_game_pass_has_is_listed_page_by_page_without_add_ons() {
+        let store = MicrosoftStore::new(crate::gamepass::tests::xbox());
+        let (apps, last) = store.shelf("games", 1).unwrap().unwrap();
+        let said: Vec<String> = apps.iter().map(|app| format!("{} {}", app.id, app.name)).collect();
+        assert_eq!(said, ["msstore:9AAAAAAAAAA4 Paper Lanterns", "msstore:9AAAAAAAAAA1 Copper Tides"]);
+        assert_eq!(apps[0].price.as_deref(), Some("Included with PC Game Pass"));
+        assert_eq!(apps[0].min_age, Some(13), "by the country's own board");
+        assert!(last && store.shelf("games", 2).unwrap().is_none());
+    }
+
+    #[test]
     fn counts_are_read_however_they_are_written() {
         assert_eq!(count_of(&serde_json::json!(34828)), Some(34828));
         assert_eq!(count_of(&serde_json::json!("18K")), Some(18_000));
@@ -480,5 +551,29 @@ mod tests {
         assert!(!own_picture("https://store-images.s-microsoft.com.example.org/image/apps.1"));
         assert!(!own_picture("https://example.org/store-images.s-microsoft.com/a.png"));
         assert!(!own_picture("https://store-images.s-microsoft.com/image/a?redirect=elsewhere"));
+    }
+
+    /// As the service wrote them on 2026-12-24 (an app in a search, a game in Germany),
+    /// under made-up names.
+    #[test]
+    fn an_app_is_for_the_age_its_countrys_board_says() {
+        let read = |ratings: &str| {
+            let text = format!(r#"{{"ProductId":"9AAAAAAAAAA1","Title":"Tern","ProductRatings":{ratings}}}"#);
+            let app = serde_json::from_str::<Product>(&text).unwrap().summary();
+            (app.min_age, app.adult)
+        };
+        assert_eq!(read(r#"[{"RatingSystem":"x","RatingId":"ESRB:M","RatingAge":17}]"#), (Some(17), false));
+        assert_eq!(read(r#"[{"RatingId":"USK:16","RatingAge":16.0}]"#), (Some(16), false));
+        assert_eq!(read(r#"[{"RatingId":"ESRB:AO","RatingAge":18}]"#), (Some(18), true));
+        // Without the age as a number, the board's rating says it.
+        assert_eq!(read(r#"[{"RatingId":"ESRB:M","RatingAge":null}]"#), (Some(17), false));
+        assert_eq!(read(r#"[{"RatingId":"PEGI:18"}, null, 7]"#), (Some(18), false));
+        assert_eq!(read(r#"[{"RatingId":"COB-AU:RC","RatingAge":-1}]"#), (Some(18), false), "refused");
+        assert_eq!(read(r#"[{"RatingId":"COB-AU:MA"}]"#), (Some(15), false));
+        assert_eq!(read(r#"[{"RatingId":7,"RatingAge":"16"}]"#), (Some(16), false));
+        assert_eq!(read(r#"[{"RatingId":"ESRB:RP","RatingAge":0}]"#), (None, false), "not rated yet");
+        for nothing in ["null", "[]", "[null]", r#"{"a":1}"#, r#"[{"RatingId":null}]"#] {
+            assert_eq!(read(nothing), (None, false), "{nothing}: the app is still there");
+        }
     }
 }
