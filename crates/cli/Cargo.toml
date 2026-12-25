@@ -27,4 +27,4 @@ crumpet-fetch-install = { path = "../install", features = ["torrents"] }
 # `crumpet-fetch mcp`: the protocol AI assistants look things up with, by those who keep it.
 # Only what a server on the assistant's own computer needs: no web server or client.
 rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io"] }
-tokio = { version = "1", features = ["rt", "sync"] }
+tokio = { version = "1", features = ["rt"] }

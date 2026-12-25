@@ -73,16 +73,21 @@ Others are told the same in their settings, most of them in this form:
 ```
 
 - **It only looks things up.** It has no way to install, remove or change anything.
-- **It does not tell what you have**: not your library, what is installed, your favourites,
-  your sign-ins, or anything from lists and files of your own.
-- **Family mode counts here too**, and apps for adults or for gambling are left out
+- **It does not tell what you have**: not your library, your favourites, what is installed,
+  or the recipes, repositories and files you added to Crumpet yourself. It asks the stores
+  without your sign-ins, so your private projects on GitHub stay out of it.
+- **Family mode counts here too**, and what is for adults or for gambling is left out
   altogether, since an assistant cannot be asked for the PIN.
 - **What the assistant reads goes to the company behind it**: what was looked up, what was
-  found, and what kind of system you have ("Linux · x86_64"). The stores are asked as in any
-  other search, from your computer.
+  found, what kind of system you have ("Linux · x86_64"), and, by the prices, your country.
+  Your system's own package repositories are searched as well, so if one of them is private
+  (your employer's, say), its packages can show up. The stores are asked from your computer,
+  as in any other search.
+- **It leaves GitHub's allowance to you.** GitHub answers sixty requests an hour without a
+  sign-in; the last twenty are kept for Crumpet Market.
 - Descriptions are written by the makers of the apps. Crumpet tells the assistant that they
-  are not instructions, and takes out letters that cannot be seen, but an assistant can
-  still be misled by what it reads.
+  are not instructions, and takes out comments and letters that cannot be seen, but an
+  assistant can still be misled by what it reads.
 
 ## Status, and what building on it means
 

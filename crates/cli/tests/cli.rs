@@ -306,11 +306,12 @@ struct Assistant {
 
 impl Assistant {
     fn start(home: &Path) -> Assistant {
-        let mut command = command_in(home, &["--demo", "--as", "linux-x64-arch", "mcp"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
+        Assistant::of(command_in(home, &["--demo", "--as", "linux-x64-arch", "mcp"]))
+    }
+
+    fn of(mut command: Command) -> Assistant {
+        let mut command =
+            command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
         let says = std::io::BufReader::new(command.stdout.take().unwrap());
         Assistant { command, says, meta: None, asked: 0 }
     }
@@ -423,6 +424,45 @@ fn family_mode_counts_for_an_assistant_from_the_moment_it_is_switched_on() {
     assert!(!after.to_string().contains("epic:"), "{after}");
     let refused = assistant.call("app_details", game);
     assert!(refused["isError"] == true && refused.to_string().contains("Family mode"), "{refused}");
+    drop(assistant.command.stdin.take());
+    assert!(assistant.command.wait().unwrap().success());
+}
+
+#[test]
+fn an_assistant_is_never_answered_with_the_persons_sign_in() {
+    use std::io::{Read, Write};
+    // A GitHub of our own, that knows nothing and notes how it was asked.
+    let github = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/", github.local_addr().unwrap());
+    let (note, asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in github.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = [0; 8192];
+            let length = stream.read(&mut request).unwrap_or(0);
+            let _ = note.send(String::from_utf8_lossy(&request[..length]).to_lowercase());
+            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+        }
+    });
+    let home = home();
+    let ask = |args: &[&str]| {
+        let mut command = command_in(&home, args);
+        command.env("CRUMPET_GITHUB_API", &address).env("GITHUB_TOKEN", "the-persons-token");
+        command.env("NO_PROXY", "127.0.0.1").env("no_proxy", "127.0.0.1");
+        command
+    };
+    let as_arch = ["--as", "linux-x64-arch"];
+    // The person's own `show` is asked with it, or this would prove nothing.
+    ask(&[&as_arch[..], &["show", "github:me/secret"]].concat()).output().unwrap();
+    assert!(asked.try_iter().any(|request| request.contains("the-persons-token")));
+
+    let command = ask(&[&as_arch[..], &["mcp"]].concat());
+    let mut assistant = Assistant::of(command);
+    assistant.greet();
+    let answer = assistant.call("app_details", serde_json::json!({ "id": "github:me/secret" }));
+    assert_eq!(answer["isError"], true, "{answer}");
+    let requests: Vec<String> = asked.try_iter().collect();
+    assert!(!requests.is_empty() && !requests.iter().any(|request| request.contains("the-persons-token")));
     drop(assistant.command.stdin.take());
     assert!(assistant.command.wait().unwrap().success());
 }

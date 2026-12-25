@@ -33,6 +33,9 @@ pub fn speak(code: &str) {
     *LANGUAGE.write().unwrap() = language_name(code).unwrap_or("english");
 }
 
+/// Said on a game's page where Steam, which installs it, is not here.
+pub(crate) const NOT_HERE: &str = "Steam is not installed on this device.";
+
 pub fn language_name(code: &str) -> Option<&'static str> {
     Some(match code {
         "en" => "english",   // (not shown)
@@ -718,7 +721,7 @@ impl Steam {
             notices.push("Not released yet.".to_string());
         }
         if !self.present() {
-            notices.push("Steam is not installed on this device.".to_string());
+            notices.push(NOT_HERE.to_string());
         }
         // Asked once, where it says something the page has not: how it runs through
         // Proton, or how it plays where its makers did not say.

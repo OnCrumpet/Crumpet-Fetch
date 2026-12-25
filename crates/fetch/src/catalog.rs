@@ -69,6 +69,9 @@ pub struct Catalog {
     /// file for it, and what the stores of other systems have. Marked [`NOT_HERE`],
     /// last in a search, never on the home page and never installable here.
     pub show_everything: bool,
+    /// Answer as anybody with such a device would be answered: what is installed here is
+    /// not told, and moves nothing up. For a client that hands its answers to others.
+    pub impersonal: bool,
     /// Sources the person switched off in Settings: not searched, not on the home page.
     /// An app from one can still be opened by its link.
     pub disabled: Vec<SourceKind>,
@@ -302,6 +305,7 @@ impl Catalog {
             torrent_plugins: None,
             include_prereleases: false,
             show_everything: false,
+            impersonal: false,
             disabled: Vec::new(),
             essentials: true,
             prefer: Default::default(),
@@ -362,6 +366,7 @@ impl Catalog {
             torrent_plugins: None,
             include_prereleases: false,
             show_everything: false,
+            impersonal: false,
             disabled: Vec::new(),
             essentials: true,
             prefer: Default::default(),
@@ -1980,6 +1985,19 @@ impl Catalog {
         }
     }
 
+    /// Without a word of what is installed here, where that is not to be told
+    /// (see `impersonal`).
+    fn for_anybody(&self, app: &mut AppSummary) {
+        if !self.impersonal {
+            return;
+        }
+        app.installed_version = None;
+        if let Some(warning) = app.warning.take() {
+            let rest = warning.replace(crate::source::steam::NOT_HERE, "");
+            app.warning = Some(rest.trim().to_string()).filter(|rest| !rest.is_empty());
+        }
+    }
+
     /// Refuses the page of what Family mode leaves out of every list.
     fn for_this_family(&self, app: &AppSummary) -> Result<()> {
         match self.left_out(app) {
@@ -2038,6 +2056,7 @@ impl Catalog {
         if summary.installed_version.is_none() && self.is_built_in(&summary.id) {
             summary.installed_version = Some("installed".to_string());
         }
+        self.for_anybody(&mut summary);
         self.for_this_family(&summary)?;
         let (mut releases, (mut release, unavailable_reason)) =
             self.newest_for(source.as_ref(), id, installed).map_err(named)?;
@@ -2567,6 +2586,7 @@ impl Catalog {
             for (position, mut app) in list.into_iter().enumerate() {
                 app.rating = app.rating.or_else(|| self.rating_for(&app.id));
                 self.name_as_listed(&mut app);
+                self.for_anybody(&mut app);
                 let related =
                     family.is_some_and(|f| f.members.iter().any(|m| m.id.eq_ignore_ascii_case(&app.id.to_string())));
                 let essential = self.essentials && crate::essentials::is_essential(&app.id, &self.platform);
@@ -4074,5 +4094,21 @@ mod tests {
         let asked = apt.1.load(Ordering::SeqCst);
         assert_eq!(catalog.featured_at_once().len(), full.len());
         assert_eq!(apt.1.load(Ordering::SeqCst), asked);
+    }
+
+    #[test]
+    fn what_is_installed_is_not_told_where_the_answer_is_for_anybody() {
+        let mut catalog = Catalog::demo(Platform::preset("linux-x64-arch").unwrap());
+        let here = catalog.search("harbor").apps.into_iter().find(|app| app.installed_version.is_some());
+        let mut app = here.expect("the made-up pacman has one installed");
+        app.warning = Some(format!("Not released yet. {} It works.", crate::source::steam::NOT_HERE));
+        catalog.for_anybody(&mut app);
+        assert!(app.installed_version.is_some() && app.warning.as_deref().unwrap().contains("not installed"));
+
+        catalog.impersonal = true;
+        catalog.for_anybody(&mut app);
+        assert_eq!((app.installed_version, app.warning.as_deref()), (None, Some("Not released yet.  It works.")));
+        assert!(catalog.search("harbor").apps.iter().all(|app| app.installed_version.is_none()));
+        assert_eq!(catalog.details(&app.id).unwrap().summary.installed_version, None);
     }
 }

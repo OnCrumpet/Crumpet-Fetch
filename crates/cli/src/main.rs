@@ -236,12 +236,20 @@ fn main() -> ExitCode {
                                                                            // The command is a client like any other: settings of its own (`fetch`), and the
                                                                            // library every Crumpet client shares.
     let state_path = Files::of(&dirs.config, "fetch", demo);
-    let mut saved = Library::open(&state_path.library).0;
+    // What an assistant is told goes to the company behind it: it is answered without the
+    // person's sign-ins, and without the recipes and repositories they added themselves.
+    let for_an_assistant = args.first().is_some_and(|command| command == "mcp");
+    let mut saved = if for_an_assistant { Library::default() } else { Library::open(&state_path.library).0 };
     let own = Own::read(&state_path.settings);
     // A sign-in the app has put in the system's keyring is read from there (read
     // only: what the command line saves is the library, never a sign-in).
     // Not asked for where the token is given another way, and not waited for long.
-    if !pretending && !demo && !saved.sign_ins.keys_id.is_empty() && std::env::var_os("GITHUB_TOKEN").is_none() {
+    if !pretending
+        && !demo
+        && !for_an_assistant
+        && !saved.sign_ins.keys_id.is_empty()
+        && std::env::var_os("GITHUB_TOKEN").is_none()
+    {
         let vault = crumpet_fetch_accounts::secrets::open(&dirs.config, &saved.sign_ins.keys_id);
         crumpet_fetch_accounts::secrets::Keeper::new(vault)
             .fill(&mut saved.sign_ins, std::time::Duration::from_secs(3));
@@ -251,18 +259,27 @@ fn main() -> ExitCode {
         platform.offer_windows(!own.hide_windows_apps);
     }
     let token = std::env::var("GITHUB_TOKEN").ok().or(Some(saved.sign_ins.github_token.clone()));
+    let token = token.filter(|_| !for_an_assistant);
     // Prices are those of the country in the settings, else the one the system is set to.
     let country = crumpet_fetch::region::country(&own.country)
         .or_else(crumpet_fetch::region::from_env)
         .unwrap_or_else(|| "US".to_string());
-    let catalog = if demo { Catalog::demo(platform) } else { Catalog::live_for(platform, token, &dirs, &country) };
+    let catalog = if demo {
+        Catalog::demo(platform)
+    } else {
+        Catalog::live_for(platform, token, &if for_an_assistant { mcp::dirs(&dirs) } else { dirs.clone() }, &country)
+    };
     let mut catalog = catalog;
     catalog.include_prereleases = own.include_prereleases;
     // The language texts are wanted in where a source has several: the system's.
     let language = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok());
     let language = language.as_deref().and_then(|said| said.split(['.', '@']).next()).unwrap_or("en");
     catalog.set_language(if matches!(language, "C" | "POSIX" | "") { "en" } else { language });
-    catalog.use_repositories(&own.repositories.settings());
+    let mut repositories = own.repositories.settings();
+    if for_an_assistant {
+        repositories.added.clear();
+    }
+    catalog.use_repositories(&repositories);
 
     let result = match args.first().map(String::as_str) {
         Some("device") => {
