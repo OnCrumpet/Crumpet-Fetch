@@ -401,14 +401,17 @@ fn a_game_is_rated_as_the_persons_own_country_rates_it() {
     assert_eq!(rated(many, "AU"), (Some(18), false), "not rated there: the strictest that did");
     let general = json!([board("Russia", 16), board("Generic", 7)]);
     assert_eq!(rated(general, "IN"), (Some(7), false), "the rating for countries without a board");
+    let without_its_own = json!([board("Generic", 12), board("PEGI", 18)]);
+    assert_eq!(rated(without_its_own, "DE"), (Some(18), false), "a country with a board of its own");
     // Refused is not "for everyone", and another country's refusal is no rating.
     let refused = json!([board("GRAC", -1), board("ESRB", 0)]);
     assert_eq!(rated(refused.clone(), "KR"), (Some(18), false));
     assert_eq!(rated(refused, "FR"), (Some(0), false));
     // The ESRB alone tells adults only from mature.
     assert_eq!(rated(json!([board("ESRB", 18), board("PEGI", 18)]), "FR"), (Some(18), true));
+    assert_eq!(rated(json!([{ "ratingSystem": "ESRB", "ageControl": 17.0 }]), "US"), (Some(17), false));
     // None at all, or not said of a board that was asked.
-    for none in [json!([]), Value::Null, json!([{ "ratingSystem": "ACB", "ageControl": null }])] {
+    for none in [json!([]), Value::Null, json!([{ "ratingSystem": "ACB", "ageControl": null }, null, 7])] {
         assert_eq!(rated(none, "US"), (None, false));
     }
 }

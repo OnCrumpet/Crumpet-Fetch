@@ -171,16 +171,7 @@ struct Product {
     version: Option<String>,
     /// What the board of the country that was asked about says; one as a rule.
     #[serde(default)]
-    product_ratings: Option<Vec<ProductRating>>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "PascalCase", default)]
-struct ProductRating {
-    /// The board and its rating: "ESRB:M", "USK:16".
-    rating_id: Option<String>,
-    /// The age that is, whichever board says it.
-    rating_age: Option<Value>,
+    product_ratings: Value,
 }
 
 #[derive(Deserialize)]
@@ -194,6 +185,23 @@ struct Image {
     width: u32,
     #[serde(default)]
     height: u32,
+}
+
+/// The youngest age that what is said of an app is for, and whether it is for adults only.
+/// Each is a board's rating ("ESRB:M", "USK:16") and the age that is; where the age is
+/// missing the rating says it, and what neither says is left out.
+fn age_of(ratings: &Value) -> (Option<u8>, bool) {
+    let each = || ratings.as_array().into_iter().flatten();
+    let board = |one: &Value| gamepass::rating(one["RatingId"].as_str()?);
+    let age = |one: &Value| {
+        let said = &one["RatingAge"];
+        let number = said.as_f64().or_else(|| said.as_str()?.trim().parse().ok()).filter(|age| *age >= 0.0);
+        // (One's own board that refused it leaves it to nobody.)
+        let by_board = || board(one).map(|rating| if rating.age < 0 { 18.0 } else { rating.age.into() });
+        Some(number.or_else(by_board)?.min(18.0) as u8)
+    };
+    let adults_only = each().any(|one| one["RatingId"] == "ESRB:AO"); // (not shown)
+    (each().filter_map(age).max(), adults_only)
 }
 
 /// Only pictures Microsoft's store itself serves.
@@ -284,10 +292,7 @@ impl Product {
         app.homepage = format!("https://apps.microsoft.com/detail/{id}");
         app.version = self.version.clone().filter(|version| !version.trim().is_empty());
         app.price = self.price();
-        let boards = || self.product_ratings.iter().flatten();
-        let ages = boards().filter_map(|board| board.rating_age.as_ref()?.as_f64()).filter(|age| *age >= 0.0);
-        app.min_age = ages.map(|age| age.min(18.0) as u8).max();
-        app.adult = boards().any(|board| board.rating_id.as_deref() == Some("ESRB:AO")); // (not shown)
+        (app.min_age, app.adult) = age_of(&self.product_ratings);
         app.icon_url = self.icon();
         let filed: Vec<_> =
             self.categories.iter().flatten().map(|name| crate::categories::map::msstore(name)).collect();
@@ -521,6 +526,7 @@ mod tests {
         let said: Vec<String> = apps.iter().map(|app| format!("{} {}", app.id, app.name)).collect();
         assert_eq!(said, ["msstore:9AAAAAAAAAA4 Paper Lanterns", "msstore:9AAAAAAAAAA1 Copper Tides"]);
         assert_eq!(apps[0].price.as_deref(), Some("Included with PC Game Pass"));
+        assert_eq!(apps[0].min_age, Some(13), "by the country's own board");
         assert!(last && store.shelf("games", 2).unwrap().is_none());
     }
 
@@ -555,9 +561,13 @@ mod tests {
         assert_eq!(read(r#"[{"RatingSystem":"x","RatingId":"ESRB:M","RatingAge":17}]"#), (Some(17), false));
         assert_eq!(read(r#"[{"RatingId":"USK:16","RatingAge":16.0}]"#), (Some(16), false));
         assert_eq!(read(r#"[{"RatingId":"ESRB:AO","RatingAge":18}]"#), (Some(18), true));
-        assert_eq!(
-            (read("null"), read("[]"), read(r#"[{"RatingId":null}]"#)),
-            ((None, false), (None, false), (None, false))
-        );
+        // Without the age as a number, the board's rating says it.
+        assert_eq!(read(r#"[{"RatingId":"ESRB:M","RatingAge":null}]"#), (Some(17), false));
+        assert_eq!(read(r#"[{"RatingId":"PEGI:18"}, null, 7]"#), (Some(18), false));
+        assert_eq!(read(r#"[{"RatingId":"COB-AU:RC","RatingAge":-1}]"#), (Some(18), false), "refused");
+        assert_eq!(read(r#"[{"RatingId":7,"RatingAge":"16"}]"#), (Some(16), false));
+        for nothing in ["null", "[]", "[null]", r#"{"a":1}"#, r#"[{"RatingId":null}]"#] {
+            assert_eq!(read(nothing), (None, false), "{nothing}: the app is still there");
+        }
     }
 }

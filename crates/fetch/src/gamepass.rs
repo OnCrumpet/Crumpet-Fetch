@@ -118,10 +118,10 @@ fn read(product: &Value) -> Option<Game> {
 }
 
 /// What a board says, from how Microsoft writes it ("PEGI:16", "ESRB:M", "USK:Everyone"),
-/// with the board named as Epic names it.
+/// with the board named as Epic names it, and a refusal to rate it as below nought.
 /// [Read from the ratings of 20 games on 2026-12-24; the letters not seen there are the
 /// boards' own.]
-fn rating(said: &str) -> Option<Rating> {
+pub(crate) fn rating(said: &str) -> Option<Rating> {
     let (board, said) = said.split_once(':')?;
     let (board, letters) = match board {
         "ESRB" => ("ESRB", Some(1)),
@@ -143,16 +143,18 @@ fn rating(said: &str) -> Option<Rating> {
         "r" => Some(18),
         said => age_of_rating(board, said),
     });
-    let digits: String = said.chars().filter(char::is_ascii_digit).collect();
+    // (The first number: South Africa's "10-12PG" is for ten and over.)
+    let digits: String = said.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
     let age = known.map(i32::from).or_else(|| digits.parse().ok()).or(match said.as_str() {
         "everyone" | "all" | "l" | "g" => Some(0),
         "p" => Some(6),
         "pg" => Some(8),
         "m" => Some(15),
         "r" => Some(18),
+        "rc" => Some(-1),
         _ => None,
     })?;
-    (0..=21).contains(&age).then(|| Rating { board: board.to_string(), age })
+    (-1..=21).contains(&age).then(|| Rating { board: board.to_string(), age })
 }
 
 #[cfg(test)]
@@ -265,6 +267,8 @@ pub(crate) mod tests {
             ("CSRR:PG12", "CSRR", 12),
             ("TCA:R", "DGSC", 18),
             ("IARC:16", "Generic", 16),
+            ("FPB:10-12PG", "FPB", 10),
+            ("COB-AU:RC", "ACB", -1),
         ];
         for (said, board, age) in all {
             assert_eq!(rating(said), Some(Rating { board: board.to_string(), age }), "{said}");

@@ -118,9 +118,13 @@ impl XboxCloud {
         Ok(games)
     }
 
+    /// The names kept from before, less the games no board had rated by then: those are
+    /// asked about again, or Family mode's age limit would hide them for good.
     fn read_names(&self) -> Vec<Game> {
         let text = self.kept.as_deref().and_then(|file| std::fs::read_to_string(file).ok());
-        text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+        let mut kept: Vec<Game> = text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        kept.retain(|game| !game.ratings.is_empty());
+        kept
     }
 
     fn know_names(&self) -> bool {
@@ -287,12 +291,35 @@ mod tests {
         let found = source.search("orchard", 10).unwrap();
         assert_eq!(found[0].id.to_string(), "xcloud:9AAAAAAAAAA2");
         assert_eq!(found[0].price.as_deref(), Some(INCLUDED));
+        assert_eq!(found[0].min_age, Some(13), "by the country's own board");
         assert_eq!(found[0].homepage, "https://www.xbox.com/play/games/night-orchard/9AAAAAAAAAA2");
         assert!(source.search("lanterns", 10).unwrap().is_empty(), "only on PCs and the Xbox");
         // The next start reads them from the file.
         cloud(&web, Some(file)).search("copper", 10).unwrap();
         let asked = web.asked.lock().unwrap();
         assert_eq!(asked.iter().filter(|url| url.contains("displaycatalog")).count(), 1, "{asked:?}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Kept while no board had rated it, a game is asked about again at the next start, and
+    /// one that was rated is not.
+    #[test]
+    fn a_game_kept_without_a_rating_is_asked_about_again() {
+        let web = xbox();
+        let folder = std::env::temp_dir().join(format!("crumpet-xcloud-unrated-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("names.json");
+        std::fs::write(
+            &file,
+            r#"[{"id":"9AAAAAAAAAA2","name":"Night Orchard","icon":null,"rated":900},
+                {"id":"9AAAAAAAAAA1","name":"Copper Tides","icon":null,"rated":12,"ratings":[{"board":"ESRB","age":10}]}]"#,
+        )
+        .unwrap();
+        let source = cloud(&web, Some(file));
+        assert_eq!(source.search("orchard", 10).unwrap()[0].min_age, Some(13));
+        assert_eq!(source.search("copper", 10).unwrap()[0].min_age, Some(10));
+        let asked = web.asked.lock().unwrap();
+        assert!(!asked.iter().any(|url| url.contains("displaycatalog") && url.contains("9AAAAAAAAAA1")), "{asked:?}");
         let _ = std::fs::remove_dir_all(&folder);
     }
 
