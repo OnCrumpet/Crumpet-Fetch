@@ -138,7 +138,6 @@ fn signing_in_answers_what_to_keep_and_leaves_it_nowhere() {
     std::fs::write(home(&dirs).join("no-bye"), "").unwrap();
     let said = sign_in(&NoNet, &dirs, &signed("ANabcdefgh"), &mut || true).unwrap_err().to_string();
     assert!(said.contains("is on your account's list") && said.contains("Remove \"Amazon Games\""), "{said}");
-    until_told();
 }
 
 #[test]
@@ -225,7 +224,15 @@ fn a_sign_in_stopped_half_way_takes_the_device_off_the_account_again() {
     std::fs::write(home(&dirs).join("slow"), "").unwrap();
     // Stopped as soon as Amazon is being asked: the answer is waited for all the same.
     let at_amazon = home(&dirs).join("at-amazon");
-    let stopped = sign_in(&NoNet, &dirs, &signed("ANabcdefgh"), &mut || !at_amazon.exists());
+    let stopped = std::thread::scope(|scope| {
+        let one = scope.spawn(|| sign_in(&NoNet, &dirs, &signed("ANabcdefgh"), &mut || !at_amazon.exists()));
+        // An app that is closed meanwhile waits for all of that.
+        while !at_amazon.exists() && !one.is_finished() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!until_told(std::time::Duration::from_millis(100)));
+        one.join().unwrap()
+    });
     assert!(matches!(stopped, Err(Error::Cancelled)));
     let asked = std::fs::read_to_string(home(&dirs).join("asked")).unwrap();
     assert!(asked.contains("auth --logout"), "{asked}");

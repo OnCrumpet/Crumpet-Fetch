@@ -292,7 +292,10 @@ pub fn sign_in(
     said: &SignedIn,
     going: &mut dyn FnMut() -> bool,
 ) -> Result<(String, AmazonAccount)> {
+    let mut going = || !CLOSING.load(std::sync::atomic::Ordering::SeqCst) && going();
     fetch(http, dirs, &mut |_, _| going())?;
+    // (Until the key is with whoever asked, or Amazon was told that nobody has it.)
+    let _telling = Telling::new();
     let room = Room::open(dirs, None)?;
     // (Another account's list is no part of this one's.)
     let _ = std::fs::remove_file(room.at("library.json"));
@@ -336,8 +339,9 @@ pub fn sign_in(
     }
     let kept = kept.ok_or_else(|| Error::NotFound("Amazon did not know that sign-in. Try signing in again.".into()))?;
     drop(room);
-    match library(http, dirs, &kept, going) {
-        Ok(account) => Ok((kept, account)),
+    match library(http, dirs, &kept, &mut going) {
+        Ok(account) if going() => Ok((kept, account)),
+        Ok(_) => Err(none_of_the_accounts(dirs, &kept, Error::Cancelled)),
         Err(e) => Err(none_of_the_accounts(dirs, &kept, e)),
     }
 }
@@ -415,11 +419,28 @@ impl Drop for Telling {
     }
 }
 
-/// For an app that has closed its window: wait until Amazon has been told of a sign-out
-/// under way, which nobody could tell it later, but no longer than telling it may take.
-pub fn until_told() {
+/// An app is being closed: a sign-in under way is one that was stopped.
+static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For an app that has closed its window: wait until Amazon has been told of a sign-out, or
+/// of a sign-in that is stopped by this, which nobody could tell it later; but no longer
+/// than telling it may take. Where there is something to wait for, `meanwhile` is called
+/// first: the app no longer answers, and is not to be taken for one that is running.
+pub fn closing(meanwhile: impl FnOnce()) {
+    CLOSING.store(true, std::sync::atomic::Ordering::SeqCst);
+    if *TELLING.lock().unwrap_or_else(|e| e.into_inner()) > 0 {
+        meanwhile();
+        until_told(std::time::Duration::from_secs(65));
+    }
+}
+
+/// Says whether everything was told within `patience`.
+fn until_told(patience: std::time::Duration) -> bool {
     let telling = TELLING.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = TOLD.wait_timeout_while(telling, std::time::Duration::from_secs(35), |many| *many > 0);
+    match TOLD.wait_timeout_while(telling, patience, |many| *many > 0) {
+        Ok((_, late)) => !late.timed_out(),
+        Err(_) => false,
+    }
 }
 
 /// A game Nile has put on this device.

@@ -515,8 +515,12 @@ pub fn store_link_ok(url: &str) -> bool {
         // GOG's pages go by a name in small letters, and so do Epic's.
         || url.strip_prefix("https://www.gog.com/en/game/").is_some_and(crate::source::gog::slug_ok)
         || url.strip_prefix("https://store.epicgames.com/en-US/p/").is_some_and(crate::source::epic::slug_ok)
-        || crate::source::xcloud::game_at(url)
-            .is_some_and(|game| url.ends_with(&format!("/{}", game.key)) && !url.contains(".."))
+        || url.strip_prefix("https://www.xbox.com/play/games/").and_then(|rest| rest.split_once('/')).is_some_and(
+            |(name, id)| {
+                let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+                name.chars().all(plain) && crate::model::valid_key(crate::model::SourceKind::XboxCloud, id)
+            },
+        )
         // Google Play's go by the app's Android name.
         || url
             .strip_prefix("https://play.google.com/store/apps/details?id=")

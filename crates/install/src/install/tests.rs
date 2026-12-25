@@ -321,6 +321,7 @@ mod planning_and_installing {
         assert!(store_link_ok("https://www.xbox.com/play/games/glass-tramway/9DEMOCLOUD01"));
         assert!(!store_link_ok("https://www.xbox.com/play/games/../9DEMOCLOUD01"));
         assert!(!store_link_ok("https://www.xbox.com/play/games/glass-tramway/9DEMOCLOUD01/buy"));
+        assert!(!store_link_ok("https://www.xbox.com/play/games/a?x=b#/9DEMOCLOUD01"));
         assert!(!store_link_ok("https://www.gog.com/en/game/x?redirect=elsewhere"));
         assert!(store_link_ok("https://play.google.com/store/apps/details?id=org.mozilla.firefox"));
         assert!(!store_link_ok("https://play.google.com/store/apps/details?id=org.mozilla.firefox&referrer=x"));

@@ -324,6 +324,13 @@ impl Keeper {
         }
     }
 
+    /// A sign-out that could not be written down did not happen: what [`Keeper::forget`] still
+    /// owed is not carried out later, and the key is there again if the keyring has it.
+    pub fn not_forgotten(&self, name: &'static str) {
+        self.owed.lock().unwrap().retain(|other| *other != name);
+        self.away.lock().unwrap().retain(|other| *other != name);
+    }
+
     /// After the settings are read. With a keyring: a sign-out still owed is carried
     /// out, a sign-in still written in the settings file is noted to be moved (see
     /// [`Keeper::moving`]), and one the keyring holds is brought into the settings in
