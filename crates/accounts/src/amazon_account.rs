@@ -242,11 +242,11 @@ fn rating(board: &str, said: &Value) -> Option<Rating> {
     let age = match digits.parse::<i32>() {
         Ok(age) => age,
         Err(_) if board == "ESRB" => match words.trim() {
-            "early childhood" => 3,
+            "early childhood" => 3, // (not shown)
             "everyone" => 6,
             "teen" => 13,
             "mature" => 17,
-            "adults only" => 18,
+            "adults only" => 18, // (not shown)
             letter => age_of_rating(1, letter)?.into(),
         },
         Err(_) => return None,
