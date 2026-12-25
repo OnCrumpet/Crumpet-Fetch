@@ -1060,12 +1060,12 @@ fn written(folder: &Path, at_home: bool, depth: usize) -> u64 {
     written_in(folder, at_home, false, depth)
 }
 
+/// `passing`: below a folder where only what is large counts.
 fn written_in(folder: &Path, at_home: bool, passing: bool, depth: usize) -> u64 {
     if depth > 24 {
         return 0;
     }
     const LARGE: u64 = 1 << 20;
-    let unpacked = !at_home && folder.iter().any(|name| name == "AppData");
     let kept = !at_home
         && ["Local", "Roaming", "LocalLow"].iter().any(|name| folder.ends_with(Path::new("AppData").join(name))); // (not shown)
     let mut total = 0u64;
@@ -1079,11 +1079,11 @@ fn written_in(folder: &Path, at_home: bool, passing: bool, depth: usize) -> u64 
             continue;
         }
         if kind.is_dir() {
-            let passing = passing || name.contains("cache");
+            let passing = passing || name.contains("cache") || (!at_home && name == "appdata");
             total = total.wrapping_add(written_in(&entry.path(), at_home, passing, depth + 1));
         } else if kind.is_file() {
             let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
-            if (!unpacked && !passing) || size >= LARGE {
+            if !passing || size >= LARGE {
                 total = total.wrapping_add(size).wrapping_add(1);
             }
         }
@@ -1411,7 +1411,8 @@ mod tests {
     #[test]
     fn what_a_running_program_logs_and_caches_does_not_keep_an_installing_going() {
         let dirs = dirs("settled");
-        let drive = dirs.applications.join("drive_c");
+        // (What is above it says nothing: the tests' own folder on Windows is in an AppData.)
+        let drive = dirs.applications.join("AppData/drive_c");
         let write = |path: &str, text: &str| {
             let path = drive.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
