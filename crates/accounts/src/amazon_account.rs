@@ -233,7 +233,11 @@ pub fn owned(library: &str) -> Result<Vec<AmazonGame>> {
 fn rating(board: &str, said: &Value) -> Option<Rating> {
     let number = || said.as_f64().filter(|age| *age >= 0.0).map(|age| (age as i64).to_string());
     let said = said.as_str().map(str::to_string).or_else(number)?;
-    let digits: String = said.chars().filter(char::is_ascii_digit).collect();
+    // (The number alone, of "PEGI 12" and of "16.0"; what is below nought is no age.)
+    let digits: String = match said.trim().starts_with('-') {
+        true => String::new(),
+        false => said.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect(),
+    };
     let words = said.to_ascii_lowercase().replace(['_', '-'], " ");
     let age = match digits.parse::<i32>() {
         Ok(age) => age,
@@ -312,6 +316,7 @@ mod tests {
         assert_eq!(read("ESRB", json!("ADULTS_ONLY")), Some(18));
         assert_eq!((read("ESRB", json!("M")), read("ESRB", json!("Early Childhood"))), (Some(17), Some(3)));
         assert_eq!((read("PEGI", json!(16.0)), read("PEGI", json!(-1))), (Some(16), None));
+        assert_eq!((read("PEGI", json!("16.0")), read("PEGI", json!("-1"))), (Some(16), None));
         assert_eq!((read("PEGI", json!(16)), read("USK", json!("USK_6"))), (Some(16), Some(6)));
         assert_eq!((read("ESRB", json!("RATING_PENDING")), read("PEGI", Value::Null)), (None, None));
         assert!(owned("Traceback (most recent call last):").is_err());

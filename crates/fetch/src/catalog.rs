@@ -598,7 +598,7 @@ impl Catalog {
     /// Firefox opened from a row of Flathub's said "From Flathub" on a system whose
     /// own packages have it too.
     ///
-    /// A game is asked for at the other game store by its name. Any other app is
+    /// A game is asked for at Steam and GOG by its name. Any other app is
     /// asked for at each catalog this device uses (its system's packages, Flathub,
     /// the Snap Store, the AUR and the like), and a listing is taken only where there
     /// is more than a name to say it is the same app (`merge::surely_same`). Code
@@ -615,7 +615,7 @@ impl Catalog {
         if !ASKED.lock().unwrap().get_or_insert_with(Default::default).insert(app.id.to_string().to_lowercase()) {
             return Vec::new();
         }
-        let game = [Steam, Gog].contains(&app.id.source);
+        let game = app.id.source.has_only_games();
         let asked: Vec<&Arc<dyn Source>> = self
             .sources
             .iter()
@@ -623,9 +623,7 @@ impl Catalog {
             .filter(|source| match game {
                 true => [Steam, Gog].contains(&source.kind()),
                 false => {
-                    ![Steam, Gog].contains(&source.kind())
-                        && !apart.contains(&source.kind())
-                        && !source.kind().is_forge()
+                    !source.kind().has_only_games() && !apart.contains(&source.kind()) && !source.kind().is_forge()
                 }
             })
             .collect();
@@ -649,6 +647,8 @@ impl Catalog {
             true => crate::merge::same_app(app, hit),
             false => crate::merge::surely_same(app, hit),
         };
+        // Did Family mode leave one out?
+        let some_hidden = std::sync::atomic::AtomicBool::new(false);
         // All the sources at once: the page waits for the slowest, not for each in turn.
         // Each asks by the next name only where the one before found nothing like the app;
         // what it says is the listings like it, and the names it has not asked by.
@@ -664,8 +664,11 @@ impl Catalog {
                     self.ask_whose(&mut hits);
                     hits.pop();
                 }
-                let fitting: Vec<AppSummary> =
-                    hits.into_iter().filter(like).filter(|hit| !self.left_out(hit)).collect();
+                let (hidden, fitting): (Vec<_>, Vec<_>) =
+                    hits.into_iter().filter(like).partition(|hit| self.left_out(hit));
+                if !hidden.is_empty() {
+                    some_hidden.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 if !fitting.is_empty() {
                     return fitting;
                 }
@@ -710,6 +713,10 @@ impl Catalog {
         let mut asked = ASKED.lock().unwrap();
         for other in &found {
             asked.get_or_insert_with(Default::default).insert(other.id.to_string().to_lowercase());
+        }
+        // Asked again next time, when Family mode may be off.
+        if some_hidden.into_inner() {
+            asked.get_or_insert_with(Default::default).remove(&app.id.to_string().to_lowercase());
         }
         found
     }
@@ -1809,7 +1816,7 @@ impl Catalog {
 
     /// The game or app an add-on is for.
     pub fn add_on_to(&self, id: &AppId) -> Option<AppSummary> {
-        self.source(id.source).ok().and_then(|s| s.add_on_to(&id.key))
+        self.source(id.source).ok().and_then(|s| s.add_on_to(&id.key)).filter(|app| !self.left_out(app))
     }
 
     /// Videos the source publishes for the app (Steam's trailers).
@@ -1901,10 +1908,6 @@ impl Catalog {
         }
     }
 
-    pub fn details(&self, id: &AppId) -> Result<AppDetails> {
-        self.details_for(id, None)
-    }
-
     /// Refuses the page of what Family mode leaves out of every list.
     fn for_this_family(&self, app: &AppSummary) -> Result<()> {
         match self.left_out(app) {
@@ -1916,6 +1919,10 @@ impl Catalog {
     /// Does Family mode leave this out?
     fn left_out(&self, app: &AppSummary) -> bool {
         ((app.adult || app.restricted) && self.parental.family_mode) || self.parental.too_old(app)
+    }
+
+    pub fn details(&self, id: &AppId) -> Result<AppDetails> {
+        self.details_for(id, None)
     }
 
     /// The same for something that is installed, by the version it is: what `release`
@@ -3565,6 +3572,24 @@ mod tests {
         catalog.parental.up_to_age = Some(12);
         let found = catalog.elsewhere(&from("github:quillworks/Aged", "Aged", code));
         assert_eq!(found.iter().map(|app| app.id.to_string()).collect::<Vec<_>>(), ["brew:aged"]);
+        // It is not missing for the rest of the run once Family mode is off.
+        catalog.parental.family_mode = false;
+        let found = catalog.elsewhere(&from("github:quillworks/Aged", "Aged", code));
+        assert!(found.iter().any(|app| app.id.to_string() == "flathub:org.x.Aged"));
+    }
+
+    /// Epic's shop, which has only games, is not told of every app whose page is opened; and
+    /// a game of its is looked for at the other shops, not among the packages.
+    #[test]
+    fn an_app_is_not_looked_for_in_epics_shop_nor_a_game_of_its_among_packages() {
+        let (epic, steam) = (Told::new(SourceKind::Epic, 0, Vec::new()), Told::new(SourceKind::Steam, 0, Vec::new()));
+        let flathub = Told::new(SourceKind::Flathub, 0, Vec::new());
+        let catalog = listed_by(&[epic.clone(), steam.clone(), flathub.clone()]);
+        let asked = |source: &Told| source.asked.lock().unwrap().len();
+        catalog.elsewhere(&from("brew:gannet-notes", "Gannet Notes", "https://gannet.example"));
+        assert_eq!((asked(&epic), asked(&steam), asked(&flathub)), (0, 0, 1));
+        catalog.elsewhere(&from("epic:aa11", "Gannet Bay", ""));
+        assert_eq!((asked(&epic), asked(&steam), asked(&flathub)), (0, 1, 1));
     }
 
     /// Asked all at once, the sources are asked by the same names as one after another,
