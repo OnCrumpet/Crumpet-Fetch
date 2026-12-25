@@ -30,6 +30,8 @@ pub enum Action {
     WebApp,
     /// Have Flatpak install the app from Flathub.
     Flatpak,
+    /// Hand a downloaded `.click` package to Ubuntu Touch's own installing service.
+    Click,
     /// Have Flatpak install a downloaded `.flatpak` bundle.
     FlatpakBundle,
     /// Hand over to another store's own app (Steam, the Mac App Store), which does
@@ -228,6 +230,10 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 command: Some(format!("flatpak install flathub {}", asset.name)), // (not shown)
             };
         }
+        Format::Click => {
+            steps.push("Ubuntu Touch installs it and puts it among your apps".to_string());
+            (Action::Click, "Install", None)
+        }
         Format::Snap => {
             steps.push("Install the snap".to_string());
             (Action::OpenFile, "Install", Some(format!("sudo snap install --dangerous ./{file}")))
@@ -413,6 +419,12 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
 pub fn checkable_digest(asset: &Asset) -> Option<&str> {
     let hex = asset.digest.as_deref()?.strip_prefix("sha256:")?;
     (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())).then_some(hex)
+}
+
+/// The SHA-512 a source gives for a file, where it gives that one (OpenStore).
+pub fn checkable_sha512(asset: &Asset) -> Option<&str> {
+    let hex = asset.digest.as_deref()?.strip_prefix("sha512:")?;
+    (hex.len() == 128 && hex.chars().all(|c| c.is_ascii_hexdigit())).then_some(hex)
 }
 
 /// A file name that cannot escape the downloads folder, whatever the release calls it.

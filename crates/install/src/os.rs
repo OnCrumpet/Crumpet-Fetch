@@ -828,10 +828,11 @@ pub fn describe(host: &dyn Host, platform: &Platform) -> Report {
     match platform.os {
         Os::Linux => {
             let linux = platform.linux.as_ref();
-            // An image-based system (Fedora Atomic, SteamOS) replaces itself as a whole;
+            // An image-based system (Fedora Atomic, SteamOS, Ubuntu Touch) replaces itself as a whole;
             // its package manager must not be used to update it.
             let own = linux.is_some_and(|l| l.family == crumpet_fetch::platform::LinuxFamily::CrumpetOs);
-            let image = own || host.exists("/run/ostree-booted") || host.has("steamos-update");
+            let touch = linux.is_some_and(|l| l.ubuntu_touch);
+            let image = own || host.exists("/run/ostree-booted") || host.has("steamos-update") || touch;
             if !image {
                 if linux.is_some_and(|l| l.pacman) && host.has("pacman") {
                     report.managers.push(Manager::Pacman);
@@ -883,6 +884,10 @@ pub fn describe(host: &dyn Host, platform: &Platform) -> Report {
                 report.note =
                     "This system updates as one whole image. Crumpet Market fetches the new one, and it takes over \
                                the next time this device starts."
+                        .to_string();
+            } else if touch {
+                report.note =
+                    "Ubuntu Touch updates as one whole image, from its System Settings, and so do the apps from OpenStore."
                         .to_string();
             } else if image {
                 report.note = "This system updates as one whole image. Use its own updater for the system itself; \

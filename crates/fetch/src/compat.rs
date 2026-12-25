@@ -210,7 +210,12 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
             }
             Format::Flatpak | Format::FlathubApp if !linux.flatpak => Some(NO_FLATPAK),
             Format::FlathubApp if linux.flathub_off => Some(NO_FLATHUB),
+            // (Its snapd is there already: "Install snapd" would lead nowhere.)
+            Format::Snap | Format::SnapStore if linux.ubuntu_touch => {
+                Some("Snaps can't be installed from here on Ubuntu Touch")
+            }
             Format::Snap | Format::SnapStore if !linux.snap => Some(NO_SNAPD),
+            Format::Click if !linux.ubuntu_touch => Some("This is an app for Ubuntu Touch phones"),
             Format::AppImage if linux.libc == Libc::Musl => Some("AppImages need glibc; this system uses musl"),
             _ => None,
         };
@@ -368,6 +373,7 @@ fn format_preference(format: Format, p: &Platform) -> i32 {
             // top of the image and waits for a restart: the last thing to offer.
             if p.linux.as_ref().is_some_and(|l| l.image) {
                 return match format {
+                    Click => 32,
                     Flatpak => 30,
                     AppImage => 24,
                     Archive => 14,
@@ -529,6 +535,11 @@ mod tests {
         assert_eq!(evaluate(&flathub, &fedora).note.as_deref(), Some(NO_FLATPAK), "Flatpak first");
         assert_eq!(fix_for(NO_FLATPAK), Some(Action::Install(Helper::Flatpak)));
         assert_eq!(fix_for(NO_SNAPD), Some(Action::Install(Helper::Snapd)));
+        // Ubuntu Touch has snapd, so there is nothing to install that would help.
+        let snap = AssetInfo { format: Format::SnapStore, ..flathub.clone() };
+        assert_eq!(evaluate(&snap, &fedora).note.as_deref(), Some(NO_SNAPD));
+        let phone = evaluate(&snap, &Platform::preset("ubuntu-touch").unwrap());
+        assert!(!phone.usable() && phone.note.as_deref().is_some_and(|why| fix_for(why).is_none()));
         assert_eq!(fix_for("None of the files work here."), None);
     }
 
