@@ -982,6 +982,14 @@ impl Source for Flathub {
         urls.into_iter().flatten().flatten().collect()
     }
 
+    fn age_on_its_page(&self, key: &str) -> Result<Option<(bool, Option<u8>)>> {
+        self.appstream(key).map(|app| Some((app.adult(), app.min_age())))
+    }
+
+    fn lists_tell_no_age(&self) -> bool {
+        true
+    }
+
     fn summary(&self, key: &str) -> Result<AppSummary> {
         let a = self.appstream(key)?;
         let verified = a.verified();

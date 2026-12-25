@@ -246,6 +246,17 @@ pub trait Source: Send + Sync {
 
     fn summary(&self, key: &str) -> Result<AppSummary>;
 
+    /// Whether an app is for adults only, and the youngest age it is for, where this
+    /// source's lists do not say so and its page does. `None`: the lists say it.
+    fn age_on_its_page(&self, _key: &str) -> Result<Option<(bool, Option<u8>)>> {
+        Ok(None)
+    }
+
+    /// Do its lists leave out an app's age, which its page tells (see `age_on_its_page`)?
+    fn lists_tell_no_age(&self) -> bool {
+        false
+    }
+
     /// The addresses an app's entry names (its home page, its code, its licence) that
     /// a search's hit does not carry: what says whether a project on a code host is
     /// this app's own (see `merge::same_project`). Empty for a source whose hits have

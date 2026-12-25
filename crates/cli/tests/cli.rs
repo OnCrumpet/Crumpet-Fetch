@@ -290,3 +290,33 @@ fn a_slip_in_the_settings_file_costs_nothing_written_there() {
     let now: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!((now["country"].as_str(), now["repositories"]["switched"][0][1].as_bool()), (Some("NZ"), Some(true)));
 }
+
+/// The command finds and shows what Family mode allows, like every Crumpet app, and changes
+/// nothing about it.
+#[test]
+fn family_mode_holds_in_the_command_too() {
+    const REEL: &str = "flathub:org.reelstudio.Reel";
+    let home = home();
+    let run = |args: &[&str]| {
+        let output = run_in(&home, &[&["--demo", "--as", "linux-x64-debian"], args].concat());
+        let said = [output.stdout, output.stderr].map(|said| String::from_utf8(said).unwrap()).concat();
+        (output.status.success(), said)
+    };
+    assert!(run(&["search", "reel"]).1.contains(REEL) && run(&["show", REEL]).0, "rated Teen");
+    // Where the library is, on whichever system: found by having one made.
+    assert!(run(&["install", "github:kestrel-sh/kestrel"]).0);
+    let library = find(&home, "demo-library.json").unwrap();
+    let file = library.with_file_name("demo-family.json");
+    let chosen = r#"{"family_mode":true,"family_age":12}"#;
+    std::fs::write(&file, chosen).unwrap();
+    for command in [&["search", "reel"][..], &["discover"]] {
+        let (fine, said) = run(command);
+        assert!(fine && !said.contains(REEL), "{command:?}: {said}");
+    }
+    for command in [&["show", REEL][..], &["install", REEL], &["archive", "reel"]] {
+        let (fine, said) = run(command);
+        assert!(!fine && said.contains("Family mode"), "{command:?}: {said}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), chosen);
+    assert!(run(&["library"]).0);
+}
