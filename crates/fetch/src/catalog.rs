@@ -114,6 +114,8 @@ pub struct Catalog {
     fdroid_index: Option<Arc<crate::fdroid::cache::Repo>>,
     /// The person's other repositories (see `source::repos`).
     repositories: Option<Arc<crate::fdroid::Set>>,
+    /// The apps that are part of the system itself (see `built_in`).
+    built_in: Vec<crate::built_in::BuiltIn>,
 }
 
 /// The home page's rows, and what they were worked out from.
@@ -304,6 +306,7 @@ impl Catalog {
             repos_cache: None,
             fdroid_index: None,
             repositories: None,
+            built_in: Vec::new(),
             ratings: Arc::default(),
             appstream_dirs: Vec::new(),
         }
@@ -361,6 +364,7 @@ impl Catalog {
             repos_cache: None,
             fdroid_index: None,
             repositories: None,
+            built_in: Vec::new(),
             ratings: Arc::default(),
             appstream_dirs: Vec::new(),
         }
@@ -483,7 +487,24 @@ impl Catalog {
         }
         catalog.use_flatpak_roots(dirs.flatpak_roots.clone());
         catalog.appstream_dirs = crate::appstream::system_dirs();
+        catalog.look_for_built_in(std::path::Path::new("/usr/share/applications"));
         catalog
+    }
+
+    /// Note the apps that came with the system as part of it, by their entries in its app
+    /// menu (`menu`). See `built_in`.
+    pub fn look_for_built_in(&mut self, menu: &std::path::Path) {
+        self.built_in = crate::built_in::found(&self.platform, menu);
+    }
+
+    /// Is this app part of the system itself, which then also brings its new versions?
+    pub fn is_built_in(&self, id: &AppId) -> bool {
+        self.built_in.iter().any(|app| app.is(id))
+    }
+
+    /// The name the system's app menu shows such an app under.
+    pub fn built_in_name(&self, id: &AppId) -> Option<String> {
+        self.built_in.iter().find(|app| app.is(id)).map(|app| app.name.clone())
     }
 
     /// Self-contained catalog of fictional apps: no network, used for demos and tests.
@@ -961,9 +982,11 @@ impl Catalog {
     /// app menu shows them under and the menu entry that starts them. One that the
     /// system's repositories do not list is taken to be from the AUR where that is a
     /// source here, and left out otherwise: there would be no page to show for it.
+    /// With them, what came with the system as part of it.
     pub fn installed_programs(&self) -> Vec<(AppId, String, Option<std::path::PathBuf>)> {
         let has_aur = self.sources.iter().any(|s| s.kind() == SourceKind::Aur && self.uses(s.as_ref()));
-        let mut found = Vec::new();
+        let mut found: Vec<_> =
+            self.built_in.iter().map(|app| (app.id.clone(), app.name.clone(), Some(app.entry.clone()))).collect();
         for source in self.sources.iter().filter(|s| self.uses(s.as_ref())) {
             for crate::source::OnDevice { key, name, offered, entry } in source.installed_apps() {
                 let kind = match (offered, has_aur) {
@@ -1901,6 +1924,10 @@ impl Catalog {
         };
         let mut summary = source.summary(&id.key).map_err(named)?;
         self.name_as_listed(&mut summary);
+        // Part of the system: no source here installed it, so none of them says it is here.
+        if summary.installed_version.is_none() && self.is_built_in(&summary.id) {
+            summary.installed_version = Some("installed".to_string());
+        }
         if ((summary.adult || summary.restricted) && self.parental.family_mode) || self.parental.too_old(&summary) {
             return Err(Error::Unsupported("This is not available while Family mode is on.".into()));
         }

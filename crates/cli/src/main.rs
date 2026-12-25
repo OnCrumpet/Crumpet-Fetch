@@ -470,7 +470,10 @@ fn show(catalog: &Catalog, id: &str) -> Result<(), String> {
     }
     // What is said of its safety: the source's five things, and the app's own.
     let own = catalog.safety(&s.id);
-    let facts = crumpet_fetch::safety::of_app(s, release.options.first(), own, &catalog.platform.os_name);
+    let mut facts = crumpet_fetch::safety::of_app(s, release.options.first(), own, &catalog.platform.os_name);
+    if catalog.is_built_in(&s.id) {
+        crumpet_fetch::safety::as_part_of_system(&mut facts);
+    }
     println!("\nSafety:");
     for fact in facts {
         let mark = match fact.mark {
