@@ -136,7 +136,9 @@ fn an_age_only_an_apps_page_tells_counts_in_every_list() {
 #[test]
 fn the_persons_own_things_are_not_told_of() {
     let lookup = lookup();
-    for id in ["retro:/etc/hostname", "own:mine/app", "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"] {
+    // (A file is named by its whole path, which begins differently on Windows.)
+    let file = format!("retro:{}", std::env::temp_dir().join("game.sfc").display());
+    for id in [&file, "own:mine/app", "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"] {
         let refused = lookup.answer("app_details", json!({ "id": id })).unwrap_err();
         assert!(refused.contains("the person's own"), "{id}: {refused}");
     }
