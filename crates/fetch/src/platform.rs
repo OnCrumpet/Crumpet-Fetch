@@ -761,12 +761,25 @@ fn macos_here() -> Option<(u32, u32)> {
     macos_version(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// Have a program of the system's run without a window of its own. On Windows one made
+/// for the console (`reg`, `cmd`, `powershell`) otherwise opens a black window over a
+/// client that has none: `reg.exe` did as Crumpet Market started. Nothing elsewhere.
+pub fn no_window(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// The build of Windows this is, as `ver` says it. [Not run on Windows on Arm.]
 fn windows_build_here() -> Option<u32> {
     if !cfg!(windows) {
         return None;
     }
-    let out = std::process::Command::new("cmd").args(["/C", "ver"]).output().ok()?;
+    let out = no_window(std::process::Command::new("cmd").args(["/C", "ver"])).output().ok()?;
     windows_build(&String::from_utf8_lossy(&out.stdout))
 }
 
