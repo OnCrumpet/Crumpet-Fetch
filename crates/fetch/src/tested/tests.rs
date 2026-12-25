@@ -359,8 +359,71 @@ fn a_file_is_named_after_its_test_and_not_from_tomorrow() {
 }
 
 #[test]
+fn a_client_hears_whether_the_list_is_another() {
+    let app = "flathub:org.example.OnlyHere";
+    let one = Test {
+        app: app.into(),
+        id: Test::id_for("2026-12-20", app, "ios"),
+        ..test("2026-12-20", "ios", "iOS 26", Outcome::Works)
+    };
+    let dir = folder("news");
+    assert!(load(&Web(Some(as_list(&[one]))), &dir), "it is new");
+    assert!(!load(&Web(None), &dir), "and then it is known");
+}
+
+#[test]
 fn the_list_that_comes_along_can_be_read_whole() {
     let text = include_str!("../../data/tested.json");
     let held: Value = serde_json::from_str(text).unwrap();
     assert_eq!(Known::parse(text).unwrap().tests.len(), held["tests"].as_array().unwrap().len());
+}
+
+fn line_on(offered: Option<&str>, tests: Vec<Test>) -> (Option<Mark>, String) {
+    let here = Platform::preset("linux-x64-fedora").unwrap();
+    let page = Known { tests }.page(&AppId::parse(APP).unwrap(), offered, &here, NOW).unwrap();
+    (page.mark, page.line)
+}
+
+#[test]
+fn a_page_does_not_keep_quiet_about_a_failure_here_of_another_version() {
+    let failed = fedora("2026-12-20", Outcome::Fails);
+    let elsewhere = test("2026-12-20", "windows-x64", "Windows 11", Outcome::Works);
+    let said = "Version 1.4.0 did not work on a device like yours";
+    for offered in [Some("1.5"), None, Some("nightly")] {
+        assert_eq!(line_on(offered, vec![failed.clone()]), (None, said.into()), "{offered:?}");
+        assert_eq!(line_on(offered, vec![elsewhere.clone(), failed.clone()]), (None, said.into()), "{offered:?}");
+    }
+    assert_eq!(line_on(None, vec![elsewhere.clone()]), (None, "It worked on Windows 11".into()));
+    // On a neighbour of this system it is told too, before what worked further off.
+    let nearby = test("2026-12-20", "linux-x64-debian", "Ubuntu 26.04", Outcome::Fails);
+    let said = "It did not work on Ubuntu 26.04";
+    assert_eq!(line_on(Some("1.4.0"), vec![elsewhere, nearby.clone()]), (None, said.into()));
+    assert_eq!(line_on(Some("1.5"), vec![nearby]), (None, "Not on a device like yours lately".into()));
+    let phone = test("2026-12-20", "android-arm64", "Android 16", Outcome::Fails);
+    assert_eq!(line_on(Some("1.4.0"), vec![phone]), (None, "It did not work on Android 16".into()));
+    let old = fedora("2026-01-20", Outcome::Works);
+    assert_eq!(line_on(None, vec![old]), (None, "Not on a device like yours lately".into()));
+}
+
+#[test]
+fn a_page_names_who_did_the_test_that_counts() {
+    let old = Test { by: Tester::Person, ..fedora("2026-01-20", Outcome::Works) };
+    let nearby = test("2026-12-20", "linux-x64-debian", "Ubuntu 26.04", Outcome::Works);
+    let near = Some(Mark::TestedNear("Linux".into()));
+    assert_eq!(line_on(None, vec![old.clone(), nearby]), (near, "Tried by an AI tester".into()));
+    let fresh = Test { date: "2026-12-20".into(), ..old };
+    assert_eq!(line_on(None, vec![fresh]).1, "Tried by a person");
+    let noted = fedora("2026-12-20", Outcome::WorksWithNotes);
+    assert_eq!(line_on(None, vec![noted]).1, "Tried by an AI tester, who left a note");
+}
+
+#[test]
+fn letters_nobody_sees_are_refused() {
+    for letter in ['\u{202e}', '\u{61c}', '\u{2066}', '\u{200b}', '\u{2028}', '\n'] {
+        let turned =
+            Test { notes: format!("It opens{letter}slowly."), ..fedora("2026-12-20", Outcome::WorksWithNotes) };
+        assert!(turned.problem().is_some(), "{letter:?}");
+    }
+    let accents = Test { notes: "Ça marche, 日本語も。".into(), ..fedora("2026-12-20", Outcome::WorksWithNotes) };
+    assert_eq!(accents.problem(), None);
 }

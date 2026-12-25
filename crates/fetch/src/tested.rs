@@ -204,6 +204,16 @@ impl Told {
     }
 }
 
+/// What an app's page says of its tests: see [`Known::page`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    pub mark: Option<Mark>,
+    /// The one short line: who did the test the mark goes by, or what there is without one.
+    pub line: String,
+    /// All of them, the nearest to this device first; never empty.
+    pub told: Vec<Told>,
+}
+
 impl Test {
     /// The name of the file for a test: the day, the app and the device. A second one of
     /// that day has `-2` after it, and so on.
@@ -222,7 +232,7 @@ impl Test {
     /// What is wrong with it, in words for whoever wrote it.
     pub fn problem(&self) -> Option<String> {
         let plain = |text: &str, longest: usize| {
-            !text.trim().is_empty() && text.chars().count() <= longest && !text.chars().any(char::is_control)
+            !text.trim().is_empty() && text.chars().count() <= longest && !text.chars().any(unseen)
         };
         if self.format == 0 || self.format > FORMAT {
             let why = format!("its format is {}, and this copy reads up to {FORMAT}", self.format); // (not shown)
@@ -326,6 +336,19 @@ fn upstream(version: &str) -> &str {
     }
 }
 
+/// A letter that shows nothing and can change how what follows is read: a line's end, or
+/// a mark that turns the direction of writing.
+fn unseen(letter: char) -> bool {
+    let marks = [
+        '\u{61c}'..='\u{61c}',
+        '\u{200b}'..='\u{200f}',
+        '\u{2028}'..='\u{202e}',
+        '\u{2060}'..='\u{206f}',
+        '\u{feff}'..='\u{feff}',
+    ];
+    letter.is_control() || marks.iter().any(|some| some.contains(&letter))
+}
+
 /// `YYYY-MM-DD`, and a day there is.
 fn real_date(date: &str) -> bool {
     let days = days_since(date, u64::from(u32::MAX) * 4);
@@ -379,7 +402,7 @@ fn system_name(test: &Test, os: Os) -> String {
 }
 
 /// The tests in use.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Known {
     tests: Vec<Test>,
 }
@@ -418,6 +441,11 @@ impl Known {
     /// to count, by those on another kind of the same system. (A failure here, also of
     /// another version, promises nothing by what worked elsewhere.)
     pub fn mark(&self, id: &AppId, offered: Option<&str>, platform: &Platform, now: u64) -> Option<Mark> {
+        self.marked(id, offered, platform, now).map(|(mark, _)| mark)
+    }
+
+    /// The mark, and the test it goes by.
+    fn marked(&self, id: &AppId, offered: Option<&str>, platform: &Platform, now: u64) -> Option<(Mark, &Test)> {
         let mut found = self.of(id, offered, platform, now);
         // (Only the first of each kind: a failure that a later pass answered is over.)
         found.dedup_by_key(|(reach, _)| *reach);
@@ -426,12 +454,13 @@ impl Known {
         if reach == Reach::Elsewhere || !test.holds(offered, now) {
             return None;
         }
-        match (test.result, reach) {
-            (Outcome::Fails, Reach::Like) => Some(Mark::Failed),
-            (Outcome::Fails, _) => None,
-            (_, Reach::Like) => Some(Mark::Tested(system_name(test, platform.os))),
-            (_, _) => Some(Mark::TestedNear(platform.os.label().to_string())),
-        }
+        let mark = match (test.result, reach) {
+            (Outcome::Fails, Reach::Like) => Mark::Failed,
+            (Outcome::Fails, _) => return None,
+            (_, Reach::Like) => Mark::Tested(system_name(test, platform.os)),
+            (_, _) => Mark::TestedNear(platform.os.label().to_string()),
+        };
+        Some((mark, test))
     }
 
     /// Everything an app's page tells: for each kind of device the test that says most
@@ -450,6 +479,34 @@ impl Known {
         }
         told
     }
+
+    /// All there is to say of an app on its page; `None` for one nobody tried.
+    pub fn page(&self, id: &AppId, offered: Option<&str>, platform: &Platform, now: u64) -> Option<Page> {
+        let told = self.told(id, offered, platform, now);
+        let first = told.first()?;
+        let marked = self.marked(id, offered, platform, now);
+        // Else the nearest that still says something, also when that is a failure; of other
+        // kinds of device, rather one it worked on.
+        let holds = |told: &&Told| !told.past;
+        let near = told.iter().find(|told| told.reach != Reach::Elsewhere && !told.past);
+        let worked = || told.iter().filter(holds).find(|told| told.test.result != Outcome::Fails);
+        let line = match (&marked, near.or_else(worked).or_else(|| told.iter().find(holds))) {
+            (Some((_, test)), _) => match (test.by, test.result) {
+                (Tester::Person, Outcome::WorksWithNotes) => "Tried by a person, who left a note".to_string(),
+                (Tester::Person, _) => "Tried by a person".to_string(),
+                (Tester::Ai, Outcome::WorksWithNotes) => "Tried by an AI tester, who left a note".to_string(),
+                (Tester::Ai, _) => "Tried by an AI tester".to_string(),
+            },
+            // Of another version, or nobody knows whether it is: no mark, and no silence.
+            (None, _) if first.reach == Reach::Like && first.test.result == Outcome::Fails => {
+                format!("Version {} did not work on a device like yours", first.test.version)
+            }
+            (None, Some(on)) if on.test.result == Outcome::Fails => format!("It did not work on {}", on.test.system),
+            (None, Some(on)) => format!("It worked on {}", on.test.system),
+            (None, None) => "Not on a device like yours lately".to_string(),
+        };
+        Some(Page { mark: marked.map(|(mark, _)| mark), line, told })
+    }
 }
 
 fn now_in_use() -> &'static RwLock<Option<Arc<Known>>> {
@@ -458,16 +515,16 @@ fn now_in_use() -> &'static RwLock<Option<Arc<Known>>> {
 }
 
 /// Fetch the list again where the copy kept in `dir` is more than a day old, and use it.
-/// False where nothing was read. A client whose person switched the tests off does
-/// not call this, and nothing is fetched.
+/// Whether that changed what is known, and a client has something to show anew: it may
+/// ask as often as it likes. A client whose person switched the tests off does not call
+/// this, and nothing is fetched.
 pub fn load(http: &dyn Http, dir: &Path) -> bool {
-    match read_list(http, dir) {
-        Some(known) => {
-            *now_in_use().write().unwrap() = Some(Arc::new(known));
-            true
-        }
-        None => false,
+    let Some(read) = read_list(http, dir) else { return false };
+    if read == *known() {
+        return false;
     }
+    *now_in_use().write().unwrap() = Some(Arc::new(read));
+    true
 }
 
 fn read_list(http: &dyn Http, dir: &Path) -> Option<Known> {
