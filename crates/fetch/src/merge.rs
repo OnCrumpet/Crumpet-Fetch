@@ -200,6 +200,8 @@ fn names(app: &AppSummary) -> Vec<String> {
     };
     let tail = Some(key.rsplit(['/', '.']).next().unwrap_or(key))
         .filter(|tail| !android_store(app.id.source) && !kind_of_thing(tail))
+        // (Epic's are code words, "ginger", that another program may be called by.)
+        .filter(|_| app.id.source != SourceKind::Epic)
         .unwrap_or("");
     // An AUR package is named for how it is packaged as well: "heroic-games-launcher-bin"
     // is Heroic Games Launcher as its makers built it. (Not "-git": that is built from
@@ -273,7 +275,7 @@ fn game_stem(name: &str) -> String {
 
 /// Is this one of the stores that sell games (and so name them with editions)?
 fn game_store(kind: SourceKind) -> bool {
-    matches!(kind, SourceKind::Steam | SourceKind::Gog)
+    matches!(kind, SourceKind::Steam | SourceKind::Gog | SourceKind::Epic)
 }
 
 /// What two entries must share to be one game at two stores: the game's name without
@@ -1088,7 +1090,7 @@ fn makers_agree(a: &AppSummary, b: &AppSummary) -> Option<bool> {
 /// has (Blender, OBS Studio), which Steam says of each it lists.
 pub fn is_shop_game(app: &AppSummary) -> bool {
     match app.id.source {
-        SourceKind::Gog => true,
+        SourceKind::Gog | SourceKind::Epic => true,
         SourceKind::Steam => {
             app.beside != Some(crate::model::Beside::Program) && !STEAMS_PROGRAMS.contains(&&*app.id.key)
         }
@@ -1904,6 +1906,21 @@ mod tests {
         flathub.categories = vec!["games"];
         let all = vec![flathub, app("pacman:openttd", "openttd"), app("steam:1536610", "OpenTTD")];
         assert_eq!(group(all).len(), 1);
+    }
+
+    #[test]
+    fn epics_games_are_told_apart_and_joined_as_the_other_shops_are() {
+        let editor = app("flathub:org.audacityteam.Audacity", "Audacity");
+        for shop in ["steam:3", "gog:3", "epic:0a1b"] {
+            assert!(!same_app(&app(shop, "Audacity"), &editor), "{shop}: a game and a sound editor");
+        }
+        assert!(same_app(&app("epic:0a1b", "Tall Tale"), &app("steam:77", "Tall Tale")));
+        assert!(same_app(&app("epic:0a1b", "Tall Tale"), &app("gog:78", "Tall Tale - Gold Edition")));
+        assert!(!same_app(&app("epic:0a1b", "Tall Tale"), &app("steam:79", "Tall Tale 2")));
+        // Epic's own code word for a game is not its name.
+        let mut other = app("flathub:com.example.Ginger", "Ginger");
+        other.categories = vec!["games"];
+        assert!(!same_app(&app("epic:ginger", "Night Harbor"), &other));
     }
 
     #[test]

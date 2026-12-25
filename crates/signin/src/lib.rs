@@ -284,11 +284,61 @@ pub fn gog_result(url: &str) -> Option<String> {
         .then(|| serde_json::json!({ "code": code }).to_string())
 }
 
+/// Epic's sign-in page, as Legendary and Heroic open it: once the person has signed in,
+/// Epic sends the window to [`EPIC_DONE`], a page that is one line of JSON with a one-time
+/// code in it. (The number is the one Epic's own launcher goes by.)
+pub const EPIC_START: &str = "https://www.epicgames.com/id/login?redirectUrl=https%3A//www.epicgames.com/id/api/redirect%3FclientId%3D34a02cf8f4414e29b15921876da36f9a%26responseType%3Dcode";
+
+/// Where Epic sends a browser that has signed in.
+pub const EPIC_DONE: &str = "https://www.epicgames.com/id/api/redirect?";
+
+/// Run in Epic's pages: on the last of them, and only there, hands the window what the
+/// page says.
+pub const EPIC_SCRIPT: &str = r#"
+(function () {
+  if (window.top !== window || location.protocol !== 'https:' || location.hostname !== 'www.epicgames.com') return;
+  if (location.pathname !== '/id/api/redirect') return;
+  // (Where the window is Chromium's, the line is in a <pre> with the browser's own words beside it.)
+  function say() {
+    var line = document.querySelector('pre') || document.body;
+    window.ipc.postMessage((line && line.textContent || '').slice(0, 5000));
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', say);
+  else say();
+})();
+"#;
+
+/// May the sign-in window go to this address? Epic's own sites, and the "are you a
+/// robot" checks its sign-in page can show. Signing in to Epic as a Google, Apple or
+/// console account goes through those companies' pages, and is not possible here.
+pub fn epic_may_visit(url: &str) -> bool {
+    if url == "about:blank" || url == "about:srcdoc" {
+        return true;
+    }
+    let Some(host) = https_host(url) else { return false };
+    let within = |site: &str| host == site || host.ends_with(&format!(".{site}"));
+    let path = url.strip_prefix("https://").and_then(|rest| rest.find('/').map(|at| &rest[at..])).unwrap_or("/");
+    within("epicgames.com")
+        || within("hcaptcha.com")
+        || within("arkoselabs.com")
+        || (host == "challenges.cloudflare.com" && path.starts_with("/cdn-cgi/challenge-platform/"))
+}
+
+/// The one-time code on Epic's last page, as one line of JSON; only from that page.
+pub fn epic_result(page: &str, message: &str) -> Option<String> {
+    page.strip_prefix(EPIC_DONE)?;
+    let said: serde_json::Value = serde_json::from_str(message.trim()).ok()?;
+    let code = said.get("authorizationCode")?.as_str()?;
+    (code.len() == 32 && code.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| serde_json::json!({ "code": code }).to_string())
+}
+
 /// Whose sign-in page the window shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Site {
     Steam,
     Gog,
+    Epic,
 }
 
 impl Site {
@@ -296,6 +346,7 @@ impl Site {
         match self {
             Site::Steam => "Steam",
             Site::Gog => "GOG",
+            Site::Epic => "Epic Games",
         }
     }
 
@@ -303,6 +354,7 @@ impl Site {
         match self {
             Site::Steam => STEAM_START,
             Site::Gog => GOG_START,
+            Site::Epic => EPIC_START,
         }
     }
 
@@ -310,6 +362,17 @@ impl Site {
         match self {
             Site::Steam => steam_may_visit(url),
             Site::Gog => gog_may_visit(url),
+            Site::Epic => epic_may_visit(url),
+        }
+    }
+
+    /// What is run in its pages. GOG's are asked nothing: its answer is the address it
+    /// sends the window to.
+    fn script(self) -> &'static str {
+        match self {
+            Site::Steam => STEAM_SCRIPT,
+            Site::Gog => "",
+            Site::Epic => EPIC_SCRIPT,
         }
     }
 }
@@ -325,6 +388,7 @@ impl Site {
         match self {
             Site::Steam => *b"\xc7\x2d\x5a\x16\x90\xe3\x4f\x0b\xa8\x41\x3e\x67\x1c\xd2\x58\x01",
             Site::Gog => *b"\xc7\x2d\x5a\x16\x90\xe3\x4f\x0b\xa8\x41\x3e\x67\x1c\xd2\x58\x02",
+            Site::Epic => *b"\xc7\x2d\x5a\x16\x90\xe3\x4f\x0b\xa8\x41\x3e\x67\x1c\xd2\x58\x03",
         }
     }
 }
@@ -413,9 +477,7 @@ pub fn run(site: Site, data_dir: &Path, unseen: bool) -> ! {
         // Unseen, it goes straight to the store's front page: whoever was signed in
         // before still is, and is never shown a sign-in page nobody can see.
         .with_url(if unseen { STEAM_FRONT } else { site.start() })
-        // Only Steam's pages are asked anything; GOG's answer is the address it sends
-        // the window to.
-        .with_initialization_script(if site == Site::Steam { STEAM_SCRIPT } else { "" })
+        .with_initialization_script(site.script())
         .with_devtools(false)
         .with_navigation_handler(move |url| {
             if site == Site::Gog {
@@ -438,6 +500,12 @@ pub fn run(site: Site, data_dir: &Path, unseen: bool) -> ! {
             }
         })
         .with_ipc_handler(move |request| {
+            if site == Site::Epic {
+                if let Some(result) = epic_result(&request.uri().to_string(), request.body()) {
+                    let _ = done.send_event(Happened::Done(result));
+                }
+                return;
+            }
             if site != Site::Steam {
                 return;
             }
@@ -488,7 +556,7 @@ pub fn run(site: Site, data_dir: &Path, unseen: bool) -> ! {
                 std::process::exit(0);
             }
             Event::NewEvents(tao::event::StartCause::ResumeTimeReached { .. }) if unseen => std::process::exit(5),
-            Event::UserEvent(Happened::Done(result)) if site == Site::Gog => {
+            Event::UserEvent(Happened::Done(result)) if site != Site::Steam => {
                 println!("{result}");
                 std::process::exit(0);
             }
@@ -863,8 +931,8 @@ enum Posting {
     At(String),
 }
 
-/// The command line of the sign-in window: `steam --data-dir <dir>`, or `gog` in
-/// place of `steam`; `post-steam` and `post-gog` post the review that waits in that
+/// The command line of the sign-in window: `steam --data-dir <dir>`, or `gog` or
+/// `epic` in place of `steam`; `post-steam` and `post-gog` post the review that waits in that
 /// folder. Ends the program.
 pub fn main_with(args: &[String]) -> ! {
     let dir = args.iter().position(|a| a == "--data-dir").and_then(|at| args.get(at + 1));
@@ -874,6 +942,7 @@ pub fn main_with(args: &[String]) -> ! {
         // nothing (4) where nobody is signed in any more.
         (Some("steam-refresh"), Some(dir)) => run(Site::Steam, Path::new(dir), true),
         (Some("gog"), Some(dir)) => run(Site::Gog, Path::new(dir), false),
+        (Some("epic"), Some(dir)) => run(Site::Epic, Path::new(dir), false),
         (Some("post-steam"), Some(dir)) => run_post(post::Store::Steam, Path::new(dir)),
         (Some("steam-key-read"), Some(dir)) => run_key(apikey::Task::Read, Path::new(dir)),
         (Some("steam-key-make"), Some(dir)) => run_key(apikey::Task::Make, Path::new(dir)),
@@ -881,8 +950,9 @@ pub fn main_with(args: &[String]) -> ! {
         (Some("post-gog"), Some(dir)) => run_post(post::Store::Gog, Path::new(dir)),
         (Some("steam-forget"), Some(_)) => forget(Site::Steam),
         (Some("gog-forget"), Some(_)) => forget(Site::Gog),
+        (Some("epic-forget"), Some(_)) => forget(Site::Epic),
         _ => {
-            eprintln!("usage: steam|steam-refresh|steam-key-read|steam-key-make|steam-key-revoke|gog|post-steam|post-gog|steam-forget|gog-forget --data-dir <dir>");
+            eprintln!("usage: steam|steam-refresh|steam-key-read|steam-key-make|steam-key-revoke|gog|epic|post-steam|post-gog|steam-forget|gog-forget|epic-forget --data-dir <dir>");
             std::process::exit(2);
         }
     }
@@ -891,6 +961,36 @@ pub fn main_with(args: &[String]) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn epics_window_stays_with_epic_and_its_code_comes_from_its_last_page_alone() {
+        for ok in [
+            EPIC_START,
+            "https://talon-service-prod.ecosec.on.epicgames.com/v1/init",
+            "https://newassets.hcaptcha.com/captcha/v1/x",
+            "about:srcdoc",
+        ] {
+            assert!(epic_may_visit(ok), "{ok}");
+        }
+        for no in [
+            "http://www.epicgames.com/",
+            "https://www.epicgames.com.example.org/",
+            "https://notepicgames.com/",
+            "https://challenges.cloudflare.com/elsewhere",
+            "https://accounts.google.com/",
+        ] {
+            assert!(!epic_may_visit(no), "{no}");
+        }
+        let page = "https://www.epicgames.com/id/api/redirect?clientId=x&responseType=code";
+        let said =
+            r#"{"warning":"Do not share this code","authorizationCode":"0123456789abcdef0123456789abcdef","sid":null}"#;
+        let line = r#"{"code":"0123456789abcdef0123456789abcdef"}"#;
+        assert_eq!(epic_result(page, said).as_deref(), Some(line));
+        assert_eq!(epic_result("https://www.epicgames.com/id/login?x", said), None);
+        assert_eq!(epic_result("https://www.epicgames.com.example.org/id/api/redirect?", said), None);
+        assert_eq!(epic_result(page, r#"{"authorizationCode":null}"#), None);
+        assert_eq!(epic_result(page, r#"{"authorizationCode":"--help"}"#), None);
+    }
 
     #[test]
     fn the_window_only_goes_to_steam() {
@@ -923,6 +1023,7 @@ mod tests {
     #[test]
     fn each_store_keeps_its_cookies_in_a_place_of_its_own() {
         assert_ne!(Site::Steam.kept_at(), Site::Gog.kept_at());
+        assert!(![Site::Steam.kept_at(), Site::Gog.kept_at()].contains(&Site::Epic.kept_at()));
     }
 
     #[test]

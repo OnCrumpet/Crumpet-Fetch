@@ -44,6 +44,8 @@ pub enum Action {
     /// Fetch a game's installer from GOG with the person's sign-in, and set it up
     /// (see `gog`).
     GogGame,
+    /// Have Legendary download a game the person owns at Epic.
+    EpicGame,
     /// Hand a downloaded package file (`.deb`, `.rpm`, pacman's) to the system's own
     /// package manager, which installs it with what it needs, through the password
     /// prompt. From then on it is that manager's package: see [`PackageTool`].
@@ -318,6 +320,22 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 command: None,
             };
         }
+        Format::EpicGame => {
+            let last = match p.os {
+                crate::platform::Os::Linux => "It is set up to run on Linux through Proton, in a folder of its own",
+                _ => "It is put into a folder of its own in your Applications folder",
+            };
+            return InstallPlan {
+                action: Action::EpicGame,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "Legendary, an open program for Epic's games, downloads it with your sign-in there".to_string(),
+                    "Each piece is checked against what Epic says it should be".to_string(),
+                    last.to_string(),
+                ],
+                command: None,
+            };
+        }
         Format::StoreApp => {
             let scheme = asset.url.split("://").next().unwrap_or("");
             let (store, verb) = match scheme {
@@ -326,6 +344,9 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 "macappstore" => ("the App Store", "Get on the App Store"),
                 "ms-windows-store" => ("the Microsoft Store", "Get from the Microsoft Store"),
                 "https" if asset.url.starts_with("https://www.gog.com/") => ("GOG's website", "Get it on GOG"),
+                "https" if asset.url.starts_with("https://store.epicgames.com/") => {
+                    ("Epic's website", "Get it on Epic")
+                }
                 "https" if asset.url.starts_with("https://play.google.com/") => {
                     ("Google Play", "Get it on Google Play")
                 }
@@ -466,8 +487,9 @@ pub fn store_link_ok(url: &str) -> bool {
         || ["ms-windows-store://pdp/?ProductId=", "https://apps.microsoft.com/detail/"]
             .iter()
             .any(|prefix| url.strip_prefix(prefix).is_some_and(product))
-        // GOG's pages go by a name in small letters.
+        // GOG's pages go by a name in small letters, and so do Epic's.
         || url.strip_prefix("https://www.gog.com/en/game/").is_some_and(crate::source::gog::slug_ok)
+        || url.strip_prefix("https://store.epicgames.com/en-US/p/").is_some_and(crate::source::epic::slug_ok)
         // Google Play's go by the app's Android name.
         || url
             .strip_prefix("https://play.google.com/store/apps/details?id=")

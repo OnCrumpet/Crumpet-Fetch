@@ -85,6 +85,8 @@ pub struct Catalog {
     /// The games the person's GOG account owns, shared with the GOG source: for
     /// these it offers the installer itself, not only GOG's page.
     gog_owned: Arc<std::sync::RwLock<Vec<u64>>>,
+    /// The games the person's Epic account owns, shared with the Epic source likewise.
+    epic_owned: Arc<std::sync::RwLock<Vec<crate::account::EpicGame>>>,
     /// How far each source's lists have been followed at the end of the home page,
     /// and the kinds of app the person has, whose lists come first (see `shelves`).
     turns: std::sync::Mutex<std::collections::HashMap<SourceKind, crate::shelves::Turns>>,
@@ -304,6 +306,7 @@ impl Catalog {
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
             gog_owned: Default::default(),
+            epic_owned: Default::default(),
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -362,6 +365,7 @@ impl Catalog {
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
             gog_owned: Default::default(),
+            epic_owned: Default::default(),
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -479,6 +483,11 @@ impl Catalog {
                 .in_country(country)
                 .owned_by(catalog.gog_owned.clone()),
         ));
+        catalog.sources.push(Arc::new(
+            crate::source::epic::Epic::new(shared.clone(), &platform)
+                .in_country(country)
+                .owned_by(catalog.epic_owned.clone()),
+        ));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared).in_country(country)));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
@@ -532,7 +541,11 @@ impl Catalog {
         // A made-up maker's website, by its recipe (see `demo`: Larkspur).
         catalog.sources.push(Arc::new(crate::source::recipes::Recipes::new(shared.clone()).without_bundled()));
         // A made-up Steam, so that a sale and a game's price are seen as they would be.
-        catalog.sources.push(Arc::new(crate::source::steam::Steam::new(shared, &platform)));
+        catalog.sources.push(Arc::new(crate::source::steam::Steam::new(shared.clone(), &platform)));
+        // And a made-up Epic, with a game given away.
+        catalog
+            .sources
+            .push(Arc::new(crate::source::epic::Epic::new(shared, &platform).owned_by(catalog.epic_owned.clone())));
         // Its GitHub has no topics to list at the end of the home page.
         if let Some(at) = catalog.sources.iter().position(|source| source.kind() == SourceKind::GitHub) {
             catalog.sources[at] = Arc::new(GitHub::new(shared_github).without_lists());
@@ -604,7 +617,7 @@ impl Catalog {
     /// Firefox opened from a row of Flathub's said "From Flathub" on a system whose
     /// own packages have it too.
     ///
-    /// A game is asked for at the other game store by its name. Any other app is
+    /// A game is asked for at Steam and GOG by its name. Any other app is
     /// asked for at each catalog this device uses (its system's packages, Flathub,
     /// the Snap Store, the AUR and the like), and a listing is taken only where there
     /// is more than a name to say it is the same app (`merge::surely_same`). Code
@@ -621,7 +634,7 @@ impl Catalog {
         if !ASKED.lock().unwrap().get_or_insert_with(Default::default).insert(app.id.to_string().to_lowercase()) {
             return Vec::new();
         }
-        let game = [Steam, Gog].contains(&app.id.source);
+        let game = app.id.source.has_only_games();
         let asked: Vec<&Arc<dyn Source>> = self
             .sources
             .iter()
@@ -629,9 +642,7 @@ impl Catalog {
             .filter(|source| match game {
                 true => [Steam, Gog].contains(&source.kind()),
                 false => {
-                    ![Steam, Gog].contains(&source.kind())
-                        && !apart.contains(&source.kind())
-                        && !source.kind().is_forge()
+                    !source.kind().has_only_games() && !apart.contains(&source.kind()) && !source.kind().is_forge()
                 }
             })
             .collect();
@@ -655,6 +666,8 @@ impl Catalog {
             true => crate::merge::same_app(app, hit),
             false => crate::merge::surely_same(app, hit),
         };
+        // Did Family mode leave one out?
+        let some_hidden = std::sync::atomic::AtomicBool::new(false);
         // All the sources at once: the page waits for the slowest, not for each in turn.
         // Each asks by the next name only where the one before found nothing like the app;
         // what it says is the listings like it, and the names it has not asked by.
@@ -670,7 +683,11 @@ impl Catalog {
                     self.ask_whose(&mut hits);
                     hits.pop();
                 }
-                let fitting: Vec<AppSummary> = hits.into_iter().filter(like).collect();
+                let (hidden, fitting): (Vec<_>, Vec<_>) =
+                    hits.into_iter().filter(like).partition(|hit| self.left_out(hit));
+                if !hidden.is_empty() {
+                    some_hidden.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 if !fitting.is_empty() {
                     return fitting;
                 }
@@ -715,6 +732,10 @@ impl Catalog {
         let mut asked = ASKED.lock().unwrap();
         for other in &found {
             asked.get_or_insert_with(Default::default).insert(other.id.to_string().to_lowercase());
+        }
+        // Asked again next time, when Family mode may be off.
+        if some_hidden.into_inner() {
+            asked.get_or_insert_with(Default::default).remove(&app.id.to_string().to_lowercase());
         }
         found
     }
@@ -1014,6 +1035,12 @@ impl Catalog {
     pub fn set_gog_owned(&self, mut owned: Vec<u64>) {
         owned.sort_unstable();
         *self.gog_owned.write().unwrap() = owned;
+    }
+
+    /// The games the person's Epic account owns (none, signed out): these can be
+    /// downloaded with their sign-in, and have a page also where Epic no longer sells them.
+    pub fn set_epic_owned(&self, owned: Vec<crate::account::EpicGame>) {
+        *self.epic_owned.write().unwrap() = owned;
     }
 
     /// What the person chose about adult things and ages.
@@ -1621,6 +1648,7 @@ impl Catalog {
             | SourceKind::MacAppStore
             | SourceKind::MicrosoftStore
             | SourceKind::Gog
+            | SourceKind::Epic
             | SourceKind::GooglePlay
             | SourceKind::Own
             | SourceKind::Repo
@@ -1776,6 +1804,15 @@ impl Catalog {
             .collections(limit)
             .into_iter()
             .flat_map(|(_, apps)| apps)
+            // (Epic's list is what it gives away this week, one game or two: what is new
+            // there comes after it.)
+            .chain(
+                (kind == SourceKind::Epic)
+                    .then(|| source.browse("games", None, limit))
+                    .flatten()
+                    .into_iter()
+                    .flat_map(|b| b.apps),
+            )
             .filter(|app| seen.insert(app.id.clone()))
             // Never what is for adults, in a list nobody searched for; and gambling
             // and piracy are never put forward, whatever the settings.
@@ -1804,7 +1841,7 @@ impl Catalog {
 
     /// The game or app an add-on is for.
     pub fn add_on_to(&self, id: &AppId) -> Option<AppSummary> {
-        self.source(id.source).ok().and_then(|s| s.add_on_to(&id.key))
+        self.source(id.source).ok().and_then(|s| s.add_on_to(&id.key)).filter(|app| !self.left_out(app))
     }
 
     /// Videos the source publishes for the app (Steam's trailers).
@@ -1896,6 +1933,19 @@ impl Catalog {
         }
     }
 
+    /// Refuses the page of what Family mode leaves out of every list.
+    fn for_this_family(&self, app: &AppSummary) -> Result<()> {
+        match self.left_out(app) {
+            true => Err(Error::Unsupported("This is not available while Family mode is on.".into())),
+            false => Ok(()),
+        }
+    }
+
+    /// Does Family mode leave this out?
+    fn left_out(&self, app: &AppSummary) -> bool {
+        ((app.adult || app.restricted) && self.parental.family_mode) || self.parental.too_old(app)
+    }
+
     pub fn details(&self, id: &AppId) -> Result<AppDetails> {
         self.details_for(id, None)
     }
@@ -1914,6 +1964,7 @@ impl Catalog {
         if let Some(source) = elsewhere {
             let mut summary = source.summary(&id.key)?;
             self.name_as_listed(&mut summary);
+            self.for_this_family(&summary)?;
             summary.install_label = Some(NOT_HERE.to_string());
             summary.rating = summary.rating.or_else(|| self.rating_for(&summary.id));
             let reason = format!("{} is not available on {}", id.source.label(), self.platform.os_name);
@@ -1940,9 +1991,7 @@ impl Catalog {
         if summary.installed_version.is_none() && self.is_built_in(&summary.id) {
             summary.installed_version = Some("installed".to_string());
         }
-        if ((summary.adult || summary.restricted) && self.parental.family_mode) || self.parental.too_old(&summary) {
-            return Err(Error::Unsupported("This is not available while Family mode is on.".into()));
-        }
+        self.for_this_family(&summary)?;
         let (mut releases, (mut release, unavailable_reason)) =
             self.newest_for(source.as_ref(), id, installed).map_err(named)?;
         // A project of several apps, asked for as a whole (a pasted address, or an app
@@ -2105,6 +2154,11 @@ impl Catalog {
             Err(e) => return UpdateStatus::Unknown(e.to_string()),
         };
         match picked {
+            // Epic says a version only of what the account owns. Signed out, there is none
+            // to compare with, and nothing here to update the game with.
+            (Some(release), None) if id.source == SourceKind::Epic && release.version == "latest" => {
+                UpdateStatus::Unknown("Sign in to Epic to check this game for updates.".to_string())
+            }
             (Some(release), None) if crate::version::offers_newer(id.source, &release.version, installed_version) => {
                 let label = release.options.first().map(|o| o.label()).unwrap_or_default();
                 UpdateStatus::Available { version: release.version, label }
@@ -3302,6 +3356,26 @@ mod tests {
     }
 
     #[test]
+    fn a_game_from_epic_has_an_update_only_where_the_account_says_so() {
+        let c = demo("linux-x64-debian");
+        let game = c.search("Saltmarsh Couriers").apps.into_iter().find(|a| a.id.source == SourceKind::Epic);
+        let id = game.unwrap().id;
+        let unknown = c.check_update(&id, "1.2");
+        assert!(matches!(&unknown, UpdateStatus::Unknown(why) if why.contains("Sign in to Epic")), "{unknown:?}");
+        let own = |build: &str| crate::account::EpicGame {
+            app: "Salt".into(),
+            namespace: id.key.clone(),
+            title: "Saltmarsh Couriers".into(),
+            windows: Some(build.into()),
+            ..Default::default()
+        };
+        c.set_epic_owned(vec![own("1.2")]);
+        assert_eq!(c.check_update(&id, "1.2"), UpdateStatus::UpToDate);
+        c.set_epic_owned(vec![own("1.3")]);
+        assert!(matches!(c.check_update(&id, "1.2"), UpdateStatus::Available { version, .. } if version == "1.3"));
+    }
+
+    #[test]
     fn update_checks() {
         let c = demo("linux-x64-debian");
         let app = id("github:kestrel-sh/kestrel");
@@ -3762,6 +3836,78 @@ mod tests {
         for source in [slow, quick] {
             assert_eq!(*source.asked.lock().unwrap(), ["collections"], "each asked once");
         }
+    }
+
+    /// Another system's store: found only because everything is shown.
+    struct Foreign;
+    impl Source for Foreign {
+        fn kind(&self) -> SourceKind {
+            SourceKind::Homebrew
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            false
+        }
+        fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+            Ok(Vec::new())
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            let min_age = Some(if key == "older" { 16 } else { 7 });
+            Ok(AppSummary { min_age, ..AppSummary::new(AppId::new(SourceKind::Homebrew, key), key) })
+        }
+        fn releases(&self, _: &str) -> Result<Vec<Release>> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Showing what is for other systems shows no page of what is rated for older than
+    /// Family mode's age.
+    #[test]
+    fn a_page_of_another_systems_store_keeps_to_family_modes_age() {
+        let mut catalog = Catalog::with_sources(
+            Platform::preset("linux-x64-debian").unwrap(),
+            Arc::new(crate::demo::DemoHttp),
+            vec![Arc::new(Foreign)],
+            Index::default(),
+        );
+        catalog.show_everything = true;
+        let page = |catalog: &Catalog, key: &str| catalog.details(&AppId::new(SourceKind::Homebrew, key));
+        assert!(page(&catalog, "older").unwrap().unavailable_reason.is_some());
+        catalog.parental.family_mode = true;
+        catalog.parental.up_to_age = Some(12);
+        assert!(page(&catalog, "older").unwrap_err().to_string().contains("Family mode"));
+        assert!(page(&catalog, "younger").is_ok());
+    }
+
+    /// Nor is it offered as where else an app can be had.
+    #[test]
+    fn where_else_an_app_can_be_had_keeps_to_family_modes_age() {
+        let code = "https://github.com/quillworks/Aged";
+        let rated = |id: &str, age| AppSummary { min_age: Some(age), ..from(id, "Aged", code) };
+        let older = Told::new(SourceKind::Flathub, 0, vec![("Aged", rated("flathub:org.x.Aged", 16))]);
+        let younger = Told::new(SourceKind::Homebrew, 0, vec![("Aged", rated("brew:aged", 7))]);
+        let mut catalog = listed_by(&[older, younger]);
+        catalog.parental.family_mode = true;
+        catalog.parental.up_to_age = Some(12);
+        let found = catalog.elsewhere(&from("github:quillworks/Aged", "Aged", code));
+        assert_eq!(found.iter().map(|app| app.id.to_string()).collect::<Vec<_>>(), ["brew:aged"]);
+        // It is not missing for the rest of the run once Family mode is off.
+        catalog.parental.family_mode = false;
+        let found = catalog.elsewhere(&from("github:quillworks/Aged", "Aged", code));
+        assert!(found.iter().any(|app| app.id.to_string() == "flathub:org.x.Aged"));
+    }
+
+    /// Epic's shop, which has only games, is not told of every app whose page is opened; and
+    /// a game of its is looked for at the other shops, not among the packages.
+    #[test]
+    fn an_app_is_not_looked_for_in_epics_shop_nor_a_game_of_its_among_packages() {
+        let (epic, steam) = (Told::new(SourceKind::Epic, 0, Vec::new()), Told::new(SourceKind::Steam, 0, Vec::new()));
+        let flathub = Told::new(SourceKind::Flathub, 0, Vec::new());
+        let catalog = listed_by(&[epic.clone(), steam.clone(), flathub.clone()]);
+        let asked = |source: &Told| source.asked.lock().unwrap().len();
+        catalog.elsewhere(&from("brew:gannet-notes", "Gannet Notes", "https://gannet.example"));
+        assert_eq!((asked(&epic), asked(&steam), asked(&flathub)), (0, 0, 1));
+        catalog.elsewhere(&from("epic:aa11", "Gannet Bay", ""));
+        assert_eq!((asked(&epic), asked(&steam), asked(&flathub)), (0, 1, 1));
     }
 
     /// Asked all at once, the sources are asked by the same names as one after another,

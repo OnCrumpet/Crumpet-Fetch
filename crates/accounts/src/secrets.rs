@@ -72,6 +72,8 @@ const KEPT: [(&str, &str, Field); 5] = [
 /// Sign-ins that have no place in the settings, each a store's key to the person's
 /// account there: the name it is kept under and what the keyring's list calls it.
 pub const GOG: &str = "gog"; // (not shown)
+/// The person's Epic session, as Legendary has it (see `epic_account`).
+pub const EPIC: &str = "epic"; // (not shown)
 /// The person's own Steam Web API key, which reads what the account owns and how
 /// long each game was played (it cannot buy or sell, nor change the account's
 /// settings; it can also see and decline the account's trade offers).
@@ -82,7 +84,8 @@ pub const STEAMGRIDDB_KEY: &str = "steamgriddb-api-key"; // (not shown)
 /// The person's own IsThereAnyDeal key, which only reads prices: what
 /// `crumpet_fetch::meta::prices` asks with. Without one, no prices are asked for.
 pub const ITAD_KEY: &str = "isthereanydeal-api-key"; // (not shown)
-const STORES: [(&str, &str); 4] = [
+const STORES: [(&str, &str); 5] = [
+    (EPIC, "Epic Games sign-in"),             // (not shown)
     (GOG, "GOG sign-in"),                     // (not shown)
     (STEAM_KEY, "Steam Web API key"),         // (not shown)
     (STEAMGRIDDB_KEY, "SteamGridDB API key"), // (not shown)

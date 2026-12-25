@@ -8,6 +8,7 @@ pub mod galaxy;
 pub mod gog_play;
 pub mod gog_saves;
 pub mod install;
+pub mod legendary;
 pub mod needs;
 pub mod openh264;
 pub mod os;

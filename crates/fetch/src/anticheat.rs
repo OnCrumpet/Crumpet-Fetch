@@ -213,7 +213,7 @@ const PROGRAMS: &[(&str, &str)] = &[
 
 /// Is this a game whose anti-cheat keeps it from being played on this device? Only
 /// on Linux, where Windows games run through Proton; a game is matched by its Steam
-/// number, by its name at GOG (a shop of games only, where a name is a game's), or by
+/// number, by its name at GOG or Epic (shops of games only, where a name is a game's), or by
 /// a program's id that is known to be one (`PROGRAMS`).
 pub fn of(id: &AppId, name: &str, platform: &Platform) -> Option<Blocked> {
     if platform.os != Os::Linux {
@@ -222,7 +222,7 @@ pub fn of(id: &AppId, name: &str, platform: &Platform) -> Option<Blocked> {
     let known = known();
     match id.source {
         SourceKind::Steam => known.by_steam.get(&id.key).cloned(),
-        SourceKind::Gog => known.by_name.get(&squash(name)).cloned(),
+        SourceKind::Gog | SourceKind::Epic => known.by_name.get(&squash(name)).cloned(),
         SourceKind::Winget => {
             let text = id.to_string();
             let game = PROGRAMS.iter().find_map(|(known_id, game)| {
@@ -276,6 +276,7 @@ mod tests {
         // Elden Ring's anti-cheat works through Proton; Counter-Strike 2 is made for Linux.
         assert!(of(&id("steam:1245620"), "ELDEN RING", &linux()).is_none());
         assert!(of(&id("steam:730"), "Counter-Strike 2", &linux()).is_none());
+        assert!(of(&id("epic:0a1b"), "Rust", &linux()).is_some() && of(&id("gog:1"), "Rust", &linux()).is_some());
         // Rust the game is on the list. Rust the programming language is not a game.
         assert!(of(&id("steam:252490"), "Rust", &linux()).is_some());
         assert!(of(&id("winget:Rustlang.Rust.MSVC"), "Rust", &linux()).is_none());

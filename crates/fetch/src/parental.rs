@@ -235,12 +235,67 @@ impl Misses {
 /// (PEGI 7, 12 and 16; ESRB's Teen falls above 12).
 pub const AGES: [u8; 3] = [7, 12, 16];
 
+/// The countries whose games are rated by PEGI.
+pub(crate) const PEGI: &[&str] = &[
+    "AT", "BE", "BG", "CH", "CY", "CZ", "DK", "EE", "ES", "FI", "FR", "GB", "GR", "HR", "HU", "IE", "IL", "IS", "IT",
+    "LT", "LU", "LV", "MT", "NL", "NO", "PL", "PT", "RO", "SE", "SI", "SK",
+];
+
+/// What one ratings board says of a game, for the stores that pass on every board's word.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rating {
+    /// As Epic names it (see `boards`).
+    pub board: String,
+    /// The youngest age it is for, whichever board says it. Below nought where the board
+    /// refused to rate it.
+    pub age: i32,
+}
+
+/// The board whose ratings count in a country, as Epic names it. [Read from the ratings of
+/// its 400 newest games and some known ones on 2026-12-24; that Gmedia and GCAM are both
+/// Saudi Arabia's, and CSRR and DGSC both Taiwan's, is worked out from their wording.]
+fn boards(country: &str) -> &'static [&'static str] {
+    match country {
+        "US" | "CA" | "MX" => &["ESRB"],
+        "DE" => &["USK"],
+        "BR" => &["ClassInd"],
+        "AU" => &["ACB"],
+        "NZ" => &["OFLC"],
+        "KR" => &["GRAC"],
+        "JP" => &["CERO"],
+        "TW" => &["DGSC", "CSRR"],
+        "RU" => &["Russia"],
+        "SA" => &["Gmedia", "GCAM"],
+        "ZA" => &["FPB"],
+        "MY" => &["MRO"],
+        code if PEGI.contains(&code) => &["PEGI"],
+        _ => &[],
+    }
+}
+
+/// The youngest age a game is for: as the board of the person's country rates it. In a
+/// country with none, as the rating made for those does ("Generic"); else, as the
+/// strictest that rated it. And whether it is for adults only, which the ESRB alone sets apart from
+/// Mature.
+pub fn age_in(ratings: &[Rating], country: &str) -> (Option<u8>, bool) {
+    let by = |board: &str| ratings.iter().find(|rating| rating.board == board).map(|rating| rating.age);
+    // (One's own board that refused a game leaves it to nobody; another's says nothing here.)
+    let boards = boards(country);
+    let own = boards.iter().find_map(|board| by(board)).map(|age| if age < 0 { 18 } else { age });
+    let any = || ratings.iter().map(|rating| rating.age).filter(|age| *age >= 0).max();
+    let age = own.or_else(|| by("Generic").filter(|age| *age >= 0 && boards.is_empty())).or_else(any);
+    (age.map(|age| age.min(18) as u8), by("ESRB") == Some(18))
+}
+
 impl Policy {
     /// Is this left out in Family mode for its age? Something with no rating is not:
     /// most apps have none, and hiding them all would leave little. (What is for
-    /// adults is left out whatever its rating says.)
+    /// adults is left out whatever its rating says.) A game of Epic's with none is: nearly
+    /// all it sells is rated, so little is left out. [397 of its 400 newest had a rating
+    /// on 2026-12-24, and of 200 it put first only what is not sold yet had none.]
     pub fn too_old(&self, app: &crate::model::AppSummary) -> bool {
-        self.family_mode && self.up_to_age.is_some_and(|age| app.min_age.is_some_and(|min| min > age))
+        let Some(age) = self.up_to_age.filter(|_| self.family_mode) else { return false };
+        app.min_age.map_or(app.id.source == crate::model::SourceKind::Epic, |min| min > age)
     }
 }
 
@@ -429,6 +484,14 @@ mod tests {
         assert!(twelve.too_old(&rated(Some(16))));
         assert!(!twelve.too_old(&rated(Some(12))), "rated for twelve is for twelve");
         assert!(!twelve.too_old(&rated(None)), "no rating, nothing to go by");
+        let epic = |age| crate::model::AppSummary {
+            id: crate::model::AppId::new(crate::model::SourceKind::Epic, "aa11"),
+            ..rated(age)
+        };
+        assert!(twelve.too_old(&epic(None)), "Epic rates nearly all of its games");
+        assert!(!twelve.too_old(&epic(Some(12))));
+        assert!(!Policy { up_to_age: None, ..twelve }.too_old(&epic(None)), "no age chosen");
+        assert!(!Policy { family_mode: false, ..twelve }.too_old(&epic(None)), "only in Family mode");
         assert!(!Policy { family_mode: false, ..twelve }.too_old(&rated(Some(18))), "only in Family mode");
         assert!(!Policy { up_to_age: None, ..twelve }.too_old(&rated(Some(16))), "no age chosen");
         // Ratings as Steam gives them in the UK, the US, Germany and Australia.

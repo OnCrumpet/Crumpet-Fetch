@@ -100,7 +100,10 @@ const BEHIND: [&str; 2] = ["out of date", "out-of-date"]; // (not shown)
 /// finished, not abandoned, and a torrent or a website was never "maintained".
 pub fn health(kind: SourceKind, warning: Option<&str>, dates: &[String], now_unix: u64) -> Option<HealthLine> {
     use SourceKind as S;
-    if matches!(kind, S::Torrent | S::Gog | S::Steam | S::MicrosoftStore | S::MacAppStore | S::GooglePlay | S::Web) {
+    if matches!(
+        kind,
+        S::Torrent | S::Gog | S::Epic | S::Steam | S::MicrosoftStore | S::MacAppStore | S::GooglePlay | S::Web
+    ) {
         return None;
     }
     let line = |state: Health, text: String| Some(HealthLine { state, text });

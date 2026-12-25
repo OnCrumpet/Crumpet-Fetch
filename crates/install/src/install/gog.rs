@@ -240,6 +240,34 @@ pub struct PlayTask {
     pub from: PathBuf,
 }
 
+/// A path a game's maker wrote down, in the game's folder and as it is spelled on disk.
+/// Written the Windows way, with backslashes; plain names only, so that it stays in the
+/// folder.
+pub(crate) fn spelled_inside(folder: &Path, said: &str) -> Option<PathBuf> {
+    let mut path = folder.to_path_buf();
+    for part in said.split(['\\', '/']).filter(|part| !part.is_empty()) {
+        if part == "." || part == ".." || part.contains(':') {
+            return None;
+        }
+        // Windows does not tell capitals from small letters, and these files are written
+        // by people who never had to. [GOG's first real one says `dosbox.exe` of a file
+        // that is `DOSBox.exe`.] (Looked up in the folder even where the file system
+        // would find it anyway, so that the answer is the same on every system.)
+        let names: Vec<String> = std::fs::read_dir(&path)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        let spelled = names
+            .iter()
+            .find(|name| name.as_str() == part)
+            .or_else(|| names.iter().find(|name| name.eq_ignore_ascii_case(part)))?
+            .clone();
+        path.push(spelled);
+    }
+    Some(path)
+}
+
 /// What starts the game, as the game says it: every installer from GOG leaves a
 /// `goggame-<id>.info` in the game's folder, naming its "play tasks", one of them the
 /// main one, with the program, what it is told, and the folder to start it from. A
@@ -265,33 +293,7 @@ pub fn play_task(prefix: &Path, id: u64) -> Option<PlayTask> {
         .as_array()?
         .iter()
         .find(|task| task["isPrimary"].as_bool() == Some(true) && task["type"].as_str() == Some("FileTask"))?;
-    // Written the Windows way, with backslashes; plain names only, so that it stays
-    // in the game's folder.
-    let inside = |said: &str| -> Option<PathBuf> {
-        let mut path = game.clone();
-        for part in said.split(['\\', '/']).filter(|part| !part.is_empty()) {
-            if part == "." || part == ".." || part.contains(':') {
-                return None;
-            }
-            // Windows does not tell capitals from small letters, and these files
-            // are written by people who never had to. [The first real one says
-            // `dosbox.exe` of a file that is `DOSBox.exe`.] As it is spelled on disk.
-            // (Looked up in the folder even where the file system would find it
-            // anyway, so that the answer is the same on every system.)
-            let names: Vec<String> = std::fs::read_dir(&path)
-                .ok()?
-                .flatten()
-                .map(|entry| entry.file_name().to_string_lossy().to_string())
-                .collect();
-            let spelled = names
-                .iter()
-                .find(|name| name.as_str() == part)
-                .or_else(|| names.iter().find(|name| name.eq_ignore_ascii_case(part)))?
-                .clone();
-            path.push(spelled);
-        }
-        Some(path)
-    };
+    let inside = |said: &str| spelled_inside(&game, said);
     let program = inside(task["path"].as_str()?).filter(|program| program.is_file())?;
     let from = match task["workingDir"].as_str().filter(|said| !said.is_empty()) {
         Some(said) => inside(said).filter(|folder| folder.is_dir())?,
@@ -302,7 +304,7 @@ pub fn play_task(prefix: &Path, id: u64) -> Option<PlayTask> {
 
 /// What a Windows program is told, as words: split at spaces, with what is inside
 /// double quotes kept together and the quotes taken off.
-fn words_of(said: &str) -> Vec<String> {
+pub(crate) fn words_of(said: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
     let (mut quoted, mut any) = (false, false);

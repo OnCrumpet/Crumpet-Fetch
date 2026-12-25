@@ -4,6 +4,7 @@
 pub mod appstore;
 pub mod apt_pin;
 pub mod aur;
+pub mod epic;
 pub mod fdroid;
 pub mod flathub;
 pub mod forgejo;

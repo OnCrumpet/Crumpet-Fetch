@@ -4,6 +4,7 @@
 //! every device). Built on finding (`crumpet-fetch`); installing builds on this.
 
 pub mod bundle;
+pub mod epic_account;
 pub mod github_login;
 pub mod gog_account;
 pub mod gog_keys;

@@ -261,6 +261,41 @@ pub fn sign_in_to_gog_again() -> Error {
         .into()
 }
 
+/// A game from Epic can only be fetched by the account that owns it.
+pub fn sign_in_to_epic() -> Error {
+    use crumpet_fetch::told::Account;
+    Told::new("Sign in to Epic to install this game.")
+        .detail("Epic gives the game only to the account that owns it.")
+        .action(Action::SignIn(Account::Epic))
+        .into()
+}
+
+/// Epic no longer takes the sign-in that was kept.
+pub fn sign_in_to_epic_again() -> Error {
+    use crumpet_fetch::told::Account;
+    Told::new("Sign in to Epic again.")
+        .detail("Epic no longer knows this sign-in.")
+        .action(Action::SignIn(Account::Epic))
+        .into()
+}
+
+/// Another of Crumpet's apps is downloading a game from Epic: one at a time can.
+pub fn epic_is_busy() -> Error {
+    Told::new("Another game from Epic is being downloaded.")
+        .detail("Only one at a time can be. Try again when it is done.")
+        .action(Action::TryAgain)
+        .into()
+}
+
+/// The game is larger than what is left on the disk.
+pub fn no_room_for_game() -> Error {
+    Told::new(format!("{NAME} could not be installed."))
+        .plain("This could not be installed.")
+        .detail("There is not enough room left on this device.")
+        .action(Action::FreeRoom)
+        .into()
+}
+
 /// Extra content, and the game it goes into is not on the device.
 pub fn game_first() -> Error {
     Told::new("Install the game first.").detail("This is extra content for a game that isn't installed here.").into()
