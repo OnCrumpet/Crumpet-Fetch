@@ -59,7 +59,7 @@
       "name": "Meetings and work chat",
       "members": [
         {"name": "Zoom"},
-        {"name": "Microsoft Teams", "words": ["teams", "ms teams"]},
+        {"name": "Microsoft Teams", "words": ["teams", "ms teams"], "stands_in": ["skype"]},
         {"name": "Slack"},
         {"name": "Jitsi Meet", "words": ["jitsi"], "summary": "Video meetings that need no account.", "ids": ["play:org.jitsi.meet", "flathub:org.jitsi.jitsi-meet", "winget:Jitsi.Meet", "brew:jitsi-meet"]}
       ]

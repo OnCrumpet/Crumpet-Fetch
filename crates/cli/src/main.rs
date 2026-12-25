@@ -384,8 +384,31 @@ fn category(catalog: &Catalog, name: Option<&str>) {
     }
 }
 
+/// What is known of an app that was typed and is not to be had here, in a line or two.
+fn not_offered(absent: &crumpet_fetch::absent::Absent) -> String {
+    use crumpet_fetch::absent::{Device, Why};
+    let name = &absent.name;
+    let list = |devices: &[Device]| devices.iter().map(|device| device.label()).collect::<Vec<_>>().join(", ");
+    let said = match &absent.why {
+        Why::NoSource => format!("{name} isn't offered here: none of the sources has it for this device."),
+        Why::MadeFor(devices) => format!("{name} isn't offered here. Its makers have it for: {}.", list(devices)),
+        Why::OfferedFor(devices) => format!("{name} isn't offered here. The sources have it for: {}.", list(devices)),
+        Why::Closed { by, year, now } => {
+            format!("{name} has closed. {by} ended it in {year} and moved people to {now}.")
+        }
+        Why::Unknown => format!("No app named \"{name}\" was found. These are the closest."),
+    };
+    match &absent.site {
+        Some(site) => format!("{said}\nIts makers' page: {site}"),
+        None => said,
+    }
+}
+
 fn search(catalog: &Catalog, query: &str) {
     let outcome = catalog.search(query);
+    if let Some(absent) = &outcome.absent {
+        println!("{}\n", not_offered(absent));
+    }
     for app in &outcome.apps {
         let pop = app.popularity.map(human_count).unwrap_or_default();
         println!(

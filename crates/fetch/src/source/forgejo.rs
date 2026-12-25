@@ -153,6 +153,8 @@ impl Source for Forgejo {
             // Codeberg turns searches away when it is busy ("high influx of requests"),
             // which was every time it was tried. That is not something to show the person
             // searching: its apps are still reachable from the home page and by link.
+            // (Nor is it told as a search not answered in full, as GitLab's is: `absent`
+            // would then never have a word to say.)
             Err(Error::Status { code: 429, .. }) | Err(Error::RateLimited { .. }) => return Ok(Vec::new()),
             other => other?,
         };
