@@ -250,6 +250,11 @@ fn winget_ended(code: Option<u32>, lower: &str, said: &str, args: &[&str], name:
         return Err(Error::NotFound(name.to_string()));
     }
     if code == Some(WINDOWS_CANCELLED) || lower.contains("0x800704c7") {
+        // (Of a removal, "Not installed" would be the wrong way round: they said no, and
+        // the app is still there. Seen on Windows 11.)
+        if args.first() == Some(&"uninstall") {
+            return Err(Error::Cancelled);
+        }
         return Err(crate::said::permission_not_given());
     }
     let why = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it gave no reason").trim().to_string();
@@ -927,6 +932,9 @@ mod tests {
         assert!(matches!(ended(0x8A15_0014, &["uninstall"]), Err(Error::NotFound(_))));
         assert!(!matches!(ended(0x8A15_0014, &["install"]), Err(Error::NotFound(_))));
         assert!(matches!(ended(0x8A15_0046, &["uninstall"]), Err(Error::Told(_))));
+        // No said to Windows' question: a removal was called off, not an install refused.
+        assert!(matches!(ended(0x8007_04C7, &["uninstall"]), Err(Error::Cancelled)));
+        assert!(matches!(ended(0x8007_04C7, &["install"]), Err(Error::Told(_))));
         let none = Path::new("no-such-folder/winget");
         let ran = |args: &[&str]| run_program(none, args, "winget", &mut |_, _| true).unwrap_err();
         assert!(matches!(ran(&["uninstall"]), Error::NotFound(_)));
