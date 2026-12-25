@@ -56,7 +56,11 @@ settings of Proton, Wine and the graphics layers by name (`PROTON_`, `DXVK_`,
 `VKD3D_`, `WINE_`, `STAGING_`, `SDL_`, `MESA_`, `RADV_`, `__GL_`), and never the
 ones Crumpet Market sets itself (`WINEPREFIX`, `PROTONPATH`, …). `winetricks` takes names of
 pieces only. Files and the program lie under `drive_c/` of the program's own folder,
-checked when the recipe is read and again when the file is written. A word the
+checked when the recipe is read and again when the file is written. The program is a
+file that the installer itself brought, never one of Windows' own (`drive_c/windows/`)
+nor a program that runs what it is told, such as `cmd.exe`; where the installer did not
+bring it, what it did bring is started. The files are settings: none that is run
+(`.exe`, `.bat`, `.lnk` and the like) and none in the Start menu's folders. A word the
 format does not know makes the file no recipe at all.
 
 ## What other launchers know

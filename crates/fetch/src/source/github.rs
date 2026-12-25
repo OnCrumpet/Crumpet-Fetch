@@ -18,6 +18,13 @@ use std::sync::Arc;
 /// Some projects publish each platform as its own release.
 const RELEASES_PER_APP: usize = 6;
 
+/// How many where the newest are of more than one program (see `several`): each has only
+/// some of them. [Of the thirty newest of Ente's on 2026-12-24, two are of its Auth.]
+const RELEASES_OF_SEVERAL: usize = 30;
+
+/// And where the program asked for is not among those: the most GitHub gives at once.
+const RELEASES_AT_MOST: usize = 100;
+
 const RAW_HOST: &str = "https://raw.githubusercontent.com/";
 
 pub struct GitHub {
@@ -53,6 +60,7 @@ struct SearchResponse {
 
 #[derive(Deserialize)]
 struct Repo {
+    id: Option<u64>,
     name: String,
     full_name: String,
     owner: Owner,
@@ -147,6 +155,7 @@ impl From<Repo> for AppSummary {
         let filed: Vec<_> = r.topics.iter().map(|topic| crate::categories::map::word(topic)).collect();
         let mut app = AppSummary {
             id: AppId::new(SourceKind::GitHub, r.full_name),
+            project: r.id,
             name: r.name,
             author: r.owner.login,
             summary: r.description.unwrap_or_default(),
@@ -200,6 +209,11 @@ fn valid_key(key: &str) -> bool {
     crate::model::valid_key(SourceKind::GitHub, key)
 }
 
+/// The project a key is of, and which of its programs, where it says (see `several`).
+fn parts(key: &str) -> (&str, Option<&str>) {
+    key.split_once('#').map_or((key, None), |(project, program)| (project, Some(program)))
+}
+
 /// GitHub's lists for the end of the home page: the most starred projects filed
 /// under a topic that plainly names a kind of app (see `categories::map::word`), as
 /// "kind/topic". Each project is shown only once a release of it is found to have a
@@ -243,6 +257,53 @@ impl ApiRelease {
             true => title.to_string(),
             false => self.tag_name.clone(),
         }
+    }
+}
+
+impl GitHub {
+    /// The newest releases of a project, however many programs they are of.
+    fn newest(&self, project: &str, count: usize) -> Result<Vec<Release>> {
+        let url = format!("{}/repos/{project}/releases?per_page={count}", self.api);
+        let mut releases: Vec<ApiRelease> = serde_json::from_str(&self.http.get(&url)?)?;
+        // The one GitHub calls the latest is asked for by itself where the list may not
+        // hold it: where all of it is test builds (Brave has thirty between two
+        // releases), or it is not in the order of its days (RPCS3's is in that of its
+        // tags, which are random).
+        let stable: Vec<&str> =
+            releases.iter().filter(|r| !r.draft && !r.is_test()).filter_map(|r| r.published_at.as_deref()).collect();
+        let day = |published: &str| published.get(..10).unwrap_or(published).to_string();
+        let in_order = stable.windows(2).filter(|pair| day(pair[0]) < day(pair[1])).count() < 3;
+        if !releases.is_empty() && (stable.is_empty() || !in_order) {
+            let latest = self.http.get(&format!("{}/repos/{project}/releases/latest", self.api));
+            let latest = latest.ok().and_then(|text| serde_json::from_str::<ApiRelease>(&text).ok());
+            if let Some(latest) = latest.filter(|latest| releases.iter().all(|r| r.tag_name != latest.tag_name)) {
+                releases.insert(0, latest);
+            }
+        }
+        Ok(releases
+            .into_iter()
+            .filter(|r| !r.draft)
+            .map(|r| Release {
+                prerelease: r.is_test(),
+                version: r.version(),
+                published: r.published_at.unwrap_or_default().chars().take(10).collect(),
+                downloads: super::counted(r.assets.iter().map(|a| a.download_count)),
+                notes: r.body.unwrap_or_default(),
+                assets: r
+                    .assets
+                    .into_iter()
+                    .map(|a| Asset {
+                        name: a.name,
+                        size: a.size,
+                        url: a.browser_download_url,
+                        digest: a.digest,
+                        info: None,
+                        adds_source: None,
+                        classic: false,
+                    })
+                    .collect(),
+            })
+            .collect())
     }
 }
 
@@ -304,7 +365,7 @@ impl Source for GitHub {
         if !valid_key(key) {
             return Vec::new();
         }
-        let repo = self.http.get(&format!("{}/repos/{key}", self.api)).ok();
+        let repo = self.http.get(&format!("{}/repos/{}", self.api, parts(key).0)).ok();
         repo.and_then(|text| serde_json::from_str::<Repo>(&text).ok())
             .map(|repo| telling_topics(repo.topics))
             .unwrap_or_default()
@@ -330,7 +391,7 @@ impl Source for GitHub {
         let found = self.http.get(&url).ok().and_then(|text| serde_json::from_str::<SearchResponse>(&text).ok());
         let mut apps: Vec<AppSummary> =
             found.map(|resp| resp.items.into_iter().map(AppSummary::from).collect()).unwrap_or_default();
-        apps.retain(|app| !app.id.key.eq_ignore_ascii_case(key));
+        apps.retain(|app| !app.id.key.eq_ignore_ascii_case(parts(key).0));
         apps.truncate(limit);
         apps
     }
@@ -339,62 +400,45 @@ impl Source for GitHub {
         if !valid_key(key) {
             return Err(Error::NotFound(format!("\"{key}\" is not an owner/repository name")));
         }
-        let repo: Repo = serde_json::from_str(&self.http.get(&format!("{}/repos/{key}", self.api))?)?;
-        Ok(repo.into())
+        let (project, program) = parts(key);
+        let repo: Repo = serde_json::from_str(&self.http.get(&format!("{}/repos/{project}", self.api))?)?;
+        let mut app: AppSummary = repo.into();
+        if let Some(program) = program {
+            // (By the project's name now: it may have been renamed since.)
+            let files = crate::several::files(&self.releases(key).unwrap_or_default());
+            app.name = crate::several::named(&app.id.key, program, |name| files.contains(name));
+            app.id.key = format!("{}#{program}", app.id.key);
+        }
+        Ok(app)
     }
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         if !valid_key(key) {
             return Err(Error::NotFound(format!("\"{key}\" is not an owner/repository name")));
         }
-        let url = format!("{}/repos/{key}/releases?per_page={RELEASES_PER_APP}", self.api);
-        let mut releases: Vec<ApiRelease> = serde_json::from_str(&self.http.get(&url)?)?;
-        // The one GitHub calls the latest is asked for by itself where the list may not
-        // hold it: where all of it is test builds (Brave has thirty between two
-        // releases), or it is not in the order of its days (RPCS3's is in that of its
-        // tags, which are random).
-        let stable: Vec<&str> =
-            releases.iter().filter(|r| !r.draft && !r.is_test()).filter_map(|r| r.published_at.as_deref()).collect();
-        let day = |published: &str| published.get(..10).unwrap_or(published).to_string();
-        let in_order = stable.windows(2).filter(|pair| day(pair[0]) < day(pair[1])).count() < 3;
-        if !releases.is_empty() && (stable.is_empty() || !in_order) {
-            let latest = self.http.get(&format!("{}/repos/{key}/releases/latest", self.api));
-            let latest = latest.ok().and_then(|text| serde_json::from_str::<ApiRelease>(&text).ok());
-            if let Some(latest) = latest.filter(|latest| releases.iter().all(|r| r.tag_name != latest.tag_name)) {
-                releases.insert(0, latest);
+        let (project, program) = parts(key);
+        let mut releases = self.newest(project, RELEASES_PER_APP)?;
+        if program.is_some() || crate::several::may_be(project, &releases) {
+            // (Where that is refused, a project's page has the few it has.)
+            match self.newest(project, RELEASES_OF_SEVERAL) {
+                Ok(more) => releases = more,
+                Err(e) if program.is_some() => return Err(e),
+                Err(_) => {}
             }
         }
-        Ok(releases
-            .into_iter()
-            .filter(|r| !r.draft)
-            .map(|r| Release {
-                prerelease: r.is_test(),
-                version: r.version(),
-                published: r.published_at.unwrap_or_default().chars().take(10).collect(),
-                downloads: super::counted(r.assets.iter().map(|a| a.download_count)),
-                notes: r.body.unwrap_or_default(),
-                assets: r
-                    .assets
-                    .into_iter()
-                    .map(|a| Asset {
-                        name: a.name,
-                        size: a.size,
-                        url: a.browser_download_url,
-                        digest: a.digest,
-                        info: None,
-                        adds_source: None,
-                        classic: false,
-                    })
-                    .collect(),
-            })
-            .collect())
+        let Some(program) = program else { return Ok(releases) };
+        match crate::several::of_word(project, program, releases) {
+            Some(mine) => Ok(mine),
+            None => crate::several::of_word(project, program, self.newest(project, RELEASES_AT_MOST)?)
+                .ok_or_else(|| Error::NotFound(format!("{project} has no app called “{program}”."))),
+        }
     }
 
     fn about(&self, key: &str) -> Result<Option<String>> {
         if !valid_key(key) {
             return Ok(None);
         }
-        let readme: Readme = match self.http.get(&format!("{}/repos/{key}/readme", self.api)) {
+        let readme: Readme = match self.http.get(&format!("{}/repos/{}/readme", self.api, parts(key).0)) {
             Ok(body) => serde_json::from_str(&body)?,
             // Plenty of projects have no README; that is not a failure.
             Err(Error::NotFound(_)) => return Ok(None),
@@ -461,5 +505,59 @@ mod tests {
         assert!(!valid_key("a/b/c"));
         assert!(!valid_key("a/b?per_page=100"));
         assert!(!valid_key("../x"));
+    }
+
+    /// A project of two apps, one of which is rarely released.
+    struct Two;
+    impl Http for Two {
+        fn get(&self, url: &str) -> Result<String> {
+            let release = |tag: &str, file: &str| {
+                format!(
+                    r#"{{"tag_name":"{tag}","published_at":"2026-12-01T00:00:00Z",
+                        "assets":[{{"name":"{file}","browser_download_url":"https://github.com/ann/lamps/{file}"}}]}}"#
+                )
+            };
+            let count = url.split_once("per_page=").and_then(|(_, count)| count.parse::<usize>().ok());
+            let Some(count) = count else {
+                assert!(url.ends_with("/repos/ann/lamps") || url.ends_with("/repos/ann/lamps/readme"), "{url}");
+                return match url.ends_with("/readme") {
+                    true => Err(Error::NotFound(url.to_string())),
+                    false => Ok(r#"{"id":7,"name":"lamps","full_name":"Ann/lamps","owner":{"login":"Ann"},
+                        "html_url":"https://github.com/Ann/lamps","stargazers_count":3}"#
+                        .to_string()),
+                };
+            };
+            let mut all: Vec<String> =
+                (0..40).map(|n| release(&format!("desk-v2.{}", 90 - n), "lamps-desk-x86_64.AppImage")).collect();
+            all.insert(20, release("wall-v1.1", "lamps-wall-x86_64.AppImage"));
+            all.push(release("floor-v0.3", "lamps-floor-x86_64.AppImage"));
+            all.truncate(count);
+            Ok(format!("[{}]", all.join(",")))
+        }
+        fn download(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+            _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+        ) -> Result<String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn one_of_a_projects_apps_is_asked_for_by_its_own_id() {
+        let github = GitHub::new(std::sync::Arc::new(Two));
+        let versions = |key: &str| -> Vec<String> {
+            github.releases(key).unwrap().into_iter().map(|release| release.version).collect()
+        };
+        assert_eq!(versions("ann/lamps").len(), 30, "enough to see the others");
+        assert_eq!(versions("ann/lamps#wall"), ["wall-v1.1"]);
+        assert_eq!(versions("ann/lamps#floor"), ["floor-v0.3"], "looked for further back");
+        assert!(matches!(github.releases("ann/lamps#stairs"), Err(Error::NotFound(_))));
+        let app = github.summary("ann/lamps#wall").unwrap();
+        assert_eq!((app.id.to_string().as_str(), app.name.as_str()), ("github:Ann/lamps#wall", "Lamps Wall"));
+        assert_eq!(app.homepage, "https://github.com/Ann/lamps");
+        assert_eq!(github.about("ann/lamps#wall").unwrap(), None);
+        assert!(!valid_key("ann/lamps#") && !valid_key("ann/lamps#a/b") && !valid_key("ann/lamps#wall#floor"));
     }
 }

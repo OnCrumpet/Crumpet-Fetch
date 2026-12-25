@@ -12,7 +12,7 @@ use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::model::{AppId, SourceKind};
 use crumpet_fetch::told::{Account, Action, Told};
 use crumpet_fetch::turn::Turn;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How a game's saves stand.
@@ -23,7 +23,8 @@ pub enum Saves {
     /// Changed since they were last in step, and nothing moved yet: here, in the
     /// cloud, or some files on each side.
     Waiting { here: bool, there: bool },
-    /// The same files changed on both sides: the person chooses which to keep.
+    /// The same files changed on both sides: the person chooses which to keep. (Also
+    /// after a game ended, whatever else was sent then.)
     Differ,
     /// Brought into step now: files sent and fetched, and whether what was replaced
     /// was put aside on this device first.
@@ -37,7 +38,7 @@ type Places = (Client, Vec<(String, PathBuf)>);
 /// through Proton (GOG keeps no saves for games' Linux versions).
 pub fn game_through_proton(player: &dyn Player, id: &str) -> Option<u64> {
     let game = gog_game(player, id)?;
-    let folder = crate::winrun::folder_for(player.dirs(), &install::gog::name_of(game, "windows"));
+    let folder = game_folder(player, game);
     gog_saves::install_folder(&folder.join("prefix"), game).map(|_| game)
 }
 
@@ -45,6 +46,20 @@ pub fn game_through_proton(player: &dyn Player, id: &str) -> Option<u64> {
 pub(super) fn gog_game(player: &dyn Player, id: &str) -> Option<u64> {
     let app = AppId::parse(id).filter(|app| app.source == SourceKind::Gog)?;
     app.key.parse().ok().filter(|game| player.owns_gog(*game))
+}
+
+/// Where it is kept what a game's saves here and in GOG's cloud last agreed on: in the
+/// game's own folder, beside its Windows, so that it goes when the game is removed. It
+/// speaks of the saves in that Windows. Kept longer, it would say of a game installed
+/// again that its saves are missing here by choice, and they would not be fetched. And a
+/// file for each account: another account's cloud holds other saves.
+fn agreed_with(cloud: &Cloud, folder: &Path) -> PathBuf {
+    folder.join(format!("saves-agreed-{}.json", cloud.user)) // (not shown)
+}
+
+/// The folder a GOG game is set up in to run through Proton.
+fn game_folder(player: &dyn Player, game: u64) -> PathBuf {
+    crate::winrun::folder_for(player.dirs(), &install::gog::name_of(game, "windows"))
 }
 
 /// Where what GOG says of games is kept, one file for each game.
@@ -74,8 +89,7 @@ impl GogPlay {
     /// The game's save folders on this device, by GOG's names for them: `None` where
     /// the game has no cloud saves, or is not set up here through Proton.
     fn places(&self, player: &dyn Player, game: u64) -> Result<Option<Places>> {
-        let folder = crate::winrun::folder_for(player.dirs(), &install::gog::name_of(game, "windows"));
-        let prefix = folder.join("prefix");
+        let prefix = game_folder(player, game).join("prefix");
         let Some(installed) = gog_saves::install_folder(&prefix, game) else { return Ok(None) };
         let setup = match noted(player, game) {
             Some(setup) => setup,
@@ -124,9 +138,12 @@ impl GogPlay {
             let Some((client, places)) = self.places(player, game)? else { return Ok(None) };
             let cloud = self.saves_key(player, &client)?;
             let http = player.http();
-            // What both sides last held, and the copies put aside.
+            // The copies put aside, and what both sides last held.
             let folder = player.dirs().config.join("cloud-saves").join(game.to_string()); // (not shown)
-            let agreed = folder.join("agreed.json"); // (not shown)
+            let agreed = agreed_with(&cloud, &game_folder(player, game));
+            // (Where earlier versions kept it, for every account and beyond the game's removal.)
+            let before = folder.join("agreed.json"); // (not shown)
+            gog_saves::take_over(http.as_ref(), &cloud, &places, &before, &agreed)?;
             let Some(keep) = keep else {
                 let looked = gog_saves::look(http.as_ref(), &cloud, &places, &agreed)?;
                 let changes = &looked.changes;
@@ -134,7 +151,7 @@ impl GogPlay {
                 return Ok(Some(match (changes.both.is_empty(), here || there) {
                     (false, _) => Saves::Differ,
                     (true, true) => Saves::Waiting { here, there },
-                    (true, false) => Saves::InStep { files: looked.here },
+                    (true, false) => Saves::InStep { files: looked.on_both },
                 }));
             };
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());

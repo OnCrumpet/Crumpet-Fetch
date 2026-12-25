@@ -82,13 +82,17 @@ const SCRIPT: &str = r#"
     var words = text();
     var key = keyIn(words);
     var heading = ((document.querySelector('#mainContents h2') || {}).textContent || '');
+    // Steam's own page for asking for a key, which it shows to an account that has
+    // none. Only that is its word that a key is gone: a page of an error, a sign-in or
+    // a request to wait has no key on it either.
+    function none(words) { return !keyIn(words) && /Registering for a Steam Web API Key/i.test(words); }
     if (task === 'revoke') {
-      if (!key) return say({ state: 'revoked' });
+      if (!key) return say({ state: none(words) ? 'revoked' : 'unknown' });
       var form = new URLSearchParams({ sessionid: session(), Revoke: 'Revoke My Steam Web API Key' });
       fetch('/dev/revokekey', { method: 'POST', credentials: 'same-origin', body: form, redirect: 'follow' })
         .then(function () { return fetch(location.href, { credentials: 'same-origin', cache: 'no-store' }); })
-        .then(function (answer) { return answer.text(); })
-        .then(function (page) { say({ state: /Key:\s*[0-9A-F]{32}\b/.test(page) ? 'refused' : 'revoked' }); })
+        .then(function (answer) { return answer.ok ? answer.text() : ''; })
+        .then(function (page) { say({ state: keyIn(page) ? 'refused' : none(page) ? 'revoked' : 'unknown' }); })
         .catch(function () { say({ state: 'unknown' }); });
       return;
     }
@@ -97,7 +101,7 @@ const SCRIPT: &str = r#"
     if (/Mobile Authenticator|does not meet the requirements/i.test(words) || /Something is wrong/i.test(heading)) {
       return say({ state: 'needs-authenticator' });
     }
-    if (!/Registering for a Steam Web API Key/i.test(words)) return say({ state: 'unknown' });
+    if (!none(words)) return say({ state: 'unknown' });
     if (task !== 'make') return say({ state: 'none' });
     var sessionid = session();
     if (!sessionid) return say({ state: 'unknown' });
@@ -207,5 +211,41 @@ mod tests {
         assert!(script(Task::Revoke).contains("var task = 'revoke'"));
         // Nothing in it sends anything anywhere but Steam's own community site.
         assert!(!made.contains("http://") && !made.contains("https://"), "only the page's own addresses");
+    }
+
+    /// Runs the page's own lines over made-up pages, in Node, which every machine that
+    /// builds Crumpet has; without it there is nothing to run them with.
+    /// [The pages' words are made up, but for the two Steam's page is known by.]
+    #[test]
+    fn a_key_counts_as_gone_only_on_steams_own_word() {
+        const PAGES: &str = r#"
+          const pages = JSON.parse(process.argv[2]);
+          globalThis.window = globalThis; window.top = window;
+          globalThis.location = { protocol: 'https:', hostname: 'steamcommunity.com', pathname: '/dev/apikey', href: '/dev/apikey' };
+          globalThis.document = { readyState: 'complete', cookie: 'sessionid=1', body: { innerText: pages[0] }, querySelector: () => null };
+          window.ipc = { postMessage: (said) => console.log(said) };
+          globalThis.fetch = async (_, how) => ({ ok: pages[2] !== 'error' || how.method === 'POST', text: async () => pages[1] });
+          eval(process.argv[1]);
+        "#;
+        let key = "Key: 0123456789ABCDEF0123456789ABCDEF";
+        let none = "Registering for a Steam Web API Key";
+        for (first, second, answer, state) in [
+            (none, "", "ok", "revoked"),
+            ("Access Denied", "", "ok", "unknown"),
+            ("Too Many Requests", "", "ok", "unknown"),
+            ("", "", "ok", "unknown"),
+            (key, none, "ok", "revoked"),
+            (key, key, "ok", "refused"),
+            (key, "Too Many Requests", "ok", "unknown"),
+            (key, "Sign in to your account", "ok", "unknown"),
+            (key, none, "error", "unknown"),
+        ] {
+            let pages = serde_json::json!([first, second, answer]).to_string();
+            let ran =
+                std::process::Command::new("node").args(["-e", PAGES, "--", &script(Task::Revoke), &pages]).output();
+            let Ok(ran) = ran else { return eprintln!("Node is not here: not run") };
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert_eq!(said.trim(), format!(r#"{{"state":"{state}"}}"#), "{first} / {second} / {answer}: {ran:?}");
+        }
     }
 }

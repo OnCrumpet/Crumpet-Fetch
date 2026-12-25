@@ -4,7 +4,8 @@
 //! `v2.0.0-beta.1`). The numeric components are compared left to right; a pre-release
 //! sorts before the plain version, and pre-releases of one version by their label
 //! (alpha < beta < pre < rc), then their counters. When nothing numeric can be found the
-//! answer is "don't know", and callers fall back to "different means newer".
+//! answer is "don't know", and callers fall back to "different means newer". So it is for
+//! a tag named after a commit (`build-10714e5f6158…`): its digits count nothing.
 //!
 //! A system's own packages follow their package manager's rules instead, which differ
 //! in the details (`~`, `+`, epochs): [`compare_deb`] as dpkg orders them, [`compare_rpm`]
@@ -17,11 +18,17 @@ struct Parsed {
     /// "2:1.0": a packager's way of saying a version outranks every one without it.
     epoch: u64,
     numbers: Vec<u64>,
+    /// The letter of a later fix, where one stands right after the numbers: `3.5a` comes
+    /// after `3.5`. 0 for none.
+    letter: u32,
     /// How far along a pre-release is: `None` for a release; dev, nightly and snapshot
     /// builds first, then alpha, beta, pre (or preview) and rc.
     pre: Option<u8>,
     /// Numbers after the core version: `rc.2` -> `[2]`, an Arch `-3` package release -> `[3]`.
     suffix: Vec<u64>,
+    /// The commit it was built from, where it names one. Two builds of one version by
+    /// different commits differ, and nothing says which is the newer.
+    commit: Option<String>,
 }
 
 /// The words, digits and other marks a version is made of: "rc1" is "rc" then "1".
@@ -65,7 +72,44 @@ fn pre_rank(word: &str) -> Option<u8> {
 /// matched whole, so "1.2.3-source" is not. A source that marks test builds itself
 /// says so too; this is for the tag alone.
 pub fn is_prerelease(tag: &str) -> bool {
-    pieces(tag).iter().any(|word| pre_rank(word).is_some())
+    pieces(tag).iter().any(|word| pre_rank(word).is_some()) || parse(tag).is_some_and(|parsed| parsed.pre.is_some())
+}
+
+/// Is this word the name of a commit: seven or more hexadecimal digits, figures and
+/// letters mixed? Not a number with a letter at its end ("20261201a").
+fn is_commit(word: &str) -> bool {
+    let has_letter = |text: &str| text.contains(|c: char| c.is_ascii_alphabetic());
+    word.len() >= 7
+        && word.bytes().all(|b| b.is_ascii_hexdigit())
+        && word.contains(|c: char| c.is_ascii_digit())
+        && has_letter(&word[..word.len() - 1])
+}
+
+/// Where in a version its numbers begin, after any label ("v", "release-", "app-").
+/// None where there are none, or the first ones are part of a commit's name.
+fn numbers_at(version: &str) -> Option<usize> {
+    let start = version.find(|c: char| c.is_ascii_digit())?;
+    let word = version[..start]
+        .rfind(|c: char| !c.is_ascii_alphanumeric())
+        .map_or(0, |at| at + version[at..].chars().next().map_or(1, char::len_utf8));
+    let whole = version[word..].split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or_default();
+    (!is_commit(whole)).then_some(start)
+}
+
+/// The words before a tag's numbers, as far as they name something: "desktop" of
+/// `desktop-v2025.11.2`, nothing of `v2.0`, `release-3.4` or `nightly`.
+pub(crate) fn label(tag: &str) -> String {
+    let before = match numbers_at(tag) {
+        Some(at) => &tag[..at],
+        None => tag,
+    };
+    let usual = ["v", "ver", "version", "release", "releases", "rel", "r", "build", "tag", "stable", "latest", "final"]; // (not shown)
+    before
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty() && !usual.contains(word) && pre_rank(word).is_none() && !is_commit(word))
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 fn parse(version: &str) -> Option<Parsed> {
@@ -76,23 +120,42 @@ fn parse(version: &str) -> Option<Parsed> {
         }
         _ => (0, version),
     };
-    // Skip any leading label ("v", "release-", "app-").
-    let start = version.find(|c: char| c.is_ascii_digit())?;
+    let start = numbers_at(version)?;
     let rest = &version[start..];
     // The core version ends at the first character that is neither a digit nor a dot.
     let core_end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
     let numbers: Vec<u64> =
         rest[..core_end].split('.').filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect();
     let after = &rest[core_end..];
+    // The commit it was built from is no counter, whatever figures it has.
+    let commit = after.split(|c: char| !c.is_ascii_alphanumeric()).find(|word| is_commit(word.trim_start_matches('g')));
+    let without = commit.map(|commit| after.replacen(commit, "", 1));
+    let after = without.as_deref().unwrap_or(after);
     // A tilde sorts before the release it is attached to (Debian's "1.0~rc1").
     let words = pieces(after);
     let mut pre = words.iter().filter_map(|word| pre_rank(word)).max();
     if pre.is_none() && after.starts_with('~') {
         pre = Some(0);
     }
+    // One letter right after the numbers: `2.0b3` is a beta and `2.0a1` an alpha, as
+    // Python's projects write them; a letter alone is a later fix, as tmux has them.
+    let mut letter = 0;
+    let mut next = after.chars();
+    if let Some(c) = next.next().filter(|c| c.is_ascii_alphabetic() && !rest[..core_end].ends_with('.')) {
+        let c = c.to_ascii_lowercase();
+        match next.next() {
+            Some(digit) if digit.is_ascii_digit() => {
+                if let ('a' | 'b', None) = (c, pre) {
+                    pre = pre_rank(if c == 'a' { "alpha" } else { "beta" }); // (not shown)
+                }
+            }
+            Some(more) if more.is_alphabetic() => {}
+            _ => letter = c as u32,
+        }
+    }
     // Absurdly long digit runs (hashes) are not counters; they do not parse, and are left out.
     let suffix = words.iter().filter_map(|word| word.parse::<u64>().ok()).collect();
-    (!numbers.is_empty()).then_some(Parsed { epoch, numbers, pre, suffix })
+    (!numbers.is_empty()).then(|| Parsed { epoch, numbers, letter, pre, suffix, commit: commit.map(str::to_string) })
 }
 
 /// `Some(Ordering)` when both versions could be understood.
@@ -109,6 +172,9 @@ pub fn compare(a: &str, b: &str) -> Option<Ordering> {
             other => return Some(other),
         }
     }
+    if pa.letter != pb.letter {
+        return Some(pa.letter.cmp(&pb.letter));
+    }
     // Same numbers: 1.0-beta < 1.0, and alpha < beta < pre < rc. Between two of a kind,
     // the counters in the suffix decide: rc.1 < rc.2, and an Arch package release -1 < -2.
     let counters = || {
@@ -118,12 +184,14 @@ pub fn compare(a: &str, b: &str) -> Option<Ordering> {
             .find(|o| *o != Ordering::Equal)
             .unwrap_or(Ordering::Equal)
     };
-    Some(match (pa.pre, pb.pre) {
+    let order = match (pa.pre, pb.pre) {
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (Some(x), Some(y)) if x != y => x.cmp(&y),
         _ => counters(),
-    })
+    };
+    let other_build = pa.commit.is_some() && pb.commit.is_some() && pa.commit != pb.commit;
+    (order != Ordering::Equal || !other_build).then_some(order)
 }
 
 /// Is `candidate` an update over `installed`? Unknown formats count as an update when
@@ -411,6 +479,58 @@ mod tests {
         assert_eq!(compare("1.2.3.src", "1.2.3"), Some(Ordering::Equal));
         assert!(is_prerelease("v2.0.0-rc.1") && is_prerelease("1.0RC1") && is_prerelease("3.0-preview"));
         assert!(!is_prerelease("1.2.3-source") && !is_prerelease("1.0-1+devuan1") && !is_prerelease("v2.0.0"));
+    }
+
+    #[test]
+    fn a_commits_name_is_no_version() {
+        // As RPCS3 names its Linux builds, the first the newer of the two.
+        let (new, old) =
+            ("build-10714e5f6158ae72c1cd444dda3d524ce29b156b", "build-63128b42f1cf3d6b2ac2e5a7b2a12abf029a32e4");
+        assert_eq!(compare(new, old), None);
+        assert!(is_newer(new, old) && !is_newer(old, old));
+        assert!(is_newer("5f918ef", "9ab12cd"));
+        // A version with its commit behind it is ordered by the version, then its counters.
+        assert_eq!(compare("1.2.3-9f3c2a1", "1.2.4-1a2b3c4"), Some(Ordering::Less));
+        assert_eq!(compare("0.9-14-g9f3c2a1", "0.9-15-g1a2b3c4"), Some(Ordering::Less));
+        assert_eq!(compare("nightly-20261201-9f3c2a1", "nightly-20261201-1a2b3c4"), None, "either may be the newer");
+        assert_eq!(compare("1.2.3-9f3c2a1", "1.2.3"), Some(Ordering::Equal));
+        // Numbers that only look a little like one are numbers.
+        assert!(is_newer("20261201", "20261130") && is_newer("20261201a", "20261201"));
+        assert!(is_newer("v1234567", "v1234566"));
+    }
+
+    #[test]
+    fn a_letter_after_the_numbers_is_a_beta_before_a_figure_and_a_fix_alone() {
+        for (a, b) in [
+            ("2.0", "2.0b3"),
+            ("2.0b3", "2.0b2"),
+            ("2.0b1", "2.0a4"),
+            ("2.0a1", "1.9"),
+            ("3.5a", "3.5"),
+            ("3.5b", "3.5a"),
+            ("3.6", "3.5b"),
+            ("3.5a", "3.5a-rc1"),
+            ("3.5a-2", "3.5a-1"),
+        ] {
+            assert!(is_newer(a, b), "{a} should be newer than {b}");
+            assert!(!is_newer(b, a), "{b} should not be newer than {a}");
+        }
+        assert!(is_prerelease("v2.0b3") && is_prerelease("2.0a1") && !is_prerelease("3.5a") && !is_prerelease("1.0p1"));
+    }
+
+    #[test]
+    fn a_label_is_what_names_something() {
+        for (tag, says) in [
+            ("desktop-v2025.11.2", "desktop"),
+            ("@scope/cli@1.2.0", "scope-cli"),
+            ("v2.0", ""),
+            ("release-3.4", ""),
+            ("nightly-2026-12-01", ""),
+            ("nightly", ""),
+            ("build-10714e5f6158ae72c1cd444dda3d524ce29b156b", ""),
+        ] {
+            assert_eq!(label(tag), says, "{tag}");
+        }
     }
 
     #[test]
