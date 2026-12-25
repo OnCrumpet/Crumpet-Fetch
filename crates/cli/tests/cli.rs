@@ -371,6 +371,8 @@ fn an_assistant_searches_the_catalog_and_only_reads() {
     let files = shown["files_for_this_device"].to_string();
     assert!(files.contains("AppImage") && !files.contains(".exe") && !files.contains("arm64"), "{files}");
     assert!(shown["hidden_files"].to_string().contains("Built for Windows"), "{shown}");
+    let description = shown["description"].as_str().unwrap();
+    assert!(description.starts_with("# Lumen") && !description.contains("logo.png"), "{description}");
 
     // What went wrong is told, and the next question is answered all the same.
     let wrong = assistant.call("app_details", serde_json::json!({ "id": "github:nobody/nothing" }));
