@@ -583,7 +583,7 @@ impl Catalog {
     /// Firefox opened from a row of Flathub's said "From Flathub" on a system whose
     /// own packages have it too.
     ///
-    /// A game is asked for at the other game store by its name. Any other app is
+    /// A game is asked for at Steam and GOG by its name. Any other app is
     /// asked for at each catalog this device uses (its system's packages, Flathub,
     /// the Snap Store, the AUR and the like), and a listing is taken only where there
     /// is more than a name to say it is the same app (`merge::surely_same`). Code
@@ -600,7 +600,7 @@ impl Catalog {
         if !ASKED.lock().unwrap().get_or_insert_with(Default::default).insert(app.id.to_string().to_lowercase()) {
             return Vec::new();
         }
-        let game = [Steam, Gog].contains(&app.id.source);
+        let game = app.id.source.has_only_games();
         let asked: Vec<&Arc<dyn Source>> = self
             .sources
             .iter()
@@ -608,9 +608,7 @@ impl Catalog {
             .filter(|source| match game {
                 true => [Steam, Gog].contains(&source.kind()),
                 false => {
-                    ![Steam, Gog].contains(&source.kind())
-                        && !apart.contains(&source.kind())
-                        && !source.kind().is_forge()
+                    !source.kind().has_only_games() && !apart.contains(&source.kind()) && !source.kind().is_forge()
                 }
             })
             .collect();
@@ -3556,6 +3554,20 @@ mod tests {
         catalog.parental.family_mode = false;
         let found = catalog.elsewhere(&from("github:quillworks/Aged", "Aged", code));
         assert!(found.iter().any(|app| app.id.to_string() == "flathub:org.x.Aged"));
+    }
+
+    /// Epic's shop, which has only games, is not told of every app whose page is opened; and
+    /// a game of its is looked for at the other shops, not among the packages.
+    #[test]
+    fn an_app_is_not_looked_for_in_epics_shop_nor_a_game_of_its_among_packages() {
+        let (epic, steam) = (Told::new(SourceKind::Epic, 0, Vec::new()), Told::new(SourceKind::Steam, 0, Vec::new()));
+        let flathub = Told::new(SourceKind::Flathub, 0, Vec::new());
+        let catalog = listed_by(&[epic.clone(), steam.clone(), flathub.clone()]);
+        let asked = |source: &Told| source.asked.lock().unwrap().len();
+        catalog.elsewhere(&from("brew:gannet-notes", "Gannet Notes", "https://gannet.example"));
+        assert_eq!((asked(&epic), asked(&steam), asked(&flathub)), (0, 0, 1));
+        catalog.elsewhere(&from("epic:aa11", "Gannet Bay", ""));
+        assert_eq!((asked(&epic), asked(&steam), asked(&flathub)), (0, 1, 1));
     }
 
     /// Asked all at once, the sources are asked by the same names as one after another,
