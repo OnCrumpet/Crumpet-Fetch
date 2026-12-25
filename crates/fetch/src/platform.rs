@@ -232,6 +232,7 @@ pub const PRESETS: &[&str] = &[
     "android-arm32",
     "android-tv",
     "linux-tv",
+    "linux-tv-fedora",
     "steam-deck",
     "steam-deck-desktop",
     "crumpet-os-tv",
@@ -437,6 +438,10 @@ impl Platform {
             // A small computer or set-top box running Linux, used from the sofa.
             "linux-tv" => {
                 p(Os::Linux, X86_64, &[], linux("Debian GNU/Linux 12", LinuxFamily::Debian, Libc::Gnu), Tv, "")
+            }
+            // The same with Fedora: Plasma Bigscreen on Kinoite.
+            "linux-tv-fedora" => {
+                p(Os::Linux, X86_64, &[], linux("Fedora Linux 43", LinuxFamily::Fedora, Libc::Gnu), Tv, "")
             }
             // A Steam Deck in its gaming mode, and on its desktop.
             "steam-deck" | "steam-deck-desktop" => {

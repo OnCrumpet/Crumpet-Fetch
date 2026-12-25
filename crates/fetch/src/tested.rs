@@ -13,7 +13,9 @@
 //! * a pass on a device like theirs is a mark, and lifts the app a little in a search
 //!   (`rank`), for `COUNTS_FOR` days;
 //! * a pass on another kind of Linux is a mark without the lift;
-//! * a failure counts only against the very version that failed;
+//! * a failure counts only against the very version that failed, so where a source
+//!   does not say in a search which version it has (Flathub), only the page, which
+//!   knows, can tell of it;
 //! * all else is told on the app's page alone (`Known::told`).
 //!
 //! Others' tests (Valve's for the Steam Deck, LinuxPhoneApps.org's) are not kept here:
@@ -95,7 +97,28 @@ pub struct Test {
     /// nothing, and stays in the list so that this can be seen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawn: Option<String>,
+    /// The versions of Crumpet Fetch it is for, where not every one (`published`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch: Option<String>,
 }
+
+/// Every word a test's file may hold: what is not one of them is a slip of the pen.
+const KEYS: [&str; 14] = [
+    "format",
+    "id",
+    "app",
+    "name",
+    "version",
+    "device",
+    "system",
+    "machine",
+    "by",
+    "date",
+    "result",
+    "notes",
+    "withdrawn",
+    "fetch",
+];
 
 /// How like the person's device the one of a test was. In order: the nearest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -181,8 +204,8 @@ impl Told {
 }
 
 impl Test {
-    /// The name of the file for a test: the day, the app and the device, so that two
-    /// tests are never one file.
+    /// The name of the file for a test: the day, the app and the device. A second one of
+    /// that day has `-2` after it, and so on.
     pub fn id_for(date: &str, app: &str, device: &str) -> String {
         let mut slug = String::new();
         for letter in app.chars() {
@@ -211,7 +234,7 @@ impl Test {
         // (not shown)
         } else if !real_date(&self.date) {
             format!("\"{}\" is not a day, as 2026-12-25", self.date) // (not shown)
-        } else if self.id != Test::id_for(&self.date, &self.app, &self.device) {
+        } else if !self.named_right() {
             let id = Test::id_for(&self.date, &self.app, &self.device);
             format!("its id should be {id}") // (not shown)
         } else if !plain(&self.name, 100) || !plain(&self.version, 60) || !plain(&self.system, 60) {
@@ -225,10 +248,19 @@ impl Test {
         // (not shown)
         } else if self.withdrawn.as_ref().is_some_and(|why| !plain(why, LONGEST_NOTE)) {
             "it is withdrawn without a reason".to_string() // (not shown)
+        } else if self.fetch.as_deref().is_some_and(|range| crate::published::Range::parse(range).is_none()) {
+            "its \"fetch\" must be a range of versions such as \">=0.11.0\"".to_string()
+        // (not shown)
         } else {
             return None;
         };
         Some(said)
+    }
+
+    fn named_right(&self) -> bool {
+        let first = Test::id_for(&self.date, &self.app, &self.device);
+        let Some(rest) = self.id.strip_prefix(&first) else { return false };
+        rest.is_empty() || (2..100).any(|n| rest == format!("-{n}"))
     }
 
     /// Whether it was done on a device like this one.
@@ -236,13 +268,17 @@ impl Test {
         Platform::preset(&self.device).map_or(Reach::Elsewhere, |device| reach(&device, platform))
     }
 
-    /// Does it still say something of what is offered now? `offered` is the version, where
-    /// that is known: a failure of one that is not known to be this one counts for nothing.
+    /// Is it of the very version offered? `None` where nobody can say: the source does not
+    /// tell its version, or calls every build the same ("nightly", "latest").
+    fn of_version(&self, offered: Option<&str>) -> Option<bool> {
+        let offered = offered.filter(|offered| offered.contains(|c: char| c.is_ascii_digit()))?;
+        Some(offered == self.version || crate::version::compare(offered, &self.version) == Some(Ordering::Equal))
+    }
+
+    /// Does it still say something of what is offered now?
     fn holds(&self, offered: Option<&str>, now: u64) -> bool {
         match self.result {
-            Outcome::Fails => offered.is_some_and(|offered| {
-                offered == self.version || crate::version::compare(offered, &self.version) == Some(Ordering::Equal)
-            }),
+            Outcome::Fails => self.of_version(offered) == Some(true),
             // (A day still to come is a clock that is behind.)
             _ => days_since(&self.date, now).unwrap_or(0) <= COUNTS_FOR,
         }
@@ -316,9 +352,9 @@ impl Known {
         Some(Known { tests })
     }
 
-    /// The tests of one app that stand: the nearest device first, then the newest, and
-    /// of one day a failure first.
-    fn of(&self, id: &AppId, platform: &Platform) -> Vec<(Reach, &Test)> {
+    /// The tests of one app that stand: the nearest device first, then what holds of the
+    /// very version offered, then the newest, and of one day a failure first.
+    fn of(&self, id: &AppId, offered: Option<&str>, platform: &Platform, now: u64) -> Vec<(Reach, &Test)> {
         let id = id.to_string();
         let mut found: Vec<(Reach, &Test)> = self
             .tests
@@ -326,14 +362,18 @@ impl Known {
             .filter(|test| test.withdrawn.is_none() && test.app.eq_ignore_ascii_case(&id))
             .map(|test| (test.reach(platform), test))
             .collect();
-        found.sort_by_key(|(reach, test)| (*reach, Reverse(test.date.clone()), test.result != Outcome::Fails));
+        found.sort_by_key(|(reach, test)| {
+            let of_this = test.of_version(offered) == Some(true) && test.holds(offered, now);
+            (*reach, !of_this, Reverse(test.date.clone()), test.result != Outcome::Fails)
+        });
         found
     }
 
-    /// What a tile says of the app, by its newest test on a device like this one;
-    /// where there is none, by the newest on another kind of the same system.
+    /// What a tile says of the app, by the test of the version offered on a device like
+    /// this one, or else by the newest there; where there is none, by those on another
+    /// kind of the same system.
     pub fn mark(&self, id: &AppId, offered: Option<&str>, platform: &Platform, now: u64) -> Option<Mark> {
-        let (reach, test) = self.of(id, platform).into_iter().next()?;
+        let (reach, test) = self.of(id, offered, platform, now).into_iter().next()?;
         if reach == Reach::Elsewhere || !test.holds(offered, now) {
             return None;
         }
@@ -345,18 +385,18 @@ impl Known {
         }
     }
 
-    /// Everything an app's page tells: for each kind of device its newest test, the
-    /// nearest to this one first.
+    /// Everything an app's page tells: for each kind of device the test that says most
+    /// (as for [`Known::mark`]), the nearest to this one first.
     pub fn told(&self, id: &AppId, offered: Option<&str>, platform: &Platform, now: u64) -> Vec<Told> {
         let mut seen: Vec<&str> = Vec::new();
         let mut told = Vec::new();
-        for (reach, test) in self.of(id, platform) {
+        for (reach, test) in self.of(id, offered, platform, now) {
             if seen.contains(&test.device.as_str()) {
                 continue;
             }
             seen.push(&test.device);
             // (A failure is only called past where another version is known to be offered.)
-            let unknown = test.result == Outcome::Fails && offered.is_none();
+            let unknown = test.result == Outcome::Fails && test.of_version(offered).is_none();
             told.push(Told { test: test.clone(), reach, past: !unknown && !test.holds(offered, now) });
         }
         told
@@ -416,7 +456,12 @@ fn read_value(entry: Value) -> Result<Test, String> {
 /// come is refused too, which a reader with a slow clock must not do.
 pub fn read_file(path: &Path, now: u64) -> Result<Test, String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let test = read_value(serde_json::from_str(&text).map_err(|e| e.to_string())?)?;
+    let value: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    // (Whoever reads the published list passes such a word by: a newer copy may know it.)
+    if let Some(key) = value.as_object().and_then(|all| all.keys().find(|key| !KEYS.contains(&key.as_str()))) {
+        return Err(format!("\"{key}\" is not a word a test has")); // (not shown)
+    }
+    let test = read_value(value)?;
     if path.file_stem().is_none_or(|name| name.to_string_lossy() != test.id) {
         return Err(format!("its file should be called {}.json", test.id)); // (not shown)
     }

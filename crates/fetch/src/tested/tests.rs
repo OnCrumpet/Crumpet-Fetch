@@ -26,6 +26,7 @@ fn test(date: &str, device: &str, system: &str, result: Outcome) -> Test {
         result,
         notes: if result == Outcome::Works { String::new() } else { "It closed as it started.".into() },
         withdrawn: None,
+        fetch: None,
     }
 }
 
@@ -126,6 +127,74 @@ fn a_page_tells_each_device_once_the_nearest_first() {
 }
 
 #[test]
+fn the_version_offered_counts_before_a_newer_test_of_another() {
+    let of = |version: &str, date, result| Test { version: version.into(), ..fedora(date, result) };
+    let on = |offered, tests: &[Test]| mark_on("linux-x64-fedora", offered, tests.to_vec());
+    let mended = [of("1.4.0", "2026-12-01", Outcome::Fails), of("1.5", "2026-12-20", Outcome::Works)];
+    let passed = Some(Mark::Tested("Fedora Linux".into()));
+    assert_eq!(on(Some("1.4.0"), &mended), Some(Mark::Failed));
+    assert_eq!(on(Some("1.5"), &mended), passed);
+    assert_eq!(on(None, &mended), passed);
+    let broken = [of("1.4.0", "2026-12-01", Outcome::Works), of("1.5", "2026-12-20", Outcome::Fails)];
+    assert_eq!(on(Some("1.4.0"), &broken), passed);
+    assert_eq!(on(Some("1.5"), &broken), Some(Mark::Failed));
+    // Neither was tried: the newest says it did not work, so nothing is promised.
+    assert_eq!(on(Some("1.6"), &broken), None);
+    // One of this version that is too old to count hides no newer one.
+    let long_ago = [of("1.4.0", "2025-12-01", Outcome::Works), of("1.5", "2026-12-20", Outcome::Works)];
+    assert_eq!(on(Some("1.4.0"), &long_ago), passed);
+}
+
+#[test]
+fn a_failed_build_without_a_number_is_not_held_against_the_next() {
+    let nightly = Test { version: "nightly".into(), ..fedora("2026-12-20", Outcome::Fails) };
+    assert_eq!(mark_on("linux-x64-fedora", Some("nightly"), vec![nightly.clone()]), None);
+    let here = Platform::preset("linux-x64-fedora").unwrap();
+    let told = Known { tests: vec![nightly] }.told(&AppId::parse(APP).unwrap(), Some("nightly"), &here, NOW);
+    assert!(!told[0].past, "nobody knows whether it is another");
+}
+
+#[test]
+fn two_tests_of_one_day_are_both_kept() {
+    let first = fedora("2026-12-20", Outcome::Fails);
+    let second =
+        Test { id: format!("{}-2", first.id), version: "1.4.1".into(), ..fedora("2026-12-20", Outcome::Works) };
+    assert_eq!(second.problem(), None);
+    assert_eq!(Known::parse(&as_list(&[first.clone(), second])).unwrap().tests.len(), 2);
+    for wrong in ["-1", "-02", "-x", "2"] {
+        assert!(Test { id: format!("{}{wrong}", first.id), ..first.clone() }.problem().is_some(), "{wrong}");
+    }
+}
+
+#[test]
+fn a_test_for_newer_copies_says_so_in_the_list() {
+    let test = |fetch: &str| Test { fetch: Some(fetch.into()), ..fedora("2026-12-20", Outcome::Works) };
+    assert!(Known::parse(&as_list(&[test(">=99.0.0")])).unwrap().tests.is_empty());
+    assert_eq!(Known::parse(&as_list(&[test(">=0.1.0")])).unwrap().tests.len(), 1);
+    assert!(test("soon").problem().is_some());
+}
+
+#[test]
+fn a_misspelt_word_is_noticed_by_the_writer_and_passed_by_by_a_reader() {
+    let folder = folder("misspelt");
+    let test = fedora("2026-12-20", Outcome::Works);
+    let mut value = serde_json::to_value(&test).unwrap();
+    value["withdrawnn"] = "The machine was out of room.".into();
+    let path = folder.join(format!("{}.json", test.id));
+    std::fs::write(&path, value.to_string()).unwrap();
+    assert!(read_file(&path, NOW).unwrap_err().contains("withdrawnn"));
+    let list = serde_json::json!({ "format": 2, "tests": [value] }).to_string();
+    assert_eq!(Known::parse(&list).unwrap().tests.len(), 1);
+    // Every word it does have is known.
+    let full = Test { notes: "x".into(), withdrawn: Some("x".into()), fetch: Some("*".into()), ..test };
+    let mut words: Vec<String> = serde_json::to_value(full).unwrap().as_object().unwrap().keys().cloned().collect();
+    let mut keys = KEYS.map(String::from).to_vec();
+    words.sort();
+    keys.sort();
+    assert_eq!(words, keys);
+}
+
+#[test]
 fn a_failure_is_past_only_where_another_version_is_known_to_be_offered() {
     let known = Known { tests: vec![fedora("2026-12-20", Outcome::Fails)] };
     let here = Platform::preset("linux-x64-fedora").unwrap();
@@ -144,6 +213,7 @@ fn every_device_a_test_can_name_is_told_apart_from_the_rest() {
     }
     assert_eq!(device_of(&Platform::preset("linux-x64-fedora").unwrap()), Some("linux-x64-fedora"));
     assert_eq!(device_of(&Platform::preset("windows-server-x64").unwrap()), Some("windows-server-x64"));
+    assert_eq!(device_of(&Platform::preset("linux-tv-fedora").unwrap()), Some("linux-tv-fedora"));
 }
 
 #[test]

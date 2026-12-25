@@ -61,9 +61,11 @@ COMMANDS:
     run-recipe from-lutris <name> [n]   Draft a run recipe from Lutris's install script of that name
     recipe index <folder> [file]
                            Put a folder of recipes together as the one list Crumpet Market fetches
-    tested new <id> <works|works-with-notes|fails> <person|ai> <real|virtual> [notes]...
-                           Write down a test of an app installed here: its version, this
-                           device and today are filled in
+    tested new <id> <version> <system> <works|works-with-notes|fails> <person|ai>
+               <real|virtual> [notes]...
+                           Write down a test done today, of the version the app itself says
+                           it is, on a system such as 'Windows 11'. It was done on this
+                           kind of device, or the one --as names
     tested check <file>... Check tests for form
     tested index <folder> [file]
                            Put a folder of tests together as the one published list
@@ -330,9 +332,7 @@ fn main() -> ExitCode {
         Some("run-recipe") if (3..=4).contains(&args.len()) && args[1] == "from-lutris" => {
             run_recipe_from_lutris(&catalog, &args[2], args.get(3))
         }
-        Some("tested") if args.len() >= 6 && args[1] == "new" && !demo && !pretending => {
-            tested_new(&catalog, &state_path, &args[2..])
-        }
+        Some("tested") if args.len() >= 8 && args[1] == "new" && !demo => tested_new(&catalog, &args[2..]),
         Some("tested") if args.len() >= 3 && args[1] == "check" => tested_check(&args[2..]),
         Some("tested") if (3..=4).contains(&args.len()) && args[1] == "index" => tested_index(&args[2], args.get(3)),
         Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
@@ -1247,37 +1247,51 @@ fn recipe_index(folder: &str, to: Option<&String>) -> Result<(), String> {
     Ok(())
 }
 
-/// Write the file of a test done on this device, of an app its library has. What can be
-/// read is read, so that nobody has to be trusted to type the version right.
-fn tested_new(catalog: &Catalog, files: &Files, args: &[String]) -> Result<(), String> {
+/// Write the file of a test. The version and the system are the tester's to say: the
+/// library knows what it installed, not what an update has made of it since, and a TV or
+/// a phone has no command line to ask.
+fn tested_new(catalog: &Catalog, args: &[String]) -> Result<(), String> {
     use crumpet_fetch::tested::{device_of, Test, FORMAT};
-    let id = AppId::parse(&args[0]).ok_or_else(|| format!("\"{}\" is not an app's id", args[0]))?.to_string();
-    let library = Library::open(&files.library).0;
-    let app = library.installed(&id).ok_or_else(|| format!("{id} is not in the library: install it here first"))?;
-    let device = device_of(&catalog.platform).ok_or("this device is not like any that a test can name")?;
-    let date = crumpet_fetch::model::date_from_unix(now_unix() as i64);
-    let test = Test {
+    let id = AppId::parse(&args[0]).ok_or_else(|| format!("\"{}\" is not an app's id", args[0]))?;
+    let device = device_of(&catalog.platform).ok_or("no test can name a device like this one: --as names one")?;
+    // Its page gives the name, and shows that there is such an app.
+    let name = catalog.details(&id).map_err(|e| format!("{id}: {e}"))?.summary.name;
+    let (app, date) = (id.to_string(), crumpet_fetch::model::date_from_unix(now_unix() as i64));
+    let mut test = Test {
         format: FORMAT,
-        id: Test::id_for(&date, &app.id, device),
-        app: app.id.clone(),
-        name: app.name.clone(),
-        version: app.version.clone(),
+        id: Test::id_for(&date, &app, device),
+        app,
+        name,
+        version: args[1].clone(),
         device: device.to_string(),
-        system: catalog.platform.os_name.clone(),
-        result: one_of(&args[1], "works, works-with-notes or fails")?,
-        by: one_of(&args[2], "person or ai")?,
-        machine: one_of(&args[3], "real or virtual")?,
+        system: args[2].clone(),
+        result: one_of(&args[3], "works, works-with-notes or fails")?,
+        by: one_of(&args[4], "person or ai")?,
+        machine: one_of(&args[5], "real or virtual")?,
         date,
-        notes: args[4..].join(" "),
+        notes: args[6..].join(" "),
         withdrawn: None,
+        fetch: None,
     };
     if let Some(why) = test.problem() {
         return Err(why);
     }
-    let file = format!("{}.json", test.id);
+    // Never over one that is there: a test is written once, and another of that day is
+    // numbered.
+    let first = test.id.clone();
+    let mut number = 1;
+    let (file, mut to) = loop {
+        let file = format!("{}.json", test.id);
+        match std::fs::File::create_new(&file) {
+            Ok(to) => break (file, to),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && number < 99 => {
+                number += 1;
+                test.id = format!("{first}-{number}");
+            }
+            Err(e) => return Err(format!("cannot write {file}: {e}")),
+        }
+    };
     let text = serde_json::to_string_pretty(&test).map_err(|e| e.to_string())? + "\n";
-    // Never over one that is there: a test is written once.
-    let mut to = std::fs::File::create_new(&file).map_err(|e| format!("cannot write {file}: {e}"))?;
     std::io::Write::write_all(&mut to, text.as_bytes()).map_err(|e| format!("cannot write {file}: {e}"))?;
     println!("Wrote {file}");
     Ok(())
@@ -1314,7 +1328,13 @@ fn tested_index(folder: &str, to: Option<&String>) -> Result<(), String> {
     if let Some((path, why)) = bad.first() {
         return Err(format!("{}: {why}", path.display()));
     }
+    if tests.is_empty() {
+        return Err(format!("there are no tests in {folder}"));
+    }
     let text = crumpet_fetch::tested::as_list(&tests);
+    if crumpet_fetch::tested::Known::parse(&text).is_none() {
+        return Err("the list has grown longer than any copy reads: leave out the oldest tests".into());
+    }
     match to {
         Some(file) => {
             std::fs::write(file, text).map_err(|e| format!("cannot write {file}: {e}"))?;
