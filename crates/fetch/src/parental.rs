@@ -273,16 +273,17 @@ fn boards(country: &str) -> &'static [&'static str] {
     }
 }
 
-/// The youngest age a game is for: as the board of the person's country rates it, else as
-/// the rating made for countries without a board does ("Generic"), else as the strictest
-/// that rated it. And whether it is for adults only, which the ESRB alone sets apart from
+/// The youngest age a game is for: as the board of the person's country rates it. In a
+/// country with none, as the rating made for those does ("Generic"); else, as the
+/// strictest that rated it. And whether it is for adults only, which the ESRB alone sets apart from
 /// Mature.
 pub fn age_in(ratings: &[Rating], country: &str) -> (Option<u8>, bool) {
     let by = |board: &str| ratings.iter().find(|rating| rating.board == board).map(|rating| rating.age);
     // (One's own board that refused a game leaves it to nobody; another's says nothing here.)
-    let own = boards(country).iter().find_map(|board| by(board)).map(|age| if age < 0 { 18 } else { age });
+    let boards = boards(country);
+    let own = boards.iter().find_map(|board| by(board)).map(|age| if age < 0 { 18 } else { age });
     let any = || ratings.iter().map(|rating| rating.age).filter(|age| *age >= 0).max();
-    let age = own.or_else(|| by("Generic").filter(|age| *age >= 0)).or_else(any);
+    let age = own.or_else(|| by("Generic").filter(|age| *age >= 0 && boards.is_empty())).or_else(any);
     (age.map(|age| age.min(18) as u8), by("ESRB") == Some(18))
 }
 

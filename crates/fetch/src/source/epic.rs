@@ -205,18 +205,19 @@ struct Category {
 struct Mapped {
     #[serde(default)]
     mappings: Option<Vec<Mapping>>,
+    /// Read loosely: an odd one is no reason to lose the game.
     #[serde(default, rename = "ageGatings")]
-    ratings: Option<Vec<AgeRating>>,
+    ratings: Value,
 }
 
-/// What one ratings board says of a game.
-#[derive(Deserialize, Clone, Default)]
-#[serde(default, rename_all = "camelCase")]
-struct AgeRating {
-    rating_system: String,
-    /// The age from which it may be played, whichever board says it. -1 where the board
-    /// refused to rate it, and nothing where it was not asked.
-    age_control: Option<i32>,
+/// What each ratings board says of a game: its name, and the age from which it may be
+/// played. -1 where the board refused to rate it, and nothing where it was not asked.
+fn ratings(said: &Value) -> Vec<Rating> {
+    let one = |said: &Value| {
+        let age = said["ageControl"].as_f64()?.clamp(-1.0, 99.0) as i32;
+        Some(Rating { board: said["ratingSystem"].as_str()?.to_string(), age })
+    };
+    said.as_array().into_iter().flatten().filter_map(one).collect()
 }
 
 #[derive(Deserialize, Clone)]
@@ -435,11 +436,7 @@ impl Offer {
         app.game_kind = self.named("genre").find_map(crate::categories::map::game_kind);
         app.controls.gamepad = self.tagged("9549");
         app.cloud_saves = self.tagged("21894");
-        let ratings = self.catalog_ns.as_ref().and_then(|ns| ns.ratings.as_deref()).unwrap_or_default();
-        let ratings: Vec<Rating> = ratings
-            .iter()
-            .filter_map(|rating| Some(Rating { board: rating.rating_system.clone(), age: rating.age_control? }))
-            .collect();
+        let ratings = self.catalog_ns.as_ref().map(|ns| ratings(&ns.ratings)).unwrap_or_default();
         (app.min_age, app.adult) = crate::parental::age_in(&ratings, country);
         app.icon_url = self
             .picture(&["OfferImageWide", "DieselStoreFrontWide", "featuredMedia", "OfferImageTall", "Thumbnail"])
