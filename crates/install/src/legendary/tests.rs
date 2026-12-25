@@ -156,23 +156,20 @@ fn nothing_left(dirs: &Dirs) -> bool {
 }
 
 #[test]
-fn signing_in_keeps_the_session_in_the_keyring_and_nowhere_else() {
+fn signing_in_answers_the_session_and_leaves_it_nowhere() {
     let Some(dirs) = device("sign-in") else { return };
-    let ring = Ring::default();
-    let account = sign_in(&NoNet, &dirs, &ring, CODE, &mut || true).unwrap();
+    let (kept, account) = sign_in(&NoNet, &dirs, CODE, &mut || true).unwrap();
     assert_eq!((account.name.as_str(), account.owned.len()), ("Ada", 1));
     assert!(account.owns_key("0a1b"));
-    let kept = ring.session().unwrap().unwrap();
     assert!(kept.contains("\"r2\""), "the list was asked with r1, and Epic gave r2: {kept}");
     assert!(nothing_left(&dirs));
-    // A code Epic does not know, while signed out and while signed in.
+    // A code Epic does not know.
     let wrong = CODE.replace('0', "f");
-    assert!(sign_in(&NoNet, &dirs, &Ring::default(), &wrong, &mut || true).is_err());
-    assert!(sign_in(&NoNet, &dirs, &ring, &wrong, &mut || true).is_err());
-    assert_eq!(ring.session().unwrap(), Some(kept), "the sign-in there was still stands");
+    let said = sign_in(&NoNet, &dirs, &wrong, &mut || true).unwrap_err().to_string();
+    assert!(said.contains("did not know that sign-in"), "{said}");
     assert!(nothing_left(&dirs));
     // Something that is no code never reaches the command line.
-    assert!(sign_in(&NoNet, &dirs, &ring, "--config-file=/etc/passwd", &mut || true).is_err());
+    assert!(sign_in(&NoNet, &dirs, "--config-file=/etc/passwd", &mut || true).is_err());
 }
 
 #[test]
@@ -344,14 +341,11 @@ fn a_new_key_is_kept_also_when_nobody_waits_for_the_list() {
 }
 
 #[test]
-fn a_sign_in_whose_list_does_not_come_leaves_the_one_before() {
+fn a_sign_in_whose_list_does_not_come_is_none() {
     let Some(dirs) = device("no-list") else { return };
     std::fs::write(home(&dirs).join("list-fails"), "").unwrap();
-    let ring = Ring::default();
-    let before = LENT.replace("Ada", "Bo");
-    ring.keep(&before).unwrap();
-    assert!(sign_in(&NoNet, &dirs, &ring, CODE, &mut || true).is_err());
-    assert_eq!(ring.session().unwrap(), Some(before));
+    assert!(sign_in(&NoNet, &dirs, CODE, &mut || true).is_err());
+    assert!(nothing_left(&dirs));
     let asked = std::fs::read_to_string(home(&dirs).join("asked")).unwrap();
     assert_eq!(asked.matches("list ").count(), 2, "asked once more before giving up");
 }
@@ -428,9 +422,9 @@ fn live_the_real_legendary_says_what_epic_refused() {
     std::fs::remove_file(program(&dirs)).unwrap();
     let http = crumpet_fetch::http::NetHttp::new(None);
     let ring = Ring::default();
-    let said = sign_in(&http, &dirs, &ring, CODE, &mut || true).unwrap_err().to_string();
+    let said = sign_in(&http, &dirs, CODE, &mut || true).unwrap_err().to_string();
     assert!(said.contains("did not know that sign-in"), "{said}");
-    assert!(program(&dirs).is_file() && ring.session().unwrap().is_none() && nothing_left(&dirs));
+    assert!(program(&dirs).is_file() && nothing_left(&dirs));
     ring.keep(
         r#"{"refresh_token":"made-up","account_id":"7","displayName":"Ada","expires_at":"1970-01-01T00:00:00.000Z"}"#,
     )

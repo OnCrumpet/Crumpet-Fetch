@@ -432,40 +432,50 @@ fn quiet() -> impl FnMut(&str) -> Result<()> {
     |_| Ok(())
 }
 
-/// Sign in with the one-time code Epic's page ended with: the session goes to the
-/// keyring, and what the account owns is answered. Where it fails, the sign-in there was
-/// before stands; with none before, whoever called forgets what the keyring then has.
+/// The session of a sign-in that is not over yet: held here, and by nobody else.
+#[derive(Default)]
+struct InHand(Mutex<Option<String>>);
+
+impl Kept for InHand {
+    fn session(&self) -> Result<Option<String>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn keep(&self, session: &str) -> Result<()> {
+        *self.0.lock().unwrap() = Some(session.to_string());
+        Ok(())
+    }
+}
+
+/// Sign in with the one-time code Epic's page ended with. Answered are what to keep in the
+/// keyring, and what the account owns: whoever called keeps both together, so a sign-in
+/// that fails, or is stopped or cut short, never had anything in the keyring, and one there
+/// was before stands.
 pub fn sign_in(
     http: &dyn Http,
     dirs: &Dirs,
-    kept: &dyn Kept,
     code: &str,
     going: &mut dyn FnMut() -> bool,
-) -> Result<EpicAccount> {
+) -> Result<(String, EpicAccount)> {
     let code = epic_account::code_of(code).ok_or_else(|| Error::Parse("Epic's answer could not be read.".into()))?;
     fetch(http, dirs, &mut |_, _| going())?;
-    let session = Session::open(dirs, kept, true)?;
-    let before = session.before.clone();
+    let new = InHand::default();
+    let session = Session::open(dirs, &new, true)?;
     run(dirs, &["auth", "--code", &code], &mut quiet(), going)?;
     // (It ends well also when Epic refused the code: only the session tells.)
     session.close().map_err(|e| match e {
         e @ Error::Io(_) => e,
-        _ if matches!(kept.session(), Ok(Some(_))) => crate::said::sign_in_to_epic_again(),
         _ => Error::NotFound("Epic did not know that sign-in. Try signing in again.".into()),
     })?;
     // (The code is used up: a list that did not come is asked for once more, before the
     // person has to go through Epic's page again.)
-    let list = match library(http, dirs, kept, going) {
+    let account = match library(http, dirs, &new, going) {
         Err(Error::Cancelled) => Err(Error::Cancelled),
-        Err(_) => library(http, dirs, kept, going),
+        Err(_) => library(http, dirs, &new, going),
         list => list,
-    };
-    if let (Err(_), Some(before), Ok(Some(_))) = (&list, before, kept.session()) {
-        // Said to have failed, it leaves whoever was signed in signed in. (Unless they
-        // signed out while this was going on.)
-        let _ = kept.keep(&before);
-    }
-    list
+    }?;
+    // (As the list left it: Epic may have given another meanwhile.)
+    let session = new.session()?.ok_or_else(crate::said::sign_in_to_epic_again)?;
+    Ok((session, account))
 }
 
 /// What the account owns now.
