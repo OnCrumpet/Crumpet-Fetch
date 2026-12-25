@@ -205,3 +205,18 @@ impl Source for Forgejo {
             .collect())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing there marks an app as being for adults: its own words are gone by.
+    #[test]
+    fn an_app_is_marked_by_its_own_words() {
+        let marked = |said: &str| {
+            let answer = serde_json::json!({"name": "harbor", "full_name": "ann/harbor", "owner": {"login": "ann"}, "description": said, "html_url": "https://codeberg.org/ann/harbor"});
+            AppSummary::from(serde_json::from_value::<Repo>(answer).unwrap()).restricted
+        };
+        assert!(marked("NSFW gallery") && !marked("A gallery"));
+    }
+}

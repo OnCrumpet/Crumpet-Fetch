@@ -462,6 +462,17 @@ impl Source for GitHub {
 mod tests {
     use super::*;
 
+    /// Nothing there marks an app as being for adults: its own words are gone by.
+    #[test]
+    fn an_app_is_marked_by_its_own_words() {
+        let marked = |said: &str, topic: &str| {
+            let answer = serde_json::json!({"name": "harbor", "full_name": "ann/harbor", "owner": {"login": "ann"}, "description": said, "html_url": "https://github.com/ann/harbor", "topics": [topic]});
+            AppSummary::from(serde_json::from_value::<Repo>(answer).unwrap()).restricted
+        };
+        assert!(marked("NSFW gallery", "gallery") && marked("A gallery", "nsfw"));
+        assert!(!marked("A gallery", "gallery"));
+    }
+
     /// A project with this list of releases, and this one as the latest.
     struct Project(&'static str, &'static str);
     impl Http for Project {

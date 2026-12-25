@@ -306,14 +306,21 @@ pub fn age_in(ratings: &[Rating], country: &str) -> (Option<u8>, bool) {
 /// necessarily for adults: a filter against such sites names them too. So it only ever
 /// keeps an app out of Family mode and out of what is recommended (`AppSummary::restricted`),
 /// as F-Droid's own mark does, and never covers one in a search.
-/// [English words and the best-known sites only: a text that says nothing, or says it in
-/// another language, is not caught.]
+/// [English words, a few others and the best-known sites only: a text that says nothing,
+/// or says it in most other languages, is not caught.]
 pub fn speaks_of_adult_things<'a>(texts: impl IntoIterator<Item = &'a str>) -> bool {
     /// Anywhere in a word: "pornographic", "nhentai".
-    const PARTS: &[&str] = &["porn", "hentai", "xvideos", "xhamster", "chaturbate"]; // (not shown)
+    const PARTS: &[&str] = // (not shown)
+        &["hentai", "xvideos", "xhamster", "chaturbate", "ポルノ", "포르노", "色情"]; // (not shown)
+    /// How a word starts, or ends: inside one it is often another word altogether, as in the
+    /// Russian for "supporting" and the Czech for "energy-saving".
+    const EDGES: &[&str] = &["porn", "порн"]; // (not shown)
+    /// Pictures of something to look at, and no more (how people show their desktops), and
+    /// words that only look alike.
+    const HARMLESS: &[&str] = &["unixporn", "foodporn", "earthporn", "ansporn", "pornichet"]; // (not shown)
     /// Only as a word of its own.
     const WORDS: &[&str] = // (not shown)
-        &["nsfw", "xxx", "xnxx", "redtube", "tube8", "youjizz", "stripchat", "onlyfans", "rule34", "camgirls"]; // (not shown)
+        &["nsfw", "xnxx", "redtube", "tube8", "youjizz", "stripchat", "onlyfans", "rule34", "camgirls"]; // (not shown)
     texts.into_iter().any(|text| {
         let text = text.to_lowercase();
         let an_address = |word: &str| {
@@ -321,15 +328,27 @@ pub fn speaks_of_adult_things<'a>(texts: impl IntoIterator<Item = &'a str>) -> b
                 word.trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or("");
             host.contains('.') && crate::source::web::adult_host(host.trim_matches('.'))
         };
-        text.split(|c: char| !c.is_alphanumeric())
-            .any(|word| WORDS.contains(&word) || PARTS.iter().any(|part| word.contains(part)))
+        let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+        // (Three x alone stand in for a number or mark what is still to be done.)
+        let pairs = words.windows(2).any(|pair| {
+            matches!(pair, ["xxx", "video" | "videos" | "movie" | "movies" | "site" | "sites"] | ["rule", "34"])
+            // (not shown)
+        });
+        pairs
+            || words.iter().any(|word| {
+                WORDS.contains(word)
+                    || PARTS.iter().any(|part| word.contains(part))
+                    || (!HARMLESS.contains(word)
+                        && EDGES.iter().any(|edge| word.starts_with(edge) || word.ends_with(edge)))
+            })
             || text.split(|c: char| c.is_whitespace() || "()[]<>,;\"'".contains(c)).any(an_address)
     })
 }
 
 impl Policy {
     /// Is this left out in Family mode for its age? Something with no rating is not:
-    /// most apps have none, and hiding them all would leave little. (What is for
+    /// most apps have none, and hiding them all would leave little (but see
+    /// [`Policy::nobody_vouches`]). (What is for
     /// adults is left out whatever its rating says.) A game of Epic's, Amazon's,
     /// a launcher's or Xbox's cloud with none is. Nearly all that Epic sells and Xbox streams
     /// is rated, so little is left out.
@@ -342,6 +361,17 @@ impl Policy {
         let Some(age) = self.up_to_age.filter(|_| self.family_mode) else { return false };
         let hidden_unrated = matches!(app.id.source, Epic | Amazon | Launchers | XboxCloud);
         app.min_age.map_or(hidden_unrated, |min| min > age)
+    }
+
+    /// With an age chosen in Family mode: does this come from where anyone can put anything
+    /// and nobody says for whom it is (GitHub, GitLab, Codeberg)? What people chose for the
+    /// store's own list is vouched for, and so is what the store's makers publish. To be
+    /// asked beside [`Policy::too_old`] of what is offered, never of what is installed
+    /// already: that has to be updated and removed as before. An age there is a project's
+    /// own word (its `crumpet.json`), which can make it older and vouches for nothing.
+    pub fn nobody_vouches(&self, app: &crate::model::AppSummary) -> bool {
+        let by_age = self.family_mode && self.up_to_age.is_some();
+        by_age && app.id.source.is_forge() && !crate::index::chosen_by_people(&app.id)
     }
 }
 
@@ -558,8 +588,21 @@ mod tests {
         let says = |text: &str| speaks_of_adult_things([text]);
         assert!(says("Pornhub and others in one app") && says("An unofficial nHentai reader") && says("NSFW gallery"));
         assert!(says("Watch https://www.pornhub.com/ on a TV"), "by the bundled list of such sites");
-        for fine in ["", "Popcorn timer", "A player for Essex radio", "Reads example.org, and more", "Adult education"]
-        {
+        assert!(says("XXX videos") && says("Rule 34 viewer") && says("Порнография") && says("Gayporn tube"));
+        for fine in [
+            "",
+            "Popcorn timer",
+            "A player for Essex radio",
+            "Reads example.org, and more",
+            "Adult education",
+            "My dotfiles, from unixporn",
+            "Writes file-XXX.log",
+            "34 rules",
+            "Опорный пункт",
+            "Бесспорно",
+            "Úsporný režim",
+            "Ansporn",
+        ] {
             assert!(!says(fine), "{fine}");
         }
     }

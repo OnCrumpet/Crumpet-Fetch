@@ -225,6 +225,17 @@ impl Source for GitLab {
 mod tests {
     use super::*;
 
+    /// Nothing there marks an app as being for adults: its own words are gone by.
+    #[test]
+    fn an_app_is_marked_by_its_own_words() {
+        let marked = |said: &str| {
+            let answer =
+                serde_json::json!({"name": "harbor", "path_with_namespace": "ann/harbor", "description": said});
+            AppSummary::from(serde_json::from_value::<Project>(answer).unwrap()).restricted
+        };
+        assert!(marked("NSFW gallery") && !marked("A gallery"));
+    }
+
     /// A GitLab that turns every request away for asking too often.
     struct Busy;
     impl Http for Busy {

@@ -301,3 +301,18 @@ impl Source for Aur {
         }])
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing there marks an app as being for adults: its own words are gone by.
+    #[test]
+    fn an_app_is_marked_by_its_own_words() {
+        let marked = |said: &str| {
+            let answer = serde_json::json!({"Name": "harbor", "Version": "1.0-1", "Description": said});
+            serde_json::from_value::<Package>(answer).unwrap().summary().restricted
+        };
+        assert!(marked("NSFW gallery") && !marked("A gallery"));
+    }
+}
