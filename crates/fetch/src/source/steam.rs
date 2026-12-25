@@ -539,6 +539,18 @@ impl Steam {
         )
     }
 
+    /// Mark what another store has as Steam rates it: each with its number at Steam, if it
+    /// has one. One request for the lot.
+    pub(super) fn rate(&self, apps: &mut [(AppSummary, String)]) {
+        let ids: Vec<u64> = apps.iter().filter_map(|(_, number)| number.parse().ok()).collect();
+        let rated = self.rated_among(&ids);
+        for (app, number) in apps {
+            if let Some(rated) = number.parse().ok().and_then(|id: u64| rated.get(&id)) {
+                (app.adult, app.min_age) = (rated.adult, rated.age);
+            }
+        }
+    }
+
     /// Mark an app as Steam rates it, where it does.
     fn mark_rated(app: &mut AppSummary, id: u64, rated: &std::collections::HashMap<u64, Rated>) {
         if let Some(rated) = rated.get(&id) {

@@ -284,32 +284,180 @@ pub fn gog_result(url: &str) -> Option<String> {
         .then(|| serde_json::json!({ "code": code }).to_string())
 }
 
+/// Epic's sign-in page, as Legendary and Heroic open it: once the person has signed in,
+/// Epic sends the window to [`EPIC_DONE`], a page that is one line of JSON with a one-time
+/// code in it. (The number is the one Epic's own launcher goes by.)
+pub const EPIC_START: &str = "https://www.epicgames.com/id/login?redirectUrl=https%3A//www.epicgames.com/id/api/redirect%3FclientId%3D34a02cf8f4414e29b15921876da36f9a%26responseType%3Dcode";
+
+/// Where Epic sends a browser that has signed in.
+pub const EPIC_DONE: &str = "https://www.epicgames.com/id/api/redirect?";
+
+/// Run in Epic's pages: on the last of them, and only there, hands the window what the
+/// page says.
+pub const EPIC_SCRIPT: &str = r#"
+(function () {
+  if (window.top !== window || location.protocol !== 'https:' || location.hostname !== 'www.epicgames.com') return;
+  if (location.pathname !== '/id/api/redirect') return;
+  // (Where the window is Chromium's, the line is in a <pre> with the browser's own words beside it.)
+  function say() {
+    var line = document.querySelector('pre') || document.body;
+    window.ipc.postMessage((line && line.textContent || '').slice(0, 5000));
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', say);
+  else say();
+})();
+"#;
+
+/// May the sign-in window go to this address? Epic's own sites, and the "are you a
+/// robot" checks its sign-in page can show. Signing in to Epic as a Google, Apple or
+/// console account goes through those companies' pages, and is not possible here.
+pub fn epic_may_visit(url: &str) -> bool {
+    if url == "about:blank" || url == "about:srcdoc" {
+        return true;
+    }
+    let Some(host) = https_host(url) else { return false };
+    let within = |site: &str| host == site || host.ends_with(&format!(".{site}"));
+    let path = url.strip_prefix("https://").and_then(|rest| rest.find('/').map(|at| &rest[at..])).unwrap_or("/");
+    within("epicgames.com")
+        || within("hcaptcha.com")
+        || within("arkoselabs.com")
+        || (host == "challenges.cloudflare.com" && path.starts_with("/cdn-cgi/challenge-platform/"))
+}
+
+/// The one-time code on Epic's last page, as one line of JSON; only from that page.
+pub fn epic_result(page: &str, message: &str) -> Option<String> {
+    page.strip_prefix(EPIC_DONE)?;
+    let said: serde_json::Value = serde_json::from_str(message.trim()).ok()?;
+    let code = said.get("authorizationCode")?.as_str()?;
+    (code.len() == 32 && code.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| serde_json::json!({ "code": code }).to_string())
+}
+
+/// What is made up for one sign-in at Amazon: the number this device goes by there, and a
+/// secret that only its SHA-256 is said of beforehand, so that the one-time code is worth
+/// nothing to whoever else sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AmazonAsk {
+    pub serial: String,
+    pub verifier: String,
+}
+
+impl AmazonAsk {
+    /// `None` where the system gives no random numbers.
+    pub fn new() -> Option<AmazonAsk> {
+        let mut made = [0u8; 48];
+        getrandom::fill(&mut made).ok()?;
+        Some(AmazonAsk { serial: hex(&made[..16]).to_uppercase(), verifier: hex(&made[16..]) })
+    }
+
+    /// Amazon's sign-in page as Nile and Heroic open it, in the name of the Amazon Games
+    /// app. Once the person has signed in, Amazon sends the window to its front page with
+    /// a one-time code in the address.
+    pub fn start(&self) -> String {
+        use sha2::Digest;
+        let device = hex(format!("{}#A2UMVHOX7UP4V7", self.serial).as_bytes());
+        let proof = base64_url(&sha2::Sha256::digest(self.verifier.as_bytes()));
+        format!(
+            "https://www.amazon.com/ap/signin?openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0\
+             &openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select\
+             &openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select\
+             &openid.mode=checkid_setup&openid.oa2.scope=device_auth_access\
+             &openid.ns.oa2=http%3A%2F%2Fwww.amazon.com%2Fap%2Fext%2Foauth%2F2\
+             &openid.oa2.response_type=code&openid.oa2.code_challenge_method=S256\
+             &openid.oa2.client_id=device%3A{device}&language=en_US&marketPlaceId=ATVPDKIKX0DER\
+             &openid.return_to=https%3A%2F%2Fwww.amazon.com&openid.pape.max_auth_age=0\
+             &openid.assoc_handle=amzn_sonic_games_launcher&pageId=amzn_sonic_games_launcher\
+             &openid.oa2.code_challenge={proof}"
+        )
+    }
+
+    /// The one-time code in the address Amazon ends with, with what it is good with, as one
+    /// line of JSON; nothing for any other address.
+    pub fn result(&self, url: &str) -> Option<String> {
+        let rest = url.strip_prefix(AMAZON_DONE)?;
+        let query = rest.strip_prefix("/?").or_else(|| rest.strip_prefix('?'))?.split('#').next()?;
+        let code = query.split('&').find_map(|pair| pair.strip_prefix("openid.oa2.authorization_code="))?;
+        let plain = code.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && code.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        ((8..=400).contains(&code.len()) && plain)
+            .then(|| serde_json::json!({ "code": code, "verifier": self.verifier, "serial": self.serial }).to_string())
+    }
+}
+
+/// Where Amazon sends a browser that has signed in.
+const AMAZON_DONE: &str = "https://www.amazon.com";
+
+/// May the sign-in window go to this address? Amazon's own sites, whose sign-in page has
+/// its own puzzles against robots. [An account made in another country signs in at
+/// amazon.com too, as Heroic has it; not tried with one.]
+pub fn amazon_may_visit(url: &str) -> bool {
+    if url == "about:blank" || url == "about:srcdoc" {
+        return true;
+    }
+    https_host(url).is_some_and(|host| host == "amazon.com" || host.ends_with(".amazon.com"))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Base64 with `-` and `_`, and nothing added at the end, as OAuth wants it.
+fn base64_url(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut text = String::new();
+    for three in bytes.chunks(3) {
+        let number = three.iter().fold(0u32, |sum, byte| sum << 8 | u32::from(*byte)) << (8 * (3 - three.len()));
+        for at in 0..=three.len() {
+            text.push(char::from(LETTERS[(number >> (18 - 6 * at) & 63) as usize]));
+        }
+    }
+    text
+}
+
 /// Whose sign-in page the window shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Site {
     Steam,
     Gog,
+    Epic,
+    Amazon(AmazonAsk),
 }
 
 impl Site {
-    fn name(self) -> &'static str {
+    fn name(&self) -> &'static str {
         match self {
             Site::Steam => "Steam",
             Site::Gog => "GOG",
+            Site::Epic => "Epic Games",
+            Site::Amazon(_) => "Amazon",
         }
     }
 
-    fn start(self) -> &'static str {
+    fn start(&self) -> String {
         match self {
-            Site::Steam => STEAM_START,
-            Site::Gog => GOG_START,
+            Site::Steam => STEAM_START.to_string(),
+            Site::Gog => GOG_START.to_string(),
+            Site::Epic => EPIC_START.to_string(),
+            Site::Amazon(ask) => ask.start(),
         }
     }
 
-    fn may_visit(self, url: &str) -> bool {
+    fn may_visit(&self, url: &str) -> bool {
         match self {
             Site::Steam => steam_may_visit(url),
             Site::Gog => gog_may_visit(url),
+            Site::Epic => epic_may_visit(url),
+            Site::Amazon(_) => amazon_may_visit(url),
+        }
+    }
+
+    /// What is run in its pages. GOG's and Amazon's are asked nothing: their answer is the
+    /// address they send the window to.
+    fn script(&self) -> &'static str {
+        match self {
+            Site::Steam => STEAM_SCRIPT,
+            Site::Gog | Site::Amazon(_) => "",
+            Site::Epic => EPIC_SCRIPT,
         }
     }
 }
@@ -321,16 +469,19 @@ impl Site {
     /// signed out. Before macOS 14 there are no such places, and WebKit keeps both
     /// stores' cookies in the app's own one.
     #[cfg(any(test, target_os = "macos"))]
-    fn kept_at(self) -> [u8; 16] {
+    fn kept_at(&self) -> [u8; 16] {
         match self {
             Site::Steam => *b"\xc7\x2d\x5a\x16\x90\xe3\x4f\x0b\xa8\x41\x3e\x67\x1c\xd2\x58\x01",
             Site::Gog => *b"\xc7\x2d\x5a\x16\x90\xe3\x4f\x0b\xa8\x41\x3e\x67\x1c\xd2\x58\x02",
+            Site::Epic => *b"\xc7\x2d\x5a\x16\x90\xe3\x4f\x0b\xa8\x41\x3e\x67\x1c\xd2\x58\x03",
+            // (Its window keeps nothing: see `with_incognito`.)
+            Site::Amazon(_) => *b"\xc7\x2d\x5a\x16\x90\xe3\x4f\x0b\xa8\x41\x3e\x67\x1c\xd2\x58\x04",
         }
     }
 }
 
 /// `builder`, with this store's own place for its cookies where WebKit takes no folder.
-fn kept_apart(builder: wry::WebViewBuilder<'_>, site: Site) -> wry::WebViewBuilder<'_> {
+fn kept_apart<'a>(builder: wry::WebViewBuilder<'a>, site: &Site) -> wry::WebViewBuilder<'a> {
     #[cfg(target_os = "macos")]
     let builder = wry::WebViewBuilderExtDarwin::with_data_store_identifier(builder, site.kept_at());
     #[cfg(not(target_os = "macos"))]
@@ -409,16 +560,25 @@ pub fn run(site: Site, data_dir: &Path, unseen: bool) -> ! {
     let done = event_loop.create_proxy();
     let arrived = event_loop.create_proxy();
     let moved = event_loop.create_proxy();
-    let builder = kept_apart(WebViewBuilder::new_with_web_context(&mut context), site)
+    let (going, asked) = (site.clone(), site.clone());
+    let builder = kept_apart(WebViewBuilder::new_with_web_context(&mut context), &site)
         // Unseen, it goes straight to the store's front page: whoever was signed in
         // before still is, and is never shown a sign-in page nobody can see.
-        .with_url(if unseen { STEAM_FRONT } else { site.start() })
-        // Only Steam's pages are asked anything; GOG's answer is the address it sends
-        // the window to.
-        .with_initialization_script(if site == Site::Steam { STEAM_SCRIPT } else { "" })
+        .with_url(if unseen { STEAM_FRONT.to_string() } else { site.start() })
+        .with_initialization_script(site.script())
         .with_devtools(false)
+        // Amazon's pages would keep the person signed in to all of Amazon in this window:
+        // it forgets everything when it closes.
+        .with_incognito(matches!(site, Site::Amazon(_)))
         .with_navigation_handler(move |url| {
-            if site == Site::Gog {
+            if let Site::Amazon(ask) = &going {
+                // (A code of somebody else's is worth nothing without the secret made up here.)
+                if let Some(result) = ask.result(&url) {
+                    let _ = arrived.send_event(Happened::Done(result));
+                    return false;
+                }
+            }
+            if going == Site::Gog {
                 // [Any frame's move is seen here, not only the window's own: a frame
                 // of the human check could send itself to this address with a code of
                 // its maker's and have Crumpet Market signed in to another account. The check's
@@ -429,7 +589,7 @@ pub fn run(site: Site, data_dir: &Path, unseen: bool) -> ! {
                     return false;
                 }
             }
-            site.may_visit(&url)
+            going.may_visit(&url)
         })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_on_page_load_handler(move |event, url| {
@@ -438,7 +598,13 @@ pub fn run(site: Site, data_dir: &Path, unseen: bool) -> ! {
             }
         })
         .with_ipc_handler(move |request| {
-            if site != Site::Steam {
+            if asked == Site::Epic {
+                if let Some(result) = epic_result(&request.uri().to_string(), request.body()) {
+                    let _ = done.send_event(Happened::Done(result));
+                }
+                return;
+            }
+            if asked != Site::Steam {
                 return;
             }
             if let Some(result) = steam_result(&request.uri().to_string(), request.body()) {
@@ -488,7 +654,7 @@ pub fn run(site: Site, data_dir: &Path, unseen: bool) -> ! {
                 std::process::exit(0);
             }
             Event::NewEvents(tao::event::StartCause::ResumeTimeReached { .. }) if unseen => std::process::exit(5),
-            Event::UserEvent(Happened::Done(result)) if site == Site::Gog => {
+            Event::UserEvent(Happened::Done(result)) if site != Site::Steam => {
                 println!("{result}");
                 std::process::exit(0);
             }
@@ -560,7 +726,7 @@ fn forget(site: Site) -> ! {
     let window = WindowBuilder::new().with_visible(false).build(&event_loop);
     let Ok(window) = window else { std::process::exit(2) };
     let blank = || WebViewBuilder::new().with_url("about:blank").with_devtools(false);
-    let views = [kept_apart(blank(), site), blank()].map(|builder| match builder.build(&window) {
+    let views = [kept_apart(blank(), &site), blank()].map(|builder| match builder.build(&window) {
         Ok(view) if view.clear_all_browsing_data().is_ok() => view,
         _ => std::process::exit(2),
     });
@@ -629,7 +795,7 @@ pub fn run_post(store: post::Store, data_dir: &Path) -> ! {
         post::Store::Steam => Site::Steam,
         post::Store::Gog => Site::Gog,
     };
-    let builder = kept_apart(WebViewBuilder::new_with_web_context(&mut context), site)
+    let builder = kept_apart(WebViewBuilder::new_with_web_context(&mut context), &site)
         .with_url(draft.start(store))
         .with_initialization_script(post::script(store, &draft))
         .with_devtools(false)
@@ -739,7 +905,7 @@ pub fn run_key(task: apikey::Task, data_dir: &Path) -> ! {
     let mut context = WebContext::new(Some(data_dir.to_path_buf()));
     let heard = event_loop.create_proxy();
     let moved = event_loop.create_proxy();
-    let builder = kept_apart(WebViewBuilder::new_with_web_context(&mut context), Site::Steam)
+    let builder = kept_apart(WebViewBuilder::new_with_web_context(&mut context), &Site::Steam)
         .with_url(apikey::PAGE)
         .with_initialization_script(apikey::script(task))
         .with_devtools(false)
@@ -863,8 +1029,8 @@ enum Posting {
     At(String),
 }
 
-/// The command line of the sign-in window: `steam --data-dir <dir>`, or `gog` in
-/// place of `steam`; `post-steam` and `post-gog` post the review that waits in that
+/// The command line of the sign-in window: `steam --data-dir <dir>`, or `gog`, `epic` or
+/// `amazon` in place of `steam`; `post-steam` and `post-gog` post the review that waits in that
 /// folder. Ends the program.
 pub fn main_with(args: &[String]) -> ! {
     let dir = args.iter().position(|a| a == "--data-dir").and_then(|at| args.get(at + 1));
@@ -874,6 +1040,14 @@ pub fn main_with(args: &[String]) -> ! {
         // nothing (4) where nobody is signed in any more.
         (Some("steam-refresh"), Some(dir)) => run(Site::Steam, Path::new(dir), true),
         (Some("gog"), Some(dir)) => run(Site::Gog, Path::new(dir), false),
+        (Some("epic"), Some(dir)) => run(Site::Epic, Path::new(dir), false),
+        (Some("amazon"), Some(dir)) => match AmazonAsk::new() {
+            Some(ask) => run(Site::Amazon(ask), Path::new(dir), false),
+            None => {
+                eprintln!("the system gave no random numbers");
+                std::process::exit(2);
+            }
+        },
         (Some("post-steam"), Some(dir)) => run_post(post::Store::Steam, Path::new(dir)),
         (Some("steam-key-read"), Some(dir)) => run_key(apikey::Task::Read, Path::new(dir)),
         (Some("steam-key-make"), Some(dir)) => run_key(apikey::Task::Make, Path::new(dir)),
@@ -881,8 +1055,11 @@ pub fn main_with(args: &[String]) -> ! {
         (Some("post-gog"), Some(dir)) => run_post(post::Store::Gog, Path::new(dir)),
         (Some("steam-forget"), Some(_)) => forget(Site::Steam),
         (Some("gog-forget"), Some(_)) => forget(Site::Gog),
+        (Some("epic-forget"), Some(_)) => forget(Site::Epic),
+        // Amazon's window keeps nothing (see `with_incognito`).
+        (Some("amazon-forget"), Some(_)) => std::process::exit(0),
         _ => {
-            eprintln!("usage: steam|steam-refresh|steam-key-read|steam-key-make|steam-key-revoke|gog|post-steam|post-gog|steam-forget|gog-forget --data-dir <dir>");
+            eprintln!("usage: steam|steam-refresh|steam-key-read|steam-key-make|steam-key-revoke|gog|epic|amazon|post-steam|post-gog|steam-forget|gog-forget|epic-forget|amazon-forget --data-dir <dir>");
             std::process::exit(2);
         }
     }
@@ -891,6 +1068,61 @@ pub fn main_with(args: &[String]) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn amazons_window_asks_as_nile_does_and_takes_only_its_own_answer() {
+        // (The secret and its proof are RFC 7636's own example.)
+        let ask = AmazonAsk { serial: "0A".into(), verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into() };
+        let start = ask.start();
+        assert!(start.ends_with("code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"), "{start}");
+        assert!(start.contains("client_id=device%3A3041234132554d56484f58375550345637&"), "{start}");
+        assert!(!start.contains(' ') && !start.contains(&ask.verifier) && amazon_may_visit(&start));
+        let done = "https://www.amazon.com/?openid.mode=id_res&openid.oa2.authorization_code=ANabcdEFGH&openid.ns=x#y";
+        let said: serde_json::Value = serde_json::from_str(&ask.result(done).unwrap()).unwrap();
+        assert_eq!((said["code"].as_str(), said["serial"].as_str()), (Some("ANabcdEFGH"), Some("0A")));
+        for no in [
+            &start,
+            "https://www.amazon.com/",
+            "https://www.amazon.com.example.org/?openid.oa2.authorization_code=ANabcdEFGH",
+            "https://example.org/?https://www.amazon.com/?openid.oa2.authorization_code=ANabcdEFGH",
+            "https://www.amazon.com/?openid.oa2.authorization_code=--config%20x",
+        ] {
+            assert_eq!(ask.result(no), None, "{no}");
+        }
+        assert!(amazon_may_visit("https://opfcaptcha.amazon.com/x") && !amazon_may_visit("https://notamazon.com/"));
+        let (one, other) = (AmazonAsk::new().unwrap(), AmazonAsk::new().unwrap());
+        assert!(one != other && one.serial.len() == 32 && one.verifier.len() == 64);
+    }
+
+    #[test]
+    fn epics_window_stays_with_epic_and_its_code_comes_from_its_last_page_alone() {
+        for ok in [
+            EPIC_START,
+            "https://talon-service-prod.ecosec.on.epicgames.com/v1/init",
+            "https://newassets.hcaptcha.com/captcha/v1/x",
+            "about:srcdoc",
+        ] {
+            assert!(epic_may_visit(ok), "{ok}");
+        }
+        for no in [
+            "http://www.epicgames.com/",
+            "https://www.epicgames.com.example.org/",
+            "https://notepicgames.com/",
+            "https://challenges.cloudflare.com/elsewhere",
+            "https://accounts.google.com/",
+        ] {
+            assert!(!epic_may_visit(no), "{no}");
+        }
+        let page = "https://www.epicgames.com/id/api/redirect?clientId=x&responseType=code";
+        let said =
+            r#"{"warning":"Do not share this code","authorizationCode":"0123456789abcdef0123456789abcdef","sid":null}"#;
+        let line = r#"{"code":"0123456789abcdef0123456789abcdef"}"#;
+        assert_eq!(epic_result(page, said).as_deref(), Some(line));
+        assert_eq!(epic_result("https://www.epicgames.com/id/login?x", said), None);
+        assert_eq!(epic_result("https://www.epicgames.com.example.org/id/api/redirect?", said), None);
+        assert_eq!(epic_result(page, r#"{"authorizationCode":null}"#), None);
+        assert_eq!(epic_result(page, r#"{"authorizationCode":"--help"}"#), None);
+    }
 
     #[test]
     fn the_window_only_goes_to_steam() {
@@ -923,6 +1155,7 @@ mod tests {
     #[test]
     fn each_store_keeps_its_cookies_in_a_place_of_its_own() {
         assert_ne!(Site::Steam.kept_at(), Site::Gog.kept_at());
+        assert!(![Site::Steam.kept_at(), Site::Gog.kept_at()].contains(&Site::Epic.kept_at()));
     }
 
     #[test]

@@ -1,9 +1,11 @@
 //! Where apps come from. Adding a store (GitLab, Codeberg/Forgejo, F-Droid, Flathub,
 //! winget, ...) means implementing [`Source`]; nothing else in the app changes.
 
+pub mod amazon;
 pub mod appstore;
 pub mod apt_pin;
 pub mod aur;
+pub mod epic;
 pub mod fdroid;
 pub mod flathub;
 pub mod flatpaks;
@@ -12,6 +14,7 @@ pub mod github;
 pub mod gitlab;
 pub mod gog;
 pub mod homebrew;
+pub mod launchers;
 pub mod live;
 pub mod msstore;
 pub mod openstore;
@@ -27,6 +30,7 @@ pub mod torrent;
 pub mod web;
 pub mod winget;
 pub mod winget_index;
+pub mod xcloud;
 
 use crate::error::Result;
 use crate::model::{AppSummary, Release, SourceKind};
@@ -146,6 +150,27 @@ pub(crate) fn kind_shelf(source: &dyn Source, key: &str, page: usize) -> Result<
 }
 
 const KIND_SHELF: usize = 24;
+
+/// A name, or what was typed to find one, as the two are compared: in small letters, and
+/// without what is typed in more than one way or not at all ("Miller’s", "Millers",
+/// "Copper Tides™").
+pub(crate) fn searched(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(c, '\'' | '’' | '‘' | 'ʼ' | '`' | '´' | '™' | '®' | '©'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// The address an app of the person's opens at in a browser, by its id and its name: a
+/// website, or a game in Xbox Cloud Gaming. `None` for anything that is on the device.
+pub fn in_a_browser(id: &str, name: &str) -> Option<String> {
+    let id = crate::model::AppId::parse(id)?;
+    match id.source {
+        SourceKind::Web => Some(web::address(&id.key)),
+        SourceKind::XboxCloud => Some(xcloud::address(&id.key, name)),
+        _ => None,
+    }
+}
 
 pub trait Source: Send + Sync {
     fn kind(&self) -> SourceKind;

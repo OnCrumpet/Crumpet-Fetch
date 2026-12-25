@@ -417,17 +417,15 @@ impl Source for GitHub {
             return Err(Error::NotFound(format!("\"{key}\" is not an owner/repository name")));
         }
         let (project, program) = parts(key);
-        let mut releases = self.newest(project, RELEASES_PER_APP)?;
-        if program.is_some() || crate::several::may_be(project, &releases) {
-            // (Where that is refused, a project's page has the few it has.)
-            match self.newest(project, RELEASES_OF_SEVERAL) {
-                Ok(more) => releases = more,
-                Err(e) if program.is_some() => return Err(e),
-                Err(_) => {}
-            }
-        }
-        let Some(program) = program else { return Ok(releases) };
-        match crate::several::of_word(project, program, releases) {
+        let Some(program) = program else {
+            let few = self.newest(project, RELEASES_PER_APP)?;
+            // (Where more is refused, a project's page has the few it has.)
+            return Ok(match crate::several::may_be(project, &few) {
+                true => self.newest(project, RELEASES_OF_SEVERAL).unwrap_or(few),
+                false => few,
+            });
+        };
+        match crate::several::of_word(project, program, self.newest(project, RELEASES_OF_SEVERAL)?) {
             Some(mine) => Ok(mine),
             None => crate::several::of_word(project, program, self.newest(project, RELEASES_AT_MOST)?)
                 .ok_or_else(|| Error::NotFound(format!("{project} has no app called “{program}”."))),
@@ -562,6 +560,18 @@ mod tests {
         assert_eq!((app.id.to_string().as_str(), app.name.as_str()), ("github:Ann/lamps#wall", "Lamps Wall"));
         assert_eq!(app.homepage, "https://github.com/Ann/lamps");
         assert_eq!(github.about("ann/lamps#wall").unwrap(), None);
+        // Installed under the project's own id, it is offered its own next, or nothing:
+        // never the one that is released more often.
+        let device = crate::Platform::preset("linux-x64-debian").unwrap();
+        let sources: Vec<std::sync::Arc<dyn Source>> = vec![std::sync::Arc::new(github)];
+        let catalog = crate::Catalog::with_sources(device, std::sync::Arc::new(Two), sources, Default::default());
+        let whole = AppId::new(SourceKind::GitHub, "ann/lamps");
+        let next = |version: &str| match catalog.check_update(&whole, version) {
+            crate::catalog::UpdateStatus::Available { version, .. } => version,
+            other => format!("{other:?}"),
+        };
+        assert_eq!((next("floor-v0.1").as_str(), next("wall-v1.0").as_str()), ("floor-v0.3", "wall-v1.1"));
+        assert!(next("stairs-v1.0").starts_with("Unknown"), "{}", next("stairs-v1.0"));
         assert!(!valid_key("ann/lamps#") && !valid_key("ann/lamps#a/b") && !valid_key("ann/lamps#wall#floor"));
     }
 }

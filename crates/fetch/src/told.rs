@@ -154,6 +154,8 @@ pub enum Account {
     GitHub,
     Gog,
     Steam,
+    Epic,
+    Amazon,
 }
 
 /// A part of a client's settings.

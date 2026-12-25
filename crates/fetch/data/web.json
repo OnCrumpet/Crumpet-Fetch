@@ -1,5 +1,5 @@
 {
-  "_comment": "Well-known websites offered as web apps where a browser for remotes can open them. Written by hand; every address was checked to answer on 2026-11-21, those added since on 2026-12-24. 'kind' groups them (watch, listen, play, read, social, shop, tools, adult). 'adult' marks a site for people of 18 or over: it is hidden unless the person has switched that on. 'featured' puts it on the home page.",
+  "_comment": "Well-known websites offered as web apps where a browser for remotes can open them. Written by hand; every address was checked to answer on 2026-11-21, those added since on 2026-12-24 (Game Jolt and Humble Bundle were not: they are only linked to, since their terms allow no more, and Humble's library page is as a script made for it names it). 'kind' groups them (watch, listen, play, read, social, shop, tools, adult). 'adult' marks a site for people of 18 or over: it is hidden unless the person has switched that on. 'featured' puts it on the home page.",
   "sites": [
     {"host": "youtube.com", "name": "YouTube", "summary": "Videos from everyone, on every subject.", "kind": "watch", "featured": true},
     {"host": "netflix.com", "name": "Netflix", "summary": "Films and series by subscription.", "kind": "watch", "featured": true},
@@ -47,6 +47,8 @@
     {"host": "poki.com", "name": "Poki", "summary": "Free games that play in the browser.", "kind": "play"},
     {"host": "crazygames.com", "name": "CrazyGames", "summary": "Free games that play in the browser.", "kind": "play"},
     {"host": "itch.io", "name": "itch.io", "summary": "Independent games, many playable in the browser.", "kind": "play"},
+    {"host": "gamejolt.com", "name": "Game Jolt", "summary": "Independent games and the people who make them.", "kind": "play"},
+    {"host": "humblebundle.com", "name": "Humble Bundle", "summary": "Your Humble library of game keys and downloads, and its shop.", "kind": "play", "start": "/home/library"},
     {"host": "wikipedia.org", "name": "Wikipedia", "summary": "The free encyclopedia.", "kind": "read", "featured": true},
     {"host": "reddit.com", "name": "Reddit", "summary": "Communities on every subject.", "kind": "social"},
     {"host": "x.com", "name": "X", "summary": "Short posts and news as it happens.", "kind": "social"},

@@ -63,9 +63,32 @@ pub enum SourceKind {
     /// A Flatpak store the person added, beside Flathub (see `source::flatpaks`):
     /// `<Flatpak's name for it>/<app id>`. Each is shown under its own name.
     FlatpakStore,
+    /// The Epic Games Store.
+    Epic,
+    /// The games the person's Amazon account owns in Amazon Games, once signed in.
+    Amazon,
+    /// Games played through their maker's own launcher (Battle.net, Ubisoft Connect),
+    /// from a list kept by hand: the launcher installs and runs them.
+    Launchers,
+    /// Games streamed from Microsoft's computers and played in the browser, with an Xbox
+    /// Game Pass membership (see [`crate::gamepass`]).
+    XboxCloud,
 }
 
 impl SourceKind {
+    /// Does this store sell or give games and nothing else? No app is looked for there.
+    pub fn has_only_games(self) -> bool {
+        matches!(
+            self,
+            SourceKind::Steam
+                | SourceKind::Gog
+                | SourceKind::Epic
+                | SourceKind::Amazon
+                | SourceKind::Launchers
+                | SourceKind::XboxCloud
+        )
+    }
+
     /// A code host whose projects publish release files (as opposed to a package repository).
     pub fn is_forge(self) -> bool {
         matches!(self, SourceKind::GitHub | SourceKind::Codeberg | SourceKind::GitLab)
@@ -99,6 +122,10 @@ impl SourceKind {
             SourceKind::Repo => "App repositories",
             SourceKind::Retro => "Retro games",
             SourceKind::FlatpakStore => "Flatpak stores",
+            SourceKind::Epic => "Epic Games",
+            SourceKind::Amazon => "Amazon Games",
+            SourceKind::Launchers => "Game launchers",
+            SourceKind::XboxCloud => "Xbox Cloud Gaming",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -133,6 +160,12 @@ impl SourceKind {
             SourceKind::Repo => "Android apps from IzzyOnDroid and makers' own repositories",
             SourceKind::Retro => "Games for older consoles, from your own folders",
             SourceKind::FlatpakStore => "Linux apps from Flatpak stores you added yourself",
+            SourceKind::Epic => "Epic's store, which gives away a game every week",
+            SourceKind::Amazon => "Games your Amazon account owns, once you sign in",
+            SourceKind::Launchers => {
+                "Games played through Battle.net, Ubisoft Connect, the EA app and Rockstar's launcher"
+            }
+            SourceKind::XboxCloud => "Games played in the browser, with an Xbox Game Pass membership",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -164,6 +197,10 @@ impl SourceKind {
             SourceKind::Repo => "repo",
             SourceKind::Retro => "retro",
             SourceKind::FlatpakStore => "flatpak",
+            SourceKind::Epic => "epic",
+            SourceKind::Amazon => "amazon",
+            SourceKind::Launchers => "launcher",
+            SourceKind::XboxCloud => "xcloud",
         }
     }
 }
@@ -210,6 +247,10 @@ impl AppId {
             "repo" => SourceKind::Repo,
             "retro" => SourceKind::Retro,
             "flatpak" => SourceKind::FlatpakStore,
+            "epic" => SourceKind::Epic,
+            "amazon" => SourceKind::Amazon,
+            "launcher" => SourceKind::Launchers,
+            "xcloud" => SourceKind::XboxCloud,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -225,6 +266,16 @@ impl AppId {
             (SourceKind::GitHub, Some((project, _))) => project,
             _ => &self.key,
         }
+    }
+
+    /// The id of the whole project, for what is known of all its apps.
+    pub fn of_whole_project(&self) -> AppId {
+        AppId::new(self.source, self.project())
+    }
+
+    /// The same id, however its capitals are written?
+    pub fn same(&self, other: &AppId) -> bool {
+        self.source == other.source && self.key.eq_ignore_ascii_case(&other.key)
     }
 
     /// Which of the project's programs, where the id says: `auth`.
@@ -386,14 +437,20 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         // (postmarketOS's own packages are not on it; [its own list's address was not
         // checked, so it is not linked].)
         SourceKind::Apk => format!("https://pkgs.alpinelinux.org/packages?name={key}"),
-        // GOG's pages go by a name, which the game's entry carries; a list someone
+        // GOG's and Epic's pages go by a name, which the game's entry carries; a list someone
         // added themselves has no page. An app from its maker's website has that
         // website, which its entry carries as its homepage.
         // A torrent has no page anywhere: it is only its own description.
         // A repository's apps have no pages of their own that go by the key, nor do
         // those of a Flatpak store.
-        // A file of the person's own has none either.
+        // A file of the person's own has none either, nor has a game at Amazon or
+        // on the list of launchers' games.
         SourceKind::Gog
+        | SourceKind::Epic
+        | SourceKind::Amazon
+        | SourceKind::Launchers
+        // (A cloud game's page needs its name in its address, so its entry carries it.)
+        | SourceKind::XboxCloud
         | SourceKind::Own
         | SourceKind::Recipe
         | SourceKind::Torrent
@@ -499,9 +556,18 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         SourceKind::Steam | SourceKind::MacAppStore | SourceKind::Gog => {
             (1..=12).contains(&key.len()) && key.chars().all(|c| c.is_ascii_digit())
         }
+        SourceKind::Amazon => crate::account::amazon_key_ok(key),
+        SourceKind::Launchers => crate::launchers::key_ok(key),
+        // A namespace of Epic's: 32 letters and digits, or a word for its oldest games.
+        SourceKind::Epic => {
+            (1..=64).contains(&key.len())
+                && !key.starts_with('-')
+                && key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        }
         // A product id: twelve capitals and digits (9NCBCSZSJRSB), or fourteen for a
         // program the Store lists but does not package itself (XPDC2RH70K22MN).
-        SourceKind::MicrosoftStore => {
+        // (A game in Xbox Cloud Gaming goes by the same.)
+        SourceKind::MicrosoftStore | SourceKind::XboxCloud => {
             matches!(key.len(), 12 | 14) && key.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
         }
         // Publisher.Package, as winget writes them.
@@ -553,7 +619,15 @@ impl AppSummary {
         self.controls.remote
             || self.controls.gamepad
             || self.categories.iter().any(|kind| matches!(*kind, "video" | "music" | "games"))
-            || matches!(self.id.source, SourceKind::Steam | SourceKind::Gog)
+            || matches!(
+                self.id.source,
+                SourceKind::Steam
+                    | SourceKind::Gog
+                    | SourceKind::Epic
+                    | SourceKind::Amazon
+                    | SourceKind::Launchers
+                    | SourceKind::XboxCloud
+            )
     }
 
     /// The kind of device it was made for, where that is not a TV: "For phones" for
@@ -563,7 +637,7 @@ impl AppSummary {
     /// opens as well as any), or nothing says. (Never at odds with
     /// [`AppSummary::fit_for_tv`], which the app's page shows.)
     pub fn made_for_other_than_tv(&self) -> Option<&'static str> {
-        if self.suits_tv() || self.id.source == SourceKind::Web {
+        if self.suits_tv() || matches!(self.id.source, SourceKind::Web | SourceKind::XboxCloud) {
             return None;
         }
         match self.fit_for_tv() {

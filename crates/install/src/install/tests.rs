@@ -111,6 +111,23 @@ mod planning_and_installing {
 
     #[test]
     #[cfg(target_os = "linux")]
+    fn two_games_of_one_cloud_site_are_two_apps() {
+        use crumpet_fetch::source::xcloud::address;
+        assert_eq!(site_id("https://tsn.ca/live"), "web:tsn.ca");
+        assert_eq!(site_id("https://www.xbox.com/play"), "web:www.xbox.com");
+        let dirs = temp_dirs("xcloud");
+        let entries = [("9AAAAAAAAAA1", "Copper Tides"), ("9AAAAAAAAAA2", "Night Orchard")].map(|(id, name)| {
+            let url = address(id, name);
+            assert_eq!(site_id(&url), format!("xcloud:{id}"));
+            write_web_shortcut(&dirs, &site_id(&url), name, &url).unwrap()
+        });
+        assert_ne!(entries[0], entries[1]);
+        let text = std::fs::read_to_string(&entries[1]).unwrap();
+        assert!(text.contains("X-Crumpet-App=xcloud:9AAAAAAAAAA2") && text.contains("Name=Night Orchard"), "{text}");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
     fn links_go_to_ubuntu_touchs_own_opener_where_there_is_no_other() {
         use super::super::menu::link_opener;
         let bin = temp_dirs("link-opener").cache.join("bin");
@@ -314,6 +331,13 @@ mod planning_and_installing {
         assert!(store_link_ok("https://apps.microsoft.com/detail/XPDC2RH70K22MN"));
         assert!(store_link_ok("https://www.gog.com/en/game/the_witcher_3_wild_hunt_game"));
         assert!(!store_link_ok("https://www.gog.com/en/game/../../account"));
+        assert!(store_link_ok("https://store.epicgames.com/en-US/p/tidewater-1a2b3c"));
+        assert!(!store_link_ok("https://store.epicgames.com/en-US/p/../../account"));
+        assert!(!store_link_ok("https://store.epicgames.com.example/en-US/p/tidewater"));
+        assert!(store_link_ok("https://www.xbox.com/play/games/glass-tramway/9DEMOCLOUD01"));
+        assert!(!store_link_ok("https://www.xbox.com/play/games/../9DEMOCLOUD01"));
+        assert!(!store_link_ok("https://www.xbox.com/play/games/glass-tramway/9DEMOCLOUD01/buy"));
+        assert!(!store_link_ok("https://www.xbox.com/play/games/a?x=b#/9DEMOCLOUD01"));
         assert!(!store_link_ok("https://www.gog.com/en/game/x?redirect=elsewhere"));
         assert!(store_link_ok("https://play.google.com/store/apps/details?id=org.mozilla.firefox"));
         assert!(!store_link_ok("https://play.google.com/store/apps/details?id=org.mozilla.firefox&referrer=x"));

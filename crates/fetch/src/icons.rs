@@ -50,6 +50,10 @@ pub fn icon_key(id: &AppId) -> Option<String> {
         | SourceKind::MacAppStore
         | SourceKind::MicrosoftStore
         | SourceKind::Gog
+        | SourceKind::Epic
+        | SourceKind::Amazon
+        | SourceKind::Launchers
+        | SourceKind::XboxCloud
         | SourceKind::GooglePlay
         | SourceKind::Own
         | SourceKind::Repo
@@ -508,6 +512,9 @@ pub fn larger(url: &str) -> Option<String> {
         return rest.contains("/icons/128x128/").then(|| {
             format!("https://dl.flathub.org/media/{}", rest.replacen("/icons/128x128/", "/icons/128x128@2/", 1))
         });
+    }
+    if let Some(large) = crate::source::epic::larger(url) {
+        return Some(large);
     }
     let rest = url.strip_prefix("https://")?;
     let (host, path) = rest.split_once('/')?;

@@ -25,7 +25,7 @@ pub enum Keeper {
 /// Who keeps what an install of this kind puts on the device.
 pub fn keeper(action: &Action) -> Keeper {
     match action {
-        Action::ShowCommand | Action::OpenStore | Action::Torrent => Keeper::Nobody,
+        Action::ShowCommand | Action::OpenStore | Action::OpenLauncher | Action::Torrent => Keeper::Nobody,
         Action::RunCommand | Action::BuildFromAur | Action::Click => Keeper::System,
         _ => Keeper::Library,
     }

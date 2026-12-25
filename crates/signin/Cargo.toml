@@ -15,3 +15,6 @@ workspace = true
 wry = "0.58"
 tao = "0.38"
 serde_json = "1"
+# Amazon's sign-in: a number made up for it, and proof later of who made it up.
+getrandom = "0.3"
+sha2 = "0.11"

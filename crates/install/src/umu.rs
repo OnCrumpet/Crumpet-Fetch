@@ -47,7 +47,8 @@ pub fn id_in(answer: &str) -> Option<String> {
 /// does. An error when it could not be asked or gave no answer that can be read:
 /// that is not "unknown", and whoever asks must not forget a game over it.
 pub fn lookup(http: &dyn Http, store: &str, codename: &str) -> crumpet_fetch::error::Result<Option<String>> {
-    let plain = (1..=64).contains(&codename.len()) && codename.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let plain = (1..=64).contains(&codename.len())
+        && codename.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'));
     if !store_ok(store) || !plain {
         return Ok(None);
     }
