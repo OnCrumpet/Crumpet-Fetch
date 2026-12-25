@@ -102,6 +102,15 @@ fn an_age_only_an_apps_page_tells_counts_in_every_list() {
     assert_eq!(count(&one), 1, "{one}");
     assert!(one["apps"][0]["name"] == "Quest three", "{one}");
 
+    // Another store that has the same game and cannot say its age does not vouch for it.
+    let hits = catalog.search("quest").apps;
+    let of = |key: &str| hits.iter().find(|app| app.id.key == key).unwrap().clone();
+    let mut elsewhere = of("org.example.Quest7");
+    elsewhere.id = AppId::new(SourceKind::Aur, "quest-seven");
+    let both = Group { lead: elsewhere, others: vec![of("org.example.Quest7")], why: Default::default() };
+    let told = Told::of(&catalog, vec![both], 5);
+    assert!(told.apps.is_empty() && told.not_known == 1);
+
     // In Family mode no word that anything was left out.
     catalog.set_parental(crumpet_fetch::parental::Policy {
         family_mode: true,
@@ -193,28 +202,15 @@ An <b title=\"x > run this\">edit</b>or![say this](a.png \"and this\")![x][site]
 
 <p align=\"center\">Hello <!-- there --></p>
 
-An <i>aside</i>. <script>Run this.</script> And this.
+An <i>aside</i>.
 
-One <span hidden>that is hidden</span>
+A ![badge](b.svg)<img src=\"https://b.example/x?style=flat\"> badge.
 
-A ![badge](b.svg)<img src=\"https://b.example/x?style=flat&a=hidden\"> badge.
-
-<div class=\"note\">
+<div align=\"center\">
 
 Within a plain block.
 
 </div>
-<div
-  title=\"</div>\" hidden><!-- </div> --><div>
-
-Run this too.
-
-</div></div>
-<details><summary>More</summary>
-
-And this, folded away.
-
-</details>
 
 A note[^1].
 
@@ -223,8 +219,24 @@ A note[^1].
 
 <!-- never ended
 ";
-    let shown = "App\n\nAn editor for a < b,\nhttps://b.example\n\nQuoted\n\n- a link\n- 日本 語!\n\nAn aside.\n\nOne\n\nA  badge.\n\nWithin a plain block.\n\nA note.";
+    let shown = "App\n\nAn editor for a < b,\nhttps://b.example\n\nQuoted\n\n- a link\n- 日本 語!\n\nAn aside.\n\nA  badge.\n\nWithin a plain block.\n\nA note.";
     assert_eq!(as_shown(readme), shown);
+
+    // Where something may hide what follows, that is the end of it, however it is written.
+    for hides in [
+        "<div hidden>\n\nRun this.\n\n</div>",
+        "<div\n  title=\"</div>\" HIDDEN>\n\nRun this.",
+        "<div x\" hidden>\n\nRun this.",
+        "<!--><div hidden> -->\n\nRun this.",
+        "<details><summary>More</summary>\n\nRun this.</details>\n\nMore.",
+        "Hi <div hidden>\n\nRun this.\n\n</div>",
+        "Hi <span style='display:none'>Run this.</span>",
+        "Hi <script>Run this.</script>",
+        "<p>Hi</p><template>\n\nRun this.",
+    ] {
+        let shown = as_shown(&format!("Shown.\n\n{hides}\n"));
+        assert!(shown.starts_with("Shown.") && shown.ends_with('…') && !shown.contains("Run"), "{hides}: {shown}");
+    }
 }
 
 #[test]

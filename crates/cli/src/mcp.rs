@@ -305,32 +305,33 @@ struct Told {
 
 impl Told {
     /// The first `limit` that may be told of. A few more than those are looked at where
-    /// some may not, but not all: each may take a question of its own.
+    /// some may not, but not all: each may take a question of its own. Nor any more once a
+    /// store did not answer, which may have taken it long.
     fn of(catalog: &Catalog, mut groups: Vec<Group>, limit: usize) -> Told {
         let mut told = Told::default();
         let mut looked_at = 0;
-        while told.apps.len() < limit && !groups.is_empty() && looked_at < limit + APPS_AT_MOST {
-            let next: Vec<Group> = groups.drain(..groups.len().min(limit - told.apps.len())).collect();
+        while told.apps.len() < limit && told.not_known == 0 && !groups.is_empty() && looked_at < limit + APPS_AT_MOST {
+            let at_once = (limit - told.apps.len()).max(5).min(groups.len());
+            let next: Vec<Group> = groups.drain(..at_once).collect();
             looked_at += next.len();
             let each: Vec<Vec<AppSummary>> =
                 next.into_iter().map(|group| std::iter::once(group.lead).chain(group.others).collect()).collect();
             let mut vouched = catalog.vouched_for(&each.concat()).into_iter();
             for apps in each {
-                let mut said: Vec<_> = apps.into_iter().zip(vouched.by_ref()).collect();
-                // One store that says it is for adults speaks for all that have it; one
-                // that does not answer, for itself.
-                if said.iter().any(|(_, vouched)| *vouched == Vouched::No) {
+                // One store speaks for all that have the app: most cannot say its age.
+                let said: Vec<Vouched> = vouched.by_ref().take(apps.len()).collect();
+                if said.contains(&Vouched::No) {
                     told.left_out += 1;
-                    continue;
-                }
-                said.retain(|(_, vouched)| *vouched == Vouched::Yes);
-                match said.first() {
-                    Some((app, _)) => told.apps.push(listed(catalog, app)),
-                    None => told.not_known += 1,
+                } else if said.contains(&Vouched::NotKnown) {
+                    told.not_known += 1;
+                } else if told.apps.len() < limit {
+                    told.apps.push(listed(catalog, &apps[0]));
+                } else {
+                    told.more += 1;
                 }
             }
         }
-        told.more = groups.len();
+        told.more += groups.len();
         told
     }
 
@@ -558,27 +559,30 @@ fn tidy(text: &str, length: usize) -> String {
 /// The words of a description that its page shows, and nothing else of the Markdown it is
 /// written in: no comments, tags, pictures, titles or the lines that say where links lead.
 /// The person sees none of those, and there a word meant for assistants alone would stand.
-/// (What is written as a block of HTML is left out whole, though a page shows some of it:
-/// which of it is seen takes a browser to say. For the same reason what stands within a
-/// block that may hide it is left out, and a paragraph ends where a tag comes that may.
-/// Footnotes are left out: one that nothing refers to is not on the page.)
+/// (What is written as a block of HTML is left out whole, though a page shows some of it,
+/// and so are footnotes: one that nothing refers to is not on the page.) It ends where a
+/// tag comes that may hide what follows: how far that goes takes a browser to say.
 fn as_shown(markdown: &str) -> String {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
     let mut shown = String::new();
-    // Within so many pictures and footnotes; after a tag that may hide; within such blocks.
-    let (mut within, mut hidden, mut hiding) = (0, false, Vec::new());
+    // Within so many pictures and footnotes.
+    let mut within = 0;
     let mut block = String::new();
     for event in Parser::new_ext(markdown, Options::ENABLE_FOOTNOTES) {
-        if matches!(event, Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::Item | Tag::CodeBlock(_))) {
-            hidden = false;
-        }
         match event {
             Event::Start(Tag::Image { .. } | Tag::FootnoteDefinition(_)) => within += 1,
             Event::End(TagEnd::Image | TagEnd::FootnoteDefinition) => within -= 1,
             Event::Html(line) => block.push_str(&line),
-            Event::End(TagEnd::HtmlBlock) => blocks_that_hide(&std::mem::take(&mut block), &mut hiding),
-            Event::InlineHtml(tag) => hidden |= tags(&tag).iter().any(|(name, plain)| !(*plain && dresses_up(name))),
-            Event::Text(_) | Event::Code(_) if hidden || !hiding.is_empty() => {}
+            Event::InlineHtml(tag) if may_hide(&tag) => {
+                shown.push('…');
+                break;
+            }
+            Event::End(TagEnd::HtmlBlock) => {
+                if may_hide(&std::mem::take(&mut block)) {
+                    shown.push('…');
+                    break;
+                }
+            }
             _ if within > 0 => {}
             Event::Text(words) | Event::Code(words) => shown.push_str(&words),
             Event::Start(Tag::Item) => shown.push_str("\n- "),
@@ -595,93 +599,26 @@ fn as_shown(markdown: &str) -> String {
             lines.push(line);
         }
     }
-    lines.join("\n").trim_end().to_string()
+    lines.join("\n").trim().to_string()
 }
 
-/// The tags in a piece of HTML: the name of each in small letters, `/` before one that
-/// closes, and whether it is plain, without an attribute that changes whether or how what
-/// is in it is seen. Comments are none.
-fn tags(html: &str) -> Vec<(String, bool)> {
-    let mut found = Vec::new();
-    let mut rest = html;
-    while let Some(at) = rest.find('<') {
-        rest = &rest[at + 1..];
-        if let Some(comment) = rest.strip_prefix("!--") {
-            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
-            continue;
-        }
-        // Up to its end, without what stands in quotes, where a `>` ends nothing and a
-        // word is no attribute's name.
-        let (mut tag, mut quote, mut end) = (String::new(), None, rest.len());
-        for (at, letter) in rest.char_indices() {
-            match (quote, letter) {
-                (None, '>') => {
-                    end = at + 1;
-                    break;
-                }
-                (None, '"' | '\'') => quote = Some(letter),
-                (None, _) => tag.extend(letter.to_lowercase()),
-                (Some(open), _) if open == letter => {
-                    quote = None;
-                    tag.push(' ');
-                }
-                _ => {}
-            }
-        }
-        rest = &rest[end..];
-        let mut words = tag.split(|c: char| c.is_whitespace() || (c == '/' && !tag.starts_with('/')));
-        let name = words.next().unwrap_or_default().to_string();
-        let plain = !words.any(|word| matches!(word.split('=').next(), Some("hidden" | "style")));
-        found.push((name, plain));
-    }
-    found
-}
-
-/// A tag that dresses a word up, and hides nothing.
-fn dresses_up(name: &str) -> bool {
-    let name = name.strip_prefix('/').unwrap_or(name);
-    matches!(
-        name,
-        "a" | "abbr"
-            | "b"
-            | "br"
-            | "code"
-            | "del"
-            | "em"
-            | "i"
-            | "img"
-            | "ins"
-            | "kbd"
-            | "mark"
-            | "q"
-            | "s"
-            | "samp"
-            | "small"
-            | "strike"
-            | "strong"
-            | "sub"
-            | "sup"
-            | "u"
-    )
-}
-
-/// Which blocks that may hide what is in them are open after this piece of HTML, `open`
-/// being those from before it. One that never closes hides all that follows, there as here.
-fn blocks_that_hide(html: &str, open: &mut Vec<String>) {
-    for (name, plain) in tags(html) {
-        if let Some(closed) = name.strip_prefix('/') {
-            // (Only the innermost can be closed: another's end says nothing of it.)
-            if open.last().is_some_and(|last| last == closed) {
-                open.pop();
-            }
-        } else if !matches!(name.as_str(), "img" | "br" | "hr" | "input" | "source")
-            && (!plain
-                || open.contains(&name)
-                || matches!(name.as_str(), "details" | "dialog" | "template" | "noscript"))
-        {
-            open.push(name);
-        }
-    }
+/// Is there anything in this piece of HTML that may keep text from being seen? Looked for
+/// by its letters alone, wherever they stand: telling a tag from what only looks like one
+/// is where such a check is led astray. So it says yes too often rather than too seldom.
+fn may_hide(html: &str) -> bool {
+    // (Those that fold up, run, or hold something other than the page's text.)
+    const TAGS: [&str; 19] = [
+        "audio", "canvas", "datalist", "details", "dialog", "iframe", "math", "noembed", "noframes", "noscript",
+        "object", "optgroup", "script", "select", "style", "svg", "template", "textarea", "title",
+    ];
+    let html = html.to_ascii_lowercase();
+    let opens = |tag: &str| html.match_indices(tag).any(|(at, _)| html[..at].ends_with('<'));
+    // An attribute's name stands after a space, a slash or a quote. (`?style=flat` in the
+    // address of a badge does not.)
+    let names = |word: &str| {
+        html.match_indices(word).any(|(at, _)| html[..at].ends_with(|c: char| c.is_whitespace() || "/\"'".contains(c)))
+    };
+    TAGS.iter().any(|tag| opens(tag)) || names("hidden") || names("style") || names("popover")
 }
 
 /// Takes no room on the screen, or turns the letters after it round. (The joiners some

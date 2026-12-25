@@ -2036,6 +2036,8 @@ impl Catalog {
                     app.min_age = app.min_age.max(min_age);
                 }
                 Ok(None) => {}
+                // (On a list still, and gone from the store.)
+                Err(Error::NotFound(_)) => return Vouched::No,
                 Err(_) => return Vouched::NotKnown,
             }
             if app.adult || self.left_out(&app) {
