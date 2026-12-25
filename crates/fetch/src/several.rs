@@ -123,9 +123,11 @@ impl<'a> Program<'a> {
             return false;
         }
         let alone = |one: &Program, beside: &Program| -> (bool, bool) {
-            // ("app-release.apk" is no name.)
-            let own: Vec<&String> = one.files.difference(&beside.files).filter(|file| *file != "app").collect(); // (not shown)
-                                                                                                                 // (A word that the other's own files have as well is the project's name.)
+            // ("app-release.apk" is no name, unless its release has one of its own.)
+            let unnamed = one.labels.iter().any(|label| label.split('-').all(for_any));
+            let counts = |file: &&String| !unnamed || *file != "app"; // (not shown)
+            let own: Vec<&String> = one.files.difference(&beside.files).filter(counts).collect();
+            // (A word that the other's own files have as well is the project's name.)
             let theirs = |label: &str| beside.files.difference(&one.files).any(|file| has_words(file, label));
             let says = |label: &str| !label.split('-').all(for_any) && !theirs(label);
             let called = |file: &str| one.labels.iter().any(|label| has_words(file, label) && says(label));
@@ -403,11 +405,21 @@ pub(crate) fn whose<'a>(project: &str, releases: &'a [Release], installed: &str)
         // (not shown)
     };
     let of = |group: &[&'a Release]| {
-        let by_name = |release: &Release| kin(project, &label(&release.version), &mine);
-        let its_files: BTreeSet<String> =
-            group.iter().filter(|release| by_name(release)).flat_map(|release| named(release)).collect();
-        let ours = |release: &&Release| by_name(release) || !named(release).is_disjoint(&its_files);
-        let kept: Vec<&Release> = group.iter().copied().filter(ours).collect();
+        let mut kept: Vec<&'a Release> =
+            group.iter().copied().filter(|release| kin(project, &label(&release.version), &mine)).collect();
+        // (Step by step: first the name changed and then the file.)
+        loop {
+            let its_files: BTreeSet<String> = kept.iter().flat_map(|release| named(release)).collect();
+            let its_labels: BTreeSet<String> = kept.iter().map(|release| label(&release.version)).collect();
+            let ours = |release: &&Release| {
+                its_labels.contains(&label(&release.version)) || !named(release).is_disjoint(&its_files)
+            };
+            let more: Vec<&Release> = group.iter().copied().filter(ours).collect();
+            if more.len() <= kept.len() {
+                break;
+            }
+            kept = more;
+        }
         match kept.len() {
             0 => Whose::Nobodys,
             all if all == releases.len() => Whose::TheProjects,
@@ -647,6 +659,12 @@ mod tests {
             release("auth-v1.1", &["app-release.apk", "harbor-auth-1.1.deb"]),
         ];
         assert_eq!(mine("ann/harbor", &half, "auth-v1.0").unwrap(), ["auth-v1.1"]);
+        let shared = "completions.tar.gz";
+        let two = [
+            release("cli-v2.0", &["lamps-cli-linux-amd64.tar.gz", shared]),
+            release("desk-v1.2", &["app-x86_64.AppImage", shared]),
+        ];
+        assert_eq!(mine("ann/lamps", &two, "desk-v1.2").unwrap(), ["desk-v1.2"]);
         // Files that are called alike, or by no name, say nothing: the releases' names do.
         for file in ["app-release.apk", "x86_64.AppImage"] {
             let alike = [release("photos-v3.0", &[file]), release("auth-v1.1", &[file])];
@@ -684,6 +702,15 @@ mod tests {
             assert_eq!(one(now, &["harbor.deb"], "v1.0").unwrap(), [now]);
         }
         assert_eq!(one("studio-v2.1", &["studio.deb"], "2.0").unwrap(), ["studio-v2.1"]);
+        // First the name changed, then the file.
+        let steps = [
+            release("studio-v3.0", &["studio.deb"]),
+            release("studio-v2.0", &["harbor.deb"]),
+            release("v1.0", &["harbor.deb"]),
+        ];
+        for old in ["2.0", "v1.0"] {
+            assert_eq!(mine("ann/harbor", &steps, old).unwrap().len(), 3, "{old}");
+        }
         // The files stayed the same while the name changed, twice over.
         let renamed = [release("borealis-2.0", &["harbor.deb"]), release("aurora-1.0", &["harbor.deb"])];
         assert_eq!(mine("ann/harbor", &renamed, "aurora-1.0").unwrap().len(), 2);
