@@ -10,8 +10,21 @@ use std::path::Path;
 /// Run Flatpak and wait for it, giving up (and stopping it) when `keep_going` says so.
 /// How far it has got is read from what it prints and passed on in thousandths.
 pub fn run_flatpak(dirs: &Dirs, args: &[&str], keep_going: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<()> {
-    run_watched(&dirs.flatpak, args, "Flatpak", Some(flatpak_progress), keep_going)
+    let mut told = false;
+    run_watched(&dirs.flatpak, args, "Flatpak", Some(flatpak_progress), &mut |done, of| {
+        // All of it has come down, and is being put in place: for a large runtime that
+        // takes minutes, in which a page went on saying "Downloading 99%".
+        if done == ALL_FETCHED && !told {
+            told = true;
+            super::stage::on(super::stage::Stage::Installing);
+        }
+        keep_going(done, of)
+    })
 }
+
+/// How far, in thousandths, a Flatpak install is once nothing is left to fetch. Never
+/// quite full, for it is still working.
+const ALL_FETCHED: u64 = 990;
 
 /// Where Flathub's own description of itself is, which `flatpak remote-add` reads.
 pub const FLATHUB_REPO: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
@@ -104,8 +117,11 @@ pub fn flatpak_progress(line: &str) -> Option<u64> {
         .and_then(|digits| digits.into_iter().rev().collect::<String>().parse::<u64>().ok())
         .unwrap_or(0)
         .min(100);
-    // Never quite full while it is still working: the last step is not fetching.
-    Some((((at - 1) * 1000 + percent * 10) / of).min(990))
+    // (Flatpak stands at 99% or at 100% while it puts the last thing in place.)
+    if at == of && percent >= 99 {
+        return Some(ALL_FETCHED);
+    }
+    Some((((at - 1) * 1000 + percent * 10) / of).min(ALL_FETCHED - 1))
 }
 
 /// The versions of one add-on a listing of a remote holds, for one processor: the
