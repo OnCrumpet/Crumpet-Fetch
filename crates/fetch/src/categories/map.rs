@@ -180,6 +180,26 @@ pub fn snap(name: &str) -> Filed {
     }
 }
 
+/// OpenStore's 22 categories.
+pub fn openstore(name: &str) -> Filed {
+    match name {
+        "Books & Comics" | "News & Magazines" => category("reading"),
+        "Business & Finance" | "Productivity" => category("office"),
+        "Communication & Social" => category("chat"),
+        "Developer Tools" => category("develop"),
+        "Education & Reference" | "Science & Engineering" => category("learning"),
+        "Entertainment" | "Media & Video" => category("video"),
+        "Games" => category("games"),
+        "Graphics" => category("graphics"),
+        "Health & Fitness" => category("health"),
+        "Music & Audio" => category("music"),
+        "Accessibility" | "Personalisation" | "Travel & Weather" | "Utilities" => category("utilities"),
+        "Shopping" => category("shopping"),
+        // ("Food & Drink", "Lifestyle" and "Sports" are no kind Crumpet has.)
+        _ => NOTHING,
+    }
+}
+
 /// F-Droid's categories (117 since May 2026, `config/categories.yml` in fdroiddata).
 pub fn fdroid(name: &str) -> Filed {
     if let Some(kind) = game_kind(name) {
@@ -404,6 +424,32 @@ pub const SNAP: [&str; 20] = [
     "server-and-cloud",
     "social",
     "utilities",
+];
+
+/// OpenStore's 22 categories, as `/api/v4/categories` listed them on 2026-12-22.
+pub const OPENSTORE: [&str; 22] = [
+    "Accessibility",
+    "Books & Comics",
+    "Business & Finance",
+    "Communication & Social",
+    "Developer Tools",
+    "Education & Reference",
+    "Entertainment",
+    "Food & Drink",
+    "Games",
+    "Graphics",
+    "Health & Fitness",
+    "Lifestyle",
+    "Media & Video",
+    "Music & Audio",
+    "News & Magazines",
+    "Personalisation",
+    "Productivity",
+    "Science & Engineering",
+    "Shopping",
+    "Sports",
+    "Travel & Weather",
+    "Utilities",
 ];
 
 /// F-Droid's 117 categories, as `config/categories.yml` in fdroiddata names them.

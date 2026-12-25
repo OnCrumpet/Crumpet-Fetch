@@ -190,7 +190,15 @@ fn names(app: &AppSummary) -> Vec<String> {
     }
     // An Android id ends in whatever its maker liked (".android", ".music", ".signal"):
     // there the whole id says which app it is (see `likeness`), and its end nothing.
-    let tail = Some(app.id.key.rsplit(['/', '.']).next().unwrap_or(&app.id.key))
+    // Most of OpenStore's are the other way round, "notes.nextcloud": the end is the
+    // maker. (Its older ones are not: "com.ubuntu.calculator".)
+    let key = match app.id.key.split_once('.') {
+        Some((name, maker)) if app.id.source == SourceKind::OpenStore && (name.len() > 3 || !maker.contains('.')) => {
+            name
+        }
+        _ => &app.id.key,
+    };
+    let tail = Some(key.rsplit(['/', '.']).next().unwrap_or(key))
         .filter(|tail| !android_store(app.id.source) && !kind_of_thing(tail))
         // (Epic's are code words, "ginger", that another program may be called by.)
         .filter(|_| app.id.source != SourceKind::Epic)
@@ -840,7 +848,7 @@ fn home_at(url: &str) -> Option<String> {
 /// Is there more than a shared name to say these two are one app: the store's own
 /// lists, the same home page, or the same makers by name? What a page asks before it
 /// offers, unasked, a second source for an app from a place where anyone may take a
-/// name (a snap, an AUR package): a search shows both and lets the person judge, a
+/// name (a snap, an OpenStore app, an AUR package): a search shows both and lets the person judge, a
 /// page that says "also from the Snap Store" has judged for them.
 pub fn surely_same(a: &AppSummary, b: &AppSummary) -> bool {
     if same_project(a, b) {
@@ -849,7 +857,7 @@ pub fn surely_same(a: &AppSummary, b: &AppSummary) -> bool {
     if !same_app(a, b) {
         return false;
     }
-    let open = |kind: SourceKind| matches!(kind, SourceKind::Snap | SourceKind::Aur);
+    let open = |kind: SourceKind| matches!(kind, SourceKind::Snap | SourceKind::OpenStore | SourceKind::Aur);
     if !open(a.id.source) && !open(b.id.source) {
         return true;
     }
@@ -1107,7 +1115,10 @@ pub fn made_by_site(app: &AppSummary, site: &AppSummary) -> bool {
     let site_name = squash(labels.iter().rev().nth(1).unwrap_or(&""));
     known_same(&app.id, &site.id)
         || (site_name.chars().count() >= 3
-            && !matches!(app.id.source, SourceKind::Aur | SourceKind::Snap | SourceKind::Torrent)
+            && !matches!(
+                app.id.source,
+                SourceKind::Aur | SourceKind::Snap | SourceKind::Torrent | SourceKind::OpenStore
+            )
             && makers(app).contains(&site_name))
 }
 
@@ -1761,6 +1772,21 @@ mod tests {
         assert!(surely_same(&signal, &with("snap:signal", "signal", "Signal Foundation", "")));
         assert!(!surely_same(&signal, &with("snap:signal", "signal", "somebody", "https://example.org/signal")));
         assert!(!surely_same(&signal, &with("aur:signal", "signal", "", "https://github.com/someone/signal")));
+        assert!(!surely_same(
+            &signal,
+            &with("openstore:signal.somebody", "signal", "somebody", "https://open-store.io/app/x")
+        ));
+        // OpenStore's ids end in the maker, who is not the app.
+        let client = with("flathub:com.nextcloud.desktopclient.nextcloud", "Nextcloud", "Nextcloud", "");
+        let notes =
+            with("openstore:notes.nextcloud", "Notes", "Nextcloud", "https://open-store.io/app/notes.nextcloud");
+        assert!(!same_app(&client, &notes) && !surely_same(&client, &notes));
+        assert_eq!(names(&notes), ["notes"]);
+        assert_eq!(names(&with("openstore:com.nextcloud.notes", "Notes", "", "")), ["notes"]);
+        // Nor is what a stranger there writes as the maker a proof of being the website's own.
+        let site = with("web:reddit.com", "Reddit", "", "https://reddit.com");
+        let by = |id: &str| made_by_site(&with(id, "Reddit", "Reddit", ""), &site);
+        assert!(by("winget:Reddit.Reddit") && !by("openstore:reddit.somebody"));
         assert!(!surely_same(
             &signal,
             &with("pacman:signal-cli", "signal-cli", "", "https://github.com/AsamK/signal-cli")

@@ -321,6 +321,7 @@ fn removal_of(id: &AppId, p: &Platform, purge: bool) -> Option<Removal> {
             (command, Some(format!("apt-get -s remove {name}"))) // (not shown)
         }
         SourceKind::Snap => (format!("sudo snap remove {name}"), None), // (not shown)
+        SourceKind::OpenStore => (super::click::removal(name), None),
         SourceKind::Winget => (format!("winget uninstall --id {name} --exact --silent --disable-interactivity"), None),
         _ => return None,
     };
@@ -463,8 +464,17 @@ pub fn remove_with(removal: &Removal, dirs: &Dirs) -> Result<()> {
     }
     let mut args = rest.clone();
     args.extend(also.iter().map(String::as_str));
-    run_program(&program, &args, rest.first().copied().unwrap_or("it"), &mut |_, _| true)
-        .map_err(crate::said::for_removal)
+    run_program(&program, &args, spoken_of(&removal.command), &mut |_, _| true).map_err(crate::said::for_removal)
+}
+
+/// What the person is told refused, where a removal fails: the tool that was run. An
+/// Ubuntu Touch app is taken off by the phone's own service, not by `busctl`.
+pub(super) fn spoken_of(command: &str) -> &str {
+    match command.split_whitespace().find(|word| *word != "sudo") {
+        Some("busctl") => "Ubuntu Touch", // (not shown)
+        Some(tool) => tool,
+        None => "it",
+    }
 }
 
 /// [`remove_with`] on the computer `host` is: what the removal is rehearsed with
@@ -498,7 +508,7 @@ pub fn remove_on(host: &dyn crate::os::Host, removal: &Removal) -> Result<()> {
     }
     let mut args = rest.clone();
     args.extend(also.iter().map(String::as_str));
-    let tool = rest.first().copied().unwrap_or("it");
+    let tool = spoken_of(&removal.command);
     let mut printed: Vec<String> = Vec::new();
     let code = host
         .stream(program, &args, &mut |line| printed.push(line.to_string()))
