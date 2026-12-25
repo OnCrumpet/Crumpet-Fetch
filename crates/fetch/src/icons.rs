@@ -147,7 +147,7 @@ pub fn fetch_wide_picture(http: &dyn Http, dir: &Path, key: &str, id: &AppId) ->
     if kept.is_some() && fresh_note(&looked, RECHECK_AFTER) {
         return kept.flatten();
     }
-    let Ok(url) = social_preview(http, &id.key) else { return kept.flatten() };
+    let Ok(url) = social_preview(http, id.project()) else { return kept.flatten() };
     let noted = std::fs::read_to_string(from_note(dir, &wide)).unwrap_or_default();
     // Another picture than the one kept (or none now): the one kept goes.
     if url.as_deref() != noted.lines().next().filter(|from| !from.is_empty()) {
@@ -170,7 +170,7 @@ fn find_project_logo(http: &dyn Http, dir: &Path, key: &str, id: &AppId) -> Resu
     if id.source != SourceKind::GitHub {
         return Ok(None);
     }
-    let readme = match http.get(&format!("https://raw.githubusercontent.com/{}/HEAD/README.md", id.key)) {
+    let readme = match http.get(&format!("https://raw.githubusercontent.com/{}/HEAD/README.md", id.project())) {
         Ok(text) => text,
         Err(e) if says_missing(&e) => String::new(),
         // Offline, turned away or the like: not remembered, so it is tried again
