@@ -3,10 +3,11 @@
 A plugin adds something to Crumpet Market. Anyone can make one and share it on GitHub, and
 nobody has to be asked. It is one small file in a public repository.
 
-There are two kinds so far. Themes are planned, and are not read yet.
+There are three kinds.
 
 - a **source**: somewhere apps come from
 - **recipes**: how to find apps on their makers' own websites
+- a **theme**: other colours
 
 A plugin holds data only. It can't contain a program, a script or anything else that runs.
 
@@ -48,6 +49,44 @@ A website that leads on to such an address isn't followed there. If a package se
 software source, the person is asked when it is installed, whatever `adds_source` says. The
 apps are listed under your plugin's name, and never take the place of a shared recipe's.
 
+### A theme
+
+Nine colours for light pages, nine for dark ones, or both, written in the plugin's own file:
+
+```json
+{
+  "format": 1,
+  "type": "theme",
+  "name": "Plain ink",
+  "summary": "Black, white and one accent.",
+  "dark": {
+    "page": "#000000", "card": "#121212", "raised": "#1f1f1f",
+    "line": "#303030", "outline": "#808080",
+    "text": "#f5f5f5", "quiet-text": "#b0b0b0",
+    "accent": "#e0a8ff", "on-accent": "#1c0028"
+  }
+}
+```
+
+| Colour | |
+|---|---|
+| `page`, `card`, `raised` | Behind everything, a card on it, and what is set apart on a card |
+| `line` | Between things |
+| `outline` | Around what can be typed in or switched |
+| `text`, `quiet-text` | Words, and small print |
+| `accent`, `on-accent` | The main button and what is chosen, and the words on that button |
+
+All nine are needed for each side. A TV is always dark, so a theme with only light colours
+changes nothing there. The colours that carry a meaning stay Crumpet Market's own: good,
+careful, wrong, the ring around what is chosen, and one for each source.
+
+**A theme that is hard to read is hidden.** Words need 4.5 to 1 against everything they are
+drawn on, and outlines 3 to 1, as the
+[Web Content Accessibility Guidelines](https://www.w3.org/TR/WCAG22/#contrast-minimum) ask.
+`crumpet-fetch plugin check` measures all of it and names each pair that is too close.
+
+Somebody who uses your theme keeps the colours as they were when they added it.
+
 ## 2. Write `crumpet-plugin.json`
 
 Put it at the top of the repository:
@@ -65,10 +104,10 @@ Put it at the top of the repository:
 | Field | |
 |---|---|
 | `format` | `1` |
-| `type` | `source` or `recipes` |
+| `type` | `source`, `recipes` or `theme` |
 | `name` | Up to 60 letters. Not the name of a source Crumpet Market already has, and without "Crumpet" in it |
 | `summary` | A line or two on what it is, up to 300 letters |
-| `source` | Where the list, store or file of recipes is: a file in this repository, or an `https://` address |
+| `source` | Not for a theme. Where the list, store or file of recipes is: a file in this repository, or an `https://` address |
 | `key` | Optional, for a source. The fingerprint of a signed store's key. A store with another key is then refused |
 | `systems` | Optional. What there are apps for: `linux`, `windows`, `macos`, `android`, `ios`. Left out: any |
 | `fetch` | Optional. The versions of Crumpet Fetch it is for, such as `>=0.11.0` ([VERSIONING.md](VERSIONING.md)) |
@@ -105,6 +144,7 @@ Every plugin that is left out is listed with its reason. It may be:
 - of a kind, or in a format, that needs a newer version
 - for other systems than the person's
 - named like a source Crumpet Market already has
+- a theme that is hard to read, or has a colour missing
 - on the list of reported plugins
 
 ## The list of reported plugins

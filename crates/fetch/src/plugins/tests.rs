@@ -132,15 +132,26 @@ fn the_demo_has_a_community() {
     let catalog = crate::Catalog::demo(arch());
     let mut all = catalog.community_plugins().unwrap();
     let names = |all: &Community| all.plugins.iter().map(|plugin| plugin.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&all), ["Small makers", "Meadow", "Straight from the maker", "Workshop tools", "Harbor apps"]);
+    assert_eq!(
+        names(&all),
+        ["Small makers", "Meadow", "Straight from the maker", "Workshop tools", "Plain ink", "Harbor apps"]
+    );
     Order::Stars.sort(&mut all.plugins);
     assert_eq!(names(&all)[0], "Harbor apps");
     Order::Name.sort(&mut all.plugins);
     assert_eq!(names(&all)[0], "Harbor apps");
     let why: Vec<(&str, &str)> = all.hidden.iter().map(|hidden| (hidden.name.as_str(), hidden.why.as_str())).collect();
     assert!(why.contains(&("quick-tools", "It was reported for harmful apps.")), "{why:?}");
-    assert!(why.contains(&("Plain ink", NEWER)), "{why:?}");
+    assert!(why.contains(&("Sea shanties", NEWER)), "{why:?}");
+    assert!(why.contains(&("Pale mist", HARD_TO_READ)), "{why:?}");
     assert!(why.contains(&("Pocket apps", "Its apps are for iOS, not for this device.")), "{why:?}");
+
+    // A theme's colours are in its own file: there is nothing more to fetch.
+    let ink = all.plugins.iter().find(|plugin| plugin.name == "Plain ink").unwrap();
+    assert!(ink.kind == Kind::Theme && ink.theme.is_some() && ink.address.is_empty());
+    let (can, know) = look_at_theme(ink, crate::library::now_unix());
+    assert!(can[0].text.contains("colours, and nothing else") && know.iter().all(|fact| fact.mark == Mark::Good));
+    assert!(catalog.look_at_plugin(ink, &Have::default()).is_err(), "a theme is no store");
 
     let look = |name: &str| {
         let plugin = all.plugins.iter().find(|plugin| plugin.name == name).unwrap();
@@ -197,6 +208,7 @@ fn a_new_one_says_so() {
         updated: String::new(),
         licence: None,
         address: String::new(),
+        theme: None,
     };
     let added = own::Added { name: "Tools".into(), url: "https://a.example/a.json".into(), ..Default::default() };
     let offer = Offer {

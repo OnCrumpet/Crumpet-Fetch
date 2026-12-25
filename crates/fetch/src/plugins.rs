@@ -5,14 +5,17 @@
 //! `crumpet-plugin`; a client that opens its list of them asks GitHub for that topic and
 //! reads each project's file. What the file may say is in `docs/PLUGINS.md`.
 //!
-//! **A plugin is data, never a program.** There are two kinds, both added exactly as an
-//! address the person pasted (`crate::stores`):
+//! **A plugin is data, never a program.** There are three kinds. Two are added exactly as
+//! an address the person pasted (`crate::stores`):
 //!
 //! * a source: the address of a list of apps, a signed Crumpet store, a Flatpak store or
 //!   an F-Droid repository;
 //! * recipes: a list of them, each saying how to find an app on its maker's website. No
 //!   one of ours has read these, so they are held to more than the shared ones
 //!   (`crate::recipe::from_outside`), and their apps are kept apart from the shared ones'.
+//!
+//! The third is a theme: colours, which stand in the plugin's own file. One that is hard to
+//! read is hidden (`crate::themes`). The client keeps the colours of the one it uses.
 //!
 //! A kind this version does not know is hidden with that as the reason, never guessed at.
 //! (Torrent search plugins do run code. They are no part of this, and are never listed.)
@@ -27,6 +30,7 @@
 //! 1. `Catalog::community_plugins()` when the person opens the list, not before.
 //! 2. `Catalog::look_at_plugin(&plugin, &have)` when they open one: what it would add,
 //!    how much of it is for this device, and what to know first. Nothing is added yet.
+//!    (A theme is all there already: `plugins::look_at_theme`.)
 //! 3. If they agree, `Look::offer` is accepted like any other store's.
 
 use crate::error::{Error, Result};
@@ -38,6 +42,7 @@ use crate::recipe::LeftOut;
 use crate::safety::{self, About, Fact, Mark};
 use crate::source::own;
 use crate::stores::{Accepted, Offer};
+use crate::themes::{Refused, Theme};
 use crate::told::Told;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -70,6 +75,8 @@ pub enum Kind {
     Source,
     /// How to find apps on their makers' websites.
     Recipes,
+    /// Other colours for the client.
+    Theme,
 }
 
 impl Kind {
@@ -77,6 +84,7 @@ impl Kind {
         match self {
             Kind::Source => "Source",
             Kind::Recipes => "Recipes",
+            Kind::Theme => "Theme",
         }
     }
 
@@ -84,6 +92,7 @@ impl Kind {
         match word {
             "source" => Some(Kind::Source),   // (not shown)
             "recipes" => Some(Kind::Recipes), // (not shown)
+            "theme" => Some(Kind::Theme),     // (not shown)
             _ => None,
         }
     }
@@ -123,8 +132,10 @@ pub struct Plugin {
     pub created: String,
     pub updated: String,
     pub licence: Option<String>,
-    /// What it adds: an address `crate::stores` reads.
+    /// What it adds: an address `crate::stores` reads. Empty for a theme.
     pub address: String,
+    /// Its colours, for a theme.
+    pub theme: Option<Theme>,
 }
 
 /// One that is not offered, and why.
@@ -199,6 +210,8 @@ pub struct Look {
 const UNREADABLE: &str = "Its crumpet-plugin.json is missing or can't be read.";
 const NEWER: &str = "It needs a newer Crumpet Market.";
 const NO_SOURCE: &str = "It doesn't say where its apps are.";
+const NO_COLOURS: &str = "Its colours are missing or can't be read.";
+const HARD_TO_READ: &str = "Its colours make some text hard to read.";
 const FALSE_NAME: &str = "It uses the name of a source Crumpet Market already has.";
 
 const SYSTEMS: [(&str, Os); 5] = [
@@ -251,6 +264,7 @@ struct Read {
     name: String,
     about: String,
     address: String,
+    theme: Option<Theme>,
 }
 
 /// Read one. An error is the reason to hide it, with its name where that much was read.
@@ -265,6 +279,7 @@ fn read(text: &str, at: &str, platform: &Platform) -> std::result::Result<Read, 
     if format.is_some_and(|format| format > u64::from(FORMAT)) || !fits {
         return no(NEWER);
     }
+    let theme = Theme::read(&raw);
     let Ok(file) = serde_json::from_value::<File>(raw) else { return no(UNREADABLE) };
     if name.is_empty() || file.kind.is_empty() {
         return no(UNREADABLE);
@@ -285,8 +300,16 @@ fn read(text: &str, at: &str, platform: &Platform) -> std::result::Result<Read, 
             false => Err((name, format!("Its apps are for {}, not for this device.", theirs.join(", ")))),
         };
     }
+    let about = line(&file.summary, 300);
+    if kind == Kind::Theme {
+        return match theme {
+            Err(Refused::Unreadable) => no(NO_COLOURS),
+            Err(Refused::HardToRead) => no(HARD_TO_READ),
+            Ok(theme) => Ok(Read { kind, name, about, address: String::new(), theme: Some(theme) }),
+        };
+    }
     let Some(address) = address(at, &file.source, &file.key) else { return no(NO_SOURCE) };
-    Ok(Read { kind, name, about: line(&file.summary, 300), address })
+    Ok(Read { kind, name, about, address, theme: None })
 }
 
 /// What is wrong with a plugin's file, for whoever is writing it. Empty: nothing.
@@ -311,6 +334,10 @@ pub fn problems(text: &str) -> Vec<String> {
     let at = format!("{RAW}owner/name/HEAD/{FILE}"); // (not shown)
     if let Err((_, why)) = read(&everywhere.to_string(), &at, &platform) {
         found.push(why);
+    }
+    if written["type"] == "theme" {
+        // (not shown)
+        found.extend(crate::themes::problems(&written));
     }
     if written["summary"].as_str().unwrap_or("").trim().is_empty() {
         let why = "it has no summary, so its card says nothing of what it is"; // (not shown)
@@ -436,6 +463,7 @@ impl Repo {
             updated: day(&self.pushed_at),
             licence: licence.filter(|id| !id.is_empty() && id != "NOASSERTION"), // (not shown)
             address: read.address,
+            theme: read.theme,
         })
     }
 }
@@ -523,6 +551,38 @@ pub(crate) fn not_as_it_says(plugin: &Plugin) -> Error {
         .into()
 }
 
+/// Is it lately put on GitHub? Said of every plugin that is.
+fn is_new(plugin: &Plugin, now: u64) -> Option<Fact> {
+    let new = days_since(&plugin.created, now).is_some_and(|days| days < NEW_FOR);
+    new.then(|| fact(Mark::Risk, About::Review, "It has been on GitHub for less than a month."))
+}
+
+/// What a theme can do, and what to know before it is added.
+pub fn look_at_theme(plugin: &Plugin, now: u64) -> (Vec<Fact>, Vec<Fact>) {
+    let mut can = vec![
+        fact(Mark::Good, About::Access, "It changes Crumpet Market's colours, and nothing else."),
+        fact(Mark::Good, About::Access, "It can't run anything by itself, or change your other plugins."),
+    ];
+    match plugin.theme {
+        Some(Theme { light: None, .. }) => {
+            can.push(fact(Mark::Note, About::Access, "It has dark colours only. Light pages stay as they are."))
+        }
+        Some(Theme { dark: None, .. }) => {
+            can.push(fact(Mark::Note, About::Access, "It has light colours only. Dark pages stay as they are."))
+        }
+        _ => {}
+    }
+    let mut know =
+        vec![fact(Mark::Good, About::Review, "Crumpet Market has measured that its text can be read on its colours.")];
+    know.extend(is_new(plugin, now));
+    know.push(fact(
+        Mark::Good,
+        About::Updates,
+        "Its colours stay as they are now, even if its maker changes them later.",
+    ));
+    (can, know)
+}
+
 /// How many websites, and how many recipes that are left out, are named one by one.
 const NAMED: usize = 6;
 
@@ -590,9 +650,7 @@ pub(crate) fn look(plugin: &Plugin, offer: Offer, seen: Seen, system: &str, now:
         format!("Only {} decides what is in it. Crumpet Market checks neither the plugin nor its apps.", plugin.by);
     let mut risks = vec![fact(Mark::Risk, About::Review, who)];
     risks.extend(seen.recipes.iter().flat_map(of_recipes));
-    if days_since(&plugin.created, now).is_some_and(|days| days < NEW_FOR) {
-        risks.push(fact(Mark::Risk, About::Review, "It has been on GitHub for less than a month."));
-    }
+    risks.extend(is_new(plugin, now));
     let reach = safety::of_source(source, system).into_iter().find(|fact| fact.about == About::Access);
     risks.extend(reach.map(|reach| match source {
         // (Said of the apps: the plugin itself has just been said to run nothing.)

@@ -1,6 +1,6 @@
 {
  "search": {
-  "total_count": 8,
+  "total_count": 10,
   "items": [
    {
     "id": 1,
@@ -151,6 +151,44 @@
     "topics": [
      "crumpet-plugin"
     ]
+   },
+   {
+    "id": 9,
+    "name": "pale-mist",
+    "full_name": "example-wren/pale-mist",
+    "owner": {
+     "login": "example-wren"
+    },
+    "description": "",
+    "html_url": "https://github.com/example-wren/pale-mist",
+    "stargazers_count": 5,
+    "created_at": "2026-01-08T09:00:00Z",
+    "pushed_at": "2026-10-02T12:00:00Z",
+    "license": {
+     "spdx_id": "MIT"
+    },
+    "topics": [
+     "crumpet-plugin"
+    ]
+   },
+   {
+    "id": 10,
+    "name": "sea-shanties",
+    "full_name": "example-moss/sea-shanties",
+    "owner": {
+     "login": "example-moss"
+    },
+    "description": "",
+    "html_url": "https://github.com/example-moss/sea-shanties",
+    "stargazers_count": 2,
+    "created_at": "2026-01-08T09:00:00Z",
+    "pushed_at": "2026-09-14T12:00:00Z",
+    "license": {
+     "spdx_id": "MIT"
+    },
+    "topics": [
+     "crumpet-plugin"
+    ]
    }
   ]
  },
@@ -190,7 +228,29 @@
    "format": 1,
    "type": "theme",
    "name": "Plain ink",
-   "summary": "Black, white and one accent."
+   "summary": "Black, white and one accent.",
+   "light": {
+    "page": "#f7f7f7",
+    "card": "#ffffff",
+    "raised": "#ececec",
+    "line": "#dcdcdc",
+    "outline": "#767676",
+    "text": "#111111",
+    "quiet-text": "#474747",
+    "accent": "#7a1fa2",
+    "on-accent": "#ffffff"
+   },
+   "dark": {
+    "page": "#000000",
+    "card": "#121212",
+    "raised": "#1f1f1f",
+    "line": "#303030",
+    "outline": "#808080",
+    "text": "#f5f5f5",
+    "quiet-text": "#b0b0b0",
+    "accent": "#e0a8ff",
+    "on-accent": "#1c0028"
+   }
   },
   "https://raw.githubusercontent.com/example-kai/pocket-apps/HEAD/crumpet-plugin.json": {
    "format": 1,
@@ -342,6 +402,29 @@
      ]
     }
    ]
+  },
+  "https://raw.githubusercontent.com/example-wren/pale-mist/HEAD/crumpet-plugin.json": {
+   "format": 1,
+   "type": "theme",
+   "name": "Pale mist",
+   "summary": "Soft greys on softer greys.",
+   "light": {
+    "page": "#f7f7f7",
+    "card": "#ffffff",
+    "raised": "#ececec",
+    "line": "#dcdcdc",
+    "outline": "#767676",
+    "text": "#9aa0ab",
+    "quiet-text": "#b4b8c0",
+    "accent": "#7a1fa2",
+    "on-accent": "#ffffff"
+   }
+  },
+  "https://raw.githubusercontent.com/example-moss/sea-shanties/HEAD/crumpet-plugin.json": {
+   "format": 1,
+   "type": "music",
+   "name": "Sea shanties",
+   "summary": "Other music for the TV."
   }
  }
 }
