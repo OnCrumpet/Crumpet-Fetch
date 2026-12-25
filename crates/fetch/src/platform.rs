@@ -441,8 +441,8 @@ impl Platform {
             }
             // The same with Fedora: Plasma Bigscreen on Kinoite.
             "linux-tv-fedora" => {
-                let mut tv =
-                    p(Os::Linux, X86_64, &[], linux("Fedora Linux 43", LinuxFamily::Fedora, Libc::Gnu), Tv, "");
+                let about = linux("Fedora Linux 43", LinuxFamily::Fedora, Libc::Gnu); // (not shown)
+                let mut tv = p(Os::Linux, X86_64, &[], about, Tv, "");
                 if let Some(linux) = &mut tv.linux {
                     linux.image = true;
                 }

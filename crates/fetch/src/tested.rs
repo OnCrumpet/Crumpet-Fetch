@@ -224,38 +224,48 @@ impl Test {
         let plain = |text: &str, longest: usize| {
             !text.trim().is_empty() && text.chars().count() <= longest && !text.chars().any(char::is_control)
         };
-        let said = if self.format == 0 || self.format > FORMAT {
-            format!("its format is {}, and this copy reads up to {FORMAT}", self.format)
-        // (not shown)
-        } else if AppId::parse(&self.app).is_none_or(|id| id.to_string() != self.app) {
-            format!("\"{}\" is not an app's id, such as flathub:org.mozilla.firefox", self.app)
-        // (not shown)
-        } else if !PRESETS.contains(&self.device.as_str()) {
-            format!("\"{}\" is not a device crumpet-fetch --list-platforms names", self.device)
-        // (not shown)
-        } else if !real_date(&self.date) {
-            format!("\"{}\" is not a day, as 2026-12-25", self.date) // (not shown)
-        } else if !self.named_right() {
+        if self.format == 0 || self.format > FORMAT {
+            let why = format!("its format is {}, and this copy reads up to {FORMAT}", self.format); // (not shown)
+            return Some(why);
+        }
+        if AppId::parse(&self.app).is_none_or(|id| id.to_string() != self.app) {
+            let why = format!("\"{}\" is no app's id, such as flathub:org.mozilla.firefox", self.app); // (not shown)
+            return Some(why);
+        }
+        if !PRESETS.contains(&self.device.as_str()) {
+            let why = format!("\"{}\" is not a device --list-platforms names", self.device); // (not shown)
+            return Some(why);
+        }
+        if !real_date(&self.date) {
+            let why = format!("\"{}\" is not a day, as 2026-12-25", self.date); // (not shown)
+            return Some(why);
+        }
+        if !self.named_right() {
             let id = Test::id_for(&self.date, &self.app, &self.device);
-            format!("its id should be {id}") // (not shown)
-        } else if !plain(&self.name, 100) || !plain(&self.version, 60) || !plain(&self.system, 60) {
-            "its name, version and system each need a few plain words".to_string()
-        // (not shown)
-        } else if !self.notes.is_empty() && !plain(&self.notes, LONGEST_NOTE) {
-            format!("its notes are to be one line of at most {LONGEST_NOTE} letters")
-        // (not shown)
-        } else if self.notes.is_empty() && self.result != Outcome::Works {
-            "it did not simply work: its notes are to say what happened".to_string()
-        // (not shown)
-        } else if self.withdrawn.as_ref().is_some_and(|why| !plain(why, LONGEST_NOTE)) {
-            "it is withdrawn without a reason".to_string() // (not shown)
-        } else if self.fetch.as_deref().is_some_and(|range| crate::published::Range::parse(range).is_none()) {
-            "its \"fetch\" must be a range of versions such as \">=0.11.0\"".to_string()
-        // (not shown)
-        } else {
-            return None;
-        };
-        Some(said)
+            let why = format!("its id should be {id}"); // (not shown)
+            return Some(why);
+        }
+        if !plain(&self.name, 100) || !plain(&self.version, 60) || !plain(&self.system, 60) {
+            let why = "its name, version and system are to be a few plain words".into(); // (not shown)
+            return Some(why);
+        }
+        if !self.notes.is_empty() && !plain(&self.notes, LONGEST_NOTE) {
+            let why = format!("its notes are to be one line of at most {LONGEST_NOTE} letters"); // (not shown)
+            return Some(why);
+        }
+        if self.notes.is_empty() && self.result != Outcome::Works {
+            let why = "it did not simply work: its notes are to say what happened".into(); // (not shown)
+            return Some(why);
+        }
+        if self.withdrawn.as_ref().is_some_and(|why| !plain(why, LONGEST_NOTE)) {
+            let why = "it is withdrawn without a reason".into(); // (not shown)
+            return Some(why);
+        }
+        if self.fetch.as_deref().is_some_and(|range| crate::published::Range::parse(range).is_none()) {
+            let why = "its \"fetch\" must be a range of versions such as \">=0.11.0\"".into(); // (not shown)
+            return Some(why);
+        }
+        None
     }
 
     fn named_right(&self) -> bool {
