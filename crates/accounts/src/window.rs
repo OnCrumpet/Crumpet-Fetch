@@ -6,6 +6,7 @@
 //! typed into the store's page and never comes here.
 
 use crumpet_fetch::error::{Error, Result};
+use crumpet_fetch::turn::Turn;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -40,6 +41,17 @@ fn to_forget(folder: &Path) -> PathBuf {
     let mut name = folder.file_name().unwrap_or_default().to_os_string();
     name.push("-to-forget"); // (not shown)
     folder.with_file_name(name)
+}
+
+/// Whoever signs in to a store holds this from before its page opens until the account is
+/// kept, or the sign-in came to nothing: so no other Crumpet app takes what is there
+/// meanwhile for left over (see [`SignInWindow::came_to_nothing`]). `None` where another
+/// attempt has it, which is no reason to wait.
+pub fn signing_in(folder: &Path) -> Option<Turn> {
+    let _ = folder.parent().map(std::fs::create_dir_all);
+    let mut name = folder.file_name().unwrap_or_default().to_os_string();
+    name.push("-signing-in"); // (not shown)
+    Turn::now(&folder.with_file_name(name))
 }
 
 /// Does the window still hold a session for this store, as far as can be told without
@@ -120,6 +132,31 @@ impl SignInWindow {
         }
     }
 
+    /// After a sign-in that failed or was stopped, and at every start, for one the app was
+    /// closed in the middle of: with `nobody` signed in to the store, the session its page
+    /// left goes, and so does what `forget` clears, or the next person to sign in would come
+    /// in as the one before. Not while a sign-in is under way, here or in another Crumpet
+    /// app: that one clears up after itself. (A window that is open now is another store's,
+    /// and is left alone.)
+    pub fn came_to_nothing(
+        &self,
+        site: &str,
+        folder: &Path,
+        nobody: impl FnOnce() -> bool,
+        forget: impl FnOnce(),
+    ) -> Result<()> {
+        let Some(_turn) = signing_in(folder) else { return Ok(()) };
+        // (Asked now: one that has just ended may have signed somebody in.)
+        if !nobody() {
+            return Ok(());
+        }
+        forget();
+        if session_kept(folder) {
+            crumpet_fetch::library::write_private(&to_forget(folder), b"")?;
+        }
+        self.settle(site, folder)
+    }
+
     /// Clear a session that was signed out of, if there is one to clear: after
     /// `sign_out`, and at every start, for one that could not go before the app closed.
     /// An error when it is still there; it is tried again before a window opens on it.
@@ -146,7 +183,7 @@ impl SignInWindow {
         // One at a time, here and in another Crumpet app: a second finds the note gone,
         // and does not remove the folder of someone who has signed in since.
         let _here = self.1.lock().unwrap_or_else(|e| e.into_inner());
-        let _other_apps = crumpet_fetch::turn::Turn::wait(&note);
+        let _other_apps = Turn::wait(&note);
         if !note.exists() {
             return Ok(());
         }
@@ -306,6 +343,41 @@ mod tests {
         windows.close();
         assert_eq!(asking.join().unwrap().unwrap(), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sign_in_that_came_to_nothing_leaves_no_session_and_touches_nobody_elses() {
+        let (dir, windows) = (folder("nothing"), Arc::new(SignInWindow::new()));
+        let cookies = dir.join("cookies");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&cookies, "half a sign-in").unwrap();
+        // One that goes on, in another app: what is there is that one's.
+        let turn = signing_in(&dir);
+        assert!(turn.is_some() && signing_in(&dir).is_none());
+        windows.came_to_nothing("epic", &dir, || panic!("not asked"), || panic!("not forgotten")).unwrap();
+        drop(turn);
+        // Somebody is signed in.
+        windows.came_to_nothing("epic", &dir, || false, || panic!("not forgotten")).unwrap();
+        assert!(cookies.exists());
+        // Nobody is; and the window of another store, opened meanwhile, stays.
+        let other = folder("nothing-other");
+        let asking = {
+            let (windows, other) = (windows.clone(), other.clone());
+            std::thread::spawn(move || windows.ask_with(window("exec sleep 30"), "gog", &other))
+        };
+        while windows.0.lock().unwrap().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let mut forgotten = false;
+        if !cfg!(target_os = "macos") {
+            windows.came_to_nothing("epic", &dir, || true, || forgotten = true).unwrap();
+            assert!(forgotten && !dir.exists());
+        }
+        assert!(windows.0.lock().unwrap().is_some(), "the other store's window is still open");
+        windows.close();
+        asking.join().unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
     }
 
     #[test]
