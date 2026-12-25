@@ -286,8 +286,15 @@ pub fn sign_in(
     });
     let kept = kept.ok_or_else(|| Error::NotFound("Amazon did not know that sign-in. Try signing in again.".into()))?;
     drop(room);
-    let account = library(http, dirs, &kept, going)?;
-    Ok((kept, account))
+    match library(http, dirs, &kept, going) {
+        Ok(account) => Ok((kept, account)),
+        Err(e) => {
+            // Nobody will have this key: Amazon is told, or the device would stay in the
+            // account's list of them.
+            signed_out(dirs, Some(&kept));
+            Err(e)
+        }
+    }
 }
 
 /// What the account owns now.

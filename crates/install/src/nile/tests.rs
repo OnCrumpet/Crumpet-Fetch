@@ -38,6 +38,9 @@ if who["tokens"]["bearer"]["refresh_token"] == "old":
     log("ERROR [AUTH_MANAGER]:\t Failed to refresh the token <Response [400]>")
     sys.exit(1)
 if words[0] == "library":
+    if told("no-list"):
+        log("ERROR [LIBRARY]:\t There was an error syncing library")
+        sys.exit(1)
     json.dump([{"id": "ent", "product": {"id": game, "title": "Tidewater", "sku": "SKU"}}], open(at("library.json"), "w"))
 elif words[0] == "auth":
     log("INFO [AUTH_MANAGER]:\t Successfully deregistered a device")
@@ -111,6 +114,12 @@ fn signing_in_answers_what_to_keep_and_leaves_it_nowhere() {
     assert!(data(&dirs).join("library.json").is_file());
     assert!(signed_out(&dirs, Some(KEPT)));
     assert!(!data(&dirs).join("library.json").exists() && nothing_left(&dirs));
+    // Known to Amazon, and then no list: this device is taken off the account's again.
+    let asked = home(&dirs).join("asked");
+    std::fs::remove_file(&asked).unwrap();
+    std::fs::write(home(&dirs).join("no-list"), "").unwrap();
+    assert!(sign_in(&NoNet, &dirs, &signed("ANabcdefgh"), &mut || true).is_err());
+    assert!(std::fs::read_to_string(&asked).unwrap().contains("auth --logout") && nothing_left(&dirs));
 }
 
 #[test]
