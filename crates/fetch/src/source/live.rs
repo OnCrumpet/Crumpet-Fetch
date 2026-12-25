@@ -11,7 +11,9 @@
 //!   has to have the checksum in the signed list;
 //! * reviews and ratings are words and numbers, shown as such.
 //!
-//! The person's sign-in goes to the addresses in the signed file and nowhere else.
+//! The person's sign-in goes to the addresses in the signed file and nowhere else, and
+//! those have to be on one server: the one that gave the sign-in out is the only one
+//! that is ever shown it.
 //! Paying is between them and the store, on its own page in their browser: Crumpet
 //! neither asks for nor sees anything of it.
 
@@ -54,8 +56,10 @@ pub struct SignIn {
 /// A store the person added, and what it answers. Every address is whole and usable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddedStore {
-    /// Its short name, as in its apps' ids.
+    /// Its short name, as in its apps' ids. Another store can have it later.
     pub slug: String,
+    /// What is only ever this store (see `signed::id`): the sign-in is kept by it.
+    pub id: String,
     pub name: String,
     pub live: Live,
 }
@@ -70,27 +74,77 @@ fn safe(url: &str) -> bool {
     valid_address(url) && (here || url.starts_with("https://"))
 }
 
+/// The server an address is on, with its port, to compare. (`valid_address` lets no
+/// name and password through in front of it.)
+pub fn server(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#', '\\']).next().unwrap_or("").to_lowercase()
+}
+
 impl Live {
+    /// The first of the addresses the person's sign-in would go to that is not on the
+    /// server that gives it out.
+    fn strays(&self) -> Option<&str> {
+        let sign_in = self.sign_in.as_ref()?;
+        let home = server(&sign_in.token);
+        let shown_to = [&sign_in.device, &self.owned, &self.files, &self.reviews];
+        shown_to.into_iter().find(|url| !url.is_empty() && server(url) != home).map(String::as_str)
+    }
+
+    /// What is wrong with it, for whoever runs the store.
+    pub fn problems(&self, base: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut with = self.clone();
+        let written = with.fix(base);
+        for (part, url) in written {
+            found.push(format!(
+                "live: {part} is not used: {url} is not an https:// address" // (not shown)
+            ));
+        }
+        if let Some(stray) = with.strays() {
+            found.push(format!(
+                "live: nobody can sign in: {stray} is on another server than the sign-in's token address" // (not shown)
+            ));
+        }
+        found
+    }
+
     /// With each address made whole against the store's own, and those that cannot be
-    /// used left out.
+    /// used left out. A store whose sign-in would be shown to another server than the
+    /// one that gave it has none.
     pub(super) fn beside(mut self, base: &str) -> Live {
-        let fix = |url: &mut String| {
-            *url = Some(url.as_str())
-                .filter(|url| !url.is_empty())
-                .and_then(|url| whole(base, url))
-                .filter(|url| safe(url))
-                .unwrap_or_default();
+        self.fix(base);
+        if self.strays().is_some() {
+            self.sign_in = None;
+        }
+        self
+    }
+
+    /// Make the addresses whole. What was written for those that cannot be used.
+    fn fix(&mut self, base: &str) -> Vec<(&'static str, String)> {
+        let mut unusable = Vec::new();
+        let mut fix = |part: &'static str, url: &mut String| {
+            if url.is_empty() {
+                return;
+            }
+            let whole = whole(base, url).filter(|url| safe(url)).unwrap_or_default();
+            let written = std::mem::replace(url, whole);
+            if url.is_empty() {
+                unusable.push((part, written));
+            }
         };
-        [&mut self.search, &mut self.ratings, &mut self.reviews, &mut self.owned, &mut self.files]
-            .into_iter()
-            .for_each(fix);
+        fix("search", &mut self.search); // (not shown)
+        fix("ratings", &mut self.ratings); // (not shown)
+        fix("reviews", &mut self.reviews); // (not shown)
+        fix("owned", &mut self.owned); // (not shown)
+        fix("files", &mut self.files); // (not shown)
         self.sign_in = self.sign_in.take().and_then(|mut sign_in| {
-            fix(&mut sign_in.device);
-            fix(&mut sign_in.token);
+            fix("device", &mut sign_in.device); // (not shown)
+            fix("token", &mut sign_in.token); // (not shown)
             (!sign_in.device.is_empty() && !sign_in.token.is_empty() && !sign_in.client_id.is_empty())
                 .then_some(sign_in)
         });
-        self
+        unusable
     }
 
     /// Whether somebody who buys something there can have it from here.

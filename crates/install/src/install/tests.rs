@@ -276,6 +276,122 @@ mod planning_and_installing {
         assert_eq!(pacman.sweep, None);
     }
 
+    /// An app that is sold: its page until it is bought, and then the file, which the store
+    /// says the address of and the signed list the checksum.
+    #[test]
+    fn an_app_bought_at_an_added_store_is_fetched_with_the_sign_in_and_held_to_its_checksum() {
+        use crumpet_fetch::source::live::{AddedStore, Bought, Live, SignIn};
+        use crumpet_fetch_accounts::secrets::{Keeper, Place, Vault};
+        use crumpet_fetch_accounts::store_account;
+        /// A keyring with one sign-in in it.
+        struct SignedIn;
+        impl Vault for SignedIn {
+            fn place(&self) -> Place {
+                Place::Keyring
+            }
+            fn get(&self, _: &str) -> Result<Option<String>> {
+                Ok(Some(r#"{"orchard-id":{"access":"KEY","from":"https://orchard.example/token"}}"#.into()))
+            }
+            fn set(&self, _: &str, _: &str) -> Result<()> {
+                Ok(())
+            }
+            fn forget(&self, _: &str) -> Result<()> {
+                Ok(())
+            }
+        }
+        struct Orchard(&'static [u8]);
+        impl Http for Orchard {
+            fn get(&self, url: &str) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+            fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
+                assert_eq!(authorization, "Bearer KEY");
+                Ok(match url {
+                    "https://orchard.example/owned" => r#"{"apps":["cider"]}"#,
+                    "https://orchard.example/files?app=cider&version=1&file=cider-x86_64.AppImage" => {
+                        r#"{"url":"https://files.example/once"}"#
+                    }
+                    other => panic!("{other}"),
+                }
+                .into())
+            }
+            fn download(&self, url: &str, to: &Path, how: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                assert_eq!(url, "https://files.example/once");
+                Fake(self.0).download(url, to, how)
+            }
+        }
+        let dirs = temp_dirs("bought");
+        let at = |what: &str| format!("https://orchard.example/{what}");
+        let store = AddedStore {
+            slug: "orchard".into(),
+            id: "orchard-id".into(),
+            name: "Orchard".into(),
+            live: Live {
+                owned: at("owned"),
+                files: at("files"),
+                sign_in: Some(SignIn { device: at("device"), token: at("token"), ..Default::default() }),
+                ..Default::default()
+            },
+        };
+        let file = |digest: &[u8]| Asset {
+            url: Bought {
+                store: "orchard".into(),
+                app: "cider".into(),
+                version: "1".into(),
+                file: "cider-x86_64.AppImage".into(),
+            }
+            .written(),
+            ..asset("cider-x86_64.AppImage", Some(format!("sha256:{}", hex(&Sha256::digest(digest)))))
+        };
+        let platform = Platform::preset("linux-x64-debian").unwrap();
+        let install = |asset: &Asset| {
+            let info = crumpet_fetch::asset::classify(&asset.name).unwrap();
+            let made = plan(asset, &info, &platform);
+            execute(&made, asset, &Orchard(b"cider"), &dirs, &|_| Ok(()), &mut |_, _| true)
+        };
+        let genuine = file(b"cider");
+        let refused = install(&genuine).unwrap_err().to_string();
+        assert!(refused.contains("Sign in to orchard first"), "{refused}");
+        let keeper = Keeper::new(std::sync::Arc::new(SignedIn));
+        store_account::lend_for(&Orchard(b""), &keeper, &[store], &genuine.url).unwrap();
+        let other = install(&file(b"something else"));
+        let done = install(&genuine);
+        store_account::take_back(&genuine.url);
+        assert!(matches!(other, Err(Error::DigestMismatch { .. })), "{other:?}");
+        assert!(done.unwrap().message.contains("Checksum verified"));
+
+        // Not bought: its page is opened, and only ever a page.
+        let opened = RefCell::new(Vec::new());
+        let open = |page: &Path| {
+            opened.borrow_mut().push(page.display().to_string());
+            Ok(())
+        };
+        for (page, opens) in
+            [("https://orchard.example/buy", true), ("file:///etc/passwd", false), ("http://a.example/", false)]
+        {
+            let made = InstallPlan { action: Action::OpenStore, ..plan_of_a_page() };
+            let sold = Asset { url: format!("crumpet-buy:{page}"), ..asset("Orchard", None) };
+            let done = execute(&made, &sold, &Orchard(b""), &dirs, &open, &mut |_, _| true);
+            assert_eq!(done.is_ok(), opens, "{page}");
+        }
+        assert_eq!(*opened.borrow(), ["https://orchard.example/buy"]);
+    }
+
+    /// The plan of a hand-over to another store, for its other fields.
+    fn plan_of_a_page() -> InstallPlan {
+        let steam = Asset { url: "steam://install/620".into(), ..asset("Steam", None) };
+        let info = AssetInfo {
+            format: Format::StoreApp,
+            os: crumpet_fetch::asset::TargetOs::Known(crumpet_fetch::platform::Os::Linux),
+            arch: crumpet_fetch::asset::TargetArch::Unknown,
+            libc: None,
+            tv: false,
+            debug: false,
+            android: None,
+        };
+        plan(&steam, &info, &Platform::preset("linux-x64-debian").unwrap())
+    }
+
     #[test]
     fn handing_over_to_another_store_opens_its_link_and_downloads_nothing() {
         let dirs = temp_dirs("handoff");
@@ -2355,7 +2471,8 @@ fn a_flatpak(tag: &str) -> (Dirs, std::path::PathBuf) {
         'remote-add --user --from'*) cp \"$5\" \"$here/given\";;\n\
         'remote-delete --user in-use') echo \"error: Can't remove remote 'in-use' with installed refs\" >&2; exit 1;;\n\
         install*) [ -e \"$here/flathub\" ] || {{ echo 'error: The application app/x requires the runtime org.y/x86_64/1 which was not found' >&2; exit 1; }};;\n\
-        *'--appstream broken') exit 1;;\nesac\n",
+        *'--appstream broken') exit 1;;\n\
+        remotes*) cat \"$here/remotes\" 2>/dev/null;;\nesac\n",
         root.display()
     );
     dirs.flatpak = root.join("flatpak");
@@ -2376,6 +2493,12 @@ fn an_app_from_an_added_flatpak_store_gets_its_runtime_from_flathub() {
     let install = format!("install --user --assumeyes --or-update teapot {app}");
     assert_eq!(asked.len(), 3, "{asked:?}");
     assert!(asked[0] == install && asked[1].contains("--user --if-not-exists flathub") && asked[2] == install);
+
+    // Not while a source of the person's own that is called Flathub is another.
+    std::fs::write(&log, "").unwrap();
+    std::fs::write(log.with_file_name("remotes"), "flathub\thttps://elsewhere.example/repo\n").unwrap();
+    assert!(super::flatpak::install_from_store(&dirs, "teapot", app, &mut |_, _| true).is_err());
+    assert!(!std::fs::read_to_string(&log).unwrap().contains("install --user"));
     let _ = std::fs::remove_dir_all(log.parent().unwrap());
 }
 
@@ -2405,16 +2528,29 @@ fn a_flatpak_store_is_added_for_this_person_alone_and_taken_out_again() {
     assert!(add_store(&dirs, &described("Broken")).is_err());
     assert!(asked().ends_with("remote-delete --user broken\n"));
 
-    assert!(remove_store(&dirs, "teapot-apps"));
-    assert!(!remove_store(&dirs, "in-use"), "an app from it is still installed");
-    assert!(!remove_store(&dirs, "--force"));
+    let called = |remote: &str| flatpaks::Added { remote: remote.into(), ..added.clone() };
+    assert_eq!(remove_store(&dirs, &added), Removed::Gone);
+    assert_eq!(remove_store(&dirs, &called("in-use")), Removed::InUse, "an app from it is still installed");
+    assert_eq!(remove_store(&dirs, &called("--force")), Removed::InUse);
+    assert!(!asked().contains("--force"));
 
     // One this person's Flatpak has already is not added a second time.
     let repo = dirs.flatpak_roots[1].join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::write(repo.join("config"), "[remote \"mine\"]\nurl=https://apps.example.org/repo/\n").unwrap();
-    let before = asked().matches("remote-add").count();
-    assert_eq!(add_store(&dirs, &described("Teapot apps")).unwrap().remote, "mine");
-    assert_eq!(asked().matches("remote-add").count(), before);
+    let changes = || asked().lines().filter(|line| line.starts_with("remote-")).count();
+    let before = changes();
+    let theirs = add_store(&dirs, &described("Teapot apps")).unwrap();
+    assert_eq!((theirs.remote.as_str(), theirs.was_here), ("mine", true));
+    // It is theirs: neither taking it out here nor a failure takes it from Flatpak.
+    assert_eq!(remove_store(&dirs, &theirs), Removed::WasThere);
+    std::fs::write(repo.join("config"), "[remote \"broken\"]\nurl=https://apps.example.org/repo/\n").unwrap();
+    assert!(add_store(&dirs, &described("Teapot apps")).is_err());
+    assert_eq!(changes(), before, "{}", asked());
+    // One that Flatpak was told not to check is not taken for the store.
+    let unchecked = "[remote \"mine\"]\nurl=https://apps.example.org/repo\ngpg-verify=true\ngpg-verify=false\n";
+    std::fs::write(repo.join("config"), unchecked).unwrap();
+    let refused = add_store(&dirs, &described("Teapot apps")).unwrap_err().told("");
+    assert!(refused.detail.contains("told not to check"), "{refused:?}");
     let _ = std::fs::remove_dir_all(log.parent().unwrap());
 }

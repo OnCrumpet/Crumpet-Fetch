@@ -1,5 +1,6 @@
 //! `store …`: adding other people's stores, and running one.
 
+use crumpet_fetch::http::Http;
 use crumpet_fetch::source::live::Bought;
 use crumpet_fetch::source::{flatpaks, own, signed};
 use crumpet_fetch::stores::{Accepted, Have, Offer};
@@ -34,18 +35,47 @@ struct Flatpak {
     name: String,
     address: String,
     fingerprint: String,
+    /// Flatpak knew it before it was added here.
+    was_here: bool,
+}
+
+impl List {
+    fn for_fetch(&self) -> own::Added {
+        own::Added { name: self.name.clone(), url: self.url.clone(), key: self.key.clone() }
+    }
+}
+
+impl Flatpak {
+    fn for_fetch(&self) -> flatpaks::Added {
+        flatpaks::Added {
+            remote: self.remote.clone(),
+            name: self.name.clone(),
+            address: self.address.clone(),
+            fingerprint: self.fingerprint.clone(),
+            was_here: self.was_here,
+        }
+    }
 }
 
 impl Stores {
     fn have(&self) -> Have {
-        let list = |l: &List| own::Added { name: l.name.clone(), url: l.url.clone(), key: l.key.clone() };
-        let flatpak = |f: &Flatpak| flatpaks::Added {
-            remote: f.remote.clone(),
-            name: f.name.clone(),
-            address: f.address.clone(),
-            fingerprint: f.fingerprint.clone(),
-        };
-        Have { lists: self.lists.iter().map(list).collect(), flatpaks: self.flatpaks.iter().map(flatpak).collect() }
+        Have {
+            lists: self.lists.iter().map(List::for_fetch).collect(),
+            flatpaks: self.flatpaks.iter().map(Flatpak::for_fetch).collect(),
+        }
+    }
+
+    /// Take out the one store that is called this, or named so to Flatpak. Two of one
+    /// name are not guessed between.
+    fn take(&mut self, name: &str) -> Result<Taken, String> {
+        let lists: Vec<usize> = (0..self.lists.len()).filter(|at| self.lists[*at].is(name)).collect();
+        let flatpaks: Vec<usize> = (0..self.flatpaks.len()).filter(|at| self.flatpaks[*at].is(name)).collect();
+        match (&lists[..], &flatpaks[..]) {
+            ([], []) => Err(format!("there is no store \"{name}\"; see `crumpet-fetch store`")),
+            ([at], []) => Ok(Taken::List(self.lists.remove(*at))),
+            ([], [at]) => Ok(Taken::Flatpak(self.flatpaks.remove(*at))),
+            _ => Err(format!("several stores are called \"{name}\": give the address of the one you mean")),
+        }
     }
 
     pub fn use_in(&self, catalog: &mut Catalog, dirs: &Dirs) {
@@ -53,6 +83,24 @@ impl Stores {
         catalog.use_own_sources(have.lists);
         catalog.use_flatpak_stores(have.flatpaks, dirs.flatpak.clone(), dirs.flatpak_roots.clone());
     }
+}
+
+impl List {
+    fn is(&self, name: &str) -> bool {
+        self.name == name || self.url == name
+    }
+}
+
+impl Flatpak {
+    fn is(&self, name: &str) -> bool {
+        self.name == name || self.remote == name || self.address == name
+    }
+}
+
+/// A store that was taken out.
+enum Taken {
+    List(List),
+    Flatpak(Flatpak),
 }
 
 /// Where the sign-ins to stores are kept: the app's own keyring entries where it is
@@ -73,13 +121,17 @@ pub fn with_sign_in<T>(
     }
     store_account::lend_for(catalog.http().as_ref(), keeper, &catalog.added_stores(), address)?;
     let done = install();
-    store_account::take_back();
+    store_account::take_back(address);
     done
 }
 
 /// Know what the person bought at the stores they are signed in to.
 pub fn know_bought(catalog: &Catalog, keeper: &Keeper) {
-    catalog.set_stores_owned(store_account::all_owned(catalog.http().as_ref(), keeper, &catalog.added_stores()));
+    let (owned, silent) = store_account::all_owned(catalog.http().as_ref(), keeper, &catalog.added_stores());
+    for store in silent {
+        eprintln!("{store} did not say what you bought there: its apps are shown as for sale.");
+    }
+    catalog.set_stores_owned(owned);
 }
 
 fn sign_in(catalog: &Catalog, keeper: &Keeper, name: &str, out: bool) -> Result<(), String> {
@@ -98,15 +150,26 @@ fn sign_in(catalog: &Catalog, keeper: &Keeper, name: &str, out: bool) -> Result<
     let mut pause = code.interval;
     while Instant::now() < until {
         std::thread::sleep(Duration::from_secs(pause));
-        match store_account::poll(http.as_ref(), keeper, store, &code).map_err(said)? {
+        let answer = match store_account::poll(http.as_ref(), keeper, store, &code) {
+            // (The connection is lost for a moment: the code is still good.)
+            Err(Error::Network(_)) => continue,
+            answer => answer.map_err(said)?,
+        };
+        match answer {
             Poll::Pending => {}
             Poll::SlowDown(longer) => pause = longer,
             Poll::Denied => return Err("The sign-in was turned down.".into()),
             Poll::Expired => break,
             Poll::Done => {
-                let (apps, account) = store_account::owned(http.as_ref(), keeper, store).map_err(said)?;
-                let whom = if account.is_empty() { String::new() } else { format!(" as {account}") };
-                println!("Signed in to {}{whom}. Bought there: {}", store.name, apps.len());
+                match store_account::owned(http.as_ref(), keeper, store) {
+                    Ok((apps, account)) => {
+                        let whom = if account.is_empty() { String::new() } else { format!(" as {account}") };
+                        println!("Signed in to {}{whom}. Bought there: {}", store.name, apps.len());
+                    }
+                    Err(e) => {
+                        println!("Signed in to {}. What you bought there it did not say: {}", store.name, said(e));
+                    }
+                }
                 return Ok(());
             }
         }
@@ -151,32 +214,52 @@ pub fn run(
             let offer = look(catalog, &stores, address)?;
             show(&offer);
             if what == "add" {
+                // First as they are: where that cannot be written, Flatpak is told nothing.
+                crate::save_setting(settings, "stores", &stores)?;
+                let mut told = None;
                 match offer.accepted {
                     Accepted::List(own::Added { name, url, key }) => stores.lists.push(List { name, url, key }),
                     Accepted::Flatpak(described) => {
-                        let flatpaks::Added { remote, name, address, fingerprint } =
-                            install::add_store(dirs, &described).map_err(said)?;
-                        stores.flatpaks.push(Flatpak { remote, name, address, fingerprint });
+                        let added = install::add_store(dirs, &described).map_err(said)?;
+                        told = Some(added.clone());
+                        let flatpaks::Added { remote, name, address, fingerprint, was_here } = added;
+                        stores.flatpaks.push(Flatpak { remote, name, address, fingerprint, was_here });
                     }
                     Accepted::Repository(_) => return Err("Add this one with `crumpet-fetch repos add`.".into()),
                 }
-                crate::save_setting(settings, "stores", &stores)?;
+                if let Err(why) = crate::save_setting(settings, "stores", &stores) {
+                    if let Some(added) = told {
+                        install::remove_store(dirs, &added);
+                    }
+                    return Err(why);
+                }
                 println!("\nAdded.");
             }
             Ok(())
         }
         ["remove", name] => {
-            let before = stores.lists.len() + stores.flatpaks.len();
-            stores.lists.retain(|list| list.name != name);
-            let (gone, kept) = stores.flatpaks.into_iter().partition(|store| store.name == name || store.remote == name);
-            stores.flatpaks = kept;
-            if stores.lists.len() + stores.flatpaks.len() == before {
-                return Err(format!("there is no store \"{name}\"; see `crumpet-fetch store`"));
-            }
+            let taken = stores.take(name)?;
             crate::save_setting(settings, "stores", &stores)?;
-            let gone: Vec<Flatpak> = gone;
-            for store in gone.iter().filter(|store| !install::remove_store(dirs, &store.remote)) {
-                println!("Flatpak keeps {}, so that the apps installed from it still get updates.", store.remote);
+            match taken {
+                Taken::List(list) => {
+                    let list = list.for_fetch();
+                    catalog.forget_store(&list);
+                    // (A plain list has no accounts.)
+                    let forgotten = if list.key.is_empty() { Ok(()) } else { store_account::forget(keeper, &list.id()) };
+                    if let Err(e) = forgotten {
+                        eprintln!("Your sign-in there could not be taken off this device: {}", said(e));
+                    }
+                }
+                Taken::Flatpak(store) => match install::remove_store(dirs, &store.for_fetch()) {
+                    install::Removed::Gone => {}
+                    install::Removed::InUse => println!(
+                        "Flatpak keeps {}, so that the apps installed from it still get updates.",
+                        store.remote
+                    ),
+                    install::Removed::WasThere => {
+                        println!("Flatpak keeps {}: it was there before you added it here.", store.remote)
+                    }
+                },
             }
             println!("{name}: removed");
             Ok(())
@@ -207,19 +290,22 @@ pub fn run(
             Ok(())
         }
         ["check", address] => {
-            let offer = look(catalog, &Stores::default(), address)?;
+            let now = crumpet_fetch::http::Now(catalog.http());
+            let offer = match Path::new(address).is_file() {
+                true => look(catalog, &Stores::default(), address)?,
+                false => catalog.look_at_store_now(address).map_err(said)?,
+            };
             show(&offer);
             let problems = match &offer.accepted {
                 Accepted::List(added) if added.key.is_empty() => {
-                    let text = catalog.http().get(&added.url).map_err(said)?;
+                    let text = now.get(&added.url).map_err(said)?;
                     own::problems(&text, &added.url, false)
                 }
                 Accepted::List(added) => {
-                    signed::lists(catalog.http().as_ref(), &added.name, &added.url, &added.key)
-                        .map_err(said)?
-                        .iter()
-                        .flat_map(|(address, text)| own::problems(text, address, true))
-                        .collect()
+                    let (file, lists) = signed::as_published(&now, &added.name, &added.url, &added.key).map_err(said)?;
+                    let live = file.live.map(|live| live.problems(&added.url)).unwrap_or_default();
+                    let lists = lists.iter().flat_map(|(address, text)| own::problems(text, address, true));
+                    live.into_iter().chain(lists).collect()
                 }
                 _ => Vec::new(),
             };

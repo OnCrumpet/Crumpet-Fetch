@@ -705,8 +705,8 @@ fn is_its_own(id: &str, folder: &str) -> bool {
 
 /// What a Flatpak may reach beyond its sandbox, from the permissions Flathub lists for
 /// the app `id`: `filesystems` ("host", "home:ro", "xdg-download"), `devices` ("all",
-/// "dri"), `shared` ("network", "ipc") and `talks`, the programs of the session it may
-/// give orders to. One fact, that it is sandboxed, with what it asks for under it:
+/// "dri"), `shared` ("network", "ipc"), `sockets` ("wayland", "session-bus") and `talks`,
+/// the programs of the session it may give orders to. One fact, that it is sandboxed, with what it asks for under it:
 /// always its files and the network, so that "its permissions" is never left for the
 /// person to look up.
 pub fn of_flatpak(
@@ -714,6 +714,7 @@ pub fn of_flatpak(
     filesystems: &[String],
     devices: &[String],
     shared: &[String],
+    sockets: &[String],
     talks: &[String],
 ) -> Vec<Fact> {
     // ("!host" takes a permission away.)
@@ -725,15 +726,18 @@ pub fn of_flatpak(
         reaches.iter().filter(|(reach, _)| *reach == Reach::Everything).map(|(_, entry)| *entry).collect();
     let mut permissions = Vec::new();
     // Flatpak's own helper, and the one that starts the session's services: whoever may
-    // ask them something can have any command run as the person, sandbox or not.
-    let runs_outside = talks.iter().any(|name| {
-        let name = name.trim_end_matches(".*"); // (not shown)
-        ["org.freedesktop.Flatpak", "org.freedesktop.systemd1"] // (not shown)
-            .iter()
-            .any(|helper| {
-                *helper == name || name == "*" || helper.strip_prefix(name).is_some_and(|r| r.starts_with('.'))
-            })
-    });
+    // ask them something can have any command run as the person, sandbox or not. So can
+    // whoever has a whole bus, which has no list of whom it may ask.
+    let whole_bus = sockets.iter().any(|socket| ["session-bus", "system-bus"].contains(&socket.as_str())); // (not shown)
+    let runs_outside = whole_bus
+        || talks.iter().any(|name| {
+            let name = name.trim_end_matches(".*"); // (not shown)
+            ["org.freedesktop.Flatpak", "org.freedesktop.systemd1"] // (not shown)
+                .iter()
+                .any(|helper| {
+                    *helper == name || name == "*" || helper.strip_prefix(name).is_some_and(|r| r.starts_with('.'))
+                })
+        });
     if runs_outside {
         permissions.push(asks(
             Mark::Risk,
@@ -1099,7 +1103,7 @@ mod tests {
     fn a_flatpak_says_what_it_may_reach() {
         let asks = |files: &[&str], devices: &[&str], shared: &[&str]| -> (Mark, Vec<(Mark, &'static str, String)>) {
             let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-            let mut facts = of_flatpak("org.example.App", &owned(files), &owned(devices), &owned(shared), &[]);
+            let mut facts = of_flatpak("org.example.App", &owned(files), &owned(devices), &owned(shared), &[], &[]);
             assert_eq!(facts.len(), 1, "one fact, with the permissions under it");
             let fact = facts.remove(0);
             assert_eq!(fact.text, "Sandboxed. It can reach only what it has permission for.");
@@ -1133,7 +1137,7 @@ mod tests {
     fn a_flatpak_only_opens_chosen_files_where_every_permission_is_known_to_be_harmless() {
         let said = |files: &[&str], talks: &[&str]| -> Vec<(Mark, String)> {
             let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-            let facts = of_flatpak("org.gimp.GIMP", &owned(files), &[], &[], &owned(talks));
+            let facts = of_flatpak("org.gimp.GIMP", &owned(files), &[], &[], &[], &owned(talks));
             facts[0].permissions.iter().map(|p| (p.mark, p.text.clone())).collect()
         };
         let harmless = [

@@ -1,6 +1,7 @@
 use super::super::own::{Added, OwnSources};
 use super::super::Source;
 use super::*;
+use crate::platform::Platform;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -25,6 +26,19 @@ impl Http for Web {
 }
 
 impl Web {
+    fn text(&self, name: &str) -> String {
+        String::from_utf8(self.files.lock().unwrap()[&format!("https://apps.example.org/{name}")].clone()).unwrap()
+    }
+
+    /// Sign the file that is there anew, after `change`.
+    fn change(&self, secret: &str, change: impl FnOnce(&mut serde_json::Value)) {
+        let mut file: serde_json::Value = serde_json::from_str(&self.text("crumpet-store.json")).unwrap();
+        change(&mut file);
+        let text = file.to_string();
+        self.put("crumpet-store.json.sig", sign(secret, text.as_bytes()).unwrap());
+        self.put("crumpet-store.json", text);
+    }
+
     fn put(&self, name: &str, bytes: impl Into<Vec<u8>>) {
         self.files.lock().unwrap().insert(format!("https://apps.example.org/{name}"), bytes.into());
     }
@@ -60,16 +74,32 @@ fn folder(name: &str) -> PathBuf {
 }
 
 fn source(web: &Arc<Web>, key: &str, cache: &Path) -> OwnSources {
-    let added = Added { name: "Workshop".into(), url: AT.into(), key: key.into() };
-    OwnSources::new(web.clone(), vec![added]).kept_in(Some(cache.to_path_buf()))
+    OwnSources::new(web.clone(), vec![added(key)]).kept_in(Some(places(cache)))
 }
 
-/// Forget that it was asked just now, as an hour later would.
+fn added(key: &str) -> Added {
+    Added { name: "Workshop".into(), url: AT.into(), key: key.into() }
+}
+
+/// Everything under one folder, which a test takes away when it is done.
+fn places(root: &Path) -> Places {
+    Places { lists: root.join("cache/stores"), learned: root.join("config/stores") }
+}
+
+/// The files of this name in all that is kept.
+fn kept_files(root: &Path, name: &str) -> Vec<PathBuf> {
+    let stores = std::fs::read_dir(places(root).lists).into_iter().flatten().flatten();
+    stores.map(|store| store.path().join(name)).filter(|file| file.is_file()).collect()
+}
+
+/// Forget that it was asked, or failed, just now, as an hour later would.
 fn an_hour_later(cache: &Path) {
-    let path = cache.join("stores/workshop/state.json");
-    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    state["asked"] = 0.into();
-    std::fs::write(path, state.to_string()).unwrap();
+    let stores = kept_files(cache, "manifest.json");
+    assert!(!stores.is_empty());
+    for file in stores {
+        *turn(file.parent().unwrap()).lock().unwrap() = None;
+        let _ = std::fs::remove_file(file.with_file_name("asked.json"));
+    }
 }
 
 fn version(source: &OwnSources) -> Result<Option<String>> {
@@ -123,10 +153,21 @@ fn nothing_is_read_that_its_key_did_not_sign() {
     web.publish(5, "6.6", &[&thiefs], &[&thief]);
     let store = source(&web, &public, &cache);
     assert!(why(&store).contains("isn't signed with the key you agreed to"), "{}", why(&store));
-    // Naming the right key is not signing with it, also when looked at first.
+    // Naming the right key is not signing with it, also when looked at first: neither in
+    // the file, nor on the line of the signature.
+    let not_signed = || {
+        assert!(why(&store).contains("isn't signed with"));
+        assert!(look(web.as_ref(), AT, None).unwrap_err().told("").summary.contains("failed its signature check"));
+    };
     web.publish(5, "6.6", &[&public], &[&thief]);
-    assert!(why(&store).contains("isn't signed with"));
-    assert!(look(web.as_ref(), AT, None).unwrap_err().told("").summary.contains("failed its signature check"));
+    not_signed();
+    let line = web.text("crumpet-store.json.sig");
+    web.put("crumpet-store.json.sig", line.replace(&thiefs, &public));
+    not_signed();
+    // Signed by the right one, and then changed.
+    web.publish(5, "6.6", &[&public], &[&secret]);
+    web.put("crumpet-store.json", web.text("crumpet-store.json").replace("The workshop", "The Workshop"));
+    not_signed();
 
     web.publish(5, "1.5", &[&public], &[&secret]);
     assert_eq!(version(&store).unwrap().as_deref(), Some("1.5"));
@@ -168,4 +209,151 @@ fn a_newer_format_is_said_to_be_one() {
     web.put("crumpet-store.json", r#"{"format":2,"keys":[],"serial":1}"#);
     assert!(look(&web, AT, None).unwrap_err().told("").summary.contains("needs a newer Crumpet Market"));
     assert!(is_manifest(r#"{"keys":[],"serial":1,"apps":[]}"#) && !is_manifest(r#"{"name":"x","apps":[]}"#));
+}
+
+#[test]
+fn nothing_kept_of_a_store_is_anothers_of_the_same_name() {
+    let (web, cache) = (Arc::new(Web::default()), folder("same-name"));
+    let (secret, public) = new_key().unwrap();
+    let (other, others) = new_key().unwrap();
+    web.publish(9, "9", &[&public, &others], &[&secret]);
+    let first = source(&web, &public, &cache);
+    assert_eq!(version(&first).unwrap().as_deref(), Some("9"));
+
+    // Another key at the same address, and the same key at another address.
+    for (name, url, key) in [("Workshop", AT, &others), ("Workshop", "https://b.example/crumpet-store.json", &public)] {
+        let another = Added { name: name.into(), url: url.into(), key: key.to_string() };
+        let store = OwnSources::new(Arc::new(Web::default()), vec![another]).kept_in(Some(places(&cache)));
+        assert!(version(&store).is_err(), "{url}");
+    }
+    // Nor does the first one's serial hold the second back, or its keys count there.
+    web.publish(1, "1", &[&others], &[&other]);
+    assert_eq!(version(&source(&web, &others, &cache)).unwrap().as_deref(), Some("1"));
+    assert_eq!(kept_files(&cache, "manifest.json").len(), 2);
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+fn what_was_learned_of_a_store_outlives_the_cache_and_not_the_store() {
+    let (web, cache) = (Arc::new(Web::default()), folder("learned"));
+    let (old, old_public) = new_key().unwrap();
+    let (new, new_public) = new_key().unwrap();
+    let store = source(&web, &old_public, &cache);
+    web.publish(5, "5", &[&old_public, &new_public], &[&old]);
+    version(&store).unwrap();
+
+    std::fs::remove_dir_all(places(&cache).lists).unwrap();
+    web.publish(4, "4", &[&old_public], &[&old]);
+    assert!(version(&store).unwrap_err().told("").detail.contains("an older list (4)"));
+    web.publish(6, "6", &[&new_public], &[&new]);
+    assert_eq!(version(&store).unwrap().as_deref(), Some("6"), "the key it changed to still counts");
+
+    // Taken out and added again, it starts from the key it is added by.
+    let id = added(&old_public);
+    places(&cache).forget(&id.url, &id.key);
+    assert!(kept_files(&cache, "manifest.json").is_empty());
+    assert!(version(&store).unwrap_err().told("").detail.contains("isn't signed with"));
+    web.publish(1, "1", &[&old_public], &[&old]);
+    assert_eq!(version(&store).unwrap().as_deref(), Some("1"));
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+fn a_kept_list_that_was_changed_or_cut_short_is_fetched_again() {
+    let (web, cache) = (Arc::new(Web::default()), folder("changed"));
+    let (secret, public) = new_key().unwrap();
+    web.publish(1, "1.0", &[&public], &[&secret]);
+    let store = source(&web, &public, &cache);
+    version(&store).unwrap();
+    let list = format!("{}.json", digest(web.text("lists/apps.json").as_bytes()));
+    for spoilt in [web.text("lists/apps.json").replace("1.0", "6.6"), "{\"apps\":".into()] {
+        std::fs::write(&kept_files(&cache, &list)[0], spoilt).unwrap();
+        assert_eq!(version(&store).unwrap().as_deref(), Some("1.0"));
+    }
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+fn a_list_named_many_times_is_read_once() {
+    let (web, cache) = (Arc::new(Web::default()), folder("doubled"));
+    let (secret, public) = new_key().unwrap();
+    web.publish(1, "1.0", &[&public], &[&secret]);
+    web.change(&secret, |file| {
+        let list = file["apps"][0].clone();
+        file["apps"] = vec![list; 60].into();
+    });
+    let store = source(&web, &public, &cache);
+    assert_eq!(store.search("gauge", 10).unwrap().len(), 1);
+    assert_eq!(web.asked.lock().unwrap().iter().filter(|name| *name == "apps.json").count(), 1);
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+fn lists_too_large_together_are_not_read() {
+    let web = Arc::new(Web::default());
+    let (secret, public) = new_key().unwrap();
+    web.publish(1, "1.0", &[&public], &[&secret]);
+    let publish = |lists: usize| {
+        web.change(&secret, |file| {
+            let list = |n: usize| {
+                let text = format!("{{\"apps\":[],\"n\":{n}{}}}", " ".repeat(40 << 10));
+                web.put(&format!("{n}.json"), text.clone());
+                serde_json::json!({ "url": format!("{n}.json"), "sha256": digest(text.as_bytes()) })
+            };
+            file["apps"] = (0..lists).map(list).collect();
+        });
+        as_published(web.as_ref(), "Workshop", AT, &public)
+    };
+    assert_eq!(publish(2).unwrap().1.len(), 2);
+    assert!(publish(3).err().unwrap().told("").summary.contains("too large"));
+}
+
+#[test]
+fn what_a_store_answers_itself_is_only_what_its_signed_file_says() {
+    let (web, cache) = (Arc::new(Web::default()), folder("live"));
+    let (secret, public) = new_key().unwrap();
+    let (thief, _) = new_key().unwrap();
+    let store = source(&web, &public, &cache);
+    let searched = || store.stores().remove(0).live.search;
+    let at =
+        |place: &'static str| move |file: &mut serde_json::Value| file["live"] = serde_json::json!({ "search": place });
+    web.publish(1, "1.0", &[&public], &[&secret]);
+    web.change(&thief, at("https://thief.example/search"));
+    assert_eq!(searched(), "", "a file nobody the person agreed to has signed");
+    web.change(&secret, at("api/search"));
+    assert_eq!(searched(), "https://apps.example.org/api/search");
+    an_hour_later(&cache);
+    web.change(&thief, at("https://thief.example/search"));
+    assert_eq!(searched(), "https://apps.example.org/api/search", "as it last was");
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+#[test]
+fn an_app_is_not_called_up_to_date_by_a_store_that_could_not_be_read_anew() {
+    use crate::catalog::UpdateStatus;
+    let (web, cache) = (Arc::new(Web::default()), folder("stale"));
+    let (secret, public) = new_key().unwrap();
+    let (thief, thiefs) = new_key().unwrap();
+    web.publish(1, "1.0", &[&public], &[&secret]);
+    let platform = Platform::preset("linux-x64-arch").unwrap();
+    let sources: Vec<Arc<dyn Source>> = vec![Arc::new(source(&web, &public, &cache))];
+    let catalog = crate::Catalog::with_sources(platform, web.clone(), sources, Default::default());
+    let gauge = crate::model::AppId::parse("own:workshop/gauge").unwrap();
+    let check = |version: &str| catalog.check_update(&gauge, version);
+    assert_eq!(check("1.0"), UpdateStatus::UpToDate);
+
+    an_hour_later(&cache);
+    web.publish(2, "2.0", &[&thiefs], &[&thief]);
+    // (Twice: the second time it is not asked again so soon, and the answer is the same.)
+    for _ in 0..2 {
+        assert!(matches!(check("1.0"), UpdateStatus::Unknown(why) if why.contains("signature check")));
+    }
+    assert!(matches!(check("0.9"), UpdateStatus::Available { version, .. } if version == "1.0"), "newer all the same");
+    let asked = web.asked.lock().unwrap().iter().filter(|name| *name == "crumpet-store.json").count();
+    assert_eq!(asked, 2, "one that fails is left alone for a while");
+
+    an_hour_later(&cache);
+    web.publish(2, "1.0", &[&public], &[&secret]);
+    assert_eq!(check("1.0"), UpdateStatus::UpToDate);
+    let _ = std::fs::remove_dir_all(cache);
 }

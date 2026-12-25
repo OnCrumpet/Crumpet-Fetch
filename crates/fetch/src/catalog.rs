@@ -118,6 +118,8 @@ pub struct Catalog {
     /// Where repositories' lists are kept. `None` in the demo and in tests, which
     /// read no repository.
     repos_cache: Option<std::path::PathBuf>,
+    /// Where what is kept of signed stores goes (see `source::signed`).
+    stores_at: Option<crate::source::signed::Places>,
     /// F-Droid's own signed index, where this device reads it (see `source::fdroid`).
     fdroid_index: Option<Arc<crate::fdroid::cache::Repo>>,
     /// The person's other repositories (see `source::repos`).
@@ -328,6 +330,7 @@ impl Catalog {
             featured_cache: std::sync::Mutex::new(None),
             language: Default::default(),
             repos_cache: None,
+            stores_at: None,
             fdroid_index: None,
             repositories: None,
             makers: Default::default(),
@@ -391,6 +394,7 @@ impl Catalog {
             featured_cache: std::sync::Mutex::new(None),
             language: Default::default(),
             repos_cache: None,
+            stores_at: None,
             fdroid_index: None,
             repositories: None,
             makers: Default::default(),
@@ -476,6 +480,10 @@ impl Catalog {
         // The other F-Droid-format repositories, as built in until the client says
         // what the person chose (`use_repositories`).
         catalog.repos_cache = Some(cache_dir.clone());
+        catalog.stores_at = Some(crate::source::signed::Places {
+            lists: cache_dir.join("stores"),
+            learned: dirs.config.join("stores"),
+        });
         catalog.use_repositories(&crate::fdroid::Settings::default());
         // Windows asks its own winget; a Linux system that can run Windows programs
         // reads winget's catalog itself.
@@ -661,9 +669,9 @@ impl Catalog {
     /// those. Each source is asked once for an app in a run, whatever it answers;
     /// nothing for a website, a torrent or a list of the person's own.
     pub fn elsewhere(&self, app: &AppSummary) -> Vec<AppSummary> {
-        use SourceKind::{Gog, Own, Steam, Torrent, Web};
+        use SourceKind::{FlatpakStore, Gog, Own, Steam, Torrent, Web};
         static ASKED: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
-        let apart = [Web, Torrent, Own];
+        let apart = [Web, Torrent, Own, FlatpakStore];
         if apart.contains(&app.id.source) || app.name.trim().chars().count() < 2 {
             return Vec::new();
         }
@@ -975,9 +983,17 @@ impl Catalog {
         self.sources.retain(|source| source.kind() != SourceKind::Own);
         self.own = (!added.is_empty()).then(|| {
             let sources = crate::source::own::OwnSources::new(self.http.clone(), added);
-            Arc::new(sources.kept_in(self.repos_cache.clone()).owned_by(self.stores_owned.clone()))
+            Arc::new(sources.kept_in(self.stores_at.clone()).owned_by(self.stores_owned.clone()))
         });
         self.sources.extend(self.own.clone().map(|own| own as Arc<dyn Source>));
+    }
+
+    /// Forget what was kept of a signed store the person takes out. (Shared by the clients
+    /// on this device: another that has the store too goes on from the key it was added by.)
+    pub fn forget_store(&self, store: &crate::source::own::Added) {
+        if let Some(places) = self.stores_at.as_ref().filter(|_| !store.key.is_empty()) {
+            places.forget(&store.url, &store.key);
+        }
     }
 
     /// Use the Flatpak stores the person added (see `source::flatpaks`): `program` is
@@ -1044,6 +1060,16 @@ impl Catalog {
             return Ok(crate::stores::Offer::of_repository(self.look_at_repository(text)?));
         }
         crate::stores::look_at(text, &self.http, &self.platform, have)
+    }
+
+    /// The same for whoever runs the store and has just published it: past the hour that
+    /// answers are kept for.
+    pub fn look_at_store_now(&self, text: &str) -> Result<crate::stores::Offer> {
+        if crate::fdroid::link::parse(text).is_some() {
+            return self.look_at_store(text, &Default::default());
+        }
+        let now: Arc<dyn Http> = Arc::new(crate::http::Now(self.http.clone()));
+        crate::stores::look_at(text, &now, &self.platform, &Default::default())
     }
 
     /// Drop what was fetched to look at a repository the person then did not add.
@@ -1711,30 +1737,48 @@ impl Catalog {
     /// and kept for an hour. None for one app of a project that has several, either: the
     /// file has one name and one description, and does not say which of them it is about.
     pub fn makers(&self, id: &AppId) -> Option<Arc<Makers>> {
+        self.ask_makers(id).ok().flatten()
+    }
+
+    /// The same, telling a project that has none (or none that can be read) from one that
+    /// could not be asked.
+    fn ask_makers(&self, id: &AppId) -> Result<Option<Arc<Makers>>> {
         if !id.source.is_forge() || id.program().is_some() {
-            return None;
+            return Ok(None);
         }
         let name = id.to_string().to_lowercase();
         if let Some((asked, said)) = self.makers.lock().unwrap().get(&name) {
             if asked.elapsed() < std::time::Duration::from_secs(60 * 60) {
-                return said.clone();
+                return Ok(said.clone());
             }
         }
-        let source = self.to_read(id.source).ok()?;
-        let mut said = None;
-        for place in crate::makers::PLACES {
-            match self.http.get(&source.file_address(&id.key, place)?) {
-                Ok(text) => {
-                    said = crate::makers::read(&text).ok().map(Arc::new);
-                    break;
-                }
-                Err(Error::NotFound(_)) => {}
-                // Offline, or asked too often: asked again next time.
-                Err(_) => return None,
-            }
-        }
+        // (Offline, or asked too often: not kept, and asked again next time.)
+        let text = self.makers_file(id, self.http.as_ref())?;
+        let said = text.and_then(|text| crate::makers::read(&text).ok()).map(Arc::new);
         self.makers.lock().unwrap().insert(name, (std::time::Instant::now(), said.clone()));
-        said
+        Ok(said)
+    }
+
+    /// A project's `crumpet.json` as it is written, from the first place that has one.
+    fn makers_file(&self, id: &AppId, http: &dyn Http) -> Result<Option<String>> {
+        let source = self.to_read(id.source)?;
+        for place in crate::makers::PLACES {
+            let Some(address) = source.file_address(&id.key, place) else { return Ok(None) };
+            match http.get(&address) {
+                Ok(text) => return Ok(Some(text)),
+                Err(Error::NotFound(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(None)
+    }
+
+    /// What a project's `crumpet.json` says at this moment, for whoever writes it: past
+    /// the hour that answers are kept for, and with the reason where it cannot be read.
+    pub fn makers_now(&self, id: &AppId) -> Result<Makers> {
+        let text = self.makers_file(id, &crate::http::Now(self.http.clone()))?;
+        crate::makers::read(&text.ok_or_else(|| Error::NotFound(format!("{id} has no crumpet.json.")))?)
+        // (not shown)
     }
 
     /// Fetch star ratings (at most once a day; see `ratings`) and read the system's
@@ -2348,20 +2392,25 @@ impl Catalog {
     /// Is there a newer release than `installed_version` with a file for this machine?
     /// One request per app, and a few more where its project publishes several.
     pub fn check_update(&self, id: &AppId, installed_version: &str) -> UpdateStatus {
-        let found =
-            self.source(id.source).and_then(|source| self.newest_for(source.as_ref(), id, Some(installed_version)));
+        let source = match self.source(id.source) {
+            Ok(source) => source,
+            Err(e) => return UpdateStatus::Unknown(e.to_string()),
+        };
+        // (First: a store's list may be fetched anew by this.)
+        let old = source.up_to_date(&id.key).err();
+        let found = self.newest_for(source.as_ref(), id, Some(installed_version));
         // An app may be here only because its makers say which file is for what. (Asked
-        // only where the names alone lead nowhere: a request for every app otherwise.)
+        // only where the names alone lead nowhere, or to a release that is not the newest:
+        // a request for every app otherwise.)
         let found = match found {
-            Ok((mut releases, (None, Some(why)))) if why != NOT_AMONG_THEM && !releases.is_empty() => {
-                match (self.source(id.source), self.makers(id)) {
-                    (Ok(source), Some(makers)) => {
-                        makers.place(&mut releases);
-                        self.newest_among(source.as_ref(), id, releases, Some(installed_version))
-                    }
-                    _ => Ok((releases, (None, Some(why)))),
+            Ok((mut releases, picked)) if self.names_leave_open(&releases, &picked) => match self.ask_makers(id) {
+                Ok(Some(makers)) => {
+                    makers.place(&mut releases);
+                    self.newest_among(source.as_ref(), id, releases, Some(installed_version))
                 }
-            }
+                Ok(None) => Ok((releases, picked)),
+                Err(e) => Err(e),
+            },
             found => found,
         };
         let picked = match found {
@@ -2389,7 +2438,34 @@ impl Catalog {
                 let label = release.options.first().map(|o| o.label()).unwrap_or_default();
                 UpdateStatus::Available { version: release.version, label }
             }
-            _ => UpdateStatus::UpToDate,
+            // Nothing newer in a list from before says nothing of now.
+            _ => match old {
+                Some(why) => UpdateStatus::Unknown(why.to_string()),
+                None => UpdateStatus::UpToDate,
+            },
+        }
+    }
+
+    /// Could a word from an app's makers on what its files are for change which release is
+    /// picked: none has a file for this device, or one newer than the pick has only files
+    /// whose names do not say.
+    fn names_leave_open(&self, releases: &[Release], picked: &Picked) -> bool {
+        let unclear = |release: &Release| {
+            release.assets.iter().any(|asset| {
+                let info = asset.info.clone().or_else(|| crate::asset::classify(&asset.name));
+                info.is_some_and(|info| {
+                    info.os == crate::asset::TargetOs::Unknown || info.arch == crate::asset::TargetArch::Unknown
+                })
+            })
+        };
+        match picked {
+            (_, Some(why)) => why != NOT_AMONG_THEM && releases.iter().any(unclear),
+            (Some(pick), None) => releases
+                .iter()
+                .filter(|release| self.include_prereleases || !release.prerelease)
+                .filter(|release| crate::version::is_newer(&release.version, &pick.version))
+                .any(unclear),
+            (None, None) => false,
         }
     }
 
@@ -4147,6 +4223,21 @@ mod tests {
         catalog.parental.family_mode = false;
         let found = catalog.elsewhere(&from("github:quillworks/Aged", "Aged", code));
         assert!(found.iter().any(|app| app.id.to_string() == "flathub:org.x.Aged"));
+    }
+
+    /// A store the person added says what it likes of its apps: a page is not offered them
+    /// as the same app from another place, nor is the store told which page is open.
+    #[test]
+    fn an_app_of_an_added_store_is_not_offered_as_where_else_an_app_can_be_had() {
+        let code = "https://github.com/quillworks/Posed";
+        let theirs = from("flatpak:teapot/org.x.Posed", "Posed", code);
+        let added = Told::new(SourceKind::FlatpakStore, 0, vec![("Posed", theirs.clone())]);
+        let flathub = Told::new(SourceKind::Flathub, 0, vec![("Posed", from("flathub:org.x.Posed", "Posed", code))]);
+        let catalog = listed_by(&[added.clone(), flathub.clone()]);
+        let found = catalog.elsewhere(&from("github:quillworks/Posed", "Posed", code));
+        assert_eq!(found.iter().map(|app| app.id.to_string()).collect::<Vec<_>>(), ["flathub:org.x.Posed"]);
+        assert!(added.asked.lock().unwrap().is_empty());
+        assert!(catalog.elsewhere(&theirs).is_empty());
     }
 
     /// Epic's shop, which has only games, is not told of every app whose page is opened; and

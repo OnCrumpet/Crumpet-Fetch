@@ -562,7 +562,7 @@ struct Metadata {
     permissions: Permissions,
 }
 
-/// What the app asks to reach outside its sandbox. Only the two lists Crumpet Market reads.
+/// What the app asks to reach outside its sandbox. Only the lists Crumpet Market reads.
 #[derive(Deserialize, Default)]
 struct Permissions {
     #[serde(default)]
@@ -571,6 +571,8 @@ struct Permissions {
     devices: Vec<String>,
     #[serde(default)]
     shared: Vec<String>,
+    #[serde(default)]
+    sockets: Vec<String>,
     /// The programs of the person's session it may talk to.
     #[serde(default, rename = "session-bus", alias = "session_bus")] // (not shown)
     session: serde_json::Value,
@@ -1122,7 +1124,14 @@ impl Source for Flathub {
         let Some(asked) = summary.and_then(|summary| summary.metadata).map(|metadata| metadata.permissions) else {
             return Vec::new();
         };
-        crate::safety::of_flatpak(key, &asked.filesystems, &asked.devices, &asked.shared, &asked.talks())
+        crate::safety::of_flatpak(
+            key,
+            &asked.filesystems,
+            &asked.devices,
+            &asked.shared,
+            &asked.sockets,
+            &asked.talks(),
+        )
     }
 
     fn search_hits_are_final(&self) -> Option<&'static str> {

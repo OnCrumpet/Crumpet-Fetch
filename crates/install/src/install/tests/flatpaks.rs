@@ -326,14 +326,21 @@ fn an_app_from_an_added_store_is_uninstalled_alone() {
     let all = line("system", "flathub", "stable")
         + &line("user", "teapot", "beta")
         + &line("user", "harbor-origin", "master");
-    let from_teapot = |dirs: &Dirs| uninstall_from_store(dirs, "teapot", HARBOR);
+    // (And whether anything was taken off is said.)
+    let taken = std::cell::Cell::new(false);
+    let from_teapot = |dirs: &Dirs| {
+        taken.set(uninstall_from_store(dirs, "teapot", HARBOR)?);
+        Ok(())
+    };
     assert_eq!(uninstall("store-un", &all, &from_teapot), [format!("{user}//beta")]);
+    assert!(taken.get());
     assert_eq!(
         uninstall("store-un-file", &all, &|dirs| uninstall_flatpak(dirs, HARBOR, true)),
         [format!("{user}//master")]
     );
     // Flathub's is the only one there: it stays.
     assert!(uninstall("store-un-gone", &line("system", "flathub", "stable"), &from_teapot).is_empty());
+    assert!(!taken.get());
     // Nothing could be listed.
     assert_eq!(uninstall("store-un-blind", "", &from_teapot), [user]);
 }

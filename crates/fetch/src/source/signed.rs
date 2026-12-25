@@ -23,16 +23,20 @@
 //! 4. Each file of an app has a sha256, which the download is held to when it is
 //!    installed. One without is left out.
 //!
-//! Kept in `<cache>/stores/<name>/`, so that a store that cannot be reached is read as
-//! it last was. (With the cache emptied, the serial and any newer key are forgotten;
-//! the key the person agreed to is in their settings and still counts.)
+//! What it lists is kept in `<cache>/stores/<id>/`, so that a store that cannot be
+//! reached is read as it last was. What was learned of it, its serial and any newer key,
+//! is kept beside the settings (`<config>/stores/<id>.json`), where emptying the cache
+//! does not reach it. The id is made of the store's address and the key the person agreed
+//! to ([`id`]): another store never finds what was kept of this one, whatever it is called.
 
 use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::told::{Action, Told};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// What the file is called, and where a store may put it so that its name alone
 /// (`apps.example.org`) is enough to find it.
@@ -42,9 +46,12 @@ pub const WELL_KNOWN: &str = "/.well-known/crumpet-store.json"; // (not shown)
 pub const FORMAT: u32 = 1;
 
 const MANIFEST_AT_MOST: u64 = 1 << 20;
-const LIST_AT_MOST: u64 = 64 << 20;
+/// Of all a store's lists together.
+const LISTS_WEIGH_AT_MOST: u64 = if cfg!(test) { 100 << 10 } else { 64 << 20 };
 const LISTS_AT_MOST: usize = 64;
 const ASK_EVERY: u64 = 60 * 60;
+/// How long a store that failed is left alone, where there is a kept copy to go on with.
+const AGAIN_AFTER: Duration = Duration::from_secs(60);
 
 /// `crumpet-store.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,13 +98,19 @@ pub struct Part {
     pub sha256: String,
 }
 
-/// What is remembered of a store between runs.
+/// What was learned of a store, and must not be forgotten with the cache.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-struct State {
+struct Learned {
     serial: u64,
     /// Keys the store itself has named since the person agreed to the first.
     keys: Vec<String>,
+}
+
+/// When the kept copy was asked for.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Asked {
     asked: u64,
 }
 
@@ -212,21 +225,70 @@ pub fn look(http: &dyn Http, url: &str, wanted: Option<&str>) -> Result<Looked> 
     Ok(Looked { manifest, key, fingerprint })
 }
 
+/// What a store is known by on this device, for all that is kept of it and of the
+/// person's sign-in there: made of its address and the key they agreed to, so that no
+/// other store has the same.
+pub fn id(url: &str, key: &str) -> String {
+    digest(format!("{url}\n{key}").as_bytes())[..32].to_string()
+}
+
+/// The folders what is kept of signed stores goes in.
+#[derive(Debug, Clone)]
+pub struct Places {
+    /// `<cache>/stores`: their lists.
+    pub lists: PathBuf,
+    /// `<config>/stores`: what was learned of them.
+    pub learned: PathBuf,
+}
+
+impl Places {
+    /// Forget a store, when the person takes it out. Added again, it starts from the
+    /// key they agree to then.
+    pub fn forget(&self, url: &str, key: &str) {
+        let id = id(url, key);
+        let turn = turn(&self.lists.join(&id));
+        let mut failed = turn.lock().unwrap_or_else(|e| e.into_inner());
+        *failed = None;
+        let _ = std::fs::remove_dir_all(self.lists.join(&id));
+        let _ = std::fs::remove_file(self.learned.join(format!("{id}.json"))); // (not shown)
+    }
+}
+
+/// When a store last failed, and why.
+type Failed = Option<(Instant, String)>;
+
+/// One reader of a store at a time: two would each fetch the same lists and write them
+/// over each other. By its folder.
+static TURNS: Mutex<Option<HashMap<PathBuf, Arc<Mutex<Failed>>>>> = Mutex::new(None);
+
+fn turn(folder: &Path) -> Arc<Mutex<Failed>> {
+    let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    turns.get_or_insert_with(HashMap::new).entry(folder.to_path_buf()).or_default().clone()
+}
+
 /// A store the person has agreed to, as kept on this device.
 pub(super) struct Store<'a> {
     pub name: &'a str,
     pub url: &'a str,
     /// The key the person agreed to.
     pub key: &'a str,
-    /// `<cache>/stores/<name>`. `None` keeps nothing (a demonstration).
-    pub folder: Option<PathBuf>,
+    /// `None` keeps nothing (a demonstration).
+    pub places: Option<&'a Places>,
 }
 
-/// A store's lists as they are now, each with its address: for whoever runs it, to
-/// check them. Nothing is kept.
-pub fn lists(http: &dyn Http, name: &str, url: &str, key: &str) -> Result<Vec<(String, String)>> {
-    let lists = Store { name, url, key, folder: None }.lists(http)?;
-    Ok(lists.into_iter().map(|list| (list.address, list.text)).collect())
+/// A store as it was read.
+pub(super) struct Held {
+    pub manifest: Manifest,
+    pub lists: Vec<List>,
+    /// Why this is an old copy, where it could not be read anew.
+    pub old: Option<String>,
+}
+
+/// A store as it is there now, for whoever runs it, to check it: its file, and its lists,
+/// each with its address. Nothing is kept.
+pub fn as_published(http: &dyn Http, name: &str, url: &str, key: &str) -> Result<(Manifest, Vec<(String, String)>)> {
+    let held = Store { name, url, key, places: None }.read(http)?;
+    Ok((held.manifest, held.lists.into_iter().map(|list| (list.address, list.text)).collect()))
 }
 
 fn now() -> u64 {
@@ -245,40 +307,66 @@ fn put(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(std::fs::rename(&new, path)?)
 }
 
+/// A small file of ours, or nothing where it is not there or cannot be read.
+fn kept_json<T: Default + serde::de::DeserializeOwned>(file: Option<PathBuf>) -> T {
+    let bytes = file.and_then(|file| std::fs::read(file).ok());
+    bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
 impl Store<'_> {
-    fn state(&self) -> State {
-        let kept = self.folder.as_ref().and_then(|folder| std::fs::read(folder.join("state.json")).ok());
-        kept.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    fn folder(&self) -> Option<PathBuf> {
+        Some(self.places?.lists.join(id(self.url, self.key)))
     }
 
-    /// The store's lists of apps: as kept where they were asked for within the hour,
-    /// else asked for now, and as kept again where that fails.
-    pub fn lists(&self, http: &dyn Http) -> Result<Vec<List>> {
-        let state = self.state();
-        let recent = now().saturating_sub(state.asked) < ASK_EVERY && state.serial > 0;
-        if let Some(kept) = recent.then(|| self.kept()).flatten() {
+    fn learned_file(&self) -> Option<PathBuf> {
+        Some(self.places?.learned.join(format!("{}.json", id(self.url, self.key))))
+        // (not shown)
+    }
+
+    fn asked_file(&self) -> Option<PathBuf> {
+        Some(self.folder()?.join("asked.json"))
+    }
+
+    /// Whether the kept copy was asked for within the hour.
+    fn recent(&self, learned: &Learned) -> bool {
+        let Asked { asked } = kept_json(self.asked_file());
+        now().saturating_sub(asked) < ASK_EVERY && learned.serial > 0
+    }
+
+    /// The store and its lists of apps: as kept where they were asked for within the
+    /// hour, else asked for now, and as kept again where that fails.
+    pub fn read(&self, http: &dyn Http) -> Result<Held> {
+        let turn = self.folder().map(|folder| turn(&folder)).unwrap_or_default();
+        let mut failed = turn.lock().unwrap_or_else(|e| e.into_inner());
+        let learned: Learned = kept_json(self.learned_file());
+        if let Some(kept) = self.recent(&learned).then(|| self.kept()).flatten() {
             return Ok(kept);
         }
-        match self.fetched(http, &state) {
-            Ok(lists) => Ok(lists),
-            Err(e) => self.kept().ok_or(e),
+        // (A store that is down would otherwise be waited for by every search.)
+        if let Some((_, why)) = failed.as_ref().filter(|(at, _)| at.elapsed() < AGAIN_AFTER) {
+            if let Some(kept) = self.kept() {
+                return Ok(Held { old: Some(why.clone()), ..kept });
+            }
+        }
+        match self.fetched(http, &learned) {
+            Ok(held) => {
+                *failed = None;
+                Ok(held)
+            }
+            Err(e) => {
+                let why = e.to_string();
+                *failed = Some((Instant::now(), why.clone()));
+                self.kept().map(|kept| Held { old: Some(why), ..kept }).ok_or(e)
+            }
         }
     }
 
     /// What the store answers itself, by its signed file.
     pub fn live(&self, http: &dyn Http) -> Result<super::live::Live> {
-        let state = self.state();
-        let recent = now().saturating_sub(state.asked) < ASK_EVERY && state.serial > 0;
-        let kept = || {
-            let folder = self.folder.as_ref()?;
-            read_manifest(&std::fs::read(folder.join("manifest.json")).ok()?).ok()
-        };
-        let manifest = match recent.then(kept).flatten() {
+        let recent = self.recent(&kept_json(self.learned_file()));
+        let manifest = match recent.then(|| self.kept_manifest()).flatten() {
             Some(manifest) => manifest,
-            None => match self.genuine(http, &state) {
-                Ok((_, manifest)) => manifest,
-                Err(e) => kept().ok_or(e)?,
-            },
+            None => self.read(http)?.manifest,
         };
         Ok(manifest.live.unwrap_or_default().beside(self.url))
     }
@@ -287,36 +375,46 @@ impl Store<'_> {
         folder.join(format!("{}.json", part.sha256)) // (not shown)
     }
 
-    /// The parts of a manifest that can be used, each with its whole address.
+    /// The parts of a manifest that can be used, each with its whole address. A list
+    /// named twice is one list.
     fn parts(&self, manifest: &Manifest) -> Vec<(String, Part)> {
         let hex = |sum: &str| sum.len() == 64 && sum.chars().all(|c| c.is_ascii_hexdigit());
+        let mut seen = std::collections::HashSet::new();
         manifest
             .apps
             .iter()
-            .take(LISTS_AT_MOST)
             .filter_map(|part| {
                 let part = Part { url: part.url.clone(), sha256: part.sha256.to_lowercase() };
                 hex(&part.sha256).then_some(())?;
                 Some((super::own::whole(self.url, &part.url)?, part))
             })
+            .filter(|(_, part)| seen.insert(part.sha256.clone()))
+            .take(LISTS_AT_MOST)
             .collect()
     }
 
-    fn kept(&self) -> Option<Vec<List>> {
-        let folder = self.folder.as_ref()?;
-        let manifest = read_manifest(&std::fs::read(folder.join("manifest.json")).ok()?).ok()?;
+    fn kept_manifest(&self) -> Option<Manifest> {
+        read_manifest(&std::fs::read(self.folder()?.join("manifest.json")).ok()?).ok()
+    }
+
+    /// The copy on this device, whole and as its file names it, or none.
+    fn kept(&self) -> Option<Held> {
+        let folder = self.folder()?;
+        let manifest = self.kept_manifest()?;
         let lists = self.parts(&manifest).into_iter().map(|(address, part)| {
-            Some(List { address, text: std::fs::read_to_string(Store::part_file(folder, &part)).ok()? })
+            let bytes = std::fs::read(Store::part_file(&folder, &part)).ok()?;
+            let text = (digest(&bytes) == part.sha256).then(|| String::from_utf8(bytes).ok()).flatten()?;
+            Some(List { address, text })
         });
-        lists.collect()
+        Some(Held { lists: lists.collect::<Option<_>>()?, manifest, old: None })
     }
 
     /// The store's file as it is there now, once it has passed every check.
-    fn genuine(&self, http: &dyn Http, state: &State) -> Result<(Vec<u8>, Manifest)> {
+    fn genuine(&self, http: &dyn Http, learned: &Learned) -> Result<(Vec<u8>, Manifest)> {
         let bytes = fetch(http, self.url, MANIFEST_AT_MOST)?;
         let signatures = fetch(http, &format!("{}.sig", self.url), 64 << 10)?;
         let mut keys = vec![self.key.to_string()];
-        keys.extend(state.keys.iter().cloned());
+        keys.extend(learned.keys.iter().cloned());
         if who_signed(&keys, &bytes, &String::from_utf8_lossy(&signatures)).is_none() {
             return Err(not_genuine(
                 self.name,
@@ -324,30 +422,35 @@ impl Store<'_> {
             ));
         }
         let manifest = read_manifest(&bytes)?;
-        if manifest.serial < state.serial {
+        if manifest.serial < learned.serial {
             return Err(not_genuine(
                 self.name,
-                format!("It sent an older list ({}) than the one it sent before ({}).", manifest.serial, state.serial),
+                format!(
+                    "It sent an older list ({}) than the one it sent before ({}).",
+                    manifest.serial, learned.serial
+                ),
             ));
         }
         Ok((bytes, manifest))
     }
 
-    fn fetched(&self, http: &dyn Http, state: &State) -> Result<Vec<List>> {
-        let (bytes, manifest) = self.genuine(http, state)?;
-        if let Some(folder) = &self.folder {
+    fn fetched(&self, http: &dyn Http, learned: &Learned) -> Result<Held> {
+        let (bytes, manifest) = self.genuine(http, learned)?;
+        let folder = self.folder();
+        if let Some(folder) = &folder {
             std::fs::create_dir_all(folder)?;
         }
         let mut lists = Vec::new();
+        let mut room = LISTS_WEIGH_AT_MOST;
         for (address, part) in self.parts(&manifest) {
-            let file = self.folder.as_ref().map(|folder| Store::part_file(folder, &part));
+            let file = folder.as_ref().map(|folder| Store::part_file(folder, &part));
             // One that has not changed is not fetched again.
             let kept =
                 file.as_ref().and_then(|file| std::fs::read(file).ok()).filter(|kept| digest(kept) == part.sha256);
             let bytes = match kept {
                 Some(kept) => kept,
                 None => {
-                    let bytes = fetch(http, &address, LIST_AT_MOST)?;
+                    let bytes = fetch(http, &address, room)?;
                     if digest(&bytes) != part.sha256 {
                         return Err(not_genuine(
                             self.name,
@@ -360,23 +463,31 @@ impl Store<'_> {
                     bytes
                 }
             };
+            room = room.checked_sub(bytes.len() as u64).ok_or_else(|| {
+                Told::new(format!("{}'s lists are too large to read.", self.name))
+                    .detail("Together they are more than 64 MB.")
+            })?;
             let text = String::from_utf8(bytes).map_err(|_| Error::Parse(format!("{address} is not text.")))?;
             lists.push(List { address, text });
         }
-        if let Some(folder) = &self.folder {
-            put(&folder.join("manifest.json"), &bytes)?;
+        if let (Some(folder), Some(learned_file), Some(asked_file)) = (&folder, self.learned_file(), self.asked_file())
+        {
             // A key it names now counts from now on, beside those it named before.
-            let mut keys = state.keys.clone();
+            let mut keys = learned.keys.clone();
             for key in &manifest.keys {
                 if key != self.key && !keys.contains(key) && fingerprint(key).is_some() && keys.len() < 16 {
                     keys.push(key.clone());
                 }
             }
-            let state = State { serial: manifest.serial, keys, asked: now() };
-            put(&folder.join("state.json"), &serde_json::to_vec(&state)?)?;
+            // (Before the copy itself: one that is in place with its serial forgotten
+            // could be followed by an older one.)
+            std::fs::create_dir_all(learned_file.parent().unwrap_or(Path::new("")))?;
+            put(&learned_file, &serde_json::to_vec(&Learned { serial: manifest.serial, keys })?)?;
+            put(&folder.join("manifest.json"), &bytes)?;
+            put(&asked_file, &serde_json::to_vec(&Asked { asked: now() })?)?;
             self.sweep(folder, &manifest);
         }
-        Ok(lists)
+        Ok(Held { manifest, lists, old: None })
     }
 
     /// Lists it no longer names are not kept.

@@ -57,6 +57,7 @@ fn teapot() -> Added {
         name: "Teapot apps".into(),
         address: "https://apps.example.org/repo".into(),
         fingerprint: FINGERPRINT.into(),
+        was_here: false,
     }
 }
 
@@ -189,5 +190,82 @@ fn an_app_of_such_a_store_can_be_installed_where_flathub_is_off() {
         option.plan.command.as_deref(),
         Some("flatpak install --user teapot app/org.example.Kettle/x86_64/beta")
     );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_file_with_more_than_one_key_is_refused_and_a_field_written_twice_is_read_as_flatpak_does() {
+    let key = crate::b64::decode(KEY).unwrap();
+    let with = |key: &[u8]| {
+        read(&described(&format!("Url=https://apps.example.org/repo\nGPGKey={}\n", crate::b64::encode(key))))
+    };
+    assert_eq!(with(&key).unwrap().fingerprint, FINGERPRINT);
+    // A second key would be trusted as the first is, and only the first is shown.
+    for more in [&key[..], b"\x99", b"more"] {
+        let refused = with(&[&key[..], more].concat()).unwrap_err().told("");
+        assert!(refused.summary.contains("key can't be read"), "{refused:?}");
+    }
+    let twice = described(&format!(
+        "Title=One\nTitle=Two\nUrl=https://a.example/repo\nUrl=https://b.example/repo\nGPGKey=AAAA\nGPGKey={KEY}\n"
+    ));
+    let store = read(&twice).unwrap();
+    assert_eq!((store.name.as_str(), store.address.as_str()), ("Two", "https://b.example/repo"));
+}
+
+/// A stand-in for Flatpak, which does what this script says.
+#[cfg(unix)]
+fn program(root: &Path, script: &str) -> PathBuf {
+    let program = root.join("flatpak");
+    let write = "printf '#!/bin/sh\n%s\n' \"$1\" > \"$0\" && chmod 755 \"$0\"";
+    let mut shell = std::process::Command::new("sh");
+    assert!(shell.arg("-c").arg(write).arg(&program).arg(script).status().unwrap().success());
+    program
+}
+
+#[cfg(unix)]
+#[test]
+fn a_permission_written_twice_or_as_a_whole_bus_is_not_missed() {
+    let root = installation("permissions");
+    let text = |context: &str| {
+        let script = format!("case \"$*\" in *show-metadata*) printf '[Context]\\n{context}\\n';; esac");
+        let source = stores(&root, program(&root, &script).to_str().unwrap());
+        let said = source.safety("teapot/org.example.Kettle").remove(0).permissions;
+        said.into_iter().map(|permission| permission.text).collect::<Vec<_>>().join(" ")
+    };
+    assert!(text("filesystems=\\nfilesystems=host;").contains("change all your files"));
+    let outside = "It can run programs outside its sandbox";
+    assert!(!text("sockets=wayland;").contains(outside));
+    assert!(text("sockets=wayland;session-bus;").contains(outside));
+    assert!(text("sockets=system-bus;").contains(outside));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_old_catalog_is_fetched_before_an_app_is_called_up_to_date() {
+    use crate::catalog::UpdateStatus;
+    let root = installation("old");
+    let counted = root.join("asked").display().to_string();
+    let check = |script: &str| {
+        let _ = std::fs::remove_file(root.join("asked"));
+        let program = program(&root, &format!("case \"$*\" in update*) echo x >> '{counted}'; {script};; esac"));
+        let source: Arc<dyn Source> = Arc::new(stores(&root, program.to_str().unwrap()));
+        let platform = Platform::preset("linux-x64-arch").unwrap();
+        let catalog =
+            crate::Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), vec![source], Default::default());
+        let kettle = AppId::new(SourceKind::FlatpakStore, "teapot/org.example.Kettle");
+        let version = catalog.details(&kettle).unwrap().release.unwrap().version;
+        let said = [0, 1].map(|_| catalog.check_update(&kettle, &version));
+        assert_eq!(said[0], said[1]);
+        let asked = std::fs::read_to_string(root.join("asked")).unwrap_or_default().lines().count();
+        (said[0].clone(), asked)
+    };
+    // Asked once for both, whether it came or not.
+    let (said, asked) = check("exit 1");
+    assert!(matches!(said, UpdateStatus::Unknown(why) if why.contains("Teapot apps")) && asked == 1);
+    assert_eq!(check("exit 0"), (UpdateStatus::UpToDate, 1));
+    // From today, it is not fetched at all.
+    std::fs::write(root.join("appstream/teapot/x86_64/.timestamp"), "").unwrap();
+    assert_eq!(check("exit 1"), (UpdateStatus::UpToDate, 0));
     let _ = std::fs::remove_dir_all(root);
 }

@@ -63,7 +63,7 @@ fn told_by_flatpak(dirs: &Dirs, args: &[&str]) -> std::result::Result<(), String
 /// Tell Flatpak of a store the person agreed to add, for them alone: no password.
 /// `described` is what they were shown (see `crumpet_fetch::source::flatpaks`), and
 /// nothing else of the store's file is passed on. Then its catalog is fetched, so that
-/// its apps are there to be found.
+/// its apps are there to be found. Where that fails, only what was added here is undone.
 /// [Tried with Flathub Beta and Flatpak 1.14.6 on 2026-12-24: about two seconds.]
 pub fn add_store(dirs: &Dirs, described: &flatpaks::Described) -> Result<flatpaks::Added> {
     let failed = |why: String| -> crumpet_fetch::Error {
@@ -79,7 +79,19 @@ pub fn add_store(dirs: &Dirs, described: &flatpaks::Described) -> Result<flatpak
     let known = theirs.into_iter().find(|remote| remote.address.trim_end_matches('/') == described.address);
     let mut added = described.accept(&dirs.flatpak_roots);
     match known.filter(|known| flatpaks::valid_remote(&known.name)) {
-        Some(known) => added.remote = known.name,
+        Some(known) if known.unchecked => {
+            return Err(crumpet_fetch::told::Told::new("The store could not be added.")
+                .detail(format!(
+                    "Flatpak has this store already, as {}, and was told not to check what comes from it. Remove it \
+                     from Flatpak first, then add it again.",
+                    known.name
+                ))
+                .into())
+        }
+        Some(known) => {
+            added.remote = known.name;
+            added.was_here = true;
+        }
         None => {
             let file = dirs.cache.join(format!("{}.flatpakrepo", added.remote));
             std::fs::create_dir_all(&dirs.cache)?;
@@ -91,7 +103,7 @@ pub fn add_store(dirs: &Dirs, described: &flatpaks::Described) -> Result<flatpak
         }
     }
     if !flatpaks::refresh(&dirs.flatpak, &added.remote) {
-        let _ = told_by_flatpak(dirs, &["remote-delete", "--user", &added.remote]);
+        remove_store(dirs, &added);
         return Err(crumpet_fetch::told::Told::new("The store could not be added.")
             .detail("Its list of apps could not be fetched, or was not signed with the store's own key.")
             .action(crumpet_fetch::told::Action::TryAgain)
@@ -100,11 +112,31 @@ pub fn add_store(dirs: &Dirs, described: &flatpaks::Described) -> Result<flatpak
     Ok(added)
 }
 
-/// Have Flatpak forget a store. `false` where it keeps it, because an app from it is
-/// still installed: the app would get no more updates otherwise. Crumpet Market stops
-/// showing the store's apps either way.
-pub fn remove_store(dirs: &Dirs, remote: &str) -> bool {
-    flatpaks::valid_remote(remote) && told_by_flatpak(dirs, &["remote-delete", "--user", remote]).is_ok()
+/// What became of a store in Flatpak when the person took it out of Crumpet Market, which
+/// stops showing its apps in any case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removed {
+    /// Flatpak has forgotten it.
+    Gone,
+    /// Flatpak keeps it, because an app from it is still installed: the app would get no
+    /// more updates otherwise.
+    InUse,
+    /// Flatpak knew it before it was added here, and nothing was changed.
+    WasThere,
+}
+
+/// Have Flatpak forget a store that was added with [`add_store`].
+pub fn remove_store(dirs: &Dirs, added: &flatpaks::Added) -> Removed {
+    if added.was_here {
+        return Removed::WasThere;
+    }
+    let asked = flatpaks::valid_remote(&added.remote)
+        && told_by_flatpak(dirs, &["remote-delete", "--user", &added.remote]).is_ok();
+    if asked {
+        Removed::Gone
+    } else {
+        Removed::InUse
+    }
 }
 
 /// Install an app from a store the person added, for them alone. What it needs to run
@@ -440,8 +472,9 @@ pub fn uninstall_flatpak(dirs: &Dirs, id: &str, from_file: bool) -> Result<()> {
 /// Take off the copy of an app that came from a store the person added, by Flatpak's
 /// name for that store, and wait until Flatpak has. It is always this person's own
 /// (see `install_from_store`). A copy from Flathub or from a file stays, also where
-/// it is the only one there: the person asked for the store's.
-pub fn uninstall_from_store(dirs: &Dirs, remote: &str, id: &str) -> Result<()> {
+/// it is the only one there: the person asked for the store's. `false`: the store's was
+/// not there, and nothing was taken off.
+pub fn uninstall_from_store(dirs: &Dirs, remote: &str, id: &str) -> Result<bool> {
     if !flatpak_app_id_ok(id) {
         return Err(Error::Unsupported(format!("\"{id}\" is not a Flatpak app")));
     }
@@ -452,11 +485,11 @@ pub fn uninstall_from_store(dirs: &Dirs, remote: &str, id: &str) -> Result<()> {
         // Nothing could be listed: Flatpak says itself whether it is there.
         named.push(id.to_string());
     }
-    for name in named {
-        let args = ["uninstall", "--noninteractive", "--assumeyes", "--user", &name];
+    for name in &named {
+        let args = ["uninstall", "--noninteractive", "--assumeyes", "--user", name];
         run_flatpak(dirs, &args, &mut |_, _| true).map_err(crate::said::for_removal)?;
     }
-    Ok(())
+    Ok(!named.is_empty())
 }
 
 /// One installed copy of an app, as Flatpak lists it.

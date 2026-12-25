@@ -360,6 +360,13 @@ pub trait Source: Send + Sync {
         Vec::new()
     }
 
+    /// Before an app is said to have no newer version: whether what the source says of it
+    /// is from now, with the reason where it is not (a copy kept from before). One that
+    /// can be brought up to date is, first, which may take seconds.
+    fn up_to_date(&self, _key: &str) -> Result<()> {
+        Ok(())
+    }
+
     /// The newest version the source has of each of these, for the ones it knows.
     /// One at a time unless the source can be asked about several at once.
     fn versions(&self, keys: &[String]) -> Vec<(String, String)> {

@@ -5,7 +5,9 @@
 //! short code, the person types it on the store's own page on any device, and Crumpet
 //! hears when they have. No password passes through here, and a TV needs no keyboard.
 //! Where to ask is in the store's signed file and nowhere else (`source::live`), so a
-//! server somebody broke into cannot have the sign-in sent elsewhere.
+//! server somebody broke into cannot have the sign-in sent elsewhere. All of it is on one
+//! server, the page the code is typed on too: a store that showed the page of another
+//! site would have the person let it in there.
 //!
 //! [Tried against a made-up store only: no real one uses the format yet.]
 
@@ -57,7 +59,7 @@ pub enum Poll {
     Expired,
 }
 
-/// One store's sign-in, as it is kept.
+/// One store's sign-in, as it is kept, by the store's `id`.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Kept {
@@ -65,8 +67,7 @@ struct Kept {
     refresh: String,
     /// When `access` stops working, in seconds since 1970. 0: the store did not say.
     until: u64,
-    /// The address it was given out by. A sign-in is shown only where it came from: a
-    /// store taken out and another added under its name starts without one.
+    /// The address it was given out by: a sign-in is shown only where it came from.
     from: String,
 }
 
@@ -113,10 +114,20 @@ pub fn start(http: &dyn Http, store: &AddedStore) -> Result<Code> {
     if !plain || code.device_code.is_empty() || !page_ok(&code.verification_uri) {
         return Err(odd());
     }
-    if !page_ok(&code.verification_uri_complete) {
+    let own = |page: &str| live::server(page) == live::server(&sign_in.token);
+    if !own(&code.verification_uri) {
+        return Err(Told::new(format!("{}'s sign-in can't be used.", store.name))
+            .detail(format!(
+                "It sends you to {} to type the code, which is not the store's own server.",
+                live::server(&code.verification_uri)
+            ))
+            .into());
+    }
+    if !page_ok(&code.verification_uri_complete) || !own(&code.verification_uri_complete) {
         code.verification_uri_complete = String::new();
     }
     code.interval = code.interval.clamp(1, 60);
+    code.expires_in = code.expires_in.clamp(1, 60 * 60);
     Ok(code)
 }
 
@@ -131,7 +142,7 @@ pub fn poll(http: &dyn Http, keeper: &Keeper, store: &AddedStore, code: &Code) -
     let answer: Answer = serde_json::from_str(&http.ask_form(&sign_in.token, &body)?)?;
     if !answer.access_token.is_empty() {
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-        keep(keeper, store, Some(kept_from(sign_in, answer, String::new())))?;
+        keep(keeper, &store.id, Some(kept_from(sign_in, answer, String::new())))?;
         return Ok(Poll::Done);
     }
     Ok(match answer.error.as_str() {
@@ -149,7 +160,7 @@ fn refused(store: &AddedStore, code: &str, words: &str) -> Error {
 }
 
 fn kept_from(sign_in: &SignIn, answer: Answer, before: String) -> Kept {
-    let until = if answer.expires_in == 0 { 0 } else { now() + answer.expires_in };
+    let until = if answer.expires_in == 0 { 0 } else { now().saturating_add(answer.expires_in) };
     // One that sends no new lasting key means the old one to go on.
     let refresh = if answer.refresh_token.is_empty() { before } else { answer.refresh_token };
     Kept { access: answer.access_token, refresh, until, from: sign_in.token.clone() }
@@ -159,15 +170,16 @@ fn all(keeper: &Keeper) -> BTreeMap<String, Kept> {
     keeper.take(ADDED_STORES).and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default()
 }
 
-fn keep(keeper: &Keeper, store: &AddedStore, kept: Option<Kept>) -> Result<()> {
+fn keep(keeper: &Keeper, id: &str, kept: Option<Kept>) -> Result<()> {
     // (A keyring that does not answer is not one with nothing in it: writing then would
     // lose the other stores' sign-ins.)
     let was = keeper.look(ADDED_STORES);
     let was = was.ok_or_else(|| Error::Unsupported("The system's keyring did not answer.".into()))?;
     let mut all: BTreeMap<String, Kept> = was.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default();
     match kept {
-        Some(kept) => all.insert(store.slug.clone(), kept),
-        None => all.remove(&store.slug),
+        Some(kept) => all.insert(id.to_string(), kept),
+        None if !all.contains_key(id) => return Ok(()),
+        None => all.remove(id),
     };
     if all.is_empty() {
         keeper.forget(ADDED_STORES);
@@ -178,7 +190,7 @@ fn keep(keeper: &Keeper, store: &AddedStore, kept: Option<Kept>) -> Result<()> {
 
 fn kept_for(keeper: &Keeper, store: &AddedStore) -> Option<Kept> {
     let token = &store.live.sign_in.as_ref()?.token;
-    all(keeper).remove(&store.slug).filter(|kept| kept.from == *token)
+    all(keeper).remove(&store.id).filter(|kept| kept.from == *token)
 }
 
 /// Whether the person is signed in there. Asks the keyring, not the store.
@@ -188,8 +200,14 @@ pub fn signed_in(keeper: &Keeper, store: &AddedStore) -> bool {
 
 /// Sign out there: the sign-in is forgotten on this device.
 pub fn sign_out(keeper: &Keeper, store: &AddedStore) -> Result<()> {
+    forget(keeper, &store.id)
+}
+
+/// The same by the store's `own::Added::id`, for one that is taken out: whether or not it
+/// can be reached.
+pub fn forget(keeper: &Keeper, id: &str) -> Result<()> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    keep(keeper, store, None)
+    keep(keeper, id, None)
 }
 
 fn sign_in_first(store: &str) -> Error {
@@ -206,7 +224,7 @@ fn working(http: &dyn Http, keeper: &Keeper, store: &AddedStore, anew: bool) -> 
     }
     let sign_in = sign_in_of(store)?;
     if kept.refresh.is_empty() {
-        keep(keeper, store, None)?;
+        keep(keeper, &store.id, None)?;
         return Err(sign_in_first(&store.name));
     }
     let body = format!(
@@ -218,14 +236,14 @@ fn working(http: &dyn Http, keeper: &Keeper, store: &AddedStore, anew: bool) -> 
     if answer.access_token.is_empty() {
         // The store ended it: said once, and not asked with again.
         if answer.error == "invalid_grant" {
-            keep(keeper, store, None)?;
+            keep(keeper, &store.id, None)?;
             return Err(sign_in_first(&store.name));
         }
         return Err(refused(store, &answer.error, &answer.error_description));
     }
     let new = kept_from(sign_in, answer, kept.refresh);
     let access = new.access.clone();
-    keep(keeper, store, Some(new))?;
+    keep(keeper, &store.id, Some(new))?;
     Ok(access)
 }
 
@@ -251,18 +269,29 @@ pub fn owned(http: &dyn Http, keeper: &Keeper, store: &AddedStore) -> Result<(BT
     as_the_person(http, keeper, store, |access| live::owned(http, &store.live, access))
 }
 
-/// What the person bought at each of these stores they are signed in to, for
-/// `Catalog::set_stores_owned`. A store that does not answer is left out.
-pub fn all_owned(http: &dyn Http, keeper: &Keeper, stores: &[AddedStore]) -> BTreeMap<String, BTreeSet<String>> {
+/// What the person bought at each of the stores they are signed in to, by its short name.
+pub type AllOwned = BTreeMap<String, BTreeSet<String>>;
+
+/// The same for `Catalog::set_stores_owned`, and the names of the stores that did not
+/// answer: what was bought there is not known, which is to be said, for its apps look
+/// like ones that are for sale.
+pub fn all_owned(http: &dyn Http, keeper: &Keeper, stores: &[AddedStore]) -> (AllOwned, Vec<String>) {
     let sell = stores.iter().filter(|store| store.live.sells());
     // (The keyring is asked once for all of them, and not at all where none sells.)
     let mut sell = sell.peekable();
     if sell.peek().is_none() || all(keeper).is_empty() {
-        return BTreeMap::new();
+        return Default::default();
     }
-    sell.filter(|store| signed_in(keeper, store))
-        .filter_map(|store| Some((store.slug.clone(), owned(http, keeper, store).ok()?.0)))
-        .collect()
+    let (mut known, mut silent) = (AllOwned::new(), Vec::new());
+    for store in sell.filter(|store| signed_in(keeper, store)) {
+        match owned(http, keeper, store) {
+            Ok((apps, _)) => {
+                known.insert(store.slug.clone(), apps);
+            }
+            Err(_) => silent.push(store.name.clone()),
+        }
+    }
+    (known, silent)
 }
 
 /// Post a review there. `app` is the app's id at the store.
@@ -288,15 +317,20 @@ struct Lent {
     access: String,
 }
 
-static LENT: Mutex<Option<Lent>> = Mutex::new(None);
+/// One for each install going on: two can be at once, from one store or from two.
+static LENT: Mutex<Vec<Lent>> = Mutex::new(Vec::new());
+
+fn lent() -> std::sync::MutexGuard<'static, Vec<Lent>> {
+    LENT.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Lend the sign-in to the install of an app from this store.
-pub fn lend(http: &dyn Http, keeper: &Keeper, store: &AddedStore) -> Result<()> {
+fn lend(http: &dyn Http, keeper: &Keeper, store: &AddedStore) -> Result<()> {
     // Asked for something first, so that a key the store ended is renewed here, where
     // the keyring is at hand.
     owned(http, keeper, store)?;
     let access = working(http, keeper, store, false)?;
-    *LENT.lock().unwrap() = Some(Lent { store: store.slug.clone(), live: store.live.clone(), access });
+    lent().push(Lent { store: store.slug.clone(), live: store.live.clone(), access });
     Ok(())
 }
 
@@ -308,15 +342,23 @@ pub fn lend_for(http: &dyn Http, keeper: &Keeper, stores: &[AddedStore], address
     lend(http, keeper, store)
 }
 
-pub fn take_back() {
-    *LENT.lock().unwrap() = None;
+/// The install of the file at `address` is over: what was lent for it is taken back.
+/// Nothing where nothing was, or it is an ordinary file.
+pub fn take_back(address: &str) {
+    let Some(bought) = Bought::read(address) else { return };
+    let mut lent = lent();
+    if let Some(at) = lent.iter().position(|lent| lent.store == bought.store) {
+        lent.remove(at);
+    }
 }
 
 /// Where a bought file can be fetched from now, by the sign-in that is lent.
 pub fn file_address(http: &dyn Http, bought: &Bought) -> Result<String> {
-    let lent = LENT.lock().unwrap();
-    let lent = lent.as_ref().filter(|lent| lent.store == bought.store).ok_or_else(|| sign_in_first(&bought.store))?;
-    live::file_address(http, &lent.live, &lent.access, bought).map_err(|e| match e {
+    // (The last lent there is the newest key. Not held while the store is asked.)
+    let lent =
+        lent().iter().rfind(|lent| lent.store == bought.store).map(|lent| (lent.live.clone(), lent.access.clone()));
+    let (live, access) = lent.ok_or_else(|| sign_in_first(&bought.store))?;
+    live::file_address(http, &live, &access, bought).map_err(|e| match e {
         Error::Status { code: 402..=404, .. } => {
             Told::new("The store says you haven't bought this app.").detail(e.to_string()).into()
         }

@@ -908,6 +908,11 @@ fn plain(url: &str) -> Option<String> {
     Some(rest.strip_suffix(".git").unwrap_or(rest).to_string())
 }
 
+/// Is it from a list or a Flatpak store the person added themselves?
+fn from_an_added_store(id: &AppId) -> bool {
+    matches!(id.source, SourceKind::Own | SourceKind::FlatpakStore)
+}
+
 /// Is this Flathub's id for that very GitHub project (`io.github.owner.repo`)?
 /// Flathub gives such an id only to whoever has the project.
 fn by_flathubs_id(project: &AppId, entry: &AppId) -> bool {
@@ -963,6 +968,11 @@ pub fn same_project(a: &AppSummary, b: &AppSummary) -> bool {
         (false, true) => (b, a),
         _ => return false,
     };
+    // What a store the person added says of an app is that store's word alone: naming
+    // somebody's project there makes it no part of that project's page.
+    if from_an_added_store(&other.id) {
+        return false;
+    }
     if by_flathubs_id(&forge.id, &other.id) {
         return true;
     }
@@ -1251,7 +1261,7 @@ fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
     }
     // A list of the person's own is its own thing, whatever it calls its entries. So is
     // a Flatpak store they added: its build of an app Flathub has is another's work.
-    if [&a.id, &b.id].iter().any(|id| matches!(id.source, SourceKind::Own | SourceKind::FlatpakStore)) {
+    if from_an_added_store(&a.id) || from_an_added_store(&b.id) {
         return Likeness::No;
     }
     // A website is not a program: Plex's site and Plex's desktop app are two things to
@@ -1692,6 +1702,23 @@ fn torrent_version(title: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_of_a_store_somebody_added_is_no_part_of_a_projects_page() {
+        let at = "https://github.com/quill/quill";
+        let entry = |id: &str| {
+            let mut app = AppSummary::new(AppId::parse(id).unwrap(), "Quill");
+            app.homepage = at.into();
+            app
+        };
+        let project = entry("github:quill/quill");
+        assert!(same_project(&project, &entry("flathub:org.quill.Quill")));
+        for theirs in ["flatpak:teapot/org.quill.Quill", "flatpak:teapot/io.github.quill.quill", "own:workshop/quill"] {
+            let theirs = entry(theirs);
+            assert!(!same_project(&project, &theirs) && !same_project(&theirs, &project), "{}", theirs.id);
+            assert!(!surely_same(&project, &theirs) && !same_app(&project, &theirs), "{}", theirs.id);
+        }
+    }
 
     #[test]
     fn what_is_out_of_date_does_not_lead_the_same_app_as_it_is_today() {

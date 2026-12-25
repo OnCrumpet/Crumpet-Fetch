@@ -906,8 +906,7 @@ fn makers(catalog: &Catalog, args: &[String]) -> Result<(), String> {
         }
         false => {
             let id = AppId::parse(given).ok_or_else(|| format!("{given} is no file here and no project"))?;
-            let makers = catalog.makers(&id).ok_or_else(|| format!("{id} has no crumpet.json that can be read"))?;
-            (makers.as_ref().clone(), Some(id.key))
+            (catalog.makers_now(&id).map_err(|e| e.to_string())?, Some(id.key))
         }
     };
     let problems = makers.problems(key.as_deref());
@@ -935,10 +934,11 @@ fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
     if let Some(app_id) = entry.id.strip_prefix("flathub:").or(from_store.map(|(_, app)| app)).or(bundled) {
         let removed = match from_store {
             Some((remote, _)) => install::uninstall_from_store(dirs, remote, app_id),
-            None => install::uninstall_flatpak(dirs, app_id, bundled.is_some()),
+            None => install::uninstall_flatpak(dirs, app_id, bundled.is_some()).map(|()| true),
         };
         match removed {
-            Ok(()) => println!("Flatpak uninstalled {app_id}."),
+            Ok(false) => println!("The copy of {app_id} from that store was not there any more."),
+            Ok(true) => println!("Flatpak uninstalled {app_id}."),
             Err(_) => eprintln!("Flatpak could not uninstall {app_id}: run `flatpak uninstall {app_id}`."),
         }
     }

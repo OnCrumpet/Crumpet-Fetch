@@ -21,12 +21,21 @@ struct State {
     ended: bool,
     reviews: Vec<serde_json::Value>,
     asked: Vec<String>,
+    /// The pages the code is typed on, where a test says other ones.
+    pages: Option<(String, String)>,
 }
 
 const AT: &str = "https://meadow.example";
 
 impl Meadow {
     fn new() -> (Arc<Meadow>, Added) {
+        Meadow::with(serde_json::json!({
+            "search": "api/search", "ratings": "api/ratings", "reviews": "api/reviews",
+            "owned": "api/owned", "files": "https://meadow.example/api/files?v=1",
+            "sign_in": { "device": "api/device", "token": "api/token", "client_id": "crumpet", "scope": "apps" } }))
+    }
+
+    fn with(live: serde_json::Value) -> (Arc<Meadow>, Added) {
         let (secret, key) = signed::new_key().unwrap();
         let sum = "ab".repeat(32);
         let list = serde_json::json!({ "format": 1, "apps": [
@@ -38,10 +47,7 @@ impl Meadow {
                 { "url": "almanac-x86_64.AppImage", "sha256": sum }, { "url": "almanac-arm64.AppImage", "sha256": sum },
                 { "url": "almanac-setup.exe", "sha256": sum }] }] },
         ]});
-        let store = serde_json::json!({ "name": "Meadow", "apps": [{ "url": "apps.json" }], "live": {
-            "search": "api/search", "ratings": "api/ratings", "reviews": "api/reviews",
-            "owned": "api/owned", "files": "https://meadow.example/api/files?v=1",
-            "sign_in": { "device": "api/device", "token": "api/token", "client_id": "crumpet", "scope": "apps" } } });
+        let store = serde_json::json!({ "name": "Meadow", "apps": [{ "url": "apps.json" }], "live": live });
         let list = list.to_string();
         let (file, sig) = signed::publish(&[&secret], &store.to_string(), |_| Some(list.clone().into_bytes())).unwrap();
         let files = [("crumpet-store.json", file), ("crumpet-store.json.sig", sig), ("apps.json", list)];
@@ -84,6 +90,12 @@ impl Http for Meadow {
         let handed = |key: u32| {
             format!(r#"{{"access_token":"access-{key}","refresh_token":"refresh-{key}","expires_in":3600}}"#)
         };
+        if let Some((page, whole)) = state.pages.as_ref().filter(|_| url.ends_with("/api/device")) {
+            return Ok(format!(
+                r#"{{"device_code":"d","user_code":"A","verification_uri":"{page}","verification_uri_complete":"{whole}",
+                    "expires_in":18446744073709551615}}"#
+            ));
+        }
         Ok(match url.strip_prefix(AT).unwrap() {
             "/api/device" => r#"{"device_code":"d&1","user_code":"WDJB-MJHT",
                 "verification_uri":"https://meadow.example/code","interval":0}"#
@@ -195,13 +207,13 @@ fn a_key_that_ran_out_is_renewed_and_one_the_store_ended_is_forgotten() {
     let keeper = signed_in_to(&web, &store);
     // The store no longer takes the key: the lasting one gets the next.
     let mut kept = all(&keeper);
-    kept.get_mut("meadow").unwrap().access = "stale".into();
+    kept.get_mut(&store.id).unwrap().access = "stale".into();
     keeper.put(ADDED_STORES, &serde_json::to_string(&kept).unwrap()).unwrap();
     owned(web.as_ref(), &keeper, &store).unwrap();
-    assert_eq!(all(&keeper)["meadow"].access, "access-2");
+    assert_eq!(all(&keeper)[&store.id].access, "access-2");
     // One that is about to run out is renewed before it is used.
     let mut kept = all(&keeper);
-    kept.get_mut("meadow").unwrap().until = now() + 5;
+    kept.get_mut(&store.id).unwrap().until = now() + 5;
     keeper.put(ADDED_STORES, &serde_json::to_string(&kept).unwrap()).unwrap();
     owned(web.as_ref(), &keeper, &store).unwrap();
     assert_eq!(web.state.lock().unwrap().key, 3);
@@ -219,6 +231,150 @@ fn a_sign_in_is_not_shown_to_another_store_of_the_same_name() {
     let mut other = store.clone();
     other.live.sign_in.as_mut().unwrap().token = "https://elsewhere.example/token".into();
     assert!(!signed_in(&keeper, &other));
+    // Nor to one that says it signs in at the first one's address: it has its own key.
+    let (_, posing) = stores(&web, &Added { key: "another".into(), ..added.clone() });
+    assert_eq!((&posing.slug, &store.slug), (&"meadow".to_string(), &"meadow".to_string()));
+    let posing = AddedStore { live: store.live.clone(), ..posing };
+    assert!(!signed_in(&keeper, &posing));
+    sign_out(&keeper, &posing).unwrap();
+    assert!(signed_in(&keeper, &store), "and it is not signed out of the first by that");
+    // Taken out, whether or not it can be reached.
+    forget(&keeper, &added.id()).unwrap();
+    assert!(!signed_in(&keeper, &store) && all(&keeper).is_empty());
+}
+
+#[test]
+fn a_store_signs_people_in_on_one_server_only() {
+    let (web, added) = Meadow::new();
+    let (_, store) = stores(&web, &added);
+    assert!(store.live.sells());
+    // What each address would be with the store's owner writing another site's there.
+    let with = |change: fn(&mut Live)| {
+        let mut live = store.live.clone();
+        change(&mut live);
+        let (web, added) = Meadow::with(serde_json::to_value(&live).unwrap());
+        let problems = live.problems(&added.url);
+        (stores(&web, &added).1.live, problems)
+    };
+    let away: [fn(&mut Live); 6] = [
+        |live| live.sign_in.as_mut().unwrap().device = "https://code.example/device".into(),
+        |live| live.sign_in.as_mut().unwrap().token = "https://code.example/token".into(),
+        |live| live.owned = "https://meadow.example.evil.example/owned".into(),
+        |live| live.owned = "https://meadow.example:8443/owned".into(),
+        |live| live.files = "https://elsewhere.example/files".into(),
+        |live| live.reviews = "https://elsewhere.example/reviews".into(),
+    ];
+    for (at, change) in away.into_iter().enumerate() {
+        let (live, problems) = with(change);
+        assert!(live.sign_in.is_none() && !live.sells(), "{at}: {live:?}");
+        assert!(problems.len() == 1 && problems[0].contains("another server"), "{at}: {problems:?}");
+    }
+    // Nobody signs in for these, so they may be anywhere.
+    let (live, problems) = with(|live| live.ratings = "https://elsewhere.example/ratings".into());
+    assert!(live.sells() && problems.is_empty());
+    // Never in the open.
+    let (live, problems) = with(|live| {
+        live.search = "http://meadow.example/search".into();
+        live.sign_in.as_mut().unwrap().token = "http://meadow.example/token".into();
+    });
+    assert!(live.search.is_empty() && live.sign_in.is_none());
+    assert_eq!(problems.len(), 2, "{problems:?}");
+}
+
+#[test]
+fn the_code_is_typed_on_the_stores_own_server_or_nowhere() {
+    let (web, added) = Meadow::new();
+    let (_, store) = stores(&web, &added);
+    let page = |page: &str, whole: &str| {
+        web.state.lock().unwrap().pages = Some((page.into(), whole.into()));
+        start(web.as_ref(), &store)
+    };
+    let refused = page("https://github.example/login/device", "").err().unwrap().told("");
+    assert!(refused.detail.contains("github.example"), "{refused:?}");
+    assert!(page("http://meadow.example/code", "").is_err() && page("javascript:alert(1)", "").is_err());
+    let code = page("https://Meadow.example/code", "https://github.example/login/device?code=1").unwrap();
+    assert_eq!(code.verification_uri_complete, "");
+    let code = page("https://meadow.example/code", "https://meadow.example/code?c=1").unwrap();
+    assert_eq!(code.verification_uri_complete, "https://meadow.example/code?c=1");
+    // However long it says the code is good for, it is not waited for that long.
+    assert_eq!(code.expires_in, 60 * 60);
+}
+
+#[test]
+fn a_store_that_does_not_answer_is_named_and_the_others_are_not_lost() {
+    let (web, added) = Meadow::new();
+    let (_, store) = stores(&web, &added);
+    let keeper = signed_in_to(&web, &store);
+    let mut quiet =
+        AddedStore { slug: "quiet".into(), id: "quiet".into(), name: "Quiet".into(), live: store.live.clone() };
+    quiet.live.owned = format!("{AT}/api/nothing");
+    let kept = all(&keeper).remove(&store.id);
+    keep(&keeper, "quiet", kept).unwrap();
+    let (known, silent) = all_owned(web.as_ref(), &keeper, &[quiet.clone(), store.clone()]);
+    assert_eq!((known.len(), known["meadow"].len()), (1, 1));
+    assert_eq!(silent, ["Quiet"]);
+
+    // Signing out of one leaves the other's sign-in.
+    sign_out(&keeper, &quiet).unwrap();
+    assert!(signed_in(&keeper, &store) && !signed_in(&keeper, &quiet));
+}
+
+#[test]
+fn a_keyring_that_does_not_answer_loses_nothing() {
+    struct Stuck(Drawer, std::sync::atomic::AtomicBool);
+    impl Vault for Stuck {
+        fn place(&self) -> Place {
+            Place::Keyring
+        }
+        fn get(&self, name: &str) -> Result<Option<String>> {
+            match self.1.load(std::sync::atomic::Ordering::SeqCst) {
+                true => Err(Error::Unsupported("locked".into())),
+                false => self.0.get(name),
+            }
+        }
+        fn set(&self, name: &str, value: &str) -> Result<()> {
+            self.0.set(name, value)
+        }
+        fn forget(&self, name: &str) -> Result<()> {
+            self.0.forget(name)
+        }
+    }
+    let vault = Arc::new(Stuck(Drawer::default(), false.into()));
+    let keeper = Keeper::new(vault.clone());
+    let one = || Some(Kept { access: "a".into(), ..Kept::default() });
+    keep(&keeper, "one", one()).unwrap();
+    vault.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(keep(&keeper, "two", one()).is_err());
+    vault.1.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(all(&keeper).into_keys().collect::<Vec<_>>(), ["one"]);
+}
+
+#[test]
+fn a_sign_in_is_lent_to_the_installs_of_its_own_store_until_each_is_over() {
+    let (web, added) = Meadow::new();
+    let (_, store) = stores(&web, &added);
+    // (Under names of this test's own: what is lent is one place for the whole program.)
+    let store = AddedStore { slug: "lender".into(), ..store };
+    let keeper = signed_in_to(&web, &store);
+    let file = |at: &str| Bought {
+        store: at.into(),
+        app: "almanac".into(),
+        version: "2.0".into(),
+        file: "almanac-x86_64.AppImage".into(),
+    };
+    let (mine, others) = (file("lender"), file("another"));
+    let all = [store.clone()];
+    lend_for(web.as_ref(), &keeper, &all, &mine.written()).unwrap();
+    assert!(file_address(web.as_ref(), &others).is_err(), "a sign-in for one store is not used at another");
+    assert!(lend_for(web.as_ref(), &keeper, &all, &others.written()).is_err());
+    // Two at once: the end of one is not the end of the other's, nor is an ordinary file's.
+    lend_for(web.as_ref(), &keeper, &all, &mine.written()).unwrap();
+    take_back(&mine.written());
+    take_back("https://example.org/plain.zip");
+    take_back(&others.written());
+    file_address(web.as_ref(), &mine).unwrap();
+    take_back(&mine.written());
+    assert!(file_address(web.as_ref(), &mine).is_err());
 }
 
 #[test]
@@ -244,15 +400,13 @@ fn an_app_that_is_sold_is_a_page_until_it_is_bought_and_a_file_after() {
     let bought = Bought::read(&assets[0].url).unwrap();
     assert_eq!((bought.app.as_str(), bought.file.as_str()), ("almanac", "almanac-x86_64.AppImage"));
 
-    // Only while the sign-in is lent, and only at an address that can be used.
-    take_back();
-    assert!(file_address(web.as_ref(), &bought).is_err());
+    // Only at an address that can be used.
     lend(web.as_ref(), &keeper, &store).unwrap();
     assert_eq!(file_address(web.as_ref(), &bought).unwrap(), "https://files.meadow.example/one-time");
     assert!(file_address(web.as_ref(), &Bought::read(&assets[1].url).unwrap()).is_err(), "a file: address");
     let refused = file_address(web.as_ref(), &Bought { app: "other".into(), ..bought }).unwrap_err();
     assert!(refused.to_string().contains("haven't bought"), "{refused}");
-    take_back();
+    take_back(&assets[0].url);
 }
 
 #[test]

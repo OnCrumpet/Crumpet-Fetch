@@ -35,6 +35,8 @@ apps.json                 a list of apps, as in OWN-SOURCES.md
 `crumpet-fetch store sign` fills in the rest: your public key (`keys`), a number that
 goes up with each publishing (`serial`), and the SHA-256 of each list.
 
+A store can have up to 64 lists, 64 MB of them together.
+
 Every file in the lists needs its `sha256`. One without is left out, because a signature
 over a list says nothing of a file it does not pin down.
 
@@ -66,15 +68,26 @@ store with another key is refused.
 ## Changing the key
 
 Sign with both for a while: `crumpet-fetch store sign crumpet-store.json old.key new.key`
-names the new key beside the old one, and signs with each. Everyone who reads the store in that time learns the new key, and you can then stop
-signing with the old one. Whoever did not read it in that time has to add the store
-again.
+names the new key beside the old one, and signs with each. Everyone who reads the store
+in that time learns the new key, and you can then stop signing with the old one. Whoever
+did not read it in that time has to add the store again.
+
+A key you have named once goes on counting for the people who read the store then, for as
+long as they have it: leaving it out of a later file does not take it back. If a key got
+into somebody else's hands, ask people to remove the store and add it again with your new
+one. Name no key you don't keep as safe as the first.
 
 ## Answering for yourself: search, reviews, accounts, paid apps
 
 All of the above needs no program on your server. If you run one, the signed file can say
 where it answers, in a `live` part. Each address is optional, `https://`, and may be
 written beside the file (`api/search`).
+
+Everything a sign-in goes to has to be **on one server**: `device`, `token`, `owned`,
+`files`, `reviews`, and the page where people type the code. The same name and the same
+port, whichever server the signed file itself is on. Otherwise nobody can sign in to your
+store, and `crumpet-fetch store check` says which address it is. (`search` and `ratings`,
+and the address a bought file comes from, can be anywhere.)
 
 ```json
 "live": {

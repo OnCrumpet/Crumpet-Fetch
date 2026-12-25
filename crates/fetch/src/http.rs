@@ -198,6 +198,27 @@ pub trait Http: Send + Sync {
     }
 }
 
+/// Asks what is there now, past the cache of answers: for whoever has just published
+/// something and wants to see it checked.
+pub struct Now(pub std::sync::Arc<dyn Http>);
+
+impl Http for Now {
+    fn get(&self, url: &str) -> Result<String> {
+        match self.0.get_if_changed(url, None, None, 64 << 20) {
+            Ok(Some(answer)) => {
+                String::from_utf8(answer.bytes).map_err(|_| Error::Parse(format!("{url} is not text.")))
+            }
+            Ok(None) | Err(Error::Unsupported(_)) => self.0.get(url),
+            Err(Error::Status { code: 404, .. }) => Err(Error::NotFound(format!("Nothing was found at {url}"))),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn download(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        self.0.download(url, dest, progress)
+    }
+}
+
 pub fn url_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -1863,6 +1884,39 @@ mod tests {
         // Once the time has passed, it is asked again.
         *http.quota.lock().unwrap() = Some(Quota { remaining: 0, limit: 60, resets_at: 1 });
         assert!(matches!(http.get("http://127.0.0.1:9/repos/a/b"), Err(Error::Network(_))));
+    }
+
+    /// What a sign-in goes by, with the cache in between as it is in a client: a refusal
+    /// is read ("not yet" is one), and no answer is the one from before. And past the
+    /// cache, what is there now.
+    #[test]
+    #[cfg(feature = "net")]
+    fn a_form_is_asked_each_time_and_a_page_past_the_cache_too() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            for (n, talk) in listener.incoming().enumerate() {
+                let mut talk = talk.unwrap();
+                let _ = talk.read(&mut [0u8; 4096]);
+                let status = if n < 2 { "400 Bad Request" } else { "200 OK" };
+                let body = format!("{{\"n\":{n}}}");
+                let head = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+                let _ = talk.write_all((head + &body).as_bytes());
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("crumpet-now-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ttl = std::time::Duration::from_secs(3600);
+        let http: std::sync::Arc<dyn Http> =
+            std::sync::Arc::new(CachedHttp::new(NetHttp::with_options(None, GITHUB_API, false), dir.clone(), ttl));
+        for n in 0..2 {
+            assert_eq!(http.ask_form(&format!("{at}/token"), "a=b").unwrap(), format!("{{\"n\":{n}}}"));
+        }
+        let page = format!("{at}/list.json");
+        assert_eq!((http.get(&page).unwrap(), http.get(&page).unwrap()), ("{\"n\":2}".into(), "{\"n\":2}".into()));
+        assert_eq!(Now(http).get(&page).unwrap(), "{\"n\":3}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Asked over plain http, an address on the internet is refused before anything

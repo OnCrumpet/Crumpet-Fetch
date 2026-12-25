@@ -25,6 +25,7 @@
 
 use crate::error::{Error, Result};
 use crate::http::Http;
+use crate::model::SourceKind;
 use crate::platform::{Os, Platform};
 use crate::source::own::{self, slug, valid_address};
 use crate::source::{flatpaks, signed};
@@ -142,7 +143,7 @@ impl Offer {
 
 /// What a `.flatpakrepo` file, pasted by address or opened from disk, would add.
 pub fn of_flatpak(text: &str, platform: &Platform, have: &Have) -> Result<Offer> {
-    let store = flatpaks::read(text)?;
+    let mut store = flatpaks::read(text)?;
     if platform.os != Os::Linux {
         return Err(Told::new("This store has Linux apps, so it can't be added here.")
             .detail("Its apps are Flatpaks, which run on Linux only.")
@@ -157,6 +158,7 @@ pub fn of_flatpak(text: &str, platform: &Platform, have: &Have) -> Result<Offer>
     if have.flatpaks.iter().any(|known| known.address == store.address) {
         return Err(have_already(&store.name));
     }
+    store.name = own_name(&store.name, &store.address, have);
     let by = Some(host(&store.homepage)).filter(|site| !site.is_empty()).unwrap_or(host(&store.address));
     Ok(Offer {
         kind: FLATPAK,
@@ -178,11 +180,39 @@ pub fn of_flatpak(text: &str, platform: &Platform, have: &Have) -> Result<Offer>
     })
 }
 
-/// A store's name, told apart from those there are: app ids are made from it.
+/// What Crumpet Market's own sources are called where an app says where it is from.
+const TAKEN: [SourceKind; 17] = {
+    use SourceKind::*;
+    [
+        GitHub,
+        Flathub,
+        Codeberg,
+        GitLab,
+        Aur,
+        Homebrew,
+        Winget,
+        Snap,
+        OpenStore,
+        FDroid,
+        Steam,
+        MacAppStore,
+        MicrosoftStore,
+        Gog,
+        GooglePlay,
+        Epic,
+        Amazon,
+    ]
+};
+
+/// A store's name, told apart from those there are, the built-in sources' too: app ids
+/// are made from it, and it is what an app says it is from.
 fn own_name(name: &str, address: &str, have: &Have) -> String {
     let name: String = name.trim().chars().filter(|c| !c.is_control()).take(60).collect();
     let name = if name.is_empty() { host(address).to_string() } else { name };
-    let taken: Vec<&str> = have.lists.iter().map(|known| known.name.as_str()).collect();
+    let taken: Vec<&str> = (have.lists.iter().map(|known| known.name.as_str()))
+        .chain(have.flatpaks.iter().map(|known| known.name.as_str()))
+        .chain(TAKEN.map(SourceKind::label))
+        .collect();
     match taken.iter().any(|known| slug(known) == slug(&name)) {
         // (The site first: a name in app ids is cut short. One site can have two.)
         true => own::free_name(&format!("{} {name}", host(address)), &taken),
@@ -207,9 +237,10 @@ fn of_signed(http: &Arc<dyn Http>, address: &str, key: Option<&str>, have: &Have
              add it."
         ),
     };
+    // (Said of one without, too: it can add one whenever it likes, and nobody is asked again.)
     let detail = match found.manifest.live.as_ref().is_some_and(|live| !live.search.is_empty()) {
         true => format!("{detail} It has a search of its own: what you search for is sent to it."),
-        false => detail,
+        false => format!("{detail} If it gets a search of its own later, what you search for is sent to it."),
     };
     let operator = found.manifest.operator.name.trim().chars().take(80).collect::<String>();
     Ok(Offer {
@@ -279,6 +310,11 @@ pub(crate) fn look_at(text: &str, http: &Arc<dyn Http>, platform: &Platform, hav
                 continue;
             }
         };
+        if flatpaks::is_description(&text) && key.is_some() {
+            return Err(Told::new("This store's key doesn't match the link.")
+                .detail("The link names a Crumpet store's key, and what is there is a Flatpak store. Something else may have answered in its place.")
+                .into());
+        }
         if flatpaks::is_description(&text) {
             return of_flatpak(&text, platform, have);
         }
@@ -395,6 +431,13 @@ mod tests {
         assert!(with.added_store_of(&almanac).unwrap().live.sells());
         with.set_stores_owned([("meadow".to_string(), ["almanac".to_string()].into())].into());
         assert_eq!(price(&with), "Install");
+        // An update of something bought, with nobody signed in to say so.
+        with.set_stores_owned(Default::default());
+        let said = with.check_update(&almanac, "0.1");
+        assert!(
+            matches!(&said, crate::catalog::UpdateStatus::Unknown(why) if why.contains("Sign in to the store")),
+            "{said:?}"
+        );
         assert!(look(demo::FLATPAK_STORE).fingerprint.is_some());
         assert!(look(demo::OWN_SOURCE).fingerprint.is_none());
     }
@@ -407,6 +450,58 @@ mod tests {
         let have = Have { lists: vec![first], ..Default::default() };
         let offer = look_at("b.example/apps.json", &web, &arch(), &have).unwrap();
         assert_eq!(offer.name, "b.example Workshop apps");
+    }
+
+    #[test]
+    fn no_store_goes_by_the_name_of_another_or_of_a_built_in_source() {
+        let flathub = REPO.replace("Teapot", "flathub");
+        let web = web(&[
+            ("https://b.example/apps.json", &LIST_TEXT.replace("Workshop apps", "FlatHub")),
+            ("https://b.example/teapot.flatpakrepo", REPO),
+            ("https://b.example/flathub.flatpakrepo", &flathub),
+        ]);
+        let name = |address: &str, have: &Have| look_at(address, &web, &arch(), have).unwrap().name;
+        assert_eq!(name("b.example/apps.json", &Have::default()), "b.example FlatHub");
+        let added = look_at("b.example/flathub.flatpakrepo", &web, &arch(), &Have::default()).unwrap();
+        assert_eq!(added.name, "apps.example.org flathub");
+        let Accepted::Flatpak(described) = added.accepted else { panic!() };
+        assert_eq!(described.name, added.name, "kept under the name that was shown");
+        let teapot =
+            flatpaks::Added { name: "Teapot".into(), address: "https://a.example/r".into(), ..Default::default() };
+        let have = Have { flatpaks: vec![teapot], ..Default::default() };
+        assert_eq!(name("b.example/teapot.flatpakrepo", &have), "apps.example.org Teapot");
+    }
+
+    #[test]
+    fn a_link_that_names_a_key_leads_to_nothing_but_a_store_with_that_key() {
+        let web = web(&[("https://b.example/crumpet-store.json", REPO)]);
+        let link = format!("https://b.example/crumpet-store.json#key={}", "a".repeat(64));
+        assert_eq!(said(look_at(&link, &web, &arch(), &Have::default())), "This store's key doesn't match the link.");
+    }
+
+    #[test]
+    fn a_server_that_cannot_be_reached_is_not_one_with_no_store() {
+        struct Down(fn() -> Error);
+        impl Http for Down {
+            fn get(&self, _: &str) -> Result<String> {
+                Err((self.0)())
+            }
+            fn download(
+                &self,
+                _: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                unreachable!()
+            }
+        }
+        for down in
+            [|| Error::Network("offline".into()), || Error::Status { code: 503, url: "https://b.example/".into() }]
+        {
+            let web: Arc<dyn Http> = Arc::new(Down(down));
+            let why = said(look_at("b.example/apps.json", &web, &arch(), &Have::default()));
+            assert!(!why.contains("No store was found"), "{why}");
+        }
     }
 
     #[cfg(feature = "net")]
@@ -433,5 +528,12 @@ mod tests {
         assert!(offer.detail.contains("Compare it"));
         let pinned = look_at(&format!("apps.example.org#key={fingerprint}"), &web, &arch(), &Have::default()).unwrap();
         assert!(!pinned.detail.contains("Compare it"));
+        let another = format!("apps.example.org#key={}", "a".repeat(64));
+        assert_eq!(
+            said(look_at(&another, &web, &arch(), &Have::default())),
+            "This store's key doesn't match the link."
+        );
+        // That it can come to be told what is searched for is said before it is.
+        assert!(offer.detail.contains("what you search for is sent to it"));
     }
 }

@@ -22,6 +22,7 @@
 //! says so where it is added.
 
 use super::live::{self, AddedStore, Live};
+use super::signed::Places;
 use super::Source;
 use crate::error::{Error, Result};
 use crate::http::Http;
@@ -29,7 +30,6 @@ use crate::model::{AppId, AppSummary, Asset, Release, SourceKind};
 use crate::platform::Platform;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 /// One source the person added: what they call it and where its file is.
@@ -40,6 +40,13 @@ pub struct Added {
     /// The key the person agreed to, for a store that signs its lists (see
     /// `source::signed`): `url` is then its `crumpet-store.json`. Empty for a plain list.
     pub key: String,
+}
+
+impl Added {
+    /// What a signed store is known by for all that is kept of it (see `signed::id`).
+    pub fn id(&self) -> String {
+        super::signed::id(&self.url, &self.key)
+    }
 }
 
 /// The version of the list's format this reads. A list that names none is the first.
@@ -393,7 +400,7 @@ pub struct OwnSources {
     http: Arc<dyn Http>,
     added: Vec<Added>,
     /// Where signed stores' lists are kept (see `source::signed`).
-    cache: Option<PathBuf>,
+    places: Option<Places>,
     owned: Owned,
 }
 
@@ -402,12 +409,12 @@ pub type Owned = Arc<std::sync::RwLock<BTreeMap<String, BTreeSet<String>>>>;
 
 impl OwnSources {
     pub fn new(http: Arc<dyn Http>, added: Vec<Added>) -> OwnSources {
-        OwnSources { http, added, cache: None, owned: Owned::default() }
+        OwnSources { http, added, places: None, owned: Owned::default() }
     }
 
-    /// Keep what signed stores send in this cache folder.
-    pub fn kept_in(mut self, cache: Option<PathBuf>) -> OwnSources {
-        self.cache = cache;
+    /// Keep what signed stores send in these folders.
+    pub fn kept_in(mut self, places: Option<Places>) -> OwnSources {
+        self.places = places;
         self
     }
 
@@ -417,9 +424,8 @@ impl OwnSources {
         self
     }
 
-    fn signed<'a>(&self, added: &'a Added) -> super::signed::Store<'a> {
-        let folder = self.cache.as_ref().map(|cache| cache.join("stores").join(slug(&added.name)));
-        super::signed::Store { name: &added.name, url: &added.url, key: &added.key, folder }
+    fn signed<'a>(&'a self, added: &'a Added) -> super::signed::Store<'a> {
+        super::signed::Store { name: &added.name, url: &added.url, key: &added.key, places: self.places.as_ref() }
     }
 
     /// What one of the stores answers itself. Nothing for a list that is not signed.
@@ -434,7 +440,12 @@ impl OwnSources {
     pub fn stores(&self) -> Vec<AddedStore> {
         let signed = self.added.iter().filter(|added| !added.key.is_empty());
         signed
-            .map(|added| AddedStore { slug: slug(&added.name), name: added.name.clone(), live: self.live(added) })
+            .map(|added| AddedStore {
+                slug: slug(&added.name),
+                id: added.id(),
+                name: added.name.clone(),
+                live: self.live(added),
+            })
             .collect()
     }
 
@@ -460,7 +471,7 @@ impl OwnSources {
         if added.key.is_empty() {
             apps = parsed(&self.http.get(&added.url)?, &added.url)?.apps;
         } else {
-            for list in self.signed(added).lists(self.http.as_ref())? {
+            for list in self.signed(added).read(self.http.as_ref())?.lists {
                 apps.extend(parsed(&list.text, &list.address)?.apps);
             }
             apps.iter_mut().for_each(only_with_checksums);
@@ -643,6 +654,18 @@ impl Source for OwnSources {
                 "The checksum its list gives for {file} is not a SHA-256, so the file can't be checked. Whoever keeps the list can correct it."
             ))),
             _ => Ok(releases),
+        }
+    }
+
+    /// A signed store that fails, or is refused, is read as it last was: true of the
+    /// past, and no word on whether there is anything newer.
+    fn up_to_date(&self, key: &str) -> Result<()> {
+        let (source, _) = key.split_once('/').unwrap_or((key, ""));
+        let signed = self.added.iter().find(|added| slug(&added.name) == source && !added.key.is_empty());
+        let Some(added) = signed else { return Ok(()) };
+        match self.signed(added).read(self.http.as_ref())?.old {
+            Some(why) => Err(Error::Network(why)),
+            None => Ok(()),
         }
     }
 
