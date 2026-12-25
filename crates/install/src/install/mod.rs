@@ -627,7 +627,8 @@ fn execute_step(
         Action::RunSilently => {
             // Started, not waited for: it starts the new copy itself once it is done,
             // and this one leaves first. ("/S" is NSIS's word for asking nothing.)
-            // [Not yet run on a real Windows.]
+            // [The installer was run this way over a running copy on Windows Server 2025:
+            // it put the other version in place and started it. Not yet from here.]
             std::process::Command::new(&dest).arg("/S").stdin(std::process::Stdio::null()).spawn()?;
             Ok(Outcome {
                 message: format!("{verified}Updating Crumpet Market…"),
