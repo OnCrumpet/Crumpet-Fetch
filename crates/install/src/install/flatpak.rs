@@ -100,9 +100,11 @@ pub fn add_store(dirs: &Dirs, described: &flatpaks::Described) -> Result<flatpak
             let path = file.display().to_string();
             // (First: cut off in between, it is still known whose it is.)
             ours.set(&added, true)?;
-            // Never where another app's runtime is looked for: by that road, whoever runs
-            // one store could put their programs under an app from elsewhere.
-            let args = ["remote-add", "--user", "--no-use-for-deps", "--from", &added.remote, &path];
+            // After Flathub where Flatpak looks for what an app runs on: both may have it
+            // under one name, and other apps then run on it too. (An app's own store comes
+            // before other added ones. Left out of it altogether, with --no-use-for-deps,
+            // one app that needs its store's own runtime stops `flatpak update` for all.)
+            let args = ["remote-add", "--user", "--prio=0", "--from", &added.remote, &path];
             let said = told_by_flatpak(dirs, &args);
             if said.is_err() {
                 let _ = ours.set(&added, false);
@@ -164,6 +166,9 @@ pub enum Removed {
     /// Flatpak keeps it, because an app from it is still installed: the app would get no
     /// more updates otherwise.
     InUse,
+    /// Flatpak keeps it, because what its apps ran on is still installed, though none of
+    /// them is. Flatpak takes that off when it tidies up (`flatpak uninstall --unused`).
+    Leftovers,
     /// Flatpak knew it before it was added here, and nothing was changed.
     WasThere,
     /// Flatpak did not take it out, or could not be asked.
@@ -191,20 +196,22 @@ pub fn remove_store(dirs: &Dirs, added: &flatpaks::Added) -> Removed {
         let _ = Ours::read(dirs).set(added, false);
         return Removed::Gone;
     }
-    match column(&["list", "--user", "--columns=origin"]) {
-        Some(true) => Removed::InUse,
-        _ => Removed::Failed,
+    let from_it = |kind: &str| column(&["list", "--user", kind, "--columns=origin"]) == Some(true);
+    match (from_it("--app"), from_it("--runtime")) {
+        (true, _) => Removed::InUse,
+        (false, true) => Removed::Leftovers,
+        (false, false) => Removed::Failed,
     }
 }
 
 /// Install an app from a store the person added, for them alone. What it needs to run
 /// is often on Flathub only, and Flatpak looks for that only among the places this
-/// person's own installation knows: where it finds none, Flathub is added there, and
-/// it is tried once more. What Flathub does not have is taken from the app's own store,
-/// and from no other: Flatpak is told not to look there by itself (`add_store`).
-/// [Seen with Flatpak 1.14.6 on 2026-12-24: "requires the runtime … which was not
-/// found", and the same install going through once Flathub was there. The commands for a
-/// runtime of the store's own were run by hand on 2026-12-25, with two made-up stores.]
+/// person's own installation knows. So Flathub is added there first, where it is not
+/// yet: without it, another store the person added could stand in for it. Where it
+/// cannot be, and there is such another, nothing is installed.
+/// [Run by hand with Flatpak 1.14.6 on 2026-12-25, with made-up stores that all had the
+/// runtime: Flathub's stand-in was taken where it had it, else the app's own store, and
+/// both apps were updated together afterwards.]
 pub(super) fn install_from_store(
     dirs: &Dirs,
     remote: &str,
@@ -213,48 +220,27 @@ pub(super) fn install_from_store(
 ) -> Result<()> {
     // Its runtime is looked for in the person's own sources, too: as for a downloaded
     // file, not while one of those is taken for Flathub and is not.
-    if let Some(other) = remote_address(dirs, "--user", "flathub").filter(|at| !is_its_own_address("flathub", at)) {
-        return Err(not_the_real("flathub", &other));
+    match remote_address(dirs, "--user", "flathub") {
+        Some(at) if is_its_own_address("flathub", &at) => {}
+        Some(other) => return Err(not_the_real("flathub", &other)),
+        None => {
+            let added = told_by_flatpak(dirs, &["remote-add", "--user", "--if-not-exists", "flathub", FLATHUB_REPO]);
+            let others =
+                says(dirs, &["remotes", "--user", "--columns=name"]) // (not shown)
+                    .is_none_or(|all| all.lines().any(|name| !["", remote].contains(&name.trim())));
+            match added {
+                Err(why) if others => {
+                    return Err(crumpet_fetch::told::Told::new("Flathub could not be added.")
+                        .detail(format!("What this app needs to run is looked for there first. Flatpak said: {why}"))
+                        .action(crumpet_fetch::told::Action::TryAgain)
+                        .into())
+                }
+                Err(why) => super::journal::note(format!("Going on without Flathub: {why}")), // (not shown)
+                Ok(()) => {}
+            }
+        }
     }
-    let args = ["install", "--user", "--assumeyes", "--or-update", remote, what];
-    let done = run_flatpak(dirs, &args, progress);
-    let no_runtime = "requires the runtime"; // (not shown)
-    if !done.as_ref().is_err_and(|e| e.told("").detail.contains(no_runtime)) {
-        return done;
-    }
-    super::journal::note("What it runs on is not in that store. Looking on Flathub."); // (not shown)
-    if told_by_flatpak(dirs, &["remote-add", "--user", "--if-not-exists", "flathub", FLATHUB_REPO]).is_err() {
-        return done;
-    }
-    let again = run_flatpak(dirs, &args, progress);
-    let said = match &again {
-        Err(e) => e.told("").detail,
-        Ok(()) => return Ok(()),
-    };
-    let Some(runtime) = runtime_missing(&said) else { return again };
-    let runtime = format!("runtime/{runtime}"); // (not shown)
-                                                // One that Flathub has comes from Flathub, or not at all: once here, other apps would
-                                                // run on it too.
-    let on_flathub = says(dirs, &["remote-ls", "--user", "flathub", "--all", "--columns=ref"]); // (not shown)
-    if on_flathub.is_none_or(|all| all.trim().is_empty() || all.lines().any(|line| line.trim() == runtime)) {
-        return again;
-    }
-    super::journal::note(format!("Flathub does not have {runtime}. Taking it from {remote}.")); // (not shown)
-    run_flatpak(dirs, &["install", "--user", "--assumeyes", "--or-update", remote, &runtime], progress)?;
-    run_flatpak(dirs, &args, progress)
-}
-
-/// The runtime Flatpak says it did not find, as `org.example.Platform/x86_64/1`.
-fn runtime_missing(said: &str) -> Option<&str> {
-    let name = said.split("requires the runtime ").nth(1)?.split_whitespace().next()?; // (not shown)
-    let name = name.strip_prefix("runtime/").unwrap_or(name);
-    let parts: Vec<&str> = name.split('/').collect();
-    let plain = |part: &&str| {
-        !part.is_empty()
-            && !part.starts_with(['-', '.'])
-            && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-    };
-    (parts.len() == 3 && parts.iter().all(plain)).then_some(name)
+    run_flatpak(dirs, &["install", "--user", "--assumeyes", "--or-update", remote, what], progress)
 }
 
 /// Turn Flathub on where the system ships it turned off (Fedora), as its own

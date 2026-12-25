@@ -171,8 +171,9 @@ pub fn of_flatpak(text: &str, platform: &Platform, have: &Have) -> Result<Offer>
         warning: WARNING.to_string(),
         detail: format!(
             "Whoever runs {} decides what is in it. Flatpak checks that each download is signed with the store's \
-             key, and keeps each app in a sandbox with its own permissions. If an app needs something the store \
-             doesn't have, it is fetched from Flathub. The store is added for you alone, not for others who use \
+             key, and keeps each app in a sandbox with its own permissions. What an app needs to run is \
+             fetched from Flathub, or from the store when Flathub doesn't have it, and apps from elsewhere may use it \
+             too. The store is added for you alone, not for others who use \
              this computer.",
             store.name
         ),
@@ -255,8 +256,9 @@ fn looks(name: &str) -> String {
 /// A store's name, told apart from those there are, the built-in sources' too: app ids
 /// are made from it, and it is what an app says it is from.
 fn own_name(name: &str, address: &str, have: &Have) -> String {
-    // (Joiners and the like stay where a script or a picture needs them.)
-    let shown = |c: &char| !c.is_control() && (!unseen(*c) || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0f}'));
+    // (Joiners and what chooses a letter's form stay: scripts and pictures need them.)
+    let forms = |c: char| matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{e0000}'..='\u{e0fff}');
+    let shown = |c: &char| !c.is_control() && (!unseen(*c) || forms(*c));
     let name: String = name.trim().chars().filter(shown).take(60).collect();
     let name = name.trim().to_string();
     let name = if name.is_empty() { host(address).to_string() } else { name };
@@ -535,8 +537,16 @@ mod tests {
         }
         assert!(!named("\u{202e}buhtalF").contains('\u{202e}'));
         // Names people really use stay as they are.
-        for own in ["Чайник", "Мой магазин", "فروشگاه\u{200c}ها", "工房", "Flathub Beta", "Teapot 2"]
-        {
+        for own in [
+            "Чайник",
+            "Мой магазин",
+            "فروشگاه\u{200c}ها",
+            "工房",
+            "Flathub Beta",
+            "Teapot 2",
+            "辻\u{e0100}商店",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e007f}",
+        ] {
             assert_eq!(named(own), own);
         }
     }

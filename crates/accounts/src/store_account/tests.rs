@@ -454,6 +454,27 @@ fn a_review_is_posted_as_the_person_and_a_refusal_is_the_stores_own() {
     assert!(why.to_string().contains("Only for apps you have."), "{why}");
 }
 
+/// The store calls the old sign-in ended because there is a newer one already, which
+/// another Crumpet app or the person got meanwhile: that one is used.
+#[test]
+fn a_sign_in_that_was_replaced_meanwhile_is_not_lost() {
+    let (web, added) = Meadow::new();
+    let (_, store) = stores(&web, &added);
+    let vault = Arc::new(Drawer::default());
+    let keeper = Keeper::new(vault.clone());
+    let code = start(web.as_ref(), &store).unwrap();
+    web.state.lock().unwrap().approved = true;
+    poll(web.as_ref(), &keeper, &store, &code).unwrap();
+    let mut kept = all(&keeper);
+    kept.get_mut(&store.id).unwrap().until = now() + 5;
+    keeper.put(ADDED_STORES, &serde_json::to_string(&kept).unwrap()).unwrap();
+    let (theirs, there, again) = (Keeper::new(vault), web.clone(), store.clone());
+    web.state.lock().unwrap().meanwhile = Some(Box::new(move || {
+        assert_eq!(poll(there.as_ref(), &theirs, &again, &code).unwrap(), Poll::Done);
+    }));
+    assert_eq!(owned(web.as_ref(), &keeper, &store).unwrap().1, "Ana");
+}
+
 /// Nobody waits for a store that takes its time over a renewal, and what it hands out
 /// for a sign-in that is no more is not kept.
 #[test]

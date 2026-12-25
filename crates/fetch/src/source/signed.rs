@@ -528,6 +528,11 @@ impl Store<'_> {
         Ok(manifest.live.unwrap_or_default().beside(self.url))
     }
 
+    /// The same as it is kept, without asking the store.
+    pub fn kept_live(&self) -> super::live::Live {
+        self.kept_manifest().and_then(|manifest| manifest.live).unwrap_or_default().beside(self.url)
+    }
+
     fn part_file(folder: &Path, part: &Part) -> PathBuf {
         folder.join(format!("{}.json", part.sha256)) // (not shown)
     }
@@ -543,7 +548,7 @@ impl Store<'_> {
     }
 
     /// The copy on this device, whole and as its file names it, or none.
-    fn kept(&self) -> Option<Held> {
+    pub fn kept(&self) -> Option<Held> {
         let folder = self.folder()?;
         let manifest = self.kept_manifest()?;
         let lists = self.parts(&manifest).into_iter().map(|(address, part)| {

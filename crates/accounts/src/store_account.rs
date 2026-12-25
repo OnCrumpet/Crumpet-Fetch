@@ -248,10 +248,11 @@ fn working(http: &dyn Http, keeper: &Keeper, store: &AddedStore, anew: bool) -> 
     );
     let answer: Answer = serde_json::from_str(&http.ask_form(&sign_in.token, &body)?)?;
     if answer.access_token.is_empty() {
-        // The store ended it: said once, and not asked with again.
+        // The store ended it: said once, and not asked with again. (Or it was used up by
+        // another Crumpet app, or the person signed in anew: there is a new one then.)
         if answer.error == "invalid_grant" {
             keep(keeper, &store.id, None, Some(&kept))?;
-            return Err(sign_in_first(&store.name));
+            return kept_for(keeper, store).map(|kept| kept.access).ok_or_else(|| sign_in_first(&store.name));
         }
         return Err(refused(store, &answer.error, &answer.error_description));
     }

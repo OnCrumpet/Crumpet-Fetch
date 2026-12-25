@@ -363,7 +363,7 @@ fn a_signed_store_is_added_checked_and_taken_out_with_all_that_was_kept_of_it() 
     let (added, said) = store(&["add", &address]);
     assert!(added, "{said}");
     assert!(String::from_utf8_lossy(&run_in(&home, &["show", "own:workshop/gauge"]).stdout).contains("Gauge"));
-    let kept = |name: &str| find(&home.join("config"), name).or(find(&home.join("cache"), name));
+    let kept = |name: &str| find(&home, name);
     assert!(kept("manifest.json").is_some());
     let (removed, said) = store(&["remove", "Workshop"]);
     assert!(removed, "{said}");

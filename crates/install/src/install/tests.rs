@@ -2467,16 +2467,14 @@ fn a_flatpak(tag: &str) -> (Dirs, std::path::PathBuf) {
     let log = root.join("asked");
     let script = format!(
         "#!/bin/sh\nhere='{}'\necho \"$*\" >> \"$here/asked\"\ncase \"$*\" in\n\
-        *'--if-not-exists flathub'*) touch \"$here/flathub\";;\n\
-        'remote-add --user --no-use-for-deps --from refused'*) exit 1;;\n\
-        'remote-add --user --no-use-for-deps --from'*) cp \"$6\" \"$here/given\";;\n\
+        *'--if-not-exists flathub'*) [ -e \"$here/no-flathub\" ] && exit 1; touch \"$here/flathub\";;\n\
+        'remote-add --user --prio=0 --from refused'*) exit 1;;\n\
+        'remote-add --user --prio=0 --from'*) cp \"$6\" \"$here/given\";;\n\
         'remote-delete --user in-use') echo \"error: Can't remove remote 'in-use' with installed refs\" >&2; exit 1;;\n\
-        *'install --user --assumeyes --or-update kiln runtime/'*) touch \"$here/clay\";;\n\
-        *'--or-update kiln '*) [ -e \"$here/clay\" ] || {{ echo 'error: The application app/x requires the runtime org.kiln.Clay/x86_64/1 which was not found' >&2; exit 1; }};;\n\
         install*) [ -e \"$here/flathub\" ] || {{ echo 'error: The application app/x requires the runtime org.y/x86_64/1 which was not found' >&2; exit 1; }};;\n\
         *'--appstream broken') exit 1;;\n\
-        'remote-ls --user flathub '*) cat \"$here/on-flathub\";;\n\
-        'list --user --columns=origin') cat \"$here/origins\" 2>/dev/null; exit 0;;\n\
+        'list --user --app --columns=origin') cat \"$here/origins\" 2>/dev/null; exit 0;;\n\
+        'list --user --runtime --columns=origin') cat \"$here/runtimes\" 2>/dev/null; exit 0;;\n\
         remotes*) cat \"$here/remotes\" 2>/dev/null; exit 0;;\nesac\n",
         root.display()
     );
@@ -2486,52 +2484,43 @@ fn a_flatpak(tag: &str) -> (Dirs, std::path::PathBuf) {
     (dirs, log)
 }
 
+/// Flathub is there before anything is installed from an added store: another one could
+/// stand in for it otherwise.
 #[cfg(unix)]
 #[test]
 fn an_app_from_an_added_flatpak_store_gets_its_runtime_from_flathub() {
     let (dirs, log) = a_flatpak("store-runtime");
     let app = "app/org.example.Kettle/x86_64/beta";
-    super::flatpak::install_from_store(&dirs, "teapot", app, &mut |_, _| true).unwrap();
-    let asked = std::fs::read_to_string(&log).unwrap();
-    // (Beside looking at whether the person's own Flathub is Flathub.)
-    let asked: Vec<&str> = asked.lines().filter(|line| !line.starts_with("remotes ")).collect();
     let install = format!("install --user --assumeyes --or-update teapot {app}");
-    assert_eq!(asked.len(), 3, "{asked:?}");
-    assert!(asked[0] == install && asked[1].contains("--user --if-not-exists flathub") && asked[2] == install);
+    let remotes = log.with_file_name("remotes");
+    let install_it = || {
+        std::fs::write(&log, "").unwrap();
+        let done = super::flatpak::install_from_store(&dirs, "teapot", app, &mut |_, _| true);
+        let asked = std::fs::read_to_string(&log).unwrap();
+        // (Beside looking at what there is.)
+        let asked: Vec<String> =
+            asked.lines().filter(|line| !line.starts_with("remotes ")).map(str::to_string).collect();
+        (done.is_ok(), asked)
+    };
+    std::fs::write(&remotes, "teapot\nanother\n").unwrap();
+    let (done, asked) = install_it();
+    assert!(done && asked.len() == 2 && asked[0].contains("--user --if-not-exists flathub"), "{asked:?}");
+    assert_eq!(asked[1], install);
+    std::fs::write(&remotes, "flathub\thttps://dl.flathub.org/repo/\n").unwrap();
+    assert_eq!(install_it(), (true, vec![install.clone()]), "it is there");
+
+    // It cannot be added: only where no other store could stand in for it.
+    std::fs::write(log.with_file_name("no-flathub"), "").unwrap();
+    std::fs::write(&remotes, "teapot\nanother\n").unwrap();
+    let (done, asked) = install_it();
+    assert!(!done && !asked.contains(&install), "{asked:?}");
+    std::fs::write(&remotes, "teapot\n").unwrap();
+    assert!(install_it().1.contains(&install));
 
     // Not while a source of the person's own that is called Flathub is another.
-    std::fs::write(&log, "").unwrap();
-    std::fs::write(log.with_file_name("remotes"), "flathub\thttps://elsewhere.example/repo\n").unwrap();
-    assert!(super::flatpak::install_from_store(&dirs, "teapot", app, &mut |_, _| true).is_err());
-    assert!(!std::fs::read_to_string(&log).unwrap().contains("install --user"));
+    std::fs::write(&remotes, "flathub\thttps://elsewhere.example/repo\n").unwrap();
+    assert_eq!(install_it(), (false, Vec::new()));
     let _ = std::fs::remove_dir_all(log.parent().unwrap());
-}
-
-/// What only the store itself has to run its app on comes from there, and Flathub is
-/// asked first: what it has never comes from anywhere else.
-#[cfg(unix)]
-#[test]
-fn a_runtime_flathub_does_not_have_comes_from_the_apps_own_store() {
-    let app = "app/org.kiln.Pot/x86_64/1";
-    let runtime = "install --user --assumeyes --or-update kiln runtime/org.kiln.Clay/x86_64/1";
-    for (n, (on_flathub, goes)) in [
-        (Some("app/org.a.B/x86_64/stable\nruntime/org.y/x86_64/1\n"), true),
-        (Some("app/org.a.B/x86_64/stable\nruntime/org.kiln.Clay/x86_64/1\n"), false),
-        // Its list could not be had: nobody knows whether it is there.
-        (Some(""), false),
-        (None, false),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let (dirs, log) = a_flatpak(&format!("own-runtime-{n}"));
-        on_flathub.into_iter().for_each(|all| std::fs::write(log.with_file_name("on-flathub"), all).unwrap());
-        let done = super::flatpak::install_from_store(&dirs, "kiln", app, &mut |_, _| true);
-        let asked = std::fs::read_to_string(&log).unwrap();
-        assert_eq!((done.is_ok(), asked.contains(runtime)), (goes, goes), "{n}: {asked}");
-        assert!(!goes || asked.ends_with(&format!("{runtime}\ninstall --user --assumeyes --or-update kiln {app}\n")));
-        let _ = std::fs::remove_dir_all(log.parent().unwrap());
-    }
 }
 
 #[cfg(unix)]
@@ -2567,6 +2556,8 @@ fn a_flatpak_store_is_added_for_this_person_alone_and_taken_out_again() {
     assert_eq!(remove_store(&dirs, &called("in-use")), Removed::InUse, "an app from it is still installed");
     std::fs::write(log.with_file_name("origins"), "flathub\n").unwrap();
     assert_eq!(remove_store(&dirs, &called("in-use")), Removed::Failed, "not for an app's sake");
+    std::fs::write(log.with_file_name("runtimes"), "in-use\n").unwrap();
+    assert_eq!(remove_store(&dirs, &called("in-use")), Removed::Leftovers);
     std::fs::write(log.with_file_name("remotes"), "flathub\n").unwrap();
     assert_eq!(remove_store(&dirs, &called("in-use")), Removed::Gone, "somebody took it out before");
     let none = Dirs { flatpak: "/no/such/flatpak".into(), ..dirs.clone() };

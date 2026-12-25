@@ -557,7 +557,11 @@ fn a_plain_list_that_could_not_be_read_anew_is_not_up_to_date_either() {
         let file = std::fs::File::options().write(true).open(file.path()).unwrap();
         file.set_modified(SystemTime::now() - Duration::from_secs(7200)).unwrap();
     }
-    assert!(store.up_to_date("plain/a").unwrap_err().to_string().contains("Plain"));
+    web.asked.lock().unwrap().clear();
+    for _ in 0..3 {
+        assert!(store.up_to_date("plain/a").unwrap_err().to_string().contains("Plain"));
+    }
+    assert_eq!(web.asked.lock().unwrap().len(), 1, "not again for each app");
     assert_eq!(store.summary("plain/a").unwrap().version.as_deref(), Some("1"));
     let _ = std::fs::remove_dir_all(cache);
 }
@@ -575,5 +579,57 @@ fn what_is_kept_stays_while_another_crumpet_app_has_the_store() {
     assert!(wanted(&format!(r#"{{"a":{{"list":[{{"name":"W","address":"{AT}","key":"the+key="}}]}}}}"#)));
     assert!(!wanted(&format!(r#"{{"list":[{{"address":"{AT}","key":"another"}},{{"key":"the+key="}}]}}"#)));
     assert!(!wanted("{,}"));
+    let _ = std::fs::remove_dir_all(cache);
+}
+
+/// One store that stalls keeps nobody else's apps, nor its own that are kept here.
+#[test]
+fn a_search_goes_on_without_a_store_that_stalls() {
+    let (web, cache) = (Arc::new(Web::default()), folder("search-stalls"));
+    let (secret, public) = new_key().unwrap();
+    web.publish(1, "1.0", &[&public], &[&secret]);
+    let app = |id: &str| {
+        format!(
+            r#"{{"apps":[{{"id":"{id}","name":"Gauge {id}","releases":[{{"version":"1","files":[{{"url":"a.zip"}}]}}]}}]}}"#
+        )
+    };
+    web.put("b-apps.json", app("b"));
+    web.put("c.json", app("c"));
+    let list = |name: &str, file: &str| Added {
+        name: name.into(),
+        url: format!("https://apps.example.org/{file}"),
+        key: String::new(),
+    };
+    let all = vec![added(&public), list("Slow", "b-apps.json"), list("Quick", "c.json")];
+    let store = OwnSources::new(web.clone(), all).kept_in(Some(places(&cache)));
+    let names = |found: Vec<crate::model::AppSummary>| found.into_iter().map(|app| app.id.key).collect::<Vec<_>>();
+    assert_eq!(names(store.search("gauge", 9).unwrap()), ["workshop/gauge", "slow/b", "quick/c"], "in their order");
+
+    let (go, on) = std::sync::mpsc::channel::<()>();
+    let hold = move || {
+        // (A limit, so that what waits for it by mistake fails and does not hang.)
+        let _ = on.recv_timeout(Duration::from_secs(20));
+    };
+    *web.meanwhile.lock().unwrap() = Some(Box::new(hold));
+    let begun = Instant::now();
+    assert_eq!(names(store.search("gauge", 9).unwrap()), ["workshop/gauge", "quick/c"]);
+    assert!(begun.elapsed() < Duration::from_secs(15));
+    go.send(()).unwrap();
+
+    // A signed one, whose own copy is there.
+    an_hour_later(&cache);
+    web.publish(2, "2.0", &[&public], &[&secret]);
+    let (go, on) = std::sync::mpsc::channel::<()>();
+    let waiting = Arc::new(Mutex::new(on));
+    let hold = move || {
+        let _ = waiting.lock().unwrap().recv_timeout(Duration::from_secs(20));
+    };
+    let store =
+        OwnSources::new(web.clone(), vec![added(&public), list("Quick", "c.json")]).kept_in(Some(places(&cache)));
+    *web.meanwhile.lock().unwrap() = Some(Box::new(hold));
+    let rows = store.collections(5);
+    assert_eq!(rows.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Workshop", "Quick"]);
+    assert_eq!(rows[0].1[0].version.as_deref(), Some("1.0"));
+    drop(go);
     let _ = std::fs::remove_dir_all(cache);
 }
