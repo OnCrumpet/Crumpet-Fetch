@@ -22,6 +22,7 @@ mod appimage;
 pub mod aur;
 mod browser;
 mod bundle;
+mod click;
 pub mod epic;
 pub mod finish;
 mod flatpak;
@@ -136,7 +137,12 @@ pub fn is_kernel_package(name: &str) -> bool {
 /// terminal, another store and anything run as administrator need the person.
 pub fn unattended(plan: &InstallPlan) -> bool {
     match plan.action {
-        Action::PlaceAppImage | Action::Flatpak | Action::FlatpakBundle | Action::WebApp | Action::RunSilently => true,
+        Action::PlaceAppImage
+        | Action::Flatpak
+        | Action::FlatpakBundle
+        | Action::Click
+        | Action::WebApp
+        | Action::RunSilently => true,
         Action::RunCommand => {
             plan.command.as_deref().is_some_and(|command| command.split_whitespace().next() != Some("sudo"))
         }
@@ -497,6 +503,14 @@ fn execute_step(
         });
     }
 
+    // The phone's service takes any package it is given: what OpenStore says of the file
+    // is the only check there is, and one it says nothing of is not installed.
+    if plan.action == Action::Click && checkable_sha512(asset).is_none() {
+        return Err(Error::Unsupported(
+            "OpenStore gives no checksum for this app, so it was not installed.".to_string(),
+        ));
+    }
+
     let folder = parcel_folder(plan, dirs);
     #[cfg(unix)]
     if plan.action == Action::SystemPackage {
@@ -537,6 +551,13 @@ fn execute_step(
             return Err(Error::DigestMismatch { expected: expected.to_string(), actual });
         }
     }
+    if let Some(expected) = checkable_sha512(asset) {
+        let actual = sha512_of(&staged)?;
+        if !expected.eq_ignore_ascii_case(&actual) {
+            let _ = std::fs::remove_file(&staged);
+            return Err(Error::DigestMismatch { expected: expected.to_string(), actual });
+        }
+    }
     let dest = free_name(&folder, &safe_file_name(&asset.name));
     if let Err(e) = std::fs::rename(&staged, &dest) {
         let _ = std::fs::remove_file(&staged);
@@ -544,7 +565,7 @@ fn execute_step(
     }
     journal::note(format!("to {}", dest.display())); // (not shown)
                                                      // Only claim what was done: a digest in a format we cannot check is not a check.
-    let verified = if expected.is_some() { "Checksum verified. " } else { "" };
+    let verified = if expected.is_some() || checkable_sha512(asset).is_some() { "Checksum verified. " } else { "" };
 
     match plan.action {
         Action::PlaceAppImage => {
@@ -620,7 +641,8 @@ fn execute_step(
         Action::RunSilently => {
             // Started, not waited for: it starts the new copy itself once it is done,
             // and this one leaves first. ("/S" is NSIS's word for asking nothing.)
-            // [Not yet run on a real Windows.]
+            // [The installer was run this way over a running copy on Windows Server 2025:
+            // it put the other version in place and started it. Not yet from here.]
             std::process::Command::new(&dest).arg("/S").stdin(std::process::Stdio::null()).spawn()?;
             Ok(Outcome {
                 message: format!("{verified}Updating Crumpet Market…"),
@@ -681,6 +703,21 @@ fn execute_step(
                 file: None,
                 store_managed: false,
                 flatpak_app,
+                package: None,
+                source: None,
+            })
+        }
+        Action::Click => {
+            // Nobody is asked anything: the phone's service installs for whoever asks.
+            // [Run on Ubuntu Touch 24.04, 2026-12-22.]
+            let done = click::install(&dest, progress);
+            let _ = std::fs::remove_file(&dest);
+            done?;
+            Ok(Outcome {
+                message: format!("{verified}Installed. It is among your apps."),
+                file: None,
+                store_managed: false,
+                flatpak_app: None,
                 package: None,
                 source: None,
             })
@@ -764,7 +801,7 @@ fn staged_for(folder: &Path, asset: &Asset) -> PathBuf {
 fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
     match plan.action {
         Action::FlatpakBundle => dirs.cache.join("bundles"),
-        Action::SystemPackage => dirs.cache.join("packages"),
+        Action::SystemPackage | Action::Click => dirs.cache.join("packages"),
         Action::AndroidInstaller if cfg!(target_os = "android") => dirs.cache.join("apks"), // (not shown)
         _ => dirs.downloads.clone(),
     }
@@ -774,6 +811,7 @@ fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
 /// being fetched or installed, and nothing carries those on. Done once, at the start,
 /// before anything is fetched. Only Crumpet Market's own folders for them, and only files.
 pub fn sweep_parcels(dirs: &Dirs) {
+    click::sweep(Path::new(click::OPEN_TO_ALL), click::LEFT_BEHIND);
     for folder in [dirs.cache.join("bundles"), dirs.cache.join("apks"), dirs.cache.join("packages")] {
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             let file = entry.path();
@@ -850,9 +888,17 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The SHA-256 of a file on the disk, as a download's is given.
 fn sha256_of(file: &Path) -> Result<String> {
-    use sha2::Digest;
+    digest_of::<sha2::Sha256>(file)
+}
+
+/// Its SHA-512.
+fn sha512_of(file: &Path) -> Result<String> {
+    digest_of::<sha2::Sha512>(file)
+}
+
+fn digest_of<D: sha2::Digest>(file: &Path) -> Result<String> {
     use std::io::Read;
-    let mut hasher = sha2::Sha256::new();
+    let mut hasher = D::new();
     let mut reading = std::fs::File::open(file)?;
     let mut buffer = vec![0u8; 1 << 16];
     loop {

@@ -569,6 +569,7 @@ mod tests {
         assert_eq!(read(r#"[{"RatingId":"ESRB:M","RatingAge":null}]"#), (Some(17), false));
         assert_eq!(read(r#"[{"RatingId":"PEGI:18"}, null, 7]"#), (Some(18), false));
         assert_eq!(read(r#"[{"RatingId":"COB-AU:RC","RatingAge":-1}]"#), (Some(18), false), "refused");
+        assert_eq!(read(r#"[{"RatingId":"COB-AU:MA"}]"#), (Some(15), false));
         assert_eq!(read(r#"[{"RatingId":7,"RatingAge":"16"}]"#), (Some(16), false));
         assert_eq!(read(r#"[{"RatingId":"ESRB:RP","RatingAge":0}]"#), (None, false), "not rated yet");
         for nothing in ["null", "[]", "[null]", r#"{"a":1}"#, r#"[{"RatingId":null}]"#] {

@@ -106,8 +106,11 @@ pub fn uninstall_command(name: &str) -> Option<Vec<String>> {
     }
     // (All three places, so that one in another of them counts too.)
     let codes = UNINSTALL.iter().flat_map(|key| {
-        let out =
-            std::process::Command::new("reg").args(["query", key, "/s"]).stdin(std::process::Stdio::null()).output();
+        let mut command = std::process::Command::new("reg");
+        let out = crumpet_fetch::platform::no_window(&mut command)
+            .args(["query", key, "/s"])
+            .stdin(std::process::Stdio::null())
+            .output();
         out.map(|out| product_codes(&String::from_utf8_lossy(&out.stdout), name)).unwrap_or_default()
     });
     let code = only(codes.collect())?;

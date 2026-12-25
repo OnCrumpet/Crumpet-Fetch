@@ -9,7 +9,7 @@
 //! the sources publish about themselves. Nobody at those sources has read them.]
 
 use crate::asset::Format;
-use crate::model::{AppSummary, InstallOption, SourceKind};
+use crate::model::{AppId, AppSummary, InstallOption, SourceKind};
 use crate::plan::{self, Action};
 
 /// How a fact reads: a protection the person gets, something worth knowing, or a
@@ -213,6 +213,9 @@ pub fn tier(kind: SourceKind, image: bool) -> i32 {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk if image => 350,
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => 500,
         S::Flathub => 400,
+        // (Asked only on Ubuntu Touch, where its version is the one made for a phone:
+        // LocalSend's desktop AppImage was best there.)
+        S::OpenStore => 400,
         // A maker's own: its package from its site, or its project's own releases. (A
         // code host's project is among an app's sources only where something other
         // than the project says it is the app's: see `merge::vouched`.)
@@ -304,6 +307,9 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     let checks = match kind {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => (Good, packagers.as_str()),
         S::Flathub => (Good, "Flathub reviews each app when it is first submitted."),
+        S::OpenStore => {
+            (Note, "OpenStore checks each upload automatically. A person reviews those that ask for unusual access.")
+        }
         S::FDroid => (Good, "F-Droid's volunteers read the source code of every app."),
         S::Homebrew => (Good, "Homebrew's maintainers review every change."),
         S::MacAppStore => (Good, "Apple reviews every release."),
@@ -347,7 +353,9 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     let download = match kind {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Flathub | S::Snap | S::FDroid => (Good, signed.as_str()),
         S::Launchers => (Note, "Its launcher downloads it. Crumpet Market does not see the files."),
-        S::Homebrew | S::Winget => (Good, "Crumpet Market checks that the download matches its listing."),
+        S::Homebrew | S::Winget | S::OpenStore => {
+            (Good, "Crumpet Market checks that the download matches its listing.")
+        }
         S::Repo => (Good, "Crumpet Market checks that the download matches the repository's signed list."),
         S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Gog | S::Epic | S::Amazon => {
             (Good, by_store.as_str())
@@ -367,7 +375,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::FDroid | S::GooglePlay | S::Repo => (Good, "Sandboxed. It can only access what you allow."),
         S::MacAppStore => (Good, "Sandboxed by macOS."),
         S::Web | S::XboxCloud => (Good, "It can only do what a browser lets a website do."),
-        S::Snap => (Note, "Usually sandboxed. Some apps ask for full access."),
+        S::Snap | S::OpenStore => (Note, "Usually sandboxed. Some apps ask for full access."),
         S::MicrosoftStore => (Note, "Some apps are sandboxed. Others are ordinary programs."),
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => {
             (
@@ -390,6 +398,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => (Good, "Updated together with the rest of your system."),
         S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay => (Good, store_updates.as_str()),
         S::Web => (Good, "Always current. A website needs no updates."),
+        S::OpenStore => (Good, "Ubuntu Touch updates it, from its System Settings."),
         S::Gog => (Note, "You update it yourself, from GOG."),
         S::Launchers => (Good, "Its launcher keeps it up to date."),
         S::XboxCloud => (Good, "Always current. Microsoft updates the game on its own computers."),
@@ -454,6 +463,20 @@ pub fn third_party(app: &AppSummary, system: &str) -> bool {
         && app.origin.as_deref().is_some_and(|repo| !repo.is_empty() && repo_keeper(repo, system).is_none())
 }
 
+/// Is this one of Crumpet's own apps: published by the project that makes Crumpet Market?
+fn from_crumpet(id: &AppId) -> bool {
+    const MAKER: &str = "OnCrumpet"; // (not shown)
+    id.source == SourceKind::GitHub && id.key.split('/').next().is_some_and(|owner| owner.eq_ignore_ascii_case(MAKER))
+}
+
+/// The same answers for a copy that is part of the system itself (see
+/// `Catalog::is_built_in`): the system brings its new versions, and no store does.
+pub fn as_part_of_system(facts: &mut [Fact]) {
+    if let Some(updates) = facts.iter_mut().find(|fact| fact.about == About::Updates) {
+        *updates = Fact { about: About::Updates, ..fact(Mark::Good, "Updated together with the rest of your system.") };
+    }
+}
+
 /// The answers for one app and the file that would be installed: its source's, made
 /// more exact where more is known, with what the source says of this app alone.
 pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, system: &str) -> Vec<Fact> {
@@ -478,6 +501,11 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
             Mark::Note,
             &format!("Checked against the {repo} repository's key before it is installed, where pacman is set up to."),
         );
+    }
+    // Crumpet's own: "Anyone can publish there" is no warning about whoever made the store
+    // the person already trusts. It is no review either, and is not passed off as one.
+    if from_crumpet(&app.id) {
+        facts[0] = fact(Mark::Note, "Crumpet makes this app, as it makes Crumpet Market. Nobody else has reviewed it.");
     }
     // Whether this very file has a checksum is better than "when one is published".
     // (A maker's website, through its recipe, the same: the recipe says where the
@@ -569,7 +597,7 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
             }
         }
     }
-    if matches!(kind, SourceKind::Snap | SourceKind::Flathub) && !own.is_empty() {
+    if matches!(kind, SourceKind::Snap | SourceKind::Flathub | SourceKind::OpenStore) && !own.is_empty() {
         facts[3] = own.remove(0);
     } else if kind == SourceKind::Flathub {
         // On the app's own page, "shown on its page" would send the person in a circle.
@@ -749,6 +777,15 @@ pub fn of_snap(confinement: &str) -> Vec<Fact> {
     }]
 }
 
+/// Whether an Ubuntu Touch app is held in, from the permissions OpenStore lists for it.
+pub fn of_click(permissions: &[String]) -> Vec<Fact> {
+    // (Without the first, the lists of files it may read and write do not matter.)
+    vec![match permissions.iter().any(|permission| permission == "unconfined") {
+        true => fact(Mark::Risk, "Not sandboxed. It can reach everything on this phone that you can."),
+        false => fact(Mark::Good, "Sandboxed by Ubuntu Touch. It can only access what you allow."),
+    }]
+}
+
 /// Is `system` (a platform's `os_name`) Android, on a phone or a TV?
 fn on_android(system: &str) -> bool {
     system.starts_with("Android") // (not shown)
@@ -829,6 +866,8 @@ mod tests {
         let repos = [shop(SourceKind::Flathub, ""), shop(SourceKind::Apt, "")];
         assert_eq!(best_here(&repos, false).unwrap().0, 1, "the system's own first");
         assert_eq!(best_here_on(&repos, false, true).unwrap().0, 0, "Flathub first on an image system");
+        let phone = [shop(SourceKind::GitHub, ""), shop(SourceKind::OpenStore, "")];
+        assert_eq!(best_here_on(&phone, false, true).unwrap().0, 1, "the one made for the phone");
         let aur = [shop(SourceKind::Aur, ""), shop(SourceKind::Recipe, ""), shop(SourceKind::Pacman, "")];
         assert_eq!(best_here(&aur, false).unwrap().0, 2);
         assert_eq!(best_here(&aur[..2], false).unwrap().0, 1, "a maker's package over the AUR");
@@ -919,7 +958,7 @@ mod tests {
         assert!(anyone.iter().any(|fact| fact.text.starts_with("Nobody reviews a torrent")));
     }
 
-    const ALL: [SourceKind; 28] = [
+    const ALL: [SourceKind; 29] = [
         SourceKind::XboxCloud,
         SourceKind::Launchers,
         SourceKind::Epic,
@@ -939,6 +978,7 @@ mod tests {
         SourceKind::Homebrew,
         SourceKind::Winget,
         SourceKind::Snap,
+        SourceKind::OpenStore,
         SourceKind::FDroid,
         SourceKind::Steam,
         SourceKind::MacAppStore,
@@ -1148,6 +1188,30 @@ mod tests {
         assert_eq!(briefs[0], "Not reviewed");
         // Manjaro's core is Manjaro's.
         assert_eq!(reviewer(&from("core"), "Manjaro Linux"), "Manjaro Linux");
+    }
+
+    #[test]
+    fn crumpets_own_app_is_said_to_be_that_and_not_to_be_reviewed() {
+        let page = |key: &str| {
+            let app = AppSummary::new(AppId::new(SourceKind::GitHub, key), "Browser".to_string());
+            let facts = of_app(&app, None, Vec::new(), "Crumpet OS");
+            let brief = crate::advice::verdict(&facts, SourceKind::GitHub, "").remove(0);
+            (facts[0].mark, facts[0].text.clone(), brief.mark, brief.text)
+        };
+        let (mark, text, brief_mark, brief) = page("OnCrumpet/Crumpet-Browser");
+        assert_eq!((mark, brief_mark, brief.as_str()), (Mark::Note, Mark::Note, "Made by Crumpet"));
+        assert!(text.contains("Nobody else has reviewed it"), "{text}");
+        // In the system's own image, the system brings its updates, and that is all that differs.
+        let app = AppSummary::new(AppId::new(SourceKind::GitHub, "OnCrumpet/Crumpet-Browser"), "Browser".to_string());
+        let fetched = of_app(&app, None, Vec::new(), "Crumpet OS");
+        let mut built_in = fetched.clone();
+        as_part_of_system(&mut built_in);
+        assert_eq!(built_in[4].text, "Updated together with the rest of your system.");
+        assert_eq!(built_in[..4], fetched[..4]);
+        // Anyone else's copy of it is anyone's.
+        for other in ["someone/Crumpet-Browser", "OnCrumpets/Crumpet-Browser"] {
+            assert_eq!((page(other).0, page(other).3.as_str()), (Mark::Risk, "Not reviewed"), "{other}");
+        }
     }
 
     #[test]

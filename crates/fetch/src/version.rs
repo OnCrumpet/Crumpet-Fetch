@@ -112,6 +112,11 @@ pub(crate) fn label(tag: &str) -> String {
         .join("-")
 }
 
+/// A tag's number, without the words before it: "0.4" of `cli-v0.4`.
+pub(crate) fn number(tag: &str) -> Option<&str> {
+    numbers_at(tag).map(|at| &tag[at..])
+}
+
 fn parse(version: &str) -> Option<Parsed> {
     // An epoch, as packages have them: "1:2.0-1".
     let (epoch, version) = match version.split_once(':') {

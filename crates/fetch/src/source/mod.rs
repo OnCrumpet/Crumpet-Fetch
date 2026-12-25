@@ -15,6 +15,7 @@ pub mod gog;
 pub mod homebrew;
 pub mod launchers;
 pub mod msstore;
+pub mod openstore;
 pub mod own;
 pub mod play;
 pub mod recipes;

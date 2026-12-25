@@ -33,6 +33,7 @@ pub mod archive;
 pub mod asset;
 pub mod bbcode;
 pub mod browser_profiles;
+mod built_in;
 pub mod catalog;
 pub mod categories;
 pub mod cautions;

@@ -104,6 +104,7 @@ pub(crate) fn not_while_busy<T>(mut start: impl FnMut() -> std::io::Result<T>) -
 pub fn notify(title: &str, body: &str) -> bool {
     use std::process::{Command, Stdio};
     let quiet = |command: &mut Command| {
+        let command = crumpet_fetch::platform::no_window(command);
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
     };
     if cfg!(target_os = "macos") {
@@ -161,6 +162,7 @@ pub fn pick_folder(start: &Path) -> Option<PathBuf> {
         std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
     };
     let ask = |command: &mut Command| -> Option<PathBuf> {
+        let command = crumpet_fetch::platform::no_window(command);
         let said = command.stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
         let text = String::from_utf8_lossy(&said.stdout).trim().to_string();
         let path = PathBuf::from(text);
@@ -457,8 +459,21 @@ impl std::io::Read for Following {
 /// prompt or as it is)? Stopping one half way can leave the system broken, so such
 /// a program is never stopped once started (see `run_watched`).
 pub fn changes_the_system(program: &Path, args: &[&str]) -> bool {
-    const MANAGERS: [&str; 12] =
-        ["pacman", "apt-get", "apt", "dpkg", "dnf", "dnf5", "yum", "zypper", "rpm-ostree", "rpm", "snap", "winget"];
+    const MANAGERS: [&str; 13] = [
+        "pacman",
+        "apt-get",
+        "apt",
+        "dpkg",
+        "dnf",
+        "dnf5",
+        "yum",
+        "zypper",
+        "rpm-ostree",
+        "rpm",
+        "snap",
+        "winget",
+        "busctl",
+    ];
     let named = |text: &str| {
         let name = Path::new(text).file_stem().and_then(|stem| stem.to_str()).unwrap_or(text).to_ascii_lowercase();
         MANAGERS.contains(&name.as_str())
@@ -794,7 +809,15 @@ pub(crate) fn custom_scheme(text: &str) -> Option<&str> {
 
 /// Open with the desktop's default handler, whatever it is.
 fn system_open(path: &Path) -> Result<()> {
-    if cfg!(target_os = "linux") {
+    let link = path.to_str().is_some_and(|text| text.starts_with("https://") || custom_scheme(text).is_some());
+    let lomiri = match cfg!(target_os = "linux") && link {
+        true => {
+            let programs = std::env::var_os("PATH").unwrap_or_default();
+            super::menu::link_opener(&programs).filter(|opener| opener.ends_with(super::menu::LOMIRI_OPENER))
+        }
+        false => None,
+    };
+    if cfg!(target_os = "linux") && lomiri.is_none() {
         if let Some(scheme) = path.to_str().and_then(custom_scheme) {
             let named = std::process::Command::new("xdg-mime")
                 .args(["query", "default", &format!("x-scheme-handler/{scheme}")])
@@ -826,6 +849,8 @@ fn system_open(path: &Path) -> Result<()> {
         std::process::Command::new("explorer")
     } else if cfg!(target_os = "macos") {
         std::process::Command::new("open")
+    } else if let Some(opener) = lomiri {
+        std::process::Command::new(opener)
     } else {
         std::process::Command::new("xdg-open")
     };

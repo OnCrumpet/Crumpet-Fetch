@@ -843,7 +843,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crumpet-fetch"
-version = "0.10.8"
+version = "0.11.0"
 dependencies = [
  "aws-lc-rs",
  "flate2",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "crumpet-fetch-accounts"
-version = "0.10.8"
+version = "0.11.0"
 dependencies = [
  "aes-gcm",
  "crumpet-fetch",
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "crumpet-fetch-cli"
-version = "0.10.8"
+version = "0.11.0"
 dependencies = [
  "crumpet-fetch",
  "crumpet-fetch-accounts",
@@ -888,7 +888,7 @@ dependencies = [
 
 [[package]]
 name = "crumpet-fetch-install"
-version = "0.10.8"
+version = "0.11.0"
 dependencies = [
  "bzip2-rs",
  "crumpet-fetch",
@@ -910,7 +910,7 @@ dependencies = [
 
 [[package]]
 name = "crumpet-fetch-signin"
-version = "0.10.8"
+version = "0.11.0"
 dependencies = [
  "getrandom 0.3.4",
  "serde_json",

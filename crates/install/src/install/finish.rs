@@ -26,7 +26,7 @@ pub enum Keeper {
 pub fn keeper(action: &Action) -> Keeper {
     match action {
         Action::ShowCommand | Action::OpenStore | Action::OpenLauncher | Action::Torrent => Keeper::Nobody,
-        Action::RunCommand | Action::BuildFromAur => Keeper::System,
+        Action::RunCommand | Action::BuildFromAur | Action::Click => Keeper::System,
         _ => Keeper::Library,
     }
 }
