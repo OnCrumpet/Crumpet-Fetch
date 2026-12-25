@@ -199,6 +199,8 @@ fn a_game_is_handed_over_to_its_page_on_each_system_it_runs_on() {
     let store = store();
     let of = |device: &str, key: &str| {
         let release = epic(&store, device).releases(key).unwrap().remove(0);
+        // (Or it would be refused when somebody presses "Get it on Epic".)
+        assert!(release.assets.iter().all(|a| crate::plan::store_link_ok(&a.url)));
         release.assets.into_iter().map(|a| (a.info.unwrap().os, a.url)).collect::<Vec<_>>()
     };
     let page = "https://store.epicgames.com/en-US/p/tidewater-1a2b3c".to_string();

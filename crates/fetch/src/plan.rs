@@ -512,8 +512,9 @@ pub fn store_link_ok(url: &str) -> bool {
         || ["ms-windows-store://pdp/?ProductId=", "https://apps.microsoft.com/detail/"]
             .iter()
             .any(|prefix| url.strip_prefix(prefix).is_some_and(product))
-        // GOG's pages go by a name in small letters.
+        // GOG's pages go by a name in small letters, and so do Epic's.
         || url.strip_prefix("https://www.gog.com/en/game/").is_some_and(crate::source::gog::slug_ok)
+        || url.strip_prefix("https://store.epicgames.com/en-US/p/").is_some_and(crate::source::epic::slug_ok)
         // Google Play's go by the app's Android name.
         || url
             .strip_prefix("https://play.google.com/store/apps/details?id=")
