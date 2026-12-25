@@ -71,7 +71,7 @@ pub fn store_page(slug: &str) -> String {
 }
 
 /// A name as Epic writes them in addresses: letters, digits and hyphens.
-fn slug_ok(slug: &str) -> bool {
+pub fn slug_ok(slug: &str) -> bool {
     (1..=160).contains(&slug.len()) && slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
