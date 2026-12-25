@@ -433,6 +433,14 @@ fn from_crumpet(id: &AppId) -> bool {
     id.source == SourceKind::GitHub && id.key.split('/').next().is_some_and(|owner| owner.eq_ignore_ascii_case(MAKER))
 }
 
+/// The same answers for a copy that is part of the system itself (see
+/// `Catalog::is_built_in`): the system brings its new versions, and no store does.
+pub fn as_part_of_system(facts: &mut [Fact]) {
+    if let Some(updates) = facts.iter_mut().find(|fact| fact.about == About::Updates) {
+        *updates = Fact { about: About::Updates, ..fact(Mark::Good, "Updated together with the rest of your system.") };
+    }
+}
+
 /// The answers for one app and the file that would be installed: its source's, made
 /// more exact where more is known, with what the source says of this app alone.
 pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, system: &str) -> Vec<Fact> {
@@ -1141,6 +1149,13 @@ mod tests {
         let (mark, text, brief_mark, brief) = page("OnCrumpet/Crumpet-Browser");
         assert_eq!((mark, brief_mark, brief.as_str()), (Mark::Note, Mark::Note, "Made by Crumpet"));
         assert!(text.contains("Nobody else has reviewed it"), "{text}");
+        // In the system's own image, the system brings its updates, and that is all that differs.
+        let app = AppSummary::new(AppId::new(SourceKind::GitHub, "OnCrumpet/Crumpet-Browser"), "Browser".to_string());
+        let fetched = of_app(&app, None, Vec::new(), "Crumpet OS");
+        let mut built_in = fetched.clone();
+        as_part_of_system(&mut built_in);
+        assert_eq!(built_in[4].text, "Updated together with the rest of your system.");
+        assert_eq!(built_in[..4], fetched[..4]);
         // Anyone else's copy of it is anyone's.
         for other in ["someone/Crumpet-Browser", "OnCrumpets/Crumpet-Browser"] {
             assert_eq!((page(other).0, page(other).3.as_str()), (Mark::Risk, "Not reviewed"), "{other}");

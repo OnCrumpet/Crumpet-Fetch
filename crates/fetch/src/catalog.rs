@@ -496,6 +496,11 @@ impl Catalog {
         self.built_in.iter().any(|app| app.is(id))
     }
 
+    /// The name the system's app menu shows such an app under.
+    pub fn built_in_name(&self, id: &AppId) -> Option<String> {
+        self.built_in.iter().find(|app| app.is(id)).map(|app| app.name.clone())
+    }
+
     /// Self-contained catalog of fictional apps: no network, used for demos and tests.
     pub fn demo(platform: Platform) -> Catalog {
         let mut catalog = Catalog::new(platform.clone(), Arc::new(crate::demo::DemoHttp), crate::demo::index());
