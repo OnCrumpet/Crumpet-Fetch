@@ -129,9 +129,13 @@ fn to_be_bought(app: &AppSummary) -> bool {
 /// Is what was typed the beginning of this app's name, and no whole word of it yet?
 fn only_begins(query: &str, app: &AppSummary) -> bool {
     let typed = words(query).concat();
-    // (Thai, Chinese, Japanese and Korean are written with no spaces, or few: where a word
-    // ends cannot be told.)
-    let spaced = !typed.chars().any(|c| matches!(c, '\u{e00}'..='\u{eff}' | '\u{1100}'..='\u{11ff}' | '\u{2e80}'..));
+    // (Thai, Lao, Burmese, Khmer, Chinese and Japanese are written with no spaces between
+    // words, and names in Korean with few: where a word ends cannot be told.)
+    let spaced = !typed.chars().any(|c| {
+        matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1100}'..='\u{11ff}'
+            | '\u{1780}'..='\u{17ff}' | '\u{2e80}'..='\u{d7ff}' | '\u{f900}'..='\u{faff}' | '\u{ff66}'..='\u{ffdc}'
+            | '\u{20000}'..='\u{3ffff}')
+    });
     spaced
         && !typed.is_empty()
         && words(&app.name).concat().starts_with(&typed)
