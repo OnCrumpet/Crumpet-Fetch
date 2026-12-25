@@ -184,6 +184,12 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].summary.as_str(), found[0].game_kind), ("Boats.", Some("strategy")));
         assert_eq!((found[0].min_age, found[0].adult), (Some(12), false));
+        // The board of the person's own country is the one that counts.
+        let boards =
+            [("USK", 16), ("ESRB", 13)].map(|(board, age)| crate::parental::Rating { board: board.into(), age });
+        let rated = AmazonGame { key: "0a".into(), title: "Tide".into(), ratings: boards.into(), ..Default::default() };
+        let age = |country| amazon(vec![rated.clone()]).in_country(country).search("tide", 5).unwrap()[0].min_age;
+        assert_eq!((age("de"), age("us")), (Some(16), Some(13)));
         assert_eq!(found[0].icon_url.as_deref(), Some("https://example.org/wide.jpg"));
         assert!(source.search("t", 5).unwrap().is_empty() && source.search("orchard", 5).unwrap().is_empty());
         let release = source.releases("0a1b-2c").unwrap().remove(0);

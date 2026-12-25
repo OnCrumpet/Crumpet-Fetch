@@ -664,7 +664,8 @@ impl Catalog {
                     self.ask_whose(&mut hits);
                     hits.pop();
                 }
-                let fitting: Vec<AppSummary> = hits.into_iter().filter(like).collect();
+                let fitting: Vec<AppSummary> =
+                    hits.into_iter().filter(like).filter(|hit| !self.left_out(hit)).collect();
                 if !fitting.is_empty() {
                     return fitting;
                 }
@@ -1904,6 +1905,19 @@ impl Catalog {
         self.details_for(id, None)
     }
 
+    /// Refuses the page of what Family mode leaves out of every list.
+    fn for_this_family(&self, app: &AppSummary) -> Result<()> {
+        match self.left_out(app) {
+            true => Err(Error::Unsupported("This is not available while Family mode is on.".into())),
+            false => Ok(()),
+        }
+    }
+
+    /// Does Family mode leave this out?
+    fn left_out(&self, app: &AppSummary) -> bool {
+        ((app.adult || app.restricted) && self.parental.family_mode) || self.parental.too_old(app)
+    }
+
     /// The same for something that is installed, by the version it is: what `release`
     /// then holds is never another program of the same project (see
     /// [`Catalog::pick_release_for`]). To be asked where an update is made.
@@ -1918,6 +1932,7 @@ impl Catalog {
         if let Some(source) = elsewhere {
             let mut summary = source.summary(&id.key)?;
             self.name_as_listed(&mut summary);
+            self.for_this_family(&summary)?;
             summary.install_label = Some(NOT_HERE.to_string());
             summary.rating = summary.rating.or_else(|| self.rating_for(&summary.id));
             let reason = format!("{} is not available on {}", id.source.label(), self.platform.os_name);
@@ -1940,9 +1955,7 @@ impl Catalog {
         };
         let mut summary = source.summary(&id.key).map_err(named)?;
         self.name_as_listed(&mut summary);
-        if ((summary.adult || summary.restricted) && self.parental.family_mode) || self.parental.too_old(&summary) {
-            return Err(Error::Unsupported("This is not available while Family mode is on.".into()));
-        }
+        self.for_this_family(&summary)?;
         let releases = source.releases(&id.key).map_err(named)?;
         let (mut release, unavailable_reason) = self.pick_release_for(&releases, installed);
         if let Some(r) = &release {
@@ -3498,6 +3511,60 @@ mod tests {
         for source in [slow, quick] {
             assert_eq!(*source.asked.lock().unwrap(), ["collections"], "each asked once");
         }
+    }
+
+    /// Another system's store: found only because everything is shown.
+    struct Foreign;
+    impl Source for Foreign {
+        fn kind(&self) -> SourceKind {
+            SourceKind::Homebrew
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            false
+        }
+        fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+            Ok(Vec::new())
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            let min_age = Some(if key == "older" { 16 } else { 7 });
+            Ok(AppSummary { min_age, ..AppSummary::new(AppId::new(SourceKind::Homebrew, key), key) })
+        }
+        fn releases(&self, _: &str) -> Result<Vec<Release>> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Showing what is for other systems shows no page of what is rated for older than
+    /// Family mode's age.
+    #[test]
+    fn a_page_of_another_systems_store_keeps_to_family_modes_age() {
+        let mut catalog = Catalog::with_sources(
+            Platform::preset("linux-x64-debian").unwrap(),
+            Arc::new(crate::demo::DemoHttp),
+            vec![Arc::new(Foreign)],
+            Index::default(),
+        );
+        catalog.show_everything = true;
+        let page = |catalog: &Catalog, key: &str| catalog.details(&AppId::new(SourceKind::Homebrew, key));
+        assert!(page(&catalog, "older").unwrap().unavailable_reason.is_some());
+        catalog.parental.family_mode = true;
+        catalog.parental.up_to_age = Some(12);
+        assert!(page(&catalog, "older").unwrap_err().to_string().contains("Family mode"));
+        assert!(page(&catalog, "younger").is_ok());
+    }
+
+    /// Nor is it offered as where else an app can be had.
+    #[test]
+    fn where_else_an_app_can_be_had_keeps_to_family_modes_age() {
+        let code = "https://github.com/quillworks/Aged";
+        let rated = |id: &str, age| AppSummary { min_age: Some(age), ..from(id, "Aged", code) };
+        let older = Told::new(SourceKind::Flathub, 0, vec![("Aged", rated("flathub:org.x.Aged", 16))]);
+        let younger = Told::new(SourceKind::Homebrew, 0, vec![("Aged", rated("brew:aged", 7))]);
+        let mut catalog = listed_by(&[older, younger]);
+        catalog.parental.family_mode = true;
+        catalog.parental.up_to_age = Some(12);
+        let found = catalog.elsewhere(&from("github:quillworks/Aged", "Aged", code));
+        assert_eq!(found.iter().map(|app| app.id.to_string()).collect::<Vec<_>>(), ["brew:aged"]);
     }
 
     /// Asked all at once, the sources are asked by the same names as one after another,

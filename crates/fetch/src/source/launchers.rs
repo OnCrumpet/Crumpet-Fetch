@@ -279,6 +279,12 @@ mod tests {
         assert_eq!(rated("hearthstone").min_age, None);
         let sixteen = crate::parental::Policy { family_mode: true, adult_on_home: false, up_to_age: Some(16) };
         assert!(sixteen.too_old(&rated("far cry 6")) && sixteen.too_old(&rated("hearthstone")));
+        // Steam does not answer about this one: where ages matter it is taken to be for adults.
+        assert_eq!(rated("assassin's creed valhalla").min_age, None);
+        let careful = on("windows-x64", Web(None)).rated_in("US", Arc::new(true.into()));
+        let rated = |name: &str| careful.search(name, 5).unwrap().remove(0).min_age;
+        assert_eq!(rated("far cry 6"), Some(17));
+        assert_eq!(rated("assassin's creed valhalla"), Some(18));
     }
 
     #[test]
