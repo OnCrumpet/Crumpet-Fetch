@@ -161,9 +161,23 @@ fn android_store(kind: SourceKind) -> bool {
     matches!(kind, SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo)
 }
 
+/// Words that say a program is the one with a window, or for which devices it is.
+const WINDOWED: [&str; 5] = ["app", "client", "desktop", "gui", "mobile"]; // (not shown)
+
 /// The names an app goes by: what it is called, and the last part of its id
 /// (`org.videolan.VLC`, `VideoLAN.VLC` and `videolan/vlc` all end in "vlc").
 fn names(app: &AppSummary) -> Vec<String> {
+    // One of several programs of a project goes by its own name, never the project's,
+    // which the others have as well. The one with the window is what the catalogs call
+    // the app: "Bitwarden Desktop" is their Bitwarden.
+    if app.id.program().is_some() {
+        let words = app.name.split_whitespace();
+        let bare: Vec<&str> = words.filter(|word| !WINDOWED.contains(&word.to_lowercase().as_str())).collect();
+        let mut names = vec![squash(&app.name), squash(&bare.concat())];
+        names.retain(|n| n.chars().count() >= 3);
+        names.dedup();
+        return names;
+    }
     // A code host's project is named whole: "lazy.nvim" is not "nvim". One named only
     // for the system it is for is called what its owner is: `nextcloud/android`.
     let project = app.id.key.rsplit_once('/').map(|(owner, name)| if kind_of_thing(name) { owner } else { name });
@@ -606,7 +620,12 @@ fn listed_as_one(a: &crate::model::AppId, b: &crate::model::AppId) -> bool {
 /// makers in every listing.]
 const ONE_APP: &[&[&str]] = &[
     // (not shown)
-    &["winget:Bitwarden.Bitwarden", "msstore:9PJSDV0VPK04"],
+    &[
+        "winget:Bitwarden.Bitwarden",
+        "msstore:9PJSDV0VPK04",
+        "flathub:com.bitwarden.desktop",
+        "github:bitwarden/clients#desktop",
+    ],
     &["winget:Surfshark.Surfshark", "msstore:XP9KN848DQPDK9"],
     &["winget:Windscribe.Windscribe", "msstore:XPFCNGM8SGZZXM"],
     &["winget:XBMCFoundation.Kodi", "msstore:9NBLGGH4T892"],
@@ -890,7 +909,8 @@ pub(crate) fn share_a_name(a: &AppSummary, b: &AppSummary) -> bool {
 /// the entry names the project's code as its home page or among its links, or it is
 /// Flathub's, with the id GitHub's projects are given there (`io.github.owner.repo`).
 /// Heroic's project on GitHub, "HeroicGamesLauncher", and Flathub's "Heroic" share no
-/// name. What the project says of itself counts for nothing, the website it names
+/// name. (Of a project's several programs, the entry must bear the program's name too.)
+/// What the project says of itself counts for nothing, the website it names
 /// least of all: its owner can write any address there.
 pub fn same_project(a: &AppSummary, b: &AppSummary) -> bool {
     let (forge, other) = match (a.id.source.is_forge(), b.id.source.is_forge()) {
@@ -903,6 +923,10 @@ pub fn same_project(a: &AppSummary, b: &AppSummary) -> bool {
     }
     // Where the project's code is: "github.com/owner/repo".
     let Some(code) = plain(&forge.homepage).filter(|code| code.matches('/').count() == 2) else { return false };
+    // An entry that names the code of several programs is of the one it is named like.
+    if forge.id.program().is_some() && !share_a_name(forge, other) {
+        return false;
+    }
     let names_code = |url: &str| plain(url).is_some_and(|url| url == code || url.starts_with(&format!("{code}/")));
     names_code(&other.homepage)
         || other.links.iter().any(|(kind, url)| names_code(url) && (*kind != NAMED || alike_in_name(forge, other)))
@@ -2023,6 +2047,45 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].lead.id.to_string(), "apt:firefox-esr");
         assert_eq!(groups[0].why, Why::Native);
+    }
+
+    #[test]
+    fn an_entry_goes_with_the_one_of_a_projects_apps_it_is_named_like() {
+        let program = |word: &str, name: &str| {
+            let mut app = AppSummary::new(AppId::new(SourceKind::GitHub, format!("ann/lamps#{word}")), name);
+            app.homepage = "https://github.com/ann/lamps".into();
+            app
+        };
+        let entry = |source: SourceKind, key: &str, name: &str| {
+            let mut app = AppSummary::new(AppId::new(source, key), name);
+            app.homepage = "https://github.com/ann/lamps".into();
+            app
+        };
+        let apps = vec![
+            program("desktop", "Lamps Desktop"),
+            program("wall", "Lamps Wall"),
+            program("cli", "Lamps CLI"),
+            entry(SourceKind::Flathub, "example.ann.Wall", "Lamps Wall"),
+            entry(SourceKind::Winget, "Ann.Lamps", "Lamps"),
+            entry(SourceKind::Pacman, "lamps-cli", "lamps-cli"),
+        ];
+        let mut found: Vec<Vec<String>> = group(apps)
+            .iter()
+            .map(|group| {
+                let mut ids: Vec<String> = group.members().map(|app| app.id.to_string()).collect();
+                ids.sort();
+                ids
+            })
+            .collect();
+        found.sort();
+        let one = [
+            ["github:ann/lamps#cli", "pacman:lamps-cli"],
+            ["flathub:example.ann.Wall", "github:ann/lamps#wall"],
+            ["github:ann/lamps#desktop", "winget:Ann.Lamps"],
+        ];
+        let mut one: Vec<Vec<String>> = one.iter().map(|ids| ids.iter().map(|id| id.to_string()).collect()).collect();
+        one.sort();
+        assert_eq!(found, one);
     }
 
     #[test]
