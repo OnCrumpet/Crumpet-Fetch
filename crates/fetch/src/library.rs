@@ -799,6 +799,25 @@ impl Library {
         self.library.iter().find(|a| same_app(&a.id, id))
     }
 
+    /// An app's entry as [`installed`](Self::installed) finds it, or, for one of the apps
+    /// that a project publishes, the entry it has under the project's own id from before
+    /// each had one, where its version says that it is that app. For a list, where nothing
+    /// is asked of a store; `Catalog::details_here` finds the rest.
+    pub fn installed_as(&self, id: &AppId) -> Option<&InstalledApp> {
+        self.installed(&id.to_string()).or_else(|| {
+            let word = id.program()?;
+            let entry = self.installed(&id.of_whole_project().to_string())?;
+            crate::version::label(&entry.version).eq_ignore_ascii_case(word).then_some(entry)
+        })
+    }
+
+    /// What is here of the project that `id` is of, each with its version: `id` itself,
+    /// and where the project publishes several apps, any other of them.
+    pub fn of_project(&self, id: &AppId) -> Vec<(AppId, String)> {
+        let ids = self.library.iter().filter_map(|app| Some((AppId::parse(&app.id)?, app.version.clone())));
+        ids.filter(|(known, _)| known.of_whole_project().same(&id.of_whole_project())).collect()
+    }
+
     /// Say whether an app is updated with nobody asked (`None`: as the setting says).
     pub fn set_auto_update(&mut self, id: &str, auto: Option<bool>) -> bool {
         match self.library.iter_mut().find(|app| same_app(&app.id, id)) {
@@ -1283,6 +1302,16 @@ mod tests {
         assert!(one.follow_rename(&old, &id("github:ann/lamp#desk")));
         let moved = &one.library[0];
         assert_eq!((moved.id.as_str(), moved.name.as_str()), ("github:ann/lamp#desk", "Lamp"));
+        // Until then a list knows it by its version, and never takes another app for it.
+        let as_it_was =
+            Library { library: vec![entry("github:Ann/lamp", "desk-v1", "/apps/lamp")], ..Default::default() };
+        let here = |key: &str| as_it_was.installed_as(&id(key)).is_some();
+        assert!(here("github:ann/lamp#desk") && here("github:ann/lamp"));
+        assert!(!here("github:ann/lamp#cli") && !here("github:ann/lamps#desk") && !one.installed_as(&old).is_some());
+        for project in ["github:ann/lamp", "github:ann/lamp#cli"] {
+            assert_eq!(one.of_project(&id(project)), [(id("github:ann/lamp#desk"), "desk-v1".to_string())]);
+        }
+        assert_eq!(one.of_project(&id("github:ann/lamps")), []);
 
         // One installed before that was kept: its owner until now is put down as it moves,
         // and only where the owner is another.
