@@ -111,6 +111,19 @@ mod planning_and_installing {
 
     #[test]
     #[cfg(target_os = "linux")]
+    fn links_go_to_ubuntu_touchs_own_opener_where_there_is_no_other() {
+        use super::super::menu::link_opener;
+        let bin = temp_dirs("link-opener").cache.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        assert_eq!(link_opener(bin.as_os_str()), None);
+        std::fs::write(bin.join("lomiri-url-dispatcher"), "").unwrap();
+        assert_eq!(link_opener(bin.as_os_str()), Some(bin.join("lomiri-url-dispatcher")));
+        std::fs::write(bin.join("xdg-open"), "").unwrap();
+        assert_eq!(link_opener(bin.as_os_str()), Some(bin.join("xdg-open")));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
     fn a_website_gets_a_window_of_its_own_where_a_browser_can_give_it_one() {
         // Only Firefox, or nothing: the site opens in the usual browser, as before.
         let plain = temp_dirs("web-plain");
@@ -180,44 +193,6 @@ mod planning_and_installing {
     }
 
     #[test]
-    #[cfg(unix)]
-    fn a_flathub_set_up_twice_does_not_stop_an_install() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("bilby-two-flathubs-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        // A Flatpak that refuses to choose an installation, as the real one does, and
-        // installs when told which.
-        let log = root.join("asked");
-        let script = format!(
-            "#!/bin/sh\necho \"$@\" >> '{}'\ncase \"$*\" in *--user*) exit 0;; esac\necho \"error: Remote 'flathub' found in multiple installations, unable to proceed in non-interactive mode\" >&2\nexit 1\n",
-            log.display()
-        );
-        let flatpak = root.join("flatpak");
-        std::fs::write(&flatpak, script).unwrap();
-        std::fs::set_permissions(&flatpak, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let dirs = Dirs { flatpak, ..temp_dirs("two-flathubs") };
-        let asset = asset("tv.plex.PlexHTPC", None);
-        let plan = InstallPlan { action: Action::Flatpak, ..save_only() };
-        struct NoWeb;
-        impl crumpet_fetch::http::Http for NoWeb {
-            fn get(&self, url: &str) -> Result<String> {
-                Err(Error::NotFound(url.to_string()))
-            }
-            fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
-                Err(Error::NotFound(url.to_string()))
-            }
-        }
-        let outcome = execute(&plan, &asset, &NoWeb, &dirs, &|_| Ok(()), &mut |_, _| true).unwrap();
-        assert!(outcome.message.contains("Installed from Flathub"));
-        let asked = std::fs::read_to_string(&log).unwrap();
-        let asked: Vec<&str> = asked.lines().collect();
-        assert_eq!(asked.len(), 2, "{asked:?}");
-        assert!(!asked[0].contains("--user") && asked[1].starts_with("install --user "), "{asked:?}");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn what_the_system_looks_after_is_removed_alone_or_not_at_all() {
         let said = |id: &str, preset: &str| {
             removal(&AppId::parse(id).unwrap(), &Platform::preset(preset).unwrap()).map(|r| r.command)
@@ -226,6 +201,9 @@ mod planning_and_installing {
         assert_eq!(said("dnf:vlc", "linux-x64-fedora").as_deref(), Some("sudo dnf remove -y vlc"));
         assert_eq!(said("apt:vlc", "linux-x64-debian").as_deref(), Some("sudo apt-get remove -y vlc"));
         assert_eq!(said("snap:vlc", "linux-x64-debian").as_deref(), Some("sudo snap remove vlc"));
+        // What the person is told refused is a name they know, never an option.
+        let spoken = |id: &str| super::remove::spoken_of(&said(id, "linux-x64-debian").unwrap()).to_string();
+        assert_eq!((spoken("openstore:tele.ubports"), spoken("snap:vlc")), ("Ubuntu Touch".into(), "snap".into()));
         // Nothing the store cannot name plainly, and nothing it does not know how to remove.
         assert_eq!(said("github:kestrel-sh/kestrel", "linux-x64-debian"), None);
         let mut image = Platform::preset("linux-x64-fedora").unwrap();
@@ -585,6 +563,179 @@ mod planning_and_installing {
         plan(&asset(name, None), &classify(name).unwrap(), &Platform::preset(preset).unwrap())
     }
 
+    /// A Linux computer that installs Windows programs as the store does: carried out,
+    /// worked out (`finish`), and then what that says to do on disk. Its stand-in for
+    /// what runs them "installs" the program named by the installer's first word, and a
+    /// file with "portable" in its name does nothing.
+    #[cfg(unix)]
+    struct WithWindows {
+        dirs: Dirs,
+        linux: Platform,
+        library: crumpet_fetch::library::Library,
+    }
+
+    #[cfg(unix)]
+    impl WithWindows {
+        fn new(tag: &str) -> WithWindows {
+            use std::os::unix::fs::PermissionsExt;
+            let mut linux = Platform::preset("linux-x64-debian").unwrap();
+            linux.linux.as_mut().unwrap().windows = true;
+            let mut dirs = temp_dirs(tag);
+            let bin = dirs.cache.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let body = "#!/bin/sh\nfor last; do case \"$last\" in *.exe|*.msi) file=$last;; esac; done\n\
+                file=${file##*[/\\\\]}; name=${file%%-*}\n\
+                case \"$file\" in *portable*) exit 0;; esac\n\
+                mkdir -p \"$WINEPREFIX/drive_c/Program Files/$name\"\n\
+                printf %s \"$file\" > \"$WINEPREFIX/drive_c/Program Files/$name/$name.exe\"\n";
+            std::fs::write(bin.join("umu-run"), body).unwrap();
+            std::fs::set_permissions(bin.join("umu-run"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            dirs.programs = vec![bin];
+            WithWindows { dirs, linux, library: Default::default() }
+        }
+
+        fn install(&mut self, id: &str, version: &str, url: &str) -> PathBuf {
+            let name = url.trim_end_matches("/download").rsplit('/').next().unwrap();
+            let mut file = asset(name, None);
+            file.url = url.to_string();
+            let made = plan(&file, &classify(name).unwrap(), &self.linux);
+            assert_eq!(made.action, Action::WindowsApp);
+            let body: &[u8] =
+                if name.ends_with(".msi") { b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1" } else { b"MZ..NullsoftInst" };
+            let before = self.library.installed(id).cloned();
+            let app = ForApp { id, here: before.as_ref() };
+            let open = |_: &Path| -> Result<()> { unreachable!("nothing is opened") };
+            let host = &crate::os::RealHost;
+            let outcome =
+                execute_for(Some(app), host, &made, &file, &Fake(body), &self.dirs, &open, &[], &mut |_, _| true)
+                    .unwrap();
+            let summary =
+                crumpet_fetch::model::AppSummary::new(crumpet_fetch::model::AppId::parse(id).unwrap(), "An app");
+            let finished = finish::finish(finish::Done {
+                summary: &summary,
+                name: "An app",
+                version,
+                label: "Windows installer",
+                file_name: name,
+                outcome: &outcome,
+                before: before.as_ref(),
+                is_bilby: false,
+                kept_at: None,
+                seen: None,
+                offered: None,
+                now: 1,
+            });
+            for step in &finished.steps {
+                if let finish::Step::RemoveOld(old) = step {
+                    remove_placed(&self.dirs, old);
+                }
+            }
+            self.library.record_install(finished.entry);
+            outcome.file.unwrap()
+        }
+
+        fn remove(&mut self, id: &str) -> bool {
+            let entry = self.library.remove(id).unwrap();
+            remove_app(&self.dirs, &self.library, &entry)
+        }
+
+        /// Something the person saved in the Windows that `launcher` is beside.
+        fn document(launcher: &Path) -> PathBuf {
+            let file = launcher.with_file_name("prefix").join("drive_c/users/steamuser/Documents/letter.txt");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "Dear").unwrap();
+            file
+        }
+
+        /// The program a launcher starts, by the end of its path.
+        fn starts(launcher: &Path) -> String {
+            let script = std::fs::read_to_string(launcher).unwrap();
+            let program = script.lines().last().unwrap().split('\'').nth(3).unwrap().to_string();
+            program.rsplit('/').next().unwrap().to_string()
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_newer_windows_program_keeps_the_windows_it_has_and_is_what_starts() {
+        // Whether or not its file is named after its version, and as either kind of
+        // installer: the same folder, all that was saved in it, and the program started.
+        let release = |v: u32, end: &str| format!("https://github.com/a/b/releases/download/v{v}/App-{v}-Setup.{end}");
+        let file = |v: u32, end: &str| format!("https://www.example.org/files/App-{v}-x64.{end}");
+        for (tag, id, one, two) in [
+            ("release", "github:a/b", release(1, "exe"), release(2, "exe")),
+            ("release-msi", "github:a/b", release(1, "msi"), release(2, "msi")),
+            ("file", "winget:A.B", file(1, "exe"), file(2, "exe")),
+            ("file-msi", "winget:A.B", file(1, "msi"), file(2, "msi")),
+        ] {
+            let mut computer = WithWindows::new(&format!("windows-update-{tag}"));
+            let first = computer.install(id, "1", &one);
+            let letter = WithWindows::document(&first);
+            let second = computer.install(id, "2", &two);
+            assert_eq!(first, second, "{tag}");
+            assert_eq!(std::fs::read_to_string(&letter).unwrap(), "Dear", "{tag}");
+            assert_eq!(WithWindows::starts(&second), "App.exe", "{tag}");
+            let folder = second.parent().unwrap();
+            let program = std::fs::read_to_string(folder.join("prefix/drive_c/Program Files/App/App.exe")).unwrap();
+            assert!(program.contains("App-2"), "{tag}: {program}");
+            assert!(!std::fs::read_dir(folder)
+                .unwrap()
+                .flatten()
+                .any(|f| f.file_name().to_string_lossy().contains("App-")));
+            // Removed by the person, all of it goes.
+            assert!(computer.remove(id) && !folder.exists(), "{tag}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_windows_program_set_up_by_an_earlier_version_stays_in_its_folder() {
+        let mut computer = WithWindows::new("windows-earlier");
+        let first = computer.install("winget:A.B", "1", "https://www.example.org/App-1-x64.exe");
+        // As an earlier version left it: a folder named after the address, whose
+        // launcher starts a copy of the installer.
+        let earlier = crate::winrun::root(&computer.dirs).join("www.example.org-app-1-x64");
+        std::fs::rename(first.parent().unwrap(), &earlier).unwrap();
+        let copy = earlier.join("App-1-x64.exe");
+        std::fs::write(&copy, "MZ..NullsoftInst").unwrap();
+        let run = crate::winrun::write_launcher(&earlier, Path::new("/umu-run"), &copy).unwrap();
+        computer.library.library[0].path = Some(run.display().to_string());
+        let letter = WithWindows::document(&run);
+        assert_eq!(computer.install("winget:A.B", "2", "https://www.example.org/App-2-x64.exe"), run);
+        assert!(letter.is_file());
+        assert_eq!(WithWindows::starts(&run), "App.exe", "the program, no longer its installer");
+        assert!(!copy.exists());
+        // A program that is its own file is replaced by the newer file.
+        let one = computer.install("winget:C.D", "1", "https://www.example.org/Tool-portable-1.exe");
+        assert_eq!(WithWindows::starts(&one), "Tool-portable-1.exe");
+        let two = computer.install("winget:C.D", "2", "https://www.example.org/Tool-portable-2.exe");
+        assert_eq!((&one, WithWindows::starts(&two).as_str()), (&two, "Tool-portable-2.exe"));
+        assert!(!two.with_file_name("Tool-portable-1.exe").exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn two_windows_programs_never_share_a_folder_and_one_is_removed_without_the_other() {
+        let mut computer = WithWindows::new("windows-two");
+        let from = |app: &str| format!("https://sourceforge.net/projects/x/files/{app}-1-Setup.exe/download");
+        let lamp = computer.install("winget:A.Lamp", "1", &from("Lamp"));
+        let kettle = computer.install("winget:B.Kettle", "1", &from("Kettle"));
+        assert_ne!(lamp, kettle);
+        assert_eq!(
+            (WithWindows::starts(&lamp), WithWindows::starts(&kettle)),
+            ("Lamp.exe".into(), "Kettle.exe".into())
+        );
+        let letter = WithWindows::document(&lamp);
+        assert!(computer.remove("winget:B.Kettle") && !kettle.exists());
+        assert!(letter.is_file() && lamp.is_file());
+        // Two that an earlier version put in one folder: it goes with the last of them.
+        computer.install("winget:B.Kettle", "1", &from("Kettle"));
+        computer.library.library.iter_mut().for_each(|app| app.path = Some(lamp.display().to_string()));
+        assert!(!computer.remove("winget:B.Kettle"), "not said to be off the computer");
+        assert!(letter.is_file() && lamp.is_file());
+        assert!(computer.remove("winget:A.Lamp") && !lamp.exists());
+    }
+
     #[test]
     #[cfg(unix)]
     fn a_windows_installer_is_set_up_on_linux_and_removed_with_everything_it_brought() {
@@ -827,6 +978,142 @@ mod planning_and_installing {
         }
     }
 
+    /// The library's entry for an app the store put in place.
+    fn placed(id: &str, path: &Path) -> crumpet_fetch::library::InstalledApp {
+        let mut json = serde_json::json!({"id": id, "name": "An app", "version": "1", "store_managed": true});
+        json["path"] = path.display().to_string().into();
+        serde_json::from_value(json).unwrap()
+    }
+
+    /// What is in the Applications folder is replaced by a newer version of the same app
+    /// only: neither a program the person put there nor another app that publishes under
+    /// the same file name is.
+    #[test]
+    fn an_appimage_never_takes_the_place_of_anything_but_itself() {
+        let dirs = temp_dirs("appimage-names");
+        std::fs::create_dir_all(&dirs.applications).unwrap();
+        let name = "Notes-x86_64.AppImage";
+        let theirs = dirs.applications.join(name);
+        std::fs::write(&theirs, b"the person's own").unwrap();
+        let install = |id: &str, body: &'static [u8], here: Option<&crumpet_fetch::library::InstalledApp>| {
+            let app = ForApp { id, here };
+            let open = |_: &Path| -> Result<()> { unreachable!("nothing is opened") };
+            let made = plan_for(name, "linux-x64-fedora");
+            let host = &crate::os::RealHost;
+            execute_for(Some(app), host, &made, &asset(name, None), &Fake(body), &dirs, &open, &[], &mut |_, _| true)
+                .unwrap()
+                .file
+                .unwrap()
+        };
+        let first = install("github:harbor/notes", b"harbor", None);
+        let second = install("github:glacier/notes", b"glacier", None);
+        assert_eq!(first, dirs.applications.join("Notes-x86_64 (2).AppImage"));
+        assert_eq!(second, dirs.applications.join("Notes-x86_64 (3).AppImage"));
+        // An update of one of them goes where it was.
+        let entry = placed("github:harbor/notes", &first);
+        assert_eq!(install("github:harbor/notes", b"harbor 2", Some(&entry)), first);
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+        assert_eq!(
+            [read(&theirs), read(&first), read(&second)],
+            ["the person's own", "harbor 2", "glacier"].map(String::from)
+        );
+        // The folder one was unpacked into is as good as its file.
+        let apps = temp_dirs("appimage-unpacked").applications;
+        std::fs::create_dir_all(apps.join("Notes.AppDir")).unwrap();
+        let start = apps.join("Notes.AppDir").join("AppRun");
+        assert_eq!(appimage::place_of_program(&apps, "Notes.AppImage", None), apps.join("Notes (2).AppImage"));
+        assert_eq!(appimage::place_of_program(&apps, "Notes.AppImage", Some(&start)), apps.join("Notes.AppImage"));
+    }
+
+    /// Two apps that an earlier version put in one place: updating one under a new name
+    /// does not take the file the other is started by.
+    #[test]
+    fn the_file_before_stays_where_another_app_is_started_by_it() {
+        let dirs = temp_dirs("replaced");
+        std::fs::create_dir_all(&dirs.applications).unwrap();
+        let old = dirs.applications.join("Notes.AppImage");
+        std::fs::write(&old, b"x").unwrap();
+        let mut library = crumpet_fetch::library::Library::default();
+        library.library.push(placed("github:harbor/notes", &old));
+        library.library.push(placed("github:glacier/notes", &old));
+        assert!(!remove_replaced(&dirs, &library, "github:harbor/notes", &old));
+        assert!(old.exists());
+        library.library.pop();
+        assert!(remove_replaced(&dirs, &library, "github:harbor/notes", &old));
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn a_copy_that_fails_leaves_the_version_that_was_there() {
+        let dirs = temp_dirs("into-place");
+        std::fs::create_dir_all(&dirs.applications).unwrap();
+        let old = dirs.applications.join("Notes.AppImage");
+        std::fs::write(&old, b"old").unwrap();
+        assert!(appimage::copy_into_place(&dirs.cache.join("not-there"), &old).is_err());
+        assert_eq!(std::fs::read(&old).unwrap(), b"old");
+        let new = dirs.applications.join("new");
+        std::fs::write(&new, b"new").unwrap();
+        appimage::copy_into_place(&new, &old).unwrap();
+        assert_eq!(std::fs::read(&old).unwrap(), b"new");
+        // Nothing half done is left beside it.
+        assert_eq!(std::fs::read_dir(&dirs.applications).unwrap().count(), 2);
+    }
+
+    /// The version that is running can be replaced: the system refuses to write into a
+    /// program while it runs.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_program_is_replaced_while_it_runs() {
+        let dirs = temp_dirs("running");
+        std::fs::create_dir_all(&dirs.applications).unwrap();
+        let program = dirs.applications.join("sleeper");
+        std::fs::copy("/bin/sleep", &program).unwrap();
+        let mut running = std::process::Command::new(&program).arg("30").spawn().unwrap();
+        let refused = std::fs::write(&program, b"x").is_err();
+        let new = dirs.applications.join("new");
+        std::fs::write(&new, b"new").unwrap();
+        let copied = appimage::copy_into_place(&new, &program);
+        let _ = running.kill();
+        let _ = running.wait();
+        assert!(refused, "the test would show nothing");
+        copied.unwrap();
+        assert_eq!(std::fs::read(&program).unwrap(), b"new");
+    }
+
+    /// Two ids can come out as one name for a menu entry: each app has an entry of its
+    /// own all the same, and taking one away leaves the other's.
+    #[test]
+    fn two_apps_never_share_a_menu_entry() {
+        let mut dirs = temp_dirs("menu-names");
+        dirs.desktop = Some(dirs.cache.join("desktop"));
+        std::fs::create_dir_all(dirs.desktop.as_ref().unwrap()).unwrap();
+        let (one, two) = ("github:foo-bar/baz", "github:foo/bar-baz");
+        let add = |id: &str, name: &str| {
+            let entry = add_menu_entry(&dirs, id, name, &dirs.applications.join(name)).unwrap();
+            put_on_desktop(&dirs, id, &entry);
+            entry
+        };
+        let first = add(one, "One");
+        assert_eq!(first, dirs.menu.join("crumpet-github-foo-bar-baz.desktop"), "as it always was");
+        let second = add(two, "Two");
+        assert_ne!(first, second);
+        let names = |path: &Path| std::fs::read_to_string(path).unwrap().contains("Name=One");
+        assert!(names(&first) && !names(&second));
+        // Written again (an update), each stays where it is.
+        assert_eq!((add(one, "One"), add(two, "Two")), (first.clone(), second.clone()));
+        let on_desktop = |entry: &Path| dirs.desktop.as_ref().unwrap().join(entry.file_name().unwrap());
+        assert!(on_desktop(&first).exists() && on_desktop(&second).exists());
+        remove_menu_entry(&dirs, one);
+        assert!(!first.exists() && !on_desktop(&first).exists());
+        assert!(second.exists() && on_desktop(&second).exists());
+        // With the first gone, the second still has its own.
+        assert_eq!(menu_entry_path(&dirs, two), second);
+        remove_menu_entry(&dirs, one);
+        assert!(second.exists());
+        remove_menu_entry(&dirs, two);
+        assert!(!second.exists() && !on_desktop(&second).exists());
+    }
+
     #[test]
     fn only_a_digest_that_can_be_checked_counts_as_one() {
         let dirs = temp_dirs("digest-kinds");
@@ -844,6 +1131,31 @@ mod planning_and_installing {
         let a = asset("a-linux-x86_64.tar.gz", Some(upper));
         let out = execute(&p, &a, &Fake(b"data"), &dirs, &|_| Ok(()), &mut |_, _| true).unwrap();
         assert!(out.message.starts_with("Checksum verified."));
+    }
+
+    /// OpenStore gives SHA-512 sums, and those are checked too.
+    #[test]
+    fn a_sha512_is_checked_as_well() {
+        let dirs = temp_dirs("sha512");
+        let p = plan_for("a-linux-x86_64.tar.gz", "linux-x64-debian");
+        let sum = |of: &[u8]| Some(format!("sha512:{}", hex(&sha2::Sha512::digest(of))));
+        let right = asset("a-linux-x86_64.tar.gz", sum(b"data"));
+        let out = execute(&p, &right, &Fake(b"data"), &dirs, &|_| Ok(()), &mut |_, _| true).unwrap();
+        assert!(out.message.starts_with("Checksum verified."));
+        let wrong = asset("a-linux-x86_64.tar.gz", sum(b"other"));
+        let out = execute(&p, &wrong, &Fake(b"data"), &dirs, &|_| Ok(()), &mut |_, _| true);
+        assert!(matches!(out, Err(Error::DigestMismatch { .. })));
+    }
+
+    /// Nothing but its checksum speaks for an Ubuntu Touch package.
+    #[test]
+    fn an_ubuntu_touch_package_without_a_checksum_is_not_installed() {
+        let dirs = temp_dirs("click");
+        let mut p = plan_for("a-linux-x86_64.tar.gz", "linux-x64-debian");
+        p.action = Action::Click;
+        let bare = asset("a.b_1_all.click", Some("sha512:abc".to_string()));
+        let out = execute(&p, &bare, &Fake(b"data"), &dirs, &|_| Ok(()), &mut |_, _| true);
+        assert!(matches!(out, Err(Error::Unsupported(_))));
     }
 
     #[test]
@@ -985,6 +1297,55 @@ mod planning_and_installing {
         );
         assert!(keeps_the_system_running(&fedora, &id("dnf:gnome-shell")).is_some());
         assert_eq!(keeps_the_system_running(&fedora, &id("dnf:vlc")), None);
+        // openSUSE: the kernel is known by who owns its files.
+        const RUNNING: Option<&str> = Some("This is the kernel your computer starts with.");
+        const LAST: Option<&str> = Some("This is the only kernel on your computer: without it, it cannot start.");
+        let owner = |release: &str| format!("rpm -qf --qf %{{NAME}}\\n /usr/lib/modules/{release}/vmlinuz");
+        let suse = || {
+            FakeHost::default()
+                .file("/proc/sys/kernel/osrelease", "6.18.2-1-default\n")
+                .file("/usr/lib/modules/6.18.2-1-default/vmlinuz", "x")
+        };
+        let one = suse().command(&owner("6.18.2-1-default"), 0, "kernel-default\n");
+        assert_eq!(keeps_the_system_running(&one, &id("zypper:kernel-default")), RUNNING);
+        for free in ["zypper:vlc", "zypper:kernel-devel", "zypper:kernel-longterm"] {
+            assert_eq!(keeps_the_system_running(&one, &id(free)), None, "{free}");
+        }
+        let two = suse()
+            .command(&owner("6.18.2-1-default"), 0, "kernel-default\n")
+            .file("/usr/lib/modules/6.12.60-1-longterm/vmlinuz", "x")
+            .command(&owner("6.12.60-1-longterm"), 0, "kernel-longterm\n");
+        assert_eq!(keeps_the_system_running(&two, &id("zypper:kernel-longterm")), None, "a second one may go");
+        // Updated since the start: the running one's files are gone, and one is left.
+        let newer = FakeHost::default()
+            .file("/proc/sys/kernel/osrelease", "6.18.1-1-default\n")
+            .file("/usr/lib/modules/6.18.2-1-default/vmlinuz", "x")
+            .command(&owner("6.18.2-1-default"), 0, "kernel-default\n");
+        assert_eq!(keeps_the_system_running(&newer, &id("zypper:kernel-default")), LAST);
+        // rpm gives no answer: a kernel stays.
+        assert_eq!(keeps_the_system_running(&suse(), &id("zypper:kernel-default")), LAST);
+        assert_eq!(keeps_the_system_running(&suse(), &id("zypper:vlc")), None);
+        // Alpine, and postmarketOS.
+        let alpine = || {
+            FakeHost::default()
+                .file("/proc/sys/kernel/osrelease", "6.12.8-0-lts\n")
+                .file("/lib/modules/6.12.8-0-lts/modules.order", "x")
+                .file("/boot/vmlinuz-lts", "x")
+        };
+        let order = "/lib/modules/6.12.8-0-lts/modules.order";
+        let one = alpine().command(
+            &format!("apk info --who-owns {order}"),
+            0,
+            &format!("{order} is owned by linux-lts-6.12.8-r0\n"),
+        );
+        assert_eq!(keeps_the_system_running(&one, &id("apk:linux-lts")), RUNNING);
+        assert_eq!(keeps_the_system_running(&alpine(), &id("apk:linux-lts")), LAST);
+        for needed in ["apk:alpine-baselayout", "apk:busybox", "apk:musl", "apk:apk-tools", "apk:postmarketos-base"] {
+            assert!(keeps_the_system_running(&one, &id(needed)).is_some(), "{needed}");
+        }
+        for free in ["apk:htop", "apk:linux-virt", "apk:linux-headers"] {
+            assert_eq!(keeps_the_system_running(&one, &id(free)), None, "{free}");
+        }
     }
 
     /// winget saying the app is installed already is a success; Windows' permission
@@ -1381,29 +1742,6 @@ mod unpack_for_real {
     }
 }
 
-/// A bundle's header names where to get its runtime, as `flatpak build-bundle
-/// --runtime-repo` writes it (the bytes as Flatpak 1.18 laid them out); a bundle
-/// without one names nothing.
-#[test]
-fn a_flatpak_bundle_says_which_source_it_would_add() {
-    let folder = std::env::temp_dir().join(format!("bilby-bundle-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let mut with = b"flatpak\0\x01\0\x89\xe5\0u\x08\0ref\0\0\0\0\0app/org.example.Fake/x86_64/master\0\0s\x04\0\0metadata\0\0\0\0\0\0\0\0[Application]\nname=org.example.Fake\n\0\0s\t\0\0\0\0runtime-repo\0\0\0\0".to_vec();
-    with.extend_from_slice(b"file:///somewhere/fake.flatpakrepo\0\0s\r\0\0\0\0\0\0collection-id\0");
-    let without =
-        b"flatpak\0\x01\0\x89\xe5\0u\x08\0ref\0\0\0\0\0app/org.example.Fake/x86_64/master\0\0s\x04\0\0metadata\0"
-            .to_vec();
-    std::fs::write(folder.join("with.flatpak"), &with).unwrap();
-    std::fs::write(folder.join("without.flatpak"), &without).unwrap();
-    assert_eq!(
-        super::bundle_runtime_repo(&folder.join("with.flatpak")).as_deref(),
-        Some("file:///somewhere/fake.flatpakrepo")
-    );
-    assert_eq!(super::bundle_runtime_repo(&folder.join("without.flatpak")), None);
-    assert!(super::FLATHUB_REPO_FILES.contains(&"https://dl.flathub.org/repo/flathub.flatpakrepo"));
-    let _ = std::fs::remove_dir_all(&folder);
-}
-
 /// A second download of a file the downloads folder has already gets a name of its
 /// own, the number before its ending; the first is left as it is.
 #[test]
@@ -1452,6 +1790,14 @@ fn parcels_left_from_an_earlier_run_are_thrown_away_and_nothing_else() {
     std::fs::write(apks.join(".left.apk.0123456789ab.download.part"), "x").unwrap();
     std::fs::write(dirs.downloads.join("mine.apk"), "x").unwrap();
     std::fs::write(dirs.cache.join("http").join("kept.json"), "x").unwrap();
+    // One another program is fetching at this moment is not left from before.
+    let coming = apks.join(".now.apk.0123456789ab.download");
+    std::fs::write(crumpet_fetch::http::resume_file(&coming), "x").unwrap();
+    let tag = crumpet_fetch::http::resume_tag(&coming);
+    let turn = crumpet_fetch::turn::Turn::now(&tag).unwrap();
+    sweep_parcels(&dirs);
+    assert!(crumpet_fetch::http::resume_file(&coming).exists());
+    drop(turn);
     sweep_parcels(&dirs);
     assert!(
         std::fs::read_dir(&bundles).unwrap().next().is_none() && std::fs::read_dir(&apks).unwrap().next().is_none()
@@ -1968,6 +2314,9 @@ fn a_link_of_its_own_kind_is_told_from_a_file_and_the_web() {
     }
 }
 
+#[cfg(unix)]
+mod flatpaks;
+
 /// A stand-in for Flatpak that writes down what it was asked, and knows Flathub's
 /// runtimes only once it was told of Flathub.
 #[cfg(unix)]
@@ -1998,7 +2347,8 @@ fn an_app_from_an_added_flatpak_store_gets_its_runtime_from_flathub() {
     let app = "app/org.example.Kettle/x86_64/beta";
     super::flatpak::install_from_store(&dirs, "teapot", app, &mut |_, _| true).unwrap();
     let asked = std::fs::read_to_string(&log).unwrap();
-    let asked: Vec<&str> = asked.lines().collect();
+    // (Beside looking at whether the person's own Flathub is Flathub.)
+    let asked: Vec<&str> = asked.lines().filter(|line| !line.starts_with("remotes ")).collect();
     let install = format!("install --user --assumeyes --or-update teapot {app}");
     assert_eq!(asked.len(), 3, "{asked:?}");
     assert!(asked[0] == install && asked[1].contains("--user --if-not-exists flathub") && asked[2] == install);

@@ -321,6 +321,8 @@ pub struct NetHttp {
     /// Requests to URLs starting with this get GitHub's headers and the token.
     github_api: String,
     quota: std::sync::Mutex<Option<Quota>>,
+    /// The same for its searches, which it counts apart (see `quota_for`).
+    search_quota: std::sync::Mutex<Option<Quota>>,
     /// Other stores that answered "too many requests", and until when to leave them.
     held: std::sync::Mutex<Vec<Spent>>,
 }
@@ -359,11 +361,12 @@ pub struct Spent {
 /// The name of the store behind an address, where it is one the store knows.
 pub(crate) fn store_at(url: &str) -> String {
     let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':', '?']).next().unwrap_or_default();
-    const KNOWN: [(&str, &str); 9] = [
+    const KNOWN: [(&str, &str); 10] = [
         ("flathub.org", "Flathub"),
         ("steampowered.com", "Steam"),
         ("gog.com", "GOG"),
         ("snapcraft.io", "Snap Store"),
+        ("open-store.io", "OpenStore"),
         ("f-droid.org", "F-Droid"),
         ("codeberg.org", "Codeberg"),
         ("gitlab.com", "GitLab"),
@@ -432,6 +435,7 @@ impl NetHttp {
             github_token: github_token.filter(|t| !t.trim().is_empty()),
             github_api: format!("{}/", github_api.trim_end_matches('/')),
             quota: std::sync::Mutex::new(None),
+            search_quota: std::sync::Mutex::new(None),
             held: std::sync::Mutex::new(Vec::new()),
         }
     }
@@ -479,11 +483,42 @@ impl NetHttp {
         if !url.starts_with(&self.github_api) {
             return;
         }
+        // The answer names the allowance it was taken from; the address says it too.
+        let quota = match header(resp, "x-ratelimit-resource") {
+            Some("core") => &self.quota,
+            Some("search") => &self.search_quota,
+            Some(_) => return,
+            None => self.quota_for(url),
+        };
         let number = |name: &str| header(resp, name).and_then(|v| v.trim().parse::<u64>().ok());
         if let (Some(remaining), Some(limit)) = (number("x-ratelimit-remaining"), number("x-ratelimit-limit")) {
             let resets_at = number("x-ratelimit-reset").unwrap_or(0);
-            *self.quota.lock().unwrap() = Some(Quota { remaining, limit, resets_at });
+            *quota.lock().unwrap() = Some(Quota { remaining, limit, resets_at });
         }
+    }
+
+    /// GitHub counts searches apart from everything else: ten a minute without a
+    /// sign-in, beside the sixty an hour for the rest. One being used up says nothing
+    /// of the other.
+    fn quota_for(&self, url: &str) -> &std::sync::Mutex<Option<Quota>> {
+        match self.is_github_search(url) {
+            true => &self.search_quota,
+            false => &self.quota,
+        }
+    }
+
+    fn is_github_search(&self, url: &str) -> bool {
+        url.strip_prefix(&self.github_api).is_some_and(|path| path.starts_with("search/"))
+        // (not shown)
+    }
+
+    /// What to do about GitHub's allowance being used up.
+    fn wait_hint(&self) -> String {
+        match self.github_token.is_some() {
+            true => "Try again in a few minutes.",
+            false => "Sign in to GitHub in Settings to raise the limit, or try again later.",
+        }
+        .to_string()
     }
 
     /// GitHub said its allowance is spent until a time it gave: until then it is not
@@ -492,7 +527,12 @@ impl NetHttp {
     fn github_spent(&self, url: &str) -> bool {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         url.starts_with(&self.github_api)
-            && self.quota.lock().unwrap().as_ref().is_some_and(|quota| quota.remaining == 0 && quota.resets_at > now)
+            && self
+                .quota_for(url)
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|quota| quota.remaining == 0 && quota.resets_at > now)
     }
 
     /// A request for an answer to read (not a file to download), held to
@@ -502,42 +542,51 @@ impl NetHttp {
         self.call_within(url, Some(ANSWER_DEADLINE))
     }
 
+    /// A file to keep: no deadline, and as it is on the server. Only a file of plain
+    /// text may come packed, which for an app list of many megabytes is worth having.
     fn call(&self, url: &str) -> Result<Answer> {
-        self.call_within(url, None)
+        let path = url.split(['?', '#']).next().unwrap_or(url).to_lowercase();
+        let text = [".json", ".xml", ".svg", ".txt", ".csv"].iter().any(|end| path.ends_with(end)); // (not shown)
+        self.call_trying(url, None, 0, None, !text, true)
     }
 
     fn call_within(&self, url: &str, deadline: Option<Duration>) -> Result<Answer> {
-        self.call_from(url, deadline, 0, None)
+        self.call_trying(url, deadline, 0, None, false, true)
     }
 
     /// The same, asking only for what comes after the first `from` bytes (0: all), and
     /// only if the file is still the one `tag` named (its ETag or date): a server whose
     /// file has changed since then answers with the whole new one.
     fn call_from(&self, url: &str, deadline: Option<Duration>, from: u64, tag: Option<&str>) -> Result<Answer> {
-        self.call_trying(url, deadline, from, tag, true)
+        self.call_trying(url, deadline, from, tag, true, true)
     }
 
-    /// The same, saying whether a request the server hung up on may be asked again.
+    /// The same, saying whether the file is wanted as it is, not packed for the way, and
+    /// whether a request the server hung up on may be asked again.
     fn call_trying(
         &self,
         url: &str,
         deadline: Option<Duration>,
         from: u64,
         tag: Option<&str>,
+        as_it_is: bool,
         again: bool,
     ) -> Result<Answer> {
         if self.github_spent(url) {
-            let hint = match self.github_token.is_some() {
-                true => "Try again in a few minutes.",
-                false => "Sign in to GitHub in Settings to raise the limit, or try again later.",
-            };
-            return Err(Error::RateLimited { source: "GitHub", hint: hint.to_string() });
+            return Err(Error::RateLimited { source: "GitHub", hint: self.wait_hint() });
         }
         let ask = || {
             let mut request = self.request(url);
+            if as_it_is {
+                // Not packed for the way: a server that calls a `.tar.gz` a packed `.tar`
+                // would have it unpacked here, which is no longer the file its checksum is
+                // of, nor one whose bytes can be counted on from.
+                // [A server that packs it all the same is still unpacked: ureq has no way
+                // to be told not to.]
+                request = request.header("Accept-Encoding", "identity");
+            }
             if from > 0 {
-                // As it is, not packed: the bytes on disk are counted as the file's own.
-                request = request.header("Range", &format!("bytes={from}-")).header("Accept-Encoding", "identity");
+                request = request.header("Range", &format!("bytes={from}-"));
                 if let Some(tag) = tag {
                     request = request.header("If-Range", tag);
                 }
@@ -574,19 +623,14 @@ impl NetHttp {
                     let wait = header(&resp, "retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(60);
                     let now =
                         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                    let mut quota = self.quota.lock().unwrap();
+                    let mut quota = self.quota_for(url).lock().unwrap();
                     let known = quota.as_ref().filter(|q| q.remaining == 0 && q.resets_at > now).is_some();
                     if !known {
                         let limit = quota.as_ref().map_or(60, |q| q.limit);
                         *quota = Some(Quota { remaining: 0, limit, resets_at: now + wait.min(3600) });
                     }
                     drop(quota);
-                    let hint = if self.github_token.is_some() {
-                        "Try again in a few minutes."
-                    } else {
-                        "Sign in to GitHub in Settings to raise the limit, or try again later."
-                    };
-                    Err(Error::RateLimited { source: "GitHub", hint: hint.to_string() })
+                    Err(Error::RateLimited { source: "GitHub", hint: self.wait_hint() })
                 } else if code == 429 {
                     // Another store asking for a rest: kept, so the person can be told
                     // until when (a minute where it does not say).
@@ -789,17 +833,9 @@ impl Http for NetHttp {
                 _ => return Ok(here),
             };
             // A redirect may be written relative to the address that gave it.
-            here = if next.contains("://") {
-                next
-            } else {
-                let origin_end = here.find("://").map(|at| at + 3).unwrap_or(0);
-                let path = here[origin_end..].find('/').map(|at| origin_end + at).unwrap_or(here.len());
-                match next.strip_prefix("//") {
-                    Some(rest) => format!("https://{rest}"),
-                    None if next.starts_with('/') => format!("{}{next}", &here[..path]),
-                    None => return Err(Error::Parse(format!("{here} redirects to something that is not an address"))), // (not shown)
-                }
-            };
+            here = address_from(&here, &next)
+                .ok_or_else(|| Error::Parse(format!("{here} redirects to something that is not an address")))?;
+            // (not shown)
         }
         Err(Error::Network(format!("{url} redirects too many times"))) // (not shown)
     }
@@ -819,7 +855,7 @@ impl Http for NetHttp {
     }
 
     fn get_private(&self, url: &str) -> Result<String> {
-        read_text(&mut self.call_trying(url, Some(ANSWER_DEADLINE), 0, None, false)?)
+        read_text(&mut self.call_trying(url, Some(ANSWER_DEADLINE), 0, None, false, false)?)
     }
 
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
@@ -957,6 +993,183 @@ impl Http for NetHttp {
         dest: &Path,
         progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
     ) -> Result<String> {
+        // One program at a time: the part has the same name for all of them, and two
+        // writing into it would leave a file that is neither's.
+        let turn = resume_tag(dest);
+        if let Some(folder) = turn.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        let Some(_turn) = crate::turn::Turn::now(&turn) else {
+            return Err(Error::Unsupported(ALREADY_COMING.to_string()));
+        };
+        let fetched = self.fetch_resuming(url, dest, progress);
+        // (Removed while it is still this one's: nobody else has begun meanwhile.)
+        let _ = std::fs::remove_file(crate::turn::lock_of(&turn));
+        fetched
+    }
+
+    fn download(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        self.download_to(url, dest, progress, true)
+    }
+
+    fn download_for_cache(
+        &self,
+        url: &str,
+        dest: &Path,
+        progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+    ) -> Result<String> {
+        self.download_to(url, dest, progress, false)
+    }
+}
+
+#[cfg(feature = "net")]
+impl NetHttp {
+    /// Fetch a file whole; `lasting`: and see it onto the disk before it is used.
+    fn download_to(
+        &self,
+        url: &str,
+        dest: &Path,
+        progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+        lasting: bool,
+    ) -> Result<String> {
+        let resp = self.call(url)?;
+        let total = header(&resp, "content-length").and_then(|v| v.parse::<u64>().ok());
+        if total.is_some_and(|total| total > MOST_DOWNLOADED) {
+            return Err(Error::Unsupported(format!("{url} is larger than Crumpet Market downloads by itself.")));
+        }
+        let mut reader = resp.into_body().into_reader();
+        // Write next to the destination and rename, so a cancelled download never
+        // leaves something that looks complete. Named for this download alone:
+        // `x.tar.gz` and `x.tar.xz` at once must not write into one file.
+        let partial = part_beside(dest);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        use std::io::{Read, Write};
+        let mut file = std::fs::File::create(&partial)?;
+        let unfinished = Unfinished(Some(partial.clone()));
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut done = 0u64;
+        loop {
+            let n = match reader.read(&mut buf) {
+                Ok(n) => n,
+                // Gone quiet for half a minute, or cut off: what was written is no use.
+                Err(_) => {
+                    return Err(Error::Network(format!("The download from {} stopped. Try again.", host_of(url))))
+                }
+            };
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n])?;
+            hasher.update(&buf[..n]);
+            done += n as u64;
+            // A server that says nothing of the size, or says too little, is held
+            // to the same most.
+            if done > MOST_DOWNLOADED {
+                return Err(Error::Unsupported(format!("{url} is larger than Crumpet Market downloads by itself.")));
+            }
+            if !progress(done, total) {
+                return Err(Error::Cancelled);
+            }
+        }
+        file.flush()?;
+        if lasting {
+            let _ = file.sync_all();
+        }
+        drop(file);
+        std::fs::rename(&partial, dest)?;
+        unfinished.done();
+        if lasting {
+            crate::library::on_disk(dest);
+        }
+        Ok(hex(&hasher.finalize()))
+    }
+}
+
+/// Another Crumpet app, or the command line, is fetching the very same file just now.
+pub const ALREADY_COMING: &str = "Another Crumpet app is already downloading this. Wait until it has finished.";
+
+/// Whether some program is fetching to `dest` just now (see `Http::download_resuming`).
+pub fn being_fetched(dest: &Path) -> bool {
+    let tag = resume_tag(dest);
+    crate::turn::lock_of(&tag).exists() && crate::turn::Turn::now(&tag).is_none()
+}
+
+/// The address `next`, given by a redirect from `here`, stands for: a whole one, or one
+/// written relative to `here`. `None` where it is no address of a page or file.
+#[cfg(feature = "net")]
+fn address_from(here: &str, next: &str) -> Option<String> {
+    let next = next.trim();
+    let whole = |scheme: &str| next.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme));
+    if whole("https://") || whole("http://") {
+        return Some(next.to_string());
+    }
+    if let Some(rest) = next.strip_prefix("//") {
+        return Some(format!("https://{rest}"));
+    }
+    // Any other kind of link ("mailto:", "itms-apps:").
+    if next.is_empty() || next.split(['/', '?', '#']).next().is_some_and(|first| first.contains(':')) {
+        return None;
+    }
+    let here = here.split('#').next().unwrap_or(here);
+    let bare = here.split('?').next().unwrap_or(here);
+    let origin = bare.find("://").map_or(0, |at| at + 3);
+    let path = bare[origin..].find('/').map_or(bare.len(), |at| origin + at);
+    let (site, path) = bare.split_at(path);
+    match next.chars().next()? {
+        '#' => return Some(here.to_string()),
+        '?' => return Some(format!("{site}{}{next}", if path.is_empty() { "/" } else { path })),
+        '/' => return Some(format!("{site}{next}")),
+        _ => {}
+    }
+    let (steps, rest) = next.split_at(next.find(['?', '#']).unwrap_or(next.len()));
+    let mut folders: Vec<&str> = path.split('/').skip(1).collect();
+    folders.pop();
+    for step in steps.split('/') {
+        match step {
+            "." => {}
+            ".." => drop(folders.pop()),
+            step => folders.push(step),
+        }
+    }
+    if steps.ends_with("..") || steps.ends_with("/.") || steps == "." {
+        folders.push("");
+    }
+    Some(format!("{site}/{}{rest}", folders.join("/")))
+}
+
+/// An unfinished file that goes when this does, unless it was [`Unfinished::done`]:
+/// however a download ends, a full disk included, it leaves nothing nobody will use.
+#[cfg(feature = "net")]
+struct Unfinished(Option<PathBuf>);
+
+#[cfg(feature = "net")]
+impl Unfinished {
+    fn done(mut self) {
+        self.0 = None;
+    }
+}
+
+#[cfg(feature = "net")]
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if let Some(file) = self.0.take() {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+#[cfg(feature = "net")]
+impl NetHttp {
+    /// The work of [`Http::download_resuming`], for the one program whose turn it is.
+    fn fetch_resuming(
+        &self,
+        url: &str,
+        dest: &Path,
+        progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+    ) -> Result<String> {
         use std::io::{Read, Write};
         let partial = resume_file(dest);
         let note_file = resume_tag(dest);
@@ -996,7 +1209,7 @@ impl Http for NetHttp {
             // (Only that: a server in passing trouble does not cost the part.)
             Err(Error::Status { code: 416, .. }) if had > 0 => {
                 forget_resume(dest);
-                return self.download_resuming(url, dest, progress);
+                return self.fetch_resuming(url, dest, progress);
             }
             Err(e) => return Err(e),
         };
@@ -1083,89 +1296,6 @@ impl Http for NetHttp {
         std::fs::rename(&partial, dest)?;
         crate::library::on_disk(dest);
         let _ = std::fs::remove_file(&note_file);
-        Ok(hex(&hasher.finalize()))
-    }
-
-    fn download(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
-        self.download_to(url, dest, progress, true)
-    }
-
-    fn download_for_cache(
-        &self,
-        url: &str,
-        dest: &Path,
-        progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
-    ) -> Result<String> {
-        self.download_to(url, dest, progress, false)
-    }
-}
-
-#[cfg(feature = "net")]
-impl NetHttp {
-    /// Fetch a file whole; `lasting`: and see it onto the disk before it is used.
-    fn download_to(
-        &self,
-        url: &str,
-        dest: &Path,
-        progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
-        lasting: bool,
-    ) -> Result<String> {
-        let resp = self.call(url)?;
-        let total = header(&resp, "content-length").and_then(|v| v.parse::<u64>().ok());
-        if total.is_some_and(|total| total > MOST_DOWNLOADED) {
-            return Err(Error::Unsupported(format!("{url} is larger than Crumpet Market downloads by itself.")));
-        }
-        let mut reader = resp.into_body().into_reader();
-        // Write next to the destination and rename, so a cancelled download never
-        // leaves something that looks complete. Named for this download alone:
-        // `x.tar.gz` and `x.tar.xz` at once must not write into one file.
-        let partial = part_beside(dest);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        use std::io::{Read, Write};
-        let mut file = std::fs::File::create(&partial)?;
-        let mut hasher = Sha256::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut done = 0u64;
-        loop {
-            let n = match reader.read(&mut buf) {
-                Ok(n) => n,
-                Err(_) => {
-                    // Gone quiet for half a minute, or cut off: what was written is no use.
-                    drop(file);
-                    let _ = std::fs::remove_file(&partial);
-                    return Err(Error::Network(format!("The download from {} stopped. Try again.", host_of(url))));
-                }
-            };
-            if n == 0 {
-                break;
-            }
-            file.write_all(&buf[..n])?;
-            hasher.update(&buf[..n]);
-            done += n as u64;
-            // A server that says nothing of the size, or says too little, is held
-            // to the same most.
-            if done > MOST_DOWNLOADED {
-                drop(file);
-                let _ = std::fs::remove_file(&partial);
-                return Err(Error::Unsupported(format!("{url} is larger than Crumpet Market downloads by itself.")));
-            }
-            if !progress(done, total) {
-                drop(file);
-                let _ = std::fs::remove_file(&partial);
-                return Err(Error::Cancelled);
-            }
-        }
-        file.flush()?;
-        if lasting {
-            let _ = file.sync_all();
-        }
-        drop(file);
-        std::fs::rename(&partial, dest)?;
-        if lasting {
-            crate::library::on_disk(dest);
-        }
         Ok(hex(&hasher.finalize()))
     }
 }
@@ -1581,6 +1711,28 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "net")]
+    #[test]
+    fn a_redirect_is_followed_however_it_is_written() {
+        let here = "https://site.example/dl/latest?os=linux#top";
+        for (next, there) in [
+            ("https://cdn.example/x", "https://cdn.example/x"),
+            ("//cdn.example/x", "https://cdn.example/x"),
+            ("/x.deb", "https://site.example/x.deb"),
+            ("tool-2.1.exe", "https://site.example/dl/tool-2.1.exe"),
+            ("../b/./tool.exe?v=1/2", "https://site.example/b/tool.exe?v=1/2"),
+            ("?file=x", "https://site.example/dl/latest?file=x"),
+            // An address inside the query is only a word in it.
+            ("/get?from=https://cdn.example/x", "https://site.example/get?from=https://cdn.example/x"),
+            ("get?from=https://cdn.example/x", "https://site.example/dl/get?from=https://cdn.example/x"),
+        ] {
+            assert_eq!(address_from(here, next).as_deref(), Some(there), "{next}");
+        }
+        assert_eq!(address_from("https://site.example", "x").as_deref(), Some("https://site.example/x"));
+        assert_eq!(address_from(here, "itms-apps://apps.apple.com/x"), None);
+        assert_eq!(address_from(here, ""), None);
+    }
+
     #[test]
     fn no_proxy_is_read_as_curl_and_wget_read_it() {
         let listed = no_proxy_list("example.com, .corp.example,*.lan.test, 10.1.2.3:8080,[::1]:80, ");
@@ -1651,7 +1803,7 @@ mod tests {
         });
         let http = NetHttp::with_options(None, &format!("http://127.0.0.1:{port}/api"), false);
         assert!(http.spent().is_empty());
-        let said = http.get(&format!("http://127.0.0.1:{port}/api/search/repositories?q=x"));
+        let said = http.get(&format!("http://127.0.0.1:{port}/api/repos/a/b/releases"));
         assert!(matches!(said, Err(Error::RateLimited { .. })), "{said:?}");
         let other = http.get(&format!("http://127.0.0.1:{port}/other"));
         assert!(matches!(other, Err(Error::Status { code: 429, .. })), "{other:?}");

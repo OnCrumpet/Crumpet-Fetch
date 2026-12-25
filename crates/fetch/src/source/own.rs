@@ -156,6 +156,39 @@ pub fn slug(name: &str) -> String {
     }
 }
 
+/// What to call a new source so that its short name is one none of `taken` has: `name`
+/// itself, else "name 2", "name 3" and so on. Two sources by one short name would
+/// have their apps taken for each other's. A long name is cut before the number is
+/// added, since the short name has no room for what comes after its 32 letters.
+pub fn free_name(name: &str, taken: &[&str]) -> String {
+    let used: Vec<String> = taken.iter().map(|name| slug(name)).collect();
+    if !used.contains(&slug(name)) {
+        return name.to_string();
+    }
+    let mut short = name.trim().to_string();
+    while slug(&format!("{short}-1")).len() > 26 {
+        short.pop();
+    }
+    let short = short.trim_end();
+    // (Of one more try than there are names, one is free.)
+    (2..taken.len() + 3)
+        .map(|n| format!("{short} {n}"))
+        .find(|one| !used.contains(&slug(one)))
+        .unwrap_or_else(|| name.to_string())
+}
+
+/// The checksum an author gave for a file: 64 hexadecimal digits, also as recipes
+/// write it with `sha256:` in front. None where what they gave is something else; a
+/// blank is nothing given.
+fn checksum(given: Option<&str>) -> Option<Option<String>> {
+    let given = given.unwrap_or_default().trim().to_lowercase();
+    let hex = given.strip_prefix("sha256:").unwrap_or(&given).trim();
+    if hex.is_empty() {
+        return Some(None);
+    }
+    (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| Some(format!("sha256:{hex}")))
+}
+
 /// An address in the file made whole against the file's own: a bare file name sits
 /// beside it, `/x` at its server's root. Only http and https come out.
 pub(super) fn whole(base: &str, given: &str) -> Option<String> {
@@ -556,7 +589,10 @@ impl Source for OwnSources {
             return Ok(for_sale(added, &app));
         }
         let (base, id) = (app.base, app.id);
-        Ok(app
+        // The author means the file to be checked, and it could not be: it is left out,
+        // not installed as if nothing had been given.
+        let mut unreadable = None;
+        let releases: Vec<Release> = app
             .releases
             .into_iter()
             .map(|release| Release {
@@ -575,7 +611,10 @@ impl Source for OwnSources {
                         let from_url =
                             url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
                         let name = file.name.filter(|n| !n.trim().is_empty()).unwrap_or(from_url);
-                        let digest = file.sha256.as_deref().and_then(sha256).map(|hex| format!("sha256:{hex}"));
+                        let Some(digest) = checksum(file.sha256.as_deref()) else {
+                            unreadable.get_or_insert(name);
+                            return None;
+                        };
                         // One that was bought is asked for with the person's sign-in,
                         // when it is installed.
                         let url = match mine {
@@ -598,7 +637,13 @@ impl Source for OwnSources {
                     })
                     .collect(),
             })
-            .collect())
+            .collect();
+        match unreadable {
+            Some(file) if releases.iter().all(|release| release.assets.is_empty()) => Err(Error::Unsupported(format!(
+                "The checksum its list gives for {file} is not a SHA-256, so the file can't be checked. Whoever keeps the list can correct it."
+            ))),
+            _ => Ok(releases),
+        }
     }
 
     fn about(&self, key: &str) -> Result<Option<String>> {
@@ -734,6 +779,52 @@ mod tests {
         // And a row on the home page under its own name.
         let rows = own.collections(10);
         assert_eq!((rows[0].0.as_str(), rows[0].1.len()), ("Workshop apps", 1));
+    }
+
+    #[test]
+    fn a_checksum_that_cannot_be_read_leaves_its_file_out() {
+        let sum = "a".repeat(64);
+        let list = format!(
+            r#"{{"name":"Mine","apps":[
+              {{"id":"one","name":"One","releases":[{{"version":"1","files":[
+                {{"url":"one-1-x86_64.AppImage","sha256":"{}"}},
+                {{"url":"one-1-setup.exe","sha256":"SHA256:{sum}"}},
+                {{"url":"one-1.dmg","sha256":""}}]}}]}},
+              {{"id":"two","name":"Two","releases":[{{"version":"1","files":[{{"url":"two.AppImage","sha256":"abc"}}]}}]}}]}}"#,
+            &sum[1..]
+        );
+        let web = Web(HashMap::from([(AT, &*Box::leak(list.into_boxed_str()))]));
+        let own =
+            OwnSources::new(Arc::new(web), vec![Added { name: "Mine".into(), url: AT.into(), key: String::new() }]);
+        let files: Vec<(String, Option<String>)> =
+            own.releases("mine/one").unwrap().remove(0).assets.into_iter().map(|a| (a.name, a.digest)).collect();
+        assert_eq!(files, [("one-1-setup.exe".into(), Some(format!("sha256:{sum}"))), ("one-1.dmg".into(), None)]);
+        // And one that comes over plain http with nothing to check it by is known as such.
+        let mut asset = own.releases("mine/one").unwrap().remove(0).assets.remove(0);
+        assert!(!asset.may_be_changed_on_the_way());
+        asset.url = "http://nas.local/one-1-setup.exe".into();
+        assert!(!asset.may_be_changed_on_the_way(), "it is checked");
+        asset.digest = None;
+        assert!(asset.may_be_changed_on_the_way());
+        // Where that was all there is, the reason is said.
+        let why = own.releases("mine/two").unwrap_err().to_string();
+        assert!(why.contains("two.AppImage") && why.contains("SHA-256"), "{why}");
+    }
+
+    #[test]
+    fn a_second_source_by_one_name_gets_a_short_name_of_its_own() {
+        assert_eq!(free_name("Mine", &["Other"]), "Mine");
+        assert_eq!(free_name("Mine", &["mine", "Mine 2"]), "Mine 3");
+        // Also where the names go on past what a short name has room for.
+        let long = "The Workshop's very long list of useful things, nightly";
+        let mut have: Vec<String> = Vec::new();
+        for _ in 0..120 {
+            let taken: Vec<&str> = have.iter().map(String::as_str).collect();
+            let next = free_name(long, &taken);
+            assert!(have.iter().all(|one| slug(one) != slug(&next)), "{next}");
+            have.push(next);
+        }
+        assert_eq!(free_name("数据", &["数据"]), "数据 2");
     }
 
     #[test]

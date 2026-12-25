@@ -663,7 +663,14 @@ impl Source for FlatpakStores {
             let value = context.iter().find(|(name, _)| *name == key).map_or("", |(_, value)| *value);
             value.split(';').filter(|entry| !entry.is_empty()).map(str::to_string).collect()
         };
-        crate::safety::of_flatpak(&list("filesystems"), &list("devices"), &list("shared"))
+        // Who in the person's session it may give orders to ("see" only looks).
+        let talks: Vec<String> = group(&said, "Session Bus Policy") // (not shown)
+            .into_iter()
+            .filter(|(_, how)| ["talk", "own"].contains(how)) // (not shown)
+            .map(|(name, _)| name.to_string())
+            .collect();
+        let id = key.split_once('/').map_or(key, |(_, id)| id);
+        crate::safety::of_flatpak(id, &list("filesystems"), &list("devices"), &list("shared"), &talks)
     }
 
     fn lists_kind(&self, key: &str) -> bool {

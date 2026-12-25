@@ -142,7 +142,7 @@ fn flatpak_is_asked_what_the_catalog_does_not_say() {
     // It answers only as it is really asked, and in English.
     let script = "#!/bin/sh\n[ \"$LC_MESSAGES\" = C ] || exit 1\ncase \"$*\" in\n\
         'remote-info --user --show-metadata teapot app/org.example.Kettle/x86_64/beta')\n\
-        printf '[Context]\\nshared=network;ipc;\\nfilesystems=home;\\n[Other]\\ndevices=all;\\n';;\n\
+        printf '[Context]\\nshared=network;ipc;\\nfilesystems=home;\\n[Session Bus Policy]\\norg.freedesktop.Flatpak=talk\\n[Other]\\ndevices=all;\\n';;\n\
         'remote-info --user teapot app/org.example.Kettle/x86_64/beta')\n\
         printf '  Download: 4.2\\302\\240MB\\n Installed: 10.3\\302\\240MB\\n';;\n*) exit 1;;\nesac\n";
     let write = "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\"";
@@ -164,6 +164,7 @@ fn flatpak_is_asked_what_the_catalog_does_not_say() {
     assert_eq!(asset_from(asset), Some(("teapot", "app/org.example.Kettle/x86_64/beta")));
     let said = &source.safety(key)[0];
     assert!(said.permissions.iter().any(|p| p.text == "It can read and change all your files."), "{said:?}");
+    assert!(said.permissions.iter().any(|p| p.text.starts_with("It can run programs outside its sandbox")), "{said:?}");
     assert_eq!(source.about(key).unwrap().as_deref(), Some("Long words."));
     assert_eq!(source.pictures(key), ["https://example.org/one.png"]);
 

@@ -111,13 +111,16 @@ fn read(answer: &str, asked: &[u64]) -> Option<Vec<Title>> {
     Some(found)
 }
 
-/// What GOG calls these products, asked fifty at a time: each one it named. Nothing
-/// is kept (they are not the account's own).
+/// What GOG calls these products, asked fifty at a time: each one it answered about, with
+/// no title where it does not know it. One left out was not answered about. Nothing is
+/// kept (they are not the account's own).
 pub fn names(http: &dyn Http, ids: &[u64]) -> Vec<Title> {
     ids.chunks(AT_A_TIME)
-        .filter_map(|some| read(&http.get(&url(some)).ok()?, some))
-        .flatten()
-        .filter(|title| !title.title.is_empty())
+        .filter_map(|some| Some((some, read(&http.get(&url(some)).ok()?, some)?)))
+        .flat_map(|(some, said)| {
+            let one = |id: &u64| said.iter().find(|one| one.id == *id).cloned().unwrap_or_else(|| Title::unknown(*id));
+            some.iter().map(one).collect::<Vec<_>>()
+        })
         .collect()
 }
 
@@ -288,6 +291,17 @@ mod tests {
         assert!(!of(&gog, &kept, &now, &|| true).iter().any(|title| title.id == 127));
         *gog.garbled.lock().unwrap() = false;
         assert!(of(&gog, &kept, &now, &|| true).iter().any(|title| title.id == 127 && title.is_a_game()));
+        // It says what the person owns: nobody else may read it, nor one that an earlier
+        // version left open to others.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = || std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(), 0o600);
+            std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o644)).unwrap();
+            of(&gog, &kept, &now, &|| true);
+            assert_eq!(mode(), 0o600);
+        }
         // Told to stop, nothing is asked.
         let before = gog.asked.lock().unwrap().len();
         now.push(125);
@@ -297,6 +311,30 @@ mod tests {
         std::fs::write(&kept, "not json").unwrap();
         assert_eq!(of(&gog, &kept, &[1, 3], &|| true).len(), 2);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn names_say_which_were_answered_about() {
+        // The second of three requests fails.
+        struct Once(Gog);
+        impl Http for Once {
+            fn get(&self, url: &str) -> Result<String> {
+                let said = self.0.get(url)?;
+                let nth = self.0.asked.lock().unwrap().len();
+                (nth != 2).then_some(said).ok_or_else(|| Error::Network("gone for a moment".to_string()))
+            }
+            fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+        }
+        let ids: Vec<u64> = (1..=120).collect();
+        let named = names(&Once(Gog::default()), &ids);
+        let known: Vec<u64> = named.iter().map(|title| title.id).collect();
+        assert_eq!(known, (1..=50).chain(101..=120).collect::<Vec<u64>>(), "fifty were not answered about");
+        assert!(
+            named.iter().all(|title| title.title.is_empty() == title.id.is_multiple_of(2)),
+            "it knows the odd ones"
+        );
     }
 
     #[test]

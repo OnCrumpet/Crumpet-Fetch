@@ -42,6 +42,7 @@ struct SearchResponse {
 
 #[derive(Deserialize)]
 struct Repo {
+    id: Option<u64>,
     name: String,
     full_name: String,
     owner: Owner,
@@ -87,6 +88,7 @@ impl From<Repo> for AppSummary {
     fn from(r: Repo) -> AppSummary {
         AppSummary {
             id: AppId::new(SourceKind::Codeberg, r.full_name),
+            project: r.id,
             name: r.name,
             author: r.owner.login,
             summary: r.description,

@@ -237,8 +237,14 @@ fn saves_go_where_they_changed_and_never_both_ways_without_asking() {
     put_there(&gog, "saves/slot 1/game.sav", b"level 6 there");
     assert_eq!(sync(Keep::Ask), Synced::BothChanged { files: 1 });
     assert_eq!((read(), there()), (b"level 6 here".to_vec(), b"level 6 there".to_vec()));
-    // After the game ends, only what changed here alone is sent: nothing, here.
-    assert!(moved(0, 0)(&sync(Keep::SendOnly)));
+    // After the game ends, only what changed here alone is sent, and that the rest
+    // waits for the person's choice is said.
+    std::fs::write(saves.join("other.sav"), b"another").unwrap();
+    let sent = gog.writes().len();
+    assert_eq!(sync(Keep::SendOnly), Synced::BothChanged { files: 1 });
+    assert_eq!(gog.writes().len(), sent + 1);
+    assert_eq!(gog.files.lock().unwrap()["saves/other.sav"].0, b"another");
+    assert_eq!((read(), there()), (b"level 6 here".to_vec(), b"level 6 there".to_vec()));
     assert_eq!(sync(Keep::Ask), Synced::BothChanged { files: 1 }, "nothing was taken as agreed meanwhile");
     // The person keeps the cloud's: fetched, theirs copied aside.
     let Synced::Moved { fetched: 1, kept_aside: Some(copy), .. } = sync(Keep::TheCloud) else { panic!() };
@@ -265,6 +271,11 @@ fn saves_go_where_they_changed_and_never_both_ways_without_asking() {
     std::fs::remove_file(&save).unwrap();
     assert!(moved(0, 0)(&sync(Keep::Ask)));
     assert!(gog.files.lock().unwrap().contains_key("saves/slot 1/game.sav"));
+    // Nor is one gone from the cloud: but it is not counted as kept there.
+    assert_eq!(looked(&gog).on_both, 1);
+    gog.files.lock().unwrap().remove("saves/other.sav");
+    let left = looked(&gog);
+    assert_eq!((left.here, left.on_both, left.changes), (1, 0, Changes::default()));
     let _ = std::fs::remove_dir_all(&root);
 }
 

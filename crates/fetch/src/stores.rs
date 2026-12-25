@@ -182,9 +182,10 @@ pub fn of_flatpak(text: &str, platform: &Platform, have: &Have) -> Result<Offer>
 fn own_name(name: &str, address: &str, have: &Have) -> String {
     let name: String = name.trim().chars().filter(|c| !c.is_control()).take(60).collect();
     let name = if name.is_empty() { host(address).to_string() } else { name };
-    match have.lists.iter().any(|known| slug(&known.name) == slug(&name)) {
-        // (The site first: a name in app ids is cut short.)
-        true => format!("{} {name}", host(address)),
+    let taken: Vec<&str> = have.lists.iter().map(|known| known.name.as_str()).collect();
+    match taken.iter().any(|known| slug(known) == slug(&name)) {
+        // (The site first: a name in app ids is cut short. One site can have two.)
+        true => own::free_name(&format!("{} {name}", host(address)), &taken),
         false => name,
     }
 }

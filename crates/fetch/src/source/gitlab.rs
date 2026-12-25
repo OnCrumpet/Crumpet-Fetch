@@ -33,6 +33,7 @@ impl GitLab {
 
 #[derive(Deserialize)]
 struct Project {
+    id: Option<u64>,
     name: String,
     path_with_namespace: String,
     description: Option<String>,
@@ -76,6 +77,7 @@ struct Link {
 impl From<Project> for AppSummary {
     fn from(p: Project) -> AppSummary {
         let mut app = AppSummary::new(AppId::new(SourceKind::GitLab, p.path_with_namespace.clone()), p.name);
+        app.project = p.id;
         app.author = p
             .namespace
             .and_then(|n| n.name)

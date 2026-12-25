@@ -43,6 +43,7 @@ pub fn icon_key(id: &AppId) -> Option<String> {
         | SourceKind::Homebrew
         | SourceKind::Winget
         | SourceKind::Snap
+        | SourceKind::OpenStore
         | SourceKind::FDroid
         | SourceKind::Torrent
         | SourceKind::Steam
@@ -147,7 +148,7 @@ pub fn fetch_wide_picture(http: &dyn Http, dir: &Path, key: &str, id: &AppId) ->
     if kept.is_some() && fresh_note(&looked, RECHECK_AFTER) {
         return kept.flatten();
     }
-    let Ok(url) = social_preview(http, &id.key) else { return kept.flatten() };
+    let Ok(url) = social_preview(http, id.project()) else { return kept.flatten() };
     let noted = std::fs::read_to_string(from_note(dir, &wide)).unwrap_or_default();
     // Another picture than the one kept (or none now): the one kept goes.
     if url.as_deref() != noted.lines().next().filter(|from| !from.is_empty()) {
@@ -170,7 +171,7 @@ fn find_project_logo(http: &dyn Http, dir: &Path, key: &str, id: &AppId) -> Resu
     if id.source != SourceKind::GitHub {
         return Ok(None);
     }
-    let readme = match http.get(&format!("https://raw.githubusercontent.com/{}/HEAD/README.md", id.key)) {
+    let readme = match http.get(&format!("https://raw.githubusercontent.com/{}/HEAD/README.md", id.project())) {
         Ok(text) => text,
         Err(e) if says_missing(&e) => String::new(),
         // Offline, turned away or the like: not remembered, so it is tried again
@@ -250,6 +251,29 @@ fn sniff(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Draws an SVG as a PNG, or gives nothing where it cannot.
+pub type DrawSvg = fn(&[u8]) -> Option<Vec<u8>>;
+static DRAW_SVG: std::sync::OnceLock<DrawSvg> = std::sync::OnceLock::new();
+
+/// Have pictures published as SVG drawn by `draw`, for the whole program. Without it
+/// they count as none: this library draws nothing itself. (Most of OpenStore's icons
+/// are SVGs, and it has no others.)
+pub fn draw_svg_with(draw: DrawSvg) {
+    let _ = DRAW_SVG.set(draw);
+}
+
+/// The PNG of a file that turns out to be an SVG.
+fn drawn(file: &Path) -> Option<Vec<u8>> {
+    drawn_from(&std::fs::read(file).ok()?)
+}
+
+fn drawn_from(bytes: &[u8]) -> Option<Vec<u8>> {
+    let draw = DRAW_SVG.get()?;
+    let start = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_string();
+    let svg = start.trim_start_matches('\u{feff}').trim_start().starts_with('<') && start.contains("<svg"); // (not shown)
+    svg.then(|| draw(bytes)).flatten().filter(|png| sniff(png) == Some("png"))
+}
+
 /// How long "it has no picture" is believed. Sources add pictures and change where
 /// they keep them, and versions up to 0.8.1 wrote that note for any refusal at all
 /// (a busy server's, say): believed for good, one bad minute left a game blank on
@@ -296,13 +320,13 @@ fn write_from(dir: &Path, key: &str, url: &str, etag: Option<&str>, modified: Op
 /// if it changed, where the server can say. The one kept stays until a new one has
 /// arrived whole, and is replaced only if it differs. Trouble asking leaves it as
 /// it is, to be asked another time. Says where the picture now is.
-fn asked_again(http: &dyn Http, dir: &Path, key: &str, kept: PathBuf, url: &str, max_bytes: u64) -> PathBuf {
+fn asked_again(http: &dyn Http, dir: &Path, key: &str, kept: PathBuf, given: &str, max_bytes: u64) -> PathBuf {
     let note = from_note(dir, key);
     let noted = std::fs::read_to_string(&note).ok();
     let mut lines = noted.as_deref().unwrap_or_default().lines();
     let (from, etag, modified) = (lines.next(), lines.next(), lines.next());
     // Where it was found, if that was noted; else the address asked for.
-    let url = from.filter(|from| !from.is_empty()).unwrap_or(url).to_string();
+    let url = from.filter(|from| !from.is_empty()).unwrap_or(given).to_string();
     if !may_change(&url) {
         return kept;
     }
@@ -313,6 +337,11 @@ fn asked_again(http: &dyn Http, dir: &Path, key: &str, kept: PathBuf, url: &str,
     if !due {
         return kept;
     }
+    // Flathub keeps an app's larger icon in a folder named anew whenever the app's
+    // details change: the address noted would go on giving the old one, or nothing.
+    // Where it is now is asked first; where that is not answered, the noted one stands.
+    let now = flathub_listed(given).and_then(|_| candidates(http, given).into_iter().find(|url| better_kind(url)));
+    let url = now.unwrap_or(url);
     let same_url = from == Some(url.as_str());
     let some = |text: Option<&str>| text.filter(|t| same_url && !t.is_empty()).map(str::to_string);
     let (etag, modified) = (some(etag), some(modified));
@@ -322,19 +351,23 @@ fn asked_again(http: &dyn Http, dir: &Path, key: &str, kept: PathBuf, url: &str,
             kept
         }
         Ok(Some(changed)) => {
-            let Some(ext) = sniff(&changed.bytes) else {
+            let picture = match sniff(&changed.bytes) {
+                Some(ext) => Some((ext, changed.bytes)),
+                None => drawn_from(&changed.bytes).map(|png| ("png", png)),
+            };
+            let Some((ext, bytes)) = picture else {
                 // Not a picture any more (an error page): the one kept stays.
                 write_from(dir, key, &url, etag.as_deref(), modified.as_deref());
                 return kept;
             };
             let (etag, modified) = (changed.etag.as_deref(), changed.modified.as_deref());
-            if std::fs::read(&kept).is_ok_and(|old| old == changed.bytes) {
+            if std::fs::read(&kept).is_ok_and(|old| old == bytes) {
                 write_from(dir, key, &url, etag, modified);
                 return kept;
             }
             let arriving = dir.join(format!("{key}.download"));
             let to = dir.join(format!("{key}.{ext}"));
-            if std::fs::write(&arriving, &changed.bytes).is_err() || std::fs::rename(&arriving, &to).is_err() {
+            if std::fs::write(&arriving, &bytes).is_err() || std::fs::rename(&arriving, &to).is_err() {
                 let _ = std::fs::remove_file(&arriving);
                 return kept;
             }
@@ -661,9 +694,19 @@ fn keep_picture(dir: &Path, key: &str, url: &str, download: &Path) -> Result<Opt
             Ok(Some(path))
         }
         None => {
-            // An error page or an unsupported format: not a picture we can show.
-            let _ = std::fs::remove_file(download);
-            Ok(None)
+            // An SVG, an error page or an unsupported format.
+            let drawn = drawn(download);
+            let Some(png) = drawn else {
+                let _ = std::fs::remove_file(download);
+                return Ok(None);
+            };
+            // Put in its place only once it is whole: one cut short would be shown for good.
+            let path = dir.join(format!("{key}.png"));
+            std::fs::write(download, png).and_then(|()| std::fs::rename(download, &path)).inspect_err(|_| {
+                let _ = std::fs::remove_file(download);
+            })?;
+            write_from(dir, key, url, None, None);
+            Ok(Some(path))
         }
     }
 }
@@ -1191,6 +1234,49 @@ mod site_tests {
         d
     }
 
+    /// An SVG is a picture only where something draws it, and only what is one is drawn.
+    #[test]
+    fn an_svg_is_drawn_by_whoever_can() {
+        let dir = folder("svg");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, text: &str| {
+            std::fs::write(dir.join(name), text).unwrap();
+            dir.join(name)
+        };
+        let svg = file("a.svg", "\u{feff}<?xml version=\"1.0\"?>\n<!-- made by hand --><svg xmlns=\"x\"/>");
+        assert_eq!(drawn(&svg), None, "nobody draws yet");
+        draw_svg_with(|_| Some(PNG.to_vec()));
+        assert_eq!(drawn(&svg).as_deref(), Some(PNG));
+        assert_eq!(drawn(&file("b.html", "<html>not found</html>")), None);
+        assert_eq!(drawn(&file("c.txt", "about <svg")), None);
+        // One that is kept is drawn anew when its maker changes it, a week on.
+        struct Redrawn;
+        impl Http for Redrawn {
+            fn get(&self, url: &str) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+            fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+            fn get_if_changed(
+                &self,
+                _: &str,
+                _: Option<&str>,
+                _: Option<&str>,
+                _: u64,
+            ) -> Result<Option<crate::http::Changed>> {
+                Ok(Some(crate::http::Changed { bytes: b"<svg/>".to_vec(), etag: None, modified: None }))
+            }
+        }
+        let url = "https://raw.githubusercontent.com/o/r/main/logo.svg";
+        let kept = file("logo.png", "the one before");
+        write_from(&dir, "logo", url, None, None);
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 3600);
+        std::fs::File::options().write(true).open(from_note(&dir, "logo")).unwrap().set_modified(then).unwrap();
+        assert_eq!(asked_again(&Redrawn, &dir, "logo", kept.clone(), url, 1024), kept);
+        assert_eq!(std::fs::read(&kept).unwrap(), PNG);
+    }
+
     #[test]
     fn a_pages_own_icons_are_read_best_first() {
         let html = r#"<html><head>
@@ -1538,6 +1624,57 @@ mod tests {
 
     /// A project without a preview of its own has no wide picture, and is not asked
     /// about again within the week; one GitHub could not be asked about is.
+    #[test]
+    fn an_icon_flathub_moved_is_looked_for_where_it_is_now() {
+        use std::sync::Mutex;
+        /// Flathub as it stands: the folder the app's icon is in, and what was asked.
+        struct Flathub(Mutex<(&'static str, Vec<String>)>);
+        impl Flathub {
+            fn picture(&self, url: &str) -> Result<Vec<u8>> {
+                let mut now = self.0.lock().unwrap();
+                now.1.push(url.to_string());
+                match url.contains(now.0) {
+                    true => Ok([b"\x89PNG\r\n\x1a\n", now.0.as_bytes()].concat()),
+                    false => Err(Error::NotFound(url.to_string())),
+                }
+            }
+        }
+        impl Http for Flathub {
+            fn get(&self, url: &str) -> Result<String> {
+                assert!(url.ends_with("/appstream/org.example.Harbor"), "{url}");
+                let folder = self.0.lock().unwrap().0;
+                Ok(format!(
+                    r#"{{"icon":"https://dl.flathub.org/media/org/example/Harbor/{folder}/icons/128x128/org.example.Harbor.png"}}"#
+                ))
+            }
+            fn download(&self, url: &str, to: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                std::fs::write(to, self.picture(url)?)?;
+                Ok(String::new())
+            }
+            fn get_if_changed(
+                &self,
+                url: &str,
+                _: Option<&str>,
+                _: Option<&str>,
+                _: u64,
+            ) -> Result<Option<crate::http::Changed>> {
+                Ok(Some(crate::http::Changed { bytes: self.picture(url)?, etag: None, modified: None }))
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("crumpet-icons-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let http = Flathub(Mutex::new(("before", Vec::new())));
+        let url = "https://dl.flathub.org/repo/appstream/x86_64/icons/128x128/org.example.Harbor.png";
+        let kept = fetch_picture(&http, &dir, "harbor", url, 1024).unwrap().unwrap();
+        assert!(std::fs::read(&kept).unwrap().ends_with(b"before"));
+        http.0.lock().unwrap().0 = "after";
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 3600);
+        std::fs::File::options().write(true).open(from_note(&dir, "harbor")).unwrap().set_modified(then).unwrap();
+        let kept = fetch_picture(&http, &dir, "harbor", url, 1024).unwrap().unwrap();
+        assert!(std::fs::read(&kept).unwrap().ends_with(b"after"), "{:?}", http.0.lock().unwrap().1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_project_without_its_own_preview_is_asked_about_once_a_week() {
         struct Card(std::sync::atomic::AtomicUsize, bool);
