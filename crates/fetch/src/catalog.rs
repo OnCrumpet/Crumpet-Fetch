@@ -642,6 +642,8 @@ impl Catalog {
             true => crate::merge::same_app(app, hit),
             false => crate::merge::surely_same(app, hit),
         };
+        // Did Family mode leave one out?
+        let some_hidden = std::sync::atomic::AtomicBool::new(false);
         // All the sources at once: the page waits for the slowest, not for each in turn.
         // Each asks by the next name only where the one before found nothing like the app;
         // what it says is the listings like it, and the names it has not asked by.
@@ -657,8 +659,11 @@ impl Catalog {
                     self.ask_whose(&mut hits);
                     hits.pop();
                 }
-                let fitting: Vec<AppSummary> =
-                    hits.into_iter().filter(like).filter(|hit| !self.left_out(hit)).collect();
+                let (hidden, fitting): (Vec<_>, Vec<_>) =
+                    hits.into_iter().filter(like).partition(|hit| self.left_out(hit));
+                if !hidden.is_empty() {
+                    some_hidden.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 if !fitting.is_empty() {
                     return fitting;
                 }
@@ -703,6 +708,10 @@ impl Catalog {
         let mut asked = ASKED.lock().unwrap();
         for other in &found {
             asked.get_or_insert_with(Default::default).insert(other.id.to_string().to_lowercase());
+        }
+        // Asked again next time, when Family mode may be off.
+        if some_hidden.into_inner() {
+            asked.get_or_insert_with(Default::default).remove(&app.id.to_string().to_lowercase());
         }
         found
     }
@@ -1801,7 +1810,7 @@ impl Catalog {
 
     /// The game or app an add-on is for.
     pub fn add_on_to(&self, id: &AppId) -> Option<AppSummary> {
-        self.source(id.source).ok().and_then(|s| s.add_on_to(&id.key))
+        self.source(id.source).ok().and_then(|s| s.add_on_to(&id.key)).filter(|app| !self.left_out(app))
     }
 
     /// Videos the source publishes for the app (Steam's trailers).
@@ -1893,10 +1902,6 @@ impl Catalog {
         }
     }
 
-    pub fn details(&self, id: &AppId) -> Result<AppDetails> {
-        self.details_for(id, None)
-    }
-
     /// Refuses the page of what Family mode leaves out of every list.
     fn for_this_family(&self, app: &AppSummary) -> Result<()> {
         match self.left_out(app) {
@@ -1908,6 +1913,10 @@ impl Catalog {
     /// Does Family mode leave this out?
     fn left_out(&self, app: &AppSummary) -> bool {
         ((app.adult || app.restricted) && self.parental.family_mode) || self.parental.too_old(app)
+    }
+
+    pub fn details(&self, id: &AppId) -> Result<AppDetails> {
+        self.details_for(id, None)
     }
 
     /// The same for something that is installed, by the version it is: what `release`
@@ -3557,6 +3566,10 @@ mod tests {
         catalog.parental.up_to_age = Some(12);
         let found = catalog.elsewhere(&from("github:quillworks/Aged", "Aged", code));
         assert_eq!(found.iter().map(|app| app.id.to_string()).collect::<Vec<_>>(), ["brew:aged"]);
+        // It is not missing for the rest of the run once Family mode is off.
+        catalog.parental.family_mode = false;
+        let found = catalog.elsewhere(&from("github:quillworks/Aged", "Aged", code));
+        assert!(found.iter().any(|app| app.id.to_string() == "flathub:org.x.Aged"));
     }
 
     /// Asked all at once, the sources are asked by the same names as one after another,

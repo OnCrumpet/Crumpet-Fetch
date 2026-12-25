@@ -410,6 +410,10 @@ fn a_game_is_rated_as_the_persons_own_country_rates_it() {
     // The ESRB alone tells adults only from mature.
     assert_eq!(rated(json!([board("ESRB", 18), board("PEGI", 18)]), "FR"), (Some(18), true));
     assert_eq!(rated(json!([{ "ratingSystem": "ESRB", "ageControl": 17.0 }]), "US"), (Some(17), false));
+    assert_eq!(
+        rated(json!([{ "ratingSystem": "ESRB", "ageControl": "17" }, board("PEGI", 12)]), "US"),
+        (Some(17), false)
+    );
     // None at all, or not said of a board that was asked.
     for none in [json!([]), Value::Null, json!([{ "ratingSystem": "ACB", "ageControl": null }, null, 7])] {
         assert_eq!(rated(none, "US"), (None, false));

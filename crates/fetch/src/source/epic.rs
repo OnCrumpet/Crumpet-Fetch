@@ -214,7 +214,8 @@ struct Mapped {
 /// played. -1 where the board refused to rate it, and nothing where it was not asked.
 fn ratings(said: &Value) -> Vec<Rating> {
     let one = |said: &Value| {
-        let age = said["ageControl"].as_f64()?.clamp(-1.0, 99.0) as i32;
+        let age = &said["ageControl"];
+        let age = age.as_f64().or_else(|| age.as_str()?.trim().parse().ok())?.clamp(-1.0, 99.0) as i32;
         Some(Rating { board: said["ratingSystem"].as_str()?.to_string(), age })
     };
     said.as_array().into_iter().flatten().filter_map(one).collect()
