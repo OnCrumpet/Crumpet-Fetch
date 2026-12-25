@@ -322,7 +322,13 @@ fn removal_of(id: &AppId, p: &Platform, purge: bool) -> Option<Removal> {
         }
         SourceKind::Snap => (format!("sudo snap remove {name}"), None), // (not shown)
         SourceKind::OpenStore => (super::click::removal(name), None),
-        SourceKind::Winget => (format!("winget uninstall --id {name} --exact --silent --disable-interactivity"), None),
+        // Asked of winget's own list only, as the install is. With no list named, winget
+        // asks the Microsoft Store's too, and does nothing at all until the person has
+        // agreed to that store's terms: on a Windows where nobody had, the app stayed.
+        SourceKind::Winget => (
+            format!("winget uninstall --id {name} --exact --source winget --silent --accept-source-agreements --disable-interactivity"),
+            None,
+        ),
         _ => return None,
     };
     Some(Removal { command, rehearsal, sweep })
@@ -429,6 +435,11 @@ fn needed_by(said: &str) -> Vec<String> {
 
 /// Run a [`Removal`]'s command, asking for the system's password where it needs it.
 pub fn remove_with(removal: &Removal, dirs: &Dirs) -> Result<()> {
+    remove_asking_every(std::time::Duration::from_secs(3), removal, dirs)
+}
+
+/// The same; `wait` is how long lies between asking winget and asking it again.
+fn remove_asking_every(wait: std::time::Duration, removal: &Removal, dirs: &Dirs) -> Result<()> {
     let mut words = removal.command.split_whitespace();
     let (program, rest): (PathBuf, Vec<&str>) = match words.next() {
         Some("sudo") => (dirs.elevate.clone(), words.collect()),
@@ -438,12 +449,9 @@ pub fn remove_with(removal: &Removal, dirs: &Dirs) -> Result<()> {
     // (Asked to answer in English, as `os::RealHost` asks: what is printed is read.)
     let ask = |command: &str| -> Option<crate::os::Output> {
         let mut words = command.split_whitespace();
-        let said = std::process::Command::new(words.next()?)
-            .args(words)
-            .env("LC_ALL", "C")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .ok()?;
+        let mut asked = std::process::Command::new(words.next()?);
+        asked.args(words).env("LC_ALL", "C").stdin(std::process::Stdio::null());
+        let said = crumpet_fetch::platform::no_window(&mut asked).output().ok()?;
         Some(crate::os::Output {
             code: said.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&said.stdout).into_owned(),
@@ -464,7 +472,42 @@ pub fn remove_with(removal: &Removal, dirs: &Dirs) -> Result<()> {
     }
     let mut args = rest.clone();
     args.extend(also.iter().map(String::as_str));
-    run_program(&program, &args, spoken_of(&removal.command), &mut |_, _| true).map_err(crate::said::for_removal)
+    run_program(&program, &args, spoken_of(&removal.command), &mut |_, _| true).map_err(crate::said::for_removal)?;
+    match winget_list(&removal.command) {
+        Some(list) => gone_from_winget(&|| ask(&list), wait),
+        None => Ok(()),
+    }
+}
+
+/// What asks winget whether it still has what `command` took off; None where the
+/// command is not winget's.
+fn winget_list(command: &str) -> Option<String> {
+    let (program, rest) = command.split_once(" uninstall --id ")?; // (not shown)
+    let id = rest.split_whitespace().next()?;
+    program.ends_with("winget").then(|| {
+        format!("{program} list --id {id} --exact --source winget --accept-source-agreements --disable-interactivity")
+    })
+}
+
+/// winget says an app is uninstalled once the app's own uninstaller has ended, and one
+/// of those can end without having done it (the person said no in its window). So winget
+/// is asked whether it still has it: a few times, since others go on by themselves for
+/// a while after they have ended. Only its own word that it has none counts as gone: a
+/// list it could not read (no internet, its source broken) says nothing either way.
+fn gone_from_winget(list: &dyn Fn() -> Option<crate::os::Output>, wait: std::time::Duration) -> Result<()> {
+    const TRIES: usize = 6;
+    let mut there = false;
+    for turn in 0..TRIES {
+        match list().map(|said| said.code as u32) {
+            Some(super::launch::WINGET_NOT_FOUND) => return Ok(()),
+            Some(0) => there = true,
+            _ => {}
+        }
+        if turn + 1 < TRIES {
+            std::thread::sleep(wait);
+        }
+    }
+    Err(if there { crate::said::still_there() } else { crate::said::not_known_to_be_gone() })
 }
 
 /// What the person is told refused, where a removal fails: the tool that was run. An
@@ -566,6 +609,58 @@ mod tests {
             rehearsal: Some("dnf remove --assumeno foo".to_string()),
             sweep: None,
         }
+    }
+
+    /// winget is asked for its own list alone, as an install asks it, and afterwards
+    /// whether the app has gone.
+    #[test]
+    fn winget_takes_an_app_off_from_its_own_list_and_is_asked_whether_it_went() {
+        let id = AppId::parse("winget:Harbor.Notes").unwrap();
+        let command = removal(&id, &Platform::preset("windows-x64").unwrap()).unwrap().command;
+        assert!(command.starts_with("winget uninstall --id Harbor.Notes --exact --source winget "), "{command}");
+        let list = winget_list(&command).unwrap();
+        assert!(list.starts_with("winget list --id Harbor.Notes --exact --source winget "), "{list}");
+        assert_eq!(winget_list("sudo snap remove notes"), None);
+        // Its uninstaller goes on for a while; or it never does it.
+        let asked = std::cell::Cell::new(0);
+        let there_until = |last: usize| {
+            let asked = &asked;
+            move || {
+                asked.set(asked.get() + 1);
+                let code = if asked.get() < last { 0 } else { -1978335212 };
+                Some(crate::os::Output { code, stdout: String::new(), stderr: String::new() })
+            }
+        };
+        gone_from_winget(&there_until(3), std::time::Duration::ZERO).unwrap();
+        assert_eq!(asked.replace(0), 3);
+        let said = gone_from_winget(&there_until(usize::MAX), std::time::Duration::ZERO).unwrap_err();
+        assert_eq!(said.told("Notes").summary, "Notes is still on this device");
+        // Its source could not be opened, or it could not be started: not known.
+        let broken = || Some(crate::os::Output { code: -1978335217, stdout: String::new(), stderr: String::new() });
+        for said in [&broken as &dyn Fn() -> Option<crate::os::Output>, &|| None] {
+            let said = gone_from_winget(said, std::time::Duration::ZERO).unwrap_err();
+            assert_eq!(said.told("Notes").summary, "It is not known whether Notes is gone. Try again.");
+        }
+    }
+
+    /// A winget that says it uninstalled an app, and still lists it, is not believed.
+    #[test]
+    #[cfg(unix)]
+    fn an_app_winget_still_lists_after_uninstalling_it_is_not_called_gone() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("crumpet-winget-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (winget, log) = (folder.join("winget"), folder.join("log"));
+        std::fs::write(&winget, format!("#!/bin/sh\necho \"$1\" >> '{}'\n", log.display())).unwrap();
+        std::fs::set_permissions(&winget, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let id = AppId::parse("winget:Harbor.Notes").unwrap();
+        let mut removal = removal(&id, &Platform::preset("windows-x64").unwrap()).unwrap();
+        removal.command = removal.command.replacen("winget", &winget.display().to_string(), 1);
+        let ran = remove_asking_every(std::time::Duration::ZERO, &removal, &Dirs::for_current_user());
+        assert_eq!(ran.unwrap_err().told("Notes").summary, "Notes is still on this device");
+        let asked = std::fs::read_to_string(&log).unwrap();
+        assert!(asked.starts_with("uninstall\nlist\n"), "{asked}");
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     /// dnf 4 answers nobody but the administrator, so rpm is asked what needs it.
