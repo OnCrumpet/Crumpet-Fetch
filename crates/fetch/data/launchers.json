@@ -278,7 +278,8 @@
      "name": "Tom Clancy's Rainbow Six Siege",
      "kind": "shooter",
      "code": "635",
-     "steam": "359550"
+     "steam": "359550",
+     "free": true
     },
     {
      "id": "the-division-2",
