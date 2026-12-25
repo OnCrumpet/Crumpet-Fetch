@@ -882,7 +882,7 @@ fn openstore_offers_what_this_phone_runs_and_knows_what_is_installed() {
     let files = [
         file("arm64", "ubuntu-sdk-20.04", "1.22", 9, "SITE"),
         file("arm64", "ubuntu-touch-24.04-1.x", "1.23", 8, "SITE"),
-        file("arm64", "ubuntu-sdk-20.04", "1.23", 13, "SITE"),
+        file("arm64", "ubuntu-sdk-20.04", "1.23-20.04", 13, "SITE"),
         file("amd64", "ubuntu-touch-24.04-1.x", "1.24", 10, "SITE"),
         file("arm64", "ubuntu-sdk-16.04.5", "1.25", 11, "SITE"),
         file("arm64", "ubuntu-touch-24.04-1.x", "6.66", 12, "https://elsewhere.example"),

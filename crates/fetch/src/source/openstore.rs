@@ -115,7 +115,7 @@ impl OpenStore {
             // frameworks, but OpenStore no longer offers those files to it.)
             .filter(|file| file.channel == CHANNEL)
             .filter(|file| file.download_url.as_deref().is_some_and(|url| url.starts_with(&from)))
-            .max_by(|a, b| match crate::version::compare(&a.version, &b.version) {
+            .max_by(|a, b| match crate::version::compare(main(&a.version), main(&b.version)) {
                 Some(Ordering::Equal) => {
                     numbers(&a.framework).cmp(&numbers(&b.framework)).then(a.revision.cmp(&b.revision))
                 }
@@ -182,6 +182,12 @@ impl OpenStore {
 /// Safe to be a part of an address and of a file's name.
 fn plain(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// A version without what a maker adds to it, which may only say the system that file is
+/// for: "1.23-20.04".
+fn main(version: &str) -> &str {
+    version.split(['-', '~', '+']).next().unwrap_or(version)
 }
 
 /// The numbers in a system's name, by which the newer one is known.

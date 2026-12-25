@@ -176,9 +176,12 @@ fn names(app: &AppSummary) -> Vec<String> {
     }
     // An Android id ends in whatever its maker liked (".android", ".music", ".signal"):
     // there the whole id says which app it is (see `likeness`), and its end nothing.
-    // OpenStore's are the other way round, "notes.nextcloud": the end is the maker.
-    let key = match app.id.source {
-        SourceKind::OpenStore => app.id.key.rsplit_once('.').map_or(&*app.id.key, |(name, _)| name),
+    // Most of OpenStore's are the other way round, "notes.nextcloud": the end is the
+    // maker. (Its older ones are not: "com.ubuntu.calculator".)
+    let key = match app.id.key.split_once('.') {
+        Some((name, maker)) if app.id.source == SourceKind::OpenStore && (name.len() > 3 || !maker.contains('.')) => {
+            name
+        }
         _ => &app.id.key,
     };
     let tail = Some(key.rsplit(['/', '.']).next().unwrap_or(key))
@@ -1753,6 +1756,7 @@ mod tests {
             with("openstore:notes.nextcloud", "Notes", "Nextcloud", "https://open-store.io/app/notes.nextcloud");
         assert!(!same_app(&client, &notes) && !surely_same(&client, &notes));
         assert_eq!(names(&notes), ["notes"]);
+        assert_eq!(names(&with("openstore:com.nextcloud.notes", "Notes", "", "")), ["notes"]);
         // Nor is what a stranger there writes as the maker a proof of being the website's own.
         let site = with("web:reddit.com", "Reddit", "", "https://reddit.com");
         let by = |id: &str| made_by_site(&with(id, "Reddit", "Reddit", ""), &site);
