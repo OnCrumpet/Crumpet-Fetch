@@ -86,6 +86,7 @@ struct ApiAsset {
 
 impl From<Repo> for AppSummary {
     fn from(r: Repo) -> AppSummary {
+        let restricted = crate::parental::speaks_of_adult_things([r.full_name.as_str(), &r.description]);
         AppSummary {
             id: AppId::new(SourceKind::Codeberg, r.full_name),
             project: r.id,
@@ -115,7 +116,7 @@ impl From<Repo> for AppSummary {
             controls: Default::default(),
             adult: false,
             min_age: None,
-            restricted: false,
+            restricted,
             space: None,
             also_needs: None,
             cloud_saves: false,

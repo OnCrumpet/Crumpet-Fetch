@@ -153,7 +153,10 @@ impl Package {
             controls: Default::default(),
             adult: false,
             min_age: None,
-            restricted: false,
+            restricted: crate::parental::speaks_of_adult_things([
+                self.name.as_str(),
+                self.description.as_deref().unwrap_or_default(),
+            ]),
             space: None,
             also_needs: None,
             cloud_saves: false,

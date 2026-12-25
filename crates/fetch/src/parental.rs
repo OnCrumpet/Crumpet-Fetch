@@ -301,6 +301,32 @@ pub fn age_in(ratings: &[Rating], country: &str) -> (Option<u8>, bool) {
     (age.map(|age| age.min(18) as u8), by("ESRB") == Some(18))
 }
 
+/// Does an app's own text say that it is for adults? For the places that have no mark for it
+/// (GitHub, GitLab, Codeberg, the AUR), where nothing else tells. What it says yes to is not
+/// necessarily for adults: a filter against such sites names them too. So it only ever
+/// keeps an app out of Family mode and out of what is recommended (`AppSummary::restricted`),
+/// as F-Droid's own mark does, and never covers one in a search.
+/// [English words and the best-known sites only: a text that says nothing, or says it in
+/// another language, is not caught.]
+pub fn speaks_of_adult_things<'a>(texts: impl IntoIterator<Item = &'a str>) -> bool {
+    /// Anywhere in a word: "pornographic", "nhentai".
+    const PARTS: &[&str] = &["porn", "hentai", "xvideos", "xhamster", "chaturbate"]; // (not shown)
+    /// Only as a word of its own.
+    const WORDS: &[&str] = // (not shown)
+        &["nsfw", "xxx", "xnxx", "redtube", "tube8", "youjizz", "stripchat", "onlyfans", "rule34", "camgirls"]; // (not shown)
+    texts.into_iter().any(|text| {
+        let text = text.to_lowercase();
+        let an_address = |word: &str| {
+            let host =
+                word.trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or("");
+            host.contains('.') && crate::source::web::adult_host(host.trim_matches('.'))
+        };
+        text.split(|c: char| !c.is_alphanumeric())
+            .any(|word| WORDS.contains(&word) || PARTS.iter().any(|part| word.contains(part)))
+            || text.split(|c: char| c.is_whitespace() || "()[]<>,;\"'".contains(c)).any(an_address)
+    })
+}
+
 impl Policy {
     /// Is this left out in Family mode for its age? Something with no rating is not:
     /// most apps have none, and hiding them all would leave little. (What is for
@@ -525,6 +551,17 @@ mod tests {
         assert_eq!(age_of_rating(1, "rp"), None, "rating pending");
         assert_eq!(age_of_rating(7, "12+"), Some(12));
         assert_eq!(age_of_rating(9, "z"), None);
+    }
+
+    #[test]
+    fn an_apps_own_words_say_that_it_is_for_adults() {
+        let says = |text: &str| speaks_of_adult_things([text]);
+        assert!(says("Pornhub and others in one app") && says("An unofficial nHentai reader") && says("NSFW gallery"));
+        assert!(says("Watch https://www.pornhub.com/ on a TV"), "by the bundled list of such sites");
+        for fine in ["", "Popcorn timer", "A player for Essex radio", "Reads example.org, and more", "Adult education"]
+        {
+            assert!(!says(fine), "{fine}");
+        }
     }
 
     #[test]

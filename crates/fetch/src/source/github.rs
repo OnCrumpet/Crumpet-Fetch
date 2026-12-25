@@ -153,6 +153,9 @@ impl From<Repo> for AppSummary {
     fn from(r: Repo) -> AppSummary {
         // Its topics, where one plainly names a kind of app ("video-player").
         let filed: Vec<_> = r.topics.iter().map(|topic| crate::categories::map::word(topic)).collect();
+        let told = [r.full_name.as_str(), r.description.as_deref().unwrap_or_default()];
+        let restricted =
+            crate::parental::speaks_of_adult_things(told.into_iter().chain(r.topics.iter().map(String::as_str)));
         let mut app = AppSummary {
             id: AppId::new(SourceKind::GitHub, r.full_name),
             project: r.id,
@@ -188,7 +191,7 @@ impl From<Repo> for AppSummary {
             controls: Default::default(),
             adult: false,
             min_age: None,
-            restricted: false,
+            restricted,
             space: None,
             also_needs: None,
             cloud_saves: false,

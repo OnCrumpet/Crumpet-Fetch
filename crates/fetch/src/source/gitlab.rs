@@ -83,6 +83,7 @@ impl From<Project> for AppSummary {
             .and_then(|n| n.name)
             .unwrap_or_else(|| p.path_with_namespace.split('/').next().unwrap_or("").to_string());
         app.summary = p.description.unwrap_or_default();
+        app.restricted = crate::parental::speaks_of_adult_things([app.name.as_str(), &app.id.key, &app.summary]);
         app.popularity = Some(p.star_count);
         app.homepage = p.web_url.unwrap_or_else(|| format!("https://gitlab.com/{}", p.path_with_namespace));
         // Only pictures GitLab itself serves.
