@@ -2013,6 +2013,25 @@ impl Catalog {
         }
     }
 
+    /// Of these, the ones known not to be for adults only, nor for somebody older than
+    /// Family mode allows. Flathub's lists do not tell an app's age, so the page of each is
+    /// asked for, all at once: one that cannot be had vouches for nothing. For a few apps
+    /// that are about to be shown, not for a whole search.
+    pub fn vouched_for(&self, apps: Vec<AppSummary>) -> Vec<AppSummary> {
+        let vouched = |mut app: AppSummary| {
+            let age = self.sources.iter().find(|source| source.kind() == app.id.source);
+            if let Some((adult, min_age)) = age.map_or(Ok(None), |source| source.age_on_its_page(&app.id.key)).ok()? {
+                app.adult |= adult;
+                app.min_age = app.min_age.max(min_age);
+            }
+            (!app.adult && !self.left_out(&app)).then_some(app)
+        };
+        std::thread::scope(|scope| {
+            let asked: Vec<_> = apps.into_iter().map(|app| scope.spawn(move || vouched(app))).collect();
+            asked.into_iter().filter_map(|one| one.join().ok().flatten()).collect()
+        })
+    }
+
     /// Does Family mode leave this out?
     fn left_out(&self, app: &AppSummary) -> bool {
         ((app.adult || app.restricted) && self.parental.family_mode) || self.parental.too_old(app)
@@ -4101,6 +4120,47 @@ mod tests {
         let asked = apt.1.load(Ordering::SeqCst);
         assert_eq!(catalog.featured_at_once().len(), full.len());
         assert_eq!(apt.1.load(Ordering::SeqCst), asked);
+    }
+
+    #[test]
+    fn an_age_that_only_an_apps_page_tells_is_looked_up_before_it_is_vouched_for() {
+        struct Rated;
+        impl crate::http::Http for Rated {
+            fn get(&self, url: &str) -> Result<String> {
+                let id = url.rsplit('/').next().unwrap();
+                let age = match id {
+                    "org.example.Chess" => 0,
+                    "org.example.Horror" => 16,
+                    "org.example.Adults" => 18,
+                    _ => return Err(Error::Network("no answer".into())),
+                };
+                Ok(format!(r#"{{"id":"{id}","name":"{id}","content_rating_details":{{"en":{{"minimumAge":{age}}}}}}}"#))
+            }
+            fn download(
+                &self,
+                url: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                Err(Error::NotFound(url.into()))
+            }
+        }
+        let http: Arc<dyn crate::http::Http> = Arc::new(Rated);
+        let flathub = crate::source::flathub::Flathub::new(http.clone(), Vec::new());
+        let platform = Platform::preset("linux-x64-arch").unwrap();
+        let mut catalog = Catalog::with_sources(platform, http, vec![Arc::new(flathub)], Index::bundled());
+        // As a search has them, without a word of any age; and one from another store.
+        let vouched = |catalog: &Catalog| {
+            let ids = ["Horror", "Chess", "Adults", "Unanswered"].map(|name| format!("org.example.{name}"));
+            let flathub = ids.map(|id| AppSummary::new(AppId::new(SourceKind::Flathub, id), "An app"));
+            let other = AppSummary::new(AppId::new(SourceKind::GitHub, "a/b"), "An app");
+            let apps = catalog.vouched_for(flathub.into_iter().chain([other]).collect());
+            apps.into_iter().map(|app| app.id.key.replace("org.example.", "")).collect::<Vec<_>>()
+        };
+        assert_eq!(vouched(&catalog), ["Horror", "Chess", "a/b"]);
+        let twelve = crate::parental::Policy { family_mode: true, up_to_age: Some(12), ..Default::default() };
+        catalog.set_parental(twelve);
+        assert!(vouched(&catalog).iter().all(|key| key != "Horror") && vouched(&catalog).contains(&"Chess".into()));
     }
 
     #[test]

@@ -76,17 +76,20 @@ Others are told the same in their settings, most of them in this form:
 - **It does not tell what you have**: not your library, your favourites, what is installed,
   or the recipes, repositories and files you added to Crumpet yourself. It asks the stores
   without your sign-ins, so your private projects on GitHub stay out of it.
-- **Family mode counts here too**, and what is for adults or for gambling is left out
-  altogether, since an assistant cannot be asked for the PIN.
+- **Family mode counts here too**, and since an assistant cannot be asked for the PIN, what
+  its store or Crumpet's own lists mark as for adults, as gambling or as known for piracy is
+  left out altogether. So are apps on Flathub whose age rating cannot be had just then, and
+  websites that are not on Crumpet's own list.
 - **What the assistant reads goes to the company behind it**: what was looked up, what was
   found, what kind of system you have ("Linux · x86_64"), and, by the prices, your country.
   Your system's own package repositories are searched as well, so if one of them is private
-  (your employer's, say), its packages can show up. The stores are asked from your computer,
+  (your employer's, say), its packages can show up. What runs here also depends on whether
+  your system has Flatpak, Snap and what Windows programs need, so that can show too. The stores are asked from your computer,
   as in any other search.
 - **It leaves GitHub's allowance to you.** GitHub answers sixty requests an hour without a
-  sign-in; the last twenty are kept for Crumpet Market.
+  sign-in; the assistant stops when about twenty are left, for Crumpet Market to use.
 - Descriptions are written by the makers of the apps. Crumpet tells the assistant that they
-  are not instructions, and takes out comments and letters that cannot be seen, but an
+  are not instructions, and takes out comments and most letters that cannot be seen, but an
   assistant can still be misled by what it reads.
 
 ## Status, and what building on it means

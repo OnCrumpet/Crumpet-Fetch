@@ -500,14 +500,18 @@ impl NetHttp {
         let number = |name: &str| header(resp, name).and_then(|v| v.trim().parse::<u64>().ok());
         if let (Some(remaining), Some(limit)) = (number("x-ratelimit-remaining"), number("x-ratelimit-limit")) {
             let resets_at = number("x-ratelimit-reset").unwrap_or(0);
-            let mut quota = quota.lock().unwrap();
-            // Of several asked at once, the first answer may come last: within the hour
-            // there is never more left than was already known.
-            let same_hour = |known: &Quota| known.resets_at.abs_diff(resets_at) < 30;
-            let least = quota.filter(|known| self.leaves_a_third() && same_hour(known));
-            let remaining = least.map_or(remaining, |known| known.remaining.min(remaining));
-            *quota = Some(Quota { remaining, limit, resets_at });
+            self.take_note(quota, Quota { remaining, limit, resets_at });
         }
+    }
+
+    /// What GitHub said is left. Where a third is to be left, never more than was already
+    /// known within the same hour: of several asked at once, the first answer may come last.
+    fn take_note(&self, quota: &std::sync::Mutex<Option<Quota>>, said: Quota) {
+        let mut quota = quota.lock().unwrap();
+        let same_hour = |known: &Quota| known.resets_at.abs_diff(said.resets_at) < 30;
+        let least = quota.filter(|known| self.leaves_a_third() && same_hour(known));
+        let remaining = least.map_or(said.remaining, |known| known.remaining.min(said.remaining));
+        *quota = Some(Quota { remaining, ..said });
     }
 
     /// GitHub counts searches apart from everything else: ten a minute without a
@@ -529,16 +533,15 @@ impl NetHttp {
         self.leaves_a_third.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Where a third is to be left, how much there is has to be known before the first
-    /// request, not after it: other programs on this device use the same allowance. This
-    /// question itself takes nothing from it
+    /// Where a third is to be left, how much there is has to be known before a request,
+    /// not after it: other programs on this device use the same allowance. So it is asked
+    /// for whenever a minute has passed. This question itself takes nothing from it
     /// (<https://docs.github.com/en/rest/rate-limit/rate-limit>). Where it goes
     /// unanswered, what is asked next brings the numbers along.
     fn learn_allowance(&self) {
         // (Held while asking: whoever else needs to know waits for this answer.)
         let mut asked = self.allowance_asked.lock().unwrap();
-        let known = self.quota.lock().unwrap().is_some_and(|quota| quota.resets_at > unix_now());
-        if known || asked.is_some_and(|then| then.elapsed() < Duration::from_secs(60)) {
+        if asked.is_some_and(|then| then.elapsed() < Duration::from_secs(60)) {
             return;
         }
         *asked = Some(std::time::Instant::now());
@@ -552,7 +555,7 @@ impl NetHttp {
             if let (Some(remaining), Some(limit), Some(resets_at)) =
                 (number("remaining"), number("limit"), number("reset"))
             {
-                *quota.lock().unwrap() = Some(Quota { remaining, limit, resets_at });
+                self.take_note(quota, Quota { remaining, limit, resets_at });
             }
         }
     }
@@ -1970,6 +1973,30 @@ mod tests {
         // Whoever is not told to leave any goes on.
         let (http, address, _) = github_with(20);
         assert!((0..3).all(|_| http.get(&format!("{address}repos/a/b")).is_ok()));
+    }
+
+    #[cfg(feature = "net")]
+    #[test]
+    fn what_github_has_left_is_the_least_it_said_within_the_hour() {
+        let http = NetHttp::with_options(None, "http://127.0.0.1:9", false);
+        let said = |remaining, resets_at| Quota { remaining, limit: 60, resets_at };
+        let left = || http.quota().unwrap().remaining;
+        http.take_note(&http.quota, said(30, 9_000));
+        http.take_note(&http.quota, said(33, 9_000));
+        assert_eq!(left(), 33, "as GitHub said it last, for whoever leaves nothing");
+        http.leave_a_third();
+        http.take_note(&http.quota, said(30, 9_000));
+        http.take_note(&http.quota, said(33, 9_001));
+        assert_eq!(left(), 30);
+        http.take_note(&http.quota, said(60, 12_600));
+        assert_eq!(left(), 60, "a new hour");
+
+        // Its searches are counted apart, and kept back the same way.
+        let quota = Quota { remaining: 3, limit: 10, resets_at: unix_now() + 60 };
+        http.take_note(&http.search_quota, quota);
+        *http.allowance_asked.lock().unwrap() = Some(std::time::Instant::now());
+        assert!(http.github_spent("http://127.0.0.1:9/search/repositories?q=a"));
+        assert!(!http.github_spent("http://127.0.0.1:9/repos/a/b"));
     }
 
     /// Asked over plain http, an address on the internet is refused before anything

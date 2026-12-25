@@ -367,6 +367,10 @@ impl Steam {
         let Some(mut rated) = self.rated_in(ids, &country) else {
             // Steam did not say. Where Family mode goes by age, what cannot be
             // vouched for is taken to be for adults, not waved through.
+            // Nor where anybody is answered, who may be a child.
+            if self.for_anybody() {
+                return ids.iter().map(|id| (*id, Rated { adult: true, ..Rated::default() })).collect();
+            }
             return match ages_matter {
                 true => ids.iter().map(|id| (*id, Rated { age: Some(18), ..Rated::default() })).collect(),
                 false => Default::default(),
@@ -3424,6 +3428,11 @@ mod tests {
         assert_eq!(steam.rated_among(&[1174180, 413150, 1145360, 99])[&1145360].age, Some(12), "Germany's USK 12");
         steam.country = "xx".to_string();
         assert_eq!(steam.rated_among(&[5])[&5].age, Some(18), "no answer: taken to be for adults");
+        // Nor when it is not known who is answered.
+        steam.ages_matter.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(steam.rated_among(&[5]).is_empty());
+        steam.for_anybody.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(steam.rated_among(&[5])[&5].adult);
     }
 
     #[test]

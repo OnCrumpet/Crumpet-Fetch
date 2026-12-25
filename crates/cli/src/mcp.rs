@@ -9,8 +9,9 @@
 //! So neither the library nor what is installed is told, and the stores are asked as
 //! anybody could ask them: without the person's sign-ins (a GitHub token also opens their
 //! private projects), and never among the recipes, lists and files they added themselves.
-//! The one thing of theirs that shows is what their system's own package manager is set
-//! up for, a company's repository among them. That is said in the README.
+//! What shows is how their system is set up: the repositories of its own package manager,
+//! a company's among them, and whether it is ready for Flatpak, Snap and Windows programs,
+//! which decides what runs here. That is said in the README.
 //!
 //! What stores say is written by strangers and read by a program that acts on words. It
 //! is cut to size, letters nobody can see are taken out, and the assistant is told that
@@ -22,6 +23,7 @@ use crumpet_fetch::merge::Group;
 use crumpet_fetch::model::{human_size, source_page, AppId, AppSummary, SourceKind};
 use crumpet_fetch::parental::Family;
 use crumpet_fetch::platform::Os;
+use crumpet_fetch::source::web;
 use crumpet_fetch::{anticheat, cautions, compat, safety, Catalog};
 use crumpet_fetch_install::install::Dirs;
 use rmcp::model::{
@@ -63,10 +65,11 @@ const FILES_AT_MOST: usize = 20;
 
 /// The folders the catalog is to use here. Its cache is apart: what the person's sign-in
 /// was answered (a private project's page) lies in the usual one for an hour, and would
-/// be told from there. Their own recipes are read from the settings folder, so it is
+/// be told from there. (It is within the folder that "Clear cache" in Crumpet Market
+/// empties.) Their own recipes are read from the settings folder, so it is
 /// given one that holds none.
 pub fn dirs(usual: &Dirs) -> Dirs {
-    let cache = usual.cache.join("mcp");
+    let cache = usual.cache.join("http").join("mcp");
     Dirs { config: cache.join("no-settings"), cache, ..usual.clone() }
 }
 
@@ -266,12 +269,14 @@ impl Lookup {
 /// What is not told of here, whatever is chosen in Crumpet Market. There, something for
 /// adults is covered until the person says they are one, or enters the PIN, and gambling
 /// is never recommended. An assistant can be asked neither, and what it names, it
-/// recommends.
+/// recommends. Of websites, only those on Crumpet's own list are told of: of the many
+/// others a search finds, nobody has looked at what they are.
 fn kept_back(app: &AppSummary) -> bool {
-    app.adult || app.restricted
+    app.adult || app.restricted || (app.id.source == SourceKind::Web && web::listed(&app.id.key).is_none())
 }
 
-const KEPT_BACK: &str = "for adults, or gambling, which Crumpet shows only in Crumpet Market itself";
+const KEPT_BACK: &str = "that may be for adults only, about gambling or known for piracy, or a website Crumpet has \
+                         not looked at: only Crumpet Market itself shows those";
 
 /// The same app from several stores as one, the way Crumpet Market lists it, without what
 /// is not told of here. Beside them, how many were kept back.
@@ -282,6 +287,17 @@ fn grouped(catalog: &Catalog, mut apps: Vec<AppSummary>) -> (Vec<Group>, usize) 
     groups.retain(|group| !kept_back(&group.lead) && !group.others.iter().any(kept_back));
     let kept_back = before - groups.len();
     (groups, kept_back)
+}
+
+/// The first `limit` of them whose age rating allows it, and how many had none that does.
+fn vouched_for(catalog: &Catalog, groups: &[Group], limit: usize) -> (Vec<Value>, usize) {
+    let first: Vec<&Group> = groups.iter().take(limit).collect();
+    let all = first.iter().flat_map(|group| std::iter::once(&group.lead).chain(&group.others)).cloned().collect();
+    let vouched = catalog.vouched_for(all);
+    let known = |app: &AppSummary| vouched.iter().any(|one| one.id == app.id);
+    let told: Vec<&Group> =
+        first.iter().copied().filter(|group| known(&group.lead) && group.others.iter().all(known)).collect();
+    (told.iter().map(|group| listed(catalog, &group.lead)).collect(), first.len() - told.len())
 }
 
 fn at_most(limit: Option<usize>) -> usize {
@@ -300,16 +316,19 @@ fn search(catalog: &Catalog, asked: &Search) -> Result<Value, String> {
     }
     let (apps, kept_back) = grouped(catalog, found.apps);
     let limit = at_most(asked.limit);
+    let (told, unvouched) = vouched_for(catalog, &apps, limit);
+    let kept_back = kept_back + unvouched;
     let mut said = Map::new();
     said.insert("device".into(), catalog.platform.title().into());
-    said.insert("apps".into(), apps.iter().take(limit).map(|group| listed(catalog, &group.lead)).collect());
+    said.insert("apps".into(), told.into());
     if apps.len() > limit {
         said.insert("more_apps".into(), (apps.len() - limit).into());
     }
     if found.hidden > 0 {
         said.insert("found_but_nothing_for_this_device".into(), found.hidden.into());
     }
-    if kept_back > 0 {
+    // (With Family mode on, no word that anything was left out, as in every other search.)
+    if kept_back > 0 && !catalog.parental.family_mode {
         said.insert("left_out".into(), format!("{kept_back} {KEPT_BACK}").into());
     }
     if let Some(meant) = found.meant {
@@ -336,7 +355,7 @@ fn browse(catalog: &Catalog, asked: &Browse) -> Result<Value, String> {
     };
     let limit = at_most(asked.limit);
     let (apps, _) = grouped(catalog, catalog.category(kind, APPS_AT_MOST * 2));
-    let apps: Vec<Value> = apps.iter().take(limit).map(|group| listed(catalog, &group.lead)).collect();
+    let (apps, _) = vouched_for(catalog, &apps, limit);
     if apps.is_empty() {
         // (A store that is out of reach gives an empty list, and does not say so.)
         return Err(format!("No store gave anything for {kind} just now. It may be that none could be reached."));
@@ -354,7 +373,7 @@ fn details(catalog: &Catalog, asked: &Details) -> Result<Value, String> {
     let details = catalog.details(&id).map_err(|e| tidy(&e.to_string(), 500))?;
     let app = &details.summary;
     if kept_back(app) {
-        return Err(format!("This app is {KEPT_BACK}."));
+        return Err(format!("This is something {KEPT_BACK}."));
     }
     let Value::Object(mut said) = listed(catalog, app) else { unreachable!("made below as an object") };
     said.insert("device".into(), catalog.platform.title().into());
@@ -475,7 +494,12 @@ fn for_windows(app: &AppSummary) -> bool {
 /// cannot be seen. Those can carry a message to an assistant that the person, reading
 /// the same page, would never notice.
 fn tidy(text: &str, length: usize) -> String {
-    let mut letters = text.trim().chars().filter(|letter| !unseen(*letter));
+    // (Two joiners stand together in some emoji, never more: a row of them is a message.)
+    let mut joiners = 0;
+    let mut letters = text.trim().chars().filter(move |letter| {
+        joiners = if matches!(letter, '\u{200c}' | '\u{200d}' | '\u{fe0f}') { joiners + 1 } else { 0 };
+        joiners < 3 && !unseen(*letter)
+    });
     // (A tab or a line's end keeps words apart; other control characters are unseen.)
     let kept = letters.by_ref().take(length).map(|letter| if matches!(letter, '\t' | '\r') { ' ' } else { letter });
     let mut tidy: String = kept.collect();
@@ -489,16 +513,24 @@ fn tidy(text: &str, length: usize) -> String {
 /// written in: no comments, tags, pictures, titles or the lines that say where links lead.
 /// The person sees none of those, and there a word meant for assistants alone would stand.
 /// (What is written as a block of HTML is left out whole, though a page shows some of it:
-/// which of it is seen takes a browser to say.)
+/// which of it is seen takes a browser to say. For the same reason a paragraph ends where
+/// a tag comes that may hide what follows. Footnotes are left out: one that nothing refers
+/// to is not on the page.)
 fn as_shown(markdown: &str) -> String {
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
     let mut shown = String::new();
-    let mut pictures = 0;
-    for event in Parser::new(markdown) {
+    // Within so many pictures and footnotes, and after a tag that may hide.
+    let (mut within, mut hidden) = (0, false);
+    for event in Parser::new_ext(markdown, Options::ENABLE_FOOTNOTES) {
+        if matches!(event, Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::Item | Tag::CodeBlock(_))) {
+            hidden = false;
+        }
         match event {
-            Event::Start(Tag::Image { .. }) => pictures += 1,
-            Event::End(TagEnd::Image) => pictures -= 1,
-            _ if pictures > 0 => {}
+            Event::Start(Tag::Image { .. } | Tag::FootnoteDefinition(_)) => within += 1,
+            Event::End(TagEnd::Image | TagEnd::FootnoteDefinition) => within -= 1,
+            Event::InlineHtml(tag) => hidden |= may_hide(&tag),
+            Event::Text(_) | Event::Code(_) if hidden => {}
+            _ if within > 0 => {}
             Event::Text(words) | Event::Code(words) => shown.push_str(&words),
             Event::Start(Tag::Item) => shown.push_str("\n- "),
             Event::SoftBreak | Event::HardBreak | Event::Rule => shown.push('\n'),
@@ -517,15 +549,28 @@ fn as_shown(markdown: &str) -> String {
     lines.join("\n").trim_end().to_string()
 }
 
+/// Could this tag hide what stands after it? All but the plain ones that dress a word up.
+fn may_hide(tag: &str) -> bool {
+    const PLAIN: [&str; 21] = [
+        "a", "abbr", "b", "br", "code", "del", "em", "i", "img", "ins", "kbd", "mark", "q", "s", "samp", "small",
+        "strike", "strong", "sub", "sup", "u",
+    ];
+    let tag = tag.to_ascii_lowercase();
+    let name = tag.trim_start_matches(['<', '/']).split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("");
+    let comment = tag.starts_with("<!--");
+    !comment && (!PLAIN.contains(&name) || ["hidden", "style"].iter().any(|word| tag.contains(word)))
+}
+
 /// Takes no room on the screen, or turns the letters after it round. (The joiners some
 /// scripts and emoji are written with, U+200C and U+200D, stay, and so does U+FE0F, which
-/// makes a sign an emoji. [Runs of those three could still spell something out.])
+/// makes a sign an emoji: see `tidy`. [Spread among other letters they could still spell
+/// something out.])
 fn unseen(letter: char) -> bool {
     (letter.is_control() && !matches!(letter, '\n' | '\r' | '\t'))
         || matches!(letter,
             '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
             | '\u{180b}'..='\u{180f}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0e}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0e}' | '\u{feff}' | '\u{ffa0}'
             | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
 }
 

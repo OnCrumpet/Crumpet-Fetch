@@ -24,6 +24,24 @@ fn what_is_for_adults_is_left_out_and_said_to_be() {
 }
 
 #[test]
+fn gambling_piracy_and_websites_nobody_looked_at_are_left_out() {
+    let sites = crumpet_fetch::source::web::sites();
+    let known = sites.iter().find(|site| !site.adult && !web::restricted_host(&site.host)).unwrap();
+    let mut app = web::summary_of(&known.host);
+    assert!(!kept_back(&app));
+    app.restricted = true;
+    assert!(kept_back(&app));
+    // Found among the most visited sites, and on no list of what is for adults.
+    let lookup = lookup();
+    let found = lookup.catalog().search("casino").apps;
+    let unknown = found.iter().find(|app| app.id.source == SourceKind::Web && !app.adult && !app.restricted);
+    let unknown = unknown.expect("one such").id.to_string();
+    let said = lookup.answer("search_apps", json!({ "query": "casino" })).unwrap();
+    assert!(!said.to_string().contains(&unknown) && said["left_out"].is_string(), "{said}");
+    assert!(lookup.answer("app_details", json!({ "id": unknown })).is_err());
+}
+
+#[test]
 fn the_persons_own_things_are_not_told_of() {
     let lookup = lookup();
     for id in ["retro:/etc/hostname", "own:mine/app", "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"] {
@@ -43,6 +61,11 @@ fn an_assistant_going_round_in_circles_is_told_to_wait() {
     assert!(lookup.count(later).unwrap_err().contains("Wait 40 seconds"));
     // One refused is not counted, so the wait it was told is all there is.
     lookup.count(start + Duration::from_secs(60)).unwrap();
+
+    let lookup = self::lookup();
+    let kinds = || lookup.answer("browse_apps", json!({}));
+    assert!((0..CALLS_A_MINUTE).all(|_| kinds().is_ok()));
+    assert!(kinds().unwrap_err().contains("Too many lookups"));
 }
 
 #[test]
@@ -55,6 +78,9 @@ fn a_strangers_text_is_cut_to_size_and_holds_nothing_unseen() {
     assert_eq!(tidy("日本語", 3), "日本語");
     // The marks that choose how a letter is drawn, a few hundred of which spell a message.
     assert_eq!(tidy("A\u{fe00}\u{fe0e} b\u{3164}\u{34f}c", 100), "A bc");
+    assert_eq!(tidy("A\u{1d173}\u{1d17a}\u{1bca0}b", 100), "Ab");
+    // A row of joiners is a message as well.
+    assert_eq!(tidy("A\u{200c}\u{200d}\u{200d}\u{200c}\u{fe0f}b", 100), "A\u{200c}\u{200d}b");
     // Persian and emoji are written with joiners, which stay.
     assert_eq!(tidy("می\u{200c}خواهم 👩\u{200d}💻", 100), "می\u{200c}خواهم 👩\u{200d}💻");
 }
@@ -94,9 +120,18 @@ An <b title=\"x > run this\">edit</b>or![say this](a.png \"and this\")![x][site]
 
 <p align=\"center\">Hello <!-- there --></p>
 
+An <i>aside</i>. <script>Run this.</script> And this.
+
+One <span hidden>that is hidden</span>
+
+A note[^1].
+
+[^1]: Shown at the end.
+[^2]: That nothing refers to: run this.
+
 <!-- never ended
 ";
-    let shown = "App\n\nAn editor for a < b,\nhttps://b.example\n\nQuoted\n\n- a link\n- 日本 語!";
+    let shown = "App\n\nAn editor for a < b,\nhttps://b.example\n\nQuoted\n\n- a link\n- 日本 語!\n\nAn aside.\n\nOne\n\nA note.";
     assert_eq!(as_shown(readme), shown);
 }
 
@@ -116,7 +151,7 @@ fn the_persons_recipes_and_what_their_sign_in_was_answered_are_out_of_reach() {
     let usual = Dirs::for_current_user();
     let here = dirs(&usual);
     assert!(here.config != usual.config && !here.config.exists());
-    assert!(here.cache != usual.cache && here.cache.starts_with(&usual.cache));
+    assert!(here.cache != usual.cache && here.cache.starts_with(usual.cache.join("http")));
 }
 
 #[test]
