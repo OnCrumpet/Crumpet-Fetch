@@ -2471,6 +2471,7 @@ fn a_flatpak(tag: &str) -> (Dirs, std::path::PathBuf) {
         'remote-add --user --prio=0 --from refused'*) exit 1;;\n\
         'remote-add --user --prio=0 --from'*) cp \"$6\" \"$here/given\";;\n\
         'remote-delete --user in-use') echo \"error: Can't remove remote 'in-use' with installed refs\" >&2; exit 1;;\n\
+        'install --user --no-auto-pin'*) [ -e \"$here/moved\" ] || touch \"$here/just-now\"; exit 0;;\n\
         install*) [ -e \"$here/flathub\" ] || {{ echo 'error: The application app/x requires the runtime org.y/x86_64/1 which was not found' >&2; exit 1; }};;\n\
         *'--appstream broken') exit 1;;\n\
         'list --user --app --columns=origin') cat \"$here/origins\" 2>/dev/null; exit 0;;\n\
@@ -2480,8 +2481,9 @@ fn a_flatpak(tag: &str) -> (Dirs, std::path::PathBuf) {
         'remote-info --user teapot '*) exit 0;;\n\
         *'--show-runtime teapot app/org.example.Urn/x86_64/1') echo org.example.Iron/x86_64/1; exit 0;;\n\
         remote-info*) cat \"$here/runs-on\" 2>/dev/null; exit 0;;\n\
-        info*) [ -e \"$here/here\" ]; exit;;\n\
+        info*) [ -e \"$here/just-now\" ] || [ -e \"$here/here\" ]; exit;;\n\
         'remote-ls --user flathub --all --columns=ref') cat \"$here/on-flathub\" 2>/dev/null; exit;;\n\
+        'remotes --user --show-disabled'*) cat \"$here/off\" 2>/dev/null; cat \"$here/remotes\" 2>/dev/null; exit 0;;\n\
         remotes*) cat \"$here/remotes\" 2>/dev/null; exit 0;;\nesac\n",
         root.display()
     );
@@ -2505,6 +2507,7 @@ fn an_app_from_an_added_flatpak_store_gets_its_runtime_from_flathub() {
     // What was done, beside looking at what there is.
     let install_it = || {
         write("asked", "");
+        let _ = std::fs::remove_file(log.with_file_name("just-now"));
         let done = super::flatpak::install_from_store(&dirs, "teapot", app, &mut |_, _| true);
         let asked = std::fs::read_to_string(&log).unwrap();
         let did = |line: &&str| line.starts_with("install ") || line.starts_with("remote-add ");
@@ -2530,6 +2533,9 @@ fn an_app_from_an_added_flatpak_store_gets_its_runtime_from_flathub() {
     assert_eq!(install_it(), (true, vec![runtime_of("flathub"), install.clone()]));
     write("on-flathub", "org.example.Clay/x86_64/1\n");
     assert_eq!(install_it(), (true, vec![runtime_of("flathub"), install.clone()]));
+    write("moved", "");
+    assert_eq!(install_it(), (false, vec![runtime_of("flathub")]), "Flathub has it under another name only");
+    std::fs::remove_file(log.with_file_name("moved")).unwrap();
     write("here", "");
     assert_eq!(install_it(), (true, vec![install.clone()]), "it is here already");
 
@@ -2542,10 +2548,14 @@ fn an_app_from_an_added_flatpak_store_gets_its_runtime_from_flathub() {
     assert_eq!(install_it(), (false, Vec::new()), "round and round");
     write("renamed", "");
 
-    // The person turned Flathub off: it isn't asked, and nor is the other store.
-    write("remotes", "teapot\nanother\n");
+    // It could not be added, or the person turned it off: then it isn't asked, and nor is
+    // the other store.
     std::fs::remove_file(log.with_file_name("on-flathub")).unwrap();
-    assert_eq!(install_it().1[1..], [runtime_of("teapot"), install.clone()]);
+    write("remotes", "teapot\nanother\n");
+    assert!(!install_it().0);
+    write("off", flathub);
+    assert_eq!(install_it(), (true, vec![runtime_of("teapot"), install.clone()]));
+    std::fs::remove_file(log.with_file_name("off")).unwrap();
     write("remotes", &format!("{flathub}teapot\nanother\n"));
     write("on-flathub", "runtime/org.example.Clay/x86_64/1\n");
     for odd in ["", "--system", "org.example.Clay/x86_64", "org.example.Clay/x86_64/1 --system", "a/-b/c"] {

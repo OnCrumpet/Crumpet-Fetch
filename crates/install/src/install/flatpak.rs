@@ -234,8 +234,10 @@ pub(super) fn install_from_store(
     let has = |place: &str| remotes.as_ref().is_none_or(|all| all.lines().any(|name| name.trim() == place));
     let another = |all: &String| all.lines().any(|name| !["", "flathub", remote].contains(&name.trim()));
     if remotes.as_ref().is_none_or(another) {
-        // (One the person turned off is not in that list, and not asked.)
-        install_runtime(dirs, remote, what, has("flathub"), progress)?;
+        // (One the person turned off is not in that list, and not asked. One that isn't
+        // there at all could not be added.)
+        let on = has("flathub") || remote_address(dirs, "--user", "flathub").is_none();
+        install_runtime(dirs, remote, what, on, progress)?;
     }
     run_flatpak(dirs, &["install", "--user", "--assumeyes", "--or-update", remote, what], progress)
 }
@@ -270,7 +272,15 @@ fn install_runtime(
     let from = if all.lines().any(is_it) { "flathub" } else { remote };
     // (Not pinned, which would keep it when nothing runs on it any more.)
     let args = ["install", "--user", "--no-auto-pin", "--assumeyes", "--or-update", from, &runtime];
-    run_flatpak(dirs, &args, progress)
+    run_flatpak(dirs, &args, progress)?;
+    // (Flatpak takes one that was renamed under its new name, and the app still asks for
+    // the old one.)
+    match says(dirs, &["info", &runtime]) {
+        Some(_) => Ok(()),
+        None => Err(crumpet_fetch::told::Told::new("What this app needs to run could not be installed.")
+            .detail(format!("{from} no longer has {runtime}."))
+            .into()),
+    }
 }
 
 /// The name an app goes by in a store now. Flatpak installs the new one by itself where a
