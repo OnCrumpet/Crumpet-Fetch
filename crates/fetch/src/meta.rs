@@ -223,7 +223,7 @@ impl Known {
                 fill(&mut self.gog_page, page.unwrap_or_default());
             }
             SourceKind::Flathub => fill(&mut self.flathub, key),
-            SourceKind::GitHub => fill(&mut self.repository, format!("https://github.com/{key}")),
+            SourceKind::GitHub => fill(&mut self.repository, format!("https://github.com/{}", app.id.project())),
             SourceKind::GitLab => fill(&mut self.repository, format!("https://gitlab.com/{key}")),
             SourceKind::Codeberg => fill(&mut self.repository, format!("https://codeberg.org/{key}")),
             SourceKind::Winget => fill(&mut self.winget, key),

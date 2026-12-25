@@ -3509,7 +3509,7 @@ const PACMAN_REPAIR: &str = concat!(
     arch_root_sh!(),
     "unindexed() { m=$R/usr/lib/modules/$1; [ \"$1\" != - ] && [ -d \"$m/kernel\" ] && { [ ! -s \"$m/modules.dep\" ] || [ ! -s \"$m/modules.dep.bin\" ]; }; }; \
     changed() { LC_ALL=C pacman -Qkk 2>&1 | awk -v r=\"$R\" '/^warning: .* [(](Size|MD5 checksum|SHA256 checksum) mismatch[)]$/ { \
-        p = $2; sub(/:$/, \"\", p); f = substr($0, index($0, \": \" r \"/\") + 2 + length(r)); if (f !~ /^[/](etc|var|srv|root)[/]/ && !(p in s)) { s[p] = 1; print p } }'; }; \
+        p = $2; sub(/:$/, \"\", p); f = substr($0, index($0, \": \" r \"/\") + 2 + length(r)); if (f !~ /^\\/(etc|var|srv|root)\\// && !(p in s)) { s[p] = 1; print p } }'; }; \
     again() { miss=; fs=; for q in \"$@\"; do v=$(pacman -Q \"$q\" 2>/dev/null); v=${v#* }; \
             if a=$(archive \"$q\" \"$v\"); then fs=\"$fs $a\"; else miss=\"$miss $q\"; fi; done; \
         [ -z \"$fs\" ] || pacman -Udd --noconfirm $fs || for a in $fs; do pacman -Udd --noconfirm \"$a\" || { fail=1; hurt=1; }; done; }; \

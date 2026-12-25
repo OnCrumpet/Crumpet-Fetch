@@ -210,6 +210,23 @@ impl AppId {
 }
 
 impl AppId {
+    /// The project on GitHub this is of, `owner/repo`: the key without the program that a
+    /// project of several has after a `#` (`ente/ente#auth`, see `several`). Anywhere
+    /// else the key as it is.
+    pub fn project(&self) -> &str {
+        match (self.source, self.key.split_once('#')) {
+            (SourceKind::GitHub, Some((project, _))) => project,
+            _ => &self.key,
+        }
+    }
+
+    /// Which of the project's programs, where the id says: `auth`.
+    pub fn program(&self) -> Option<&str> {
+        self.key.split_once('#').filter(|_| self.source == SourceKind::GitHub).map(|(_, program)| program)
+    }
+}
+
+impl AppId {
     /// Understand what people paste: a repository URL, `owner/repo`, an AUR package page,
     /// or an id. Returns `None` for anything that looks like ordinary search words.
     pub fn from_user_input(input: &str) -> Option<AppId> {
@@ -306,6 +323,12 @@ impl AppId {
             let key = format!("{}/{}", parts.next()?, parts.next()?.trim_end_matches(".git"));
             return valid_key(SourceKind::Codeberg, &key).then(|| AppId::new(SourceKind::Codeberg, key));
         }
+        // One of a project's several apps, as an id has it. (After a web address a `#` is
+        // a place on the page, and before a number an issue.)
+        let app = |(_, program): (&str, &str)| program.starts_with(|c: char| c.is_ascii_alphabetic());
+        if input.split_once('#').is_some_and(app) && valid_key(SourceKind::GitHub, input) {
+            return Some(AppId::new(SourceKind::GitHub, input));
+        }
         let path = stripped.strip_prefix("github.com/").unwrap_or(stripped);
         // Without the host, only a bare `owner/repo` counts; `a/b/c` is not a repository.
         let had_host = path.len() != stripped.len();
@@ -327,7 +350,7 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
     if !valid_key(id.source, &id.key) {
         return None;
     }
-    let key = id.key.as_str();
+    let key = id.project();
     let distro = distro.to_ascii_lowercase();
     Some(match id.source {
         SourceKind::GitHub => format!("https://github.com/{key}"),
@@ -433,6 +456,10 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
             && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') || extra.contains(&c))
     };
     match source {
+        // Its project may publish several programs, each with a page: `owner/repo#auth`.
+        SourceKind::GitHub if key.contains('#') => key
+            .split_once('#')
+            .is_some_and(|(project, program)| valid_key(source, project) && crate::several::valid_word(program)),
         SourceKind::GitHub | SourceKind::Codeberg => {
             matches!(key.split_once('/'), Some((owner, repo)) if ok(owner, &[]) && ok(repo, &[]))
         }
@@ -1280,6 +1307,10 @@ mod tests {
         assert_eq!(gh("https://github.com/sharkdp/bat/releases/tag/v0.24.0").as_deref(), Some("github:sharkdp/bat"));
         assert_eq!(gh("github.com/sharkdp/bat.git").as_deref(), Some("github:sharkdp/bat"));
         assert_eq!(gh("https://codeberg.org/forgejo/forgejo").as_deref(), Some("codeberg:forgejo/forgejo"));
+        assert_eq!(gh("ann/lamps#wall").as_deref(), Some("github:ann/lamps#wall"));
+        assert_eq!(gh("github:ann/lamps#wall").as_deref(), Some("github:ann/lamps#wall"));
+        assert_eq!(gh("https://github.com/ann/lamps#readme").as_deref(), Some("github:ann/lamps"));
+        assert_eq!(gh("ann/lamps#12").as_deref(), Some("github:ann/lamps"));
         assert_eq!(gh("codeberg.org/fern/notes/releases").as_deref(), Some("codeberg:fern/notes"));
         assert_eq!(gh("codeberg:fern/notes").as_deref(), Some("codeberg:fern/notes"));
         assert_eq!(gh("https://codeberg.org/fern"), None);
