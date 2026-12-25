@@ -16,6 +16,9 @@
 //! (`ui/theme.slint`, `tests/contrast.rs`), written again here so that whoever makes a theme
 //! can check it with the command-line tool. Crumpet Market's own test says when the two
 //! have come apart.]
+//!
+//! What this file says is for whoever makes a theme, at a terminal, in English.
+//! `scripts/i18n.py` leaves this file out. (What a person is told is in `crate::plugins`.)
 
 use serde_json::Value;
 
@@ -45,7 +48,7 @@ pub struct Colours {
 }
 
 /// What a theme's file calls each colour, in the order of [`Colours`].
-const NAMES: [&str; 9] = ["page", "card", "raised", "line", "outline", "text", "quiet-text", "accent", "on-accent"]; // (not shown)
+const NAMES: [&str; 9] = ["page", "card", "raised", "line", "outline", "text", "quiet-text", "accent", "on-accent"];
 
 impl Colours {
     fn of(all: [Rgb; 9]) -> Colours {
@@ -189,14 +192,14 @@ fn too_close(colours: &Colours, around: &Around) -> Vec<(String, String, f64, f6
             found.push((what.to_string(), on.to_string(), far, least));
         }
     };
-    let grounds = [("page", colours.page), ("card", colours.card), ("raised", colours.raised)]; // (not shown)
+    let grounds = [("page", colours.page), ("card", colours.card), ("raised", colours.raised)];
     let words = [
-        ("text", colours.text),                                   // (not shown)
-        ("quiet-text", colours.quiet_text),                       // (not shown)
-        ("accent", colours.accent),                               // (not shown)
-        ("Crumpet Market's green for what is good", around.good), // (not shown)
-        ("Crumpet Market's brown for a warning", around.careful), // (not shown)
-        ("Crumpet Market's red for what is wrong", around.wrong), // (not shown)
+        ("text", colours.text),
+        ("quiet-text", colours.quiet_text),
+        ("accent", colours.accent),
+        ("Crumpet Market's green for what is good", around.good),
+        ("Crumpet Market's brown for a warning", around.careful),
+        ("Crumpet Market's red for what is wrong", around.wrong),
     ];
     for (what, colour) in words {
         for (at, (on, ground)) in grounds.into_iter().enumerate() {
@@ -204,31 +207,26 @@ fn too_close(colours: &Colours, around: &Around) -> Vec<(String, String, f64, f6
             // A chip is its own colour over the page, faintly, with its words on that.
             if at < 2 {
                 ask(what, &format!("its own chip on {on}"), colour, over(colour, ground, 0.14), WORDS);
-                // (not shown)
             }
         }
     }
-    ask("on-accent", "accent", colours.on_accent, colours.accent, WORDS); // (not shown)
-                                                                          // A running download fills its bar with the accent, and its words stay on it.
+    ask("on-accent", "accent", colours.on_accent, colours.accent, WORDS);
+    // A running download fills its bar with the accent, and its words stay on it.
     for (on, ground) in &grounds[1..] {
         ask("text", &format!("a filled bar on {on}"), colours.text, over(colours.accent, *ground, 0.32), WORDS);
-        // (not shown)
     }
     // An app's maker is named over its picture, which may be of any colour.
     for (on, art) in [("a white picture", [255; 3]), ("a black picture", [0; 3])] {
-        // (not shown)
         ask("quiet-text", &format!("page over {on}"), colours.quiet_text, over(colours.page, art, 0.84), WORDS);
-        // (not shown)
     }
     for (on, ground) in grounds {
-        ask("outline", on, colours.outline, ground, SHAPES); // (not shown)
+        ask("outline", on, colours.outline, ground, SHAPES);
     }
     for (on, ground) in &grounds[..2] {
-        ask("Crumpet Market's focus ring", on, around.focus, *ground, SHAPES); // (not shown)
+        ask("Crumpet Market's focus ring", on, around.focus, *ground, SHAPES);
         for source in around.sources {
-            ask("a source's own colour", on, source, *ground, SHAPES); // (not shown)
+            ask("a source's own colour", on, source, *ground, SHAPES);
             ask("text", &format!("a source's chip on {on}"), colours.text, over(source, *ground, 0.2), WORDS);
-            // (not shown)
         }
     }
     found
@@ -259,7 +257,7 @@ fn side(file: &Value, name: &str) -> std::result::Result<Option<Colours>, String
 }
 
 fn both(file: &Value) -> std::result::Result<Theme, String> {
-    let theme = Theme { light: side(file, "light")?, dark: side(file, "dark")? }; // (not shown)
+    let theme = Theme { light: side(file, "light")?, dark: side(file, "dark")? };
     match theme {
         Theme { light: None, dark: None } => Err("it has neither \"light\" nor \"dark\" colours".into()),
         _ => Ok(theme),
@@ -269,7 +267,7 @@ fn both(file: &Value) -> std::result::Result<Theme, String> {
 impl Theme {
     fn sides(&self) -> Vec<(&'static str, Colours, &'static Around)> {
         let [light, dark] = &AROUND;
-        let both = [("light", self.light, light), ("dark", self.dark, dark)]; // (not shown)
+        let both = [("light", self.light, light), ("dark", self.dark, dark)];
         both.into_iter().filter_map(|(name, side, around)| Some((name, side?, around))).collect()
     }
 
@@ -310,7 +308,6 @@ pub fn problems(file: &Value) -> Vec<String> {
         close.retain(|(what, on, _, _)| said.insert((what.clone(), on.clone())));
         found.extend(close.into_iter().map(|(what, on, far, least)| {
             format!("{name}: {what} on {on} is {far:.2} to 1, and has to be {least} to 1")
-            // (not shown)
         }));
     }
     found

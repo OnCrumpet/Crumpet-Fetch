@@ -210,9 +210,17 @@ pub struct Look {
 const UNREADABLE: &str = "Its crumpet-plugin.json is missing or can't be read.";
 const NEWER: &str = "It needs a newer Crumpet Market.";
 const NO_SOURCE: &str = "It doesn't say where its apps are.";
-const NO_COLOURS: &str = "Its colours are missing or can't be read.";
-const HARD_TO_READ: &str = "Its colours make some text hard to read.";
 const FALSE_NAME: &str = "It uses the name of a source Crumpet Market already has.";
+
+impl Refused {
+    /// The reason, for whoever would have used it.
+    pub fn why(self) -> &'static str {
+        match self {
+            Refused::Unreadable => "Its colours are missing or can't be read.",
+            Refused::HardToRead => "Its colours make some text hard to read.",
+        }
+    }
+}
 
 const SYSTEMS: [(&str, Os); 5] = [
     ("linux", Os::Linux),     // (not shown)
@@ -303,8 +311,7 @@ fn read(text: &str, at: &str, platform: &Platform) -> std::result::Result<Read, 
     let about = line(&file.summary, 300);
     if kind == Kind::Theme {
         return match theme {
-            Err(Refused::Unreadable) => no(NO_COLOURS),
-            Err(Refused::HardToRead) => no(HARD_TO_READ),
+            Err(refused) => no(refused.why()),
             Ok(theme) => Ok(Read { kind, name, about, address: String::new(), theme: Some(theme) }),
         };
     }

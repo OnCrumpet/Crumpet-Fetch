@@ -143,7 +143,7 @@ fn the_demo_has_a_community() {
     let why: Vec<(&str, &str)> = all.hidden.iter().map(|hidden| (hidden.name.as_str(), hidden.why.as_str())).collect();
     assert!(why.contains(&("quick-tools", "It was reported for harmful apps.")), "{why:?}");
     assert!(why.contains(&("Sea shanties", NEWER)), "{why:?}");
-    assert!(why.contains(&("Pale mist", HARD_TO_READ)), "{why:?}");
+    assert!(why.contains(&("Pale mist", crate::themes::Refused::HardToRead.why())), "{why:?}");
     assert!(why.contains(&("Pocket apps", "Its apps are for iOS, not for this device.")), "{why:?}");
 
     // A theme's colours are in its own file: there is nothing more to fetch.
