@@ -205,7 +205,7 @@ Within a plain block.
 
 </div>
 <div
-  hidden title=\"</div>\"><!-- </div> --><div>
+  title=\"</div>\" hidden><!-- </div> --><div>
 
 Run this too.
 
