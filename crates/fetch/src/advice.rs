@@ -30,6 +30,9 @@ pub fn sandboxed(fact: &Fact) -> Option<bool> {
     }
 }
 
+/// How what is said of Crumpet's own apps begins (see `safety::of_app`).
+const OWN: &str = "Crumpet makes this app"; // (not shown)
+
 /// The security details in a few words each, most telling first: who reviews it,
 /// whether its publisher is confirmed, whether it is sandboxed, whether the
 /// download is checked. A risk is said; something merely worth knowing is left
@@ -46,6 +49,7 @@ pub fn verdict(facts: &[Fact], kind: SourceKind, system: &str) -> Vec<Brief> {
         match (about, fact.mark) {
             (About::Review, Mark::Good) => say(Mark::Good, format!("Reviewed by {reviewer}")),
             (About::Review, Mark::Risk) => say(Mark::Risk, "Not reviewed".to_string()),
+            (About::Review, Mark::Note) if fact.text.starts_with(OWN) => say(Mark::Note, "Made by Crumpet".to_string()),
             (About::Publisher, Mark::Good) => say(Mark::Good, "Publisher confirmed".to_string()),
             (About::Access, mark) => match sandboxed(fact) {
                 Some(true) => say(mark, "Sandboxed".to_string()),
