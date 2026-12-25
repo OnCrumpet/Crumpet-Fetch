@@ -7,6 +7,316 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+## 0.11.0 (2026-12-25)
+
+- The lists of what an account owns and of the sales told are files only the person can
+  read.
+- A code sign-in to GitHub or Steam goes on through a short loss of network, or a problem
+  of the server's own, for as long as the code is good.
+- Games of a long wishlist whose names could not be asked for this time are asked about
+  again at the next look. `Source::names` and `gog_titles::names` give an empty name for
+  what the store answered about and does not know; what is left out was not answered.
+- A keyring installed later takes over the stores' keys (GOG, Steam) that were kept in the
+  private file until then: the person stays signed in, and nothing of them stays in the
+  file. Signing out clears both places, also a keyring that was away at the time
+  (`secrets::Together`; `Keeper::all_in_keyring` says no while the file still has any).
+- For clients: `SignInWindow::sign_out` and `settle` sign the sign-in window out of a
+  store, in place of removing its folder: tried again where the folder is still in use,
+  finished at the next start or before a window opens, and on a Mac, where the session
+  is not in the folder, cleared where it is. There each store's session has a place of
+  its own now, so signing in to Steam or GOG again is asked for once.
+  `window::session_kept` says whether there is one to sign out of.
+- The window that posts a review no longer keeps the processor busy while it waits.
+- For clients: `steam_key` holds what is noted of a Steam Web API key, for every app
+  alike. A key still to be taken away on Steam is noted with whose it is, and asked about
+  only as that account.
+- Taking a Steam Web API key away counts as done only on Steam's own page saying the
+  account has none. An error, a request to wait or a sign-in page is no answer.
+- `crumpet-fetch` no longer installs or updates Crumpet Market itself, which checks its own
+  updates. `upgrade` leaves an app whose publisher or build changed since it was installed,
+  and an AppImage kept where the person put it, and says so; `install` says what changed.
+- `crumpet-fetch repos` changes nothing where the command's settings file cannot be read,
+  instead of starting it anew, and says which file and why.
+- The Windows build of `crumpet-fetch` starts on a computer without the Visual C++
+  runtime: it is in the archive.
+- On Arch, Repair brings nothing in ahead of an update that could not go in: what lost
+  its files is put back at the version it has, from pacman's cache or its repositories,
+  or left and named ("Repaired, except for some packages."). Only a missing kernel is
+  still brought in new. Where Repair stops, pacman's own reason is said.
+- Repair on Arch also finds files that are there but damaged, by the sizes and checksums
+  pacman keeps, settings aside. It may take a few minutes longer. Start-up images that
+  are whole are not built again while files they are made from are still damaged.
+- An emptied record of a package is written anew at the version the package has, held
+  back or not, and is never lost: one that cannot be mended goes back to its place, as
+  does one an earlier Repair left aside. A big package no longer takes minutes.
+- An Arch update that pacman wrote down as failed is offered Repair. Repair, once done,
+  adds a line to pacman's log that says so.
+- A kernel or a module from the AUR, or built by hand, no longer ends every Arch update in
+  an error and holds the other kernels up.
+- "Your computer may not start" is no longer said on Manjaro, of unified images on `/efi`,
+  beside an old modules folder that `kernel-modules-hook` keeps until the restart, or
+  where the EFI disk is one the person may not read. The image of `linux-lts` no longer
+  counts as that of `linux`.
+- Pacman's lists for a check without `checkupdates` are kept in the person's own cache
+  folder. Turning on multilib leaves pacman's settings readable whatever the umask is.
+- The system's own archive (Ubuntu's, Debian's, Mint's) is never offered to be switched
+  off when it cannot be read, and `os::switch_off_source` refuses it. Of an added source
+  only the part that failed is switched off, with a note in its file.
+- `os::refresh_lists` answers with an error where apt fetched only some of its lists or
+  none, and fetches zypper's too. `Check::lists_fetched` has the age of zypper's and
+  apk's lists.
+- On openSUSE and Alpine the kernel in use and the only one there is cannot be
+  uninstalled, nor what Alpine and postmarketOS need to start.
+- A project on GitHub, GitLab or Codeberg is one of an app's sources only where
+  something other than the project says so: the app's entry in a catalog names it (its
+  code, its home page, its licence or its download is there), Flathub's id is made from
+  it, or Crumpet Market's own lists have it. Its name, its owner's name, its stars, its
+  description and the website it gives for itself no longer count. Any other is a
+  result of its own. The lists now also have WezTerm, Zotero, BleachBit, Krita and mpv.
+  What an AUR package, a snap or an added repository says of a
+  project holds for that entry alone.
+- To know, a search asks the entries of Flathub, winget and F-Droid that are named like
+  a project it found, four at most, which addresses they name (`Source::addresses`).
+  `Catalog::search_with` says what it has before it asks.
+- `merge::Member::named_by` is new and says which entries tie a project to an app.
+  `merge::restore` takes a project back only with that, or where the ids alone tell: a
+  client's kept list from an earlier version is put right as it is read.
+- An update of a Windows program on Linux keeps the Windows it has, with its settings
+  and everything saved in it, whatever the new version's file is called. It goes only
+  when the person removes the app.
+- After an update in place, or an install tried again, a Windows program is what
+  starts, not its installer, and an `.msi` that was put over an older version no longer
+  counts as failed.
+- Each Windows program has a folder of its own, named after the app. Programs that are
+  installed already stay where they are. Where two were set up in one folder, removing
+  one leaves the folder to the other.
+- A GOG game that was removed and is installed again gets its saves back from GOG's
+  cloud, or the person is asked where the two sides differ: what was last agreed with
+  the cloud is now kept in the game's folder and goes with it.
+- For clients: `install::execute_for` takes which app an install is for (`ForApp`: its id
+  and the library's entry) and is what finds a Windows program its folder; the other
+  `execute` functions go by the address, and an update through them may start in an empty
+  Windows. `install::remove_app` removes what was placed for an app, in place of
+  `remove_placed`. `winrun::folder_for_app` says which folder is an app's, and
+  `winrun::chosen_recipe` which run recipe was chosen for it. `winrun::folder_for` is for
+  GOG's games: for other addresses its folders have new names.
+- `install::stage`: what an install is on once its own download is over, told to whoever
+  asks with `stage::telling`. Setting up a Windows program tells each step (Proton being
+  fetched, with how much has come in, unpacked, the app's installer), as do a package
+  file and a Flatpak bundle. Until now a client heard only that it was still going, and
+  what `umu-run` prints is now in the install's log as well.
+- While another program works on an Arch system's packages (pacman, PackageKit for
+  Discover, Manjaro's pamac), `os::check` says that an update is being installed and
+  offers no `Repair` and no restart. Repair and the update run as root look who has
+  pacman's lock open, and leave it and everything else alone (code 78) while somebody
+  does. One of these programs sitting idle holds nothing up.
+- What pacman's `IgnorePkg` and `IgnoreGroup` hold back stays at its version in the
+  update and in Repair, kernels and drivers included. A kernel and the modules that
+  belong to it wait together; the log says so, and `Check::held` names them.
+- A Flatpak "can only open the files you choose" only where every permission it lists is
+  known to be harmless. Drives, the system's files, one other app's folder or the settings
+  of all the others, and leave to run programs outside the sandbox (`safety::COMMANDS`),
+  are said. `safety::of_flatpak` takes the app's id and what it may talk to.
+- GitHub's searches used up for the minute no longer close everything else of GitHub's, nor
+  the other way round: the two allowances are kept apart. `Http::quota` and `Http::spent`
+  are about the larger one.
+- Files are asked for as they are, not packed for the way, so that a `.tar.gz` some servers
+  label as packed keeps matching its checksum, and a paused one can be finished.
+- One file is fetched by one Crumpet program at a time: the second says that another is
+  downloading it (`http::ALREADY_COMING`), and Crumpet Market starting does not clear away
+  what the command line is fetching.
+- A download that fails on a full disk leaves no piece of itself behind.
+- A recipe's "latest" link is followed however its redirect is written: relative to the
+  page, or with another address in its query.
+- A garbled date from a torrent index, a news page or GOG leaves out the date, not
+  everything else that came with it.
+- `.sha512sum`, `.md5sum`, `.b3` and other checksum files are no longer listed as programs,
+  and files named like `app-win64-arm64.zip` are for ARM.
+- On Linux, downloads go to the folder the desktop calls Downloads, whatever its name
+  (`~/Téléchargements/crumpet`). Where `~/Downloads/crumpet` exists already it stays in use.
+- GOG's games have the age that the board of the person's country gives them, or the
+  strictest board where that one gave none, for Family mode to go by.
+- A Steam game's add-ons carry their own mark and age: one for adults is covered, and in
+  Family mode left out of the list, whatever the game itself is.
+- A GOG game's version is that of the installer this system uses, so an update is offered
+  when that one changes, not when Windows' does.
+- A game with no price in Steam's search is "Free" only where Steam says it is, not when it
+  is yet to come out. What Valve's test says of a controller is kept there too.
+- A Steam game's kind and the day it came out are read in every language, not only English.
+- A Google Play page opens where the maker's name is written in letters outside Latin.
+- winget's programs with Chinese, Japanese or Korean names are found on Windows, and one
+  that says of itself that it needs no internet can be opened.
+- On Linux, no answer about a program of winget's is told as that, not as "none of the
+  files work here"; its list is read again each day while a client stays open; and of a
+  program with an installer for each language the person's is used, else one for all of
+  them, else the English one (the language is the one of `Catalog::set_language`).
+- An F-Droid-format repository that does not answer, or whose list fails its check, is left
+  alone for ten minutes (one, where nothing of it is kept yet) instead of being waited for
+  by every search result and every page of its apps.
+- Two catalogs of one program no longer read one repository's list at the same time:
+  F-Droid's 78 MB are fetched once, and every app is there afterwards.
+- The texts of F-Droid's and other repositories' apps follow the language of
+  `Catalog::set_language`: read again apart from what the person is doing, and never from
+  an older signed list. `fdroid::on_metered_connection(true)` holds that back while the
+  connection is paid for by the megabyte; a client that knows says so.
+- A repository and its archive, on one site with one key, are two repositories: a second
+  one whose short id is taken has a longer one, and turning it down, or looking again at
+  one that is there, leaves the first's list alone. `fdroid::look_at` and `fdroid::forget`
+  take the person's `Set`; `Catalog`'s own functions are as they were.
+- An added repository that calls itself what one of the built-in ones is called is shown
+  with its address: "F-Droid (example.org)".
+- On Arch and its relatives, packages of a repository that was taken out of pacman.conf are
+  no longer offered; repositories that a file named with `Include` brings in still are.
+- A snap that has only a test version is installed from the channel that has it, instead
+  of with a command snapd refuses.
+- The key of the person's Jackett is left out of a kept torrent's address, as Prowlarr's
+  was, and one kept there before is taken out when the library is opened.
+  `indexers::Connection::with_key` puts it back for fetching that file from the person's
+  own Prowlarr or Jackett, and from nowhere else.
+- In a person's own list of apps, a file whose `sha256` is not one is left out, with the
+  reason where nothing else is there, instead of being offered unchecked. `sha256:` in
+  front of it is read.
+- `own::free_name` finds a name for a second list that goes by the same one, however long.
+- `Asset::may_be_changed_on_the_way`: a file at an `http://` address with nothing to check
+  it by, whose update a client leaves to the person.
+- `Catalog::recipe_page`: where the recipe in use can be read. None for the person's own.
+- On Linux with bubblewrap, a torrent search plugin can open no socket to the programs of
+  the person's session, the display among them, also those that have no file: it has the
+  network and nothing else. Where that cannot be done (another processor than x86-64 or
+  64-bit ARM), `torrent_search::shut_in_here` says it is not shut in.
+- A search plugin that keeps printing is stopped when its time is up, and only so much of
+  what it prints is read.
+- Releases named after a commit (RPCS3's builds) are taken in the order their project lists
+  them, and a newer one is offered: their figures are no longer read as a version.
+- `2.0b3` and `2.0a1` are test builds before `2.0`, and `3.5a` a fix after `3.5`.
+- Where one project releases several programs side by side, the command-line tool is no
+  update of the desktop app, and a first install offers the one with an installer.
+  `Catalog::details_for` and `Catalog::pick_release_for` take the installed version.
+- Which package manager a Linux system has goes by its distribution, and by the tools found
+  only where that is unknown: a game called `pacman` on Ubuntu, or `dpkg` on Fedora, no
+  longer changes how the system's own packages are installed.
+- A `family.json` that cannot be read is set aside, and Family mode stays on until someone
+  switches it off. `Family::open_told` says what became of the file, for a client to say so.
+- The choices of run recipe, and the torrent client's notes, are written whole or not at
+  all. Where the note of which torrents are shared cannot be read, none that is here is
+  shared until the person says so.
+- `merge::Group::lead_with` has another source lead and says why anew, with reasons of
+  their own for one the app is installed from, owned at or cheapest at, and for the
+  maker's own. On Windows a Windows program is no longer called one that would run
+  through Proton.
+- An app's icon from Flathub follows a change of it, instead of being asked for where the
+  old one was.
+- Apps from GitHub, GitLab and Codeberg: the owner is kept as who published it, and the
+  project's own number, so that a project given to another owner, or another project at an
+  abandoned address, is said before the next install or update. For what was installed
+  before, the old owner is put down as the entry follows its project: nothing is asked
+  where nothing changed. `AppSummary` has a new field, `project`.
+- An entry from a backup file no longer names the system package it was installed as, and
+  says which package it stands for where its name is of something else.
+- A downloaded Flatpak file is read before Flatpak is given it. One that goes by the name
+  of an app already on the device, and is not a new version of what the library's entry
+  holds, is not installed: `told::Action::AllowReplacing` names that app, for a client to
+  ask, and `install::may_replace` passes on the yes. `install::holds` says what an entry
+  has (`InstalledApp::flatpak`); without it every new version is asked about. Code that
+  matches every `told::Action` needs a case for it.
+- Such a file is installed as an app only, never as a runtime, and without the sources
+  it names: later versions come through the client, not through `flatpak update`. An app
+  installed from a file before keeps the address it had.
+- Flathub's apps are never installed from a source of the person's own that is called
+  `flathub` and points somewhere else. The system's Flathub is used, or the person is told.
+- Installing from Flathub works and shows how far it has got in every language: Flatpak's
+  own messages, which are read for both, are asked for untranslated.
+- `crumpet-fetch remove` takes off the person's own copy of an app that came from a
+  Flatpak file, where there is another for everyone.
+- An AUR package that shares its build script with others is the one that is installed,
+  with those of the others it needs. Nothing is built on an Arch system whose installed
+  packages are behind its lists: the system is to be updated first.
+- Whether something still needs a system package is read right in every language, and on
+  systems with dnf 4 too.
+- On Windows, removing an app never starts the uninstaller of another program whose name
+  only begins the same. Where it is not certain which one is meant, a client is to open
+  Windows' own Settings.
+- A downloaded package is checked once more as it is installed: what is installed as
+  root is a copy that has the checksum of the file that was checked.
+- What installers and programs print goes to files that only the person can read, and of
+  a long output its end, where the reason is, is kept as well as its beginning.
+- An AppImage never takes the place of a file of the person's own or of another app that
+  has the same name, and a copy that fails leaves the older version whole. Two apps
+  whose ids are alike have an entry each in the app menu.
+- What Settings offers to tidy up is never a file that an app is started by.
+- For clients: `install::uninstall_flatpak` uninstalls an app that Flatpak has once or
+  twice, and answers when it is done. `install::remove_replaced` is to be used for
+  `finish::Step::RemoveOld`.
+- The program that a run recipe names is started only where the program's installer
+  brought it. Recipes cannot name Windows' own programs or write files that are run.
+- A run recipe the person chose that cannot be found is said, and no other is used in
+  its place. Choosing another for an installed program also changes what the program is
+  told; `winrun::needs_installing` says whether it is to be installed again.
+- A Windows program's installer, and Windows' settings (`winrun::open_tool`), run on the
+  Proton the person chose, also where that is the standard one and a recipe asks for
+  another. The copy of `umu-run` that is fetched is brought up to date.
+- A torrent that is let go of while its description has yet to arrive does not come back,
+  and one whose sharing is switched off or on meanwhile goes by that.
+- What a GOG game's saves here and in the cloud last agreed on is kept for each GOG
+  account. Only files the cloud has count as in step with it, and
+  `gog_saves::Keep::SendOnly` says when files changed on both sides, after sending the
+  others.
+- `crumpet-fetch qbittorrent` reads the password from `CRUMPET_QBITTORRENT_PASSWORD` and
+  `crumpet-fetch indexers` the key from `CRUMPET_INDEXER_KEY`, and no longer from their
+  arguments.
+- On Crumpet OS, Crumpet Browser counts as installed: it is part of the system.
+  `Catalog::is_built_in` says so of an app, and `Catalog::installed_programs` lists it.
+- What is said of the safety of Crumpet's own apps is that Crumpet makes them and that
+  nobody else has reviewed them, in place of "Anyone can publish there".
+- `safety::as_part_of_system` says of such an app that the system updates it.
+- A client can tell which of the apps it just updated are still open in their old
+  version, and ask one to close so that it can be opened again (`running`). Flatpaks,
+  AppImages and the system's packages, on Linux. An app that does not close is never
+  forced to.
+- `install::flatpak_brings` says how much comes down for a Flathub app in all: the app,
+  its runtime and the parts Flatpak fetches with it, less what is on the device already.
+- `SignInWindow::ask_titled` opens a sign-in window under the title the client gives it
+  (`Titles`), so that it can be in the person's language. Without one it is in English,
+  as before.
+- A file for a processor without a name of its own is said to be "Built for another kind
+  of processor", where the sentence did not hold together.
+- The system fact "Desktop" is called "Desktop environment", and Flathub's own list says
+  "catalogue".
+- `os::SAYS` also holds what Crumpet OS answers when a change needed the PIN and it was
+  not given, so a client can show it in the person's language.
+- A search puts the app that was typed first: what bears that very name before what more
+  people use or what merely holds the word. `rank::named_first` does it.
+- Different programs that share a name are no longer offered as one: a game on Steam and
+  the program it is called after, a calculator and a console emulator, a server and the
+  app that connects to it. Where nothing in two listings settles it they stay apart.
+- One app's own entries are one card: a Microsoft Store and a winget listing of the same
+  makers, each region, version and packing in winget (newest first), and Linux packages
+  named for their window (`slack-desktop`). Firefox and Thunderbird come up once, not once
+  per language.
+- Apps that have closed, were replaced, are no longer maintained or are far behind their
+  makers' version say so in `AppSummary::warning`, and so do Windows programs that can't do
+  their job on Linux. The list is `data/cautions.json`, each entry with its source. An
+  entry with a warning does not lead a card another source has a current one for
+  (`merge::Why::Current` is new).
+- 190 more well-known Android apps are found by name on Google Play. The AUR and winget are
+  asked for a package of exactly the name typed as well.
+- A copy of an app that someone else put up says so and no longer comes first, and on
+  Windows and Android the makers' own app comes before their website.
+- A part of a word is no longer taken for a website, and a name such as "QEMU" is not set
+  right to that of another app.
+- From GitHub, a project's own program is offered before its helpers and debug data, and
+  its latest release before a test version. Publication dates that are none are left out.
+- A few of Google Play's games are listed from its page of all games alone, not from that
+  and sixteen others: about 0.5 MB in place of 6, and one answer to wait for.
+- An app on Google Play has its pictures, its kinds, its long description, and whether it
+  has ads or sells things inside (`Standing::inside`), where its page says so.
+- `system update` no longer fetches every language's translations for Flatpaks installed
+  for one person: only the person's own, as Flatpak does by itself. Nor are the other
+  languages counted as an update that is waiting.
+- A Flatpak install says how far it has got on a system in any language, and where the app
+  is the only thing to install. It stayed at 0% in both cases. What Flatpak itself
+  says when an install fails is now in English everywhere, which is how the known
+  reasons are recognised.
 - On Crumpet OS, `os::Check::changes` says what the person added to the tested system and
   which update that holds back, and `os::change_system` changes it: packages added or
   taken away, everything moved to Arch's newest, and back to the tested system. An
