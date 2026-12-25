@@ -155,10 +155,14 @@ fn a_packages_version_is_the_apps_own_with_more_in_it() {
         let test = Test { app: app.into(), version: tried.into(), ..fedora("2026-12-20", Outcome::Fails) };
         Known { tests: vec![test] }.mark(&AppId::parse(app).unwrap(), Some(offered), &here, NOW)
     };
-    for offered in ["1.4.0", "1.4.0-1.fc43", "2:1.4.0-3", "1.4.0-1ubuntu2", "1.4.0+dfsg-1"] {
+    for offered in
+        ["1.4.0", "1.4.0-1.fc43", "2:1.4.0-3", "1.4.0-1ubuntu2", "1.4.0+dfsg1-1", "1:1.4.0+build2-0ubuntu0.24.04.1"]
+    {
         assert_eq!(mark("dnf:kestrel", "1.4.0", offered), Some(Mark::Failed), "{offered}");
     }
-    assert_eq!(mark("dnf:kestrel", "1.4.0", "1.4.1-1.fc43"), None);
+    for another in ["1.4.1-1.fc43", "1.4.0-0.1.rc1.fc43", "1.4.0+git20260101-1"] {
+        assert_eq!(mark("dnf:kestrel", "1.4.0", another), None, "{another}");
+    }
     // Who wrote the package's whole version meant that package.
     assert_eq!(mark("dnf:kestrel", "1.4.0-1.fc43", "1.4.0-2.fc43"), None);
     // Elsewhere what follows is the maker's own: a test build is not the release.
@@ -171,6 +175,9 @@ fn an_old_pass_here_hides_no_fresh_one_nearby_but_a_failure_does() {
     let on = |here| mark_on("linux-x64-fedora", Some("1.5"), vec![here, nearby.clone()]);
     assert_eq!(on(fedora("2026-04-20", Outcome::Works)), Some(Mark::TestedNear("Linux".into())));
     assert_eq!(on(fedora("2026-12-01", Outcome::Fails)), None);
+    // One that a later pass here has answered is over.
+    let mended = vec![fedora("2026-01-01", Outcome::Fails), fedora("2026-05-01", Outcome::Works), nearby.clone()];
+    assert_eq!(mark_on("linux-x64-fedora", Some("1.5"), mended), Some(Mark::TestedNear("Linux".into())));
 }
 
 #[test]

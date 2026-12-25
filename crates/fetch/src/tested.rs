@@ -296,13 +296,24 @@ impl Test {
     }
 }
 
-/// The app's own version in a package's: "1.4.0" of "2:1.4.0-3.fc43".
+/// The app's own version in a package's: "1.4.0" of "2:1.4.0+dfsg1-3.fc43". What makes it
+/// another build stays in: a snapshot ("+git20260101"), or a release that says it comes
+/// before the real one ("-0.1.rc1").
 fn upstream(version: &str) -> &str {
-    let rest = match version.split_once(':') {
+    let mut rest = match version.split_once(':') {
         Some((epoch, rest)) if epoch.chars().all(|c| c.is_ascii_digit()) => rest,
         _ => version,
     };
-    rest.rsplit_once('-').map_or(rest, |(own, _)| own)
+    if let Some((own, release)) = rest.rsplit_once('-') {
+        if ["rc", "beta", "alpha", "pre"].iter().any(|early| release.contains(early)) {
+            return rest;
+        }
+        rest = own;
+    }
+    match rest.split_once('+') {
+        Some((own, more)) if !["git", "svn", "hg", "bzr"].iter().any(|from| more.contains(from)) => own,
+        _ => rest,
+    }
 }
 
 /// `YYYY-MM-DD`, and a day there is.
@@ -397,10 +408,11 @@ impl Known {
     /// to count, by those on another kind of the same system. (A failure here, also of
     /// another version, promises nothing by what worked elsewhere.)
     pub fn mark(&self, id: &AppId, offered: Option<&str>, platform: &Platform, now: u64) -> Option<Mark> {
-        let (reach, test) = self
-            .of(id, offered, platform, now)
-            .into_iter()
-            .find(|(_, test)| test.result == Outcome::Fails || test.holds(offered, now))?;
+        let mut found = self.of(id, offered, platform, now);
+        // (Only the first of each kind: a failure that a later pass answered is over.)
+        found.dedup_by_key(|(reach, _)| *reach);
+        let (reach, test) =
+            found.into_iter().find(|(_, test)| test.result == Outcome::Fails || test.holds(offered, now))?;
         if reach == Reach::Elsewhere || !test.holds(offered, now) {
             return None;
         }

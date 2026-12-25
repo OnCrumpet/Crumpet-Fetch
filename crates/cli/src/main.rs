@@ -332,7 +332,7 @@ fn main() -> ExitCode {
         Some("run-recipe") if (3..=4).contains(&args.len()) && args[1] == "from-lutris" => {
             run_recipe_from_lutris(&catalog, &args[2], args.get(3))
         }
-        Some("tested") if args.len() >= 8 && args[1] == "new" => tested_new(&catalog, &args[2..]),
+        Some("tested") if args.len() >= 8 && args[1] == "new" => tested_new(&catalog, demo, &args[2..]),
         Some("tested") if args.len() >= 3 && args[1] == "check" => tested_check(&args[2..]),
         Some("tested") if (3..=4).contains(&args.len()) && args[1] == "index" => tested_index(&args[2], args.get(3)),
         Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
@@ -1250,7 +1250,7 @@ fn recipe_index(folder: &str, to: Option<&String>) -> Result<(), String> {
 /// Write the file of a test. The version and the system are the tester's to say: the
 /// library knows what it installed, not what an update has made of it since, and a TV or
 /// a phone has no command line to ask.
-fn tested_new(catalog: &Catalog, args: &[String]) -> Result<(), String> {
+fn tested_new(catalog: &Catalog, demo: bool, args: &[String]) -> Result<(), String> {
     use crumpet_fetch::tested::{device_of, Test, FORMAT};
     let id = AppId::parse(&args[0]).ok_or_else(|| format!("\"{}\" is not an app's id", args[0]))?;
     let device = device_of(&catalog.platform).ok_or("no test can name a device like this one: --as names one")?;
@@ -1293,6 +1293,9 @@ fn tested_new(catalog: &Catalog, args: &[String]) -> Result<(), String> {
     };
     let text = serde_json::to_string_pretty(&test).map_err(|e| e.to_string())? + "\n";
     std::io::Write::write_all(&mut to, text.as_bytes()).map_err(|e| format!("cannot write {file}: {e}"))?;
+    if demo {
+        println!("(Of a made-up app, from --demo: not one to publish.)");
+    }
     println!("Wrote {file}");
     Ok(())
 }
