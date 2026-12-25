@@ -18,6 +18,7 @@
 //! it is not addressed to it. [That lowers the risk of an app's description giving an
 //! assistant orders. It cannot rule it out.]
 
+use crumpet_fetch::catalog::Vouched;
 use crumpet_fetch::library::Files;
 use crumpet_fetch::merge::Group;
 use crumpet_fetch::model::{human_size, source_page, AppId, AppSummary, SourceKind};
@@ -275,8 +276,9 @@ fn kept_back(app: &AppSummary) -> bool {
     app.adult || app.restricted || (app.id.source == SourceKind::Web && web::listed(&app.id.key).is_none())
 }
 
-const KEPT_BACK: &str = "that may be for adults only, about gambling or known for piracy, or a website Crumpet has \
-                         not looked at: only Crumpet Market itself shows those";
+const KEPT_BACK: &str = "that may be for adults only, that nobody could say the age for just now, that is about \
+                         gambling or known for piracy, or a website Crumpet has not looked at: only Crumpet Market \
+                         itself shows those";
 
 /// The same app from several stores as one, the way Crumpet Market lists it, without what
 /// is not told of here. Beside them, how many were kept back.
@@ -289,15 +291,53 @@ fn grouped(catalog: &Catalog, mut apps: Vec<AppSummary>) -> (Vec<Group>, usize) 
     (groups, kept_back)
 }
 
-/// The first `limit` of them whose age rating allows it, and how many had none that does.
-fn vouched_for(catalog: &Catalog, groups: &[Group], limit: usize) -> (Vec<Value>, usize) {
-    let first: Vec<&Group> = groups.iter().take(limit).collect();
-    let all = first.iter().flat_map(|group| std::iter::once(&group.lead).chain(&group.others)).cloned().collect();
-    let vouched = catalog.vouched_for(all);
-    let known = |app: &AppSummary| vouched.iter().any(|one| one.id == app.id);
-    let told: Vec<&Group> =
-        first.iter().copied().filter(|group| known(&group.lead) && group.others.iter().all(known)).collect();
-    (told.iter().map(|group| listed(catalog, &group.lead)).collect(), first.len() - told.len())
+/// What a list tells of the apps it was given.
+#[derive(Default)]
+struct Told {
+    apps: Vec<Value>,
+    /// So many turned out to be for adults, or for somebody older than Family mode allows.
+    left_out: usize,
+    /// So many had a store that did not say.
+    not_known: usize,
+    /// So many come after these.
+    more: usize,
+}
+
+impl Told {
+    /// The first `limit` that may be told of. A few more than those are looked at where
+    /// some may not, but not all: each may take a question of its own.
+    fn of(catalog: &Catalog, mut groups: Vec<Group>, limit: usize) -> Told {
+        let mut told = Told::default();
+        let mut looked_at = 0;
+        while told.apps.len() < limit && !groups.is_empty() && looked_at < limit + APPS_AT_MOST {
+            let next: Vec<Group> = groups.drain(..groups.len().min(limit - told.apps.len())).collect();
+            looked_at += next.len();
+            let each: Vec<Vec<AppSummary>> =
+                next.into_iter().map(|group| std::iter::once(group.lead).chain(group.others).collect()).collect();
+            let mut vouched = catalog.vouched_for(&each.concat()).into_iter();
+            for apps in each {
+                let mut said: Vec<_> = apps.into_iter().zip(vouched.by_ref()).collect();
+                // One store that says it is for adults speaks for all that have it; one
+                // that does not answer, for itself.
+                if said.iter().any(|(_, vouched)| *vouched == Vouched::No) {
+                    told.left_out += 1;
+                    continue;
+                }
+                said.retain(|(_, vouched)| *vouched == Vouched::Yes);
+                match said.first() {
+                    Some((app, _)) => told.apps.push(listed(catalog, app)),
+                    None => told.not_known += 1,
+                }
+            }
+        }
+        told.more = groups.len();
+        told
+    }
+
+    fn not_known(&self) -> Option<String> {
+        let apps = self.not_known;
+        (apps > 0).then(|| format!("{apps} left out, whose store did not say just now how old one has to be for them."))
+    }
 }
 
 fn at_most(limit: Option<usize>) -> usize {
@@ -315,14 +355,14 @@ fn search(catalog: &Catalog, asked: &Search) -> Result<Value, String> {
         return Err(format!("No store could be asked. {}", tidy(&found.errors.join(" "), 1000)));
     }
     let (apps, kept_back) = grouped(catalog, found.apps);
-    let limit = at_most(asked.limit);
-    let (told, unvouched) = vouched_for(catalog, &apps, limit);
-    let kept_back = kept_back + unvouched;
+    let told = Told::of(catalog, apps, at_most(asked.limit));
+    let kept_back = kept_back + told.left_out;
+    let not_known = told.not_known();
     let mut said = Map::new();
     said.insert("device".into(), catalog.platform.title().into());
-    said.insert("apps".into(), told.into());
-    if apps.len() > limit {
-        said.insert("more_apps".into(), (apps.len() - limit).into());
+    said.insert("apps".into(), told.apps.into());
+    if told.more > 0 {
+        said.insert("more_apps".into(), told.more.into());
     }
     if found.hidden > 0 {
         said.insert("found_but_nothing_for_this_device".into(), found.hidden.into());
@@ -337,7 +377,8 @@ fn search(catalog: &Catalog, asked: &Search) -> Result<Value, String> {
     if let Some(about) = found.about {
         said.insert("understood_as".into(), about.into());
     }
-    let errors: Vec<Value> = found.errors.iter().map(|error| tidy(error, 300).into()).collect();
+    let errors: Vec<Value> =
+        found.errors.iter().map(|error| tidy(error, 300)).chain(not_known).map(Value::from).collect();
     if !errors.is_empty() {
         said.insert("stores_that_did_not_answer".into(), errors.into());
     }
@@ -353,14 +394,19 @@ fn browse(catalog: &Catalog, asked: &Browse) -> Result<Value, String> {
     let Some(kind) = kinds.iter().find(|known| known.eq_ignore_ascii_case(kind)) else {
         return Err(format!("There is no kind \"{}\" here. The kinds are: {}.", tidy(kind, 60), kinds.join(", ")));
     };
-    let limit = at_most(asked.limit);
     let (apps, _) = grouped(catalog, catalog.category(kind, APPS_AT_MOST * 2));
-    let (apps, _) = vouched_for(catalog, &apps, limit);
-    if apps.is_empty() {
+    let told = Told::of(catalog, apps, at_most(asked.limit));
+    let not_known = told.not_known();
+    if told.apps.is_empty() {
         // (A store that is out of reach gives an empty list, and does not say so.)
-        return Err(format!("No store gave anything for {kind} just now. It may be that none could be reached."));
+        let why = not_known.unwrap_or_else(|| "It may be that no store could be reached.".into());
+        return Err(format!("There is nothing to tell of for {kind} just now. {why}"));
     }
-    Ok(json!({ "device": device, "kind": kind, "apps": apps }))
+    let mut said = json!({ "device": device, "kind": kind, "apps": told.apps });
+    if let Some(why) = not_known {
+        said["stores_that_did_not_answer"] = json!([why]);
+    }
+    Ok(said)
 }
 
 fn details(catalog: &Catalog, asked: &Details) -> Result<Value, String> {
@@ -496,9 +542,9 @@ fn for_windows(app: &AppSummary) -> bool {
 fn tidy(text: &str, length: usize) -> String {
     // (Two joiners stand together in some emoji, never more: a row of them is a message.)
     let mut joiners = 0;
-    let mut letters = text.trim().chars().filter(move |letter| {
+    let mut letters = text.trim().chars().filter(|letter| !unseen(*letter)).filter(move |letter| {
         joiners = if matches!(letter, '\u{200c}' | '\u{200d}' | '\u{fe0f}') { joiners + 1 } else { 0 };
-        joiners < 3 && !unseen(*letter)
+        joiners < 3
     });
     // (A tab or a line's end keeps words apart; other control characters are unseen.)
     let kept = letters.by_ref().take(length).map(|letter| if matches!(letter, '\t' | '\r') { ' ' } else { letter });
@@ -513,14 +559,15 @@ fn tidy(text: &str, length: usize) -> String {
 /// written in: no comments, tags, pictures, titles or the lines that say where links lead.
 /// The person sees none of those, and there a word meant for assistants alone would stand.
 /// (What is written as a block of HTML is left out whole, though a page shows some of it:
-/// which of it is seen takes a browser to say. For the same reason a paragraph ends where
-/// a tag comes that may hide what follows. Footnotes are left out: one that nothing refers
-/// to is not on the page.)
+/// which of it is seen takes a browser to say. For the same reason what stands within a
+/// block that may hide it is left out, and a paragraph ends where a tag comes that may.
+/// Footnotes are left out: one that nothing refers to is not on the page.)
 fn as_shown(markdown: &str) -> String {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
     let mut shown = String::new();
-    // Within so many pictures and footnotes, and after a tag that may hide.
-    let (mut within, mut hidden) = (0, false);
+    // Within so many pictures and footnotes; after a tag that may hide; within such blocks.
+    let (mut within, mut hidden, mut hiding) = (0, false, Vec::new());
+    let mut block = String::new();
     for event in Parser::new_ext(markdown, Options::ENABLE_FOOTNOTES) {
         if matches!(event, Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::Item | Tag::CodeBlock(_))) {
             hidden = false;
@@ -528,8 +575,10 @@ fn as_shown(markdown: &str) -> String {
         match event {
             Event::Start(Tag::Image { .. } | Tag::FootnoteDefinition(_)) => within += 1,
             Event::End(TagEnd::Image | TagEnd::FootnoteDefinition) => within -= 1,
-            Event::InlineHtml(tag) => hidden |= may_hide(&tag),
-            Event::Text(_) | Event::Code(_) if hidden => {}
+            Event::Html(line) => block.push_str(&line),
+            Event::End(TagEnd::HtmlBlock) => blocks_that_hide(&std::mem::take(&mut block), &mut hiding),
+            Event::InlineHtml(tag) => hidden |= tags(&tag).iter().any(|(name, plain)| !(*plain && dresses_up(name))),
+            Event::Text(_) | Event::Code(_) if hidden || !hiding.is_empty() => {}
             _ if within > 0 => {}
             Event::Text(words) | Event::Code(words) => shown.push_str(&words),
             Event::Start(Tag::Item) => shown.push_str("\n- "),
@@ -549,16 +598,90 @@ fn as_shown(markdown: &str) -> String {
     lines.join("\n").trim_end().to_string()
 }
 
-/// Could this tag hide what stands after it? All but the plain ones that dress a word up.
-fn may_hide(tag: &str) -> bool {
-    const PLAIN: [&str; 21] = [
-        "a", "abbr", "b", "br", "code", "del", "em", "i", "img", "ins", "kbd", "mark", "q", "s", "samp", "small",
-        "strike", "strong", "sub", "sup", "u",
-    ];
-    let tag = tag.to_ascii_lowercase();
-    let name = tag.trim_start_matches(['<', '/']).split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("");
-    let comment = tag.starts_with("<!--");
-    !comment && (!PLAIN.contains(&name) || ["hidden", "style"].iter().any(|word| tag.contains(word)))
+/// The tags in a piece of HTML: the name of each in small letters, `/` before one that
+/// closes, and whether it is plain, without an attribute that changes whether or how what
+/// is in it is seen. Comments are none.
+fn tags(html: &str) -> Vec<(String, bool)> {
+    let mut found = Vec::new();
+    let mut rest = html;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at + 1..];
+        if let Some(comment) = rest.strip_prefix("!--") {
+            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
+            continue;
+        }
+        // Up to its end, without what stands in quotes, where a `>` ends nothing and a
+        // word is no attribute's name.
+        let (mut tag, mut quote, mut end) = (String::new(), None, rest.len());
+        for (at, letter) in rest.char_indices() {
+            match (quote, letter) {
+                (None, '>') => {
+                    end = at + 1;
+                    break;
+                }
+                (None, '"' | '\'') => quote = Some(letter),
+                (None, _) => tag.extend(letter.to_lowercase()),
+                (Some(open), _) if open == letter => {
+                    quote = None;
+                    tag.push(' ');
+                }
+                _ => {}
+            }
+        }
+        rest = &rest[end..];
+        let mut words = tag.split(|c: char| c.is_whitespace() || (c == '/' && !tag.starts_with('/')));
+        let name = words.next().unwrap_or_default().to_string();
+        let plain = !words.any(|word| matches!(word.split('=').next(), Some("hidden" | "style")));
+        found.push((name, plain));
+    }
+    found
+}
+
+/// A tag that dresses a word up, and hides nothing.
+fn dresses_up(name: &str) -> bool {
+    let name = name.strip_prefix('/').unwrap_or(name);
+    matches!(
+        name,
+        "a" | "abbr"
+            | "b"
+            | "br"
+            | "code"
+            | "del"
+            | "em"
+            | "i"
+            | "img"
+            | "ins"
+            | "kbd"
+            | "mark"
+            | "q"
+            | "s"
+            | "samp"
+            | "small"
+            | "strike"
+            | "strong"
+            | "sub"
+            | "sup"
+            | "u"
+    )
+}
+
+/// Which blocks that may hide what is in them are open after this piece of HTML, `open`
+/// being those from before it. One that never closes hides all that follows, there as here.
+fn blocks_that_hide(html: &str, open: &mut Vec<String>) {
+    for (name, plain) in tags(html) {
+        if let Some(closed) = name.strip_prefix('/') {
+            // (Only the innermost can be closed: another's end says nothing of it.)
+            if open.last().is_some_and(|last| last == closed) {
+                open.pop();
+            }
+        } else if !matches!(name.as_str(), "img" | "br" | "hr" | "input" | "source")
+            && (!plain
+                || open.contains(&name)
+                || matches!(name.as_str(), "details" | "dialog" | "template" | "noscript"))
+        {
+            open.push(name);
+        }
+    }
 }
 
 /// Takes no room on the screen, or turns the letters after it round. (The joiners some

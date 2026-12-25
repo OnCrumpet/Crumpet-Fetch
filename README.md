@@ -78,7 +78,7 @@ Others are told the same in their settings, most of them in this form:
   without your sign-ins, so your private projects on GitHub stay out of it.
 - **Family mode counts here too**, and since an assistant cannot be asked for the PIN, what
   its store or Crumpet's own lists mark as for adults, as gambling or as known for piracy is
-  left out altogether. So are apps on Flathub whose age rating cannot be had just then, and
+  left out altogether. So are apps whose age Flathub or Steam cannot say just then, and
   websites that are not on Crumpet's own list.
 - **What the assistant reads goes to the company behind it**: what was looked up, what was
   found, what kind of system you have ("Linux · x86_64"), and, by the prices, your country.

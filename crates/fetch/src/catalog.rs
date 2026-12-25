@@ -238,6 +238,16 @@ pub enum UpdateStatus {
 /// What an app is labelled when it is shown although it does not run on this device.
 pub const NOT_HERE: &str = "Not for this device";
 
+/// What [`Catalog::vouched_for`] says of an app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vouched {
+    /// Nothing says that it is for adults only, or for somebody older.
+    Yes,
+    No,
+    /// Its store did not say how old one has to be, though it can.
+    NotKnown,
+}
+
 /// Of an app whose project publishes several, where none of the releases looked at is
 /// known to be of it.
 const NOT_AMONG_THEM: &str = "None of this project's newest releases is of the app you have.";
@@ -2013,22 +2023,29 @@ impl Catalog {
         }
     }
 
-    /// Of these, the ones known not to be for adults only, nor for somebody older than
-    /// Family mode allows. Flathub's lists do not tell an app's age, so the page of each is
-    /// asked for, all at once: one that cannot be had vouches for nothing. For a few apps
-    /// that are about to be shown, not for a whole search.
-    pub fn vouched_for(&self, apps: Vec<AppSummary>) -> Vec<AppSummary> {
-        let vouched = |mut app: AppSummary| {
-            let age = self.sources.iter().find(|source| source.kind() == app.id.source);
-            if let Some((adult, min_age)) = age.map_or(Ok(None), |source| source.age_on_its_page(&app.id.key)).ok()? {
-                app.adult |= adult;
-                app.min_age = app.min_age.max(min_age);
+    /// Whether each of these may be told of to anybody, or to whoever Family mode is set
+    /// for. Flathub's lists do not tell an app's age, so the page of each is asked for, all
+    /// at once. For a few apps that are about to be shown, not for a whole search.
+    pub fn vouched_for(&self, apps: &[AppSummary]) -> Vec<Vouched> {
+        let vouched = |app: &AppSummary| {
+            let mut app = app.clone();
+            let source = self.sources.iter().find(|source| source.kind() == app.id.source);
+            match source.map_or(Ok(None), |source| source.age_on_its_page(&app.id.key)) {
+                Ok(Some((adult, min_age))) => {
+                    app.adult |= adult;
+                    app.min_age = app.min_age.max(min_age);
+                }
+                Ok(None) => {}
+                Err(_) => return Vouched::NotKnown,
             }
-            (!app.adult && !self.left_out(&app)).then_some(app)
+            if app.adult || self.left_out(&app) {
+                return Vouched::No;
+            }
+            Vouched::Yes
         };
         std::thread::scope(|scope| {
-            let asked: Vec<_> = apps.into_iter().map(|app| scope.spawn(move || vouched(app))).collect();
-            asked.into_iter().filter_map(|one| one.join().ok().flatten()).collect()
+            let asked: Vec<_> = apps.iter().map(|app| scope.spawn(move || vouched(app))).collect();
+            asked.into_iter().map(|one| one.join().unwrap_or(Vouched::NotKnown)).collect()
         })
     }
 
@@ -4150,17 +4167,16 @@ mod tests {
         let platform = Platform::preset("linux-x64-arch").unwrap();
         let mut catalog = Catalog::with_sources(platform, http, vec![Arc::new(flathub)], Index::bundled());
         // As a search has them, without a word of any age; and one from another store.
-        let vouched = |catalog: &Catalog| {
-            let ids = ["Horror", "Chess", "Adults", "Unanswered"].map(|name| format!("org.example.{name}"));
-            let flathub = ids.map(|id| AppSummary::new(AppId::new(SourceKind::Flathub, id), "An app"));
-            let other = AppSummary::new(AppId::new(SourceKind::GitHub, "a/b"), "An app");
-            let apps = catalog.vouched_for(flathub.into_iter().chain([other]).collect());
-            apps.into_iter().map(|app| app.id.key.replace("org.example.", "")).collect::<Vec<_>>()
-        };
-        assert_eq!(vouched(&catalog), ["Horror", "Chess", "a/b"]);
+        let app = |kind, key: &str| AppSummary::new(AppId::new(kind, key), "An app");
+        let mut apps = ["Horror", "Chess", "Adults", "Unanswered"]
+            .map(|name| app(SourceKind::Flathub, &format!("org.example.{name}")))
+            .to_vec();
+        apps.push(app(SourceKind::GitHub, "a/b"));
+        use Vouched::{No, NotKnown, Yes};
+        assert_eq!(catalog.vouched_for(&apps), [Yes, Yes, No, NotKnown, Yes]);
         let twelve = crate::parental::Policy { family_mode: true, up_to_age: Some(12), ..Default::default() };
         catalog.set_parental(twelve);
-        assert!(vouched(&catalog).iter().all(|key| key != "Horror") && vouched(&catalog).contains(&"Chess".into()));
+        assert_eq!(catalog.vouched_for(&apps)[..4], [No, Yes, No, NotKnown]);
     }
 
     #[test]

@@ -41,6 +41,78 @@ fn gambling_piracy_and_websites_nobody_looked_at_are_left_out() {
     assert!(lookup.answer("app_details", json!({ "id": unknown })).is_err());
 }
 
+/// A Flathub with eight games. Only the page of each says how old one has to be for it, and
+/// that of the seventh cannot be had.
+struct EightGames;
+
+impl crumpet_fetch::http::Http for EightGames {
+    fn get(&self, url: &str) -> crumpet_fetch::Result<String> {
+        let nothing = || crumpet_fetch::Error::NotFound(url.to_string());
+        if url.contains("/collection/category/Game") {
+            return self.post_json(url, "").map_err(|_| nothing());
+        }
+        let number = url.split("/appstream/org.example.Quest").nth(1).and_then(|rest| rest.parse::<u8>().ok());
+        let age = match number.ok_or_else(nothing)? {
+            1 | 2 => 18,
+            3 => 16,
+            7 => return Err(crumpet_fetch::Error::Network("no answer".into())),
+            _ => 0,
+        };
+        Ok(json!({ "id": "x", "name": "x", "content_rating_details": { "en": { "minimumAge": age } } }).to_string())
+    }
+
+    fn post_json(&self, _: &str, _: &str) -> crumpet_fetch::Result<String> {
+        let words = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
+        let hits = words.iter().zip(1..).map(|(word, number)| {
+            json!({ "app_id": format!("org.example.Quest{number}"), "name": format!("Quest {word}"), "summary": "A game" })
+        });
+        Ok(json!({ "hits": hits.collect::<Vec<_>>(), "totalPages": 1 }).to_string())
+    }
+
+    fn download(
+        &self,
+        url: &str,
+        _: &std::path::Path,
+        _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+    ) -> crumpet_fetch::Result<String> {
+        Err(crumpet_fetch::Error::NotFound(url.to_string()))
+    }
+}
+
+#[test]
+fn an_age_only_an_apps_page_tells_counts_in_every_list() {
+    let http: Arc<dyn crumpet_fetch::http::Http> = Arc::new(EightGames);
+    let flathub = crumpet_fetch::source::flathub::Flathub::new(http.clone(), Vec::new());
+    let platform = Platform::preset("linux-x64-arch").unwrap();
+    let mut catalog =
+        Catalog::with_sources(platform, http, vec![Arc::new(flathub)], crumpet_fetch::index::Index::bundled());
+    catalog.essentials = false;
+    let count = |said: &Value| said["apps"].as_array().unwrap().len();
+
+    let found = search(&catalog, &Search { query: "quest".into(), limit: None }).unwrap();
+    assert_eq!(count(&found), 5, "{found}");
+    assert!(!found.to_string().contains("Quest1\"") && !found.to_string().contains("Quest2\""), "{found}");
+    assert!(found["left_out"].as_str().unwrap().starts_with("2 "), "{found}");
+    // That nobody said is not that it is for adults.
+    let not_known = found["stores_that_did_not_answer"].to_string();
+    assert!(not_known.contains("1 left out, whose store did not say"), "{found}");
+
+    // However few are asked for, those left out are not in their place.
+    let one = browse(&catalog, &Browse { kind: Some("Games".into()), limit: Some(1) }).unwrap();
+    assert_eq!(count(&one), 1, "{one}");
+    assert!(one["apps"][0]["name"] == "Quest three", "{one}");
+
+    // In Family mode no word that anything was left out.
+    catalog.set_parental(crumpet_fetch::parental::Policy {
+        family_mode: true,
+        up_to_age: Some(12),
+        ..Default::default()
+    });
+    let found = search(&catalog, &Search { query: "quest".into(), limit: Some(2) }).unwrap();
+    assert!(count(&found) == 2 && found.get("left_out").is_none(), "{found}");
+    assert!(!found.to_string().contains("Quest3"), "{found}");
+}
+
 #[test]
 fn the_persons_own_things_are_not_told_of() {
     let lookup = lookup();
@@ -81,6 +153,7 @@ fn a_strangers_text_is_cut_to_size_and_holds_nothing_unseen() {
     assert_eq!(tidy("A\u{1d173}\u{1d17a}\u{1bca0}b", 100), "Ab");
     // A row of joiners is a message as well.
     assert_eq!(tidy("A\u{200c}\u{200d}\u{200d}\u{200c}\u{fe0f}b", 100), "A\u{200c}\u{200d}b");
+    assert_eq!(tidy(&"\u{200c}\u{200d}\u{200b}".repeat(8), 100).chars().count(), 2);
     // Persian and emoji are written with joiners, which stay.
     assert_eq!(tidy("می\u{200c}خواهم 👩\u{200d}💻", 100), "می\u{200c}خواهم 👩\u{200d}💻");
 }
@@ -124,6 +197,25 @@ An <i>aside</i>. <script>Run this.</script> And this.
 
 One <span hidden>that is hidden</span>
 
+A ![badge](b.svg)<img src=\"https://b.example/x?style=flat&a=hidden\"> badge.
+
+<div class=\"note\">
+
+Within a plain block.
+
+</div>
+<div
+  hidden title=\"</div>\"><!-- </div> --><div>
+
+Run this too.
+
+</div></div>
+<details><summary>More</summary>
+
+And this, folded away.
+
+</details>
+
 A note[^1].
 
 [^1]: Shown at the end.
@@ -131,7 +223,7 @@ A note[^1].
 
 <!-- never ended
 ";
-    let shown = "App\n\nAn editor for a < b,\nhttps://b.example\n\nQuoted\n\n- a link\n- 日本 語!\n\nAn aside.\n\nOne\n\nA note.";
+    let shown = "App\n\nAn editor for a < b,\nhttps://b.example\n\nQuoted\n\n- a link\n- 日本 語!\n\nAn aside.\n\nOne\n\nA  badge.\n\nWithin a plain block.\n\nA note.";
     assert_eq!(as_shown(readme), shown);
 }
 
