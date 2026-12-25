@@ -51,6 +51,8 @@ if words[0] == "library":
         log("ERROR [LIBRARY]:\t There was an error syncing library")
         sys.exit(1)
     json.dump([{"id": "ent", "product": {"id": game, "title": "Tidewater", "sku": "SKU"}}], open(at("library.json"), "w"))
+elif words[0] == "auth" and told("no-bye"):
+    log("ERROR [AUTH_MANAGER]:\t Failed to deregister a device")
 elif words[0] == "auth":
     log("INFO [AUTH_MANAGER]:\t Successfully deregistered a device")
 elif words[0] == "install":
@@ -132,6 +134,11 @@ fn signing_in_answers_what_to_keep_and_leaves_it_nowhere() {
     std::fs::write(home(&dirs).join("no-list"), "").unwrap();
     assert!(sign_in(&NoNet, &dirs, &signed("ANabcdefgh"), &mut || true).is_err());
     assert!(std::fs::read_to_string(&asked).unwrap().contains("auth --logout") && nothing_left(&dirs));
+    // Where Amazon could not be told, the person is.
+    std::fs::write(home(&dirs).join("no-bye"), "").unwrap();
+    let said = sign_in(&NoNet, &dirs, &signed("ANabcdefgh"), &mut || true).unwrap_err().to_string();
+    assert!(said.contains("is on your account's list") && said.contains("Remove \"Amazon Games\""), "{said}");
+    until_told();
 }
 
 #[test]

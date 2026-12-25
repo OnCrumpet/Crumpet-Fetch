@@ -1308,6 +1308,7 @@ impl Http for DemoHttp {
         }) {
             return Ok(json!({ "Payload": { "ProductId": id, "Title": name, "PublisherName": "Lamplight Works",
                 "Description": about, "Categories": ["Adventure"], "DisplayPrice": "$19.99",
+                "AverageRating": 4.4, "RatingCount": 5200,
                 "ProductRatings": [{ "RatingId": "IARC:7", "RatingAge": 7 }] } })
             .to_string());
         }

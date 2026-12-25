@@ -329,22 +329,35 @@ pub fn sign_in(
     if let Err(e) = ended {
         // Stopped while it read the account's list, which it does before it ends.
         drop(room);
-        if kept.is_some() {
-            signed_out(dirs, kept.as_deref());
-        }
-        return Err(e);
+        return Err(match kept {
+            Some(kept) => none_of_the_accounts(dirs, &kept, e),
+            None => e,
+        });
     }
     let kept = kept.ok_or_else(|| Error::NotFound("Amazon did not know that sign-in. Try signing in again.".into()))?;
     drop(room);
     match library(http, dirs, &kept, going) {
         Ok(account) => Ok((kept, account)),
-        Err(e) => {
-            // Nobody will have this key: Amazon is told, or the device would stay in the
-            // account's list of them.
-            signed_out(dirs, Some(&kept));
-            Err(e)
-        }
+        Err(e) => Err(none_of_the_accounts(dirs, &kept, e)),
     }
+}
+
+/// A sign-in came to nothing after Amazon took this device on. Nobody will have its key:
+/// Amazon is told, or the device would stay in the account's list of them. Where that cannot
+/// be, the person has to know, also if they stopped it: that comes before `why` it failed.
+fn none_of_the_accounts(dirs: &Dirs, kept: &str, why: Error) -> Error {
+    match signed_out(dirs, Some(kept)) {
+        true => why,
+        false => still_on_the_list(),
+    }
+}
+
+/// That sign-in, where Amazon could not be told. (Shown after "Could not sign in to Amazon:".)
+pub fn still_on_the_list() -> Error {
+    Error::NotFound(
+        "This device is on your account's list all the same, since Amazon could not be told. Remove \"Amazon Games\" from the devices in your Amazon account."
+            .into(),
+    )
 }
 
 /// What the account owns now.
@@ -364,6 +377,7 @@ pub fn library(http: &dyn Http, dirs: &Dirs, kept: &str, going: &mut dyn FnMut()
 /// reached (answers whether it was), and nothing of the account is left with Nile. The games
 /// stay. (The keyring's own entry is for whoever called to forget.)
 pub fn signed_out(dirs: &Dirs, kept: Option<&str>) -> bool {
+    let _telling = Telling::new();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let taken_off = kept.filter(|_| program(dirs).is_file()).is_some_and(|kept| {
         let Ok(room) = Room::open(dirs, Some(kept)) else { return false };
@@ -379,6 +393,33 @@ pub fn signed_out(dirs: &Dirs, kept: Option<&str>) -> bool {
     let _turn = turn(dirs);
     let _ = std::fs::remove_file(data(dirs).join("library.json"));
     taken_off
+}
+
+/// How many are telling Amazon that this device is none of the account's any more.
+static TELLING: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+static TOLD: std::sync::Condvar = std::sync::Condvar::new();
+
+struct Telling;
+
+impl Telling {
+    fn new() -> Telling {
+        *TELLING.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Telling
+    }
+}
+
+impl Drop for Telling {
+    fn drop(&mut self) {
+        *TELLING.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        TOLD.notify_all();
+    }
+}
+
+/// For an app that has closed its window: wait until Amazon has been told of a sign-out
+/// under way, which nobody could tell it later, but no longer than telling it may take.
+pub fn until_told() {
+    let telling = TELLING.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = TOLD.wait_timeout_while(telling, std::time::Duration::from_secs(35), |many| *many > 0);
 }
 
 /// A game Nile has put on this device.
