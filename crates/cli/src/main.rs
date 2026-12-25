@@ -315,7 +315,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         Some("upgrade") => upgrade(&catalog, &dirs, &keeper, &state_path, &args[1..]),
-        Some("remove") if args.len() == 2 => remove(&dirs, &state_path, &args[1]),
+        Some("remove") if args.len() == 2 => remove(&dirs, &state_path, &own.stores, &args[1]),
         Some("scan") => {
             scan(&args[1..]);
             Ok(())
@@ -922,7 +922,7 @@ fn makers(catalog: &Catalog, args: &[String]) -> Result<(), String> {
 /// for it: a file it placed (in its own Applications folder only), its menu entry, a
 /// Flatpak. What the system's package manager installed is its to remove: that it is
 /// still there is said.
-fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
+fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) -> Result<(), String> {
     let (mut state, mut was) = state_to_change(state_path)?;
     let entry = state.remove(id).ok_or_else(|| format!("{id} is not in the library; see `crumpet-fetch library`"))?;
     if install::remove_app(dirs, &state, &entry) {
@@ -934,7 +934,7 @@ fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
     if let Some(app_id) = entry.id.strip_prefix("flathub:").or(from_store.map(|(_, app)| app)).or(bundled) {
         let removed = match from_store {
             Some((remote, _)) => install::uninstall_from_store(dirs, remote, app_id),
-            None => install::uninstall_flatpak(dirs, app_id, bundled.is_some()).map(|()| true),
+            None => install::uninstall_flatpak(dirs, app_id, bundled.is_some(), &stores.have().flatpaks).map(|()| true),
         };
         match removed {
             Ok(false) => println!("The copy of {app_id} from that store was not there any more."),

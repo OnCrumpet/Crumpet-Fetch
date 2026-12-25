@@ -115,6 +115,9 @@ pub struct Catalog {
     /// The person's language, shared with the sources that have texts in several
     /// (F-Droid-format repositories). Set with [`Catalog::set_language`].
     language: Arc<std::sync::RwLock<String>>,
+    /// The Flatpak stores the person added, shared with Flathub, which tells its own apps
+    /// from theirs. Set with [`Catalog::use_flatpak_stores`].
+    flatpak_stores: Arc<std::sync::RwLock<Vec<crate::source::flatpaks::Added>>>,
     /// Where repositories' lists are kept. `None` in the demo and in tests, which
     /// read no repository.
     repos_cache: Option<std::path::PathBuf>,
@@ -329,6 +332,7 @@ impl Catalog {
             ended: Default::default(),
             featured_cache: std::sync::Mutex::new(None),
             language: Default::default(),
+            flatpak_stores: Default::default(),
             repos_cache: None,
             stores_at: None,
             fdroid_index: None,
@@ -352,7 +356,8 @@ impl Catalog {
             crate::source::flathub::Flathub::new(self.http.clone(), roots)
                 .in_language(language)
                 .for_arch(self.platform.arch)
-                .telling_fit(self.platform.tells_fit()),
+                .telling_fit(self.platform.tells_fit())
+                .beside(self.flatpak_stores.clone()),
         );
         if let Some(slot) = self.sources.iter_mut().find(|s| s.kind() == SourceKind::Flathub) {
             *slot = flathub;
@@ -393,6 +398,7 @@ impl Catalog {
             ended: Default::default(),
             featured_cache: std::sync::Mutex::new(None),
             language: Default::default(),
+            flatpak_stores: Default::default(),
             repos_cache: None,
             stores_at: None,
             fdroid_index: None,
@@ -1009,6 +1015,7 @@ impl Catalog {
         roots: Vec<std::path::PathBuf>,
     ) {
         self.sources.retain(|source| source.kind() != SourceKind::FlatpakStore);
+        *self.flatpak_stores.write().unwrap_or_else(|held| held.into_inner()) = added.clone();
         if !added.is_empty() {
             let (arch, language) = (self.platform.arch, self.language.clone());
             self.sources
@@ -3319,6 +3326,34 @@ mod tests {
         // Where Flatpak cannot be had from the system (Alpine here), Flathub is not asked.
         let alpine = Catalog::demo(Platform::preset("linux-x64-alpine").unwrap());
         assert!(alpine.search("quillpad").apps.iter().all(|app| app.id.source != SourceKind::Flathub));
+    }
+
+    #[test]
+    fn an_added_stores_copy_is_not_flathubs() {
+        let mut catalog = Catalog::demo(Platform::preset("linux-x64-arch").unwrap());
+        let of_flathub = |catalog: &Catalog| {
+            let found = catalog.search("quillpad").apps;
+            found.into_iter().find(|app| app.id.source == SourceKind::Flathub).expect("Flathub is asked")
+        };
+        let id = of_flathub(&catalog).id;
+        let root = std::env::temp_dir().join(format!("crumpet-fetch-two-stores-{}", std::process::id()));
+        let app = root.join("app").join(&id.key).join("current/active");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("deploy"), "teapot\0abc\0").unwrap();
+        let teapot = crate::source::flatpaks::Added { remote: "teapot".into(), ..Default::default() };
+        let installed = |catalog: &Catalog| {
+            let page = catalog.details(&id).unwrap();
+            assert_eq!(page.summary.installed_version, of_flathub(catalog).installed_version);
+            page.summary.installed_version.is_some()
+        };
+        catalog.use_flatpak(vec![root.clone()], "en");
+        assert!(installed(&catalog), "from a store nobody added here");
+        // Whichever of the two is said first.
+        catalog.use_flatpak_stores(vec![teapot], "flatpak".into(), vec![root.clone()]);
+        assert!(!installed(&catalog));
+        catalog.use_flatpak(vec![root.clone()], "de");
+        assert!(!installed(&catalog));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

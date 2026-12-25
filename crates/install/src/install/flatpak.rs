@@ -593,13 +593,14 @@ fn in_the_way(dirs: &Dirs, id: &str, held: bool) -> Option<String> {
 /// Take the app of this id off the device, and wait until Flatpak has. `from_file` is
 /// that it came from a downloaded file: that copy is this person's own, and one that is
 /// there for everyone stays. Any other is Flathub's (or Fedora's), wherever it is, and a
-/// copy from elsewhere stays. Flatpak is always told which: with two there it asks, and
+/// copy from elsewhere stays, and always one from a store the person `added` (see
+/// [`uninstall_from_store`]). Flatpak is always told which: with two there it asks, and
 /// with nobody to answer it removes nothing.
-pub fn uninstall_flatpak(dirs: &Dirs, id: &str, from_file: bool) -> Result<()> {
+pub fn uninstall_flatpak(dirs: &Dirs, id: &str, from_file: bool, added: &[flatpaks::Added]) -> Result<()> {
     if !flatpak_app_id_ok(id) {
         return Err(Error::Unsupported(format!("\"{id}\" is not a Flatpak app")));
     }
-    for (scope, named) in copies_of(dirs, id, from_file) {
+    for (scope, named) in copies_of(dirs, id, from_file, added) {
         let mut args = vec!["uninstall", "--noninteractive", "--assumeyes"];
         args.extend(scope.as_deref());
         args.push(&named);
@@ -670,8 +671,15 @@ fn copies(dirs: &Dirs, id: &str) -> Vec<Copy> {
 /// it by the id; one of several is named with its branch, since the same person can have
 /// two (Flathub's `stable` and a file's `master`), and by the id alone Flatpak takes off
 /// neither.
-fn copies_of(dirs: &Dirs, id: &str, from_file: bool) -> Vec<(Option<String>, String)> {
+fn copies_of(dirs: &Dirs, id: &str, from_file: bool, added: &[flatpaks::Added]) -> Vec<(Option<String>, String)> {
     let mut there = copies(dirs, id);
+    let theirs = |copy: &Copy| added.iter().any(|store| store.remote == copy.origin);
+    if there.iter().any(theirs) {
+        there.retain(|copy| !theirs(copy));
+        if there.is_empty() {
+            return Vec::new();
+        }
+    }
     there.retain(|copy| !from_file || copy.scope == "user"); // (not shown)
     if there.len() < 2 {
         return vec![(from_file.then(|| "--user".to_string()), id.to_string())];

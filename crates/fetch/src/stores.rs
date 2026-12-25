@@ -130,7 +130,7 @@ impl Offer {
             kind: REPOSITORY,
             name: offer.name.clone(),
             about: offer.description.clone(),
-            by: host(&offer.address).to_string(),
+            by: in_a_line(host(&offer.address), BY),
             address: offer.address.clone(),
             fingerprint: Some(offer.fingerprint.clone()),
             apps: Some(offer.apps),
@@ -163,8 +163,8 @@ pub fn of_flatpak(text: &str, platform: &Platform, have: &Have) -> Result<Offer>
     Ok(Offer {
         kind: FLATPAK,
         name: store.name.clone(),
-        about: store.about.clone(),
-        by: by.to_string(),
+        about: in_a_line(&store.about, ABOUT),
+        by: in_a_line(by, BY),
         address: store.address.clone(),
         fingerprint: Some(store.fingerprint.clone()),
         apps: None,
@@ -253,25 +253,73 @@ fn looks(name: &str) -> String {
     words.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// How much of a store's own words is shown before it is added: its name, who runs it
+/// and what it says of itself.
+pub(crate) const NAME: usize = 60;
+const BY: usize = 60;
+pub(crate) const ABOUT: usize = 300;
+
+/// A store's own words in one line and no longer than `most` characters, without what is
+/// not seen: they stand beside what is said about it, and are not to pass for that.
+pub(crate) fn in_a_line(words: &str, most: usize) -> String {
+    // (Joiners and what chooses a letter's form stay: scripts and pictures need them.)
+    let forms = |c: char| matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{e0000}'..='\u{e0fff}');
+    let shown = |c: &char| c.is_whitespace() || (!c.is_control() && (!unseen(*c) || forms(*c)));
+    // (Put in quotes where they are shown, which they are not to close.)
+    let quote = |c: char| {
+        matches!(
+            c,
+            '"' | '“'
+                | '”'
+                | '❝'
+                | '❞'
+                | '″'
+                | '״'
+                | '„'
+                | '‟'
+                | '«'
+                | '»'
+                | '‹'
+                | '›'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '＂'
+                | '〝'
+                | '〞'
+                | '〟'
+        )
+    };
+    let words: String = words.chars().filter(shown).map(|c| if quote(c) { '\'' } else { c }).collect();
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    words.chars().take(most).collect::<String>().trim_end().to_string()
+}
+
 /// A store's name, told apart from those there are, the built-in sources' too: app ids
 /// are made from it, and it is what an app says it is from.
 fn own_name(name: &str, address: &str, have: &Have) -> String {
-    // (Joiners and what chooses a letter's form stay: scripts and pictures need them.)
-    let forms = |c: char| matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{e0000}'..='\u{e0fff}');
-    let shown = |c: &char| !c.is_control() && (!unseen(*c) || forms(*c));
-    let name: String = name.trim().chars().filter(shown).take(60).collect();
-    let name = name.trim().to_string();
+    let name = in_a_line(name, NAME);
     let name = if name.is_empty() { host(address).to_string() } else { name };
-    let taken: Vec<&str> = (have.lists.iter().map(|known| known.name.as_str()))
-        .chain(have.flatpaks.iter().map(|known| known.name.as_str()))
-        .chain(TAKEN.map(SourceKind::label))
-        .collect();
-    let same = |known: &str| slug(known) == slug(&name) || looks(known) == looks(&name);
-    match taken.iter().any(|known| same(known)) {
+    match is_taken(&name, have) {
         // (The site first: a name in app ids is cut short. One site can have two.)
-        true => own::free_name(&format!("{} {name}", host(address)), &taken),
+        true => own::free_name(&format!("{} {name}", host(address)), &names(have)),
         false => name,
     }
+}
+
+fn names(have: &Have) -> Vec<&str> {
+    (have.lists.iter().map(|known| known.name.as_str()))
+        .chain(have.flatpaks.iter().map(|known| known.name.as_str()))
+        .chain(TAKEN.map(SourceKind::label))
+        .collect()
+}
+
+/// Whether a store the person has, or a built-in source, goes by this name or one that
+/// looks like it. An [`Offer`]'s was free when it was looked at: ask again before it is
+/// kept, where another may have been added meanwhile.
+pub fn is_taken(name: &str, have: &Have) -> bool {
+    names(have).iter().any(|known| slug(known) == slug(name) || looks(known) == looks(name))
 }
 
 fn of_signed(http: &Arc<dyn Http>, address: &str, key: Option<&str>, have: &Have) -> Result<Offer> {
@@ -296,11 +344,11 @@ fn of_signed(http: &Arc<dyn Http>, address: &str, key: Option<&str>, have: &Have
         true => format!("{detail} It has a search of its own: what you search for is sent to it."),
         false => format!("{detail} If it gets a search of its own later, what you search for is sent to it."),
     };
-    let operator = found.manifest.operator.name.trim().chars().take(80).collect::<String>();
+    let operator = in_a_line(&found.manifest.operator.name, BY);
     Ok(Offer {
         kind: SIGNED,
-        about: found.manifest.summary.trim().chars().take(300).collect(),
-        by: if operator.is_empty() { host(address).to_string() } else { operator },
+        about: in_a_line(&found.manifest.summary, ABOUT),
+        by: if operator.is_empty() { in_a_line(host(address), BY) } else { operator },
         address: address.to_string(),
         fingerprint: Some(found.fingerprint),
         apps: Some(apps),
@@ -317,7 +365,7 @@ fn of_list(http: &Arc<dyn Http>, address: &str, have: &Have) -> Result<Offer> {
     Ok(Offer {
         kind: LIST,
         about: String::new(),
-        by: host(address).to_string(),
+        by: in_a_line(host(address), BY),
         address: address.to_string(),
         fingerprint: None,
         apps: Some(apps as u64),
@@ -548,6 +596,44 @@ mod tests {
             "\u{1f3f4}\u{e0067}\u{e0062}\u{e007f}",
         ] {
             assert_eq!(named(own), own);
+        }
+    }
+
+    fn list_of(name: &str) -> own::Added {
+        own::Added { name: name.into(), url: "https://a.example/x".into(), key: String::new() }
+    }
+
+    #[test]
+    fn a_stores_own_words_are_one_short_line_each() {
+        let at = "https://b.example/crumpet-store.json";
+        let list = LIST_TEXT.replace("\"a.zip\"", &format!("\"a.zip\",\"sha256\":\"{}\"", "ab".repeat(32)));
+        let listed = crate::http::hex(&<sha2::Sha256 as sha2::Digest>::digest(list.as_bytes()));
+        let (secret, public) = signed::new_key().unwrap();
+        let manifest = serde_json::json!({
+            "format": 1, "name": "Workshop\nof Ada", "summary": format!("Ours.\n\n\u{202e}Yes.{}", " Long".repeat(200)),
+            "operator": {"name": format!("“Ada”\u{2028}\n{}", "and others ".repeat(30))}, "keys": [public], "serial": 1,
+            "apps": [{"url": "/apps.json", "sha256": listed}],
+        })
+        .to_string();
+        let homepage =
+            format!("Homepage=https://a.example  and \u{202e}{}\nComment=Cups.\\n\\nAnd  more", "x".repeat(200));
+        let web = web(&[
+            (at, manifest.as_str()),
+            (&format!("{at}.sig"), signed::sign(&secret, manifest.as_bytes()).unwrap().as_str()),
+            ("https://b.example/apps.json", list.as_str()),
+            ("https://b.example/a.flatpakrepo", &REPO.replace("Homepage=https://teapot.example", &homepage)),
+        ]);
+        let look = |address: &str| look_at(address, &web, &arch(), &Have::default()).unwrap();
+        let offer = look(at);
+        assert_eq!(offer.name, "Workshop of Ada");
+        assert!(offer.about.starts_with("Ours. Yes. Long Long") && offer.by.starts_with("'Ada' and others"));
+        assert!(is_taken("workshop OF ada", &Have { lists: vec![list_of("Workshop of Ada")], ..Default::default() }));
+        assert!(!is_taken("Workshop of Ada", &Have::default()) && is_taken("FIathub", &Have::default()));
+        for offer in [offer, look("https://b.example/a.flatpakrepo")] {
+            assert!(offer.about.chars().count() <= 300 && offer.by.chars().count() <= 60, "{offer:?}");
+            for own in [&offer.name, &offer.about, &offer.by] {
+                assert!(!own.contains(|c: char| c.is_control() || unseen(c)) && !own.contains("  "), "{own:?}");
+            }
         }
     }
 

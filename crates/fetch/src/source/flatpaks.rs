@@ -260,19 +260,30 @@ pub fn title(roots: &[PathBuf], remote: &str) -> String {
 /// first thing in the file Flatpak keeps beside the app (`deploy`, a GVariant that
 /// begins with it), which anybody may read and which costs no run of Flatpak.
 pub fn origin(roots: &[PathBuf], id: &str) -> Option<String> {
-    use std::io::Read;
     if !valid_key(SourceKind::Flathub, id) {
         return None;
     }
-    let read = |root: &PathBuf| {
-        let mut start = Vec::new();
-        let file = std::fs::File::open(root.join("app").join(id).join("current/active/deploy")).ok()?;
-        file.take(300).read_to_end(&mut start).ok()?;
-        let end = start.iter().position(|byte| *byte == 0)?;
-        String::from_utf8(start[..end].to_vec()).ok().filter(|name| !name.is_empty())
-    };
     // The person's own copy is the one Flatpak starts where there are two.
-    roots.iter().rev().find_map(read)
+    roots.iter().rev().find_map(|root| origin_of(&root.join("app").join(id).join("current")))
+}
+
+/// Where one branch of an app, in this folder, came from.
+fn origin_of(branch: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut start = Vec::new();
+    std::fs::File::open(branch.join("active/deploy")).ok()?.take(300).read_to_end(&mut start).ok()?;
+    let end = start.iter().position(|byte| *byte == 0)?;
+    String::from_utf8(start[..end].to_vec()).ok().filter(|name| !name.is_empty())
+}
+
+/// Where every copy of an app (`kind` is "app"), or of an add-on ("runtime"), in this installation came from: it can have several
+/// branches of one, each from another place, of which `current` is the one started.
+pub(super) fn origins(root: &Path, kind: &str, id: &str) -> Vec<String> {
+    let app = root.join(kind).join(id);
+    let inside = |folder: &Path| std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+    // (By processor, then by branch.)
+    let branches = inside(&app).flat_map(|processor| inside(&processor).collect::<Vec<_>>());
+    std::iter::once(app.join("current")).chain(branches).filter_map(|branch| origin_of(&branch)).collect()
 }
 
 /// The app's id among the stores the person added, for one Flatpak installed: `None`

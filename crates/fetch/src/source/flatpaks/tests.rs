@@ -127,6 +127,32 @@ fn what_is_installed_says_which_store_it_came_from() {
     assert_eq!(id("org.example.Spoon"), None, "Flathub's");
     assert_eq!((title(&roots, "teapot").as_str(), title(&roots, "gone").as_str()), ("Teapot apps", "gone"));
 
+    // Flathub's page of an app counts only a copy that isn't one of these stores'.
+    let here = |added: &[Added], app: &str| crate::source::flathub::is_here(&roots, added, app);
+    assert!(!here(&[teapot()], "org.example.Cup") && here(&[], "org.example.Cup"));
+    assert!(here(&[teapot()], "org.example.Spoon"));
+    std::fs::create_dir_all(root.join("runtime/org.example.Spoon.Tool.Lid")).unwrap();
+    assert!(here(&[teapot()], "org.example.Spoon.Tool.Lid"), "an add-on");
+    // One from each: Flathub's for everyone, and the store's for this person.
+    let both = root.join("own/app/org.example.Spoon/current/active");
+    std::fs::create_dir_all(&both).unwrap();
+    std::fs::write(both.join("deploy"), "teapot\0abc\0").unwrap();
+    let two = [root.clone(), root.join("own")];
+    assert!(crate::source::flathub::is_here(&two, &[teapot()], "org.example.Spoon"));
+    let lid = root.join("runtime/org.example.Spoon.Tool.Lid/x86_64/stable/active");
+    std::fs::create_dir_all(&lid).unwrap();
+    std::fs::write(lid.join("deploy"), "teapot\0abc\0").unwrap();
+    assert!(!here(&[teapot()], "org.example.Spoon.Tool.Lid"), "the store's own add-on");
+
+    // And both for this person, as two branches, where the store's is the one started.
+    let stable = root.join("own/app/org.example.Spoon/x86_64/stable/active");
+    std::fs::create_dir_all(&stable).unwrap();
+    let only_own = &two[1..];
+    std::fs::write(stable.join("deploy"), "teapot\0abc\0").unwrap();
+    assert!(!crate::source::flathub::is_here(only_own, &[teapot()], "org.example.Spoon"));
+    std::fs::write(stable.join("deploy"), "flathub\0abc\0").unwrap();
+    assert!(crate::source::flathub::is_here(only_own, &[teapot()], "org.example.Spoon"));
+
     // One with a name that is taken gets another.
     let text = described(&format!("Title=Teapot\nUrl=https://b.example.org/r\nGPGKey={KEY}"));
     assert_eq!(read(&text).unwrap().accept(&roots).remote, "teapot-2");

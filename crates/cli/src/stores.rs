@@ -58,7 +58,7 @@ impl Flatpak {
 }
 
 impl Stores {
-    fn have(&self) -> Have {
+    pub fn have(&self) -> Have {
         Have {
             lists: self.lists.iter().map(List::for_fetch).collect(),
             flatpaks: self.flatpaks.iter().map(Flatpak::for_fetch).collect(),
