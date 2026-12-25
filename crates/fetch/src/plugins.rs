@@ -5,11 +5,17 @@
 //! `crumpet-plugin`; a client that opens its list of them asks GitHub for that topic and
 //! reads each project's file. What the file may say is in `docs/PLUGINS.md`.
 //!
-//! **A plugin is data, never a program.** The one kind there is so far is a source: the
-//! address of a list of apps, a signed Crumpet store, a Flatpak store or an F-Droid
-//! repository, added exactly as one the person pasted (`crate::stores`). A kind this
-//! version does not know is hidden with that as the reason, never guessed at. (Torrent
-//! search plugins do run code. They are no part of this, and are never listed.)
+//! **A plugin is data, never a program.** There are two kinds, both added exactly as an
+//! address the person pasted (`crate::stores`):
+//!
+//! * a source: the address of a list of apps, a signed Crumpet store, a Flatpak store or
+//!   an F-Droid repository;
+//! * recipes: a list of them, each saying how to find an app on its maker's website. No
+//!   one of ours has read these, so they are held to more than the shared ones
+//!   (`crate::recipe::from_outside`), and their apps are kept apart from the shared ones'.
+//!
+//! A kind this version does not know is hidden with that as the reason, never guessed at.
+//! (Torrent search plugins do run code. They are no part of this, and are never listed.)
 //!
 //! Nobody checks what is listed, and the list does not pretend otherwise: who made a
 //! plugin is their GitHub name and never what its file claims, and one that calls itself
@@ -28,6 +34,7 @@ use crate::http::{url_encode, Http};
 use crate::model::{days_since, SourceKind};
 use crate::platform::{Os, Platform};
 use crate::published;
+use crate::recipe::LeftOut;
 use crate::safety::{self, About, Fact, Mark};
 use crate::source::own;
 use crate::stores::{Accepted, Offer};
@@ -61,18 +68,22 @@ const NEW_FOR: i64 = 30;
 pub enum Kind {
     /// Somewhere apps come from.
     Source,
+    /// How to find apps on their makers' websites.
+    Recipes,
 }
 
 impl Kind {
     pub fn label(self) -> &'static str {
         match self {
             Kind::Source => "Source",
+            Kind::Recipes => "Recipes",
         }
     }
 
     fn of(word: &str) -> Option<Kind> {
         match word {
-            "source" => Some(Kind::Source), // (not shown)
+            "source" => Some(Kind::Source),   // (not shown)
+            "recipes" => Some(Kind::Recipes), // (not shown)
             _ => None,
         }
     }
@@ -505,9 +516,64 @@ fn fact(mark: Mark, about: About, text: impl Into<String>) -> Fact {
     Fact { mark, about, text: text.into(), permissions: Vec::new() }
 }
 
+/// A plugin that says it is one kind, and has another behind its address.
+pub(crate) fn not_as_it_says(plugin: &Plugin) -> Error {
+    Told::new("This plugin isn't what it says it is.")
+        .detail(format!("Its crumpet-plugin.json says it is one kind, and {} has another.", plugin.address))
+        .into()
+}
+
+/// How many websites, and how many recipes that are left out, are named one by one.
+const NAMED: usize = 6;
+
+/// What a list of recipes asks, and which of them are left out.
+fn of_recipes(recipes: &own::Recipes) -> Vec<Fact> {
+    let mut sites = recipes.hosts.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
+    if recipes.hosts.len() > NAMED {
+        sites += ", …";
+    }
+    let mut facts = vec![
+        fact(Mark::Risk, About::Download, format!("Its apps are downloaded from {sites}.")),
+        fact(
+            Mark::Risk,
+            About::Review,
+            "Crumpet Market doesn't check that these websites are the makers' own, and the plugin can change them later.",
+        ),
+    ];
+    for (name, why) in recipes.left_out.iter().take(NAMED) {
+        let name = line(name, 60);
+        facts.push(fact(
+            Mark::Note,
+            About::Review,
+            match why {
+                LeftOut::Unreadable => {
+                    format!("{name} is left out: its recipe can't be read, or needs a newer Crumpet Market.")
+                }
+                LeftOut::Network => format!("{name} is left out: its recipe names something other than a website."),
+                LeftOut::FalseName => {
+                    format!("{name} is left out: Crumpet Market already gets an app of that name from another website.")
+                }
+            },
+        ));
+    }
+    if let Some(more) = recipes.left_out.len().checked_sub(NAMED).filter(|more| *more > 0) {
+        facts.push(fact(Mark::Note, About::Review, format!("Left out as well: {more}.")));
+    }
+    facts
+}
+
+/// What was seen behind a plugin's address.
+#[derive(Debug, Default)]
+pub(crate) struct Seen {
+    pub here: Option<u64>,
+    /// It has a search of its own.
+    pub searches: bool,
+    pub recipes: Option<own::Recipes>,
+}
+
 /// What a store's offer comes to as a plugin: under the plugin's name, with what it can
 /// do and what to know first.
-pub(crate) fn look(plugin: &Plugin, offer: Offer, here: Option<u64>, searches: bool, system: &str, now: u64) -> Look {
+pub(crate) fn look(plugin: &Plugin, offer: Offer, seen: Seen, system: &str, now: u64) -> Look {
     let source = match &offer.accepted {
         Accepted::Flatpak(_) => SourceKind::FlatpakStore,
         Accepted::Repository(_) => SourceKind::Repo,
@@ -517,12 +583,13 @@ pub(crate) fn look(plugin: &Plugin, offer: Offer, here: Option<u64>, searches: b
         fact(Mark::Good, About::Access, "It adds its apps to your searches and to the home page."),
         fact(Mark::Good, About::Access, "It can't run anything by itself, or change your other plugins."),
     ];
-    if searches {
+    if seen.searches {
         can.push(fact(Mark::Note, About::Access, "It has a search of its own: what you search for is sent to it."));
     }
     let who =
         format!("Only {} decides what is in it. Crumpet Market checks neither the plugin nor its apps.", plugin.by);
     let mut risks = vec![fact(Mark::Risk, About::Review, who)];
+    risks.extend(seen.recipes.iter().flat_map(of_recipes));
     if days_since(&plugin.created, now).is_some_and(|days| days < NEW_FOR) {
         risks.push(fact(Mark::Risk, About::Review, "It has been on GitHub for less than a month."));
     }
@@ -544,7 +611,7 @@ pub(crate) fn look(plugin: &Plugin, offer: Offer, here: Option<u64>, searches: b
             fact(Mark::Note, About::Download, "Its list isn't signed, so nobody can tell if someone else changed it.")
         }
     });
-    Look { plugin: plugin.clone(), offer, here, can, risks }
+    Look { plugin: plugin.clone(), offer, here: seen.here, can, risks }
 }
 
 #[cfg(test)]

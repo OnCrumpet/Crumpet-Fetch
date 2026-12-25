@@ -989,18 +989,27 @@ impl Catalog {
     ) -> Result<crate::plugins::Look> {
         use crate::source::own::OwnSources;
         let mut offer = self.look_at_store(&plugin.address, have)?;
-        let (mut here, mut searches) = (None, false);
+        let (mut here, mut searches, mut recipes) = (None, false, None);
         if let crate::stores::Accepted::List(added) = &mut offer.accepted {
             // Under the name on its card, so that what was added is found again by it.
             added.name = crate::stores::own_name(&plugin.name, &added.url, have);
             offer.name.clone_from(&added.name);
             let store = OwnSources::new(self.http.clone(), vec![added.clone()]);
             let suits = |releases: &Vec<Release>| self.pick_release(releases).0.is_some_and(|r| !r.options.is_empty());
-            here = Some(store.everything()?.iter().filter(|releases| suits(releases)).count() as u64);
+            // Not known, where a recipe has a file whose name only its website says.
+            let every: Option<Vec<Vec<Release>>> = store.everything()?.into_iter().collect();
+            here = every.map(|every| every.iter().filter(|releases| suits(releases)).count() as u64);
+            if offer.kind == crate::stores::RECIPES {
+                recipes = Some(crate::source::own::recipes_at(self.http.as_ref(), &added.url)?);
+            }
             searches = store.stores().iter().any(|store| !store.live.search.is_empty());
         }
+        if recipes.is_some() != (plugin.kind == crate::plugins::Kind::Recipes) {
+            return Err(crate::plugins::not_as_it_says(plugin));
+        }
         let now = crate::library::now_unix();
-        Ok(crate::plugins::look(plugin, offer, here, searches, &self.platform.title(), now))
+        let seen = crate::plugins::Seen { here, searches, recipes };
+        Ok(crate::plugins::look(plugin, offer, seen, &self.platform.title(), now))
     }
 
     /// Drop what was fetched to look at a repository the person then did not add.

@@ -497,6 +497,151 @@ fn short(text: &str) -> String {
     }
 }
 
+// ---- recipes nobody of ours has read ----
+
+/// Why a recipe on somebody else's list is left out. The shared recipes are read by a
+/// person before they are published; these are not, so more is asked of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOut {
+    /// It can't be used as it is written, or needs a newer Crumpet Fetch.
+    Unreadable,
+    /// It names a host that is not a website everybody sees.
+    Network,
+    /// It has the name of an app there is a shared recipe for, and another website.
+    FalseName,
+}
+
+/// May somebody else's recipe name this host? A website's name does not end in a number,
+/// and is not on the person's own network: what a recipe finds goes into the next
+/// address it asks, so one that could read the router could also send away what it read.
+fn is_website(host: &str) -> bool {
+    let last = host.trim_end_matches('.').rsplit('.').next().unwrap_or("");
+    last.chars().any(|c| c.is_ascii_alphabetic()) && !last.starts_with("0x") && !crate::http::is_local(host)
+}
+
+/// The host GitHub's questions are asked at. The person's sign-in goes with whatever is
+/// asked there, so somebody else's recipe never asks anything of it.
+fn signed_in_host() -> Option<String> {
+    host_of(&format!("{}/", crate::http::github_api().trim_end_matches('/')))
+}
+
+/// May a file somebody else's recipe found be fetched from there? (Its hosts were looked
+/// at, and a name under one can still be the network's own: `nas.home.arpa`.)
+pub(crate) fn on_a_website(url: &str) -> bool {
+    host_of(url).is_some_and(|host| is_website(&host))
+}
+
+/// The connection a recipe from somebody else's list is followed over. It is the
+/// addresses that are looked at here, and not the hosts the recipe names: a host stands
+/// for the names under it too, and `github.com` for `api.github.com`.
+pub(crate) struct Outside<'a>(pub &'a dyn Http);
+
+impl Outside<'_> {
+    fn allowed(&self, url: &str) -> crate::error::Result<()> {
+        match host_of(url).filter(|host| is_website(host) && signed_in_host().as_ref() != Some(host)) {
+            Some(_) => Ok(()),
+            // (Said to whoever checks the recipe, at a terminal.)
+            None => Err(crate::error::Error::Parse(format!("{} is not an address a shared list may ask", short(url)))),
+        }
+    }
+}
+
+impl Http for Outside<'_> {
+    fn get(&self, url: &str) -> crate::error::Result<String> {
+        self.allowed(url)?;
+        // Where the website itself led to is looked at as well, before what is there is read.
+        let (text, landed) = self.0.get_landed(url)?;
+        self.allowed(&landed)?;
+        Ok(text)
+    }
+
+    fn lands_at(&self, url: &str) -> crate::error::Result<String> {
+        self.allowed(url)?;
+        let landed = self.0.lands_at(url)?;
+        self.allowed(&landed)?;
+        Ok(landed)
+    }
+
+    fn download(
+        &self,
+        url: &str,
+        dest: &std::path::Path,
+        progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+    ) -> crate::error::Result<String> {
+        self.allowed(url)?;
+        self.0.download(url, dest, progress)
+    }
+}
+
+impl Recipe {
+    /// Why this recipe, on somebody else's list, is left out. `None`: it can be used.
+    pub fn left_out(&self) -> Option<LeftOut> {
+        if self.problem().is_some() {
+            return Some(LeftOut::Unreadable);
+        }
+        let asked = signed_in_host();
+        if !self.hosts.iter().all(|host| is_website(host) && asked.as_deref() != Some(host.as_str())) {
+            return Some(LeftOut::Network);
+        }
+        let plain = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+        let (id, name) = (plain(&self.id), plain(&self.name));
+        let same =
+            |known: &Recipe| [plain(&known.id), plain(&known.name)].iter().any(|known| *known == id || *known == name);
+        let theirs = |known: &Recipe| self.hosts.iter().all(|host| known.allows(&format!("https://{host}/")));
+        let known: Vec<Recipe> = bundled().into_iter().filter(same).collect();
+        (!known.is_empty() && !known.iter().any(theirs)).then_some(LeftOut::FalseName)
+    }
+
+    /// The files it lists, as far as their names are known without asking anybody, and
+    /// whether that is all of them.
+    pub fn known_names(&self) -> (Vec<String>, bool) {
+        let names: Vec<Option<String>> = self
+            .files
+            .iter()
+            .map(|file| match (&file.name, &file.url) {
+                (Some(name), _) => Some(with_version(name, Some("1.0"))),
+                (None, Where::Fixed(url)) => {
+                    let path = url.split(['?', '#']).next().unwrap_or("");
+                    Some(with_version(path.rsplit('/').next().unwrap_or(""), Some("1.0")))
+                }
+                (None, Where::Found(_)) => None,
+            })
+            .collect();
+        let all = names.iter().all(Option::is_some);
+        (names.into_iter().flatten().collect(), all)
+    }
+}
+
+/// Is this text a list of recipes?
+pub fn is_shelf(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).is_ok_and(|file| file["recipes"].is_array())
+}
+
+/// The recipes on somebody else's list that can be used, and the others by name.
+pub type FromOutside = (Vec<Recipe>, Vec<(String, LeftOut)>);
+
+/// Somebody else's list of recipes: those that can be used, and the others by name with
+/// the reason. What a recipe says of a package's software source is not taken from it, so
+/// that the person is asked when such a package is installed. `None`: it is no list.
+pub fn from_outside(text: &str) -> Option<FromOutside> {
+    let entries = crate::published::entries(text, "recipes")?;
+    let read = |entry: serde_json::Value| serde_json::from_value::<Recipe>(entry).ok();
+    let mut found = crate::published::choose(entries, crate::published::VERSION, |entry| {
+        read(entry).filter(|recipe| recipe.problem().is_none())
+    });
+    let mut out: Vec<(String, LeftOut)> =
+        found.unreadable.into_iter().chain(found.left_out).map(|id| (id, LeftOut::Unreadable)).collect();
+    found.chosen.retain(|recipe| match recipe.left_out() {
+        Some(why) => {
+            out.push((recipe.name.clone(), why));
+            false
+        }
+        None => true,
+    });
+    found.chosen.iter_mut().flat_map(|recipe| &mut recipe.files).for_each(|file| file.adds_source = None);
+    Some((found.chosen, out))
+}
+
 /// A list of recipes as it is published or bundled.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Shelf {

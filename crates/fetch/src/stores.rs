@@ -9,7 +9,8 @@
 //!   Android;
 //! * a **Crumpet store**, signed by whoever runs it: its `crumpet-store.json`, or just
 //!   the name of its site (`source::signed`);
-//! * a **list of apps**, unsigned (`source::own`).
+//! * a **list of apps**, unsigned (`source::own`), or of recipes, which say how to find
+//!   an app on its maker's website (`recipe::from_outside`).
 //!
 //! # For a client
 //!
@@ -78,6 +79,7 @@ pub const FLATPAK: &str = "Flatpak store";
 pub const REPOSITORY: &str = "Android app repository";
 pub const SIGNED: &str = "Crumpet store";
 pub const LIST: &str = "List of apps";
+pub const RECIPES: &str = "List of recipes";
 
 /// Why an F-Droid repository is not added on this device.
 pub fn for_android() -> Told {
@@ -284,9 +286,21 @@ pub(crate) fn look_at(text: &str, http: &Arc<dyn Http>, platform: &Platform, hav
         if signed::is_manifest(&text) {
             return of_signed(http, url, key.as_deref(), have);
         }
-        let json = serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|file| file["apps"].is_array());
+        let json = serde_json::from_str::<serde_json::Value>(&text)
+            .is_ok_and(|file| file["apps"].is_array() || file["recipes"].is_array());
         if json && key.is_none() {
-            return of_list(http, url, have);
+            let mut offer = of_list(http, url, have)?;
+            if crate::recipe::is_shelf(&text) {
+                offer.kind = RECIPES;
+                offer.detail = format!(
+                    "Whoever runs {} decides what is in it. A recipe says which website an app is fetched from, and \
+                     how to find its newest version there. Crumpet Market doesn't check that the website is the \
+                     maker's. The list isn't signed, so nobody can tell whether it was changed by someone who got \
+                     into its server.",
+                    offer.name
+                );
+            }
+            return Ok(offer);
         }
         if json {
             return Err(Told::new("This store isn't signed.")

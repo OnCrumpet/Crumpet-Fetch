@@ -63,6 +63,8 @@ fn what_this_version_or_this_device_cannot_use_is_hidden_with_the_reason() {
     assert_eq!(why(&plugin("").replace("\"source\",", "\"program\",")), NEWER);
     assert_eq!(why(&plugin(r#","systems":["windows","ios"]"#)), "Its apps are for Windows, iOS, not for this device.");
     assert_eq!(why(&plugin(r#","systems":["toaster"]"#)), NEWER);
+    let recipes = read(&plugin("").replace("\"source\",", "\"recipes\","), AT, &arch()).ok().unwrap();
+    assert_eq!(recipes.kind, Kind::Recipes);
     assert!(read(&plugin(r#","systems":["Linux"]"#), AT, &arch()).is_ok());
 }
 
@@ -130,7 +132,7 @@ fn the_demo_has_a_community() {
     let catalog = crate::Catalog::demo(arch());
     let mut all = catalog.community_plugins().unwrap();
     let names = |all: &Community| all.plugins.iter().map(|plugin| plugin.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&all), ["Small makers", "Meadow", "Workshop tools", "Harbor apps"]);
+    assert_eq!(names(&all), ["Small makers", "Meadow", "Straight from the maker", "Workshop tools", "Harbor apps"]);
     Order::Stars.sort(&mut all.plugins);
     assert_eq!(names(&all)[0], "Harbor apps");
     Order::Name.sort(&mut all.plugins);
@@ -155,6 +157,25 @@ fn the_demo_has_a_community() {
     let harbor = look("Harbor apps");
     assert_eq!((harbor.here, harbor.offer.apps), (None, None));
     assert!(harbor.risks.iter().any(|fact| fact.text.starts_with("Sandboxed")));
+
+    // One of its recipes is for Windows only, and one takes a well-known app's name.
+    let sites = look("Straight from the maker");
+    assert_eq!((sites.here, sites.offer.apps, sites.offer.kind), (Some(1), Some(2), crate::stores::RECIPES));
+    let said = |start: &str| sites.risks.iter().any(|fact| fact.text.starts_with(start));
+    assert!(said("Its apps are downloaded from lantern.example, thimble.example."), "{:?}", sites.risks);
+    assert!(said("Firefox is left out: Crumpet Market already gets"));
+    // It says what it is, or isn't added.
+    let mut lies = sites.plugin.clone();
+    lies.kind = Kind::Source;
+    assert!(catalog.look_at_plugin(&lies, &Have::default()).is_err());
+    let Accepted::List(added) = sites.offer.accepted else { panic!("a list") };
+    let mut with = crate::Catalog::demo(arch());
+    with.use_own_sources(vec![added]);
+    let lantern = crate::model::AppId::parse("own:straight-from-the-maker/lantern").unwrap();
+    let page = with.details(&lantern).unwrap();
+    let release = page.release.unwrap();
+    assert_eq!((release.version.as_str(), release.options.len()), ("2.1.0", 1));
+    assert!(page.summary.links.contains(&("host", "lantern.example".into())));
 
     assert_eq!(catalog.plugin_in("example-tomas/workshop").unwrap().name, "Workshop tools");
     let refused = catalog.plugin_in("example-lee/quick-tools").unwrap_err().told("");
@@ -192,7 +213,7 @@ fn a_new_one_says_so() {
     };
     let day = 86_400;
     let said = |now: u64| {
-        look(&one, offer.clone(), Some(1), false, "Arch Linux", now)
+        look(&one, offer.clone(), Seen { here: Some(1), ..Default::default() }, "Arch Linux", now)
             .risks
             .iter()
             .any(|fact| fact.text.contains("less than a month"))

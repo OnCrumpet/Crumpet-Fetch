@@ -319,3 +319,96 @@ fn another_copy_of_a_recipe_is_named_after_its_id_with_a_word_after_an_at() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// What a recipe on somebody else's list may not do, though it is well written.
+#[test]
+fn a_recipe_from_outside_names_websites_only_and_no_known_app() {
+    let mut one = tide();
+    assert_eq!(one.left_out(), None);
+    // Its network at home, however it is written, and the place the person is signed in to.
+    for host in
+        ["192.168.1.1", "168.1.1", "127.1", "router.lan", "nas.local", "169.254.1.1", "a.0x7f", "api.github.com"]
+    {
+        one.hosts = vec!["tide.example".into(), host.into()];
+        assert_eq!(one.left_out(), Some(LeftOut::Network), "{host}");
+    }
+    one.hosts = vec!["tide.example".into(), "github.com".into()];
+    assert_eq!(one.left_out(), None);
+    // The name, or the id, of an app that has a shared recipe.
+    let known = bundled().into_iter().next().unwrap();
+    for (id, name) in [("tide", known.name.as_str()), (known.id.as_str(), "Tide")] {
+        let mut taken = tide();
+        (taken.id, taken.name) = (id.into(), name.into());
+        assert_eq!(taken.left_out(), Some(LeftOut::FalseName));
+    }
+    assert_eq!(known.left_out(), None, "the same website is no pretence");
+    one.version = Where::Fixed(String::new());
+    assert_eq!(one.left_out(), Some(LeftOut::Unreadable));
+}
+
+/// Where it asks is looked at as it asks, since a host stands for the names under it.
+#[test]
+fn a_recipe_from_outside_is_followed_to_websites_only() {
+    /// Answers everything, and says where it led.
+    struct Leads(&'static str);
+    impl Http for Leads {
+        fn get(&self, _: &str) -> Result<String> {
+            Ok("Version 7 is out".into())
+        }
+        fn get_landed(&self, url: &str) -> Result<(String, String)> {
+            Ok((self.get(url)?, if self.0.is_empty() { url.to_string() } else { self.0.to_string() }))
+        }
+        fn lands_at(&self, url: &str) -> Result<String> {
+            Ok(self.get_landed(url)?.1)
+        }
+        fn download(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+            _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+        ) -> Result<String> {
+            Ok(String::new())
+        }
+    }
+    let straight = Leads("");
+    assert!(Outside(&straight).get("https://tide.example/download").is_ok());
+    for url in [
+        "https://api.github.com/user",
+        "https://API.github.com/user",
+        "https://nas.home.arpa/x",
+        "https://10.0.0.1/",
+        "http://tide.example/",
+    ] {
+        assert!(Outside(&straight).get(url).is_err(), "{url}");
+        assert!(Outside(&straight).lands_at(url).is_err(), "{url}");
+        assert!(Outside(&straight).download(url, std::path::Path::new("x"), &mut |_, _| true).is_err(), "{url}");
+        assert!(Outside(&Leads(Box::leak(url.to_string().into_boxed_str()))).get("https://tide.example/").is_err());
+    }
+    assert!(!on_a_website("https://nas.home.arpa/tide.exe") && on_a_website("https://cdn.tide.example/tide.exe"));
+}
+
+#[test]
+fn a_list_from_outside_gives_a_reason_for_each_recipe_it_leaves_out() {
+    let known = bundled().into_iter().next().unwrap().name;
+    let near = TIDE.replacen("\"id\": \"tide\"", "\"id\": \"near\"", 1).replacen(
+        "[\"tide.example\"]",
+        "[\"tide.example\", \"10.0.0.1\"]",
+        1,
+    );
+    let taken = TIDE.replacen("\"id\": \"tide\"", "\"id\": \"x\"", 1).replacen("\"Tide\"", &format!("\"{known}\""), 1);
+    let announced =
+        TIDE.replacen("{ \"name\": \"tide_", "{ \"adds_source\": \"apt.tide.example\", \"name\": \"tide_", 1);
+    assert_ne!(announced, TIDE);
+    let newer = TIDE.replacen("\"id\": \"tide\"", "\"id\": \"later\", \"format\": 9", 1);
+    let list = format!(r#"{{ "format": 2, "recipes": [ {announced}, {near}, {taken}, {newer} ] }}"#);
+    assert!(is_shelf(&list) && !is_shelf(r#"{ "apps": [] }"#));
+    let (used, out) = from_outside(&list).unwrap();
+    assert_eq!(used.iter().map(|one| one.id.as_str()).collect::<Vec<_>>(), ["tide"]);
+    // What it says of a software source is not taken from it: the person is asked.
+    assert!(used[0].files.iter().all(|file| file.adds_source.is_none()));
+    let out: Vec<(&str, LeftOut)> = out.iter().map(|(name, why)| (name.as_str(), *why)).collect();
+    assert_eq!(out, [("later", LeftOut::Unreadable), ("Tide", LeftOut::Network), (&known, LeftOut::FalseName)]);
+    assert_eq!(from_outside(r#"{ "format": 9, "recipes": [] }"#), None);
+    let said = crate::source::own::problems(&list, "https://a.example/recipes.json", false);
+    assert_eq!(said.len(), 3, "{said:?}");
+}

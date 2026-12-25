@@ -1249,6 +1249,13 @@ impl Http for DemoHttp {
         if url == "https://larkspur.example/download" {
             return Ok("<h1>Larkspur 4.2.0 for Linux</h1>".to_string());
         }
+        // Those a made-up community plugin has recipes for.
+        if url == "https://lantern.example/download" {
+            return Ok("<h1>Lantern 2.1.0</h1>".to_string());
+        }
+        if url == "https://thimble.example/download" {
+            return Ok("<h1>Thimble 0.9.4</h1>".to_string());
+        }
         if url == "https://bramble.example/download" {
             return Ok("<h1>Bramble 1.3.0 for Linux</h1>".to_string());
         }

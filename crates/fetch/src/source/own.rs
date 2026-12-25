@@ -27,6 +27,7 @@ use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::model::{AppId, AppSummary, Asset, Release, SourceKind};
 use crate::platform::Platform;
+use crate::recipe::{self, Recipe};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -58,7 +59,7 @@ struct File {
     apps: Vec<App>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 struct App {
     id: String,
     name: String,
@@ -95,6 +96,33 @@ struct App {
     /// The address its own addresses are beside: the list's.
     #[serde(skip)]
     base: String,
+    /// How to find its files on its maker's website, for one from a list of recipes.
+    #[serde(skip)]
+    recipe: Option<Box<Recipe>>,
+}
+
+impl App {
+    fn of_recipe(recipe: Recipe, base: &str) -> App {
+        App {
+            id: recipe.id.clone(),
+            name: recipe.name.clone(),
+            summary: recipe.summary.clone(),
+            author: recipe.author.clone(),
+            homepage: recipe.homepage.clone(),
+            license: recipe.license.clone(),
+            icon: recipe.icon.clone(),
+            categories: recipe
+                .category
+                .as_deref()
+                .and_then(crate::categories::find)
+                .map(|category| category.key.to_string())
+                .into_iter()
+                .collect(),
+            base: base.to_string(),
+            recipe: Some(Box::new(recipe)),
+            ..Default::default()
+        }
+    }
 }
 
 /// The app's other pages.
@@ -190,6 +218,11 @@ pub fn look(http: &dyn Http, url: &str) -> Result<(String, usize)> {
     }
     let file = parsed(&http.get(url)?, url)?;
     let apps = file.apps.iter().filter(|app| usable(app)).count();
+    if apps == 0 && recipe::is_shelf(&http.get(url)?) {
+        return Err(crate::told::Told::new("None of the recipes on this list can be used.")
+            .detail("Each was left out: it can't be read, names something other than a website, or uses the name of an app that has another website.")
+            .into());
+    }
     if apps == 0 {
         return Err(Error::Unsupported(
             "That file lists no apps Crumpet Market can use. Each needs an id, a name and at least one release with a file."
@@ -202,6 +235,14 @@ pub fn look(http: &dyn Http, url: &str) -> Result<(String, usize)> {
 }
 
 fn parsed(text: &str, address: &str) -> Result<File> {
+    if recipe::is_shelf(text) {
+        let (recipes, _) = recipe::from_outside(text)
+            .ok_or_else(|| crate::told::Told::new("This list of recipes needs a newer Crumpet Market."))?;
+        let apps = recipes.into_iter().map(|recipe| App::of_recipe(recipe, address)).collect();
+        let name = serde_json::from_str::<serde_json::Value>(text).ok();
+        let name = name.and_then(|file| file["name"].as_str().map(str::to_string)).unwrap_or_default();
+        return Ok(File { format: FORMAT, name, apps });
+    }
     let mut file = serde_json::from_str::<File>(text).map_err(|_| {
         Error::Parse(
             "That address did not give a list of apps in the form Crumpet Market reads (see docs/OWN-SOURCES.md)."
@@ -226,6 +267,23 @@ pub fn problems(text: &str, address: &str, signed: bool) -> Vec<String> {
         Err(e) => return vec![e.told("").summary],
     };
     let mut found = Vec::new();
+    if recipe::is_shelf(text) {
+        found.extend(recipe::list_problems(text, crate::published::VERSION));
+        for (name, why) in recipe::from_outside(text).map(|(_, out)| out).unwrap_or_default() {
+            let why = match why {
+                // (Said by the line above, and better.)
+                recipe::LeftOut::Unreadable => continue,
+                recipe::LeftOut::Network => "a host must be a website's name, not a number or one on a home network", // (not shown)
+                recipe::LeftOut::FalseName => "there is a shared recipe of that name, for another website", // (not shown)
+            };
+            found.push(format!("{name}: {why}"));
+        }
+        if signed {
+            let why = "a signed store can't have recipes: it signs the checksum of each file"; // (not shown)
+            found.push(why.into());
+        }
+        return found;
+    }
     let written = serde_json::from_str::<serde_json::Value>(text).ok();
     let written = written.and_then(|file| file["apps"].as_array().map(Vec::len)).unwrap_or(0);
     if written > whole_file.apps.len() {
@@ -354,7 +412,47 @@ fn usable(app: &App) -> bool {
         && app.id.len() <= 80
         && !app.id.starts_with('.')
         && app.id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    id_ok && !app.name.trim().is_empty() && app.releases.iter().any(|r| !r.files.is_empty())
+    id_ok && !app.name.trim().is_empty() && (app.recipe.is_some() || app.releases.iter().any(|r| !r.files.is_empty()))
+}
+
+/// The files a recipe names itself, as a release of no version in particular.
+fn named(recipe: &Recipe) -> Option<Vec<Release>> {
+    let (names, all) = recipe.known_names();
+    let asset = |name: String| Asset {
+        name,
+        size: 0,
+        url: String::new(),
+        digest: None,
+        info: None,
+        adds_source: None,
+        classic: false,
+    };
+    all.then(|| {
+        vec![Release {
+            version: "1.0".into(), // (not shown)
+            published: String::new(),
+            prerelease: false,
+            downloads: None,
+            notes: String::new(),
+            assets: names.into_iter().map(asset).collect(),
+        }]
+    })
+}
+
+/// The websites a list of recipes names, and the recipes on it that are left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Recipes {
+    pub hosts: Vec<String>,
+    pub left_out: Vec<(String, recipe::LeftOut)>,
+}
+
+/// What to know of the list of recipes at an address before it is added.
+pub(crate) fn recipes_at(http: &dyn Http, url: &str) -> Result<Recipes> {
+    let (recipes, left_out) = recipe::from_outside(&http.get(url)?)
+        .ok_or_else(|| crate::told::Told::new("This list of recipes needs a newer Crumpet Market."))?;
+    let hosts: BTreeSet<String> =
+        recipes.iter().flat_map(|recipe| &recipe.hosts).map(|host| host.to_ascii_lowercase()).collect();
+    Ok(Recipes { hosts: hosts.into_iter().collect(), left_out })
 }
 
 /// Every source the person added, as one source of apps. An app's id is
@@ -433,6 +531,8 @@ impl OwnSources {
             for list in self.signed(added).lists(self.http.as_ref())? {
                 apps.extend(parsed(&list.text, &list.address)?.apps);
             }
+            // (What a recipe finds is on nobody's signed list.)
+            apps.retain(|app| app.recipe.is_none());
             apps.iter_mut().for_each(only_with_checksums);
         }
         apps.retain(usable);
@@ -457,11 +557,16 @@ impl OwnSources {
     }
 
     /// Every app there is, with what it has published: for saying how many of them a
-    /// device can have, before a source is added.
-    pub(crate) fn everything(&self) -> Result<Vec<Vec<Release>>> {
+    /// device can have, before a source is added. No website a recipe names is asked for
+    /// that: its files go by their names, and `None` stands for an app with one whose
+    /// name only its website says.
+    pub(crate) fn everything(&self) -> Result<Vec<Option<Vec<Release>>>> {
         let mut every = Vec::new();
         for added in &self.added {
-            every.extend(self.read(added)?.into_iter().map(|app| self.releases_of(added, app)));
+            every.extend(self.read(added)?.into_iter().map(|app| match &app.recipe {
+                Some(recipe) => named(recipe),
+                None => Some(self.releases_of(added, app)),
+            }));
         }
         Ok(every)
     }
@@ -538,6 +643,9 @@ impl OwnSources {
         summary.adult = app.min_age.is_some_and(|age| age >= 18);
         let known = crate::categories::ALL.iter().map(|category| category.key);
         summary.categories = known.filter(|key| app.categories.iter().any(|given| given == key)).collect();
+        // The only websites its recipe may ask, for its page to say.
+        let hosts = app.recipe.iter().flat_map(|recipe| &recipe.hosts);
+        summary.links.extend(hosts.map(|host| ("host", host.trim().to_string()))); // (not shown)
         for (kind, url) in [
             ("bugs", &app.links.bugs),     // (not shown)
             ("donate", &app.links.donate), // (not shown)
@@ -616,7 +724,14 @@ impl Source for OwnSources {
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         let (added, app) = self.find(key)?;
-        Ok(self.releases_of(added, app))
+        match &app.recipe {
+            Some(recipe) => {
+                let mut found = super::recipes::followed(recipe, &recipe::Outside(self.http.as_ref()))?;
+                found.iter_mut().for_each(|release| release.assets.retain(|file| recipe::on_a_website(&file.url)));
+                Ok(found)
+            }
+            None => Ok(self.releases_of(added, app)),
+        }
     }
 
     fn about(&self, key: &str) -> Result<Option<String>> {

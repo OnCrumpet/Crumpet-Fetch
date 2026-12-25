@@ -178,6 +178,44 @@ pub fn summary_of(recipe: &Recipe) -> AppSummary {
     summary
 }
 
+/// What a recipe finds on its maker's website now: the one release there is.
+pub(super) fn followed(recipe: &Recipe, http: &dyn Http) -> Result<Vec<Release>> {
+    // Why it failed is for whoever mends the recipe (`crumpet-fetch recipe check`
+    // prints it); the person is told what it means for them.
+    // Not reaching the website is not the recipe's fault: only what the site
+    // answered and the recipe could not read is. What went wrong on the way is
+    // noted as the recipe is followed, and said instead where there was such.
+    let watching = Watching { inner: http, trouble: std::sync::Mutex::new(None) };
+    let found = recipe.run(&watching).map_err(|_| match watching.trouble.lock().unwrap().take() {
+        Some(trouble) => Error::Network(trouble),
+        None => Error::Parse(format!(
+            "{} could not be found on its maker's website, which may have changed. Its recipe needs mending.",
+            recipe.name
+        )),
+    })?;
+    Ok(vec![Release {
+        version: found.version,
+        // A website seldom says when, and nothing here depends on it.
+        published: String::new(),
+        prerelease: false,
+        downloads: None,
+        notes: String::new(),
+        assets: found
+            .files
+            .into_iter()
+            .map(|file| Asset {
+                name: file.name,
+                size: 0,
+                url: file.url,
+                digest: file.sha256.map(|hex| format!("sha256:{hex}")),
+                info: None,
+                adds_source: file.adds_source,
+                classic: false,
+            })
+            .collect(),
+    }])
+}
+
 impl Source for Recipes {
     fn kind(&self) -> SourceKind {
         SourceKind::Recipe
@@ -214,41 +252,7 @@ impl Source for Recipes {
     }
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
-        let recipe = self.find(key)?;
-        // Why it failed is for whoever mends the recipe (`crumpet-fetch recipe check`
-        // prints it); the person is told what it means for them.
-        // Not reaching the website is not the recipe's fault: only what the site
-        // answered and the recipe could not read is. What went wrong on the way is
-        // noted as the recipe is followed, and said instead where there was such.
-        let watching = Watching { inner: self.http.as_ref(), trouble: std::sync::Mutex::new(None) };
-        let found = recipe.run(&watching).map_err(|_| match watching.trouble.lock().unwrap().take() {
-            Some(trouble) => Error::Network(trouble),
-            None => Error::Parse(format!(
-                "{} could not be found on its maker's website, which may have changed. Its recipe needs mending.",
-                recipe.name
-            )),
-        })?;
-        Ok(vec![Release {
-            version: found.version,
-            // A website seldom says when, and nothing here depends on it.
-            published: String::new(),
-            prerelease: false,
-            downloads: None,
-            notes: String::new(),
-            assets: found
-                .files
-                .into_iter()
-                .map(|file| Asset {
-                    name: file.name,
-                    size: 0,
-                    url: file.url,
-                    digest: file.sha256.map(|hex| format!("sha256:{hex}")),
-                    info: None,
-                    adds_source: file.adds_source,
-                    classic: false,
-                })
-                .collect(),
-        }])
+        followed(&self.find(key)?, self.http.as_ref())
     }
 }
 

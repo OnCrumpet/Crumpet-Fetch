@@ -1,6 +1,6 @@
 {
  "search": {
-  "total_count": 7,
+  "total_count": 8,
   "items": [
    {
     "id": 1,
@@ -132,6 +132,25 @@
     "topics": [
      "crumpet-plugin"
     ]
+   },
+   {
+    "id": 8,
+    "name": "maker-sites",
+    "full_name": "example-juno/maker-sites",
+    "owner": {
+     "login": "example-juno"
+    },
+    "description": "",
+    "html_url": "https://github.com/example-juno/maker-sites",
+    "stargazers_count": 12,
+    "created_at": "2026-02-08T09:00:00Z",
+    "pushed_at": "2026-12-12T12:00:00Z",
+    "license": {
+     "spdx_id": "MIT"
+    },
+    "topics": [
+     "crumpet-plugin"
+    ]
    }
   ]
  },
@@ -243,6 +262,84 @@
     {
      "id": "example-lee/quick-tools",
      "why": "harmful"
+    }
+   ]
+  },
+  "https://raw.githubusercontent.com/example-juno/maker-sites/HEAD/crumpet-plugin.json": {
+   "format": 1,
+   "type": "recipes",
+   "name": "Straight from the maker",
+   "summary": "Finds a few small apps on their makers' own websites.",
+   "source": "recipes.json"
+  },
+  "https://raw.githubusercontent.com/example-juno/maker-sites/HEAD/recipes.json": {
+   "format": 2,
+   "recipes": [
+    {
+     "format": 1,
+     "id": "lantern",
+     "name": "Lantern",
+     "author": "Lantern Software",
+     "summary": "A reading light for late evenings.",
+     "homepage": "https://lantern.example/",
+     "category": "Utilities",
+     "hosts": [
+      "lantern.example"
+     ],
+     "version": {
+      "page": "https://lantern.example/download",
+      "find": "Lantern ([0-9.]+)"
+     },
+     "files": [
+      {
+       "url": "https://dl.lantern.example/lantern-{version}-x86_64.AppImage"
+      },
+      {
+       "url": "https://dl.lantern.example/lantern-{version}-setup.exe"
+      }
+     ]
+    },
+    {
+     "format": 1,
+     "id": "thimble",
+     "name": "Thimble",
+     "author": "Thimble Software",
+     "summary": "Keeps track of sewing patterns.",
+     "homepage": "https://thimble.example/",
+     "category": "Utilities",
+     "hosts": [
+      "thimble.example"
+     ],
+     "version": {
+      "page": "https://thimble.example/download",
+      "find": "Thimble ([0-9.]+)"
+     },
+     "files": [
+      {
+       "url": "https://dl.thimble.example/thimble-{version}-setup.exe"
+      }
+     ]
+    },
+    {
+     "format": 1,
+     "id": "firefox",
+     "name": "Firefox",
+     "author": "Firefox Software",
+     "summary": "A web browser.",
+     "homepage": "https://firefox-download.example/",
+     "category": "Browsers",
+     "hosts": [
+      "firefox-download.example"
+     ],
+     "version": {
+      "page": "https://firefox-download.example/download",
+      "find": "Firefox ([0-9.]+)"
+     },
+     "files": [
+      {
+       "url": "https://dl.firefox-download.example/firefox-{version}-x86_64.AppImage"
+      }
+     ]
     }
    ]
   }

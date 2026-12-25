@@ -2,8 +2,10 @@
   repositories filed under the topic `crumpet-plugin`, reads each one's
   `crumpet-plugin.json`, and gives a reason for every one it leaves out.
   `Catalog::look_at_plugin` says what one would add, how much of it is for this device and
-  what to know first. They hold data only; the one kind so far is a source of apps
-  (`docs/PLUGINS.md`).
+  what to know first. They hold data only: a source of apps, or recipes that say how to
+  find apps on their makers' websites (`docs/PLUGINS.md`).
+- A list of recipes can be added like a list of apps. `recipe::from_outside` holds it to
+  more than the shared ones: websites only, no name of an app there is a shared recipe for.
 - `SourceKind::group` says which group a source is listed in, and `SourceKind::ALL` names
   them all.
 - `crumpet-fetch plugin` lists shared plugins, looks at one and checks your own.
