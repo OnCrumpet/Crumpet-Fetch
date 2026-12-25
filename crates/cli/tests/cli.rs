@@ -63,7 +63,7 @@ fn help_and_bad_usage() {
     let bad = run_in(&home(), &["--as", "amiga", "device"]);
     assert_eq!(bad.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&bad.stderr).contains("unknown platform"));
-    assert_eq!(out(&["--list-platforms"]).lines().count(), 20);
+    assert_eq!(out(&["--list-platforms"]).lines().count(), 21);
 }
 
 #[test]
@@ -235,4 +235,58 @@ fn upgrade_then_remove() {
         !run_in(&home, &["--demo", "--as", "linux-x64-arch", "remove", "github:tidewave/tidewave"]).status.success(),
         "not there any more"
     );
+}
+
+/// What the app checks or asks about before an update is not passed over here: it is left
+/// to the app, and said.
+#[test]
+fn an_update_that_needs_the_apps_checks_is_left_to_it() {
+    let (home, arch) = (home(), ["--demo", "--as", "linux-x64-arch"]);
+    let run = |args: &[&str]| {
+        let ran = run_in(&home, &[&arch[..], args].concat());
+        (ran.status.success(), String::from_utf8_lossy(&ran.stdout).into(), String::from_utf8_lossy(&ran.stderr).into())
+    };
+    assert!(run(&["install", "github:tidewave/tidewave"]).0);
+    let state = find(&home, "demo-library.json").expect("the library");
+    let kept = home.join("Tidewave.AppImage");
+    let library = serde_json::json!({ "library": [
+        { "id": "github:OnCrumpet/Crumpet-Store", "name": "Crumpet Market", "version": "v0.1.0" },
+        { "id": "aur:lumen-bin", "name": "Lumen", "version": "0.1.0-1", "seen": { "publisher": "heron" } },
+        { "id": "github:tidewave/tidewave", "name": "Tidewave", "version": "v3.3.0", "found_at": kept },
+    ]});
+    std::fs::write(&state, library.to_string()).unwrap();
+
+    for id in ["github:OnCrumpet/Crumpet-Market", "github:OnCrumpet/Crumpet-Store"] {
+        let (went, _, why): (bool, String, String) = run(&["install", id]);
+        assert!(!went && why.contains("open it to update it"), "{why}");
+    }
+    let (went, _, why) = run(&["upgrade", "github:OnCrumpet/Crumpet-Store"]);
+    assert!(!went && why.contains("open it to update it"), "{why}");
+
+    let (went, said, why) = run(&["upgrade"]);
+    assert!(
+        !went && why.contains("new maintainer, ostrich. It was heron") && why.contains("install aur:lumen-bin"),
+        "{why}"
+    );
+    assert!(said.contains("Tidewave.AppImage where you keep it") && said.contains("0 updated"), "{said}");
+    assert!(!kept.exists());
+}
+
+#[test]
+fn a_slip_in_the_settings_file_costs_nothing_written_there() {
+    let home = home();
+    let repos = |args: &[&str]| run_in(&home, &[&["repos"], args].concat());
+    assert!(repos(&["off", "izzyondroid"]).status.success());
+    let file = find(&home, "settings.json").expect("the settings");
+    let slip = r#"{"country": "NZ", "include_prereleases": true,}"#;
+    std::fs::write(&file, slip).unwrap();
+    let refused = repos(&["on", "izzyondroid"]);
+    let why = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && why.contains("nothing was changed") && why.contains("settings.json"), "{why}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), slip);
+
+    std::fs::write(&file, slip.replace(",}", "}")).unwrap();
+    assert!(repos(&["on", "izzyondroid"]).status.success());
+    let now: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!((now["country"].as_str(), now["repositories"]["switched"][0][1].as_bool()), (Some("NZ"), Some(true)));
 }

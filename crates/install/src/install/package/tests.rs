@@ -30,6 +30,13 @@ impl Trial {
         self.asked.borrow().clone()
     }
 
+    /// The line the prompt is asked to run: `manager` through the step that checks the
+    /// file once more and gives it a copy (see `CHECKED_COPY`).
+    fn through_the_check(&self, manager: &str) -> String {
+        let sum = super::super::sha256_of(&self.file).unwrap();
+        format!("pkexec sh -c {CHECKED_COPY} sh {sum} {} {manager}", self.path)
+    }
+
     /// A Debian computer on which the file is the package `kestrel`, made for `arch`.
     fn debian(&self, arch: &str) -> FakeHost {
         let path = &self.path;
@@ -86,7 +93,7 @@ fn a_deb_is_installed_by_apt_and_believed_once_dpkg_lists_it() {
     // program's to show: the made-up one only joins what it is given.)
     assert_eq!(
         t.asked(),
-        [format!("pkexec env DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=120 {}", t.path)]
+        [t.through_the_check("env DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=120")]
     );
     // One for a processor this computer also runs, and one for any.
     for arch in ["i386", "all"] {
@@ -196,7 +203,7 @@ fn an_rpm_is_installed_by_dnf_zypper_or_rpm_ostree_and_a_pacman_file_by_pacman()
     let t = trial("dnf", "kestrel-2.1-1.noarch.rpm", 0);
     let done = t.go(&rpm(&t, "noarch").command(listed, 0, "2.1-1.fc41"), PackageTool::Dnf).unwrap();
     assert_eq!((done.id.to_string(), done.version.as_str()), ("dnf:kestrel".to_string(), "2.1-1.fc41"));
-    assert_eq!(t.asked(), [format!("pkexec dnf install -y {}", t.path)]);
+    assert_eq!(t.asked(), [t.through_the_check("dnf install -y")]);
 
     let t = trial("zypper", "kestrel-2.1-1.noarch.rpm", 0);
     let checked = format!("rpm --checksig {}", t.path);
@@ -205,7 +212,7 @@ fn an_rpm_is_installed_by_dnf_zypper_or_rpm_ostree_and_a_pacman_file_by_pacman()
         .go(&rpm(&t, "noarch").command(listed, 0, "2.1-1.fc41").command(&checked, 0, &ok), PackageTool::Zypper)
         .unwrap();
     assert_eq!(done.id.to_string(), "zypper:kestrel");
-    assert_eq!(t.asked(), [format!("pkexec zypper --non-interactive install {}", t.path)]);
+    assert_eq!(t.asked(), [t.through_the_check("zypper --non-interactive install")]);
 
     // zypper is never told to skip its check: a file it could not check is refused
     // before the password, signed with a key it lacks, or not signed at all.
@@ -226,7 +233,7 @@ fn an_rpm_is_installed_by_dnf_zypper_or_rpm_ostree_and_a_pacman_file_by_pacman()
     let t = trial("ostree", "kestrel-2.1-1.noarch.rpm", 0);
     let done = t.go(&rpm(&t, "noarch"), PackageTool::RpmOstree).unwrap();
     assert!(done.after_restart && done.version.is_empty() && done.id.to_string() == "dnf:kestrel");
-    assert_eq!(t.asked(), [format!("pkexec rpm-ostree install --idempotent {}", t.path)]);
+    assert_eq!(t.asked(), [t.through_the_check("rpm-ostree install --idempotent")]);
 
     // An rpm for a processor no test computer has.
     let t = trial("rpm-arch", "kestrel-2.1-1.s390x.rpm", 0);
@@ -240,7 +247,7 @@ fn an_rpm_is_installed_by_dnf_zypper_or_rpm_ostree_and_a_pacman_file_by_pacman()
     );
     let done = t.go(&host, PackageTool::Pacman).unwrap();
     assert_eq!((done.id.to_string(), done.version.as_str()), ("pacman:kestrel".to_string(), "2.1-1"));
-    assert_eq!(t.asked(), [format!("pkexec pacman -U --noconfirm {}", t.path)]);
+    assert_eq!(t.asked(), [t.through_the_check("pacman -U --noconfirm")]);
 }
 
 /// A package's files, as `dpkg-deb -c` lists them.
@@ -415,4 +422,34 @@ fn a_package_is_taken_off_through_the_host_it_was_installed_with() {
     assert!(needed.streamed.lock().unwrap().is_empty(), "nothing was run");
     let not_given = crate::install::remove_on(&host(126, "Remv google-chrome-stable [159]\n"), &removal);
     assert_eq!(not_given.unwrap_err().told("Chrome").summary, "Not uninstalled: the password wasn't given.");
+}
+
+/// The package installed is the one that was checked, also where another program puts
+/// its own in its place while the password prompt is open.
+#[test]
+#[cfg(unix)]
+fn a_package_changed_after_it_was_checked_is_not_installed() {
+    let t = trial("swapped", "kestrel 2.1_amd64.deb", 0);
+    let sum = super::super::sha256_of(&t.file).unwrap();
+    let seen = t.file.with_file_name("seen");
+    // A stand-in for the package manager: it notes what it was given, and ends with 7.
+    let manager = format!("cat -- \"$2\" > '{}'; echo \"$2\"; exit 7", seen.display());
+    let run = || {
+        let words = ["-c", CHECKED_COPY, "sh", &sum, &t.path, "sh", "-c", &manager, "manager", "install"];
+        std::process::Command::new("sh").args(words).output().unwrap()
+    };
+    let out = run();
+    assert_eq!(out.status.code(), Some(7), "its own answer is passed on: {out:?}");
+    assert_eq!(std::fs::read(&seen).unwrap(), b"package");
+    // It was given a copy, by the file's own name, which is gone again.
+    let copy = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    assert!(copy.ends_with("kestrel 2.1_amd64.deb") && copy != t.file && !copy.parent().unwrap().exists());
+    std::fs::remove_file(&seen).unwrap();
+    std::fs::write(&t.file, b"another").unwrap();
+    assert_eq!(run().status.code(), Some(NOT_THE_ONE_CHECKED));
+    assert!(!seen.exists(), "the package manager was not run");
+    // And that is what the person is told.
+    let host = FakeHost { install_code: NOT_THE_ONE_CHECKED, ..t.debian("amd64") };
+    let told = t.go(&host, PackageTool::Apt).unwrap_err().told("Kestrel");
+    assert!(told.detail.contains("changed after it had been checked"), "{}", told.detail);
 }

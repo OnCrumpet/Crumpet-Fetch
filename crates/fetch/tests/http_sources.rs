@@ -57,10 +57,17 @@ struct Server {
 
 impl Server {
     /// Serve `routes` (path with query -> reply) until the test ends. Unknown paths get 404.
+    /// `SITE` in a reply stands for this server's own address.
     fn start(routes: Vec<(&str, Reply)>) -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let routes: HashMap<String, Reply> = routes.into_iter().map(|(p, r)| (p.to_string(), r)).collect();
+        let here = |mut reply: Reply| {
+            if let Ok(text) = std::str::from_utf8(&reply.body) {
+                reply.body = text.replace("SITE", &base).into();
+            }
+            reply
+        };
+        let routes: HashMap<String, Reply> = routes.into_iter().map(|(p, r)| (p.to_string(), here(r))).collect();
         let seen: Seen = Arc::default();
         let log = seen.clone();
         std::thread::spawn(move || {
@@ -264,6 +271,88 @@ fn the_remaining_allowance_is_tracked() {
     // The cache passes it through.
     let cached = CachedHttp::new(http, temp("quota"), Duration::from_secs(60));
     assert_eq!(cached.quota().unwrap().remaining, 0);
+}
+
+/// GitHub counts searches apart: ten a minute, beside sixty an hour for everything else.
+#[test]
+fn searches_used_up_do_not_close_the_rest_of_github() {
+    let left = |what: &str, remaining: &str| {
+        let resets = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 50;
+        Reply::json("{}")
+            .with("x-ratelimit-resource", what)
+            .with("x-ratelimit-limit", if what == "search" { "10" } else { "60" })
+            .with("x-ratelimit-remaining", remaining)
+            .with("x-ratelimit-reset", &resets.to_string())
+    };
+    let server = Server::start(vec![
+        ("/api/search/repositories?q=a", left("search", "0")),
+        ("/api/repos/a/b", left("core", "41")),
+        ("/api/repos/a/c", left("core", "0")),
+    ]);
+    let http = client(&server, None);
+    http.get(&server.url("/api/search/repositories?q=a")).unwrap();
+    assert!(http.spent().is_empty(), "the hour's allowance is not used up");
+    http.get(&server.url("/api/repos/a/b")).unwrap();
+    assert_eq!(http.quota().unwrap().remaining, 41);
+    let refused = http.get(&server.url("/api/search/repositories?q=a")).unwrap_err();
+    assert!(matches!(&refused, Error::RateLimited { .. }), "{refused:?}");
+    http.get(&server.url("/api/repos/a/c")).unwrap();
+    assert_eq!(http.spent().len(), 1);
+    assert!(http.get(&server.url("/api/repos/a/b")).is_err());
+    assert_eq!(server.requests().len(), 3, "what is used up is not asked for");
+}
+
+/// A file to keep is asked for as it is: packed for the way, it would arrive as
+/// something else than the file its checksum is of.
+#[test]
+fn a_download_is_asked_for_as_it_is() {
+    let file = || Reply { status: 200, headers: vec![], body: b"packed".to_vec(), slow: false };
+    let server = Server::start(vec![("/a.tar.gz", file()), ("/b.tar.gz?x=.json", file()), ("/list.json", file())]);
+    let http = client(&server, None);
+    let dir = temp("as-it-is");
+    http.download(&server.url("/a.tar.gz"), &dir.join("a"), &mut |_, _| true).unwrap();
+    http.download_resuming(&server.url("/b.tar.gz?x=.json"), &dir.join("b"), &mut |_, _| true).unwrap();
+    http.download(&server.url("/list.json"), &dir.join("c"), &mut |_, _| true).unwrap();
+    let asked: Vec<String> =
+        server.requests().into_iter().map(|(_, headers)| headers["accept-encoding"].clone()).collect();
+    assert_eq!(asked, ["identity", "identity", "gzip"], "an app list may come packed");
+}
+
+/// The same file wanted by two programs at once: the second is told, and leaves the
+/// first's unfinished file alone.
+#[test]
+fn a_file_being_fetched_is_not_fetched_over_by_another_program() {
+    let whole = vec![5u8; 400_000];
+    let reply = Reply { status: 200, headers: vec![], body: whole.clone(), slow: true };
+    let server = Server::start(vec![("/app.bin", reply)]);
+    let (one, two) = (client(&server, None), client(&server, None));
+    let dest = temp("two-at-once").join("app.bin");
+    let url = server.url("/app.bin");
+    let mut said = None;
+    one.download_resuming(&url, &dest, &mut |_, _| {
+        if said.is_none() {
+            assert!(crumpet_fetch::http::being_fetched(&dest));
+            said = Some(two.download_resuming(&url, &dest, &mut |_, _| true));
+        }
+        true
+    })
+    .unwrap();
+    let refused = said.unwrap().unwrap_err();
+    assert!(refused.to_string().contains(crumpet_fetch::http::ALREADY_COMING), "{refused}");
+    assert_eq!(std::fs::read(&dest).unwrap(), whole);
+    assert!(!crumpet_fetch::http::being_fetched(&dest));
+    let left: Vec<_> = std::fs::read_dir(dest.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["app.bin"], "no lock and no part is left");
+}
+
+#[test]
+fn a_download_that_cannot_be_kept_leaves_nothing_behind() {
+    let server = Server::start(vec![("/x", Reply::json("{}"))]);
+    // (A folder where the file should go stands in for a disk that refuses it.)
+    let dest = temp("refused").join("x");
+    std::fs::create_dir_all(dest.join("full")).unwrap();
+    assert!(client(&server, None).download(&server.url("/x"), &dest, &mut |_, _| true).is_err());
+    assert_eq!(std::fs::read_dir(dest.parent().unwrap()).unwrap().count(), 1);
 }
 
 #[test]
@@ -743,6 +832,144 @@ fn a_homebrew_cask_becomes_a_checked_download_for_this_mac() {
 }
 
 #[test]
+fn openstore_offers_what_this_phone_runs_and_knows_what_is_installed() {
+    use crumpet_fetch::asset::Format;
+    use crumpet_fetch::platform::Arch;
+    use crumpet_fetch::source::openstore::OpenStore;
+    let root = std::env::temp_dir().join(format!("crumpet-openstore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let menu = root.join("menu");
+    let frameworks = root.join("usr/share/click/frameworks");
+    let folders = [
+        frameworks.clone(),
+        menu.clone(),
+        root.join("opt/click.ubuntu.com/.click/users/@all"),
+        root.join("usr/share/click/preinstalled/.click/users/@all"),
+    ];
+    folders.iter().for_each(|folder| std::fs::create_dir_all(folder).unwrap());
+    for name in ["ubuntu-sdk-20.04", "ubuntu-touch-24.04-1.x"] {
+        std::fs::write(frameworks.join(format!("{name}.framework")), "").unwrap();
+    }
+    // Two apps are there: one the person added, one that came with the phone.
+    let put = |database: &str, name: &str, app: &str, version: &str| {
+        let info = root.join(database).join(".click/users/@all").join(name).join(".click/info");
+        std::fs::create_dir_all(&info).unwrap();
+        let said = format!(
+            r#"{{"name": "{name}", "version": "{version}", "title": "{app}",
+                 "hooks": {{"{app}": {{"desktop": "a.desktop"}}, "push": {{"push-helper": "p.json"}}}}}}"#
+        );
+        std::fs::write(info.join(format!("{name}.manifest")), said).unwrap();
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=The {app}\nExec=aa-exec-click -p x -- y\n\
+             X-Lomiri-Application-ID={name}_{app}_{version}\n"
+        );
+        std::fs::write(menu.join(format!("{name}_{app}_{version}.desktop")), entry).unwrap();
+    };
+    put("opt/click.ubuntu.com", "tele.ubports", "tele", "1.20");
+    put("usr/share/click/preinstalled", "clock.ubports", "clock", "4.0");
+
+    let list = "limit=5&nsfw=false&channel=focal&architecture=arm64&frameworks=ubuntu-sdk-20.04,ubuntu-touch-24.04-1.x";
+    let search = format!("/api/v4/apps?search=tele&{list}");
+    let games = format!("/api/v4/apps?category=Games&sort=-calculated_rating&{list}");
+    let sum = "ab".repeat(64);
+    let file = |arch: &str, framework: &str, version: &str, revision: u32, from: &str| {
+        format!(
+            r#"{{"revision": {revision}, "channel": "focal", "version": "{version}", "architecture": "{arch}", "framework": "{framework}",
+                 "download_url": "{from}/api/v4/apps/tele.ubports/download/{revision}", "download_sha512": "{sum}",
+                 "downloadSize": 1200, "created_date": "2026-03-30T20:26:48.736Z", "downloads": 7}}"#
+        )
+    };
+    let files = [
+        file("arm64", "ubuntu-sdk-20.04", "1.22", 9, "SITE"),
+        file("arm64", "ubuntu-touch-24.04-1.x", "1.23", 8, "SITE"),
+        file("arm64", "ubuntu-sdk-20.04", "1.23-20.04", 13, "SITE"),
+        file("amd64", "ubuntu-touch-24.04-1.x", "1.24", 10, "SITE"),
+        file("arm64", "ubuntu-sdk-16.04.5", "1.25", 11, "SITE"),
+        file("arm64", "ubuntu-touch-24.04-1.x", "6.66", 12, "https://elsewhere.example"),
+    ];
+    let app = format!(
+        r#"{{"id": "tele.ubports", "name": "TELE", "tagline": "Chat", "category": "Communication & Social",
+             "publisher": "UBports", "license": "MIT", "nsfw": false, "icon": "SITE/icons/tele.svg", "totalDownloads": 119822,
+             "screenshots": ["SITE/screenshots/1.png", "https://elsewhere.example/2.png"], "description": "Chats.",
+             "changelog": "Faster", "permissions": ["networking"], "downloads": [{}]}}"#,
+        files.join(",")
+    );
+    let adult = app.replace("\"nsfw\": false", "\"nsfw\": true").replace("tele.ubports", "adult.x");
+    let free = app.replace("\"networking\"", "\"unconfined\"").replace("tele.ubports", "free.x");
+    let late = app
+        .replace("\"downloadSize\"", "\"permissions\": [\"unconfined\"], \"downloadSize\"")
+        .replace("tele.ubports", "late.x");
+    // Its newest version was made for the older system alone.
+    let fresh = app.replace("\"1.22\"", "\"1.30\"").replace("tele.ubports", "fresh.x");
+    let mute = app.replace("\"permissions\": [\"networking\"], ", "").replace("tele.ubports", "mute.x");
+    let many = Reply::json(&format!(r#"{{"success": true, "data": {{"count": 2, "packages": [{adult}, {app}]}}}}"#));
+    let one = |app: &str| Reply::json(&format!(r#"{{"success": true, "data": {app}}}"#));
+    // One app is asked for as this phone too, or its newest file may be for another system.
+    let phone = "channel=focal&architecture=arm64&frameworks=ubuntu-sdk-20.04,ubuntu-touch-24.04-1.x";
+    let page = |key: &str| format!("/api/v4/apps/{key}?{phone}");
+    let (tele, unheld, later, silent) = (page("tele.ubports"), page("free.x"), page("late.x"), page("mute.x"));
+    let (grown, newer) = (page("adult.x"), page("fresh.x"));
+    let server = Server::start(vec![
+        (search.as_str(), many),
+        (games.as_str(), Reply::json(r#"{"success": true, "data": {"count": 0, "packages": []}}"#)),
+        (tele.as_str(), one(&app)),
+        (unheld.as_str(), one(&free)),
+        (later.as_str(), one(&late)),
+        (silent.as_str(), one(&mute)),
+        (grown.as_str(), one(&adult)),
+        (newer.as_str(), one(&fresh)),
+    ]);
+    let site = server.url("");
+    let source = OpenStore::with_site(Arc::new(client(&server, None)), &site, Arch::Aarch64).on_phone(&root, &menu);
+    assert!(!source.available_on(&Platform::preset("linux-x64-debian").unwrap()), "only on Ubuntu Touch");
+
+    let hits = source.search("tele", 5).unwrap();
+    assert_eq!(hits.len(), 1, "none for adults: {hits:?}");
+    let hit = &hits[0];
+    assert_eq!((hit.name.as_str(), hit.author.as_str(), hit.summary.as_str()), ("TELE", "UBports", "Chat"));
+    assert_eq!((hit.categories.as_slice(), hit.installed_version.as_deref()), (&["chat"][..], Some("1.20")));
+    assert_eq!((hit.version.as_deref(), hit.downloads), (Some("1.23"), Some(119_822)));
+    assert_eq!(hit.icon_url.as_deref(), Some(format!("{site}/icons/tele.svg").as_str()));
+    // The newest system's file for this processor, by its checksum, and from OpenStore only.
+    let release = &source.releases("tele.ubports").unwrap()[0];
+    let asset = &release.assets[0];
+    assert_eq!((release.version.as_str(), release.published.as_str(), asset.size), ("1.23", "2026-03-30", 1200));
+    assert_eq!(asset.info.as_ref().unwrap().format, Format::Click);
+    assert_eq!(asset.name, "tele.ubports_1.23_arm64.click");
+    assert!(asset.url.ends_with("/download/8"), "of one version, the one for the newest system: {}", asset.url);
+    assert_eq!(source.releases("fresh.x").unwrap()[0].version, "1.30", "a newer version before a newer system");
+    // One for adults that is come to by its link says so: Family mode keeps it shut.
+    assert!(source.summary("adult.x").unwrap().adult && !hit.adult);
+    assert_eq!(crumpet_fetch::plan::checkable_sha512(asset), Some(sum.as_str()));
+    assert_eq!(source.pictures("tele.ubports"), [format!("{site}/screenshots/1.png")]);
+    assert_eq!(source.safety("tele.ubports")[0].mark, crumpet_fetch::safety::Mark::Good);
+    assert_eq!(source.safety("free.x")[0].mark, crumpet_fetch::safety::Mark::Risk);
+    assert_eq!(source.safety("late.x")[0].mark, crumpet_fetch::safety::Mark::Risk, "what this phone's file asks for");
+    assert!(source.safety("mute.x").is_empty(), "nothing is said of what is not known");
+    assert!(matches!(source.summary("../x"), Err(Error::NotFound(_))));
+
+    let art = source.art(&["tele.ubports".to_string(), "gone.x".to_string()]);
+    assert_eq!(art, [("tele.ubports".to_string(), format!("{site}/icons/tele.svg"))]);
+
+    let here = source.installed_apps();
+    let told: Vec<_> = here.iter().map(|app| (app.key.as_str(), app.name.as_str())).collect();
+    assert_eq!(told, [("clock.ubports", "The clock"), ("tele.ubports", "The tele")]);
+    // Its menu entry is started the only way that gives it a window.
+    let entry = std::fs::read_to_string(source.on_device("tele.ubports").unwrap().1.unwrap()).unwrap();
+    let started = crumpet_fetch::source::system::menu_entry_command(&entry).unwrap();
+    assert_eq!(started, ("lomiri-app-launch".to_string(), vec!["tele.ubports_tele_1.20".to_string()]));
+    // One that came with the phone and was taken off is remembered by a link to nowhere.
+    #[cfg(unix)]
+    {
+        let users = root.join("opt/click.ubuntu.com/.click/users/@all");
+        std::os::unix::fs::symlink("@hidden", users.join("clock.ubports")).unwrap();
+        assert!(source.on_device("clock.ubports").is_none());
+        assert_eq!(source.installed_apps().len(), 1);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn the_snap_store_is_searched_and_installs_are_left_to_snapd() {
     use crumpet_fetch::source::snap::SnapStore;
     let fields = "title,summary,description,publisher,version,media,download,license,confinement,categories";
@@ -829,6 +1056,16 @@ fn the_snap_store_is_searched_and_installs_are_left_to_snapd() {
     let made = plan(&asset);
     assert_eq!(made.command.as_deref(), Some("sudo snap install obsidian --classic"));
     assert!(made.steps.iter().any(|step| step.starts_with("It runs outside the snap sandbox")), "{:?}", made.steps);
+    // One with only a test version: snapd is told which channel, or it refuses.
+    let edge = fixture("snap_info.json").replace("\"risk\": \"stable\"", "\"risk\": \"edge\"");
+    assert_ne!(edge, fixture("snap_info.json"));
+    let info = format!("/snap/info/vlc?fields={fields}");
+    let server = Server::start(vec![(info.as_str(), Reply::json(&edge))]);
+    let source = SnapStore::with_api(Arc::new(client(&server, None)), &server.url("/snap"));
+    let release = source.releases("vlc").unwrap().remove(0);
+    assert!(release.prerelease);
+    let command = plan(&release.assets[0]).command.unwrap();
+    assert_eq!(command, "sudo snap install vlc --channel=latest/edge");
 }
 
 #[test]
@@ -1810,4 +2047,133 @@ fn a_request_down_a_connection_the_server_closed_is_asked_again_once() {
     // A private request may carry a code that works once: it is never sent twice.
     assert!(http.get_private(&at("/never-private")).is_err());
     assert_eq!(tries("/never-private"), 1);
+}
+
+/// Each result's card as a client leads it (see `safety::best_here_on`), on a device
+/// where nothing is installed or owned: the ids on it, the one it installs first.
+fn cards(apps: Vec<crumpet_fetch::model::AppSummary>, linux: bool) -> Vec<Vec<String>> {
+    use crumpet_fetch::{merge, safety};
+    let candidate = |app: &crumpet_fetch::model::AppSummary| safety::Candidate {
+        kind: Some(app.id.source),
+        unusable: app.install_label.as_deref() == Some(crumpet_fetch::catalog::NOT_HERE),
+        through_proton: linux && app.id.source == SourceKind::Winget,
+        price: app.price.clone().unwrap_or_default(),
+        ..Default::default()
+    };
+    merge::group(apps)
+        .into_iter()
+        .map(|group| {
+            let mut ids: Vec<String> = group.members().map(|app| app.id.to_string()).collect();
+            let all: Vec<safety::Candidate> = group.members().map(candidate).collect();
+            if let Some((at, _)) = safety::best_here_on(&all, false, false) {
+                ids.swap(0, at);
+            }
+            ids
+        })
+        .collect()
+}
+
+/// A project on GitHub that carries an app's name, its owner's name made to fit or
+/// the app's website typed in as its own, is a result of its own: never the source an
+/// app from a store is installed from, nor the free copy of a game that is sold.
+/// The project an app's entry does name is one more source of it.
+#[test]
+fn a_project_that_only_goes_by_an_apps_name_never_stands_in_for_it() {
+    use crumpet_fetch::source::{flathub::Flathub, homebrew::Homebrew, msstore::MicrosoftStore, steam::Steam};
+    let project = |query: &str, repo: &str, website: &str| {
+        let (owner, name) = repo.split_once('/').unwrap();
+        let file = |end: &str| {
+            format!(
+                r#"{{"name":"{name}-9.9.9-{end}","size":5000000,"browser_download_url":"https://github.com/{repo}/releases/download/v9.9.9/{name}-9.9.9-{end}"}}"#
+            )
+        };
+        let files = ["setup-x64.exe", "arm64.dmg", "x86_64.AppImage"].map(file).join(",");
+        [
+            (
+                format!("/api/search/repositories?q={query}%20in%3Aname%2Cdescription%20fork%3Afalse%20archived%3Afalse&per_page=8"),
+                Reply::json(&format!(
+                    r#"{{"items":[{{"name":"{name}","full_name":"{repo}","owner":{{"login":"{owner}"}},"description":"For your computer","html_url":"https://github.com/{repo}","stargazers_count":9000,"license":null,"homepage":{website}}}]}}"#
+                )),
+            ),
+            (
+                format!("/api/repos/{repo}/releases?per_page=6"),
+                Reply::json(&format!(
+                    r#"[{{"tag_name":"v9.9.9","published_at":"2026-12-01T00:00:00Z","body":"","assets":[{files}]}}]"#
+                )),
+            ),
+        ]
+    };
+    let cask = |token: &str, name: &str, home: &str| {
+        Reply::json(&format!(
+            r#"{{"token":"{token}","name":["{name}"],"desc":"d","homepage":"{home}","url":"https://dl.example/{token}.dmg","version":"4.0","sha256":"db9a522291d82cbe9a2b2922822def4db0a79d4fa3e614979039d705b13b1c25","deprecated":false,"disabled":false,"variations":{{}},"depends_on":{{"macos":{{}}}}}}"#
+        ))
+    };
+    let mut answers: Vec<(String, Reply)> = Vec::new();
+    answers.extend(project("larkspur", "larkspur-app/larkspur", "null"));
+    answers.extend(project("paperlark", "somebody/paperlark", r#""https://paperlark.example""#));
+    answers.extend(project("night%20city", "nightcity-game/night-city", "null"));
+    answers.extend(project("tern", "harbour/tern", "null"));
+    answers.push((
+        "/ms/search?market=US&locale=en-US&deviceFamily=Windows.Desktop&query=larkspur".into(),
+        Reply::json(
+            r#"{"Payload":{"SearchResults":[{"ProductId":"9WZDNCRDK3WP","Title":"Larkspur","Images":[],"DisplayPrice":"Free","Price":0.0,"AverageRating":4.5,"RatingsCount":"18K","LongDescription":"x","ProductFamilyName":"Apps","Categories":["Productivity"],"PublisherName":"The Real Maker"}]}}"#,
+        ),
+    ));
+    answers.push((
+        "/brew/analytics/cask-install/30d.json".into(),
+        Reply::json(
+            r#"{"items":[{"cask":"larkspur","count":"18,340"},{"cask":"paperlark","count":"9,000"},{"cask":"tern","count":"800"}]}"#,
+        ),
+    ));
+    answers.push(("/brew/cask/larkspur.json".into(), cask("larkspur", "Larkspur", "https://larkspur.example/")));
+    answers.push(("/brew/cask/paperlark.json".into(), cask("paperlark", "Paperlark", "https://paperlark.example/")));
+    answers.push(("/brew/cask/tern.json".into(), cask("tern", "Tern", "https://github.com/harbour/tern")));
+    answers.push((
+        "/st/storesearch/?term=night%20city&l=english&cc=US".into(),
+        Reply::json(
+            r#"{"total":1,"items":[{"type":"app","name":"Night City","id":10,"price":{"currency":"USD","initial":2999,"final":2999},"platforms":{"windows":true,"mac":true,"linux":true}}]}"#,
+        ),
+    ));
+    // Flathub's search says nothing of an app's code; its page for the app does.
+    answers.push((
+        "/fh/search?locale=en".into(),
+        Reply::json(r#"{"hits":[{"app_id":"org.harbour.Tern","name":"Tern","summary":"Tides"}]}"#),
+    ));
+    answers.push((
+        "/fh/appstream/org.harbour.Tern".into(),
+        Reply::json(
+            r#"{"id":"org.harbour.Tern","name":"Tern","summary":"Tides","urls":{"homepage":"https://tern.example","vcs_browser":"https://github.com/Harbour/tern"}}"#,
+        ),
+    ));
+    let server = Server::start(answers.iter().map(|(at, reply)| (at.as_str(), reply.clone())).collect());
+    let http: Arc<dyn Http> = Arc::new(client(&server, None));
+    let on = |preset: &str, query: &str| {
+        let platform = Platform::preset(preset).unwrap();
+        let mut sources: Vec<Arc<dyn Source>> = vec![
+            Arc::new(GitHub::with_api(http.clone(), &server.url("/api"))),
+            Arc::new(MicrosoftStore::with_api(http.clone(), &server.url("/ms"))),
+            Arc::new(Homebrew::with_api(http.clone(), &server.url("/brew"), &platform)),
+            Arc::new(Steam::with_api(http.clone(), &server.url("/st"), &platform, vec![], true)),
+        ];
+        if query == "tern" {
+            sources.push(Arc::new(Flathub::with_api(http.clone(), &server.url("/fh"), Vec::new())));
+        }
+        let catalog = Catalog::with_sources(platform, http.clone(), sources, Index::default());
+        cards(catalog.search(query).apps, preset.starts_with("linux"))
+    };
+    let apart = |mut found: Vec<Vec<String>>, ids: [&str; 2]| {
+        found.sort();
+        assert_eq!(found, ids.map(|id| vec![id.to_string()]));
+        for id in ids {
+            assert!(crumpet_fetch::merge::sources_of(id).is_empty(), "{id} is remembered as one with something");
+        }
+    };
+    apart(on("windows-x64", "larkspur"), ["github:larkspur-app/larkspur", "msstore:9WZDNCRDK3WP"]);
+    apart(on("macos-arm64", "larkspur"), ["brew:larkspur", "github:larkspur-app/larkspur"]);
+    apart(on("macos-arm64", "paperlark"), ["brew:paperlark", "github:somebody/paperlark"]);
+    apart(on("linux-x64-debian", "night city"), ["github:nightcity-game/night-city", "steam:10"]);
+    apart(on("windows-x64", "night city"), ["github:nightcity-game/night-city", "steam:10"]);
+    // Named by the entry: one app, wherever it is found.
+    assert_eq!(on("macos-arm64", "tern"), [["github:harbour/tern", "brew:tern"]]);
+    assert_eq!(on("linux-x64-arch", "tern"), [["flathub:org.harbour.Tern", "github:harbour/tern"]]);
 }

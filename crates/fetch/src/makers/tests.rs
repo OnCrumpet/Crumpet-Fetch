@@ -80,6 +80,15 @@ fn a_project_without_one_is_as_it_was_and_asked_once() {
 }
 
 #[test]
+fn one_app_of_a_project_with_several_is_not_described_by_the_projects_file() {
+    let (catalog, http) = catalog(&[(TIDEWAVE, r#"{"name":"Tidewave!"}"#)]);
+    let one = AppId::parse("github:tidewave/tidewave#auth").unwrap();
+    assert!(one.program().is_some() && catalog.makers(&one).is_none());
+    assert!(http.asked.lock().unwrap().is_empty());
+    assert!(catalog.makers(&tidewave()).is_some());
+}
+
+#[test]
 fn one_in_the_github_folder_is_read_too_and_a_broken_one_changes_nothing() {
     let hidden = "https://raw.githubusercontent.com/tidewave/tidewave/HEAD/.github/crumpet.json";
     let name = |file: (&str, &str)| catalog(&[file]).0.details(&tidewave()).unwrap().summary.name;

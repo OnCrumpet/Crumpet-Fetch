@@ -105,6 +105,14 @@ pub enum Action {
     /// that its page did not name: the person is asked whether to add it, and the
     /// install goes ahead with their yes.
     AllowSource(String),
+    /// A downloaded Flatpak file goes by the name (`id`) of an app that is on the
+    /// device already and did not come from here, whose place it would take: the
+    /// person is asked, told that app's name (`there`), and the install goes ahead
+    /// with their yes (`install::may_replace`).
+    AllowReplacing {
+        id: String,
+        there: String,
+    },
     /// Turn on a source that is set up here but off.
     TurnOn(Switched),
     /// Switch off the system's software sources that could not be read and stop

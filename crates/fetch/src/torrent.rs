@@ -29,7 +29,7 @@ pub struct Torrent {
     /// The address of its `.torrent` file, for one a search found that has not been
     /// read yet: until then `hash` is a stand-in made from this address. Written to
     /// a file without any key in it (see [`without_key`]).
-    #[serde(serialize_with = "kept_address")]
+    #[serde(serialize_with = "kept_address", deserialize_with = "read_address")]
     pub file: String,
     /// How many people had the whole of it, where a search said.
     pub seeds: Option<u64>,
@@ -112,7 +112,9 @@ pub fn without_key(address: &str) -> String {
     let (query, rest) = query.split_once('#').map_or((query, None), |(q, r)| (q, Some(r)));
     let secret = |part: &&str| {
         let name = part.split('=').next().unwrap_or_default().to_ascii_lowercase();
-        matches!(name.as_str(), "apikey" | "api_key" | "passkey" | "token") // (not shown)
+        // By how they end: Jackett calls its own "jackett_apikey".
+        ["apikey", "api_key", "passkey", "authkey", "token"].iter().any(|key| name.ends_with(key))
+        // (not shown)
     };
     let kept: Vec<&str> = query.split('&').filter(|part| !secret(part)).collect();
     let mut out = before.to_string();
@@ -130,6 +132,12 @@ pub fn without_key(address: &str) -> String {
 #[allow(clippy::ptr_arg)] // (the shape serde asks for)
 fn kept_address<S: serde::Serializer>(file: &String, to: S) -> std::result::Result<S::Ok, S::Error> {
     to.serialize_str(&without_key(file))
+}
+
+/// One written by a version that knew fewer names for a key is read without it, and
+/// so written without it from then on (see `Library::unsettled`).
+fn read_address<'de, D: serde::Deserializer<'de>>(from: D) -> std::result::Result<String, D::Error> {
+    String::deserialize(from).map(|file| without_key(&file))
 }
 
 /// Where a file handed over by the desktop is: its place as typed, or, given as a
@@ -546,6 +554,13 @@ mod tests {
         let written = serde_json::to_string(&torrent).unwrap();
         assert!(!written.contains("SECRET"), "{written}");
         assert!(written.contains("link=abc"));
+        // Jackett's name for it, in an entry kept before that name was known: gone as
+        // soon as it is read.
+        let jackett = "http://localhost:9117/dl/site/?jackett_apikey=SECRET&path=abc&file=Thing";
+        let without = "http://localhost:9117/dl/site/?path=abc&file=Thing";
+        assert_eq!(without_key(jackett), without);
+        let kept: Torrent = serde_json::from_value(serde_json::json!({ "hash": HASH, "file": jackett })).unwrap();
+        assert_eq!(kept.file, without);
     }
 
     #[test]

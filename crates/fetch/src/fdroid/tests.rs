@@ -573,7 +573,7 @@ fn a_repository_is_looked_at_before_it_is_added() {
     let http: Arc<dyn Http> = server.clone();
     // A link with the key: pinned to it.
     let link = format!("fdroidrepos://repo.example/fdroid/repo?fingerprint={}", key().to_uppercase());
-    let offer = look_at(&link, &cache, http.clone(), speaking("de")).unwrap();
+    let offer = look_at(&link, None, &cache, http.clone(), speaking("de")).unwrap();
     assert_eq!(offer.name, "Beispiel-Repo", "the repository's own name, in the person's language");
     assert_eq!(offer.description, "Apps for the tests.");
     assert_eq!((offer.address.as_str(), offer.fingerprint.as_str()), (ADDRESS, key().as_str()));
@@ -592,27 +592,27 @@ fn a_repository_is_looked_at_before_it_is_added() {
     assert_eq!(added.id, offer.id);
     // Turned down: nothing of it is left.
     assert!(cache.join("repos").join(&offer.id).is_dir());
-    forget(&offer, &cache, http.clone());
+    forget(&offer, None, &cache, http.clone());
     assert!(!cache.join("repos").join(&offer.id).exists());
 
     // A link without the key: the one the repository shows is shown, and said to be so.
-    let offer = look_at("https://repo.example/fdroid/repo", &cache, http.clone(), speaking("en")).unwrap();
+    let offer = look_at("https://repo.example/fdroid/repo", None, &cache, http.clone(), speaking("en")).unwrap();
     assert!(!offer.pinned_by_link);
     assert_eq!(offer.fingerprint, key());
     assert!(offer.detail.contains("The link named no key"), "{}", offer.detail);
 
     // A link with another key than the repository signs with.
     let wrong = format!("https://repo.example/fdroid/repo?fingerprint={}", "ab".repeat(32));
-    let told = look_at(&wrong, &folder("offer-wrong"), http.clone(), speaking("en")).unwrap_err().told("");
+    let told = look_at(&wrong, None, &folder("offer-wrong"), http.clone(), speaking("en")).unwrap_err().told("");
     assert_eq!(told.summary, "repo.example's key doesn't match.");
     assert!(told.detail.contains(&"ab".repeat(32)) && told.detail.contains(&key()), "{}", told.detail);
     // Not a link; and a built-in repository under a key that is not its own.
     assert_eq!(
-        look_at("newpipe", &cache, http.clone(), speaking("en")).unwrap_err().to_string(),
+        look_at("newpipe", None, &cache, http.clone(), speaking("en")).unwrap_err().to_string(),
         "That isn't a link to a repository."
     );
     let forged = format!("https://apt.izzysoft.de/fdroid/repo?fingerprint={}", "ab".repeat(32));
-    let told = look_at(&forged, &cache, http, speaking("en")).unwrap_err().told("");
+    let told = look_at(&forged, None, &cache, http, speaking("en")).unwrap_err().told("");
     assert_eq!(told.summary, "This link's key doesn't match IzzyOnDroid's.");
     assert!(told.detail.contains(&"ab".repeat(32)), "{}", told.detail);
     assert!(server.asked().iter().all(|asked| !asked.contains("izzysoft")), "refused before anything is fetched");
@@ -831,4 +831,146 @@ fn f_droid_installs_from_its_signed_index_and_searches_its_search_service() {
     assert!(server.asked().is_empty());
     // What the index does not have is not offered from anywhere else.
     assert!(matches!(source.releases("org.example.elsewhere"), Err(Error::NotFound(_))));
+}
+
+/// A repository that does not answer is asked once, not by every hit and every page.
+#[test]
+fn one_that_does_not_answer_is_left_alone_for_a_while() {
+    let (server, cache) = (Server::at(1), folder("down"));
+    let repo = repo(&server, &cache, "en");
+    // Nothing kept: the list that fails its check is not downloaded again by the next page.
+    server.put("index-v2.json", b"{}");
+    assert!(repo.refresh(false).is_err());
+    assert_eq!(server.asked(), ["/entry.jar", "/index-v2.json"]);
+    assert!(!repo.due() && !repo.kept());
+    assert_eq!(repo.refresh(false).unwrap(), Refreshed::NotDue);
+    assert!(repo.not_here_yet().to_string().contains("damaged"), "{}", repo.not_here_yet());
+    assert!(server.asked().is_empty());
+    // A minute later it is.
+    let file = cache.join("repos/example/state.json");
+    let set = |change: &dyn Fn(&mut cache::State)| {
+        let mut state = repo.state();
+        change(&mut state);
+        std::fs::write(&file, serde_json::to_vec(&state).unwrap()).unwrap();
+    };
+    set(&|state| state.tried -= 61);
+    server.becomes(1);
+    assert_eq!(repo.refresh(false).unwrap(), Refreshed::ReadWhole);
+    assert_eq!(repo.state().tried, 0);
+    // Kept, due again, and down.
+    set(&|state| state.asked -= 5 * 60 * 60);
+    server.files.lock().unwrap().clear();
+    assert!(repo.due());
+    assert!(repo.refresh(false).is_err());
+    assert!(!repo.due() && repo.kept() && repo.app("org.example.notes").is_some());
+    set(&|state| state.tried -= 11 * 60);
+    assert!(repo.due());
+    // A clock that was ahead does not keep it from being asked for ever.
+    set(&|state| (state.asked, state.tried) = (state.asked + (1 << 32), 0));
+    assert!(repo.due());
+}
+
+/// A client makes a new catalog when a setting changes, while the old one still reads.
+#[test]
+fn two_at_once_on_one_folder_read_it_once() {
+    let (server, cache) = (Server::at(1), folder("twice"));
+    let repos: Vec<Repo> = (0..4).map(|_| repo(&server, &cache, "en")).collect();
+    std::thread::scope(|scope| {
+        for repo in &repos {
+            scope.spawn(|| repo.refresh(false).unwrap());
+        }
+    });
+    assert_eq!(server.asked(), ["/entry.jar", "/index-v2.json"]);
+    assert!(repos.iter().all(|repo| repo.listing().rows.len() == 3));
+    // One of them brings it up to date: the others read the new list.
+    server.becomes(2);
+    repos[0].refresh(true).unwrap();
+    assert!(repos[1].listing().get("org.example.fresh").is_some());
+    assert!(repos[1].app("org.example.fresh").is_some());
+}
+
+/// The texts of a new language come apart from what the person is doing, and an old
+/// signed list is not taken for them.
+#[test]
+fn a_new_language_is_read_aside() {
+    let (server, cache) = (Server::at(2), folder("aside"));
+    let language = speaking("en");
+    let repo = Arc::new(Repo::new("example", "Example", ADDRESS, &key(), &cache, server.clone(), language.clone()));
+    repo.refresh(false).unwrap();
+    server.asked();
+    *language.write().unwrap() = "fr".to_string();
+    let settle = || {
+        for _ in 0..500 {
+            if repo.state().language == "fr" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    // An older entry shown again: refused in every language.
+    server.becomes(1);
+    assert_eq!(repo.refresh(true).unwrap(), Refreshed::Unchanged);
+    assert_eq!((repo.state().timestamp, repo.state().language.as_str()), (2000, "en"));
+    server.becomes(2);
+    server.asked();
+    repo.follow_language();
+    repo.follow_language();
+    settle();
+    assert_eq!(repo.state().language, "fr");
+    assert_eq!(repo.listing().get("org.example.radio").unwrap().name, "Radio Exemple");
+    assert_eq!(server.asked().iter().filter(|asked| asked.contains("index-v2")).count(), 1);
+    repo.follow_language();
+    assert!(server.asked().is_empty(), "it speaks French already");
+}
+
+/// A repository and its archive: one host, one key, two repositories.
+#[test]
+fn a_repository_and_its_archive_are_two() {
+    let (server, cache) = (Server::at(1), folder("archive"));
+    let http: Arc<dyn Http> = server.clone();
+    let archive = "https://repo.example/fdroid/archive";
+    {
+        let mut files = server.files.lock().unwrap();
+        files.insert(format!("{archive}/entry.jar"), ENTRY_2.to_vec());
+        files.insert(format!("{archive}/index-v2.json"), INDEX_2.to_vec());
+    }
+    let one = look_at(ADDRESS, None, &cache, http.clone(), speaking("en")).unwrap();
+    let mut settings = Settings { added: vec![one.accept()], ..Default::default() };
+    let set = Set::new(&settings, &cache, http.clone(), speaking("en"));
+    let two = look_at(archive, Some(&set), &cache, http.clone(), speaking("en")).unwrap();
+    assert_eq!(one.id, link::id_for(ADDRESS, &key()), "one that is there keeps its id");
+    assert_ne!(one.id, two.id);
+    assert_eq!(set.get(&one.id).unwrap().1.state().timestamp, 1000, "the first one's list is its own");
+    // Turned down: the second goes. Looked at again, though it is there: it stays.
+    let again = look_at(ADDRESS, Some(&set), &cache, http.clone(), speaking("en")).unwrap();
+    forget(&two, Some(&set), &cache, http.clone());
+    forget(&again, Some(&set), &cache, http.clone());
+    assert!(cache.join("repos").join(&one.id).exists() && !cache.join("repos").join(&two.id).exists());
+    // Both added: each under its own id, which is a good one, also once the first is gone.
+    settings.added.push(two.accept());
+    let set = Set::new(&settings, &cache, http.clone(), speaking("en"));
+    assert_eq!(set.get(&one.id).unwrap().0.address, ADDRESS);
+    assert_eq!(set.get(&two.id).unwrap().0.address, archive);
+    assert!(crate::model::valid_key(SourceKind::Repo, &key_in(&two.id, "org.example.app")));
+    settings.added.remove(0);
+    let set = Set::new(&settings, &cache, http, speaking("en"));
+    assert_eq!(set.get(&two.id).unwrap().0.address, archive);
+}
+
+#[test]
+fn an_added_repository_is_not_shown_under_a_known_ones_name() {
+    let named = |name: &str| {
+        let added = Added {
+            name: name.into(),
+            address: "https://apps.example/fdroid/repo".into(),
+            fingerprint: key(),
+            on: true,
+        };
+        listed(&Settings { added: vec![added], ..Default::default() }).pop().unwrap().name
+    };
+    assert_eq!(named("F-Droid"), "F-Droid (apps.example)");
+    assert_eq!(named("f droid"), "f droid (apps.example)");
+    assert_eq!(named("IzzyOnDroid Repo"), "IzzyOnDroid Repo (apps.example)");
+    assert_eq!(named("F-Droid (apps.example)"), "F-Droid (apps.example)", "said once");
+    assert_eq!(named("Our apps"), "Our apps");
 }

@@ -14,6 +14,7 @@ pub mod gog;
 pub mod homebrew;
 pub mod live;
 pub mod msstore;
+pub mod openstore;
 pub mod own;
 pub mod play;
 pub mod recipes;
@@ -223,6 +224,14 @@ pub trait Source: Send + Sync {
 
     fn summary(&self, key: &str) -> Result<AppSummary>;
 
+    /// The addresses an app's entry names (its home page, its code, its licence) that
+    /// a search's hit does not carry: what says whether a project on a code host is
+    /// this app's own (see `merge::same_project`). Empty for a source whose hits have
+    /// them already, or that names none.
+    fn addresses(&self, _key: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// What each of these costs now, for a watch on prices: the key, the price as the
     /// store words it, and the cut, for each the store answered for. A key left out
     /// was not answered (which is not "not on sale"). Stores that sell things ask only
@@ -236,8 +245,8 @@ pub trait Source: Send + Sync {
             .collect()
     }
 
-    /// What these are called, for those the store knows: each key with its name. A
-    /// key left out was not answered. Stores that can say many at once do; this asks
+    /// What these are called: each key with its name, or with an empty one where the
+    /// store answered and does not know it. A key left out was not answered. Stores that can say many at once do; this asks
     /// for each one's summary.
     fn names(&self, keys: &[String]) -> Vec<(String, String)> {
         keys.iter().filter_map(|key| Some((key.clone(), self.summary(key).ok()?.name))).collect()
@@ -285,6 +294,12 @@ pub trait Source: Send + Sync {
     /// Where a file of the project itself (`docs/main.png`, from its top) can be fetched
     /// from as it is now. Only code hosts have such files.
     fn file_address(&self, _key: &str, _path: &str) -> Option<String> {
+        None
+    }
+
+    /// Where what this source goes by for the app can be read as it is written: a
+    /// shared recipe, on GitHub. None for anything else.
+    fn written_at(&self, _key: &str) -> Option<String> {
         None
     }
 

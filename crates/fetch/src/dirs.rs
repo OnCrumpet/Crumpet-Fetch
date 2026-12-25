@@ -94,7 +94,7 @@ impl Dirs {
             var("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"))
         };
         Dirs {
-            downloads: var("XDG_DOWNLOAD_DIR").unwrap_or_else(|| home.join("Downloads")).join("crumpet"),
+            downloads: var("XDG_DOWNLOAD_DIR").unwrap_or_else(|| downloads_folder(&home, &config)).join("crumpet"),
             applications: home.join("Applications"),
             menu: var("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local").join("share")).join("applications"),
             flatpak: PathBuf::from("flatpak"),
@@ -112,6 +112,22 @@ impl Dirs {
     }
 }
 
+/// The downloads folder: on Linux the one the desktop itself names (`~/Téléchargements`),
+/// else `Downloads` in the home folder. Someone who already has downloads of Crumpet's
+/// in the latter keeps them there: they would not be found in another place, and a
+/// paused one would begin again.
+fn downloads_folder(home: &Path, config: &Path) -> PathBuf {
+    let usual = home.join("Downloads");
+    if ["crumpet", "bilby"].iter().any(|ours| usual.join(ours).is_dir()) {
+        return usual;
+    }
+    let named = std::fs::read_to_string(config.join("user-dirs.dirs"))
+        .ok()
+        .and_then(|text| in_user_dirs(&text, "XDG_DOWNLOAD_DIR", home)); // (not shown)
+                                                                         // Turned off is written as the home folder itself.
+    named.filter(|folder| folder.is_dir() && folder != home).unwrap_or(usual)
+}
+
 /// The desktop folder: on Linux the one the desktop itself names (it may be called
 /// something else in another language, or be turned off), else `Desktop` in the home
 /// folder where that exists.
@@ -124,7 +140,12 @@ pub(super) fn desktop_folder(home: &Path, config: &Path) -> Option<PathBuf> {
 
 /// What `user-dirs.dirs` says the desktop folder is.
 pub(super) fn desktop_in_user_dirs(text: &str, home: &Path) -> Option<PathBuf> {
-    let value = text.lines().find_map(|line| line.trim().strip_prefix("XDG_DESKTOP_DIR="))?;
+    in_user_dirs(text, "XDG_DESKTOP_DIR", home) // (not shown)
+}
+
+/// The folder one line of `user-dirs.dirs` names.
+fn in_user_dirs(text: &str, which: &str, home: &Path) -> Option<PathBuf> {
+    let value = text.lines().find_map(|line| line.trim().strip_prefix(which)?.strip_prefix('='))?;
     let value = value.trim().trim_matches('"');
     match value.strip_prefix("$HOME") {
         Some(rest) => Some(home.join(rest.trim_start_matches('/'))),
@@ -195,6 +216,28 @@ mod tests {
         assert!(now.contains("bilby-elsewhere"), "{now}");
         // Once: Crumpet's folders are here now.
         assert!(!dirs.move_from_bilby());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn downloads_go_to_the_folder_the_desktop_names() {
+        let root = std::env::temp_dir().join(format!("crumpet-downloads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, config) = (root.join("home"), root.join("config"));
+        std::fs::create_dir_all(home.join("Pobrane")).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        assert_eq!(downloads_folder(&home, &config), home.join("Downloads"), "nothing is named");
+        std::fs::write(config.join("user-dirs.dirs"), "# x\nXDG_DOWNLOAD_DIR=\"$HOME/Pobrane\"\n").unwrap();
+        assert_eq!(downloads_folder(&home, &config), home.join("Pobrane"));
+        // Downloads made before stay where they are.
+        std::fs::create_dir_all(home.join("Downloads").join("crumpet")).unwrap();
+        assert_eq!(downloads_folder(&home, &config), home.join("Downloads"));
+        // Turned off, or a folder that is not there.
+        std::fs::remove_dir_all(home.join("Downloads")).unwrap();
+        for named in ["$HOME/", "$HOME/Gone"] {
+            std::fs::write(config.join("user-dirs.dirs"), format!("XDG_DOWNLOAD_DIR=\"{named}\"")).unwrap();
+            assert_eq!(downloads_folder(&home, &config), home.join("Downloads"), "{named}");
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

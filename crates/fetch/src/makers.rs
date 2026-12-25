@@ -66,10 +66,8 @@ pub fn read(text: &str) -> Result<Makers> {
     }
     let makers: Makers = serde_json::from_str(text).map_err(|e| not_read(e.to_string()))?;
     if makers.format > FORMAT {
-        return Err(not_read(format!(
-            "it is of format {}, and this reads {FORMAT}", // (not shown)
-            makers.format
-        )));
+        let why = format!("it is of format {}, and this reads {FORMAT}", makers.format); // (not shown)
+        return Err(not_read(why));
         // (not shown)
     }
     Ok(makers)

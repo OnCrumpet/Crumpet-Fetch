@@ -36,7 +36,7 @@ pub fn from_readme(markdown: &str, id: &AppId) -> Vec<String> {
         if !looks_like_a_screenshot(&candidate) {
             continue;
         }
-        if let Some(url) = resolve(&candidate.url, &id.key) {
+        if let Some(url) = resolve(&candidate.url, id.project()) {
             if !found.contains(&url) {
                 found.push(url);
             }
@@ -65,7 +65,7 @@ pub fn logo_from_readme(markdown: &str, id: &AppId) -> Option<String> {
             .any(|word| url.contains(word) || alt.contains(word));
         let named = ["logo", "icon"].iter().any(|word| url.contains(word) || alt.contains(word));
         let small = c.size.is_some_and(|s| (32..=320).contains(&s));
-        (drawable && !badge && (named || small)).then(|| resolve(&c.url, &id.key)).flatten()
+        (drawable && !badge && (named || small)).then(|| resolve(&c.url, id.project())).flatten()
     })
 }
 
@@ -76,7 +76,7 @@ pub fn usual_logo_places(id: &AppId) -> Vec<String> {
     }
     ["icon.png", "logo.png", "assets/icon.png", "assets/logo.png"]
         .iter()
-        .map(|path| format!("https://raw.githubusercontent.com/{}/HEAD/{path}", id.key))
+        .map(|path| format!("https://raw.githubusercontent.com/{}/HEAD/{path}", id.project()))
         .collect()
 }
 

@@ -512,10 +512,21 @@ const PAYLOAD: &[u8] = b"bilby demo payload\n";
 /// reads one (and checks it against its checksum) before a client is handed it.
 const TORRENT_FILE: &[u8] = b"d8:announce30:udp://tracker.example.org:13374:infod6:lengthi300e4:name9:Demo file12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee";
 
+/// The two Flatpak files the fictional projects publish, made with `flatpak
+/// build-bundle` from a menu entry and a script of one line: Fetch reads what such a
+/// file is before it hands it to Flatpak, so they are real ones.
+const DRIFT_BUNDLE: &[u8] = include_bytes!("../data/drift.flatpak");
+const MARQUEE_BUNDLE: &[u8] = include_bytes!("../data/marquee.flatpak");
+
 /// What a fictional release file holds.
 fn payload_of(name: &str) -> &'static [u8] {
     if name.ends_with(".torrent") {
         TORRENT_FILE
+    } else if name.ends_with(".flatpak") {
+        match name.contains("marquee") {
+            true => MARQUEE_BUNDLE,
+            false => DRIFT_BUNDLE,
+        }
     } else {
         PAYLOAD
     }
@@ -566,10 +577,21 @@ fn releases_json(app: &DemoApp) -> Value {
     )
 }
 
+/// What a made-up package gives as its home page. The two that are one app with a
+/// project of this catalog name its code, as real packages do: that is what makes
+/// them one (see `merge::same_project`).
+fn packaged_from(name: &str) -> String {
+    match name {
+        "relay" => "https://github.com/relay-app/relay".to_string(),
+        "lumen-bin" => "https://github.com/lumen-labs/lumen".to_string(),
+        _ => format!("https://example.invalid/{name}"),
+    }
+}
+
 fn aur_json(p: &DemoAurPackage) -> Value {
     json!({
         "Name": p.name, "PackageBase": p.name, "Version": p.version, "Description": p.summary,
-        "URL": "https://example.invalid/", "NumVotes": p.votes, "Popularity": 1.0, "Maintainer": p.maintainer,
+        "URL": packaged_from(p.name), "NumVotes": p.votes, "Popularity": 1.0, "Maintainer": p.maintainer,
         "OutOfDate": if p.out_of_date { json!(1_792_000_000i64) } else { Value::Null }, "LastModified": 1_793_000_000i64, "URLPath": format!("/cgit/aur.git/snapshot/{}.tar.gz", p.name),
         "License": ["MIT"],
     })
@@ -1987,7 +2009,7 @@ pub fn system_repos() -> Vec<crate::source::system::Backend> {
         summary: summary.to_string(),
         repo: repo.into(),
         arch: arch.into(),
-        homepage: format!("https://example.invalid/{name}").into(),
+        homepage: packaged_from(name).into(),
         license: "GPL-3.0-or-later".into(),
         size: 18 * 1024 * 1024,
         installed: 64 * 1024 * 1024,

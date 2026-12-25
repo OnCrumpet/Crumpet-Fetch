@@ -32,6 +32,8 @@ pub enum SourceKind {
     Winget,
     /// The Snap Store.
     Snap,
+    /// OpenStore, the app store of Ubuntu Touch.
+    OpenStore,
     /// F-Droid, the catalog of free Android apps.
     FDroid,
     /// Steam. The store hands over to the Steam app, which installs and runs things.
@@ -90,7 +92,7 @@ impl SourceGroup {
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 26] = {
+    pub const ALL: [SourceKind; 27] = {
         use SourceKind::*;
         [
             GitHub,
@@ -107,6 +109,7 @@ impl SourceKind {
             Homebrew,
             Winget,
             Snap,
+            OpenStore,
             FDroid,
             Steam,
             MacAppStore,
@@ -152,6 +155,7 @@ impl SourceKind {
             SourceKind::Homebrew => "Homebrew",
             SourceKind::Winget => "winget",
             SourceKind::Snap => "Snap Store",
+            SourceKind::OpenStore => "OpenStore",
             SourceKind::FDroid => "F-Droid",
             SourceKind::Steam => "Steam",
             SourceKind::MacAppStore => "Mac App Store",
@@ -185,6 +189,7 @@ impl SourceKind {
             SourceKind::Homebrew => "Mac apps, kept up to date by volunteers",
             SourceKind::Winget => "Windows apps, from Microsoft's community list",
             SourceKind::Snap => "Linux apps, sandboxed, from Canonical's store",
+            SourceKind::OpenStore => "Apps made for Ubuntu Touch, by its community",
             SourceKind::FDroid => "Free and open-source Android apps",
             SourceKind::Steam => "Games from Valve's store, played through Steam",
             SourceKind::MacAppStore => "Apple's own store for the Mac",
@@ -215,6 +220,7 @@ impl SourceKind {
             SourceKind::Homebrew => "brew",
             SourceKind::Winget => "winget",
             SourceKind::Snap => "snap",
+            SourceKind::OpenStore => "openstore",
             SourceKind::FDroid => "fdroid",
             SourceKind::Steam => "steam",
             SourceKind::MacAppStore => "mas",
@@ -260,6 +266,7 @@ impl AppId {
             "brew" => SourceKind::Homebrew,
             "winget" => SourceKind::Winget,
             "snap" => SourceKind::Snap,
+            "openstore" => SourceKind::OpenStore,
             "fdroid" => SourceKind::FDroid,
             "steam" => SourceKind::Steam,
             "mas" => SourceKind::MacAppStore,
@@ -275,6 +282,23 @@ impl AppId {
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
+    }
+}
+
+impl AppId {
+    /// The project on GitHub this is of, `owner/repo`: the key without the program that a
+    /// project of several has after a `#` (`ente/ente#auth`, see `several`). Anywhere
+    /// else the key as it is.
+    pub fn project(&self) -> &str {
+        match (self.source, self.key.split_once('#')) {
+            (SourceKind::GitHub, Some((project, _))) => project,
+            _ => &self.key,
+        }
+    }
+
+    /// Which of the project's programs, where the id says: `auth`.
+    pub fn program(&self) -> Option<&str> {
+        self.key.split_once('#').filter(|_| self.source == SourceKind::GitHub).map(|(_, program)| program)
     }
 }
 
@@ -362,6 +386,10 @@ impl AppId {
             let name = last(rest);
             return valid_key(SourceKind::Snap, &name).then(|| AppId::new(SourceKind::Snap, name));
         }
+        if let Some(rest) = stripped.strip_prefix("open-store.io/app/") {
+            let name = last(rest);
+            return valid_key(SourceKind::OpenStore, &name).then(|| AppId::new(SourceKind::OpenStore, name));
+        }
         if let Some(rest) = stripped.strip_prefix("formulae.brew.sh/cask/") {
             let name = last(rest);
             return valid_key(SourceKind::Homebrew, &name).then(|| AppId::new(SourceKind::Homebrew, name));
@@ -370,6 +398,12 @@ impl AppId {
             let mut parts = rest.split(['?', '#']).next().unwrap_or("").split('/').filter(|p| !p.is_empty());
             let key = format!("{}/{}", parts.next()?, parts.next()?.trim_end_matches(".git"));
             return valid_key(SourceKind::Codeberg, &key).then(|| AppId::new(SourceKind::Codeberg, key));
+        }
+        // One of a project's several apps, as an id has it. (After a web address a `#` is
+        // a place on the page, and before a number an issue.)
+        let app = |(_, program): (&str, &str)| program.starts_with(|c: char| c.is_ascii_alphabetic());
+        if input.split_once('#').is_some_and(app) && valid_key(SourceKind::GitHub, input) {
+            return Some(AppId::new(SourceKind::GitHub, input));
         }
         let path = stripped.strip_prefix("github.com/").unwrap_or(stripped);
         // Without the host, only a bare `owner/repo` counts; `a/b/c` is not a repository.
@@ -392,7 +426,7 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
     if !valid_key(id.source, &id.key) {
         return None;
     }
-    let key = id.key.as_str();
+    let key = id.project();
     let distro = distro.to_ascii_lowercase();
     Some(match id.source {
         SourceKind::GitHub => format!("https://github.com/{key}"),
@@ -401,6 +435,7 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         SourceKind::Flathub => format!("https://flathub.org/apps/{key}"),
         SourceKind::Aur => format!("https://aur.archlinux.org/packages/{key}"),
         SourceKind::Snap => format!("https://snapcraft.io/{key}"),
+        SourceKind::OpenStore => format!("https://open-store.io/app/{key}"),
         SourceKind::FDroid => format!("https://f-droid.org/packages/{key}"),
         SourceKind::Homebrew => format!("https://formulae.brew.sh/cask/{key}"),
         SourceKind::Winget => format!("https://winget.run/pkg/{}", key.replacen('.', "/", 1)),
@@ -499,6 +534,10 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
             && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') || extra.contains(&c))
     };
     match source {
+        // Its project may publish several programs, each with a page: `owner/repo#auth`.
+        SourceKind::GitHub if key.contains('#') => key
+            .split_once('#')
+            .is_some_and(|(project, program)| valid_key(source, project) && crate::several::valid_word(program)),
         SourceKind::GitHub | SourceKind::Codeberg => {
             matches!(key.split_once('/'), Some((owner, repo)) if ok(owner, &[]) && ok(repo, &[]))
         }
@@ -536,6 +575,10 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         }
         // Publisher.Package, as winget writes them.
         SourceKind::Winget => key.len() <= 128 && key.contains('.') && ok(key, &['+']),
+        // A click package's name: the app's, a dot, and its maker's.
+        SourceKind::OpenStore => {
+            key.len() <= 128 && key.contains('.') && !key.starts_with('-') && !key.contains("..") && ok(key, &[])
+        }
         // An Android package name: at least two dotted parts.
         SourceKind::FDroid | SourceKind::GooglePlay => {
             key.len() <= 255 && key.split('.').count() >= 2 && key.split('.').all(|part| ok(part, &[]))
@@ -701,6 +744,7 @@ impl AppSummary {
     pub fn new(id: AppId, name: impl Into<String>) -> AppSummary {
         AppSummary {
             id,
+            project: None,
             name: name.into(),
             author: String::new(),
             summary: String::new(),
@@ -914,6 +958,9 @@ pub enum Beside {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppSummary {
     pub id: AppId,
+    /// The number a code host knows the project by, which nobody else's can have (see
+    /// `guard::Seen::project`).
+    pub project: Option<u64>,
     pub name: String,
     pub author: String,
     pub summary: String,
@@ -1035,7 +1082,7 @@ pub struct Asset {
     pub name: String,
     pub size: u64,
     pub url: String,
-    /// `sha256:<hex>` when the source publishes one.
+    /// `sha256:<hex>` when the source publishes one, or `sha512:<hex>`.
     pub digest: Option<String>,
     /// Set by sources that know exactly what the asset is (the AUR); otherwise the
     /// file name is classified.
@@ -1048,6 +1095,17 @@ pub struct Asset {
     /// A snap with classic confinement: installed with `--classic`, outside the snap
     /// sandbox, and said so before the password.
     pub classic: bool,
+}
+
+impl Asset {
+    /// Could what arrives have been changed on the way without anyone noticing? A file
+    /// at an `http://` address with no SHA-256 to hold it against. An update of such a
+    /// file waits for the person.
+    pub fn may_be_changed_on_the_way(&self) -> bool {
+        let checked = self.digest.as_deref().and_then(|digest| digest.strip_prefix("sha256:")); // (not shown)
+        let checked = checked.is_some_and(|hex| hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()));
+        self.url.to_ascii_lowercase().starts_with("http://") && !checked
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1330,6 +1388,10 @@ mod tests {
         assert_eq!(gh("https://github.com/sharkdp/bat/releases/tag/v0.24.0").as_deref(), Some("github:sharkdp/bat"));
         assert_eq!(gh("github.com/sharkdp/bat.git").as_deref(), Some("github:sharkdp/bat"));
         assert_eq!(gh("https://codeberg.org/forgejo/forgejo").as_deref(), Some("codeberg:forgejo/forgejo"));
+        assert_eq!(gh("ann/lamps#wall").as_deref(), Some("github:ann/lamps#wall"));
+        assert_eq!(gh("github:ann/lamps#wall").as_deref(), Some("github:ann/lamps#wall"));
+        assert_eq!(gh("https://github.com/ann/lamps#readme").as_deref(), Some("github:ann/lamps"));
+        assert_eq!(gh("ann/lamps#12").as_deref(), Some("github:ann/lamps"));
         assert_eq!(gh("codeberg.org/fern/notes/releases").as_deref(), Some("codeberg:fern/notes"));
         assert_eq!(gh("codeberg:fern/notes").as_deref(), Some("codeberg:fern/notes"));
         assert_eq!(gh("https://codeberg.org/fern"), None);

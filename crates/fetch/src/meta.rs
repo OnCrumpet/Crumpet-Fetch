@@ -223,7 +223,7 @@ impl Known {
                 fill(&mut self.gog_page, page.unwrap_or_default());
             }
             SourceKind::Flathub => fill(&mut self.flathub, key),
-            SourceKind::GitHub => fill(&mut self.repository, format!("https://github.com/{key}")),
+            SourceKind::GitHub => fill(&mut self.repository, format!("https://github.com/{}", app.id.project())),
             SourceKind::GitLab => fill(&mut self.repository, format!("https://gitlab.com/{key}")),
             SourceKind::Codeberg => fill(&mut self.repository, format!("https://codeberg.org/{key}")),
             SourceKind::Winget => fill(&mut self.winget, key),
@@ -272,7 +272,7 @@ impl Known {
 }
 
 /// Pages that are a store's or a code host's, not an app's own website.
-const STORES: [&str; 14] = [
+const STORES: [&str; 15] = [
     "store.steampowered.com",
     "steampowered.com",
     "steamcommunity.com",
@@ -283,6 +283,7 @@ const STORES: [&str; 14] = [
     "codeberg.org",
     "f-droid.org",
     "snapcraft.io",
+    "open-store.io",
     "aur.archlinux.org",
     "apps.microsoft.com",
     "play.google.com",

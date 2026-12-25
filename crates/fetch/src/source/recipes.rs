@@ -217,6 +217,19 @@ pub(super) fn followed(recipe: &Recipe, http: &dyn Http) -> Result<Vec<Release>>
 }
 
 impl Source for Recipes {
+    fn written_at(&self, key: &str) -> Option<String> {
+        if self.own.iter().any(|recipe| recipe.id == key) {
+            return None;
+        }
+        // One shared since this version was made is known from the list once it was read.
+        let listed =
+            self.last_good.lock().unwrap().as_ref().is_some_and(|kept| kept.iter().any(|recipe| recipe.id == key));
+        if listed {
+            return Some(recipe::shared_page(key));
+        }
+        recipe::page_of(key)
+    }
+
     fn kind(&self) -> SourceKind {
         SourceKind::Recipe
     }
@@ -284,6 +297,23 @@ mod tests {
             Some("sha256:abcdefabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123")
         );
         assert!(recipes.releases("gone").is_err());
+    }
+
+    #[test]
+    fn a_recipe_can_be_read_where_the_one_in_use_is_written() {
+        let mut web = tide_web();
+        let list: &'static str = Box::leak(format!(r#"{{ "format": 1, "recipes": [ {TIDE} ] }}"#).into_boxed_str());
+        web.pages.insert(SHARED, list);
+        let web = Arc::new(web);
+        let shared = Recipes::new(web.clone()).shared_at(Some(SHARED.into()));
+        let tide = shared.find("tide").unwrap();
+        // Shared since this version was made: known once the list was read.
+        assert!(shared.written_at("tide").unwrap().ends_with("/recipes/tide.json"));
+        assert!(shared.written_at("discord").is_some() && shared.written_at("gone").is_none());
+        // The person's own is in use, whatever is shared under that id.
+        let mine = Recipe { id: "discord".into(), ..tide };
+        let own = Recipes::new(web).shared_at(Some(SHARED.into())).with_own(vec![mine]);
+        assert_eq!(own.written_at("discord"), None);
     }
 
     #[test]

@@ -9,7 +9,7 @@
 //! the sources publish about themselves. Nobody at those sources has read them.]
 
 use crate::asset::Format;
-use crate::model::{AppSummary, InstallOption, SourceKind};
+use crate::model::{AppId, AppSummary, InstallOption, SourceKind};
 use crate::plan::{self, Action};
 
 /// How a fact reads: a protection the person gets, something worth knowing, or a
@@ -50,7 +50,7 @@ pub struct Fact {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Permission {
     pub mark: Mark,
-    /// What it is about: "Files", "Network", "Devices".
+    /// What it is about: "Files", "Network", "Devices", "Programs".
     pub about: &'static str,
     pub text: String,
 }
@@ -209,7 +209,12 @@ pub fn tier(kind: SourceKind, image: bool) -> i32 {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk if image => 350,
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => 500,
         S::Flathub => 400,
-        // A maker's own: its package from its site, or its project's own releases.
+        // (Asked only on Ubuntu Touch, where its version is the one made for a phone:
+        // LocalSend's desktop AppImage was best there.)
+        S::OpenStore => 400,
+        // A maker's own: its package from its site, or its project's own releases. (A
+        // code host's project is among an app's sources only where something other
+        // than the project says it is the app's: see `merge::vouched`.)
         S::Recipe | S::GitHub | S::GitLab | S::Codeberg => 300,
         S::Aur => 100,
         other => merit(other).min(299),
@@ -295,6 +300,9 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     let checks = match kind {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => (Good, packagers.as_str()),
         S::Flathub => (Good, "Flathub reviews each app when it is first submitted."),
+        S::OpenStore => {
+            (Note, "OpenStore checks each upload automatically. A person reviews those that ask for unusual access.")
+        }
         S::FDroid => (Good, "F-Droid's volunteers read the source code of every app."),
         S::Homebrew => (Good, "Homebrew's maintainers review every change."),
         S::MacAppStore => (Good, "Apple reviews every release."),
@@ -330,7 +338,9 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     let download = match kind {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Flathub | S::Snap | S::FDroid => (Good, signed.as_str()),
         S::FlatpakStore => (Good, "Signed by the store and checked before it is installed."),
-        S::Homebrew | S::Winget => (Good, "Crumpet Market checks that the download matches its listing."),
+        S::Homebrew | S::Winget | S::OpenStore => {
+            (Good, "Crumpet Market checks that the download matches its listing.")
+        }
         S::Repo => (Good, "Crumpet Market checks that the download matches the repository's signed list."),
         S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Gog => (Good, by_store.as_str()),
         S::GitHub | S::GitLab | S::Codeberg | S::Own | S::Recipe => {
@@ -348,7 +358,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::FDroid | S::GooglePlay | S::Repo => (Good, "Sandboxed. It can only access what you allow."),
         S::MacAppStore => (Good, "Sandboxed by macOS."),
         S::Web => (Good, "It can only do what a browser lets a website do."),
-        S::Snap => (Note, "Usually sandboxed. Some apps ask for full access."),
+        S::Snap | S::OpenStore => (Note, "Usually sandboxed. Some apps ask for full access."),
         S::MicrosoftStore => (Note, "Some apps are sandboxed. Others are ordinary programs."),
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => {
             (
@@ -371,6 +381,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => (Good, "Updated together with the rest of your system."),
         S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay => (Good, store_updates.as_str()),
         S::Web => (Good, "Always current. A website needs no updates."),
+        S::OpenStore => (Good, "Ubuntu Touch updates it, from its System Settings."),
         S::Gog => (Note, "You update it yourself, from GOG."),
         S::Torrent => (Note, "Crumpet Market cannot update it. A newer version is another torrent."),
         // snapd refreshes what it installed, several times a day, and asks nobody.
@@ -428,6 +439,20 @@ pub fn third_party(app: &AppSummary, system: &str) -> bool {
         && app.origin.as_deref().is_some_and(|repo| !repo.is_empty() && repo_keeper(repo, system).is_none())
 }
 
+/// Is this one of Crumpet's own apps: published by the project that makes Crumpet Market?
+fn from_crumpet(id: &AppId) -> bool {
+    const MAKER: &str = "OnCrumpet"; // (not shown)
+    id.source == SourceKind::GitHub && id.key.split('/').next().is_some_and(|owner| owner.eq_ignore_ascii_case(MAKER))
+}
+
+/// The same answers for a copy that is part of the system itself (see
+/// `Catalog::is_built_in`): the system brings its new versions, and no store does.
+pub fn as_part_of_system(facts: &mut [Fact]) {
+    if let Some(updates) = facts.iter_mut().find(|fact| fact.about == About::Updates) {
+        *updates = Fact { about: About::Updates, ..fact(Mark::Good, "Updated together with the rest of your system.") };
+    }
+}
+
 /// The answers for one app and the file that would be installed: its source's, made
 /// more exact where more is known, with what the source says of this app alone.
 pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, system: &str) -> Vec<Fact> {
@@ -452,6 +477,11 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
             Mark::Note,
             &format!("Checked against the {repo} repository's key before it is installed, where pacman is set up to."),
         );
+    }
+    // Crumpet's own: "Anyone can publish there" is no warning about whoever made the store
+    // the person already trusts. It is no review either, and is not passed off as one.
+    if from_crumpet(&app.id) {
+        facts[0] = fact(Mark::Note, "Crumpet makes this app, as it makes Crumpet Market. Nobody else has reviewed it.");
     }
     // Whether this very file has a checksum is better than "when one is published".
     // (A maker's website, through its recipe, the same: the recipe says where the
@@ -549,7 +579,9 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
             }
         }
     }
-    if matches!(kind, SourceKind::Snap | SourceKind::Flathub | SourceKind::FlatpakStore) && !own.is_empty() {
+    if matches!(kind, SourceKind::Snap | SourceKind::Flathub | SourceKind::FlatpakStore | SourceKind::OpenStore)
+        && !own.is_empty()
+    {
         facts[3] = own.remove(0);
     } else if matches!(kind, SourceKind::Flathub | SourceKind::FlatpakStore) {
         // On the app's own page, "shown on its page" would send the person in a circle.
@@ -577,32 +609,122 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
     facts
 }
 
-/// What a Flatpak may reach beyond its sandbox, from the permissions Flathub lists:
-/// `filesystems` ("host", "home:ro", "xdg-download"), `devices` ("all", "dri") and
-/// `shared` ("network", "ipc"). One fact, that it is sandboxed, with what it asks
-/// for under it: always its files and the network, so that "its permissions" is
-/// never left for the person to look up.
-pub fn of_flatpak(filesystems: &[String], devices: &[String], shared: &[String]) -> Vec<Fact> {
-    let place = |entry: &String| entry.split(':').next().unwrap_or("").to_string();
-    let everything = |entry: &&String| matches!(place(entry).as_str(), "host" | "home" | "~"); // (not shown)
-                                                                                               // The person's own folders. The rest ("xdg-config/app", "/tmp") is the app's own.
-    let folder = |entry: &&String| {
-        let place = place(entry);
-        ["xdg-download", "xdg-documents", "xdg-pictures", "xdg-music", "xdg-videos", "xdg-desktop"] // (not shown)
-            .iter()
-            .any(|known| place == *known || place.starts_with(&format!("{known}/")))
-            || place.starts_with("~/") // (not shown)
-    };
+/// How far one of a Flatpak's file permissions reaches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// The app's own settings, or something harmless that many share (fonts, themes).
+    Own,
+    /// Some of the person's own folders, such as Downloads.
+    Folders,
+    /// Anything not known here: other drives, the system's files, one other app's.
+    Elsewhere,
+    /// The settings and data of all the person's other apps.
+    OtherApps,
+    Everything,
+}
+
+/// What `entry` ("host", "xdg-download/x:ro") lets the app `id` reach. Only what is
+/// known to be harmless is taken for that; anything else is said to reach further.
+fn reach_of(id: &str, entry: &str) -> Reach {
+    let place = entry.split(':').next().unwrap_or("").trim_end_matches('/');
+    // The home folder may be written three ways; then some folders by where they are.
+    let place = place.strip_prefix("home/").map_or(place.to_string(), |rest| format!("~/{rest}")); // (not shown)
+    let place = [("~/.config", "xdg-config"), ("~/.local/share", "xdg-data"), ("~/.cache", "xdg-cache")] // (not shown)
+        .iter()
+        .find_map(|(long, short)| {
+            let rest = place.strip_prefix(long)?;
+            (rest.is_empty() || rest.starts_with('/')).then(|| format!("{short}{rest}"))
+        })
+        .unwrap_or(place);
+    let (top, below) = place.split_once('/').unwrap_or((&place, ""));
+    let first = below.split('/').next().unwrap_or("");
+    match (top, below) {
+        ("host" | "home" | "~", "") | ("", "" | "home" | "var/home") => Reach::Everything, // (not shown)
+        ("xdg-config" | "xdg-data" | "xdg-cache" | "xdg-state", "") => Reach::OtherApps,   // (not shown)
+        ("~", ".local" | ".var" | ".var/app") => Reach::OtherApps,                         // (not shown)
+        // Sockets and the like of the session, not files; "gvfs" is where folders of
+        // other computers are.
+        ("xdg-run", _) if !below.is_empty() && !first.starts_with("gvfs") => Reach::Own, // (not shown)
+        ("", "tmp") => Reach::Own,                                                       // (not shown)
+        ("xdg-config", _) if SHARED_SETTINGS.contains(&first) => Reach::Own,             // (not shown)
+        ("xdg-data", _) if ["themes", "icons", "fonts"].contains(&first) => Reach::Own,  // (not shown)
+        ("xdg-config" | "xdg-data" | "xdg-cache" | "xdg-state", _) if is_its_own(id, first) => Reach::Own, // (not shown)
+        ("~", _) if !below.starts_with('.') => Reach::Folders,
+        (
+            "xdg-download" | "xdg-documents" | "xdg-pictures" | "xdg-music" | "xdg-videos" | "xdg-desktop"
+            | "xdg-public-share" | "xdg-templates", // (not shown)
+            _,
+        ) => Reach::Folders,
+        _ => Reach::Elsewhere,
+    }
+}
+
+/// How the desktop looks (its colours, fonts, themes), which apps of a toolkit read so
+/// as to look alike.
+const SHARED_SETTINGS: &[&str] =
+    &["kdeglobals", "gtk-3.0", "gtk-4.0", "fontconfig", "Kvantum", "qt5ct", "qt6ct", "MangoHud"]; // (not shown)
+
+/// Whether a folder among those apps keep their settings in is the app's own: called
+/// what the app is ("GIMP" for org.gimp.GIMP, "google-chrome" for com.google.Chrome).
+fn is_its_own(id: &str, folder: &str) -> bool {
+    let plain =
+        |text: &str| text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let folder = plain(folder);
+    let parts: Vec<&str> = id.split('.').collect();
+    let Some(last) = parts.last().filter(|_| !folder.is_empty()) else { return false };
+    let maker = parts.get(1).copied().unwrap_or("");
+    folder == plain(last) || folder == plain(id) || folder == plain(&format!("{maker}{last}"))
+}
+
+/// What a Flatpak may reach beyond its sandbox, from the permissions Flathub lists for
+/// the app `id`: `filesystems` ("host", "home:ro", "xdg-download"), `devices` ("all",
+/// "dri"), `shared` ("network", "ipc") and `talks`, the programs of the session it may
+/// give orders to. One fact, that it is sandboxed, with what it asks for under it:
+/// always its files and the network, so that "its permissions" is never left for the
+/// person to look up.
+pub fn of_flatpak(
+    id: &str,
+    filesystems: &[String],
+    devices: &[String],
+    shared: &[String],
+    talks: &[String],
+) -> Vec<Fact> {
+    // ("!host" takes a permission away.)
+    let reaches: Vec<(Reach, &String)> =
+        filesystems.iter().filter(|entry| !entry.starts_with('!')).map(|entry| (reach_of(id, entry), entry)).collect();
+    let any = |wanted: Reach| reaches.iter().any(|(reach, _)| *reach == wanted);
     let asks = |mark: Mark, about: &'static str, text: &str| Permission { mark, about, text: text.to_string() };
-    let all: Vec<&String> = filesystems.iter().filter(everything).collect();
+    let all: Vec<&String> =
+        reaches.iter().filter(|(reach, _)| *reach == Reach::Everything).map(|(_, entry)| *entry).collect();
     let mut permissions = Vec::new();
+    // Flatpak's own helper, and the one that starts the session's services: whoever may
+    // ask them something can have any command run as the person, sandbox or not.
+    let runs_outside = talks.iter().any(|name| {
+        let name = name.trim_end_matches(".*"); // (not shown)
+        ["org.freedesktop.Flatpak", "org.freedesktop.systemd1"] // (not shown)
+            .iter()
+            .any(|helper| {
+                *helper == name || name == "*" || helper.strip_prefix(name).is_some_and(|r| r.starts_with('.'))
+            })
+    });
+    if runs_outside {
+        permissions.push(asks(
+            Mark::Risk,
+            COMMANDS,
+            "It can run programs outside its sandbox, which can do whatever you can.",
+        ));
+    }
     permissions.push(if !all.is_empty() {
         match all.iter().all(|entry| entry.ends_with(":ro")) {
             // (not shown)
             true => asks(Mark::Risk, FILES, "It can read all your files."),
             false => asks(Mark::Risk, FILES, "It can read and change all your files."),
         }
-    } else if filesystems.iter().any(|entry| folder(&entry)) {
+    } else if any(Reach::OtherApps) {
+        asks(Mark::Risk, FILES, "It can reach the settings and data of your other apps.")
+    } else if any(Reach::Elsewhere) {
+        asks(Mark::Note, FILES, "It can reach other folders on your computer.")
+    } else if any(Reach::Folders) {
         asks(Mark::Note, FILES, "It can reach some of your folders, such as Downloads or Pictures.")
     } else {
         asks(Mark::Good, FILES, "It can only open the files you choose.")
@@ -622,6 +744,7 @@ pub fn of_flatpak(filesystems: &[String], devices: &[String], shared: &[String])
 pub const FILES: &str = "Files";
 pub const NETWORK: &str = "Network";
 pub const DEVICES: &str = "Devices";
+pub const COMMANDS: &str = "Programs";
 
 /// Whether a snap is held in, from the `confinement` the Snap Store lists for it:
 /// "strict", or "classic" and "devmode", which are not held in at all.
@@ -635,6 +758,15 @@ pub fn of_snap(confinement: &str) -> Vec<Fact> {
         fact(Mark::Good, "Sandboxed. This snap is confined to the access it declares.")
     } else {
         fact(Mark::Risk, "Not sandboxed. This snap has full access to your system.")
+    }]
+}
+
+/// Whether an Ubuntu Touch app is held in, from the permissions OpenStore lists for it.
+pub fn of_click(permissions: &[String]) -> Vec<Fact> {
+    // (Without the first, the lists of files it may read and write do not matter.)
+    vec![match permissions.iter().any(|permission| permission == "unconfined") {
+        true => fact(Mark::Risk, "Not sandboxed. It can reach everything on this phone that you can."),
+        false => fact(Mark::Good, "Sandboxed by Ubuntu Touch. It can only access what you allow."),
     }]
 }
 
@@ -718,6 +850,8 @@ mod tests {
         let repos = [shop(SourceKind::Flathub, ""), shop(SourceKind::Apt, "")];
         assert_eq!(best_here(&repos, false).unwrap().0, 1, "the system's own first");
         assert_eq!(best_here_on(&repos, false, true).unwrap().0, 0, "Flathub first on an image system");
+        let phone = [shop(SourceKind::GitHub, ""), shop(SourceKind::OpenStore, "")];
+        assert_eq!(best_here_on(&phone, false, true).unwrap().0, 1, "the one made for the phone");
         let aur = [shop(SourceKind::Aur, ""), shop(SourceKind::Recipe, ""), shop(SourceKind::Pacman, "")];
         assert_eq!(best_here(&aur, false).unwrap().0, 2);
         assert_eq!(best_here(&aur[..2], false).unwrap().0, 1, "a maker's package over the AUR");
@@ -910,7 +1044,7 @@ mod tests {
     fn a_flatpak_says_what_it_may_reach() {
         let asks = |files: &[&str], devices: &[&str], shared: &[&str]| -> (Mark, Vec<(Mark, &'static str, String)>) {
             let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-            let mut facts = of_flatpak(&owned(files), &owned(devices), &owned(shared));
+            let mut facts = of_flatpak("org.example.App", &owned(files), &owned(devices), &owned(shared), &[]);
             assert_eq!(facts.len(), 1, "one fact, with the permissions under it");
             let fact = facts.remove(0);
             assert_eq!(fact.text, "Sandboxed. It can reach only what it has permission for.");
@@ -938,6 +1072,47 @@ mod tests {
         assert_eq!(some[1], (Mark::Good, "Network", "It cannot use the network.".to_string()));
         // Its own settings folder is not one of the person's.
         assert_eq!(asks(&["xdg-config/app:create"], &["dri"], &[]).1[0].2, "It can only open the files you choose.");
+    }
+
+    #[test]
+    fn a_flatpak_only_opens_chosen_files_where_every_permission_is_known_to_be_harmless() {
+        let said = |files: &[&str], talks: &[&str]| -> Vec<(Mark, String)> {
+            let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+            let facts = of_flatpak("org.gimp.GIMP", &owned(files), &[], &[], &owned(talks));
+            facts[0].permissions.iter().map(|p| (p.mark, p.text.clone())).collect()
+        };
+        let harmless = [
+            "xdg-config/GIMP",
+            "/tmp",
+            "xdg-config/kdeglobals:ro",
+            "xdg-run/pipewire-0",
+            "xdg-data/themes:ro",
+            "!host",
+        ];
+        assert_eq!(said(&harmless, &["org.freedesktop.Notifications"])[0].0, Mark::Good);
+        // Drives, the system's own files, one other app's, and anything not known here.
+        for wide in ["/run/media", "/media:ro", "/mnt", "host-os", "host-etc", "xdg-data/other-app", "xdg-new"] {
+            let first = said(&["xdg-download", wide], &[]).remove(0);
+            assert_eq!(first, (Mark::Note, "It can reach other folders on your computer.".to_string()), "{wide}");
+        }
+        for apps in ["xdg-config", "xdg-data:ro", "~/.config", "home/.var/app"] {
+            let first = said(&[apps], &[]).remove(0);
+            assert_eq!(first.0, Mark::Risk, "{apps}");
+            assert!(first.1.contains("your other apps"), "{apps}");
+        }
+        for all in ["/", "/home", "~", "home"] {
+            assert_eq!(said(&[all], &[])[0].1, "It can read and change all your files.", "{all}");
+        }
+        for folder in ["home/Games", "~/Games", "xdg-public-share", "xdg-templates"] {
+            assert!(said(&[folder], &[])[0].1.contains("some of your folders"), "{folder}");
+        }
+        // Leave to have commands run for it comes before everything else.
+        for talk in ["org.freedesktop.Flatpak", "org.freedesktop.*", "*"] {
+            let first = said(&[], &[talk]).remove(0);
+            assert_eq!(first.0, Mark::Risk, "{talk}");
+            assert!(first.1.contains("outside its sandbox"), "{talk}");
+        }
+        assert_eq!(said(&[], &["org.freedesktop.FlatpakX"]).len(), 2);
     }
 
     #[test]
@@ -970,6 +1145,30 @@ mod tests {
         assert_eq!(briefs[0], "Not reviewed");
         // Manjaro's core is Manjaro's.
         assert_eq!(reviewer(&from("core"), "Manjaro Linux"), "Manjaro Linux");
+    }
+
+    #[test]
+    fn crumpets_own_app_is_said_to_be_that_and_not_to_be_reviewed() {
+        let page = |key: &str| {
+            let app = AppSummary::new(AppId::new(SourceKind::GitHub, key), "Browser".to_string());
+            let facts = of_app(&app, None, Vec::new(), "Crumpet OS");
+            let brief = crate::advice::verdict(&facts, SourceKind::GitHub, "").remove(0);
+            (facts[0].mark, facts[0].text.clone(), brief.mark, brief.text)
+        };
+        let (mark, text, brief_mark, brief) = page("OnCrumpet/Crumpet-Browser");
+        assert_eq!((mark, brief_mark, brief.as_str()), (Mark::Note, Mark::Note, "Made by Crumpet"));
+        assert!(text.contains("Nobody else has reviewed it"), "{text}");
+        // In the system's own image, the system brings its updates, and that is all that differs.
+        let app = AppSummary::new(AppId::new(SourceKind::GitHub, "OnCrumpet/Crumpet-Browser"), "Browser".to_string());
+        let fetched = of_app(&app, None, Vec::new(), "Crumpet OS");
+        let mut built_in = fetched.clone();
+        as_part_of_system(&mut built_in);
+        assert_eq!(built_in[4].text, "Updated together with the rest of your system.");
+        assert_eq!(built_in[..4], fetched[..4]);
+        // Anyone else's copy of it is anyone's.
+        for other in ["someone/Crumpet-Browser", "OnCrumpets/Crumpet-Browser"] {
+            assert_eq!((page(other).0, page(other).3.as_str()), (Mark::Risk, "Not reviewed"), "{other}");
+        }
     }
 
     #[test]
