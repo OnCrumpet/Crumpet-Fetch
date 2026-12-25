@@ -32,6 +32,8 @@ pub enum SourceKind {
     Winget,
     /// The Snap Store.
     Snap,
+    /// OpenStore, the app store of Ubuntu Touch.
+    OpenStore,
     /// F-Droid, the catalog of free Android apps.
     FDroid,
     /// Steam. The store hands over to the Steam app, which installs and runs things.
@@ -81,6 +83,7 @@ impl SourceKind {
             SourceKind::Homebrew => "Homebrew",
             SourceKind::Winget => "winget",
             SourceKind::Snap => "Snap Store",
+            SourceKind::OpenStore => "OpenStore",
             SourceKind::FDroid => "F-Droid",
             SourceKind::Steam => "Steam",
             SourceKind::MacAppStore => "Mac App Store",
@@ -113,6 +116,7 @@ impl SourceKind {
             SourceKind::Homebrew => "Mac apps, kept up to date by volunteers",
             SourceKind::Winget => "Windows apps, from Microsoft's community list",
             SourceKind::Snap => "Linux apps, sandboxed, from Canonical's store",
+            SourceKind::OpenStore => "Apps made for Ubuntu Touch, by its community",
             SourceKind::FDroid => "Free and open-source Android apps",
             SourceKind::Steam => "Games from Valve's store, played through Steam",
             SourceKind::MacAppStore => "Apple's own store for the Mac",
@@ -142,6 +146,7 @@ impl SourceKind {
             SourceKind::Homebrew => "brew",
             SourceKind::Winget => "winget",
             SourceKind::Snap => "snap",
+            SourceKind::OpenStore => "openstore",
             SourceKind::FDroid => "fdroid",
             SourceKind::Steam => "steam",
             SourceKind::MacAppStore => "mas",
@@ -186,6 +191,7 @@ impl AppId {
             "brew" => SourceKind::Homebrew,
             "winget" => SourceKind::Winget,
             "snap" => SourceKind::Snap,
+            "openstore" => SourceKind::OpenStore,
             "fdroid" => SourceKind::FDroid,
             "steam" => SourceKind::Steam,
             "mas" => SourceKind::MacAppStore,
@@ -304,6 +310,10 @@ impl AppId {
             let name = last(rest);
             return valid_key(SourceKind::Snap, &name).then(|| AppId::new(SourceKind::Snap, name));
         }
+        if let Some(rest) = stripped.strip_prefix("open-store.io/app/") {
+            let name = last(rest);
+            return valid_key(SourceKind::OpenStore, &name).then(|| AppId::new(SourceKind::OpenStore, name));
+        }
         if let Some(rest) = stripped.strip_prefix("formulae.brew.sh/cask/") {
             let name = last(rest);
             return valid_key(SourceKind::Homebrew, &name).then(|| AppId::new(SourceKind::Homebrew, name));
@@ -349,6 +359,7 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         SourceKind::Flathub => format!("https://flathub.org/apps/{key}"),
         SourceKind::Aur => format!("https://aur.archlinux.org/packages/{key}"),
         SourceKind::Snap => format!("https://snapcraft.io/{key}"),
+        SourceKind::OpenStore => format!("https://open-store.io/app/{key}"),
         SourceKind::FDroid => format!("https://f-droid.org/packages/{key}"),
         SourceKind::Homebrew => format!("https://formulae.brew.sh/cask/{key}"),
         SourceKind::Winget => format!("https://winget.run/pkg/{}", key.replacen('.', "/", 1)),
@@ -486,6 +497,10 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         }
         // Publisher.Package, as winget writes them.
         SourceKind::Winget => key.len() <= 128 && key.contains('.') && ok(key, &['+']),
+        // A click package's name: the app's, a dot, and its maker's.
+        SourceKind::OpenStore => {
+            key.len() <= 128 && key.contains('.') && !key.starts_with('-') && !key.contains("..") && ok(key, &[])
+        }
         // An Android package name: at least two dotted parts.
         SourceKind::FDroid | SourceKind::GooglePlay => {
             key.len() <= 255 && key.split('.').count() >= 2 && key.split('.').all(|part| ok(part, &[]))
@@ -986,7 +1001,7 @@ pub struct Asset {
     pub name: String,
     pub size: u64,
     pub url: String,
-    /// `sha256:<hex>` when the source publishes one.
+    /// `sha256:<hex>` when the source publishes one, or `sha512:<hex>`.
     pub digest: Option<String>,
     /// Set by sources that know exactly what the asset is (the AUR); otherwise the
     /// file name is classified.

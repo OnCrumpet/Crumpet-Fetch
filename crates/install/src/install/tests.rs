@@ -111,6 +111,19 @@ mod planning_and_installing {
 
     #[test]
     #[cfg(target_os = "linux")]
+    fn links_go_to_ubuntu_touchs_own_opener_where_there_is_no_other() {
+        use super::super::menu::link_opener;
+        let bin = temp_dirs("link-opener").cache.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        assert_eq!(link_opener(bin.as_os_str()), None);
+        std::fs::write(bin.join("lomiri-url-dispatcher"), "").unwrap();
+        assert_eq!(link_opener(bin.as_os_str()), Some(bin.join("lomiri-url-dispatcher")));
+        std::fs::write(bin.join("xdg-open"), "").unwrap();
+        assert_eq!(link_opener(bin.as_os_str()), Some(bin.join("xdg-open")));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
     fn a_website_gets_a_window_of_its_own_where_a_browser_can_give_it_one() {
         // Only Firefox, or nothing: the site opens in the usual browser, as before.
         let plain = temp_dirs("web-plain");
@@ -188,6 +201,9 @@ mod planning_and_installing {
         assert_eq!(said("dnf:vlc", "linux-x64-fedora").as_deref(), Some("sudo dnf remove -y vlc"));
         assert_eq!(said("apt:vlc", "linux-x64-debian").as_deref(), Some("sudo apt-get remove -y vlc"));
         assert_eq!(said("snap:vlc", "linux-x64-debian").as_deref(), Some("sudo snap remove vlc"));
+        // What the person is told refused is a name they know, never an option.
+        let spoken = |id: &str| super::remove::spoken_of(&said(id, "linux-x64-debian").unwrap()).to_string();
+        assert_eq!((spoken("openstore:tele.ubports"), spoken("snap:vlc")), ("Ubuntu Touch".into(), "snap".into()));
         // Nothing the store cannot name plainly, and nothing it does not know how to remove.
         assert_eq!(said("github:kestrel-sh/kestrel", "linux-x64-debian"), None);
         let mut image = Platform::preset("linux-x64-fedora").unwrap();
@@ -1115,6 +1131,31 @@ mod planning_and_installing {
         let a = asset("a-linux-x86_64.tar.gz", Some(upper));
         let out = execute(&p, &a, &Fake(b"data"), &dirs, &|_| Ok(()), &mut |_, _| true).unwrap();
         assert!(out.message.starts_with("Checksum verified."));
+    }
+
+    /// OpenStore gives SHA-512 sums, and those are checked too.
+    #[test]
+    fn a_sha512_is_checked_as_well() {
+        let dirs = temp_dirs("sha512");
+        let p = plan_for("a-linux-x86_64.tar.gz", "linux-x64-debian");
+        let sum = |of: &[u8]| Some(format!("sha512:{}", hex(&sha2::Sha512::digest(of))));
+        let right = asset("a-linux-x86_64.tar.gz", sum(b"data"));
+        let out = execute(&p, &right, &Fake(b"data"), &dirs, &|_| Ok(()), &mut |_, _| true).unwrap();
+        assert!(out.message.starts_with("Checksum verified."));
+        let wrong = asset("a-linux-x86_64.tar.gz", sum(b"other"));
+        let out = execute(&p, &wrong, &Fake(b"data"), &dirs, &|_| Ok(()), &mut |_, _| true);
+        assert!(matches!(out, Err(Error::DigestMismatch { .. })));
+    }
+
+    /// Nothing but its checksum speaks for an Ubuntu Touch package.
+    #[test]
+    fn an_ubuntu_touch_package_without_a_checksum_is_not_installed() {
+        let dirs = temp_dirs("click");
+        let mut p = plan_for("a-linux-x86_64.tar.gz", "linux-x64-debian");
+        p.action = Action::Click;
+        let bare = asset("a.b_1_all.click", Some("sha512:abc".to_string()));
+        let out = execute(&p, &bare, &Fake(b"data"), &dirs, &|_| Ok(()), &mut |_, _| true);
+        assert!(matches!(out, Err(Error::Unsupported(_))));
     }
 
     #[test]

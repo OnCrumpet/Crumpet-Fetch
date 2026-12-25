@@ -446,14 +446,22 @@ pub fn write_web_shortcut(dirs: &Dirs, id: &str, name: &str, url: &str) -> Resul
         return Ok(path);
     }
     // Without one: the desktop's own opener, started on the address.
-    let opener = std::env::var_os("PATH")
-        .and_then(|path| std::env::split_paths(&path).map(|dir| dir.join("xdg-open")).find(|p| p.is_file()))
-        .unwrap_or_else(|| PathBuf::from("/usr/bin/xdg-open"));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let opener = link_opener(&path).unwrap_or_else(|| PathBuf::from("/usr/bin/xdg-open"));
     let path = write_menu_entry(dirs, id, &label, &opener, &[url.to_string()], "Network;")?;
     give_entry_its_picture(dirs, id, &path);
     put_on_desktop(dirs, id, &path);
     Ok(path)
 }
+
+/// The program that hands a link to whatever opens it here: the desktop's own, or the
+/// one Ubuntu Touch has instead, which knows links and no files.
+pub(super) fn link_opener(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    let named = |name: &str| std::env::split_paths(path).map(|dir| dir.join(name)).find(|p| p.is_file());
+    named("xdg-open").or_else(|| named(LOMIRI_OPENER))
+}
+
+pub(super) const LOMIRI_OPENER: &str = "lomiri-url-dispatcher"; // (not shown)
 
 /// Give a menu entry the picture the store shows for the app (a website's own icon),
 /// when one has been fetched. Without this the entry gets the picture of the program

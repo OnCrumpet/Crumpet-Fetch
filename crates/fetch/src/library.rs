@@ -967,7 +967,17 @@ fn named_as_its_package(name: &str, id: &str) -> String {
     let Some(id) = AppId::parse(id) else { return name.to_string() };
     let by_package = matches!(
         id.source,
-        S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Aur | S::Flathub | S::Snap | S::Winget | S::Homebrew
+        S::Pacman
+            | S::Apt
+            | S::Dnf
+            | S::Zypper
+            | S::Apk
+            | S::Aur
+            | S::Flathub
+            | S::Snap
+            | S::OpenStore
+            | S::Winget
+            | S::Homebrew
     );
     let plain = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     let (whole, key): (String, String) = (plain(name), plain(&id.key));
@@ -991,13 +1001,17 @@ mod tests {
             {"id":"github:mozilla/firefox","name":"Firefox","version":"1","package":"apt:libreoffice","source":"x","inside":"y"},
             {"id":"apt:libreoffice","name":"Firefox","version":"1"},
             {"id":"apt:vlc","name":"VLC media player","version":"1"},
+            {"id":"openstore:tool.somebody","name":"Signal","version":"1"},
             {"id":"flathub:org.mozilla.Thunderbird","name":"Thunderbird","version":"1"}]}"#;
         let mut library = Library::default();
-        assert_eq!(library.restore(text).unwrap(), (4, 0));
+        assert_eq!(library.restore(text).unwrap(), (5, 0));
         let first = &library.library[0];
         assert!(first.package.is_empty() && first.source.is_empty() && first.inside.is_empty());
         let names: Vec<&str> = library.library.iter().map(|app| app.name.as_str()).collect();
-        assert_eq!(names, ["Firefox", "Firefox (libreoffice)", "VLC media player", "Thunderbird"]);
+        assert_eq!(
+            names,
+            ["Firefox", "Firefox (libreoffice)", "VLC media player", "Signal (tool.somebody)", "Thunderbird"]
+        );
     }
 
     /// A Windows program whose next version runs here by itself: the Windows it had is
