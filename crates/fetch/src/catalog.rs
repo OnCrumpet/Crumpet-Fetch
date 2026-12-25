@@ -75,6 +75,9 @@ pub struct Catalog {
     /// Recommend the apps nearly everyone expects (`essentials`): rows on the home
     /// page and extra weight in a search. On unless the person switched it off.
     pub essentials: bool,
+    /// Count what Crumpet's own testers found (`tested`) in a search. On unless the
+    /// person switched it off.
+    pub own_tests: bool,
     /// The kind of app the person asked to be offered first, where there is a choice.
     pub prefer: crate::compat::Prefer,
     /// Family mode and whether adult things may be on the home page. See `parental`.
@@ -304,6 +307,7 @@ impl Catalog {
             show_everything: false,
             disabled: Vec::new(),
             essentials: true,
+            own_tests: true,
             prefer: Default::default(),
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
@@ -364,6 +368,7 @@ impl Catalog {
             show_everything: false,
             disabled: Vec::new(),
             essentials: true,
+            own_tests: true,
             prefer: Default::default(),
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
@@ -2561,6 +2566,8 @@ impl Catalog {
         let featured: Vec<AppId> = self.featured().into_iter().flat_map(|s| s.apps).map(|a| a.id).collect();
         // Apps kept on record as ways to use the service that was named.
         let family = crate::related::family_named(crate::related::families(), query);
+        let tests = self.own_tests.then(crate::tested::known);
+        let now = crate::library::now_unix();
         let mut hits = Vec::new();
         for list in per_source {
             let of = list.len();
@@ -2598,6 +2605,8 @@ impl Catalog {
                 let made_for_phone = made_for_phone || handheld_fit == Some(crate::model::Fit::WorksOnHandhelds);
                 let foreign = foreign
                     || matches!(handheld_fit, Some(crate::model::Fit::Desk) | Some(crate::model::Fit::DeckUnsupported));
+                let mark =
+                    tests.as_ref().and_then(|tests| tests.mark(&app.id, app.version.as_deref(), &self.platform, now));
                 let context = crate::rank::Context {
                     position,
                     of,
@@ -2607,6 +2616,8 @@ impl Catalog {
                     foreign,
                     made_for_tv,
                     made_for_phone,
+                    tested: matches!(mark, Some(crate::tested::Mark::Tested(_))),
+                    failed_here: mark == Some(crate::tested::Mark::Failed),
                 };
                 hits.push((app, context));
             }
@@ -2809,6 +2820,29 @@ mod tests {
         fn releases(&self, key: &str) -> Result<Vec<Release>> {
             Err(Error::NotFound(key.to_string()))
         }
+    }
+
+    #[test]
+    fn a_search_counts_our_own_tests_unless_they_are_switched_off() {
+        let device = "linux-x64-fedora";
+        let mut catalog = demo(device);
+        let first = |catalog: &Catalog| catalog.search("notes").apps[0].id.to_string();
+        assert_eq!(first(&catalog), "github:driftnotes/drift");
+
+        // A close second that Crumpet's testers tried on this system goes first.
+        let app = "flathub:io.quillpad.Quillpad";
+        let date = crate::model::date_from_unix(crate::library::now_unix() as i64);
+        let list = serde_json::json!({ "format": 2, "tests": [{
+            "format": 1, "id": crate::tested::Test::id_for(&date, app, device), "app": app,
+            "name": "Quillpad", "version": "1", "device": device, "system": "Fedora 43",
+            "machine": "virtual", "by": "ai", "date": date, "result": "works",
+        }] });
+        let known = crate::tested::Known::parse(&list.to_string()).unwrap();
+        crate::tested::tests::FOR_THIS_TEST.set(Some(std::sync::Arc::new(known)));
+        assert_eq!(first(&catalog), app);
+
+        catalog.own_tests = false;
+        assert_eq!(first(&catalog), "github:driftnotes/drift");
     }
 
     /// Signed out of Amazon, a game that is still on this device keeps its page.

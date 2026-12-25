@@ -34,6 +34,15 @@ const MAKERS_OWN: f32 = 0.30;
 /// lift the real Firefox above its look-alikes, not enough to beat an exact name.
 const ESSENTIAL: f32 = 0.12;
 
+/// Added for an app that Crumpet's own testers found working on a device like this one
+/// (see `tested`). Worth about twice the installs on Flathub: enough to settle a close
+/// race, and no more, since few apps have been tested and the lift must not be about
+/// which ones happened to be.
+const TESTED: f32 = 0.03;
+
+/// Taken off for one whose very version did not work there.
+const FAILED_HERE: f32 = 0.10;
+
 /// How close a hit must be for its fame to count in full: every word typed is in its
 /// name or its description.
 const RESEMBLES: f32 = 0.5;
@@ -91,6 +100,10 @@ pub struct Context {
     /// The device is a phone, and this is made for one or works well on one (see
     /// `AppSummary::fit`).
     pub made_for_phone: bool,
+    /// Crumpet's own testers found that it works on a device like this one.
+    pub tested: bool,
+    /// They found that the version offered does not.
+    pub failed_here: bool,
 }
 
 /// 0.0 (unlikely) to 1.0 (certainly what was meant).
@@ -108,6 +121,8 @@ pub fn score(query: &str, app: &AppSummary, context: Context) -> f32 {
         - if context.foreign { FOREIGN } else { 0.0 }
         + if context.made_for_tv && close >= 0.6 { MADE_FOR_TV } else { 0.0 }
         + if context.made_for_phone && close >= 0.6 { MADE_FOR_PHONE } else { 0.0 }
+        + if context.tested && close >= RESEMBLES { TESTED } else { 0.0 }
+        - if context.failed_here { FAILED_HERE } else { 0.0 }
         + POPULARITY * popularity(app) * if close >= RESEMBLES { 1.0 } else { UNLIKE }
         + POSITION * position
         + NUDGES * nudges(app, context.featured)
@@ -886,6 +901,26 @@ mod weight_tests {
         let plain = score("youtube", &listed, Context::default());
         let related = score("youtube", &listed, Context { related: true, ..Default::default() });
         assert!(related > plain + 0.25, "{related} vs {plain}");
+    }
+
+    #[test]
+    fn a_test_settles_a_close_race_and_no_more() {
+        let used = |id: &str, name: &str, installs| AppSummary { popularity: Some(installs), ..app(id, name, "") };
+        let plain = Context { of: 1, ..Context::default() };
+        let tested = Context { tested: true, ..plain };
+        let failed = Context { failed_here: true, ..plain };
+        let known = used("flathub:org.a.Notes", "Quick Notes", 1_500);
+        let near = used("flathub:org.b.Notes", "Quick Notes", 1_000);
+        let far = used("flathub:org.c.Notes", "Quick Notes", 100);
+        assert!(score("notes", &near, plain) < score("notes", &known, plain));
+        assert!(score("notes", &near, tested) > score("notes", &known, plain));
+        assert!(score("notes", &far, tested) < score("notes", &known, plain));
+        assert!(score("notes", &known, failed) < score("notes", &near, plain));
+        // What merely turned up is not lifted for having been tested.
+        assert_eq!(score("raycast", &near, tested), score("raycast", &near, plain));
+        // Nor does it pass the app that was named.
+        let named = used("flathub:org.d.Notes", "Notes", 100);
+        assert!(score("notes", &known, tested) < score("notes", &named, plain));
     }
 
     #[test]
