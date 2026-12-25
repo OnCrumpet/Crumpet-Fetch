@@ -161,6 +161,9 @@ struct Product {
     approximate_size_in_bytes: Option<Value>,
     #[serde(default)]
     version: Option<String>,
+    /// What the board of the country that was asked about says; one as a rule.
+    #[serde(default)]
+    product_ratings: Value,
 }
 
 #[derive(Deserialize)]
@@ -174,6 +177,41 @@ struct Image {
     width: u32,
     #[serde(default)]
     height: u32,
+}
+
+/// The youngest age that what is said of an app is for, and whether it is for adults only.
+/// Each is a board's rating ("ESRB:M", "USK:16") and the age that is; where the age is
+/// missing the rating says it, and what neither says is left out.
+fn age_of(ratings: &Value) -> (Option<u8>, bool) {
+    let each = || ratings.as_array().into_iter().flatten();
+    let age = |one: &Value| {
+        // Still to be rated: no age, whatever number stands beside it.
+        if one["RatingId"].as_str().is_some_and(|rating| rating.ends_with(":RP")) {
+            return None;
+        }
+        let said = &one["RatingAge"];
+        let number = said.as_f64().or_else(|| said.as_str()?.trim().parse().ok()).filter(|age| *age >= 0.0);
+        let by_board = || {
+            let (board, rating) = one["RatingId"].as_str()?.split_once(':')?;
+            // (Letters are the ESRB's or Australia's, whose 15 and over is "MA" here and "MA15"
+            // elsewhere; of the other boards the numbers are read.)
+            crate::parental::age_of_rating(
+                match board {
+                    "ESRB" => 1,
+                    "COB-AU" => 5,
+                    _ => 0,
+                },
+                match (board, rating) {
+                    ("COB-AU", "MA") => "MA15",
+                    ("COB-AU", "R") => "R18",
+                    _ => rating,
+                },
+            )
+        };
+        number.map(|age| age.min(18.0) as u8).or_else(by_board)
+    };
+    let adults_only = each().any(|one| one["RatingId"] == "ESRB:AO"); // (not shown)
+    (each().filter_map(age).max(), adults_only)
 }
 
 /// Only pictures Microsoft's store itself serves.
@@ -264,6 +302,7 @@ impl Product {
         app.homepage = format!("https://apps.microsoft.com/detail/{id}");
         app.version = self.version.clone().filter(|version| !version.trim().is_empty());
         app.price = self.price();
+        (app.min_age, app.adult) = age_of(&self.product_ratings);
         app.icon_url = self.icon();
         let filed: Vec<_> =
             self.categories.iter().flatten().map(|name| crate::categories::map::msstore(name)).collect();
@@ -480,5 +519,28 @@ mod tests {
         assert!(!own_picture("https://store-images.s-microsoft.com.example.org/image/apps.1"));
         assert!(!own_picture("https://example.org/store-images.s-microsoft.com/a.png"));
         assert!(!own_picture("https://store-images.s-microsoft.com/image/a?redirect=elsewhere"));
+    }
+
+    /// As the service wrote them on 2026-12-24 (an app in a search, a game in Germany),
+    /// under made-up names.
+    #[test]
+    fn an_app_is_for_the_age_its_countrys_board_says() {
+        let read = |ratings: &str| {
+            let text = format!(r#"{{"ProductId":"9AAAAAAAAAA1","Title":"Tern","ProductRatings":{ratings}}}"#);
+            let app = serde_json::from_str::<Product>(&text).unwrap().summary();
+            (app.min_age, app.adult)
+        };
+        assert_eq!(read(r#"[{"RatingSystem":"x","RatingId":"ESRB:M","RatingAge":17}]"#), (Some(17), false));
+        assert_eq!(read(r#"[{"RatingId":"USK:16","RatingAge":16.0}]"#), (Some(16), false));
+        assert_eq!(read(r#"[{"RatingId":"ESRB:AO","RatingAge":18}]"#), (Some(18), true));
+        // Without the age as a number, the board's rating says it.
+        assert_eq!(read(r#"[{"RatingId":"ESRB:M","RatingAge":null}]"#), (Some(17), false));
+        assert_eq!(read(r#"[{"RatingId":"PEGI:18"}, null, 7]"#), (Some(18), false));
+        assert_eq!(read(r#"[{"RatingId":"COB-AU:MA"}]"#), (Some(15), false));
+        assert_eq!(read(r#"[{"RatingId":7,"RatingAge":"16"}]"#), (Some(16), false));
+        assert_eq!(read(r#"[{"RatingId":"ESRB:RP","RatingAge":0}]"#), (None, false), "not rated yet");
+        for nothing in ["null", "[]", "[null]", r#"{"a":1}"#, r#"[{"RatingId":null}]"#] {
+            assert_eq!(read(nothing), (None, false), "{nothing}: the app is still there");
+        }
     }
 }

@@ -1152,8 +1152,8 @@ const SOMETHING_ELSE: &[&str] = &[
 ];
 
 fn something_else(app: &AppSummary) -> bool {
-    let id = app.id.to_string();
-    SOMETHING_ELSE.iter().any(|one| one.eq_ignore_ascii_case(&id))
+    let (id, project) = (app.id.to_string(), app.id.of_whole_project().to_string());
+    SOMETHING_ELSE.iter().any(|one| one.eq_ignore_ascii_case(&id) || one.eq_ignore_ascii_case(&project))
 }
 
 /// A Linux package's name without the word that says it is the part with a window:

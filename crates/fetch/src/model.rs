@@ -231,6 +231,16 @@ impl AppId {
         }
     }
 
+    /// The id of the whole project, for what is known of all its apps.
+    pub fn of_whole_project(&self) -> AppId {
+        AppId::new(self.source, self.project())
+    }
+
+    /// The same id, however its capitals are written?
+    pub fn same(&self, other: &AppId) -> bool {
+        self.source == other.source && self.key.eq_ignore_ascii_case(&other.key)
+    }
+
     /// Which of the project's programs, where the id says: `auth`.
     pub fn program(&self) -> Option<&str> {
         self.key.split_once('#').filter(|_| self.source == SourceKind::GitHub).map(|(_, program)| program)

@@ -470,7 +470,10 @@ fn show(catalog: &Catalog, id: &str) -> Result<(), String> {
     }
     // What is said of its safety: the source's five things, and the app's own.
     let own = catalog.safety(&s.id);
-    let facts = crumpet_fetch::safety::of_app(s, release.options.first(), own, &catalog.platform.os_name);
+    let mut facts = crumpet_fetch::safety::of_app(s, release.options.first(), own, &catalog.platform.os_name);
+    if catalog.is_built_in(&s.id) {
+        crumpet_fetch::safety::as_part_of_system(&mut facts);
+    }
     println!("\nSafety:");
     for fact in facts {
         let mark = match fact.mark {
@@ -599,7 +602,10 @@ fn install_cmd(
     if crumpet_fetch::model::is_itself(&asked) {
         return Err(NOT_ITSELF.to_string());
     }
-    let details = catalog.details(&asked).map_err(|e| e.to_string())?;
+    // (One of a project's several apps may be here under the project's own id.)
+    let library = Library::open(&state_path.library).0;
+    let (details, known) = catalog.details_here(&asked, &library.of_project(&asked)).map_err(|e| e.to_string())?;
+    let known = known.unwrap_or(asked);
     // (Under a name it has not had yet, too.)
     if crumpet_fetch::model::is_itself(&details.summary.id) {
         return Err(NOT_ITSELF.to_string());
@@ -621,9 +627,8 @@ fn install_cmd(
     let http = catalog.http();
     let mut last = 0;
     // (Under the name its project had before, too: it is the same app.)
-    let library = Library::open(&state_path.library).0;
     let own = details.summary.id.to_string();
-    let here = library.installed(&own).or_else(|| library.installed(id));
+    let here = library.installed(&own).or_else(|| library.installed(&known.to_string()));
     // Asked for by name, so said and not stopped at.
     let seen = catalog.seen_now(&details.summary);
     for change in changed(here, &details.summary, &seen) {
@@ -655,7 +660,7 @@ fn install_cmd(
     )
     .map_err(|e| why_not(&e, &details.summary.name))?;
     println!("{}", outcome.message);
-    record(dirs, state_path, &parse_id(id)?, &details, &release.version, option, &outcome, seen)
+    record(dirs, state_path, &known, &details, &release.version, option, &outcome, seen)
 }
 
 /// What is no longer as it was when the person installed this app (see `guard`).

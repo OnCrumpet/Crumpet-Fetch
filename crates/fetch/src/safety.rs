@@ -9,7 +9,7 @@
 //! the sources publish about themselves. Nobody at those sources has read them.]
 
 use crate::asset::Format;
-use crate::model::{AppSummary, InstallOption, SourceKind};
+use crate::model::{AppId, AppSummary, InstallOption, SourceKind};
 use crate::plan::{self, Action};
 
 /// How a fact reads: a protection the person gets, something worth knowing, or a
@@ -444,6 +444,20 @@ pub fn third_party(app: &AppSummary, system: &str) -> bool {
         && app.origin.as_deref().is_some_and(|repo| !repo.is_empty() && repo_keeper(repo, system).is_none())
 }
 
+/// Is this one of Crumpet's own apps: published by the project that makes Crumpet Market?
+fn from_crumpet(id: &AppId) -> bool {
+    const MAKER: &str = "OnCrumpet"; // (not shown)
+    id.source == SourceKind::GitHub && id.key.split('/').next().is_some_and(|owner| owner.eq_ignore_ascii_case(MAKER))
+}
+
+/// The same answers for a copy that is part of the system itself (see
+/// `Catalog::is_built_in`): the system brings its new versions, and no store does.
+pub fn as_part_of_system(facts: &mut [Fact]) {
+    if let Some(updates) = facts.iter_mut().find(|fact| fact.about == About::Updates) {
+        *updates = Fact { about: About::Updates, ..fact(Mark::Good, "Updated together with the rest of your system.") };
+    }
+}
+
 /// The answers for one app and the file that would be installed: its source's, made
 /// more exact where more is known, with what the source says of this app alone.
 pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, system: &str) -> Vec<Fact> {
@@ -468,6 +482,11 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
             Mark::Note,
             &format!("Checked against the {repo} repository's key before it is installed, where pacman is set up to."),
         );
+    }
+    // Crumpet's own: "Anyone can publish there" is no warning about whoever made the store
+    // the person already trusts. It is no review either, and is not passed off as one.
+    if from_crumpet(&app.id) {
+        facts[0] = fact(Mark::Note, "Crumpet makes this app, as it makes Crumpet Market. Nobody else has reviewed it.");
     }
     // Whether this very file has a checksum is better than "when one is published".
     // (A maker's website, through its recipe, the same: the recipe says where the
@@ -1147,6 +1166,30 @@ mod tests {
         assert_eq!(briefs[0], "Not reviewed");
         // Manjaro's core is Manjaro's.
         assert_eq!(reviewer(&from("core"), "Manjaro Linux"), "Manjaro Linux");
+    }
+
+    #[test]
+    fn crumpets_own_app_is_said_to_be_that_and_not_to_be_reviewed() {
+        let page = |key: &str| {
+            let app = AppSummary::new(AppId::new(SourceKind::GitHub, key), "Browser".to_string());
+            let facts = of_app(&app, None, Vec::new(), "Crumpet OS");
+            let brief = crate::advice::verdict(&facts, SourceKind::GitHub, "").remove(0);
+            (facts[0].mark, facts[0].text.clone(), brief.mark, brief.text)
+        };
+        let (mark, text, brief_mark, brief) = page("OnCrumpet/Crumpet-Browser");
+        assert_eq!((mark, brief_mark, brief.as_str()), (Mark::Note, Mark::Note, "Made by Crumpet"));
+        assert!(text.contains("Nobody else has reviewed it"), "{text}");
+        // In the system's own image, the system brings its updates, and that is all that differs.
+        let app = AppSummary::new(AppId::new(SourceKind::GitHub, "OnCrumpet/Crumpet-Browser"), "Browser".to_string());
+        let fetched = of_app(&app, None, Vec::new(), "Crumpet OS");
+        let mut built_in = fetched.clone();
+        as_part_of_system(&mut built_in);
+        assert_eq!(built_in[4].text, "Updated together with the rest of your system.");
+        assert_eq!(built_in[..4], fetched[..4]);
+        // Anyone else's copy of it is anyone's.
+        for other in ["someone/Crumpet-Browser", "OnCrumpets/Crumpet-Browser"] {
+            assert_eq!((page(other).0, page(other).3.as_str()), (Mark::Risk, "Not reviewed"), "{other}");
+        }
     }
 
     #[test]
