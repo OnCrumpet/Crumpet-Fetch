@@ -220,13 +220,16 @@ pub fn layer_fuse(rpm_ostree: &Path) -> crumpet_fetch::Result<()> {
     use std::process::{Command, Stdio};
     let mut said = String::new();
     for packages in [&["fuse", "fuse-libs"][..], &["fuse-libs"][..]] {
-        let ran = Command::new(rpm_ostree)
-            .args(["install", "-y", "--idempotent"])
-            .args(packages)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output();
+        // Tried again while the file is busy: that is no answer about the pair.
+        let ran = crate::install::not_while_busy(|| {
+            Command::new(rpm_ostree)
+                .args(["install", "-y", "--idempotent"])
+                .args(packages)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .output()
+        });
         match ran {
             Ok(output) if output.status.success() => return Ok(()),
             Ok(output) => {
@@ -345,33 +348,29 @@ mod layering_tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             path
         };
-        // Tried a few times: another test starting a program at the same instant can
-        // make the system call this file busy for a moment.
-        let run = |tool: &Path| {
-            (0..40)
-                .find_map(|_| match layer_fuse(tool) {
-                    Err(e) if e.told("").detail.contains("busy") => {
-                        std::thread::sleep(std::time::Duration::from_millis(25));
-                        None
-                    }
-                    other => Some(other),
-                })
-                .unwrap()
-        };
-        assert!(run(&tool("works", "exit 0")).is_ok());
+        // Still open for writing for a moment, as a file only just written can be: the
+        // pair is asked for all the same, not the library alone.
+        let works = tool("works", "exit 0");
+        let held = std::fs::OpenOptions::new().append(true).open(&works).unwrap();
+        let lets_go = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            drop(held);
+        });
+        assert!(layer_fuse(&works).is_ok());
+        lets_go.join().unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.join("asked")).unwrap().lines().last(),
             Some("install -y --idempotent fuse fuse-libs")
         );
         // Without the pair, the library alone.
         std::fs::remove_file(dir.join("asked")).unwrap();
-        assert!(run(&tool("one", "case \"$*\" in *' fuse '*) exit 1;; esac; exit 0")).is_ok());
+        assert!(layer_fuse(&tool("one", "case \"$*\" in *' fuse '*) exit 1;; esac; exit 0")).is_ok());
         assert_eq!(
             std::fs::read_to_string(dir.join("asked")).unwrap().lines().last(),
             Some("install -y --idempotent fuse-libs")
         );
         // One line, and what rpm-ostree said for More info.
-        let refused = run(&tool("refuses", "echo 'error: Not authorized' >&2; exit 1")).unwrap_err().told("");
+        let refused = layer_fuse(&tool("refuses", "echo 'error: Not authorized' >&2; exit 1")).unwrap_err().told("");
         assert_eq!(refused.summary, "FUSE could not be added to this system.");
         assert!(refused.detail.contains("Not authorized"), "{refused:?}");
         let _ = std::fs::remove_dir_all(&dir);
