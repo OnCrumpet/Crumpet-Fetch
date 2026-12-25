@@ -244,7 +244,9 @@ fn in_memory() -> Option<PathBuf> {
 
 /// Clear away what an app that was ended in the middle of a run left behind, the sign-in
 /// that run had among it. Whose folder is still in use is told by the lock beside it, which
-/// the system lets go of however an app ends.
+/// the system lets go of however an app ends. (Where the disk keeps no locks, one untouched for
+/// a week is taken for left behind. A Nile that goes on by itself after its app was killed is
+/// not told apart from one that has ended: that is wasted work, since every file is looked at.)
 pub fn clear_away(dirs: &Dirs) {
     let home = home(dirs);
     let places = [(in_memory(), IN_MEMORY), (Some(home.clone()), ON_DISK), (Some(home), UNPACKED)];
@@ -253,7 +255,11 @@ pub fn clear_away(dirs: &Dirs) {
             if !entry.file_name().to_string_lossy().starts_with(called) || !entry.path().is_dir() {
                 continue;
             }
-            if Turn::now(&entry.path()).is_some_and(|turn| turn.is_held()) {
+            let old = || {
+                let changed = entry.metadata().and_then(|meta| meta.modified());
+                changed.is_ok_and(|when| when.elapsed().is_ok_and(|ago| ago.as_secs() > 7 * 24 * 60 * 60))
+            };
+            if Turn::now(&entry.path()).is_some_and(|turn| turn.is_held() || old()) {
                 let _ = std::fs::remove_dir_all(entry.path());
                 let _ = std::fs::remove_file(lock_of(&entry.path()));
             }
@@ -495,8 +501,11 @@ pub fn download(
     const ROUNDS: usize = 3;
     // The files known to be the ones on the list.
     let mut right = std::collections::HashSet::new();
-    let was = if noted { std::fs::read(data(dirs).join(&what_is_in_it)).ok() } else { None };
+    // (An update that did not come to its end has changed some of what was here.)
+    let begun_before = data(dirs).join(format!("manifests/{product}.begun")); // (not shown)
+    let was = if noted && !begun_before.exists() { std::fs::read(data(dirs).join(&what_is_in_it)).ok() } else { None };
     let was = was.and_then(|list| files_in(&list)).unwrap_or_default();
+    put(&begun_before, b"")?;
     for round in 1..=ROUNDS {
         let begun = std::time::SystemTime::now();
         let some_here = std::fs::read_dir(folder)?.next().is_some();
@@ -537,7 +546,8 @@ pub fn download(
             }
         }
         if answer.wrong.contains(NO_ROOM) {
-            return Err(match some_here {
+            // (A game that is installed is not to be deleted for want of room to update it.)
+            return Err(match some_here && !noted {
                 true => crate::said::no_room_to_go_on(into),
                 false => crate::said::no_room_for_game(),
             });
@@ -551,28 +561,29 @@ pub fn download(
             .ok_or_else(|| Error::Parse("Amazon's list of the game's files could not be read.".into()))?;
         if round == 1 {
             // What did not change since the last time was not asked for, and is not read again.
-            let same = files.iter().filter(|file| was.contains(file)).map(|file| file.name.clone());
+            let same = files.iter().filter(|file| was.contains(file)).cloned();
             right.extend(same);
         }
         let mut whole = true;
         for file in &files {
             let Some(at) = here_whole(folder, file) else {
-                right.remove(&file.name);
+                right.remove(file);
                 whole = false;
                 continue;
             };
             // Written in this run: Nile has read it, and found nothing wrong with any.
             let fetched = !wrong_ones && at.metadata()?.modified().is_ok_and(|when| when >= begun);
-            if !right.contains(&file.name) && (fetched || is_right(&at, file, &mut || progress(0, None))?) {
-                right.insert(file.name.clone());
+            if !right.contains(file) && (fetched || is_right(&at, file, &mut || progress(0, None))?) {
+                right.insert(file.clone());
             }
-            whole &= right.contains(&file.name);
+            whole &= right.contains(file);
         }
         if whole {
             let here = how_to_start(dirs, &room, &product, folder, &name_in(kept))?;
             let _turn = turn(dirs)?;
             put(&data(dirs).join(&what_is_in_it), &list)?;
             note_installed(dirs, &product, room.json("installed.json"))?;
+            let _ = std::fs::remove_file(&begun_before);
             return Ok(here);
         }
         crate::install::journal::note(format!("Some files did not arrive (round {round} of {ROUNDS})."));
@@ -667,7 +678,7 @@ fn note_installed(dirs: &Dirs, product: &str, said: Option<Value>) -> Result<()>
 }
 
 /// A file on Amazon's list of what a game is made of.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Listed {
     name: String,
     size: u64,

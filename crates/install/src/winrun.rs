@@ -1074,12 +1074,12 @@ fn written_in(folder: &Path, at_home: bool, passing: bool, depth: usize) -> u64 
         let name = entry.file_name().to_string_lossy().to_lowercase();
         // (The last is where the engine in most launchers' windows fetches its own parts,
         // beside the programs: "chrome_BITS_1248_1941187043".)
-        let running = name.ends_with(".log") || (kind.is_dir() && name.starts_with("chrome_bits"));
+        let running = name.ends_with(".log") || (kind.is_dir() && (name == "logs" || name.starts_with("chrome_bits")));
         if running || (kept && name != "temp") {
             continue;
         }
         if kind.is_dir() {
-            let passing = passing || name == "logs" || name.contains("cache");
+            let passing = passing || name.contains("cache");
             total = total.wrapping_add(written_in(&entry.path(), at_home, passing, depth + 1));
         } else if kind.is_file() {
             let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
@@ -1419,7 +1419,7 @@ mod tests {
         };
         write("Program Files/Tern/Tern.exe", "a program");
         let installed = written(&drive, false, 0);
-        write("ProgramData/Tern/Agent/Logs/Agent-1.txt", "one line");
+        write("ProgramData/Tern/Agent/Logs/Agent-1.txt", &"one more line".repeat(100_000));
         write("ProgramData/Tern/setup.log", "another");
         write("users/me/AppData/Local/Tern/BrowserCaches/Network/State", "{}");
         write("users/me/AppData/Local/Tern/Local State", "{}");

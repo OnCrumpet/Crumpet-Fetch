@@ -165,6 +165,24 @@ fn a_file_nile_left_out_is_asked_for_again() {
     std::fs::remove_file(home(&dirs).join("no-new")).unwrap();
     download(&NoNet, &dirs, KEPT, "0a1b-2c", &folder, &mut |_, _| true).unwrap();
     assert_eq!(std::fs::read_to_string(folder.join("data")).unwrap(), "xyz");
+    // An update that stopped half way left another file of that size here, and Amazon has gone
+    // back to the version from before: what was noted then says nothing of what is here now.
+    let begun = data(&dirs).join("manifests/amzn1.adg.product.0a1b-2c.begun");
+    assert!(!begun.exists());
+    std::fs::write(&begun, "").unwrap();
+    std::fs::write(folder.join("data"), "qrs").unwrap();
+    std::fs::write(home(&dirs).join("no-new"), "").unwrap();
+    assert!(download(&NoNet, &dirs, KEPT, "0a1b-2c", &folder, &mut |_, _| true).is_err());
+    std::fs::remove_file(home(&dirs).join("no-new")).unwrap();
+    download(&NoNet, &dirs, KEPT, "0a1b-2c", &folder, &mut |_, _| true).unwrap();
+    // No room to bring it up to date: nobody is told to delete a game that works.
+    let full = || match download(&NoNet, &dirs, KEPT, "0a1b-2c", &folder, &mut |_, _| true) {
+        Err(Error::Told(told)) => told.detail,
+        other => panic!("{other:?}"),
+    };
+    std::fs::write(home(&dirs).join("full"), "").unwrap();
+    assert_eq!(full(), "There is not enough room left on this device.");
+    std::fs::remove_file(home(&dirs).join("full")).unwrap();
     // Two at once would write the same files.
     let first = Turn::wait(&data(&dirs).join("game-0a1b-2c"));
     let said = download(&NoNet, &dirs, KEPT, "0a1b-2c", &folder, &mut |_, _| true).unwrap_err().to_string();
@@ -175,12 +193,9 @@ fn a_file_nile_left_out_is_asked_for_again() {
     assert_eq!(noted_at(&dirs, "amzn1.adg.product.0a1b-2c"), None);
     // No room for it is an error, though Nile ends well.
     std::fs::write(home(&dirs).join("full"), "").unwrap();
-    let full = || match download(&NoNet, &dirs, KEPT, "0a1b-2c", &folder, &mut |_, _| true) {
-        Err(Error::Told(told)) => told.detail,
-        other => panic!("{other:?}"),
-    };
     assert_eq!(full(), "There is not enough room left on this device.");
     // With part of it here, it says that Nile wants the whole room all the same.
+    std::fs::remove_file(data(&dirs).join("installed.json")).unwrap();
     std::fs::write(folder.join("data"), "a").unwrap();
     assert!(full().contains("for the whole game") && full().contains("0a1b-2c"));
 }
