@@ -231,20 +231,23 @@ pub(super) fn install_from_store(
     // Flatpak takes a runtime from wherever it finds one, the next place where Flathub does
     // not answer. Where that could be another store, it is told which one to take it from.
     let remotes = says(dirs, &["remotes", "--user", "--columns=name"]); // (not shown)
-    let another = |all: String| all.lines().any(|name| !["", "flathub", remote].contains(&name.trim()));
-    if remotes.is_none_or(another) {
-        install_runtime(dirs, remote, what, progress)?;
+    let has = |place: &str| remotes.as_ref().is_none_or(|all| all.lines().any(|name| name.trim() == place));
+    let another = |all: &String| all.lines().any(|name| !["", "flathub", remote].contains(&name.trim()));
+    if remotes.as_ref().is_none_or(another) {
+        // (One the person turned off is not in that list, and not asked.)
+        install_runtime(dirs, remote, what, has("flathub"), progress)?;
     }
     run_flatpak(dirs, &["install", "--user", "--assumeyes", "--or-update", remote, what], progress)
 }
 
 /// Install what an app from an added store runs on, unless it is here: from Flathub, or
-/// from that store itself where Flathub does not have it. From nowhere else, and not
+/// from that store itself where Flathub is off or does not have it. From nowhere else, and not
 /// while it isn't known whether Flathub has it.
 fn install_runtime(
     dirs: &Dirs,
     remote: &str,
     what: &str,
+    flathub: bool,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<()> {
     let unread = |place: &str| {
@@ -252,13 +255,16 @@ fn install_runtime(
             .detail("What this app needs to run is looked for there.")
             .action(crumpet_fetch::told::Action::TryAgain)
     };
-    let named = says(dirs, &["remote-info", "--user", "--show-runtime", remote, what]); // (not shown)
-    let Some(runtime) = named.and_then(|said| a_runtime(said.trim())) else { return Err(unread(remote).into()) };
+    let Some(what) = goes_by(dirs, remote, what) else { return Err(unread(remote).into()) };
+    let named = says(dirs, &["remote-info", "--user", "--show-runtime", remote, &what]); // (not shown)
+    let runtime = named.and_then(|said| a_ref("runtime/", said.trim())); // (not shown)
+    let Some(runtime) = runtime else { return Err(unread(remote).into()) };
     if says(dirs, &["info", &runtime]).is_some() {
         return Ok(());
     }
-    let all = says(dirs, &["remote-ls", "--user", "flathub", "--all", "--columns=ref"]); // (not shown)
-    let Some(all) = all.filter(|all| !all.trim().is_empty()) else { return Err(unread("Flathub").into()) };
+    let list = || says(dirs, &["remote-ls", "--user", "flathub", "--all", "--columns=ref"]); // (not shown)
+    let all = if flathub { list().filter(|all| !all.trim().is_empty()) } else { Some(String::new()) };
+    let Some(all) = all else { return Err(unread("Flathub").into()) };
     // (Some of Flatpak's lists have the word in front, and some don't.)
     let is_it = |line: &str| line.trim().trim_start_matches("runtime/") == runtime.trim_start_matches("runtime/"); // (not shown)
     let from = if all.lines().any(is_it) { "flathub" } else { remote };
@@ -267,17 +273,29 @@ fn install_runtime(
     run_flatpak(dirs, &args, progress)
 }
 
-/// `runtime/org.example.Platform/x86_64/1` of what Flatpak says an app runs on.
-fn a_runtime(said: &str) -> Option<String> {
-    let name = said.strip_prefix("runtime/").unwrap_or(said);
+/// The name an app goes by in a store now. Flatpak installs the new one by itself where a
+/// store says that an app has another name since, and that may run on something else.
+fn goes_by(dirs: &Dirs, remote: &str, what: &str) -> Option<String> {
+    let mut what = what.to_string();
+    for _ in 0..5 {
+        let said = says(dirs, &["remote-info", "--user", remote, &what])?; // (not shown)
+        let new = said.lines().find_map(|line| line.trim().strip_prefix("End-of-life-rebase:")); // (not shown)
+        let Some(new) = new else { return Some(what) };
+        what = a_ref("app/", new.trim())?; // (not shown)
+    }
+    None
+}
+
+/// `runtime/org.example.Platform/x86_64/1`, also where Flatpak leaves out the kind.
+fn a_ref(kind: &str, said: &str) -> Option<String> {
+    let name = said.strip_prefix(kind).unwrap_or(said);
     let parts: Vec<&str> = name.split('/').collect();
     let plain = |part: &&str| {
         !part.is_empty()
             && !part.starts_with(['-', '.'])
             && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
     };
-    (parts.len() == 3 && parts.iter().all(plain)).then(|| format!("runtime/{name}"))
-    // (not shown)
+    (parts.len() == 3 && parts.iter().all(plain)).then(|| [kind, name].concat())
 }
 
 /// Turn Flathub on where the system ships it turned off (Fedora), as its own

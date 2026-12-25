@@ -2476,6 +2476,9 @@ fn a_flatpak(tag: &str) -> (Dirs, std::path::PathBuf) {
         'list --user --app --columns=origin') cat \"$here/origins\" 2>/dev/null; exit 0;;\n\
         'list --user --runtime --columns=origin') cat \"$here/runtimes\" 2>/dev/null; exit 0;;\n\
         'remotes --user --columns=name') cut -f1 \"$here/remotes\"; exit 0;;\n\
+        'remote-info --user teapot app/org.example.Kettle/'*) cat \"$here/renamed\" 2>/dev/null; exit 0;;\n\
+        'remote-info --user teapot '*) exit 0;;\n\
+        *'--show-runtime teapot app/org.example.Urn/x86_64/1') echo org.example.Iron/x86_64/1; exit 0;;\n\
         remote-info*) cat \"$here/runs-on\" 2>/dev/null; exit 0;;\n\
         info*) [ -e \"$here/here\" ]; exit;;\n\
         'remote-ls --user flathub --all --columns=ref') cat \"$here/on-flathub\" 2>/dev/null; exit;;\n\
@@ -2529,6 +2532,22 @@ fn an_app_from_an_added_flatpak_store_gets_its_runtime_from_flathub() {
     assert_eq!(install_it(), (true, vec![runtime_of("flathub"), install.clone()]));
     write("here", "");
     assert_eq!(install_it(), (true, vec![install.clone()]), "it is here already");
+
+    // The store says it goes by another name, and what that runs on is not here.
+    write("renamed", "Ref: app/org.example.Kettle/x86_64/beta\nEnd-of-life-rebase: app/org.example.Urn/x86_64/1\n");
+    std::fs::remove_file(log.with_file_name("here")).unwrap();
+    let iron = runtime_of("teapot").replace("Clay", "Iron");
+    assert_eq!(install_it(), (true, vec![iron, install.clone()]));
+    write("renamed", "End-of-life-rebase: app/org.example.Kettle/x86_64/beta\n");
+    assert_eq!(install_it(), (false, Vec::new()), "round and round");
+    write("renamed", "");
+
+    // The person turned Flathub off: it isn't asked, and nor is the other store.
+    write("remotes", "teapot\nanother\n");
+    std::fs::remove_file(log.with_file_name("on-flathub")).unwrap();
+    assert_eq!(install_it().1[1..], [runtime_of("teapot"), install.clone()]);
+    write("remotes", &format!("{flathub}teapot\nanother\n"));
+    write("on-flathub", "runtime/org.example.Clay/x86_64/1\n");
     for odd in ["", "--system", "org.example.Clay/x86_64", "org.example.Clay/x86_64/1 --system", "a/-b/c"] {
         write("runs-on", odd);
         assert_eq!(install_it(), (false, Vec::new()), "{odd}");
