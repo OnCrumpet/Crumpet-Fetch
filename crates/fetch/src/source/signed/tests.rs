@@ -616,6 +616,18 @@ fn a_search_goes_on_without_a_store_that_stalls() {
     assert!(begun.elapsed() < Duration::from_secs(15));
     go.send(()).unwrap();
 
+    // One whose old answer the cache of answers has.
+    let cached = crate::http::CachedHttp::new(web.clone(), cache.join("answers"), Duration::ZERO);
+    let store = OwnSources::new(Arc::new(cached), vec![list("Slow", "b-apps.json"), list("Quick", "c.json")]);
+    assert_eq!(names(store.search("gauge", 9).unwrap()), ["slow/b", "quick/c"]);
+    let (go, on) = std::sync::mpsc::channel::<()>();
+    let hold = move || {
+        let _ = on.recv_timeout(Duration::from_secs(20));
+    };
+    *web.meanwhile.lock().unwrap() = Some(Box::new(hold));
+    assert_eq!(names(store.search("gauge", 9).unwrap()), ["slow/b", "quick/c"]);
+    go.send(()).unwrap();
+
     // A signed one, whose own copy is there.
     an_hour_later(&cache);
     web.publish(2, "2.0", &[&public], &[&secret]);
@@ -632,4 +644,28 @@ fn a_search_goes_on_without_a_store_that_stalls() {
     assert_eq!(rows[0].1[0].version.as_deref(), Some("1.0"));
     drop(go);
     let _ = std::fs::remove_dir_all(cache);
+}
+
+/// Whether to ask over an open connection is for the person to say: a check is made anew
+/// as soon as they have.
+#[test]
+fn a_question_to_the_person_is_no_failure_to_remember() {
+    struct Asks(std::sync::atomic::AtomicBool);
+    impl Http for Asks {
+        fn get(&self, url: &str) -> Result<String> {
+            match self.0.load(std::sync::atomic::Ordering::SeqCst) {
+                true => Ok(r#"{"apps":[]}"#.into()),
+                false => Err(Error::PlainHttp { url: url.into(), host: "apps.example.org".into() }),
+            }
+        }
+        fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            unreachable!()
+        }
+    }
+    let web = Arc::new(Asks(false.into()));
+    let url = "http://apps.example.org/a.json".to_string();
+    let store = OwnSources::new(web.clone(), vec![Added { name: "Plain".into(), url, key: String::new() }]);
+    assert!(matches!(store.up_to_date("plain/a"), Err(Error::PlainHttp { .. })));
+    web.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    store.up_to_date("plain/a").unwrap();
 }

@@ -2467,7 +2467,7 @@ fn a_flatpak(tag: &str) -> (Dirs, std::path::PathBuf) {
     let log = root.join("asked");
     let script = format!(
         "#!/bin/sh\nhere='{}'\necho \"$*\" >> \"$here/asked\"\ncase \"$*\" in\n\
-        *'--if-not-exists flathub'*) [ -e \"$here/no-flathub\" ] && exit 1; touch \"$here/flathub\";;\n\
+        *'--if-not-exists flathub'*) touch \"$here/flathub\";;\n\
         'remote-add --user --prio=0 --from refused'*) exit 1;;\n\
         'remote-add --user --prio=0 --from'*) cp \"$6\" \"$here/given\";;\n\
         'remote-delete --user in-use') echo \"error: Can't remove remote 'in-use' with installed refs\" >&2; exit 1;;\n\
@@ -2475,6 +2475,10 @@ fn a_flatpak(tag: &str) -> (Dirs, std::path::PathBuf) {
         *'--appstream broken') exit 1;;\n\
         'list --user --app --columns=origin') cat \"$here/origins\" 2>/dev/null; exit 0;;\n\
         'list --user --runtime --columns=origin') cat \"$here/runtimes\" 2>/dev/null; exit 0;;\n\
+        'remotes --user --columns=name') cut -f1 \"$here/remotes\"; exit 0;;\n\
+        remote-info*) cat \"$here/runs-on\" 2>/dev/null; exit 0;;\n\
+        info*) [ -e \"$here/here\" ]; exit;;\n\
+        'remote-ls --user flathub --all --columns=ref') cat \"$here/on-flathub\" 2>/dev/null; exit;;\n\
         remotes*) cat \"$here/remotes\" 2>/dev/null; exit 0;;\nesac\n",
         root.display()
     );
@@ -2484,41 +2488,54 @@ fn a_flatpak(tag: &str) -> (Dirs, std::path::PathBuf) {
     (dirs, log)
 }
 
-/// Flathub is there before anything is installed from an added store: another one could
-/// stand in for it otherwise.
+/// What an app from an added store runs on comes from Flathub, or from that store itself
+/// where Flathub does not have it: never from another store the person added.
 #[cfg(unix)]
 #[test]
 fn an_app_from_an_added_flatpak_store_gets_its_runtime_from_flathub() {
     let (dirs, log) = a_flatpak("store-runtime");
     let app = "app/org.example.Kettle/x86_64/beta";
     let install = format!("install --user --assumeyes --or-update teapot {app}");
-    let remotes = log.with_file_name("remotes");
+    let runtime = "runtime/org.example.Clay/x86_64/1";
+    let runtime_of = |place: &str| format!("install --user --no-auto-pin --assumeyes --or-update {place} {runtime}");
+    let write = |name: &str, text: &str| std::fs::write(log.with_file_name(name), text).unwrap();
+    // What was done, beside looking at what there is.
     let install_it = || {
-        std::fs::write(&log, "").unwrap();
+        write("asked", "");
         let done = super::flatpak::install_from_store(&dirs, "teapot", app, &mut |_, _| true);
         let asked = std::fs::read_to_string(&log).unwrap();
-        // (Beside looking at what there is.)
-        let asked: Vec<String> =
-            asked.lines().filter(|line| !line.starts_with("remotes ")).map(str::to_string).collect();
-        (done.is_ok(), asked)
+        let did = |line: &&str| line.starts_with("install ") || line.starts_with("remote-add ");
+        (done.is_ok(), asked.lines().filter(did).map(str::to_string).collect::<Vec<_>>())
     };
-    std::fs::write(&remotes, "teapot\nanother\n").unwrap();
+    // No other store: Flatpak finds it by itself, and Flathub is added for it first.
+    write("remotes", "teapot\n");
     let (done, asked) = install_it();
     assert!(done && asked.len() == 2 && asked[0].contains("--user --if-not-exists flathub"), "{asked:?}");
     assert_eq!(asked[1], install);
-    std::fs::write(&remotes, "flathub\thttps://dl.flathub.org/repo/\n").unwrap();
+    let flathub = "flathub\thttps://dl.flathub.org/repo/\n";
+    write("remotes", &format!("{flathub}teapot\n"));
     assert_eq!(install_it(), (true, vec![install.clone()]), "it is there");
 
-    // It cannot be added: only where no other store could stand in for it.
-    std::fs::write(log.with_file_name("no-flathub"), "").unwrap();
-    std::fs::write(&remotes, "teapot\nanother\n").unwrap();
-    let (done, asked) = install_it();
-    assert!(!done && !asked.contains(&install), "{asked:?}");
-    std::fs::write(&remotes, "teapot\n").unwrap();
-    assert!(install_it().1.contains(&install));
+    // With another store beside it.
+    write("remotes", &format!("{flathub}teapot\nanother\n"));
+    assert_eq!(install_it(), (false, Vec::new()), "it isn't known what it runs on");
+    write("runs-on", "org.example.Clay/x86_64/1\n");
+    assert_eq!(install_it(), (false, Vec::new()), "nor what Flathub has");
+    write("on-flathub", "runtime/org.example.Clay/x86_64/2\n");
+    assert_eq!(install_it(), (true, vec![runtime_of("teapot"), install.clone()]));
+    write("on-flathub", &format!("{runtime}\n"));
+    assert_eq!(install_it(), (true, vec![runtime_of("flathub"), install.clone()]));
+    write("on-flathub", "org.example.Clay/x86_64/1\n");
+    assert_eq!(install_it(), (true, vec![runtime_of("flathub"), install.clone()]));
+    write("here", "");
+    assert_eq!(install_it(), (true, vec![install.clone()]), "it is here already");
+    for odd in ["", "--system", "org.example.Clay/x86_64", "org.example.Clay/x86_64/1 --system", "a/-b/c"] {
+        write("runs-on", odd);
+        assert_eq!(install_it(), (false, Vec::new()), "{odd}");
+    }
 
     // Not while a source of the person's own that is called Flathub is another.
-    std::fs::write(&remotes, "flathub\thttps://elsewhere.example/repo\n").unwrap();
+    write("remotes", "flathub\thttps://elsewhere.example/repo\n");
     assert_eq!(install_it(), (false, Vec::new()));
     let _ = std::fs::remove_dir_all(log.parent().unwrap());
 }

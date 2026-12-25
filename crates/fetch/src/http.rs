@@ -202,6 +202,12 @@ pub trait Http: Send + Sync {
     fn stale(&self, _url: &str) -> bool {
         false
     }
+
+    /// The answer that is kept for this address, however old, without asking. (Only a
+    /// cache has one.)
+    fn kept(&self, _url: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Asks what is there now, past the cache of answers: for whoever has just published
@@ -1627,6 +1633,10 @@ impl<H: Http> Http for CachedHttp<H> {
         self.inner.get_if_changed(url, etag, modified, max)
     }
 
+    fn kept(&self, url: &str) -> Option<String> {
+        std::fs::read_to_string(self.path_for(url)).ok().filter(|text| !text.is_empty())
+    }
+
     fn stale(&self, url: &str) -> bool {
         // (By a minute at least: one that has just come is new, however short answers are
         // kept. The disk's clock and this one's can be a little apart.)
@@ -1672,6 +1682,10 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
 
     fn stale(&self, url: &str) -> bool {
         (**self).stale(url)
+    }
+
+    fn kept(&self, url: &str) -> Option<String> {
+        (**self).kept(url)
     }
 
     fn fresh(&self, url: &str) -> bool {
@@ -2028,6 +2042,7 @@ mod tests {
         for ttl in [Duration::ZERO, Duration::from_secs(3600)] {
             let cache = CachedHttp::new(inner.clone(), dir.clone(), ttl);
             assert!(!cache.stale("https://x/never-asked"));
+            assert!(cache.kept("https://x/never-asked").is_none());
             inner.fail.store(false, Ordering::SeqCst);
             cache.get("https://x/a").unwrap();
             assert!(!cache.stale("https://x/a"));
@@ -2037,6 +2052,7 @@ mod tests {
             inner.fail.store(true, Ordering::SeqCst);
             cache.get("https://x/a").unwrap();
             assert!(cache.stale("https://x/a"));
+            assert!(cache.kept("https://x/a").is_some());
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

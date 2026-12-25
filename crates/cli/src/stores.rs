@@ -264,7 +264,7 @@ pub fn run(
                         store.remote
                     ),
                     install::Removed::Leftovers => println!(
-                        "Flatpak keeps {} while what its apps ran on is installed. `flatpak uninstall --user --unused` takes that off.",
+                        "Flatpak keeps {} while what its apps ran on is installed. `flatpak uninstall --user --unused` takes that off, once no other app runs on it.",
                         store.remote
                     ),
                     install::Removed::WasThere => {

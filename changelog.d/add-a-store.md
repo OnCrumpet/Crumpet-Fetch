@@ -5,7 +5,7 @@
   (`SourceKind::FlatpakStore`, `Catalog::use_flatpak_stores`), without an administrator's
   password. `install::add_store` and `install::remove_store` tell Flatpak about a store.
   One Flatpak knew before (`Added::was_here`) stays when it is taken out here. What an
-  app needs to run is looked for on Flathub first, and then in the app's own store.
+  app needs to run comes from Flathub, or its own store where Flathub does not have it.
 - Stores can sign their lists (`docs/STORES.md`). Once added, nothing the store's own key
   did not sign is read from it, and an older list than the last one is refused. When the
   person takes one out, save the settings, call `Catalog::forget_store`, and

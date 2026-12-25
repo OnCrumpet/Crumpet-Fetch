@@ -593,11 +593,14 @@ impl OwnSources {
         (told, failed)
     }
 
-    /// The apps of one source as they are kept, without asking anybody. (A plain list's
-    /// copy is the cache's, which cannot be told to do that.)
+    /// The apps of one source as they are kept, without asking anybody.
     fn read_kept(&self, added: &Added) -> Option<Vec<App>> {
-        let lists = (!added.key.is_empty()).then(|| self.signed(added).kept()).flatten()?.lists;
-        self.apps_of(lists).ok()
+        if !added.key.is_empty() {
+            return self.apps_of(self.signed(added).kept()?.lists).ok();
+        }
+        let mut apps = parsed(&self.http.kept(&added.url)?, &added.url).ok()?.apps;
+        apps.retain(usable);
+        Some(apps)
     }
 
     /// Those of these apps that have every word in what is said of them.
@@ -740,7 +743,8 @@ impl Source for OwnSources {
                 return Err(old());
             }
             let read = self.http.get(&added.url).map(|_| self.http.stale(&added.url));
-            if !matches!(read, Ok(false)) {
+            // (Whether to ask over an open connection is a question to the person, no failure.)
+            if !matches!(read, Ok(false) | Err(Error::PlainHttp { .. })) {
                 failed().insert(added.url.clone(), Instant::now());
             }
             return match read? {

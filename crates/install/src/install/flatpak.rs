@@ -167,7 +167,7 @@ pub enum Removed {
     /// more updates otherwise.
     InUse,
     /// Flatpak keeps it, because what its apps ran on is still installed, though none of
-    /// them is. Flatpak takes that off when it tidies up (`flatpak uninstall --unused`).
+    /// them is. `flatpak uninstall --unused` takes that off, once no other app runs on it.
     Leftovers,
     /// Flatpak knew it before it was added here, and nothing was changed.
     WasThere,
@@ -206,41 +206,78 @@ pub fn remove_store(dirs: &Dirs, added: &flatpaks::Added) -> Removed {
 
 /// Install an app from a store the person added, for them alone. What it needs to run
 /// is often on Flathub only, and Flatpak looks for that only among the places this
-/// person's own installation knows. So Flathub is added there first, where it is not
-/// yet: without it, another store the person added could stand in for it. Where it
-/// cannot be, and there is such another, nothing is installed.
-/// [Run by hand with Flatpak 1.14.6 on 2026-12-25, with made-up stores that all had the
-/// runtime: Flathub's stand-in was taken where it had it, else the app's own store, and
-/// both apps were updated together afterwards.]
+/// person's own installation knows. So Flathub is added there first, where it is not yet.
+/// [Run with Flatpak 1.14.6 on 2026-12-25: an app and its runtime from Flathub's beta
+/// store, with another store there. That a runtime Flathub has comes from there: by hand,
+/// with made-up stores.]
 pub(super) fn install_from_store(
     dirs: &Dirs,
     remote: &str,
     what: &str,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<()> {
-    // Its runtime is looked for in the person's own sources, too: as for a downloaded
-    // file, not while one of those is taken for Flathub and is not.
+    // As for a downloaded file: not while a source of theirs is taken for Flathub and is not.
     match remote_address(dirs, "--user", "flathub") {
         Some(at) if is_its_own_address("flathub", &at) => {}
         Some(other) => return Err(not_the_real("flathub", &other)),
         None => {
-            let added = told_by_flatpak(dirs, &["remote-add", "--user", "--if-not-exists", "flathub", FLATHUB_REPO]);
-            let others =
-                says(dirs, &["remotes", "--user", "--columns=name"]) // (not shown)
-                    .is_none_or(|all| all.lines().any(|name| !["", remote].contains(&name.trim())));
-            match added {
-                Err(why) if others => {
-                    return Err(crumpet_fetch::told::Told::new("Flathub could not be added.")
-                        .detail(format!("What this app needs to run is looked for there first. Flatpak said: {why}"))
-                        .action(crumpet_fetch::told::Action::TryAgain)
-                        .into())
-                }
-                Err(why) => super::journal::note(format!("Going on without Flathub: {why}")), // (not shown)
-                Ok(()) => {}
+            let add = ["remote-add", "--user", "--if-not-exists", "flathub", FLATHUB_REPO];
+            if let Err(why) = told_by_flatpak(dirs, &add) {
+                super::journal::note(format!("Going on without Flathub: {why}"));
+                // (not shown)
             }
         }
     }
+    // Flatpak takes a runtime from wherever it finds one, the next place where Flathub does
+    // not answer. Where that could be another store, it is told which one to take it from.
+    let remotes = says(dirs, &["remotes", "--user", "--columns=name"]); // (not shown)
+    let another = |all: String| all.lines().any(|name| !["", "flathub", remote].contains(&name.trim()));
+    if remotes.is_none_or(another) {
+        install_runtime(dirs, remote, what, progress)?;
+    }
     run_flatpak(dirs, &["install", "--user", "--assumeyes", "--or-update", remote, what], progress)
+}
+
+/// Install what an app from an added store runs on, unless it is here: from Flathub, or
+/// from that store itself where Flathub does not have it. From nowhere else, and not
+/// while it isn't known whether Flathub has it.
+fn install_runtime(
+    dirs: &Dirs,
+    remote: &str,
+    what: &str,
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<()> {
+    let unread = |place: &str| {
+        crumpet_fetch::told::Told::new(format!("{place} could not be read."))
+            .detail("What this app needs to run is looked for there.")
+            .action(crumpet_fetch::told::Action::TryAgain)
+    };
+    let named = says(dirs, &["remote-info", "--user", "--show-runtime", remote, what]); // (not shown)
+    let Some(runtime) = named.and_then(|said| a_runtime(said.trim())) else { return Err(unread(remote).into()) };
+    if says(dirs, &["info", &runtime]).is_some() {
+        return Ok(());
+    }
+    let all = says(dirs, &["remote-ls", "--user", "flathub", "--all", "--columns=ref"]); // (not shown)
+    let Some(all) = all.filter(|all| !all.trim().is_empty()) else { return Err(unread("Flathub").into()) };
+    // (Some of Flatpak's lists have the word in front, and some don't.)
+    let is_it = |line: &str| line.trim().trim_start_matches("runtime/") == runtime.trim_start_matches("runtime/"); // (not shown)
+    let from = if all.lines().any(is_it) { "flathub" } else { remote };
+    // (Not pinned, which would keep it when nothing runs on it any more.)
+    let args = ["install", "--user", "--no-auto-pin", "--assumeyes", "--or-update", from, &runtime];
+    run_flatpak(dirs, &args, progress)
+}
+
+/// `runtime/org.example.Platform/x86_64/1` of what Flatpak says an app runs on.
+fn a_runtime(said: &str) -> Option<String> {
+    let name = said.strip_prefix("runtime/").unwrap_or(said);
+    let parts: Vec<&str> = name.split('/').collect();
+    let plain = |part: &&str| {
+        !part.is_empty()
+            && !part.starts_with(['-', '.'])
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    };
+    (parts.len() == 3 && parts.iter().all(plain)).then(|| format!("runtime/{name}"))
+    // (not shown)
 }
 
 /// Turn Flathub on where the system ships it turned off (Fedora), as its own
