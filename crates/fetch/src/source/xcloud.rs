@@ -94,11 +94,18 @@ impl XboxCloud {
     fn games(&self) -> Result<Vec<Game>> {
         let ids = self.listed()?;
         let mut names = self.names.lock().unwrap_or_else(|gone| gone.into_inner());
+        // (Of the names kept from before, those that no board had rated by then are asked
+        // about again, once a run, or Family mode's age limit would hide them for good.)
+        let first = names.is_none();
         let mut known = names.take().unwrap_or_else(|| self.read_names());
-        let missing: Vec<String> = ids.iter().filter(|id| !known.iter().any(|game| game.id == **id)).cloned().collect();
+        let named = |known: &[Game], id: &str| known.iter().any(|game| game.id == id);
+        let unnamed = ids.iter().filter(|id| !named(&known, id)).count();
+        let settled = |id: &String| known.iter().any(|game| game.id == *id && !(first && game.ratings.is_empty()));
+        let missing: Vec<String> = ids.iter().filter(|id| !settled(id)).cloned().collect();
         if !missing.is_empty() {
             match gamepass::games(&*self.http, &missing, &self.country) {
                 Ok(more) if !more.is_empty() => {
+                    known.retain(|game| !named(&more, &game.id));
                     known.extend(more);
                     if let (Some(file), Ok(text)) = (self.kept.as_deref(), serde_json::to_string(&known)) {
                         let _ = crate::published::keep(file, &text);
@@ -106,7 +113,7 @@ impl XboxCloud {
                 }
                 Ok(_) => {}
                 // With the names of most of them, the few new ones can wait.
-                Err(_) if missing.len() * 10 < ids.len() => {}
+                Err(_) if unnamed * 10 < ids.len() => {}
                 Err(e) => {
                     *names = Some(known);
                     return Err(e);
@@ -118,13 +125,9 @@ impl XboxCloud {
         Ok(games)
     }
 
-    /// The names kept from before, less the games no board had rated by then: those are
-    /// asked about again, or Family mode's age limit would hide them for good.
     fn read_names(&self) -> Vec<Game> {
         let text = self.kept.as_deref().and_then(|file| std::fs::read_to_string(file).ok());
-        let mut kept: Vec<Game> = text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        kept.retain(|game| !game.ratings.is_empty());
-        kept
+        text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
     }
 
     fn know_names(&self) -> bool {
@@ -315,6 +318,12 @@ mod tests {
                 {"id":"9AAAAAAAAAA1","name":"Copper Tides","icon":null,"rated":12,"ratings":[{"board":"ESRB","age":10}]}]"#,
         )
         .unwrap();
+        // Where Microsoft does not answer, it is still found, by the name kept.
+        let kept = std::fs::read_to_string(&file).unwrap();
+        *web.silent.lock().unwrap() = true;
+        assert_eq!(cloud(&web, Some(file.clone())).search("orchard", 10).unwrap()[0].min_age, None);
+        *web.silent.lock().unwrap() = false;
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), kept);
         let source = cloud(&web, Some(file));
         assert_eq!(source.search("orchard", 10).unwrap()[0].min_age, Some(13));
         assert_eq!(source.search("copper", 10).unwrap()[0].min_age, Some(10));

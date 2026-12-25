@@ -146,7 +146,7 @@ pub(crate) fn rating(said: &str) -> Option<Rating> {
     // (The first number: South Africa's "10-12PG" is for ten and over.)
     let digits: String = said.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
     let age = known.map(i32::from).or_else(|| digits.parse().ok()).or(match said.as_str() {
-        "everyone" | "all" | "l" | "g" => Some(0),
+        "everyone" | "all" | "a" | "l" | "al" | "g" => Some(0),
         "p" => Some(6),
         "pg" => Some(8),
         "m" => Some(15),
@@ -165,10 +165,12 @@ pub(crate) mod tests {
     pub(crate) struct Xbox {
         /// The countries where Game Pass is, and where it has games in the cloud.
         pub(crate) asked: std::sync::Mutex<Vec<String>>,
+        /// Whether what is asked of the games' names stays without an answer.
+        pub(crate) silent: std::sync::Mutex<bool>,
     }
 
     pub(crate) fn xbox() -> std::sync::Arc<Xbox> {
-        std::sync::Arc::new(Xbox { asked: Default::default() })
+        std::sync::Arc::new(Xbox { asked: Default::default(), silent: Default::default() })
     }
 
     const GAMES: [(&str, &str, &str, u64); 4] = [
@@ -198,6 +200,9 @@ pub(crate) mod tests {
             }
             if on(List::Pc, "US") || on(List::PcNew, "US") {
                 return ids(&[2, 3, 0]);
+            }
+            if *self.silent.lock().unwrap() {
+                return Err(Error::Network(url.to_string()));
             }
             if let Some(rest) = url.strip_prefix("https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds=") {
                 let asked: Vec<&str> = rest.split('&').next().unwrap_or_default().split(',').collect();
@@ -268,6 +273,7 @@ pub(crate) mod tests {
             ("TCA:R", "DGSC", 18),
             ("IARC:16", "Generic", 16),
             ("FPB:10-12PG", "FPB", 10),
+            ("FPB:A", "FPB", 0),
             ("COB-AU:RC", "ACB", -1),
         ];
         for (said, board, age) in all {

@@ -194,6 +194,10 @@ fn age_of(ratings: &Value) -> (Option<u8>, bool) {
     let each = || ratings.as_array().into_iter().flatten();
     let board = |one: &Value| gamepass::rating(one["RatingId"].as_str()?);
     let age = |one: &Value| {
+        // Still to be rated: no age, whatever number stands beside it.
+        if one["RatingId"].as_str().is_some_and(|rating| rating.ends_with(":RP")) {
+            return None;
+        }
         let said = &one["RatingAge"];
         let number = said.as_f64().or_else(|| said.as_str()?.trim().parse().ok()).filter(|age| *age >= 0.0);
         // (One's own board that refused it leaves it to nobody.)
@@ -566,6 +570,7 @@ mod tests {
         assert_eq!(read(r#"[{"RatingId":"PEGI:18"}, null, 7]"#), (Some(18), false));
         assert_eq!(read(r#"[{"RatingId":"COB-AU:RC","RatingAge":-1}]"#), (Some(18), false), "refused");
         assert_eq!(read(r#"[{"RatingId":7,"RatingAge":"16"}]"#), (Some(16), false));
+        assert_eq!(read(r#"[{"RatingId":"ESRB:RP","RatingAge":0}]"#), (None, false), "not rated yet");
         for nothing in ["null", "[]", "[null]", r#"{"a":1}"#, r#"[{"RatingId":null}]"#] {
             assert_eq!(read(nothing), (None, false), "{nothing}: the app is still there");
         }

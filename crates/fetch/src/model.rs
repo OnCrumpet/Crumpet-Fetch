@@ -75,7 +75,12 @@ impl SourceKind {
     pub fn has_only_games(self) -> bool {
         matches!(
             self,
-            SourceKind::Steam | SourceKind::Gog | SourceKind::Epic | SourceKind::Amazon | SourceKind::Launchers
+            SourceKind::Steam
+                | SourceKind::Gog
+                | SourceKind::Epic
+                | SourceKind::Amazon
+                | SourceKind::Launchers
+                | SourceKind::XboxCloud
         )
     }
 
