@@ -318,6 +318,9 @@ mod planning_and_installing {
         assert!(store_link_ok("https://store.epicgames.com/en-US/p/tidewater-1a2b3c"));
         assert!(!store_link_ok("https://store.epicgames.com/en-US/p/../../account"));
         assert!(!store_link_ok("https://store.epicgames.com.example/en-US/p/tidewater"));
+        assert!(store_link_ok("https://www.xbox.com/play/games/glass-tramway/9DEMOCLOUD01"));
+        assert!(!store_link_ok("https://www.xbox.com/play/games/../9DEMOCLOUD01"));
+        assert!(!store_link_ok("https://www.xbox.com/play/games/glass-tramway/9DEMOCLOUD01/buy"));
         assert!(!store_link_ok("https://www.gog.com/en/game/x?redirect=elsewhere"));
         assert!(store_link_ok("https://play.google.com/store/apps/details?id=org.mozilla.firefox"));
         assert!(!store_link_ok("https://play.google.com/store/apps/details?id=org.mozilla.firefox&referrer=x"));
