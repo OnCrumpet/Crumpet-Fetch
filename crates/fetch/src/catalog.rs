@@ -69,9 +69,9 @@ pub struct Catalog {
     /// file for it, and what the stores of other systems have. Marked [`NOT_HERE`],
     /// last in a search, never on the home page and never installable here.
     pub show_everything: bool,
-    /// Answer as anybody with such a device would be answered: what is installed here is
-    /// not told, and moves nothing up. For a client that hands its answers to others.
-    pub impersonal: bool,
+    /// Set with [`Catalog::answer_anybody`], and shared with the sources that say what is
+    /// on this device.
+    for_anybody: Arc<std::sync::atomic::AtomicBool>,
     /// Sources the person switched off in Settings: not searched, not on the home page.
     /// An app from one can still be opened by its link.
     pub disabled: Vec<SourceKind>,
@@ -305,7 +305,7 @@ impl Catalog {
             torrent_plugins: None,
             include_prereleases: false,
             show_everything: false,
-            impersonal: false,
+            for_anybody: Default::default(),
             disabled: Vec::new(),
             essentials: true,
             prefer: Default::default(),
@@ -366,7 +366,7 @@ impl Catalog {
             torrent_plugins: None,
             include_prereleases: false,
             show_everything: false,
-            impersonal: false,
+            for_anybody: Default::default(),
             disabled: Vec::new(),
             essentials: true,
             prefer: Default::default(),
@@ -481,7 +481,8 @@ impl Catalog {
         catalog.sources.push(Arc::new(
             crate::source::steam::Steam::new(shared.clone(), &platform)
                 .in_country(country)
-                .rating_for(catalog.ages_matter.clone()),
+                .rating_for(catalog.ages_matter.clone())
+                .answering(catalog.for_anybody.clone()),
         ));
         catalog.sources.push(Arc::new(
             crate::source::appstore::MacAppStore::new(shared.clone()).in_country(country).on_macos(platform.macos),
@@ -563,7 +564,9 @@ impl Catalog {
         // A made-up maker's website, by its recipe (see `demo`: Larkspur).
         catalog.sources.push(Arc::new(crate::source::recipes::Recipes::new(shared.clone()).without_bundled()));
         // A made-up Steam, so that a sale and a game's price are seen as they would be.
-        catalog.sources.push(Arc::new(crate::source::steam::Steam::new(shared.clone(), &platform)));
+        catalog.sources.push(Arc::new(
+            crate::source::steam::Steam::new(shared.clone(), &platform).answering(catalog.for_anybody.clone()),
+        ));
         // And a made-up Epic, with a game given away.
         catalog
             .sources
@@ -1090,6 +1093,15 @@ impl Catalog {
             }
         }
         *self.amazon_owned.write().unwrap() = owned;
+    }
+
+    /// From now on, answer as anybody with such a device would be answered: what is
+    /// installed here is not told, and moves nothing up. For a client that hands its
+    /// answers to others. What it asks is not the person's own wish either, so the last
+    /// third of what GitHub answers in an hour is left for them.
+    pub fn answer_anybody(&mut self) {
+        self.for_anybody.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.http.leave_a_third();
     }
 
     /// What the person chose about adult things and ages.
@@ -1986,15 +1998,10 @@ impl Catalog {
     }
 
     /// Without a word of what is installed here, where that is not to be told
-    /// (see `impersonal`).
+    /// (see [`Catalog::answer_anybody`]).
     fn for_anybody(&self, app: &mut AppSummary) {
-        if !self.impersonal {
-            return;
-        }
-        app.installed_version = None;
-        if let Some(warning) = app.warning.take() {
-            let rest = warning.replace(crate::source::steam::NOT_HERE, "");
-            app.warning = Some(rest.trim().to_string()).filter(|rest| !rest.is_empty());
+        if self.for_anybody.load(std::sync::atomic::Ordering::Relaxed) {
+            app.installed_version = None;
         }
     }
 
@@ -4101,13 +4108,12 @@ mod tests {
         let mut catalog = Catalog::demo(Platform::preset("linux-x64-arch").unwrap());
         let here = catalog.search("harbor").apps.into_iter().find(|app| app.installed_version.is_some());
         let mut app = here.expect("the made-up pacman has one installed");
-        app.warning = Some(format!("Not released yet. {} It works.", crate::source::steam::NOT_HERE));
         catalog.for_anybody(&mut app);
-        assert!(app.installed_version.is_some() && app.warning.as_deref().unwrap().contains("not installed"));
+        assert!(app.installed_version.is_some());
 
-        catalog.impersonal = true;
+        catalog.answer_anybody();
         catalog.for_anybody(&mut app);
-        assert_eq!((app.installed_version, app.warning.as_deref()), (None, Some("Not released yet.  It works.")));
+        assert_eq!(app.installed_version, None);
         assert!(catalog.search("harbor").apps.iter().all(|app| app.installed_version.is_none()));
         assert_eq!(catalog.details(&app.id).unwrap().summary.installed_version, None);
     }

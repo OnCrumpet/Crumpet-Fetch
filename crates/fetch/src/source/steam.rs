@@ -33,9 +33,6 @@ pub fn speak(code: &str) {
     *LANGUAGE.write().unwrap() = language_name(code).unwrap_or("english");
 }
 
-/// Said on a game's page where Steam, which installs it, is not here.
-pub(crate) const NOT_HERE: &str = "Steam is not installed on this device.";
-
 pub fn language_name(code: &str) -> Option<&'static str> {
     Some(match code {
         "en" => "english",   // (not shown)
@@ -64,6 +61,9 @@ pub struct Steam {
     /// Family mode is on with an age: a game's rating is then looked for harder, and
     /// one that cannot be learnt is not shown. Shared with the catalog, which sets it.
     ages_matter: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Whether Steam is here is not to be told: every device is answered as one without
+    /// it. Shared with the catalog too (see [`crate::Catalog::answer_anybody`]).
+    for_anybody: std::sync::Arc<std::sync::atomic::AtomicBool>,
     os: Os,
     /// A gaming handheld: Valve's test on the Steam Deck is then always asked for.
     handheld: bool,
@@ -291,7 +291,11 @@ impl Steam {
 
     /// Is Steam on this device? As given (a test, a made-up device), else as found now.
     fn present(&self) -> bool {
-        self.present.unwrap_or_else(|| installed_here(self.os))
+        !self.for_anybody() && self.present.unwrap_or_else(|| installed_here(self.os))
+    }
+
+    fn for_anybody(&self) -> bool {
+        self.for_anybody.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn with_api(
@@ -319,6 +323,7 @@ impl Steam {
             store,
             country: "US".to_string(),
             ages_matter: Default::default(),
+            for_anybody: Default::default(),
             os: platform.os,
             handheld: platform.handheld,
             arch: platform.arch,
@@ -339,6 +344,12 @@ impl Steam {
     /// Share the catalog's word on whether ages matter (see `ages_matter`).
     pub fn rating_for(mut self, ages_matter: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
         self.ages_matter = ages_matter;
+        self
+    }
+
+    /// Share the catalog's word on whether anybody is answered (see `for_anybody`).
+    pub fn answering(mut self, for_anybody: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.for_anybody = for_anybody;
         self
     }
 
@@ -720,8 +731,8 @@ impl Steam {
         if d.release_date.as_ref().is_some_and(|r| r.coming_soon) {
             notices.push("Not released yet.".to_string());
         }
-        if !self.present() {
-            notices.push(NOT_HERE.to_string());
+        if !self.present() && !self.for_anybody() {
+            notices.push("Steam is not installed on this device.".to_string());
         }
         // Asked once, where it says something the page has not: how it runs through
         // Proton, or how it plays where its makers did not say.
@@ -3442,6 +3453,26 @@ mod tests {
                 .map(|(key, name)| (key.to_string(), name.to_string())),
             "one it answered about without a name is said to have none; what is no number is not asked about"
         );
+    }
+
+    #[test]
+    fn an_answer_for_anybody_is_the_same_whether_steam_is_here_or_not() {
+        const PAGE: &[(&str, &str)] = &[(
+            "appdetails", // (not shown)
+            r#"{"620":{"success":true,"data":{"type":"game","name":"A game","steam_appid":620,
+                "platforms":{"windows":true,"linux":true}}}}"#,
+        )];
+        let told = |present: bool, for_anybody: bool| {
+            let linux = Platform::preset("linux-x64-debian").unwrap();
+            let steam = Steam::with_api(Arc::new(Answers(PAGE)), "https://st/api", &linux, vec![], present)
+                .answering(Arc::new(for_anybody.into()));
+            let files = steam.releases("620").unwrap().remove(0).assets;
+            let files: Vec<String> = files.into_iter().map(|file| file.name).collect();
+            (files, steam.summary("620").unwrap().warning)
+        };
+        assert_ne!(told(true, false), told(false, false));
+        assert_eq!(told(true, true), told(false, true));
+        assert_eq!(told(true, true).1, None, "and nothing says that it is missing");
     }
 
     #[test]

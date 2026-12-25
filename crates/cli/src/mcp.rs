@@ -17,11 +17,10 @@
 //! it is not addressed to it. [That lowers the risk of an app's description giving an
 //! assistant orders. It cannot rule it out.]
 
-use crumpet_fetch::http::Quota;
-use crumpet_fetch::library::{now_unix, Files};
+use crumpet_fetch::library::Files;
 use crumpet_fetch::merge::Group;
 use crumpet_fetch::model::{human_size, source_page, AppId, AppSummary, SourceKind};
-use crumpet_fetch::parental::{Family, Policy};
+use crumpet_fetch::parental::Family;
 use crumpet_fetch::platform::Os;
 use crumpet_fetch::{anticheat, cautions, compat, safety, Catalog};
 use crumpet_fetch_install::install::Dirs;
@@ -222,7 +221,7 @@ struct Browse {
 
 impl Lookup {
     fn new(mut catalog: Catalog, library: PathBuf) -> Lookup {
-        catalog.impersonal = true;
+        catalog.answer_anybody();
         Lookup { catalog: Mutex::new(catalog), library, calls: Mutex::new(VecDeque::new()) }
     }
 
@@ -231,34 +230,19 @@ impl Lookup {
         let mut catalog = self.catalog();
         // Read anew for every call: an assistant keeps this running for days, and Family
         // mode switched on in the meantime counts from then on.
-        catalog.set_parental(self.family_policy());
-        let github = catalog.quota().and_then(|quota| github_kept(quota, now_unix()));
-        catalog.disabled = github.iter().map(|_| SourceKind::GitHub).collect();
+        catalog.set_parental(Family::look(&self.library).policy());
         fn read<T: serde::de::DeserializeOwned>(arguments: Value) -> Result<T, String> {
             serde_json::from_value(arguments).map_err(|e| format!("That cannot be looked up: {e}."))
         }
         match tool {
-            "search_apps" => search(&catalog, &read(arguments)?, github),
-            "app_details" => details(&catalog, &read(arguments)?, github),
+            "search_apps" => search(&catalog, &read(arguments)?),
+            "app_details" => details(&catalog, &read(arguments)?),
             _ => browse(&catalog, &read(arguments)?),
         }
     }
 
     fn catalog(&self) -> MutexGuard<'_, Catalog> {
         self.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    /// What is chosen in Family mode. Only read: a damaged file is left for an app with a
-    /// window to find and tell of, since the PIN is lost with it. Until then Family mode
-    /// is on.
-    fn family_policy(&self) -> Policy {
-        let file = Family::file(&self.library);
-        match Family::read(&file) {
-            Some(family) => family.policy(),
-            None if file.exists() => Policy { family_mode: true, ..Policy::default() },
-            // (Kept in Crumpet Market's own settings up to 0.10.)
-            None => Family::open(&self.library).policy(),
-        }
     }
 
     /// One more call, unless there were too many within the last minute.
@@ -277,19 +261,6 @@ impl Lookup {
         calls.push_back(now);
         Ok(())
     }
-}
-
-/// Why GitHub is not to be asked just now. Without a sign-in it answers sixty requests an
-/// hour from one address, Crumpet Market's among them: the last third is left for the
-/// person's own pages and updates.
-fn github_kept(quota: Quota, now: u64) -> Option<String> {
-    let wait = quota.resets_at.saturating_sub(now).div_ceil(60);
-    (wait > 0 && quota.remaining < quota.limit / 3).then(|| {
-        format!(
-            "GitHub was not asked: little is left of what it answers in an hour, and that is kept for the person's \
-             own apps. It can be asked again in {wait} minutes."
-        )
-    })
 }
 
 /// What is not told of here, whatever is chosen in Crumpet Market. There, something for
@@ -317,7 +288,7 @@ fn at_most(limit: Option<usize>) -> usize {
     limit.unwrap_or(APPS_BY_DEFAULT).clamp(1, APPS_AT_MOST)
 }
 
-fn search(catalog: &Catalog, asked: &Search, github: Option<String>) -> Result<Value, String> {
+fn search(catalog: &Catalog, asked: &Search) -> Result<Value, String> {
     let query = tidy(&asked.query, 200);
     if query.is_empty() {
         return Err("There is nothing to search for: `query` is empty.".into());
@@ -347,8 +318,7 @@ fn search(catalog: &Catalog, asked: &Search, github: Option<String>) -> Result<V
     if let Some(about) = found.about {
         said.insert("understood_as".into(), about.into());
     }
-    let errors = found.errors.iter().map(|error| tidy(error, 300)).chain(github);
-    let errors: Vec<Value> = errors.map(Value::from).collect();
+    let errors: Vec<Value> = found.errors.iter().map(|error| tidy(error, 300).into()).collect();
     if !errors.is_empty() {
         said.insert("stores_that_did_not_answer".into(), errors.into());
     }
@@ -374,15 +344,12 @@ fn browse(catalog: &Catalog, asked: &Browse) -> Result<Value, String> {
     Ok(json!({ "device": device, "kind": kind, "apps": apps }))
 }
 
-fn details(catalog: &Catalog, asked: &Details, github: Option<String>) -> Result<Value, String> {
+fn details(catalog: &Catalog, asked: &Details) -> Result<Value, String> {
     let id = AppId::from_user_input(&asked.id).ok_or_else(|| {
         format!("\"{}\" is not an app's id or address. `search_apps` finds the id.", tidy(&asked.id, 100))
     })?;
     if THEIR_OWN.contains(&id.source) {
         return Err(format!("{} are not told of here: they are the person's own.", id.source.label()));
-    }
-    if let Some(why) = github.filter(|_| id.source == SourceKind::GitHub) {
-        return Err(why);
     }
     let details = catalog.details(&id).map_err(|e| tidy(&e.to_string(), 500))?;
     let app = &details.summary;
@@ -391,15 +358,17 @@ fn details(catalog: &Catalog, asked: &Details, github: Option<String>) -> Result
     }
     let Value::Object(mut said) = listed(catalog, app) else { unreachable!("made below as an object") };
     said.insert("device".into(), catalog.platform.title().into());
-    said.insert("runs_on_this_device".into(), details.release.is_some().into());
+    // (A release whose every file is for another system is there too, without options.)
+    let runs = details.unavailable_reason.is_none() && details.release.as_ref().is_some_and(|r| !r.options.is_empty());
+    said.insert("runs_on_this_device".into(), runs.into());
     if let Some(reason) = &details.unavailable_reason {
         said.insert("why_not".into(), tidy(reason, 500).into());
     }
     if let Some(release) = &details.release {
-        if !release.published.is_empty() {
+        if runs && !release.published.is_empty() {
             said.insert("published".into(), tidy(&release.published, 40).into());
         }
-        if release.prerelease {
+        if runs && release.prerelease {
             said.insert("test_build".into(), true.into());
         }
         let files = release.options.iter().take(FILES_AT_MOST).map(|option| {
@@ -436,7 +405,10 @@ fn details(catalog: &Catalog, asked: &Details, github: Option<String>) -> Result
     said.insert("safety".into(), facts.collect());
     // Asked for by itself, and many have none: the rest is told without it.
     if let Ok(Some(about)) = catalog.about(&app.id) {
-        said.insert("description".into(), tidy(&as_shown(&tidy(&about, 200_000)), 2000).into());
+        let shown = tidy(&as_shown(&tidy(&about, 200_000)), 2000);
+        if !shown.is_empty() {
+            said.insert("description".into(), shown.into());
+        }
     }
     Ok(said.into())
 }
@@ -513,55 +485,36 @@ fn tidy(text: &str, length: usize) -> String {
     tidy.trim().to_string()
 }
 
-/// A description as its page shows it, near enough: Markdown without its comments, tags,
-/// pictures and the lines that say where links lead. The person sees none of those, and a
-/// comment is where a word meant for assistants alone would stand.
+/// The words of a description that its page shows, and nothing else of the Markdown it is
+/// written in: no comments, tags, pictures, titles or the lines that say where links lead.
+/// The person sees none of those, and there a word meant for assistants alone would stand.
+/// (What is written as a block of HTML is left out whole, though a page shows some of it:
+/// which of it is seen takes a browser to say.)
 fn as_shown(markdown: &str) -> String {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
     let mut shown = String::new();
-    let mut rest = markdown;
-    while let Some(at) = rest.find(['<', '!']) {
-        shown.push_str(&rest[..at]);
-        rest = &rest[at..];
-        let after = &rest[1..];
-        let ends = if rest.starts_with("<!--") {
-            // (One that never ends hides all that follows, there as here.)
-            Some(rest.find("-->").map_or(rest.len(), |end| end + 3))
-        } else if rest.starts_with('<') && after.starts_with(|c: char| c.is_ascii_alphabetic() || "/!?".contains(c)) {
-            // `<https://…>` is an address, and shown.
-            let address = |end: &usize| rest[..*end].contains("://") && !rest[..*end].contains(char::is_whitespace);
-            rest.find('>').map(|end| end + 1).filter(|end| !address(end))
-        } else if rest.starts_with("![") {
-            picture_ends(rest)
-        } else {
-            None
-        };
-        if ends.is_none() {
-            shown.push_str(&rest[..1]);
+    let mut pictures = 0;
+    for event in Parser::new(markdown) {
+        match event {
+            Event::Start(Tag::Image { .. }) => pictures += 1,
+            Event::End(TagEnd::Image) => pictures -= 1,
+            _ if pictures > 0 => {}
+            Event::Text(words) | Event::Code(words) => shown.push_str(&words),
+            Event::Start(Tag::Item) => shown.push_str("\n- "),
+            Event::SoftBreak | Event::HardBreak | Event::Rule => shown.push('\n'),
+            Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock | TagEnd::List(_)) => {
+                shown.push_str("\n\n");
+            }
+            _ => {}
         }
-        rest = &rest[ends.unwrap_or(1)..];
     }
-    shown.push_str(rest);
-    // `[name]: https://…` says where a link of that name leads; `[//]: # (…)` is how a
-    // comment is written without HTML.
-    let names_a_link = |line: &str| line.trim_start().starts_with('[') && line.contains("]:");
     let mut lines: Vec<&str> = Vec::new();
-    for line in shown.lines().map(str::trim_end).filter(|line| !names_a_link(line)) {
+    for line in shown.lines().map(str::trim_end) {
         if !(line.is_empty() && lines.last().is_none_or(|last| last.is_empty())) {
             lines.push(line);
         }
     }
-    lines.join("\n")
-}
-
-/// Where `![words](address "title")` or `![words][name]` at the start of a text ends.
-fn picture_ends(text: &str) -> Option<usize> {
-    let words = text.find(']')? + 1;
-    let close = match text[words..].chars().next()? {
-        '(' => ')',
-        '[' => ']',
-        _ => return None,
-    };
-    text[words..].find(close).map(|end| words + end + 1)
+    lines.join("\n").trim_end().to_string()
 }
 
 /// Takes no room on the screen, or turns the letters after it round. (The joiners some
