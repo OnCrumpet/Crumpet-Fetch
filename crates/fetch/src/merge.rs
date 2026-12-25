@@ -2118,6 +2118,8 @@ mod tests {
             app
         };
         let mut cloud = game(SourceKind::XboxCloud, "9AAAAAAAAAA1");
+        // (A search there says no maker.)
+        cloud.author = String::new();
         cloud.homepage = "https://www.xbox.com/play/games/copper-tides/9AAAAAAAAAA1".into();
         let groups = group_on(vec![cloud.clone(), game(SourceKind::MicrosoftStore, "9AAAAAAAAAA1")], true);
         assert_eq!((groups.len(), groups[0].lead.id.source), (1, SourceKind::MicrosoftStore));
