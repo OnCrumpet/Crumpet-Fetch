@@ -440,13 +440,28 @@ fn steam_rank(url: &str) -> u8 {
     }
 }
 
-/// How wide a kept PNG or JPEG is, read from its first few kilobytes.
+/// Is this address GOG's wide picture of a game, at the 639×361 a tile shows?
+fn gog_wide(url: &str) -> bool {
+    let host = url.strip_prefix("https://").and_then(|rest| rest.split('/').next()).unwrap_or_default();
+    (host.ends_with(".gog-statics.com") || host == "images.gog.com") && url.ends_with(GOG_WIDE)
+}
+
+/// How the address of GOG's wide picture of a game ends.
+const GOG_WIDE: &str = "_product_card_v2_mobile_slider_639.jpg"; // (not shown)
+
+/// How wide a kept PNG or JPEG is.
 fn width_of(path: &Path) -> Option<u32> {
+    size_of(path).map(|(width, _)| width)
+}
+
+/// How wide and how high a kept PNG or JPEG is, read from its first few kilobytes.
+fn size_of(path: &Path) -> Option<(u32, u32)> {
     use std::io::Read;
     let mut head = Vec::new();
     std::fs::File::open(path).ok()?.take(256 * 1024).read_to_end(&mut head).ok()?;
     if head.starts_with(&[0x89, b'P', b'N', b'G']) {
-        return Some(u32::from_be_bytes(head.get(16..20)?.try_into().ok()?));
+        let number = |at: usize| Some(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?));
+        return Some((number(16)?, number(20)?));
     }
     // A JPEG: pieces, each with its length, until the one that says the size.
     let mut at = 2;
@@ -456,14 +471,15 @@ fn width_of(path: &Path) -> Option<u32> {
         }
         let kind = head[at + 1];
         if matches!(kind, 0xC0..=0xCF) && !matches!(kind, 0xC4 | 0xC8 | 0xCC) {
-            return Some(u32::from(u16::from_be_bytes([head[at + 7], head[at + 8]])));
+            let number = |at: usize| u32::from(u16::from_be_bytes([head[at], head[at + 1]]));
+            return Some((number(at + 7), number(at + 5)));
         }
         at += 2 + usize::from(u16::from_be_bytes([head[at + 2], head[at + 3]]));
     }
     None
 }
 
-/// A kept picture of a Steam game that the address now offered would better: one
+/// A kept picture that the address now offered would better: a Steam game's, one
 /// first met in a search was kept at 231×87, and stayed so however often a larger
 /// one was offered since. How good the kept one is, is told from how wide it is.
 /// Asked again no more than once a day.
@@ -472,6 +488,13 @@ fn worth_bettering(dir: &Path, key: &str, kept: &Path, url: &str) -> bool {
     // TV's preview of the app in focus) the small one was a blur.
     if flathub_listed(url).is_some() || url.starts_with("https://dl.flathub.org/media/") {
         return width_of(kept).is_some_and(|width| width < 200)
+            && !fresh_note(&dir.join(format!("{key}.tried")), 24 * 3600);
+    }
+    // A GOG game kept as its upright cover or its small logo, from before its wide
+    // picture was asked for: its tile was an icon beside the name for good, in a row of
+    // wide ones.
+    if gog_wide(url) || larger(url).is_some_and(|larger| gog_wide(&larger)) {
+        return size_of(kept).is_some_and(|(width, height)| width < 600 || height >= width)
             && !fresh_note(&dir.join(format!("{key}.tried")), 24 * 3600);
     }
     let offered = larger(url).map_or(steam_rank(url), |larger| steam_rank(&larger).max(steam_rank(url)));
@@ -523,7 +546,7 @@ pub fn larger(url: &str) -> Option<String> {
     if host.ends_with(".gog-statics.com") || host == "images.gog.com" {
         let name = path.strip_suffix("_glx_logo_2x.jpg").or_else(|| path.strip_suffix("_glx_logo.jpg"))?;
         let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric());
-        return plain.then(|| format!("https://{host}/{name}_product_card_v2_mobile_slider_639.jpg"));
+        return plain.then(|| format!("https://{host}/{name}{GOG_WIDE}"));
     }
     if !host.ends_with(".steamstatic.com") {
         return None;
@@ -568,7 +591,9 @@ fn candidates(http: &dyn Http, url: &str) -> Vec<String> {
 
 /// Is this address one of a picture better than the plain one of its kind?
 fn better_kind(url: &str) -> bool {
-    steam_rank(url) >= 2 || (url.starts_with("https://dl.flathub.org/media/") && url.contains("/icons/128x128@2/"))
+    steam_rank(url) >= 2
+        || gog_wide(url)
+        || (url.starts_with("https://dl.flathub.org/media/") && url.contains("/icons/128x128@2/"))
 }
 
 /// Fetch any PNG or JPEG into `dir` under `key`, giving up past `max_bytes`. A larger
@@ -2095,6 +2120,46 @@ mod tests {
         );
         assert_eq!(larger("https://images-4.gog-statics.com/5a51d9484a39.png"), None);
         assert_eq!(larger("https://images-4.gog-statics.com/a/../b_glx_logo_2x.jpg"), None);
+    }
+
+    /// A GOG game kept as its upright cover (what was asked for before its wide picture
+    /// was) or as its small logo gets the wide one, and keeps what it has until then.
+    #[test]
+    fn a_gog_game_kept_as_its_cover_gets_its_wide_picture() {
+        let wide = "https://images-4.gog-statics.com/a18a7017bdca_product_card_v2_mobile_slider_639.jpg";
+        let logo = "https://images-4.gog-statics.com/a18a7017bdca_glx_logo_2x.jpg";
+        let png = |width: u32, height: u32| {
+            let mut png = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+            png.extend(width.to_be_bytes());
+            png.extend(height.to_be_bytes());
+            png
+        };
+        let d = dir("gog-cover");
+        std::fs::create_dir_all(&d).unwrap();
+        let shown = |d: &Path| size_of(&cached(d, "app-gog-1").unwrap().unwrap()).unwrap();
+        // (Its page gives the logo's address, which leads to the wide one.)
+        for (kept, offered) in [((684, 912), wide), ((200, 120), wide), ((684, 912), logo)] {
+            std::fs::write(d.join("app-gog-1.png"), png(kept.0, kept.1)).unwrap();
+            let _ = std::fs::remove_file(d.join("app-gog-1.tried"));
+            // Not to be had now: the one kept stays, and it is not asked for again today.
+            let http = Answers::new(&[(wide, 503)]);
+            for _ in 0..2 {
+                fetch_picture(&http, &d, "app-gog-1", offered, 1024).unwrap().unwrap();
+            }
+            assert_eq!((shown(&d), http.asked().len()), (kept, 1));
+            let _ = std::fs::remove_file(d.join("app-gog-1.tried"));
+            http.set(&[(wide, 206)]);
+            fetch_picture(&http, &d, "app-gog-1", offered, 1024).unwrap().unwrap();
+            assert_eq!(shown(&d), (700, 1), "{kept:?}");
+            // The wide one is kept for good.
+            let _ = std::fs::remove_file(d.join("app-gog-1.tried"));
+            http.set(&[]);
+            fetch_picture(&http, &d, "app-gog-1", offered, 1024).unwrap().unwrap();
+            fetch_picture(&http, &d, "app-gog-1", logo, 1024).unwrap().unwrap();
+            assert!(http.asked().is_empty());
+        }
+        // The address of the logo leads to the wide one too.
+        assert!(gog_wide(&larger(logo).unwrap()) && !gog_wide(logo));
     }
 
     #[test]

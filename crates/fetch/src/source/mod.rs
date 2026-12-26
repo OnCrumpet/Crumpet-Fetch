@@ -295,18 +295,19 @@ pub trait Source: Send + Sync {
         keys.iter().filter_map(|key| Some((key.clone(), self.summary(key).ok()?.name))).collect()
     }
 
-    /// Where these apps' pictures are, for a store whose pictures have addresses
-    /// that only it can give (Steam's newer games): each key with its picture's
-    /// address. A key left out has none that is known; most stores give every
-    /// picture's address with the app, and have nothing to add here.
     /// How these apps are played, asked in as few requests as the source can, and
     /// noted where every page asks it (see `merge::driven`): for apps known from
     /// the person's library alone, which no list of the source's has described.
-    /// Says how many were found to have a controller or the like. None by default.
+    /// What people think of them is noted with it (see `merge::rating_noted`).
+    /// Says how many something was found of. None by default.
     fn note_controls(&self, _keys: &[String]) -> usize {
         0
     }
 
+    /// Where these apps' pictures are, for a store whose pictures have addresses
+    /// that only it can give (Steam's newer games): each key with its picture's
+    /// address. A key left out has none that is known; most stores give every
+    /// picture's address with the app, and have nothing to add here.
     fn art(&self, _keys: &[String]) -> Vec<(String, String)> {
         Vec::new()
     }

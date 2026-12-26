@@ -466,6 +466,24 @@ pub fn driven(app: &AppSummary) -> crate::model::Controls {
     all
 }
 
+/// What players think of each game asked about this run, by its id (lower-cased).
+static RATED: std::sync::Mutex<Option<std::collections::HashMap<String, crate::model::Rating>>> =
+    std::sync::Mutex::new(None);
+
+/// Note what a store said of a game's rating, for whoever knows the game from the
+/// person's library alone (see [`rating_noted`]).
+pub fn note_rating(id: &crate::model::AppId, rating: &crate::model::Rating) {
+    let mut noted = RATED.lock().unwrap();
+    noted.get_or_insert_with(Default::default).insert(id.to_string().to_lowercase(), *rating);
+}
+
+/// What this game's own store said of its rating this run. A game in the library, or
+/// installed by the store's own app, comes with a name and nothing else: this is how
+/// its tile says what players think of it. Nothing is asked of anybody.
+pub fn rating_noted(id: &crate::model::AppId) -> Option<crate::model::Rating> {
+    RATED.lock().unwrap().as_ref()?.get(&id.to_string().to_lowercase()).copied()
+}
+
 /// Everything found to be one piece of software so far, each once: for a client to
 /// keep, so that a page opened after a restart (from the Library, where no search
 /// has run) still has every source it was found at. See [`restore`].
