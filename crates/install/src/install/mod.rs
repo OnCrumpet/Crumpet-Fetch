@@ -141,6 +141,7 @@ pub fn unattended(plan: &InstallPlan) -> bool {
         | Action::Flatpak
         | Action::FlatpakBundle
         | Action::Click
+        | Action::AndroidApp
         | Action::WebApp
         | Action::RunSilently => true,
         Action::RunCommand => {
@@ -520,6 +521,12 @@ fn execute_step(
         });
     }
 
+    // Teacake looks at no signature: what F-Droid's signed list says of the file is the only
+    // check there is.
+    if plan.action == Action::AndroidApp && checkable_digest(asset).is_none() {
+        return Err(Error::Unsupported("There is no checksum for this app, so it was not installed.".to_string()));
+    }
+
     // The phone's service takes any package it is given: what OpenStore says of the file
     // is the only check there is, and one it says nothing of is not installed.
     if plan.action == Action::Click && checkable_sha512(asset).is_none() {
@@ -765,6 +772,19 @@ fn execute_step(
                 source: None,
             })
         }
+        Action::AndroidApp => {
+            let started_by = crate::teacake::install(http, dirs, asset, &dest, progress);
+            // The engine has its own copy, or will not take it.
+            let _ = std::fs::remove_file(&dest);
+            Ok(Outcome {
+                message: format!("{verified}Set up to run through Teacake."),
+                file: Some(started_by?),
+                store_managed: true,
+                flatpak_app: None,
+                package: None,
+                source: None,
+            })
+        }
         Action::ShowCommand
         | Action::RunCommand
         | Action::BuildFromAur
@@ -818,7 +838,7 @@ fn staged_for(folder: &Path, asset: &Asset) -> PathBuf {
 /// Where the file for this install is fetched to. Most go to the downloads folder,
 /// where the person finds them. Three are only parcels, kept in Crumpet Market's own folder and
 /// thrown away afterwards: a Flatpak bundle (Flatpak copies the app out of it), a
-/// package file for the system's package manager, and on Android an APK about to be
+/// package file for the system's package manager, and an APK about to be
 /// installed. The downloads folder there is storage other apps may write to (on
 /// Android 7 to 10, any app allowed at shared storage), and a file swapped between
 /// its check and Android's installer would be installed in its place; nothing else
@@ -829,6 +849,7 @@ fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
         Action::FlatpakBundle => dirs.cache.join("bundles"),
         Action::SystemPackage | Action::Click => dirs.cache.join("packages"),
         Action::AndroidInstaller if cfg!(target_os = "android") => dirs.cache.join("apks"), // (not shown)
+        Action::AndroidApp => dirs.cache.join("apks"),                                      // (not shown)
         _ => dirs.downloads.clone(),
     }
 }

@@ -305,11 +305,17 @@ fn way_through_proton(id: &AppId) -> bool {
     crate::related::family_of(crate::related::families(), &id).is_some_and(|family| family.members.iter().any(is_it))
 }
 
+/// Is what a Linux gets from this source made for another system, and set up to run here:
+/// winget's Windows programs, and F-Droid's Android games?
+fn borrows(kind: SourceKind) -> bool {
+    matches!(kind, SourceKind::Winget | SourceKind::FDroid)
+}
+
 /// Put an app that the lists know to be the same as a website straight before it,
 /// where it is made for this system, and straight after it where it is a Windows build
 /// on Linux.
 fn sites_beside_their_apps(apps: &mut Vec<AppSummary>, linux: bool) {
-    let foreign = |app: &AppSummary| linux && app.id.source == SourceKind::Winget && !way_through_proton(&app.id);
+    let foreign = |app: &AppSummary| linux && borrows(app.id.source) && !way_through_proton(&app.id);
     let is_app = |app: &AppSummary| {
         !matches!(app.id.source, SourceKind::Web | SourceKind::Torrent)
             && app.warning.is_none()
@@ -524,6 +530,7 @@ impl Catalog {
         let fdroid = crate::source::fdroid::FDroid::new(shared);
         let fdroid = match platform.os {
             crate::platform::Os::Android => fdroid.with_index(&cache_dir, catalog.language.clone()),
+            _ if platform.runs_android() => fdroid.with_index(&cache_dir, catalog.language.clone()).only_games(),
             _ => fdroid,
         };
         catalog.fdroid_index = fdroid.index();
@@ -686,7 +693,18 @@ impl Catalog {
     /// Sources that make sense on this machine.
     /// A source that applies to this device and has not been switched off.
     fn uses(&self, source: &dyn Source) -> bool {
-        source.available_on(&self.platform) && !self.disabled.contains(&source.kind())
+        source.available_on(&self.platform)
+            && !self.disabled.contains(&source.kind())
+            && !self.nobody_rates(source.kind())
+    }
+
+    /// Does Family mode leave out all this source has here? F-Droid gives no ages, and on
+    /// a Linux all it shows is games: with an age chosen, none of them is known to be for it.
+    fn nobody_rates(&self, kind: SourceKind) -> bool {
+        kind == SourceKind::FDroid
+            && self.platform.runs_android()
+            && self.parental.family_mode
+            && self.parental.up_to_age.is_some()
     }
 
     /// Is this source asked in a search? Those of this device; and, when everything is
@@ -882,6 +900,11 @@ impl Catalog {
         self.sources.iter().filter(|s| self.uses(s.as_ref())).map(|s| s.kind()).collect()
     }
 
+    /// Those that the lists of well-known apps may pick from (see `essentials`).
+    fn to_pick_from(&self) -> Vec<SourceKind> {
+        crate::essentials::to_pick_from(&self.active_sources(), &self.platform)
+    }
+
     /// The Discover page. Costs no network requests.
     pub fn featured(&self) -> Vec<Section> {
         self.for_this_familys_home(self.picks(true))
@@ -907,7 +930,7 @@ impl Catalog {
 
     /// The rows as they are kept, for everyone alike.
     fn picks(&self, wait: bool) -> Vec<Section> {
-        let active = self.active_sources();
+        let active = self.to_pick_from();
         let kept = |cache: &Option<FeaturedRows>| {
             let kept = cache.as_ref()?;
             (kept.sources == active && kept.essentials == self.essentials).then(|| kept.rows.clone())
@@ -1542,7 +1565,7 @@ impl Catalog {
         });
         let mut picks: Vec<AppSummary> =
             match kind.and_then(|(key, game)| crate::categories::by_key(key).filter(|_| game.is_none())) {
-                Some(category) if self.essentials => category.known(&self.active_sources(), &self.platform),
+                Some(category) if self.essentials => category.known(&self.to_pick_from(), &self.platform),
                 _ => Vec::new(),
             };
         // A row of the home page with this name holds what the bundled list adds to it.
@@ -1632,6 +1655,9 @@ impl Catalog {
                     platform.linux.iter_mut().for_each(|linux| linux.flathub_off = false);
                     evaluate(&info, &platform)
                 }
+                None if self.platform.runs_android() && crate::source::fdroid::is_its_own(asset) => {
+                    crate::compat::through_teacake(&info, &self.platform)
+                }
                 None => evaluate(&info, &self.platform),
             };
             if verdict.usable() && self.prefer.wants(info.format) {
@@ -1675,7 +1701,7 @@ impl Catalog {
         // But a program made for this system comes before one made for Windows and
         // set up to run here, even where the first is a file to unpack: its own
         // build is the one that is known to work.
-        let borrowed = |o: &InstallOption| o.verdict.note.as_deref() == Some(crate::compat::VIA_PROTON);
+        let borrowed = |o: &InstallOption| crate::compat::is_borrowed(&o.verdict);
         // (A code host's address for a file names the project it is of.)
         let project = |o: &InstallOption| {
             let path = o.asset.url.split_once("://")?.1.split_once("/releases/")?.0;
@@ -2371,7 +2397,9 @@ impl Catalog {
 
     /// Does Family mode leave this out?
     fn left_out(&self, app: &AppSummary) -> bool {
-        ((app.adult || app.restricted) && self.parental.family_mode) || self.parental.too_old(app)
+        ((app.adult || app.restricted) && self.parental.family_mode)
+            || self.parental.too_old(app)
+            || self.nobody_rates(app.id.source)
     }
 
     pub fn details(&self, id: &AppId) -> Result<AppDetails> {
@@ -2800,7 +2828,7 @@ impl Catalog {
         let job = crate::alike::for_task(groups, query)
             .filter(|_| self.essentials && crate::alike::named(groups, query).is_none());
         if let Some(group) = job {
-            let sources = self.active_sources();
+            let sources = self.to_pick_from();
             let mut first: Vec<AppSummary> = Vec::new();
             for member in &group.members {
                 // What a source said about it is kept, where one found it.
@@ -3098,7 +3126,7 @@ impl Catalog {
                 // A Windows build on Linux, unless it is the way to use the service here
                 // (Battle.net, which Blizzard makes for Windows only).
                 let foreign = self.platform.os == crate::platform::Os::Linux
-                    && app.id.source == SourceKind::Winget
+                    && borrows(app.id.source)
                     && !way_through_proton(&app.id);
                 let featured = featured.contains(&app.id);
                 // On a TV, what is made for one comes before the phone's of that name,
@@ -3148,7 +3176,8 @@ impl Catalog {
             let (mut first, rest): (Vec<AppSummary>, Vec<AppSummary>) = apps.into_iter().partition(member);
             // Among them, the one this kind of device should be offered leads: on a
             // TV the service's own TV app, then its website.
-            let here = family.here(&self.available_sources(), &self.platform);
+            let here = family
+                .here(&crate::essentials::to_pick_from(&self.available_sources(), &self.platform), &self.platform);
             // By how each stands as a way of using the service; equals keep the
             // order the ranking gave them.
             let place = |app: &AppSummary| {
@@ -3168,7 +3197,7 @@ impl Catalog {
         // more people use. (A TV goes by what is made for it, above; a service's own
         // ways of using it were put first already: Plex's app before plex.tv.)
         let linux = self.platform.os == crate::platform::Os::Linux;
-        let windows_build = |app: &AppSummary| linux && app.id.source == SourceKind::Winget;
+        let borrowed = |app: &AppSummary| linux && borrows(app.id.source);
         let on_tv = self.platform.form_factor == crate::platform::FormFactor::Tv;
         let alike = crate::alike::named(crate::alike::groups(), query).filter(|_| self.essentials);
         let first = match family {
@@ -3178,20 +3207,18 @@ impl Catalog {
                 apps.iter().take_while(member).count()
             }
             None if on_tv => 0,
-            None => crate::rank::named_first(query, &mut apps, alike.is_some(), &windows_build),
+            None => crate::rank::named_first(query, &mut apps, alike.is_some(), &borrowed),
         };
         // An app of a kind named outright ("chrome"): the others of its kind that are
         // kept on record follow it, because their names would not have brought them
         // up (Chromium, Brave). Part of recommending what everyone knows, so it goes
         // with that setting.
         if let Some(crate::alike::Named { group, at, stands_in }) = alike {
-            let sources = self.active_sources();
+            let sources = self.to_pick_from();
             // Standing in for a program not on the list, one made for this system
             // before one that is not: Flameshot for "greenshot" on Linux, not ShareX.
             let made_here = |member: &crate::alike::Member| {
-                member
-                    .here(&sources, &self.platform)
-                    .is_some_and(|app| !windows_build(&app) || way_through_proton(&app.id))
+                member.here(&sources, &self.platform).is_some_and(|app| !borrowed(&app) || way_through_proton(&app.id))
             };
             let at = match stands_in && !made_here(&group.members[at]) {
                 true => group.members.iter().position(made_here).unwrap_or(at),
@@ -3217,7 +3244,7 @@ impl Catalog {
             // (On Linux its Windows build only where nothing else is there: figma.com
             // before Figma for Windows.)
             let is_it = |app: &AppSummary| named.is(&app.id);
-            let found = apps.iter().position(|app| is_it(app) && !windows_build(app));
+            let found = apps.iter().position(|app| is_it(app) && !borrowed(app));
             let after = match found.or_else(|| apps.iter().position(is_it)) {
                 Some(found) if stands_in => {
                     let app = apps.remove(found);
@@ -3232,7 +3259,7 @@ impl Catalog {
                     first.max(1)
                 }
                 None => {
-                    let known = named.here(&sources, &self.platform).filter(|app| first == 0 || !windows_build(app));
+                    let known = named.here(&sources, &self.platform).filter(|app| first == 0 || !borrowed(app));
                     let place = if stands_in { first } else { 0 };
                     let put_in = known.is_some() as usize;
                     apps.splice(place..place, known);
@@ -3250,7 +3277,7 @@ impl Catalog {
                 // What a source said about it is kept, where one found it.
                 let found = left.iter().position(|app| member.is(&app.id)).map(|i| left.remove(i));
                 let other = found.or_else(|| member.here(&sources, &self.platform));
-                others.extend(other.filter(|app| !windows_build(app)));
+                others.extend(other.filter(|app| !borrowed(app)));
             }
             apps.extend(others.into_iter().chain(left));
         }
@@ -3266,7 +3293,7 @@ impl Catalog {
                     || crate::rank::holds(query, app)
             };
             let does_it = |app: &AppSummary| {
-                !windows_build(app) && app.warning.is_none() && !crate::merge::is_shop_game(app) && of_its_kind(app)
+                !borrowed(app) && app.warning.is_none() && !crate::merge::is_shop_game(app) && of_its_kind(app)
             };
             if let Some(last) = apps.iter().take(8).rposition(does_it) {
                 let after = apps.split_off(last + 1);
@@ -3653,6 +3680,65 @@ mod tests {
         let offered: Vec<String> =
             catalog.resolve_release(&release).options.iter().map(|o| o.asset.name.clone()).collect();
         assert_eq!(offered, ["glab_1.0_linux_amd64.tar.gz", "glab_1.0_Windows_x86_64_installer.exe"]);
+    }
+
+    /// A Linux that runs F-Droid's games through Teacake.
+    fn with_teacake() -> Platform {
+        let mut platform = Platform::preset("linux-x64-arch").unwrap();
+        platform.linux.as_mut().unwrap().android = true;
+        platform
+    }
+
+    #[test]
+    fn f_droids_own_files_run_on_a_linux_that_asked_for_them_and_no_other_apk_does() {
+        let file = |url: &str| crate::model::Asset {
+            name: url.rsplit('/').next().unwrap().to_string(),
+            size: 1,
+            url: url.to_string(),
+            digest: None,
+            info: None,
+            adds_source: None,
+            classic: false,
+        };
+        let theirs = file("https://f-droid.org/repo/org.example.mines_12.apk");
+        let release = Release {
+            version: "1.0".to_string(),
+            published: String::new(),
+            prerelease: false,
+            downloads: None,
+            notes: String::new(),
+            assets: vec![
+                theirs.clone(),
+                file("https://github.com/example/mines/releases/download/1.0/mines.apk"),
+                file("https://f-droid.org.example.com/repo/org.example.mines_12.apk"),
+                file("https://github.com/example/mines/releases/download/1.0/mines-linux-amd64.tar.gz"),
+            ],
+        };
+        let offered = |platform: Platform| {
+            let release = Catalog::demo(platform).resolve_release(&release);
+            release.options.iter().map(|o| (o.asset.url.clone(), o.verdict.note.clone())).collect::<Vec<_>>()
+        };
+        let usual = offered(Platform::preset("linux-x64-arch").unwrap());
+        assert_eq!(usual.len(), 1, "off as it comes: {usual:?}");
+        let asked = offered(with_teacake());
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked[0].0.ends_with("mines-linux-amd64.tar.gz"), "what is made for here comes first");
+        assert_eq!(asked[1], (theirs.url, Some(crate::compat::VIA_TEACAKE.to_string())));
+    }
+
+    /// F-Droid gives no ages. And what is put forward here is made for this system.
+    #[test]
+    fn f_droid_on_linux_is_left_out_with_an_age_and_put_forward_by_no_list() {
+        let mut catalog = Catalog::demo(with_teacake());
+        let game = AppSummary::new(id("fdroid:org.example.mines"), "Example Mines");
+        assert!(catalog.active_sources().contains(&SourceKind::FDroid) && !catalog.left_out(&game));
+        assert!(!catalog.to_pick_from().contains(&SourceKind::FDroid));
+        assert!(demo("android-arm64").to_pick_from().contains(&SourceKind::FDroid), "a phone's lists name it");
+        catalog.parental.family_mode = true;
+        assert!(!catalog.left_out(&game), "no age was chosen");
+        catalog.parental.up_to_age = Some(12);
+        assert!(catalog.left_out(&game) && !catalog.active_sources().contains(&SourceKind::FDroid));
+        assert!(!demo("linux-x64-arch").active_sources().contains(&SourceKind::FDroid), "off as it comes");
     }
 
     #[test]

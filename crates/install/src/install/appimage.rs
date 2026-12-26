@@ -148,6 +148,15 @@ pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
         let _ = std::fs::remove_file(folder.join("prefix.log"));
         return std::fs::remove_dir_all(folder).is_ok();
     }
+    // An Android app: Teacake has it, and is asked to remove it. (Where it could not, the
+    // app is still there: see `teacake::remove`.)
+    if crate::teacake::folder_of(dirs, program).is_some() {
+        let removed = crate::teacake::remove(dirs, program);
+        if let Err(e) = &removed {
+            super::journal::note(format!("Not removed: {e}")); // (not shown)
+        }
+        return removed.is_ok();
+    }
     // A game unpacked from one of GOG's installers: its folder is the game.
     if let Some(folder) = super::gog::folder_of(dirs, program) {
         return std::fs::remove_dir_all(folder).is_ok();

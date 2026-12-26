@@ -45,6 +45,13 @@ pub struct FDroid {
     language: Arc<RwLock<String>>,
     /// Which apps its website lists as games, once all of those lists were read.
     games: Mutex<Option<Arc<Games>>>,
+    /// Lists nothing but games (see [`FDroid::only_games`]).
+    only_games: bool,
+}
+
+/// Is this a file of F-Droid's own repository, by its address?
+pub fn is_its_own(asset: &Asset) -> bool {
+    asset.url.strip_prefix(FDROID_SITE).is_some_and(|rest| rest.starts_with("/repo/"))
 }
 
 /// The kind of each game, by the app's id.
@@ -67,7 +74,26 @@ impl FDroid {
             index: None,
             language: Default::default(),
             games: Default::default(),
+            only_games: false,
         }
+    }
+
+    /// List only the games, for a Linux that runs them through Teacake. An Android app of
+    /// another kind has a better one made for a computer; most of these games have none.
+    /// (One asked for by its own address is still told of.)
+    pub fn only_games(mut self) -> FDroid {
+        self.only_games = true;
+        self
+    }
+
+    /// Those of these that may be listed: all, or those known to be games. Helpers and
+    /// launchers for games are none themselves.
+    fn listed(&self, mut apps: Vec<AppSummary>) -> Vec<AppSummary> {
+        if self.only_games && !apps.is_empty() {
+            self.file_games(&mut apps);
+            apps.retain(|app| app.game_kind.is_some_and(|kind| kind != "launchers"));
+        }
+        apps
     }
 
     /// Read versions and files from F-Droid's signed index, kept under `cache`, in
@@ -404,7 +430,7 @@ impl Source for FDroid {
     }
 
     fn available_on(&self, platform: &Platform) -> bool {
-        platform.os == Os::Android
+        platform.os == Os::Android || platform.runs_android()
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
@@ -420,6 +446,7 @@ impl Source for FDroid {
         if let Some(app) = known.and_then(|key| self.summary(key).ok()) {
             found.insert(0, app);
         }
+        let mut found = self.listed(found);
         found.truncate(limit);
         Ok(found)
     }
@@ -436,16 +463,28 @@ impl Source for FDroid {
     }
 
     fn lists_kind(&self, key: &str) -> bool {
-        !crate::categories::map::names_under(
-            &crate::categories::map::fdroid_names(),
-            crate::categories::map::fdroid,
-            key,
-            None,
-        )
-        .is_empty()
+        let wanted = !self.only_games || key == "games"; // (not shown)
+        wanted
+            && !crate::categories::map::names_under(
+                &crate::categories::map::fdroid_names(),
+                crate::categories::map::fdroid,
+                key,
+                None,
+            )
+            .is_empty()
     }
 
     fn file_games(&self, apps: &mut [AppSummary]) {
+        // From the index where it is here: no request at all, and no page can be missing.
+        if let Some(repo) = self.index.as_ref().filter(|repo| self.only_games && repo.kept()) {
+            let listing = repo.listing();
+            for app in apps.iter_mut().filter(|app| app.id.source == SourceKind::FDroid) {
+                if let Some(row) = listing.get(&app.id.key) {
+                    crate::fdroid::file_under(app, &row.categories);
+                }
+            }
+            return;
+        }
         let games = self.games();
         for app in apps.iter_mut().filter(|app| app.id.source == SourceKind::FDroid) {
             if let Some(kind) = games.get(&app.id.key) {
@@ -458,6 +497,9 @@ impl Source for FDroid {
     }
 
     fn browse(&self, key: &str, game: Option<&str>, limit: usize) -> Option<super::Browsed> {
+        if !self.lists_kind(key) {
+            return None;
+        }
         let names = crate::categories::map::fdroid_names();
         let names = crate::categories::map::names_under(&names, crate::categories::map::fdroid, key, game);
         let lists = super::read_lists(&names, |name| {
@@ -474,6 +516,7 @@ impl Source for FDroid {
                 apps.push(app);
             }
         }
+        let mut apps = self.listed(apps);
         apps.truncate(limit);
         (!apps.is_empty()).then(|| super::Browsed { order: "As F-Droid's website lists them".to_string(), apps })
     }
@@ -481,7 +524,10 @@ impl Source for FDroid {
     /// What it added lately: five or six megabytes to learn, so only when the person
     /// has come to the end of the home page, not at every start.
     fn later_collections(&self, limit: usize) -> Vec<(String, Vec<AppSummary>)> {
-        let new = self.newly_added(limit);
+        // (Games are few among them: as many are asked for as there are.)
+        let most = if self.only_games { usize::MAX } else { limit };
+        let mut new = self.listed(self.newly_added(most));
+        new.truncate(limit);
         if new.is_empty() {
             return Vec::new();
         }
@@ -780,6 +826,14 @@ mod tests {
         let asked = site.asked.load(SeqCst);
         fdroid.file_games(&mut found());
         assert_eq!(site.asked.load(SeqCst), asked, "and once all are here, no more");
+        // On a Linux that runs them through Teacake, the games are all that is listed.
+        let names = |apps: Vec<AppSummary>| apps.into_iter().map(|app| app.name).collect::<Vec<_>>();
+        let of_fdroid = || found().into_iter().filter(|app| app.id.source == SourceKind::FDroid).collect::<Vec<_>>();
+        assert_eq!(names(fdroid.listed(of_fdroid())).len(), 3, "a phone lists every app");
+        assert!(fdroid.lists_kind("music"));
+        let fdroid = FDroid::new(site).only_games();
+        assert_eq!(names(fdroid.listed(of_fdroid())), ["org.example.jigsaw", "org.example.maze"]);
+        assert!(fdroid.lists_kind("games") && !fdroid.lists_kind("music"));
     }
 
     #[test]

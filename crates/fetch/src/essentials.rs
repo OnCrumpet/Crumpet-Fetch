@@ -81,6 +81,14 @@ pub(crate) fn distribution(kind: SourceKind) -> bool {
     matches!(kind, SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper | SourceKind::Apk)
 }
 
+/// The sources that the lists of well-known apps may pick from here. Not F-Droid on a
+/// Linux that runs its games through Teacake: the lists name its apps for phones, and what
+/// is put forward here is made for this system.
+pub fn to_pick_from(sources: &[SourceKind], platform: &Platform) -> Vec<SourceKind> {
+    let android_here = |kind: &SourceKind| platform.os == crate::platform::Os::Linux && *kind == SourceKind::FDroid;
+    sources.iter().filter(|kind| !android_here(kind)).copied().collect()
+}
+
 impl Essential {
     /// Is `id` this app at one of its sources: one of its ids, or a distribution's
     /// package of it by one of the names the list has (`pkg`)? Debian's `firefox-esr`

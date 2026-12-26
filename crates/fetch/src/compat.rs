@@ -84,6 +84,53 @@ pub const VIA_PROTON: &str =
 /// The same where it is known not to work well here: the page says so itself.
 pub const VIA_PROTON_ONLY: &str = "Made for Windows. Crumpet Market sets it up to run here through Proton.";
 
+/// What an Android app's page says on a Linux where Teacake can be made to run it.
+pub const VIA_TEACAKE: &str =
+    "Made for Android. Crumpet Market sets it up to run here through Teacake. Many games work, not all.";
+
+/// Why an Android app is not offered on a Linux TV.
+pub const TOUCH_ON_A_TV: &str = "Made for Android, and not known to work with a controller or remote";
+
+/// Is a file of F-Droid's for a Linux that runs Android apps through Teacake (see
+/// [`Platform::runs_android`])? Usable, said plainly, and below anything made for Linux.
+/// Asked of F-Droid's own files only (see `Catalog::resolve_release`): an APK on a
+/// developer's page is still "Built for Android" there.
+///
+/// Its engine has a translator for 64-bit ARM code on an ordinary PC, and nothing for
+/// 32-bit code on either. Most of these games are made for a touch screen, which a mouse
+/// stands in for at a desk. A TV has none, so there an app has to ask for a controller,
+/// or for Android TV, itself.
+/// [Which Android version the engine passes for is not known here, so none is held
+/// against an app. What it cannot run it says itself when it is installed.]
+pub fn through_teacake(info: &AssetInfo, p: &Platform) -> Verdict {
+    let score = match &info.arch {
+        TargetArch::One(a) if *a == p.arch => 6,
+        TargetArch::Unknown | TargetArch::Any | TargetArch::Universal => 5,
+        TargetArch::One(Arch::Aarch64) => 4,
+        TargetArch::One(a) => return Verdict::no(format!("Built for {a} processors")),
+        TargetArch::Foreign(a) => return Verdict::no(built_for(a)),
+    };
+    if p.form_factor == FormFactor::Tv {
+        let without_touch = ["android.hardware.gamepad", "android.software.leanback"]; // (not shown)
+        let asks =
+            |needs: &crate::asset::AndroidNeeds| needs.features.iter().any(|f| without_touch.contains(&f.as_str()));
+        if !info.android.as_ref().is_some_and(asks) {
+            return Verdict::no(TOUCH_ON_A_TV);
+        }
+    }
+    // (Last: setting Flatpak up is no way out for what would not run with it either.)
+    if !p.linux.as_ref().is_some_and(|linux| linux.flatpak) {
+        return Verdict::no(NO_FLATPAK);
+    }
+    Verdict { level: Level::Compatible, note: Some(VIA_TEACAKE.to_string()), score }
+}
+
+/// Is this what is said of a file made for another system, which Crumpet sets up to run
+/// here?
+pub fn is_borrowed(verdict: &Verdict) -> bool {
+    matches!(verdict.note.as_deref(), Some(VIA_PROTON | VIA_PROTON_ONLY | VIA_TEACAKE))
+}
+
 /// Why Android would not install this APK on this device, going by what the file's
 /// manifest asks and what is known of the device. `None`: nothing known stands in
 /// the way. The same checks as F-Droid's client makes (`CompatibilityChecker.kt`):
@@ -653,6 +700,44 @@ mod tests {
         let mut arm = Platform::preset("linux-arm64-debian").unwrap();
         arm.linux.as_mut().unwrap().windows = true;
         assert_eq!(on(&arm, "app-setup-x64.exe").level, Level::Incompatible);
+    }
+
+    #[test]
+    fn an_android_game_says_whether_teacake_can_run_it_here() {
+        let mut pc = Platform::preset("linux-x64-arch").unwrap();
+        let apk = |arch: TargetArch, features: &[&str]| AssetInfo {
+            arch,
+            android: Some(crate::asset::AndroidNeeds {
+                features: features.iter().map(|f| f.to_string()).collect(),
+                ..Default::default()
+            }),
+            ..classify("game.apk").unwrap()
+        };
+        let one = |arch| apk(TargetArch::One(arch), &[]);
+        let on = |p: &Platform, info: &AssetInfo| {
+            let verdict = through_teacake(info, p);
+            (verdict.usable(), verdict.note.unwrap_or_default(), verdict.score)
+        };
+        let (_, note, own) = on(&pc, &one(Arch::X86_64));
+        assert_eq!(note, VIA_TEACAKE);
+        let (any, translated) = (on(&pc, &apk(TargetArch::Universal, &[])), on(&pc, &one(Arch::Aarch64)));
+        assert!(any.0 && translated.0 && own > any.2 && any.2 > translated.2);
+        for old in [Arch::Arm32, Arch::X86] {
+            assert_eq!(on(&pc, &one(old)), (false, format!("Built for {old} processors"), 0));
+        }
+        let arm = Platform::preset("linux-arm64-debian").unwrap();
+        assert!(on(&arm, &one(Arch::Aarch64)).0 && !on(&arm, &one(Arch::X86_64)).0, "no translator that way");
+        // Without Flatpak, the way to it: but not for what would not run with it either.
+        pc.linux.as_mut().unwrap().flatpak = false;
+        assert_eq!(on(&pc, &one(Arch::X86_64)).1, NO_FLATPAK);
+        assert_ne!(on(&pc, &one(Arch::Arm32)).1, NO_FLATPAK);
+        // A TV has no touch screen and no mouse.
+        let mut tv = Platform::preset("linux-x64-arch").unwrap();
+        tv.form_factor = FormFactor::Tv;
+        assert_eq!(on(&tv, &one(Arch::X86_64)).1, TOUCH_ON_A_TV);
+        for made_for_one in ["android.hardware.gamepad", "android.software.leanback"] {
+            assert!(on(&tv, &apk(TargetArch::Universal, &[made_for_one])).0, "{made_for_one}");
+        }
     }
 
     #[test]

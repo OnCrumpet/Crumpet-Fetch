@@ -455,7 +455,7 @@ pub fn summary_of_row(repo: &Repo, id: AppId, row: &Row, origin: Option<&str>) -
 /// Filed under Crumpet's kinds of app by the repository's categories. Most
 /// repositories use F-Droid's names for them; one with names of its own is not
 /// filed.
-fn file_under(app: &mut AppSummary, categories: &[String]) {
+pub(crate) fn file_under(app: &mut AppSummary, categories: &[String]) {
     let names = crate::categories::map::fdroid_names();
     let filed: Vec<_> = categories
         .iter()
