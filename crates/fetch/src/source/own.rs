@@ -642,6 +642,11 @@ impl Source for OwnSources {
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
+        self.search_in_full(query, limit).map(|(hits, _)| hits)
+    }
+
+    /// (Not in full where one of them is down, though the others answered.)
+    fn search_in_full(&self, query: &str, limit: usize) -> Result<(Vec<AppSummary>, bool)> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let limit = limit.max(1);
         let (theirs, wanted) = (query.to_string(), words.clone());
@@ -654,7 +659,7 @@ impl Source for OwnSources {
         // One source being down does not hide what the others have.
         match (hits.is_empty(), failed) {
             (true, Some(e)) => Err(e),
-            _ => Ok(hits),
+            (_, failed) => Ok((hits, failed.is_none())),
         }
     }
 
@@ -852,6 +857,16 @@ mod tests {
     fn sources() -> OwnSources {
         let web = Web(HashMap::from([(AT, LIST)]));
         OwnSources::new(Arc::new(web), vec![Added { name: "Workshop apps".into(), url: AT.into(), key: String::new() }])
+    }
+
+    #[test]
+    fn one_store_that_is_down_is_told_though_the_others_answer() {
+        let mut own = sources();
+        assert!(own.search_in_full("sensors", 10).unwrap().1);
+        own.added.push(Added { name: "Down".into(), url: "https://down.example/i.json".into(), key: String::new() });
+        let (hits, in_full) = own.search_in_full("sensors", 10).unwrap();
+        assert_eq!((hits.len(), in_full), (1, false));
+        assert!(own.search_in_full("nowhere", 10).is_err());
     }
 
     #[test]

@@ -224,14 +224,13 @@ pub(crate) struct Here<'a> {
 
 impl Here<'_> {
     /// Has every catalog this device can use had its say? What is said to be nowhere here
-    /// may be just in the one that was not heard. Not counting websites, torrents and the
-    /// person's own lists, which are no place an app is "offered" at; nor, for what is
-    /// known to be no game, the stores that have only `games`.
+    /// may be just in the one that was not heard, the stores the person added among them.
+    /// Not counting websites and torrents, which are no place an app is "offered" at; nor,
+    /// for what is known to be no game, the stores that have only `games`.
     fn catalogs_heard(&self, games: bool) -> bool {
-        use SourceKind::{Own, Torrent, Web};
-        let of_no_matter = |kind: &SourceKind| {
-            kind.is_forge() || matches!(kind, Own | Torrent | Web) || (!games && kind.has_only_games())
-        };
+        use SourceKind::{Torrent, Web};
+        let of_no_matter =
+            |kind: &SourceKind| kind.is_forge() || matches!(kind, Torrent | Web) || (!games && kind.has_only_games());
         self.unheard.iter().all(of_no_matter)
     }
 
@@ -377,15 +376,18 @@ fn usable(id: &AppId, here: &Here) -> bool {
 
 /// Is this result the app of the entry, and not something else of its name? Packages on
 /// Linux are named after the app and carry their packager's name, and a Homebrew cask
-/// names no maker at all, so those are taken at their name; everywhere else the listing has to be its makers'.
+/// names no maker at all, so those are taken at their name, and so is what a store lists
+/// that the person added: they chose to go by it. Everywhere else the listing has to be
+/// its makers'.
 fn is_the_app(app: &AppSummary, entry: &Entry) -> bool {
     let named = std::iter::once(&entry.name).chain(&entry.words).any(|name| crate::rank::is_named(name, app));
     let author = squash(&app.author);
     let theirs = entry.makers.iter().any(|maker| author.contains(&squash(maker)));
     let packaged = crate::essentials::distribution(app.id.source)
         || matches!(app.id.source, SourceKind::Aur | SourceKind::Homebrew);
+    let added = matches!(app.id.source, SourceKind::Own | SourceKind::FlatpakStore);
     let of_their_site = app.id.source == SourceKind::Web || app.id.source == SourceKind::Recipe;
-    named && !crate::merge::is_shop_game(app) && (theirs || packaged || of_their_site)
+    named && !crate::merge::is_shop_game(app) && (theirs || packaged || added || of_their_site)
 }
 
 /// Does this result go by the name that was typed, so that it may be the app? Its
@@ -524,6 +526,13 @@ mod tests {
         // Nor where a store that may have it had no say. A code host is none.
         let (some, not_from) =
             (found(&[kdenlive()]), |unheard| without(&[unheard], "windows-x64", "ardour", &found(&[])));
+        // A store the person added is as good as any.
+        for theirs in ["own:workshop-apps/resolve", "flatpak:teapot/org.example.Resolve"] {
+            assert_eq!(why("linux-x64-arch", "davinci resolve", &[app(theirs, "DaVinci Resolve", "")]), None);
+        }
+        for added in [SourceKind::Own, SourceKind::FlatpakStore] {
+            assert_eq!(without(&[added], "linux-x64-arch", "davinci resolve", &some), None);
+        }
         assert_eq!(without(&[SourceKind::Aur], "linux-x64-arch", "davinci resolve", &some), None);
         assert_eq!(not_from(SourceKind::Winget), None);
         assert_eq!(not_from(SourceKind::GitHub).unwrap().why, Why::NoSource);
