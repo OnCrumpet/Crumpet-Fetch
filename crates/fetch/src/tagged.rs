@@ -5,7 +5,7 @@
 //! found small games called something Roguelite and neither Hades nor Dead Cells, and
 //! "Komplexe Handlung" (what a German reads for "Story Rich") found nothing. Each
 //! store is asked what it files under the tag instead (`Source::filed_under`), and
-//! puts it in order by [`worth`]: how much of a roguelite it is, how well those who
+//! puts it in order by `worth`: how much of a roguelite it is, how well those who
 //! played it like it, and how many they are. The stores' lists are then taken in turn,
 //! as a category's are.
 //!
