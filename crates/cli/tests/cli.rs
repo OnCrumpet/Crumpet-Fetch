@@ -38,6 +38,7 @@ fn command_in(home: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_crumpet-fetch"));
     command
         .args(args)
+        .current_dir(home)
         .env("HOME", home)
         .env("CRUMPET_NO_OPEN", "1")
         .env("USERPROFILE", home)
@@ -67,7 +68,7 @@ fn help_and_bad_usage() {
     let bad = run_in(&home(), &["--as", "amiga", "device"]);
     assert_eq!(bad.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&bad.stderr).contains("unknown platform"));
-    assert_eq!(out(&["--list-platforms"]).lines().count(), 21);
+    assert_eq!(out(&["--list-platforms"]).lines().count(), 22);
 }
 
 #[test]
@@ -293,6 +294,43 @@ fn a_slip_in_the_settings_file_costs_nothing_written_there() {
     assert!(repos(&["on", "izzyondroid"]).status.success());
     let now: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!((now["country"].as_str(), now["repositories"]["switched"][0][1].as_bool()), (Some("NZ"), Some(true)));
+}
+
+#[test]
+fn a_test_is_written_checked_and_put_in_the_list() {
+    let home = home();
+    let new = |version: &str, result: &str, note: &str| {
+        let app = "github:driftnotes/drift";
+        let system = ["--demo", "--as", "linux-x64-fedora", "tested", "new", app, version, "Fedora Linux 43"];
+        run_in(&home, &[&system[..], &[result, "ai", "virtual", note]].concat())
+    };
+    assert!(new("1.4.0", "works", "").status.success());
+    assert!(!new("1.4.1", "fails", "").status.success(), "a failure says what happened");
+    assert!(new("1.4.1", "fails", "It closed as it started.").status.success());
+    let files: Vec<PathBuf> = std::fs::read_dir(&home)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    assert_eq!(files.len(), 2, "the second of a day is not written over the first");
+
+    let tests = home.join("tests");
+    std::fs::create_dir(&tests).unwrap();
+    let index = || run_in(&home, &["tested", "index", "tests", "list.txt"]);
+    assert!(!index().status.success(), "an empty folder makes no list");
+    assert!(!home.join("list.txt").exists());
+    for file in &files {
+        assert!(run_in(&home, &["tested", "check", file.to_str().unwrap()]).status.success());
+        std::fs::rename(file, tests.join(file.file_name().unwrap())).unwrap();
+    }
+    assert!(index().status.success());
+    let list = std::fs::read_to_string(home.join("list.txt")).unwrap();
+    assert!(list.contains("1.4.0") && list.contains("It closed as it started."), "{list}");
+
+    std::fs::write(tests.join("bad.json"), "{}").unwrap();
+    assert!(!run_in(&home, &["tested", "check", "tests/bad.json"]).status.success());
+    assert!(!index().status.success(), "one that is not in shape makes no list");
 }
 
 /// So long an answer, or the end of the command, is waited for. (Both take a moment, but

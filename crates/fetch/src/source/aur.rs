@@ -153,7 +153,10 @@ impl Package {
             controls: Default::default(),
             adult: false,
             min_age: None,
-            restricted: false,
+            restricted: crate::parental::speaks_of_adult_things([
+                self.name.as_str(),
+                self.description.as_deref().unwrap_or_default(),
+            ]),
             space: None,
             also_needs: None,
             cloud_saves: false,
@@ -296,5 +299,20 @@ impl Source for Aur {
                 classic: false,
             }],
         }])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing there marks an app as being for adults: its own words are gone by.
+    #[test]
+    fn an_app_is_marked_by_its_own_words() {
+        let marked = |said: &str| {
+            let answer = serde_json::json!({"Name": "harbor", "Version": "1.0-1", "Description": said});
+            serde_json::from_value::<Package>(answer).unwrap().summary().restricted
+        };
+        assert!(marked("NSFW gallery") && !marked("A gallery"));
     }
 }

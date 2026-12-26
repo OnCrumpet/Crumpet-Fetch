@@ -52,6 +52,14 @@ pub struct Section {
     pub apps: Vec<AppSummary>,
 }
 
+/// Is this on the bundled list, which people chose, or published by the makers of Crumpet?
+pub(crate) fn chosen_by_people(id: &AppId) -> bool {
+    static LIST: std::sync::OnceLock<Index> = std::sync::OnceLock::new();
+    let project = id.of_whole_project().to_string();
+    project.to_ascii_lowercase().starts_with("github:oncrumpet/") // (not shown)
+        || LIST.get_or_init(Index::bundled).apps.iter().any(|entry| entry.id.eq_ignore_ascii_case(&project))
+}
+
 impl Index {
     pub fn from_json(json: &str) -> Result<Index> {
         Ok(serde_json::from_str(json)?)

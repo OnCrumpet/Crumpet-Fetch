@@ -95,6 +95,7 @@ pub mod standing;
 pub mod steam_titles;
 pub mod stores;
 pub mod tags;
+pub mod tested;
 pub mod themes;
 pub mod told;
 pub mod torrent;

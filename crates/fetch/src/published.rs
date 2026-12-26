@@ -171,11 +171,12 @@ pub struct Chosen<T> {
 /// those that start together). `read` turns an entry into what is used, or `None`
 /// where it cannot.
 pub fn choose<T>(entries: Vec<Value>, version: &str, read: impl Fn(Value) -> Option<T>) -> Chosen<T> {
+    // (Sets beside the lists: this is asked of every entry, and a list may hold many.)
+    let mut named: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut order: Vec<String> = Vec::new();
-    let mut named = std::collections::HashSet::new();
     let mut best: std::collections::HashMap<String, (Ver, T)> = std::collections::HashMap::new();
-    let mut unreadable = std::collections::HashSet::new();
-    let mut for_newer = std::collections::HashSet::new();
+    let mut unreadable: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut for_newer: std::collections::HashSet<String> = std::collections::HashSet::new();
     let this = ver(version);
     for entry in entries {
         // An entry with no id cannot be told apart from any other: nothing to keep.

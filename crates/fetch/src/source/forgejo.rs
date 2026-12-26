@@ -86,6 +86,7 @@ struct ApiAsset {
 
 impl From<Repo> for AppSummary {
     fn from(r: Repo) -> AppSummary {
+        let restricted = crate::parental::speaks_of_adult_things([r.full_name.as_str(), &r.description]);
         AppSummary {
             id: AppId::new(SourceKind::Codeberg, r.full_name),
             project: r.id,
@@ -115,7 +116,7 @@ impl From<Repo> for AppSummary {
             controls: Default::default(),
             adult: false,
             min_age: None,
-            restricted: false,
+            restricted,
             space: None,
             also_needs: None,
             cloud_saves: false,
@@ -202,5 +203,20 @@ impl Source for Forgejo {
                     .collect(),
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing there marks an app as being for adults: its own words are gone by.
+    #[test]
+    fn an_app_is_marked_by_its_own_words() {
+        let marked = |said: &str| {
+            let answer = serde_json::json!({"name": "harbor", "full_name": "ann/harbor", "owner": {"login": "ann"}, "description": said, "html_url": "https://codeberg.org/ann/harbor"});
+            AppSummary::from(serde_json::from_value::<Repo>(answer).unwrap()).restricted
+        };
+        assert!(marked("NSFW gallery") && !marked("A gallery"));
     }
 }

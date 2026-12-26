@@ -82,6 +82,14 @@ COMMANDS:
     run-recipe from-lutris <name> [n]   Draft a run recipe from Lutris's install script of that name
     recipe index <folder> [file]
                            Put a folder of recipes together as the one list Crumpet Market fetches
+    tested new <id> <version> <system> <works|works-with-notes|fails> <person|ai>
+               <real|virtual> [notes]...
+                           Write down a test done today, of the version the app itself says
+                           it is, on a system such as 'Windows 11'. It was done on this
+                           kind of device, or the one --as names
+    tested check <file>... Check tests for form
+    tested index <folder> [file]
+                           Put a folder of tests together as the one published list
     meta <id> [--json]     What other places know of an app (Wikidata, Wikipedia, OSV.dev,
                            OpenSSF Scorecard, F-Droid, endoflife.date, Repology,
                            ProtonDB, SteamGridDB, IsThereAnyDeal), with sources
@@ -395,6 +403,9 @@ fn main() -> ExitCode {
         Some("run-recipe") if (3..=4).contains(&args.len()) && args[1] == "from-lutris" => {
             run_recipe_from_lutris(&catalog, &args[2], args.get(3))
         }
+        Some("tested") if args.len() >= 8 && args[1] == "new" => tested_new(&catalog, demo, &args[2..]),
+        Some("tested") if args.len() >= 3 && args[1] == "check" => tested_check(&args[2..]),
+        Some("tested") if (3..=4).contains(&args.len()) && args[1] == "index" => tested_index(&args[2], args.get(3)),
         Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
         Some("makers") => makers(&catalog, &args[1..]),
@@ -1378,6 +1389,107 @@ fn recipe_index(folder: &str, to: Option<&String>) -> Result<(), String> {
         Some(file) => {
             std::fs::write(file, text).map_err(|e| format!("cannot write {file}: {e}"))?;
             println!("Wrote {} recipes to {file}", recipes.len());
+        }
+        None => print!("{text}"),
+    }
+    Ok(())
+}
+
+/// Write the file of a test. The version and the system are the tester's to say: the
+/// library knows what it installed, not what an update has made of it since, and a TV or
+/// a phone has no command line to ask.
+fn tested_new(catalog: &Catalog, demo: bool, args: &[String]) -> Result<(), String> {
+    use crumpet_fetch::tested::{device_of, Test, FORMAT};
+    let id = AppId::parse(&args[0]).ok_or_else(|| format!("\"{}\" is not an app's id", args[0]))?;
+    let device = device_of(&catalog.platform).ok_or("no test can name a device like this one: --as names one")?;
+    // Its page gives the name, and shows that there is such an app.
+    let name = catalog.details(&id).map_err(|e| format!("{id}: {e}"))?.summary.name;
+    let (app, date) = (id.to_string(), crumpet_fetch::model::date_from_unix(now_unix() as i64));
+    let mut test = Test {
+        format: FORMAT,
+        id: Test::id_for(&date, &app, device),
+        app,
+        name,
+        version: args[1].clone(),
+        device: device.to_string(),
+        system: args[2].clone(),
+        result: one_of(&args[3], "works, works-with-notes or fails")?,
+        by: one_of(&args[4], "person or ai")?,
+        machine: one_of(&args[5], "real or virtual")?,
+        date,
+        notes: args[6..].join(" "),
+        withdrawn: None,
+        fetch: None,
+    };
+    if let Some(why) = test.problem() {
+        return Err(why);
+    }
+    // Never over one that is there: a test is written once, and another of that day is
+    // numbered.
+    let first = test.id.clone();
+    let mut number = 1;
+    let (file, mut to) = loop {
+        let file = format!("{}.json", test.id);
+        match std::fs::File::create_new(&file) {
+            Ok(to) => break (file, to),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && number < 99 => {
+                number += 1;
+                test.id = format!("{first}-{number}");
+            }
+            Err(e) => return Err(format!("cannot write {file}: {e}")),
+        }
+    };
+    let text = serde_json::to_string_pretty(&test).map_err(|e| e.to_string())? + "\n";
+    std::io::Write::write_all(&mut to, text.as_bytes()).map_err(|e| format!("cannot write {file}: {e}"))?;
+    if demo {
+        println!("(Of a made-up app, from --demo: not one to publish.)");
+    }
+    println!("Wrote {file}");
+    Ok(())
+}
+
+/// One of the few words an argument may be, as a test's file spells it.
+fn one_of<T: serde::de::DeserializeOwned>(text: &str, words: &str) -> Result<T, String> {
+    serde_json::from_value(text.into()).map_err(|_| format!("\"{text}\" is not {words}"))
+}
+
+/// Check tests for form.
+fn tested_check(files: &[String]) -> Result<(), String> {
+    let mut wrong = 0;
+    for file in files {
+        match crumpet_fetch::tested::read_file(Path::new(file), now_unix()) {
+            Ok(test) => println!("✓ {} {} on {}", test.name, test.version, test.system),
+            Err(why) => {
+                wrong += 1;
+                println!("✗ {file}\n    {why}");
+            }
+        }
+    }
+    match wrong {
+        0 => Ok(()),
+        n => Err(format!("{n} of the tests need mending")),
+    }
+}
+
+/// Put a folder of tests together as the one list that is published. One that is not in
+/// shape makes no list, so that a mistake is noticed where it was made.
+fn tested_index(folder: &str, to: Option<&String>) -> Result<(), String> {
+    let (tests, bad) =
+        crumpet_fetch::tested::read_folder(Path::new(folder), now_unix()).map_err(|e| format!("{folder}: {e}"))?;
+    if let Some((path, why)) = bad.first() {
+        return Err(format!("{}: {why}", path.display()));
+    }
+    if tests.is_empty() {
+        return Err(format!("there are no tests in {folder}"));
+    }
+    let text = crumpet_fetch::tested::as_list(&tests);
+    if crumpet_fetch::tested::Known::parse(&text).is_none() {
+        return Err("the list has grown longer than any copy reads: leave out the oldest tests".into());
+    }
+    match to {
+        Some(file) => {
+            std::fs::write(file, text).map_err(|e| format!("cannot write {file}: {e}"))?;
+            println!("Wrote {} tests to {file}", tests.len());
         }
         None => print!("{text}"),
     }
