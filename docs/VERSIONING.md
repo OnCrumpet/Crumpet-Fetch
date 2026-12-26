@@ -11,7 +11,11 @@ publishes for Crumpet Fetch to read:
 - the shared run recipes, from
   [Crumpet-Fetch-Run-Recipes](https://github.com/OnCrumpet/Crumpet-Fetch-Run-Recipes)
   (`crate::runrecipe`), and beside them the list of the games played through their
-  makers' launchers (`launchers.json`, `crate::launchers`; form 2 from its start).
+  makers' launchers (`launchers.json`, `crate::launchers`; form 2 from its start);
+- the tests Crumpet's own testers did, published beside the recipes (`tested.json`,
+  `crate::tested`; form 2 from its start). Of these no last good copy is kept test by
+  test: one a copy cannot read is left out, and the whole list that last worked stands
+  in only where none can be had.
 
 The way they are read is in `crates/fetch/src/published.rs`.
 

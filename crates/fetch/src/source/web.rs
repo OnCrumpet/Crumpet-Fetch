@@ -159,11 +159,14 @@ pub fn adult_host(host: &str) -> bool {
 /// other when searched for, never recommended, and gone in Family mode. [Gambling:
 /// the "gambling" extension of StevenBlack's hosts project, from lists by BigDargon
 /// and Sinfonietta (MIT). Piracy: The Block List Project's piracy list (MIT by its own
-/// header). Fetched 2026-11-21. The piracy list is short and misses a good deal.]
+/// header). Fetched 2026-11-21. The piracy list is short and misses a good deal.] The
+/// gambling list is behind too: a site with "casino" in its name counts without being on
+/// it. (A few are not one, a French supermarket among them, and are gone in Family mode.)
 pub fn restricted_host(host: &str) -> bool {
     static GAMBLING: std::sync::OnceLock<Hosts> = std::sync::OnceLock::new();
     static PIRACY: std::sync::OnceLock<Hosts> = std::sync::OnceLock::new();
-    on_list(GAMBLING.get_or_init(|| unpack(include_bytes!("../../data/gambling-hosts.txt.gz"))), host)
+    host.to_ascii_lowercase().split('.').rev().skip(1).any(|label| label.contains("casino")) // (not shown)
+        || on_list(GAMBLING.get_or_init(|| unpack(include_bytes!("../../data/gambling-hosts.txt.gz"))), host)
         || on_list(PIRACY.get_or_init(|| unpack(include_bytes!("../../data/piracy-hosts.txt.gz"))), host)
 }
 
@@ -508,6 +511,7 @@ mod list_tests {
             "a well-known betting site is listed"
         );
         assert!(restricted_host("1337x.to") || restricted_host("thepiratebay.org"), "and a well-known piracy site");
+        assert!(restricted_host("casinoplus.com.ph"), "not on the list, and says so itself");
         assert!(!restricted_host("wikipedia.org") && !restricted_host("netflix.com"));
         // Nothing written into the list by hand is one, and so nothing on the home page.
         assert!(

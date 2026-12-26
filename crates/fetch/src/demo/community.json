@@ -1,0 +1,430 @@
+{
+ "search": {
+  "total_count": 10,
+  "items": [
+   {
+    "id": 1,
+    "name": "small-makers",
+    "full_name": "example-iris/small-makers",
+    "owner": {
+     "login": "example-iris"
+    },
+    "description": "",
+    "html_url": "https://github.com/example-iris/small-makers",
+    "stargazers_count": 18,
+    "created_at": "2025-06-11T09:00:00Z",
+    "pushed_at": "2026-12-20T12:00:00Z",
+    "license": {
+     "spdx_id": "MIT"
+    },
+    "topics": [
+     "crumpet-plugin"
+    ]
+   },
+   {
+    "id": 2,
+    "name": "meadow",
+    "full_name": "example-meadow/meadow",
+    "owner": {
+     "login": "example-meadow"
+    },
+    "description": "",
+    "html_url": "https://github.com/example-meadow/meadow",
+    "stargazers_count": 64,
+    "created_at": "2024-03-02T09:00:00Z",
+    "pushed_at": "2026-12-18T12:00:00Z",
+    "license": {
+     "spdx_id": "CC0-1.0"
+    },
+    "topics": [
+     "crumpet-plugin"
+    ]
+   },
+   {
+    "id": 3,
+    "name": "workshop",
+    "full_name": "example-tomas/workshop",
+    "owner": {
+     "login": "example-tomas"
+    },
+    "description": "",
+    "html_url": "https://github.com/example-tomas/workshop",
+    "stargazers_count": 7,
+    "created_at": "2022-03-15T09:00:00Z",
+    "pushed_at": "2026-11-20T12:00:00Z",
+    "license": {
+     "spdx_id": "MIT"
+    },
+    "topics": [
+     "crumpet-plugin"
+    ]
+   },
+   {
+    "id": 4,
+    "name": "harbor-apps",
+    "full_name": "example-harbor/harbor-apps",
+    "owner": {
+     "login": "example-harbor"
+    },
+    "description": "",
+    "html_url": "https://github.com/example-harbor/harbor-apps",
+    "stargazers_count": 129,
+    "created_at": "2023-09-01T09:00:00Z",
+    "pushed_at": "2026-10-04T12:00:00Z",
+    "license": {
+     "spdx_id": "GPL-3.0"
+    },
+    "topics": [
+     "crumpet-plugin"
+    ]
+   },
+   {
+    "id": 5,
+    "name": "plain-ink",
+    "full_name": "example-noor/plain-ink",
+    "owner": {
+     "login": "example-noor"
+    },
+    "description": "",
+    "html_url": "https://github.com/example-noor/plain-ink",
+    "stargazers_count": 31,
+    "created_at": "2026-02-08T09:00:00Z",
+    "pushed_at": "2026-10-12T12:00:00Z",
+    "license": {
+     "spdx_id": "MIT"
+    },
+    "topics": [
+     "crumpet-plugin"
+    ]
+   },
+   {
+    "id": 6,
+    "name": "quick-tools",
+    "full_name": "example-lee/quick-tools",
+    "owner": {
+     "login": "example-lee"
+    },
+    "description": "",
+    "html_url": "https://github.com/example-lee/quick-tools",
+    "stargazers_count": 2400,
+    "created_at": "2026-12-01T09:00:00Z",
+    "pushed_at": "2026-12-15T12:00:00Z",
+    "license": null,
+    "topics": [
+     "crumpet-plugin"
+    ]
+   },
+   {
+    "id": 7,
+    "name": "pocket-apps",
+    "full_name": "example-kai/pocket-apps",
+    "owner": {
+     "login": "example-kai"
+    },
+    "description": "",
+    "html_url": "https://github.com/example-kai/pocket-apps",
+    "stargazers_count": 3,
+    "created_at": "2025-01-20T09:00:00Z",
+    "pushed_at": "2026-08-30T12:00:00Z",
+    "license": {
+     "spdx_id": "MIT"
+    },
+    "topics": [
+     "crumpet-plugin"
+    ]
+   },
+   {
+    "id": 8,
+    "name": "maker-sites",
+    "full_name": "example-juno/maker-sites",
+    "owner": {
+     "login": "example-juno"
+    },
+    "description": "",
+    "html_url": "https://github.com/example-juno/maker-sites",
+    "stargazers_count": 12,
+    "created_at": "2026-02-08T09:00:00Z",
+    "pushed_at": "2026-12-12T12:00:00Z",
+    "license": {
+     "spdx_id": "MIT"
+    },
+    "topics": [
+     "crumpet-plugin"
+    ]
+   },
+   {
+    "id": 9,
+    "name": "pale-mist",
+    "full_name": "example-wren/pale-mist",
+    "owner": {
+     "login": "example-wren"
+    },
+    "description": "",
+    "html_url": "https://github.com/example-wren/pale-mist",
+    "stargazers_count": 5,
+    "created_at": "2026-01-08T09:00:00Z",
+    "pushed_at": "2026-10-02T12:00:00Z",
+    "license": {
+     "spdx_id": "MIT"
+    },
+    "topics": [
+     "crumpet-plugin"
+    ]
+   },
+   {
+    "id": 10,
+    "name": "sea-shanties",
+    "full_name": "example-moss/sea-shanties",
+    "owner": {
+     "login": "example-moss"
+    },
+    "description": "",
+    "html_url": "https://github.com/example-moss/sea-shanties",
+    "stargazers_count": 2,
+    "created_at": "2026-01-08T09:00:00Z",
+    "pushed_at": "2026-09-14T12:00:00Z",
+    "license": {
+     "spdx_id": "MIT"
+    },
+    "topics": [
+     "crumpet-plugin"
+    ]
+   }
+  ]
+ },
+ "files": {
+  "https://raw.githubusercontent.com/example-iris/small-makers/HEAD/crumpet-plugin.json": {
+   "format": 1,
+   "type": "source",
+   "name": "Small makers",
+   "summary": "Little apps from makers who have no store of their own.",
+   "source": "apps.json"
+  },
+  "https://raw.githubusercontent.com/example-meadow/meadow/HEAD/crumpet-plugin.json": {
+   "format": 1,
+   "type": "source",
+   "name": "Meadow",
+   "summary": "A kettle timer, a garden almanac and other quiet things.",
+   "source": "https://meadow.example/.well-known/crumpet-store.json"
+  },
+  "https://raw.githubusercontent.com/example-tomas/workshop/HEAD/crumpet-plugin.json": {
+   "format": 1,
+   "type": "source",
+   "name": "Workshop tools",
+   "summary": "Tools for the workbench and the 3D printer.",
+   "source": "https://workshop.example/apps/index.json"
+  },
+  "https://raw.githubusercontent.com/example-harbor/harbor-apps/HEAD/crumpet-plugin.json": {
+   "format": 1,
+   "type": "source",
+   "name": "Harbor apps",
+   "summary": "Harbor Linux's own apps, as Flatpaks.",
+   "source": "https://apps.harbor.example/harbor.flatpakrepo",
+   "systems": [
+    "linux"
+   ]
+  },
+  "https://raw.githubusercontent.com/example-noor/plain-ink/HEAD/crumpet-plugin.json": {
+   "format": 1,
+   "type": "theme",
+   "name": "Plain ink",
+   "summary": "Black, white and one accent.",
+   "light": {
+    "page": "#f7f7f7",
+    "card": "#ffffff",
+    "raised": "#ececec",
+    "line": "#dcdcdc",
+    "outline": "#767676",
+    "text": "#111111",
+    "quiet-text": "#474747",
+    "accent": "#7a1fa2",
+    "on-accent": "#ffffff"
+   },
+   "dark": {
+    "page": "#000000",
+    "card": "#121212",
+    "raised": "#1f1f1f",
+    "line": "#303030",
+    "outline": "#808080",
+    "text": "#f5f5f5",
+    "quiet-text": "#b0b0b0",
+    "accent": "#e0a8ff",
+    "on-accent": "#1c0028"
+   }
+  },
+  "https://raw.githubusercontent.com/example-kai/pocket-apps/HEAD/crumpet-plugin.json": {
+   "format": 1,
+   "type": "source",
+   "name": "Pocket apps",
+   "summary": "Apps for an iPhone.",
+   "source": "apps.json",
+   "systems": [
+    "ios"
+   ]
+  },
+  "https://raw.githubusercontent.com/example-iris/small-makers/HEAD/apps.json": {
+   "format": 1,
+   "name": "Small makers",
+   "apps": [
+    {
+     "id": "pebble-notes",
+     "name": "Pebble Notes",
+     "summary": "Short notes that stay on your device",
+     "author": "Iris",
+     "license": "MIT",
+     "categories": [
+      "office"
+     ],
+     "releases": [
+      {
+       "version": "1.2.0",
+       "date": "2026-12-19",
+       "files": [
+        {
+         "url": "https://example.org/pebble-notes-1.2.0-x86_64.AppImage",
+         "sha256": "abababababababababababababababababababababababababababababababab"
+        },
+        {
+         "url": "https://example.org/pebble-notes-1.2.0-setup-x64.exe",
+         "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "tide-clock",
+     "name": "Tide Clock",
+     "summary": "High and low water for your harbor",
+     "author": "Iris",
+     "license": "MIT",
+     "categories": [
+      "utilities"
+     ],
+     "releases": [
+      {
+       "version": "0.9.1",
+       "date": "2026-11-02",
+       "files": [
+        {
+         "url": "https://example.org/tide-clock-0.9.1-setup-x64.exe",
+         "sha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "https://raw.githubusercontent.com/OnCrumpet/Crumpet-Fetch-Recipes/published/reported-plugins.json": {
+   "format": 1,
+   "plugins": [
+    {
+     "id": "example-lee/quick-tools",
+     "why": "harmful"
+    }
+   ]
+  },
+  "https://raw.githubusercontent.com/example-juno/maker-sites/HEAD/crumpet-plugin.json": {
+   "format": 1,
+   "type": "recipes",
+   "name": "Straight from the maker",
+   "summary": "Finds a few small apps on their makers' own websites.",
+   "source": "recipes.json"
+  },
+  "https://raw.githubusercontent.com/example-juno/maker-sites/HEAD/recipes.json": {
+   "format": 2,
+   "recipes": [
+    {
+     "format": 1,
+     "id": "lantern",
+     "name": "Lantern",
+     "author": "Lantern Software",
+     "summary": "A reading light for late evenings.",
+     "homepage": "https://lantern.example/",
+     "category": "Utilities",
+     "hosts": [
+      "lantern.example"
+     ],
+     "version": {
+      "page": "https://lantern.example/download",
+      "find": "Lantern ([0-9.]+)"
+     },
+     "files": [
+      {
+       "url": "https://dl.lantern.example/lantern-{version}-x86_64.AppImage"
+      },
+      {
+       "url": "https://dl.lantern.example/lantern-{version}-setup.exe"
+      }
+     ]
+    },
+    {
+     "format": 1,
+     "id": "thimble",
+     "name": "Thimble",
+     "author": "Thimble Software",
+     "summary": "Keeps track of sewing patterns.",
+     "homepage": "https://thimble.example/",
+     "category": "Utilities",
+     "hosts": [
+      "thimble.example"
+     ],
+     "version": {
+      "page": "https://thimble.example/download",
+      "find": "Thimble ([0-9.]+)"
+     },
+     "files": [
+      {
+       "url": "https://dl.thimble.example/thimble-{version}-setup.exe"
+      }
+     ]
+    },
+    {
+     "format": 1,
+     "id": "firefox",
+     "name": "Firefox",
+     "author": "Firefox Software",
+     "summary": "A web browser.",
+     "homepage": "https://firefox-download.example/",
+     "category": "Browsers",
+     "hosts": [
+      "firefox-download.example"
+     ],
+     "version": {
+      "page": "https://firefox-download.example/download",
+      "find": "Firefox ([0-9.]+)"
+     },
+     "files": [
+      {
+       "url": "https://dl.firefox-download.example/firefox-{version}-x86_64.AppImage"
+      }
+     ]
+    }
+   ]
+  },
+  "https://raw.githubusercontent.com/example-wren/pale-mist/HEAD/crumpet-plugin.json": {
+   "format": 1,
+   "type": "theme",
+   "name": "Pale mist",
+   "summary": "Soft greys on softer greys.",
+   "light": {
+    "page": "#f7f7f7",
+    "card": "#ffffff",
+    "raised": "#ececec",
+    "line": "#dcdcdc",
+    "outline": "#767676",
+    "text": "#9aa0ab",
+    "quiet-text": "#b4b8c0",
+    "accent": "#7a1fa2",
+    "on-accent": "#ffffff"
+   }
+  },
+  "https://raw.githubusercontent.com/example-moss/sea-shanties/HEAD/crumpet-plugin.json": {
+   "format": 1,
+   "type": "music",
+   "name": "Sea shanties",
+   "summary": "Other music for the TV."
+  }
+ }
+}

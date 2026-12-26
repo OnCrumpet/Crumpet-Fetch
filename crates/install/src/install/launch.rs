@@ -414,7 +414,10 @@ pub(super) fn run_watched(
             }
             Some(status) => {
                 let said = finished(format!("It ended with {status}")); // (not shown)
-                                                                        // The program's own last line is the most useful thing to show.
+                if crate::said::was_killed(&status) {
+                    return Err(crate::said::ended_by_the_system(name));
+                }
+                // The program's own last line is the most useful thing to show.
                 let why =
                     said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it gave no reason").trim().to_string();
                 // Not on the internet: said as that, not as the tool's own words
@@ -541,6 +544,9 @@ pub(super) fn run_program_said(
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return finish(Ok(())),
+            Ok(Some(status)) if crate::said::was_killed(&status) => {
+                return finish(Err(crate::said::ended_by_the_system(name)));
+            }
             Ok(Some(_)) => {
                 let mut said = String::new();
                 if let Some(mut stderr) = child.stderr.take() {

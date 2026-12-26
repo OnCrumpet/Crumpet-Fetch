@@ -243,6 +243,33 @@ pub fn not_installed(tool: &str, last_line: &str) -> Error {
         .into()
 }
 
+/// The system itself ended what was installing it, before it could say a word: on Linux
+/// that is what happens to a program when memory runs out. (Not certain, so not said as if
+/// it were: anyone with the right to can end a program so.)
+pub fn ended_by_the_system(tool: &str) -> Error {
+    Told::new(format!("{NAME} could not be installed."))
+        .plain("This could not be installed.")
+        .detail(format!(
+            "The system ended {tool} before it had finished. That usually means memory ran out: close other apps, then try again."
+        ))
+        .action(Action::TryAgain)
+        .with_log()
+        .into()
+}
+
+/// Did the system end this program outright (SIGKILL)?
+pub fn was_killed(status: &std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::process::ExitStatusExt::signal(status) == Some(libc::SIGKILL)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        false
+    }
+}
+
 /// A game from GOG can only be fetched by the account that owns it.
 pub fn sign_in_to_gog() -> Error {
     use crumpet_fetch::told::Account;

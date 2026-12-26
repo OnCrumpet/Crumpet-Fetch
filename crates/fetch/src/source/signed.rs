@@ -106,15 +106,16 @@ pub struct Part {
 
 impl Manifest {
     /// Its lists that can be used, each with its whole address, and what is wrong with
-    /// the others.
-    fn sorted(&self, base: &str) -> (Vec<(String, Part)>, Vec<String>) {
+    /// the others. `shared`: as [`Store::shared`].
+    fn sorted(&self, base: &str, shared: bool) -> (Vec<(String, Part)>, Vec<String>) {
         let (mut parts, mut wrong) = (Vec::new(), Vec::new());
         let mut seen = std::collections::HashSet::new();
         for part in &self.apps {
             let sha256 = part.sha256.to_lowercase();
             let hex = sha256.len() == 64 && sha256.chars().all(|c| c.is_ascii_hexdigit());
             let why = match super::own::whole(base, &part.url) {
-                None => "it has no address that can be used",                 // (not shown)
+                None => "it has no address that can be used", // (not shown)
+                Some(address) if shared && !crate::recipe::on_a_website(&address) => "it is not on a website", // (not shown)
                 Some(_) if !hex => "its sha256 is not 64 hexadecimal digits", // (not shown)
                 Some(_) if seen.contains(&sha256) => "the same list is named twice", // (not shown)
                 Some(_) if parts.len() == LISTS_AT_MOST => "a store can have 64 lists at most", // (not shown)
@@ -133,7 +134,7 @@ impl Manifest {
     /// left out, and what of `live` is.
     pub fn problems(&self, base: &str) -> Vec<String> {
         let live = self.live.iter().flat_map(|live| live.problems(base));
-        self.sorted(base).1.into_iter().chain(live).collect()
+        self.sorted(base, false).1.into_iter().chain(live).collect()
     }
 }
 
@@ -394,6 +395,8 @@ pub(super) struct Store<'a> {
     pub places: Option<&'a Places>,
     /// How often it had been taken out when whoever reads it began ([`Places::since`]).
     pub since: u64,
+    /// Somebody shared it as a plugin: its lists are fetched only from websites.
+    pub shared: bool,
 }
 
 /// A store as it was read.
@@ -407,7 +410,7 @@ pub(super) struct Held {
 /// A store as it is there now, for whoever runs it, to check it: its file, and its lists,
 /// each with its address. Nothing is kept.
 pub fn as_published(http: &dyn Http, name: &str, url: &str, key: &str) -> Result<(Manifest, Vec<(String, String)>)> {
-    let held = Store { name, url, key, places: None, since: 0 }.read(http)?;
+    let held = Store { name, url, key, places: None, since: 0, shared: false }.read(http)?;
     Ok((held.manifest, held.lists.into_iter().map(|list| (list.address, list.text)).collect()))
 }
 
@@ -540,7 +543,7 @@ impl Store<'_> {
     /// The parts of a manifest that can be used, each with its whole address. A list
     /// named twice is one list.
     fn parts(&self, manifest: &Manifest) -> Vec<(String, Part)> {
-        manifest.sorted(self.url).0
+        manifest.sorted(self.url, self.shared).0
     }
 
     fn kept_manifest(&self) -> Option<Manifest> {

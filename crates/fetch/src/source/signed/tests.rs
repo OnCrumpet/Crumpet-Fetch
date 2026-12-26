@@ -29,6 +29,13 @@ impl Http for Web {
         meanwhile.into_iter().for_each(|meanwhile| meanwhile());
         file.map(|bytes| String::from_utf8(bytes).unwrap()).ok_or_else(|| Error::NotFound(url.into()))
     }
+    fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, _: u64) -> Result<Vec<u8>> {
+        // (One address here leads home.)
+        match fits(url) && !(url.ends_with("/away.json") && !fits("https://192.168.1.1/")) {
+            true => Ok(self.get(url)?.into_bytes()),
+            false => Err(Error::Parse(url.into())),
+        }
+    }
     fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
         unreachable!()
     }
@@ -87,7 +94,7 @@ fn source(web: &Arc<Web>, key: &str, cache: &Path) -> OwnSources {
 }
 
 fn added(key: &str) -> Added {
-    Added { name: "Workshop".into(), url: AT.into(), key: key.into() }
+    Added { name: "Workshop".into(), url: AT.into(), key: key.into(), ..Default::default() }
 }
 
 /// Everything under one folder, which a test takes away when it is done.
@@ -243,7 +250,7 @@ fn nothing_kept_of_a_store_is_anothers_of_the_same_name() {
 
     // Another key at the same address, and the same key at another address.
     for (name, url, key) in [("Workshop", AT, &others), ("Workshop", "https://b.example/crumpet-store.json", &public)] {
-        let another = Added { name: name.into(), url: url.into(), key: key.to_string() };
+        let another = Added { name: name.into(), url: url.into(), key: key.to_string(), ..Default::default() };
         let store = OwnSources::new(Arc::new(Web::default()), vec![another]).kept_in(Some(places(&cache)));
         assert!(version(&store).is_err(), "{url}");
     }
@@ -352,6 +359,40 @@ fn what_a_store_answers_itself_is_only_what_its_signed_file_says() {
     web.change(&thief, at("https://thief.example/search"));
     assert_eq!(searched(), "https://apps.example.org/api/search", "as it last was");
     let _ = std::fs::remove_dir_all(cache);
+}
+
+/// One that somebody shared is not asked for lists anywhere but on websites: not to look
+/// at it, and not later.
+#[test]
+fn a_shared_store_has_its_lists_on_websites() {
+    let (secret, public) = new_key().unwrap();
+    let web = Arc::new(Web::default());
+    web.publish(1, "1.0", &[&public], &[&secret]);
+    let home = |file: &mut serde_json::Value| {
+        let part = serde_json::json!({ "url": "http://192.168.1.1/apply", "sha256": "cd".repeat(32) });
+        file["apps"].as_array_mut().unwrap().push(part);
+    };
+    web.change(&secret, home);
+    let arch = Platform::preset("linux-x64-arch").unwrap();
+    let http: Arc<dyn Http> = web.clone();
+    let look = |plugin| crate::stores::look_at_as(AT, &http, &arch, &Default::default(), plugin);
+    let shared = look(Some(crate::plugins::Kind::Source)).unwrap();
+    assert_eq!(shared.apps, Some(1), "what is on its website is there");
+    let crate::stores::Accepted::List(added) = shared.accepted else { panic!() };
+    assert_eq!(OwnSources::new(http.clone(), vec![added.clone()]).search("gauge", 5).unwrap().len(), 1);
+    assert!(!web.asked.lock().unwrap().iter().any(|asked| asked == "apply"));
+    // Nor where one leads on to.
+    web.change(&secret, |file| {
+        file["apps"][1] = serde_json::json!({ "url": "away.json", "sha256": "ef".repeat(32) });
+    });
+    assert!(look(Some(crate::plugins::Kind::Source)).is_err());
+    let later = OwnSources::new(http.clone(), vec![added]);
+    assert!(later.summary("workshop/gauge").is_err() && later.up_to_date("workshop/gauge").is_err());
+    assert!(!web.asked.lock().unwrap().iter().any(|asked| asked == "away.json"));
+    web.change(&secret, |file| file["apps"][1]["url"] = "http://192.168.1.1/apply".into());
+    // One the person gave the address of may have them at home.
+    assert!(look(None).is_err());
+    assert!(web.asked.lock().unwrap().iter().any(|asked| asked == "apply"));
 }
 
 #[test]
@@ -548,7 +589,13 @@ fn a_plain_list_that_could_not_be_read_anew_is_not_up_to_date_either() {
     let (web, cache) = (Arc::new(Web::default()), folder("plain-stale"));
     web.put("apps.json", r#"{"apps":[{"id":"a","name":"A","releases":[{"version":"1","files":[{"url":"a.zip"}]}]}]}"#);
     let http = crate::http::CachedHttp::new(web.clone(), cache.clone(), Duration::from_secs(3600));
-    let list = Added { name: "Plain".into(), url: "https://apps.example.org/apps.json".into(), key: String::new() };
+    let list = Added {
+        name: "Plain".into(),
+        url: "https://apps.example.org/apps.json".into(),
+        key: String::new(),
+        off: false,
+        ..Default::default()
+    };
     let store = OwnSources::new(Arc::new(http), vec![list]);
     assert!(store.up_to_date("plain/a").is_ok());
     web.down.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -599,6 +646,8 @@ fn a_search_goes_on_without_a_store_that_stalls() {
         name: name.into(),
         url: format!("https://apps.example.org/{file}"),
         key: String::new(),
+        off: false,
+        ..Default::default()
     };
     let all = vec![added(&public), list("Slow", "b-apps.json"), list("Quick", "c.json")];
     let store = OwnSources::new(web.clone(), all).kept_in(Some(places(&cache)));
@@ -664,7 +713,10 @@ fn a_question_to_the_person_is_no_failure_to_remember() {
     }
     let web = Arc::new(Asks(false.into()));
     let url = "http://apps.example.org/a.json".to_string();
-    let store = OwnSources::new(web.clone(), vec![Added { name: "Plain".into(), url, key: String::new() }]);
+    let store = OwnSources::new(
+        web.clone(),
+        vec![Added { name: "Plain".into(), url, key: String::new(), ..Default::default() }],
+    );
     assert!(matches!(store.up_to_date("plain/a"), Err(Error::PlainHttp { .. })));
     web.0.store(true, std::sync::atomic::Ordering::SeqCst);
     store.up_to_date("plain/a").unwrap();
