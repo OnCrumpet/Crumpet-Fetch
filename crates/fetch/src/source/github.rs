@@ -432,6 +432,10 @@ impl Source for GitHub {
         }
     }
 
+    fn file_address(&self, key: &str, path: &str) -> Option<String> {
+        valid_key(key).then(|| format!("{RAW_HOST}{}/HEAD/{}", parts(key).0, super::path_encode(path)))
+    }
+
     fn about(&self, key: &str) -> Result<Option<String>> {
         if !valid_key(key) {
             return Ok(None);

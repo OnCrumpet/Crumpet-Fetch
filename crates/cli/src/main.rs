@@ -11,6 +11,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 mod meta;
+mod stores;
 
 const USAGE: &str = "\
 crumpet-fetch - an app store that only shows what runs on your device, without the window
@@ -46,6 +47,19 @@ COMMANDS:
     repos add <link>       The same, and add it
     repos on|off <id>      Switch a repository on or off
     repos remove <id>      Take out a repository that was added
+    store                  The stores you added: Flatpak stores, Crumpet stores, lists of apps
+    store look <address>   Work out what kind of store an address leads to, and say what
+                           adding it would add (a .flatpakrepo file on this device works too)
+    store add <address>    The same, and add it
+    store remove <name>    Take it out. Apps installed from it stay
+    store sign-in <name>   Sign in to a signed store that has accounts, for what you bought there
+    store sign-out <name>
+    store key <file>       For running a store: make a key, and keep the secret half in a file
+    store sign <crumpet-store.json> <key file>...
+                           Fill in the checksums of its lists and sign it, ready to publish
+    store check <address>  Look at a store as a stranger would, and list what is wrong with it
+    makers <crumpet.json, or a project>
+                           What an app's makers say of it, and what of that is left out
     system                 Say what updates wait for the system itself (its packages, Flatpaks)
     system update          Install the system's packages and Flatpaks, through the system's
                            own tools; asks for the password as the desktop does, or
@@ -108,6 +122,8 @@ struct Own {
     hide_windows_apps: bool,
     /// The Android app repositories switched on or off, and those added (`repos`).
     repositories: Repositories,
+    /// The other stores the person added (`store`).
+    stores: stores::Stores,
 }
 
 #[derive(Default, Clone, serde::Deserialize, serde::Serialize)]
@@ -145,27 +161,27 @@ impl Repositories {
 
     /// Written into the command's settings file, leaving the rest of it as it is.
     fn save(&self, path: &Path) -> Result<(), String> {
-        let mut all: serde_json::Value = match std::fs::read(path) {
-            Ok(text) => serde_json::from_slice(&text)
-                .map_err(|e| e.to_string())
-                .and_then(|all: serde_json::Value| {
-                    all.is_object().then_some(all).ok_or("not a list of settings".into())
-                })
-                .map_err(|e| {
-                    // Most likely a slip in what the person wrote there by hand, which is
-                    // theirs to put right: written over, all of it would be gone.
-                    format!(
-                        "nothing was changed: {} cannot be read ({e}). Put it right, then try again.",
-                        path.display()
-                    )
-                })?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-            Err(e) => return Err(format!("nothing was changed: {} cannot be read ({e}).", path.display())),
-        };
-        all["repositories"] = serde_json::to_value(self).map_err(|e| e.to_string())?;
-        let text = serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?;
-        crumpet_fetch::library::write_private(path, &text).map_err(|e| e.to_string())
+        save_setting(path, "repositories", self)
     }
+}
+
+/// Write one of the command's settings into its file, leaving the rest of it as it is.
+fn save_setting(path: &Path, name: &str, value: &impl serde::Serialize) -> Result<(), String> {
+    let mut all: serde_json::Value = match std::fs::read(path) {
+        Ok(text) => serde_json::from_slice(&text)
+            .map_err(|e| e.to_string())
+            .and_then(|all: serde_json::Value| all.is_object().then_some(all).ok_or("not a list of settings".into()))
+            .map_err(|e| {
+                // Most likely a slip in what the person wrote there by hand, which is
+                // theirs to put right: written over, all of it would be gone.
+                format!("nothing was changed: {} cannot be read ({e}). Put it right, then try again.", path.display())
+            })?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(e) => return Err(format!("nothing was changed: {} cannot be read ({e}).", path.display())),
+    };
+    all[name] = serde_json::to_value(value).map_err(|e| e.to_string())?;
+    let text = serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?;
+    crumpet_fetch::library::write_private(path, &text).map_err(|e| e.to_string())
 }
 
 impl Own {
@@ -265,6 +281,15 @@ fn main() -> ExitCode {
     let language = language.as_deref().and_then(|said| said.split(['.', '@']).next()).unwrap_or("en");
     catalog.set_language(if matches!(language, "C" | "POSIX" | "") { "en" } else { language });
     catalog.use_repositories(&own.repositories.settings());
+    if !demo {
+        own.stores.use_in(&mut catalog, &dirs);
+    }
+
+    let keeper = stores::keeper(&dirs, &saved.sign_ins.keys_id);
+    if !demo && matches!(args.first().map(String::as_str), Some("show" | "install" | "library" | "updates" | "upgrade"))
+    {
+        stores::know_bought(&catalog, &keeper);
+    }
 
     let result = match args.first().map(String::as_str) {
         Some("device") => {
@@ -284,7 +309,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         Some("show") if args.len() == 2 => show(&catalog, &args[1]),
-        Some("install") if args.len() >= 2 => install_cmd(&catalog, &dirs, &state_path, &args[1], args.get(2)),
+        Some("install") if args.len() >= 2 => install_cmd(&catalog, &dirs, &keeper, &state_path, &args[1], args.get(2)),
         Some("system") if args.len() <= 2 && !demo => system(&catalog, args.get(1).map(String::as_str)),
         Some("doctor") => doctor(&catalog, demo),
         Some("export") if args.len() <= 2 => export(&state_path, args.get(1)),
@@ -297,8 +322,8 @@ fn main() -> ExitCode {
             library(&catalog, &state_path, true);
             Ok(())
         }
-        Some("upgrade") => upgrade(&catalog, &dirs, &state_path, &args[1..]),
-        Some("remove") if args.len() == 2 => remove(&dirs, &state_path, &args[1]),
+        Some("upgrade") => upgrade(&catalog, &dirs, &keeper, &state_path, &args[1..]),
+        Some("remove") if args.len() == 2 => remove(&dirs, &state_path, &own.stores, &args[1]),
         Some("scan") => {
             scan(&args[1..]);
             Ok(())
@@ -337,6 +362,8 @@ fn main() -> ExitCode {
         Some("tested") if (3..=4).contains(&args.len()) && args[1] == "index" => tested_index(&args[2], args.get(3)),
         Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
+        Some("makers") => makers(&catalog, &args[1..]),
+        Some("store") if !demo => stores::run(&catalog, &own.stores, &dirs, &keeper, &state_path.settings, &args[1..]),
         Some("classify") if args.len() == 2 => {
             classify(&catalog, &args[1]);
             Ok(())
@@ -605,6 +632,7 @@ const NOT_ITSELF: &str =
 fn install_cmd(
     catalog: &Catalog,
     dirs: &Dirs,
+    keeper: &crumpet_fetch_accounts::secrets::Keeper,
     state_path: &Files,
     id: &str,
     choice: Option<&String>,
@@ -645,30 +673,32 @@ fn install_cmd(
     for change in changed(here, &details.summary, &seen) {
         eprintln!("Changed since you installed it: {change}");
     }
-    let outcome = install::execute_for(
-        Some(install::ForApp { id: &own, here }),
-        &crumpet_fetch_install::os::RealHost,
-        &option.plan,
-        &option.asset,
-        http.as_ref(),
-        dirs,
-        // Tests of this program must not open a file manager on whoever runs them.
-        &|path: &std::path::Path| match std::env::var_os("CRUMPET_NO_OPEN") {
-            Some(_) => Ok(()),
-            None => install::open_with_system(path),
-        },
-        &held(here),
-        &mut |done, total| {
-            if let Some(total) = total.filter(|t| *t > 0) {
-                let pct = done * 100 / total;
-                if pct >= last + 10 {
-                    last = pct;
-                    eprintln!("  {pct}%");
+    let outcome = stores::with_sign_in(catalog, keeper, &option.asset.url, || {
+        install::execute_for(
+            Some(install::ForApp { id: &own, here }),
+            &crumpet_fetch_install::os::RealHost,
+            &option.plan,
+            &option.asset,
+            http.as_ref(),
+            dirs,
+            // Tests of this program must not open a file manager on whoever runs them.
+            &|path: &std::path::Path| match std::env::var_os("CRUMPET_NO_OPEN") {
+                Some(_) => Ok(()),
+                None => install::open_with_system(path),
+            },
+            &held(here),
+            &mut |done, total| {
+                if let Some(total) = total.filter(|t| *t > 0) {
+                    let pct = done * 100 / total;
+                    if pct >= last + 10 {
+                        last = pct;
+                        eprintln!("  {pct}%");
+                    }
                 }
-            }
-            true
-        },
-    )
+                true
+            },
+        )
+    })
     .map_err(|e| why_not(&e, &details.summary.name))?;
     println!("{}", outcome.message);
     record(dirs, state_path, &known, &details, &release.version, option, &outcome, seen)
@@ -779,7 +809,13 @@ fn record(
 /// left to it, and said: Crumpet Market itself, an app whose publisher or build is no
 /// longer the one the person installed, and a file of the person's own that is kept
 /// where they put it.
-fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String]) -> Result<(), String> {
+fn upgrade(
+    catalog: &Catalog,
+    dirs: &Dirs,
+    keeper: &crumpet_fetch_accounts::secrets::Keeper,
+    state_path: &Files,
+    named: &[String],
+) -> Result<(), String> {
     let state = Library::open(&state_path.library).0;
     let wanted: Vec<&InstalledApp> = state
         .library
@@ -832,20 +868,22 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String])
                 details.release.clone().ok_or_else(|| details.unavailable_reason.clone().unwrap_or_default())?;
             let option = release.options.first().ok_or("nothing for this computer in the new version")?;
             let http = catalog.http();
-            let outcome = install::execute_for(
-                Some(install::ForApp { id: &details.summary.id.to_string(), here: Some(app) }),
-                &crumpet_fetch_install::os::RealHost,
-                &option.plan,
-                &option.asset,
-                http.as_ref(),
-                dirs,
-                &|path: &std::path::Path| match std::env::var_os("CRUMPET_NO_OPEN") {
-                    Some(_) => Ok(()),
-                    None => install::open_with_system(path),
-                },
-                &held(Some(app)),
-                &mut |_, _| true,
-            )
+            let outcome = stores::with_sign_in(catalog, keeper, &option.asset.url, || {
+                install::execute_for(
+                    Some(install::ForApp { id: &details.summary.id.to_string(), here: Some(app) }),
+                    &crumpet_fetch_install::os::RealHost,
+                    &option.plan,
+                    &option.asset,
+                    http.as_ref(),
+                    dirs,
+                    &|path: &std::path::Path| match std::env::var_os("CRUMPET_NO_OPEN") {
+                        Some(_) => Ok(()),
+                        None => install::open_with_system(path),
+                    },
+                    &held(Some(app)),
+                    &mut |_, _| true,
+                )
+            })
             .map_err(|e| why_not(&e, &app.name))?;
             record(dirs, state_path, &parse_id(&app.id)?, &details, &release.version, option, &outcome, seen)
         })();
@@ -867,11 +905,35 @@ fn upgrade(catalog: &Catalog, dirs: &Dirs, state_path: &Files, named: &[String])
     Ok(())
 }
 
+/// `makers …`: read a `crumpet.json`, from a file before it is published or from the
+/// project it is in.
+fn makers(catalog: &Catalog, args: &[String]) -> Result<(), String> {
+    let [given] = args else { return Err("usage: crumpet-fetch makers <crumpet.json, or a project>".into()) };
+    let file = std::path::Path::new(given);
+    let (makers, key) = match file.is_file() {
+        true => {
+            let text = std::fs::read_to_string(file).map_err(|e| format!("{given}: {e}"))?;
+            (crumpet_fetch::makers::read(&text).map_err(|e| e.to_string())?, None)
+        }
+        false => {
+            let id = AppId::parse(given).ok_or_else(|| format!("{given} is no file here and no project"))?;
+            (catalog.makers_now(&id).map_err(|e| e.to_string())?, Some(id.key))
+        }
+    };
+    let problems = makers.problems(key.as_deref());
+    problems.iter().for_each(|problem| println!("- {problem}"));
+    match problems.len() {
+        0 => println!("Nothing wrong was found."),
+        n => println!("{n} to look at."),
+    }
+    Ok(())
+}
+
 /// Take an app out of the library, and uninstall what the store put on this computer
 /// for it: a file it placed (in its own Applications folder only), its menu entry, a
 /// Flatpak. What the system's package manager installed is its to remove: that it is
 /// still there is said.
-fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
+fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) -> Result<(), String> {
     let (mut state, mut was) = state_to_change(state_path)?;
     let entry = state.remove(id).ok_or_else(|| format!("{id} is not in the library; see `crumpet-fetch library`"))?;
     if install::remove_app(dirs, &state, &entry) {
@@ -879,9 +941,15 @@ fn remove(dirs: &Dirs, state_path: &Files, id: &str) -> Result<(), String> {
     }
     install::remove_menu_entry(dirs, &entry.id);
     let bundled = Some(entry.flatpak.as_str()).filter(|f| install::flatpak_app_id_ok(f));
-    if let Some(app_id) = entry.id.strip_prefix("flathub:").or(bundled) {
-        match install::uninstall_flatpak(dirs, app_id, bundled.is_some()) {
-            Ok(()) => println!("Flatpak uninstalled {app_id}."),
+    let from_store = entry.id.strip_prefix("flatpak:").and_then(|key| key.split_once('/'));
+    if let Some(app_id) = entry.id.strip_prefix("flathub:").or(from_store.map(|(_, app)| app)).or(bundled) {
+        let removed = match from_store {
+            Some((remote, _)) => install::uninstall_from_store(dirs, remote, app_id),
+            None => install::uninstall_flatpak(dirs, app_id, bundled.is_some(), &stores.have().flatpaks).map(|()| true),
+        };
+        match removed {
+            Ok(false) => println!("The copy of {app_id} from that store was not there any more."),
+            Ok(true) => println!("Flatpak uninstalled {app_id}."),
             Err(_) => eprintln!("Flatpak could not uninstall {app_id}: run `flatpak uninstall {app_id}`."),
         }
     }

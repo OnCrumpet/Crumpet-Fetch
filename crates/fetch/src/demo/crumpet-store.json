@@ -1,0 +1,32 @@
+{
+  "apps": [
+    {
+      "sha256": "c96430f6b5b7b07008738be834ed44b28db95d5bfd1a00001072123ffa4d0f34",
+      "url": "apps.json"
+    }
+  ],
+  "format": 1,
+  "homepage": "https://meadow.example",
+  "keys": [
+    "4ZXDSBkB6V79m3QT0Av3qDb4rr4F2+OnvzLXw3eV7QU="
+  ],
+  "live": {
+    "files": "https://meadow.example/api/files",
+    "owned": "https://meadow.example/api/owned",
+    "ratings": "https://meadow.example/api/ratings",
+    "reviews": "https://meadow.example/api/reviews",
+    "search": "https://meadow.example/api/search",
+    "sign_in": {
+      "client_id": "crumpet",
+      "device": "https://meadow.example/api/device",
+      "token": "https://meadow.example/api/token"
+    }
+  },
+  "name": "Meadow",
+  "operator": {
+    "contact": "hello@meadow.example",
+    "name": "The Meadow people"
+  },
+  "serial": 1,
+  "summary": "Small tools for slow afternoons. (Fictional store.)"
+}
