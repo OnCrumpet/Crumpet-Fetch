@@ -195,7 +195,7 @@ pub fn holds(query: &str, app: &AppSummary) -> bool {
 
 /// May this hit lead a search for its name on the strength of the name alone? Where
 /// anyone may take any name, only when enough people use it.
-fn can_be_taken_at_its_name(app: &AppSummary) -> bool {
+pub(crate) fn can_be_taken_at_its_name(app: &AppSummary) -> bool {
     let used_by = |many: u64| app.popularity.is_some_and(|count| count >= many);
     let known = match app.id.source {
         source if source.is_forge() => used_by(500),

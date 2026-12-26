@@ -14,6 +14,7 @@
 | `tlds.txt` | The endings an internet address can have | [IANA's list of top-level domains](https://data.iana.org/TLD/tlds-alpha-by-domain.txt), fetched 2026-12-24 | A list of facts, published for anyone to use |
 | `alike.json` | Apps of one kind that someone looking for one would want to be shown the others of | Written for Crumpet Market | CC0-1.0 |
 | `cautions.json` | Programs a source still offers that have closed, are replaced or are very old, and programs for Windows that can't do their job on Linux, each with where that is said | Written for Crumpet Market | CC0-1.0 |
+| `absent.json` | Well-known apps no source has for some or all devices: who makes them, for which systems, their own page, and that one has closed, each with where that is said | Written for Crumpet Market; every page read on 2026-12-25 | CC0-1.0 |
 | `countries.json` | The countries whose prices the stores can be asked for | Written for Crumpet Market | CC0-1.0 |
 | `recipes.json` | A copy of the recipes for apps from their makers' own websites, for a first start with no network | [Crumpet-Fetch-Recipes](https://github.com/OnCrumpet/Crumpet-Fetch-Recipes) | CC0-1.0 |
 | `run-recipes.json` | A copy of what Windows programs need in order to run on Linux, likewise | [Crumpet-Fetch-Run-Recipes](https://github.com/OnCrumpet/Crumpet-Fetch-Run-Recipes) | CC0-1.0 |

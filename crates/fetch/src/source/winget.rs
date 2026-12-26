@@ -247,6 +247,9 @@ pub fn offline(said: &str) -> bool {
         .any(|mark| said.contains(mark))
 }
 
+/// What winget prints, in English, where nothing matched.
+const NOTHING_FOUND: &str = "No package found"; // (not shown)
+
 fn run_winget(args: &[String]) -> Result<String> {
     let mut command = std::process::Command::new("winget");
     command.args(args).stdin(std::process::Stdio::null());
@@ -498,34 +501,39 @@ impl Source for Winget {
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
+        self.search_in_full(query, limit).map(|(hits, _)| hits)
+    }
+
+    fn search_in_full(&self, query: &str, limit: usize) -> Result<(Vec<AppSummary>, bool)> {
         if let Some(web) = &self.web {
             let words = query.trim().to_lowercase();
             if words.chars().count() < 2 {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), true));
             }
             // No index yet, no such source for now: nothing found, no error.
-            let Some(packages) = web.packages_for_search() else { return Ok(Vec::new()) };
+            let Some(packages) = web.packages_for_search() else { return Ok((Vec::new(), false)) };
             let mut hits: Vec<(u8, &super::winget_index::Package)> =
                 packages.iter().filter_map(|package| fits(package, &words).map(|rank| (rank, package))).collect();
             hits.retain(|(_, package)| in_a_language_asked_for(&package.id, &words));
             hits.sort_by_key(|(rank, package)| (*rank, package.name.len(), package.id.len()));
-            return Ok(hits
+            let hits = hits
                 .into_iter()
                 .take(limit.clamp(1, 20))
                 .map(|(_, package)| summary_of(&package.id, &package.name, &package.version))
-                .collect());
+                .collect();
+            return Ok((hits, true));
         }
         // One argument, never a command line; a leading dash would read as an option.
         let query = query.trim().trim_start_matches(['-', '/']).to_string();
         if query.chars().count() < 2 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), true));
         }
         // (Room for Firefox in every language, which are then left out.)
         let count = (limit.clamp(1, 20) * 3).to_string();
         let args =
             ["search", query.as_str(), "--source", "winget", "--count", count.as_str(), "--accept-source-agreements"];
         // A Windows without winget simply has no such source: nothing found, no error.
-        let Ok(text) = (self.run)(&args.map(String::from)) else { return Ok(Vec::new()) };
+        let Ok(text) = (self.run)(&args.map(String::from)) else { return Ok((Vec::new(), true)) };
         let mut rows = parse_search(&text);
         // Nothing by that name: "Cloudflare WARP" is `Cloudflare.Warp`, which winget
         // calls "Cloudflare One Client" and finds only by the whole of its id.
@@ -535,8 +543,12 @@ impl Source for Winget {
             again[1] = id;
             rows = (self.run)(&again).map(|text| parse_search(&text)).unwrap_or_default();
         }
+        // Neither a table nor word that there is nothing: it did not get to look, or says
+        // it in a language that is not read here.
+        let heard = !rows.is_empty() || (text.contains(NOTHING_FOUND) && !offline(&text));
         rows.retain(|row| in_a_language_asked_for(&row.id, &query));
-        Ok(rows.into_iter().take(limit).map(|row| summary_of(&row.id, &row.name, &row.version)).collect())
+        let hits = rows.into_iter().take(limit).map(|row| summary_of(&row.id, &row.name, &row.version)).collect();
+        Ok((hits, heard))
     }
 
     fn addresses(&self, key: &str) -> Vec<String> {
@@ -959,6 +971,22 @@ mod tests {
         let error = source.summary("VideoLAN.VLC").unwrap_err();
         assert_eq!(error.to_string(), crate::told::NO_INTERNET);
         assert!(!offline(SHOW));
+    }
+
+    /// What it did not get to look for is not told as missing.
+    #[test]
+    fn winget_says_whether_it_had_its_say() {
+        let heard = |said: &'static str| {
+            let source = Winget::with_runner(Arc::new(move |_: &[String]| Ok(said.into())));
+            source.search_in_full("ardour", 5).unwrap().1
+        };
+        assert!(heard("No package found matching input criteria.\n"));
+        assert!(heard(
+            "Name    Id            Version Source\n-----------------\nArdour  Someone.Ardour 1.0    winget\n"
+        ));
+        assert!(!heard("Failed when searching source: winget\n0x80072ee7 : no name\n\nNo package found matching\n"));
+        assert!(!heard("Es wurde kein Paket gefunden, das den Eingabekriterien entspricht.\n"));
+        assert!(!heard(""));
     }
 
     #[test]
