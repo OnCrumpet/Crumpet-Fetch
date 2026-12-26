@@ -118,6 +118,23 @@ fn its_apps_are_found_in_the_catalog_flatpak_keeps() {
 }
 
 #[test]
+fn a_store_switched_off_is_left_out_but_its_apps_still_open() {
+    let root = installation("off");
+    let off = Added { off: true, ..teapot() };
+    let source =
+        FlatpakStores::new(vec![off], "/no/such/flatpak".into(), vec![root.clone()], Arch::X86_64, Arc::default());
+    assert!(source.search("kettle", 10).unwrap().is_empty() && source.collections(5).is_empty());
+    assert!(source.origins().is_empty());
+    let on = stores(&root, "/no/such/flatpak");
+    let shelf = crate::categories::ALL.iter().map(|one| one.key).find(|key| on.browse(key, None, 5).is_some());
+    assert!(shelf.is_some_and(|key| source.browse(key, None, 5).is_none()));
+    let key = "teapot/org.example.Kettle";
+    assert_eq!(source.summary(key).unwrap().name, "Kettle");
+    assert_eq!(source.versions(&[key.to_string()]).len(), 1, "what is installed keeps its updates");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn what_is_installed_says_which_store_it_came_from() {
     let root = installation("origin");
     let roots = [root.clone()];

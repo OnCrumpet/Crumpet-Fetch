@@ -54,7 +54,7 @@ impl Meadow {
         let (file, sig) = signed::publish(&[&secret], &store.to_string(), |_| Some(list.clone().into_bytes())).unwrap();
         let files = [("crumpet-store.json", file), ("crumpet-store.json.sig", sig), ("apps.json", list)];
         let files = files.into_iter().map(|(name, text)| (format!("{AT}/{name}"), text)).collect();
-        let added = Added { name: "Meadow".into(), url: format!("{AT}/crumpet-store.json"), key, off: false };
+        let added = Added { name: "Meadow".into(), url: format!("{AT}/crumpet-store.json"), key, ..Default::default() };
         (Arc::new(Meadow { files, state: Mutex::default() }), added)
     }
 

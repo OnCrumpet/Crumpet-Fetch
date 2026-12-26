@@ -87,7 +87,7 @@ fn source(web: &Arc<Web>, key: &str, cache: &Path) -> OwnSources {
 }
 
 fn added(key: &str) -> Added {
-    Added { name: "Workshop".into(), url: AT.into(), key: key.into(), off: false }
+    Added { name: "Workshop".into(), url: AT.into(), key: key.into(), ..Default::default() }
 }
 
 /// Everything under one folder, which a test takes away when it is done.
@@ -243,7 +243,7 @@ fn nothing_kept_of_a_store_is_anothers_of_the_same_name() {
 
     // Another key at the same address, and the same key at another address.
     for (name, url, key) in [("Workshop", AT, &others), ("Workshop", "https://b.example/crumpet-store.json", &public)] {
-        let another = Added { name: name.into(), url: url.into(), key: key.to_string(), off: false };
+        let another = Added { name: name.into(), url: url.into(), key: key.to_string(), ..Default::default() };
         let store = OwnSources::new(Arc::new(Web::default()), vec![another]).kept_in(Some(places(&cache)));
         assert!(version(&store).is_err(), "{url}");
     }
@@ -553,6 +553,7 @@ fn a_plain_list_that_could_not_be_read_anew_is_not_up_to_date_either() {
         url: "https://apps.example.org/apps.json".into(),
         key: String::new(),
         off: false,
+        ..Default::default()
     };
     let store = OwnSources::new(Arc::new(http), vec![list]);
     assert!(store.up_to_date("plain/a").is_ok());
@@ -605,6 +606,7 @@ fn a_search_goes_on_without_a_store_that_stalls() {
         url: format!("https://apps.example.org/{file}"),
         key: String::new(),
         off: false,
+        ..Default::default()
     };
     let all = vec![added(&public), list("Slow", "b-apps.json"), list("Quick", "c.json")];
     let store = OwnSources::new(web.clone(), all).kept_in(Some(places(&cache)));
@@ -670,7 +672,10 @@ fn a_question_to_the_person_is_no_failure_to_remember() {
     }
     let web = Arc::new(Asks(false.into()));
     let url = "http://apps.example.org/a.json".to_string();
-    let store = OwnSources::new(web.clone(), vec![Added { name: "Plain".into(), url, key: String::new(), off: false }]);
+    let store = OwnSources::new(
+        web.clone(),
+        vec![Added { name: "Plain".into(), url, key: String::new(), ..Default::default() }],
+    );
     assert!(matches!(store.up_to_date("plain/a"), Err(Error::PlainHttp { .. })));
     web.0.store(true, std::sync::atomic::Ordering::SeqCst);
     store.up_to_date("plain/a").unwrap();

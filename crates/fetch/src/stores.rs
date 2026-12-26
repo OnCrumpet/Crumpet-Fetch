@@ -219,7 +219,7 @@ fn unseen(c: char) -> bool {
 /// A name as the eye takes it, to compare: without what is not seen, and with letters
 /// of other alphabets as the Latin ones they look like. [The ones that come up in names
 /// people were fooled by, not Unicode's whole list of them (UTS 39).]
-fn looks(name: &str) -> String {
+pub(crate) fn looks(name: &str) -> String {
     let plain = |c: char| match c {
         // (Wide letters, as in Japanese text.)
         '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
@@ -301,11 +301,16 @@ pub(crate) fn in_a_line(words: &str, most: usize) -> String {
 /// A store's name, told apart from those there are, the built-in sources' too: app ids
 /// are made from it, and it is what an app says it is from.
 pub(crate) fn own_name(name: &str, address: &str, have: &Have) -> String {
+    name_from(name, host(address), have)
+}
+
+/// The same for one that is `whose`: a site, or a name on GitHub.
+pub(crate) fn name_from(name: &str, whose: &str, have: &Have) -> String {
     let name = in_a_line(name, NAME);
-    let name = if name.is_empty() { host(address).to_string() } else { name };
+    let name = if name.is_empty() { whose.to_string() } else { name };
     match is_taken(&name, have) {
-        // (The site first: a name in app ids is cut short. One site can have two.)
-        true => own::free_name(&format!("{} {name}", host(address)), &names(have)),
+        // (That first: a name in app ids is cut short. One site can have two.)
+        true => own::free_name(&format!("{whose} {name}"), &names(have)),
         false => name,
     }
 }
@@ -327,7 +332,7 @@ pub fn is_taken(name: &str, have: &Have) -> bool {
 fn of_signed(http: &Arc<dyn Http>, address: &str, key: Option<&str>, have: &Have) -> Result<Offer> {
     let found = signed::look(http.as_ref(), address, key)?;
     let name = own_name(&found.manifest.name, address, have);
-    let added = own::Added { name: name.clone(), url: address.to_string(), key: found.key, off: false };
+    let added = own::Added { name: name.clone(), url: address.to_string(), key: found.key, ..Default::default() };
     let apps = own::OwnSources::new(http.clone(), vec![added.clone()]).count()?;
     let detail = match key {
         Some(_) => format!(
@@ -617,7 +622,7 @@ mod tests {
     }
 
     fn list_of(name: &str) -> own::Added {
-        own::Added { name: name.into(), url: "https://a.example/x".into(), key: String::new(), off: false }
+        own::Added { name: name.into(), url: "https://a.example/x".into(), ..Default::default() }
     }
 
     #[test]

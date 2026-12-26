@@ -179,6 +179,16 @@ fn over(top: Rgb, under: Rgb, strength: f64) -> Rgb {
     [0, 1, 2].map(|at| (top[at] as f64 * strength + under[at] as f64 * (1.0 - strength)).round() as u8)
 }
 
+/// A colour made brighter, or darker, by so much, as Slint does it for a button under the
+/// pointer and one that is pressed (what is brighter than there is stays at the brightest).
+fn brighter(colour: Rgb, by: f64) -> Rgb {
+    colour.map(|c| (f64::from(c) * (1.0 + by)).round().min(255.0) as u8)
+}
+
+fn darker(colour: Rgb, by: f64) -> Rgb {
+    colour.map(|c| (f64::from(c) / (1.0 + by)).round() as u8)
+}
+
 /// Words, and what is not words, need this much.
 const WORDS: f64 = 4.5;
 const SHAPES: f64 = 3.0;
@@ -211,6 +221,12 @@ fn too_close(colours: &Colours, around: &Around) -> Vec<(String, String, f64, f6
         }
     }
     ask("on-accent", "accent", colours.on_accent, colours.accent, WORDS);
+    for (on, ground) in [
+        ("accent under the pointer, which is lighter", brighter(colours.accent, 0.08)),
+        ("accent while pressed, which is darker", darker(colours.accent, 0.15)),
+    ] {
+        ask("on-accent", on, colours.on_accent, ground, WORDS);
+    }
     // A running download fills its bar with the accent, and its words stay on it.
     for (on, ground) in &grounds[1..] {
         ask("text", &format!("a filled bar on {on}"), colours.text, over(colours.accent, *ground, 0.32), WORDS);
@@ -371,5 +387,113 @@ mod tests {
         for odd in ["red", "#fff", "#12345g", "#+12345", "", "#1234567", "url(x)"] {
             assert_eq!(Theme::read(&with("dark", "card", odd)), Err(Refused::Unreadable), "{odd}");
         }
+    }
+
+    /// Every pair that is measured, each just on the wrong side of what it needs.
+    #[test]
+    fn each_pair_is_measured_by_what_it_needs() {
+        let grey = |n: u8| format!("#{n:02x}{n:02x}{n:02x}");
+        // Of the greys, from the unreadable end, the last that is still refused for this pair.
+        let edge = |side: &str, name: &str, pair: &str, up: bool| {
+            let found = |n: u8| {
+                let mut file = own();
+                file[side][name] = grey(n).into();
+                problems(&file).into_iter().find(|line| line.starts_with(&format!("{side}: {pair} is ")))
+            };
+            let all: Vec<Option<String>> = (0..=255u8).map(|n| found(if up { n } else { 255 - n })).collect();
+            let last = all.iter().rposition(Option::is_some).unwrap_or_else(|| panic!("{side}: {pair} is not asked"));
+            let line = all[last].clone().unwrap();
+            let far: f64 = line.split(" is ").last().unwrap().split(' ').next().unwrap().parse().unwrap();
+            assert!(last < 255 || !up, "{pair} is refused whatever it is");
+            far
+        };
+        let words = 4.2..=4.5;
+        let shapes = 2.8..=3.0;
+        // Lighter and lighter words on dark grounds.
+        for (name, pair) in [
+            ("text", "text on page"),
+            ("text", "text on card"),
+            ("text", "text on raised"),
+            ("text", "text on a filled bar on card"),
+            ("text", "text on a filled bar on raised"),
+            ("text", "text on a source's chip on page"),
+            ("text", "text on a source's chip on card"),
+            ("quiet-text", "quiet-text on page"),
+            ("quiet-text", "quiet-text on raised"),
+            ("quiet-text", "quiet-text on its own chip on card"),
+            ("quiet-text", "quiet-text on page over a white picture"),
+            ("accent", "accent on card"),
+            ("accent", "on-accent on accent"),
+            ("accent", "on-accent on accent while pressed, which is darker"),
+        ] {
+            let far = edge("dark", name, pair, true);
+            assert!(words.contains(&far), "{pair}: {far}");
+        }
+        // And darker and darker ones on light grounds.
+        for (name, pair) in [
+            ("text", "text on card"),
+            ("quiet-text", "quiet-text on page"),
+            ("quiet-text", "quiet-text on page over a black picture"),
+            ("accent", "on-accent on accent under the pointer, which is lighter"),
+        ] {
+            let far = edge("light", name, pair, false);
+            assert!(words.contains(&far), "{pair}: {far}");
+        }
+        for (side, up) in [("dark", true), ("light", false)] {
+            for on in ["page", "card", "raised"] {
+                let far = edge(side, "outline", &format!("outline on {on}"), up);
+                assert!(shapes.contains(&far), "{side} outline on {on}: {far}");
+            }
+        }
+        // What stays the client's own is measured on each ground a theme gives.
+        for (name, pair, least) in [
+            ("page", "Crumpet Market's red for what is wrong on page", &words),
+            ("card", "Crumpet Market's red for what is wrong on card", &words),
+            ("raised", "Crumpet Market's red for what is wrong on raised", &words),
+            ("raised", "Crumpet Market's green for what is good on raised", &words),
+            ("raised", "Crumpet Market's brown for a warning on raised", &words),
+            ("page", "Crumpet Market's red for what is wrong on its own chip on page", &words),
+            ("page", "a source's own colour on page", &shapes),
+            ("card", "a source's own colour on card", &shapes),
+            ("page", "Crumpet Market's focus ring on page", &shapes),
+        ] {
+            // (From a white ground down to one dark enough.)
+            let mut nearest = 0.0f64;
+            for n in 0..=255u8 {
+                let mut file = own();
+                file["dark"][name] = grey(n).into();
+                for line in problems(&file).iter().filter(|line| line.starts_with(&format!("dark: {pair} is "))) {
+                    nearest =
+                        nearest.max(line.split(" is ").last().unwrap().split(' ').next().unwrap().parse().unwrap());
+                }
+            }
+            assert!(least.contains(&nearest), "{pair}: {nearest}");
+        }
+    }
+
+    /// As Slint makes them, which is how they are drawn (its `Color::brighter` and `darker`).
+    #[test]
+    fn a_button_under_the_pointer_is_measured_as_it_is_drawn() {
+        assert_eq!(brighter([100, 50, 250], 0.08), [108, 54, 255]);
+        assert_eq!(darker([115, 230, 0], 0.15), [100, 200, 0]);
+        // Fine as it is, and not while the pointer is on it.
+        let mut file = own();
+        file["light"]["accent"] = "#747474".into();
+        let found = problems(&file);
+        let of = |pair: &str| found.iter().any(|line| line.starts_with(&format!("light: on-accent on {pair} is ")));
+        assert!(!of("accent") && of("accent under the pointer, which is lighter"), "{found:?}");
+    }
+
+    #[test]
+    fn the_worst_is_said_first() {
+        let mut file = own();
+        file["dark"]["quiet-text"] = "#606060".into();
+        file["dark"]["outline"] = "#101010".into();
+        let far = |line: &String| -> f64 {
+            let numbers: Vec<f64> = line.split(' ').filter_map(|word| word.parse().ok()).collect();
+            numbers[0] / numbers[numbers.len() - 2]
+        };
+        let all: Vec<f64> = problems(&file).iter().map(far).collect();
+        assert!(all.len() > 3 && all.windows(2).all(|two| two[0] <= two[1] + 0.01), "{all:?}");
     }
 }

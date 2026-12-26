@@ -1,9 +1,11 @@
 //! `plugin …`: what people shared on GitHub, and checking one of one's own.
 
+use crate::stores::Stores;
 use crumpet_fetch::plugins::{self, HOW_TO};
 use crumpet_fetch::safety::{Fact, Mark};
-use crumpet_fetch::stores::Have;
 use crumpet_fetch::{Catalog, Error};
+use crumpet_fetch_install::install::Dirs;
+use std::path::Path;
 
 fn said(error: Error) -> String {
     let told = error.told("the plugin");
@@ -21,7 +23,7 @@ fn facts<'a>(all: impl Iterator<Item = &'a Fact>) {
     }
 }
 
-pub fn run(catalog: &Catalog, args: &[String]) -> Result<(), String> {
+pub fn run(catalog: &Catalog, stores: &Stores, dirs: &Dirs, settings: &Path, args: &[String]) -> Result<(), String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words[..] {
         [] => {
@@ -40,22 +42,31 @@ pub fn run(catalog: &Catalog, args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        ["look", id] => {
+        [what @ ("look" | "add"), id] => {
             let id = plugins::repository(id).unwrap_or_else(|| id.to_string());
             let plugin = catalog.plugin_in(&id).map_err(said)?;
             if plugin.theme.is_some() {
                 println!("{}, by {}\n{}", plugin.name, plugin.by, plugin.about);
                 let (can, know) = plugins::look_at_theme(&plugin, crumpet_fetch::library::now_unix());
                 facts(can.iter().chain(&know));
-                return Ok(());
+                return match what {
+                    "add" => Err("A theme changes Crumpet Market's colours: add it there.".into()),
+                    _ => Ok(()),
+                };
             }
-            let look = catalog.look_at_plugin(&plugin, &Have::default()).map_err(said)?;
+            let look = catalog.look_at_plugin(&plugin, &stores.have()).map_err(said)?;
             println!("{}, by {}\n{}\n{}", plugin.name, plugin.by, plugin.about, plugin.address);
             if let (Some(here), Some(all)) = (look.here, look.offer.apps) {
                 println!("Apps for this device: {here} of {all}");
             }
             facts(look.can.iter().chain(&look.risks));
-            println!("Add it with `crumpet-fetch store add {}`", plugin.address);
+            if look.sites.len() > 1 {
+                println!("Websites it may ask: {}", look.sites.join(", "));
+            }
+            if what == "add" {
+                return crate::stores::add(look.offer.accepted, stores.clone(), dirs, settings);
+            }
+            println!("Add it with `crumpet-fetch plugin add {}`", plugin.id);
             Ok(())
         }
         ["check", file] => {

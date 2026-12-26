@@ -22,6 +22,10 @@ A source plugin points at one of these:
 - a Flatpak store, by its `.flatpakrepo` address
 - an Android app repository in F-Droid's format
 
+Everything it names has to be on a website, over `https://` and without a port number: the
+list, the files, the pictures. A file or picture at an address on a home network, or at
+`api.github.com`, where the person's own sign-in would go along, is left out.
+
 Only share apps you have the right to share.
 
 ### Recipes
@@ -42,10 +46,11 @@ that, so they may do less. One is left out, with the reason shown, when it:
 
 - names anything other than a website: a number such as `192.168.1.1`, a name on a home
   network, or `api.github.com`, where the person's own sign-in would go along
-- has the name or the id of an app there is a shared recipe for, and another website
+- has the name or the id of an app there is a shared recipe for, also one that was shared
+  later, or a name that looks like it
 - can't be read, or needs a newer version
 
-A website that leads on to such an address isn't followed there. If a package sets up a
+One file can have up to 1000 recipes. A website that leads on to such an address isn't followed there. If a package sets up a
 software source, the person is asked when it is installed, whatever `adds_source` says. The
 apps are listed under your plugin's name, and never take the place of a shared recipe's.
 
@@ -108,7 +113,7 @@ Put it at the top of the repository:
 | `name` | Up to 60 letters. Not the name of a source Crumpet Market already has, and without "Crumpet" in it |
 | `summary` | A line or two on what it is, up to 300 letters |
 | `source` | Not for a theme. Where the list, store or file of recipes is: a file in this repository, or an `https://` address |
-| `key` | Optional, for a source. The fingerprint of a signed store's key. A store with another key is then refused |
+| `key` | Optional, for a source. The fingerprint of a signed store's key. A store with another key is then refused. For an Android repository, its own fingerprint |
 | `systems` | Optional. What there are apps for: `linux`, `windows`, `macos`, `android`, `ios`. Left out: any |
 | `fetch` | Optional. The versions of Crumpet Fetch it is for, such as `>=0.11.0` ([VERSIONING.md](VERSIONING.md)) |
 
@@ -132,6 +137,9 @@ To look at yours the way others will: `crumpet-fetch plugin look owner/repositor
 Your GitHub name, how long the repository has been there, when it last changed, how many of
 the apps are for their device, whether the list is signed, and that nobody has checked it.
 For recipes, also the websites they name, and each recipe that is left out.
+
+A plugin stays the kind it was. If a list of apps turns into a list of recipes, or the other
+way round, it is no longer read, and people are told to add the plugin again.
 
 Sign the list if you can ([STORES.md](STORES.md)). Then somebody who gets into your GitHub
 account can't change what people already use.
@@ -160,4 +168,4 @@ to share what they have no right to:
 
 `why` is `harmful`, `pretends` or `rights`. An `id` of `owner/*` stands for everything of
 that owner's. Crumpet Market reads the list together with the plugins, and doesn't show or add
-what is on it. It is public, so anyone can see what is on it and object.
+what is on it, whether somebody finds the plugin or gives its address. Where the list can't be read, it says so. It is public, so anyone can see what is on it and object.

@@ -1597,4 +1597,17 @@ mod tests {
         assert_eq!(playable.fit_for_tv(), Fit::NotChecked);
         assert_eq!(playable.fit_here(&Platform::preset("linux-x64-arch").unwrap()), None);
     }
+
+    #[test]
+    fn every_source_is_listed_once_and_in_its_group() {
+        let all: std::collections::HashSet<SourceKind> = SourceKind::ALL.into_iter().collect();
+        assert_eq!(all.len(), SourceKind::ALL.len(), "none twice");
+        let of =
+            |group: SourceGroup| SourceKind::ALL.into_iter().filter(|kind| kind.group() == group).collect::<Vec<_>>();
+        assert_eq!(of(SourceGroup::OpenSource), [SourceKind::GitHub, SourceKind::Codeberg, SourceKind::GitLab]);
+        assert_eq!(of(SourceGroup::Added), [SourceKind::Own, SourceKind::FlatpakStore]);
+        let games = of(SourceGroup::Games);
+        assert!([SourceKind::Steam, SourceKind::Retro, SourceKind::XboxCloud].iter().all(|kind| games.contains(kind)));
+        assert!(!games.contains(&SourceKind::Flathub) && of(SourceGroup::Apps).contains(&SourceKind::Flathub));
+    }
 }

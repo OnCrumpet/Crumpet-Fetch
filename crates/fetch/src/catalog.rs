@@ -1064,6 +1064,7 @@ impl Catalog {
     /// of the kinds Crumpet knows it is, and say what adding it would add (see
     /// `crate::stores`). `have` is what the person added before. Nothing is added.
     pub fn look_at_store(&self, text: &str, have: &crate::stores::Have) -> Result<crate::stores::Offer> {
+        crate::plugins::not_reported(self.http.as_ref(), text)?;
         if crate::fdroid::link::parse(text).is_some() {
             if self.platform.os != crate::platform::Os::Android {
                 return Err(crate::stores::for_android().into());
@@ -1099,23 +1100,25 @@ impl Catalog {
     ) -> Result<crate::plugins::Look> {
         use crate::source::own::OwnSources;
         let mut offer = self.look_at_store(&plugin.address, have)?;
+        let is_recipes = offer.kind == crate::stores::RECIPES;
+        if is_recipes != (plugin.kind == crate::plugins::Kind::Recipes) {
+            return Err(crate::plugins::not_as_it_says(plugin));
+        }
         let (mut here, mut searches, mut recipes) = (None, false, None);
         if let crate::stores::Accepted::List(added) = &mut offer.accepted {
             // Under the name on its card, so that what was added is found again by it.
-            added.name = crate::stores::own_name(&plugin.name, &added.url, have);
+            added.name = crate::stores::name_from(&plugin.name, &plugin.by, have);
+            added.plugin = Some(plugin.kind);
             offer.name.clone_from(&added.name);
             let store = OwnSources::new(self.http.clone(), vec![added.clone()]);
             let suits = |releases: &Vec<Release>| self.pick_release(releases).0.is_some_and(|r| !r.options.is_empty());
             // Not known, where a recipe has a file whose name only its website says.
             let every: Option<Vec<Vec<Release>>> = store.everything()?.into_iter().collect();
             here = every.map(|every| every.iter().filter(|releases| suits(releases)).count() as u64);
-            if offer.kind == crate::stores::RECIPES {
+            if is_recipes {
                 recipes = Some(crate::source::own::recipes_at(self.http.as_ref(), &added.url)?);
             }
             searches = store.stores().iter().any(|store| !store.live.search.is_empty());
-        }
-        if recipes.is_some() != (plugin.kind == crate::plugins::Kind::Recipes) {
-            return Err(crate::plugins::not_as_it_says(plugin));
         }
         let now = crate::library::now_unix();
         let seen = crate::plugins::Seen { here, searches, recipes };

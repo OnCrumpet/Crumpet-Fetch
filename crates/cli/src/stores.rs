@@ -1,6 +1,7 @@
 //! `store …`: adding other people's stores, and running one.
 
 use crumpet_fetch::http::Http;
+use crumpet_fetch::plugins::Kind;
 use crumpet_fetch::source::live::Bought;
 use crumpet_fetch::source::{flatpaks, own, signed};
 use crumpet_fetch::stores::{Accepted, Have, Offer};
@@ -26,6 +27,9 @@ struct List {
     url: String,
     /// Empty for a plain list.
     key: String,
+    /// The kind of plugin it was added as (`plugins::Kind::word`). Empty: by its address.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    plugin: String,
 }
 
 #[derive(Default, Clone, serde::Deserialize, serde::Serialize)]
@@ -41,7 +45,9 @@ struct Flatpak {
 
 impl List {
     fn for_fetch(&self) -> own::Added {
-        own::Added { name: self.name.clone(), url: self.url.clone(), key: self.key.clone(), off: false }
+        // (A kind this version does not know is held to as much as one it does.)
+        let plugin = (!self.plugin.is_empty()).then(|| Kind::of(&self.plugin).unwrap_or(Kind::Source));
+        own::Added { name: self.name.clone(), url: self.url.clone(), key: self.key.clone(), off: false, plugin }
     }
 }
 
@@ -212,29 +218,10 @@ pub fn run(
         [what @ ("look" | "add"), address] => {
             let offer = look(catalog, &stores, address)?;
             show(&offer);
-            if what == "add" {
-                // First as they are: where that cannot be written, Flatpak is told nothing.
-                crate::save_setting(settings, "stores", &stores)?;
-                let mut told = None;
-                match offer.accepted {
-                    Accepted::List(own::Added { name, url, key, .. }) => stores.lists.push(List { name, url, key }),
-                    Accepted::Flatpak(described) => {
-                        let added = install::add_store(dirs, &described).map_err(said)?;
-                        told = Some(added.clone());
-                        let flatpaks::Added { remote, name, address, fingerprint, was_here, .. } = added;
-                        stores.flatpaks.push(Flatpak { remote, name, address, fingerprint, was_here });
-                    }
-                    Accepted::Repository(_) => return Err("Add this one with `crumpet-fetch repos add`.".into()),
-                }
-                if let Err(why) = crate::save_setting(settings, "stores", &stores) {
-                    if let Some(added) = told {
-                        install::remove_store(dirs, &added);
-                    }
-                    return Err(why);
-                }
-                println!("\nAdded.");
+            match what {
+                "add" => add(offer.accepted, stores, dirs, settings),
+                _ => Ok(()),
             }
-            Ok(())
         }
         ["remove", name] => {
             let taken = stores.take(name)?;
@@ -335,6 +322,34 @@ pub fn run(
         }
         _ => Err("usage: crumpet-fetch store [look <address> | add <address> | remove <name> | sign-in <name> | sign-out <name> | key <file> | sign <crumpet-store.json> <key file>... | check <address>]".to_string()),
     }
+}
+
+/// Keep a store the person agreed to.
+pub fn add(accepted: Accepted, mut stores: Stores, dirs: &Dirs, settings: &Path) -> Result<(), String> {
+    // First as they are: where that cannot be written, Flatpak is told nothing.
+    crate::save_setting(settings, "stores", &stores)?;
+    let mut told = None;
+    match accepted {
+        Accepted::List(own::Added { name, url, key, plugin, .. }) => {
+            let plugin = plugin.map(Kind::word).unwrap_or_default().to_string();
+            stores.lists.push(List { name, url, key, plugin });
+        }
+        Accepted::Flatpak(described) => {
+            let added = install::add_store(dirs, &described).map_err(said)?;
+            told = Some(added.clone());
+            let flatpaks::Added { remote, name, address, fingerprint, was_here, .. } = added;
+            stores.flatpaks.push(Flatpak { remote, name, address, fingerprint, was_here });
+        }
+        Accepted::Repository(_) => return Err("Add this one with `crumpet-fetch repos add`.".into()),
+    }
+    if let Err(why) = crate::save_setting(settings, "stores", &stores) {
+        if let Some(added) = told {
+            install::remove_store(dirs, &added);
+        }
+        return Err(why);
+    }
+    println!("\nAdded.");
+    Ok(())
 }
 
 fn look(catalog: &Catalog, stores: &Stores, address: &str) -> Result<Offer, String> {

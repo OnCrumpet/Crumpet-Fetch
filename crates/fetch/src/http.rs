@@ -51,6 +51,27 @@ pub trait Http: Send + Sync {
         Err(Error::Unsupported(format!("cannot follow {url}"))) // (not shown)
     }
 
+    /// GET a page over https for somebody nobody has checked, and say where it came from.
+    /// Each address on the way there is shown to `fits` before anything is asked of it: a
+    /// website may lead on to the person's own network, where being asked is enough to
+    /// change something. Nothing of the person's (a sign-in) goes along.
+    ///
+    /// [This one, for what has no redirects of its own to follow, looks at both ends.]
+    fn get_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> Result<(String, String)> {
+        fitting(url, fits)?;
+        let (text, landed) = self.get_landed(url)?;
+        fitting(&landed, fits)?;
+        Ok((text, landed))
+    }
+
+    /// The same for [`Http::lands_at`].
+    fn lands_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> Result<String> {
+        fitting(url, fits)?;
+        let landed = self.lands_at(url)?;
+        fitting(&landed, fits)?;
+        Ok(landed)
+    }
+
     /// Stream a file to `dest`, reporting `(bytes so far, total if known)`. The callback
     /// returns `false` to cancel; the partial file is removed and `Error::Cancelled` returned.
     /// Returns the SHA-256 of what was written, as lowercase hex.
@@ -207,6 +228,18 @@ pub trait Http: Send + Sync {
     /// cache has one.)
     fn kept(&self, _url: &str) -> Option<String> {
         None
+    }
+}
+
+/// An address that is asked only if it fits (see [`Http::get_only`]).
+fn fitting(url: &str, fits: &dyn Fn(&str) -> bool) -> Result<()> {
+    match fits(url) {
+        true => Ok(()),
+        false => {
+            let start: String = url.chars().take(120).collect();
+            Err(Error::Parse(format!("{start} is not an address a shared list may ask")))
+            // (not shown)
+        }
     }
 }
 
@@ -550,6 +583,42 @@ impl NetHttp {
         // (not shown)
     }
 
+    /// Follow an address's redirects one at a time, each only if it `fits`, to what is
+    /// there and where that is. All of it within the time one answer has.
+    fn follow(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> Result<(Answer, String)> {
+        let until = std::time::Instant::now() + ANSWER_DEADLINE;
+        let mut here = url.to_string();
+        for _ in 0..8 {
+            fitting(&here, fits)?;
+            let left = until.saturating_duration_since(std::time::Instant::now()).max(Duration::from_millis(1));
+            let ask = || self.stopping_for(&here).get(&here).config().timeout_global(Some(left)).build().call();
+            // (Once more where a kept connection was closed: see `call_trying`.)
+            let asked = match ask() {
+                Err(ureq::Error::Io(lost)) if hung_up(&lost) => ask(),
+                other => other,
+            };
+            let answer = match asked {
+                Ok(answer) if answer.status().as_u16() == 404 => {
+                    return Err(Error::NotFound(format!("Nothing was found at {here}")))
+                }
+                Ok(answer) if answer.status().as_u16() >= 400 => {
+                    return Err(Error::Status { code: answer.status().as_u16(), url: here })
+                }
+                Ok(answer) => answer,
+                Err(e) => return Err(Error::Network(describe_transport_error(&here, &e))),
+            };
+            let next = match header(&answer, "location") {
+                Some(next) if answer.status().is_redirection() => next.to_string(),
+                _ => return Ok((answer, here)),
+            };
+            // A redirect may be written relative to the address that gave it.
+            here = address_from(&here, &next)
+                .ok_or_else(|| Error::Parse(format!("{here} redirects to something that is not an address")))?;
+            // (not shown)
+        }
+        Err(Error::Network(format!("{url} redirects too many times"))) // (not shown)
+    }
+
     /// What to do about GitHub's allowance being used up.
     fn wait_hint(&self) -> String {
         match self.github_token.is_some() {
@@ -855,29 +924,17 @@ impl Http for NetHttp {
     }
 
     fn lands_at(&self, url: &str) -> Result<String> {
-        let mut here = url.to_string();
-        // Each answer is asked for and dropped unread: only where it points matters.
-        for _ in 0..8 {
-            let answer = match self.stopping_for(&here).get(&here).call() {
-                Ok(answer) if answer.status().as_u16() == 404 => {
-                    return Err(Error::NotFound(format!("Nothing was found at {here}")))
-                }
-                Ok(answer) if answer.status().as_u16() >= 400 => {
-                    return Err(Error::Status { code: answer.status().as_u16(), url: here })
-                }
-                Ok(answer) => answer,
-                Err(e) => return Err(Error::Network(describe_transport_error(&here, &e))),
-            };
-            let next = match header(&answer, "location") {
-                Some(next) if answer.status().is_redirection() => next.to_string(),
-                _ => return Ok(here),
-            };
-            // A redirect may be written relative to the address that gave it.
-            here = address_from(&here, &next)
-                .ok_or_else(|| Error::Parse(format!("{here} redirects to something that is not an address")))?;
-            // (not shown)
-        }
-        Err(Error::Network(format!("{url} redirects too many times"))) // (not shown)
+        // The answer is dropped unread: only where it was matters.
+        Ok(self.follow(url, &|_| true)?.1)
+    }
+
+    fn get_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> Result<(String, String)> {
+        let (mut answer, landed) = self.follow(url, fits)?;
+        Ok((read_text(&mut answer)?, landed))
+    }
+
+    fn lands_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> Result<String> {
+        Ok(self.follow(url, fits)?.1)
     }
 
     fn post_json(&self, url: &str, body: &str) -> Result<String> {
@@ -1552,6 +1609,24 @@ impl<H: Http> Http for CachedHttp<H> {
         self.cached(&format!("lands at\n{url}"), || self.inner.lands_at(url))
     }
 
+    fn get_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> Result<(String, String)> {
+        fitting(url, fits)?;
+        // Kept as one: where it was, and what was there. (An address has no line breaks.)
+        let kept = self.cached(&format!("only\n{url}"), || {
+            self.inner.get_only(url, fits).map(|(text, landed)| format!("{landed}\n{text}"))
+        })?;
+        let (landed, text) = kept.split_once('\n').unwrap_or((url, &kept));
+        fitting(landed, fits)?;
+        Ok((text.to_string(), landed.to_string()))
+    }
+
+    fn lands_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> Result<String> {
+        fitting(url, fits)?;
+        let landed = self.cached(&format!("only lands at\n{url}"), || self.inner.lands_only(url, fits))?;
+        fitting(&landed, fits)?;
+        Ok(landed)
+    }
+
     fn post_json(&self, url: &str, body: &str) -> Result<String> {
         self.cached(&format!("{url}\n{body}"), || self.inner.post_json(url, body))
     }
@@ -1761,6 +1836,12 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
     fn lands_at(&self, url: &str) -> Result<String> {
         (**self).lands_at(url)
     }
+    fn get_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> Result<(String, String)> {
+        (**self).get_only(url, fits)
+    }
+    fn lands_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> Result<String> {
+        (**self).lands_only(url, fits)
+    }
     fn download(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
         (**self).download(url, dest, progress)
     }
@@ -1963,6 +2044,78 @@ mod tests {
         assert_eq!((http.get(&page).unwrap(), http.get(&page).unwrap()), ("{\"n\":2}".into(), "{\"n\":2}".into()));
         assert_eq!(Now(http).get(&page).unwrap(), "{\"n\":3}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where a page leads on to an address that may not be asked, that one never is, even
+    /// where it would lead back; and what was answered is kept, with where it was.
+    #[test]
+    #[cfg(feature = "net")]
+    fn each_step_on_the_way_is_looked_at_before_it_is_asked() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let noted = asked.clone();
+        std::thread::spawn(move || {
+            for talk in listener.incoming() {
+                let mut talk = talk.unwrap();
+                let mut said = [0u8; 2048];
+                let read = talk.read(&mut said).unwrap_or(0);
+                let said = String::from_utf8_lossy(&said[..read]).to_string();
+                let path = said.split_whitespace().nth(1).unwrap_or("").to_string();
+                noted.lock().unwrap().push(path.clone());
+                let answer = match path.as_str() {
+                    "/out" => "HTTP/1.1 302 Found\r\nlocation: /router\r\ncontent-length: 0\r\n",
+                    "/router" => "HTTP/1.1 302 Found\r\nlocation: /end\r\ncontent-length: 0\r\n",
+                    "/on" => "HTTP/1.1 302 Found\r\nlocation: /end\r\ncontent-length: 0\r\n",
+                    _ => "HTTP/1.1 200 OK\r\ncontent-length: 8\r\n",
+                };
+                let body = if path == "/end" { "one\ntwo\n" } else { "" };
+                let _ = talk.write_all(format!("{answer}connection: close\r\n\r\n{body}").as_bytes());
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("crumpet-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let net = NetHttp::with_options(None, GITHUB_API, false);
+        let http: std::sync::Arc<dyn Http> =
+            std::sync::Arc::new(CachedHttp::new(net, dir.clone(), Duration::from_secs(3600)));
+        let fits = |url: &str| !url.contains("router");
+        assert!(http.get_only(&format!("{at}/out"), &fits).is_err());
+        assert!(http.lands_only(&format!("{at}/out"), &fits).is_err());
+        assert!(http.get_only(&format!("{at}/router"), &fits).is_err());
+        assert_eq!(*asked.lock().unwrap(), ["/out", "/out"], "the router is never asked");
+        asked.lock().unwrap().clear();
+        for _ in 0..2 {
+            let (text, landed) = http.get_only(&format!("{at}/on"), &fits).unwrap();
+            assert_eq!((text.as_str(), landed), ("one\ntwo\n", format!("{at}/end")));
+            assert_eq!(http.lands_only(&format!("{at}/on"), &fits).unwrap(), format!("{at}/end"));
+        }
+        assert_eq!(asked.lock().unwrap().len(), 4, "asked once for the page and once for where it leads");
+        // One kept by somebody less careful is no way round.
+        assert!(http.get_only(&format!("{at}/on"), &|url| !url.contains("/end")).is_err());
+        assert!(http.lands_only(&format!("{at}/on"), &|url| !url.contains("/end")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One that sends its answer a line at a time is not waited for for ever.
+    #[test]
+    #[cfg(feature = "net")]
+    fn a_website_that_trickles_is_given_up_on() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            let (mut talk, _) = listener.accept().unwrap();
+            let _ = talk.read(&mut [0u8; 2048]);
+            let _ = talk.write_all(b"HTTP/1.1 200 OK\r\n");
+            while talk.write_all(b"x-more: 1\r\n").is_ok() {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        });
+        let http = NetHttp::with_options(None, GITHUB_API, false);
+        let began = std::time::Instant::now();
+        assert!(http.lands_at(&at).is_err());
+        assert!(began.elapsed() < ANSWER_DEADLINE * 2, "{:?}", began.elapsed());
     }
 
     /// Asked over plain http, an address on the internet is refused before anything

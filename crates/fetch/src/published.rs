@@ -172,23 +172,24 @@ pub struct Chosen<T> {
 /// where it cannot.
 pub fn choose<T>(entries: Vec<Value>, version: &str, read: impl Fn(Value) -> Option<T>) -> Chosen<T> {
     let mut order: Vec<String> = Vec::new();
+    let mut named = std::collections::HashSet::new();
     let mut best: std::collections::HashMap<String, (Ver, T)> = std::collections::HashMap::new();
-    let mut unreadable: Vec<String> = Vec::new();
-    let mut for_newer: Vec<String> = Vec::new();
+    let mut unreadable = std::collections::HashSet::new();
+    let mut for_newer = std::collections::HashSet::new();
     let this = ver(version);
     for entry in entries {
         // An entry with no id cannot be told apart from any other: nothing to keep.
         let Some(id) = entry.get("id").and_then(Value::as_str).map(str::to_string) else { continue };
-        if !order.contains(&id) {
+        if named.insert(id.clone()) {
             order.push(id.clone());
         }
         let Some(range) = range_of(&entry) else {
-            unreadable.push(id);
+            unreadable.insert(id);
             continue;
         };
         if !range.fits(version) {
             if this.is_some_and(|this| range.lowest() > this) {
-                for_newer.push(id);
+                for_newer.insert(id);
             }
             continue;
         }
@@ -198,7 +199,9 @@ pub fn choose<T>(entries: Vec<Value>, version: &str, read: impl Fn(Value) -> Opt
                 best.insert(id, (start, used));
             }
             Some(_) => {}
-            None => unreadable.push(id),
+            None => {
+                unreadable.insert(id);
+            }
         }
     }
     // An id with an entry that was used is not unreadable, whatever else of it was.
@@ -210,7 +213,7 @@ pub fn choose<T>(entries: Vec<Value>, version: &str, read: impl Fn(Value) -> Opt
             None => left_out.push(id),
         }
     }
-    let for_newer = left_out.iter().filter(|id| for_newer.contains(id)).cloned().collect();
+    let for_newer = left_out.iter().filter(|id| for_newer.contains(*id)).cloned().collect();
     Chosen { chosen, unreadable: cannot, left_out, for_newer }
 }
 

@@ -41,7 +41,7 @@ use crate::published;
 use crate::recipe::LeftOut;
 use crate::safety::{self, About, Fact, Mark};
 use crate::source::own;
-use crate::stores::{Accepted, Offer};
+use crate::stores::{in_a_line as line, looks, Accepted, Offer, ABOUT, NAME};
 use crate::themes::{Refused, Theme};
 use crate::told::Told;
 use serde::Deserialize;
@@ -88,7 +88,17 @@ impl Kind {
         }
     }
 
-    fn of(word: &str) -> Option<Kind> {
+    /// The word a plugin's file has for it, which a client keeps with what was added
+    /// (see `own::Added::plugin`).
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Source => "source",   // (not shown)
+            Kind::Recipes => "recipes", // (not shown)
+            Kind::Theme => "theme",     // (not shown)
+        }
+    }
+
+    pub fn of(word: &str) -> Option<Kind> {
         match word {
             "source" => Some(Kind::Source),   // (not shown)
             "recipes" => Some(Kind::Recipes), // (not shown)
@@ -136,6 +146,8 @@ pub struct Plugin {
     pub address: String,
     /// Its colours, for a theme.
     pub theme: Option<Theme>,
+    /// The list of reported plugins could not be read, so nobody knows whether it is on it.
+    pub unchecked: bool,
 }
 
 /// One that is not offered, and why.
@@ -202,6 +214,8 @@ pub struct Look {
     /// What it can do, and what to know before adding it.
     pub can: Vec<Fact>,
     pub risks: Vec<Fact>,
+    /// Every website its recipes may ask.
+    pub sites: Vec<String>,
 }
 
 // ---- its file ----
@@ -230,20 +244,10 @@ const SYSTEMS: [(&str, Os); 5] = [
     ("ios", Os::Ios),         // (not shown)
 ];
 
-/// A line somebody else wrote, as it may be shown: no line breaks, nothing that turns the
-/// direction of what follows, and no longer than there is room for.
-fn line(text: &str, most: usize) -> String {
-    let plain = |c: &char| {
-        !c.is_control()
-            && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
-    };
-    let words: Vec<&str> = text.split_whitespace().collect();
-    words.join(" ").chars().filter(plain).take(most).collect::<String>().trim().to_string()
-}
-
-/// Is this the name of a source everybody knows, or of Crumpet's own things?
+/// Is this the name of a source everybody knows, or of Crumpet's own things, or one that
+/// looks like it?
 fn taken(name: &str) -> bool {
-    let plain = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    let plain = |text: &str| looks(text).replace(' ', "");
     let name = plain(name);
     let known = SourceKind::ALL.iter().any(|kind| plain(kind.label()) == name);
     known || name.contains("crumpet") // (not shown)
@@ -257,12 +261,21 @@ fn address(at: &str, given: &str, key: &str) -> Option<String> {
     if given.is_empty() || given.contains("..") || given.contains('#') {
         return None;
     }
-    let whole = own::whole(at, given).filter(|url| url.starts_with("https://") && !crate::http::is_local(url))?;
+    let whole = own::whole(at, given).filter(|url| crate::recipe::on_a_website(url))?;
     let key = key.trim().to_lowercase();
-    match key.is_empty() {
-        true => Some(whole),
-        false if key.len() == 64 && key.chars().all(|c| c.is_ascii_hexdigit()) => Some(format!("{whole}#key={key}")),
-        false => None,
+    if key.is_empty() {
+        return Some(whole);
+    }
+    if key.len() != 64 || !key.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match crate::fdroid::link::parse(&whole) {
+        // (An Android repository's link has its own way to name the key.)
+        Some(link) if link.fingerprint.as_ref().is_none_or(|said| *said == key) => {
+            Some(format!("{}?fingerprint={key}", link.address)) // (not shown)
+        }
+        Some(_) => None,
+        None => Some(format!("{whole}#key={key}")),
     }
 }
 
@@ -280,7 +293,7 @@ fn read(text: &str, at: &str, platform: &Platform) -> std::result::Result<Read, 
     let Ok(raw) = serde_json::from_str::<serde_json::Value>(text) else {
         return Err((String::new(), UNREADABLE.into()));
     };
-    let name = line(raw["name"].as_str().unwrap_or(""), 60);
+    let name = line(raw["name"].as_str().unwrap_or(""), NAME);
     let no = |why: &str| Err((name.clone(), why.to_string()));
     let format = raw.get("format").map_or(Some(1), serde_json::Value::as_u64);
     let fits = published::range_of(&raw).is_some_and(|range| range.fits(published::VERSION));
@@ -308,7 +321,7 @@ fn read(text: &str, at: &str, platform: &Platform) -> std::result::Result<Read, 
             false => Err((name, format!("Its apps are for {}, not for this device.", theirs.join(", ")))),
         };
     }
-    let about = line(&file.summary, 300);
+    let about = line(&file.summary, ABOUT);
     if kind == Kind::Theme {
         return match theme {
             Err(refused) => no(refused.why()),
@@ -326,6 +339,20 @@ pub fn problems(text: &str) -> Vec<String> {
         Ok(written) => written,
         Err(e) => return vec![e.to_string()],
     };
+    if written.get("systems").is_some_and(|systems| !systems.is_array()) {
+        let why = "\"systems\" has to be a list, such as [\"linux\", \"windows\"]"; // (not shown)
+        found.push(why.into());
+    }
+    if written.get("format").is_none() {
+        let why = "it has no \"format\", which is 1"; // (not shown)
+        found.push(why.into());
+    }
+    for (field, most) in [("name", NAME), ("summary", ABOUT)] {
+        if written[field].as_str().is_some_and(|text| text.chars().count() > most) {
+            found.push(format!("its {field} is longer than {most} letters, and is cut there"));
+            // (not shown)
+        }
+    }
     let systems = written["systems"].as_array().cloned().unwrap_or_default();
     for word in systems.iter().map(|word| word.as_str().unwrap_or("")) {
         if !SYSTEMS.iter().any(|(name, _)| name.eq_ignore_ascii_case(word)) {
@@ -376,6 +403,9 @@ pub struct Reported(BTreeMap<String, &'static str>);
 
 impl Reported {
     pub fn read(text: &str) -> Option<Reported> {
+        // (Another answer, such as a server's word on its trouble, is no empty list.)
+        let whole = serde_json::from_str::<serde_json::Value>(text).ok()?;
+        whole["plugins"].as_array()?;
         let listed = published::entries(text, "plugins")?; // (not shown)
         let entry = |entry: &serde_json::Value| {
             let id = entry["id"].as_str()?.trim().to_lowercase();
@@ -471,6 +501,7 @@ impl Repo {
             licence: licence.filter(|id| !id.is_empty() && id != "NOASSERTION"), // (not shown)
             address: read.address,
             theme: read.theme,
+            unchecked: false,
         })
     }
 }
@@ -511,6 +542,7 @@ pub fn community(http: &Arc<dyn Http>, platform: &Platform) -> Result<Community>
             }
         }
     }
+    all.plugins.iter_mut().for_each(|plugin| plugin.unchecked = !reports_read);
     Order::Updated.sort(&mut all.plugins);
     Ok(all)
 }
@@ -533,16 +565,42 @@ pub fn repository(text: &str) -> Option<String> {
 }
 
 /// The plugin in this repository, whether or not it is filed under the topic. A reported
-/// one, or one that is not for this device, is refused with the reason.
+/// one, or one that is not for this device, is refused with the reason. Where the list of
+/// reported ones can't be read, that is said (`Plugin::unchecked`).
 pub fn in_repository(http: &Arc<dyn Http>, id: &str, platform: &Platform) -> Result<Plugin> {
     let url = format!("{}/repos/{id}", crate::http::github_api().trim_end_matches('/'));
     let repo: Repo = serde_json::from_str(&http.get(&url)?)?;
-    if let Some(why) = reported(http.as_ref()).and_then(|reported| reported.why(&repo.full_name)) {
-        return Err(Told::new(why)
-            .detail("Crumpet Market doesn't add plugins that are on its list of reported ones.")
-            .into());
+    let reported = reported(http.as_ref());
+    if let Some(why) = reported.as_ref().and_then(|reported| reported.why(&repo.full_name)) {
+        return Err(refused(why));
     }
-    repo.plugin(http.as_ref(), platform).map_err(|hidden| Told::new(hidden.why).into())
+    let plugin = repo.plugin(http.as_ref(), platform).map_err(|hidden| Told::new(hidden.why))?;
+    Ok(Plugin { unchecked: reported.is_none(), ..plugin })
+}
+
+fn refused(why: &str) -> Error {
+    Told::new(why).detail("Crumpet Market doesn't add plugins that are on its list of reported ones.").into()
+}
+
+/// Refuse an address in a repository that was reported, given as an address and not as
+/// a plugin. Any other address is no business of that list's.
+pub(crate) fn not_reported(http: &dyn Http, address: &str) -> Result<()> {
+    let address = address.trim();
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let mut parts = rest.split(['/', '?', '#']);
+    let host = parts.next().unwrap_or("").to_ascii_lowercase();
+    let first = parts.next().unwrap_or("");
+    let id = match (host.as_str(), host.strip_suffix(".github.io")) {
+        ("raw.githubusercontent.com" | "github.com" | "www.github.com", _) => {
+            format!("{first}/{}", parts.next().unwrap_or(""))
+        }
+        (_, Some(owner)) => format!("{owner}/{first}"),
+        _ => return Ok(()),
+    };
+    match reported(http).and_then(|reported| reported.why(&id)) {
+        Some(why) => Err(refused(why)),
+        None => Ok(()),
+    }
 }
 
 // ---- before one is added ----
@@ -564,6 +622,12 @@ fn is_new(plugin: &Plugin, now: u64) -> Option<Fact> {
     new.then(|| fact(Mark::Risk, About::Review, "It has been on GitHub for less than a month."))
 }
 
+/// Could nobody look whether it was reported?
+fn is_unchecked(plugin: &Plugin) -> Option<Fact> {
+    let why = "Crumpet Market couldn't check whether it has been reported.";
+    plugin.unchecked.then(|| fact(Mark::Risk, About::Review, why))
+}
+
 /// What a theme can do, and what to know before it is added.
 pub fn look_at_theme(plugin: &Plugin, now: u64) -> (Vec<Fact>, Vec<Fact>) {
     let mut can = vec![
@@ -581,6 +645,7 @@ pub fn look_at_theme(plugin: &Plugin, now: u64) -> (Vec<Fact>, Vec<Fact>) {
     }
     let mut know =
         vec![fact(Mark::Good, About::Review, "Crumpet Market has measured that its text can be read on its colours.")];
+    know.extend(is_unchecked(plugin));
     know.extend(is_new(plugin, now));
     know.push(fact(
         Mark::Good,
@@ -590,17 +655,20 @@ pub fn look_at_theme(plugin: &Plugin, now: u64) -> (Vec<Fact>, Vec<Fact>) {
     (can, know)
 }
 
-/// How many websites, and how many recipes that are left out, are named one by one.
+/// How many recipes that are left out are named one by one, and how many websites.
 const NAMED: usize = 6;
+const SITES: usize = 20;
 
 /// What a list of recipes asks, and which of them are left out.
 fn of_recipes(recipes: &own::Recipes) -> Vec<Fact> {
-    let mut sites = recipes.hosts.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
-    if recipes.hosts.len() > NAMED {
-        sites += ", …";
-    }
+    let sites = recipes.hosts.iter().take(SITES).cloned().collect::<Vec<_>>().join(", ");
+    // (How many is said, so that none is out of sight without a word. `Look::sites` has all.)
+    let from = match recipes.hosts.len() {
+        many if many > SITES => format!("Its apps are downloaded from {many} websites, among them {sites}."),
+        _ => format!("Its apps are downloaded from {sites}."),
+    };
     let mut facts = vec![
-        fact(Mark::Risk, About::Download, format!("Its apps are downloaded from {sites}.")),
+        fact(Mark::Risk, About::Download, from),
         fact(
             Mark::Risk,
             About::Review,
@@ -618,7 +686,7 @@ fn of_recipes(recipes: &own::Recipes) -> Vec<Fact> {
                 }
                 LeftOut::Network => format!("{name} is left out: its recipe names something other than a website."),
                 LeftOut::FalseName => {
-                    format!("{name} is left out: Crumpet Market already gets an app of that name from another website.")
+                    format!("{name} is left out: Crumpet Market already has a recipe for an app of that name.")
                 }
             },
         ));
@@ -656,6 +724,7 @@ pub(crate) fn look(plugin: &Plugin, offer: Offer, seen: Seen, system: &str, now:
     let who =
         format!("Only {} decides what is in it. Crumpet Market checks neither the plugin nor its apps.", plugin.by);
     let mut risks = vec![fact(Mark::Risk, About::Review, who)];
+    risks.extend(is_unchecked(plugin));
     risks.extend(seen.recipes.iter().flat_map(of_recipes));
     risks.extend(is_new(plugin, now));
     let reach = safety::of_source(source, system).into_iter().find(|fact| fact.about == About::Access);
@@ -676,7 +745,8 @@ pub(crate) fn look(plugin: &Plugin, offer: Offer, seen: Seen, system: &str, now:
             fact(Mark::Note, About::Download, "Its list isn't signed, so nobody can tell if someone else changed it.")
         }
     });
-    Look { plugin: plugin.clone(), offer, here: seen.here, can, risks }
+    let sites = seen.recipes.map(|recipes| recipes.hosts).unwrap_or_default();
+    Look { plugin: plugin.clone(), offer, here: seen.here, can, risks, sites }
 }
 
 #[cfg(test)]
