@@ -7,24 +7,58 @@ const PACKAGE: &str = "org.example.mines";
 const SIGNER: &str = "aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11";
 const OTHER: &str = "bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22";
 
-/// Stands in for Teacake: writes down what it was asked, and answers with the file named
-/// after the command, else that all went well. `setup` renews its own build of the engine,
-/// unless a file `no-engine` says that this could not be had: then it puts the official one
-/// there and says that all is well, as the real one does.
+/// Stands in for Teacake: writes down what it was asked, keeps the apps it was given in
+/// `has`, and says no to what the real one has no such command for. `<command>.fails` holds
+/// what it says when that goes wrong, `info.says` what is in the file. `setup` renews its
+/// own build of the engine, unless a file `no-engine` says that this could not be had: then
+/// it puts the official one there and says that all is well, as the real one does.
 const TEACAKE: &str = r#"#!/bin/sh
 here="@HERE@"
-if [ "$1" = --version ]; then echo "teacake $(cat "$here/version")"; exit 0; fi
-shift
+if [ "$*" = --version ]; then echo "teacake $(cat "$here/version")"; exit 0; fi
 echo "$*" >> "$here/asked"
-if [ "$1" = setup ] && [ ! -e "$here/setup.fails" ]; then
-    branch=teacake
-    if [ -e "$here/no-engine" ]; then branch=stable; fi
-    mkdir -p "$here/flatpak/app/io.github.Jimbambuli.ApkStarter/x86_64/$branch"
-    ln -sfn "state-of-$(cat "$here/version")" "$here/flatpak/app/io.github.Jimbambuli.ApkStarter/x86_64/$branch/active"
-fi
+json=no
+if [ "$1" = --json ]; then json=yes; shift; fi
+ends="--engine apk-starter"
+engine="$here/flatpak/app/io.github.Jimbambuli.ApkStarter/x86_64"
+case "$json $*" in
+    "yes info /"* | "yes setup apk-starter" | "yes open /"*" $ends --no-launch" | "yes uninstall "*" $ends" | "yes list") ;;
+    "no launch "*" $ends") [ -e "$here/has/$2" ]; exit ;;
+    *) echo "usage" >&2; exit 2 ;;
+esac
+if [ "$1" = open ]; then mkdir -p "$here/has"; : > "$here/has/org.example.mines"; fi
+if [ -e "$here/$1.waits" ]; then sleep 30; fi
 if [ -e "$here/$1.fails" ]; then cat "$here/$1.fails"; exit 6; fi
-if [ -e "$here/$1.says" ]; then cat "$here/$1.says"; exit 0; fi
+case "$1" in
+    info) cat "$here/info.says"; exit ;;
+    setup)
+        branch=teacake
+        if [ -e "$here/no-engine" ]; then branch=stable; fi
+        state="state-of-$(cat "$here/version")"
+        mkdir -p "$engine/$branch/$state"
+        ln -sfn "$state" "$engine/$branch/active" ;;
+    uninstall)
+        if ! rm "$here/has/$2" 2>/dev/null; then
+            echo '{"ok":false,"error":{"code":"general","message":"not installed"}}'; exit 1
+        fi ;;
+    list)
+        if [ -e "$here/list.says" ]; then cat "$here/list.says"; exit; fi
+        apps=
+        for app in $(ls "$here/has" 2>/dev/null); do
+            apps="$apps${apps:+,}{\"package\":\"$app\",\"label\":\"Mines\",\"engine\":\"apk-starter\"}"
+        done
+        echo "{\"ok\":true,\"data\":[$apps]}"; exit ;;
+esac
 echo '{"ok":true,"data":{}}'
+"#;
+
+/// Stands in for Flatpak: takes away the build of the engine that it is told to.
+const FLATPAK_PROGRAM: &str = r#"#!/bin/sh
+here="@HERE@"
+if [ "$1" = --version ]; then echo "Flatpak 1.16.1"; exit 0; fi
+echo "$*" >> "$here/flatpak-asked"
+if [ -e "$here/flatpak-fails" ]; then exit 1; fi
+for last; do :; done
+rm -r "$here/flatpak/$last"
 "#;
 
 struct Trial {
@@ -52,8 +86,9 @@ impl Trial {
             desktop: None,
         };
         std::fs::create_dir_all(root.join("bin")).unwrap();
-        a_program(&dirs.flatpak, "#!/bin/sh\n");
-        a_program(&root.join("bin/teacake"), &TEACAKE.replace("@HERE@", &root.display().to_string()));
+        let here = root.display().to_string();
+        a_program(&dirs.flatpak, &FLATPAK_PROGRAM.replace("@HERE@", &here));
+        a_program(&root.join("bin/teacake"), &TEACAKE.replace("@HERE@", &here));
         let trial = Trial { dirs, root };
         trial.says("version", "0.1.0");
         trial.says("info.says", &info(PACKAGE, true, true));
@@ -70,11 +105,26 @@ impl Trial {
         self.says(&format!("{command}.fails"), &said);
     }
 
-    /// The commands it was asked since the last time, by their first word.
-    fn asked(&self) -> Vec<String> {
+    /// What it was asked since the last time, whole.
+    fn asked_whole(&self) -> Vec<String> {
         let asked = std::fs::read_to_string(self.root.join("asked")).unwrap_or_default();
         let _ = std::fs::remove_file(self.root.join("asked"));
-        asked.lines().filter_map(|line| line.split(' ').next()).map(str::to_string).collect()
+        asked.lines().map(str::to_string).collect()
+    }
+
+    /// The commands of it alone, less those that only ask what is there.
+    fn asked(&self) -> Vec<String> {
+        let words = self.asked_whole().into_iter().filter_map(|line| line.split(' ').nth(1).map(str::to_string));
+        words.filter(|word| word != "list").collect()
+    }
+
+    /// The builds of the engine that are there.
+    fn builds(&self) -> Vec<String> {
+        engines(&self.dirs).into_iter().map(|(build, _)| build).collect()
+    }
+
+    fn has_the_app(&self) -> bool {
+        self.root.join("has").join(PACKAGE).exists()
     }
 
     fn install(&self, signer: &str) -> Result<PathBuf> {
@@ -128,6 +178,17 @@ impl Http for Nothing {
     }
 }
 
+/// Is stopped by the person as it fetches.
+struct Stopped;
+impl Http for Stopped {
+    fn get(&self, url: &str) -> Result<String> {
+        panic!("{url}")
+    }
+    fn download(&self, _: &str, _: &Path, _: side_program::Progress) -> Result<String> {
+        Err(Error::Cancelled)
+    }
+}
+
 /// Has Teacake's archive, with this in it as the program.
 struct Site {
     program: String,
@@ -178,6 +239,7 @@ fn an_engine_that_was_not_renewed_is_not_taken_for_the_new_one() {
     trial.says("version", "0.1.1");
     trial.says("no-engine", "");
     trial.install(SIGNER).unwrap();
+    assert_eq!(trial.builds(), ["x86_64/teacake"], "the official one does not stay beside it");
     std::fs::remove_file(trial.root.join("no-engine")).unwrap();
     trial.asked();
     trial.install(SIGNER).unwrap();
@@ -192,12 +254,15 @@ fn a_program_still_being_let_go_of_is_waited_for() {
     let trial = Trial::new("busy");
     let runner = trial.root.join("bin/teacake");
     let held = std::fs::OpenOptions::new().append(true).open(&runner).unwrap();
-    assert!(Command::new(&runner).status().is_err(), "Linux starts none that is");
+    // (Linux starts none that is; some versions of it did.)
+    if Command::new(&runner).arg("--version").status().is_ok() {
+        return;
+    }
     let lets_go = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(200));
         drop(held);
     });
-    assert!(ask(&runner, &["info", "game.apk"], &mut || true).unwrap().is_ok());
+    assert!(ask(&runner, &["info", "/game.apk"], &mut || true).unwrap().is_ok());
     lets_go.join().unwrap();
 }
 
@@ -215,11 +280,16 @@ fn an_android_game_is_installed_started_updated_and_removed() {
     assert_eq!(run, trial.folder().join("run"));
     assert_eq!(folder_of(&trial.dirs, &run), Some(trial.folder()));
     assert!(is_launcher(&run));
-    assert_eq!(trial.asked(), ["info", "setup", "open"]);
+    let file = trial.root.join("game.apk").display().to_string();
+    let open = format!("--json open {file} --engine apk-starter --no-launch");
+    assert_eq!(
+        trial.asked_whole(),
+        [&format!("--json info {file}"), "--json setup apk-starter", "--json list", &open],
+        "the engine is named, and the game is not started"
+    );
     // What starts it asks Teacake to, whatever the folders are called.
     assert!(started(&run));
-    // (`launch` comes without `--json`, so the stand-in drops it as its first word.)
-    assert_eq!(trial.asked(), [PACKAGE]);
+    assert_eq!(trial.asked_whole(), [format!("launch {PACKAGE} --engine apk-starter")]);
     // The next one needs no engine, until Teacake is another version.
     trial.install(SIGNER).unwrap();
     assert_eq!(trial.asked(), ["info", "open"]);
@@ -227,9 +297,169 @@ fn an_android_game_is_installed_started_updated_and_removed() {
     trial.install(SIGNER).unwrap();
     assert_eq!(trial.asked(), ["info", "setup", "open"]);
 
-    remove(&trial.dirs, &run).unwrap();
-    assert_eq!(trial.asked(), ["uninstall"]);
-    assert!(!trial.folder().exists());
+    assert!(!was_removed_already(&trial.dirs, &run));
+    trial.asked();
+    assert!(crate::install::remove_placed(&trial.dirs, &run), "as Remove does");
+    assert_eq!(trial.asked_whole(), [format!("--json uninstall {PACKAGE} --engine apk-starter")]);
+    assert!(!trial.folder().exists() && !trial.has_the_app());
+}
+
+/// The whole way from the plan: fetched to the store's own folder, checked, handed over.
+#[test]
+fn an_android_game_goes_from_its_page_to_teacake() {
+    use crate::install::{execute, finish, plan, Action};
+    let trial = Trial::new("way");
+    // (The game's file, by its SHA-256.)
+    struct Site;
+    impl Http for Site {
+        fn get(&self, url: &str) -> Result<String> {
+            panic!("{url}")
+        }
+        fn download(&self, _: &str, to: &Path, _: side_program::Progress) -> Result<String> {
+            std::fs::create_dir_all(to.parent().unwrap())?;
+            std::fs::write(to, "a game")?;
+            Ok("ab".repeat(32))
+        }
+    }
+    let mut linux = crumpet_fetch::platform::Platform::preset("linux-x64-arch").unwrap();
+    linux.linux.as_mut().unwrap().android = true;
+    let mut game = asset(PACKAGE, SIGNER);
+    let planned = plan(&game, game.info.as_ref().unwrap(), &linux);
+    assert_eq!(planned.action, Action::AndroidApp);
+    let go = |game: &Asset| execute(&planned, game, &Site, &trial.dirs, &|_| panic!("opened"), &mut |_, _| true);
+    // Nothing but the checksum says that it is F-Droid's file.
+    assert!(go(&game).is_err());
+    game.digest = Some(format!("sha256:{}", "cd".repeat(32)));
+    let refused = go(&game).unwrap_err();
+    assert!(matches!(refused, Error::DigestMismatch { .. }), "{refused}");
+    assert_eq!(trial.asked().len(), 0);
+    game.digest = Some(format!("sha256:{}", "ab".repeat(32)));
+    let outcome = go(&game).unwrap();
+    assert_eq!(outcome.file, Some(trial.folder().join("run")));
+    let apks = trial.dirs.cache.join("apks");
+    let given = &trial.asked_whole()[0];
+    assert_eq!(given, &format!("--json info {}", apks.join(&game.name).display()));
+    assert!(std::fs::read_dir(&apks).unwrap().next().is_none(), "and nothing of it stays there");
+    assert!(!trial.dirs.downloads.join(&game.name).exists());
+    // Teacake has put it in the app menu: no second entry.
+    let summary = crumpet_fetch::model::AppSummary::new(
+        crumpet_fetch::model::AppId::parse("fdroid:org.example.mines").unwrap(),
+        "Mines",
+    );
+    let finished = finish::finish(finish::Done {
+        summary: &summary,
+        name: "Mines",
+        version: "1.0",
+        label: "APK",
+        file_name: &game.name,
+        outcome: &outcome,
+        before: None,
+        is_bilby: false,
+        kept_at: None,
+        seen: None,
+        offered: None,
+        now: 1,
+    });
+    assert!(finished.steps.is_empty(), "{:?}", finished.steps);
+}
+
+/// While Teacake gets ready, the file is this install's: see `sweep_parcels`.
+#[test]
+fn the_file_is_not_swept_away_while_teacake_gets_ready() {
+    let trial = Trial::new("swept");
+    trial.says("setup.waits", "");
+    let mut game = asset(PACKAGE, SIGNER);
+    game.digest = Some(format!("sha256:{}", "ab".repeat(32)));
+    struct Site;
+    impl Http for Site {
+        fn get(&self, url: &str) -> Result<String> {
+            panic!("{url}")
+        }
+        fn download(&self, _: &str, to: &Path, _: side_program::Progress) -> Result<String> {
+            std::fs::create_dir_all(to.parent().unwrap())?;
+            std::fs::write(to, "a game")?;
+            Ok("ab".repeat(32))
+        }
+    }
+    let plan =
+        crate::install::InstallPlan { action: crate::install::Action::AndroidApp, ..crate::install::save_only() };
+    let file = trial.dirs.cache.join("apks").join(&game.name);
+    let mut there = Vec::new();
+    // (Asked whether to go on only while a program runs: by then the file is in its place.)
+    let mut going = |_: u64, _: Option<u64>| {
+        crate::install::sweep_parcels(&trial.dirs);
+        there.push(file.exists());
+        false
+    };
+    let stopped = crate::install::execute(&plan, &game, &Site, &trial.dirs, &|_| Ok(()), &mut going);
+    assert!(matches!(stopped, Err(Error::Cancelled)));
+    assert!(!there.is_empty() && there.iter().all(|there| *there), "{there:?}");
+}
+
+/// The engine has the app from the start, and is long in getting it ready.
+#[test]
+fn an_install_that_was_stopped_leaves_no_app_behind() {
+    let trial = Trial::new("stopped");
+    trial.install(SIGNER).unwrap();
+    crate::install::remove_placed(&trial.dirs, &trial.folder().join("run"));
+    let stop_at_open = || {
+        let mut going = |_: u64, _: Option<u64>| {
+            !std::fs::read_to_string(trial.root.join("asked")).unwrap_or_default().contains("--json open")
+        };
+        let file = trial.root.join("game.apk");
+        trial.says("open.waits", "");
+        trial.asked();
+        let stopped = install_with(&Nothing, &trial.dirs, &asset(PACKAGE, SIGNER), &file, None, &mut going);
+        std::fs::remove_file(trial.root.join("open.waits")).unwrap();
+        assert!(matches!(stopped, Err(Error::Cancelled)));
+    };
+    stop_at_open();
+    assert!(!trial.has_the_app() && !trial.folder().exists());
+    // One that was here before keeps what was saved in it.
+    trial.install(SIGNER).unwrap();
+    stop_at_open();
+    assert!(trial.has_the_app() && trial.folder().join("run").is_file());
+    // Also one that Teacake was given without Crumpet.
+    std::fs::remove_dir_all(trial.folder()).unwrap();
+    stop_at_open();
+    assert!(trial.has_the_app());
+}
+
+/// Only Teacake's own build of the engine keeps apps apart.
+#[test]
+fn an_app_is_not_started_in_another_engine() {
+    let trial = Trial::new("another");
+    let run = trial.install(SIGNER).unwrap();
+    trial.asked();
+    let engine = trial.root.join("flatpak/app/io.github.Jimbambuli.ApkStarter/x86_64");
+    std::fs::rename(engine.join("teacake"), engine.join("stable")).unwrap();
+    assert!(!started(&run) && trial.asked_whole().is_empty());
+    std::fs::rename(engine.join("stable"), engine.join("teacake")).unwrap();
+    assert!(started(&run));
+}
+
+/// What an update left behind under another name is cleared by itself, but never an app with
+/// what was saved in it; and it is no app that runs as one file, nor asked for its icon.
+#[test]
+fn an_android_app_is_never_cleared_away_by_itself() {
+    let trial = Trial::new("cleared");
+    let run = trial.install(SIGNER).unwrap();
+    let new = trial.dirs.applications.join("new.AppImage");
+    std::fs::write(&new, "new").unwrap();
+    let library: crumpet_fetch::library::Library = serde_json::from_value(serde_json::json!({"library": [
+        {"id": "fdroid:org.example.mines", "name": "Mines", "version": "1", "path": new, "store_managed": true,
+         "left_behind": [run]},
+        {"id": "fdroid:org.example.mines2", "name": "Mines", "version": "1", "path": run, "store_managed": true}]}))
+    .unwrap();
+    let mut alone = library.clone();
+    alone.library.pop();
+    trial.asked();
+    crate::install::clear_left_behind(&trial.dirs, &alone, None);
+    assert!(run.is_file() && trial.has_the_app() && trial.asked_whole().is_empty());
+    let report = crate::storage::measure(&trial.dirs, &trial.dirs.downloads, &library.library[1..]);
+    assert!(report.largest.is_empty(), "{:?}", report.largest);
+    crate::install::add_menu_entry(&trial.dirs, "fdroid:org.example.mines", "Mines", &run).unwrap();
+    assert!(trial.asked_whole().is_empty(), "asked for its icon, it would have started");
 }
 
 #[test]
@@ -272,6 +502,18 @@ fn without_teacakes_own_engine_nothing_is_installed() {
     assert!(detail(trial.install(SIGNER).unwrap_err()).contains("kept apart"));
     assert_eq!(trial.asked(), ["info", "setup"]);
     assert!(!trial.folder().exists());
+    // What Teacake installed instead does not stay, or is said to.
+    assert_eq!(trial.builds().len(), 0);
+    let asked = std::fs::read_to_string(trial.root.join("flatpak-asked")).unwrap();
+    let build = "app/io.github.Jimbambuli.ApkStarter/x86_64/stable";
+    assert_eq!(asked, format!("uninstall --user --noninteractive {build}\n"));
+    trial.says("flatpak-fails", "");
+    assert!(detail(trial.install(SIGNER).unwrap_err()).contains("is still there"));
+    // One that was there before is the person's.
+    std::fs::remove_file(trial.root.join("flatpak-fails")).unwrap();
+    assert!(!detail(trial.install(SIGNER).unwrap_err()).contains("is still there"));
+    assert_eq!(trial.builds(), ["x86_64/stable"]);
+    trial.asked();
     // Nor beside a program that Teacake would use instead of it.
     std::fs::remove_file(trial.root.join("no-engine")).unwrap();
     a_program(&trial.root.join("bin/apk-starter"), "#!/bin/sh\n");
@@ -285,7 +527,7 @@ fn flatpak_is_known_by_its_name_or_its_path() {
     trial.dirs.flatpak = PathBuf::from("no-such-flatpak");
     assert!(detail(trial.install(SIGNER).unwrap_err()).contains("Install Flatpak"));
     // (As `Dirs` has it on a real computer: a name, found by the system. Any program does.)
-    trial.dirs.flatpak = PathBuf::from("true");
+    trial.dirs.flatpak = PathBuf::from("true"); // (not shown)
     trial.install(SIGNER).unwrap();
 }
 
@@ -315,11 +557,17 @@ fn an_app_teacake_could_not_remove_stays() {
     let run = trial.install(SIGNER).unwrap();
     trial.fails("uninstall", "engine_start", "no answer");
     assert!(detail(remove(&trial.dirs, &run).unwrap_err()).contains("no answer"));
-    assert!(run.is_file());
+    assert!(!crate::install::remove_placed(&trial.dirs, &run) && run.is_file());
+    // Nor while Teacake would ask another engine, which does not have it.
+    let other = trial.root.join("bin/apk-starter");
+    a_program(&other, "#!/bin/sh\n");
+    assert!(detail(remove(&trial.dirs, &run).unwrap_err()).contains("apk-starter") && run.is_file());
+    std::fs::remove_file(other).unwrap();
     // Nor is it believed to be gone where Teacake cannot say what is there.
     trial.fails("uninstall", "general", "not installed");
     trial.fails("list", "general", "no answer");
     assert!(remove(&trial.dirs, &run).is_err() && run.is_file());
+    assert!(!was_removed_already(&trial.dirs, &run));
     std::fs::remove_file(trial.root.join("list.fails")).unwrap();
     let list = |package: &str, engine: &str| {
         let app = format!(r#"{{"package":"{package}","label":"Mines","engine":"{engine}"}}"#);
@@ -335,6 +583,7 @@ fn an_app_teacake_could_not_remove_stays() {
     // Removed already without Crumpet, it is only forgotten. (Teacake says no more of that
     // than that it failed.)
     list(PACKAGE, "droidloom");
+    assert!(was_removed_already(&trial.dirs, &run), "what was saved in it may be there still");
     remove(&trial.dirs, &run).unwrap();
     assert!(!trial.folder().exists());
 }
@@ -390,6 +639,10 @@ fn teacake_is_fetched_once_and_only_as_it_was_pinned() {
     let newer = Release { version: "0.3.0", ..PINNED };
     site.fails.set(true);
     trial.install_from(&site, Some(newer), SIGNER).unwrap();
+    // Stopped, it is not installed all the same.
+    trial.asked();
+    let stopped = trial.install_from(&Stopped, Some(newer), SIGNER);
+    assert!(matches!(stopped, Err(Error::Cancelled)) && trial.asked().is_empty());
     site.fails.set(false);
     trial.install_from(&site, Some(newer), SIGNER).unwrap();
     trial.install_from(&Nothing, Some(newer), SIGNER).expect("it is here at the same place");

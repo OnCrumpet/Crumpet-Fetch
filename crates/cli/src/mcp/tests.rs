@@ -193,6 +193,11 @@ fn a_program_for_windows_says_how_it_runs_here() {
     assert!(blocked["will_not_work_here"].as_str().unwrap().contains("anti-cheat"), "{blocked}");
     let windows = Catalog::demo(Platform::preset("windows-x64").unwrap());
     assert!(listed(&windows, &app).get("note").is_none());
+    // So does a game for Android.
+    let mut linux = Platform::preset("linux-x64-arch").unwrap();
+    linux.linux.as_mut().unwrap().android = true;
+    let game = crumpet_fetch::model::AppSummary::new(AppId::parse("fdroid:org.example.mines").unwrap(), "Mines");
+    assert_eq!(listed(&Catalog::demo(linux), &game)["note"], compat::VIA_TEACAKE);
 }
 
 #[test]

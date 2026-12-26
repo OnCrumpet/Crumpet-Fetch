@@ -73,15 +73,13 @@ pub struct Here {
 /// apps), else missing. A name already taken (two ids of one app) is not repeated.
 pub fn for_here(wanted: Vec<Wanted>, sources: &[SourceKind], platform: &Platform) -> Here {
     let mut here = Here::default();
-    // (A phone's Firefox from F-Droid is Flathub's on a computer.)
-    let to_pick_from = &essentials::to_pick_from(sources, platform);
     for app in wanted {
         let Some(id) = AppId::parse(&app.id).filter(|id| crumpet_fetch::model::valid_key(id.source, &id.key)) else {
             continue;
         };
         let known =
             essentials::all().iter().find(|known| known.ids.iter().any(|other| other.eq_ignore_ascii_case(&app.id)));
-        let found = match known.and_then(|known| known.here(to_pick_from, platform).map(|summary| (known, summary))) {
+        let found = match known.and_then(|known| known.here(sources, platform).map(|summary| (known, summary))) {
             // Its well-known version here (on Linux, Firefox from Flathub for Windows' winget one).
             Some((known, summary)) => Some(Favourite {
                 id: summary.id.to_string(),

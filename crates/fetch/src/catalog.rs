@@ -305,6 +305,23 @@ fn way_through_proton(id: &AppId) -> bool {
     crate::related::family_of(crate::related::families(), &id).is_some_and(|family| family.members.iter().any(is_it))
 }
 
+/// F-Droid as this device has it: every app on Android, the games on a Linux that runs
+/// them, and elsewhere only to be looked at.
+#[cfg(any(feature = "net", test))]
+fn fdroid_for(
+    platform: &Platform,
+    http: Arc<dyn Http>,
+    cache: &std::path::Path,
+    language: &Arc<std::sync::RwLock<String>>,
+) -> crate::source::fdroid::FDroid {
+    let fdroid = crate::source::fdroid::FDroid::new(http);
+    match platform.os {
+        crate::platform::Os::Android => fdroid.with_index(cache, language.clone()),
+        _ if platform.runs_android() => fdroid.with_index(cache, language.clone()).only_games(platform),
+        _ => fdroid,
+    }
+}
+
 /// Is what a Linux gets from this source made for another system, and set up to run here:
 /// winget's Windows programs, and F-Droid's Android games?
 fn borrows(kind: SourceKind) -> bool {
@@ -527,14 +544,7 @@ impl Catalog {
         }
         // F-Droid's signed index is 78 MB the first time: read only where its apps
         // can be installed. Anywhere else F-Droid is only looked at.
-        let fdroid = crate::source::fdroid::FDroid::new(shared);
-        let fdroid = match platform.os {
-            crate::platform::Os::Android => fdroid.with_index(&cache_dir, catalog.language.clone()),
-            _ if platform.runs_android() => {
-                fdroid.with_index(&cache_dir, catalog.language.clone()).only_games(&platform)
-            }
-            _ => fdroid,
-        };
+        let fdroid = fdroid_for(&platform, shared, &cache_dir, &catalog.language);
         catalog.fdroid_index = fdroid.index();
         catalog.sources.push(Arc::new(fdroid));
         // The other F-Droid-format repositories, as built in until the client says
@@ -3726,6 +3736,30 @@ mod tests {
         assert_eq!(asked.len(), 2, "{asked:?}");
         assert!(asked[0].0.ends_with("mines-linux-amd64.tar.gz"), "what is made for here comes first");
         assert_eq!(asked[1], (theirs.url, Some(crate::compat::VIA_TEACAKE.to_string())));
+    }
+
+    /// On Linux its games and no other app, from its signed index; on a phone all of it.
+    #[test]
+    fn a_linux_has_f_droids_games_and_a_phone_all_its_apps() {
+        let folder = std::env::temp_dir().join("crumpet-no-such-index"); // (nothing is kept there)
+        let of = |platform: &Platform| fdroid_for(platform, Arc::new(crate::demo::DemoHttp), &folder, &Arc::default());
+        let (linux, phone) = (of(&with_teacake()), of(&Platform::preset("android-arm64").unwrap()));
+        assert!(linux.index().is_some() && linux.lists_kind("games") && !linux.lists_kind("music"));
+        assert!(phone.index().is_some() && phone.lists_kind("music"));
+        assert!(of(&Platform::preset("linux-x64-arch").unwrap()).index().is_none(), "nothing big is fetched");
+    }
+
+    /// Of two games whose names fit alike, the one made for here comes first.
+    #[test]
+    fn an_android_game_comes_after_one_made_for_linux_in_a_search() {
+        let first = |kind: SourceKind| {
+            let mut catalog = Catalog::demo(with_teacake());
+            let quick = |kind, name| Arc::new(Slow(kind, name, std::time::Duration::ZERO)) as Arc<dyn Source>;
+            catalog.sources = vec![quick(kind, "org.example.mines"), quick(SourceKind::Snap, "org.example.mines")];
+            catalog.search("mines").apps[0].id.source
+        };
+        assert_eq!(first(SourceKind::Flathub), SourceKind::Flathub, "both made for here: as they were found");
+        assert_eq!(first(SourceKind::FDroid), SourceKind::Snap);
     }
 
     /// F-Droid gives no ages. And what is put forward here is made for this system.

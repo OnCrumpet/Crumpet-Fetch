@@ -364,9 +364,12 @@ impl Platform {
     /// version of it there to fetch? (Where Flatpak is missing, which
     /// their engine needs, each app says so: that can be put right.)
     pub fn could_run_android(&self) -> bool {
-        self.suits_teacake()
-            && crate::teacake::keeps_apart()
-            && (crate::teacake::release(self.arch).is_some() || on_path("teacake"))
+        let to_be_had = crate::teacake::release(self.arch).is_some() || on_path("teacake");
+        self.could_run_android_with(crate::teacake::keeps_apart(), to_be_had)
+    }
+
+    fn could_run_android_with(&self, keeps_apart: bool, to_be_had: bool) -> bool {
+        self.suits_teacake() && keeps_apart && to_be_had
     }
 
     /// A 64-bit Linux of either kind Teacake is built for. Not a device with Ubuntu Touch,
@@ -380,7 +383,12 @@ impl Platform {
     /// Offer Android apps here from now on, or stop: only where they could run. (On
     /// Android itself they are what it runs, and this changes nothing.)
     pub fn offer_android(&mut self, wanted: bool) {
-        let can = wanted && self.could_run_android();
+        let can = self.could_run_android();
+        self.switch_android(wanted, can);
+    }
+
+    fn switch_android(&mut self, wanted: bool, can: bool) {
+        let can = wanted && can;
         if let Some(linux) = self.linux.as_mut() {
             linux.android = can;
         }
@@ -1046,7 +1054,13 @@ mod tests {
         let asked = |preset: &str| {
             let mut device = Platform::preset(preset).unwrap();
             assert!(!device.runs_android(), "{preset}: off as it comes");
-            device.linux.iter_mut().for_each(|linux| linux.android = true);
+            let can = device.could_run_android_with(true, true);
+            for (wanted, can) in [(false, can), (true, false), (true, can)] {
+                device.switch_android(wanted, can);
+                assert_eq!(device.runs_android(), wanted && can, "{preset}");
+            }
+            assert!(!device.could_run_android_with(false, true), "the apps would not be kept apart");
+            assert!(!device.could_run_android_with(true, false), "Teacake is not to be had");
             device
         };
         for preset in ["linux-x64-arch", "linux-x64-alpine", "linux-arm64-debian"] {

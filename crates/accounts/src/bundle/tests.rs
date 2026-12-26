@@ -58,20 +58,12 @@ fn bilbys_own_list_is_read_and_anything_else_is_not() {
     assert!(read("not a list").is_none());
 }
 
-/// A game of F-Droid's is brought to another Linux that runs them. A phone's Firefox from
-/// there is still Flathub's.
+/// A game of F-Droid's is brought to another Linux that runs them.
 #[test]
 fn f_droids_games_are_brought_to_a_linux_that_runs_them() {
-    let wanted = |id: &str, name: &str| Wanted { id: id.into(), name: name.into() };
-    let phones = wanted("fdroid:org.mozilla.fennec_fdroid", "Fennec");
-    let list = vec![wanted("fdroid:org.example.mines", "Example Mines"), phones];
+    let list = vec![Wanted { id: "fdroid:org.example.mines".into(), name: "Example Mines".into() }];
     let linux = Platform::preset("linux-x64-arch").unwrap();
-    let ids = |sources: &[SourceKind]| {
-        let here = for_here(list.clone(), sources, &linux);
-        (here.apps.into_iter().map(|app| app.id).collect::<Vec<_>>(), here.missing)
-    };
-    let (found, missing) = ids(&[SourceKind::Flathub, SourceKind::FDroid]);
-    assert_eq!(found[0], "fdroid:org.example.mines", "{found:?}");
-    assert!(missing.is_empty());
-    assert_eq!(ids(&[SourceKind::Flathub]).1[0], "Example Mines", "off as it comes");
+    let here = for_here(list.clone(), &[SourceKind::Flathub, SourceKind::FDroid], &linux);
+    assert_eq!(here.apps.iter().map(|app| app.id.as_str()).collect::<Vec<_>>(), ["fdroid:org.example.mines"]);
+    assert_eq!(for_here(list, &[SourceKind::Flathub], &linux).missing, ["Example Mines"], "off as it comes");
 }

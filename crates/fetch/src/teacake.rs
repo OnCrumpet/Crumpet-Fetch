@@ -26,10 +26,16 @@ pub fn keeps_apart() -> bool {
         const CREATE_RULESET: libc::c_long = 444;
         // SAFETY: no pointer is passed, and with that flag the call only answers a number.
         let version = unsafe { libc::syscall(CREATE_RULESET, std::ptr::null::<libc::c_void>(), 0usize, 1u32) };
-        version >= 2
+        enough(version)
     }
     #[cfg(not(target_os = "linux"))]
     false
+}
+
+/// Is this version of Landlock enough? (Below nought: there is none.)
+#[cfg(target_os = "linux")]
+fn enough(version: libc::c_long) -> bool {
+    version >= 2
 }
 
 /// The one to fetch on a computer that has none. Always one that was tried with Crumpet,
@@ -39,4 +45,12 @@ pub fn keeps_apart() -> bool {
 /// only a computer that has Teacake already is offered Android apps.]
 pub fn release(_arch: Arch) -> Option<Release> {
     None
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #[test]
+    fn an_engine_that_could_not_keep_apps_apart_is_not_enough() {
+        assert_eq!([-1, 0, 1, 2, 7].map(super::enough), [false, false, false, true, true]);
+    }
 }

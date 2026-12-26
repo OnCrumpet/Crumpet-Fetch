@@ -758,6 +758,9 @@ mod tests {
         assert!(new[0].categories.contains(&"chat"), "{:?}", new[0].categories);
         assert_eq!(new[2].icon_url, None, "a picture outside the repository is not taken");
         assert_eq!(new[1].summary, "");
+        // None of them is a game: a Linux that runs only those has no such list.
+        let linux = Platform::preset("linux-x64-arch").unwrap();
+        assert!(FDroid::new(Arc::new(Repo)).only_games(&linux).later_collections(10).is_empty());
     }
 
     #[test]
@@ -804,6 +807,11 @@ mod tests {
                     Some("puzzle-game/2/") if self.broken.load(SeqCst) => Err(Error::Parse("no answer".to_string())),
                     Some("puzzle-game/2/") => Ok(entry("org.example.maze")),
                     Some(_) => Ok(String::new()),
+                    None if url.contains("/search_apps?") => {
+                        let hit =
+                            |id: &str| format!(r#"{{"name":"{id}","url":"https://f-droid.org/en/packages/{id}"}}"#);
+                        Ok(format!(r#"{{"apps":[{},{}]}}"#, hit("org.example.clock"), hit("org.example.maze")))
+                    }
                     None => Err(Error::NotFound(url.to_string())),
                 }
             }
@@ -849,9 +857,13 @@ mod tests {
         let fdroid = FDroid::new(site.clone()).only_games(&pc);
         assert_eq!(names(fdroid.listed(of_fdroid())), ["org.example.jigsaw", "org.example.maze"]);
         assert!(fdroid.lists_kind("games") && !fdroid.lists_kind("music"));
+        assert_eq!(names(fdroid.search("example", 9).unwrap()), ["org.example.maze"]);
+        assert_eq!(names(FDroid::new(site.clone()).search("example", 9).unwrap()).len(), 2);
+        assert!(fdroid.browse("games", None, 9).is_some());
         // On a TV most cannot be played, and which can is in the index, which is not here.
         let tv = Platform { form_factor: crate::platform::FormFactor::Tv, ..pc };
-        assert!(FDroid::new(site).only_games(&tv).listed(of_fdroid()).is_empty());
+        let on_tv = FDroid::new(site).only_games(&tv);
+        assert!(on_tv.listed(of_fdroid()).is_empty() && on_tv.browse("games", None, 9).is_none());
     }
 
     #[test]

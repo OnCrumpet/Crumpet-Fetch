@@ -2161,6 +2161,11 @@ mod tests {
         let groups = group_for(found(), &linux);
         assert_eq!(groups.len(), 1);
         assert_eq!((groups[0].lead.id.source, groups[0].why), (SourceKind::Flathub, Why::NotAndroid));
+        // One that carries a warning still stands before it.
+        let mut warned = found();
+        warned[1].warning = Some("Out of date".into());
+        warned.reverse();
+        assert_eq!(group_for(warned, &linux)[0].lead.id.source, SourceKind::Flathub);
         // Nor does it stand before a build for Linux that is only a file to unpack.
         for turned in [false, true] {
             let mut archive = app("github:TeamNewPipe/NewPipe", "NewPipe");

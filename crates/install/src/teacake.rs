@@ -96,6 +96,11 @@ fn runner_to_install_with(
     release: Option<Release>,
     progress: side_program::Progress,
 ) -> Result<PathBuf> {
+    // One at a time: another Crumpet app may be fetching it to the same place.
+    let _turn = release.map(|_| {
+        let _ = std::fs::create_dir_all(runner_home(dirs));
+        crumpet_fetch::turn::Turn::wait(&runner_home(dirs).join("teacake"))
+    });
     let here = find_runner(dirs);
     let (Some(release), None | Some(true)) = (release, here.as_ref().map(|here| here.starts_with(root(dirs)))) else {
         return here.ok_or_else(|| {
@@ -207,37 +212,86 @@ fn refused(said: &str) -> Error {
 
 /// The builds of the engine on this computer: the branch each is on, and which state of it
 /// is in use (what Flatpak's `active` link names).
+/// The branch is after the processor, as Flatpak names a build: `x86_64/teacake`.
 fn engines(dirs: &Dirs) -> Vec<(String, PathBuf)> {
     let inside = |folder: PathBuf| std::fs::read_dir(folder).into_iter().flatten().flatten();
     let processors = dirs.flatpak_roots.iter().flat_map(|root| inside(root.join("app").join(FLATPAK.0)));
-    let branches = processors.flat_map(|processor| inside(processor.path()));
+    let branches = processors.flat_map(|processor| {
+        let name = processor.file_name().to_string_lossy().to_string();
+        inside(processor.path()).map(move |branch| (name.clone(), branch))
+    });
     branches
-        .filter_map(|branch| {
+        .filter_map(|(processor, branch)| {
             let active = branch.path().join("active");
             let state = std::fs::read_link(&active).ok().or_else(|| active.exists().then(PathBuf::new))?;
-            Some((branch.file_name().to_string_lossy().to_string(), state))
+            Some((format!("{processor}/{}", branch.file_name().to_string_lossy()), state))
         })
         .collect()
 }
 
-/// Teacake's own build, of these.
-fn own(engines: &[(String, PathBuf)]) -> Option<&PathBuf> {
-    engines.iter().find(|(branch, _)| branch == FLATPAK.1).map(|(_, state)| state)
+fn is_own(build: &str) -> bool {
+    build.split_once('/').is_some_and(|(_, branch)| branch == FLATPAK.1)
 }
 
-/// Is there no engine on this computer any more, that an Android app could run in? What
-/// was saved in the apps may outlast it: Flatpak keeps that unless it is told not to.
-pub fn engine_is_gone(dirs: &Dirs) -> bool {
+/// Teacake's own build, of these.
+fn own(engines: &[(String, PathBuf)]) -> Option<&PathBuf> {
+    engines.iter().find(|(build, _)| is_own(build)).map(|(_, state)| state)
+}
+
+/// Is there no engine on this computer any more, that an Android app could run in?
+fn engine_is_gone(dirs: &Dirs) -> bool {
     engines(dirs).is_empty()
+}
+
+/// Has the engine this app no longer: was one of them removed without Crumpet? What was
+/// saved in the app may then still be there, since both Flatpak and APK Starter's own
+/// window keep that unless they are told not to; and nobody is left to ask for it.
+pub fn was_removed_already(dirs: &Dirs, program: &Path) -> bool {
+    let Some(package) = folder_of(dirs, program).as_deref().and_then(package_of) else { return false };
+    engine_is_gone(dirs) || find_runner(dirs).is_some_and(|runner| has_app(&runner, &package) == Some(false))
+}
+
+/// Has the engine this app? `None`: Teacake could not say.
+fn has_app(runner: &Path, package: &str) -> Option<bool> {
+    let listed = ask(runner, &["list"], &mut || true).ok()?.ok()?;
+    Some(listed.as_array()?.iter().any(|app| app["package"] == *package && app["engine"] == ENGINE))
+}
+
+/// Not while a program `apk-starter` is on this computer. Teacake uses that before any
+/// Flatpak, and it keeps apps of its own, elsewhere.
+fn no_other_engine(dirs: &Dirs) -> Result<()> {
+    if !dirs.programs.iter().any(|dir| dir.join(ENGINE).is_file()) {
+        return Ok(());
+    }
+    Err(Told::new("Remove the other copy of APK Starter first.")
+        .detail("The program apk-starter is on this computer. Teacake would use it instead of its own build, which is the one that keeps apps apart from your files.")
+        .into())
+}
+
+/// Take away the builds of the engine that `setup` put here in place of Teacake's own: it
+/// would run every Android app the person opens in them, and they keep none apart. (Those
+/// that were here before are the person's. What Flatpak fetched for them to run in stays:
+/// Teacake's own build needs the same.) Whether none is left.
+fn take_back(dirs: &Dirs, before: &[(String, PathBuf)]) -> bool {
+    let new = |build: &String| !is_own(build) && !before.iter().any(|(there, _)| there == build);
+    for (build, _) in engines(dirs).iter().filter(|(build, _)| new(build)) {
+        let name = format!("app/{}/{build}", FLATPAK.0); // (not shown)
+        let mut command = Command::new(&dirs.flatpak);
+        command.args(["uninstall", "--user", "--noninteractive", &name]);
+        let mut said = |line: &str| {
+            journal::note(line);
+            Ok(())
+        };
+        let done = side_program::run(command, &|_| None, &mut said, &mut || true);
+        journal::note(format!("Took {name} back: {}", done.is_ok_and(|said| said.ended_well)));
+        // (not shown)
+    }
+    !engines(dirs).iter().any(|(build, _)| new(build))
 }
 
 /// Have the engine there that goes with this Teacake.
 fn set_up_engine(dirs: &Dirs, runner: &Path, going: &mut dyn FnMut() -> bool) -> Result<()> {
-    if dirs.programs.iter().any(|dir| dir.join(ENGINE).is_file()) {
-        return Err(Told::new("Remove the other copy of APK Starter to install Android apps.")
-            .detail("The program apk-starter is on this computer. Teacake would use it instead of its own build, which is the one that keeps apps apart from your files.")
-            .into());
-    }
+    no_other_engine(dirs)?;
     // (Asked, not looked for: what is known of it may be its name alone.)
     let flatpak = Command::new(&dirs.flatpak).arg("--version").stdin(std::process::Stdio::null()).output();
     if flatpak.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
@@ -269,23 +323,28 @@ fn set_up_engine(dirs: &Dirs, runner: &Path, going: &mut dyn FnMut() -> bool) ->
         return Ok(());
     }
     stage::on(Stage::GettingReady);
-    let asked = ask(runner, &["setup", ENGINE], going)?;
+    let asked = ask(runner, &["setup", ENGINE], going);
     let after = engines(dirs);
+    let taken_back = take_back(dirs, &before);
+    let asked = asked?;
     if own(&after).is_none() {
-        let said = match asked {
-            Err((_, said)) => format!("Teacake said: {said}"),
-            Ok(_) => "Teacake's own build of APK Starter could not be fetched. Without it, Android apps would not be kept apart from your files.".to_string(),
-        };
-        return Err(Told::new("What Android apps need to run here could not be set up.")
-            .detail(said)
-            .action(crumpet_fetch::told::Action::TryAgain)
-            .into());
+        let told = Told::new("What Android apps need to run here could not be set up.");
+        const OWN: &str = "Teacake's own build of APK Starter could not be fetched. Without it, Android apps would not be kept apart from your files.";
+        return Err(match asked {
+            Err((_, said)) => {
+                told.detail(format!("Teacake said: {said}")).action(crumpet_fetch::told::Action::TryAgain)
+            }
+            // (No "Try again": where that build was never published it cannot help.)
+            Ok(_) if taken_back => told.detail(OWN),
+            Ok(_) => told.detail(format!("{OWN} The official APK Starter was installed instead, and is still there.")),
+        }
+        .into());
     }
     match asked {
         // It says so too where its own build could not be had, and the official one was put
         // beside the older of its own. Then this is tried again with the next app. (So it
         // is for somebody who has both, and the newest of its own: they cannot be told apart.)
-        Ok(_) if own(&before) == own(&after) && after.len() > 1 => {
+        Ok(_) if own(&before) == own(&after) && after.iter().any(|(build, _)| !is_own(build)) => {
             journal::note("The engine may not have been updated"); // (not shown)
         }
         // (Not written: it is set up again next time.)
@@ -348,15 +407,37 @@ fn install_with(
     }
     set_up_engine(dirs, &runner, &mut going)?;
     stage::on(Stage::Installing);
-    let done = ask(&runner, &["open", &path, "--engine", ENGINE, "--no-launch"], &mut going)?;
-    done.map_err(|(_, said)| refused(&said))?;
+    // The engine has an app before it is done with it. Stopped there, or with a full disk,
+    // an app that was not here before is taken out again: nothing else would lead to it.
+    let new = !folder.join(RUN).is_file() && has_app(&runner, &package) == Some(false);
+    let placed = ask(&runner, &["open", &path, "--engine", ENGINE, "--no-launch"], &mut going)
+        .and_then(|done| done.map_err(|(_, said)| refused(&said)))
+        .and_then(|_| write_start(dirs, &runner, &folder, &package, &signer));
+    if placed.is_err() && new {
+        let _ = ask(&runner, &["uninstall", &package, "--engine", ENGINE], &mut || true);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+    placed
+}
 
-    std::fs::create_dir_all(&folder)?;
+/// Write what starts an app, and who signed it.
+fn write_start(dirs: &Dirs, runner: &Path, folder: &Path, package: &str, signer: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(folder)?;
     std::fs::write(folder.join("signer"), signer)?;
     let start = folder.join(RUN);
+    // Teacake starts it in whatever engine it finds. Only in its own is the app kept apart,
+    // so without that one it is not started from here. [The entry Teacake makes in the app
+    // menu has no such check: that is for Teacake to add.]
+    let own = |root: &PathBuf| format!("{}/*/{}/active", quoted(&root.join("app").join(FLATPAK.0)), FLATPAK.1);
     let script = format!(
-        "#!/bin/sh\n# Written by Crumpet Market.\nexec {} launch {package} --engine {ENGINE}\n",
-        quoted(&runner)
+        "#!/bin/sh\n# Written by Crumpet Market.\n\
+         command -v {ENGINE} >/dev/null && {{ echo 'Remove the other copy of APK Starter first.' >&2; exit 1; }}\n\
+         for engine in {}; do\n    \
+         [ -e \"$engine\" ] && exec {} launch {package} --engine {ENGINE}\n\
+         done\n\
+         echo \"Install this app again: Teacake's own APK Starter, which it runs in, is not here any more.\" >&2\nexit 1\n",
+        dirs.flatpak_roots.iter().map(own).collect::<Vec<_>>().join(" "),
+        quoted(runner)
     );
     std::fs::write(&start, script)?;
     #[cfg(unix)]
@@ -398,6 +479,7 @@ pub(crate) fn remove(dirs: &Dirs, program: &Path) -> Result<()> {
     let folder = folder_of(dirs, program).ok_or_else(|| Error::NotFound(program.display().to_string()))?;
     let package = package_of(&folder).unwrap_or_default();
     // (Without any engine there is nothing left to ask: see `engine_is_gone`.)
+    no_other_engine(dirs)?;
     if !engine_is_gone(dirs) {
         let runner = find_runner(dirs).ok_or_else(|| {
             Error::Unsupported("Teacake isn't on this computer any more, and only it can remove Android apps.".into())
@@ -406,11 +488,7 @@ pub(crate) fn remove(dirs: &Dirs, program: &Path) -> Result<()> {
         // It has no word for an app that was not there, one removed without Crumpet: so it
         // is asked what is.
         if let Err((_, said)) = asked {
-            let listed = ask(&runner, &["list"], &mut || true)?.ok();
-            let there = |apps: &Vec<serde_json::Value>| {
-                apps.iter().any(|app| app["package"] == *package && app["engine"] == ENGINE)
-            };
-            if listed.as_ref().and_then(|apps| apps.as_array()).is_none_or(there) {
+            if has_app(&runner, &package) != Some(false) {
                 return Err(Told::new(format!("{NAME} could not be removed."))
                     .plain("This could not be removed.")
                     .detail(format!("Teacake said: {said}"))

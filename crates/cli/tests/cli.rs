@@ -838,3 +838,46 @@ fn a_store_that_is_taken_out_takes_its_sign_in_along() {
     assert!(!secrets().contains("open-sesame") && !learned(), "{}", secrets());
     let _ = std::fs::remove_dir_all(home);
 }
+
+/// An Android game is Teacake's to remove. One it could not stays in the library, where it
+/// can be removed another time.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_android_game_that_teacake_could_not_remove_stays_in_the_library() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home();
+    assert!(run_in(&home, &["--demo", "--as", "linux-x64-arch", "install", "github:tidewave/tidewave"])
+        .status
+        .success());
+    let placed = find(&home, "Tidewave-3.4.0-x86_64.AppImage").expect("the placed file");
+    let run = placed.with_file_name("Android").join("org.example.mines").join("run");
+    std::fs::create_dir_all(run.parent().unwrap()).unwrap();
+    std::fs::rename(&placed, &run).unwrap();
+    let state = find(&home, "demo-library.json").expect("the library");
+    let text = std::fs::read_to_string(&state).unwrap();
+    std::fs::write(&state, text.replace(&placed.display().to_string(), &run.display().to_string())).unwrap();
+    // An engine is there, and a Teacake that fails at everything.
+    let engine = home.join(".local/share/flatpak/app/io.github.Jimbambuli.ApkStarter/x86_64/teacake/active");
+    std::fs::create_dir_all(&engine).unwrap();
+    let programs = home.join("programs");
+    std::fs::create_dir_all(&programs).unwrap();
+    let teacake = programs.join("teacake");
+    std::fs::write(
+        &teacake,
+        "#!/bin/sh\necho '{\"ok\":false,\"error\":{\"code\":\"general\",\"message\":\"no\"}}'\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&teacake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", programs.display(), std::env::var("PATH").unwrap_or_default());
+    let mut remove = command_in(&home, &["--demo", "--as", "linux-x64-arch", "remove", "github:tidewave/tidewave"]);
+    remove.env("PATH", path).env("XDG_DATA_HOME", home.join(".local/share"));
+    let refused = remove.output().unwrap();
+    assert!(!refused.status.success(), "{}", String::from_utf8_lossy(&refused.stdout));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("Teacake did not remove it"));
+    assert!(run.is_file() && std::fs::read_to_string(&state).unwrap().contains("tidewave"));
+    // With the engine gone there is nothing to remove it from, and it says what may stay.
+    std::fs::remove_dir_all(home.join(".local/share/flatpak")).unwrap();
+    let removed = remove.output().unwrap();
+    assert!(removed.status.success(), "{}", String::from_utf8_lossy(&removed.stderr));
+    assert!(String::from_utf8_lossy(&removed.stdout).contains("may still be there") && !run.exists());
+}
