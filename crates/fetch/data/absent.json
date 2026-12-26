@@ -1,0 +1,70 @@
+{
+  "_comment": "Well-known apps that people look for and that no source has for some or all devices, so that a search can say so instead of only showing others. 'name' is what its makers call it and 'words' are other things a person types for it. 'makers' are the names its own listing carries where a source has it: an app of the same name by anyone else is not it, in a store or on a code host. 'for' says which systems its makers have it for (windows, macos, linux, android, ios), and 'site' is their page to get it from, both left out where nothing was found. 'closed' is for a service that has ended: who ended it, the year, and what they moved people to. 'from' is where that is said. An entry goes quiet by itself once a source has the app, so one that is out of date does no harm. Written by hand from the check of 501 well-known apps; every page in 'from' was read on 2026-12-25.",
+  "apps": [
+    {
+      "name": "DaVinci Resolve",
+      "words": ["davinci"],
+      "makers": ["Blackmagic Design"],
+      "for": ["windows", "macos", "linux"],
+      "site": "https://www.blackmagicdesign.com/products/davinciresolve",
+      "from": "https://www.blackmagicdesign.com/us/support/content/readme/6aefbffe870f4ba686e61ecb83b19ec0"
+    },
+    {
+      "name": "Adobe Premiere",
+      "words": ["premiere", "premiere pro", "adobe premiere pro"],
+      "makers": ["Adobe"],
+      "for": ["windows", "macos"],
+      "site": "https://www.adobe.com/products/premiere.html",
+      "from": "https://helpx.adobe.com/premiere/desktop/get-started/technical-requirements/adobe-premiere-pro-technical-requirements.html"
+    },
+    {
+      "name": "Arc",
+      "words": ["arc browser"],
+      "makers": ["The Browser Company"],
+      "for": ["windows", "macos"],
+      "site": "https://arc.net/",
+      "from": "https://arc.net/faq"
+    },
+    {
+      "name": "Ardour",
+      "makers": ["Ardour", "Paul Davis"],
+      "for": ["windows", "macos", "linux"],
+      "site": "https://ardour.org/",
+      "from": "https://ardour.org/"
+    },
+    {
+      "name": "FileZilla",
+      "makers": ["Tim Kosse", "FileZilla"],
+      "for": ["windows", "macos", "linux"],
+      "site": "https://filezilla-project.org/",
+      "from": "https://wiki.filezilla-project.org/Download"
+    },
+    {
+      "name": "Strawberry",
+      "words": ["strawberry music player"],
+      "makers": ["Jonas Kvinge", "Strawberry"],
+      "for": ["windows", "macos", "linux"],
+      "site": "https://strawberrymusicplayer.org/",
+      "from": "https://strawberrymusicplayer.org"
+    },
+    {
+      "name": "The Unarchiver",
+      "words": ["unarchiver"],
+      "makers": ["MacPaw"],
+      "for": ["macos"],
+      "site": "https://macpaw.com/theunarchiver",
+      "from": "https://macpaw.com/theunarchiver"
+    },
+    {
+      "name": "Google Authenticator",
+      "makers": ["Google"],
+      "from": "https://support.google.com/accounts/answer/1066447?hl=en&co=GENIE.Platform%3DAndroid"
+    },
+    {
+      "name": "Skype",
+      "makers": ["Microsoft", "Skype"],
+      "closed": { "by": "Microsoft", "year": 2025, "now": "Microsoft Teams" },
+      "from": "https://www.microsoft.com/en-us/copilot/blog/2025/02/28/the-next-chapter-moving-from-skype-to-microsoft-teams/"
+    }
+  ]
+}

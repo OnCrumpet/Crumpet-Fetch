@@ -187,6 +187,9 @@ pub trait Http: Send + Sync {
         None
     }
 
+    /// From now on, do not ask GitHub once only a third of its allowance is left.
+    fn leave_a_third(&self) {}
+
     /// The stores that said to stop asking for a while, and until when: GitHub when
     /// its allowance is used up, any other that answered 429.
     fn spent(&self) -> Vec<Spent> {
@@ -420,6 +423,10 @@ pub struct NetHttp {
     quota: std::sync::Mutex<Option<Quota>>,
     /// The same for its searches, which it counts apart (see `quota_for`).
     search_quota: std::sync::Mutex<Option<Quota>>,
+    /// The last third of both is left alone (see [`Http::leave_a_third`]).
+    leaves_a_third: std::sync::atomic::AtomicBool,
+    /// When GitHub was last asked how much is left (see `learn_allowance`).
+    allowance_asked: std::sync::Mutex<Option<std::time::Instant>>,
     /// Other stores that answered "too many requests", and until when to leave them.
     held: std::sync::Mutex<Vec<Spent>>,
 }
@@ -444,6 +451,11 @@ pub struct Changed {
     pub bytes: Vec<u8>,
     pub etag: Option<String>,
     pub modified: Option<String>,
+}
+
+#[cfg(feature = "net")]
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// A store that said to stop asking for a while (its allowance used up, or "too many
@@ -538,6 +550,8 @@ impl NetHttp {
             github_api: format!("{}/", github_api.trim_end_matches('/')),
             quota: std::sync::Mutex::new(None),
             search_quota: std::sync::Mutex::new(None),
+            leaves_a_third: Default::default(),
+            allowance_asked: Default::default(),
             held: std::sync::Mutex::new(Vec::new()),
         }
     }
@@ -595,8 +609,18 @@ impl NetHttp {
         let number = |name: &str| header(resp, name).and_then(|v| v.trim().parse::<u64>().ok());
         if let (Some(remaining), Some(limit)) = (number("x-ratelimit-remaining"), number("x-ratelimit-limit")) {
             let resets_at = number("x-ratelimit-reset").unwrap_or(0);
-            *quota.lock().unwrap() = Some(Quota { remaining, limit, resets_at });
+            self.take_note(quota, Quota { remaining, limit, resets_at });
         }
+    }
+
+    /// What GitHub said is left. Where a third is to be left, never more than was already
+    /// known within the same hour: of several asked at once, the first answer may come last.
+    fn take_note(&self, quota: &std::sync::Mutex<Option<Quota>>, said: Quota) {
+        let mut quota = quota.lock().unwrap();
+        let same_hour = |known: &Quota| known.resets_at.abs_diff(said.resets_at) < 30;
+        let least = quota.filter(|known| self.leaves_a_third() && same_hour(known));
+        let remaining = least.map_or(said.remaining, |known| known.remaining.min(said.remaining));
+        *quota = Some(Quota { remaining, ..said });
     }
 
     /// GitHub counts searches apart from everything else: ten a minute without a
@@ -650,8 +674,42 @@ impl NetHttp {
         Err(Error::Network(format!("{url} redirects too many times"))) // (not shown)
     }
 
+    fn leaves_a_third(&self) -> bool {
+        self.leaves_a_third.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Where a third is to be left, how much there is has to be known before a request,
+    /// not after it: other programs on this device use the same allowance. So it is asked
+    /// for whenever a minute has passed. This question itself takes nothing from it
+    /// (<https://docs.github.com/en/rest/rate-limit/rate-limit>). Where it goes
+    /// unanswered, what is asked next brings the numbers along.
+    fn learn_allowance(&self) {
+        // (Held while asking: whoever else needs to know waits for this answer.)
+        let mut asked = self.allowance_asked.lock().unwrap();
+        if asked.is_some_and(|then| then.elapsed() < Duration::from_secs(60)) {
+            return;
+        }
+        *asked = Some(std::time::Instant::now());
+        let request = self.request(&format!("{}rate_limit", self.github_api)); // (not shown)
+        let answer = request.config().timeout_global(Some(Duration::from_secs(10))).build().call();
+        let Some(mut answer) = answer.ok().filter(|answer| answer.status().is_success()) else { return };
+        let Ok(said) = read_text(&mut answer) else { return };
+        let Ok(said) = serde_json::from_str::<serde_json::Value>(&said) else { return };
+        for (name, quota) in [("core", &self.quota), ("search", &self.search_quota)] {
+            let number = |field: &str| said["resources"][name][field].as_u64(); // (not shown)
+            if let (Some(remaining), Some(limit), Some(resets_at)) =
+                (number("remaining"), number("limit"), number("reset"))
+            {
+                self.take_note(quota, Quota { remaining, limit, resets_at });
+            }
+        }
+    }
+
     /// What to do about GitHub's allowance being used up.
     fn wait_hint(&self) -> String {
+        if self.leaves_a_third() {
+            return "What is left of it is kept for the person's own apps. Try again within the hour.".to_string();
+        }
         match self.github_token.is_some() {
             true => "Try again in a few minutes.",
             false => "Sign in to GitHub in Settings to raise the limit, or try again later.",
@@ -661,16 +719,25 @@ impl NetHttp {
 
     /// GitHub said its allowance is spent until a time it gave: until then it is not
     /// asked at all. Every request past that point is refused, and counts against
-    /// the next hour's allowance as well.
+    /// the next hour's allowance as well. Where a third is to be left, that is where it
+    /// ends, and each request is counted as it is sent: a search sends many at once.
     fn github_spent(&self, url: &str) -> bool {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        url.starts_with(&self.github_api)
-            && self
-                .quota_for(url)
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|quota| quota.remaining == 0 && quota.resets_at > now)
+        if !url.starts_with(&self.github_api) {
+            return false;
+        }
+        let leaves_a_third = self.leaves_a_third();
+        if leaves_a_third {
+            self.learn_allowance();
+        }
+        let mut quota = self.quota_for(url).lock().unwrap();
+        let Some(quota) = quota.as_mut().filter(|quota| quota.resets_at > unix_now()) else { return false };
+        if quota.remaining <= if leaves_a_third { quota.limit / 3 } else { 0 } {
+            return true;
+        }
+        if leaves_a_third {
+            quota.remaining -= 1;
+        }
+        false
     }
 
     /// A request for an answer to read (not a file to download), held to
@@ -871,6 +938,10 @@ fn describe_transport_error(url: &str, error: &ureq::Error) -> String {
 impl Http for NetHttp {
     fn quota(&self) -> Option<Quota> {
         *self.quota.lock().unwrap()
+    }
+
+    fn leave_a_third(&self) {
+        self.leaves_a_third.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn get_if_changed(
@@ -1730,6 +1801,10 @@ impl<H: Http> Http for CachedHttp<H> {
         self.inner.quota()
     }
 
+    fn leave_a_third(&self) {
+        self.inner.leave_a_third()
+    }
+
     fn spent(&self) -> Vec<Spent> {
         self.inner.spent()
     }
@@ -1809,6 +1884,10 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
 
     fn fresh(&self, url: &str) -> bool {
         (**self).fresh(url)
+    }
+
+    fn leave_a_third(&self) {
+        (**self).leave_a_third()
     }
 
     fn spent(&self) -> Vec<Spent> {
@@ -2055,6 +2134,92 @@ mod tests {
         // Once the time has passed, it is asked again.
         *http.quota.lock().unwrap() = Some(Quota { remaining: 0, limit: 60, resets_at: 1 });
         assert!(matches!(http.get("http://127.0.0.1:9/repos/a/b"), Err(Error::Network(_))));
+    }
+
+    /// A stand-in for GitHub with so much of its sixty left. It counts what it is asked,
+    /// the question of how much is left apart.
+    #[cfg(feature = "net")]
+    fn github_with(left: u64) -> (NetHttp, String, std::sync::Arc<std::sync::atomic::AtomicU64>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (counted, resets_at) = (asked.clone(), unix_now() + 600);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (mut stream, counted) = (stream.unwrap(), counted.clone());
+                std::thread::spawn(move || {
+                    let mut request = [0; 4096];
+                    let length = stream.read(&mut request).unwrap_or(0);
+                    let about_itself = request[..length].starts_with(b"GET /rate_limit ");
+                    let used = counted.fetch_add(u64::from(!about_itself), std::sync::atomic::Ordering::SeqCst);
+                    let left = left.saturating_sub(used + u64::from(!about_itself));
+                    let numbers = format!(r#"{{"limit":60,"remaining":{left},"reset":{resets_at}}}"#);
+                    let body = format!(r#"{{"resources":{{"core":{numbers}}}}}"#);
+                    // Long enough that those asked at once are all on their way.
+                    std::thread::sleep(Duration::from_millis(50));
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nX-RateLimit-Limit: 60\r\nX-RateLimit-Remaining: {left}\r\n\
+                         X-RateLimit-Reset: {resets_at}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        (NetHttp::with_options(None, &address, false), address, asked)
+    }
+
+    #[cfg(feature = "net")]
+    #[test]
+    fn the_last_third_of_githubs_allowance_is_left_alone() {
+        use std::sync::atomic::Ordering::SeqCst;
+        // Nothing was asked yet, and others on this device have used up two thirds.
+        let (http, address, asked) = github_with(20);
+        http.leave_a_third();
+        let refused = http.get(&format!("{address}repos/a/b")).unwrap_err();
+        assert!(refused.to_string().contains("kept for the person's own apps"), "{refused}");
+        assert_eq!(asked.load(SeqCst), 0);
+
+        // Many asked at the same moment stop at the same place.
+        let (http, address, asked) = github_with(25);
+        http.leave_a_third();
+        let answered = std::thread::scope(|scope| {
+            let all: Vec<_> = (0..12)
+                .map(|n| (n, &http, &address))
+                .map(|(n, http, address)| scope.spawn(move || http.get(&format!("{address}repos/a/{n}")).is_ok()))
+                .collect();
+            all.into_iter().filter_map(|one| one.join().ok()).filter(|answered| *answered).count()
+        });
+        assert_eq!((answered, asked.load(SeqCst)), (5, 5));
+
+        // Whoever is not told to leave any goes on.
+        let (http, address, _) = github_with(20);
+        assert!((0..3).all(|_| http.get(&format!("{address}repos/a/b")).is_ok()));
+    }
+
+    #[cfg(feature = "net")]
+    #[test]
+    fn what_github_has_left_is_the_least_it_said_within_the_hour() {
+        let http = NetHttp::with_options(None, "http://127.0.0.1:9", false);
+        let said = |remaining, resets_at| Quota { remaining, limit: 60, resets_at };
+        let left = || http.quota().unwrap().remaining;
+        http.take_note(&http.quota, said(30, 9_000));
+        http.take_note(&http.quota, said(33, 9_000));
+        assert_eq!(left(), 33, "as GitHub said it last, for whoever leaves nothing");
+        http.leave_a_third();
+        http.take_note(&http.quota, said(30, 9_000));
+        http.take_note(&http.quota, said(33, 9_001));
+        assert_eq!(left(), 30);
+        http.take_note(&http.quota, said(60, 12_600));
+        assert_eq!(left(), 60, "a new hour");
+
+        // Its searches are counted apart, and kept back the same way.
+        let quota = Quota { remaining: 3, limit: 10, resets_at: unix_now() + 60 };
+        http.take_note(&http.search_quota, quota);
+        *http.allowance_asked.lock().unwrap() = Some(std::time::Instant::now());
+        assert!(http.github_spent("http://127.0.0.1:9/search/repositories?q=a"));
+        assert!(!http.github_spent("http://127.0.0.1:9/repos/a/b"));
     }
 
     /// What a sign-in goes by, with the cache in between as it is in a client: a refusal

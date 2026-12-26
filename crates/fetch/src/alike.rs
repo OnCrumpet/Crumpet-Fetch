@@ -106,7 +106,7 @@ pub fn named<'a>(list: &'a [Group], query: &str) -> Option<Named<'a>> {
 /// A word without the ending that says who does it or when, so that "editor", "edit"
 /// and "editing" are one word, and "player" is not "playlist". (The first four letters
 /// were compared before, and "prime video" was a search for game launchers by "prim".)
-fn stem(word: &str) -> String {
+pub(crate) fn stem(word: &str) -> String {
     const ENDINGS: &[&str] = &["ings", "ing", "ers", "er", "ors", "or", "ed", "es", "s", "e"]; // (not shown)
     let shorter = ENDINGS.iter().find_map(|end| word.strip_suffix(end).filter(|rest| rest.chars().count() >= 3));
     shorter.unwrap_or(word).to_string()

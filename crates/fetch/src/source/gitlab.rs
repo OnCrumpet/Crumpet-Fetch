@@ -126,9 +126,13 @@ impl Source for GitLab {
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
+        self.search_in_full(query, limit).map(|(hits, _)| hits)
+    }
+
+    fn search_in_full(&self, query: &str, limit: usize) -> Result<(Vec<AppSummary>, bool)> {
         // GitLab refuses searches shorter than three characters.
         if query.trim().chars().count() < 3 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), true));
         }
         let url = format!(
             "{}/projects?search={}&order_by=star_count&sort=desc&visibility=public&per_page={}",
@@ -139,16 +143,19 @@ impl Source for GitLab {
         // GitLab limits how often an anonymous client may ask. Being turned away is
         // not something to show the person searching; GitLab's apps are just absent.
         let body = match self.http.get(&url) {
-            Err(Error::Status { code: 429 | 403, .. }) | Err(Error::RateLimited { .. }) => return Ok(Vec::new()),
+            Err(Error::Status { code: 429 | 403, .. }) | Err(Error::RateLimited { .. }) => {
+                return Ok((Vec::new(), false))
+            }
             other => other?,
         };
         let projects: Vec<Project> = serde_json::from_str(&body)?;
-        Ok(projects
+        let hits = projects
             .into_iter()
             .filter(|p| p.forked_from_project.is_none() && p.archived != Some(true))
             .filter(|p| crate::model::valid_key(SourceKind::GitLab, &p.path_with_namespace))
             .map(AppSummary::from)
-            .collect())
+            .collect();
+        Ok((hits, true))
     }
 
     fn summary(&self, key: &str) -> Result<AppSummary> {

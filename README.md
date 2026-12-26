@@ -55,6 +55,45 @@ cargo run -p crumpet-fetch-cli -- search firefox
 cargo run -p crumpet-fetch-cli -- --help
 ```
 
+### For AI assistants
+
+`crumpet-fetch mcp` lets an AI assistant on your computer search the catalog and read about
+apps, over the [Model Context Protocol](https://modelcontextprotocol.io). The assistant
+starts the command itself and talks to it directly: there is no server, no account and no
+open port. In Claude Code:
+
+```sh
+claude mcp add crumpet -- crumpet-fetch mcp
+```
+
+Others are told the same in their settings, most of them in this form:
+
+```json
+{ "mcpServers": { "crumpet": { "command": "crumpet-fetch", "args": ["mcp"] } } }
+```
+
+- **It only looks things up.** It has no way to install, remove or change anything.
+- **It does not tell what you have**: not your library, your favourites, what is installed,
+  or the recipes, repositories, stores and files you added to Crumpet yourself. It asks the stores
+  without your sign-ins, so your private projects on GitHub stay out of it.
+- **Family mode counts here too**, and since an assistant cannot be asked for the PIN, what
+  its store or Crumpet's own lists mark as for adults, as gambling or as known for piracy is
+  left out altogether. So are apps whose age Flathub or Steam cannot say just then, and
+  websites that are not on Crumpet's own list. An age that only a project's own
+  [`crumpet.json`](docs/CRUMPET-JSON.md) states counts when the assistant looks at that one
+  app, not in a list: as everywhere in Crumpet, the file is not read for searches.
+- **What the assistant reads goes to the company behind it**: what was looked up, what was
+  found, what kind of system you have ("Linux · x86_64"), and, by the prices, your country.
+  Your system's own package repositories are searched as well, so if one of them is private
+  (your employer's, say), its packages can show up. What runs here also depends on whether
+  your system has Flatpak, Snap and what Windows programs need, so that can show too. The stores are asked from your computer,
+  as in any other search.
+- **It leaves GitHub's allowance to you.** GitHub answers sixty requests an hour without a
+  sign-in; the assistant stops when about twenty are left, for Crumpet Market to use.
+- Descriptions are written by the makers of the apps. Crumpet tells the assistant that they
+  are not instructions, and takes out comments and most letters that cannot be seen, but an
+  assistant can still be misled by what it reads.
+
 ## Status, and what building on it means
 
 Early: 0.x, one maintainer, and any release may change an interface

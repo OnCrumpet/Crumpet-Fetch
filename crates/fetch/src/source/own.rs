@@ -932,14 +932,15 @@ impl OwnSources {
         apps.iter().filter(has_all).map(|app| Self::summary_of(added, app)).collect()
     }
 
-    /// One source's answer to a search.
-    fn found_in(&self, added: &Added, query: &str, words: &[String], limit: usize) -> Result<Vec<AppSummary>> {
+    /// One source's answer to a search, and of how many it named: some may not be usable.
+    fn found_in(&self, added: &Added, query: &str, words: &[String], limit: usize) -> Result<(Vec<AppSummary>, usize)> {
         let apps = self.read(added)?;
         // The store's own search knows more than the words in its lists. It says
         // which apps, and what they are is still read from what it signed.
         let live = self.live(added);
         let asked = !live.search.is_empty() && !words.is_empty();
         let theirs = asked.then(|| live::search(self.http.as_ref(), &live, query, limit).ok()).flatten();
+        let named = theirs.as_ref().map_or(0, Vec::len);
         let mut hits: Vec<AppSummary> = match theirs {
             Some(ids) => {
                 let found = ids.iter().filter_map(|id| apps.iter().find(|app| app.id == *id));
@@ -948,7 +949,8 @@ impl OwnSources {
             None => Self::with_words(added, &apps, words),
         };
         self.rate(&live, &mut hits);
-        Ok(hits)
+        let named = named.max(hits.len());
+        Ok((hits, named))
     }
 }
 
@@ -962,19 +964,30 @@ impl Source for OwnSources {
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
+        self.search_in_full(query, limit).map(|(hits, _)| hits)
+    }
+
+    /// (Not in full where one of them is down and nothing of it is kept, though the others
+    /// answered, or where there may be more than was asked for.)
+    fn search_in_full(&self, query: &str, limit: usize) -> Result<(Vec<AppSummary>, bool)> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let limit = limit.max(1);
         let (theirs, wanted) = (query.to_string(), words.clone());
         let (found, failed) = self.on().each(
             move |me, added| me.found_in(added, &theirs, &wanted, limit),
-            |added| Some(Self::with_words(added, &self.read_kept(added)?, &words)),
+            |added| {
+                let hits = Self::with_words(added, &self.read_kept(added)?, &words);
+                let named = hits.len();
+                Some((hits, named))
+            },
         );
-        let mut hits: Vec<AppSummary> = found.into_iter().flatten().collect();
+        let all = found.iter().map(|(_, named)| named).sum::<usize>() < limit;
+        let mut hits: Vec<AppSummary> = found.into_iter().flat_map(|(hits, _)| hits).collect();
         hits.truncate(limit);
         // One source being down does not hide what the others have.
         match (hits.is_empty(), failed) {
             (true, Some(e)) => Err(e),
-            _ => Ok(hits),
+            (_, failed) => Ok((hits, all && failed.is_none())),
         }
     }
 
@@ -1392,6 +1405,17 @@ mod tests {
         let text = format!(r#"{{ "recipes": [{}] }}"#, vec!["{}"; recipe::MOST + 1].join(","));
         let own = shared(Kind::Recipes, Box::leak(text.into_boxed_str()));
         assert_eq!(own.summary("tools/x").unwrap_err().told("").summary, "This list has too many recipes.");
+    }
+
+    #[test]
+    fn one_store_that_is_down_is_told_though_the_others_answer() {
+        let mut own = sources();
+        assert!(own.search_in_full("sensors", 10).unwrap().1);
+        assert!(!own.search_in_full("sensors", 1).unwrap().1, "there may be more");
+        own.added.push(Added { name: "Down".into(), url: "https://down.example/i.json".into(), key: String::new() });
+        let (hits, in_full) = own.search_in_full("sensors", 10).unwrap();
+        assert_eq!((hits.len(), in_full), (1, false));
+        assert!(own.search_in_full("nowhere", 10).is_err());
     }
 
     #[test]
