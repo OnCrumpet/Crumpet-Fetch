@@ -88,7 +88,7 @@ fn names(found: Option<Vec<AppSummary>>) -> Vec<String> {
 #[test]
 fn a_tag_lists_what_each_store_files_under_it_in_turn_in_any_language() {
     let catalog = catalog(5, 5);
-    let game = AppId::parse("steam:620").unwrap();
+    let game = [AppId::parse("steam:620").unwrap()];
     let wanted = ["Steam 1", "GOG 1", "Steam 4", "GOG 4", "Steam 5", "GOG 5"];
     assert_eq!(names(catalog.tagged("Story Rich", &game, 10)), wanted, "nothing adult or not recommended");
     assert_eq!(names(catalog.tagged("Komplexe Handlung", &game, 10)), wanted);
@@ -98,19 +98,22 @@ fn a_tag_lists_what_each_store_files_under_it_in_turn_in_any_language() {
 #[test]
 fn a_tag_is_searched_for_where_it_is_no_kind_of_game() {
     let catalog = catalog(5, 5);
-    let ask = |of: &str, tag: &str| catalog.tagged(tag, &AppId::parse(of).unwrap(), 10);
+    let ask = |of: &str, tag: &str| {
+        catalog.tagged(tag, &of.split(' ').map(|of| AppId::parse(of).unwrap()).collect::<Vec<_>>(), 10)
+    };
     assert!(ask("steam:620", "Gardening").is_none() && ask("steam:620", " ").is_none(), "no store knows it");
     assert!(ask("flathub:org.example.Player", "Story Rich").is_none(), "not a game's tag");
     assert!(ask("flathub:org.example.Launcher", "Story Rich").is_none(), "nor is a launcher's");
     assert!(ask("flathub:org.example.Game", "Story Rich").is_some());
+    assert!(ask("flathub:org.example.Player steam:620", "Story Rich").is_some(), "one of its sources knows");
     // Too few to be worth a page: Steam's 1, 4 and 5 are left of five.
-    assert!(super::tests::catalog(5, 0).tagged("Story Rich", &AppId::parse("steam:620").unwrap(), 10).is_none());
+    assert!(super::tests::catalog(5, 0).tagged("Story Rich", &[AppId::parse("steam:620").unwrap()], 10).is_none());
 }
 
 #[test]
 fn a_tag_keeps_to_family_modes_age_and_to_the_stores_switched_on() {
     let mut catalog = catalog(9, 9);
-    let game = AppId::parse("steam:620").unwrap();
+    let game = [AppId::parse("steam:620").unwrap()];
     catalog.parental.family_mode = true;
     catalog.parental.up_to_age = Some(12);
     let shown = names(catalog.tagged("Story Rich", &game, 30));

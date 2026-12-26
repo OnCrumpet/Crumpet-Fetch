@@ -71,9 +71,10 @@ pub(crate) fn best_first<T>(mut all: Vec<(f32, T)>) -> Vec<T> {
 impl Catalog {
     /// The games filed under a tag of the app `of`, best first, or `None` where the tag is
     /// to be searched for as any word is: `of` is no game (a video player's "Video" is
-    /// no kind of game), or no store here knows the tag.
-    pub fn tagged(&self, tag: &str, of: &AppId, limit: usize) -> Option<Vec<AppSummary>> {
-        if tag.trim().is_empty() || !self.is_a_game(of) {
+    /// no kind of game), or no store here knows the tag. `of` is the app at one source or
+    /// more: not each knows that it is a game (a torrent, a project without topics).
+    pub fn tagged(&self, tag: &str, of: &[AppId], limit: usize) -> Option<Vec<AppSummary>> {
+        if tag.trim().is_empty() || !of.iter().any(|of| self.is_a_game(of)) {
             return None;
         }
         let sources = self.sources_in_use();

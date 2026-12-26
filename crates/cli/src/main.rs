@@ -465,7 +465,7 @@ fn category(catalog: &Catalog, name: Option<&str>) {
 
 /// The games filed under a tag of a game, as pressing it on the game's page lists them.
 fn tagged(catalog: &Catalog, of: &str, tag: &str) {
-    let Some(apps) = AppId::parse(of).and_then(|of| catalog.tagged(tag, &of, 60)) else {
+    let Some(apps) = AppId::parse(of).and_then(|of| catalog.tagged(tag, &[of], 60)) else {
         println!("No games are filed under \"{tag}\" here. Try: crumpet-fetch search {tag}");
         return;
     };
