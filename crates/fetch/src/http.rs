@@ -1944,7 +1944,22 @@ mod tests {
         std::thread::spawn(move || {
             for (n, talk) in listener.incoming().enumerate() {
                 let mut talk = talk.unwrap();
-                let _ = talk.read(&mut [0u8; 4096]);
+                // To its end: a form's words can come after its head, and a connection that
+                // is closed with some of it unread is cut off, answer and all.
+                let (mut asked, mut some) = (Vec::new(), [0u8; 4096]);
+                let whole = |asked: &[u8]| {
+                    let text = String::from_utf8_lossy(asked).to_lowercase();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else { return false };
+                    let length =
+                        head.lines().find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok());
+                    body.len() >= length.unwrap_or(0)
+                };
+                while !whole(&asked) {
+                    match talk.read(&mut some) {
+                        Ok(read) if read > 0 => asked.extend(&some[..read]),
+                        _ => break,
+                    }
+                }
                 let status = if n < 2 { "400 Bad Request" } else { "200 OK" };
                 let body = format!("{{\"n\":{n}}}");
                 let head = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
