@@ -1,6 +1,6 @@
 //! Android apps on Linux, set up through Teacake so that they just run.
 //!
-//! Teacake (github.com/AndrewGBest/teacake, GPL-3.0-or-later) is a program of its own that
+//! Teacake (github.com/OnCrumpet/Teacake, GPL-3.0-or-later) is a program of its own that
 //! installs and starts Android apps. The apps run in an engine it fetches, APK Starter, a
 //! Flatpak that is installed for this person alone, without a password. Crumpet talks to it
 //! by its command line only (`teacake --json …`, its docs/INTERFACE.md).

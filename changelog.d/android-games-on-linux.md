@@ -1,4 +1,4 @@
-- F-Droid's games on Linux, set up to run through [Teacake](https://github.com/AndrewGBest/teacake)
+- F-Droid's games on Linux, set up to run through [Teacake](https://github.com/OnCrumpet/Teacake)
   (`compat::through_teacake`, `Action::AndroidApp`, `teacake` in both crates). Off unless
   the client asks (`Platform::offer_android`; the command's own settings have
   `show_android_apps`), and only where Teacake is on the computer: no version of it to

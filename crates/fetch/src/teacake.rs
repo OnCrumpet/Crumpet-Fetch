@@ -1,4 +1,4 @@
-//! Teacake (github.com/AndrewGBest/teacake, GPL-3.0-or-later): the program that runs
+//! Teacake (github.com/OnCrumpet/Teacake, GPL-3.0-or-later): the program that runs
 //! Android apps on Linux. It is fetched from its makers and run as a program of its own;
 //! none of its code is here. What it is fetched for, and how it is told what to do, is in
 //! Crumpet Fetch's installer.
