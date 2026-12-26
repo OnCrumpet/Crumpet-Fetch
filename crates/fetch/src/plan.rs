@@ -39,6 +39,8 @@ pub enum Action {
     OpenStore,
     /// Set a Windows installer up to run on Linux through Proton (see `winrun`).
     WindowsApp,
+    /// Set an Android app up to run on Linux through Teacake (see `teacake`).
+    AndroidApp,
     /// Hand a torrent's link to a torrent client, which does the downloading.
     Torrent,
     /// Fetch a game's installer from GOG with the person's sign-in, and set it up
@@ -159,6 +161,15 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
         steps.push("Check it against the SHA-256 published with the release".to_string());
     }
     let (action, verb, command) = match info.format {
+        Format::Apk if p.runs_android() => {
+            steps.push(
+                "The first time, Crumpet Market also gets what Android apps need to run here, up to about 650 MB"
+                    .to_string(),
+            );
+            steps.push("Teacake installs the app and adds it to your apps".to_string());
+            steps.push("Removing it removes what you saved in it too".to_string());
+            (Action::AndroidApp, "Install", None)
+        }
         Format::Apk => {
             steps.push("Android asks you to confirm the install".to_string());
             (Action::AndroidInstaller, "Install", None)

@@ -552,6 +552,13 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
                 Mark::Risk,
                 "Not sandboxed. Installing it needs administrator rights, and it can change the whole system.",
             );
+        } else if option.plan.action == Action::AndroidApp {
+            // (None is offered where its engine could not: see `teacake::keeps_apart`.)
+            // [By Teacake's own description of it, and by its code. Not tried out here.]
+            facts[3] = fact(
+                Mark::Note,
+                "Teacake's own engine keeps it apart from your files and other apps, and asks before it may use them.",
+            );
         } else if matches!(format, Format::Apk | Format::ApkBundle) {
             facts[3] = fact(Mark::Good, "Sandboxed by Android. It can only access what you allow.");
         }
@@ -1059,6 +1066,27 @@ mod tests {
         // the system, from there.
         let chrome = with("chrome.deb", Format::Deb, Vec::new(), SourceKind::Recipe, Some("dl.google.com"));
         assert_eq!(chrome[4], "Updates with your system, from dl.google.com.");
+        // An Android app on a Linux is not on Android, and is not said to be.
+        let mut linux = platform.clone();
+        linux.linux.as_mut().unwrap().android = true;
+        let info = crate::asset::classify("game.apk").unwrap();
+        let asset = Asset {
+            name: "game.apk".to_string(),
+            size: 1,
+            url: String::new(),
+            digest: None,
+            info: Some(info.clone()),
+            adds_source: None,
+            classic: false,
+        };
+        let plan = plan::plan(&asset, &info, &linux);
+        assert_eq!(plan.action, Action::AndroidApp);
+        assert!(!plan.steps.iter().any(|step| step.starts_with("Android asks")), "{:?}", plan.steps);
+        let verdict = crate::compat::through_teacake(&info, &linux);
+        let game = InstallOption { asset, info, verdict, plan };
+        let app = AppSummary::new(AppId::new(SourceKind::FDroid, "org.example.mines"), "Mines");
+        let kept = &of_app(&app, Some(&game), Vec::new(), "")[3];
+        assert!(kept.mark == Mark::Note && kept.text.starts_with("Teacake's own engine"), "{}", kept.text);
         // An archive is only fetched.
         let archive = said("app.tar.gz", Format::Archive, Vec::new(), SourceKind::GitHub);
         assert_eq!(archive[3], "Not sandboxed. It can access your files and anything else you can.");

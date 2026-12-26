@@ -57,3 +57,13 @@ fn bilbys_own_list_is_read_and_anything_else_is_not() {
     assert!(read("{}").is_none() || read("{}").unwrap().is_empty());
     assert!(read("not a list").is_none());
 }
+
+/// A game of F-Droid's is brought to another Linux that runs them.
+#[test]
+fn f_droids_games_are_brought_to_a_linux_that_runs_them() {
+    let list = vec![Wanted { id: "fdroid:org.example.mines".into(), name: "Example Mines".into() }];
+    let linux = Platform::preset("linux-x64-arch").unwrap();
+    let here = for_here(list.clone(), &[SourceKind::Flathub, SourceKind::FDroid], &linux);
+    assert_eq!(here.apps.iter().map(|app| app.id.as_str()).collect::<Vec<_>>(), ["fdroid:org.example.mines"]);
+    assert_eq!(for_here(list, &[SourceKind::Flathub], &linux).missing, ["Example Mines"], "off as it comes");
+}

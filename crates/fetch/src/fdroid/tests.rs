@@ -1017,3 +1017,47 @@ fn an_added_repository_is_not_shown_under_a_known_ones_name() {
     assert_eq!(named("F-Droid (apps.example)"), "F-Droid (apps.example)", "said once");
     assert_eq!(named("Our apps"), "Our apps");
 }
+
+/// What a Linux that runs F-Droid's games through Teacake lists of them: those with a file
+/// for it. On a TV, those made for a controller or for Android TV.
+#[test]
+fn a_linux_lists_only_the_games_it_has_a_file_for() {
+    use crate::source::fdroid::FDroid;
+    let (server, cache) = (Server::at(1), folder("teacake"));
+    let from = |here: &Platform| {
+        FDroid::with_api(server.clone(), "https://search.example", "https://f-droid.example")
+            .with_index_at(ADDRESS, &key(), &cache, speaking("en"))
+            .only_games(here)
+    };
+    let pc = Platform::preset("linux-x64-arch").unwrap();
+    let source = from(&pc);
+    source.index().unwrap().refresh(true).unwrap();
+    // The two apps as games, one of them for a controller. (Its list of what a search needs
+    // is made again from this.)
+    let dir = walk(&cache).into_iter().find(|file| file.ends_with("apps.jsonl")).unwrap();
+    let apps = std::fs::read_to_string(&dir).unwrap();
+    let games = apps.replace("\"Writing\"", "\"Puzzle Game\"").replace("\"Multimedia\"", "\"Puzzle Game\"");
+    let games = games.replace("android.hardware.camera", "android.hardware.gamepad");
+    assert_ne!(apps, games);
+    std::fs::write(&dir, games).unwrap();
+    std::fs::remove_file(dir.with_file_name("list.json")).unwrap();
+    let hits = ["org.example.notes", "org.example.radio", "org.example.old", "org.example.unknown"];
+    let listed = |here: &Platform| {
+        let hits = hits.map(|key| AppSummary::new(AppId::new(SourceKind::FDroid, key), key)).to_vec();
+        from(here).listed(hits).into_iter().map(|app| app.id.key).collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&pc), ["org.example.notes", "org.example.radio"], "games, and nothing else");
+    let tv = Platform { form_factor: crate::platform::FormFactor::Tv, ..pc.clone() };
+    assert_eq!(listed(&tv), ["org.example.notes"]);
+    // Without Flatpak too.
+    let mut without = pc;
+    without.linux.as_mut().unwrap().flatpak = false;
+    assert_eq!(listed(&without).len(), 2, "Flatpak can be had: the page says so");
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// Every file below a folder.
+fn walk(folder: &std::path::Path) -> Vec<PathBuf> {
+    let inside = std::fs::read_dir(folder).unwrap().flatten().map(|entry| entry.path());
+    inside.flat_map(|path| if path.is_dir() { walk(&path) } else { vec![path] }).collect()
+}

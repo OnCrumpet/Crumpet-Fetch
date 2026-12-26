@@ -160,7 +160,8 @@ pub fn add_menu_entry(dirs: &Dirs, id: &str, name: &str, appimage: &Path) -> Res
 pub(super) fn appimage_icon(dirs: &Dirs, id: &str, appimage: &Path) -> Option<PathBuf> {
     // What starts a Windows program is a script, not an AppImage: asking it for its
     // icon would start the program.
-    if crate::winrun::folder_of(dirs, appimage).is_some() {
+    // (So is what starts an Android app.)
+    if crate::winrun::folder_of(dirs, appimage).is_some() || crate::teacake::folder_of(dirs, appimage).is_some() {
         return None;
     }
     // Nor is what starts a game unpacked from one of GOG's installers: asked for its
@@ -713,6 +714,8 @@ pub fn clear_left_behind(
             // (A Windows program's own Windows holds what the person saved in it: it
             // goes only when they remove the app, see `remove_app`.)
             let spare = there && running != Some(file) && !named(left) && !crate::winrun::is_launcher(file);
+            // (Nor is an Android app's, for the same reason.)
+            let spare = spare && !crate::teacake::is_launcher(file);
             if not_ours || (spare && super::remove_placed(dirs, file)) {
                 done.push(left.clone());
             }

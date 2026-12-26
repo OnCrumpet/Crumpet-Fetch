@@ -109,7 +109,18 @@ pub(crate) fn run(
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // no window of its own
     }
-    let mut child = command.spawn()?;
+    // A program that was fetched a moment ago can still be open for writing, in the hands of
+    // another that was being started just then. It lets go as soon as it runs.
+    let mut tries = 0;
+    let mut child = loop {
+        match command.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            started => break started?,
+        }
+    };
     let (out, log) = (child.stdout.take(), child.stderr.take());
     let answer = std::thread::spawn(move || {
         let mut text = Vec::new();

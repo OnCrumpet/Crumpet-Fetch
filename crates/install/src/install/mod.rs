@@ -136,7 +136,8 @@ pub fn is_kernel_package(name: &str) -> bool {
 
 /// Can this step finish with nobody there? Putting an AppImage in place, Flatpak, a
 /// web app, and a command that needs no password can. An installer that opens, a
-/// terminal, another store and anything run as administrator need the person.
+/// terminal, another store and anything run as administrator need the person. So does an
+/// Android app on Linux: its engine closes the app, if it is open, to put a newer one in.
 pub fn unattended(plan: &InstallPlan) -> bool {
     match plan.action {
         Action::PlaceAppImage
@@ -522,6 +523,12 @@ fn execute_step(
         });
     }
 
+    // Teacake looks at no signature: what F-Droid's signed list says of the file is the only
+    // check there is.
+    if plan.action == Action::AndroidApp && checkable_digest(asset).is_none() {
+        return Err(Error::Unsupported("There is no checksum for this app, so it was not installed.".to_string()));
+    }
+
     // The phone's service takes any package it is given: what OpenStore says of the file
     // is the only check there is, and one it says nothing of is not installed.
     if plan.action == Action::Click && checkable_sha512(asset).is_none() {
@@ -587,6 +594,8 @@ fn execute_step(
         }
     }
     let dest = free_name(&folder, &safe_file_name(&asset.name));
+    // Teacake may have a long way to go before it takes the file (see `sweep_parcels`).
+    let _turn = (plan.action == Action::AndroidApp).then(|| crumpet_fetch::turn::Turn::wait(&dest));
     if let Err(e) = std::fs::rename(&staged, &dest) {
         let _ = std::fs::remove_file(&staged);
         return Err(e.into());
@@ -767,6 +776,20 @@ fn execute_step(
                 source: None,
             })
         }
+        Action::AndroidApp => {
+            let started_by = crate::teacake::install(http, dirs, asset, &dest, progress);
+            // The engine has its own copy, or will not take it.
+            let _ = std::fs::remove_file(&dest);
+            let _ = std::fs::remove_file(crumpet_fetch::turn::lock_of(&dest));
+            Ok(Outcome {
+                message: format!("{verified}Set up to run through Teacake."),
+                file: Some(started_by?),
+                store_managed: true,
+                flatpak_app: None,
+                package: None,
+                source: None,
+            })
+        }
         Action::ShowCommand
         | Action::RunCommand
         | Action::BuildFromAur
@@ -820,7 +843,7 @@ fn staged_for(folder: &Path, asset: &Asset) -> PathBuf {
 /// Where the file for this install is fetched to. Most go to the downloads folder,
 /// where the person finds them. Three are only parcels, kept in Crumpet Market's own folder and
 /// thrown away afterwards: a Flatpak bundle (Flatpak copies the app out of it), a
-/// package file for the system's package manager, and on Android an APK about to be
+/// package file for the system's package manager, and an APK about to be
 /// installed. The downloads folder there is storage other apps may write to (on
 /// Android 7 to 10, any app allowed at shared storage), and a file swapped between
 /// its check and Android's installer would be installed in its place; nothing else
@@ -831,6 +854,7 @@ fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
         Action::FlatpakBundle => dirs.cache.join("bundles"),
         Action::SystemPackage | Action::Click => dirs.cache.join("packages"),
         Action::AndroidInstaller if cfg!(target_os = "android") => dirs.cache.join("apks"), // (not shown)
+        Action::AndroidApp => dirs.cache.join("apks"),                                      // (not shown)
         _ => dirs.downloads.clone(),
     }
 }
@@ -846,7 +870,14 @@ pub fn sweep_parcels(dirs: &Dirs) {
             // (One the command line is fetching just now is not from before.)
             let coming = file.extension().is_some_and(|end| end == "part")
                 && crumpet_fetch::http::being_fetched(&file.with_extension(""));
-            if entry.file_type().is_ok_and(|kind| kind.is_file()) && !coming {
+            // (Nor is one that is being installed just now, or the lock that says so.)
+            let parcel = match file.extension().is_some_and(|end| end == "lock") {
+                true => file.with_extension(""),
+                false => file.clone(),
+            };
+            let in_use =
+                crumpet_fetch::turn::lock_of(&parcel).exists() && crumpet_fetch::turn::Turn::now(&parcel).is_none();
+            if entry.file_type().is_ok_and(|kind| kind.is_file()) && !coming && !in_use {
                 let _ = std::fs::remove_file(file);
             }
         }
