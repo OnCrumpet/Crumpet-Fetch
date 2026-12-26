@@ -74,6 +74,13 @@ const MADE_FOR_TV: f32 = 1.0;
 /// a desk's app, and most say nothing either way.
 const MADE_FOR_PHONE: f32 = 0.3;
 
+/// Taken off something that has to be bought, where what was typed is only the beginning
+/// of a longer word in its name: "disc" listed Disco Elysium before Discord, and "recip"
+/// three games before any app for recipes. Whoever has typed the whole word, or the
+/// whole name, may well mean the game. Not so much that a well-known game stands behind
+/// something hardly anyone uses ("hollow kn" is Hollow Knight).
+const TO_BE_BOUGHT: f32 = 0.2;
+
 /// What a hit with no popularity figure is assumed to have: a little under the middle,
 /// so that an app known to be widely used is not outranked by one nothing is known of.
 const UNKNOWN_POPULARITY: f32 = 0.4;
@@ -119,6 +126,7 @@ pub fn score(query: &str, app: &AppSummary, context: Context) -> f32 {
         // not what "google authenticator" is for.)
         + if context.essential && close >= RESEMBLES { ESSENTIAL } else { 0.0 }
         - if context.foreign { FOREIGN } else { 0.0 }
+        - if to_be_bought(app) && only_begins(query, app) { TO_BE_BOUGHT } else { 0.0 }
         + if context.made_for_tv && close >= 0.6 { MADE_FOR_TV } else { 0.0 }
         + if context.made_for_phone && close >= 0.6 { MADE_FOR_PHONE } else { 0.0 }
         + if context.tested && close >= RESEMBLES { TESTED } else { 0.0 }
@@ -126,6 +134,28 @@ pub fn score(query: &str, app: &AppSummary, context: Context) -> f32 {
         + POPULARITY * popularity(app) * if close >= RESEMBLES { 1.0 } else { UNLIKE }
         + POSITION * position
         + NUDGES * nudges(app, context.featured)
+}
+
+/// Does it cost money, and is it not here already?
+fn to_be_bought(app: &AppSummary) -> bool {
+    app.installed_version.is_none() && crate::refine::cost(app).is_some_and(|cents| cents > 0)
+}
+
+/// Is what was typed the beginning of this app's name, and no whole word of it yet?
+fn only_begins(query: &str, app: &AppSummary) -> bool {
+    let typed = words(query).concat();
+    // (Thai, Lao, Burmese, Khmer, Chinese and Japanese are written with no spaces between
+    // words, and names in Korean with few: where a word ends cannot be told.)
+    let spaced = !typed.chars().any(|c| {
+        matches!(c, '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1100}'..='\u{11ff}'
+            | '\u{1780}'..='\u{17ff}' | '\u{2e80}'..='\u{d7ff}' | '\u{f900}'..='\u{faff}' | '\u{ff66}'..='\u{ffdc}'
+            | '\u{20000}'..='\u{3ffff}')
+    });
+    spaced
+        && !typed.is_empty()
+        && words(&app.name).concat().starts_with(&typed)
+        && !is_named(query, app)
+        && !holds(query, app)
 }
 
 /// From its maker itself, as Crumpet Market knows: a maker's website it lists, or a
@@ -622,6 +652,32 @@ mod tests {
         });
         let got: Vec<String> = sort("paint.net", hits.collect()).into_iter().map(|a| a.id.to_string()).collect();
         assert_eq!(got[0], "winget:dotPDN.PaintDotNet", "{got:?}");
+    }
+
+    /// Found by Crumpet OS's audience on a TV: with half a word typed, games that cost
+    /// money came before the free app whose name begins so.
+    #[test]
+    fn half_a_word_does_not_put_a_game_to_be_bought_before_a_free_app() {
+        let game = |id: &str, name: &str, price: &str, people: u64| {
+            let mut game = app(id, name, "A game", Some(people));
+            game.price = Some(price.to_string());
+            game
+        };
+        let recipes = || app("flathub:org.example.Recipes", "Recipes", "Keep your recipes", Some(600));
+        let disaster = |price: &str| game("steam:1", "Recipe for Disaster", price, 4_000);
+        let both = |price: &str| order("recip", vec![disaster(price), recipes()]);
+        assert_eq!(both("$19.99")[0], "flathub:org.example.Recipes");
+        assert_eq!(both("Free")[0], "steam:1", "one that costs nothing keeps its place");
+        // Where words are written together, half of one cannot be told from the whole.
+        let climb = |price: &str| game("steam:3", "登山模拟器", price, 4_000);
+        let map = || app("flathub:org.example.Map", "登山地图", "Paths", Some(600));
+        assert_eq!(order("登山", vec![climb("$19.99"), map()]), order("登山", vec![climb("Free"), map()]));
+        // The whole word, or the whole name: the game more people have is first again.
+        assert_eq!(order("recipe for", vec![recipes(), disaster("$19.99")])[0], "steam:1");
+        // And a game everyone knows is found before it is typed to the end.
+        let tool = app("aur:hollow-knight-mods", "hollow-knight-mods", "Mods for a game", Some(12));
+        let knight = game("steam:2", "Hollow Knight", "$14.99", 90_000);
+        assert_eq!(order("hollow kn", vec![tool, knight])[0], "steam:2");
     }
 
     /// Found on Google TV: the phone's Jellyfin from Google Play came first, the TV's

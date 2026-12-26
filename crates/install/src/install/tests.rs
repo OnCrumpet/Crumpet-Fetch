@@ -1592,6 +1592,9 @@ mod launch_tests {
         assert_eq!(flatpak_progress("Installing 4/5… ██████████▌           53%  30.9 MB/s"), Some(706));
         assert_eq!(flatpak_progress("Updating 2/2… ████████████████████ 100%  1.0 MB/s"), Some(990));
         assert_eq!(flatpak_progress("Installing 1/1… ████████████████████ 100%"), Some(990));
+        // Of many things, the last is still being fetched at 97%, and is not called done.
+        assert_eq!(flatpak_progress("Installing 9/9… ███████████████████▍  97%  9.1 MB/s"), Some(989));
+        assert_eq!(flatpak_progress("Installing 8/9… ████████████████████ 100%  9.1 MB/s"), Some(888));
         // One thing to install is not counted.
         assert_eq!(flatpak_progress("Installing…"), Some(0));
         assert_eq!(flatpak_progress("Installing… █████▍                27%  8.5 MB/s  00:13"), Some(270));
@@ -1639,6 +1642,54 @@ mod launch_tests {
         })
         .unwrap();
         assert!(seen.contains(&(500, Some(1000))), "{seen:?}");
+    }
+
+    /// Found by Crumpet OS's audience: "Downloading 99%" for minutes.
+    #[cfg(unix)]
+    #[test]
+    fn once_flatpak_has_fetched_everything_the_install_says_it_is_installing() {
+        use crate::install::stage::{telling, Stage};
+        let mut dirs = super::planning_and_installing::temp_dirs("flatpak-in-place");
+        std::fs::create_dir_all(&dirs.downloads).unwrap();
+        dirs.flatpak = dirs.downloads.join("flatpak");
+        let run = |lines: &str| {
+            crate::test_program::a_program(&dirs.flatpak, &format!("#!/bin/sh\n{lines}\n"));
+            let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let to = heard.clone();
+            let done = telling(
+                move |stage| to.borrow_mut().push(stage),
+                || run_flatpak(&dirs, &["install"], &mut |_, _| true),
+            );
+            done.unwrap();
+            let heard = heard.borrow().clone();
+            heard
+        };
+        assert_eq!(run("echo 'Installing 2/2…  97%'\nsleep 0.5"), [], "still fetching");
+        assert_eq!(
+            run("echo 'Installing 2/2…  99%'\nsleep 0.5\necho 'Installing 2/2… 100%'\nsleep 0.5"),
+            [Stage::Installing]
+        );
+    }
+
+    /// Found by Crumpet OS's audience: an install that ended at 7% and gave no reason.
+    #[cfg(unix)]
+    #[test]
+    fn an_installer_the_system_ended_says_that_and_what_usually_helps() {
+        let mut dirs = super::planning_and_installing::temp_dirs("flatpak-ended");
+        std::fs::create_dir_all(&dirs.downloads).unwrap();
+        dirs.flatpak = dirs.downloads.join("flatpak");
+        let why = |script: &str| {
+            crate::test_program::a_program(&dirs.flatpak, &format!("#!/bin/sh\n{script}\n"));
+            run_flatpak(&dirs, &["install"], &mut |_, _| true).unwrap_err().told("Harbor")
+        };
+        let ended = why("echo 'Warning: something small' >&2\nkill -KILL $$");
+        assert_eq!(ended.summary, "Harbor could not be installed.");
+        assert!(ended.detail.starts_with("The system ended Flatpak"), "{ended:?}");
+        assert!(ended.detail.contains("memory"), "{ended:?}");
+        assert_eq!(ended.action, crumpet_fetch::told::Action::TryAgain);
+        // Ended in another way, memory is not to blame, and what it said is what is known.
+        assert_eq!(why("echo 'error: no such app' >&2\nexit 1").detail, "Flatpak said: error: no such app");
+        assert_eq!(why("echo 'error: asked to stop' >&2\nkill -TERM $$").detail, "Flatpak said: error: asked to stop");
     }
 
     #[test]
