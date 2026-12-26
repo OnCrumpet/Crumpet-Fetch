@@ -652,7 +652,8 @@ mod tests {
         market.set_pin("0420");
         market.family_mode = true;
         market.save_beside(&file, &mut market_was).unwrap();
-        assert!(!std::fs::read_to_string(&file).unwrap().contains("0420"));
+        // (As a value of its own: the salt and the hash beside it hold any four digits now and then.)
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("\"0420\""));
         // The other app, open all along, changes something else: the PIN stays.
         games.family_age = Some(7);
         assert!(games.save_beside(&file, &mut games_was).unwrap());

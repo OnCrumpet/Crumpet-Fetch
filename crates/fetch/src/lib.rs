@@ -94,6 +94,7 @@ pub mod spelling;
 pub mod standing;
 pub mod steam_titles;
 pub mod stores;
+pub mod tagged;
 pub mod tags;
 pub mod teacake;
 pub mod tested;

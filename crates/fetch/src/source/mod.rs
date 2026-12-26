@@ -248,6 +248,19 @@ pub trait Source: Send + Sync {
         None
     }
 
+    /// The games this source files under a tag, given in English ("Story Rich"), those that
+    /// answer it best first (see `tagged::worth`). Empty where it files no games by tag, or
+    /// does not know this one.
+    fn filed_under(&self, _tag: &str, _limit: usize) -> Vec<AppSummary> {
+        Vec::new()
+    }
+
+    /// The English for a tag as this source shows it to the person ("Komplexe Handlung" is
+    /// "Story Rich"), where it is one of its own.
+    fn tag_in_english(&self, _tag: &str) -> Option<String> {
+        None
+    }
+
     /// Could `browse` find anything of this kind, as far as can be told without asking
     /// anyone? Decides which categories are offered, so it has to be quick.
     fn lists_kind(&self, _key: &str) -> bool {
