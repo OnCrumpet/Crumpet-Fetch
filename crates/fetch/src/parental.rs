@@ -125,6 +125,20 @@ impl Family {
         serde_json::from_slice(&std::fs::read(file).ok()?).ok()
     }
 
+    /// What counts just now, for a program that has no window to tell of a damaged file
+    /// in: nothing is set aside or written. Until an app finds such a file, Family mode is
+    /// on, with the age Crumpet Market's own settings still name.
+    pub fn look(library: &Path) -> Family {
+        let file = Family::file(library);
+        let of_market = || Family::of_market(library).unwrap_or_default();
+        match Family::read(&file) {
+            Some(family) => family,
+            // (One that cannot even be looked for counts as there.)
+            None if file.try_exists().unwrap_or(true) => Family { family_mode: true, ..of_market() },
+            None => of_market(),
+        }
+    }
+
     fn of_market(library: &Path) -> Option<Family> {
         #[derive(Deserialize)]
         struct Market {
@@ -576,6 +590,22 @@ mod tests {
         market.remove_pin();
         assert!(!market.has_pin() && !market.is_the_pin("") && !market.pin_for_installs);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn looking_at_a_damaged_file_changes_nothing_and_keeps_the_age() {
+        let library = folder("look").join("library.json");
+        assert_eq!(Family::look(&library), Family::default());
+        let market = library.with_file_name("market");
+        std::fs::create_dir_all(&market).unwrap();
+        let settings = r#"{"settings": {"family_mode": false, "family_age": 7}}"#;
+        std::fs::write(market.join("settings.json"), settings).unwrap();
+        assert!(!Family::look(&library).family_mode);
+        std::fs::write(Family::file(&library), "{ half").unwrap();
+        let seen = Family::look(&library);
+        assert!(seen.family_mode && seen.policy().up_to_age == Some(7), "{seen:?}");
+        assert_eq!(std::fs::read_to_string(Family::file(&library)).unwrap(), "{ half");
+        assert_eq!(std::fs::read_dir(library.parent().unwrap()).unwrap().count(), 2);
     }
 
     #[test]

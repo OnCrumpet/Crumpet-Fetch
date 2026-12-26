@@ -326,6 +326,7 @@ impl Catalog {
             found.guessed = !found.apps.is_empty();
         }
 
+        self.look_up_ages(&mut found.apps);
         // As on the home page: adult things only where asked for, and never what is
         // not recommended at all.
         if self.parental.family_mode || !self.parental.adult_on_home {
