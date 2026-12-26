@@ -2068,7 +2068,17 @@ mod tests {
         std::thread::spawn(move || {
             for (n, talk) in listener.incoming().enumerate() {
                 let mut talk = talk.unwrap();
-                let _ = talk.read(&mut [0u8; 4096]);
+                // To its end: a form can come in two parts, and closing with one of them
+                // unread breaks the connection off, before the answer is read on Windows.
+                let mut asked = Vec::new();
+                let whole = |asked: &[u8]| asked.ends_with(if n < 2 { b"\r\n\r\na=b" } else { b"\r\n\r\n" });
+                while !whole(&asked) {
+                    let mut part = [0u8; 4096];
+                    match talk.read(&mut part) {
+                        Ok(length @ 1..) => asked.extend(&part[..length]),
+                        _ => break,
+                    }
+                }
                 let status = if n < 2 { "400 Bad Request" } else { "200 OK" };
                 let body = format!("{{\"n\":{n}}}");
                 let head = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
