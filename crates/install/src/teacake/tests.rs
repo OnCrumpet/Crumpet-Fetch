@@ -132,7 +132,15 @@ impl Trial {
     }
 
     fn install_from(&self, http: &dyn Http, release: Option<Release>, signer: &str) -> Result<PathBuf> {
-        install_with(http, &self.dirs, &asset(PACKAGE, signer), &self.root.join("game.apk"), release, &mut |_, _| true)
+        install_with(
+            http,
+            &self.dirs,
+            Some(&self.root),
+            &asset(PACKAGE, signer),
+            &self.root.join("game.apk"),
+            release,
+            &mut |_, _| true,
+        )
     }
 
     fn folder(&self) -> PathBuf {
@@ -297,7 +305,7 @@ fn an_android_game_is_installed_started_updated_and_removed() {
     trial.install(SIGNER).unwrap();
     assert_eq!(trial.asked(), ["info", "setup", "open"]);
 
-    assert!(!was_removed_already(&trial.dirs, &run));
+    assert!(stays_behind(&trial.dirs, &run).is_none());
     trial.asked();
     assert!(crate::install::remove_placed(&trial.dirs, &run), "as Remove does");
     assert_eq!(trial.asked_whole(), [format!("--json uninstall {PACKAGE} --engine apk-starter")]);
@@ -409,12 +417,22 @@ fn an_install_that_was_stopped_leaves_no_app_behind() {
         let file = trial.root.join("game.apk");
         trial.says("open.waits", "");
         trial.asked();
-        let stopped = install_with(&Nothing, &trial.dirs, &asset(PACKAGE, SIGNER), &file, None, &mut going);
+        let stopped =
+            install_with(&Nothing, &trial.dirs, Some(&trial.root), &asset(PACKAGE, SIGNER), &file, None, &mut going);
         std::fs::remove_file(trial.root.join("open.waits")).unwrap();
         assert!(matches!(stopped, Err(Error::Cancelled)));
     };
     stop_at_open();
     assert!(!trial.has_the_app() && !trial.folder().exists());
+    // Removed in APK Starter's own window, which kept what was saved in it: that is not
+    // deleted with it.
+    let saves = trial.root.join(".var/app/io.github.Jimbambuli.ApkStarter/data/data").join(PACKAGE);
+    std::fs::create_dir_all(&saves).unwrap();
+    stop_at_open();
+    assert!(saves.exists() && !trial.asked().contains(&"uninstall".to_string()));
+    assert!(may_have_saves(None, PACKAGE), "it could not be looked for");
+    std::fs::remove_dir_all(&saves).unwrap();
+    std::fs::remove_dir_all(trial.root.join("has")).unwrap();
     // One that was here before keeps what was saved in it.
     trial.install(SIGNER).unwrap();
     stop_at_open();
@@ -423,6 +441,33 @@ fn an_install_that_was_stopped_leaves_no_app_behind() {
     std::fs::remove_dir_all(trial.folder()).unwrap();
     stop_at_open();
     assert!(trial.has_the_app());
+}
+
+/// Two Crumpet apps install the same game: whoever comes second waits, and stopping that
+/// one takes nothing from the first.
+#[test]
+fn stopping_a_second_install_leaves_the_first_alone() {
+    let trial = Trial::new("two");
+    trial.install(SIGNER).unwrap();
+    crate::install::remove_placed(&trial.dirs, &trial.folder().join("run"));
+    trial.asked();
+    let first = turn_at(&trial.dirs, PACKAGE, &mut || true).unwrap();
+    let file = trial.root.join("game.apk");
+    let asked = || std::fs::read_to_string(trial.root.join("asked")).unwrap_or_default();
+    let since = Cell::new(None);
+    // (Stopped a while after it had nothing left to do but wait.)
+    let mut going = |_: u64, _: Option<u64>| {
+        if asked().contains("--json info") && since.get().is_none() {
+            since.set(Some(std::time::Instant::now()));
+        }
+        since.get().is_none_or(|since| since.elapsed().as_millis() < 1500)
+    };
+    let stopped =
+        install_with(&Nothing, &trial.dirs, Some(&trial.root), &asset(PACKAGE, SIGNER), &file, None, &mut going);
+    assert!(matches!(stopped, Err(Error::Cancelled)));
+    assert_eq!(trial.asked(), ["info"], "it neither installed nor uninstalled");
+    drop(first);
+    trial.install(SIGNER).unwrap();
 }
 
 /// Only Teacake's own build of the engine keeps apps apart.
@@ -567,7 +612,7 @@ fn an_app_teacake_could_not_remove_stays() {
     trial.fails("uninstall", "general", "not installed");
     trial.fails("list", "general", "no answer");
     assert!(remove(&trial.dirs, &run).is_err() && run.is_file());
-    assert!(!was_removed_already(&trial.dirs, &run));
+    assert!(stays_behind(&trial.dirs, &run).is_none());
     std::fs::remove_file(trial.root.join("list.fails")).unwrap();
     let list = |package: &str, engine: &str| {
         let app = format!(r#"{{"package":"{package}","label":"Mines","engine":"{engine}"}}"#);
@@ -583,9 +628,18 @@ fn an_app_teacake_could_not_remove_stays() {
     // Removed already without Crumpet, it is only forgotten. (Teacake says no more of that
     // than that it failed.)
     list(PACKAGE, "droidloom");
-    assert!(was_removed_already(&trial.dirs, &run), "what was saved in it may be there still");
+    assert!(stays_behind(&trial.dirs, &run).unwrap().starts_with("This app had been removed"));
+    // Its entry in the app menu goes, and nobody else's.
+    std::fs::create_dir_all(&trial.dirs.menu).unwrap();
+    let entry = |name: &str, package: &str| {
+        let path = trial.dirs.menu.join(format!("{name}.desktop"));
+        std::fs::write(&path, format!("[Desktop Entry]\nName=Mines\nX-Teacake-Package={package}\n")).unwrap();
+        path
+    };
+    let its = entry(&format!("io.github.Jimbambuli.ApkStarter.{PACKAGE}"), PACKAGE);
+    let others = entry(&format!("droidloom.{PACKAGE}"), PACKAGE);
     remove(&trial.dirs, &run).unwrap();
-    assert!(!trial.folder().exists());
+    assert!(!trial.folder().exists() && !its.exists() && others.exists());
 }
 
 /// With only the official engine left the app is still there, and still removed by asking.
@@ -604,10 +658,14 @@ fn an_app_is_removed_by_asking_as_long_as_there_is_any_engine() {
     let run = trial.install(SIGNER).unwrap();
     std::fs::remove_dir_all(trial.root.join("flatpak")).unwrap();
     trial.asked();
-    assert!(engine_is_gone(&trial.dirs));
+    assert!(stays_behind(&trial.dirs, &run).unwrap().starts_with("APK Starter had been removed"));
+    // (An entry with its name that Teacake did not write is not Crumpet's to take.)
+    std::fs::create_dir_all(&trial.dirs.menu).unwrap();
+    let entry = trial.dirs.menu.join(format!("io.github.Jimbambuli.ApkStarter.{PACKAGE}.desktop"));
+    std::fs::write(&entry, "[Desktop Entry]\nName=Mines\n").unwrap();
     remove(&trial.dirs, &run).unwrap();
     assert_eq!(trial.asked().len(), 0);
-    assert!(!trial.folder().exists());
+    assert!(!trial.folder().exists() && entry.exists());
 }
 
 /// Its engine closes the app to put a newer one in: nobody's game ends by itself.

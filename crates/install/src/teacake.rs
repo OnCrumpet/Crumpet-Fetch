@@ -243,12 +243,17 @@ fn engine_is_gone(dirs: &Dirs) -> bool {
     engines(dirs).is_empty()
 }
 
-/// Has the engine this app no longer: was one of them removed without Crumpet? What was
-/// saved in the app may then still be there, since both Flatpak and APK Starter's own
-/// window keep that unless they are told not to; and nobody is left to ask for it.
-pub fn was_removed_already(dirs: &Dirs, program: &Path) -> bool {
-    let Some(package) = folder_of(dirs, program).as_deref().and_then(package_of) else { return false };
-    engine_is_gone(dirs) || find_runner(dirs).is_some_and(|runner| has_app(&runner, &package) == Some(false))
+/// What stays on this computer when this app is removed now, for the person to know: it, or
+/// its engine, was removed without Crumpet. Both Flatpak and APK Starter's own window then
+/// keep things unless they are told not to, and nobody is left to ask for them.
+/// Asked before removing it.
+pub fn stays_behind(dirs: &Dirs, program: &Path) -> Option<&'static str> {
+    let package = folder_of(dirs, program).as_deref().and_then(package_of)?;
+    if engine_is_gone(dirs) {
+        return Some("APK Starter had been removed before. This app and what you saved in it may still be in its folder, and come back with it.");
+    }
+    let gone = has_app(&find_runner(dirs)?, &package) == Some(false);
+    gone.then_some("This app had been removed from APK Starter before. What you saved in it may still be there.")
 }
 
 /// Has the engine this app? `None`: Teacake could not say.
@@ -371,12 +376,36 @@ pub(crate) fn install(
     progress: side_program::Progress,
 ) -> Result<PathBuf> {
     let arch = if cfg!(target_arch = "aarch64") { Arch::Aarch64 } else { Arch::X86_64 };
-    install_with(http, dirs, asset, file, crumpet_fetch::teacake::release(arch), progress)
+    let home = std::env::var_os("HOME").map(PathBuf::from); // (not shown)
+    install_with(http, dirs, home.as_deref(), asset, file, crumpet_fetch::teacake::release(arch), progress)
+}
+
+/// Is there anything the person saved in this app, from a time that it was here before?
+/// APK Starter's own window keeps that when it removes an app, unless it is told not to.
+/// Where it cannot be looked for, there may be.
+fn may_have_saves(home: Option<&Path>, package: &str) -> bool {
+    let of = |home: &Path| home.join(".var/app").join(FLATPAK.0).join("data/data").join(package); // (not shown)
+    home.is_none_or(|home| of(home).try_exists().unwrap_or(true))
+}
+
+/// Wait until no other Crumpet app is installing this one, unless the person stops.
+fn turn_at(dirs: &Dirs, package: &str, going: &mut dyn FnMut() -> bool) -> Result<crumpet_fetch::turn::Turn> {
+    let _ = std::fs::create_dir_all(runner_home(dirs));
+    loop {
+        if let Some(turn) = crumpet_fetch::turn::Turn::now(&runner_home(dirs).join(package)) {
+            return Ok(turn);
+        }
+        if !going() {
+            return Err(Error::Cancelled);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 fn install_with(
     http: &dyn Http,
     dirs: &Dirs,
+    home: Option<&Path>,
     asset: &Asset,
     file: &Path,
     release: Option<Release>,
@@ -409,7 +438,11 @@ fn install_with(
     stage::on(Stage::Installing);
     // The engine has an app before it is done with it. Stopped there, or with a full disk,
     // an app that was not here before is taken out again: nothing else would lead to it.
-    let new = !folder.join(RUN).is_file() && has_app(&runner, &package) == Some(false);
+    // Teacake deletes what is saved in an app with it, so not where there may be something
+    // from an earlier time: then the app stays, and installing it again goes on from there.
+    let _turn = turn_at(dirs, &package, &mut going)?;
+    let new =
+        !folder.join(RUN).is_file() && has_app(&runner, &package) == Some(false) && !may_have_saves(home, &package);
     let placed = ask(&runner, &["open", &path, "--engine", ENGINE, "--no-launch"], &mut going)
         .and_then(|done| done.map_err(|(_, said)| refused(&said)))
         .and_then(|_| write_start(dirs, &runner, &folder, &package, &signer));
@@ -495,6 +528,13 @@ pub(crate) fn remove(dirs: &Dirs, program: &Path) -> Result<()> {
                     .into());
             }
         }
+    }
+    // Teacake takes its entry in the app menu away with the app, but not where the app was
+    // gone already. (By this name only: an app of its other engine has another.)
+    let entry = dirs.menu.join(format!("{}.{package}.desktop", FLATPAK.0)); // (not shown)
+    let mark = format!("X-Teacake-Package={package}"); // (not shown)
+    if std::fs::read_to_string(&entry).is_ok_and(|text| text.lines().any(|line| line == mark)) {
+        let _ = std::fs::remove_file(entry);
     }
     std::fs::remove_dir_all(folder)?;
     Ok(())
