@@ -9,7 +9,8 @@
 //!   Android;
 //! * a **Crumpet store**, signed by whoever runs it: its `crumpet-store.json`, or just
 //!   the name of its site (`source::signed`);
-//! * a **list of apps**, unsigned (`source::own`).
+//! * a **list of apps**, unsigned (`source::own`), or of recipes, which say how to find
+//!   an app on its maker's website (`recipe::from_outside`).
 //!
 //! # For a client
 //!
@@ -27,6 +28,7 @@ use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::model::SourceKind;
 use crate::platform::{Os, Platform};
+use crate::plugins::{not_reported, Kind};
 use crate::source::own::{self, slug, valid_address};
 use crate::source::{flatpaks, signed};
 use crate::told::{Action, Helper, Told};
@@ -69,6 +71,9 @@ pub struct Offer {
     pub warning: String,
     /// What "More info" opens.
     pub detail: String,
+    /// It is on GitHub, and nobody could look whether it was reported: to be said with
+    /// `plugins::UNCHECKED`.
+    pub unchecked: bool,
     pub accepted: Accepted,
 }
 
@@ -79,6 +84,7 @@ pub const FLATPAK: &str = "Flatpak store";
 pub const REPOSITORY: &str = "Android app repository";
 pub const SIGNED: &str = "Crumpet store";
 pub const LIST: &str = "List of apps";
+pub const RECIPES: &str = "List of recipes";
 
 /// Why an F-Droid repository is not added on this device.
 pub fn for_android() -> Told {
@@ -136,6 +142,7 @@ impl Offer {
             apps: Some(offer.apps),
             warning: offer.warning.clone(),
             detail: offer.detail.clone(),
+            unchecked: offer.unchecked,
             accepted: Accepted::Repository(offer),
         }
     }
@@ -177,6 +184,7 @@ pub fn of_flatpak(text: &str, platform: &Platform, have: &Have) -> Result<Offer>
              this computer.",
             store.name
         ),
+        unchecked: false,
         accepted: Accepted::Flatpak(store),
     })
 }
@@ -217,7 +225,7 @@ fn unseen(c: char) -> bool {
 /// A name as the eye takes it, to compare: without what is not seen, and with letters
 /// of other alphabets as the Latin ones they look like. [The ones that come up in names
 /// people were fooled by, not Unicode's whole list of them (UTS 39).]
-fn looks(name: &str) -> String {
+pub(crate) fn looks(name: &str) -> String {
     let plain = |c: char| match c {
         // (Wide letters, as in Japanese text.)
         '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
@@ -298,12 +306,17 @@ pub(crate) fn in_a_line(words: &str, most: usize) -> String {
 
 /// A store's name, told apart from those there are, the built-in sources' too: app ids
 /// are made from it, and it is what an app says it is from.
-fn own_name(name: &str, address: &str, have: &Have) -> String {
+pub(crate) fn own_name(name: &str, address: &str, have: &Have) -> String {
+    name_from(name, host(address), have)
+}
+
+/// The same for one that is `whose`: a site, or a name on GitHub.
+pub(crate) fn name_from(name: &str, whose: &str, have: &Have) -> String {
     let name = in_a_line(name, NAME);
-    let name = if name.is_empty() { host(address).to_string() } else { name };
+    let name = if name.is_empty() { whose.to_string() } else { name };
     match is_taken(&name, have) {
-        // (The site first: a name in app ids is cut short. One site can have two.)
-        true => own::free_name(&format!("{} {name}", host(address)), &names(have)),
+        // (That first: a name in app ids is cut short. One site can have two.)
+        true => own::free_name(&format!("{whose} {name}"), &names(have)),
         false => name,
     }
 }
@@ -322,10 +335,17 @@ pub fn is_taken(name: &str, have: &Have) -> bool {
     names(have).iter().any(|known| slug(known) == slug(name) || looks(known) == looks(name))
 }
 
-fn of_signed(http: &Arc<dyn Http>, address: &str, key: Option<&str>, have: &Have) -> Result<Offer> {
+fn of_signed(
+    http: &Arc<dyn Http>,
+    address: &str,
+    key: Option<&str>,
+    have: &Have,
+    plugin: Option<Kind>,
+) -> Result<Offer> {
     let found = signed::look(http.as_ref(), address, key)?;
     let name = own_name(&found.manifest.name, address, have);
-    let added = own::Added { name: name.clone(), url: address.to_string(), key: found.key };
+    let added =
+        own::Added { name: name.clone(), url: address.to_string(), key: found.key, plugin, ..Default::default() };
     let apps = own::OwnSources::new(http.clone(), vec![added.clone()]).count()?;
     let detail = match key {
         Some(_) => format!(
@@ -354,6 +374,7 @@ fn of_signed(http: &Arc<dyn Http>, address: &str, key: Option<&str>, have: &Have
         apps: Some(apps),
         warning: WARNING.to_string(),
         detail,
+        unchecked: false,
         accepted: Accepted::List(added),
         name,
     })
@@ -375,7 +396,8 @@ fn of_list(http: &Arc<dyn Http>, address: &str, have: &Have) -> Result<Offer> {
              changed by someone who got into its server. Crumpet Market checks a download only where the list gives \
              a checksum for it."
         ),
-        accepted: Accepted::List(own::Added { name: name.clone(), url: address.to_string(), key: String::new() }),
+        unchecked: false,
+        accepted: Accepted::List(own::Added { name: name.clone(), url: address.to_string(), ..Default::default() }),
         name,
     })
 }
@@ -383,13 +405,42 @@ fn of_list(http: &Arc<dyn Http>, address: &str, have: &Have) -> Result<Offer> {
 /// Work out what is behind an address. Android repositories go by their links alone,
 /// and are looked at by the catalog, which has the place they are kept.
 pub(crate) fn look_at(text: &str, http: &Arc<dyn Http>, platform: &Platform, have: &Have) -> Result<Offer> {
+    look_at_as(text, http, platform, have, None)
+}
+
+/// The same for what somebody shared as a plugin of this kind.
+pub(crate) fn look_at_as(
+    text: &str,
+    http: &Arc<dyn Http>,
+    platform: &Platform,
+    have: &Have,
+    plugin: Option<Kind>,
+) -> Result<Offer> {
     let (address, key) = typed(text).ok_or_else(|| {
         Told::new("That isn't an address.").detail("A store's address looks like https://apps.example.org.")
     })?;
+    // (The address as it is fetched, whatever was typed; and the one that was found, which
+    // for a Flatpak store is another.)
+    let unchecked = not_reported(http.as_ref(), &address)?;
+    let websites: Arc<dyn Http> = Arc::new(crate::recipe::Websites(http.clone()));
+    let over = if plugin.is_some() { &websites } else { http };
+    let offer = found_at(address, key, over, platform, have, plugin)?;
+    let unchecked = not_reported(http.as_ref(), &offer.address)? || unchecked;
+    Ok(Offer { unchecked, ..offer })
+}
+
+fn found_at(
+    address: String,
+    key: Option<String>,
+    http: &Arc<dyn Http>,
+    platform: &Platform,
+    have: &Have,
+    plugin: Option<Kind>,
+) -> Result<Offer> {
     let host = host(&address).to_string();
     if ["flathub.org", "dl.flathub.org"].contains(&host.as_str()) && !address.contains("beta") {
         return Err(Told::new("Crumpet Market already has Flathub.")
-            .detail("Its apps are in every search. Flathub can be switched on and off under Settings, Sources.")
+            .detail("Its apps are in every search. It can be switched on and off under Plugins.")
             .into());
     }
     let site = address.split_once("://").map_or("https", |(scheme, _)| scheme);
@@ -407,6 +458,8 @@ pub(crate) fn look_at(text: &str, http: &Arc<dyn Http>, platform: &Platform, hav
             Ok(text) => text,
             // Asked of the person first, by whoever shows this.
             Err(e @ (Error::PlainHttp { .. } | Error::Network(_))) => return Err(e),
+            // (Such as that it leads somewhere a plugin may not: for its maker to put right.)
+            Err(e @ Error::Told(_)) => return Err(e),
             Err(e) => {
                 trouble.get_or_insert(e);
                 continue;
@@ -418,14 +471,32 @@ pub(crate) fn look_at(text: &str, http: &Arc<dyn Http>, platform: &Platform, hav
                 .into());
         }
         if flatpaks::is_description(&text) {
-            return of_flatpak(&text, platform, have);
+            let offer = of_flatpak(&text, platform, have)?;
+            if plugin.is_some() && !crate::recipe::on_a_website(&offer.address) {
+                return Err(Told::new("This leads to an address that a plugin may not use.")
+                    .detail(format!("{} is not on a website over https, or is where you are signed in.", offer.address))
+                    .into());
+            }
+            return Ok(offer);
         }
         if signed::is_manifest(&text) {
-            return of_signed(http, url, key.as_deref(), have);
+            return of_signed(http, url, key.as_deref(), have, plugin);
         }
-        let json = serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|file| file["apps"].is_array());
+        let json = serde_json::from_str::<serde_json::Value>(&text)
+            .is_ok_and(|file| file["apps"].is_array() || file["recipes"].is_array());
         if json && key.is_none() {
-            return of_list(http, url, have);
+            let mut offer = of_list(http, url, have)?;
+            if crate::recipe::is_shelf(&text) {
+                offer.kind = RECIPES;
+                offer.detail = format!(
+                    "Whoever runs {} decides what is in it. A recipe says which website an app is fetched from, and \
+                     how to find its newest version there. Crumpet Market doesn't check that the website is the \
+                     maker's. The list isn't signed, so nobody can tell whether it was changed by someone who got \
+                     into its server.",
+                    offer.name
+                );
+            }
+            return Ok(offer);
         }
         if json {
             return Err(Told::new("This store isn't signed.")
@@ -460,11 +531,52 @@ mod tests {
         }
     }
 
+    /// What somebody shared is not read from where its address leads on to at home.
+    #[test]
+    fn a_plugins_list_is_read_from_websites_only() {
+        struct Leads;
+        impl Http for Leads {
+            fn get(&self, _: &str) -> Result<String> {
+                Ok(LIST_TEXT.into())
+            }
+            fn get_landed(&self, url: &str) -> Result<(String, String)> {
+                Ok((LIST_TEXT.into(), url.replace("https://away.example/", "https://192.168.1.1/")))
+            }
+            fn download(
+                &self,
+                _: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let web: Arc<dyn Http> = Arc::new(Leads);
+        let look = |host: &str, plugin| {
+            look_at_as(&format!("https://{host}/apps.json"), &web, &arch(), &Have::default(), plugin).is_ok()
+        };
+        assert!(look("a.example", Some(Kind::Source)) && !look("away.example", Some(Kind::Source)));
+        assert!(look("away.example", None), "the person's own may lead anywhere");
+        // Nor is a Flatpak store at home added for somebody else.
+        let text = REPO.replace("https://apps.example.org/repo", "https://192.168.1.1/repo");
+        let web = web_of(&text);
+        let look = |plugin| {
+            look_at_as("https://a.example/t.flatpakrepo", &web, &arch(), &Have::default(), plugin).map(|o| o.kind)
+        };
+        assert_eq!(look(None).unwrap(), FLATPAK);
+        let refused = look(Some(Kind::Source)).unwrap_err().told("").summary;
+        assert_eq!(refused, "This leads to an address that a plugin may not use.");
+    }
+
     const LIST_TEXT: &str = r#"{"name":"Workshop apps","apps":[{"id":"a","name":"A","releases":[{"version":"1","files":[{"url":"a.zip"}]}]}]}"#;
     const REPO: &str = "[Flatpak Repo]\nTitle=Teapot\nUrl=https://apps.example.org/repo\nHomepage=https://teapot.example\nGPGKey=mDMEay0BmBYJKwYBBAHaRw8BAQdAH5kH2dnZgAjF2tNPkyTQkUOv9K2daVaIE0x/XoelZPc=\n";
 
     fn web(files: &[(&str, &str)]) -> Arc<dyn Http> {
         Arc::new(Web(files.iter().map(|(url, text)| (url.to_string(), text.to_string())).collect()))
+    }
+
+    fn web_of(text: &str) -> Arc<dyn Http> {
+        web(&[("https://a.example/t.flatpakrepo", text)])
     }
 
     fn arch() -> Platform {
@@ -548,8 +660,11 @@ mod tests {
     #[test]
     fn two_lists_of_one_name_are_kept_apart() {
         let web = web(&[("https://b.example/apps.json", LIST_TEXT)]);
-        let first =
-            own::Added { name: "Workshop Apps".into(), url: "https://a.example/apps.json".into(), key: "".into() };
+        let first = own::Added {
+            name: "Workshop Apps".into(),
+            url: "https://a.example/apps.json".into(),
+            ..Default::default()
+        };
         let have = Have { lists: vec![first], ..Default::default() };
         let offer = look_at("b.example/apps.json", &web, &arch(), &have).unwrap();
         assert_eq!(offer.name, "b.example Workshop apps");
@@ -600,7 +715,7 @@ mod tests {
     }
 
     fn list_of(name: &str) -> own::Added {
-        own::Added { name: name.into(), url: "https://a.example/x".into(), key: String::new() }
+        own::Added { name: name.into(), url: "https://a.example/x".into(), ..Default::default() }
     }
 
     #[test]

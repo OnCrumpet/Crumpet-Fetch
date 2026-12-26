@@ -1117,26 +1117,100 @@ impl Catalog {
     /// this (see `crate::fdroid` for the steps). A refusal is told: `error.told(..)`
     /// has its short line, the fingerprints under it, and what would put it right.
     pub fn look_at_repository(&self, link: &str) -> Result<crate::fdroid::Offer> {
+        self.look_at_repository_over(link, self.http.clone())
+    }
+
+    fn look_at_repository_over(&self, link: &str, http: Arc<dyn Http>) -> Result<crate::fdroid::Offer> {
+        let unchecked = match crate::fdroid::link::parse(link) {
+            Some(link) => crate::plugins::not_reported(self.http.as_ref(), &link.address)?,
+            None => false,
+        };
         let cache = self.repos_cache.as_ref().ok_or_else(|| {
             Error::from(
                 crate::told::Told::new("Add repositories in Crumpet Market on your own device.")
                     .detail("This is a demonstration, or a preview of another device, which keeps no repositories."),
             )
         })?;
-        crate::fdroid::look_at(link, self.repositories.as_deref(), cache, self.http.clone(), self.language.clone())
+        let (there, language) = (self.repositories.as_deref(), self.language.clone());
+        let offer = crate::fdroid::look_at(link, there, cache, http, language)?;
+        Ok(crate::fdroid::Offer { unchecked, ..offer })
     }
 
     /// Work out what a pasted address leads to that can be added as a store, whichever
     /// of the kinds Crumpet knows it is, and say what adding it would add (see
     /// `crate::stores`). `have` is what the person added before. Nothing is added.
     pub fn look_at_store(&self, text: &str, have: &crate::stores::Have) -> Result<crate::stores::Offer> {
+        self.look_at_store_as(text, have, None)
+    }
+
+    fn look_at_store_as(
+        &self,
+        text: &str,
+        have: &crate::stores::Have,
+        plugin: Option<crate::plugins::Kind>,
+    ) -> Result<crate::stores::Offer> {
         if crate::fdroid::link::parse(text).is_some() {
             if self.platform.os != crate::platform::Os::Android {
                 return Err(crate::stores::for_android().into());
             }
-            return Ok(crate::stores::Offer::of_repository(self.look_at_repository(text)?));
+            let http: Arc<dyn Http> = match plugin {
+                Some(_) => Arc::new(crate::recipe::Websites(self.http.clone())),
+                None => self.http.clone(),
+            };
+            return Ok(crate::stores::Offer::of_repository(self.look_at_repository_over(text, http)?));
         }
-        crate::stores::look_at(text, &self.http, &self.platform, have)
+        crate::stores::look_at_as(text, &self.http, &self.platform, have, plugin)
+    }
+
+    /// The plugins people have shared on GitHub (see `crate::plugins`). For when the
+    /// person opens the list of them: nothing asks for it by itself.
+    pub fn community_plugins(&self) -> Result<crate::plugins::Community> {
+        crate::plugins::community(&self.http, &self.platform)
+    }
+
+    /// The plugins on the public list of reported ones, for looking up those the person
+    /// has. `None` where the list could not be had.
+    pub fn reported_plugins(&self) -> Option<crate::plugins::Reported> {
+        crate::plugins::reported(self.http.as_ref())
+    }
+
+    /// The plugin at an address of a GitHub repository, where there is one.
+    pub fn plugin_in(&self, repository: &str) -> Result<crate::plugins::Plugin> {
+        crate::plugins::in_repository(&self.http, repository, &self.platform)
+    }
+
+    /// What adding a plugin would add, how much of it is for this device, and what to
+    /// know first. Nothing is added.
+    pub fn look_at_plugin(
+        &self,
+        plugin: &crate::plugins::Plugin,
+        have: &crate::stores::Have,
+    ) -> Result<crate::plugins::Look> {
+        use crate::source::own::OwnSources;
+        let mut offer = self.look_at_store_as(&plugin.address, have, Some(plugin.kind))?;
+        let is_recipes = offer.kind == crate::stores::RECIPES;
+        if is_recipes != (plugin.kind == crate::plugins::Kind::Recipes) {
+            return Err(crate::plugins::not_as_it_says(plugin));
+        }
+        let (mut here, mut searches, mut recipes) = (None, false, None);
+        if let crate::stores::Accepted::List(added) = &mut offer.accepted {
+            // Under the name on its card, so that what was added is found again by it.
+            added.name = crate::stores::name_from(&plugin.name, &plugin.by, have);
+            added.plugin = Some(plugin.kind);
+            offer.name.clone_from(&added.name);
+            let store = OwnSources::new(self.http.clone(), vec![added.clone()]);
+            let suits = |releases: &Vec<Release>| self.pick_release(releases).0.is_some_and(|r| !r.options.is_empty());
+            // Not known, where a recipe has a file whose name only its website says.
+            let every: Option<Vec<Vec<Release>>> = store.everything()?.into_iter().collect();
+            here = every.map(|every| every.iter().filter(|releases| suits(releases)).count() as u64);
+            if is_recipes {
+                recipes = Some(crate::source::own::recipes_at(self.http.as_ref(), &added.url)?);
+            }
+            searches = store.stores().iter().any(|store| !store.live.search.is_empty());
+        }
+        let now = crate::library::now_unix();
+        let seen = crate::plugins::Seen { here, searches, recipes };
+        Ok(crate::plugins::look(plugin, offer, seen, &self.platform.title(), now))
     }
 
     /// The same for whoever runs the store and has just published it: past the hour that
@@ -3419,6 +3493,47 @@ mod tests {
     }
 
     /// Signed out of Amazon, a game that is still on this device keeps its page.
+    /// An Android repository that somebody shared is looked at by the careful road too.
+    #[test]
+    fn a_shared_repository_is_followed_step_by_step() {
+        struct Leads;
+        impl Http for Leads {
+            fn get(&self, url: &str) -> Result<String> {
+                Err(Error::NotFound(url.into()))
+            }
+            fn get_if_changed(
+                &self,
+                _: &str,
+                _: Option<&str>,
+                _: Option<&str>,
+                _: u64,
+            ) -> Result<Option<crate::http::Changed>> {
+                Err(Error::Network("asked without looking".into()))
+            }
+            fn get_only_now(&self, _: &str, fits: &dyn Fn(&str) -> bool, _: u64) -> Result<Vec<u8>> {
+                assert!(!fits("https://192.168.1.1/"));
+                Err(Error::Network("asked with care".into()))
+            }
+            fn download(
+                &self,
+                _: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let phone = Platform::preset("android-arm64").unwrap();
+        let mut catalog = Catalog::with_sources(phone, Arc::new(Leads), Vec::new(), crate::demo::index());
+        catalog.repos_cache = Some(std::env::temp_dir().join(format!("crumpet-shared-repo-{}", std::process::id())));
+        let look = |plugin| {
+            let link = "https://repo.example/fdroid/repo";
+            catalog.look_at_store_as(link, &Default::default(), plugin).unwrap_err().to_string()
+        };
+        assert!(look(Some(crate::plugins::Kind::Source)).contains("with care"));
+        assert!(look(None).contains("without looking"));
+    }
+
     #[test]
     fn an_installed_amazon_game_has_its_page_without_the_account() {
         use crate::account::AmazonGame;

@@ -319,3 +319,124 @@ fn another_copy_of_a_recipe_is_named_after_its_id_with_a_word_after_an_at() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// What a recipe on somebody else's list may not do, though it is well written.
+#[test]
+fn a_recipe_from_outside_names_websites_only_and_no_known_app() {
+    let mut one = tide();
+    assert_eq!(one.left_out(Known::bundled()), None);
+    // Its network at home, however it is written, and the place the person is signed in to.
+    for host in [
+        "192.168.1.1",
+        "168.1.1",
+        "127.1",
+        "router.lan",
+        "nas.local",
+        "169.254.1.1",
+        "a.0x7f",
+        "home.arpa",
+        "api.github.com",
+    ] {
+        one.hosts = vec!["tide.example".into(), host.into()];
+        assert_eq!(one.left_out(Known::bundled()), Some(LeftOut::Network), "{host}");
+    }
+    one.hosts = vec!["tide.example".into(), "github.com".into()];
+    assert_eq!(one.left_out(Known::bundled()), None);
+    // The name, or the id, of an app that has a shared recipe.
+    let known = bundled().into_iter().next().unwrap();
+    for (id, name) in [("tide", known.name.as_str()), (known.id.as_str(), "Tide")] {
+        let mut taken = tide();
+        (taken.id, taken.name) = (id.into(), name.into());
+        assert_eq!(taken.left_out(Known::bundled()), Some(LeftOut::FalseName));
+    }
+    assert_eq!(known.left_out(Known::bundled()), Some(LeftOut::FalseName), "whatever its website is");
+    one.name = "D\u{456}scord".into();
+    assert_eq!(one.left_out(Known::bundled()), Some(LeftOut::FalseName), "or one that looks like it");
+    one.version = Where::Fixed(String::new());
+    assert_eq!(one.left_out(Known::bundled()), Some(LeftOut::Unreadable));
+}
+
+/// Where it asks is looked at as it asks, since a host stands for the names under it.
+#[test]
+fn a_recipe_from_outside_asks_websites_only() {
+    /// Counts what is asked of it.
+    #[derive(Default)]
+    struct Asked(std::sync::atomic::AtomicUsize);
+    impl Http for Asked {
+        fn get(&self, _: &str) -> Result<String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok("Version 7 is out".into())
+        }
+        fn lands_at(&self, url: &str) -> Result<String> {
+            self.get(url).map(|_| url.to_string())
+        }
+        fn download(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+            _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+        ) -> Result<String> {
+            unreachable!()
+        }
+    }
+    let web = Asked::default();
+    let outside = Outside::new(&web);
+    for url in [
+        "https://api.github.com/user",
+        "https://API.github.com/user",
+        "https://nas.home.arpa/x",
+        "https://home.arpa/x",
+        "https://10.0.0.1/",
+        "http://tide.example/",
+    ] {
+        assert!(outside.get(url).is_err() && outside.lands_at(url).is_err(), "{url}");
+        assert!(!on_a_website(url), "{url}");
+    }
+    assert_eq!(web.0.load(std::sync::atomic::Ordering::SeqCst), 0, "refused before it is asked");
+    assert!(outside.get("https://tide.example/download").is_ok() && outside.lands_at("https://tide.example/x").is_ok());
+    assert!(on_a_website("https://cdn.tide.example/tide.exe"));
+    let late = Outside { until: std::time::Instant::now(), ..Outside::new(&web) };
+    assert!(late.get("https://tide.example/download").unwrap_err().to_string().contains("too long"));
+    assert!(late.lands_at("https://tide.example/download").is_err());
+}
+
+#[test]
+fn a_list_from_outside_gives_a_reason_for_each_recipe_it_leaves_out() {
+    let known = bundled().into_iter().next().unwrap().name;
+    let near = TIDE.replacen("\"id\": \"tide\"", "\"id\": \"near\"", 1).replacen(
+        "[\"tide.example\"]",
+        "[\"tide.example\", \"10.0.0.1\"]",
+        1,
+    );
+    let taken = TIDE.replacen("\"id\": \"tide\"", "\"id\": \"x\"", 1).replacen("\"Tide\"", &format!("\"{known}\""), 1);
+    let announced =
+        TIDE.replacen("{ \"name\": \"tide_", "{ \"adds_source\": \"apt.tide.example\", \"name\": \"tide_", 1);
+    assert_ne!(announced, TIDE);
+    let newer = TIDE.replacen("\"id\": \"tide\"", "\"id\": \"later\", \"format\": 9", 1);
+    let list =
+        format!(r#"{{ "format": 2, "recipes": [ {announced}, {near}, {taken}, {newer}, {{ "name": "Ebb" }} ] }}"#);
+    assert!(!is_shelf(r#"{ "apps": [{}], "recipes": [] }"#) && is_shelf(r#"{ "recipes": [] }"#));
+    assert!(is_shelf(&list) && !is_shelf(r#"{ "apps": [] }"#));
+    let (used, out) = from_outside(&list, Known::bundled()).unwrap();
+    assert_eq!(used.iter().map(|one| one.id.as_str()).collect::<Vec<_>>(), ["tide"]);
+    // What it says of a software source is not taken from it: the person is asked.
+    assert!(used[0].files.iter().all(|file| file.adds_source.is_none()));
+    let out: Vec<(&str, LeftOut)> = out.iter().map(|(name, why)| (name.as_str(), *why)).collect();
+    assert_eq!(
+        out,
+        [
+            ("later", LeftOut::Unreadable),
+            ("Ebb", LeftOut::Unreadable),
+            ("Tide", LeftOut::Network),
+            (&known, LeftOut::FalseName)
+        ]
+    );
+    assert_eq!(from_outside(r#"{ "format": 9, "recipes": [] }"#, Known::bundled()), None);
+    let long = |n: usize| format!(r#"{{ "recipes": [{}] }}"#, vec!["{}"; n].join(","));
+    assert!(
+        from_outside(&long(MOST), Known::bundled()).is_some()
+            && from_outside(&long(MOST + 1), Known::bundled()).is_none()
+    );
+    let said = crate::source::own::problems(&list, "https://a.example/recipes.json", false);
+    assert_eq!(said.len(), 4, "{said:?}");
+}

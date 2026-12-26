@@ -47,6 +47,9 @@ pub struct Added {
     pub address: String,
     /// The fingerprint of the key it signs with.
     pub fingerprint: String,
+    /// Switched off: its apps are in no search and on no page of lists. One can still be
+    /// opened by its link, and what is installed from it still gets its updates.
+    pub off: bool,
     /// Flatpak knew it before the person added it here, so it stays Flatpak's when they
     /// take it out here.
     pub was_here: bool,
@@ -167,7 +170,7 @@ pub fn read(text: &str) -> Result<Described> {
     }
     if address == "https://dl.flathub.org/repo" {
         return Err(Told::new("Crumpet Market already has Flathub.")
-            .detail("Its apps are in every search. Flathub can be switched on and off under Settings, Sources.")
+            .detail("Its apps are in every search. Flathub can be switched on and off under Plugins.")
             .into());
     }
     // (Not through `said`, which cuts long texts short.)
@@ -221,6 +224,7 @@ impl Described {
             name: self.name.clone(),
             address: self.address.clone(),
             fingerprint: self.fingerprint.clone(),
+            off: false,
             was_here: false,
         }
     }
@@ -596,7 +600,7 @@ impl FlatpakStores {
             rows.sort_by(|a, b| b.updated.cmp(&a.updated));
             Some((store, rows.into_iter().map(|row| self.as_it_is(row)).collect()))
         };
-        self.stores.iter().filter_map(of).collect()
+        self.stores.iter().filter(|store| !store.off).filter_map(of).collect()
     }
 }
 
@@ -630,10 +634,11 @@ impl Source for FlatpakStores {
         if words.is_empty() {
             return Ok((Vec::new(), true));
         }
-        let catalogs: Vec<_> = self.stores.iter().filter_map(|store| self.rows(store)).collect();
+        let on: Vec<_> = self.stores.iter().filter(|store| !store.off).collect();
+        let catalogs: Vec<_> = on.iter().filter_map(|store| self.rows(store)).collect();
         let named = |row: &&Row| words.iter().all(|word| row.summary.name.to_lowercase().contains(word.as_str()));
         let of_that_name: usize = catalogs.iter().map(|(_, rows)| rows.iter().filter(named).count()).sum();
-        let in_full = catalogs.len() == self.stores.len() && of_that_name * catalogs.len() <= limit;
+        let in_full = catalogs.len() == on.len() && of_that_name * catalogs.len() <= limit;
         let found = catalogs.iter().map(|(_, rows)| {
             let mut hits: Vec<&Row> =
                 rows.iter().filter(|row| words.iter().all(|word| row.words.contains(word.as_str()))).collect();
@@ -647,8 +652,12 @@ impl Source for FlatpakStores {
     /// Flatpak fetches a store's catalog when told to, and otherwise only now and then:
     /// told here, once a day at most.
     fn warm_up(&self) {
-        let due: Vec<String> =
-            self.stores.iter().filter(|store| self.due(&store.remote)).map(|store| store.remote.clone()).collect();
+        let due: Vec<String> = self
+            .stores
+            .iter()
+            .filter(|store| !store.off && self.due(&store.remote))
+            .map(|store| store.remote.clone())
+            .collect();
         if due.is_empty() {
             return;
         }
@@ -796,7 +805,7 @@ impl Source for FlatpakStores {
     }
 
     fn origins(&self) -> Vec<String> {
-        self.stores.iter().map(|store| store.name.clone()).collect()
+        self.stores.iter().filter(|store| !store.off).map(|store| store.name.clone()).collect()
     }
 
     fn search_hits_are_final(&self) -> Option<&'static str> {

@@ -28,19 +28,30 @@ use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::model::{AppId, AppSummary, Asset, Release, SourceKind};
 use crate::platform::Platform;
+use crate::plugins::Kind;
+use crate::recipe::{self, Known, Recipe};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// One source the person added: what they call it and where its file is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Added {
     pub name: String,
     pub url: String,
     /// The key the person agreed to, for a store that signs its lists (see
     /// `source::signed`): `url` is then its `crumpet-store.json`. Empty for a plain list.
     pub key: String,
+    /// Switched off: its apps are in no search and on no page of lists. One can still be
+    /// opened by its link, and what is installed from it still gets its updates.
+    pub off: bool,
+    /// The kind of plugin it was added as, for one that somebody shared
+    /// (`crate::plugins`). It has to stay that kind, and what it names has to be on a
+    /// website: its maker may change it at any time, or somebody who took over their
+    /// account. `None`: the person gave the address themselves, and it may well be of
+    /// something at home.
+    pub plugin: Option<Kind>,
 }
 
 impl Added {
@@ -63,7 +74,7 @@ struct File {
     apps: Vec<App>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 struct App {
     id: String,
     name: String,
@@ -100,6 +111,33 @@ struct App {
     /// The address its own addresses are beside: the list's.
     #[serde(skip)]
     base: String,
+    /// How to find its files on its maker's website, for one from a list of recipes.
+    #[serde(skip)]
+    recipe: Option<Box<Recipe>>,
+}
+
+impl App {
+    fn of_recipe(recipe: Recipe, base: &str) -> App {
+        App {
+            id: recipe.id.clone(),
+            name: recipe.name.clone(),
+            summary: recipe.summary.clone(),
+            author: recipe.author.clone(),
+            homepage: recipe.homepage.clone(),
+            license: recipe.license.clone(),
+            icon: recipe.icon.clone(),
+            categories: recipe
+                .category
+                .as_deref()
+                .and_then(crate::categories::find)
+                .map(|category| category.key.to_string())
+                .into_iter()
+                .collect(),
+            base: base.to_string(),
+            recipe: Some(Box::new(recipe)),
+            ..Default::default()
+        }
+    }
 }
 
 /// The app's other pages.
@@ -199,7 +237,7 @@ fn checksum(given: Option<&str>) -> Option<Option<String>> {
 
 /// An address in the file made whole against the file's own: a bare file name sits
 /// beside it, `/x` at its server's root. Only http and https come out.
-pub(super) fn whole(base: &str, given: &str) -> Option<String> {
+pub(crate) fn whole(base: &str, given: &str) -> Option<String> {
     let url = if given.starts_with("https://") || given.starts_with("http://") {
         given.to_string()
     } else if given.contains("://") || given.starts_with("//") {
@@ -220,14 +258,36 @@ pub(super) fn whole(base: &str, given: &str) -> Option<String> {
     valid_address(&url).then_some(url)
 }
 
+/// The recipes on somebody's list (see `recipe::from_outside`), or why there are none.
+fn recipes_of(text: &str, known: &Known) -> Result<recipe::FromOutside> {
+    if let Some(found) = recipe::from_outside(text, known) {
+        return Ok(found);
+    }
+    let many = crate::published::entries(text, "recipes").is_some(); // (not shown)
+    Err(match many {
+        true => crate::told::Told::new("This list has too many recipes.")
+            .detail(format!("Crumpet Market reads lists of up to {} recipes.", recipe::MOST)),
+        false => crate::told::Told::new("This list of recipes needs a newer Crumpet Market."),
+    }
+    .into())
+}
+
 /// Fetch a source's file and say what it calls itself and how many apps it lists.
 /// For adding one: a file that is not such a list is refused here, with the reason.
 pub fn look(http: &dyn Http, url: &str) -> Result<(String, usize)> {
     if !valid_address(url) {
         return Err(Error::Unsupported("That is not a web address. It should start with https://.".into()));
     }
-    let file = parsed(&http.get(url)?, url)?;
+    let text = http.get(url)?;
+    let shelf = recipe::is_shelf(&text);
+    let known = if shelf { Known::now(http, true) } else { Arc::default() };
+    let file = parsed(&text, url, &known)?;
     let apps = file.apps.iter().filter(|app| usable(app)).count();
+    if apps == 0 && shelf {
+        return Err(crate::told::Told::new("None of the recipes on this list can be used.")
+            .detail("Each was left out: it can't be read, names something other than a website, or uses the name of an app Crumpet Market already has a recipe for.")
+            .into());
+    }
     if apps == 0 {
         return Err(Error::Unsupported(
             "That file lists no apps Crumpet Market can use. Each needs an id, a name and at least one release with a file."
@@ -239,7 +299,14 @@ pub fn look(http: &dyn Http, url: &str) -> Result<(String, usize)> {
     Ok((name, apps))
 }
 
-fn parsed(text: &str, address: &str) -> Result<File> {
+fn parsed(text: &str, address: &str, known: &Known) -> Result<File> {
+    if recipe::is_shelf(text) {
+        let (recipes, _) = recipes_of(text, known)?;
+        let apps = recipes.into_iter().map(|recipe| App::of_recipe(recipe, address)).collect();
+        let name = serde_json::from_str::<serde_json::Value>(text).ok();
+        let name = name.and_then(|file| file["name"].as_str().map(str::to_string)).unwrap_or_default();
+        return Ok(File { format: FORMAT, name, apps });
+    }
     let mut file = serde_json::from_str::<File>(text).map_err(|_| {
         Error::Parse(
             "That address did not give a list of apps in the form Crumpet Market reads (see docs/OWN-SOURCES.md)."
@@ -259,11 +326,28 @@ fn parsed(text: &str, address: &str) -> Result<File> {
 /// be left out or shown other than they mean it. `signed`: it is part of a store that
 /// signs, where every file needs its checksum.
 pub fn problems(text: &str, address: &str, signed: bool) -> Vec<String> {
-    let whole_file = match parsed(text, address) {
+    let whole_file = match parsed(text, address, Known::bundled()) {
         Ok(file) => file,
         Err(e) => return vec![e.told("").summary],
     };
     let mut found = Vec::new();
+    if recipe::is_shelf(text) {
+        found.extend(recipe::list_problems(text, crate::published::VERSION));
+        for (name, why) in recipe::from_outside(text, Known::bundled()).map(|(_, out)| out).unwrap_or_default() {
+            let why = match why {
+                // (Said by the line above, and better.)
+                recipe::LeftOut::Unreadable => continue,
+                recipe::LeftOut::Network => "a host must be a website's name, not a number or one on a home network", // (not shown)
+                recipe::LeftOut::FalseName => "there is a shared recipe for an app of that name", // (not shown)
+            };
+            found.push(format!("{name}: {why}"));
+        }
+        if signed {
+            let why = "a signed store can't have recipes: it signs the checksum of each file"; // (not shown)
+            found.push(why.into());
+        }
+        return found;
+    }
     let written = serde_json::from_str::<serde_json::Value>(text).ok();
     let written = written.and_then(|file| file["apps"].as_array().map(Vec::len)).unwrap_or(0);
     if written > whole_file.apps.len() {
@@ -341,7 +425,7 @@ fn only_with_checksums(app: &mut App) {
 /// each system they are for, the page to buy it at.
 fn for_sale(added: &Added, app: &App) -> Vec<Release> {
     use crate::asset::{classify, AssetInfo, Format, TargetArch, TargetOs};
-    let page = whole(&app.base, &app.buy).filter(|page| page.starts_with("https://"));
+    let page = whole(&app.base, &app.buy).filter(|page| page.starts_with("https://") && may_name(added, page));
     let Some(page) = page else { return Vec::new() };
     let mut releases = Vec::new();
     for release in &app.releases {
@@ -382,12 +466,65 @@ fn for_sale(added: &Added, app: &App) -> Vec<Release> {
     releases
 }
 
+/// May this list have a file or a picture there? One somebody shared as a plugin has no
+/// business on the person's own network.
+fn may_name(added: &Added, url: &str) -> bool {
+    added.plugin.is_none() || recipe::on_a_website(url)
+}
+
+/// What a store answers itself, held to websites too where somebody shared it.
+fn held(added: &Added, live: Live) -> Live {
+    match added.plugin {
+        Some(_) => live.on_websites(),
+        None => live,
+    }
+}
+
 fn usable(app: &App) -> bool {
     let id_ok = !app.id.is_empty()
         && app.id.len() <= 80
         && !app.id.starts_with('.')
         && app.id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-    id_ok && !app.name.trim().is_empty() && app.releases.iter().any(|r| !r.files.is_empty())
+    id_ok && !app.name.trim().is_empty() && (app.recipe.is_some() || app.releases.iter().any(|r| !r.files.is_empty()))
+}
+
+/// The files a recipe names itself, as a release of no version in particular.
+fn named(recipe: &Recipe) -> Option<Vec<Release>> {
+    let (names, all) = recipe.known_names();
+    let asset = |name: String| Asset {
+        name,
+        size: 0,
+        url: String::new(),
+        digest: None,
+        info: None,
+        adds_source: None,
+        classic: false,
+    };
+    all.then(|| {
+        vec![Release {
+            version: "1.0".into(), // (not shown)
+            published: String::new(),
+            prerelease: false,
+            downloads: None,
+            notes: String::new(),
+            assets: names.into_iter().map(asset).collect(),
+        }]
+    })
+}
+
+/// The websites a list of recipes names, and the recipes on it that are left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Recipes {
+    pub hosts: Vec<String>,
+    pub left_out: Vec<(String, recipe::LeftOut)>,
+}
+
+/// What to know of the list of recipes a plugin points at before it is added.
+pub(crate) fn recipes_at(http: &dyn Http, url: &str) -> Result<Recipes> {
+    let (recipes, left_out) = recipes_of(&http.get_only(url, &recipe::on_a_website)?.0, &Known::now(http, true))?;
+    let hosts: BTreeSet<String> =
+        recipes.iter().flat_map(|recipe| &recipe.hosts).map(|host| host.to_ascii_lowercase()).collect();
+    Ok(Recipes { hosts: hosts.into_iter().collect(), left_out })
 }
 
 /// How long the answers of all the sources are waited for.
@@ -406,7 +543,27 @@ pub struct OwnSources {
     /// When a plain list could not be read anew, by its address: not asked again for each
     /// of its apps in a check for updates.
     failed: Arc<Mutex<BTreeMap<String, Instant>>>,
+    /// The lists as they were last read, by address, each with the text it was read from:
+    /// every search and every page asks for them again.
+    lists: Arc<Mutex<BTreeMap<String, Kept>>>,
+    /// What came of following a recipe whose website did not answer, by the app's key, for the
+    /// next to ask: a check for updates asks for the same twice in a row.
+    silent: Arc<Mutex<BTreeMap<String, Silent>>>,
     owned: Owned,
+}
+
+/// When a website did not answer, and what it said before that, or what went wrong.
+type Silent = (Instant, std::result::Result<Vec<Release>, crate::told::Told>);
+
+/// How long that is good for.
+const SILENT_FOR: Duration = Duration::from_secs(20);
+
+/// A list's text, the shared recipes' names it was held to, and the apps on it.
+struct Kept {
+    text: String,
+    is_shelf: bool,
+    known: Arc<Known>,
+    apps: Vec<App>,
 }
 
 /// What the person bought at each store, by the store's short name: the ids of the apps.
@@ -420,6 +577,8 @@ impl OwnSources {
             places: None,
             since: BTreeMap::new(),
             failed: Arc::default(),
+            lists: Arc::default(),
+            silent: Arc::default(),
             owned: Owned::default(),
         }
     }
@@ -446,6 +605,16 @@ impl OwnSources {
             key: &added.key,
             places: self.places.as_ref(),
             since: self.since.get(&added.id()).copied().unwrap_or(0),
+            shared: added.plugin.is_some(),
+        }
+    }
+
+    /// The connection to read one source's lists over: for one that somebody shared, to
+    /// websites only.
+    fn over(&self, added: &Added) -> Arc<dyn Http> {
+        match added.plugin {
+            Some(_) => Arc::new(recipe::Websites(self.http.clone())),
+            None => self.http.clone(),
         }
     }
 
@@ -453,7 +622,7 @@ impl OwnSources {
     fn live(&self, added: &Added) -> Live {
         match added.key.is_empty() {
             true => Live::default(),
-            false => self.signed(added).live(self.http.as_ref()).unwrap_or_default(),
+            false => held(added, self.signed(added).live(self.over(added).as_ref()).unwrap_or_default()),
         }
     }
 
@@ -468,7 +637,7 @@ impl OwnSources {
         let signed = |added: &Added| !added.key.is_empty();
         let (stores, _) = self.each(
             move |me, added| Ok(signed(added).then(|| of(added, me.live(added)))),
-            |added| Some(signed(added).then(|| of(added, self.signed(added).kept_live()))),
+            |added| Some(signed(added).then(|| of(added, held(added, self.signed(added).kept_live())))),
         );
         stores.into_iter().flatten().collect()
     }
@@ -492,10 +661,28 @@ impl OwnSources {
     /// The apps one source lists.
     fn read(&self, added: &Added) -> Result<Vec<App>> {
         if !added.key.is_empty() {
-            return self.apps_of(self.signed(added).read(self.http.as_ref())?.lists);
+            return self.apps_of(self.signed(added).read(self.over(added).as_ref())?.lists);
         }
-        let mut apps = parsed(&self.http.get(&added.url)?, &added.url)?.apps;
+        self.plain(added, self.over(added).get(&added.url)?)
+    }
+
+    /// The apps on a list that is not signed.
+    fn plain(&self, added: &Added, text: String) -> Result<Vec<App>> {
+        let lists = || self.lists.lock().unwrap_or_else(|e| e.into_inner());
+        let before = lists().get(&added.url).filter(|kept| kept.text == text).map(|kept| kept.is_shelf);
+        let shelf = before.unwrap_or_else(|| recipe::is_shelf(&text));
+        if added.plugin.is_some_and(|kind| (kind == Kind::Recipes) != shelf) {
+            return Err(crate::told::Told::new("This plugin is no longer what it was when you added it.")
+                .detail("Its list is of another kind now. If you still want it, remove the plugin and add it again.")
+                .into());
+        }
+        let known = if shelf { Known::now(self.http.as_ref(), false) } else { Arc::default() };
+        if let Some(kept) = lists().get(&added.url).filter(|kept| kept.text == text && kept.known == known) {
+            return Ok(kept.apps.clone());
+        }
+        let mut apps = parsed(&text, &added.url, &known)?.apps;
         apps.retain(usable);
+        lists().insert(added.url.clone(), Kept { text, is_shelf: shelf, known, apps: apps.clone() });
         Ok(apps)
     }
 
@@ -503,8 +690,10 @@ impl OwnSources {
     fn apps_of(&self, lists: Vec<super::signed::List>) -> Result<Vec<App>> {
         let mut apps = Vec::new();
         for list in lists {
-            apps.extend(parsed(&list.text, &list.address)?.apps);
+            apps.extend(parsed(&list.text, &list.address, Known::bundled())?.apps);
         }
+        // (What a recipe finds is on nobody's signed list.)
+        apps.retain(|app| app.recipe.is_none());
         apps.iter_mut().for_each(only_with_checksums);
         apps.retain(usable);
         Ok(apps)
@@ -519,12 +708,133 @@ impl OwnSources {
             .iter()
             .find(|added| slug(&added.name) == source)
             .ok_or_else(|| Error::NotFound(format!("The source “{source}” is no longer among yours.")))?;
-        let app = self
-            .read(added)?
-            .into_iter()
-            .find(|app| app.id == id)
-            .ok_or_else(|| Error::NotFound(format!("“{}” no longer lists “{id}”.", added.name)))?;
+        let app = self.read(added)?.into_iter().find(|app| app.id == id).ok_or_else(|| self.why_gone(added, id))?;
         Ok((added, app))
+    }
+
+    /// What a recipe finds on its app's website, and whether that is only what was there
+    /// before, since the website does not answer now.
+    fn follow(&self, key: &str, recipe: &Recipe) -> Result<(Vec<Release>, bool)> {
+        let came = super::recipes::followed_outside(recipe, self.http.as_ref());
+        let silent = match &came {
+            Ok((found, true)) => Some(Ok(found.clone())),
+            Err(e @ Error::Network(_)) => Some(Err(e.told(recipe.name.trim()))),
+            _ => None,
+        };
+        let mut all = self.silent.lock().unwrap_or_else(|e| e.into_inner());
+        match silent {
+            Some(came) => all.insert(key.to_string(), (Instant::now(), came)),
+            None => all.remove(key),
+        };
+        came
+    }
+
+    /// Why an app is no longer to be had from a source that could be read.
+    fn why_gone(&self, added: &Added, id: &str) -> Error {
+        let text = match added.key.is_empty() {
+            true => self.over(added).get(&added.url).unwrap_or_default(),
+            false => String::new(),
+        };
+        // (What would be on its list if no name were taken.)
+        let all = recipe::from_outside(&text, &Known::default()).map(|(recipes, _)| recipes).unwrap_or_default();
+        let known = Known::now(self.http.as_ref(), false);
+        match all.iter().find(|recipe| recipe.id == id).filter(|recipe| recipe.left_out(&known).is_some()) {
+            Some(recipe) => crate::told::Told::new(format!(
+                "Crumpet Market now has its own recipe for an app called {}.",
+                recipe.name.trim()
+            ))
+            .detail(format!(
+                "So it no longer gets this one from “{}”, and finds no newer version of it there. To have updates \
+                 again, search for the app and install it from its own page. If it isn't found, update Crumpet \
+                 Market first.",
+                added.name
+            ))
+            .into(),
+            None => Error::NotFound(format!("“{}” no longer lists “{id}”.", added.name)),
+        }
+    }
+
+    /// Every app there is, with what it has published: for saying how many of them a
+    /// device can have, before a source is added. No website a recipe names is asked for
+    /// that: its files go by their names, and `None` stands for an app with one whose
+    /// name only its website says.
+    pub(crate) fn everything(&self) -> Result<Vec<Option<Vec<Release>>>> {
+        let mut every = Vec::new();
+        for added in &self.added {
+            every.extend(self.read(added)?.into_iter().map(|app| match &app.recipe {
+                Some(recipe) => named(recipe),
+                // (One whose files can't be checked is not to be had anywhere.)
+                None => Some(self.releases_of(added, app).unwrap_or_default()),
+            }));
+        }
+        Ok(every)
+    }
+
+    /// What one app has published, newest first: its files, or where it is sold and not
+    /// bought, the page to buy it at.
+    fn releases_of(&self, added: &Added, app: App) -> Result<Vec<Release>> {
+        let store = slug(&added.name);
+        let sold = !app.price.trim().is_empty();
+        let mine = sold && self.owned.read().unwrap().get(&store).is_some_and(|mine| mine.contains(&app.id));
+        if sold && !mine {
+            return Ok(for_sale(added, &app));
+        }
+        let (base, id) = (app.base, app.id);
+        // The author means the file to be checked, and it could not be: it is left out,
+        // not installed as if nothing had been given.
+        let mut unreadable = None;
+        let releases: Vec<Release> = app
+            .releases
+            .into_iter()
+            .map(|release| Release {
+                version: release.version.clone(),
+                published: release.date,
+                prerelease: release.prerelease,
+                downloads: None,
+                notes: release.notes,
+                assets: release
+                    .files
+                    .into_iter()
+                    .filter_map(|file| {
+                        let url = whole(&base, &file.url).filter(|url| may_name(added, url))?;
+                        // What the file is called decides what it is for, so a name
+                        // can be given where the address does not end in one.
+                        let from_url =
+                            url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+                        let name = file.name.filter(|n| !n.trim().is_empty()).unwrap_or(from_url);
+                        let Some(digest) = checksum(file.sha256.as_deref()) else {
+                            unreadable.get_or_insert(name);
+                            return None;
+                        };
+                        // One that was bought is asked for with the person's sign-in,
+                        // when it is installed.
+                        let url = match mine {
+                            true => {
+                                let (store, app) = (store.clone(), id.clone());
+                                live::Bought { store, app, version: release.version.clone(), file: name.clone() }
+                                    .written()
+                            }
+                            false => url,
+                        };
+                        (!name.is_empty()).then_some(Asset {
+                            name,
+                            size: file.size,
+                            url,
+                            digest,
+                            info: None,
+                            adds_source: None,
+                            classic: false,
+                        })
+                    })
+                    .collect(),
+            })
+            .collect();
+        match unreadable {
+            Some(file) if releases.iter().all(|release| release.assets.is_empty()) => Err(Error::Unsupported(format!(
+                "The checksum its list gives for {file} is not a SHA-256, so the file can't be checked. Whoever keeps the list can correct it."
+            ))),
+            _ => Ok(releases),
+        }
     }
 
     fn summary_of(added: &Added, app: &App) -> AppSummary {
@@ -532,10 +842,13 @@ impl OwnSources {
             AppSummary::new(AppId::new(SourceKind::Own, format!("{}/{}", slug(&added.name), app.id)), app.name.trim());
         summary.summary = app.summary.trim().to_string();
         summary.author = if app.author.trim().is_empty() { added.name.clone() } else { app.author.trim().to_string() };
-        summary.homepage = Some(app.homepage.as_str()).filter(|h| h.starts_with("https://")).unwrap_or("").to_string();
+        // (A recipe is held to websites whoever's list it is on.)
+        let may = |url: &str| {
+            url.starts_with("https://") && (app.recipe.is_none() || recipe::on_a_website(url)) && may_name(added, url)
+        };
+        summary.homepage = Some(app.homepage.as_str()).filter(|h| may(h)).unwrap_or("").to_string();
         summary.license = app.license.clone();
-        summary.icon_url =
-            app.icon.as_deref().and_then(|icon| whole(&app.base, icon)).filter(|u| u.starts_with("https://"));
+        summary.icon_url = app.icon.as_deref().and_then(|icon| whole(&app.base, icon)).filter(|u| may(u));
         summary.version = app.releases.first().map(|r| r.version.clone());
         // Which of the person's sources it is from, for its page and its tile.
         summary.origin = Some(added.name.clone());
@@ -545,17 +858,26 @@ impl OwnSources {
         summary.adult = app.min_age.is_some_and(|age| age >= 18);
         let known = crate::categories::ALL.iter().map(|category| category.key);
         summary.categories = known.filter(|key| app.categories.iter().any(|given| given == key)).collect();
+        // The only websites its recipe may ask, for its page to say.
+        let hosts = app.recipe.iter().flat_map(|recipe| &recipe.hosts);
+        summary.links.extend(hosts.map(|host| ("host", host.trim().to_string()))); // (not shown)
         for (kind, url) in [
             ("bugs", &app.links.bugs),     // (not shown)
             ("donate", &app.links.donate), // (not shown)
             ("source", &app.links.source), // (not shown)
             ("help", &app.links.help),     // (not shown)
         ] {
-            if url.starts_with("https://") && valid_address(url) {
+            if may(url) && valid_address(url) {
                 summary.links.push((kind, url.clone()));
             }
         }
         summary
+    }
+
+    /// The same without the sources that are switched off: for searches and lists.
+    fn on(&self) -> OwnSources {
+        let added = self.added.iter().filter(|added| !added.off).cloned().collect();
+        OwnSources { added, ..self.clone() }
     }
 
     /// Ask something of every source at once, each for itself, so that one that stalls
@@ -598,9 +920,7 @@ impl OwnSources {
         if !added.key.is_empty() {
             return self.apps_of(self.signed(added).kept()?.lists).ok();
         }
-        let mut apps = parsed(&self.http.kept(&added.url)?, &added.url).ok()?.apps;
-        apps.retain(usable);
-        Some(apps)
+        self.plain(added, self.over(added).kept(&added.url)?).ok()
     }
 
     /// Those of these apps that have every word in what is said of them.
@@ -653,7 +973,7 @@ impl Source for OwnSources {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let limit = limit.max(1);
         let (theirs, wanted) = (query.to_string(), words.clone());
-        let (found, failed) = self.each(
+        let (found, failed) = self.on().each(
             move |me, added| me.found_in(added, &theirs, &wanted, limit),
             |added| {
                 let hits = Self::with_words(added, &self.read_kept(added)?, &words);
@@ -680,74 +1000,23 @@ impl Source for OwnSources {
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         let (added, app) = self.find(key)?;
-        let store = slug(&added.name);
-        let sold = !app.price.trim().is_empty();
-        let mine = sold && self.owned.read().unwrap().get(&store).is_some_and(|mine| mine.contains(&app.id));
-        if sold && !mine {
-            return Ok(for_sale(added, &app));
-        }
-        let (base, id) = (app.base, app.id);
-        // The author means the file to be checked, and it could not be: it is left out,
-        // not installed as if nothing had been given.
-        let mut unreadable = None;
-        let releases: Vec<Release> = app
-            .releases
-            .into_iter()
-            .map(|release| Release {
-                version: release.version.clone(),
-                published: release.date,
-                prerelease: release.prerelease,
-                downloads: None,
-                notes: release.notes,
-                assets: release
-                    .files
-                    .into_iter()
-                    .filter_map(|file| {
-                        let url = whole(&base, &file.url)?;
-                        // What the file is called decides what it is for, so a name
-                        // can be given where the address does not end in one.
-                        let from_url =
-                            url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
-                        let name = file.name.filter(|n| !n.trim().is_empty()).unwrap_or(from_url);
-                        let Some(digest) = checksum(file.sha256.as_deref()) else {
-                            unreadable.get_or_insert(name);
-                            return None;
-                        };
-                        // One that was bought is asked for with the person's sign-in,
-                        // when it is installed.
-                        let url = match mine {
-                            true => {
-                                let (store, app) = (store.clone(), id.clone());
-                                live::Bought { store, app, version: release.version.clone(), file: name.clone() }
-                                    .written()
-                            }
-                            false => url,
-                        };
-                        (!name.is_empty()).then_some(Asset {
-                            name,
-                            size: file.size,
-                            url,
-                            digest,
-                            info: None,
-                            adds_source: None,
-                            classic: false,
-                        })
-                    })
-                    .collect(),
-            })
-            .collect();
-        match unreadable {
-            Some(file) if releases.iter().all(|release| release.assets.is_empty()) => Err(Error::Unsupported(format!(
-                "The checksum its list gives for {file} is not a SHA-256, so the file can't be checked. Whoever keeps the list can correct it."
-            ))),
-            _ => Ok(releases),
+        match &app.recipe {
+            Some(recipe) => {
+                // (Once: whoever tries again wants it asked again.)
+                let silent = self.silent.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+                match silent.filter(|(at, _)| at.elapsed() < SILENT_FOR) {
+                    Some((_, came)) => Ok(came?),
+                    None => super::recipes::followed_outside(recipe, self.http.as_ref()).map(|(found, _)| found),
+                }
+            }
+            None => self.releases_of(added, app),
         }
     }
 
     /// A store or list that fails, or is refused, is read as it last was: true of the
     /// past, and no word on whether there is anything newer.
     fn up_to_date(&self, key: &str) -> Result<()> {
-        let (source, _) = key.split_once('/').unwrap_or((key, ""));
+        let (source, id) = key.split_once('/').unwrap_or((key, ""));
         let Some(added) = self.added.iter().find(|added| slug(&added.name) == source) else { return Ok(()) };
         if added.key.is_empty() {
             let old = || Error::Network(format!("“{}” could not be read just now.", added.name));
@@ -755,17 +1024,24 @@ impl Source for OwnSources {
             if failed().get(&added.url).is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
                 return Err(old());
             }
-            let read = self.http.get(&added.url).map(|_| self.http.stale(&added.url));
+            let http = self.over(added);
+            let read = http.get(&added.url).map(|_| http.stale(&added.url));
             // (Whether to ask over an open connection is a question to the person, no failure.)
             if !matches!(read, Ok(false) | Err(Error::PlainHttp { .. })) {
                 failed().insert(added.url.clone(), Instant::now());
             }
-            return match read? {
-                true => Err(old()),
+            if read? {
+                return Err(old());
+            }
+            // The list says how to look, and the app's own website what there is.
+            let app = self.read(added)?.into_iter().find(|app| app.id == id);
+            let Some(recipe) = app.and_then(|app| app.recipe) else { return Ok(()) };
+            return match self.follow(key, &recipe)?.1 {
+                true => Err(Error::Network(format!("{}'s website could not be read just now.", recipe.name.trim()))),
                 false => Ok(()),
             };
         }
-        match self.signed(added).read(self.http.as_ref())?.old {
+        match self.signed(added).read(self.over(added).as_ref())?.old {
             Some(why) => Err(Error::Network(why)),
             None => Ok(()),
         }
@@ -794,9 +1070,9 @@ impl Source for OwnSources {
     }
 
     fn pictures(&self, key: &str) -> Vec<String> {
-        let Ok((_, app)) = self.find(key) else { return Vec::new() };
+        let Ok((added, app)) = self.find(key) else { return Vec::new() };
         let shots = app.screenshots.iter().take(12).filter_map(|shot| whole(&app.base, shot));
-        shots.filter(|url| url.starts_with("https://")).collect()
+        shots.filter(|url| url.starts_with("https://") && may_name(added, url)).collect()
     }
 
     /// Each source is a row on the home page, under its own name.
@@ -804,7 +1080,7 @@ impl Source for OwnSources {
         let row = move |added: &Added, apps: &[App]| -> Vec<AppSummary> {
             apps.iter().take(limit).map(|app| Self::summary_of(added, app)).collect()
         };
-        let (rows, _) = self.each(
+        let (rows, _) = self.on().each(
             move |me, added| {
                 let mut apps = row(added, &me.read(added)?);
                 me.rate(&me.live(added), &mut apps);
@@ -816,7 +1092,7 @@ impl Source for OwnSources {
     }
 
     fn origins(&self) -> Vec<String> {
-        self.added.iter().map(|added| added.name.clone()).collect()
+        self.added.iter().filter(|added| !added.off).map(|added| added.name.clone()).collect()
     }
 }
 
@@ -864,7 +1140,271 @@ mod tests {
 
     fn sources() -> OwnSources {
         let web = Web(HashMap::from([(AT, LIST)]));
-        OwnSources::new(Arc::new(web), vec![Added { name: "Workshop apps".into(), url: AT.into(), key: String::new() }])
+        OwnSources::new(
+            Arc::new(web),
+            vec![Added { name: "Workshop apps".into(), url: AT.into(), ..Default::default() }],
+        )
+    }
+
+    #[test]
+    fn a_list_switched_off_is_left_out_but_its_apps_still_open() {
+        let web = Web(HashMap::from([(AT, LIST)]));
+        let off = Added { name: "Workshop apps".into(), url: AT.into(), off: true, ..Default::default() };
+        let own = OwnSources::new(Arc::new(web), vec![off]);
+        assert!(own.search("sensors", 10).unwrap().is_empty());
+        assert!(own.collections(10).is_empty() && own.origins().is_empty());
+        assert_eq!(own.summary("workshop-apps/gauge").unwrap().name, "Gauge");
+        assert_eq!(own.versions(&["workshop-apps/gauge".to_string()]).len(), 1, "what is installed keeps its updates");
+        assert!(own.up_to_date("workshop-apps/gauge").is_ok());
+        assert!(OwnSources::new(Arc::new(Web(HashMap::new())), own.added).up_to_date("workshop-apps/gauge").is_err());
+    }
+
+    fn shared(kind: Kind, text: &'static str) -> OwnSources {
+        let added = Added { name: "Tools".into(), url: AT.into(), plugin: Some(kind), ..Default::default() };
+        // (What answers at GitHub's own address is never to be read for a recipe.)
+        let web = HashMap::from([(AT, text), ("https://api.github.com/user", "https://gauge.example/x.dmg")]);
+        OwnSources::new(Arc::new(Web(web)), vec![added])
+    }
+
+    const RECIPES: &str = r#"{ "recipes": [ { "id": "gauge", "name": "Gauge", "homepage": "https://api.github.com/x",
+        "icon": "https://api.github.com/i.png", "hosts": ["gauge.example", "github.com"], "version": "2.0",
+        "files": [ { "url": "https://gauge.example/gauge-{version}.zip" },
+                   { "url": "https://api.github.com/repos/a/b/releases/assets/1", "name": "gauge.exe" },
+                   { "url": { "page": "https://api.github.com/user", "find": "(.+)" }, "name": "gauge.dmg" } ] } ] }"#;
+
+    #[test]
+    fn a_plugin_stays_the_kind_it_was_added_as() {
+        let apps = r#"{"apps":[{"id":"gauge","name":"Gauge","releases":[{"version":"1","files":[{"url":"g.zip"}]}]}]}"#;
+        assert_eq!(shared(Kind::Source, apps).search("gauge", 5).unwrap().len(), 1);
+        assert_eq!(shared(Kind::Recipes, RECIPES).search("gauge", 5).unwrap().len(), 1);
+        for other in [shared(Kind::Recipes, apps), shared(Kind::Source, RECIPES)] {
+            let said = other.summary("tools/gauge").unwrap_err().told("").summary;
+            assert_eq!(said, "This plugin is no longer what it was when you added it.");
+            assert!(other.search("gauge", 5).is_err());
+        }
+    }
+
+    #[test]
+    fn what_a_plugin_names_is_on_a_website() {
+        const LISTED: &str = r#"{"apps":[{"id":"gauge","name":"Gauge","homepage":"https://192.168.1.1/",
+            "icon":"https://nas.lan/i.png","screenshots":["https://10.0.0.1/a.png","https://a.example/b.png"],
+            "links":{"help":"https://router.home.arpa/"},
+            "releases":[{"version":"1","files":[{"url":"http://192.168.1.1/apply?x=1","name":"a.zip"},
+            {"url":"https://api.github.com/x","name":"b.zip"},{"url":"c.zip"}]}]}]}"#;
+        let files = |own: &OwnSources| -> Vec<String> {
+            let releases = own.releases("tools/gauge").unwrap();
+            releases.into_iter().flat_map(|release| release.assets).map(|file| file.url).collect()
+        };
+        let plugin = shared(Kind::Source, LISTED);
+        assert_eq!(files(&plugin), ["https://example.org/apps/c.zip"]);
+        assert_eq!(plugin.pictures("tools/gauge"), ["https://a.example/b.png"]);
+        let page = plugin.summary("tools/gauge").unwrap();
+        assert_eq!((page.homepage.as_str(), page.icon_url, page.links.len()), ("", None, 0));
+        // One the person gave the address of may well be of something at home.
+        let mut mine = shared(Kind::Source, LISTED);
+        mine.added[0].plugin = None;
+        assert_eq!(files(&mine).len(), 3);
+        assert_eq!(mine.summary("tools/gauge").unwrap().homepage, "https://192.168.1.1/");
+
+        // A recipe is held to it on whichever list it is, and asks nothing anywhere else.
+        for kind in [Some(Kind::Recipes), None] {
+            let mut recipes = shared(Kind::Recipes, RECIPES);
+            recipes.added[0].plugin = kind;
+            assert_eq!(files(&recipes), ["https://gauge.example/gauge-2.0.zip"]);
+            let page = recipes.summary("tools/gauge").unwrap();
+            assert_eq!((page.homepage.as_str(), page.icon_url), ("", None));
+        }
+    }
+
+    /// What a recipe finds is on nobody's signed list.
+    #[test]
+    fn a_signed_store_has_no_recipes() {
+        let lists = || vec![super::super::signed::List { address: AT.into(), text: RECIPES.into() }];
+        assert!(shared(Kind::Source, RECIPES).apps_of(lists()).unwrap().is_empty());
+        assert!(problems(RECIPES, AT, true).iter().any(|line| line.contains("a signed store can't have recipes")));
+        assert!(problems(RECIPES, AT, false).is_empty());
+    }
+
+    /// An app that got a shared recipe since this version was made: known from the list
+    /// that is kept, and asked for where a list is looked at.
+    #[test]
+    fn the_shared_recipes_there_are_now_count() {
+        struct Shares(&'static str);
+        impl Http for Shares {
+            fn get(&self, url: &str) -> Result<String> {
+                Ok(if url == AT { RECIPES } else { self.0 }.to_string())
+            }
+            fn kept(&self, url: &str) -> Option<String> {
+                (url == recipe::SHARED).then(|| self.0.to_string())
+            }
+            fn download(
+                &self,
+                _: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let theirs = r#"{ "format": 2, "recipes": [ { "id": "gauge-pro", "name": "GAUGE", "homepage": "https://g.example/",
+            "hosts": ["g.example"], "version": "1", "files": [ { "url": "https://g.example/g.zip" } ] } ] }"#;
+        let own = |list| OwnSources::new(Arc::new(Shares(list)), shared(Kind::Recipes, RECIPES).added);
+        assert_eq!(own(r#"{ "recipes": [] }"#).search("gauge", 5).unwrap().len(), 1);
+        assert!(own(theirs).search("gauge", 5).unwrap().is_empty());
+        let none = look(&Shares(theirs), AT).unwrap_err().told("").summary;
+        assert_eq!(none, "None of the recipes on this list can be used.");
+        assert_eq!(recipes_at(&Shares(theirs), AT).unwrap().left_out, [("Gauge".into(), recipe::LeftOut::FalseName)]);
+        // Somebody who has it from there is told why nothing newer comes.
+        let gone = |list, app| own(list).summary(app).unwrap_err().told("");
+        let told = gone(theirs, "tools/gauge");
+        assert_eq!(told.summary, "Crumpet Market now has its own recipe for an app called Gauge.");
+        assert!(told.detail.contains("“Tools”"));
+        assert!(!gone(theirs, "tools/other").summary.contains("recipe"));
+        // The name is taken as well by one that only a newer version can use.
+        let newer = theirs.replace("\"id\"", "\"fetch\": \">=99.0.0\", \"id\"");
+        assert!(own(Box::leak(newer.into_boxed_str())).search("gauge", 5).unwrap().is_empty());
+    }
+
+    /// A website that does not answer has not said that there is nothing newer.
+    #[test]
+    fn an_old_answer_of_an_apps_website_is_not_up_to_date() {
+        use crate::http::CachedHttp;
+        struct Site(Arc<std::sync::atomic::AtomicBool>, Arc<Mutex<u32>>);
+        impl Http for Site {
+            fn get(&self, url: &str) -> Result<String> {
+                *self.1.lock().unwrap() += u32::from(url != AT);
+                match url {
+                    AT => Ok(r#"{ "recipes": [ { "id": "gauge", "name": "Gauge", "homepage": "https://g.example/",
+                        "hosts": ["g.example"], "version": { "page": "https://g.example/", "find": "v([0-9.]+)" },
+                        "files": [ { "url": "https://g.example/g-{version}.zip" } ] } ] }"#
+                        .into()),
+                    "https://g.example/" if !self.0.load(std::sync::atomic::Ordering::SeqCst) => Ok("v2.0".into()),
+                    _ => Err(Error::Network("offline".into())),
+                }
+            }
+            fn download(
+                &self,
+                _: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("crumpet-fetch-old-site-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let asked = Arc::new(Mutex::new(0));
+        let down = Arc::new(std::sync::atomic::AtomicBool::default());
+        let web = Arc::new(CachedHttp::new(Site(down.clone(), asked.clone()), dir.clone(), Duration::from_secs(3600)));
+        let own = OwnSources::new(web, shared(Kind::Recipes, RECIPES).added);
+        let version = || own.releases("tools/gauge").unwrap()[0].version.clone();
+        assert_eq!(version(), "2.0");
+        assert!(own.up_to_date("tools/gauge").is_ok());
+        let two_hours_ago = std::time::SystemTime::now() - Duration::from_secs(7200);
+        for file in std::fs::read_dir(&dir).unwrap().flatten() {
+            let file = std::fs::File::options().write(true).open(file.path()).unwrap();
+            file.set_modified(two_hours_ago).unwrap();
+        }
+        down.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(version(), "2.0", "what was found before is still shown");
+        let said = own.up_to_date("tools/gauge").unwrap_err().to_string();
+        assert!(said.contains("Gauge's website"), "{said}");
+        assert_eq!((*asked.lock().unwrap(), version()), (3, "2.0".into()));
+        assert_eq!(*asked.lock().unwrap(), 3, "not asked again within one check");
+        assert_eq!((version(), *asked.lock().unwrap()), ("2.0".into(), 4), "but by whoever tries again");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a store somebody shared answers itself is held to websites as its lists are.
+    #[test]
+    fn a_shared_store_sends_nobody_home() {
+        let live: Live = serde_json::from_value(serde_json::json!({
+            "search": "https://api.github.com/search/repositories", "ratings": "https://192.168.1.1/x",
+            "reviews": "https://nas.lan/r", "owned": "https://shop.example/o", "files": "https://10.0.0.1/f",
+            "sign_in": { "device": "https://shop.example/d", "token": "https://router.home.arpa/t", "client_id": "c" }
+        }))
+        .unwrap();
+        let mut added = Added { name: "Tools".into(), url: AT.into(), ..Default::default() };
+        assert_eq!(held(&added, live.clone()), live, "one the person gave the address of may be at home");
+        added.plugin = Some(Kind::Source);
+        let left = Live { owned: "https://shop.example/o".into(), shared: true, ..Default::default() };
+        assert_eq!(held(&added, live), left);
+        // What it answers sends nobody there either, and is not read from where it leads.
+        struct Leads;
+        impl Http for Leads {
+            fn get(&self, _: &str) -> Result<String> {
+                Ok(r#"{"apps":["gauge"],"reviews":[{"stars":5,"link":"https://192.168.1.1/x"}]}"#.into())
+            }
+            fn get_landed(&self, url: &str) -> Result<(String, String)> {
+                Ok((self.get(url)?, url.replace("https://away.example/", "https://192.168.1.1/")))
+            }
+            fn get_signed(&self, _: &str, _: &str) -> Result<String> {
+                Ok(r#"{"url":"https://192.168.1.1/x"}"#.into())
+            }
+            fn download(
+                &self,
+                _: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let bought = live::Bought { store: "tools".into(), app: "g".into(), version: "1".into(), file: "g.zip".into() };
+        for shared in [true, false] {
+            let at = |host: &str| Live {
+                search: format!("https://{host}/s"),
+                ratings: format!("https://{host}/a"),
+                reviews: format!("https://{host}/r"),
+                files: format!("https://{host}/f"),
+                shared,
+                ..Default::default()
+            };
+            assert_eq!(live::search(&Leads, &at("away.example"), "g", 5).is_err(), shared);
+            assert_eq!(live::reviews(&Leads, &at("away.example"), "g", "en", "").is_err(), shared);
+            let (reviews, _) = live::reviews(&Leads, &at("shop.example"), "g", "en", "").unwrap();
+            assert_eq!(reviews[0].link.is_empty(), shared);
+            assert_eq!(live::file_address(&Leads, &at("shop.example"), "key", &bought).is_err(), shared);
+        }
+        // Nor the page to buy an app at.
+        const SOLD: &str = r#"{"apps":[{"id":"gauge","name":"Gauge","price":"€5","buy":"https://192.168.1.1/apply?x=1",
+            "releases":[{"version":"1","files":[{"url":"g.dmg"}]}]}]}"#;
+        assert!(shared(Kind::Source, SOLD).releases("tools/gauge").unwrap().is_empty());
+        let mine = OwnSources::new(Arc::new(Web(HashMap::from([(AT, SOLD)]))), vec![Added { plugin: None, ..added }]);
+        assert_eq!(mine.releases("tools/gauge").unwrap()[0].assets.len(), 1);
+    }
+
+    /// A list is read again as soon as it says something else, and is not before.
+    #[test]
+    fn a_long_list_is_read_once() {
+        let many: Vec<String> = (0..300)
+            .map(|n| {
+                RECIPES.split_once("[ ").unwrap().1.rsplit_once(" ] }").unwrap().0.replacen(
+                    "\"gauge\"",
+                    &format!("\"g{n}\""),
+                    1,
+                )
+            })
+            .collect();
+        let text: &'static str = Box::leak(format!(r#"{{ "recipes": [ {} ] }}"#, many.join(",")).into_boxed_str());
+        let own = shared(Kind::Recipes, text);
+        let timed = |own: &OwnSources| {
+            let began = Instant::now();
+            assert_eq!(own.search("gauge", 500).unwrap().len(), 300);
+            began.elapsed()
+        };
+        let first = timed(&own);
+        let again = (0..5).map(|_| timed(&own)).min().unwrap();
+        assert!(again * 3 < first, "{first:?}, then {again:?}");
+        let other = OwnSources { http: shared(Kind::Recipes, RECIPES).http, ..own };
+        assert_eq!(other.search("gauge", 500).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn too_many_recipes_are_refused_with_the_reason() {
+        let text = format!(r#"{{ "recipes": [{}] }}"#, vec!["{}"; recipe::MOST + 1].join(","));
+        let own = shared(Kind::Recipes, Box::leak(text.into_boxed_str()));
+        assert_eq!(own.summary("tools/x").unwrap_err().told("").summary, "This list has too many recipes.");
     }
 
     #[test]
@@ -872,7 +1412,12 @@ mod tests {
         let mut own = sources();
         assert!(own.search_in_full("sensors", 10).unwrap().1);
         assert!(!own.search_in_full("sensors", 1).unwrap().1, "there may be more");
-        own.added.push(Added { name: "Down".into(), url: "https://down.example/i.json".into(), key: String::new() });
+        own.added.push(Added {
+            name: "Down".into(),
+            url: "https://down.example/i.json".into(),
+            key: String::new(),
+            ..Default::default()
+        });
         let (hits, in_full) = own.search_in_full("sensors", 10).unwrap();
         assert_eq!((hits.len(), in_full), (1, false));
         assert!(own.search_in_full("nowhere", 10).is_err());
@@ -933,7 +1478,7 @@ mod tests {
         );
         let web = Web(HashMap::from([(AT, &*Box::leak(list.into_boxed_str()))]));
         let own =
-            OwnSources::new(Arc::new(web), vec![Added { name: "Mine".into(), url: AT.into(), key: String::new() }]);
+            OwnSources::new(Arc::new(web), vec![Added { name: "Mine".into(), url: AT.into(), ..Default::default() }]);
         let files: Vec<(String, Option<String>)> =
             own.releases("mine/one").unwrap().remove(0).assets.into_iter().map(|a| (a.name, a.digest)).collect();
         assert_eq!(files, [("one-1-setup.exe".into(), Some(format!("sha256:{sum}"))), ("one-1.dmg".into(), None)]);
@@ -980,7 +1525,7 @@ mod tests {
         // A source that has gone away does not break the others, and says so when alone.
         let gone = OwnSources::new(
             Arc::new(web),
-            vec![Added { name: "Gone".into(), url: "https://example.org/gone.json".into(), key: String::new() }],
+            vec![Added { name: "Gone".into(), url: "https://example.org/gone.json".into(), ..Default::default() }],
         );
         assert!(gone.search("anything", 5).unwrap_err().to_string().contains("could not be read"));
         assert!(gone.collections(5).is_empty());

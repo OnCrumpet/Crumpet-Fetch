@@ -13,6 +13,7 @@ use std::process::ExitCode;
 
 mod mcp;
 mod meta;
+mod plugins;
 mod stores;
 
 const USAGE: &str = "\
@@ -49,6 +50,10 @@ COMMANDS:
     repos add <link>       The same, and add it
     repos on|off <id>      Switch a repository on or off
     repos remove <id>      Take out a repository that was added
+    plugin                 The plugins people shared on GitHub, and those left out, with why
+    plugin look <owner/repository>  What adding one would add, and what to know first
+    plugin add <owner/repository>   Add one
+    plugin check <file>    Say what is wrong with a crumpet-plugin.json you are writing
     store                  The stores you added: Flatpak stores, Crumpet stores, lists of apps
     store look <address>   Work out what kind of store an address leads to, and say what
                            adding it would add (a .flatpakrepo file on this device works too)
@@ -405,6 +410,9 @@ fn main() -> ExitCode {
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
         Some("makers") => makers(&catalog, &args[1..]),
         Some("store") if !demo => stores::run(&catalog, &own.stores, &dirs, &keeper, &state_path.settings, &args[1..]),
+        Some("plugin") if !demo || args.get(1).is_none_or(|what| what != "add") => {
+            plugins::run(&catalog, &own.stores, &dirs, &state_path.settings, &args[1..])
+        }
         Some("classify") if args.len() == 2 => {
             classify(&catalog, &args[1]);
             Ok(())
@@ -644,6 +652,9 @@ fn repos(catalog: &mut Catalog, chosen: &Repositories, settings: &Path, args: &[
             println!("{}\n{}", offer.name, offer.description.trim());
             println!("Address:     {}\nFingerprint: {}\nApps:        {}", offer.address, offer.fingerprint, offer.apps);
             println!("\n{}\n{}", offer.warning, offer.detail);
+            if offer.unchecked {
+                println!("{}", crumpet_fetch::plugins::UNCHECKED);
+            }
             match (what, offer.built_in) {
                 ("add", Some(id)) => {
                     chosen.switched.retain(|(known, _)| known != id);
