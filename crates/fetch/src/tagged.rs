@@ -37,6 +37,10 @@ pub(crate) fn words_for(tag: &str) -> Vec<String> {
     for same in SAME.iter().filter(|same| same.contains(&tag.as_str())) {
         words.extend(same.iter().filter(|word| **word != tag).map(|word| word.to_string()));
     }
+    // A desktop's category as Flathub gives it, "Strategy Game": "Strategy" to the others.
+    if let Some(kind) = tag.strip_suffix(" game").filter(|kind| !words.iter().any(|word| word == kind)) {
+        words.push(kind.to_string());
+    }
     words
 }
 

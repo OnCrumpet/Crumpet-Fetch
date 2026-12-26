@@ -828,22 +828,35 @@ impl Source for Flathub {
     /// Its games that say the tag of themselves, in their name, their line or their
     /// keywords, the most installed first: Flathub has no list of a tag, and its search
     /// answers "City Builder" with a weather app too. [Its answers read on 2026-12-26.]
+    /// Asked in English, which the tag is in; then in the person's language, for what is
+    /// shown of those found.
     fn filed_under(&self, tag: &str, limit: usize) -> Vec<AppSummary> {
         /// Installed by fewer than this in a month, nothing speaks for a game: Flathub has
         /// no ratings.
         const SOME: u64 = 250;
         let body = serde_json::json!({ "query": tag, "hits_per_page": 50, "page": 1 }).to_string();
-        let answer = self.http.post_json(&format!("{}/search?locale={}", self.api, self.locale), &body).ok();
-        let answer = answer.and_then(|text| serde_json::from_str::<SearchResponse>(&text).ok());
+        let ask = |locale: &str| -> Vec<Hit> {
+            let answer = self.http.post_json(&format!("{}/search?locale={locale}", self.api), &body).ok();
+            let answer = answer.and_then(|text| serde_json::from_str::<SearchResponse>(&text).ok());
+            answer.map(|answer| answer.hits).unwrap_or_default()
+        };
         let words = crate::tagged::words_for(tag);
-        let hits = answer.map(|answer| answer.hits).unwrap_or_default();
         let says = |hit: &Hit| {
             let keywords = hit.keywords.as_array().into_iter().flatten().filter_map(serde_json::Value::as_str);
             let said: Vec<String> =
                 [hit.name.as_str(), hit.summary.as_str()].into_iter().chain(keywords).map(said_plainly).collect();
             words.iter().any(|word| said.iter().any(|text| format!(" {text} ").contains(&format!(" {word} "))))
         };
-        let mut games = self.summaries_of(hits.into_iter().filter(says).collect());
+        let mut hits: Vec<Hit> = ask("en").into_iter().filter(says).collect();
+        if self.locale != "en" && !hits.is_empty() {
+            // (One missing there keeps its English words.)
+            for theirs in ask(&self.locale) {
+                if let Some(hit) = hits.iter_mut().find(|hit| hit.app_id == theirs.app_id) {
+                    *hit = theirs;
+                }
+            }
+        }
+        let mut games = self.summaries_of(hits);
         games.retain(|app| app.categories.contains(&"games") && app.game_kind != Some("launchers"));
         games.retain(|app| app.popularity.is_some_and(|installs| installs >= SOME));
         games.sort_by_key(|app| std::cmp::Reverse(app.popularity));

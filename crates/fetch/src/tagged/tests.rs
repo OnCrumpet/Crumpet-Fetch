@@ -11,6 +11,8 @@ fn a_tag_is_known_by_each_of_its_words() {
     assert_eq!(words_for("Hack & Slash"), ["hack and slash"]);
     assert_eq!(words_for("Role-playing"), ["role playing", "rpg", "role playing game"]);
     assert_eq!(words_for("RPG")[0], "rpg");
+    assert_eq!(words_for("Strategy Game"), ["strategy game", "strategy"], "as Flathub's categories are shown");
+    assert_eq!(words_for("Role Playing Game"), ["role playing game", "rpg", "role playing"]);
 }
 
 #[test]

@@ -2209,6 +2209,9 @@ fn a_tag_finds_the_games_filed_under_it() {
         {"app_id":"org.example.Weather","name":"Weather","summary":"A roguelite forecast","main_categories":"utility","installs_last_month":9000},
         {"app_id":"org.example.Other","name":"Other","summary":"A strategy game","main_categories":"game","keywords":null,"installs_last_month":800},
         {"app_id":"org.example.Many","name":"Many","summary":"The roguelite, again!","main_categories":"game","installs_last_month":700}]}"#;
+    let german = r#"{"hits":[
+        {"app_id":"org.example.Many","name":"Many","summary":"Schon wieder!","main_categories":"game","installs_last_month":700},
+        {"app_id":"org.example.Germans","name":"Germans","summary":"Noch eins","main_categories":"game","installs_last_month":900}]}"#;
     let server = Server::start(vec![
         ("/st/api/browse/IStoreService/GetTagList/v1/?language=english", Reply::json(tags)),
         (
@@ -2220,6 +2223,7 @@ fn a_tag_finds_the_games_filed_under_it() {
             Reply::json(gog),
         ),
         ("/fh/search?locale=en", Reply::json(flathub)),
+        ("/fh/search?locale=de", Reply::json(german)),
     ]);
     let http = || Arc::new(client(&server, None));
     let linux = Platform::preset("linux-x64-debian").unwrap();
@@ -2235,4 +2239,13 @@ fn a_tag_finds_the_games_filed_under_it() {
     assert!(names(&gog, "生存").is_empty());
     let flathub = Flathub::with_api(http(), &server.url("/fh"), Vec::new());
     assert_eq!(names(&flathub, "Roguelite"), ["Many", "Few"]);
+    // Found by the English tag in any language, and told of in the person's where it can be.
+    let german: Vec<(String, String)> = Flathub::with_api(http(), &server.url("/fh"), Vec::new())
+        .in_language("de")
+        .filed_under("Roguelite", 10)
+        .into_iter()
+        .map(|app| (app.name, app.summary))
+        .collect();
+    let wanted = [("Many", "Schon wieder!"), ("Few", "Dive.")];
+    assert_eq!(german, wanted.map(|(name, line)| (name.to_string(), line.to_string())));
 }
