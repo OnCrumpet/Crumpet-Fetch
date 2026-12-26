@@ -2060,6 +2060,11 @@ impl Source for Steam {
         let mut noted = 0;
         for some in ids.chunks(50) {
             for (id, rated) in self.rated_among(some) {
+                // (The same answer says what players think of it.)
+                if let Some(rating) = &rated.rating {
+                    crate::merge::note_rating(&AppId::new(SourceKind::Steam, id.to_string()), rating);
+                    noted += usize::from(rated.controls == Controls::default());
+                }
                 if rated.controls == Controls::default() {
                     continue;
                 }
@@ -3338,6 +3343,14 @@ mod tests {
         listed.price = Some("£7.49".into());
         Steam::mark_rated(&mut listed, 892970, &rated);
         assert_eq!((listed.price.as_deref(), listed.discount), (Some("£7.49"), None));
+
+        // A game known from the library alone: what players think of it is noted from the
+        // answer that says how it is played, and one nobody reviewed has nothing noted.
+        let id = |key: &str| AppId::new(SourceKind::Steam, key);
+        assert_eq!(steam.note_controls(&["892970".into(), "4".into()]), 1);
+        let noted = crate::merge::rating_noted(&id("892970")).unwrap();
+        assert_eq!((noted.count, noted.stars), (503_915, valheim.rating.unwrap().stars));
+        assert_eq!(crate::merge::rating_noted(&id("4")), None);
     }
 
     #[test]

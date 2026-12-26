@@ -522,6 +522,8 @@ impl Listed {
         if let Some(rating) = stars(self.reviews_rating.unwrap_or(0.0) / 10.0, self.reviews_count.unwrap_or(0)) {
             app.rating = Some(rating);
             app.popularity = Some(rating.count as u64);
+            // (For its tile in "Continue playing", known from the library alone.)
+            crate::merge::note_rating(&app.id, &rating);
         }
         Some(app)
     }
