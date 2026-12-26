@@ -1974,9 +1974,20 @@ impl Catalog {
         *self.ratings.write().unwrap() = None;
     }
 
-    /// Keep using the ratings another catalog already loaded.
+    /// Keep using the ratings another catalog already loaded, and the ages it asked for:
+    /// without those, [`Catalog::featured`] leaves out in Family mode what was there before.
     pub fn share_ratings_with(&mut self, other: &Catalog) {
         self.ratings = other.ratings.clone();
+        // (Not that a page gave no answer: this catalog may ask it at once.)
+        let known = other
+            .ages
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, (_, said))| said.is_some())
+            .map(|(id, known)| (id.clone(), *known))
+            .collect();
+        self.ages = std::sync::Mutex::new(known);
     }
 
     /// The star rating of an app, when ratings are loaded and the app can be matched to
@@ -5291,8 +5302,7 @@ mod tests {
                 }
             }
         }
-        let listed = |policy: Option<Option<u8>>| {
-            let source = Ageless::default();
+        let made = |source: &Ageless, policy: Option<Option<u8>>| {
             let platform = Platform::preset("linux-x64-debian").unwrap();
             let sources: Vec<Arc<dyn Source>> = vec![Arc::new(source.clone())];
             let mut catalog =
@@ -5308,6 +5318,11 @@ mod tests {
             if let Some(up_to_age) = policy {
                 catalog.set_parental(crate::parental::Policy { family_mode: true, up_to_age, ..Default::default() });
             }
+            catalog
+        };
+        let listed = |policy: Option<Option<u8>>| {
+            let source = Ageless::default();
+            let catalog = made(&source, policy);
             let keys = |apps: Vec<AppSummary>| {
                 let mut keys: Vec<String> = apps.into_iter().map(|a| a.id.key.replace("org.x.", "")).collect();
                 keys.sort();
@@ -5315,14 +5330,23 @@ mod tests {
             };
             // Home's own rows ask nobody: they show what is known to be for this age, and
             // the rest once it is.
-            let own = || keys(catalog.featured().into_iter().flat_map(|row| row.apps).collect());
+            let own_of = |catalog: &Catalog| keys(catalog.featured().into_iter().flat_map(|row| row.apps).collect());
+            let own = || own_of(&catalog);
             let by_age = policy.flatten().is_some();
             assert_eq!(own(), if by_age { "" } else { "Seven Sixteen" });
             let found = keys(catalog.search("game").apps);
             let home = keys(catalog.collections(9).into_iter().flat_map(|row| row.apps).collect());
             assert_eq!(found, home);
             assert_eq!(own(), if by_age { "Seven" } else { "Seven Sixteen" });
-            (found, source.0.load(Ordering::SeqCst))
+            // One made anew, as after a change in Settings, has them from the start.
+            let mut anew = made(&source, policy);
+            anew.share_ratings_with(&catalog);
+            assert_eq!(own_of(&anew), own());
+            let asked = source.0.load(Ordering::SeqCst);
+            // What gave no answer is asked again, and nothing else is.
+            anew.search("game");
+            assert_eq!(source.0.load(Ordering::SeqCst) - asked, usize::from(policy.is_some()));
+            (found, asked)
         };
         assert_eq!(listed(None), ("Adults Seven Silent Sixteen".into(), 0), "without Family mode nobody is asked");
         assert_eq!(listed(Some(None)), ("Seven Silent Sixteen".into(), 4), "each page is asked once");
