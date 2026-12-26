@@ -1412,7 +1412,12 @@ mod tests {
         let mut own = sources();
         assert!(own.search_in_full("sensors", 10).unwrap().1);
         assert!(!own.search_in_full("sensors", 1).unwrap().1, "there may be more");
-        own.added.push(Added { name: "Down".into(), url: "https://down.example/i.json".into(), key: String::new() });
+        own.added.push(Added {
+            name: "Down".into(),
+            url: "https://down.example/i.json".into(),
+            key: String::new(),
+            ..Default::default()
+        });
         let (hits, in_full) = own.search_in_full("sensors", 10).unwrap();
         assert_eq!((hits.len(), in_full), (1, false));
         assert!(own.search_in_full("nowhere", 10).is_err());
