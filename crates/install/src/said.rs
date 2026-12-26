@@ -417,6 +417,21 @@ pub fn not_the_real_source(name: &str, remote: &str, address: &str) -> Error {
         .into()
 }
 
+/// The tool that takes an app off ended well, and the app is still there.
+pub fn still_there() -> Error {
+    Told::new(format!("{NAME} is still on this device")).into()
+}
+
+/// Its own tool has nothing to take off, and Windows still lists it as installed.
+pub fn still_installed() -> Error {
+    Told::new(format!("{NAME} is still installed. Uninstall it in Windows' Settings, under Apps.")).into()
+}
+
+/// The tool that takes an app off ended well, and did not answer whether the app went.
+pub fn not_known_to_be_gone() -> Error {
+    Told::new(format!("It is not known whether {NAME} is gone. Try again.")).into()
+}
+
 /// The same error, where what was being done was taking an app off the device:
 /// the tools are run the same way, and "not installed" would be the wrong word.
 pub fn for_removal(error: Error) -> Error {

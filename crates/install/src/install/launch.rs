@@ -231,6 +231,42 @@ pub fn run_program(
 /// turns a line into thousandths done, and `keep_going` is told the latest.
 /// winget's exit code where what it was asked to install is installed already.
 const WINGET_ALREADY_INSTALLED: u32 = 0x8A15_002B;
+/// winget's exit code where it has nothing installed by the name it was given (its
+/// APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND).
+pub(super) const WINGET_NOT_FOUND: u32 = 0x8A15_0014;
+/// Did winget, asked to take an app off, end with `code` because it has nothing by that
+/// name? Said apart from other failures ([`Error::NotFound`]): what it means is for
+/// [`super::msi::unless_listed`], which knows what the app is called in Windows' own list.
+fn winget_has_none(code: Option<u32>, args: &[&str]) -> bool {
+    code == Some(WINGET_NOT_FOUND) && args.first() == Some(&"uninstall")
+}
+/// What winget meant by ending with `code`, having printed `lower` (all of it, in small
+/// letters) with `said` among its errors.
+fn winget_ended(code: Option<u32>, lower: &str, said: &str, args: &[&str], name: &str) -> Result<()> {
+    if code == Some(WINGET_ALREADY_INSTALLED) || lower.contains("0x8a15002b") {
+        return Ok(());
+    }
+    if winget_has_none(code, args) {
+        return Err(Error::NotFound(name.to_string()));
+    }
+    if code == Some(WINDOWS_CANCELLED) || lower.contains("0x800704c7") {
+        // (Of a removal, "Not installed" would be the wrong way round: they said no, and
+        // the app is still there. Seen on Windows 11.)
+        if args.first() == Some(&"uninstall") {
+            return Err(Error::Cancelled);
+        }
+        return Err(crate::said::permission_not_given());
+    }
+    let why = said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it gave no reason").trim().to_string();
+    // (Not on the internet, by its exit code (0x80072EE7, the name could not
+    // be resolved) or by what it printed on either output: it said "it gave
+    // no reason" over 0x80072ee7 on Windows 10.)
+    let offline_code = code == Some(WINDOWS_NO_NAME);
+    if offline_code || crate::said::sounds_offline(lower) || crumpet_fetch::source::winget::offline(lower) {
+        return Err(crate::said::offline(name, &why));
+    }
+    Err(crate::said::not_installed(name, &why))
+}
 /// Windows' code for a question the person said no to (the permission prompt).
 const WINDOWS_CANCELLED: u32 = 0x8007_04C7;
 /// Windows' code for a server's name that could not be resolved: no internet.
@@ -285,6 +321,10 @@ pub(super) fn run_watched(
         if e.kind() == std::io::ErrorKind::NotFound && name == "Flatpak" {
             use crumpet_fetch::told::{Action, Helper, Told};
             return Told::new(crumpet_fetch::compat::NO_FLATPAK).action(Action::Install(Helper::Flatpak)).into();
+        }
+        // A Windows without winget has nothing that winget could take off.
+        if e.kind() == std::io::ErrorKind::NotFound && name == "winget" && args.first() == Some(&"uninstall") {
+            return Error::NotFound(name.to_string());
         }
         Error::Unsupported(format!("{name} could not be started ({e}). Is it installed?"))
     })?;
@@ -370,23 +410,7 @@ pub(super) fn run_watched(
                 let code = status.code().map(|code| code as u32);
                 // (winget says it on its own output, not among its errors.)
                 let lower = format!("{}\n{said}", printed.lock().unwrap().text()).to_lowercase();
-                if code == Some(WINGET_ALREADY_INSTALLED) || lower.contains("0x8a15002b") {
-                    return Ok(());
-                }
-                if code == Some(WINDOWS_CANCELLED) || lower.contains("0x800704c7") {
-                    return Err(crate::said::permission_not_given());
-                }
-                let why =
-                    said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it gave no reason").trim().to_string();
-                // (Not on the internet, by its exit code (0x80072EE7, the name could not
-                // be resolved) or by what it printed on either output: it said "it gave
-                // no reason" over 0x80072ee7 on Windows 10.)
-                let offline_code = code == Some(WINDOWS_NO_NAME);
-                if offline_code || crate::said::sounds_offline(&lower) || crumpet_fetch::source::winget::offline(&lower)
-                {
-                    return Err(crate::said::offline(name, &why));
-                }
-                return Err(crate::said::not_installed(name, &why));
+                return winget_ended(code, &lower, &said, args, name);
             }
             Some(status) => {
                 let said = finished(format!("It ended with {status}")); // (not shown)
@@ -900,5 +924,26 @@ mod tests {
         let script = "i=0; while [ $i -lt 9000 ]; do echo \"Unpacking library $i\" >&2; i=$((i+1)); done; echo 'No space left on device' >&2; exit 1";
         let said = run_program(Path::new("/bin/sh"), &["-c", script], "Tool", &mut |_, _| true).unwrap_err();
         assert!(said.told("").detail.contains("No space left on device"), "{:?}", said.told(""));
+    }
+
+    /// winget has nothing by that name, or is not there at all: said apart from a
+    /// removal that failed, and only of a removal.
+    #[test]
+    fn winget_having_nothing_to_take_off_is_told_apart() {
+        assert!(winget_has_none(Some(0x8A15_0014), &["uninstall", "--id"]));
+        assert!(!winget_has_none(Some(0x8A15_0014), &["install", "--id"]));
+        assert!(!winget_has_none(Some(0x8A15_0046), &["uninstall", "--id"]), "the terms not agreed to");
+        assert!(!winget_has_none(None, &["uninstall"]));
+        let ended = |code: u32, args: &[&str]| winget_ended(Some(code), "", "", args, "winget");
+        assert!(matches!(ended(0x8A15_0014, &["uninstall"]), Err(Error::NotFound(_))));
+        assert!(!matches!(ended(0x8A15_0014, &["install"]), Err(Error::NotFound(_))));
+        assert!(matches!(ended(0x8A15_0046, &["uninstall"]), Err(Error::Told(_))));
+        // No said to Windows' question: a removal was called off, not an install refused.
+        assert!(matches!(ended(0x8007_04C7, &["uninstall"]), Err(Error::Cancelled)));
+        assert!(matches!(ended(0x8007_04C7, &["install"]), Err(Error::Told(_))));
+        let none = Path::new("no-such-folder/winget");
+        let ran = |args: &[&str]| run_program(none, args, "winget", &mut |_, _| true).unwrap_err();
+        assert!(matches!(ran(&["uninstall"]), Error::NotFound(_)));
+        assert!(!matches!(ran(&["install"]), Error::NotFound(_)));
     }
 }
