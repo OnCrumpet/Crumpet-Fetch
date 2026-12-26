@@ -536,7 +536,7 @@ impl Steam {
                             age: rated.max(required),
                             art,
                             controls,
-                            summary: super::flathub::strip_html(&item.basic_info.short_description),
+                            summary: in_a_line(&item.basic_info.short_description),
                             author: item
                                 .basic_info
                                 .developers
@@ -700,7 +700,7 @@ impl Steam {
     fn summary_from(&self, key: &str, d: Details) -> Result<AppSummary> {
         let mut app = AppSummary::new(AppId::new(SourceKind::Steam, d.steam_appid.to_string()), d.name.clone());
         app.author = d.developers.first().map(|name| super::flathub::strip_html(name)).unwrap_or_default();
-        app.summary = super::flathub::strip_html(d.short_description.as_deref().unwrap_or(""));
+        app.summary = in_a_line(d.short_description.as_deref().unwrap_or(""));
         app.homepage = format!("https://store.steampowered.com/app/{}", d.steam_appid);
         app.popularity = d.recommendations.as_ref().map(|r| r.total).filter(|n| *n > 0);
         app.price = price_text(d.price_overview.as_ref(), d.is_free);
@@ -1542,6 +1542,12 @@ fn own_picture(url: Option<String>) -> Option<String> {
     })
 }
 
+/// What a game is, in one line: some are written in several, with empty ones between
+/// (Vampire Survivors'), which pushed the row of a list out of place.
+fn in_a_line(text: &str) -> String {
+    super::flathub::strip_html(text).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The number of the tag that goes by this name, or by another word for it.
 fn number_of(names: &std::collections::HashMap<u64, String>, tag: &str) -> Option<u64> {
     crate::tagged::words_for(tag)
@@ -1776,7 +1782,7 @@ impl Source for Steam {
             .filter_map(|id| {
                 let d = self.details(&id.to_string()).ok()?;
                 let mut app = AppSummary::new(AppId::new(SourceKind::Steam, d.steam_appid.to_string()), d.name);
-                app.summary = d.short_description.unwrap_or_default();
+                app.summary = in_a_line(d.short_description.as_deref().unwrap_or(""));
                 app.price = price_text(d.price_overview.as_ref(), d.is_free);
                 app.discount = discount_of(d.price_overview.as_ref());
                 app.icon_url = own_picture(d.header_image);
@@ -3364,7 +3370,7 @@ mod tests {
                 // As Steam answered on 2026-12-12, shortened.
                 Ok(r#"{"response":{"store_items":[
                     {"appid":892970,"is_free":false,
-                     "basic_info":{"short_description":"A collaborative exploration and survival game for 1-10 players.","developers":[{"name":"Iron Gate AB"}]},
+                     "basic_info":{"short_description":"A collaborative exploration\n\nand survival game for 1-10 players.","developers":[{"name":"Iron Gate AB"}]},
                      "reviews":{"summary_filtered":{"review_count":503915,"percent_positive":93,"review_score":8}},
                      "best_purchase_option":{"formatted_final_price":"$9.99","formatted_original_price":"$19.99","discount_pct":50,"final_price_in_cents":"999","original_price_in_cents":"1999"}},
                     {"appid":4,"basic_info":{"developers":[{"name":"Kattwinkel IT &amp; Games"}]},
@@ -3387,7 +3393,7 @@ mod tests {
         };
         let valheim = filled(892970);
         assert_eq!(valheim.author, "Iron Gate AB");
-        assert!(valheim.summary.starts_with("A collaborative exploration"));
+        assert_eq!(valheim.summary, "A collaborative exploration and survival game for 1-10 players.");
         assert_eq!(valheim.rating.as_ref().map(|r| (r.count, (r.stars * 100.0).round() as u32)), Some((503915, 465)));
         assert_eq!(valheim.price.as_deref(), Some("$9.99"));
         assert_eq!(valheim.discount, Some(Discount { percent: 50, was: "$19.99".into() }));
