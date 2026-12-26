@@ -572,6 +572,33 @@ fn an_assistant_does_not_reach_the_recipes_and_repositories_the_person_added() {
 }
 
 #[test]
+fn an_assistant_does_not_reach_the_stores_the_person_added() {
+    let list = r#"{"apps":[{"id":"gauge","name":"Gauge","releases":[{"version":"1","files":[{"url":"gauge.zip"}]}]}]}"#;
+    let (store, asked) = github_that(move |_| http_answer("200 OK", list));
+    let home = home();
+    assert!(run_in(&home, &["repos", "off", "izzyondroid"]).status.success());
+    let settings = find(&home, "settings.json").expect("the settings");
+    let added = serde_json::json!({ "name": "Workshop", "url": format!("{store}apps.json"), "key": "" });
+    std::fs::write(&settings, serde_json::json!({ "stores": { "lists": [added] } }).to_string()).unwrap();
+
+    let nowhere = "http://127.0.0.1:9/";
+    let shown = live_in(&home, nowhere, "linux-x64-arch", &["show", "own:workshop/gauge"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&shown.stdout).contains("Gauge"), "{shown:?}");
+    assert!(asked.try_iter().count() > 0, "the person's own command asks the store");
+
+    let mut assistant = Assistant::of(live_in(&home, nowhere, "linux-x64-arch", &["mcp"]));
+    assistant.greet();
+    let found = assistant.call("search_apps", serde_json::json!({ "query": "gauge" }));
+    assert!(!found.to_string().contains("own:"), "{found}");
+    for id in ["own:workshop/gauge", "flatpak:teapot/org.example.Gauge"] {
+        let answer = assistant.call("app_details", serde_json::json!({ "id": id }));
+        assert!(answer["isError"] == true && answer.to_string().contains("the person's own"), "{answer}");
+    }
+    assert_eq!(asked.try_iter().count(), 0, "the store is not told what an assistant looks for");
+    assistant.leaves();
+}
+
+#[test]
 fn a_slow_store_does_not_keep_the_command_after_the_assistant_has_gone() {
     let (github, asked) = github_that(|_| {
         std::thread::sleep(WAIT * 2);
@@ -583,4 +610,201 @@ fn a_slow_store_does_not_keep_the_command_after_the_assistant_has_gone() {
     assistant.send(&serde_json::json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": details }));
     asked.recv_timeout(WAIT).expect("GitHub is asked");
     assistant.leaves();
+}
+
+/// A made-up web server on this device, whose files the test changes. Each request is
+/// answered with the file of that name.
+fn server(files: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        for talk in listener.incoming() {
+            let mut talk = talk.unwrap();
+            let mut asked = [0u8; 4096];
+            let read = talk.read(&mut asked).unwrap_or(0);
+            let asked = String::from_utf8_lossy(&asked[..read]).to_string();
+            let name = asked.split_whitespace().nth(1).unwrap_or("").trim_start_matches('/').to_string();
+            let (status, body) = match files.lock().unwrap().get(&name) {
+                Some(body) => ("200 OK", body.clone()),
+                None => ("404 Not Found", String::new()),
+            };
+            let head = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+            let _ = talk.write_all((head + &body).as_bytes());
+        }
+    });
+    at
+}
+
+#[test]
+fn a_signed_store_is_added_checked_and_taken_out_with_all_that_was_kept_of_it() {
+    use crumpet_fetch::source::signed;
+    let files = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let at = server(files.clone());
+    let home = home();
+    let store = |args: &[&str]| {
+        let done = run_in(&home, &[&["store"], args].concat());
+        let said = String::from_utf8_lossy(&done.stdout).to_string() + &String::from_utf8_lossy(&done.stderr);
+        (done.status.success(), said)
+    };
+    let (secret, _) = signed::new_key().unwrap();
+    let publish = |category: &str, token: &str| {
+        let list = format!(
+            r#"{{"apps":[{{"id":"gauge","name":"Gauge","categories":["{category}"],
+                "releases":[{{"version":"1","files":[{{"url":"gauge.zip","sha256":"{}"}}]}}]}}]}}"#,
+            "ab".repeat(32)
+        );
+        let file = format!(
+            r#"{{"name":"Workshop","apps":[{{"url":"apps.json"}}],
+                "live":{{"sign_in":{{"device":"device","token":"{token}","client_id":"c"}}}}}}"#
+        );
+        let (file, sig) = signed::publish(&[&secret], &file, |_| Some(list.clone().into_bytes())).unwrap();
+        let mut files = files.lock().unwrap();
+        files.extend([("s.json".into(), file), ("s.json.sig".into(), sig), ("apps.json".into(), list)]);
+    };
+    let address = format!("{at}/s.json");
+    publish("nonsense", "https://elsewhere.example/token");
+    let (_, said) = store(&["check", &address]);
+    assert!(said.contains("no category") && said.contains("another server") && said.contains("2 to look at"), "{said}");
+    // Mended and published, it is not judged by the copy from a moment ago.
+    publish("utilities", "token");
+    let (_, said) = store(&["check", &address]);
+    assert!(said.contains("Nothing wrong was found"), "{said}");
+
+    // So for a plain list.
+    for apps in [1, 2] {
+        let app =
+            |n| format!(r#"{{"id":"a{n}","name":"A","releases":[{{"version":"1","files":[{{"url":"a.zip"}}]}}]}}"#);
+        let list = (0..apps).map(app).collect::<Vec<_>>().join(",");
+        files.lock().unwrap().insert("plain.json".into(), format!(r#"{{"apps":[{list}]}}"#));
+        let (_, said) = store(&["check", &format!("{at}/plain.json")]);
+        assert!(said.contains(&format!("Apps:        {apps}")), "{said}");
+    }
+
+    let (added, said) = store(&["add", &address]);
+    assert!(added, "{said}");
+    assert!(String::from_utf8_lossy(&run_in(&home, &["show", "own:workshop/gauge"]).stdout).contains("Gauge"));
+    let kept = |name: &str| find(&home, name);
+    assert!(kept("manifest.json").is_some());
+    let (removed, said) = store(&["remove", "Workshop"]);
+    assert!(removed, "{said}");
+    assert!(kept("manifest.json").is_none());
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn of_two_stores_of_one_name_neither_is_taken_out_by_it() {
+    let home = home();
+    assert!(run_in(&home, &["repos", "off", "izzyondroid"]).status.success());
+    let file = find(&home, "settings.json").unwrap();
+    let two = r#"{"stores":{"lists":[
+        {"name":"Teapot","url":"https://a.example/apps.json","key":""},
+        {"name":"Teapot","url":"https://b.example/apps.json","key":""}]}}"#;
+    std::fs::write(&file, two).unwrap();
+    let remove = |name: &str| run_in(&home, &["store", "remove", name]);
+    let refused = remove("Teapot");
+    let why = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && why.contains("several stores"), "{why}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), two);
+    assert!(remove("https://a.example/apps.json").status.success());
+    let left = String::from_utf8(run_in(&home, &["store"]).stdout).unwrap();
+    assert!(left.contains("b.example") && !left.contains("a.example"), "{left}");
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// Flatpak is told of a store only where the settings can keep it.
+#[cfg(target_os = "linux")]
+#[test]
+fn where_the_settings_cannot_be_written_flatpak_is_told_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home();
+    assert!(run_in(&home, &["repos", "off", "izzyondroid"]).status.success());
+    let settings = find(&home, "settings.json").unwrap();
+    let (bin, log) = (home.join("bin"), home.join("asked"));
+    std::fs::create_dir_all(&bin).unwrap();
+    let flatpak = bin.join("flatpak");
+    std::fs::write(&flatpak, format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display())).unwrap();
+    std::fs::set_permissions(&flatpak, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let repo = home.join("teapot.flatpakrepo");
+    let key = "mDMEay0BmBYJKwYBBAHaRw8BAQdAH5kH2dnZgAjF2tNPkyTQkUOv9K2daVaIE0x/XoelZPc=";
+    std::fs::write(&repo, format!("[Flatpak Repo]\nTitle=Teapot\nUrl=https://a.example/repo\nGPGKey={key}\n")).unwrap();
+    let add = || {
+        Command::new(env!("CARGO_BIN_EXE_crumpet-fetch"))
+            .args(["store", "add", repo.to_str().unwrap()])
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_CACHE_HOME", home.join("cache"))
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap()
+    };
+    std::fs::write(&settings, "{,}").unwrap();
+    let refused = add();
+    assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("nothing was changed"));
+    let told = || std::fs::read_to_string(&log).unwrap_or_default().contains("remote-add");
+    assert!(!told());
+    std::fs::write(&settings, "{}").unwrap();
+    let added = add();
+    assert!(added.status.success() && told(), "{}", String::from_utf8_lossy(&added.stderr));
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// Taking a store out takes the sign-in too, unless another Crumpet app here has the
+/// store. (On Linux, where the test can be sure of not reaching a real keyring.)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_store_that_is_taken_out_takes_its_sign_in_along() {
+    use crumpet_fetch::source::signed;
+    let files = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let at = server(files.clone());
+    let home = home();
+    let store = |args: &[&str]| {
+        let done = Command::new(env!("CARGO_BIN_EXE_crumpet-fetch"))
+            .arg("store")
+            .args(args)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_CACHE_HOME", home.join("cache"))
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&done.stdout).to_string() + &String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{said}");
+        said
+    };
+    let (secret, key) = signed::new_key().unwrap();
+    let list = format!(
+        r#"{{"apps":[{{"id":"a","name":"A","releases":[{{"version":"1","files":[{{"url":"a.zip","sha256":"{}"}}]}}]}}]}}"#,
+        "ab".repeat(32)
+    );
+    let file = r#"{"name":"Workshop","apps":[{"url":"apps.json"}],"live":{"sign_in":{"device":"device","token":"token","client_id":"c"}}}"#;
+    let (file, sig) = signed::publish(&[&secret], file, |_| Some(list.clone().into_bytes())).unwrap();
+    let code = format!(r#"{{"device_code":"d","user_code":"ABCD","verification_uri":"{at}/code","interval":1}}"#);
+    files.lock().unwrap().extend([
+        ("s.json".into(), file),
+        ("s.json.sig".into(), sig),
+        ("apps.json".into(), list),
+        ("device".into(), code),
+        ("token".into(), r#"{"access_token":"open-sesame"}"#.into()),
+    ]);
+    let address = format!("{at}/s.json");
+    let secrets =
+        || find(&home, "secrets.json").and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+    let learned = || home.join(format!("config/crumpet/stores/{}.json", signed::id(&address, &key))).exists();
+
+    store(&["add", &address]);
+    assert!(store(&["sign-in", "Workshop"]).contains("Signed in to Workshop"));
+    assert!(secrets().contains("open-sesame") && learned());
+    // Another app here has it too: what is kept is for both.
+    let other = home.join("config/crumpet/another/settings.json");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, format!(r#"{{"stores":[{{"url":"{address}","key":"{key}"}}]}}"#)).unwrap();
+    assert!(store(&["remove", "Workshop"]).contains("another Crumpet app here has it too"));
+    assert!(secrets().contains("open-sesame") && learned());
+
+    std::fs::remove_file(other).unwrap();
+    store(&["add", &address]);
+    store(&["remove", "Workshop"]);
+    assert!(!secrets().contains("open-sesame") && !learned(), "{}", secrets());
+    let _ = std::fs::remove_dir_all(home);
 }

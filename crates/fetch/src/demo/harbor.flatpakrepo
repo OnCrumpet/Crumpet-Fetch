@@ -1,0 +1,6 @@
+[Flatpak Repo]
+Title=Harbor Apps
+Url=https://apps.harbor.example/repo/
+Homepage=https://harbor.example
+Comment=Apps for sailors. (Fictional store.)
+GPGKey=mDMEay0BmBYJKwYBBAHaRw8BAQdAH5kH2dnZgAjF2tNPkyTQkUOv9K2daVaIE0x/XoelZPc=

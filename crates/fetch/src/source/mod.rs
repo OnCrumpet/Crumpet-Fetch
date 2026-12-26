@@ -8,18 +8,21 @@ pub mod aur;
 pub mod epic;
 pub mod fdroid;
 pub mod flathub;
+pub mod flatpaks;
 pub mod forgejo;
 pub mod github;
 pub mod gitlab;
 pub mod gog;
 pub mod homebrew;
 pub mod launchers;
+pub mod live;
 pub mod msstore;
 pub mod openstore;
 pub mod own;
 pub mod play;
 pub mod recipes;
 pub mod repos;
+pub mod signed;
 pub mod snap;
 pub mod steam;
 pub mod system;
@@ -319,6 +322,12 @@ pub trait Source: Send + Sync {
         true
     }
 
+    /// Where a file of the project itself (`docs/main.png`, from its top) can be fetched
+    /// from as it is now. Only code hosts have such files.
+    fn file_address(&self, _key: &str, _path: &str) -> Option<String> {
+        None
+    }
+
     /// Where what this source goes by for the app can be read as it is written: a
     /// shared recipe, on GitHub. None for anything else.
     fn written_at(&self, _key: &str) -> Option<String> {
@@ -355,6 +364,13 @@ pub trait Source: Send + Sync {
     /// Videos the source publishes for the app (Steam's trailers).
     fn videos(&self, _key: &str) -> Vec<crate::model::Video> {
         Vec::new()
+    }
+
+    /// Before an app is said to have no newer version: whether what the source says of it
+    /// is from now, with the reason where it is not (a copy kept from before). One that
+    /// can be brought up to date is, first, which may take seconds.
+    fn up_to_date(&self, _key: &str) -> Result<()> {
+        Ok(())
     }
 
     /// The newest version the source has of each of these, for the ones it knows.
@@ -480,6 +496,11 @@ pub trait Source: Send + Sync {
     fn origins(&self) -> Vec<String> {
         Vec::new()
     }
+}
+
+/// A path in an address, each of its parts encoded and the slashes left.
+pub(crate) fn path_encode(path: &str) -> String {
+    path.split('/').map(crate::http::url_encode).collect::<Vec<_>>().join("/")
 }
 
 /// Add up per-file download counts. `None` when no file has one, which is "not

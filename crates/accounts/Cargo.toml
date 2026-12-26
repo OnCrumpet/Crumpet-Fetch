@@ -36,3 +36,7 @@ aes-gcm = "0.11"
 # Manager on Windows. Its simple mode is all that is used: set, get, delete.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 keyring = { version = "4.2", optional = true }
+
+[dev-dependencies]
+# Signing a made-up store (see `store_account`).
+crumpet-fetch = { path = "../fetch", default-features = false, features = ["net"] }

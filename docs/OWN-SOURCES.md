@@ -2,8 +2,7 @@
 
 Crumpet Market can take apps from a list you host yourself: a home server, a NAS, an
 object-storage bucket, a file in a repository. No permission is needed from anyone.
-People add the list's address under **Settings → Your own sources**, and its apps are
-searched, shown on the home page and installed like any others.
+People add the list's address with **Add a store** in Settings, and its apps are searched, shown on the home page and installed like any others.
 
 ## The list
 
@@ -14,6 +13,7 @@ warns the person that anyone on the way could change it, and asks.
 
 ```json
 {
+  "format": 1,
   "name": "Workshop apps",
   "apps": [
     {
@@ -25,6 +25,10 @@ warns the person that anyone on the way could change it, and asks.
       "license": "MIT",
       "icon": "icons/gauge.png",
       "description": "A longer description, shown on the app's page.",
+      "categories": ["utilities"],
+      "screenshots": ["shots/main.png"],
+      "min_age": 7,
+      "links": { "bugs": "https://example.org/gauge/issues" },
       "releases": [
         {
           "version": "2.1.0",
@@ -45,11 +49,15 @@ warns the person that anyone on the way could change it, and asks.
 
 | Field | Needed | What it is |
 |---|---|---|
+| `format` | no | `1`, the version of this format. A list of a later one is refused by a version that does not know it |
 | `name` (top) | no | What the source is called in Crumpet Market. Its server's name is used if left out |
 | `id` | yes | Letters, digits, `-`, `_`, `.`. Keep it the same for ever: it is how an installed copy is matched to its updates |
 | `name` | yes | What people see |
 | `summary`, `author`, `homepage`, `license`, `description` | no | Shown on the app's tile and page |
-| `icon` | no | A PNG or JPEG. Used only from an `https://` address |
+| `icon`, `screenshots` | no | PNG or JPEG pictures. Used only from an `https://` address |
+| `categories` | no | The kinds of app it is, the most telling first, at most two. `crumpet-fetch store check` lists the ones there are |
+| `min_age` | no | The youngest age it is for. Family mode goes by it |
+| `links` | no | `bugs`, `donate`, `source` and `help`, each at an `https://` address |
 | `releases` | yes | Newest first. Each needs a `version` and at least one file |
 | `files[].url` | yes | A full address, a path from the server's root (`/files/x`), or a name beside the list (`x.AppImage`) |
 | `files[].name` | no | The file's name, when the address does not end in it |
@@ -68,11 +76,19 @@ projects usually do and the right one is offered on each device:
 
 A file Crumpet Market cannot place is still listed under "Other versions and files".
 
+## Checking it, and signing it
+
+`crumpet-fetch store check https://example.org/apps.json` reads the list as a stranger's
+device would, and says what would be left out.
+
+A list says who made it only as far as its server can be trusted. [STORES.md](STORES.md)
+says how to sign it, so that nobody who gets into your server can change it unnoticed.
+
 ## What to know
 
 - **Trust.** Crumpet Market does not review a list or what is on it. Whoever adds your list is
   trusting you, and the Settings page tells them so. Give a `sha256` for every file,
-  and serve the list over `https://`.
+  serve the list over `https://`, and sign it if you can.
 - **Plain http.** Anyone on the way can change what is sent over `http://`, even on a
   home network. Apps from a list served that way are never updated without the
   person pressing the button.

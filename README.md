@@ -74,12 +74,14 @@ Others are told the same in their settings, most of them in this form:
 
 - **It only looks things up.** It has no way to install, remove or change anything.
 - **It does not tell what you have**: not your library, your favourites, what is installed,
-  or the recipes, repositories and files you added to Crumpet yourself. It asks the stores
+  or the recipes, repositories, stores and files you added to Crumpet yourself. It asks the stores
   without your sign-ins, so your private projects on GitHub stay out of it.
 - **Family mode counts here too**, and since an assistant cannot be asked for the PIN, what
   its store or Crumpet's own lists mark as for adults, as gambling or as known for piracy is
   left out altogether. So are apps whose age Flathub or Steam cannot say just then, and
-  websites that are not on Crumpet's own list.
+  websites that are not on Crumpet's own list. An age that only a project's own
+  [`crumpet.json`](docs/CRUMPET-JSON.md) states counts when the assistant looks at that one
+  app, not in a list: as everywhere in Crumpet, the file is not read for searches.
 - **What the assistant reads goes to the company behind it**: what was looked up, what was
   found, what kind of system you have ("Linux · x86_64"), and, by the prices, your country.
   Your system's own package repositories are searched as well, so if one of them is private

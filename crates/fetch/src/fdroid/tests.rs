@@ -619,6 +619,18 @@ fn a_repository_is_looked_at_before_it_is_added() {
 }
 
 #[test]
+fn a_repositorys_own_words_are_one_line_each() {
+    let info: RepoInfo = serde_json::from_value(serde_json::json!({
+        "name": {"en-US": "Workshop\n\napps"},
+        "description": {"en-US": format!("Tools.\n\nMore\u{2029}tools.{}", " and more".repeat(100))},
+    }))
+    .unwrap();
+    let (name, description) = of_itself(&info, "en");
+    assert_eq!(name, "Workshop apps");
+    assert!(description.starts_with("Tools. More tools. and more") && description.chars().count() <= 300);
+}
+
+#[test]
 fn every_repository_is_listed_by_its_own_name() {
     let all = listed(&Settings::default());
     let on: Vec<&str> = all.iter().filter(|listed| listed.on).map(|listed| listed.name.as_str()).collect();

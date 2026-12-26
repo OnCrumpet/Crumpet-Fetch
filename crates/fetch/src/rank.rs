@@ -393,6 +393,7 @@ fn liked(app: &AppSummary) -> f32 {
         | SourceKind::Own
         | SourceKind::Repo
         | SourceKind::Retro
+        | SourceKind::FlatpakStore
         | SourceKind::Recipe => return UNKNOWN_POPULARITY,
     };
     match app.popularity {
