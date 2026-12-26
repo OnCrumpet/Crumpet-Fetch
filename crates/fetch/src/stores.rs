@@ -458,6 +458,8 @@ fn found_at(
             Ok(text) => text,
             // Asked of the person first, by whoever shows this.
             Err(e @ (Error::PlainHttp { .. } | Error::Network(_))) => return Err(e),
+            // (Such as that it leads somewhere a plugin may not: for its maker to put right.)
+            Err(e @ Error::Told(_)) => return Err(e),
             Err(e) => {
                 trouble.get_or_insert(e);
                 continue;
@@ -469,7 +471,13 @@ fn found_at(
                 .into());
         }
         if flatpaks::is_description(&text) {
-            return of_flatpak(&text, platform, have);
+            let offer = of_flatpak(&text, platform, have)?;
+            if plugin.is_some() && !crate::recipe::on_a_website(&offer.address) {
+                return Err(Told::new("This leads to an address that a plugin may not use.")
+                    .detail(format!("{} is not on a website over https, or is where you are signed in.", offer.address))
+                    .into());
+            }
+            return Ok(offer);
         }
         if signed::is_manifest(&text) {
             return of_signed(http, url, key.as_deref(), have, plugin);
@@ -549,6 +557,15 @@ mod tests {
         };
         assert!(look("a.example", Some(Kind::Source)) && !look("away.example", Some(Kind::Source)));
         assert!(look("away.example", None), "the person's own may lead anywhere");
+        // Nor is a Flatpak store at home added for somebody else.
+        let text = REPO.replace("https://apps.example.org/repo", "https://192.168.1.1/repo");
+        let web = web_of(&text);
+        let look = |plugin| {
+            look_at_as("https://a.example/t.flatpakrepo", &web, &arch(), &Have::default(), plugin).map(|o| o.kind)
+        };
+        assert_eq!(look(None).unwrap(), FLATPAK);
+        let refused = look(Some(Kind::Source)).unwrap_err().told("").summary;
+        assert_eq!(refused, "This leads to an address that a plugin may not use.");
     }
 
     const LIST_TEXT: &str = r#"{"name":"Workshop apps","apps":[{"id":"a","name":"A","releases":[{"version":"1","files":[{"url":"a.zip"}]}]}]}"#;
@@ -556,6 +573,10 @@ mod tests {
 
     fn web(files: &[(&str, &str)]) -> Arc<dyn Http> {
         Arc::new(Web(files.iter().map(|(url, text)| (url.to_string(), text.to_string())).collect()))
+    }
+
+    fn web_of(text: &str) -> Arc<dyn Http> {
+        web(&[("https://a.example/t.flatpakrepo", text)])
     }
 
     fn arch() -> Platform {

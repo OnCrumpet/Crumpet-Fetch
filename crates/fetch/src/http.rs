@@ -243,8 +243,9 @@ fn fitting(url: &str, fits: &dyn Fn(&str) -> bool) -> Result<()> {
         true => Ok(()),
         false => {
             let start: String = url.chars().take(120).collect();
-            Err(Error::Parse(format!("{start} is not an address a shared list may ask")))
-            // (not shown)
+            Err(crate::told::Told::new("This leads to an address that a plugin may not use.")
+                .detail(format!("{start} is not on a website over https, or is where you are signed in."))
+                .into())
         }
     }
 }

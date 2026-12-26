@@ -25,7 +25,9 @@ A source plugin points at one of these:
 Everything it names has to be on a website, over `https://` and without a port number: the
 list, the files, the pictures, the page to buy an app at, and whatever a signed store answers
 itself (its search, its reviews). Anything at an address on a home network, or at
-`api.github.com`, where the person's own sign-in would go along, is left out.
+`api.github.com`, where the person's own sign-in would go along, is left out. That goes for
+where an address leads on to as well. (A Flatpak store or an Android repository, once the
+person has added it, is read like any other they add.)
 
 Only share apps you have the right to share.
 

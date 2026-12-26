@@ -701,14 +701,21 @@ impl Http for Websites {
         self.0.fresh(&crate::http::only(url))
     }
 
+    /// (For the lists of an Android repository: the largest there is, F-Droid's own, is
+    /// about 50 MB.)
     fn download(
         &self,
         url: &str,
-        _: &std::path::Path,
-        _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+        dest: &std::path::Path,
+        progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
     ) -> crate::error::Result<String> {
-        // (Nothing is downloaded by reading a list.)
-        Err(crate::error::Error::Unsupported(format!("cannot download {url}"))) // (not shown)
+        use sha2::Digest;
+        let bytes = self.0.get_only_now(url, &on_a_website, 128 << 20)?;
+        if !progress(bytes.len() as u64, Some(bytes.len() as u64)) {
+            return Err(crate::error::Error::Cancelled);
+        }
+        std::fs::write(dest, &bytes)?;
+        Ok(crate::http::hex(&sha2::Sha256::digest(&bytes)))
     }
 }
 

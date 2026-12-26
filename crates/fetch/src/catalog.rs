@@ -1073,6 +1073,10 @@ impl Catalog {
     /// this (see `crate::fdroid` for the steps). A refusal is told: `error.told(..)`
     /// has its short line, the fingerprints under it, and what would put it right.
     pub fn look_at_repository(&self, link: &str) -> Result<crate::fdroid::Offer> {
+        self.look_at_repository_over(link, self.http.clone())
+    }
+
+    fn look_at_repository_over(&self, link: &str, http: Arc<dyn Http>) -> Result<crate::fdroid::Offer> {
         let unchecked = match crate::fdroid::link::parse(link) {
             Some(link) => crate::plugins::not_reported(self.http.as_ref(), &link.address)?,
             None => false,
@@ -1084,7 +1088,7 @@ impl Catalog {
             )
         })?;
         let (there, language) = (self.repositories.as_deref(), self.language.clone());
-        let offer = crate::fdroid::look_at(link, there, cache, self.http.clone(), language)?;
+        let offer = crate::fdroid::look_at(link, there, cache, http, language)?;
         Ok(crate::fdroid::Offer { unchecked, ..offer })
     }
 
@@ -1105,7 +1109,11 @@ impl Catalog {
             if self.platform.os != crate::platform::Os::Android {
                 return Err(crate::stores::for_android().into());
             }
-            return Ok(crate::stores::Offer::of_repository(self.look_at_repository(text)?));
+            let http: Arc<dyn Http> = match plugin {
+                Some(_) => Arc::new(crate::recipe::Websites(self.http.clone())),
+                None => self.http.clone(),
+            };
+            return Ok(crate::stores::Offer::of_repository(self.look_at_repository_over(text, http)?));
         }
         crate::stores::look_at_as(text, &self.http, &self.platform, have, plugin)
     }
@@ -3279,6 +3287,47 @@ mod tests {
     }
 
     /// Signed out of Amazon, a game that is still on this device keeps its page.
+    /// An Android repository that somebody shared is looked at by the careful road too.
+    #[test]
+    fn a_shared_repository_is_followed_step_by_step() {
+        struct Leads;
+        impl Http for Leads {
+            fn get(&self, url: &str) -> Result<String> {
+                Err(Error::NotFound(url.into()))
+            }
+            fn get_if_changed(
+                &self,
+                _: &str,
+                _: Option<&str>,
+                _: Option<&str>,
+                _: u64,
+            ) -> Result<Option<crate::http::Changed>> {
+                Err(Error::Network("asked without looking".into()))
+            }
+            fn get_only_now(&self, _: &str, fits: &dyn Fn(&str) -> bool, _: u64) -> Result<Vec<u8>> {
+                assert!(!fits("https://192.168.1.1/"));
+                Err(Error::Network("asked with care".into()))
+            }
+            fn download(
+                &self,
+                _: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let phone = Platform::preset("android-arm64").unwrap();
+        let mut catalog = Catalog::with_sources(phone, Arc::new(Leads), Vec::new(), crate::demo::index());
+        catalog.repos_cache = Some(std::env::temp_dir().join(format!("crumpet-shared-repo-{}", std::process::id())));
+        let look = |plugin| {
+            let link = "https://repo.example/fdroid/repo";
+            catalog.look_at_store_as(link, &Default::default(), plugin).unwrap_err().to_string()
+        };
+        assert!(look(Some(crate::plugins::Kind::Source)).contains("with care"));
+        assert!(look(None).contains("without looking"));
+    }
+
     #[test]
     fn an_installed_amazon_game_has_its_page_without_the_account() {
         use crate::account::AmazonGame;
