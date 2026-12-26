@@ -374,20 +374,19 @@ impl Platform {
     }
 
     /// Why Android apps cannot be offered here, for the person who asked for them. `None`:
-    /// they can.
+    /// they can. (Only the command tells it, in English.)
     pub fn why_no_android(&self) -> Option<&'static str> {
         self.why_no_android_with(crate::teacake::keeps_apart(), self.could_run_android())
     }
 
     fn why_no_android_with(&self, keeps_apart: bool, could: bool) -> Option<&'static str> {
-        if could {
-            None
-        } else if !self.suits_teacake() {
-            Some("they need a 64-bit Linux, and not Ubuntu Touch.")
-        } else if !keeps_apart {
-            Some("this Linux could not keep them apart from your files. That needs version 5.19 or newer, with Landlock switched on.")
-        } else {
-            Some("they run through Teacake, which was not found, and there is none to fetch for this kind of processor yet.")
+        const DEVICE: &str = "they need a 64-bit Linux, and not Ubuntu Touch."; // (not shown)
+        const OPEN: &str = "they can be kept apart from your files only on Linux 5.19 or newer, with Landlock on."; // (not shown)
+        const NONE: &str = "they need Teacake, which is not here, and there is none to fetch for this processor."; // (not shown)
+        match (could, self.suits_teacake()) {
+            (true, _) => None,
+            (_, false) => Some(DEVICE),
+            _ => Some(if keeps_apart { NONE } else { OPEN }),
         }
     }
 
