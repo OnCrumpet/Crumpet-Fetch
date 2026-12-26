@@ -349,8 +349,8 @@ pub fn problems(text: &str) -> Vec<String> {
     }
     for (field, most) in [("name", NAME), ("summary", ABOUT)] {
         if written[field].as_str().is_some_and(|text| text.chars().count() > most) {
-            found.push(format!("its {field} is longer than {most} letters, and is cut there"));
-            // (not shown)
+            let why = format!("its {field} is longer than {most} letters, and is cut there"); // (not shown)
+            found.push(why);
         }
     }
     let systems = written["systems"].as_array().cloned().unwrap_or_default();
