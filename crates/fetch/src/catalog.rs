@@ -36,6 +36,9 @@ pub struct SearchOutcome {
     /// The kind of app the search described without naming one ("PDF readers"
     /// for "edit a pdf"), whose apps then come first.
     pub about: Option<String>,
+    /// The app typed is not to be had on this device, and what is known of that. Only
+    /// in a search's last word: until every source has answered, one may yet have it.
+    pub absent: Option<crate::absent::Absent>,
 }
 
 /// What one source answered to a search (see `Catalog::answer_of`).
@@ -43,7 +46,22 @@ struct Answer {
     kind: SourceKind,
     hits: Vec<AppSummary>,
     hidden: usize,
+    /// The names of those that have nothing for this device, or were not looked into.
+    left_out: Vec<String>,
+    /// It had its say (see `Source::search_in_full`).
+    in_full: bool,
     error: Option<Error>,
+}
+
+/// What is known at the end of a search beside what it found.
+#[derive(Default)]
+struct Rest {
+    /// The names of what was found and has nothing for this device.
+    left_out: Vec<String>,
+    /// What Family mode left out.
+    kept_back: Vec<AppSummary>,
+    /// The sources that did not answer.
+    failed: Vec<SourceKind>,
 }
 
 /// The row and the category of whole systems (see `categories::ALL`).
@@ -2776,7 +2794,7 @@ impl Catalog {
     /// source answers while others have yet to, and before the last thing asked: whose
     /// project one on a code host is. The last word is what this returns.
     pub fn search_with(&self, query: &str, partial: &(dyn Fn(SearchOutcome) + Sync)) -> SearchOutcome {
-        let mut outcome = self.search_as_typed_with(query, partial);
+        let (mut outcome, mut rest) = self.search_as_typed_with(query, partial);
         // Part of recommending what everyone knows, so it goes with that setting.
         let groups = crate::alike::groups();
         let job = crate::alike::for_task(groups, query)
@@ -2823,6 +2841,7 @@ impl Catalog {
                 query,
                 on_play
                     .chain(crate::spelling::NO_SLIP.iter().copied())
+                    .chain(crate::absent::names())
                     .chain(listed)
                     .chain(kept)
                     .chain(everyone)
@@ -2840,20 +2859,41 @@ impl Catalog {
                 }
             }
         }
+        // An app the list knows, asked for by more words than its name has ("arc browser"):
+        // it is asked for by its name too before it is said not to be there.
+        let by_name = crate::absent::to_ask_by_name(query).map(|name| self.search_as_typed_with(name, &|_| {}));
+        let (named, more) = by_name.unwrap_or_default();
+        rest.failed.extend(more.failed);
+        rest.kept_back.extend(more.kept_back);
+        let sources = self.available_sources();
+        let asked = self.active_sources();
+        let unheard: Vec<SourceKind> =
+            sources.iter().filter(|kind| !asked.contains(kind) || rest.failed.contains(kind)).copied().collect();
+        let here = crate::absent::Here {
+            platform: &self.platform,
+            sources: &sources,
+            unheard: &unheard,
+            named: &named.apps,
+            kept_back: &rest.kept_back,
+            family_mode: self.parental.family_mode,
+            essentials: self.essentials,
+        };
+        outcome.absent = crate::absent::of(query, &outcome, &rest.left_out, &here);
         outcome
     }
 
     fn search_as_typed(&self, query: &str) -> SearchOutcome {
-        self.search_as_typed_with(query, &|_| {})
+        self.search_as_typed_with(query, &|_| {}).0
     }
 
     /// The search as typed, saying what is known so far (to `partial`) each time a
     /// source answers while others have yet to: a slow or silent source no longer
-    /// keeps the rest off the screen.
-    fn search_as_typed_with(&self, query: &str, partial: &(dyn Fn(SearchOutcome) + Sync)) -> SearchOutcome {
+    /// keeps the rest off the screen. With it come the names of what was found and has
+    /// nothing for this device.
+    fn search_as_typed_with(&self, query: &str, partial: &(dyn Fn(SearchOutcome) + Sync)) -> (SearchOutcome, Rest) {
         let query = query.trim();
         if query.is_empty() {
-            return SearchOutcome::default();
+            return Default::default();
         }
         // Every source is asked at the same time, each answer gone through as it
         // comes; the list is always put together in the sources' own order, so it
@@ -2881,7 +2921,13 @@ impl Catalog {
                 partial(outcome.clone());
                 self.ask_whose(&mut outcome.apps);
             }
-            outcome
+            let mut rest = Rest::default();
+            for answer in answers.into_iter().flatten() {
+                rest.failed.extend((!answer.in_full || answer.error.is_some()).then_some(answer.kind));
+                rest.left_out.extend(answer.left_out);
+                rest.kept_back.extend(answer.hits.into_iter().filter(|app| self.left_out(app)));
+            }
+            (outcome, rest)
         })
     }
 
@@ -2932,9 +2978,18 @@ impl Catalog {
     /// wrong, if anything.
     fn answer_of(&self, source: &dyn Source, query: &str) -> Answer {
         let kind = source.kind();
-        let hits = match source.search(query, self.check_limit) {
-            Ok(hits) => hits,
-            Err(e) => return Answer { kind, hits: Vec::new(), hidden: 0, error: Some(e) },
+        let (hits, in_full) = match source.search_in_full(query, self.check_limit) {
+            Ok(said) => said,
+            Err(e) => {
+                return Answer {
+                    kind,
+                    hits: Vec::new(),
+                    hidden: 0,
+                    left_out: Vec::new(),
+                    in_full: false,
+                    error: Some(e),
+                }
+            }
         };
         // Where anyone can publish, what says of itself that it gets round a licence
         // or a check of ownership is not listed (see `declined`), and not counted.
@@ -2944,13 +2999,11 @@ impl Catalog {
             hits.into_iter().filter(|app| !(open_to_all && crate::declined::declined(app))).collect();
         // winget lists a build for ARM processors beside the usual one, and says so only
         // in its id. An ordinary PC cannot run it.
-        let before = hits.len();
         let arm = self.platform.arch == crate::platform::Arch::Aarch64;
-        let hits: Vec<AppSummary> = hits
-            .into_iter()
-            .filter(|app| arm || self.show_everything || !crate::merge::for_arm_only(&app.id))
-            .collect();
-        let not_here = before - hits.len();
+        let (hits, for_arm): (Vec<AppSummary>, Vec<AppSummary>) =
+            hits.into_iter().partition(|app| arm || self.show_everything || !crate::merge::for_arm_only(&app.id));
+        let not_here = for_arm.len();
+        let mut left_out: Vec<String> = for_arm.into_iter().map(|app| app.name).collect();
         // Another system's store: everything it has is for that system.
         let here = source.available_on(&self.platform);
         if let Some(label) = source.search_hits_are_final().or((!here).then_some(NOT_HERE)) {
@@ -2961,7 +3014,7 @@ impl Catalog {
             });
             let mut hits = self.with_cautions(finished.collect());
             self.look_up_ages(&mut hits);
-            return Answer { kind, hits, hidden: not_here, error: None };
+            return Answer { kind, hits, hidden: not_here, left_out, in_full, error: None };
         }
         // Each hit is checked in parallel: one request each, bounded by check_limit,
         // and for GitHub without signing in by less: its allowance is sixty an
@@ -2974,16 +3027,21 @@ impl Catalog {
         // for "opera" said that Linux Mint's recipe needs mending.
         let meant: Vec<bool> =
             hits.iter().map(|app| kind != SourceKind::Recipe || crate::rank::holds(query, app)).collect();
+        let names: Vec<String> = hits.iter().map(|app| app.name.clone()).collect();
+        left_out.extend(names.iter().skip(limit).cloned());
         let checked: Vec<Result<Vec<AppSummary>>> = std::thread::scope(|scope| {
             let handles: Vec<_> =
                 hits.into_iter().take(limit).map(|app| scope.spawn(move || self.check(source, app))).collect();
             handles.into_iter().map(|h| h.join().expect("check thread panicked")).collect()
         });
-        let mut answer = Answer { kind, hits: Vec::new(), hidden: not_here, error: None };
-        for (result, meant) in checked.into_iter().zip(meant) {
+        let mut answer = Answer { kind, hits: Vec::new(), hidden: not_here, left_out, in_full, error: None };
+        for ((result, meant), name) in checked.into_iter().zip(meant).zip(names) {
             match result {
                 Err(_) if !meant => {}
-                Ok(apps) if apps.is_empty() => answer.hidden += 1,
+                Ok(apps) if apps.is_empty() => {
+                    answer.hidden += 1;
+                    answer.left_out.push(name);
+                }
                 Ok(apps) => answer.hits.extend(apps),
                 // A repository without releases answers 404-free with [], so errors
                 // here are real (rate limit, network). Reported once per source.
@@ -3079,9 +3137,7 @@ impl Catalog {
             }
         }
         // Family mode: nothing for adults, and no word that anything was left out.
-        if self.parental.family_mode {
-            hits.retain(|(app, _)| !app.adult && !app.restricted && !self.parental.too_old(app));
-        }
+        hits.retain(|(app, _)| !self.left_out(app));
         let mut apps = crate::rank::sort(query, hits);
         // A service named outright ("plex"): every way of using it that is kept on
         // record comes first, in the order the ranking gave them, ahead of projects
@@ -3325,6 +3381,145 @@ mod tests {
         let mut all: Vec<String> = last.apps.iter().map(|app| app.id.to_string()).collect();
         all.sort();
         assert_eq!(all, ["recipe:slow-one", "web:quick.example"]);
+    }
+
+    /// That an app is not to be had here is the last word of a search: a source that has
+    /// yet to answer may have it.
+    #[test]
+    fn an_app_not_to_be_had_is_said_in_the_last_word_only() {
+        let platform = Platform::preset("windows-x64").unwrap();
+        let quick = Arc::new(Slow(SourceKind::Web, "quick.example", std::time::Duration::ZERO));
+        let slow: Arc<dyn Source> =
+            Arc::new(Slow(SourceKind::Recipe, "slow-one", std::time::Duration::from_millis(300)));
+        let catalog =
+            Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), vec![slow, quick], Index::default());
+        let so_far = std::sync::Mutex::new(Vec::new());
+        let last = catalog.search_with("davinci resolve", &|outcome| so_far.lock().unwrap().push(outcome.absent));
+        assert_eq!(so_far.into_inner().unwrap(), [None]);
+        let absent = last.absent.expect("no source here has it");
+        assert_eq!((absent.name.as_str(), absent.why), ("DaVinci Resolve", crate::absent::Why::NoSource));
+        assert_eq!(catalog.search("quick.example").absent, None);
+    }
+
+    /// A store that wants every word in the name does not find Arc for "arc browser".
+    #[test]
+    fn an_app_typed_with_more_than_its_name_is_asked_for_by_its_name_too() {
+        struct Casks;
+        impl Source for Casks {
+            fn kind(&self) -> SourceKind {
+                SourceKind::Homebrew
+            }
+            fn available_on(&self, _: &Platform) -> bool {
+                true
+            }
+            fn search(&self, query: &str, _: usize) -> Result<Vec<AppSummary>> {
+                let arc = AppSummary::new(AppId::new(SourceKind::Homebrew, "arc"), "Arc");
+                Ok(query.eq_ignore_ascii_case("arc").then_some(arc).into_iter().collect())
+            }
+            fn search_hits_are_final(&self) -> Option<&'static str> {
+                Some("Disk image")
+            }
+            fn summary(&self, key: &str) -> Result<AppSummary> {
+                Err(Error::NotFound(key.to_string()))
+            }
+            fn releases(&self, key: &str) -> Result<Vec<Release>> {
+                Err(Error::NotFound(key.to_string()))
+            }
+        }
+        let platform = Platform::preset("macos-arm64").unwrap();
+        let http = Arc::new(crate::demo::DemoHttp);
+        let catalog = Catalog::with_sources(platform, http, vec![Arc::new(Casks)], Index::default());
+        assert_eq!(catalog.search("arc browser").absent, None);
+        assert!(catalog.search("ardour").absent.is_some());
+    }
+
+    /// Nor is it said while a store that may have it is switched off, or did not answer.
+    #[test]
+    fn an_app_is_not_denied_for_a_store_that_was_not_heard() {
+        // Says that it failed, or keeps quiet about it.
+        struct Broken(bool);
+        impl Source for Broken {
+            fn kind(&self) -> SourceKind {
+                SourceKind::MicrosoftStore
+            }
+            fn available_on(&self, _: &Platform) -> bool {
+                true
+            }
+            fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+                Err(Error::Network("no connection".into()))
+            }
+            fn search_in_full(&self, query: &str, limit: usize) -> Result<(Vec<AppSummary>, bool)> {
+                match self.0 {
+                    true => self.search(query, limit).map(|hits| (hits, true)),
+                    false => Ok((Vec::new(), false)),
+                }
+            }
+            fn summary(&self, key: &str) -> Result<AppSummary> {
+                Err(Error::NotFound(key.to_string()))
+            }
+            fn releases(&self, key: &str) -> Result<Vec<Release>> {
+                Err(Error::NotFound(key.to_string()))
+            }
+        }
+        let with = |sources: Vec<Arc<dyn Source>>| {
+            let platform = Platform::preset("windows-x64").unwrap();
+            Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default())
+        };
+        let answers = |kind| -> Arc<dyn Source> { Arc::new(Slow(kind, "Kdenlive", std::time::Duration::ZERO)) };
+        let mut catalog = with(vec![answers(SourceKind::Winget), answers(SourceKind::Recipe)]);
+        assert!(catalog.search("davinci resolve").absent.is_some());
+        assert!(catalog.search("waze").absent.is_some());
+        catalog.disabled = [SourceKind::Winget].into_iter().collect();
+        assert_eq!(catalog.search("davinci resolve").absent, None);
+        assert_eq!(catalog.search("waze").absent, None);
+        // What a store has for another processor is there, if not for this one.
+        let arm = |id: &'static str| {
+            with(vec![answers(SourceKind::Steam), Arc::new(Slow(SourceKind::Winget, id, std::time::Duration::ZERO))])
+        };
+        assert_eq!(arm("Example.Zither.ARM64").search("zither").absent, None);
+        for loud in [true, false] {
+            let catalog = with(vec![answers(SourceKind::Winget), Arc::new(Broken(loud))]);
+            assert_eq!(catalog.search("davinci resolve").absent, None);
+            assert_eq!(catalog.search("waze").absent, None);
+        }
+    }
+
+    /// Family mode says nothing of what it leaves out, and so does not say either that
+    /// there is no such app.
+    #[test]
+    fn what_family_mode_leaves_out_is_not_said_to_be_missing() {
+        struct Rated;
+        impl Source for Rated {
+            fn kind(&self) -> SourceKind {
+                SourceKind::Steam
+            }
+            fn available_on(&self, _: &Platform) -> bool {
+                true
+            }
+            fn search(&self, query: &str, _: usize) -> Result<Vec<AppSummary>> {
+                let mut game = AppSummary::new(AppId::new(SourceKind::Steam, "7"), "Grim Arena");
+                game.min_age = Some(16);
+                Ok((query == "grim arena").then_some(game).into_iter().collect())
+            }
+            fn search_hits_are_final(&self) -> Option<&'static str> {
+                Some("Game")
+            }
+            fn summary(&self, key: &str) -> Result<AppSummary> {
+                Err(Error::NotFound(key.to_string()))
+            }
+            fn releases(&self, key: &str) -> Result<Vec<Release>> {
+                Err(Error::NotFound(key.to_string()))
+            }
+        }
+        let other = Slow(SourceKind::Winget, "Kdenlive", std::time::Duration::ZERO);
+        let platform = Platform::preset("windows-x64").unwrap();
+        let sources: Vec<Arc<dyn Source>> = vec![Arc::new(other), Arc::new(Rated)];
+        let mut catalog = Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default());
+        catalog.parental = crate::parental::Policy { family_mode: true, up_to_age: Some(12), ..Default::default() };
+        let found = catalog.search("grim arena");
+        assert!(found.apps.iter().all(|app| app.name != "Grim Arena"));
+        assert_eq!(found.absent, None);
+        assert!(catalog.search("ableton live").absent.is_some(), "of what nobody has it is said");
     }
 
     /// A source that lists three games of each kind it is asked for, in its own order.

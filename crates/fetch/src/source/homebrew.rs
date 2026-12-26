@@ -227,9 +227,13 @@ impl Source for Homebrew {
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
+        self.search_in_full(query, limit).map(|(hits, _)| hits)
+    }
+
+    fn search_in_full(&self, query: &str, limit: usize) -> Result<(Vec<AppSummary>, bool)> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         if words.iter().map(String::len).sum::<usize>() < 2 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), true));
         }
         // The list is already most-installed first, so the first matches are the best known.
         let matches: Vec<(String, u64)> = self
@@ -239,7 +243,8 @@ impl Source for Homebrew {
             .filter(|(cask, _)| crate::model::valid_key(SourceKind::Homebrew, cask))
             .take(limit.min(DETAILS_PER_SEARCH))
             .collect();
-        Ok(matches
+        let matched = matches.len();
+        let hits: Vec<AppSummary> = matches
             .into_iter()
             .filter_map(|(token, count)| {
                 // A cask whose details cannot be fetched is left out, not an error.
@@ -247,7 +252,9 @@ impl Source for Homebrew {
                 app.popularity = Some(count);
                 Some(app)
             })
-            .collect())
+            .collect();
+        let all = hits.len() == matched;
+        Ok((hits, all))
     }
 
     fn summary(&self, key: &str) -> Result<AppSummary> {

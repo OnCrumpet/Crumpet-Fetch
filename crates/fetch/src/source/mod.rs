@@ -206,6 +206,13 @@ pub trait Source: Send + Sync {
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>>;
 
+    /// The same, and whether that is all it has to say. A source that keeps quiet about a
+    /// search that failed, since the person can do nothing about it, says so here: what it
+    /// did not find may still be there, and is not to be called missing (see `absent`).
+    fn search_in_full(&self, query: &str, limit: usize) -> Result<(Vec<AppSummary>, bool)> {
+        self.search(query, limit).map(|hits| (hits, true))
+    }
+
     /// What its build script downloads from and runs, for a package that is built
     /// on this computer (see `guard`). `None` for everything else.
     fn build(&self, _key: &str) -> Option<crate::guard::Build> {
