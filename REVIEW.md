@@ -39,7 +39,8 @@ Questions that find the most faults in apps like this one.
    an empty one. The old copy goes only once the new one works.
 4. **What if two happen at once?** A second press, a second window, the other Crumpet app,
    a late answer to an earlier question, an automatic update meanwhile.
-5. **Which one is it?** Apps, files and folders are told apart by an id.
+5. **Which one is it?** Apps, files and folders are told apart by an id, never only by a
+   name, a file name, an address or how a name begins.
 6. **What comes from outside?** Text, pictures, lists and pages may be huge, broken or
    hostile. One bad entry must not lose the rest, stop the app or widen what was allowed.
 7. **Does it match on words?** Other programs answer in the person's language. Accents,
@@ -63,7 +64,9 @@ Questions that find the most faults in apps like this one.
 - **System updates:** never leave a computer that cannot start. Other updaters may be
   running. What the person told the package manager to hold stays held. Tried on a real
   machine in the Lab, or said not to be.
+- **Joining sources into one app:** what makes these two the same app, other than the name?
 - Another program's output is asked for in a fixed language, or read without its words.
+- Keys and passwords are in the keyring and nowhere else, unless the person was told.
 - No file for another system or processor is offered, and every hidden file has its reason.
 
 ## Two reviewers
