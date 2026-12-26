@@ -612,14 +612,15 @@ impl OwnSources {
         apps.iter().filter(has_all).map(|app| Self::summary_of(added, app)).collect()
     }
 
-    /// One source's answer to a search.
-    fn found_in(&self, added: &Added, query: &str, words: &[String], limit: usize) -> Result<Vec<AppSummary>> {
+    /// One source's answer to a search, and of how many it named: some may not be usable.
+    fn found_in(&self, added: &Added, query: &str, words: &[String], limit: usize) -> Result<(Vec<AppSummary>, usize)> {
         let apps = self.read(added)?;
         // The store's own search knows more than the words in its lists. It says
         // which apps, and what they are is still read from what it signed.
         let live = self.live(added);
         let asked = !live.search.is_empty() && !words.is_empty();
         let theirs = asked.then(|| live::search(self.http.as_ref(), &live, query, limit).ok()).flatten();
+        let named = theirs.as_ref().map_or(0, Vec::len);
         let mut hits: Vec<AppSummary> = match theirs {
             Some(ids) => {
                 let found = ids.iter().filter_map(|id| apps.iter().find(|app| app.id == *id));
@@ -628,7 +629,8 @@ impl OwnSources {
             None => Self::with_words(added, &apps, words),
         };
         self.rate(&live, &mut hits);
-        Ok(hits)
+        let named = named.max(hits.len());
+        Ok((hits, named))
     }
 }
 
@@ -653,10 +655,14 @@ impl Source for OwnSources {
         let (theirs, wanted) = (query.to_string(), words.clone());
         let (found, failed) = self.each(
             move |me, added| me.found_in(added, &theirs, &wanted, limit),
-            |added| Some(Self::with_words(added, &self.read_kept(added)?, &words)),
+            |added| {
+                let hits = Self::with_words(added, &self.read_kept(added)?, &words);
+                let named = hits.len();
+                Some((hits, named))
+            },
         );
-        let mut hits: Vec<AppSummary> = found.into_iter().flatten().collect();
-        let all = hits.len() < limit;
+        let all = found.iter().map(|(_, named)| named).sum::<usize>() < limit;
+        let mut hits: Vec<AppSummary> = found.into_iter().flat_map(|(hits, _)| hits).collect();
         hits.truncate(limit);
         // One source being down does not hide what the others have.
         match (hits.is_empty(), failed) {

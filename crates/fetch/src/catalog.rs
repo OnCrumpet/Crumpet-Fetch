@@ -2746,7 +2746,7 @@ impl Catalog {
             for answer in answers.into_iter().flatten() {
                 rest.failed.extend((!answer.in_full || answer.error.is_some()).then_some(answer.kind));
                 rest.left_out.extend(answer.left_out);
-                rest.kept_back.extend(answer.hits.into_iter().filter(|app| self.kept_back(app)));
+                rest.kept_back.extend(answer.hits.into_iter().filter(|app| self.left_out(app)));
             }
             (outcome, rest)
         })
@@ -2887,11 +2887,6 @@ impl Catalog {
         hits
     }
 
-    /// Does Family mode leave this out of a search?
-    fn kept_back(&self, app: &AppSummary) -> bool {
-        self.parental.family_mode && (app.adult || app.restricted || self.parental.too_old(app))
-    }
-
     /// The sources' answers so far as one list, ranked.
     fn assemble(&self, query: &str, answers: &[Option<Answer>]) -> SearchOutcome {
         let mut outcome = SearchOutcome::default();
@@ -2960,7 +2955,7 @@ impl Catalog {
             }
         }
         // Family mode: nothing for adults, and no word that anything was left out.
-        hits.retain(|(app, _)| !self.kept_back(app));
+        hits.retain(|(app, _)| !self.left_out(app));
         let mut apps = crate::rank::sort(query, hits);
         // A service named outright ("plex"): every way of using it that is kept on
         // record comes first, in the order the ranking gave them, ahead of projects

@@ -94,7 +94,9 @@ impl Source for Repositories {
         self.search_in_full(query, limit).map(|(hits, _)| hits)
     }
 
-    /// (Not in full where nothing is kept of one of them, and it could not be reached.)
+    /// (Not in full where nothing is kept of one of them, and it could not be reached, or
+    /// where there are more of them than apps were asked for: each puts the app of that
+    /// very name first.)
     fn search_in_full(&self, query: &str, limit: usize) -> Result<(Vec<AppSummary>, bool)> {
         if query.trim().is_empty() {
             return Ok((Vec::new(), true));
@@ -114,7 +116,7 @@ impl Source for Repositories {
                 found.into_iter()
             })
             .collect();
-        let in_full = self.set.on().all(|(_, repo)| repo.kept());
+        let in_full = self.set.on().all(|(_, repo)| repo.kept()) && self.set.on().count() <= limit;
         Ok((super::in_turn(lists).take(limit).collect(), in_full))
     }
 

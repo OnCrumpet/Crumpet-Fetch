@@ -380,9 +380,9 @@ fn usable(id: &AppId, here: &Here) -> bool {
 
 /// Is this result the app of the entry, and not something else of its name? Packages on
 /// Linux are named after the app and carry their packager's name, and a Homebrew cask
-/// names no maker at all, so those are taken at their name, and so is what a store lists
-/// that the person added, or a repository in F-Droid's format: they chose to go by it. Everywhere else the listing has to be
-/// its makers'.
+/// names no maker at all, so those are taken at their name. So is what a store lists that
+/// the person added, who chose to go by it, or a repository in F-Droid's format, most of
+/// which are such. Everywhere else the listing has to be its makers'.
 fn is_the_app(app: &AppSummary, entry: &Entry) -> bool {
     let named = std::iter::once(&entry.name).chain(&entry.words).any(|name| crate::rank::is_named(name, app));
     let author = squash(&app.author);
@@ -429,6 +429,7 @@ fn unknown(query: &str, outcome: &SearchOutcome, left_out: &[String]) -> bool {
         return false;
     }
     let kind = crate::categories::ALL.iter().any(|kind| words(kind.title).iter().any(|word| typed.contains(word)));
+    // (Only by four letters and more: "noted" is not "not".)
     // One word begins the other ("backup" is spoken of in "Encrypted backups"), or they
     // differ in how they end ("recording", "recorder"), or by a hyphen ("ebook", "e-books").
     let has = |called: &[String], word: &String| {
@@ -437,7 +438,7 @@ fn unknown(query: &str, outcome: &SearchOutcome, left_out: &[String]) -> bool {
         called.iter().any(|said| {
             said.starts_with(word)
                 || (said.chars().count() >= 4 && word.starts_with(said))
-                || crate::alike::stem(said) == stem
+                || (stem.chars().count() >= 4 && crate::alike::stem(said) == stem)
         }) || (long && called.windows(2).any(|two| two.concat().starts_with(word)))
     };
     let spoken_of = |app: &AppSummary| {
