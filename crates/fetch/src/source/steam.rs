@@ -61,6 +61,9 @@ pub struct Steam {
     /// Family mode is on with an age: a game's rating is then looked for harder, and
     /// one that cannot be learnt is not shown. Shared with the catalog, which sets it.
     ages_matter: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Whether Steam is here is not to be told: every device is answered as one without
+    /// it. Shared with the catalog too (see [`crate::Catalog::answer_anybody`]).
+    for_anybody: std::sync::Arc<std::sync::atomic::AtomicBool>,
     os: Os,
     /// A gaming handheld: Valve's test on the Steam Deck is then always asked for.
     handheld: bool,
@@ -288,7 +291,11 @@ impl Steam {
 
     /// Is Steam on this device? As given (a test, a made-up device), else as found now.
     fn present(&self) -> bool {
-        self.present.unwrap_or_else(|| installed_here(self.os))
+        !self.for_anybody() && self.present.unwrap_or_else(|| installed_here(self.os))
+    }
+
+    fn for_anybody(&self) -> bool {
+        self.for_anybody.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn with_api(
@@ -316,6 +323,7 @@ impl Steam {
             store,
             country: "US".to_string(),
             ages_matter: Default::default(),
+            for_anybody: Default::default(),
             os: platform.os,
             handheld: platform.handheld,
             arch: platform.arch,
@@ -339,6 +347,12 @@ impl Steam {
         self
     }
 
+    /// Share the catalog's word on whether anybody is answered (see `for_anybody`).
+    pub fn answering(mut self, for_anybody: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.for_anybody = for_anybody;
+        self
+    }
+
     /// What Steam says of each of these apps' age: whether it is for adults only, and
     /// the youngest age its rating in the person's country is for. One request for the
     /// lot; if it fails, nothing is marked, and each is still checked when its page is
@@ -353,6 +367,10 @@ impl Steam {
         let Some(mut rated) = self.rated_in(ids, &country) else {
             // Steam did not say. Where Family mode goes by age, what cannot be
             // vouched for is taken to be for adults, not waved through.
+            // Nor where anybody is answered, who may be a child.
+            if self.for_anybody() {
+                return ids.iter().map(|id| (*id, Rated { adult: true, ..Rated::default() })).collect();
+            }
             return match ages_matter {
                 true => ids.iter().map(|id| (*id, Rated { age: Some(18), ..Rated::default() })).collect(),
                 false => Default::default(),
@@ -717,7 +735,7 @@ impl Steam {
         if d.release_date.as_ref().is_some_and(|r| r.coming_soon) {
             notices.push("Not released yet.".to_string());
         }
-        if !self.present() {
+        if !self.present() && !self.for_anybody() {
             notices.push("Steam is not installed on this device.".to_string());
         }
         // Asked once, where it says something the page has not: how it runs through
@@ -3410,6 +3428,11 @@ mod tests {
         assert_eq!(steam.rated_among(&[1174180, 413150, 1145360, 99])[&1145360].age, Some(12), "Germany's USK 12");
         steam.country = "xx".to_string();
         assert_eq!(steam.rated_among(&[5])[&5].age, Some(18), "no answer: taken to be for adults");
+        // Nor when it is not known who is answered.
+        steam.ages_matter.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(steam.rated_among(&[5]).is_empty());
+        steam.for_anybody.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(steam.rated_among(&[5])[&5].adult);
     }
 
     #[test]
@@ -3439,6 +3462,26 @@ mod tests {
                 .map(|(key, name)| (key.to_string(), name.to_string())),
             "one it answered about without a name is said to have none; what is no number is not asked about"
         );
+    }
+
+    #[test]
+    fn an_answer_for_anybody_is_the_same_whether_steam_is_here_or_not() {
+        const PAGE: &[(&str, &str)] = &[(
+            "appdetails", // (not shown)
+            r#"{"620":{"success":true,"data":{"type":"game","name":"A game","steam_appid":620,
+                "platforms":{"windows":true,"linux":true}}}}"#,
+        )];
+        let told = |present: bool, for_anybody: bool| {
+            let linux = Platform::preset("linux-x64-debian").unwrap();
+            let steam = Steam::with_api(Arc::new(Answers(PAGE)), "https://st/api", &linux, vec![], present)
+                .answering(Arc::new(for_anybody.into()));
+            let files = steam.releases("620").unwrap().remove(0).assets;
+            let files: Vec<String> = files.into_iter().map(|file| file.name).collect();
+            (files, steam.summary("620").unwrap().warning)
+        };
+        assert_ne!(told(true, false), told(false, false));
+        assert_eq!(told(true, true), told(false, true));
+        assert_eq!(told(true, true).1, None, "and nothing says that it is missing");
     }
 
     #[test]
