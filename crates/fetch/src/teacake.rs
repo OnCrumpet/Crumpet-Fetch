@@ -14,6 +14,24 @@ pub struct Release {
     pub sha256: &'static str,
 }
 
+/// Can Teacake's engine keep the apps apart from the person's files, and from each other,
+/// on this computer? It does so by Landlock's second version (Linux 5.19), and where that
+/// is missing or switched off it runs them all the same, without. Here none is offered
+/// then: that they are kept apart is what an app's page says of them.
+pub fn keeps_apart() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // `landlock_create_ruleset`, by the number it has on every processor, asked for the
+        // version alone (LANDLOCK_CREATE_RULESET_VERSION): it then makes nothing.
+        const CREATE_RULESET: libc::c_long = 444;
+        // SAFETY: no pointer is passed, and with that flag the call only answers a number.
+        let version = unsafe { libc::syscall(CREATE_RULESET, std::ptr::null::<libc::c_void>(), 0usize, 1u32) };
+        version >= 2
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 /// The one to fetch on a computer that has none. Always one that was tried with Crumpet,
 /// never "the newest".
 ///

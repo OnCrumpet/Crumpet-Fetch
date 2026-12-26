@@ -530,7 +530,9 @@ impl Catalog {
         let fdroid = crate::source::fdroid::FDroid::new(shared);
         let fdroid = match platform.os {
             crate::platform::Os::Android => fdroid.with_index(&cache_dir, catalog.language.clone()),
-            _ if platform.runs_android() => fdroid.with_index(&cache_dir, catalog.language.clone()).only_games(),
+            _ if platform.runs_android() => {
+                fdroid.with_index(&cache_dir, catalog.language.clone()).only_games(&platform)
+            }
             _ => fdroid,
         };
         catalog.fdroid_index = fdroid.index();

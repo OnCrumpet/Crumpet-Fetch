@@ -553,8 +553,8 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
                 "Not sandboxed. Installing it needs administrator rights, and it can change the whole system.",
             );
         } else if option.plan.action == Action::AndroidApp {
-            // [What Teacake's own description says of it, for Linux 5.19 and newer. Not
-            // tried out here.]
+            // (None is offered where its engine could not: see `teacake::keeps_apart`.)
+            // [By Teacake's own description of it, and by its code. Not tried out here.]
             facts[3] = fact(
                 Mark::Note,
                 "Teacake keeps it apart from your files and other apps, and asks before it may use them.",

@@ -134,14 +134,14 @@ pub fn is_kernel_package(name: &str) -> bool {
 
 /// Can this step finish with nobody there? Putting an AppImage in place, Flatpak, a
 /// web app, and a command that needs no password can. An installer that opens, a
-/// terminal, another store and anything run as administrator need the person.
+/// terminal, another store and anything run as administrator need the person. So does an
+/// Android app on Linux: its engine closes the app, if it is open, to put a newer one in.
 pub fn unattended(plan: &InstallPlan) -> bool {
     match plan.action {
         Action::PlaceAppImage
         | Action::Flatpak
         | Action::FlatpakBundle
         | Action::Click
-        | Action::AndroidApp
         | Action::WebApp
         | Action::RunSilently => true,
         Action::RunCommand => {
@@ -592,6 +592,8 @@ fn execute_step(
         }
     }
     let dest = free_name(&folder, &safe_file_name(&asset.name));
+    // Teacake may have a long way to go before it takes the file (see `sweep_parcels`).
+    let _turn = (plan.action == Action::AndroidApp).then(|| crumpet_fetch::turn::Turn::wait(&dest));
     if let Err(e) = std::fs::rename(&staged, &dest) {
         let _ = std::fs::remove_file(&staged);
         return Err(e.into());
@@ -776,6 +778,7 @@ fn execute_step(
             let started_by = crate::teacake::install(http, dirs, asset, &dest, progress);
             // The engine has its own copy, or will not take it.
             let _ = std::fs::remove_file(&dest);
+            let _ = std::fs::remove_file(crumpet_fetch::turn::lock_of(&dest));
             Ok(Outcome {
                 message: format!("{verified}Set up to run through Teacake."),
                 file: Some(started_by?),
@@ -865,7 +868,14 @@ pub fn sweep_parcels(dirs: &Dirs) {
             // (One the command line is fetching just now is not from before.)
             let coming = file.extension().is_some_and(|end| end == "part")
                 && crumpet_fetch::http::being_fetched(&file.with_extension(""));
-            if entry.file_type().is_ok_and(|kind| kind.is_file()) && !coming {
+            // (Nor is one that is being installed just now, or the lock that says so.)
+            let parcel = match file.extension().is_some_and(|end| end == "lock") {
+                true => file.with_extension(""),
+                false => file.clone(),
+            };
+            let in_use =
+                crumpet_fetch::turn::lock_of(&parcel).exists() && crumpet_fetch::turn::Turn::now(&parcel).is_none();
+            if entry.file_type().is_ok_and(|kind| kind.is_file()) && !coming && !in_use {
                 let _ = std::fs::remove_file(file);
             }
         }

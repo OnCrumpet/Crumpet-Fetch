@@ -8,15 +8,19 @@ const SIGNER: &str = "aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa
 const OTHER: &str = "bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22";
 
 /// Stands in for Teacake: writes down what it was asked, and answers with the file named
-/// after the command, else that all went well. `setup` puts the engine there unless a
-/// file `no-engine` says that its own build could not be had.
+/// after the command, else that all went well. `setup` renews its own build of the engine,
+/// unless a file `no-engine` says that this could not be had: then it puts the official one
+/// there and says that all is well, as the real one does.
 const TEACAKE: &str = r#"#!/bin/sh
 here="@HERE@"
 if [ "$1" = --version ]; then echo "teacake $(cat "$here/version")"; exit 0; fi
 shift
 echo "$*" >> "$here/asked"
-if [ "$1" = setup ] && [ ! -e "$here/no-engine" ]; then
-    mkdir -p "$here/flatpak/app/io.github.Jimbambuli.ApkStarter/x86_64/teacake/active"
+if [ "$1" = setup ] && [ ! -e "$here/setup.fails" ]; then
+    branch=teacake
+    if [ -e "$here/no-engine" ]; then branch=stable; fi
+    mkdir -p "$here/flatpak/app/io.github.Jimbambuli.ApkStarter/x86_64/$branch"
+    ln -sfn "state-of-$(cat "$here/version")" "$here/flatpak/app/io.github.Jimbambuli.ApkStarter/x86_64/$branch/active"
 fi
 if [ -e "$here/$1.fails" ]; then cat "$here/$1.fails"; exit 6; fi
 if [ -e "$here/$1.says" ]; then cat "$here/$1.says"; exit 0; fi
@@ -165,6 +169,23 @@ fn started(run: &Path) -> bool {
     may_be_run && Command::new("sh").arg(run).stdout(std::process::Stdio::null()).status().unwrap().success()
 }
 
+/// Its own build could not be had for a newer Teacake, which then says all the same that it
+/// is set up. The older one does, and the newer is asked for again.
+#[test]
+fn an_engine_that_was_not_renewed_is_not_taken_for_the_new_one() {
+    let trial = Trial::new("renewed");
+    trial.install(SIGNER).unwrap();
+    trial.says("version", "0.1.1");
+    trial.says("no-engine", "");
+    trial.install(SIGNER).unwrap();
+    std::fs::remove_file(trial.root.join("no-engine")).unwrap();
+    trial.asked();
+    trial.install(SIGNER).unwrap();
+    assert_eq!(trial.asked(), ["info", "setup", "open"]);
+    trial.install(SIGNER).unwrap();
+    assert_eq!(trial.asked(), ["info", "open"], "it was renewed");
+}
+
 /// A program held open for writing is tried again, as is one fetched a moment ago.
 #[test]
 fn a_program_still_being_let_go_of_is_waited_for() {
@@ -248,8 +269,6 @@ fn what_is_not_the_app_that_was_asked_for_is_not_installed() {
 fn without_teacakes_own_engine_nothing_is_installed() {
     let trial = Trial::new("engine");
     trial.says("no-engine", "");
-    let official = trial.root.join("flatpak/app/io.github.Jimbambuli.ApkStarter/x86_64/stable/active");
-    std::fs::create_dir_all(official).unwrap();
     assert!(detail(trial.install(SIGNER).unwrap_err()).contains("kept apart"));
     assert_eq!(trial.asked(), ["info", "setup"]);
     assert!(!trial.folder().exists());
@@ -297,21 +316,57 @@ fn an_app_teacake_could_not_remove_stays() {
     trial.fails("uninstall", "engine_start", "no answer");
     assert!(detail(remove(&trial.dirs, &run).unwrap_err()).contains("no answer"));
     assert!(run.is_file());
+    // Nor is it believed to be gone where Teacake cannot say what is there.
+    trial.fails("uninstall", "general", "not installed");
+    trial.fails("list", "general", "no answer");
+    assert!(remove(&trial.dirs, &run).is_err() && run.is_file());
+    std::fs::remove_file(trial.root.join("list.fails")).unwrap();
+    let list = |package: &str, engine: &str| {
+        let app = format!(r#"{{"package":"{package}","label":"Mines","engine":"{engine}"}}"#);
+        trial.says("list.says", &format!(r#"{{"ok":true,"data":[{app}]}}"#));
+    };
+    list(PACKAGE, "apk-starter");
+    assert!(remove(&trial.dirs, &run).is_err() && run.is_file());
     // Without Teacake it cannot be asked.
     let runner = trial.root.join("bin/teacake");
     std::fs::rename(&runner, trial.root.join("away")).unwrap();
     assert!(remove(&trial.dirs, &run).is_err() && run.is_file());
     std::fs::rename(trial.root.join("away"), &runner).unwrap();
-    // Gone already, it is only forgotten.
-    trial.fails("uninstall", "not_installed", "no such app");
+    // Removed already without Crumpet, it is only forgotten. (Teacake says no more of that
+    // than that it failed.)
+    list(PACKAGE, "droidloom");
     remove(&trial.dirs, &run).unwrap();
     assert!(!trial.folder().exists());
-    // So it is where the engine was removed, and every app with it.
-    std::fs::remove_file(trial.root.join("uninstall.fails")).unwrap();
+}
+
+/// With only the official engine left the app is still there, and still removed by asking.
+#[test]
+fn an_app_is_removed_by_asking_as_long_as_there_is_any_engine() {
+    let trial = Trial::new("any");
+    let engine = trial.root.join("flatpak/app/io.github.Jimbambuli.ApkStarter/x86_64");
+    let run = trial.install(SIGNER).unwrap();
+    std::fs::rename(engine.join("teacake"), engine.join("stable")).unwrap();
+    trial.asked();
+    assert!(!engine_is_gone(&trial.dirs));
+    remove(&trial.dirs, &run).unwrap();
+    assert_eq!(trial.asked(), ["uninstall"]);
+    // Without one there is nothing to ask.
+    std::fs::remove_dir_all(trial.root.join("flatpak")).unwrap();
     let run = trial.install(SIGNER).unwrap();
     std::fs::remove_dir_all(trial.root.join("flatpak")).unwrap();
-    std::fs::remove_file(runner).unwrap();
+    trial.asked();
+    assert!(engine_is_gone(&trial.dirs));
     remove(&trial.dirs, &run).unwrap();
+    assert_eq!(trial.asked().len(), 0);
+    assert!(!trial.folder().exists());
+}
+
+/// Its engine closes the app to put a newer one in: nobody's game ends by itself.
+#[test]
+fn an_android_app_is_not_updated_with_nobody_there() {
+    let plan =
+        crate::install::InstallPlan { action: crate::install::Action::AndroidApp, ..crate::install::save_only() };
+    assert!(!crate::install::unattended(&plan));
 }
 
 #[test]

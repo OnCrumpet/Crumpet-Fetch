@@ -359,11 +359,14 @@ impl Platform {
         }
     }
 
-    /// Could Android apps be set up here, through Teacake: is this a device for them, and
-    /// Teacake on it, or a version of it there to fetch? (Where Flatpak is missing, which
+    /// Could Android apps be set up here, through Teacake: is this a device for them, can
+    /// its engine keep them apart from the person's files, and is Teacake on it, or a
+    /// version of it there to fetch? (Where Flatpak is missing, which
     /// their engine needs, each app says so: that can be put right.)
     pub fn could_run_android(&self) -> bool {
-        self.suits_teacake() && (crate::teacake::release(self.arch).is_some() || on_path("teacake"))
+        self.suits_teacake()
+            && crate::teacake::keeps_apart()
+            && (crate::teacake::release(self.arch).is_some() || on_path("teacake"))
     }
 
     /// A 64-bit Linux of either kind Teacake is built for. Not a device with Ubuntu Touch,

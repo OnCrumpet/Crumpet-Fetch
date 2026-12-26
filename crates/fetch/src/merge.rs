@@ -1496,8 +1496,16 @@ fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
         if borrowed(&group.lead) {
             // (Not the website: whether it or the Windows app comes first is for the
             // system to say, which `Catalog` knows and this does not.)
-            let native =
-                |other: &&AppSummary| !in_a_browser(other) && !borrowed(other) && runs_here(other) && !by_hand(other);
+            // (Before an Android app also one to unpack by hand: that one is at least made
+            // for a computer's screen and keys.)
+            let unpacked = android(&group.lead);
+            let native = |other: &&AppSummary| {
+                !in_a_browser(other)
+                    && !borrowed(other)
+                    && runs_here(other)
+                    && (!by_hand(other) || unpacked)
+                    && other.id.source != SourceKind::Torrent
+            };
             if let Some(native) = group.others.iter().position(|other| native(&other)) {
                 std::mem::swap(&mut group.lead, &mut group.others[native]);
                 group.why = if android(&group.others[native]) { Why::NotAndroid } else { Why::Native };
@@ -1523,8 +1531,14 @@ fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
     for group in &mut groups {
         if by_hand(&group.lead) || group.lead.id.source == SourceKind::Torrent {
             // (Never a torrent: it is not installed for the person either.)
-            let easier =
-                |other: &&AppSummary| !by_hand(other) && runs_here(other) && other.id.source != SourceKind::Torrent;
+            // (Nor an Android app before what is made for this system.)
+            let torrent = group.lead.id.source == SourceKind::Torrent;
+            let easier = |other: &&AppSummary| {
+                !by_hand(other)
+                    && runs_here(other)
+                    && other.id.source != SourceKind::Torrent
+                    && (torrent || !android(other))
+            };
             if let Some(easier) = group.others.iter().position(|other| easier(&other)) {
                 std::mem::swap(&mut group.lead, &mut group.others[easier]);
                 group.why = Why::Easier;
@@ -2147,6 +2161,16 @@ mod tests {
         let groups = group_for(found(), &linux);
         assert_eq!(groups.len(), 1);
         assert_eq!((groups[0].lead.id.source, groups[0].why), (SourceKind::Flathub, Why::NotAndroid));
+        // Nor does it stand before a build for Linux that is only a file to unpack.
+        for turned in [false, true] {
+            let mut archive = app("github:TeamNewPipe/NewPipe", "NewPipe");
+            archive.install_label = Some("Portable archive · x86_64".into());
+            let mut both = vec![app("fdroid:org.schabi.newpipe", "NewPipe"), archive];
+            if turned {
+                both.reverse();
+            }
+            assert_eq!(group_for(both, &linux)[0].lead.id.source, SourceKind::GitHub, "{turned}");
+        }
         let project =
             || vec![app("fdroid:org.schabi.newpipe", "NewPipe"), app("github:TeamNewPipe/NewPipe", "NewPipe")];
         let phone = crate::platform::Platform::preset("android-arm64").unwrap();

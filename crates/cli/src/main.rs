@@ -1001,11 +1001,18 @@ fn makers(catalog: &Catalog, args: &[String]) -> Result<(), String> {
 fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) -> Result<(), String> {
     let (mut state, mut was) = state_to_change(state_path)?;
     let entry = state.remove(id).ok_or_else(|| format!("{id} is not in the library; see `crumpet-fetch library`"))?;
+    let path = entry.path.as_deref().map(std::path::Path::new);
+    let android = path.is_some_and(|path| crumpet_fetch_install::teacake::folder_of(dirs, path).is_some());
+    let no_engine = android && crumpet_fetch_install::teacake::engine_is_gone(dirs);
     let removed = install::remove_app(dirs, &state, &entry);
-    // Android apps are Teacake's to remove. One that is still there stays in the library.
-    let still = entry.path.as_deref().map(std::path::Path::new).filter(|path| !removed && path.is_file());
-    if still.is_some_and(|path| crumpet_fetch_install::teacake::folder_of(dirs, path).is_some()) {
+    // Android apps are Teacake's to remove. One that is still there stays in the library,
+    // unless it stays for another entry that is started by the same file.
+    let anothers = state.library.iter().any(|other| other.path == entry.path);
+    if android && !removed && !anothers && path.is_some_and(|path| path.is_file()) {
         return Err(format!("{} could not be removed: Teacake did not remove it. It is still here.", entry.name));
+    }
+    if removed && no_engine {
+        println!("What you saved in it may still be there: APK Starter, which kept it, was removed before.");
     }
     if removed {
         println!("Removed {}", entry.path.as_deref().unwrap_or_default());
