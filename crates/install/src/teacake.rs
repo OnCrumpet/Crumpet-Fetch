@@ -252,8 +252,19 @@ pub fn stays_behind(dirs: &Dirs, program: &Path) -> Option<&'static str> {
     if engine_is_gone(dirs) {
         return Some("APK Starter had been removed before. This app and what you saved in it may still be in its folder, and come back with it.");
     }
-    let gone = has_app(&find_runner(dirs)?, &package) == Some(false);
-    gone.then_some("This app had been removed from APK Starter before. What you saved in it may still be there.")
+    let runner = find_runner(dirs)?;
+    // Teacake 0.1.1 and later take what was kept away too, also where the app is gone.
+    let leaves = version_of(&runner).is_none_or(|is| crumpet_fetch::version::is_newer("0.1.1", &is));
+    (leaves && has_app(&runner, &package) == Some(false))
+        .then_some("This app had been removed from APK Starter before. What you saved in it may still be there.")
+}
+
+/// Which version of Teacake this is (`teacake 0.1.1`). `None`: it did not say.
+fn version_of(runner: &Path) -> Option<String> {
+    let mut command = Command::new(runner);
+    command.arg("--version");
+    let said = side_program::run(command, &|_| None, &mut |_| Ok(()), &mut || true).ok()?;
+    said.out.split_whitespace().last().map(str::to_string)
 }
 
 /// Has the engine this app? `None`: Teacake could not say.
