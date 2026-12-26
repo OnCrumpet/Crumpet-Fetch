@@ -2126,7 +2126,7 @@ mod tests {
     /// was) or as its small logo gets the wide one, and keeps what it has until then.
     #[test]
     fn a_gog_game_kept_as_its_cover_gets_its_wide_picture() {
-        let wide = "https://images.gog-statics.com/a18a7017bdca_product_card_v2_mobile_slider_639.jpg";
+        let wide = "https://images-4.gog-statics.com/a18a7017bdca_product_card_v2_mobile_slider_639.jpg";
         let logo = "https://images-4.gog-statics.com/a18a7017bdca_glx_logo_2x.jpg";
         let png = |width: u32, height: u32| {
             let mut png = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
@@ -2137,17 +2137,18 @@ mod tests {
         let d = dir("gog-cover");
         std::fs::create_dir_all(&d).unwrap();
         let shown = |d: &Path| size_of(&cached(d, "app-gog-1").unwrap().unwrap()).unwrap();
-        for (kept, offered) in [((684, 912), wide), ((200, 120), wide)] {
+        // (Its page gives the logo's address, which leads to the wide one.)
+        for (kept, offered) in [((684, 912), wide), ((200, 120), wide), ((684, 912), logo)] {
             std::fs::write(d.join("app-gog-1.png"), png(kept.0, kept.1)).unwrap();
             let _ = std::fs::remove_file(d.join("app-gog-1.tried"));
             // Not to be had now: the one kept stays, and it is not asked for again today.
-            let http = Answers::new(&[(offered, 503)]);
+            let http = Answers::new(&[(wide, 503)]);
             for _ in 0..2 {
                 fetch_picture(&http, &d, "app-gog-1", offered, 1024).unwrap().unwrap();
             }
             assert_eq!((shown(&d), http.asked().len()), (kept, 1));
             let _ = std::fs::remove_file(d.join("app-gog-1.tried"));
-            http.set(&[(offered, 206)]);
+            http.set(&[(wide, 206)]);
             fetch_picture(&http, &d, "app-gog-1", offered, 1024).unwrap().unwrap();
             assert_eq!(shown(&d), (700, 1), "{kept:?}");
             // The wide one is kept for good.
