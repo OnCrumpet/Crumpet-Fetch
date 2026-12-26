@@ -169,6 +169,11 @@ impl Source for Forgejo {
         Ok(repo.into())
     }
 
+    fn file_address(&self, key: &str, path: &str) -> Option<String> {
+        check(key).ok()?;
+        Some(format!("{}/repos/{key}/raw/{}", self.api, super::path_encode(path)))
+    }
+
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         check(key)?;
         let url = format!("{}/repos/{key}/releases?limit={RELEASES_PER_APP}", self.api);

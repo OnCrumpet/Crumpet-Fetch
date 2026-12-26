@@ -908,6 +908,11 @@ fn plain(url: &str) -> Option<String> {
     Some(rest.strip_suffix(".git").unwrap_or(rest).to_string())
 }
 
+/// Is it from a list or a Flatpak store the person added themselves?
+fn from_an_added_store(id: &AppId) -> bool {
+    matches!(id.source, SourceKind::Own | SourceKind::FlatpakStore)
+}
+
 /// Is this Flathub's id for that very GitHub project (`io.github.owner.repo`)?
 /// Flathub gives such an id only to whoever has the project.
 fn by_flathubs_id(project: &AppId, entry: &AppId) -> bool {
@@ -935,6 +940,20 @@ pub(crate) fn share_a_name(a: &AppSummary, b: &AppSummary) -> bool {
     names(a).iter().any(|name| theirs.contains(name))
 }
 
+/// Where a project's code is: "github.com/owner/repo".
+fn code_of(forge: &AppSummary) -> Option<String> {
+    plain(&forge.homepage).filter(|code| code.matches('/').count() == 2)
+}
+
+/// Does a catalog's entry name this code host's project as its home page or among its
+/// links? (See `NAMED` for the links that count only together with the name.)
+pub(crate) fn names_project(entry: &AppSummary, forge: &AppSummary) -> bool {
+    let Some(code) = code_of(forge) else { return false };
+    let names_code = |url: &str| plain(url).is_some_and(|url| url == code || url.starts_with(&format!("{code}/")));
+    names_code(&entry.homepage)
+        || entry.links.iter().any(|(kind, url)| names_code(url) && (*kind != NAMED || alike_in_name(forge, entry)))
+}
+
 /// Is one of these a code host's project and the other a catalog's entry for that
 /// very project, by something that ties the two for certain, not by their names:
 /// the entry names the project's code as its home page or among its links, or it is
@@ -949,18 +968,19 @@ pub fn same_project(a: &AppSummary, b: &AppSummary) -> bool {
         (false, true) => (b, a),
         _ => return false,
     };
+    // What a store the person added says of an app is that store's word alone: naming
+    // somebody's project there makes it no part of that project's page.
+    if from_an_added_store(&other.id) {
+        return false;
+    }
     if by_flathubs_id(&forge.id, &other.id) {
         return true;
     }
-    // Where the project's code is: "github.com/owner/repo".
-    let Some(code) = plain(&forge.homepage).filter(|code| code.matches('/').count() == 2) else { return false };
     // An entry that names the code of several programs is of the one it is named like.
     if forge.id.program().is_some() && !share_a_name(forge, other) {
         return false;
     }
-    let names_code = |url: &str| plain(url).is_some_and(|url| url == code || url.starts_with(&format!("{code}/")));
-    names_code(&other.homepage)
-        || other.links.iter().any(|(kind, url)| names_code(url) && (*kind != NAMED || alike_in_name(forge, other)))
+    names_project(other, forge)
 }
 
 /// Is this code host's project in the store's own index of apps? Then a person has
@@ -1239,8 +1259,9 @@ fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
     if something_else(a) || something_else(b) {
         return Likeness::No;
     }
-    // A list of the person's own is its own thing, whatever it calls its entries.
-    if a.id.source == SourceKind::Own || b.id.source == SourceKind::Own {
+    // A list of the person's own is its own thing, whatever it calls its entries. So is
+    // a Flatpak store they added: its build of an app Flathub has is another's work.
+    if from_an_added_store(&a.id) || from_an_added_store(&b.id) {
         return Likeness::No;
     }
     // A website is not a program: Plex's site and Plex's desktop app are two things to
@@ -1651,10 +1672,13 @@ pub fn source_label(app: &AppSummary) -> String {
             None => SourceKind::Recipe.label().to_string(),
         },
         // A repository says which: "IzzyOnDroid", "Guardian Project".
-        SourceKind::Repo => match app.origin.as_deref().map(str::trim).filter(|origin| !origin.is_empty()) {
-            Some(origin) => origin.to_string(),
-            None => SourceKind::Repo.label().to_string(),
-        },
+        // So does a Flatpak store: "GNOME Nightly".
+        SourceKind::Repo | SourceKind::FlatpakStore => {
+            match app.origin.as_deref().map(str::trim).filter(|origin| !origin.is_empty()) {
+                Some(origin) => origin.to_string(),
+                None => app.id.source.label().to_string(),
+            }
+        }
         other => other.label().to_string(),
     }
 }
@@ -1678,6 +1702,23 @@ fn torrent_version(title: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_of_a_store_somebody_added_is_no_part_of_a_projects_page() {
+        let at = "https://github.com/quill/quill";
+        let entry = |id: &str| {
+            let mut app = AppSummary::new(AppId::parse(id).unwrap(), "Quill");
+            app.homepage = at.into();
+            app
+        };
+        let project = entry("github:quill/quill");
+        assert!(same_project(&project, &entry("flathub:org.quill.Quill")));
+        for theirs in ["flatpak:teapot/org.quill.Quill", "flatpak:teapot/io.github.quill.quill", "own:workshop/quill"] {
+            let theirs = entry(theirs);
+            assert!(!same_project(&project, &theirs) && !same_project(&theirs, &project), "{}", theirs.id);
+            assert!(!surely_same(&project, &theirs) && !same_app(&project, &theirs), "{}", theirs.id);
+        }
+    }
 
     #[test]
     fn what_is_out_of_date_does_not_lead_the_same_app_as_it_is_today() {

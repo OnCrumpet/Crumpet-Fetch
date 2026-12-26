@@ -333,6 +333,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Own => (Risk, "This list has no review process. Whoever runs it decides what is on it."),
         // Said of each repository by name on an app's page (see `fdroid::who_built`).
         S::Repo => (Note, "Whoever runs a repository decides what is in it."),
+        S::FlatpakStore => (Note, "Whoever runs the store decides what is in it."),
         S::Torrent => (Risk, "Nobody reviews a torrent. Anyone can make one and name it anything."),
     };
     let builds = match kind {
@@ -346,12 +347,14 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         }
         S::Own => (Note, "The list's owner decides where the files come from."),
         S::Repo => (Note, "Some repositories build from source. Others pass on the developer's own file."),
+        S::FlatpakStore => (Note, "Whoever runs the store builds it, or passes on the developer's own build."),
         S::Torrent => (Risk, "Whoever made the torrent put the files in it. That may not be the developer."),
         S::GitHub | S::GitLab | S::Codeberg => (Note, unbuilt.as_str()),
         _ => (Note, "The developer builds it."),
     };
     let download = match kind {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Flathub | S::Snap | S::FDroid => (Good, signed.as_str()),
+        S::FlatpakStore => (Good, "Signed by the store and checked before it is installed."),
         S::Launchers => (Note, "Its launcher downloads it. Crumpet Market does not see the files."),
         S::Homebrew | S::Winget | S::OpenStore => {
             (Good, "Crumpet Market checks that the download matches its listing.")
@@ -371,7 +374,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Web | S::Retro | S::XboxCloud => (Note, "Nothing is downloaded."),
     };
     let reach = match kind {
-        S::Flathub => (Good, "Sandboxed. Each app is limited to its own permissions, shown on its page."),
+        S::Flathub | S::FlatpakStore => (Good, "Sandboxed. Each app is limited to its own permissions, shown on its page."),
         S::FDroid | S::GooglePlay | S::Repo => (Good, "Sandboxed. It can only access what you allow."),
         S::MacAppStore => (Good, "Sandboxed by macOS."),
         S::Web | S::XboxCloud => (Good, "It can only do what a browser lets a website do."),
@@ -516,6 +519,12 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
     );
     if let Some(option) = option.filter(|option| listed && option.plan.action != Action::ShowCommand) {
         facts[2] = match plan::checkable_digest(&option.asset) {
+            // The page to buy it at, in place of a file. (Files of a signed store
+            // without a checksum are left out, so there is one.)
+            _ if crate::source::live::buying_page(&option.asset.url).is_some() => fact(
+                Mark::Note,
+                "Once you have bought it, Crumpet Market checks that the download is the genuine file.",
+            ),
             Some(_) => fact(Mark::Good, "Crumpet Market checks that the download is the genuine file."),
             None => fact(Mark::Note, "Crumpet Market cannot check this download. No checksum is published for it."),
         };
@@ -597,9 +606,11 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
             }
         }
     }
-    if matches!(kind, SourceKind::Snap | SourceKind::Flathub | SourceKind::OpenStore) && !own.is_empty() {
+    if matches!(kind, SourceKind::Snap | SourceKind::Flathub | SourceKind::FlatpakStore | SourceKind::OpenStore)
+        && !own.is_empty()
+    {
         facts[3] = own.remove(0);
-    } else if kind == SourceKind::Flathub {
+    } else if matches!(kind, SourceKind::Flathub | SourceKind::FlatpakStore) {
         // On the app's own page, "shown on its page" would send the person in a circle.
         facts[3] = fact(Mark::Good, "Sandboxed by Flatpak.");
     }
@@ -694,8 +705,8 @@ fn is_its_own(id: &str, folder: &str) -> bool {
 
 /// What a Flatpak may reach beyond its sandbox, from the permissions Flathub lists for
 /// the app `id`: `filesystems` ("host", "home:ro", "xdg-download"), `devices` ("all",
-/// "dri"), `shared` ("network", "ipc") and `talks`, the programs of the session it may
-/// give orders to. One fact, that it is sandboxed, with what it asks for under it:
+/// "dri"), `shared` ("network", "ipc"), `sockets` ("wayland", "session-bus") and `talks`,
+/// the programs of the session it may give orders to. One fact, that it is sandboxed, with what it asks for under it:
 /// always its files and the network, so that "its permissions" is never left for the
 /// person to look up.
 pub fn of_flatpak(
@@ -703,6 +714,7 @@ pub fn of_flatpak(
     filesystems: &[String],
     devices: &[String],
     shared: &[String],
+    sockets: &[String],
     talks: &[String],
 ) -> Vec<Fact> {
     // ("!host" takes a permission away.)
@@ -714,15 +726,18 @@ pub fn of_flatpak(
         reaches.iter().filter(|(reach, _)| *reach == Reach::Everything).map(|(_, entry)| *entry).collect();
     let mut permissions = Vec::new();
     // Flatpak's own helper, and the one that starts the session's services: whoever may
-    // ask them something can have any command run as the person, sandbox or not.
-    let runs_outside = talks.iter().any(|name| {
-        let name = name.trim_end_matches(".*"); // (not shown)
-        ["org.freedesktop.Flatpak", "org.freedesktop.systemd1"] // (not shown)
-            .iter()
-            .any(|helper| {
-                *helper == name || name == "*" || helper.strip_prefix(name).is_some_and(|r| r.starts_with('.'))
-            })
-    });
+    // ask them something can have any command run as the person, sandbox or not. So can
+    // whoever has a whole bus, which has no list of whom it may ask.
+    let whole_bus = sockets.iter().any(|socket| ["session-bus", "system-bus"].contains(&socket.as_str())); // (not shown)
+    let runs_outside = whole_bus
+        || talks.iter().any(|name| {
+            let name = name.trim_end_matches(".*"); // (not shown)
+            ["org.freedesktop.Flatpak", "org.freedesktop.systemd1"] // (not shown)
+                .iter()
+                .any(|helper| {
+                    *helper == name || name == "*" || helper.strip_prefix(name).is_some_and(|r| r.starts_with('.'))
+                })
+        });
     if runs_outside {
         permissions.push(asks(
             Mark::Risk,
@@ -958,7 +973,7 @@ mod tests {
         assert!(anyone.iter().any(|fact| fact.text.starts_with("Nobody reviews a torrent")));
     }
 
-    const ALL: [SourceKind; 29] = [
+    const ALL: [SourceKind; 30] = [
         SourceKind::XboxCloud,
         SourceKind::Launchers,
         SourceKind::Epic,
@@ -988,6 +1003,7 @@ mod tests {
         SourceKind::Own,
         SourceKind::Recipe,
         SourceKind::Repo,
+        SourceKind::FlatpakStore,
     ];
 
     #[test]
@@ -1087,7 +1103,7 @@ mod tests {
     fn a_flatpak_says_what_it_may_reach() {
         let asks = |files: &[&str], devices: &[&str], shared: &[&str]| -> (Mark, Vec<(Mark, &'static str, String)>) {
             let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-            let mut facts = of_flatpak("org.example.App", &owned(files), &owned(devices), &owned(shared), &[]);
+            let mut facts = of_flatpak("org.example.App", &owned(files), &owned(devices), &owned(shared), &[], &[]);
             assert_eq!(facts.len(), 1, "one fact, with the permissions under it");
             let fact = facts.remove(0);
             assert_eq!(fact.text, "Sandboxed. It can reach only what it has permission for.");
@@ -1121,7 +1137,7 @@ mod tests {
     fn a_flatpak_only_opens_chosen_files_where_every_permission_is_known_to_be_harmless() {
         let said = |files: &[&str], talks: &[&str]| -> Vec<(Mark, String)> {
             let owned = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<String>>();
-            let facts = of_flatpak("org.gimp.GIMP", &owned(files), &[], &[], &owned(talks));
+            let facts = of_flatpak("org.gimp.GIMP", &owned(files), &[], &[], &[], &owned(talks));
             facts[0].permissions.iter().map(|p| (p.mark, p.text.clone())).collect()
         };
         let harmless = [

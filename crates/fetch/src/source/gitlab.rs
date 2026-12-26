@@ -165,6 +165,11 @@ impl Source for GitLab {
         Ok(project.into())
     }
 
+    fn file_address(&self, key: &str, path: &str) -> Option<String> {
+        check(key).ok()?;
+        Some(format!("{}/projects/{}/repository/files/{}/raw?ref=HEAD", self.api, url_encode(key), url_encode(path)))
+    }
+
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         check(key)?;
         let url = format!("{}/projects/{}/releases?per_page={RELEASES_PER_APP}", self.api, url_encode(key));

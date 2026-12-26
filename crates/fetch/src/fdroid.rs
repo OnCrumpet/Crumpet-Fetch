@@ -56,6 +56,7 @@ use crate::http::Http;
 use crate::model::{AppId, AppSummary, Asset, Release, SourceKind};
 use crate::platform::Os;
 use crate::safety::{About, Fact, Mark};
+use crate::stores::{in_a_line, ABOUT, NAME};
 use crate::told::{Action, Section, Told};
 pub use cache::on_metered_connection;
 use cache::{Repo, Row};
@@ -191,6 +192,13 @@ fn not_anothers(name: &str, address: &str) -> String {
         true => format!("{} ({host})", name.trim()),
         false => name.to_string(),
     }
+}
+
+/// A repository's name for itself and what it says it is, as they are shown to the person.
+fn of_itself(info: &RepoInfo, language: &str) -> (String, String) {
+    let text =
+        |texts: &index::Texts, most| index::said(texts, language).map(|said| in_a_line(said, most)).unwrap_or_default();
+    (text(&info.name, NAME), text(&info.description, ABOUT))
 }
 
 /// The person's repositories, each with what is kept of it.
@@ -332,11 +340,11 @@ pub fn look_at(
     let repo = Repo::new(&id, &host, &link.address, &fingerprint, cache, http, language);
     repo.refresh(true)?;
     let info = repo.info();
-    let text = |texts: &index::Texts| index::said(texts, &spoken).map(|t| t.trim().to_string()).unwrap_or_default();
+    let (own, description) = of_itself(&info, &spoken);
     let name = match built_in {
         Some(known) => known.name.to_string(),
         None => {
-            let own = Some(text(&info.name)).filter(|name| !name.is_empty()).unwrap_or(host);
+            let own = Some(own).filter(|name| !name.is_empty()).unwrap_or(host);
             not_anothers(&own, &link.address)
         }
     };
@@ -358,7 +366,7 @@ pub fn look_at(
     };
     Ok(Offer {
         id,
-        description: text(&info.description),
+        description,
         address: link.address,
         fingerprint,
         pinned_by_link,
