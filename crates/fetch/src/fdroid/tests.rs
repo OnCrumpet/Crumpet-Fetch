@@ -84,6 +84,10 @@ impl Http for Server {
         Ok(Some(Changed { bytes, etag: Some(now), modified: None }))
     }
 
+    fn get_only_now(&self, url: &str, _: &dyn Fn(&str) -> bool, _: u64) -> Result<Vec<u8>> {
+        self.file(url)
+    }
+
     fn download(
         &self,
         url: &str,
@@ -565,6 +569,17 @@ fn links_to_repositories_are_read_as_f_droids_clients_read_them() {
         SourceKind::Repo,
         &key_in(&link::id_for("https://a.b/repo", fp), "org.example.app")
     ));
+}
+
+/// One that somebody shared is read the careful way, all of it, and is the same.
+#[test]
+fn a_shared_repository_is_read_from_websites_only() {
+    let (server, cache) = (Server::at(1), folder("offer-shared"));
+    let careful: Arc<dyn Http> = Arc::new(crate::recipe::Websites(server.clone()));
+    let offer = look_at("https://repo.example/fdroid/repo", None, &cache, careful, speaking("en")).unwrap();
+    assert_eq!((offer.apps, offer.fingerprint), (3, key()));
+    assert!(server.asked.lock().unwrap().is_empty(), "nothing by the other road");
+    let _ = std::fs::remove_dir_all(cache);
 }
 
 #[test]

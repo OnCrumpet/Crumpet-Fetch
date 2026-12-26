@@ -117,7 +117,7 @@ impl Change {
 
 /// What the command says when it gives up, as it stands in the command: here so that a
 /// client can have each in the person's language.
-pub const SAYS: [&str; 17] = [
+pub const SAYS: [&str; 30] = [
     "Arch has no package called: {}.",
     "The packages do not go together with this version of Crumpet OS. Nothing was changed.",
     "The packages could not be downloaded. Nothing was changed. Try again later.",
@@ -136,6 +136,19 @@ pub const SAYS: [&str; 17] = [
     "That is too much at once. Name a few packages at a time.",
     // Where the person chose that a PIN is asked for: the window was closed, or the PIN was wrong.
     "Nothing was changed: this needs the PIN, from someone at the device.",
+    "Programs of Crumpet OS itself would stop working with these packages. Nothing was changed.",
+    "Your version does not fit on the system partition. Try it with fewer packages. Nothing was changed.",
+    "Your version does not fit on the system partition, and the version before was removed for it. Try it with fewer packages.",
+    "Your version could not be written to the system partition.",
+    "The keys of Arch's packages could not be read.",
+    "The start file could not be made.",
+    "The tested version could not be kept.",
+    "This is the tested version already.",
+    "Another version is waiting for a restart. Restart first.",
+    "This version was just installed and is still being checked. Try again in a few minutes.",
+    "There is no newer version.",
+    "What is left of an earlier update could not be removed.",
+    "It stopped before it was done.",
 ];
 
 /// Make a version of the system with this change, to take over at the next start.

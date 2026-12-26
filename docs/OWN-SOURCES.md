@@ -2,7 +2,7 @@
 
 Crumpet Market can take apps from a list you host yourself: a home server, a NAS, an
 object-storage bucket, a file in a repository. No permission is needed from anyone.
-People add the list's address with **Add a store** in Settings, and its apps are searched, shown on the home page and installed like any others.
+People add the list's address with **Add by address** under Plugins, and its apps are searched, shown on the home page and installed like any others.
 
 ## The list
 

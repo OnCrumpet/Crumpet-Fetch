@@ -37,6 +37,7 @@ pub mod package;
 pub mod providers;
 mod remove;
 pub mod stage;
+mod start_menu;
 
 pub use appimage::*;
 pub use browser::*;
@@ -49,6 +50,7 @@ pub use flatpak_size::*;
 pub use launch::*;
 pub use menu::*;
 pub use remove::*;
+pub use start_menu::start_menu_entry;
 
 /// Copy a file out of the person's downloads folder to where an install expects
 /// its download, and give its SHA-256. Refused for a file anywhere else: such an

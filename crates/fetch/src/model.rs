@@ -75,7 +75,80 @@ pub enum SourceKind {
     XboxCloud,
 }
 
+/// What kind of place a source is, for listing the many there are in a few groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SourceGroup {
+    /// Stores and packages of apps.
+    Apps,
+    /// Hosts of open-source projects, where makers publish their own files.
+    OpenSource,
+    Games,
+    /// Whatever the person added: other people's stores and lists.
+    Added,
+}
+
+impl SourceGroup {
+    pub const ALL: [SourceGroup; 4] =
+        [SourceGroup::Apps, SourceGroup::OpenSource, SourceGroup::Games, SourceGroup::Added];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SourceGroup::Apps => "Sources: apps",
+            SourceGroup::OpenSource => "Sources: open source",
+            SourceGroup::Games => "Sources: games",
+            SourceGroup::Added => "Added by you",
+        }
+    }
+}
+
 impl SourceKind {
+    pub const ALL: [SourceKind; 31] = {
+        use SourceKind::*;
+        [
+            GitHub,
+            Flathub,
+            Codeberg,
+            Aur,
+            Pacman,
+            Apt,
+            Dnf,
+            Zypper,
+            Apk,
+            Web,
+            GitLab,
+            Homebrew,
+            Winget,
+            Snap,
+            OpenStore,
+            FDroid,
+            Steam,
+            MacAppStore,
+            MicrosoftStore,
+            Gog,
+            GooglePlay,
+            Own,
+            Recipe,
+            Torrent,
+            Repo,
+            Retro,
+            FlatpakStore,
+            Epic,
+            Amazon,
+            Launchers,
+            XboxCloud,
+        ]
+    };
+
+    /// Which group it is listed in.
+    pub fn group(self) -> SourceGroup {
+        match self {
+            kind if kind.is_forge() => SourceGroup::OpenSource,
+            kind if kind.has_only_games() || kind == SourceKind::Retro => SourceGroup::Games,
+            SourceKind::Own | SourceKind::FlatpakStore => SourceGroup::Added,
+            _ => SourceGroup::Apps,
+        }
+    }
+
     /// Does this store sell or give games and nothing else? No app is looked for there.
     pub fn has_only_games(self) -> bool {
         matches!(
@@ -1523,5 +1596,18 @@ mod tests {
         let playable = at(steam, "990004", Controls { deck_playable: true, ..none });
         assert_eq!(playable.fit_for_tv(), Fit::NotChecked);
         assert_eq!(playable.fit_here(&Platform::preset("linux-x64-arch").unwrap()), None);
+    }
+
+    #[test]
+    fn every_source_is_listed_once_and_in_its_group() {
+        let all: std::collections::HashSet<SourceKind> = SourceKind::ALL.into_iter().collect();
+        assert_eq!(all.len(), SourceKind::ALL.len(), "none twice");
+        let of =
+            |group: SourceGroup| SourceKind::ALL.into_iter().filter(|kind| kind.group() == group).collect::<Vec<_>>();
+        assert_eq!(of(SourceGroup::OpenSource), [SourceKind::GitHub, SourceKind::Codeberg, SourceKind::GitLab]);
+        assert_eq!(of(SourceGroup::Added), [SourceKind::Own, SourceKind::FlatpakStore]);
+        let games = of(SourceGroup::Games);
+        assert!([SourceKind::Steam, SourceKind::Retro, SourceKind::XboxCloud].iter().all(|kind| games.contains(kind)));
+        assert!(!games.contains(&SourceKind::Flathub) && of(SourceGroup::Apps).contains(&SourceKind::Flathub));
     }
 }

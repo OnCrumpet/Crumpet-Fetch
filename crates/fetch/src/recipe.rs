@@ -497,6 +497,305 @@ fn short(text: &str) -> String {
     }
 }
 
+// ---- recipes nobody of ours has read ----
+
+/// Why a recipe on somebody else's list is left out. The shared recipes are read by a
+/// person before they are published; these are not, so more is asked of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOut {
+    /// It can't be used as it is written, or needs a newer Crumpet Fetch.
+    Unreadable,
+    /// It names a host that is not a website everybody sees.
+    Network,
+    /// It has the name of an app there is a shared recipe for. (Also with the same
+    /// website: many a maker's host has other people's files on it too.)
+    FalseName,
+}
+
+/// The names and ids of the apps there are shared recipes for, as they are compared.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Known(std::collections::BTreeSet<String>);
+
+/// (Letters that only look like others count as those.)
+fn plain(text: &str) -> String {
+    crate::stores::looks(text).replace(' ', "")
+}
+
+impl Known {
+    fn add<'a>(&mut self, names: impl Iterator<Item = &'a str>) {
+        self.0.extend(names.map(plain));
+        self.0.remove("");
+    }
+
+    /// Those that came with this version.
+    pub fn bundled() -> &'static Known {
+        static BUNDLED: std::sync::OnceLock<Known> = std::sync::OnceLock::new();
+        BUNDLED.get_or_init(|| {
+            let mut known = Known::default();
+            known.add(bundled().iter().flat_map(|recipe| [recipe.id.as_str(), &recipe.name]));
+            known
+        })
+    }
+
+    /// Those and the ones shared since, as far as the list of them is at hand. `ask`: it is
+    /// fetched for this where it is not.
+    pub(crate) fn now(http: &dyn Http, ask: bool) -> std::sync::Arc<Known> {
+        use std::sync::{Arc, Mutex};
+        type Last = Option<(String, Arc<Known>)>;
+        static LAST: Mutex<Last> = Mutex::new(None);
+        let had = || [SHARED, SHARED_BEFORE].iter().find_map(|at| http.kept(at));
+        let text = match ask {
+            true => crate::moved::get(http, SHARED).ok().or_else(had),
+            false => had(),
+        }
+        .unwrap_or_default();
+        // (Read once for each list there is, since it is asked of at every search.)
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, known)) = last.as_ref().filter(|(of, _)| *of == text) {
+            return known.clone();
+        }
+        let mut known = Known::bundled().clone();
+        // (Also those only a newer version can use: the name is taken all the same.)
+        let shared = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default();
+        let shared = shared["recipes"].as_array().into_iter().flatten();
+        known.add(shared.flat_map(|entry| [&entry["id"], &entry["name"]]).filter_map(|name| name.as_str()));
+        let known = Arc::new(known);
+        *last = Some((text, known.clone()));
+        known
+    }
+
+    fn has(&self, recipe: &Recipe) -> bool {
+        self.0.contains(&plain(&recipe.id)) || self.0.contains(&plain(&recipe.name))
+    }
+}
+
+/// May somebody else's recipe name this host? A website's name does not end in a number,
+/// and is not on the person's own network: what a recipe finds goes into the next
+/// address it asks, so one that could read the router could also send away what it read.
+fn is_website(host: &str) -> bool {
+    let last = host.trim_end_matches('.').rsplit('.').next().unwrap_or("");
+    let at_home = || crate::http::is_local(host) || crate::http::is_local(&format!("x.{host}"));
+    last.chars().any(|c| c.is_ascii_alphabetic()) && !last.starts_with("0x") && !at_home()
+}
+
+/// The host GitHub's questions are asked at. The person's sign-in goes with whatever is
+/// asked there, so somebody else's recipe never asks anything of it.
+fn signed_in_host() -> Option<String> {
+    host_of(&format!("{}/", crate::http::github_api().trim_end_matches('/')))
+}
+
+/// May this address be asked for something a stranger's list or recipe names? A website
+/// over https, and not the place the person is signed in to. (It is the address that is
+/// looked at, and not the hosts a recipe names: a host stands for the names under it too,
+/// `github.com` for `api.github.com`.)
+pub(crate) fn on_a_website(url: &str) -> bool {
+    host_of(url).is_some_and(|host| is_website(&host) && signed_in_host().as_ref() != Some(&host))
+}
+
+/// How long everything a recipe asks may take together.
+const FOLLOWED_WITHIN: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// The connection a recipe from somebody else's list is followed over: to websites only,
+/// wherever they lead on to, and not for ever.
+pub(crate) struct Outside<'a> {
+    http: &'a dyn Http,
+    until: std::time::Instant,
+    old: std::sync::atomic::AtomicBool,
+}
+
+impl<'a> Outside<'a> {
+    pub(crate) fn new(http: &'a dyn Http) -> Outside<'a> {
+        Outside { http, until: std::time::Instant::now() + FOLLOWED_WITHIN, old: Default::default() }
+    }
+
+    /// Did a website not answer, so that what it said before was gone by?
+    pub(crate) fn gave_an_old_answer(&self) -> bool {
+        self.old.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn note(&self, asked: &str) {
+        self.old.fetch_or(self.http.stale(asked), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn in_time(&self) -> crate::error::Result<()> {
+        match std::time::Instant::now() < self.until {
+            true => Ok(()),
+            false => Err(crate::error::Error::Network("Its website takes too long to answer. Try again later.".into())),
+        }
+    }
+}
+
+impl Http for Outside<'_> {
+    fn get(&self, url: &str) -> crate::error::Result<String> {
+        self.in_time()?;
+        let (text, _) = self.http.get_only(url, &on_a_website)?;
+        self.note(&crate::http::only(url));
+        Ok(text)
+    }
+
+    fn lands_at(&self, url: &str) -> crate::error::Result<String> {
+        self.in_time()?;
+        let landed = self.http.lands_only(url, &on_a_website)?;
+        self.note(&crate::http::only_lands_at(url));
+        Ok(landed)
+    }
+
+    fn download(
+        &self,
+        url: &str,
+        _: &std::path::Path,
+        _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+    ) -> crate::error::Result<String> {
+        // (Following a recipe downloads nothing: what it found is installed like any file.)
+        Err(crate::error::Error::Unsupported(format!("cannot download {url}"))) // (not shown)
+    }
+}
+
+/// The connection a plugin's own lists are read over: to websites only, wherever they lead
+/// on to. (What is kept of them is kept apart from what came from anywhere.)
+pub(crate) struct Websites(pub std::sync::Arc<dyn Http>);
+
+impl Http for Websites {
+    fn get(&self, url: &str) -> crate::error::Result<String> {
+        Ok(self.0.get_only(url, &on_a_website)?.0)
+    }
+
+    fn lands_at(&self, url: &str) -> crate::error::Result<String> {
+        self.0.lands_only(url, &on_a_website)
+    }
+
+    // (Asked that way itself, it is as careful as both want.)
+    fn get_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> crate::error::Result<(String, String)> {
+        self.0.get_only(url, &|url| on_a_website(url) && fits(url))
+    }
+
+    fn lands_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> crate::error::Result<String> {
+        self.0.lands_only(url, &|url| on_a_website(url) && fits(url))
+    }
+
+    fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, max: u64) -> crate::error::Result<Vec<u8>> {
+        self.0.get_only_now(url, &|url| on_a_website(url) && fits(url), max)
+    }
+
+    fn get_if_changed(
+        &self,
+        url: &str,
+        _: Option<&str>,
+        _: Option<&str>,
+        max: u64,
+    ) -> crate::error::Result<Option<crate::http::Changed>> {
+        let bytes = self.0.get_only_now(url, &on_a_website, max)?;
+        Ok(Some(crate::http::Changed { bytes, ..Default::default() }))
+    }
+
+    fn kept(&self, url: &str) -> Option<String> {
+        // (Where it was is the first line.)
+        Some(self.0.kept(&crate::http::only(url))?.split_once('\n')?.1.to_string())
+    }
+
+    fn stale(&self, url: &str) -> bool {
+        self.0.stale(&crate::http::only(url))
+    }
+
+    fn fresh(&self, url: &str) -> bool {
+        self.0.fresh(&crate::http::only(url))
+    }
+
+    /// (For the lists of an Android repository: the largest there is, F-Droid's own, is
+    /// about 50 MB.)
+    fn download(
+        &self,
+        url: &str,
+        dest: &std::path::Path,
+        progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+    ) -> crate::error::Result<String> {
+        use sha2::Digest;
+        let bytes = self.0.get_only_now(url, &on_a_website, 128 << 20)?;
+        if !progress(bytes.len() as u64, Some(bytes.len() as u64)) {
+            return Err(crate::error::Error::Cancelled);
+        }
+        std::fs::write(dest, &bytes)?;
+        Ok(crate::http::hex(&sha2::Sha256::digest(&bytes)))
+    }
+}
+
+impl Recipe {
+    /// Why this recipe, on somebody else's list, is left out. `None`: it can be used.
+    pub fn left_out(&self, known: &Known) -> Option<LeftOut> {
+        if self.problem().is_some() {
+            return Some(LeftOut::Unreadable);
+        }
+        let asked = signed_in_host();
+        if !self.hosts.iter().all(|host| is_website(host) && asked.as_deref() != Some(host.as_str())) {
+            return Some(LeftOut::Network);
+        }
+        known.has(self).then_some(LeftOut::FalseName)
+    }
+
+    /// The files it lists, as far as their names are known without asking anybody, and
+    /// whether that is all of them.
+    pub fn known_names(&self) -> (Vec<String>, bool) {
+        let names: Vec<Option<String>> = self
+            .files
+            .iter()
+            .map(|file| match (&file.name, &file.url) {
+                (Some(name), _) => Some(with_version(name, Some("1.0"))),
+                (None, Where::Fixed(url)) => {
+                    let path = url.split(['?', '#']).next().unwrap_or("");
+                    Some(with_version(path.rsplit('/').next().unwrap_or(""), Some("1.0")))
+                }
+                (None, Where::Found(_)) => None,
+            })
+            .collect();
+        let all = names.iter().all(Option::is_some);
+        (names.into_iter().flatten().collect(), all)
+    }
+}
+
+/// Is this text a list of recipes?
+pub fn is_shelf(text: &str) -> bool {
+    // (A list of apps may say that it has no recipes.)
+    serde_json::from_str::<serde_json::Value>(text).is_ok_and(|file| {
+        file["recipes"].as_array().is_some_and(|recipes| !recipes.is_empty() || !file["apps"].is_array())
+    })
+}
+
+/// The recipes on somebody else's list that can be used, and the others by name.
+pub type FromOutside = (Vec<Recipe>, Vec<(String, LeftOut)>);
+
+/// The most recipes somebody else's list may have. Each is looked at with care, which
+/// for tens of thousands would keep a small device busy.
+pub const MOST: usize = 1000;
+
+/// Somebody else's list of recipes: those that can be used, and the others by name with
+/// the reason. What a recipe says of a package's software source is not taken from it, so
+/// that the person is asked when such a package is installed. `None`: it is no list, or
+/// one of more than [`MOST`].
+pub fn from_outside(text: &str, known: &Known) -> Option<FromOutside> {
+    let entries = crate::published::entries(text, "recipes").filter(|entries| entries.len() <= MOST)?;
+    // One without an id can't be told from any other.
+    let nameless = |entry: &&serde_json::Value| entry["id"].as_str().is_none();
+    let nameless: Vec<(String, LeftOut)> = (entries.iter().filter(nameless))
+        .map(|entry| (entry["name"].as_str().unwrap_or("?").to_string(), LeftOut::Unreadable))
+        .collect();
+    let read = |entry: serde_json::Value| serde_json::from_value::<Recipe>(entry).ok();
+    let mut found = crate::published::choose(entries, crate::published::VERSION, |entry| {
+        read(entry).filter(|recipe| recipe.problem().is_none())
+    });
+    let mut out: Vec<(String, LeftOut)> =
+        found.unreadable.into_iter().chain(found.left_out).map(|id| (id, LeftOut::Unreadable)).collect();
+    out.extend(nameless);
+    found.chosen.retain(|recipe| match recipe.left_out(known) {
+        Some(why) => {
+            out.push((recipe.name.clone(), why));
+            false
+        }
+        None => true,
+    });
+    found.chosen.iter_mut().flat_map(|recipe| &mut recipe.files).for_each(|file| file.adds_source = None);
+    Some((found.chosen, out))
+}
+
 /// A list of recipes as it is published or bundled.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Shelf {

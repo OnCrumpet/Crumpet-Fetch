@@ -38,6 +38,7 @@ fn command_in(home: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_crumpet-fetch"));
     command
         .args(args)
+        .current_dir(home)
         .env("HOME", home)
         .env("CRUMPET_NO_OPEN", "1")
         .env("USERPROFILE", home)
@@ -67,7 +68,7 @@ fn help_and_bad_usage() {
     let bad = run_in(&home(), &["--as", "amiga", "device"]);
     assert_eq!(bad.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&bad.stderr).contains("unknown platform"));
-    assert_eq!(out(&["--list-platforms"]).lines().count(), 21);
+    assert_eq!(out(&["--list-platforms"]).lines().count(), 22);
 }
 
 #[test]
@@ -293,6 +294,43 @@ fn a_slip_in_the_settings_file_costs_nothing_written_there() {
     assert!(repos(&["on", "izzyondroid"]).status.success());
     let now: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!((now["country"].as_str(), now["repositories"]["switched"][0][1].as_bool()), (Some("NZ"), Some(true)));
+}
+
+#[test]
+fn a_test_is_written_checked_and_put_in_the_list() {
+    let home = home();
+    let new = |version: &str, result: &str, note: &str| {
+        let app = "github:driftnotes/drift";
+        let system = ["--demo", "--as", "linux-x64-fedora", "tested", "new", app, version, "Fedora Linux 43"];
+        run_in(&home, &[&system[..], &[result, "ai", "virtual", note]].concat())
+    };
+    assert!(new("1.4.0", "works", "").status.success());
+    assert!(!new("1.4.1", "fails", "").status.success(), "a failure says what happened");
+    assert!(new("1.4.1", "fails", "It closed as it started.").status.success());
+    let files: Vec<PathBuf> = std::fs::read_dir(&home)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    assert_eq!(files.len(), 2, "the second of a day is not written over the first");
+
+    let tests = home.join("tests");
+    std::fs::create_dir(&tests).unwrap();
+    let index = || run_in(&home, &["tested", "index", "tests", "list.txt"]);
+    assert!(!index().status.success(), "an empty folder makes no list");
+    assert!(!home.join("list.txt").exists());
+    for file in &files {
+        assert!(run_in(&home, &["tested", "check", file.to_str().unwrap()]).status.success());
+        std::fs::rename(file, tests.join(file.file_name().unwrap())).unwrap();
+    }
+    assert!(index().status.success());
+    let list = std::fs::read_to_string(home.join("list.txt")).unwrap();
+    assert!(list.contains("1.4.0") && list.contains("It closed as it started."), "{list}");
+
+    std::fs::write(tests.join("bad.json"), "{}").unwrap();
+    assert!(!run_in(&home, &["tested", "check", "tests/bad.json"]).status.success());
+    assert!(!index().status.success(), "one that is not in shape makes no list");
 }
 
 /// So long an answer, or the end of the command, is waited for. (Both take a moment, but
@@ -719,6 +757,48 @@ fn a_signed_store_is_added_checked_and_taken_out_with_all_that_was_kept_of_it() 
     let (removed, said) = store(&["remove", "Workshop"]);
     assert!(removed, "{said}");
     assert!(kept("manifest.json").is_none());
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// What is wrong with a plugin's file is said, and one that people shared is looked at.
+/// (Of the made-up ones: the real ones are at GitHub.)
+#[test]
+fn a_plugin_is_listed_looked_at_and_checked() {
+    let all = out(&["--demo", "plugin"]);
+    assert!(all.contains("Workshop tools") && all.contains("Left out: quick-tools"), "{all}");
+    let one = out(&["--demo", "plugin", "look", "example-tomas/workshop"]);
+    assert!(one.contains("Workshop tools, by") && one.contains("plugin add example-tomas/workshop"), "{one}");
+    let home = home();
+    let file = home.join("crumpet-plugin.json");
+    let check = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        run_in(&home, &["plugin", "check", file.to_str().unwrap()])
+    };
+    let fine = r#"{"format":1,"type":"source","name":"Tools","summary":"For the bench","source":"apps.json"}"#;
+    assert!(check(fine).status.success());
+    let wrong = check(&fine.replace("apps.json", ""));
+    assert!(!wrong.status.success() && String::from_utf8_lossy(&wrong.stderr).contains("where its apps are"));
+    // One that was added stays known as a plugin, also after another is taken out: as one,
+    // it is not read from this device, where a list the person gave the address of may be.
+    let files = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let at = server(files.clone());
+    let apps = r#"{"apps":[{"id":"gauge","name":"Gauge","releases":[{"version":"1","files":[{"url":"a.zip"}]}]}]}"#;
+    files.lock().unwrap().insert("apps.json".into(), apps.into());
+    assert!(run_in(&home, &["repos", "off", "izzyondroid"]).status.success());
+    let settings = find(&home, "settings.json").unwrap();
+    for (kind, shown) in [("", true), ("source", false), ("recipes", false)] {
+        let lists = format!(
+            r#"{{"stores":{{"lists":[{{"name":"Tools","url":"{at}/apps.json","key":"","plugin":"{kind}"}},
+                {{"name":"Other","url":"https://b.example/x.json"}}]}}}}"#
+        );
+        std::fs::write(&settings, lists).unwrap();
+        assert!(run_in(&home, &["store", "remove", "Other"]).status.success());
+        let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(kept["stores"]["lists"][0]["plugin"].as_str().unwrap_or(""), kind);
+        let show = run_in(&home, &["show", "own:tools/gauge"]);
+        let said = String::from_utf8_lossy(&show.stdout).to_string() + &String::from_utf8_lossy(&show.stderr);
+        assert_eq!(said.contains("Gauge"), shown, "{kind}: {said}");
+    }
     let _ = std::fs::remove_dir_all(home);
 }
 
