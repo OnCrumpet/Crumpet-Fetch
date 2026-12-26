@@ -238,7 +238,7 @@ impl Winget {
 
 /// Did winget fail to reach its source, by what it printed? ("Failed when searching
 /// source", or Windows' 0x80072ee7, "The server name or address could not be
-/// resolved".)
+/// resolved": of the two only the number is there in every language.)
 /// [The messages of winget 1.9 on Windows 11 as reported; not run offline here.]
 pub fn offline(said: &str) -> bool {
     let said = said.to_lowercase();
@@ -249,6 +249,21 @@ pub fn offline(said: &str) -> bool {
 
 /// What winget prints, in English, where nothing matched.
 const NOTHING_FOUND: &str = "No package found"; // (not shown)
+
+/// The code winget ends with where nothing matched (its
+/// APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND), whatever language it says it in.
+const NOTHING_FOUND_CODE: &str = "0x8a150014"; // (not shown)
+
+/// What winget printed, with the code it ended with on a line after it where that says
+/// something went otherwise: it prints in the language of Windows, and the code is the
+/// same in all of them.
+fn with_code(said: &str, code: Option<i32>) -> String {
+    match code {
+        // (Windows' codes are written as they are looked up, without a sign.)
+        Some(code) if code != 0 => format!("{said}\n{:#010x}\n", code as u32),
+        _ => said.to_string(),
+    }
+}
 
 fn run_winget(args: &[String]) -> Result<String> {
     let mut command = std::process::Command::new("winget");
@@ -261,7 +276,7 @@ fn run_winget(args: &[String]) -> Result<String> {
         command.creation_flags(CREATE_NO_WINDOW);
     }
     let output = command.output().map_err(|e| Error::NotFound(format!("winget could not be started: {e}")))?;
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(with_code(&String::from_utf8_lossy(&output.stdout), output.status.code()))
 }
 
 /// A row of the table `winget search` prints.
@@ -302,26 +317,34 @@ fn on_screen(line: &str) -> Vec<char> {
 /// -------------------------------------------------------------
 /// VLC media player  VideoLAN.VLC  3.0.21   Moniker: vlc winget
 /// ```
+///
+/// Not by what they say, which is in the language of Windows ("Nom", "ID", "名前"): the
+/// headings are the line above the dashes, and the columns always come in this order.
 fn parse_search(text: &str) -> Vec<Row> {
     // A progress spinner is drawn with carriage returns; only what follows the last counts.
     let lines: Vec<&str> = text.lines().map(|line| line.rsplit('\r').next().unwrap_or(line)).collect();
-    let Some(at) = lines.iter().position(|line| {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        words.first() == Some(&"Name") && words.contains(&"Id") && words.contains(&"Version")
-    }) else {
+    let dashes = |line: &str| line.trim().len() >= 10 && line.trim().chars().all(|c| c == '-');
+    let Some(at) = lines.iter().position(|line| dashes(line)).filter(|at| *at > 0) else { return Vec::new() };
+    let heading = on_screen(lines[at - 1]);
+    let rows: Vec<Vec<char>> = lines[at + 1..]
+        .iter()
+        // (Under a list cut short: "<additional entries truncated due to result limit>".)
+        .filter(|line| !line.trim().is_empty() && !dashes(line) && !line.starts_with('<'))
+        .map(|line| on_screen(line))
+        .collect();
+    // Where a word of the headings begins, a column does, unless the rows are written
+    // straight across it: a heading can be two words (Korean's "장치 ID").
+    let empty = |row: &Vec<char>, place: usize| row.get(place).is_none_or(|c| *c == ' ');
+    let mut columns = (0..heading.len()).filter(|&i| {
+        heading[i] != ' '
+            && (i == 0
+                || (heading[i - 1] == ' ' && rows.iter().filter(|row| empty(row, i - 1)).count() * 2 > rows.len()))
+    });
+    let (Some(0), Some(id_at), Some(version_at)) = (columns.next(), columns.next(), columns.next()) else {
         return Vec::new();
     };
-    let heading: Vec<char> = lines[at].chars().collect();
-    let column = |title: &str| -> Option<usize> {
-        let title: Vec<char> = title.chars().collect();
-        (0..heading.len()).find(|&i| {
-            heading[i..].starts_with(&title)
-                && (i == 0 || heading[i - 1] == ' ')
-                && heading.get(i + title.len()).is_none_or(|c| *c == ' ')
-        })
-    };
-    let (Some(id_at), Some(version_at)) = (column("Id"), column("Version")) else { return Vec::new() };
-    let version_end = ["Match", "Source"].iter().filter_map(|title| column(title)).min();
+    // (What matched, or the source: there may be neither.)
+    let version_end = columns.next();
     let cut = |chars: &[char], from: usize, to: Option<usize>| -> String {
         let to = to.unwrap_or(chars.len()).min(chars.len());
         if from >= to {
@@ -329,15 +352,12 @@ fn parse_search(text: &str) -> Vec<Row> {
         }
         chars[from..to].iter().filter(|c| **c != '\0').collect::<String>().trim().to_string()
     };
-    lines[at + 1..]
-        .iter()
-        .filter(|line| !line.trim().is_empty() && !line.trim().chars().all(|c| c == '-'))
-        .filter_map(|line| {
-            let chars = on_screen(line);
+    rows.iter()
+        .filter_map(|chars| {
             let row = Row {
-                name: cut(&chars, 0, Some(id_at)),
-                id: cut(&chars, id_at, Some(version_at)),
-                version: cut(&chars, version_at, version_end),
+                name: cut(chars, 0, Some(id_at)),
+                id: cut(chars, id_at, Some(version_at)),
+                version: cut(chars, version_at, version_end),
             };
             // An id cut short with "…" cannot be installed by; leave such rows out.
             (crate::model::valid_key(SourceKind::Winget, &row.id) && !row.name.is_empty()).then_some(row)
@@ -361,12 +381,64 @@ struct Shown {
     addresses: Vec<String>,
 }
 
-/// Read `winget show`: a `Found Name [Id]` line, then `Field: value` lines.
+/// The fields of `winget show` that are read here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Publisher,
+    Description,
+    Homepage,
+    License,
+    LicenseUrl,
+    Agreements,
+}
+
+/// What winget calls each field, in small letters: in English, and in the ten languages
+/// it is translated into, German, Spanish, French, Italian, Japanese, Korean,
+/// Portuguese, Russian and Chinese, simplified and traditional. (The version is not
+/// among them: it is always the first.)
+/// [Taken from winget-cli's `Localization/Resources` on 2026-12-26.]
+const LABELS: &[(Field, &str)] = &[
+    (Field::Publisher, "publisher|herausgeber|editor|editore|公開元|게시자|fornecedor|издатель|发布者|發行者"), // (not shown)
+    (Field::Description, "description|beschreibung|descripción|descrizione|説明|설명|descrição|описание|描述"), // (not shown)
+    (Field::Homepage, "homepage|startseite|página principal|page d’accueil|home page|ホーム ページ|홈페이지"), // (not shown)
+    (Field::Homepage, "página inicial|домашняя страница|主页|首頁"), // (not shown)
+    (Field::License, "license|lizenz|licencia|licence|licenza|ライセンス|라이선스|licença|лицензия|许可证|授權"), // (not shown)
+    (Field::LicenseUrl, "license url|lizenz-url|dirección url de la licencia|url de la licence|url licenza"), // (not shown)
+    (Field::LicenseUrl, "ライセンス url|라이선스 url|url da licença|url-адрес лицензии|许可证 url|授權 url"), // (not shown)
+    (Field::Agreements, "agreements|vereinbarungen|acuerdos|contrats|contratti|契約|계약|acordos|соглашения|协议|合約"), // (not shown)
+];
+
+/// A line of `winget show` as what the field is called and what it says. Chinese has a
+/// wide colon in places, French a space before it, and Korean's home page none at all.
+fn labelled(line: &str) -> Option<(&str, &str)> {
+    if let Some((label, value)) = line.split_once(' ') {
+        if label == "홈페이지" {
+            return Some((label, value.trim()));
+        }
+    }
+    line.split_once([':', '：']).map(|(label, value)| (label.trim(), value.trim()))
+}
+
+fn field(label: &str) -> Option<Field> {
+    let label = label.to_lowercase();
+    LABELS.iter().find(|(_, called)| called.split('|').any(|called| called == label)).map(|(field, _)| *field)
+}
+
+/// Read `winget show`: a `Found Name [Id]` line, then `Field: value` lines, the version
+/// first. "Found" is one word in every language winget speaks.
 fn parse_show(text: &str, key: &str) -> Option<Shown> {
     let mut shown = Shown::default();
     let mut found = false;
     let mut in_agreements = false;
     for line in text.lines().map(|line| line.rsplit('\r').next().unwrap_or(line)) {
+        if !found {
+            let named = line.trim_end().strip_suffix(']').and_then(|line| line.rsplit_once('['));
+            if let Some((before, _)) = named.filter(|(_, id)| id.trim().eq_ignore_ascii_case(key)) {
+                shown.name = before.split_once(' ').map_or(before, |(_, name)| name).trim().to_string();
+                found = true;
+            }
+            continue;
+        }
         // "Agreements:", then one indented "Name: address" line for each.
         if in_agreements && line.starts_with(' ') {
             if let Some((label, value)) = line.trim().split_once(": ") {
@@ -374,30 +446,29 @@ fn parse_show(text: &str, key: &str) -> Option<Shown> {
             }
             continue;
         }
-        in_agreements = line.trim_end() == "Agreements:";
-        if let Some(rest) = line.strip_prefix("Found ") {
-            if let Some((name, id)) = rest.rsplit_once('[') {
-                if id.trim_end_matches(']').trim().eq_ignore_ascii_case(key) {
-                    shown.name = name.trim().to_string();
-                    found = true;
-                }
-            }
+        in_agreements = false;
+        // Only top-level fields: the installer's details are indented.
+        if line.starts_with(' ') {
             continue;
         }
-        // Only top-level fields: the installer's details are indented.
-        let Some((field, value)) = line.split_once(':') else { continue };
-        let value = value.trim().to_string();
-        if !field.starts_with(' ') && value.starts_with("https://") {
+        let Some((label, value)) = labelled(line) else { continue };
+        let value = value.to_string();
+        if value.starts_with("https://") {
             shown.addresses.push(value.clone());
         }
+        let field = field(label);
+        if shown.version.is_empty() && field.is_none() {
+            shown.version = value;
+            continue;
+        }
         match field {
-            "Version" => shown.version = value,
-            "Publisher" => shown.publisher = value,
-            "Description" => shown.description = value,
-            "Homepage" => shown.homepage = value,
-            "License" => shown.license = value,
-            "License Url" => shown.license_url = value, // (not shown)
-            _ => {}
+            Some(Field::Publisher) => shown.publisher = value,
+            Some(Field::Description) => shown.description = value,
+            Some(Field::Homepage) => shown.homepage = value,
+            Some(Field::License) => shown.license = value,
+            Some(Field::LicenseUrl) => shown.license_url = value,
+            Some(Field::Agreements) => in_agreements = value.is_empty(),
+            None => {}
         }
     }
     found.then_some(shown)
@@ -543,9 +614,9 @@ impl Source for Winget {
             again[1] = id;
             rows = (self.run)(&again).map(|text| parse_search(&text)).unwrap_or_default();
         }
-        // Neither a table nor word that there is nothing: it did not get to look, or says
-        // it in a language that is not read here.
-        let heard = !rows.is_empty() || (text.contains(NOTHING_FOUND) && !offline(&text));
+        // Neither a table nor word that there is nothing: it did not get to look.
+        let nothing = text.contains(NOTHING_FOUND) || text.contains(NOTHING_FOUND_CODE);
+        let heard = !rows.is_empty() || (nothing && !offline(&text));
         rows.retain(|row| in_a_language_asked_for(&row.id, &query));
         let hits = rows.into_iter().take(limit).map(|row| summary_of(&row.id, &row.name, &row.version)).collect();
         Ok((hits, heard))
@@ -844,6 +915,85 @@ mod tests {
         );
     }
 
+    /// The headings as winget has them in each language it speaks, lined up as it does.
+    #[test]
+    fn the_search_table_is_read_in_every_language_winget_speaks() {
+        for [name, id, version, matched, source] in [
+            ["Name", "ID", "Version", "Übereinstimmung", "Quelle"],
+            ["Nombre", "Id", "Versión", "Coincidencia", "Origen"],
+            ["Nom", "ID", "Version", "Correspondance", "Source"],
+            ["Nome", "Id", "Versione", "Corrispondenza", "Origine"],
+            ["名前", "ID", "バージョン", "一致", "ソース"],
+            ["이름", "장치 ID", "버전", "일치", "원본"],
+            ["Nome", "ID", "Versão", "Correspondência", "Origem"],
+            ["Имя", "ИД", "Версия", "Совпадение", "Источник"],
+            ["名称", "ID", "版本", "匹配", "源"],
+            ["名稱", "識別碼", "版本", "相符", "來源"],
+        ] {
+            let rows = [
+                [name, id, version, matched, source],
+                ["Git", "Git.Git", "2.51", "Moniker: git", "winget"],
+                ["微信 Git", "Some.Git", "1.0", "", "winget"],
+            ];
+            // Each column as wide as what is widest in it, and one space (its `TableOutput`).
+            let wide = |column: usize| rows.iter().map(|row| on_screen(row[column]).len()).max().unwrap();
+            let line = |row: &[&str; 5]| -> String {
+                (0..5).map(|i| format!("{}{}", row[i], " ".repeat(wide(i) + 1 - on_screen(row[i]).len()))).collect()
+            };
+            let dashes = "-".repeat((0..5).map(|i| wide(i) + 1).sum());
+            let table = format!(
+                "   - \r   \\ \r{}\n{dashes}\n{}\n{}\n<zusätzliche Einträge abgeschnitten>\n",
+                line(&rows[0]),
+                line(&rows[1]),
+                line(&rows[2])
+            );
+            let read = parse_search(&table);
+            let read: Vec<[&str; 3]> = read.iter().map(|r| [&r.name, &r.id, &r.version].map(|s| s.as_str())).collect();
+            assert_eq!(read, [["Git", "Git.Git", "2.51"], ["微信 Git", "Some.Git", "1.0"]], "{table}");
+        }
+    }
+
+    /// `winget show` with the labels it has in each language, spaces and colons as there.
+    #[test]
+    fn a_package_is_described_in_every_language_winget_speaks() {
+        // Found, version, publisher, description, home page, licence, its address, agreements.
+        for labels in [
+            "Found|Version:|Publisher:|Description:|Homepage:|License:|License Url:|Agreements:",
+            "Gefunden|Version:|Herausgeber:|Beschreibung:|Startseite:|Lizenz:|Lizenz-URL:|Vereinbarungen:",
+            "Encontrado|Versión:|Editor:|Descripción:|Página principal:|Licencia:|Dirección URL de la licencia:|Acuerdos:",
+            "Trouvé|Version\u{a0}:|Publisher\u{a0}:|Description\u{a0}:|Page d’accueil :|Licence\u{a0}:|URL de la licence :|Contrats\u{a0}:",
+            "Trovato|Versione:|Editore:|Descrizione:|Home page:|Licenza:|URL licenza:|Contratti:",
+            "見つかりました|バージョン:|公開元:|説明:|ホーム ページ:|ライセンス:|ライセンス URL:|契約:",
+            "찾음|버전:|게시자:|설명:|홈페이지|라이선스:|라이선스 URL:|계약:",
+            "Encontrado|Versão:|Fornecedor:|Descrição:|Página inicial:|Licença:|URL da licença:|Acordos:",
+            "Найдено|Версия:|Издатель:|Описание:|Домашняя страница:|Лицензия:|URL-адрес лицензии:|Соглашения:",
+            "已找到|版本:|发布者:|描述:|主页:|许可证:|许可证 URL:|协议：",
+            "找到|版本:|發行者:|描述：|首頁：|授權:|授權 URL:|合約：",
+        ] {
+            let l: Vec<&str> = labels.split('|').collect();
+            let text = format!(
+                "{} My Tool [Example.Tool]\n{} 1.0\n{} Example\n{} Does a thing: well.\n{} https://tool.example/\n{} MIT\n{} https://tool.example/licence\n{}\n  EULA: https://tool.example/eula\nInstaller:\n  Installer Type: exe\n",
+                l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7]
+            );
+            let shown = parse_show(&text, "Example.Tool").unwrap_or_else(|| panic!("nothing read: {text}"));
+            assert_eq!(
+                shown,
+                Shown {
+                    name: "My Tool".into(),
+                    version: "1.0".into(),
+                    publisher: "Example".into(),
+                    description: "Does a thing: well.".into(),
+                    homepage: "https://tool.example/".into(),
+                    license: "MIT".into(),
+                    license_url: "https://tool.example/licence".into(),
+                    agreements: vec![("EULA".into(), "https://tool.example/eula".into())],
+                    addresses: vec!["https://tool.example/".into(), "https://tool.example/licence".into()],
+                },
+                "{text}"
+            );
+        }
+    }
+
     #[test]
     fn a_package_that_needs_no_internet_is_not_taken_for_being_offline() {
         let said = "Found Notes [Some.Notes]\nVersion: 1.0\nDescription: Take notes with no internet connection.\n";
@@ -982,10 +1132,17 @@ mod tests {
         };
         assert!(heard("No package found matching input criteria.\n"));
         assert!(heard(
-            "Name    Id            Version Source\n-----------------\nArdour  Someone.Ardour 1.0    winget\n"
+            "Name    Id             Version Source\n-----------------\nArdour  Someone.Ardour 1.0    winget\n"
         ));
         assert!(!heard("Failed when searching source: winget\n0x80072ee7 : no name\n\nNo package found matching\n"));
-        assert!(!heard("Es wurde kein Paket gefunden, das den Eingabekriterien entspricht.\n"));
+        // In another language it is the code it ended with that says there is nothing.
+        const GERMAN: &str = "Es wurde kein Paket gefunden, das den Eingabekriterien entspricht.\n";
+        let ended = |said: &str, code: u32| -> &'static str { with_code(said, Some(code as i32)).leak() };
+        assert!(heard(ended(GERMAN, 0x8A15_0014)));
+        assert!(!heard(ended("Fehler beim Durchsuchen der Quelle: winget\n", 0x8007_2EE7)));
+        assert!(offline(ended("Fehler beim Durchsuchen der Quelle: winget\n", 0x8007_2EE7)));
+        assert!(!heard(GERMAN));
+        assert_eq!(with_code("Name\n", Some(0)), "Name\n");
         assert!(!heard(""));
     }
 
