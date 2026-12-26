@@ -651,6 +651,67 @@ impl Http for Outside<'_> {
     }
 }
 
+/// The connection a plugin's own lists are read over: to websites only, wherever they lead
+/// on to. (What is kept of them is kept apart from what came from anywhere.)
+pub(crate) struct Websites(pub std::sync::Arc<dyn Http>);
+
+impl Http for Websites {
+    fn get(&self, url: &str) -> crate::error::Result<String> {
+        Ok(self.0.get_only(url, &on_a_website)?.0)
+    }
+
+    fn lands_at(&self, url: &str) -> crate::error::Result<String> {
+        self.0.lands_only(url, &on_a_website)
+    }
+
+    // (Asked that way itself, it is as careful as both want.)
+    fn get_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> crate::error::Result<(String, String)> {
+        self.0.get_only(url, &|url| on_a_website(url) && fits(url))
+    }
+
+    fn lands_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> crate::error::Result<String> {
+        self.0.lands_only(url, &|url| on_a_website(url) && fits(url))
+    }
+
+    fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, max: u64) -> crate::error::Result<Vec<u8>> {
+        self.0.get_only_now(url, &|url| on_a_website(url) && fits(url), max)
+    }
+
+    fn get_if_changed(
+        &self,
+        url: &str,
+        _: Option<&str>,
+        _: Option<&str>,
+        max: u64,
+    ) -> crate::error::Result<Option<crate::http::Changed>> {
+        let bytes = self.0.get_only_now(url, &on_a_website, max)?;
+        Ok(Some(crate::http::Changed { bytes, ..Default::default() }))
+    }
+
+    fn kept(&self, url: &str) -> Option<String> {
+        // (Where it was is the first line.)
+        Some(self.0.kept(&crate::http::only(url))?.split_once('\n')?.1.to_string())
+    }
+
+    fn stale(&self, url: &str) -> bool {
+        self.0.stale(&crate::http::only(url))
+    }
+
+    fn fresh(&self, url: &str) -> bool {
+        self.0.fresh(&crate::http::only(url))
+    }
+
+    fn download(
+        &self,
+        url: &str,
+        _: &std::path::Path,
+        _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+    ) -> crate::error::Result<String> {
+        // (Nothing is downloaded by reading a list.)
+        Err(crate::error::Error::Unsupported(format!("cannot download {url}"))) // (not shown)
+    }
+}
+
 impl Recipe {
     /// Why this recipe, on somebody else's list, is left out. `None`: it can be used.
     pub fn left_out(&self, known: &Known) -> Option<LeftOut> {

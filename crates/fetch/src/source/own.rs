@@ -519,9 +519,9 @@ pub struct Recipes {
     pub left_out: Vec<(String, recipe::LeftOut)>,
 }
 
-/// What to know of the list of recipes at an address before it is added.
+/// What to know of the list of recipes a plugin points at before it is added.
 pub(crate) fn recipes_at(http: &dyn Http, url: &str) -> Result<Recipes> {
-    let (recipes, left_out) = recipes_of(&http.get(url)?, &Known::now(http, true))?;
+    let (recipes, left_out) = recipes_of(&http.get_only(url, &recipe::on_a_website)?.0, &Known::now(http, true))?;
     let hosts: BTreeSet<String> =
         recipes.iter().flat_map(|recipe| &recipe.hosts).map(|host| host.to_ascii_lowercase()).collect();
     Ok(Recipes { hosts: hosts.into_iter().collect(), left_out })
@@ -546,8 +546,8 @@ pub struct OwnSources {
     /// The lists as they were last read, by address, each with the text it was read from:
     /// every search and every page asks for them again.
     lists: Arc<Mutex<BTreeMap<String, Kept>>>,
-    /// What came of following a recipe whose website did not answer, by the app's key, for a
-    /// moment: a check for updates asks for the same twice in a row.
+    /// What came of following a recipe whose website did not answer, by the app's key, for the
+    /// next to ask: a check for updates asks for the same twice in a row.
     silent: Arc<Mutex<BTreeMap<String, Silent>>>,
     owned: Owned,
 }
@@ -555,7 +555,7 @@ pub struct OwnSources {
 /// When a website did not answer, and what it said before that, or what went wrong.
 type Silent = (Instant, std::result::Result<Vec<Release>, crate::told::Told>);
 
-/// How long a website that did not answer is not asked again.
+/// How long that is good for.
 const SILENT_FOR: Duration = Duration::from_secs(20);
 
 /// A list's text, the shared recipes' names it was held to, and the apps on it.
@@ -609,11 +609,20 @@ impl OwnSources {
         }
     }
 
+    /// The connection to read one source's lists over: for one that somebody shared, to
+    /// websites only.
+    fn over(&self, added: &Added) -> Arc<dyn Http> {
+        match added.plugin {
+            Some(_) => Arc::new(recipe::Websites(self.http.clone())),
+            None => self.http.clone(),
+        }
+    }
+
     /// What one of the stores answers itself. Nothing for a list that is not signed.
     fn live(&self, added: &Added) -> Live {
         match added.key.is_empty() {
             true => Live::default(),
-            false => held(added, self.signed(added).live(self.http.as_ref()).unwrap_or_default()),
+            false => held(added, self.signed(added).live(self.over(added).as_ref()).unwrap_or_default()),
         }
     }
 
@@ -652,9 +661,9 @@ impl OwnSources {
     /// The apps one source lists.
     fn read(&self, added: &Added) -> Result<Vec<App>> {
         if !added.key.is_empty() {
-            return self.apps_of(self.signed(added).read(self.http.as_ref())?.lists);
+            return self.apps_of(self.signed(added).read(self.over(added).as_ref())?.lists);
         }
-        self.plain(added, self.http.get(&added.url)?)
+        self.plain(added, self.over(added).get(&added.url)?)
     }
 
     /// The apps on a list that is not signed.
@@ -706,30 +715,24 @@ impl OwnSources {
     /// What a recipe finds on its app's website, and whether that is only what was there
     /// before, since the website does not answer now.
     fn follow(&self, key: &str, recipe: &Recipe) -> Result<(Vec<Release>, bool)> {
-        let silent = || self.silent.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, came)) = silent().get(key).filter(|(at, _)| at.elapsed() < SILENT_FOR) {
-            return Ok((came.clone()?, true));
-        }
-        let outside = recipe::Outside::new(self.http.as_ref());
-        let mut found = super::recipes::followed(recipe, &outside);
-        for release in found.iter_mut().flatten() {
-            release.assets.retain(|file| recipe::on_a_website(&file.url));
-        }
-        let old = outside.gave_an_old_answer();
-        match &found {
-            Ok(found) if old => drop(silent().insert(key.to_string(), (Instant::now(), Ok(found.clone())))),
-            Err(e @ Error::Network(_)) => {
-                drop(silent().insert(key.to_string(), (Instant::now(), Err(e.told(recipe.name.trim())))))
-            }
-            _ => {}
-        }
-        Ok((found?, old))
+        let came = super::recipes::followed_outside(recipe, self.http.as_ref());
+        let silent = match &came {
+            Ok((found, true)) => Some(Ok(found.clone())),
+            Err(e @ Error::Network(_)) => Some(Err(e.told(recipe.name.trim()))),
+            _ => None,
+        };
+        let mut all = self.silent.lock().unwrap_or_else(|e| e.into_inner());
+        match silent {
+            Some(came) => all.insert(key.to_string(), (Instant::now(), came)),
+            None => all.remove(key),
+        };
+        came
     }
 
     /// Why an app is no longer to be had from a source that could be read.
     fn why_gone(&self, added: &Added, id: &str) -> Error {
         let text = match added.key.is_empty() {
-            true => self.http.get(&added.url).unwrap_or_default(),
+            true => self.over(added).get(&added.url).unwrap_or_default(),
             false => String::new(),
         };
         // (What would be on its list if no name were taken.)
@@ -917,7 +920,7 @@ impl OwnSources {
         if !added.key.is_empty() {
             return self.apps_of(self.signed(added).kept()?.lists).ok();
         }
-        self.plain(added, self.http.kept(&added.url)?).ok()
+        self.plain(added, self.over(added).kept(&added.url)?).ok()
     }
 
     /// Those of these apps that have every word in what is said of them.
@@ -985,7 +988,14 @@ impl Source for OwnSources {
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         let (added, app) = self.find(key)?;
         match &app.recipe {
-            Some(recipe) => Ok(self.follow(key, recipe)?.0),
+            Some(recipe) => {
+                // (Once: whoever tries again wants it asked again.)
+                let silent = self.silent.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+                match silent.filter(|(at, _)| at.elapsed() < SILENT_FOR) {
+                    Some((_, came)) => Ok(came?),
+                    None => super::recipes::followed_outside(recipe, self.http.as_ref()).map(|(found, _)| found),
+                }
+            }
             None => self.releases_of(added, app),
         }
     }
@@ -1001,7 +1011,8 @@ impl Source for OwnSources {
             if failed().get(&added.url).is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
                 return Err(old());
             }
-            let read = self.http.get(&added.url).map(|_| self.http.stale(&added.url));
+            let http = self.over(added);
+            let read = http.get(&added.url).map(|_| http.stale(&added.url));
             // (Whether to ask over an open connection is a question to the person, no failure.)
             if !matches!(read, Ok(false) | Err(Error::PlainHttp { .. })) {
                 failed().insert(added.url.clone(), Instant::now());
@@ -1017,7 +1028,7 @@ impl Source for OwnSources {
                 false => Ok(()),
             };
         }
-        match self.signed(added).read(self.http.as_ref())?.old {
+        match self.signed(added).read(self.over(added).as_ref())?.old {
             Some(why) => Err(Error::Network(why)),
             None => Ok(()),
         }
@@ -1285,7 +1296,9 @@ mod tests {
         assert_eq!(version(), "2.0", "what was found before is still shown");
         let said = own.up_to_date("tools/gauge").unwrap_err().to_string();
         assert!(said.contains("Gauge's website"), "{said}");
-        assert_eq!(*asked.lock().unwrap(), 2, "once while it answered, and once since");
+        assert_eq!((*asked.lock().unwrap(), version()), (3, "2.0".into()));
+        assert_eq!(*asked.lock().unwrap(), 3, "not asked again within one check");
+        assert_eq!((version(), *asked.lock().unwrap()), ("2.0".into(), 4), "but by whoever tries again");
         let _ = std::fs::remove_dir_all(dir);
     }
 

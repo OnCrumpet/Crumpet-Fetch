@@ -422,7 +422,9 @@ pub(crate) fn look_at_as(
     // (The address as it is fetched, whatever was typed; and the one that was found, which
     // for a Flatpak store is another.)
     let unchecked = not_reported(http.as_ref(), &address)?;
-    let offer = found_at(address, key, http, platform, have, plugin)?;
+    let websites: Arc<dyn Http> = Arc::new(crate::recipe::Websites(http.clone()));
+    let over = if plugin.is_some() { &websites } else { http };
+    let offer = found_at(address, key, over, platform, have, plugin)?;
     let unchecked = not_reported(http.as_ref(), &offer.address)? || unchecked;
     Ok(Offer { unchecked, ..offer })
 }
@@ -519,6 +521,34 @@ mod tests {
         ) -> Result<String> {
             unreachable!()
         }
+    }
+
+    /// What somebody shared is not read from where its address leads on to at home.
+    #[test]
+    fn a_plugins_list_is_read_from_websites_only() {
+        struct Leads;
+        impl Http for Leads {
+            fn get(&self, _: &str) -> Result<String> {
+                Ok(LIST_TEXT.into())
+            }
+            fn get_landed(&self, url: &str) -> Result<(String, String)> {
+                Ok((LIST_TEXT.into(), url.replace("https://away.example/", "https://192.168.1.1/")))
+            }
+            fn download(
+                &self,
+                _: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let web: Arc<dyn Http> = Arc::new(Leads);
+        let look = |host: &str, plugin| {
+            look_at_as(&format!("https://{host}/apps.json"), &web, &arch(), &Have::default(), plugin).is_ok()
+        };
+        assert!(look("a.example", Some(Kind::Source)) && !look("away.example", Some(Kind::Source)));
+        assert!(look("away.example", None), "the person's own may lead anywhere");
     }
 
     const LIST_TEXT: &str = r#"{"name":"Workshop apps","apps":[{"id":"a","name":"A","releases":[{"version":"1","files":[{"url":"a.zip"}]}]}]}"#;

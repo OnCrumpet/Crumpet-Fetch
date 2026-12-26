@@ -647,8 +647,8 @@ fn is_new(plugin: &Plugin, now: u64) -> Option<Fact> {
 /// Said of what is on GitHub where the list of reported plugins could not be read.
 pub const UNCHECKED: &str = "Crumpet Market couldn't check whether it has been reported.";
 
-fn is_unchecked(plugin: &Plugin) -> Option<Fact> {
-    plugin.unchecked.then(|| fact(Mark::Risk, About::Review, UNCHECKED))
+fn is_unchecked(unchecked: bool) -> Option<Fact> {
+    unchecked.then(|| fact(Mark::Risk, About::Review, UNCHECKED))
 }
 
 /// What a theme can do, and what to know before it is added.
@@ -668,7 +668,7 @@ pub fn look_at_theme(plugin: &Plugin, now: u64) -> (Vec<Fact>, Vec<Fact>) {
     }
     let mut know =
         vec![fact(Mark::Good, About::Review, "Crumpet Market has measured that its text can be read on its colours.")];
-    know.extend(is_unchecked(plugin));
+    know.extend(is_unchecked(plugin.unchecked));
     know.extend(is_new(plugin, now));
     know.push(fact(
         Mark::Good,
@@ -747,7 +747,7 @@ pub(crate) fn look(plugin: &Plugin, offer: Offer, seen: Seen, system: &str, now:
     let who =
         format!("Only {} decides what is in it. Crumpet Market checks neither the plugin nor its apps.", plugin.by);
     let mut risks = vec![fact(Mark::Risk, About::Review, who)];
-    risks.extend(is_unchecked(plugin));
+    risks.extend(is_unchecked(plugin.unchecked || offer.unchecked));
     risks.extend(seen.recipes.iter().flat_map(of_recipes));
     risks.extend(is_new(plugin, now));
     let reach = safety::of_source(source, system).into_iter().find(|fact| fact.about == About::Access);

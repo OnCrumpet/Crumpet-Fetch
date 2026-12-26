@@ -216,6 +216,15 @@ pub(super) fn followed(recipe: &Recipe, http: &dyn Http) -> Result<Vec<Release>>
     }])
 }
 
+/// The same for a recipe on somebody else's list, asking websites only, and whether that is
+/// only what was there before, since the website does not answer now.
+pub(super) fn followed_outside(recipe: &Recipe, http: &dyn Http) -> Result<(Vec<Release>, bool)> {
+    let outside = recipe::Outside::new(http);
+    let mut found = followed(recipe, &outside)?;
+    found.iter_mut().for_each(|release| release.assets.retain(|file| recipe::on_a_website(&file.url)));
+    Ok((found, outside.gave_an_old_answer()))
+}
+
 impl Source for Recipes {
     fn written_at(&self, key: &str) -> Option<String> {
         if self.own.iter().any(|recipe| recipe.id == key) {

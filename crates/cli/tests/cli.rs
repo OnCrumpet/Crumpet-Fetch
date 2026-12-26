@@ -389,24 +389,26 @@ fn a_plugin_is_listed_looked_at_and_checked() {
     assert!(check(fine).status.success());
     let wrong = check(&fine.replace("apps.json", ""));
     assert!(!wrong.status.success() && String::from_utf8_lossy(&wrong.stderr).contains("where its apps are"));
-    // One that was added stays held to the kind it was, also after another is taken out.
+    // One that was added stays known as a plugin, also after another is taken out: as one,
+    // it is not read from this device, where a list the person gave the address of may be.
     let files = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let at = server(files.clone());
     let apps = r#"{"apps":[{"id":"gauge","name":"Gauge","releases":[{"version":"1","files":[{"url":"a.zip"}]}]}]}"#;
     files.lock().unwrap().insert("apps.json".into(), apps.into());
     assert!(run_in(&home, &["repos", "off", "izzyondroid"]).status.success());
     let settings = find(&home, "settings.json").unwrap();
-    for (kind, shown) in [("source", true), ("recipes", false)] {
+    for (kind, shown) in [("", true), ("source", false), ("recipes", false)] {
         let lists = format!(
             r#"{{"stores":{{"lists":[{{"name":"Tools","url":"{at}/apps.json","key":"","plugin":"{kind}"}},
                 {{"name":"Other","url":"https://b.example/x.json"}}]}}}}"#
         );
         std::fs::write(&settings, lists).unwrap();
         assert!(run_in(&home, &["store", "remove", "Other"]).status.success());
+        let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(kept["stores"]["lists"][0]["plugin"].as_str().unwrap_or(""), kind);
         let show = run_in(&home, &["show", "own:tools/gauge"]);
         let said = String::from_utf8_lossy(&show.stdout).to_string() + &String::from_utf8_lossy(&show.stderr);
         assert_eq!(said.contains("Gauge"), shown, "{kind}: {said}");
-        assert_eq!(said.contains("no longer what it was"), !shown, "{kind}: {said}");
     }
     let _ = std::fs::remove_dir_all(home);
 }

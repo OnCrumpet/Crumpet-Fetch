@@ -29,6 +29,13 @@ impl Http for Web {
         meanwhile.into_iter().for_each(|meanwhile| meanwhile());
         file.map(|bytes| String::from_utf8(bytes).unwrap()).ok_or_else(|| Error::NotFound(url.into()))
     }
+    fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, _: u64) -> Result<Vec<u8>> {
+        // (One address here leads home.)
+        match fits(url) && !(url.ends_with("/away.json") && !fits("https://192.168.1.1/")) {
+            true => Ok(self.get(url)?.into_bytes()),
+            false => Err(Error::Parse(url.into())),
+        }
+    }
     fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
         unreachable!()
     }
@@ -372,8 +379,17 @@ fn a_shared_store_has_its_lists_on_websites() {
     let shared = look(Some(crate::plugins::Kind::Source)).unwrap();
     assert_eq!(shared.apps, Some(1), "what is on its website is there");
     let crate::stores::Accepted::List(added) = shared.accepted else { panic!() };
-    assert_eq!(OwnSources::new(http.clone(), vec![added]).search("gauge", 5).unwrap().len(), 1);
+    assert_eq!(OwnSources::new(http.clone(), vec![added.clone()]).search("gauge", 5).unwrap().len(), 1);
     assert!(!web.asked.lock().unwrap().iter().any(|asked| asked == "apply"));
+    // Nor where one leads on to.
+    web.change(&secret, |file| {
+        file["apps"][1] = serde_json::json!({ "url": "away.json", "sha256": "ef".repeat(32) });
+    });
+    assert!(look(Some(crate::plugins::Kind::Source)).is_err());
+    let later = OwnSources::new(http.clone(), vec![added]);
+    assert!(later.summary("workshop/gauge").is_err() && later.up_to_date("workshop/gauge").is_err());
+    assert!(!web.asked.lock().unwrap().iter().any(|asked| asked == "away.json"));
+    web.change(&secret, |file| file["apps"][1]["url"] = "http://192.168.1.1/apply".into());
     // One the person gave the address of may have them at home.
     assert!(look(None).is_err());
     assert!(web.asked.lock().unwrap().iter().any(|asked| asked == "apply"));

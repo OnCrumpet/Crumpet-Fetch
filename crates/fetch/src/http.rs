@@ -72,6 +72,12 @@ pub trait Http: Send + Sync {
         Ok(landed)
     }
 
+    /// The same past any cache, as bytes, and at most `max` of them.
+    fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, max: u64) -> Result<Vec<u8>> {
+        let _ = max;
+        Ok(self.get_only(url, fits)?.0.into_bytes())
+    }
+
     /// Stream a file to `dest`, reporting `(bytes so far, total if known)`. The callback
     /// returns `false` to cancel; the partial file is removed and `Error::Cancelled` returned.
     /// Returns the SHA-256 of what was written, as lowercase hex.
@@ -259,6 +265,10 @@ pub(crate) fn only_lands_at(url: &str) -> String {
 pub struct Now(pub std::sync::Arc<dyn Http>);
 
 impl Http for Now {
+    fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, max: u64) -> Result<Vec<u8>> {
+        self.0.get_only_now(url, fits, max)
+    }
+
     fn get(&self, url: &str) -> Result<String> {
         match self.0.get_if_changed(url, None, None, 64 << 20) {
             Ok(Some(answer)) => {
@@ -604,9 +614,9 @@ impl NetHttp {
     }
 
     /// Follow an address's redirects one at a time, each only if it `fits`, to what is
-    /// there and where that is. All of it within the time one answer has.
-    fn follow(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> Result<(Answer, String)> {
-        let until = std::time::Instant::now() + ANSWER_DEADLINE;
+    /// there and where that is. All of it `within` this time.
+    fn follow(&self, url: &str, fits: &dyn Fn(&str) -> bool, within: Duration) -> Result<(Answer, String)> {
+        let until = std::time::Instant::now() + within;
         let mut here = url.to_string();
         for _ in 0..8 {
             fitting(&here, fits)?;
@@ -945,16 +955,22 @@ impl Http for NetHttp {
 
     fn lands_at(&self, url: &str) -> Result<String> {
         // The answer is dropped unread: only where it was matters.
-        Ok(self.follow(url, &|_| true)?.1)
+        Ok(self.follow(url, &|_| true, ANSWER_DEADLINE)?.1)
     }
 
     fn get_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> Result<(String, String)> {
-        let (mut answer, landed) = self.follow(url, fits)?;
+        let (mut answer, landed) = self.follow(url, fits, ANSWER_DEADLINE)?;
         Ok((read_text(&mut answer)?, landed))
     }
 
     fn lands_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> Result<String> {
-        Ok(self.follow(url, fits)?.1)
+        Ok(self.follow(url, fits, ANSWER_DEADLINE)?.1)
+    }
+
+    fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, max: u64) -> Result<Vec<u8>> {
+        let within = if max > LARGE { LARGE_DEADLINE } else { ANSWER_DEADLINE };
+        let (mut answer, _) = self.follow(url, fits, within)?;
+        answer.body_mut().with_config().limit(max).read_to_vec().map_err(|e| Error::Network(e.to_string()))
     }
 
     fn post_json(&self, url: &str, body: &str) -> Result<String> {
@@ -1604,6 +1620,10 @@ impl<H: Http> CachedHttp<H> {
 }
 
 impl<H: Http> Http for CachedHttp<H> {
+    fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, max: u64) -> Result<Vec<u8>> {
+        self.inner.get_only_now(url, fits, max)
+    }
+
     fn download_for_cache(
         &self,
         url: &str,
@@ -1754,6 +1774,10 @@ impl<H: Http> Http for CachedHttp<H> {
 }
 
 impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
+    fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, max: u64) -> Result<Vec<u8>> {
+        (**self).get_only_now(url, fits, max)
+    }
+
     fn download_for_cache(
         &self,
         url: &str,
@@ -2102,7 +2126,10 @@ mod tests {
         assert!(http.get_only(&format!("{at}/out"), &fits).is_err());
         assert!(http.lands_only(&format!("{at}/out"), &fits).is_err());
         assert!(http.get_only(&format!("{at}/router"), &fits).is_err());
-        assert_eq!(*asked.lock().unwrap(), ["/out", "/out"], "the router is never asked");
+        assert!(http.get_only_now(&format!("{at}/out"), &fits, 100).is_err());
+        assert_eq!(*asked.lock().unwrap(), ["/out", "/out", "/out"], "the router is never asked");
+        assert_eq!(http.get_only_now(&format!("{at}/on"), &fits, 8).unwrap(), b"one\ntwo\n");
+        assert!(http.get_only_now(&format!("{at}/on"), &fits, 7).is_err(), "more than was wanted");
         asked.lock().unwrap().clear();
         for _ in 0..2 {
             let (text, landed) = http.get_only(&format!("{at}/on"), &fits).unwrap();
