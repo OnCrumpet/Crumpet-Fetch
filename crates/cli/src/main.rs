@@ -4,6 +4,7 @@
 use crumpet_fetch::catalog::UpdateStatus;
 use crumpet_fetch::library::{now_unix, Files, InstalledApp, Library, Opened};
 use crumpet_fetch::model::{human_count, human_size, AppId, SourceKind};
+use crumpet_fetch::parental::Family;
 use crumpet_fetch::platform::PRESETS;
 use crumpet_fetch::{Catalog, Platform};
 use crumpet_fetch_install::install::{self, Dirs};
@@ -296,6 +297,13 @@ fn main() -> ExitCode {
         repositories.added.clear();
     }
     catalog.use_repositories(&repositories);
+    // What finds or shows something goes by Family mode as the apps do. What looks after
+    // the programs already here does not: their updates are for everyone's good.
+    let finds = ["discover", "category", "search", "show", "install", "archive", "indexers"]; // (not shown)
+    let family = Family::look(&state_path.library).policy();
+    if args.first().is_some_and(|command| finds.contains(&command.as_str())) {
+        catalog.set_parental(family);
+    }
     if !demo && !for_an_assistant {
         own.stores.use_in(&mut catalog, &dirs);
     }
@@ -350,6 +358,11 @@ fn main() -> ExitCode {
         }
         Some("qbittorrent") if args.len() >= 4 => qbittorrent(&catalog, &args[1..]),
         Some("torrent") if args.len() == 3 => fetch_torrent(&args[1], &args[2]),
+        // As in the apps: what people upload is not searched for, since nothing says what
+        // of it is for adults.
+        Some("archive" | "indexers") if family.family_mode => {
+            Err("This is not available while Family mode is on.".to_string())
+        }
         Some("indexers") if args.len() >= 2 => indexers(&catalog, &args[1..]),
         Some("archive") if args.len() >= 2 => {
             // crumpet-fetch archive [--unstated] <words>: what the Internet Archive search finds.
@@ -413,6 +426,7 @@ fn device(catalog: &Catalog) {
 }
 
 fn discover(catalog: &Catalog) {
+    catalog.look_up_featured_ages();
     for section in catalog.featured() {
         println!("{}", section.title);
         for app in section.apps {

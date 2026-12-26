@@ -255,6 +255,11 @@ pub trait Source: Send + Sync {
         Ok(None)
     }
 
+    /// Do its lists leave out an app's age, which its page tells (see `age_on_its_page`)?
+    fn lists_tell_no_age(&self) -> bool {
+        false
+    }
+
     /// The addresses an app's entry names (its home page, its code, its licence) that
     /// a search's hit does not carry: what says whether a project on a code host is
     /// this app's own (see `merge::same_project`). Empty for a source whose hits have

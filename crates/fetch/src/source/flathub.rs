@@ -1009,6 +1009,10 @@ impl Source for Flathub {
         self.appstream(key).map(|app| Some((app.adult(), app.min_age())))
     }
 
+    fn lists_tell_no_age(&self) -> bool {
+        true
+    }
+
     fn summary(&self, key: &str) -> Result<AppSummary> {
         let a = self.appstream(key)?;
         let verified = a.verified();
