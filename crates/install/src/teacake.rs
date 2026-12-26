@@ -19,13 +19,13 @@
 //!
 //! What is not left to Teacake:
 //!
-//! - **Which file it is.** It looks at no signature. Only a file whose checksum the source
-//!   gives is installed, and only as the app that was asked for.
+//! - **Which file it is.** It checks that a file is signed, not who by. Only a file whose
+//!   checksum the source gives is installed, and only as the app that was asked for.
 //! - **Who made the update.** As on Android, a copy signed by somebody else does not take
-//!   the place of the one that is there.
-//! - **Which engine.** Where its own build of APK Starter cannot be had it installs the
-//!   official one and does not say so. That one lacks what keeps the apps apart from the
-//!   person's files, so it is not used here.
+//!   the place of the one that is there. (Teacake 0.1.0 and later refuse it too.)
+//! - **Which engine.** The official APK Starter lacks what keeps the apps apart from the
+//!   person's files, so it is not used here. Teacake 0.1.0 and later set it up only when
+//!   told to; the copy a system has may be another.
 
 use crate::install::stage::{self, Stage};
 use crate::install::{journal, Dirs};
@@ -459,8 +459,8 @@ fn write_start(dirs: &Dirs, runner: &Path, folder: &Path, package: &str, signer:
     std::fs::write(folder.join("signer"), signer)?;
     let start = folder.join(RUN);
     // Teacake starts it in whatever engine it finds. Only in its own is the app kept apart,
-    // so without that one it is not started from here. [The entry Teacake makes in the app
-    // menu has no such check: that is for Teacake to add.]
+    // so without that one it is not started from here. (Teacake 0.1.1 and later check it
+    // too, also from the entry they make in the app menu.)
     let own = |root: &PathBuf| format!("{}/*/{}/active", quoted(&root.join("app").join(FLATPAK.0)), FLATPAK.1);
     let script = format!(
         "#!/bin/sh\n# Written by Crumpet Market.\n\
@@ -518,8 +518,8 @@ pub(crate) fn remove(dirs: &Dirs, program: &Path) -> Result<()> {
             Error::Unsupported("Teacake isn't on this computer any more, and only it can remove Android apps.".into())
         })?;
         let asked = ask(&runner, &["uninstall", &package, "--engine", ENGINE], &mut || true)?;
-        // It has no word for an app that was not there, one removed without Crumpet: so it
-        // is asked what is.
+        // The app may have been gone already, removed without Crumpet. Only Teacake 0.1.1 and
+        // later have a word for that (`not_installed`), so it is asked what is there.
         if let Err((_, said)) = asked {
             if has_app(&runner, &package) != Some(false) {
                 return Err(Told::new(format!("{NAME} could not be removed."))
