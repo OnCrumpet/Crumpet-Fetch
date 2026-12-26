@@ -208,6 +208,12 @@ fn a_reported_repository_is_known_however_its_address_is_written() {
     for address in ["https://ada.github.io/other/l.json", "https://github.com/ada", "https://github.io/ada/tools"] {
         assert!(!not_reported(web.as_ref(), address).unwrap(), "{address}");
     }
+    // Whatever is typed around it.
+    let raw = "raw.githubusercontent.com/ada/tools/HEAD/l.json";
+    let arch = crate::Catalog::with_sources(arch(), web.clone(), Vec::new(), crate::demo::index());
+    for typed in [format!("flatpak+{raw}"), format!("{raw}#a://b"), format!(" https://{raw}?x#y")] {
+        assert_eq!(arch.look_at_store(&typed, &Default::default()).unwrap_err().told("").summary, HARMFUL, "{typed}");
+    }
     // Neither as an Android repository, whichever way it is added.
     let link = "https://ada.github.io/tools/fdroid/repo?fingerprint=".to_string() + &"ab".repeat(32);
     let catalog = crate::Catalog::with_sources(

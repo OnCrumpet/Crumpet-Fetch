@@ -39,8 +39,10 @@ pub struct Live {
     pub files: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<SignIn>,
-    /// Somebody shared this store as a plugin: it is asked only at websites, wherever it
-    /// leads on to (see [`Live::on_websites`]).
+    /// Somebody shared this store as a plugin: none of its addresses is anything but a
+    /// website's, and what anybody may ask of them is not asked anywhere else either,
+    /// wherever they lead on to. (What is asked with the person's sign-in there follows its
+    /// server as anywhere: that sign-in does not go along to another.)
     #[serde(skip)]
     pub shared: bool,
 }

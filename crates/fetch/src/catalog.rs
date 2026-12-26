@@ -1070,15 +1070,22 @@ impl Catalog {
     /// of the kinds Crumpet knows it is, and say what adding it would add (see
     /// `crate::stores`). `have` is what the person added before. Nothing is added.
     pub fn look_at_store(&self, text: &str, have: &crate::stores::Have) -> Result<crate::stores::Offer> {
+        self.look_at_store_as(text, have, None)
+    }
+
+    fn look_at_store_as(
+        &self,
+        text: &str,
+        have: &crate::stores::Have,
+        plugin: Option<crate::plugins::Kind>,
+    ) -> Result<crate::stores::Offer> {
         if crate::fdroid::link::parse(text).is_some() {
             if self.platform.os != crate::platform::Os::Android {
                 return Err(crate::stores::for_android().into());
             }
             return Ok(crate::stores::Offer::of_repository(self.look_at_repository(text)?));
         }
-        let unchecked = crate::plugins::not_reported(self.http.as_ref(), text)?;
-        let offer = crate::stores::look_at(text, &self.http, &self.platform, have)?;
-        Ok(crate::stores::Offer { unchecked, ..offer })
+        crate::stores::look_at_as(text, &self.http, &self.platform, have, plugin)
     }
 
     /// The plugins people have shared on GitHub (see `crate::plugins`). For when the
@@ -1106,7 +1113,7 @@ impl Catalog {
         have: &crate::stores::Have,
     ) -> Result<crate::plugins::Look> {
         use crate::source::own::OwnSources;
-        let mut offer = self.look_at_store(&plugin.address, have)?;
+        let mut offer = self.look_at_store_as(&plugin.address, have, Some(plugin.kind))?;
         let is_recipes = offer.kind == crate::stores::RECIPES;
         if is_recipes != (plugin.kind == crate::plugins::Kind::Recipes) {
             return Err(crate::plugins::not_as_it_says(plugin));

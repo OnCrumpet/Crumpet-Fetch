@@ -354,6 +354,31 @@ fn what_a_store_answers_itself_is_only_what_its_signed_file_says() {
     let _ = std::fs::remove_dir_all(cache);
 }
 
+/// One that somebody shared is not asked for lists anywhere but on websites: not to look
+/// at it, and not later.
+#[test]
+fn a_shared_store_has_its_lists_on_websites() {
+    let (secret, public) = new_key().unwrap();
+    let web = Arc::new(Web::default());
+    web.publish(1, "1.0", &[&public], &[&secret]);
+    let home = |file: &mut serde_json::Value| {
+        let part = serde_json::json!({ "url": "http://192.168.1.1/apply", "sha256": "cd".repeat(32) });
+        file["apps"].as_array_mut().unwrap().push(part);
+    };
+    web.change(&secret, home);
+    let arch = Platform::preset("linux-x64-arch").unwrap();
+    let http: Arc<dyn Http> = web.clone();
+    let look = |plugin| crate::stores::look_at_as(AT, &http, &arch, &Default::default(), plugin);
+    let shared = look(Some(crate::plugins::Kind::Source)).unwrap();
+    assert_eq!(shared.apps, Some(1), "what is on its website is there");
+    let crate::stores::Accepted::List(added) = shared.accepted else { panic!() };
+    assert_eq!(OwnSources::new(http.clone(), vec![added]).search("gauge", 5).unwrap().len(), 1);
+    assert!(!web.asked.lock().unwrap().iter().any(|asked| asked == "apply"));
+    // One the person gave the address of may have them at home.
+    assert!(look(None).is_err());
+    assert!(web.asked.lock().unwrap().iter().any(|asked| asked == "apply"));
+}
+
 #[test]
 fn an_app_is_not_called_up_to_date_by_a_store_that_could_not_be_read_anew() {
     use crate::catalog::UpdateStatus;

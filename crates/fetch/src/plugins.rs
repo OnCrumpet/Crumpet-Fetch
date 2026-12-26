@@ -600,7 +600,10 @@ fn repositories_of(address: &str) -> Vec<String> {
     }
     let part = |at: usize| parts.get(at).map_or("", String::as_str);
     match (host.as_str(), host.strip_suffix(".github.io")) {
-        ("raw.githubusercontent.com" | "github.com" | "www.github.com", _) => vec![format!("{}/{}", part(0), part(1))],
+        (
+            "github.com" | "www.github.com" | "raw.githubusercontent.com" | "raw.github.com" | "codeload.github.com",
+            _,
+        ) => vec![format!("{}/{}", part(0), part(1))],
         // (A folder of the owner's own site, or a repository's.)
         (_, Some(owner)) => vec![format!("{owner}/{}", part(0)), format!("{owner}/{owner}.github.io")],
         _ => Vec::new(),

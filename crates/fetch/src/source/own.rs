@@ -546,8 +546,17 @@ pub struct OwnSources {
     /// The lists as they were last read, by address, each with the text it was read from:
     /// every search and every page asks for them again.
     lists: Arc<Mutex<BTreeMap<String, Kept>>>,
+    /// What came of following a recipe whose website did not answer, by the app's key, for a
+    /// moment: a check for updates asks for the same twice in a row.
+    silent: Arc<Mutex<BTreeMap<String, Silent>>>,
     owned: Owned,
 }
+
+/// When a website did not answer, and what it said before that, or what went wrong.
+type Silent = (Instant, std::result::Result<Vec<Release>, crate::told::Told>);
+
+/// How long a website that did not answer is not asked again.
+const SILENT_FOR: Duration = Duration::from_secs(20);
 
 /// A list's text, the shared recipes' names it was held to, and the apps on it.
 struct Kept {
@@ -569,6 +578,7 @@ impl OwnSources {
             since: BTreeMap::new(),
             failed: Arc::default(),
             lists: Arc::default(),
+            silent: Arc::default(),
             owned: Owned::default(),
         }
     }
@@ -595,6 +605,7 @@ impl OwnSources {
             key: &added.key,
             places: self.places.as_ref(),
             since: self.since.get(&added.id()).copied().unwrap_or(0),
+            shared: added.plugin.is_some(),
         }
     }
 
@@ -692,6 +703,29 @@ impl OwnSources {
         Ok((added, app))
     }
 
+    /// What a recipe finds on its app's website, and whether that is only what was there
+    /// before, since the website does not answer now.
+    fn follow(&self, key: &str, recipe: &Recipe) -> Result<(Vec<Release>, bool)> {
+        let silent = || self.silent.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, came)) = silent().get(key).filter(|(at, _)| at.elapsed() < SILENT_FOR) {
+            return Ok((came.clone()?, true));
+        }
+        let outside = recipe::Outside::new(self.http.as_ref());
+        let mut found = super::recipes::followed(recipe, &outside);
+        for release in found.iter_mut().flatten() {
+            release.assets.retain(|file| recipe::on_a_website(&file.url));
+        }
+        let old = outside.gave_an_old_answer();
+        match &found {
+            Ok(found) if old => drop(silent().insert(key.to_string(), (Instant::now(), Ok(found.clone())))),
+            Err(e @ Error::Network(_)) => {
+                drop(silent().insert(key.to_string(), (Instant::now(), Err(e.told(recipe.name.trim())))))
+            }
+            _ => {}
+        }
+        Ok((found?, old))
+    }
+
     /// Why an app is no longer to be had from a source that could be read.
     fn why_gone(&self, added: &Added, id: &str) -> Error {
         let text = match added.key.is_empty() {
@@ -708,7 +742,8 @@ impl OwnSources {
             ))
             .detail(format!(
                 "So it no longer gets this one from “{}”, and finds no newer version of it there. To have updates \
-                 again, search for the app and install it from its own page.",
+                 again, search for the app and install it from its own page. If it isn't found, update Crumpet \
+                 Market first.",
                 added.name
             ))
             .into(),
@@ -950,11 +985,7 @@ impl Source for OwnSources {
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         let (added, app) = self.find(key)?;
         match &app.recipe {
-            Some(recipe) => {
-                let mut found = super::recipes::followed(recipe, &recipe::Outside::new(self.http.as_ref()))?;
-                found.iter_mut().for_each(|release| release.assets.retain(|file| recipe::on_a_website(&file.url)));
-                Ok(found)
-            }
+            Some(recipe) => Ok(self.follow(key, recipe)?.0),
             None => self.releases_of(added, app),
         }
     }
@@ -981,9 +1012,7 @@ impl Source for OwnSources {
             // The list says how to look, and the app's own website what there is.
             let app = self.read(added)?.into_iter().find(|app| app.id == id);
             let Some(recipe) = app.and_then(|app| app.recipe) else { return Ok(()) };
-            let outside = recipe::Outside::new(self.http.as_ref());
-            super::recipes::followed(&recipe, &outside)?;
-            return match outside.gave_an_old_answer() {
+            return match self.follow(key, &recipe)?.1 {
                 true => Err(Error::Network(format!("{}'s website could not be read just now.", recipe.name.trim()))),
                 false => Ok(()),
             };
@@ -1216,9 +1245,10 @@ mod tests {
     #[test]
     fn an_old_answer_of_an_apps_website_is_not_up_to_date() {
         use crate::http::CachedHttp;
-        struct Site(Arc<std::sync::atomic::AtomicBool>);
+        struct Site(Arc<std::sync::atomic::AtomicBool>, Arc<Mutex<u32>>);
         impl Http for Site {
             fn get(&self, url: &str) -> Result<String> {
+                *self.1.lock().unwrap() += u32::from(url != AT);
                 match url {
                     AT => Ok(r#"{ "recipes": [ { "id": "gauge", "name": "Gauge", "homepage": "https://g.example/",
                         "hosts": ["g.example"], "version": { "page": "https://g.example/", "find": "v([0-9.]+)" },
@@ -1239,8 +1269,9 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("crumpet-fetch-old-site-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        let asked = Arc::new(Mutex::new(0));
         let down = Arc::new(std::sync::atomic::AtomicBool::default());
-        let web = Arc::new(CachedHttp::new(Site(down.clone()), dir.clone(), Duration::from_secs(3600)));
+        let web = Arc::new(CachedHttp::new(Site(down.clone(), asked.clone()), dir.clone(), Duration::from_secs(3600)));
         let own = OwnSources::new(web, shared(Kind::Recipes, RECIPES).added);
         let version = || own.releases("tools/gauge").unwrap()[0].version.clone();
         assert_eq!(version(), "2.0");
@@ -1254,6 +1285,7 @@ mod tests {
         assert_eq!(version(), "2.0", "what was found before is still shown");
         let said = own.up_to_date("tools/gauge").unwrap_err().to_string();
         assert!(said.contains("Gauge's website"), "{said}");
+        assert_eq!(*asked.lock().unwrap(), 2, "once while it answered, and once since");
         let _ = std::fs::remove_dir_all(dir);
     }
 

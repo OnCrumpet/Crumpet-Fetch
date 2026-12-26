@@ -28,6 +28,7 @@ use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::model::SourceKind;
 use crate::platform::{Os, Platform};
+use crate::plugins::{not_reported, Kind};
 use crate::source::own::{self, slug, valid_address};
 use crate::source::{flatpaks, signed};
 use crate::told::{Action, Helper, Told};
@@ -334,10 +335,17 @@ pub fn is_taken(name: &str, have: &Have) -> bool {
     names(have).iter().any(|known| slug(known) == slug(name) || looks(known) == looks(name))
 }
 
-fn of_signed(http: &Arc<dyn Http>, address: &str, key: Option<&str>, have: &Have) -> Result<Offer> {
+fn of_signed(
+    http: &Arc<dyn Http>,
+    address: &str,
+    key: Option<&str>,
+    have: &Have,
+    plugin: Option<Kind>,
+) -> Result<Offer> {
     let found = signed::look(http.as_ref(), address, key)?;
     let name = own_name(&found.manifest.name, address, have);
-    let added = own::Added { name: name.clone(), url: address.to_string(), key: found.key, ..Default::default() };
+    let added =
+        own::Added { name: name.clone(), url: address.to_string(), key: found.key, plugin, ..Default::default() };
     let apps = own::OwnSources::new(http.clone(), vec![added.clone()]).count()?;
     let detail = match key {
         Some(_) => format!(
@@ -397,9 +405,36 @@ fn of_list(http: &Arc<dyn Http>, address: &str, have: &Have) -> Result<Offer> {
 /// Work out what is behind an address. Android repositories go by their links alone,
 /// and are looked at by the catalog, which has the place they are kept.
 pub(crate) fn look_at(text: &str, http: &Arc<dyn Http>, platform: &Platform, have: &Have) -> Result<Offer> {
+    look_at_as(text, http, platform, have, None)
+}
+
+/// The same for what somebody shared as a plugin of this kind.
+pub(crate) fn look_at_as(
+    text: &str,
+    http: &Arc<dyn Http>,
+    platform: &Platform,
+    have: &Have,
+    plugin: Option<Kind>,
+) -> Result<Offer> {
     let (address, key) = typed(text).ok_or_else(|| {
         Told::new("That isn't an address.").detail("A store's address looks like https://apps.example.org.")
     })?;
+    // (The address as it is fetched, whatever was typed; and the one that was found, which
+    // for a Flatpak store is another.)
+    let unchecked = not_reported(http.as_ref(), &address)?;
+    let offer = found_at(address, key, http, platform, have, plugin)?;
+    let unchecked = not_reported(http.as_ref(), &offer.address)? || unchecked;
+    Ok(Offer { unchecked, ..offer })
+}
+
+fn found_at(
+    address: String,
+    key: Option<String>,
+    http: &Arc<dyn Http>,
+    platform: &Platform,
+    have: &Have,
+    plugin: Option<Kind>,
+) -> Result<Offer> {
     let host = host(&address).to_string();
     if ["flathub.org", "dl.flathub.org"].contains(&host.as_str()) && !address.contains("beta") {
         return Err(Told::new("Crumpet Market already has Flathub.")
@@ -435,7 +470,7 @@ pub(crate) fn look_at(text: &str, http: &Arc<dyn Http>, platform: &Platform, hav
             return of_flatpak(&text, platform, have);
         }
         if signed::is_manifest(&text) {
-            return of_signed(http, url, key.as_deref(), have);
+            return of_signed(http, url, key.as_deref(), have, plugin);
         }
         let json = serde_json::from_str::<serde_json::Value>(&text)
             .is_ok_and(|file| file["apps"].is_array() || file["recipes"].is_array());
