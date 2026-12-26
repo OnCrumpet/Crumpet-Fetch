@@ -1616,7 +1616,7 @@ impl Http for DemoHttp {
                 .iter()
                 .filter(|game| asked.contains(&format!("\"appid\":{}}}", game.0)))
                 .map(|game| {
-                    json!({ "appid": game.0, "name": game.1, "assets": {
+                    json!({ "appid": game.0, "name": game.1, "tags": [{ "tagid": 3959, "weight": 1 }], "assets": {
                         "asset_url_format": format!("steam/apps/{}/${{FILENAME}}", game.0),
                         "main_capsule": "docs/screenshot-1.png" } })
                 })
