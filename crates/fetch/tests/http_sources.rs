@@ -2177,3 +2177,62 @@ fn a_project_that_only_goes_by_an_apps_name_never_stands_in_for_it() {
     assert_eq!(on("macos-arm64", "tern"), [["github:harbour/tern", "brew:tern"]]);
     assert_eq!(on("linux-x64-arch", "tern"), [["flathub:org.harbour.Tern", "github:harbour/tern"]]);
 }
+
+/// A tag asks each store what it files under it: Steam by the tag's number, leaving out
+/// what is only a little of the kind; GOG by its slug; Flathub's own search for the games
+/// that say it of themselves. What fits and is liked comes before what sells.
+#[test]
+fn a_tag_finds_the_games_filed_under_it() {
+    use crumpet_fetch::source::flathub::Flathub;
+    use crumpet_fetch::source::gog::Gog;
+    use crumpet_fetch::source::steam::Steam;
+    use crumpet_fetch::source::Source;
+    let tags = r#"{"response":{"tags":[{"tagid":3959,"name":"Rogue-lite"},{"tagid":122,"name":"RPG"}]}}"#;
+    let row = |id: u32, name: &str, tags: &str, on: &str, liked: &str| {
+        format!(
+            r#"<a data-ds-appid=\"{id}\" data-ds-tagids=\"[{tags}]\"><span class=\"title\">{name}</span><span class=\"platform_img {on}\"></span><span data-tooltip-html=\"Positive&lt;br&gt;{liked} user reviews for this game are positive.\"></span></a>"#
+        )
+    };
+    let page = format!(
+        r#"{{"results_html":"{}{}{}{}"}}"#,
+        row(1, "Sells Best", "19,122,9,4,5,6,3959", "win", "60% of the 9,000"),
+        row(2, "Hardly One", "19,122", "win", "99% of the 90,000"),
+        row(3, "Well Liked", "19,3959", "win", "97% of the 50,000"),
+        row(4, "For A Mac", "3959", "mac", "97% of the 50,000"),
+    );
+    let gog = r#"{"products":[
+        {"id":"11","title":"Sold","reviewsRating":30,"reviewsCount":900,"operatingSystems":["linux"]},
+        {"id":"12","title":"Loved","reviewsRating":48,"reviewsCount":900,"operatingSystems":["linux"]}]}"#;
+    let flathub = r#"{"hits":[
+        {"app_id":"org.example.Few","name":"Few","summary":"Dive.","main_categories":"game","keywords":["rogue-lite"],"installs_last_month":300},
+        {"app_id":"org.example.Unknown","name":"Unknown","summary":"A roguelite","main_categories":"game","installs_last_month":5},
+        {"app_id":"org.example.Weather","name":"Weather","summary":"A roguelite forecast","main_categories":"utility","installs_last_month":9000},
+        {"app_id":"org.example.Other","name":"Other","summary":"A strategy game","main_categories":"game","keywords":null,"installs_last_month":800},
+        {"app_id":"org.example.Many","name":"Many","summary":"The roguelite, again!","main_categories":"game","installs_last_month":700}]}"#;
+    let server = Server::start(vec![
+        ("/st/api/browse/IStoreService/GetTagList/v1/?language=english", Reply::json(tags)),
+        (
+            "/st/search/results/?infinite=1&count=100&start=0&cc=US&l=english&category1=998&filter=topsellers&tags=3959",
+            Reply::json(&page),
+        ),
+        (
+            "/cat/catalog?limit=48&tags=in:roguelite,rogue-lite&order=desc:bestselling&productType=in:game,pack&countryCode=US&locale=en-US&currencyCode=USD",
+            Reply::json(gog),
+        ),
+        ("/fh/search?locale=en", Reply::json(flathub)),
+    ]);
+    let http = || Arc::new(client(&server, None));
+    let linux = Platform::preset("linux-x64-debian").unwrap();
+    let names = |source: &dyn Source, tag: &str| -> Vec<String> {
+        source.filed_under(tag, 10).into_iter().map(|app| app.name).collect()
+    };
+    let steam = Steam::with_api(http(), &server.url("/st/api"), &linux, vec![], true);
+    assert_eq!(names(&steam, "Roguelite"), ["Well Liked", "Sells Best"]);
+    assert!(names(&steam, "Gardening").is_empty(), "no such tag");
+    assert_eq!(steam.tag_in_english("role-playing").as_deref(), Some("RPG"));
+    let gog = Gog::with_apis(http(), &linux, &server.url("/cat"), &server.url("/api"), &server.url("/rev"));
+    assert_eq!(names(&gog, "Roguelite"), ["Loved", "Sold"]);
+    assert!(names(&gog, "生存").is_empty());
+    let flathub = Flathub::with_api(http(), &server.url("/fh"), Vec::new());
+    assert_eq!(names(&flathub, "Roguelite"), ["Many", "Few"]);
+}

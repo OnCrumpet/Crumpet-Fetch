@@ -145,7 +145,7 @@ const AFTER: &[&str] = &["indie", "casual"]; // (not shown)
 
 /// Lower case, with "-", "_", "&" and "'" read alike, for telling two words apart
 /// (the same as `categories::map`'s).
-fn plain(name: &str) -> String {
+pub(crate) fn plain(name: &str) -> String {
     let lower = name.trim().to_lowercase().replace(['-', '_'], " ").replace('\'', ""); // (not shown)
     lower.replace(" & ", " and ").replace(" + ", " and ").split_whitespace().collect::<Vec<_>>().join(" ")
     // (not shown)

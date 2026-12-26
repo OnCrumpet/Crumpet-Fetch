@@ -26,6 +26,8 @@ COMMANDS:
     discover               List featured apps that work here
     category [name]        The kinds of app there are here, or every app of one kind
                            (a category or a kind of game), each source's list in turn
+    tag <id> <tag>         The games filed under a tag of this game (Roguelite), the best
+                           of each source in turn
     search <words>         Search all sources; only installable apps are listed
     show <id>              Files this machine can install from an app, and why others are hidden
     install <id> [n]       Download and install option n (default 1) of an app
@@ -299,7 +301,7 @@ fn main() -> ExitCode {
     catalog.use_repositories(&repositories);
     // What finds or shows something goes by Family mode as the apps do. What looks after
     // the programs already here does not: their updates are for everyone's good.
-    let finds = ["discover", "category", "search", "show", "install", "archive", "indexers"]; // (not shown)
+    let finds = ["discover", "category", "tag", "search", "show", "install", "archive", "indexers"]; // (not shown)
     let family = Family::look(&state_path.library).policy();
     if args.first().is_some_and(|command| finds.contains(&command.as_str())) {
         catalog.set_parental(family);
@@ -330,6 +332,10 @@ fn main() -> ExitCode {
         }
         Some("category") if args.len() <= 2 => {
             category(&catalog, args.get(1).map(String::as_str));
+            Ok(())
+        }
+        Some("tag") if args.len() > 2 => {
+            tagged(&catalog, &args[1], &args[2..].join(" "));
             Ok(())
         }
         Some("search") if args.len() > 1 => {
@@ -454,6 +460,18 @@ fn category(catalog: &Catalog, name: Option<&str>) {
             println!("  {:<44} {:<24} {}", app.id.to_string(), kinds, app.name);
         }
         println!();
+    }
+}
+
+/// The games filed under a tag of a game, as pressing it on the game's page lists them.
+fn tagged(catalog: &Catalog, of: &str, tag: &str) {
+    let Some(apps) = AppId::parse(of).and_then(|of| catalog.tagged(tag, &of, 60)) else {
+        println!("No games are filed under \"{tag}\" here. Try: crumpet-fetch search {tag}");
+        return;
+    };
+    for app in apps {
+        let liked = app.rating.map(|rating| format!("{:.0}% of {}", rating.stars * 20.0, rating.count));
+        println!("  {:<44} {:<16} {}", app.id.to_string(), liked.unwrap_or_default(), app.name);
     }
 }
 

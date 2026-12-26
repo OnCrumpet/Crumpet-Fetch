@@ -2364,7 +2364,7 @@ impl Catalog {
 
     /// A search's list without what Family mode leaves out. Gone through once more where
     /// apps kept on record were put in, which no source's answer had.
-    fn for_this_family_only(&self, apps: &mut Vec<AppSummary>) {
+    pub(crate) fn for_this_family_only(&self, apps: &mut Vec<AppSummary>) {
         self.look_up_ages(apps);
         apps.retain(|app| !self.left_out(app));
     }

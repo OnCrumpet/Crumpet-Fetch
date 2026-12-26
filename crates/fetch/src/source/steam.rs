@@ -1542,6 +1542,13 @@ fn own_picture(url: Option<String>) -> Option<String> {
     })
 }
 
+/// The number of the tag that goes by this name, or by another word for it.
+fn number_of(names: &std::collections::HashMap<u64, String>, tag: &str) -> Option<u64> {
+    crate::tagged::words_for(tag)
+        .iter()
+        .find_map(|word| names.iter().find(|(_, name)| crate::tags::plain(name) == *word).map(|(number, _)| *number))
+}
+
 /// The names of Steam's tags by number, for each language asked (see
 /// `Steam::tag_names`): asked once while Crumpet Market runs.
 static TAG_NAMES: std::sync::OnceLock<
@@ -2175,6 +2182,61 @@ impl Source for Steam {
             })
             .collect();
         (!apps.is_empty()).then(|| super::Browsed { order: "Top sellers on Steam".to_string(), apps })
+    }
+
+    /// The best of what its players tag so, from the hundred of them that sell best.
+    /// [Run against store.steampowered.com on 2026-12-26 with 20 tags.]
+    fn filed_under(&self, tag: &str, limit: usize) -> Vec<AppSummary> {
+        let names = self.tag_names("english"); // (not shown)
+        let Some(tag) = number_of(&names, tag).and_then(|tag| u32::try_from(tag).ok()) else { return Vec::new() };
+        let page = format!(
+            "{}/search/results/?infinite=1&count=100&start=0&cc={}&l=english&category1=998&filter=topsellers&tags={tag}",
+            self.api.strip_suffix("/api").unwrap_or(&self.api),
+            self.country
+        );
+        #[derive(Deserialize)]
+        struct Page {
+            #[serde(default)]
+            results_html: String,
+        }
+        let answer = self.http.get(&page).ok().and_then(|text| serde_json::from_str::<Page>(&text).ok());
+        let Some(html) = answer.map(|page| page.results_html) else { return Vec::new() };
+        let thought = reviewed(&html);
+        // The page names each game's first seven tags, the most voted first: a tag that is
+        // not among them says little of it (Portal 2 and Elden Ring are "Fantasy" too).
+        let found: Vec<(f32, ListedGame)> = listed_in(&html)
+            .into_iter()
+            .filter(|(_, _, on, ..)| self.runs_here(on).is_some())
+            .filter_map(|game| {
+                let place = game.4.iter().position(|given| *given == tag)?;
+                let (liked, count) = thought.get(&game.0).copied().unwrap_or_default();
+                let worth = crate::tagged::worth(Some(place), liked as f32 / 100.0, count, 200_000);
+                Some((worth, game))
+            })
+            .collect();
+        let mut best = crate::tagged::best_first(found);
+        best.truncate(limit);
+        let rated = self.rated_among(&best.iter().map(|(id, ..)| *id).collect::<Vec<u64>>());
+        best.into_iter()
+            .map(|(id, name, _, picture, _)| {
+                let mut app = AppSummary::new(AppId::new(SourceKind::Steam, id.to_string()), name);
+                Self::mark_rated(&mut app, id, &rated);
+                app.homepage = format!("https://store.steampowered.com/app/{id}");
+                app.icon_url = art_or(&rated, id, picture);
+                app.categories = vec!["games"];
+                if let Some((liked, count)) = thought.get(&id).copied().filter(|(_, count)| *count > 0) {
+                    app.popularity = Some(u64::from(count));
+                    app.rating = Some(Rating { stars: 5.0 * liked.min(100) as f32 / 100.0, count, spread: [0; 5] });
+                }
+                self.mark_installed(app)
+            })
+            .collect()
+    }
+
+    fn tag_in_english(&self, tag: &str) -> Option<String> {
+        let language = *LANGUAGE.read().unwrap();
+        let number = number_of(&self.tag_names(language), tag)?;
+        self.tag_names("english").remove(&number) // (not shown)
     }
 
     fn shelves(&self) -> Vec<crate::shelves::Shelf> {

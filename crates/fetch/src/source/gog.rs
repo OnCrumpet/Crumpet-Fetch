@@ -942,6 +942,44 @@ impl Source for Gog {
         let apps = self.bestselling(genres, None, limit);
         (!apps.is_empty()).then(|| super::Browsed { order: "Best sellers on GOG".to_string(), apps })
     }
+
+    /// The best of the 48 best-selling games GOG files under a tag. It is asked by the
+    /// tag's slug ("hack-and-slash"), several being any of them, and answers one it does
+    /// not know with nothing. [Run against catalog.gog.com on 2026-12-26 with nine tags;
+    /// a made-up one found no games.]
+    fn filed_under(&self, tag: &str, limit: usize) -> Vec<AppSummary> {
+        let slugs: Vec<String> = crate::tagged::words_for(tag)
+            .iter()
+            .map(|word| word.replace(' ', "-"))
+            .filter(|slug| !slug.is_empty() && slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+            .collect();
+        if slugs.is_empty() {
+            return Vec::new();
+        }
+        let url = format!(
+            "{}/catalog?limit=48&tags=in:{}&order=desc:bestselling&productType=in:game,pack&countryCode={}&locale=en-US&currencyCode={}",
+            self.catalog,
+            slugs.join(","),
+            self.country,
+            crate::region::currency_of(&self.country)
+        );
+        let found = self.http.get(&url).ok().and_then(|text| serde_json::from_str::<Found>(&text).ok());
+        let games = found.map(|found| found.products).unwrap_or_default();
+        let found: Vec<(f32, AppSummary)> = games
+            .iter()
+            .filter(|listed| self.made_for_here(listed))
+            .filter_map(|listed| listed.summary(&self.country))
+            .map(|app| {
+                let (liked, count) = app.rating.map_or((0.0, 0), |rating| (rating.stars / 5.0, rating.count));
+                // (Its tags come in no order that says which fits best.)
+                (crate::tagged::worth(None, liked, count, 5_000), app)
+            })
+            .collect();
+        let mut best = crate::tagged::best_first(found);
+        best.truncate(limit);
+        best
+    }
+
     fn shelves(&self) -> Vec<crate::shelves::Shelf> {
         SHELVES.iter().map(|(shelf, _, _)| *shelf).collect()
     }

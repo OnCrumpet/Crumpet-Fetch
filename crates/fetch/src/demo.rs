@@ -1577,6 +1577,23 @@ impl Http for DemoHttp {
                 json!({ "specials": { "items": list(sale) }, "new_releases": { "items": list(new) } }).to_string()
             );
         }
+        // Its one tag, "Roguelite", which every made-up game has.
+        if url.contains("/IStoreService/GetTagList/v1/?") {
+            return Ok(json!({ "response": { "tags": [{ "tagid": 3959, "name": "Roguelite" }] } }).to_string());
+        }
+        if url.starts_with("https://store.steampowered.com/search/results/?") && url.ends_with("&tags=3959") {
+            let rows: String = STEAM_GAMES
+                .iter()
+                .map(|(id, name, ..)| {
+                    format!(
+                        "<a data-ds-appid=\"{id}\" data-ds-tagids=\"[3959]\"><img src=\"{}\">\
+                         <span class=\"title\">{name}</span><span class=\"platform_img win\"></span></a>",
+                        steam_picture(*id)
+                    )
+                })
+                .collect();
+            return Ok(json!({ "results_html": rows }).to_string());
+        }
         if let Some(rest) = url.strip_prefix("https://store.steampowered.com/api/storesearch/?term=") {
             let q = url_decode(rest.split('&').next().unwrap_or(""));
             let items: Vec<Value> = STEAM_GAMES

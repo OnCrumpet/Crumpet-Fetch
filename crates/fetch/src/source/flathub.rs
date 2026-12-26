@@ -410,6 +410,9 @@ struct Hit {
     main_categories: serde_json::Value,
     #[serde(default)]
     sub_categories: Vec<String>,
+    /// Its makers' own words for it ("roguelike", "turn-based"), a list or nothing.
+    #[serde(default)]
+    keywords: serde_json::Value,
     /// The developer has proved to Flathub that the app is theirs.
     #[serde(default)]
     verification_verified: bool,
@@ -422,6 +425,14 @@ struct Hit {
     /// Flathub's own word that it fits a phone's screen.
     #[serde(default, rename = "isMobileFriendly", deserialize_with = "super::or_nothing")]
     mobile_friendly: bool,
+}
+
+/// What a game says of itself, for finding a tag in it word by word: "A sandbox
+/// tower-defense game!" as "a sandbox tower defense game".
+fn said_plainly(text: &str) -> String {
+    let words: String =
+        text.replace('\'', "").chars().map(|c| if c.is_alphanumeric() || c == '&' { c } else { ' ' }).collect();
+    crate::tags::plain(&words)
 }
 
 #[derive(Deserialize)]
@@ -812,6 +823,32 @@ impl Source for Flathub {
         let resp: SearchResponse =
             serde_json::from_str(&self.http.post_json(&format!("{}/search?locale={}", self.api, self.locale), &body)?)?;
         Ok(self.summaries_of(resp.hits))
+    }
+
+    /// Its games that say the tag of themselves, in their name, their line or their
+    /// keywords, the most installed first: Flathub has no list of a tag, and its search
+    /// answers "City Builder" with a weather app too. [Its answers read on 2026-12-26.]
+    fn filed_under(&self, tag: &str, limit: usize) -> Vec<AppSummary> {
+        /// Installed by fewer than this in a month, nothing speaks for a game: Flathub has
+        /// no ratings.
+        const SOME: u64 = 250;
+        let body = serde_json::json!({ "query": tag, "hits_per_page": 50, "page": 1 }).to_string();
+        let answer = self.http.post_json(&format!("{}/search?locale={}", self.api, self.locale), &body).ok();
+        let answer = answer.and_then(|text| serde_json::from_str::<SearchResponse>(&text).ok());
+        let words = crate::tagged::words_for(tag);
+        let hits = answer.map(|answer| answer.hits).unwrap_or_default();
+        let says = |hit: &Hit| {
+            let keywords = hit.keywords.as_array().into_iter().flatten().filter_map(serde_json::Value::as_str);
+            let said: Vec<String> =
+                [hit.name.as_str(), hit.summary.as_str()].into_iter().chain(keywords).map(said_plainly).collect();
+            words.iter().any(|word| said.iter().any(|text| format!(" {text} ").contains(&format!(" {word} "))))
+        };
+        let mut games = self.summaries_of(hits.into_iter().filter(says).collect());
+        games.retain(|app| app.categories.contains(&"games") && app.game_kind != Some("launchers"));
+        games.retain(|app| app.popularity.is_some_and(|installs| installs >= SOME));
+        games.sort_by_key(|app| std::cmp::Reverse(app.popularity));
+        games.truncate(limit);
+        games
     }
 
     fn tags(&self, key: &str) -> Vec<String> {
