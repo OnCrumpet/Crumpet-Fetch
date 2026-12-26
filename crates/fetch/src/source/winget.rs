@@ -10,10 +10,11 @@
 //! downloaded, checked against the catalog's checksum and set up to run through
 //! Proton like any other Windows installer.
 //!
-//! Not verified on Windows: the shape of what `winget search` and `winget show` print
-//! is written from memory of using them. The table is read by where its column headings
-//! stand, so wider or narrower columns do not matter; a Windows set to another language
-//! prints other headings and field names, and then nothing is found.
+//! What it prints is in the language of Windows, so the table is read by where its
+//! columns stand and "nothing found" by the code winget ends with; only the fields of
+//! `winget show` are known by their names, in each language winget has.
+//! [Tried on Windows 11 with winget 1.30 in Korean, French, German, Japanese, Russian and
+//! traditional Chinese; its other languages only from its own published translations.]
 
 use super::Source;
 use crate::asset::{AssetInfo, Format, TargetArch, TargetOs};
@@ -325,21 +326,15 @@ fn parse_search(text: &str) -> Vec<Row> {
     let lines: Vec<&str> = text.lines().map(|line| line.rsplit('\r').next().unwrap_or(line)).collect();
     let dashes = |line: &str| line.trim().len() >= 10 && line.trim().chars().all(|c| c == '-');
     let Some(at) = lines.iter().position(|line| dashes(line)).filter(|at| *at > 0) else { return Vec::new() };
-    let heading = on_screen(lines[at - 1]);
+    // (Korean's heading of the ids is the only one of two words.)
+    let heading = on_screen(&lines[at - 1].replace("장치 ID", "장치_ID"));
     let rows: Vec<Vec<char>> = lines[at + 1..]
         .iter()
         // (Under a list cut short: "<additional entries truncated due to result limit>".)
         .filter(|line| !line.trim().is_empty() && !dashes(line) && !line.starts_with('<'))
         .map(|line| on_screen(line))
         .collect();
-    // Where a word of the headings begins, a column does, unless the rows are written
-    // straight across it: a heading can be two words (Korean's "장치 ID").
-    let empty = |row: &Vec<char>, place: usize| row.get(place).is_none_or(|c| *c == ' ');
-    let mut columns = (0..heading.len()).filter(|&i| {
-        heading[i] != ' '
-            && (i == 0
-                || (heading[i - 1] == ' ' && rows.iter().filter(|row| empty(row, i - 1)).count() * 2 > rows.len()))
-    });
+    let mut columns = (0..heading.len()).filter(|&i| heading[i] != ' ' && (i == 0 || heading[i - 1] == ' '));
     let (Some(0), Some(id_at), Some(version_at)) = (columns.next(), columns.next(), columns.next()) else {
         return Vec::new();
     };
@@ -409,10 +404,12 @@ const LABELS: &[(Field, &str)] = &[
 ];
 
 /// A line of `winget show` as what the field is called and what it says. Chinese has a
-/// wide colon in places, French a space before it, and Korean's home page none at all.
+/// wide colon in places, French a space before it, and Korean's home page and the French
+/// address of the publisher none at all.
 fn labelled(line: &str) -> Option<(&str, &str)> {
-    if let Some((label, value)) = line.split_once(' ') {
-        if label == "홈페이지" {
+    for label in ["홈페이지", "ID de l’Editeur"] {
+        // (not shown)
+        if let Some(value) = line.strip_prefix(label).filter(|rest| rest.starts_with(' ')) {
             return Some((label, value.trim()));
         }
     }
@@ -430,6 +427,10 @@ fn parse_show(text: &str, key: &str) -> Option<Shown> {
     let mut shown = Shown::default();
     let mut found = false;
     let mut in_agreements = false;
+    // The text of an agreement goes on in lines of its own, which may look like fields
+    // ("LICENSE: You may …"): from the agreements on, nothing is the package's.
+    let mut own = true;
+    let mut in_description = false;
     for line in text.lines().map(|line| line.rsplit('\r').next().unwrap_or(line)) {
         if !found {
             let named = line.trim_end().strip_suffix(']').and_then(|line| line.rsplit_once('['));
@@ -447,13 +448,23 @@ fn parse_show(text: &str, key: &str) -> Option<Shown> {
             continue;
         }
         in_agreements = false;
+        // A description of several lines stands indented under its label: its first
+        // paragraph is taken.
+        if in_description && line.starts_with(' ') && !line.trim().is_empty() {
+            if !shown.description.is_empty() {
+                shown.description.push(' ');
+            }
+            shown.description.push_str(line.trim());
+            continue;
+        }
+        in_description = false;
         // Only top-level fields: the installer's details are indented.
         if line.starts_with(' ') {
             continue;
         }
         let Some((label, value)) = labelled(line) else { continue };
         let value = value.to_string();
-        if value.starts_with("https://") {
+        if own && value.starts_with("https://") {
             shown.addresses.push(value.clone());
         }
         let field = field(label);
@@ -461,13 +472,19 @@ fn parse_show(text: &str, key: &str) -> Option<Shown> {
             shown.version = value;
             continue;
         }
-        match field {
+        match field.filter(|_| own) {
             Some(Field::Publisher) => shown.publisher = value,
-            Some(Field::Description) => shown.description = value,
+            Some(Field::Description) => {
+                in_description = value.is_empty();
+                shown.description = value;
+            }
             Some(Field::Homepage) => shown.homepage = value,
             Some(Field::License) => shown.license = value,
             Some(Field::LicenseUrl) => shown.license_url = value,
-            Some(Field::Agreements) => in_agreements = value.is_empty(),
+            Some(Field::Agreements) => {
+                in_agreements = value.is_empty();
+                own = false;
+            }
             None => {}
         }
     }
@@ -888,6 +905,13 @@ mod tests {
             parse_search(narrow),
             [Row { name: "fd".into(), id: "sharkdp.fd".into(), version: "10.2.0".into() }]
         );
+        // A row whose name is wider or narrower than thought does not take the others along.
+        let shifted = "Name     Id         Version\n----------------------------\n⚡ Fast  Maker.Tool 3.0.21\nGood App Some.Good  1.2.3\n";
+        let good = Row { name: "Good App".into(), id: "Some.Good".into(), version: "1.2.3".into() };
+        assert!(parse_search(shifted).contains(&good), "{:?}", parse_search(shifted));
+        let alone =
+            "Name    Id         Version Source\n---------------------------------\n🖥 Desk  Maker.Tool 3.0.21  winget\n";
+        assert_eq!(parse_search(alone)[0].id, "Maker.Tool");
         assert!(parse_search("No package found matching input criteria.\n").is_empty());
         assert!(parse_search("").is_empty());
     }
@@ -992,6 +1016,36 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn an_agreements_own_text_is_not_taken_for_the_packages_licence() {
+        let shown = parse_show(
+            "Found Tool [Example.Tool]\nVersion: 1.0\nPublisher: Maker\nLicense: MIT\nAgreements:\n  Terms: Read this.\nEDITOR: John Doe\nLICENSE: You may not copy this.\nLicense URL: https://elsewhere.example/\nInstaller:\n",
+            "Example.Tool",
+        )
+        .unwrap();
+        assert_eq!((shown.publisher.as_str(), shown.license.as_str()), ("Maker", "MIT"));
+        assert_eq!((shown.license_url.as_str(), shown.addresses.len()), ("", 0));
+        // One without a label has no line of its own before its text.
+        let unnamed = "Found Tool [Example.Tool]\nVersion: 1.0\nLicense: MIT\nAgreements:\nLICENSE: You may not copy.\nLICENSE URL: https://elsewhere.example/\n";
+        let shown = parse_show(unnamed, "Example.Tool").unwrap();
+        assert_eq!((shown.license.as_str(), shown.license_url.as_str()), ("MIT", ""));
+        // French has the maker's address with no colon after its label.
+        let french = "Trouvé Tool [Example.Tool]\nVersion : 1.0\nID de l’Editeur https://github.com/maker\n";
+        assert_eq!(parse_show(french, "Example.Tool").unwrap().addresses, ["https://github.com/maker"]);
+    }
+
+    /// As winget 1.30 shows VLC on Windows 11.
+    #[test]
+    fn a_description_of_several_lines_is_read_to_the_end_of_its_first_paragraph() {
+        let text = "Found VLC media player [VideoLAN.VLC]\nVersion: 3.0.24\nDescription:\n  VLC is a free and open source multimedia player\n  that plays most multimedia files.\n  \n  Simple, fast and powerful\nHomepage: https://www.videolan.org/vlc/\n";
+        let shown = parse_show(text, "VideoLAN.VLC").unwrap();
+        assert_eq!(
+            shown.description,
+            "VLC is a free and open source multimedia player that plays most multimedia files."
+        );
+        assert_eq!(shown.homepage, "https://www.videolan.org/vlc/");
     }
 
     #[test]
