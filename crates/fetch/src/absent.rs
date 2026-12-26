@@ -216,6 +216,8 @@ pub(crate) struct Here<'a> {
     /// What was found by the app's own name, where that was not what was typed (see
     /// `to_ask_by_name`).
     pub named: &'a [AppSummary],
+    /// What was found and is not shown, since Family mode is on. It is not called missing.
+    pub kept_back: &'a [AppSummary],
     /// Nothing may lead out of the store: Family mode is on.
     pub family_mode: bool,
     /// The person wants what everyone knows recommended, and so groups of a kind.
@@ -242,15 +244,16 @@ impl Here<'_> {
 }
 
 /// What can be said of the app that was typed, once every source has answered.
-/// `left_out` are the names of what was found and has nothing for this device.
+/// `left_out` are the names of what was found and has nothing for this device, or was not
+/// looked into.
 pub(crate) fn of(query: &str, outcome: &SearchOutcome, left_out: &[String], here: &Here) -> Option<Absent> {
     let typed = squash(query);
     if typed.is_empty() || !outcome.answered {
         return None;
     }
     // (An app shown for another device, as the person may ask for, is not to be had.)
-    let apps: Vec<&AppSummary> =
-        outcome.apps.iter().filter(|app| app.install_label.as_deref() != Some(NOT_HERE)).collect();
+    let to_be_had = |app: &&AppSummary| app.install_label.as_deref() != Some(NOT_HERE);
+    let apps: Vec<&AppSummary> = outcome.apps.iter().chain(here.kept_back).filter(to_be_had).collect();
     let said = |name: String, why: Why, site: Option<&String>| Absent {
         name,
         why,
@@ -311,7 +314,8 @@ pub(crate) fn of(query: &str, outcome: &SearchOutcome, left_out: &[String], here
         let told = !devices.is_empty() && (!mine || (tv && here.platform.os == Os::Android));
         return told.then(|| said(name.to_string(), Why::OfferedFor(devices), None));
     }
-    unknown(query, outcome, left_out).then(|| said(query.trim().to_string(), Why::Unknown, None))
+    (here.kept_back.is_empty() && unknown(query, outcome, left_out))
+        .then(|| said(query.trim().to_string(), Why::Unknown, None))
 }
 
 impl Absent {
@@ -377,7 +381,7 @@ fn usable(id: &AppId, here: &Here) -> bool {
 /// Is this result the app of the entry, and not something else of its name? Packages on
 /// Linux are named after the app and carry their packager's name, and a Homebrew cask
 /// names no maker at all, so those are taken at their name, and so is what a store lists
-/// that the person added: they chose to go by it. Everywhere else the listing has to be
+/// that the person added, or a repository in F-Droid's format: they chose to go by it. Everywhere else the listing has to be
 /// its makers'.
 fn is_the_app(app: &AppSummary, entry: &Entry) -> bool {
     let named = std::iter::once(&entry.name).chain(&entry.words).any(|name| crate::rank::is_named(name, app));
@@ -385,7 +389,7 @@ fn is_the_app(app: &AppSummary, entry: &Entry) -> bool {
     let theirs = entry.makers.iter().any(|maker| author.contains(&squash(maker)));
     let packaged = crate::essentials::distribution(app.id.source)
         || matches!(app.id.source, SourceKind::Aur | SourceKind::Homebrew);
-    let added = matches!(app.id.source, SourceKind::Own | SourceKind::FlatpakStore);
+    let added = matches!(app.id.source, SourceKind::Own | SourceKind::FlatpakStore | SourceKind::Repo);
     let of_their_site = app.id.source == SourceKind::Web || app.id.source == SourceKind::Recipe;
     named && !crate::merge::is_shop_game(app) && (theirs || packaged || added || of_their_site)
 }
@@ -425,9 +429,16 @@ fn unknown(query: &str, outcome: &SearchOutcome, left_out: &[String]) -> bool {
         return false;
     }
     let kind = crate::categories::ALL.iter().any(|kind| words(kind.title).iter().any(|word| typed.contains(word)));
-    // One word begins the other: "backup" is spoken of in "Encrypted backups".
+    // One word begins the other ("backup" is spoken of in "Encrypted backups"), or they
+    // differ in how they end ("recording", "recorder"), or by a hyphen ("ebook", "e-books").
     let has = |called: &[String], word: &String| {
-        called.iter().any(|said| said.starts_with(word) || (said.chars().count() >= 4 && word.starts_with(said)))
+        let stem = crate::alike::stem(word);
+        let long = word.chars().count() >= 4;
+        called.iter().any(|said| {
+            said.starts_with(word)
+                || (said.chars().count() >= 4 && word.starts_with(said))
+                || crate::alike::stem(said) == stem
+        }) || (long && called.windows(2).any(|two| two.concat().starts_with(word)))
     };
     let spoken_of = |app: &AppSummary| {
         // (By its makers' name too: they typed that, and found what they make.)
@@ -482,7 +493,15 @@ mod tests {
             Os::Android => ANDROID,
             _ => LINUX,
         };
-        let here = Here { platform: &platform, sources, unheard, named: &[], family_mode: false, essentials: true };
+        let here = Here {
+            platform: &platform,
+            sources,
+            unheard,
+            named: &[],
+            kept_back: &[],
+            family_mode: false,
+            essentials: true,
+        };
         of(query, outcome, &[], &here)
     }
 
@@ -527,7 +546,9 @@ mod tests {
         let (some, not_from) =
             (found(&[kdenlive()]), |unheard| without(&[unheard], "windows-x64", "ardour", &found(&[])));
         // A store the person added is as good as any.
-        for theirs in ["own:workshop-apps/resolve", "flatpak:teapot/org.example.Resolve"] {
+        for theirs in
+            ["repo:workshop/org.example.resolve", "own:workshop-apps/resolve", "flatpak:teapot/org.example.Resolve"]
+        {
             assert_eq!(why("linux-x64-arch", "davinci resolve", &[app(theirs, "DaVinci Resolve", "")]), None);
         }
         for added in [SourceKind::Own, SourceKind::FlatpakStore] {
@@ -613,8 +634,8 @@ mod tests {
         recorder.summary = "Record your screen with a guitar tuner".into();
         assert_eq!(why("linux-x64-arch", "guitar tuner", &[recorder]), None);
         let mut keeper = app("flathub:org.example.Keep", "Keepsake", "");
-        keeper.summary = "Encrypted, incremental backups to any storage".into();
-        for typed in ["backup", "backups", "incremental backup"] {
+        keeper.summary = "Encrypted, incremental backups of e-books to any storage".into();
+        for typed in ["backup", "backups", "incremental backup", "encrypting", "ebook"] {
             assert_eq!(why("linux-x64-arch", typed, std::slice::from_ref(&keeper)), None, "{typed}");
         }
         assert_eq!(why("linux-x64-arch", "video thing", &[game()]), None);
@@ -635,6 +656,7 @@ mod tests {
             sources: LINUX,
             unheard: &[],
             named: &[],
+            kept_back: &[],
             family_mode: false,
             essentials: true,
         };
@@ -665,6 +687,7 @@ mod tests {
             sources: WINDOWS,
             unheard: &[],
             named: &[],
+            kept_back: &[],
             family_mode: true,
             essentials: true,
         };

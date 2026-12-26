@@ -645,7 +645,8 @@ impl Source for OwnSources {
         self.search_in_full(query, limit).map(|(hits, _)| hits)
     }
 
-    /// (Not in full where one of them is down, though the others answered.)
+    /// (Not in full where one of them is down and nothing of it is kept, though the others
+    /// answered, or where there may be more than was asked for.)
     fn search_in_full(&self, query: &str, limit: usize) -> Result<(Vec<AppSummary>, bool)> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let limit = limit.max(1);
@@ -655,11 +656,12 @@ impl Source for OwnSources {
             |added| Some(Self::with_words(added, &self.read_kept(added)?, &words)),
         );
         let mut hits: Vec<AppSummary> = found.into_iter().flatten().collect();
+        let all = hits.len() < limit;
         hits.truncate(limit);
         // One source being down does not hide what the others have.
         match (hits.is_empty(), failed) {
             (true, Some(e)) => Err(e),
-            (_, failed) => Ok((hits, failed.is_none())),
+            (_, failed) => Ok((hits, all && failed.is_none())),
         }
     }
 
@@ -863,6 +865,7 @@ mod tests {
     fn one_store_that_is_down_is_told_though_the_others_answer() {
         let mut own = sources();
         assert!(own.search_in_full("sensors", 10).unwrap().1);
+        assert!(!own.search_in_full("sensors", 1).unwrap().1, "there may be more");
         own.added.push(Added { name: "Down".into(), url: "https://down.example/i.json".into(), key: String::new() });
         let (hits, in_full) = own.search_in_full("sensors", 10).unwrap();
         assert_eq!((hits.len(), in_full), (1, false));

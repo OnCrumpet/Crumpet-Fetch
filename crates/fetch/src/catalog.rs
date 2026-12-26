@@ -46,7 +46,7 @@ struct Answer {
     kind: SourceKind,
     hits: Vec<AppSummary>,
     hidden: usize,
-    /// The names of those that have nothing for this device.
+    /// The names of those that have nothing for this device, or were not looked into.
     left_out: Vec<String>,
     /// It had its say (see `Source::search_in_full`).
     in_full: bool,
@@ -58,6 +58,8 @@ struct Answer {
 struct Rest {
     /// The names of what was found and has nothing for this device.
     left_out: Vec<String>,
+    /// What Family mode left out.
+    kept_back: Vec<AppSummary>,
     /// The sources that did not answer.
     failed: Vec<SourceKind>,
 }
@@ -2683,6 +2685,7 @@ impl Catalog {
         let by_name = crate::absent::to_ask_by_name(query).map(|name| self.search_as_typed_with(name, &|_| {}));
         let (named, more) = by_name.unwrap_or_default();
         rest.failed.extend(more.failed);
+        rest.kept_back.extend(more.kept_back);
         let sources = self.available_sources();
         let asked = self.active_sources();
         let unheard: Vec<SourceKind> =
@@ -2692,6 +2695,7 @@ impl Catalog {
             sources: &sources,
             unheard: &unheard,
             named: &named.apps,
+            kept_back: &rest.kept_back,
             family_mode: self.parental.family_mode,
             essentials: self.essentials,
         };
@@ -2742,6 +2746,7 @@ impl Catalog {
             for answer in answers.into_iter().flatten() {
                 rest.failed.extend((!answer.in_full || answer.error.is_some()).then_some(answer.kind));
                 rest.left_out.extend(answer.left_out);
+                rest.kept_back.extend(answer.hits.into_iter().filter(|app| self.kept_back(app)));
             }
             (outcome, rest)
         })
@@ -2815,13 +2820,11 @@ impl Catalog {
             hits.into_iter().filter(|app| !(open_to_all && crate::declined::declined(app))).collect();
         // winget lists a build for ARM processors beside the usual one, and says so only
         // in its id. An ordinary PC cannot run it.
-        let before = hits.len();
         let arm = self.platform.arch == crate::platform::Arch::Aarch64;
-        let hits: Vec<AppSummary> = hits
-            .into_iter()
-            .filter(|app| arm || self.show_everything || !crate::merge::for_arm_only(&app.id))
-            .collect();
-        let not_here = before - hits.len();
+        let (hits, for_arm): (Vec<AppSummary>, Vec<AppSummary>) =
+            hits.into_iter().partition(|app| arm || self.show_everything || !crate::merge::for_arm_only(&app.id));
+        let not_here = for_arm.len();
+        let mut left_out: Vec<String> = for_arm.into_iter().map(|app| app.name).collect();
         // Another system's store: everything it has is for that system.
         let here = source.available_on(&self.platform);
         if let Some(label) = source.search_hits_are_final().or((!here).then_some(NOT_HERE)) {
@@ -2831,7 +2834,7 @@ impl Catalog {
                 app
             });
             let hits = self.with_cautions(finished.collect());
-            return Answer { kind, hits, hidden: not_here, left_out: Vec::new(), in_full, error: None };
+            return Answer { kind, hits, hidden: not_here, left_out, in_full, error: None };
         }
         // Each hit is checked in parallel: one request each, bounded by check_limit,
         // and for GitHub without signing in by less: its allowance is sixty an
@@ -2845,13 +2848,13 @@ impl Catalog {
         let meant: Vec<bool> =
             hits.iter().map(|app| kind != SourceKind::Recipe || crate::rank::holds(query, app)).collect();
         let names: Vec<String> = hits.iter().map(|app| app.name.clone()).collect();
+        left_out.extend(names.iter().skip(limit).cloned());
         let checked: Vec<Result<Vec<AppSummary>>> = std::thread::scope(|scope| {
             let handles: Vec<_> =
                 hits.into_iter().take(limit).map(|app| scope.spawn(move || self.check(source, app))).collect();
             handles.into_iter().map(|h| h.join().expect("check thread panicked")).collect()
         });
-        let mut answer =
-            Answer { kind, hits: Vec::new(), hidden: not_here, left_out: Vec::new(), in_full, error: None };
+        let mut answer = Answer { kind, hits: Vec::new(), hidden: not_here, left_out, in_full, error: None };
         for ((result, meant), name) in checked.into_iter().zip(meant).zip(names) {
             match result {
                 Err(_) if !meant => {}
@@ -2882,6 +2885,11 @@ impl Catalog {
             crate::cautions::older_line(app, &versions);
         }
         hits
+    }
+
+    /// Does Family mode leave this out of a search?
+    fn kept_back(&self, app: &AppSummary) -> bool {
+        self.parental.family_mode && (app.adult || app.restricted || self.parental.too_old(app))
     }
 
     /// The sources' answers so far as one list, ranked.
@@ -2952,9 +2960,7 @@ impl Catalog {
             }
         }
         // Family mode: nothing for adults, and no word that anything was left out.
-        if self.parental.family_mode {
-            hits.retain(|(app, _)| !app.adult && !app.restricted && !self.parental.too_old(app));
-        }
+        hits.retain(|(app, _)| !self.kept_back(app));
         let mut apps = crate::rank::sort(query, hits);
         // A service named outright ("plex"): every way of using it that is kept on
         // record comes first, in the order the ranking gave them, ahead of projects
@@ -3288,11 +3294,54 @@ mod tests {
         catalog.disabled = [SourceKind::Winget].into_iter().collect();
         assert_eq!(catalog.search("davinci resolve").absent, None);
         assert_eq!(catalog.search("waze").absent, None);
+        // What a store has for another processor is there, if not for this one.
+        let arm = |id: &'static str| {
+            with(vec![answers(SourceKind::Steam), Arc::new(Slow(SourceKind::Winget, id, std::time::Duration::ZERO))])
+        };
+        assert_eq!(arm("Example.Zither.ARM64").search("zither").absent, None);
         for loud in [true, false] {
             let catalog = with(vec![answers(SourceKind::Winget), Arc::new(Broken(loud))]);
             assert_eq!(catalog.search("davinci resolve").absent, None);
             assert_eq!(catalog.search("waze").absent, None);
         }
+    }
+
+    /// Family mode says nothing of what it leaves out, and so does not say either that
+    /// there is no such app.
+    #[test]
+    fn what_family_mode_leaves_out_is_not_said_to_be_missing() {
+        struct Rated;
+        impl Source for Rated {
+            fn kind(&self) -> SourceKind {
+                SourceKind::Steam
+            }
+            fn available_on(&self, _: &Platform) -> bool {
+                true
+            }
+            fn search(&self, query: &str, _: usize) -> Result<Vec<AppSummary>> {
+                let mut game = AppSummary::new(AppId::new(SourceKind::Steam, "7"), "Grim Arena");
+                game.min_age = Some(16);
+                Ok((query == "grim arena").then_some(game).into_iter().collect())
+            }
+            fn search_hits_are_final(&self) -> Option<&'static str> {
+                Some("Game")
+            }
+            fn summary(&self, key: &str) -> Result<AppSummary> {
+                Err(Error::NotFound(key.to_string()))
+            }
+            fn releases(&self, key: &str) -> Result<Vec<Release>> {
+                Err(Error::NotFound(key.to_string()))
+            }
+        }
+        let other = Slow(SourceKind::Winget, "Kdenlive", std::time::Duration::ZERO);
+        let platform = Platform::preset("windows-x64").unwrap();
+        let sources: Vec<Arc<dyn Source>> = vec![Arc::new(other), Arc::new(Rated)];
+        let mut catalog = Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default());
+        catalog.parental = crate::parental::Policy { family_mode: true, up_to_age: Some(12), ..Default::default() };
+        let found = catalog.search("grim arena");
+        assert!(found.apps.iter().all(|app| app.name != "Grim Arena"));
+        assert_eq!(found.absent, None);
+        assert!(catalog.search("ableton live").absent.is_some(), "of what nobody has it is said");
     }
 
     /// A source that lists three games of each kind it is asked for, in its own order.

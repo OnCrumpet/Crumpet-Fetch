@@ -623,19 +623,22 @@ impl Source for FlatpakStores {
         self.search_in_full(query, limit).map(|(hits, _)| hits)
     }
 
-    /// (Not in full where a store's catalog has not been fetched yet, or cannot be read.)
+    /// (Not in full where a store's catalog has not been fetched yet, or cannot be read, or
+    /// where one has more of that name than were asked for.)
     fn search_in_full(&self, query: &str, limit: usize) -> Result<(Vec<AppSummary>, bool)> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         if words.is_empty() {
             return Ok((Vec::new(), true));
         }
         let catalogs: Vec<_> = self.stores.iter().filter_map(|store| self.rows(store)).collect();
-        let in_full = catalogs.len() == self.stores.len();
+        let named = |row: &&Row| words.iter().all(|word| row.summary.name.to_lowercase().contains(word.as_str()));
+        let of_that_name: usize = catalogs.iter().map(|(_, rows)| rows.iter().filter(named).count()).sum();
+        let in_full = catalogs.len() == self.stores.len() && of_that_name * catalogs.len() <= limit;
         let found = catalogs.iter().map(|(_, rows)| {
             let mut hits: Vec<&Row> =
                 rows.iter().filter(|row| words.iter().all(|word| row.words.contains(word.as_str()))).collect();
             // By its name first; the rest only mentions it.
-            hits.sort_by_key(|row| !words.iter().all(|word| row.summary.name.to_lowercase().contains(word.as_str())));
+            hits.sort_by_key(|row| !named(row));
             hits.into_iter().take(limit).map(|row| self.as_it_is(row)).collect::<Vec<_>>().into_iter()
         });
         Ok((super::in_turn(found.collect()).take(limit).collect(), in_full))

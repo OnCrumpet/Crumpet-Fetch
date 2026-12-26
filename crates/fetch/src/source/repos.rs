@@ -91,8 +91,13 @@ impl Source for Repositories {
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
+        self.search_in_full(query, limit).map(|(hits, _)| hits)
+    }
+
+    /// (Not in full where nothing is kept of one of them, and it could not be reached.)
+    fn search_in_full(&self, query: &str, limit: usize) -> Result<(Vec<AppSummary>, bool)> {
         if query.trim().is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), true));
         }
         Repositories::bring_up_to_date(&self.set);
         let lists: Vec<_> = self
@@ -109,7 +114,8 @@ impl Source for Repositories {
                 found.into_iter()
             })
             .collect();
-        Ok(super::in_turn(lists).take(limit).collect())
+        let in_full = self.set.on().all(|(_, repo)| repo.kept());
+        Ok((super::in_turn(lists).take(limit).collect(), in_full))
     }
 
     /// The lists are fetched apart from any search, so that the first search does

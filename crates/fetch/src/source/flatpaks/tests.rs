@@ -338,6 +338,7 @@ fn a_store_whose_catalog_is_not_here_yet_is_told() {
     };
     let answer = |added| of(added).search_in_full("kettle", 10).map(|(hits, in_full)| (hits.is_empty(), in_full));
     assert_eq!(answer(vec![teapot()]).unwrap(), (false, true));
+    assert!(!of(vec![teapot()]).search_in_full("kettle", 0).unwrap().1, "one of that name is cut off");
     let new = Added { remote: "new".into(), ..teapot() };
     assert_eq!(answer(vec![teapot(), new]).unwrap(), (false, false));
     let _ = std::fs::remove_dir_all(root);
