@@ -18,6 +18,7 @@ pub mod running;
 pub mod said;
 mod side_program;
 pub mod storage;
+pub mod teacake;
 #[cfg(all(test, unix))]
 mod test_program;
 #[cfg(feature = "torrents")]

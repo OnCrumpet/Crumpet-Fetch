@@ -134,6 +134,9 @@ struct Own {
     country: String,
     include_prereleases: bool,
     hide_windows_apps: bool,
+    /// Offer F-Droid's games on Linux, through Teacake. Off until it is asked for: Teacake
+    /// is young, and says itself that it is not ready for everyday use.
+    show_android_apps: bool,
     /// The Android app repositories switched on or off, and those added (`repos`).
     repositories: Repositories,
     /// The other stores the person added (`store`).
@@ -289,6 +292,10 @@ fn main() -> ExitCode {
     // Windows programs, set up to run here through Proton: on the real device only.
     if !pretending && !demo {
         platform.offer_windows(!own.hide_windows_apps);
+        platform.offer_android(own.show_android_apps);
+        if own.show_android_apps && !platform.runs_android() && !for_an_assistant {
+            eprintln!("Android games are not shown: they need Teacake on a 64-bit Linux, and it was not found.");
+        }
     }
     let token = std::env::var("GITHUB_TOKEN").ok().or(Some(saved.sign_ins.github_token.clone()));
     let token = token.filter(|_| !for_an_assistant);
@@ -1034,7 +1041,20 @@ fn makers(catalog: &Catalog, args: &[String]) -> Result<(), String> {
 fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) -> Result<(), String> {
     let (mut state, mut was) = state_to_change(state_path)?;
     let entry = state.remove(id).ok_or_else(|| format!("{id} is not in the library; see `crumpet-fetch library`"))?;
-    if install::remove_app(dirs, &state, &entry) {
+    let path = entry.path.as_deref().map(std::path::Path::new);
+    let android = path.is_some_and(|path| crumpet_fetch_install::teacake::folder_of(dirs, path).is_some());
+    let stays = path.and_then(|path| crumpet_fetch_install::teacake::stays_behind(dirs, path));
+    let removed = install::remove_app(dirs, &state, &entry);
+    // Android apps are Teacake's to remove. One that is still there stays in the library,
+    // unless it stays for another entry that is started by the same file.
+    let anothers = state.library.iter().any(|other| other.path == entry.path);
+    if android && !removed && !anothers && path.is_some_and(|path| path.is_file()) {
+        return Err(format!("{} could not be removed: Teacake did not remove it. It is still here.", entry.name));
+    }
+    if let Some(stays) = stays.filter(|_| removed) {
+        println!("{stays}");
+    }
+    if removed {
         println!("Removed {}", entry.path.as_deref().unwrap_or_default());
     }
     install::remove_menu_entry(dirs, &entry.id);

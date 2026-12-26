@@ -96,6 +96,7 @@ pub mod steam_titles;
 pub mod stores;
 pub mod tagged;
 pub mod tags;
+pub mod teacake;
 pub mod tested;
 pub mod themes;
 pub mod told;

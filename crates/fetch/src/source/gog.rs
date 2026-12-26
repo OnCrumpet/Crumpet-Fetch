@@ -522,6 +522,8 @@ impl Listed {
         if let Some(rating) = stars(self.reviews_rating.unwrap_or(0.0) / 10.0, self.reviews_count.unwrap_or(0)) {
             app.rating = Some(rating);
             app.popularity = Some(rating.count as u64);
+            // (For its tile in "Continue playing", known from the library alone.)
+            crate::merge::note_rating(&app.id, &rating);
         }
         Some(app)
     }
@@ -726,6 +728,13 @@ impl Gog {
         );
         let found: Found = serde_json::from_str(&self.http.get(&url).ok()?).ok()?;
         found.products.into_iter().find(|listed| listed.slug.as_deref() == Some(slug))
+    }
+
+    /// What GOG's buyers think of this product.
+    fn average_of(&self, key: &str) -> Option<Rating> {
+        let text = self.http.get(&format!("{}/products/{key}/averageRating", self.reviews)).ok()?;
+        let average: Average = serde_json::from_str(&text).ok()?;
+        stars(average.value, average.count)
     }
 
     fn lookup(&self, key: &str) -> Result<Product> {
@@ -1182,14 +1191,36 @@ impl Source for Gog {
             ages = pack.or_else(|| self.listed(key)).map(|listed| listed.ratings).unwrap_or_default();
         }
         (app.min_age, app.adult) = age_of(&ages, &self.country);
-        let average = self.http.get(&format!("{}/products/{rated}/averageRating", self.reviews));
-        if let Some(average) = average.ok().and_then(|text| serde_json::from_str::<Average>(&text).ok()) {
-            if let Some(rating) = stars(average.value, average.count) {
-                app.rating = Some(rating);
-                app.popularity = Some(rating.count as u64);
-            }
+        if let Some(rating) = self.average_of(&rated) {
+            app.rating = Some(rating);
+            app.popularity = Some(rating.count as u64);
+            crate::merge::note_rating(&app.id, &rating);
         }
         Ok(app)
+    }
+
+    /// Nothing at GOG says of many games at once how they are played or rated: what is
+    /// noted here is each game's rating, asked one game after another, so for the first
+    /// ten only. A game sold only as a pack has the pack's, as on its page.
+    fn note_controls(&self, keys: &[String]) -> usize {
+        let noted = keys.iter().take(10).filter(|key| {
+            let Ok(product) = self.lookup(key) else { return false };
+            let pack = (product.game_type.as_deref() == Some("game")).then(|| self.pack_of(&product)).flatten();
+            let rated = pack.as_ref().and_then(Listed::key).unwrap_or_else(|| key.to_string());
+            let rating = self.average_of(&rated);
+            if let Some(rating) = &rating {
+                crate::merge::note_rating(&AppId::new(SourceKind::Gog, key.as_str()), rating);
+            }
+            rating.is_some()
+        });
+        noted.count()
+    }
+
+    /// Fifty at a time, from GOG's public listing (see `gog_titles`).
+    fn art(&self, keys: &[String]) -> Vec<(String, String)> {
+        let ids: Vec<u64> = keys.iter().filter_map(|key| key.parse().ok()).collect();
+        let known = crate::gog_titles::names(self.http.as_ref(), &ids);
+        known.into_iter().filter(|one| !one.picture.is_empty()).map(|one| (one.id.to_string(), one.picture)).collect()
     }
 
     fn search_hits_are_final(&self) -> Option<&'static str> {
@@ -1736,6 +1767,12 @@ mod tests {
                 if url.contains("/products/1423049311?") {
                     return Ok(r#"{"id":1423049311,"title":"Cyberpunk 2077","slug":"cyberpunk_2077_game","game_type":"game","links":{"purchase_link":"https://www.gog.com/en/checkout/manual/cyberpunk_2077"}}"#.to_string());
                 }
+                if url.ends_with("/products/2093619782/averageRating") {
+                    return Ok(r#"{"value":3.8,"count":20131}"#.to_string());
+                }
+                if url.ends_with("/products?ids=1423049311,5") {
+                    return Ok(r#"[{"id":1423049311,"title":"Cyberpunk 2077","images":{"logo2x":"//images-4.gog-statics.com/ab12_glx_logo_2x.jpg"}}]"#.to_string());
+                }
                 if url.contains("/catalog?") && url.contains("query=like:Cyberpunk%202077") {
                     return Ok(r#"{"products":[{"id":"1274966284","title":"Cyberpunk 2077: Ultimate Edition","slug":"cyberpunk_2077_ultimate_edition","price":{"final":"$31.99","base":"$79.99","discount":"-60%"}},{"id":"2093619782","title":"Cyberpunk 2077","slug":"cyberpunk_2077","price":{"final":"$17.99","base":"$59.99","discount":"-70%"}}]}"#.to_string());
                 }
@@ -1755,6 +1792,17 @@ mod tests {
         assert_eq!(prices.len(), 1, "{prices:?}");
         assert_eq!(prices[0].1.as_deref(), Some("$17.99"));
         assert_eq!(prices[0].2.as_ref().map(|d| d.percent), Some(70));
+
+        // Known from the library alone: its rating is the pack's, as on its page, and is
+        // noted; its picture is the one GOG's public listing names. One GOG knows
+        // nothing of has neither.
+        let keys = ["1423049311".to_string(), "5".to_string()];
+        assert_eq!(gog.note_controls(&keys), 1);
+        let noted = |key: &str| crate::merge::rating_noted(&AppId::new(SourceKind::Gog, key));
+        assert_eq!(noted("1423049311").map(|rating| (rating.stars, rating.count)), Some((3.8, 20_131)));
+        assert_eq!(noted("5"), None);
+        let logo = "https://images-4.gog-statics.com/ab12_glx_logo_2x.jpg";
+        assert_eq!(gog.art(&keys), [("1423049311".to_string(), logo.to_string())]);
     }
 
     /// GOG's words about itself (rewards for GOG GALAXY, "available on GOG.com!") are

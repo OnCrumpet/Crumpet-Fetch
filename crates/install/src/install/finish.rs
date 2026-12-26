@@ -113,7 +113,7 @@ pub fn finish(done: Done) -> Finished {
             .filter(|before| before.store_managed)
             .and_then(|before| before.path.as_ref())
             .map(PathBuf::from)
-            .filter(|old| old != file && !crate::winrun::is_launcher(old))
+            .filter(|old| old != file && !crate::winrun::is_launcher(old) && !crate::teacake::is_launcher(old))
     };
     match (&done.kept_at, done.outcome.file.as_ref()) {
         // A newer copy of the store itself: its own menu entry, not a second one.
@@ -135,7 +135,10 @@ pub fn finish(done: Done) -> Finished {
             message = Some(format!("Updated where you keep it: {}", kept.display()));
         }
         (None, Some(file)) if done.outcome.store_managed => {
-            steps.push(Step::MenuEntry { id: entry.id.clone(), name: entry.name.clone(), file: file.clone() });
+            // (Teacake puts an Android app in the menu itself, with the app's own icon.)
+            if !crate::teacake::is_launcher(file) {
+                steps.push(Step::MenuEntry { id: entry.id.clone(), name: entry.name.clone(), file: file.clone() });
+            }
             // (The install's message ends in where the file is, with no full stop.)
             message = Some(format!("{}. It is in your app menu.", done.outcome.message.trim_end_matches('.')));
             steps.extend(old(file).map(Step::RemoveOld));

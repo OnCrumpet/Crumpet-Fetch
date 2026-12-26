@@ -131,6 +131,9 @@ pub struct LinuxInfo {
     /// Windows programs can be set up to run here through Proton (see `winrun`): the
     /// store was told to offer them, and what that needs is on the device.
     pub windows: bool,
+    /// Android apps are to be offered here, set up through Teacake (see
+    /// [`Platform::offer_android`]).
+    pub android: bool,
     /// Flathub is set up in Flatpak but turned off (stock Fedora, until its
     /// third-party sources are on): its apps are shown with a way to turn it on.
     pub flathub_off: bool,
@@ -309,6 +312,9 @@ impl Platform {
             if l.snap {
                 formats.push("Snap");
             }
+            if self.runs_android() {
+                formats.push("Android games");
+            }
             formats.push("portable archives");
             out.push(("Installable formats".to_string(), formats.join(", ")));
             if l.family == LinuxFamily::Arch {
@@ -354,6 +360,46 @@ impl Platform {
         }
     }
 
+    /// Could Android apps be set up here, through Teacake: is this a device for them, can
+    /// its engine keep them apart from the person's files, and is Teacake on it, or a
+    /// version of it there to fetch? (Where Flatpak is missing, which
+    /// their engine needs, each app says so: that can be put right.)
+    pub fn could_run_android(&self) -> bool {
+        let to_be_had = crate::teacake::release(self.arch).is_some() || on_path("teacake");
+        self.could_run_android_with(crate::teacake::keeps_apart(), to_be_had)
+    }
+
+    fn could_run_android_with(&self, keeps_apart: bool, to_be_had: bool) -> bool {
+        self.suits_teacake() && keeps_apart && to_be_had
+    }
+
+    /// A 64-bit Linux of either kind Teacake is built for. Not a device with Ubuntu Touch,
+    /// which has no Flatpak.
+    fn suits_teacake(&self) -> bool {
+        self.os == Os::Linux
+            && matches!(self.arch, Arch::X86_64 | Arch::Aarch64)
+            && self.linux.as_ref().is_some_and(|linux| !linux.ubuntu_touch)
+    }
+
+    /// Offer Android apps here from now on, or stop: only where they could run. (On
+    /// Android itself they are what it runs, and this changes nothing.)
+    pub fn offer_android(&mut self, wanted: bool) {
+        let can = self.could_run_android();
+        self.switch_android(wanted, can);
+    }
+
+    fn switch_android(&mut self, wanted: bool, can: bool) {
+        let can = wanted && can;
+        if let Some(linux) = self.linux.as_mut() {
+            linux.android = can;
+        }
+    }
+
+    /// Are Android apps offered here, on a Linux?
+    pub fn runs_android(&self) -> bool {
+        self.suits_teacake() && self.linux.as_ref().is_some_and(|linux| linux.android)
+    }
+
     /// Are Windows programs offered here?
     pub fn runs_windows(&self) -> bool {
         self.os == Os::Linux && self.arch == Arch::X86_64 && self.linux.as_ref().is_some_and(|linux| linux.windows)
@@ -379,6 +425,7 @@ impl Platform {
                 image: false,
                 ubuntu_touch: false,
                 windows: false,
+                android: false,
                 flathub_off: false,
                 multilib_off: false,
             })
@@ -932,6 +979,8 @@ fn detect_linux() -> LinuxInfo {
         ubuntu_touch,
         // Off until the settings say otherwise; see `Platform::offer_windows`.
         windows: false,
+        // The same; see `Platform::offer_android`.
+        android: false,
         flathub_off: {
             let mut roots = vec![std::path::PathBuf::from("/var/lib/flatpak")];
             if let Some(home) = std::env::var_os("HOME") {
@@ -1007,6 +1056,35 @@ mod tests {
         let mut pc = Platform::preset("linux-x64-debian").unwrap();
         pc.linux.as_mut().unwrap().ubuntu_touch = true;
         assert!(!pc.could_run_windows());
+    }
+
+    #[test]
+    fn android_apps_are_offered_on_a_64_bit_linux_only_once_asked_for() {
+        // (As if Teacake were there: whether it is depends on who runs this.)
+        let asked = |preset: &str| {
+            let mut device = Platform::preset(preset).unwrap();
+            assert!(!device.runs_android(), "{preset}: off as it comes");
+            let can = device.could_run_android_with(true, true);
+            for (wanted, can) in [(false, can), (true, false), (true, can)] {
+                device.switch_android(wanted, can);
+                assert_eq!(device.runs_android(), wanted && can, "{preset}");
+            }
+            assert!(!device.could_run_android_with(false, true), "the apps would not be kept apart");
+            assert!(!device.could_run_android_with(true, false), "Teacake is not to be had");
+            device
+        };
+        for preset in ["linux-x64-arch", "linux-x64-alpine", "linux-arm64-debian"] {
+            let mut device = asked(preset);
+            assert!(device.runs_android(), "{preset}");
+            device.offer_android(false);
+            assert!(!device.runs_android(), "{preset}: switched off again");
+        }
+        for preset in ["windows-x64", "android-arm64", "ubuntu-touch"] {
+            assert!(!asked(preset).runs_android(), "{preset}");
+            let mut wanted = Platform::preset(preset).unwrap();
+            wanted.offer_android(true);
+            assert!(!wanted.runs_android() && !wanted.could_run_android(), "{preset}");
+        }
     }
 
     use super::*;

@@ -36,6 +36,8 @@ pub enum Why {
     /// It stood lower, but is made for this system, where the one above it is a
     /// Windows build that would run through Proton.
     Native,
+    /// The same, where the one above it is an Android app that would run through Teacake.
+    NotAndroid,
     /// It stood lower, but does more to keep the person safe (see `safety::merit`):
     /// it reviews what it lists, keeps apps in a sandbox, or is updated with the system.
     Safer,
@@ -65,6 +67,7 @@ impl Why {
             Why::Ranked => "This source is shown first because it matched your search best: how close its name is, and how many people use it there. That is an order, not a verdict on the others.",
             Why::Easier => "This source is shown first because it installs the app for you. Another came higher in the search, but would have left you a file to unpack and set up yourself.",
             Why::Native => "This source is shown first because it is made for this system. Another came higher in the search, but is made for Windows and would run here through Proton.",
+            Why::NotAndroid => "This source is shown first because it is made for this system. Another came higher in the search, but is made for Android and would run here through Teacake.",
             Why::ToHave => "This source is shown first because the game is then on your device. Another came higher in the search, but plays it in a browser and needs a membership.",
             Why::Current => "This source is shown first because nothing is the matter with it. Another came higher in the search, but is out of date or no longer maintained there.",
             Why::Safer => "This source is shown first because it does more to keep you safe: it reviews what it lists, keeps apps in a sandbox, or is updated with your system. Another came higher in the search.",
@@ -461,6 +464,24 @@ pub fn driven(app: &AppSummary) -> crate::model::Controls {
     // Somebody tried it on a phone (LinuxPhoneApps.org): known of every copy it lists.
     all.phone_tested |= crate::phoneapps::tested(app);
     all
+}
+
+/// What players think of each game asked about this run, by its id (lower-cased).
+static RATED: std::sync::Mutex<Option<std::collections::HashMap<String, crate::model::Rating>>> =
+    std::sync::Mutex::new(None);
+
+/// Note what a store said of a game's rating, for whoever knows the game from the
+/// person's library alone (see [`rating_noted`]).
+pub fn note_rating(id: &crate::model::AppId, rating: &crate::model::Rating) {
+    let mut noted = RATED.lock().unwrap();
+    noted.get_or_insert_with(Default::default).insert(id.to_string().to_lowercase(), *rating);
+}
+
+/// What this game's own store said of its rating this run. A game in the library, or
+/// installed by the store's own app, comes with a name and nothing else: this is how
+/// its tile says what players think of it. Nothing is asked of anybody.
+pub fn rating_noted(id: &crate::model::AppId) -> Option<crate::model::Rating> {
+    RATED.lock().unwrap().as_ref()?.get(&id.to_string().to_lowercase()).copied()
 }
 
 /// Everything found to be one piece of software so far, each once: for a client to
@@ -1386,6 +1407,20 @@ pub fn group(apps: Vec<AppSummary>) -> Vec<Group> {
 
 /// [`group`], for a device that runs Windows or one that does not.
 pub fn group_on(apps: Vec<AppSummary>, windows: bool) -> Vec<Group> {
+    grouped(apps, windows, false)
+}
+
+/// [`group`], for this device, whose system may also run Android apps through Teacake.
+pub fn group_for(apps: Vec<AppSummary>, platform: &crate::platform::Platform) -> Vec<Group> {
+    grouped(apps, platform.os == crate::platform::Os::Windows, platform.runs_android())
+}
+
+/// `teacake`: this is a Linux that runs F-Droid's games through it.
+fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
+    // Made for another system than this one, which is set up to run it here. (An app of
+    // F-Droid's on a phone is at home there, and gives way to none.)
+    let android = |app: &AppSummary| teacake && app.id.source == SourceKind::FDroid;
+    let borrowed = |app: &AppSummary| windows_build(app) || android(app);
     // Each with its place among the results. The catalogs' entries are put together
     // first, then the code hosts' projects with those that name them, then the
     // torrents: which of an app's entries came first does not change what is one app.
@@ -1474,17 +1509,24 @@ pub fn group_on(apps: Vec<AppSummary>, windows: bool) -> Vec<Group> {
     }
     // A Windows build does not lead where the same app is made for this system: GIMP
     // from Flathub, not GIMP's Windows installer through Proton. (On Windows it is made
-    // for this system.)
+    // for this system.) Nor does an Android app on Linux.
     for group in groups.iter_mut().filter(|_| !windows) {
-        if windows_build(&group.lead) {
+        if borrowed(&group.lead) {
             // (Not the website: whether it or the Windows app comes first is for the
             // system to say, which `Catalog` knows and this does not.)
+            // (Before an Android app also one to unpack by hand: that one is at least made
+            // for a computer's screen and keys.)
+            let unpacked = android(&group.lead);
             let native = |other: &&AppSummary| {
-                !in_a_browser(other) && !windows_build(other) && runs_here(other) && !by_hand(other)
+                !in_a_browser(other)
+                    && !borrowed(other)
+                    && runs_here(other)
+                    && (!by_hand(other) || unpacked)
+                    && other.id.source != SourceKind::Torrent
             };
             if let Some(native) = group.others.iter().position(|other| native(&other)) {
                 std::mem::swap(&mut group.lead, &mut group.others[native]);
-                group.why = Why::Native;
+                group.why = if android(&group.others[native]) { Why::NotAndroid } else { Why::Native };
             }
         }
     }
@@ -1507,8 +1549,14 @@ pub fn group_on(apps: Vec<AppSummary>, windows: bool) -> Vec<Group> {
     for group in &mut groups {
         if by_hand(&group.lead) || group.lead.id.source == SourceKind::Torrent {
             // (Never a torrent: it is not installed for the person either.)
-            let easier =
-                |other: &&AppSummary| !by_hand(other) && runs_here(other) && other.id.source != SourceKind::Torrent;
+            // (Nor an Android app before what is made for this system.)
+            let torrent = group.lead.id.source == SourceKind::Torrent;
+            let easier = |other: &&AppSummary| {
+                !by_hand(other)
+                    && runs_here(other)
+                    && other.id.source != SourceKind::Torrent
+                    && (torrent || !android(other))
+            };
             if let Some(easier) = group.others.iter().position(|other| easier(&other)) {
                 std::mem::swap(&mut group.lead, &mut group.others[easier]);
                 group.why = Why::Easier;
@@ -1520,13 +1568,13 @@ pub fn group_on(apps: Vec<AppSummary>, windows: bool) -> Vec<Group> {
     // AppImage. (A Windows build never leads one made for here, nor the website the app
     // itself; the first found wins a tie.)
     for group in &mut groups {
-        let lead = (crate::safety::merit(group.lead.id.source), windows_build(&group.lead));
+        let lead = (crate::safety::merit(group.lead.id.source), borrowed(&group.lead));
         let fits = |other: &AppSummary| {
             runs_here(other)
                 && !by_hand(other)
                 && other.id.source != SourceKind::Torrent
                 && !in_a_browser(other)
-                && (!windows_build(other) || lead.1)
+                && (!borrowed(other) || lead.1)
                 && crate::safety::merit(other.id.source) > lead.0
         };
         let safer = group
@@ -1548,13 +1596,13 @@ pub fn group_on(apps: Vec<AppSummary>, windows: bool) -> Vec<Group> {
         if group.lead.warning.is_none() {
             continue;
         }
-        let windows = windows_build(&group.lead);
+        let elsewhere = borrowed(&group.lead);
         let current = |other: &AppSummary| {
             other.warning.is_none()
                 && runs_here(other)
                 && !by_hand(other)
                 && other.id.source != SourceKind::Torrent
-                && (windows || !windows_build(other))
+                && (elsewhere || !borrowed(other))
         };
         if let Some(at) = group.others.iter().position(current) {
             std::mem::swap(&mut group.lead, &mut group.others[at]);
@@ -2115,6 +2163,43 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].lead.id.to_string(), "flathub:org.gimp.GIMP");
         assert_eq!(groups[0].why, Why::Native);
+    }
+
+    /// Nor does an Android game on a Linux that runs it through Teacake. On a phone it is
+    /// the one at home.
+    #[test]
+    fn an_android_game_gives_way_on_linux_and_not_on_a_phone() {
+        let found = || {
+            let mut flathub = app("flathub:org.example.Mines", "Example Mines");
+            flathub.install_label = Some("Flathub app".into());
+            vec![app("fdroid:org.example.mines", "Example Mines"), flathub]
+        };
+        let mut linux = crate::platform::Platform::preset("linux-x64-arch").unwrap();
+        linux.linux.as_mut().unwrap().android = true;
+        let groups = group_for(found(), &linux);
+        assert_eq!(groups.len(), 1);
+        assert_eq!((groups[0].lead.id.source, groups[0].why), (SourceKind::Flathub, Why::NotAndroid));
+        // One that carries a warning still stands before it.
+        let mut warned = found();
+        warned[1].warning = Some("Out of date".into());
+        warned.reverse();
+        assert_eq!(group_for(warned, &linux)[0].lead.id.source, SourceKind::Flathub);
+        // Nor does it stand before a build for Linux that is only a file to unpack.
+        for turned in [false, true] {
+            let mut archive = app("github:TeamNewPipe/NewPipe", "NewPipe");
+            archive.install_label = Some("Portable archive · x86_64".into());
+            let mut both = vec![app("fdroid:org.schabi.newpipe", "NewPipe"), archive];
+            if turned {
+                both.reverse();
+            }
+            assert_eq!(group_for(both, &linux)[0].lead.id.source, SourceKind::GitHub, "{turned}");
+        }
+        let project =
+            || vec![app("fdroid:org.schabi.newpipe", "NewPipe"), app("github:TeamNewPipe/NewPipe", "NewPipe")];
+        let phone = crate::platform::Platform::preset("android-arm64").unwrap();
+        for groups in [group_for(project(), &phone), group_on(project(), false)] {
+            assert_eq!((groups.len(), groups[0].lead.id.source), (1, SourceKind::FDroid));
+        }
     }
 
     /// On Windows a Windows build is made for the system, and the Microsoft Store's

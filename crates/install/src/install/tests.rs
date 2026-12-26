@@ -1986,9 +1986,14 @@ fn parcels_left_from_an_earlier_run_are_thrown_away_and_nothing_else() {
     std::fs::write(crumpet_fetch::http::resume_file(&coming), "x").unwrap();
     let tag = crumpet_fetch::http::resume_tag(&coming);
     let turn = crumpet_fetch::turn::Turn::now(&tag).unwrap();
+    // Nor is an app that is about to be installed, however long Teacake takes to get ready.
+    let installing = apks.join("installing.apk");
+    std::fs::write(&installing, "x").unwrap();
+    let its_turn = crumpet_fetch::turn::Turn::wait(&installing);
     sweep_parcels(&dirs);
     assert!(crumpet_fetch::http::resume_file(&coming).exists());
-    drop(turn);
+    assert!(installing.exists() && crumpet_fetch::turn::lock_of(&installing).exists());
+    drop((turn, its_turn));
     sweep_parcels(&dirs);
     assert!(
         std::fs::read_dir(&bundles).unwrap().next().is_none() && std::fs::read_dir(&apks).unwrap().next().is_none()

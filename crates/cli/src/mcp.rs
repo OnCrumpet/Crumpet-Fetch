@@ -285,7 +285,7 @@ const KEPT_BACK: &str = "that may be for adults only, that nobody could say the 
 /// is not told of here. Beside them, how many were kept back.
 fn grouped(catalog: &Catalog, mut apps: Vec<AppSummary>) -> (Vec<Group>, usize) {
     apps.retain(|app| !THEIR_OWN.contains(&app.id.source));
-    let mut groups = crumpet_fetch::merge::group_on(apps, catalog.platform.os == Os::Windows);
+    let mut groups = crumpet_fetch::merge::group_for(apps, &catalog.platform);
     let before = groups.len();
     groups.retain(|group| !kept_back(&group.lead) && !group.others.iter().any(kept_back));
     let kept_back = before - groups.len();
@@ -505,6 +505,8 @@ fn listed(catalog: &Catalog, app: &AppSummary) -> Value {
     if catalog.platform.os == Os::Linux && for_windows(app) {
         let doubtful = blocked.is_some() || cautions::not_for_linux(app);
         say("note", Some(if doubtful { compat::VIA_PROTON_ONLY } else { compat::VIA_PROTON }), 300);
+    } else if catalog.platform.runs_android() && app.id.source == SourceKind::FDroid {
+        say("note", Some(compat::VIA_TEACAKE), 300);
     } else if app.through_proton {
         say("note", Some("A Windows game, which Steam runs here through Proton."), 300);
     }
