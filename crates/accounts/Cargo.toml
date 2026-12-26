@@ -26,7 +26,7 @@ qrcode = { version = "0.15", default-features = false }
 md-5 = "0.11"
 sha2 = "0.11"
 # The secret a phone's sealed answer is opened with (see `sealed`).
-getrandom = "0.3"
+getrandom = "0.4"
 # Opening what a phone sealed for the TV (see `sealed`): AES-256-GCM, which is what
 # a browser can seal with by itself.
 aes-gcm = "0.11"
