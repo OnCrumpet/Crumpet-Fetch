@@ -1427,7 +1427,7 @@ impl Catalog {
                 }
                 // Gambling and piracy are never recommended, whatever the settings; and
                 // in Family mode, nothing rated older than its age.
-                apps.retain(|app| !app.restricted && !self.parental.too_old(app));
+                apps.retain(|app| !app.restricted && !self.not_for_this_age(app));
                 for app in &mut apps {
                     app.rating = app.rating.or_else(|| self.rating_for(&app.id));
                 }
@@ -1521,7 +1521,7 @@ impl Catalog {
             .filter(|(app, _)| {
                 !app.restricted
                     && !(app.adult && (self.parental.family_mode || !self.parental.adult_on_home))
-                    && !self.parental.too_old(app)
+                    && !self.not_for_this_age(app)
             })
             .filter(|(app, _)| seen.insert(app.id.clone()))
             .take(limit)
@@ -1598,7 +1598,7 @@ impl Catalog {
             if self.parental.family_mode || !self.parental.adult_on_home {
                 list.apps.retain(|app| !app.adult);
             }
-            list.apps.retain(|app| !app.restricted && !self.parental.too_old(app));
+            list.apps.retain(|app| !app.restricted && !self.not_for_this_age(app));
             // Launchers and game tools have a page of their own: the whole of Games is
             // the games themselves (Crumpet Market's own picks aside, which name the launchers).
             if kind == Some(("games", None)) && list.title != Self::PICKS {
@@ -2140,7 +2140,7 @@ impl Catalog {
             .filter(|app| {
                 !app.restricted
                     && !(app.adult && (self.parental.family_mode || !self.parental.adult_on_home))
-                    && !self.parental.too_old(app)
+                    && !self.not_for_this_age(app)
             })
             .take(limit)
             .collect();
@@ -2157,7 +2157,7 @@ impl Catalog {
         let mut found = self.source(id.source).map(|s| s.add_ons(&id.key)).unwrap_or_default();
         self.look_up_ages(&mut found);
         found
-            .retain(|app| !(self.parental.family_mode && (app.adult || app.restricted)) && !self.parental.too_old(app));
+            .retain(|app| !(self.parental.family_mode && (app.adult || app.restricted)) && !self.not_for_this_age(app));
         found
     }
 
@@ -2265,9 +2265,25 @@ impl Catalog {
         }
     }
 
-    /// Refuses the page of what Family mode leaves out of every list.
-    fn for_this_family(&self, app: &AppSummary) -> Result<()> {
-        match self.left_out(app) {
+    /// Is it for older people than Family mode is set to, or does nobody say?
+    pub(crate) fn not_for_this_age(&self, app: &AppSummary) -> bool {
+        self.parental.too_old(app) || self.parental.nobody_vouches(app)
+    }
+
+    /// Refuses the page of what Family mode leaves out of every list. What is `installed`
+    /// already is still found where nobody says for whom it is, or only its own words were
+    /// read as being for adults (which can be a mistake): it would get no more updates.
+    fn for_this_family(&self, app: &AppSummary, installed: bool) -> Result<()> {
+        let by_its_words = app.id.source.is_forge() || app.id.source == SourceKind::Aur;
+        let marked = app.adult || (app.restricted && !by_its_words) || self.parental.too_old(app);
+        // (The AUR's packages are installed as any other of pacman's, by whichever program.)
+        let here = || {
+            installed
+                || (app.id.source == SourceKind::Aur
+                    && !self.for_anybody.load(std::sync::atomic::Ordering::Relaxed)
+                    && self.package_on_device(&AppId::new(SourceKind::Pacman, &app.id.key)).is_some())
+        };
+        match self.left_out(app) && (marked || !here()) {
             true => Err(Error::Unsupported("This is not available while Family mode is on.".into())),
             false => Ok(()),
         }
@@ -2376,7 +2392,7 @@ impl Catalog {
 
     /// Does Family mode leave this out?
     fn left_out(&self, app: &AppSummary) -> bool {
-        ((app.adult || app.restricted) && self.parental.family_mode) || self.parental.too_old(app)
+        ((app.adult || app.restricted) && self.parental.family_mode) || self.not_for_this_age(app)
     }
 
     pub fn details(&self, id: &AppId) -> Result<AppDetails> {
@@ -2387,6 +2403,12 @@ impl Catalog {
     /// then holds is never another program of the same project (see
     /// [`Catalog::pick_release_for`]). To be asked where an update is made.
     pub fn details_for(&self, id: &AppId, installed: Option<&str>) -> Result<AppDetails> {
+        self.read_page(id, installed, installed.is_some())
+    }
+
+    /// The same, told whether it is on the device: something of its project may be, though
+    /// not this very id at a version that is known.
+    fn read_page(&self, id: &AppId, installed: Option<&str>, on_device: bool) -> Result<AppDetails> {
         // Something from another system's store, found because everything is shown:
         // its page says what it is and that it is not for this device.
         let elsewhere = self
@@ -2397,7 +2419,7 @@ impl Catalog {
         if let Some(source) = elsewhere {
             let mut summary = source.summary(&id.key)?;
             self.name_as_listed(&mut summary);
-            self.for_this_family(&summary)?;
+            self.for_this_family(&summary, on_device)?;
             summary.install_label = Some(NOT_HERE.to_string());
             summary.rating = summary.rating.or_else(|| self.rating_for(&summary.id));
             let reason = format!("{} is not available on {}", id.source.label(), self.platform.os_name);
@@ -2434,7 +2456,7 @@ impl Catalog {
             summary.installed_version = Some("installed".to_string());
         }
         self.for_anybody(&mut summary);
-        self.for_this_family(&summary)?;
+        self.for_this_family(&summary, on_device)?;
         let mut releases = source.releases(&id.key).map_err(named)?;
         if let Some(makers) = &makers {
             makers.place(&mut releases);
@@ -2571,16 +2593,22 @@ impl Catalog {
                 && known.project().eq_ignore_ascii_case(id.project())
         };
         let here: Vec<&(AppId, String)> = here.iter().filter(|(known, _)| of_it(known)).collect();
-        let details = self.details(id)?;
         if here.is_empty() {
-            return Ok((details, None));
+            return Ok((self.details(id)?, None));
         }
+        // (It may turn out to be the one that is here. One that is not is refused in Family
+        // mode as ever, below.)
+        let details = self.read_page(id, None, true)?;
+        let another = |details: AppDetails| {
+            self.for_this_family(&details.summary, false)?;
+            Ok((details, None))
+        };
         let source = self.source(id.source)?;
         if id.program().is_none() {
             // The project's address offers one of its apps. Where that one is here, its
             // own page is meant.
             let Some(offered) = details.release.as_ref().map(|release| release.version.clone()) else {
-                return Ok((details, None));
+                return another(details);
             };
             for (known, version) in here {
                 let mine = source.releases(&known.key);
@@ -2588,7 +2616,7 @@ impl Catalog {
                     return Ok((self.details_for(known, Some(version))?, None));
                 }
             }
-            return Ok((details, None));
+            return another(details);
         }
         let releases = source.releases(&id.key)?;
         let programs = [releases.iter().collect::<Vec<_>>()];
@@ -2598,7 +2626,7 @@ impl Catalog {
                 return Ok((self.details_for(id, Some(version))?, Some(known.clone())));
             }
         }
-        Ok((details, None))
+        another(details)
     }
 
     /// Is there a newer release than `installed_version` with a file for this machine?
@@ -4524,6 +4552,19 @@ mod tests {
         // Here under the very id that was asked for, and nothing here at all.
         assert_eq!(page(desk, &[(desk, "desk-v1.1")]), told(desk, None, "desk-v1.2"));
         assert_eq!(page(desk, &[]), told(desk, None, "desk-v1.2"));
+        // The same in Family mode with an age, where only what is here is still found.
+        let mut phone = phone;
+        (phone.parental.family_mode, phone.parental.up_to_age) = (true, Some(12));
+        let page = |asked: &str, here: &str, version: &str| {
+            let found = phone.details_here(&id(asked), &[(id(here), version.to_string())]);
+            found.map(|(details, _)| details.summary.id.key).ok()
+        };
+        assert_eq!(page(desk, whole, "desk-v1.1").as_deref(), Some(desk));
+        assert_eq!(page(whole, wall, "wall-v2.0").as_deref(), Some(wall));
+        assert_eq!(page(desk, desk, "desk-v1.1").as_deref(), Some(desk));
+        assert_eq!(page(desk, wall, "wall-v3.0"), None, "another app of the project");
+        assert_eq!(page(whole, desk, "desk-v1.1"), None);
+        assert!(phone.details_here(&id(desk), &[]).is_err());
     }
 
     #[test]
@@ -4687,6 +4728,168 @@ mod tests {
         catalog.parental.up_to_age = Some(12);
         assert!(page(&catalog, "older").unwrap_err().to_string().contains("Family mode"));
         assert!(page(&catalog, "younger").is_ok());
+    }
+
+    /// GitHub, GitLab and Codeberg say of nothing for whom it is: with an age chosen, only
+    /// what people picked is offered from there. What is installed can still be updated.
+    #[test]
+    fn with_an_age_chosen_what_nobody_vouches_for_is_not_offered() {
+        let mut catalog = demo("linux-x64-debian");
+        let id = AppId::parse("github:kestrel-sh/kestrel").unwrap();
+        let found = |catalog: &Catalog| catalog.search("kestrel").apps.iter().any(|app| app.id == id);
+        catalog.parental.family_mode = true;
+        assert!(found(&catalog) && catalog.details(&id).is_ok(), "no age chosen");
+        catalog.parental.up_to_age = Some(12);
+        assert!(!found(&catalog));
+        assert!(catalog.details(&id).unwrap_err().to_string().contains("Family mode"));
+        assert!(catalog.details_for(&id, Some("0.0.1")).is_ok(), "installed already");
+        let vouched = |id: &str| !catalog.left_out(&AppSummary::new(AppId::parse(id).unwrap(), "An app"));
+        assert!(vouched("github:localsend/localsend") && vouched("github:OnCrumpet/Crumpet-Browser"));
+        assert!(vouched("flathub:org.x.Aged") && !vouched("gitlab:ann/lamps") && !vouched("codeberg:ann/lamps"));
+        assert!(vouched("github:LocalSend/LocalSend"), "whatever capitals");
+        assert!(vouched("github:oncrumpet/not-on-the-list") && !vouched("github:oncrumpet-fake/crumpet"));
+        // A project's own word on its age vouches for nothing, and can make it older.
+        let aged = |age| AppSummary { min_age: Some(age), ..AppSummary::new(id.clone(), "An app") };
+        assert!(catalog.left_out(&aged(0)) && catalog.for_this_family(&aged(18), true).is_err());
+        // An age that was chosen says nothing once Family mode is off.
+        catalog.parental.family_mode = false;
+        assert!(found(&catalog) && catalog.details(&id).is_ok());
+    }
+
+    /// What is installed goes on getting its updates though its words were read as being for
+    /// adults. What a store marks so, or is rated too old, is refused as ever.
+    #[test]
+    fn what_is_installed_is_refused_only_for_a_stores_own_mark() {
+        let mut catalog = demo("linux-x64-debian");
+        catalog.parental.family_mode = true;
+        catalog.parental.up_to_age = Some(12);
+        let app = |id: &str| AppSummary::new(AppId::parse(id).unwrap(), "An app");
+        for by_words in ["github:ann/harbor", "gitlab:ann/harbor", "codeberg:ann/harbor", "aur:quayside"] {
+            let speaks = AppSummary { restricted: true, ..app(by_words) };
+            assert!(catalog.for_this_family(&speaks, true).is_ok(), "{by_words}");
+            assert!(catalog.for_this_family(&speaks, false).is_err(), "{by_words}");
+        }
+        let marked = AppSummary { restricted: true, ..app("fdroid:org.example.Harbor") };
+        let adult = AppSummary { adult: true, ..app("github:ann/harbor") };
+        let older = AppSummary { min_age: Some(16), ..app("flathub:org.example.Harbor") };
+        for refused in [marked, adult, older] {
+            assert!(catalog.for_this_family(&refused, true).is_err(), "{refused:?}");
+        }
+    }
+
+    /// Pacman, with one package from the AUR installed.
+    struct Pacman;
+    impl Source for Pacman {
+        fn kind(&self) -> SourceKind {
+            SourceKind::Pacman
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            true
+        }
+        fn on_device(&self, key: &str) -> Option<(String, Option<std::path::PathBuf>)> {
+            (key == "harbor").then(|| ("1.0-1".to_string(), None))
+        }
+        fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+            Ok(Vec::new())
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            Err(Error::NotFound(key.to_string()))
+        }
+        fn releases(&self, key: &str) -> Result<Vec<Release>> {
+            Err(Error::NotFound(key.to_string()))
+        }
+    }
+
+    /// A package from the AUR that another program installed is on no list of the client's,
+    /// and has its updates through its page.
+    #[test]
+    fn a_package_from_the_aur_that_pacman_has_is_installed() {
+        let platform = Platform::preset("linux-x64-arch").unwrap();
+        let http = Arc::new(crate::demo::DemoHttp);
+        let mut catalog = Catalog::with_sources(platform, http, vec![Arc::new(Pacman)], Index::default());
+        catalog.parental.family_mode = true;
+        let speaks =
+            |key: &str| AppSummary { restricted: true, ..AppSummary::new(AppId::new(SourceKind::Aur, key), key) };
+        assert!(catalog.for_this_family(&speaks("harbor"), false).is_ok());
+        assert!(catalog.for_this_family(&speaks("lantern"), false).is_err());
+        // Nobody else is told by this what is installed here.
+        catalog.answer_anybody();
+        assert!(catalog.for_this_family(&speaks("harbor"), false).is_err());
+    }
+
+    /// One app, in everything a store can answer with.
+    struct Everywhere(AppSummary);
+    impl Source for Everywhere {
+        fn kind(&self) -> SourceKind {
+            SourceKind::Steam
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            true
+        }
+        fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+            Ok(vec![self.0.clone()])
+        }
+        fn search_hits_are_final(&self) -> Option<&'static str> {
+            Some("Get")
+        }
+        fn collections(&self, _: usize) -> Vec<(String, Vec<AppSummary>)> {
+            vec![("A row".to_string(), vec![self.0.clone()])]
+        }
+        fn browse(&self, _: &str, _: Option<&str>, _: usize) -> Option<crate::source::Browsed> {
+            Some(crate::source::Browsed { apps: vec![self.0.clone()], order: "Most played".into() })
+        }
+        fn similar(&self, _: &str, _: usize) -> Vec<AppSummary> {
+            vec![self.0.clone()]
+        }
+        fn add_ons(&self, _: &str) -> Vec<AppSummary> {
+            vec![self.0.clone()]
+        }
+        fn add_on_to(&self, _: &str) -> Option<AppSummary> {
+            Some(self.0.clone())
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            Err(Error::NotFound(key.to_string()))
+        }
+        fn releases(&self, key: &str) -> Result<Vec<Release>> {
+            Err(Error::NotFound(key.to_string()))
+        }
+    }
+
+    /// Every list a client can ask for keeps to Family mode's age.
+    #[test]
+    fn no_list_offers_what_nobody_vouches_for_with_an_age_chosen() {
+        let says = "Lanterns around a stormy harbour".to_string();
+        let app = AppSummary { summary: says.clone(), ..from("github:quillworks/Harborlight", "Harborlight", "") };
+        let mut catalog = Catalog::with_sources(
+            Platform::preset("linux-x64-debian").unwrap(),
+            Arc::new(crate::demo::DemoHttp),
+            vec![Arc::new(Everywhere(app.clone()))],
+            Index::default(),
+        );
+        let asked = AppId::new(SourceKind::Steam, "620");
+        let game = AppSummary { summary: says, ..AppSummary::new(asked.clone(), "Some game") };
+        let lists = |catalog: &Catalog| {
+            let here = |apps: Vec<AppSummary>| apps.iter().any(|found| found.id == app.id);
+            let rows = |rows: Vec<Section>| here(rows.into_iter().flat_map(|row| row.apps).collect());
+            [
+                ("search", here(catalog.search("Harborlight").apps)),
+                ("home", rows(catalog.collections(4))),
+                ("top this week", here(catalog.top_this_week(4).into_iter().map(|(app, _)| app).collect())),
+                ("a kind's lists", rows(catalog.category_lists("Games", 4))),
+                ("one store's", here(catalog.browse(SourceKind::Steam, 4))),
+                ("add-ons", here(catalog.add_ons(&asked))),
+                ("what it adds to", here(catalog.add_on_to(&asked).into_iter().collect())),
+                ("told to an assistant", catalog.vouched_for(std::slice::from_ref(&app)) == [Vouched::Yes]),
+                ("similar", here(catalog.similar(&game, &[], 4).apps)),
+            ]
+        };
+        for (list, there) in lists(&catalog) {
+            assert!(there, "{list}: Family mode is off");
+        }
+        catalog.parental.family_mode = true;
+        catalog.parental.up_to_age = Some(12);
+        let kept: Vec<&str> = lists(&catalog).into_iter().filter(|(_, there)| *there).map(|(list, _)| list).collect();
+        assert!(kept.is_empty(), "{kept:?}");
     }
 
     /// Nor is it offered as where else an app can be had.

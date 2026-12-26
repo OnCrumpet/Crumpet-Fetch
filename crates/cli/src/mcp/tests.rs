@@ -33,10 +33,10 @@ fn gambling_piracy_and_websites_nobody_looked_at_are_left_out() {
     assert!(kept_back(&app));
     // Found among the most visited sites, and on no list of what is for adults.
     let lookup = lookup();
-    let found = lookup.catalog().search("casino").apps;
+    let found = lookup.catalog().search("bingo").apps;
     let unknown = found.iter().find(|app| app.id.source == SourceKind::Web && !app.adult && !app.restricted);
     let unknown = unknown.expect("one such").id.to_string();
-    let said = lookup.answer("search_apps", json!({ "query": "casino" })).unwrap();
+    let said = lookup.answer("search_apps", json!({ "query": "bingo" })).unwrap();
     assert!(!said.to_string().contains(&unknown) && said["left_out"].is_string(), "{said}");
     assert!(lookup.answer("app_details", json!({ "id": unknown })).is_err());
 }
