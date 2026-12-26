@@ -1005,6 +1005,14 @@ impl Source for Flathub {
         urls.into_iter().flatten().flatten().collect()
     }
 
+    fn age_on_its_page(&self, key: &str) -> Result<Option<(bool, Option<u8>)>> {
+        self.appstream(key).map(|app| Some((app.adult(), app.min_age())))
+    }
+
+    fn lists_tell_no_age(&self) -> bool {
+        true
+    }
+
     fn summary(&self, key: &str) -> Result<AppSummary> {
         let a = self.appstream(key)?;
         let verified = a.verified();
@@ -1185,6 +1193,11 @@ pub fn strip_html(html: &str) -> String {
     let mut rest = html;
     while let Some(open) = rest.find('<') {
         out.push_str(&rest[..open]);
+        // (A comment ends at its own mark, not at the first `>` in it.)
+        if rest[open..].starts_with("<!--") {
+            rest = rest[open..].find("-->").map_or("", |end| &rest[open + end + 3..]);
+            continue;
+        }
         let Some(close) = rest[open..].find('>') else {
             rest = "";
             break;
@@ -1433,6 +1446,7 @@ mod tests {
         assert_eq!(strip_html(html), "A & B make notes.\n\nFeatures:\n\n•  Fast\n•  Works <offline>\n\nEnjoy");
         assert_eq!(strip_html("plain"), "plain");
         assert_eq!(strip_html("broken <p"), "broken");
+        assert_eq!(strip_html("a<!-- 1 > 0, <b>unseen</b> -->b<!-- never ended > c"), "ab");
         assert_eq!(strip_html(""), "");
     }
 

@@ -4,12 +4,14 @@
 use crumpet_fetch::catalog::UpdateStatus;
 use crumpet_fetch::library::{now_unix, Files, InstalledApp, Library, Opened};
 use crumpet_fetch::model::{human_count, human_size, AppId, SourceKind};
+use crumpet_fetch::parental::Family;
 use crumpet_fetch::platform::PRESETS;
 use crumpet_fetch::{Catalog, Platform};
 use crumpet_fetch_install::install::{self, Dirs};
 use std::path::Path;
 use std::process::ExitCode;
 
+mod mcp;
 mod meta;
 mod stores;
 
@@ -82,6 +84,11 @@ COMMANDS:
                            Say which of the offered candidates an app is
     scan [folder]...       Find AppImages already on this computer and where each
                            says its updates come from
+
+    mcp                    Let an AI assistant on this computer search the catalog and
+                           read about apps (Model Context Protocol). The assistant
+                           starts it; it installs nothing, and tells nothing of what
+                           you have. See the README
 
     <id> is github:owner/repo or aur:package; a repository URL works too
 
@@ -246,12 +253,20 @@ fn main() -> ExitCode {
                                                                            // The command is a client like any other: settings of its own (`fetch`), and the
                                                                            // library every Crumpet client shares.
     let state_path = Files::of(&dirs.config, "fetch", demo);
-    let mut saved = Library::open(&state_path.library).0;
+    // What an assistant is told goes to the company behind it: it is answered without the
+    // person's sign-ins, and without the recipes, repositories and stores they added themselves.
+    let for_an_assistant = args.first().is_some_and(|command| command == "mcp");
+    let mut saved = if for_an_assistant { Library::default() } else { Library::open(&state_path.library).0 };
     let own = Own::read(&state_path.settings);
     // A sign-in the app has put in the system's keyring is read from there (read
     // only: what the command line saves is the library, never a sign-in).
     // Not asked for where the token is given another way, and not waited for long.
-    if !pretending && !demo && !saved.sign_ins.keys_id.is_empty() && std::env::var_os("GITHUB_TOKEN").is_none() {
+    if !pretending
+        && !demo
+        && !for_an_assistant
+        && !saved.sign_ins.keys_id.is_empty()
+        && std::env::var_os("GITHUB_TOKEN").is_none()
+    {
         let vault = crumpet_fetch_accounts::secrets::open(&dirs.config, &saved.sign_ins.keys_id);
         crumpet_fetch_accounts::secrets::Keeper::new(vault)
             .fill(&mut saved.sign_ins, std::time::Duration::from_secs(3));
@@ -261,20 +276,41 @@ fn main() -> ExitCode {
         platform.offer_windows(!own.hide_windows_apps);
     }
     let token = std::env::var("GITHUB_TOKEN").ok().or(Some(saved.sign_ins.github_token.clone()));
+    let token = token.filter(|_| !for_an_assistant);
     // Prices are those of the country in the settings, else the one the system is set to.
     let country = crumpet_fetch::region::country(&own.country)
         .or_else(crumpet_fetch::region::from_env)
         .unwrap_or_else(|| "US".to_string());
-    let catalog = if demo { Catalog::demo(platform) } else { Catalog::live_for(platform, token, &dirs, &country) };
+    let catalog = if demo {
+        Catalog::demo(platform)
+    } else {
+        Catalog::live_for(platform, token, &if for_an_assistant { mcp::dirs(&dirs) } else { dirs.clone() }, &country)
+    };
     let mut catalog = catalog;
     catalog.include_prereleases = own.include_prereleases;
     // The language texts are wanted in where a source has several: the system's.
     let language = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok());
     let language = language.as_deref().and_then(|said| said.split(['.', '@']).next()).unwrap_or("en");
     catalog.set_language(if matches!(language, "C" | "POSIX" | "") { "en" } else { language });
-    catalog.use_repositories(&own.repositories.settings());
-    if !demo {
+    let mut repositories = own.repositories.settings();
+    if for_an_assistant {
+        repositories.added.clear();
+    }
+    catalog.use_repositories(&repositories);
+    // What finds or shows something goes by Family mode as the apps do. What looks after
+    // the programs already here does not: their updates are for everyone's good.
+    let finds = ["discover", "category", "search", "show", "install", "archive", "indexers"]; // (not shown)
+    let family = Family::look(&state_path.library).policy();
+    if args.first().is_some_and(|command| finds.contains(&command.as_str())) {
+        catalog.set_parental(family);
+    }
+    if !demo && !for_an_assistant {
         own.stores.use_in(&mut catalog, &dirs);
+    }
+
+    // (Before the system's keyring is reached: an assistant has no use for it.)
+    if for_an_assistant && args.len() == 1 {
+        return ended(mcp::run(catalog, &state_path));
     }
 
     let keeper = stores::keeper(&dirs, &saved.sign_ins.keys_id);
@@ -322,6 +358,11 @@ fn main() -> ExitCode {
         }
         Some("qbittorrent") if args.len() >= 4 => qbittorrent(&catalog, &args[1..]),
         Some("torrent") if args.len() == 3 => fetch_torrent(&args[1], &args[2]),
+        // As in the apps: what people upload is not searched for, since nothing says what
+        // of it is for adults.
+        Some("archive" | "indexers") if family.family_mode => {
+            Err("This is not available while Family mode is on.".to_string())
+        }
         Some("indexers") if args.len() >= 2 => indexers(&catalog, &args[1..]),
         Some("archive") if args.len() >= 2 => {
             // crumpet-fetch archive [--unstated] <words>: what the Internet Archive search finds.
@@ -362,6 +403,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    ended(result)
+}
+
+fn ended(result: Result<(), String>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
@@ -381,6 +426,7 @@ fn device(catalog: &Catalog) {
 }
 
 fn discover(catalog: &Catalog) {
+    catalog.look_up_featured_ages();
     for section in catalog.featured() {
         println!("{}", section.title);
         for app in section.apps {
