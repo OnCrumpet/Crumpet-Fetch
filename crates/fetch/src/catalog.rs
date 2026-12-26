@@ -3399,8 +3399,18 @@ impl Catalog {
             sites_beside_their_apps(&mut apps, linux);
         }
         self.for_this_family_only(&mut apps);
+        // On a TV a Windows program comes after everything made for this system: it is set
+        // up with a mouse, and few on a sofa have one. Unless it is what was typed, or the
+        // way to use a service here.
+        let sofa = on_tv && !self.platform.handheld;
+        let for_a_desk = |app: &AppSummary| {
+            // (Also by another of its names: "ghub" is Logitech G HUB.)
+            let by_name = crate::rank::is_named(query, app)
+                || alike.is_some_and(|named| !named.stands_in && named.group.members[named.at].is(&app.id));
+            sofa && windows_build(app) && !way_through_proton(&app.id) && !by_name
+        };
         // What does not run here comes after everything that does.
-        apps.sort_by_key(|app| app.install_label.as_deref() == Some(NOT_HERE));
+        apps.sort_by_key(|app| (app.install_label.as_deref() == Some(NOT_HERE), for_a_desk(app)));
         outcome.apps = apps;
         outcome
     }
@@ -3569,6 +3579,38 @@ mod tests {
         let mut all: Vec<String> = last.apps.iter().map(|app| app.id.to_string()).collect();
         all.sort();
         assert_eq!(all, ["recipe:slow-one", "web:quick.example"]);
+    }
+
+    /// Found by Crumpet OS's audience: Windows programs were listed on a TV before what is
+    /// made for it.
+    #[test]
+    fn on_a_tv_windows_programs_come_after_everything_made_for_it() {
+        let first = |preset: &str, query: &str| {
+            let now = std::time::Duration::ZERO;
+            let sources: Vec<Arc<dyn Source>> = vec![
+                Arc::new(Slow(SourceKind::Winget, "Harbor.Player", now)),
+                Arc::new(Slow(SourceKind::Web, "music.example", now)),
+            ];
+            let platform = Platform::preset(preset).unwrap();
+            let http = Arc::new(crate::demo::DemoHttp);
+            let mut catalog = Catalog::with_sources(platform, http, sources, Index::default());
+            catalog.essentials = false;
+            let found = catalog.search(query).apps;
+            assert_eq!(found.len(), 2, "both are found");
+            found[0].id.to_string()
+        };
+        assert_eq!(first("crumpet-os-tv", "player"), "web:music.example");
+        assert_eq!(first("crumpet-os-tv", "harbor player"), "winget:Harbor.Player", "it was named");
+        assert_eq!(first("linux-x64-arch", "player"), "winget:Harbor.Player", "a desk has a mouse");
+        // Another of its names is its name too.
+        let now = std::time::Duration::ZERO;
+        let sources: Vec<Arc<dyn Source>> = vec![
+            Arc::new(Slow(SourceKind::Winget, "Logitech.GHUB", now)),
+            Arc::new(Slow(SourceKind::Web, "music.example", now)),
+        ];
+        let platform = Platform::preset("crumpet-os-tv").unwrap();
+        let catalog = Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default());
+        assert_eq!(catalog.search("ghub").apps[0].id.to_string(), "winget:Logitech.GHUB");
     }
 
     /// That an app is not to be had here is the last word of a search: a source that has
