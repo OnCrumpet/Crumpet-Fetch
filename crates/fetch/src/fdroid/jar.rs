@@ -128,7 +128,7 @@ pub fn verify(jar: &[u8], expected: Option<&str>) -> Result<Signed, Refused> {
     let main = sf_sections.first().ok_or(Refused::BadSignature("its signature file is empty"))?;
     let whole = Hash::ALL.iter().rev().find_map(|hash| {
         let said = main.get(&format!("{}-Digest-Manifest", hash.name()))?;
-        Some(said == base64(&hash.of(manifest)))
+        Some(said == crate::b64::encode(&hash.of(manifest)))
     });
     let manifest_sections = sections(manifest);
     let named =
@@ -142,7 +142,7 @@ pub fn verify(jar: &[u8], expected: Option<&str>) -> Result<Signed, Refused> {
         let by_section = section.and_then(|section| {
             Hash::ALL.iter().rev().find_map(|hash| {
                 let said = section.get(&format!("{}-Digest", hash.name()))?;
-                Some(said == base64(&hash.of(in_manifest.raw)))
+                Some(said == crate::b64::encode(&hash.of(in_manifest.raw)))
             })
         });
         if by_section != Some(true) {
@@ -156,7 +156,7 @@ pub fn verify(jar: &[u8], expected: Option<&str>) -> Result<Signed, Refused> {
     }
     let matches = Hash::ALL.iter().rev().find_map(|hash| {
         let said = in_manifest.get(&format!("{}-Digest", hash.name()))?;
-        Some(said == base64(&hash.of(entry)))
+        Some(said == crate::b64::encode(&hash.of(entry)))
     });
     match matches {
         Some(true) => {}
@@ -325,24 +325,6 @@ fn sections(text: &[u8]) -> Vec<Section<'_>> {
         found.push(Section { raw: &text[start..], attributes });
     }
     found
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = u32::from(chunk[0]) << 16
-            | u32::from(*chunk.get(1).unwrap_or(&0)) << 8
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
-            if i <= chunk.len() {
-                out.push(ALPHABET[(n >> shift) as usize & 63] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }
 
 /// One piece of DER: its tag, what is inside it, and the whole of it.

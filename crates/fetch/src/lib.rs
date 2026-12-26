@@ -8,6 +8,7 @@
 //! * [`source`]   – where apps come from (GitHub Releases, the AUR, ...)
 //! * [`index`]    – the starter list bundled for the Discover page
 //! * [`fdroid`]   – F-Droid-format repositories: the signed list, read and kept
+//! * [`stores`]   – adding other people's stores: what a pasted address leads to
 //! * [`catalog`]  – glue: browse / search / details, filtered to this machine
 //! * [`categories`] – the kinds of app there are: video, music, games, office, ...
 //! * [`icons`]    – app pictures, fetched from the source and cached
@@ -16,6 +17,7 @@
 //! * [`reviewing`] – writing a review, and the places that take one
 //! * [`region`]   – which country's prices to ask a store for
 //! * [`library`]  – what the person has and has marked, shared by every client
+//! * [`makers`]   – `crumpet.json`, what an app's makers say of it in their project
 //! * [`meta`]     – what other places know of an app (Wikidata, Wikipedia, OSV.dev, ...)
 //! * [`version`]  – is this release newer than the installed one?
 //! * [`demo`]     – fictional offline catalog for demos and tests
@@ -31,6 +33,7 @@ pub mod appstream;
 pub mod arch_packages;
 pub mod archive;
 pub mod asset;
+pub mod b64;
 pub mod bbcode;
 pub mod browser_profiles;
 mod built_in;
@@ -56,6 +59,7 @@ pub mod index;
 pub mod indexers;
 pub mod launchers;
 pub mod library;
+pub mod makers;
 pub mod merge;
 pub mod meta;
 pub mod model;
@@ -87,6 +91,7 @@ pub mod source;
 pub mod spelling;
 pub mod standing;
 pub mod steam_titles;
+pub mod stores;
 pub mod tags;
 pub mod told;
 pub mod torrent;
