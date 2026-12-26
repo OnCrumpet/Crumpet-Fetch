@@ -227,9 +227,10 @@ impl GooglePlay {
 }
 
 /// The words of a name or of what was typed, without what stands between them: the
-/// plus of "Disney+" and the dot of "Chess.com" kept both from being found.
+/// plus of "Disney+" and the dot of "Chess.com" kept both from being found. Without
+/// accents, as they are typed ("pokemon go").
 fn said(text: &str) -> Vec<String> {
-    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+    crate::absent::words(text)
 }
 
 /// The apps on Google Play that are known without asking it: package, name, and what
@@ -251,8 +252,15 @@ pub fn known_names() -> Vec<&'static str> {
 /// The package of the app called exactly this, where it is a known one. Android's
 /// other stores have an app under the same package.
 pub fn package_of(name: &str) -> Option<&'static str> {
+    named(name).map(|(package, _)| package)
+}
+
+/// The same, with the name as Crumpet Market's list writes it.
+pub(crate) fn named(name: &str) -> Option<(&'static str, &'static str)> {
     let wanted = said(name).concat();
-    known().find(|(_, name, _)| !wanted.is_empty() && said(name).concat() == wanted).map(|(package, _, _)| package)
+    known()
+        .find(|(_, name, _)| !wanted.is_empty() && said(name).concat() == wanted)
+        .map(|(package, name, _)| (package, name))
 }
 
 /// The apps on a page of Google Play that lists a category, in its order: each

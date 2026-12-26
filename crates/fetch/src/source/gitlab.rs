@@ -83,6 +83,7 @@ impl From<Project> for AppSummary {
             .and_then(|n| n.name)
             .unwrap_or_else(|| p.path_with_namespace.split('/').next().unwrap_or("").to_string());
         app.summary = p.description.unwrap_or_default();
+        app.restricted = crate::parental::speaks_of_adult_things([app.name.as_str(), &app.id.key, &app.summary]);
         app.popularity = Some(p.star_count);
         app.homepage = p.web_url.unwrap_or_else(|| format!("https://gitlab.com/{}", p.path_with_namespace));
         // Only pictures GitLab itself serves.
@@ -126,9 +127,13 @@ impl Source for GitLab {
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
+        self.search_in_full(query, limit).map(|(hits, _)| hits)
+    }
+
+    fn search_in_full(&self, query: &str, limit: usize) -> Result<(Vec<AppSummary>, bool)> {
         // GitLab refuses searches shorter than three characters.
         if query.trim().chars().count() < 3 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), true));
         }
         let url = format!(
             "{}/projects?search={}&order_by=star_count&sort=desc&visibility=public&per_page={}",
@@ -139,16 +144,19 @@ impl Source for GitLab {
         // GitLab limits how often an anonymous client may ask. Being turned away is
         // not something to show the person searching; GitLab's apps are just absent.
         let body = match self.http.get(&url) {
-            Err(Error::Status { code: 429 | 403, .. }) | Err(Error::RateLimited { .. }) => return Ok(Vec::new()),
+            Err(Error::Status { code: 429 | 403, .. }) | Err(Error::RateLimited { .. }) => {
+                return Ok((Vec::new(), false))
+            }
             other => other?,
         };
         let projects: Vec<Project> = serde_json::from_str(&body)?;
-        Ok(projects
+        let hits = projects
             .into_iter()
             .filter(|p| p.forked_from_project.is_none() && p.archived != Some(true))
             .filter(|p| crate::model::valid_key(SourceKind::GitLab, &p.path_with_namespace))
             .map(AppSummary::from)
-            .collect())
+            .collect();
+        Ok((hits, true))
     }
 
     fn summary(&self, key: &str) -> Result<AppSummary> {
@@ -156,6 +164,11 @@ impl Source for GitLab {
         let project: Project =
             serde_json::from_str(&self.http.get(&format!("{}/projects/{}", self.api, url_encode(key)))?)?;
         Ok(project.into())
+    }
+
+    fn file_address(&self, key: &str, path: &str) -> Option<String> {
+        check(key).ok()?;
+        Some(format!("{}/projects/{}/repository/files/{}/raw?ref=HEAD", self.api, url_encode(key), url_encode(path)))
     }
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
@@ -211,6 +224,17 @@ impl Source for GitLab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nothing there marks an app as being for adults: its own words are gone by.
+    #[test]
+    fn an_app_is_marked_by_its_own_words() {
+        let marked = |said: &str| {
+            let answer =
+                serde_json::json!({"name": "harbor", "path_with_namespace": "ann/harbor", "description": said});
+            AppSummary::from(serde_json::from_value::<Project>(answer).unwrap()).restricted
+        };
+        assert!(marked("NSFW gallery") && !marked("A gallery"));
+    }
 
     /// A GitLab that turns every request away for asking too often.
     struct Busy;

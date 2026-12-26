@@ -94,6 +94,13 @@ pub trait Http: Send + Sync {
         Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
     }
 
+    /// The same for a sign-in that answers "not yet" as a refusal, as the standard has
+    /// it (RFC 6749, 5.2): the answer to a refused form is returned too, where it is
+    /// JSON.
+    fn ask_form(&self, url: &str, body: &str) -> Result<String> {
+        self.post_form(url, body)
+    }
+
     /// GET something that must not be kept: the address carries a key, or the answer
     /// is one person's. Never cached, and never written anywhere.
     fn get_private(&self, url: &str) -> Result<String> {
@@ -153,6 +160,9 @@ pub trait Http: Send + Sync {
         None
     }
 
+    /// From now on, do not ask GitHub once only a third of its allowance is left.
+    fn leave_a_third(&self) {}
+
     /// The stores that said to stop asking for a while, and until when: GitHub when
     /// its allowance is used up, any other that answered 429.
     fn spent(&self) -> Vec<Spent> {
@@ -188,6 +198,39 @@ pub trait Http: Send + Sync {
     /// request? (Only a cache knows.)
     fn fresh(&self, _url: &str) -> bool {
         false
+    }
+
+    /// Is what is kept for this address an old answer? Said just after asking, it means
+    /// that nothing newer came and the old one was given. (Only a cache knows.)
+    fn stale(&self, _url: &str) -> bool {
+        false
+    }
+
+    /// The answer that is kept for this address, however old, without asking. (Only a
+    /// cache has one.)
+    fn kept(&self, _url: &str) -> Option<String> {
+        None
+    }
+}
+
+/// Asks what is there now, past the cache of answers: for whoever has just published
+/// something and wants to see it checked.
+pub struct Now(pub std::sync::Arc<dyn Http>);
+
+impl Http for Now {
+    fn get(&self, url: &str) -> Result<String> {
+        match self.0.get_if_changed(url, None, None, 64 << 20) {
+            Ok(Some(answer)) => {
+                String::from_utf8(answer.bytes).map_err(|_| Error::Parse(format!("{url} is not text.")))
+            }
+            Ok(None) | Err(Error::Unsupported(_)) => self.0.get(url),
+            Err(Error::Status { code: 404, .. }) => Err(Error::NotFound(format!("Nothing was found at {url}"))),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn download(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        self.0.download(url, dest, progress)
     }
 }
 
@@ -316,6 +359,10 @@ pub struct NetHttp {
     quota: std::sync::Mutex<Option<Quota>>,
     /// The same for its searches, which it counts apart (see `quota_for`).
     search_quota: std::sync::Mutex<Option<Quota>>,
+    /// The last third of both is left alone (see [`Http::leave_a_third`]).
+    leaves_a_third: std::sync::atomic::AtomicBool,
+    /// When GitHub was last asked how much is left (see `learn_allowance`).
+    allowance_asked: std::sync::Mutex<Option<std::time::Instant>>,
     /// Other stores that answered "too many requests", and until when to leave them.
     held: std::sync::Mutex<Vec<Spent>>,
 }
@@ -340,6 +387,11 @@ pub struct Changed {
     pub bytes: Vec<u8>,
     pub etag: Option<String>,
     pub modified: Option<String>,
+}
+
+#[cfg(feature = "net")]
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// A store that said to stop asking for a while (its allowance used up, or "too many
@@ -379,7 +431,12 @@ pub const CLIENT: &str =
     concat!("crumpet-fetch/", env!("CARGO_PKG_VERSION"), " (+https://github.com/OnCrumpet/Crumpet-Fetch)"); // (not shown)
 
 /// The longest one request for an answer (not a download) may take in all.
-pub const ANSWER_DEADLINE: Duration = Duration::from_secs(45);
+pub const ANSWER_DEADLINE: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 45 });
+/// The same for an answer that may be large (a list of apps of many megabytes), so that a
+/// slow connection has time for it, and a server that trickles is not waited for all day.
+const LARGE_DEADLINE: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 5 * 60 });
+/// From how many bytes on one counts as large.
+const LARGE: u64 = 4 << 20;
 /// How long a part of a file may take in all (see [`Http::get_range`]).
 const RANGE_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -429,6 +486,8 @@ impl NetHttp {
             github_api: format!("{}/", github_api.trim_end_matches('/')),
             quota: std::sync::Mutex::new(None),
             search_quota: std::sync::Mutex::new(None),
+            leaves_a_third: Default::default(),
+            allowance_asked: Default::default(),
             held: std::sync::Mutex::new(Vec::new()),
         }
     }
@@ -486,8 +545,18 @@ impl NetHttp {
         let number = |name: &str| header(resp, name).and_then(|v| v.trim().parse::<u64>().ok());
         if let (Some(remaining), Some(limit)) = (number("x-ratelimit-remaining"), number("x-ratelimit-limit")) {
             let resets_at = number("x-ratelimit-reset").unwrap_or(0);
-            *quota.lock().unwrap() = Some(Quota { remaining, limit, resets_at });
+            self.take_note(quota, Quota { remaining, limit, resets_at });
         }
+    }
+
+    /// What GitHub said is left. Where a third is to be left, never more than was already
+    /// known within the same hour: of several asked at once, the first answer may come last.
+    fn take_note(&self, quota: &std::sync::Mutex<Option<Quota>>, said: Quota) {
+        let mut quota = quota.lock().unwrap();
+        let same_hour = |known: &Quota| known.resets_at.abs_diff(said.resets_at) < 30;
+        let least = quota.filter(|known| self.leaves_a_third() && same_hour(known));
+        let remaining = least.map_or(said.remaining, |known| known.remaining.min(said.remaining));
+        *quota = Some(Quota { remaining, ..said });
     }
 
     /// GitHub counts searches apart from everything else: ten a minute without a
@@ -505,8 +574,42 @@ impl NetHttp {
         // (not shown)
     }
 
+    fn leaves_a_third(&self) -> bool {
+        self.leaves_a_third.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Where a third is to be left, how much there is has to be known before a request,
+    /// not after it: other programs on this device use the same allowance. So it is asked
+    /// for whenever a minute has passed. This question itself takes nothing from it
+    /// (<https://docs.github.com/en/rest/rate-limit/rate-limit>). Where it goes
+    /// unanswered, what is asked next brings the numbers along.
+    fn learn_allowance(&self) {
+        // (Held while asking: whoever else needs to know waits for this answer.)
+        let mut asked = self.allowance_asked.lock().unwrap();
+        if asked.is_some_and(|then| then.elapsed() < Duration::from_secs(60)) {
+            return;
+        }
+        *asked = Some(std::time::Instant::now());
+        let request = self.request(&format!("{}rate_limit", self.github_api)); // (not shown)
+        let answer = request.config().timeout_global(Some(Duration::from_secs(10))).build().call();
+        let Some(mut answer) = answer.ok().filter(|answer| answer.status().is_success()) else { return };
+        let Ok(said) = read_text(&mut answer) else { return };
+        let Ok(said) = serde_json::from_str::<serde_json::Value>(&said) else { return };
+        for (name, quota) in [("core", &self.quota), ("search", &self.search_quota)] {
+            let number = |field: &str| said["resources"][name][field].as_u64(); // (not shown)
+            if let (Some(remaining), Some(limit), Some(resets_at)) =
+                (number("remaining"), number("limit"), number("reset"))
+            {
+                self.take_note(quota, Quota { remaining, limit, resets_at });
+            }
+        }
+    }
+
     /// What to do about GitHub's allowance being used up.
     fn wait_hint(&self) -> String {
+        if self.leaves_a_third() {
+            return "What is left of it is kept for the person's own apps. Try again within the hour.".to_string();
+        }
         match self.github_token.is_some() {
             true => "Try again in a few minutes.",
             false => "Sign in to GitHub in Settings to raise the limit, or try again later.",
@@ -516,16 +619,25 @@ impl NetHttp {
 
     /// GitHub said its allowance is spent until a time it gave: until then it is not
     /// asked at all. Every request past that point is refused, and counts against
-    /// the next hour's allowance as well.
+    /// the next hour's allowance as well. Where a third is to be left, that is where it
+    /// ends, and each request is counted as it is sent: a search sends many at once.
     fn github_spent(&self, url: &str) -> bool {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        url.starts_with(&self.github_api)
-            && self
-                .quota_for(url)
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|quota| quota.remaining == 0 && quota.resets_at > now)
+        if !url.starts_with(&self.github_api) {
+            return false;
+        }
+        let leaves_a_third = self.leaves_a_third();
+        if leaves_a_third {
+            self.learn_allowance();
+        }
+        let mut quota = self.quota_for(url).lock().unwrap();
+        let Some(quota) = quota.as_mut().filter(|quota| quota.resets_at > unix_now()) else { return false };
+        if quota.remaining <= if leaves_a_third { quota.limit / 3 } else { 0 } {
+            return true;
+        }
+        if leaves_a_third {
+            quota.remaining -= 1;
+        }
+        false
     }
 
     /// A request for an answer to read (not a file to download), held to
@@ -728,6 +840,10 @@ impl Http for NetHttp {
         *self.quota.lock().unwrap()
     }
 
+    fn leave_a_third(&self) {
+        self.leaves_a_third.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn get_if_changed(
         &self,
         url: &str,
@@ -745,6 +861,8 @@ impl Http for NetHttp {
         if let Some(modified) = modified {
             request = request.header("If-Modified-Since", modified);
         }
+        let deadline = if max > LARGE { LARGE_DEADLINE } else { ANSWER_DEADLINE };
+        let request = request.config().timeout_global(Some(deadline)).build();
         let mut answer = request.call().map_err(|e| Error::Network(describe_transport_error(url, &e)))?;
         self.note_quota(url, &answer);
         let code = answer.status().as_u16();
@@ -854,6 +972,7 @@ impl Http for NetHttp {
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
         let request =
             self.agent_for(url).get(url).header("Authorization", authorization).header("Accept", "application/json");
+        let request = request.config().timeout_global(Some(LARGE_DEADLINE)).build();
         text_of(url, request.call()).map_err(|e| match e {
             // As before: a missing thing is a status like any other here.
             Error::NotFound(_) => Error::Status { code: 404, url: url.to_string() },
@@ -940,6 +1059,25 @@ impl Http for NetHttp {
             Error::NotFound(_) => Error::Status { code: 404, url: url.to_string() },
             other => other,
         })
+    }
+
+    fn ask_form(&self, url: &str, body: &str) -> Result<String> {
+        let request = self
+            .agent_for(url)
+            .post(url)
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("Accept", "application/json")
+            .config()
+            .timeout_global(Some(ANSWER_DEADLINE))
+            .build();
+        match request.send(body) {
+            Ok(mut resp) if (400..500).contains(&resp.status().as_u16()) => {
+                let code = resp.status().as_u16();
+                let said = read_text(&mut resp).ok().filter(|text| text.trim_start().starts_with('{'));
+                said.ok_or_else(|| Error::Status { code, url: url.to_string() })
+            }
+            sent => text_of(url, sent),
+        }
     }
 
     fn talk(&self, url: &str, form: &str, cookie: &str) -> Result<(String, Option<String>)> {
@@ -1493,6 +1631,10 @@ impl<H: Http> Http for CachedHttp<H> {
         self.inner.post_form(url, body)
     }
 
+    fn ask_form(&self, url: &str, body: &str) -> Result<String> {
+        self.inner.ask_form(url, body)
+    }
+
     fn get_private(&self, url: &str) -> Result<String> {
         self.inner.get_private(url)
     }
@@ -1544,6 +1686,10 @@ impl<H: Http> Http for CachedHttp<H> {
         self.inner.quota()
     }
 
+    fn leave_a_third(&self) {
+        self.inner.leave_a_third()
+    }
+
     fn spent(&self) -> Vec<Spent> {
         self.inner.spent()
     }
@@ -1560,6 +1706,21 @@ impl<H: Http> Http for CachedHttp<H> {
         max: u64,
     ) -> Result<Option<Changed>> {
         self.inner.get_if_changed(url, etag, modified, max)
+    }
+
+    fn kept(&self, url: &str) -> Option<String> {
+        std::fs::read_to_string(self.path_for(url)).ok().filter(|text| !text.is_empty())
+    }
+
+    fn stale(&self, url: &str) -> bool {
+        // (By a minute at least: one that has just come is new, however short answers are
+        // kept. The disk's clock and this one's can be a little apart.)
+        let minute = Duration::from_secs(60);
+        let kept = std::fs::metadata(self.path_for(url)).ok().filter(|m| m.len() > 0).and_then(|m| m.modified().ok());
+        kept.is_some_and(|at| match SystemTime::now().duration_since(at) {
+            Ok(age) => age >= self.ttl.max(minute),
+            Err(ahead) => ahead.duration() > minute,
+        })
     }
 
     fn fresh(&self, url: &str) -> bool {
@@ -1594,8 +1755,20 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
         (**self).quota()
     }
 
+    fn stale(&self, url: &str) -> bool {
+        (**self).stale(url)
+    }
+
+    fn kept(&self, url: &str) -> Option<String> {
+        (**self).kept(url)
+    }
+
     fn fresh(&self, url: &str) -> bool {
         (**self).fresh(url)
+    }
+
+    fn leave_a_third(&self) {
+        (**self).leave_a_third()
     }
 
     fn spent(&self) -> Vec<Spent> {
@@ -1626,6 +1799,10 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
 
     fn post_form(&self, url: &str, body: &str) -> Result<String> {
         (**self).post_form(url, body)
+    }
+
+    fn ask_form(&self, url: &str, body: &str) -> Result<String> {
+        (**self).ask_form(url, body)
     }
 
     fn get_private(&self, url: &str) -> Result<String> {
@@ -1834,6 +2011,135 @@ mod tests {
         assert!(matches!(http.get("http://127.0.0.1:9/repos/a/b"), Err(Error::Network(_))));
     }
 
+    /// A stand-in for GitHub with so much of its sixty left. It counts what it is asked,
+    /// the question of how much is left apart.
+    #[cfg(feature = "net")]
+    fn github_with(left: u64) -> (NetHttp, String, std::sync::Arc<std::sync::atomic::AtomicU64>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (counted, resets_at) = (asked.clone(), unix_now() + 600);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (mut stream, counted) = (stream.unwrap(), counted.clone());
+                std::thread::spawn(move || {
+                    let mut request = [0; 4096];
+                    let length = stream.read(&mut request).unwrap_or(0);
+                    let about_itself = request[..length].starts_with(b"GET /rate_limit ");
+                    let used = counted.fetch_add(u64::from(!about_itself), std::sync::atomic::Ordering::SeqCst);
+                    let left = left.saturating_sub(used + u64::from(!about_itself));
+                    let numbers = format!(r#"{{"limit":60,"remaining":{left},"reset":{resets_at}}}"#);
+                    let body = format!(r#"{{"resources":{{"core":{numbers}}}}}"#);
+                    // Long enough that those asked at once are all on their way.
+                    std::thread::sleep(Duration::from_millis(50));
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nX-RateLimit-Limit: 60\r\nX-RateLimit-Remaining: {left}\r\n\
+                         X-RateLimit-Reset: {resets_at}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        (NetHttp::with_options(None, &address, false), address, asked)
+    }
+
+    #[cfg(feature = "net")]
+    #[test]
+    fn the_last_third_of_githubs_allowance_is_left_alone() {
+        use std::sync::atomic::Ordering::SeqCst;
+        // Nothing was asked yet, and others on this device have used up two thirds.
+        let (http, address, asked) = github_with(20);
+        http.leave_a_third();
+        let refused = http.get(&format!("{address}repos/a/b")).unwrap_err();
+        assert!(refused.to_string().contains("kept for the person's own apps"), "{refused}");
+        assert_eq!(asked.load(SeqCst), 0);
+
+        // Many asked at the same moment stop at the same place.
+        let (http, address, asked) = github_with(25);
+        http.leave_a_third();
+        let answered = std::thread::scope(|scope| {
+            let all: Vec<_> = (0..12)
+                .map(|n| (n, &http, &address))
+                .map(|(n, http, address)| scope.spawn(move || http.get(&format!("{address}repos/a/{n}")).is_ok()))
+                .collect();
+            all.into_iter().filter_map(|one| one.join().ok()).filter(|answered| *answered).count()
+        });
+        assert_eq!((answered, asked.load(SeqCst)), (5, 5));
+
+        // Whoever is not told to leave any goes on.
+        let (http, address, _) = github_with(20);
+        assert!((0..3).all(|_| http.get(&format!("{address}repos/a/b")).is_ok()));
+    }
+
+    #[cfg(feature = "net")]
+    #[test]
+    fn what_github_has_left_is_the_least_it_said_within_the_hour() {
+        let http = NetHttp::with_options(None, "http://127.0.0.1:9", false);
+        let said = |remaining, resets_at| Quota { remaining, limit: 60, resets_at };
+        let left = || http.quota().unwrap().remaining;
+        http.take_note(&http.quota, said(30, 9_000));
+        http.take_note(&http.quota, said(33, 9_000));
+        assert_eq!(left(), 33, "as GitHub said it last, for whoever leaves nothing");
+        http.leave_a_third();
+        http.take_note(&http.quota, said(30, 9_000));
+        http.take_note(&http.quota, said(33, 9_001));
+        assert_eq!(left(), 30);
+        http.take_note(&http.quota, said(60, 12_600));
+        assert_eq!(left(), 60, "a new hour");
+
+        // Its searches are counted apart, and kept back the same way.
+        let quota = Quota { remaining: 3, limit: 10, resets_at: unix_now() + 60 };
+        http.take_note(&http.search_quota, quota);
+        *http.allowance_asked.lock().unwrap() = Some(std::time::Instant::now());
+        assert!(http.github_spent("http://127.0.0.1:9/search/repositories?q=a"));
+        assert!(!http.github_spent("http://127.0.0.1:9/repos/a/b"));
+    }
+
+    /// What a sign-in goes by, with the cache in between as it is in a client: a refusal
+    /// is read ("not yet" is one), and no answer is the one from before. And past the
+    /// cache, what is there now.
+    #[test]
+    #[cfg(feature = "net")]
+    fn a_form_is_asked_each_time_and_a_page_past_the_cache_too() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            for (n, talk) in listener.incoming().enumerate() {
+                let mut talk = talk.unwrap();
+                // To its end: a form can come in two parts, and closing with one of them
+                // unread breaks the connection off, before the answer is read on Windows.
+                let mut asked = Vec::new();
+                let whole = |asked: &[u8]| asked.ends_with(if n < 2 { b"\r\n\r\na=b" } else { b"\r\n\r\n" });
+                while !whole(&asked) {
+                    let mut part = [0u8; 4096];
+                    match talk.read(&mut part) {
+                        Ok(length @ 1..) => asked.extend(&part[..length]),
+                        _ => break,
+                    }
+                }
+                let status = if n < 2 { "400 Bad Request" } else { "200 OK" };
+                let body = format!("{{\"n\":{n}}}");
+                let head = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+                let _ = talk.write_all((head + &body).as_bytes());
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("crumpet-now-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ttl = std::time::Duration::from_secs(3600);
+        let http: std::sync::Arc<dyn Http> =
+            std::sync::Arc::new(CachedHttp::new(NetHttp::with_options(None, GITHUB_API, false), dir.clone(), ttl));
+        for n in 0..2 {
+            assert_eq!(http.ask_form(&format!("{at}/token"), "a=b").unwrap(), format!("{{\"n\":{n}}}"));
+        }
+        let page = format!("{at}/list.json");
+        assert_eq!((http.get(&page).unwrap(), http.get(&page).unwrap()), ("{\"n\":2}".into(), "{\"n\":2}".into()));
+        assert_eq!(Now(http).get(&page).unwrap(), "{\"n\":3}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Asked over plain http, an address on the internet is refused before anything
     /// is sent, and the person is told why.
     #[cfg(feature = "net")]
@@ -1901,6 +2207,61 @@ mod tests {
         inner.fail.store(true, Ordering::SeqCst);
         assert!(expired.get("https://x/a").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_answer_given_for_want_of_a_new_one_is_known_as_one() {
+        let dir = std::env::temp_dir().join(format!("crumpet-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let inner = std::sync::Arc::new(Counting { calls: AtomicUsize::new(0), fail: false.into() });
+        for ttl in [Duration::ZERO, Duration::from_secs(3600)] {
+            let cache = CachedHttp::new(inner.clone(), dir.clone(), ttl);
+            assert!(!cache.stale("https://x/never-asked"));
+            assert!(cache.kept("https://x/never-asked").is_none());
+            inner.fail.store(false, Ordering::SeqCst);
+            cache.get("https://x/a").unwrap();
+            assert!(!cache.stale("https://x/a"));
+            let day_ago = SystemTime::now() - Duration::from_secs(24 * 3600);
+            let file = std::fs::File::options().write(true).open(cache.path_for("https://x/a")).unwrap();
+            file.set_modified(day_ago).unwrap();
+            inner.fail.store(true, Ordering::SeqCst);
+            cache.get("https://x/a").unwrap();
+            assert!(cache.stale("https://x/a"));
+            assert!(cache.kept("https://x/a").is_some());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A server that sends a letter now and then is never quiet for long, and never done.
+    #[cfg(feature = "net")]
+    #[test]
+    fn a_server_that_trickles_is_not_waited_for_all_day() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}/x", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut talk in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let _ = talk.read(&mut [0u8; 2048]);
+                    let _ = talk.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 300\r\n\r\n");
+                    while talk.write_all(b" ").is_ok() {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                });
+            }
+        });
+        let http = NetHttp::with_options(None, "https://api.invalid", false);
+        let begun = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            let asked = [
+                scope.spawn(|| http.get_if_changed(&at, None, None, 1 << 20).is_err()),
+                scope.spawn(|| http.get_if_changed(&at, None, None, 64 << 20).is_err()),
+                scope.spawn(|| http.ask_form(&at, "a=b").is_err()),
+                scope.spawn(|| http.get_signed(&at, "Bearer x").is_err()),
+            ];
+            asked.into_iter().for_each(|asked| assert!(asked.join().unwrap()));
+        });
+        assert!(begun.elapsed() < Duration::from_secs(60));
     }
 
     /// A folder of kept answers, among them what must stay: only answers go, and only old

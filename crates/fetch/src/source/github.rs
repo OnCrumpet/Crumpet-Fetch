@@ -153,6 +153,9 @@ impl From<Repo> for AppSummary {
     fn from(r: Repo) -> AppSummary {
         // Its topics, where one plainly names a kind of app ("video-player").
         let filed: Vec<_> = r.topics.iter().map(|topic| crate::categories::map::word(topic)).collect();
+        let told = [r.full_name.as_str(), r.description.as_deref().unwrap_or_default()];
+        let restricted =
+            crate::parental::speaks_of_adult_things(told.into_iter().chain(r.topics.iter().map(String::as_str)));
         let mut app = AppSummary {
             id: AppId::new(SourceKind::GitHub, r.full_name),
             project: r.id,
@@ -188,7 +191,7 @@ impl From<Repo> for AppSummary {
             controls: Default::default(),
             adult: false,
             min_age: None,
-            restricted: false,
+            restricted,
             space: None,
             also_needs: None,
             cloud_saves: false,
@@ -432,6 +435,10 @@ impl Source for GitHub {
         }
     }
 
+    fn file_address(&self, key: &str, path: &str) -> Option<String> {
+        valid_key(key).then(|| format!("{RAW_HOST}{}/HEAD/{}", parts(key).0, super::path_encode(path)))
+    }
+
     fn about(&self, key: &str) -> Result<Option<String>> {
         if !valid_key(key) {
             return Ok(None);
@@ -454,6 +461,17 @@ impl Source for GitHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nothing there marks an app as being for adults: its own words are gone by.
+    #[test]
+    fn an_app_is_marked_by_its_own_words() {
+        let marked = |said: &str, topic: &str| {
+            let answer = serde_json::json!({"name": "harbor", "full_name": "ann/harbor", "owner": {"login": "ann"}, "description": said, "html_url": "https://github.com/ann/harbor", "topics": [topic]});
+            AppSummary::from(serde_json::from_value::<Repo>(answer).unwrap()).restricted
+        };
+        assert!(marked("NSFW gallery", "gallery") && marked("A gallery", "nsfw"));
+        assert!(!marked("A gallery", "gallery"));
+    }
 
     /// A project with this list of releases, and this one as the latest.
     struct Project(&'static str, &'static str);

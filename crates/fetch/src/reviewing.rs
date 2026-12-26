@@ -67,6 +67,27 @@ pub fn open_place(appstream_id: &str) -> Place {
     }
 }
 
+/// The id of the place that is a store the person added, with accounts of its own.
+pub const ADDED_STORE: &str = "added-store";
+
+/// A signed store the person added, for one of its apps, where it takes reviews from
+/// people signed in there (`store_account::write_review` sends them).
+pub fn added_place(store: &crate::source::live::AddedStore, app: &AppId) -> Option<Place> {
+    let (_, key) = app.key.split_once('/').filter(|(slug, _)| *slug == store.slug)?;
+    if store.live.reviews.is_empty() || store.live.sign_in.is_none() {
+        return None;
+    }
+    Some(Place {
+        id: ADDED_STORE.to_string(),
+        name: store.name.clone(),
+        from_here: true,
+        target: key.to_string(),
+        note: format!("Sent to {}, under your account there. It decides who sees it.", store.name),
+        key: key.to_string(),
+        account: true,
+    })
+}
+
 /// The page where a store takes a review of the app, when it has one that can be
 /// opened on this device. `page` is the app's own page at the store, for the stores
 /// whose pages go by a name instead of the id.

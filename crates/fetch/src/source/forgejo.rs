@@ -86,6 +86,7 @@ struct ApiAsset {
 
 impl From<Repo> for AppSummary {
     fn from(r: Repo) -> AppSummary {
+        let restricted = crate::parental::speaks_of_adult_things([r.full_name.as_str(), &r.description]);
         AppSummary {
             id: AppId::new(SourceKind::Codeberg, r.full_name),
             project: r.id,
@@ -115,7 +116,7 @@ impl From<Repo> for AppSummary {
             controls: Default::default(),
             adult: false,
             min_age: None,
-            restricted: false,
+            restricted,
             space: None,
             also_needs: None,
             cloud_saves: false,
@@ -153,6 +154,8 @@ impl Source for Forgejo {
             // Codeberg turns searches away when it is busy ("high influx of requests"),
             // which was every time it was tried. That is not something to show the person
             // searching: its apps are still reachable from the home page and by link.
+            // (Nor is it told as a search not answered in full, as GitLab's is: `absent`
+            // would then never have a word to say.)
             Err(Error::Status { code: 429, .. }) | Err(Error::RateLimited { .. }) => return Ok(Vec::new()),
             other => other?,
         };
@@ -165,6 +168,11 @@ impl Source for Forgejo {
         check(key)?;
         let repo: Repo = serde_json::from_str(&self.http.get(&format!("{}/repos/{key}", self.api))?)?;
         Ok(repo.into())
+    }
+
+    fn file_address(&self, key: &str, path: &str) -> Option<String> {
+        check(key).ok()?;
+        Some(format!("{}/repos/{key}/raw/{}", self.api, super::path_encode(path)))
     }
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
@@ -195,5 +203,20 @@ impl Source for Forgejo {
                     .collect(),
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing there marks an app as being for adults: its own words are gone by.
+    #[test]
+    fn an_app_is_marked_by_its_own_words() {
+        let marked = |said: &str| {
+            let answer = serde_json::json!({"name": "harbor", "full_name": "ann/harbor", "owner": {"login": "ann"}, "description": said, "html_url": "https://codeberg.org/ann/harbor"});
+            AppSummary::from(serde_json::from_value::<Repo>(answer).unwrap()).restricted
+        };
+        assert!(marked("NSFW gallery") && !marked("A gallery"));
     }
 }

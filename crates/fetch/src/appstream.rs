@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+pub mod component;
 pub mod relations;
 
 #[derive(Debug, Default)]

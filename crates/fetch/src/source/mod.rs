@@ -8,18 +8,21 @@ pub mod aur;
 pub mod epic;
 pub mod fdroid;
 pub mod flathub;
+pub mod flatpaks;
 pub mod forgejo;
 pub mod github;
 pub mod gitlab;
 pub mod gog;
 pub mod homebrew;
 pub mod launchers;
+pub mod live;
 pub mod msstore;
 pub mod openstore;
 pub mod own;
 pub mod play;
 pub mod recipes;
 pub mod repos;
+pub mod signed;
 pub mod snap;
 pub mod steam;
 pub mod system;
@@ -203,6 +206,13 @@ pub trait Source: Send + Sync {
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>>;
 
+    /// The same, and whether that is all it has to say. A source that keeps quiet about a
+    /// search that failed, since the person can do nothing about it, says so here: what it
+    /// did not find may still be there, and is not to be called missing (see `absent`).
+    fn search_in_full(&self, query: &str, limit: usize) -> Result<(Vec<AppSummary>, bool)> {
+        self.search(query, limit).map(|hits| (hits, true))
+    }
+
     /// What its build script downloads from and runs, for a package that is built
     /// on this computer (see `guard`). `None` for everything else.
     fn build(&self, _key: &str) -> Option<crate::guard::Build> {
@@ -245,6 +255,17 @@ pub trait Source: Send + Sync {
     }
 
     fn summary(&self, key: &str) -> Result<AppSummary>;
+
+    /// Whether an app is for adults only, and the youngest age it is for, where this
+    /// source's lists do not say so and its page does. `None`: the lists say it.
+    fn age_on_its_page(&self, _key: &str) -> Result<Option<(bool, Option<u8>)>> {
+        Ok(None)
+    }
+
+    /// Do its lists leave out an app's age, which its page tells (see `age_on_its_page`)?
+    fn lists_tell_no_age(&self) -> bool {
+        false
+    }
 
     /// The addresses an app's entry names (its home page, its code, its licence) that
     /// a search's hit does not carry: what says whether a project on a code host is
@@ -313,6 +334,12 @@ pub trait Source: Send + Sync {
         true
     }
 
+    /// Where a file of the project itself (`docs/main.png`, from its top) can be fetched
+    /// from as it is now. Only code hosts have such files.
+    fn file_address(&self, _key: &str, _path: &str) -> Option<String> {
+        None
+    }
+
     /// Where what this source goes by for the app can be read as it is written: a
     /// shared recipe, on GitHub. None for anything else.
     fn written_at(&self, _key: &str) -> Option<String> {
@@ -349,6 +376,13 @@ pub trait Source: Send + Sync {
     /// Videos the source publishes for the app (Steam's trailers).
     fn videos(&self, _key: &str) -> Vec<crate::model::Video> {
         Vec::new()
+    }
+
+    /// Before an app is said to have no newer version: whether what the source says of it
+    /// is from now, with the reason where it is not (a copy kept from before). One that
+    /// can be brought up to date is, first, which may take seconds.
+    fn up_to_date(&self, _key: &str) -> Result<()> {
+        Ok(())
     }
 
     /// The newest version the source has of each of these, for the ones it knows.
@@ -474,6 +508,11 @@ pub trait Source: Send + Sync {
     fn origins(&self) -> Vec<String> {
         Vec::new()
     }
+}
+
+/// A path in an address, each of its parts encoded and the slashes left.
+pub(crate) fn path_encode(path: &str) -> String {
+    path.split('/').map(crate::http::url_encode).collect::<Vec<_>>().join("/")
 }
 
 /// Add up per-file download counts. `None` when no file has one, which is "not

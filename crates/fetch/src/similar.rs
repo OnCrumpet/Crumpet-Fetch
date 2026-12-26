@@ -300,7 +300,10 @@ impl Catalog {
                     let kind = source.kind();
                     source.available_on(&self.platform)
                         && !kind.is_forge()
-                        && !matches!(kind, SourceKind::Torrent | SourceKind::Web | SourceKind::Own)
+                        && !matches!(
+                            kind,
+                            SourceKind::Torrent | SourceKind::Web | SourceKind::Own | SourceKind::FlatpakStore
+                        )
                         && games(kind) == games(app.id.source)
                 })
                 .collect();
@@ -323,12 +326,13 @@ impl Catalog {
             found.guessed = !found.apps.is_empty();
         }
 
+        self.look_up_ages(&mut found.apps);
         // As on the home page: adult things only where asked for, and never what is
         // not recommended at all.
         if self.parental.family_mode || !self.parental.adult_on_home {
             found.apps.retain(|other| !other.adult);
         }
-        found.apps.retain(|other| !other.restricted && !self.parental.too_old(other));
+        found.apps.retain(|other| !other.restricted && !self.not_for_this_age(other));
         found.apps.truncate(limit);
         for other in &mut found.apps {
             other.rating = other.rating.or_else(|| self.rating_for(&other.id));

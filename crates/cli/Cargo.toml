@@ -24,3 +24,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 crumpet-fetch-accounts = { path = "../accounts", features = ["keyring"] }
 crumpet-fetch-install = { path = "../install", features = ["torrents"] }
+# `crumpet-fetch mcp`: the protocol AI assistants look things up with, by those who keep it.
+# Only what a server on the assistant's own computer needs: no web server or client.
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io"] }
+tokio = { version = "1", features = ["rt"] }
+# Tells what a description shows from what only its Markdown holds.
+pulldown-cmark = { version = "0.13", default-features = false }

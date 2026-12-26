@@ -619,6 +619,18 @@ fn a_repository_is_looked_at_before_it_is_added() {
 }
 
 #[test]
+fn a_repositorys_own_words_are_one_line_each() {
+    let info: RepoInfo = serde_json::from_value(serde_json::json!({
+        "name": {"en-US": "Workshop\n\napps"},
+        "description": {"en-US": format!("Tools.\n\nMore\u{2029}tools.{}", " and more".repeat(100))},
+    }))
+    .unwrap();
+    let (name, description) = of_itself(&info, "en");
+    assert_eq!(name, "Workshop apps");
+    assert!(description.starts_with("Tools. More tools. and more") && description.chars().count() <= 300);
+}
+
+#[test]
 fn every_repository_is_listed_by_its_own_name() {
     let all = listed(&Settings::default());
     let on: Vec<&str> = all.iter().filter(|listed| listed.on).map(|listed| listed.name.as_str()).collect();
@@ -768,7 +780,8 @@ fn the_persons_repositories_are_one_source_with_many_names() {
     assert!(!source.available_on(&Platform::preset("linux-x64-debian").unwrap()));
     assert_eq!(source.origins(), ["Example Repo"]);
 
-    let found = source.search("radio", 10).unwrap();
+    let (found, in_full) = source.search_in_full("radio", 10).unwrap();
+    assert!(in_full);
     assert_eq!(found.len(), 1);
     let id = link::id_for(ADDRESS, &key());
     assert_eq!(found[0].id.to_string(), format!("repo:{id}/org.example.radio"));
@@ -955,6 +968,21 @@ fn a_repository_and_its_archive_are_two() {
     settings.added.remove(0);
     let set = Set::new(&settings, &cache, http, speaking("en"));
     assert_eq!(set.get(&two.id).unwrap().0.address, archive);
+}
+
+#[test]
+fn a_repository_that_was_never_reached_is_told() {
+    use crate::source::Source;
+    let (server, cache) = (Server::at(1), folder("unreached"));
+    let away =
+        Added { name: "Away".into(), address: "https://away.example/fdroid/repo".into(), fingerprint: key(), on: true };
+    let one = Added { name: "Example Repo".into(), address: ADDRESS.into(), ..away.clone() };
+    let settings = Settings { switched: vec![("izzyondroid".into(), false)], added: vec![one, away] };
+    let set = Arc::new(Set::new(&settings, &cache, server, speaking("en")));
+    let phone = Platform::preset("android-arm64").unwrap();
+    let source = crate::source::repos::Repositories::new(set, speaking("en"), &phone);
+    let (found, in_full) = source.search_in_full("radio", 10).unwrap();
+    assert_eq!((found.len(), in_full), (1, false));
 }
 
 #[test]

@@ -7,6 +7,7 @@ use crate::compat::evaluate;
 use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::index::{Index, Section};
+use crate::makers::Makers;
 use crate::model::{AppDetails, AppId, AppSummary, HiddenAsset, InstallOption, Release, ResolvedRelease, SourceKind};
 use crate::plan;
 use crate::platform::Platform;
@@ -35,6 +36,9 @@ pub struct SearchOutcome {
     /// The kind of app the search described without naming one ("PDF readers"
     /// for "edit a pdf"), whose apps then come first.
     pub about: Option<String>,
+    /// The app typed is not to be had on this device, and what is known of that. Only
+    /// in a search's last word: until every source has answered, one may yet have it.
+    pub absent: Option<crate::absent::Absent>,
 }
 
 /// What one source answered to a search (see `Catalog::answer_of`).
@@ -42,7 +46,22 @@ struct Answer {
     kind: SourceKind,
     hits: Vec<AppSummary>,
     hidden: usize,
+    /// The names of those that have nothing for this device, or were not looked into.
+    left_out: Vec<String>,
+    /// It had its say (see `Source::search_in_full`).
+    in_full: bool,
     error: Option<Error>,
+}
+
+/// What is known at the end of a search beside what it found.
+#[derive(Default)]
+struct Rest {
+    /// The names of what was found and has nothing for this device.
+    left_out: Vec<String>,
+    /// What Family mode left out.
+    kept_back: Vec<AppSummary>,
+    /// The sources that did not answer.
+    failed: Vec<SourceKind>,
 }
 
 /// The row and the category of whole systems (see `categories::ALL`).
@@ -69,12 +88,18 @@ pub struct Catalog {
     /// file for it, and what the stores of other systems have. Marked [`NOT_HERE`],
     /// last in a search, never on the home page and never installable here.
     pub show_everything: bool,
+    /// Set with [`Catalog::answer_anybody`], and shared with the sources that say what is
+    /// on this device.
+    for_anybody: Arc<std::sync::atomic::AtomicBool>,
     /// Sources the person switched off in Settings: not searched, not on the home page.
     /// An app from one can still be opened by its link.
     pub disabled: Vec<SourceKind>,
     /// Recommend the apps nearly everyone expects (`essentials`): rows on the home
     /// page and extra weight in a search. On unless the person switched it off.
     pub essentials: bool,
+    /// Count what Crumpet's own testers found (`tested`) in a search. On unless the
+    /// person switched it off.
+    pub own_tests: bool,
     /// The kind of app the person asked to be offered first, where there is a choice.
     pub prefer: crate::compat::Prefer,
     /// Family mode and whether adult things may be on the home page. See `parental`.
@@ -82,9 +107,15 @@ pub struct Catalog {
     /// Whether Family mode goes by age just now, shared with the sources that look
     /// ratings up harder when it does. Set with [`Catalog::set_parental`].
     ages_matter: Arc<std::sync::atomic::AtomicBool>,
+    /// What only an app's own page says of its age, as far as it was asked for in Family
+    /// mode, and when (see [`Catalog::look_up_ages`]). None: there was no answer.
+    ages: std::sync::Mutex<std::collections::HashMap<AppId, KnownAge>>,
     /// The games the person's GOG account owns, shared with the GOG source: for
     /// these it offers the installer itself, not only GOG's page.
     gog_owned: Arc<std::sync::RwLock<Vec<u64>>>,
+    /// The same for the stores the person added, which sell apps.
+    stores_owned: crate::source::own::Owned,
+    own: Option<Arc<crate::source::own::OwnSources>>,
     /// The games the person's Epic account owns, shared with the Epic source likewise.
     epic_owned: Arc<std::sync::RwLock<Vec<crate::account::EpicGame>>>,
     /// The games the person's Amazon account owns, which are all the Amazon source has.
@@ -111,16 +142,26 @@ pub struct Catalog {
     /// The person's language, shared with the sources that have texts in several
     /// (F-Droid-format repositories). Set with [`Catalog::set_language`].
     language: Arc<std::sync::RwLock<String>>,
+    /// The Flatpak stores the person added, shared with Flathub, which tells its own apps
+    /// from theirs. Set with [`Catalog::use_flatpak_stores`].
+    flatpak_stores: Arc<std::sync::RwLock<Vec<crate::source::flatpaks::Added>>>,
     /// Where repositories' lists are kept. `None` in the demo and in tests, which
     /// read no repository.
     repos_cache: Option<std::path::PathBuf>,
+    /// Where what is kept of signed stores goes (see `source::signed`).
+    stores_at: Option<crate::source::signed::Places>,
     /// F-Droid's own signed index, where this device reads it (see `source::fdroid`).
     fdroid_index: Option<Arc<crate::fdroid::cache::Repo>>,
     /// The person's other repositories (see `source::repos`).
     repositories: Option<Arc<crate::fdroid::Set>>,
+    /// What projects' own `crumpet.json` said (see `makers`), and when it was asked:
+    /// most projects have none, which is as good an answer.
+    makers: Told,
     /// The apps that are part of the system itself (see `built_in`).
     built_in: Vec<crate::built_in::BuiltIn>,
 }
+
+type Told = std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Option<Arc<Makers>>)>>;
 
 /// The home page's rows, and what they were worked out from.
 struct FeaturedRows {
@@ -232,8 +273,25 @@ pub enum UpdateStatus {
     Unknown(String),
 }
 
+/// When an app's page was asked for its age, and what it said: whether the app is for adults
+/// only, and the youngest age it is for.
+type KnownAge = (std::time::Instant, Option<(bool, Option<u8>)>);
+
 /// What an app is labelled when it is shown although it does not run on this device.
 pub const NOT_HERE: &str = "Not for this device";
+
+/// What [`Catalog::vouched_for`] says of an app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vouched {
+    /// Nothing says that it is for adults only, or for somebody older.
+    Yes,
+    /// It is, or Family mode leaves it out.
+    No,
+    /// On a list still, and no longer at its store.
+    Gone,
+    /// Its store did not say how old one has to be, though it can.
+    NotKnown,
+}
 
 /// Of an app whose project publishes several, where none of the releases looked at is
 /// known to be of it.
@@ -302,12 +360,17 @@ impl Catalog {
             torrent_plugins: None,
             include_prereleases: false,
             show_everything: false,
+            for_anybody: Default::default(),
             disabled: Vec::new(),
             essentials: true,
+            own_tests: true,
             prefer: Default::default(),
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
+            ages: Default::default(),
             gog_owned: Default::default(),
+            stores_owned: Default::default(),
+            own: None,
             epic_owned: Default::default(),
             amazon_owned: Default::default(),
             turns: Default::default(),
@@ -316,9 +379,12 @@ impl Catalog {
             ended: Default::default(),
             featured_cache: std::sync::Mutex::new(None),
             language: Default::default(),
+            flatpak_stores: Default::default(),
             repos_cache: None,
+            stores_at: None,
             fdroid_index: None,
             repositories: None,
+            makers: Default::default(),
             built_in: Vec::new(),
             ratings: Arc::default(),
             appstream_dirs: Vec::new(),
@@ -337,7 +403,8 @@ impl Catalog {
             crate::source::flathub::Flathub::new(self.http.clone(), roots)
                 .in_language(language)
                 .for_arch(self.platform.arch)
-                .telling_fit(self.platform.tells_fit()),
+                .telling_fit(self.platform.tells_fit())
+                .beside(self.flatpak_stores.clone()),
         );
         if let Some(slot) = self.sources.iter_mut().find(|s| s.kind() == SourceKind::Flathub) {
             *slot = flathub;
@@ -362,12 +429,17 @@ impl Catalog {
             torrent_plugins: None,
             include_prereleases: false,
             show_everything: false,
+            for_anybody: Default::default(),
             disabled: Vec::new(),
             essentials: true,
+            own_tests: true,
             prefer: Default::default(),
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
+            ages: Default::default(),
             gog_owned: Default::default(),
+            stores_owned: Default::default(),
+            own: None,
             epic_owned: Default::default(),
             amazon_owned: Default::default(),
             turns: Default::default(),
@@ -376,9 +448,12 @@ impl Catalog {
             ended: Default::default(),
             featured_cache: std::sync::Mutex::new(None),
             language: Default::default(),
+            flatpak_stores: Default::default(),
             repos_cache: None,
+            stores_at: None,
             fdroid_index: None,
             repositories: None,
+            makers: Default::default(),
             built_in: Vec::new(),
             ratings: Arc::default(),
             appstream_dirs: Vec::new(),
@@ -461,6 +536,10 @@ impl Catalog {
         // The other F-Droid-format repositories, as built in until the client says
         // what the person chose (`use_repositories`).
         catalog.repos_cache = Some(cache_dir.clone());
+        catalog.stores_at = Some(crate::source::signed::Places {
+            lists: cache_dir.join("stores"),
+            learned: dirs.config.join("stores"),
+        });
         catalog.use_repositories(&crate::fdroid::Settings::default());
         // Windows asks its own winget; a Linux system that can run Windows programs
         // reads winget's catalog itself.
@@ -476,7 +555,8 @@ impl Catalog {
         catalog.sources.push(Arc::new(
             crate::source::steam::Steam::new(shared.clone(), &platform)
                 .in_country(country)
-                .rating_for(catalog.ages_matter.clone()),
+                .rating_for(catalog.ages_matter.clone())
+                .answering(catalog.for_anybody.clone()),
         ));
         catalog.sources.push(Arc::new(
             crate::source::appstore::MacAppStore::new(shared.clone()).in_country(country).on_macos(platform.macos),
@@ -558,7 +638,9 @@ impl Catalog {
         // A made-up maker's website, by its recipe (see `demo`: Larkspur).
         catalog.sources.push(Arc::new(crate::source::recipes::Recipes::new(shared.clone()).without_bundled()));
         // A made-up Steam, so that a sale and a game's price are seen as they would be.
-        catalog.sources.push(Arc::new(crate::source::steam::Steam::new(shared.clone(), &platform)));
+        catalog.sources.push(Arc::new(
+            crate::source::steam::Steam::new(shared.clone(), &platform).answering(catalog.for_anybody.clone()),
+        ));
         // And a made-up Epic, with a game given away.
         catalog
             .sources
@@ -646,9 +728,9 @@ impl Catalog {
     /// those. Each source is asked once for an app in a run, whatever it answers;
     /// nothing for a website, a torrent or a list of the person's own.
     pub fn elsewhere(&self, app: &AppSummary) -> Vec<AppSummary> {
-        use SourceKind::{Gog, Own, Steam, Torrent, Web};
+        use SourceKind::{FlatpakStore, Gog, Own, Steam, Torrent, Web};
         static ASKED: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
-        let apart = [Web, Torrent, Own];
+        let apart = [Web, Torrent, Own, FlatpakStore];
         if apart.contains(&app.id.source) || app.name.trim().chars().count() < 2 {
             return Vec::new();
         }
@@ -704,8 +786,9 @@ impl Catalog {
                     self.ask_whose(&mut hits);
                     hits.pop();
                 }
-                let (hidden, fitting): (Vec<_>, Vec<_>) =
-                    hits.into_iter().filter(like).partition(|hit| self.left_out(hit));
+                hits.retain(|hit| like(hit));
+                self.look_up_ages(&mut hits);
+                let (hidden, fitting): (Vec<_>, Vec<_>) = hits.into_iter().partition(|hit| self.left_out(hit));
                 if !hidden.is_empty() {
                     some_hidden.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
@@ -746,6 +829,17 @@ impl Catalog {
                 }
                 hits = ask(source, &mut names);
             }
+        }
+        // The listings its makers name, where the listing names the project as its own
+        // too: anybody can write another app's id in a file.
+        for id in self.makers(&app.id).iter().flat_map(|makers| makers.listings()) {
+            if found.iter().any(|known| known.id.source == id.source) {
+                continue;
+            }
+            let Some(source) = self.sources.iter().find(|s| s.kind() == id.source && self.uses(s.as_ref())) else {
+                continue;
+            };
+            found.extend(source.summary(&id.key).ok().filter(|hit| crate::merge::names_project(hit, app)));
         }
         // Known to every page from now on, not only to the one that asked; and none
         // of them is asked about in its turn.
@@ -795,17 +889,29 @@ impl Catalog {
 
     /// The Discover page. Costs no network requests.
     pub fn featured(&self) -> Vec<Section> {
-        self.featured_with(true)
+        self.for_this_familys_home(self.picks(true))
+    }
+
+    /// Those rows without what Family mode leaves out, as far as is known (see
+    /// [`Catalog::look_up_featured_ages`]).
+    fn for_this_familys_home(&self, mut rows: Vec<Section>) -> Vec<Section> {
+        for row in &mut rows {
+            self.note_ages(&mut row.apps);
+            row.apps.retain(|app| !self.left_out(app));
+        }
+        rows.retain(|row| !row.apps.is_empty());
+        rows
     }
 
     /// The same without waiting for the package manager's lists to be read, which can take
     /// seconds: for showing the first page at once. Until they are read (see `warm_up`)
     /// nothing is said to be there as a system's package; `featured` says it in full.
     pub fn featured_at_once(&self) -> Vec<Section> {
-        self.featured_with(false)
+        self.for_this_familys_home(self.picks(false))
     }
 
-    fn featured_with(&self, wait: bool) -> Vec<Section> {
+    /// The rows as they are kept, for everyone alike.
+    fn picks(&self, wait: bool) -> Vec<Section> {
         let active = self.active_sources();
         let kept = |cache: &Option<FeaturedRows>| {
             let kept = cache.as_ref()?;
@@ -947,8 +1053,39 @@ impl Catalog {
     /// Add the sources the person set up themselves (see `source::own`).
     pub fn use_own_sources(&mut self, added: Vec<crate::source::own::Added>) {
         self.sources.retain(|source| source.kind() != SourceKind::Own);
+        self.own = (!added.is_empty()).then(|| {
+            let sources = crate::source::own::OwnSources::new(self.http.clone(), added);
+            Arc::new(sources.kept_in(self.stores_at.clone()).owned_by(self.stores_owned.clone()))
+        });
+        self.sources.extend(self.own.clone().map(|own| own as Arc<dyn Source>));
+    }
+
+    /// Forget what was kept of a signed store the person takes out, once it is out of the
+    /// client's own settings. False where another Crumpet app on this device has the store
+    /// too, by its settings: what is kept is for both, the sign-in as well
+    /// (`store_account::forget`), so it stays.
+    pub fn forget_store(&self, store: &crate::source::own::Added) -> Result<bool> {
+        let Some(places) = self.stores_at.as_ref().filter(|_| !store.key.is_empty()) else { return Ok(true) };
+        if places.still_wanted(&store.url, &store.key) {
+            return Ok(false);
+        }
+        places.forget(&store.url, &store.key).map(|()| true)
+    }
+
+    /// Use the Flatpak stores the person added (see `source::flatpaks`): `program` is
+    /// Flatpak, and `roots` its installations. Nothing is fetched by this.
+    pub fn use_flatpak_stores(
+        &mut self,
+        added: Vec<crate::source::flatpaks::Added>,
+        program: std::path::PathBuf,
+        roots: Vec<std::path::PathBuf>,
+    ) {
+        self.sources.retain(|source| source.kind() != SourceKind::FlatpakStore);
+        *self.flatpak_stores.write().unwrap_or_else(|held| held.into_inner()) = added.clone();
         if !added.is_empty() {
-            self.sources.push(Arc::new(crate::source::own::OwnSources::new(self.http.clone(), added)));
+            let (arch, language) = (self.platform.arch, self.language.clone());
+            self.sources
+                .push(Arc::new(crate::source::flatpaks::FlatpakStores::new(added, program, roots, arch, language)));
         }
     }
 
@@ -987,6 +1124,29 @@ impl Catalog {
             )
         })?;
         crate::fdroid::look_at(link, self.repositories.as_deref(), cache, self.http.clone(), self.language.clone())
+    }
+
+    /// Work out what a pasted address leads to that can be added as a store, whichever
+    /// of the kinds Crumpet knows it is, and say what adding it would add (see
+    /// `crate::stores`). `have` is what the person added before. Nothing is added.
+    pub fn look_at_store(&self, text: &str, have: &crate::stores::Have) -> Result<crate::stores::Offer> {
+        if crate::fdroid::link::parse(text).is_some() {
+            if self.platform.os != crate::platform::Os::Android {
+                return Err(crate::stores::for_android().into());
+            }
+            return Ok(crate::stores::Offer::of_repository(self.look_at_repository(text)?));
+        }
+        crate::stores::look_at(text, &self.http, &self.platform, have)
+    }
+
+    /// The same for whoever runs the store and has just published it: past the hour that
+    /// answers are kept for.
+    pub fn look_at_store_now(&self, text: &str) -> Result<crate::stores::Offer> {
+        if crate::fdroid::link::parse(text).is_some() {
+            return self.look_at_store(text, &Default::default());
+        }
+        let now: Arc<dyn Http> = Arc::new(crate::http::Now(self.http.clone()));
+        crate::stores::look_at(text, &now, &self.platform, &Default::default())
     }
 
     /// Drop what was fetched to look at a repository the person then did not add.
@@ -1058,6 +1218,25 @@ impl Catalog {
         *self.gog_owned.write().unwrap() = owned;
     }
 
+    /// The signed stores the person added, each with what it answers itself: whether it
+    /// can be signed in to, sells apps, takes reviews (see `source::live`). May ask each
+    /// for its file, so not for the thread that draws.
+    pub fn added_stores(&self) -> Vec<crate::source::live::AddedStore> {
+        self.own.as_ref().map(|own| own.stores()).unwrap_or_default()
+    }
+
+    /// The store an app of an added one is from, with what it answers.
+    pub fn added_store_of(&self, id: &AppId) -> Option<crate::source::live::AddedStore> {
+        let slug = id.key.split_once('/').filter(|_| id.source == SourceKind::Own)?.0;
+        self.added_stores().into_iter().find(|store| store.slug == slug)
+    }
+
+    /// The apps the person bought at each of those stores, by its short name: these
+    /// offer the app itself in place of the page to buy it at.
+    pub fn set_stores_owned(&self, owned: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>) {
+        *self.stores_owned.write().unwrap() = owned;
+    }
+
     /// The games the person's Epic account owns (none, signed out): these can be
     /// downloaded with their sign-in, and have a page also where Epic no longer sells them.
     pub fn set_epic_owned(&self, owned: Vec<crate::account::EpicGame>) {
@@ -1087,6 +1266,15 @@ impl Catalog {
         *self.amazon_owned.write().unwrap() = owned;
     }
 
+    /// From now on, answer as anybody with such a device would be answered: what is
+    /// installed here is not told, and moves nothing up. For a client that hands its
+    /// answers to others. What it asks is not the person's own wish either, so the last
+    /// third of what GitHub answers in an hour is left for them.
+    pub fn answer_anybody(&mut self) {
+        self.for_anybody.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.http.leave_a_third();
+    }
+
     /// What the person chose about adult things and ages.
     pub fn set_parental(&mut self, policy: crate::parental::Policy) {
         self.parental = policy;
@@ -1095,7 +1283,10 @@ impl Catalog {
     }
 
     pub fn collections(&self, limit: usize) -> Vec<Section> {
-        self.lists_of(|source| source.collections(limit))
+        std::thread::scope(|scope| {
+            scope.spawn(|| self.look_up_featured_ages());
+            self.lists_of(|source| source.collections(limit))
+        })
     }
 
     /// The sources' lists that are fetched only once the person has reached the end of
@@ -1229,13 +1420,14 @@ impl Catalog {
         let mut sections = Vec::new();
         {
             for (title, mut apps) in lists {
+                self.look_up_ages(&mut apps);
                 // The home page carries adult things only where the person asked for that.
                 if self.parental.family_mode || !self.parental.adult_on_home {
                     apps.retain(|app| !app.adult);
                 }
                 // Gambling and piracy are never recommended, whatever the settings; and
                 // in Family mode, nothing rated older than its age.
-                apps.retain(|app| !app.restricted && !self.parental.too_old(app));
+                apps.retain(|app| !app.restricted && !self.not_for_this_age(app));
                 for app in &mut apps {
                     app.rating = app.rating.or_else(|| self.rating_for(&app.id));
                 }
@@ -1317,6 +1509,10 @@ impl Catalog {
         });
         let lists: Vec<std::vec::IntoIter<(AppSummary, String)>> = ranked
             .into_iter()
+            .map(|(order, mut apps)| {
+                self.look_up_ages(&mut apps);
+                (order, apps)
+            })
             .map(|(order, apps)| apps.into_iter().map(|app| (app, order.clone())).collect::<Vec<_>>().into_iter())
             .collect();
         let mut seen = std::collections::HashSet::new();
@@ -1325,7 +1521,7 @@ impl Catalog {
             .filter(|(app, _)| {
                 !app.restricted
                     && !(app.adult && (self.parental.family_mode || !self.parental.adult_on_home))
-                    && !self.parental.too_old(app)
+                    && !self.not_for_this_age(app)
             })
             .filter(|(app, _)| seen.insert(app.id.clone()))
             .take(limit)
@@ -1355,7 +1551,7 @@ impl Catalog {
                 _ => Vec::new(),
             };
         // A row of the home page with this name holds what the bundled list adds to it.
-        for app in self.featured().into_iter().find(|row| row.title == title).map(|row| row.apps).unwrap_or_default() {
+        for app in self.picks(true).into_iter().find(|row| row.title == title).map(|row| row.apps).unwrap_or_default() {
             if !picks.iter().any(|seen| seen.id == app.id || seen.name.eq_ignore_ascii_case(&app.name)) {
                 picks.push(app);
             }
@@ -1396,12 +1592,13 @@ impl Catalog {
         }
         lists.extend(found);
         for list in &mut lists {
+            self.look_up_ages(&mut list.apps);
             // As on the home page: adult things only where asked for, and never what is
             // not recommended at all.
             if self.parental.family_mode || !self.parental.adult_on_home {
                 list.apps.retain(|app| !app.adult);
             }
-            list.apps.retain(|app| !app.restricted && !self.parental.too_old(app));
+            list.apps.retain(|app| !app.restricted && !self.not_for_this_age(app));
             // Launchers and game tools have a page of their own: the whole of Games is
             // the games themselves (Crumpet Market's own picks aside, which name the launchers).
             if kind == Some(("games", None)) && list.title != Self::PICKS {
@@ -1433,7 +1630,15 @@ impl Catalog {
                 // Checksums, signatures, sources: not worth a line in the UI.
                 continue;
             };
-            let mut verdict = evaluate(&info, &self.platform);
+            let mut verdict = match crate::source::flatpaks::asset_from(asset) {
+                // Whether Flathub is on says nothing of a store the person added.
+                Some(_) => {
+                    let mut platform = self.platform.clone();
+                    platform.linux.iter_mut().for_each(|linux| linux.flathub_off = false);
+                    evaluate(&info, &platform)
+                }
+                None => evaluate(&info, &self.platform),
+            };
             if verdict.usable() && self.prefer.wants(info.format) {
                 verdict.score += crate::compat::Prefer::LIFT;
             }
@@ -1610,8 +1815,65 @@ impl Catalog {
     }
 
     /// The project's README as Markdown, or `None` when there is none to show.
+    /// Under what its makers wrote for a store, where they did (see `makers`).
     pub fn about(&self, id: &AppId) -> Result<Option<String>> {
-        self.to_read(id.source)?.about(&id.key)
+        let readme = self.to_read(id.source)?.about(&id.key);
+        match self.makers(id).as_ref().and_then(|makers| makers.description()) {
+            Some(words) => Ok(Some(match readme {
+                Ok(Some(readme)) => format!("{words}\n\n{readme}"),
+                _ => words.to_string(),
+            })),
+            None => readme,
+        }
+    }
+
+    /// What a project's makers say of it in its own `crumpet.json`. `None` where it has
+    /// none, or one that cannot be read. One small request, two where there is none,
+    /// and kept for an hour. None for one app of a project that has several, either: the
+    /// file has one name and one description, and does not say which of them it is about.
+    pub fn makers(&self, id: &AppId) -> Option<Arc<Makers>> {
+        self.ask_makers(id).ok().flatten()
+    }
+
+    /// The same, telling a project that has none (or none that can be read) from one that
+    /// could not be asked.
+    fn ask_makers(&self, id: &AppId) -> Result<Option<Arc<Makers>>> {
+        if !id.source.is_forge() || id.program().is_some() {
+            return Ok(None);
+        }
+        let name = id.to_string().to_lowercase();
+        if let Some((asked, said)) = self.makers.lock().unwrap().get(&name) {
+            if asked.elapsed() < std::time::Duration::from_secs(60 * 60) {
+                return Ok(said.clone());
+            }
+        }
+        // (Offline, or asked too often: not kept, and asked again next time.)
+        let text = self.makers_file(id, self.http.as_ref())?;
+        let said = text.and_then(|text| crate::makers::read(&text).ok()).map(Arc::new);
+        self.makers.lock().unwrap().insert(name, (std::time::Instant::now(), said.clone()));
+        Ok(said)
+    }
+
+    /// A project's `crumpet.json` as it is written, from the first place that has one.
+    fn makers_file(&self, id: &AppId, http: &dyn Http) -> Result<Option<String>> {
+        let source = self.to_read(id.source)?;
+        for place in crate::makers::PLACES {
+            let Some(address) = source.file_address(&id.key, place) else { return Ok(None) };
+            match http.get(&address) {
+                Ok(text) => return Ok(Some(text)),
+                Err(Error::NotFound(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(None)
+    }
+
+    /// What a project's `crumpet.json` says at this moment, for whoever writes it: past
+    /// the hour that answers are kept for, and with the reason where it cannot be read.
+    pub fn makers_now(&self, id: &AppId) -> Result<Makers> {
+        let text = self.makers_file(id, &crate::http::Now(self.http.clone()))?;
+        crate::makers::read(&text.ok_or_else(|| Error::NotFound(format!("{id} has no crumpet.json.")))?)
+        // (not shown)
     }
 
     /// Fetch star ratings (at most once a day; see `ratings`) and read the system's
@@ -1700,6 +1962,7 @@ impl Catalog {
             | SourceKind::Own
             | SourceKind::Repo
             | SourceKind::Retro
+            | SourceKind::FlatpakStore
             | SourceKind::Recipe => return None,
         };
         Some(appstream_id.to_string())
@@ -1803,6 +2066,13 @@ impl Catalog {
 
     /// Screenshots the source publishes for the app (Flathub does; release pages do not).
     pub fn pictures(&self, id: &AppId) -> Vec<String> {
+        if let (Some(makers), Ok(source)) = (self.makers(id), self.to_read(id.source)) {
+            let theirs: Vec<String> =
+                makers.screenshots().filter_map(|path| source.file_address(&id.key, path)).collect();
+            if !theirs.is_empty() {
+                return theirs;
+            }
+        }
         self.to_read(id.source).map(|s| s.pictures(&id.key)).unwrap_or_default()
     }
 
@@ -1847,7 +2117,7 @@ impl Catalog {
             return Vec::new();
         };
         let mut seen = std::collections::HashSet::new();
-        let mut apps: Vec<AppSummary> = source
+        let mut listed: Vec<AppSummary> = source
             .collections(limit)
             .into_iter()
             .flat_map(|(_, apps)| apps)
@@ -1861,12 +2131,16 @@ impl Catalog {
                     .flat_map(|b| b.apps),
             )
             .filter(|app| seen.insert(app.id.clone()))
+            .collect();
+        self.look_up_ages(&mut listed);
+        let mut apps: Vec<AppSummary> = listed
+            .into_iter()
             // Never what is for adults, in a list nobody searched for; and gambling
             // and piracy are never put forward, whatever the settings.
             .filter(|app| {
                 !app.restricted
                     && !(app.adult && (self.parental.family_mode || !self.parental.adult_on_home))
-                    && !self.parental.too_old(app)
+                    && !self.not_for_this_age(app)
             })
             .take(limit)
             .collect();
@@ -1881,14 +2155,17 @@ impl Catalog {
     /// for adults.)
     pub fn add_ons(&self, id: &AppId) -> Vec<AppSummary> {
         let mut found = self.source(id.source).map(|s| s.add_ons(&id.key)).unwrap_or_default();
+        self.look_up_ages(&mut found);
         found
-            .retain(|app| !(self.parental.family_mode && (app.adult || app.restricted)) && !self.parental.too_old(app));
+            .retain(|app| !(self.parental.family_mode && (app.adult || app.restricted)) && !self.not_for_this_age(app));
         found
     }
 
     /// The game or app an add-on is for.
     pub fn add_on_to(&self, id: &AppId) -> Option<AppSummary> {
-        self.source(id.source).ok().and_then(|s| s.add_on_to(&id.key)).filter(|app| !self.left_out(app))
+        let mut app = self.source(id.source).ok()?.add_on_to(&id.key)?;
+        self.look_up_ages(std::slice::from_mut(&mut app));
+        (!self.left_out(&app)).then_some(app)
     }
 
     /// Videos the source publishes for the app (Steam's trailers).
@@ -1980,17 +2257,142 @@ impl Catalog {
         }
     }
 
-    /// Refuses the page of what Family mode leaves out of every list.
-    fn for_this_family(&self, app: &AppSummary) -> Result<()> {
-        match self.left_out(app) {
+    /// Without a word of what is installed here, where that is not to be told
+    /// (see [`Catalog::answer_anybody`]).
+    fn for_anybody(&self, app: &mut AppSummary) {
+        if self.for_anybody.load(std::sync::atomic::Ordering::Relaxed) {
+            app.installed_version = None;
+        }
+    }
+
+    /// Is it for older people than Family mode is set to, or does nobody say?
+    pub(crate) fn not_for_this_age(&self, app: &AppSummary) -> bool {
+        self.parental.too_old(app) || self.parental.nobody_vouches(app)
+    }
+
+    /// Refuses the page of what Family mode leaves out of every list. What is `installed`
+    /// already is still found where nobody says for whom it is, or only its own words were
+    /// read as being for adults (which can be a mistake): it would get no more updates.
+    fn for_this_family(&self, app: &AppSummary, installed: bool) -> Result<()> {
+        let by_its_words = app.id.source.is_forge() || app.id.source == SourceKind::Aur;
+        let marked = app.adult || (app.restricted && !by_its_words) || self.parental.too_old(app);
+        // (The AUR's packages are installed as any other of pacman's, by whichever program.)
+        let here = || {
+            installed
+                || (app.id.source == SourceKind::Aur
+                    && !self.for_anybody.load(std::sync::atomic::Ordering::Relaxed)
+                    && self.package_on_device(&AppId::new(SourceKind::Pacman, &app.id.key)).is_some())
+        };
+        match self.left_out(app) && (marked || !here()) {
             true => Err(Error::Unsupported("This is not available while Family mode is on.".into())),
             false => Ok(()),
         }
     }
 
+    /// Whether each of these may be told of to anybody, or to whoever Family mode is set
+    /// for. Flathub's lists do not tell an app's age, so the page of each is asked for, all
+    /// at once. For a few apps that are about to be shown, not for a whole search.
+    pub fn vouched_for(&self, apps: &[AppSummary]) -> Vec<Vouched> {
+        let vouched = |app: &AppSummary| {
+            let mut app = app.clone();
+            let source = self.sources.iter().find(|source| source.kind() == app.id.source);
+            match source.map_or(Ok(None), |source| source.age_on_its_page(&app.id.key)) {
+                Ok(Some((adult, min_age))) => {
+                    app.adult |= adult;
+                    app.min_age = app.min_age.max(min_age);
+                }
+                Ok(None) => {}
+                Err(Error::NotFound(_)) => return Vouched::Gone,
+                Err(_) => return Vouched::NotKnown,
+            }
+            if app.adult || self.left_out(&app) {
+                return Vouched::No;
+            }
+            Vouched::Yes
+        };
+        std::thread::scope(|scope| {
+            let asked: Vec<_> = apps.iter().map(|app| scope.spawn(move || vouched(app))).collect();
+            asked.into_iter().map(|one| one.join().unwrap_or(Vouched::NotKnown)).collect()
+        })
+    }
+
+    /// In Family mode, the ages of those apps whose store's lists do not tell them
+    /// (Flathub's): each one's page is asked, so that a list leaves out what the page
+    /// would refuse. To be called before a list is gone through with [`Self::left_out`]
+    /// or the like. Costs nothing outside Family mode, and each app's page once in a run
+    /// (the answers are kept on the device too, as every page is).
+    pub(crate) fn look_up_ages(&self, apps: &mut [AppSummary]) {
+        /// At once: a home page has about a hundred, and Flathub is one small service.
+        const AT_ONCE: usize = 8;
+        /// A page that did not answer is not asked for again right away: a search puts
+        /// its list together anew at each source's answer.
+        const AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
+        let asked = |id: &AppId| {
+            let ages = self.ages.lock().unwrap();
+            ages.get(id).is_some_and(|(when, said)| said.is_some() || when.elapsed() < AGAIN)
+        };
+        let open: Vec<(AppId, &Arc<dyn Source>)> = apps
+            .iter()
+            .filter_map(|app| Some((app.id.clone(), self.told_on_its_page(app)?)))
+            .filter(|(id, _)| !asked(id))
+            .collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..AT_ONCE.min(open.len()) {
+                scope.spawn(|| {
+                    while let Some((id, source)) = open.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                        let said = source.age_on_its_page(&id.key).ok().map(|said| said.unwrap_or_default());
+                        self.ages.lock().unwrap().insert(id.clone(), (std::time::Instant::now(), said));
+                    }
+                });
+            }
+        });
+        self.note_ages(apps);
+    }
+
+    /// The same without asking anybody: by what is known already.
+    fn note_ages(&self, apps: &mut [AppSummary]) {
+        for app in apps {
+            if self.told_on_its_page(app).is_none() {
+                continue;
+            }
+            match self.ages.lock().unwrap().get(&app.id) {
+                Some((_, Some((adult, age)))) => (app.adult, app.min_age) = (*adult, *age),
+                // What cannot be vouched for is taken to be for adults where Family mode
+                // goes by age, as with Steam's games (see `Steam::rated_among`).
+                _ if self.parental.up_to_age.is_some() => app.min_age = Some(18),
+                _ => {}
+            }
+        }
+    }
+
+    /// The source to ask for an app's age, where Family mode needs it and only the app's
+    /// page tells.
+    fn told_on_its_page(&self, app: &AppSummary) -> Option<&Arc<dyn Source>> {
+        if !self.parental.family_mode || app.min_age.is_some() || app.adult {
+            return None;
+        }
+        self.sources.iter().find(|source| source.kind() == app.id.source).filter(|source| source.lists_tell_no_age())
+    }
+
+    /// In Family mode, learn the ages of the apps in [`Catalog::featured`], which itself asks
+    /// nobody and leaves out what it knows no age of. `collections` does this too: a page
+    /// that shows both is right once those have come.
+    pub fn look_up_featured_ages(&self) {
+        let mut apps: Vec<AppSummary> = self.picks(true).into_iter().flat_map(|row| row.apps).collect();
+        self.look_up_ages(&mut apps);
+    }
+
+    /// A search's list without what Family mode leaves out. Gone through once more where
+    /// apps kept on record were put in, which no source's answer had.
+    fn for_this_family_only(&self, apps: &mut Vec<AppSummary>) {
+        self.look_up_ages(apps);
+        apps.retain(|app| !self.left_out(app));
+    }
+
     /// Does Family mode leave this out?
     fn left_out(&self, app: &AppSummary) -> bool {
-        ((app.adult || app.restricted) && self.parental.family_mode) || self.parental.too_old(app)
+        ((app.adult || app.restricted) && self.parental.family_mode) || self.not_for_this_age(app)
     }
 
     pub fn details(&self, id: &AppId) -> Result<AppDetails> {
@@ -2001,6 +2403,12 @@ impl Catalog {
     /// then holds is never another program of the same project (see
     /// [`Catalog::pick_release_for`]). To be asked where an update is made.
     pub fn details_for(&self, id: &AppId, installed: Option<&str>) -> Result<AppDetails> {
+        self.read_page(id, installed, installed.is_some())
+    }
+
+    /// The same, told whether it is on the device: something of its project may be, though
+    /// not this very id at a version that is known.
+    fn read_page(&self, id: &AppId, installed: Option<&str>, on_device: bool) -> Result<AppDetails> {
         // Something from another system's store, found because everything is shown:
         // its page says what it is and that it is not for this device.
         let elsewhere = self
@@ -2011,7 +2419,7 @@ impl Catalog {
         if let Some(source) = elsewhere {
             let mut summary = source.summary(&id.key)?;
             self.name_as_listed(&mut summary);
-            self.for_this_family(&summary)?;
+            self.for_this_family(&summary, on_device)?;
             summary.install_label = Some(NOT_HERE.to_string());
             summary.rating = summary.rating.or_else(|| self.rating_for(&summary.id));
             let reason = format!("{} is not available on {}", id.source.label(), self.platform.os_name);
@@ -2026,21 +2434,35 @@ impl Catalog {
         let source = self.source(id.source)?;
         // "Not found" in a person's terms, not as the URL that was asked for.
         let named = |e: Error| match e {
-            Error::NotFound(_) => {
+            // (A store the person added says which one it is itself.)
+            Error::NotFound(_) if !matches!(id.source, SourceKind::Own | SourceKind::FlatpakStore) => {
                 let what = if id.source.is_forge() { "project" } else { "package" };
                 Error::NotFound(format!("{} has no {what} called “{}”.", id.source.label(), id.key))
             }
             other => other,
         };
-        let mut summary = source.summary(&id.key).map_err(named)?;
+        // (Asked beside the rest: the page does not wait for one more answer in turn.)
+        let (summary, makers) = std::thread::scope(|scope| {
+            let makers = scope.spawn(|| self.makers(id));
+            (source.summary(&id.key), makers.join().ok().flatten())
+        });
+        let mut summary = summary.map_err(named)?;
         self.name_as_listed(&mut summary);
+        if let Some(makers) = &makers {
+            makers.describe(&mut summary, |path| source.file_address(&id.key, path));
+        }
         // Part of the system: no source here installed it, so none of them says it is here.
         if summary.installed_version.is_none() && self.is_built_in(&summary.id) {
             summary.installed_version = Some("installed".to_string());
         }
-        self.for_this_family(&summary)?;
+        self.for_anybody(&mut summary);
+        self.for_this_family(&summary, on_device)?;
+        let mut releases = source.releases(&id.key).map_err(named)?;
+        if let Some(makers) = &makers {
+            makers.place(&mut releases);
+        }
         let (mut releases, (mut release, unavailable_reason)) =
-            self.newest_for(source.as_ref(), id, installed).map_err(named)?;
+            self.newest_among(source.as_ref(), id, releases, installed).map_err(named)?;
         // A project of several apps, asked for as a whole (a pasted address, or an app
         // installed before each had a page): what is told of it is of the one that is
         // offered. One that is installed is known to be that one, and goes by its own id
@@ -2113,7 +2535,17 @@ impl Catalog {
     /// the id of a project that publishes several, one of that app or none at all (see
     /// `several::whose`).
     fn newest_for(&self, source: &dyn Source, id: &AppId, installed: Option<&str>) -> Result<(Vec<Release>, Picked)> {
-        let releases = source.releases(&id.key)?;
+        self.newest_among(source, id, source.releases(&id.key)?, installed)
+    }
+
+    /// The same, of releases that were fetched already.
+    fn newest_among(
+        &self,
+        source: &dyn Source,
+        id: &AppId,
+        releases: Vec<Release>,
+        installed: Option<&str>,
+    ) -> Result<(Vec<Release>, Picked)> {
         let several = id.source.is_forge() && id.program().is_none();
         let Some(version) = installed.filter(|_| several) else {
             let picked = self.pick_release_for(&releases, installed);
@@ -2161,16 +2593,22 @@ impl Catalog {
                 && known.project().eq_ignore_ascii_case(id.project())
         };
         let here: Vec<&(AppId, String)> = here.iter().filter(|(known, _)| of_it(known)).collect();
-        let details = self.details(id)?;
         if here.is_empty() {
-            return Ok((details, None));
+            return Ok((self.details(id)?, None));
         }
+        // (It may turn out to be the one that is here. One that is not is refused in Family
+        // mode as ever, below.)
+        let details = self.read_page(id, None, true)?;
+        let another = |details: AppDetails| {
+            self.for_this_family(&details.summary, false)?;
+            Ok((details, None))
+        };
         let source = self.source(id.source)?;
         if id.program().is_none() {
             // The project's address offers one of its apps. Where that one is here, its
             // own page is meant.
             let Some(offered) = details.release.as_ref().map(|release| release.version.clone()) else {
-                return Ok((details, None));
+                return another(details);
             };
             for (known, version) in here {
                 let mine = source.releases(&known.key);
@@ -2178,7 +2616,7 @@ impl Catalog {
                     return Ok((self.details_for(known, Some(version))?, None));
                 }
             }
-            return Ok((details, None));
+            return another(details);
         }
         let releases = source.releases(&id.key)?;
         let programs = [releases.iter().collect::<Vec<_>>()];
@@ -2188,30 +2626,105 @@ impl Catalog {
                 return Ok((self.details_for(id, Some(version))?, Some(known.clone())));
             }
         }
-        Ok((details, None))
+        another(details)
     }
 
     /// Is there a newer release than `installed_version` with a file for this machine?
     /// One request per app, and a few more where its project publishes several.
     pub fn check_update(&self, id: &AppId, installed_version: &str) -> UpdateStatus {
-        let found =
-            self.source(id.source).and_then(|source| self.newest_for(source.as_ref(), id, Some(installed_version)));
+        let source = match self.source(id.source) {
+            Ok(source) => source,
+            Err(e) => return UpdateStatus::Unknown(e.to_string()),
+        };
+        // (First: a store's list may be fetched anew by this.)
+        let old = source.up_to_date(&id.key).err();
+        let found = self.newest_for(source.as_ref(), id, Some(installed_version));
+        // An app may be here only because its makers say which file is for what. (Asked
+        // only where the names alone lead nowhere, or to a release that is not the newest:
+        // a request for every app otherwise.)
+        let found = match found {
+            Ok((mut releases, picked)) if self.names_leave_open(&releases, &picked) => match self.ask_makers(id) {
+                Ok(Some(makers)) => {
+                    makers.place(&mut releases);
+                    self.newest_among(source.as_ref(), id, releases, Some(installed_version))
+                }
+                Ok(None) => Ok((releases, picked)),
+                // (Something newer is there all the same, if not perhaps the newest.)
+                Err(e) => match &picked {
+                    (Some(release), None)
+                        if crate::version::offers_newer(id.source, &release.version, installed_version) =>
+                    {
+                        Ok((releases, picked))
+                    }
+                    _ => Err(e),
+                },
+            },
+            found => found,
+        };
         let picked = match found {
             Ok((_, (None, Some(why)))) if why == NOT_AMONG_THEM => return UpdateStatus::Unknown(why),
             Ok((_, picked)) => picked,
             Err(e) => return UpdateStatus::Unknown(e.to_string()),
         };
+        let newer =
+            |release: &ResolvedRelease| crate::version::offers_newer(id.source, &release.version, installed_version);
+        // The name of the store, where all there is to have is its page.
+        let bought_at = |release: &ResolvedRelease| {
+            let first = &release.options.first()?.asset;
+            crate::source::live::buying_page(&first.url).map(|_| first.name.clone())
+        };
         match picked {
+            // What was bought, with nobody signed in to say so, or a store that did not
+            // answer: the new version is the store's to hand out.
+            (Some(release), None) if newer(&release) && bought_at(&release).is_some() => {
+                let store = bought_at(&release).unwrap_or_default();
+                UpdateStatus::Unknown(match old {
+                    Some(why) => why.to_string(),
+                    None => format!("{store} didn't say that you bought this app. Sign in there, or try again later."),
+                })
+            }
             // Epic says a version only of what the account owns. Signed out, there is none
             // to compare with, and nothing here to update the game with.
             (Some(release), None) if id.source == SourceKind::Epic && release.version == "latest" => {
                 UpdateStatus::Unknown("Sign in to Epic to check this game for updates.".to_string())
             }
-            (Some(release), None) if crate::version::offers_newer(id.source, &release.version, installed_version) => {
+            (Some(release), None) if newer(&release) => {
                 let label = release.options.first().map(|o| o.label()).unwrap_or_default();
                 UpdateStatus::Available { version: release.version, label }
             }
-            _ => UpdateStatus::UpToDate,
+            // Nothing newer in a list from before says nothing of now.
+            _ => match old {
+                Some(why) => UpdateStatus::Unknown(why.to_string()),
+                None => UpdateStatus::UpToDate,
+            },
+        }
+    }
+
+    /// Could a word from an app's makers on what its files are for change which release is
+    /// picked: none has a file for this device, or one newer than the pick has only files
+    /// whose names do not say. (A name that says it is for another system is not one:
+    /// only what a name leaves out is the makers' to add.)
+    fn names_leave_open(&self, releases: &[Release], picked: &Picked) -> bool {
+        let unclear = |release: &Release| {
+            release.assets.iter().any(|asset| {
+                let info = asset.info.clone().or_else(|| crate::asset::classify(&asset.name));
+                info.is_some_and(|info| match info.os {
+                    crate::asset::TargetOs::Unknown => true,
+                    crate::asset::TargetOs::Known(os) => {
+                        os == self.platform.os && info.arch == crate::asset::TargetArch::Unknown
+                    }
+                    crate::asset::TargetOs::Foreign(_) => false,
+                })
+            })
+        };
+        match picked {
+            (_, Some(why)) => why != NOT_AMONG_THEM && releases.iter().any(unclear),
+            (Some(pick), None) => releases
+                .iter()
+                .filter(|release| self.include_prereleases || !release.prerelease)
+                .filter(|release| crate::version::is_newer(&release.version, &pick.version))
+                .any(unclear),
+            (None, None) => false,
         }
     }
 
@@ -2314,7 +2827,7 @@ impl Catalog {
     /// source answers while others have yet to, and before the last thing asked: whose
     /// project one on a code host is. The last word is what this returns.
     pub fn search_with(&self, query: &str, partial: &(dyn Fn(SearchOutcome) + Sync)) -> SearchOutcome {
-        let mut outcome = self.search_as_typed_with(query, partial);
+        let (mut outcome, mut rest) = self.search_as_typed_with(query, partial);
         // Part of recommending what everyone knows, so it goes with that setting.
         let groups = crate::alike::groups();
         let job = crate::alike::for_task(groups, query)
@@ -2330,6 +2843,7 @@ impl Catalog {
             if !first.is_empty() {
                 outcome.about = Some(group.name.clone());
                 outcome.apps.splice(0..0, first);
+                self.for_this_family_only(&mut outcome.apps);
             }
         }
         // Nothing found, or nothing named like what was typed: a known name a slip of the
@@ -2349,7 +2863,7 @@ impl Catalog {
         if outcome.answered && !named_so && !typed.is_empty() {
             // The names known without asking anyone: what the store lists itself,
             // the apps it keeps together by kind, and its categories.
-            let featured = self.featured();
+            let featured = self.picks(true);
             let listed = featured.iter().flat_map(|row| row.apps.iter().map(|app| app.name.as_str()));
             let kept = groups.iter().flat_map(|group| group.members.iter().map(|member| member.name.as_str()));
             let everyone = crate::essentials::all().iter().map(|app| app.name.as_str());
@@ -2360,6 +2874,7 @@ impl Catalog {
                 query,
                 on_play
                     .chain(crate::spelling::NO_SLIP.iter().copied())
+                    .chain(crate::absent::names())
                     .chain(listed)
                     .chain(kept)
                     .chain(everyone)
@@ -2377,20 +2892,41 @@ impl Catalog {
                 }
             }
         }
+        // An app the list knows, asked for by more words than its name has ("arc browser"):
+        // it is asked for by its name too before it is said not to be there.
+        let by_name = crate::absent::to_ask_by_name(query).map(|name| self.search_as_typed_with(name, &|_| {}));
+        let (named, more) = by_name.unwrap_or_default();
+        rest.failed.extend(more.failed);
+        rest.kept_back.extend(more.kept_back);
+        let sources = self.available_sources();
+        let asked = self.active_sources();
+        let unheard: Vec<SourceKind> =
+            sources.iter().filter(|kind| !asked.contains(kind) || rest.failed.contains(kind)).copied().collect();
+        let here = crate::absent::Here {
+            platform: &self.platform,
+            sources: &sources,
+            unheard: &unheard,
+            named: &named.apps,
+            kept_back: &rest.kept_back,
+            family_mode: self.parental.family_mode,
+            essentials: self.essentials,
+        };
+        outcome.absent = crate::absent::of(query, &outcome, &rest.left_out, &here);
         outcome
     }
 
     fn search_as_typed(&self, query: &str) -> SearchOutcome {
-        self.search_as_typed_with(query, &|_| {})
+        self.search_as_typed_with(query, &|_| {}).0
     }
 
     /// The search as typed, saying what is known so far (to `partial`) each time a
     /// source answers while others have yet to: a slow or silent source no longer
-    /// keeps the rest off the screen.
-    fn search_as_typed_with(&self, query: &str, partial: &(dyn Fn(SearchOutcome) + Sync)) -> SearchOutcome {
+    /// keeps the rest off the screen. With it come the names of what was found and has
+    /// nothing for this device.
+    fn search_as_typed_with(&self, query: &str, partial: &(dyn Fn(SearchOutcome) + Sync)) -> (SearchOutcome, Rest) {
         let query = query.trim();
         if query.is_empty() {
-            return SearchOutcome::default();
+            return Default::default();
         }
         // Every source is asked at the same time, each answer gone through as it
         // comes; the list is always put together in the sources' own order, so it
@@ -2418,7 +2954,13 @@ impl Catalog {
                 partial(outcome.clone());
                 self.ask_whose(&mut outcome.apps);
             }
-            outcome
+            let mut rest = Rest::default();
+            for answer in answers.into_iter().flatten() {
+                rest.failed.extend((!answer.in_full || answer.error.is_some()).then_some(answer.kind));
+                rest.left_out.extend(answer.left_out);
+                rest.kept_back.extend(answer.hits.into_iter().filter(|app| self.left_out(app)));
+            }
+            (outcome, rest)
         })
     }
 
@@ -2469,9 +3011,18 @@ impl Catalog {
     /// wrong, if anything.
     fn answer_of(&self, source: &dyn Source, query: &str) -> Answer {
         let kind = source.kind();
-        let hits = match source.search(query, self.check_limit) {
-            Ok(hits) => hits,
-            Err(e) => return Answer { kind, hits: Vec::new(), hidden: 0, error: Some(e) },
+        let (hits, in_full) = match source.search_in_full(query, self.check_limit) {
+            Ok(said) => said,
+            Err(e) => {
+                return Answer {
+                    kind,
+                    hits: Vec::new(),
+                    hidden: 0,
+                    left_out: Vec::new(),
+                    in_full: false,
+                    error: Some(e),
+                }
+            }
         };
         // Where anyone can publish, what says of itself that it gets round a licence
         // or a check of ownership is not listed (see `declined`), and not counted.
@@ -2481,13 +3032,11 @@ impl Catalog {
             hits.into_iter().filter(|app| !(open_to_all && crate::declined::declined(app))).collect();
         // winget lists a build for ARM processors beside the usual one, and says so only
         // in its id. An ordinary PC cannot run it.
-        let before = hits.len();
         let arm = self.platform.arch == crate::platform::Arch::Aarch64;
-        let hits: Vec<AppSummary> = hits
-            .into_iter()
-            .filter(|app| arm || self.show_everything || !crate::merge::for_arm_only(&app.id))
-            .collect();
-        let not_here = before - hits.len();
+        let (hits, for_arm): (Vec<AppSummary>, Vec<AppSummary>) =
+            hits.into_iter().partition(|app| arm || self.show_everything || !crate::merge::for_arm_only(&app.id));
+        let not_here = for_arm.len();
+        let mut left_out: Vec<String> = for_arm.into_iter().map(|app| app.name).collect();
         // Another system's store: everything it has is for that system.
         let here = source.available_on(&self.platform);
         if let Some(label) = source.search_hits_are_final().or((!here).then_some(NOT_HERE)) {
@@ -2496,7 +3045,9 @@ impl Catalog {
                 app.install_label = Some(label.to_string());
                 app
             });
-            return Answer { kind, hits: self.with_cautions(finished.collect()), hidden: not_here, error: None };
+            let mut hits = self.with_cautions(finished.collect());
+            self.look_up_ages(&mut hits);
+            return Answer { kind, hits, hidden: not_here, left_out, in_full, error: None };
         }
         // Each hit is checked in parallel: one request each, bounded by check_limit,
         // and for GitHub without signing in by less: its allowance is sixty an
@@ -2509,16 +3060,21 @@ impl Catalog {
         // for "opera" said that Linux Mint's recipe needs mending.
         let meant: Vec<bool> =
             hits.iter().map(|app| kind != SourceKind::Recipe || crate::rank::holds(query, app)).collect();
+        let names: Vec<String> = hits.iter().map(|app| app.name.clone()).collect();
+        left_out.extend(names.iter().skip(limit).cloned());
         let checked: Vec<Result<Vec<AppSummary>>> = std::thread::scope(|scope| {
             let handles: Vec<_> =
                 hits.into_iter().take(limit).map(|app| scope.spawn(move || self.check(source, app))).collect();
             handles.into_iter().map(|h| h.join().expect("check thread panicked")).collect()
         });
-        let mut answer = Answer { kind, hits: Vec::new(), hidden: not_here, error: None };
-        for (result, meant) in checked.into_iter().zip(meant) {
+        let mut answer = Answer { kind, hits: Vec::new(), hidden: not_here, left_out, in_full, error: None };
+        for ((result, meant), name) in checked.into_iter().zip(meant).zip(names) {
             match result {
                 Err(_) if !meant => {}
-                Ok(apps) if apps.is_empty() => answer.hidden += 1,
+                Ok(apps) if apps.is_empty() => {
+                    answer.hidden += 1;
+                    answer.left_out.push(name);
+                }
                 Ok(apps) => answer.hits.extend(apps),
                 // A repository without releases answers 404-free with [], so errors
                 // here are real (rate limit, network). Reported once per source.
@@ -2526,6 +3082,7 @@ impl Catalog {
             }
         }
         answer.hits = self.with_cautions(answer.hits);
+        self.look_up_ages(&mut answer.hits);
         answer
     }
 
@@ -2558,15 +3115,18 @@ impl Catalog {
         }
         // One list, best match first: how close the name is, how many people use it,
         // and what else is known. See `rank`.
-        let featured: Vec<AppId> = self.featured().into_iter().flat_map(|s| s.apps).map(|a| a.id).collect();
+        let featured: Vec<AppId> = self.picks(true).into_iter().flat_map(|s| s.apps).map(|a| a.id).collect();
         // Apps kept on record as ways to use the service that was named.
         let family = crate::related::family_named(crate::related::families(), query);
+        let tests = self.own_tests.then(crate::tested::known);
+        let now = crate::library::now_unix();
         let mut hits = Vec::new();
         for list in per_source {
             let of = list.len();
             for (position, mut app) in list.into_iter().enumerate() {
                 app.rating = app.rating.or_else(|| self.rating_for(&app.id));
                 self.name_as_listed(&mut app);
+                self.for_anybody(&mut app);
                 let related =
                     family.is_some_and(|f| f.members.iter().any(|m| m.id.eq_ignore_ascii_case(&app.id.to_string())));
                 let essential = self.essentials && crate::essentials::is_essential(&app.id, &self.platform);
@@ -2598,6 +3158,8 @@ impl Catalog {
                 let made_for_phone = made_for_phone || handheld_fit == Some(crate::model::Fit::WorksOnHandhelds);
                 let foreign = foreign
                     || matches!(handheld_fit, Some(crate::model::Fit::Desk) | Some(crate::model::Fit::DeckUnsupported));
+                let mark =
+                    tests.as_ref().and_then(|tests| tests.mark(&app.id, app.version.as_deref(), &self.platform, now));
                 let context = crate::rank::Context {
                     position,
                     of,
@@ -2607,14 +3169,14 @@ impl Catalog {
                     foreign,
                     made_for_tv,
                     made_for_phone,
+                    tested: matches!(mark, Some(crate::tested::Mark::Tested(_))),
+                    failed_here: mark == Some(crate::tested::Mark::Failed),
                 };
                 hits.push((app, context));
             }
         }
         // Family mode: nothing for adults, and no word that anything was left out.
-        if self.parental.family_mode {
-            hits.retain(|(app, _)| !app.adult && !app.restricted && !self.parental.too_old(app));
-        }
+        hits.retain(|(app, _)| !self.left_out(app));
         let mut apps = crate::rank::sort(query, hits);
         // A service named outright ("plex"): every way of using it that is kept on
         // record comes first, in the order the ranking gave them, ahead of projects
@@ -2762,6 +3324,7 @@ impl Catalog {
         if !on_tv {
             sites_beside_their_apps(&mut apps, linux);
         }
+        self.for_this_family_only(&mut apps);
         // On a TV a Windows program comes after everything made for this system: it is set
         // up with a mouse, and few on a sofa have one. Unless it is what was typed, or the
         // way to use a service here.
@@ -2819,6 +3382,40 @@ mod tests {
         fn releases(&self, key: &str) -> Result<Vec<Release>> {
             Err(Error::NotFound(key.to_string()))
         }
+    }
+
+    #[test]
+    fn a_search_counts_our_own_tests_unless_they_are_switched_off() {
+        let device = "linux-x64-fedora";
+        let mut catalog = demo(device);
+        let use_test = |app: &str, version: &str, result: &str| {
+            let date = crate::model::date_from_unix(crate::library::now_unix() as i64);
+            let list = serde_json::json!({ "format": 2, "tests": [{
+                "format": 1, "id": crate::tested::Test::id_for(&date, app, device), "app": app,
+                "name": "Made up", "version": version, "device": device, "system": "Fedora 43",
+                "machine": "virtual", "by": "ai", "date": date, "result": result, "notes": "Made up.",
+            }] });
+            let known = crate::tested::Known::parse(&list.to_string()).unwrap();
+            crate::tested::tests::FOR_THIS_TEST.set(Some(std::sync::Arc::new(known)));
+        };
+        let first = |catalog: &Catalog| catalog.search("notes").apps[0].clone();
+        let (drift, quillpad) = ("github:driftnotes/drift", "flathub:io.quillpad.Quillpad");
+        let before = first(&catalog);
+        assert_eq!(before.id.to_string(), drift);
+
+        // A close second that Crumpet's testers tried on this system goes first.
+        use_test(quillpad, "1", "works");
+        assert_eq!(first(&catalog).id.to_string(), quillpad);
+        // And the first no longer is, where the version it has did not work.
+        let version = before.version.expect("the made-up project's search says its version");
+        use_test(drift, &version, "fails");
+        assert_ne!(first(&catalog).id.to_string(), drift);
+        use_test(drift, "0.0.1", "fails");
+        assert_eq!(first(&catalog).id.to_string(), drift);
+
+        use_test(quillpad, "1", "works");
+        catalog.own_tests = false;
+        assert_eq!(first(&catalog).id.to_string(), drift);
     }
 
     /// Signed out of Amazon, a game that is still on this device keeps its page.
@@ -2899,6 +3496,145 @@ mod tests {
         let platform = Platform::preset("crumpet-os-tv").unwrap();
         let catalog = Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default());
         assert_eq!(catalog.search("ghub").apps[0].id.to_string(), "winget:Logitech.GHUB");
+    }
+
+    /// That an app is not to be had here is the last word of a search: a source that has
+    /// yet to answer may have it.
+    #[test]
+    fn an_app_not_to_be_had_is_said_in_the_last_word_only() {
+        let platform = Platform::preset("windows-x64").unwrap();
+        let quick = Arc::new(Slow(SourceKind::Web, "quick.example", std::time::Duration::ZERO));
+        let slow: Arc<dyn Source> =
+            Arc::new(Slow(SourceKind::Recipe, "slow-one", std::time::Duration::from_millis(300)));
+        let catalog =
+            Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), vec![slow, quick], Index::default());
+        let so_far = std::sync::Mutex::new(Vec::new());
+        let last = catalog.search_with("davinci resolve", &|outcome| so_far.lock().unwrap().push(outcome.absent));
+        assert_eq!(so_far.into_inner().unwrap(), [None]);
+        let absent = last.absent.expect("no source here has it");
+        assert_eq!((absent.name.as_str(), absent.why), ("DaVinci Resolve", crate::absent::Why::NoSource));
+        assert_eq!(catalog.search("quick.example").absent, None);
+    }
+
+    /// A store that wants every word in the name does not find Arc for "arc browser".
+    #[test]
+    fn an_app_typed_with_more_than_its_name_is_asked_for_by_its_name_too() {
+        struct Casks;
+        impl Source for Casks {
+            fn kind(&self) -> SourceKind {
+                SourceKind::Homebrew
+            }
+            fn available_on(&self, _: &Platform) -> bool {
+                true
+            }
+            fn search(&self, query: &str, _: usize) -> Result<Vec<AppSummary>> {
+                let arc = AppSummary::new(AppId::new(SourceKind::Homebrew, "arc"), "Arc");
+                Ok(query.eq_ignore_ascii_case("arc").then_some(arc).into_iter().collect())
+            }
+            fn search_hits_are_final(&self) -> Option<&'static str> {
+                Some("Disk image")
+            }
+            fn summary(&self, key: &str) -> Result<AppSummary> {
+                Err(Error::NotFound(key.to_string()))
+            }
+            fn releases(&self, key: &str) -> Result<Vec<Release>> {
+                Err(Error::NotFound(key.to_string()))
+            }
+        }
+        let platform = Platform::preset("macos-arm64").unwrap();
+        let http = Arc::new(crate::demo::DemoHttp);
+        let catalog = Catalog::with_sources(platform, http, vec![Arc::new(Casks)], Index::default());
+        assert_eq!(catalog.search("arc browser").absent, None);
+        assert!(catalog.search("ardour").absent.is_some());
+    }
+
+    /// Nor is it said while a store that may have it is switched off, or did not answer.
+    #[test]
+    fn an_app_is_not_denied_for_a_store_that_was_not_heard() {
+        // Says that it failed, or keeps quiet about it.
+        struct Broken(bool);
+        impl Source for Broken {
+            fn kind(&self) -> SourceKind {
+                SourceKind::MicrosoftStore
+            }
+            fn available_on(&self, _: &Platform) -> bool {
+                true
+            }
+            fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+                Err(Error::Network("no connection".into()))
+            }
+            fn search_in_full(&self, query: &str, limit: usize) -> Result<(Vec<AppSummary>, bool)> {
+                match self.0 {
+                    true => self.search(query, limit).map(|hits| (hits, true)),
+                    false => Ok((Vec::new(), false)),
+                }
+            }
+            fn summary(&self, key: &str) -> Result<AppSummary> {
+                Err(Error::NotFound(key.to_string()))
+            }
+            fn releases(&self, key: &str) -> Result<Vec<Release>> {
+                Err(Error::NotFound(key.to_string()))
+            }
+        }
+        let with = |sources: Vec<Arc<dyn Source>>| {
+            let platform = Platform::preset("windows-x64").unwrap();
+            Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default())
+        };
+        let answers = |kind| -> Arc<dyn Source> { Arc::new(Slow(kind, "Kdenlive", std::time::Duration::ZERO)) };
+        let mut catalog = with(vec![answers(SourceKind::Winget), answers(SourceKind::Recipe)]);
+        assert!(catalog.search("davinci resolve").absent.is_some());
+        assert!(catalog.search("waze").absent.is_some());
+        catalog.disabled = [SourceKind::Winget].into_iter().collect();
+        assert_eq!(catalog.search("davinci resolve").absent, None);
+        assert_eq!(catalog.search("waze").absent, None);
+        // What a store has for another processor is there, if not for this one.
+        let arm = |id: &'static str| {
+            with(vec![answers(SourceKind::Steam), Arc::new(Slow(SourceKind::Winget, id, std::time::Duration::ZERO))])
+        };
+        assert_eq!(arm("Example.Zither.ARM64").search("zither").absent, None);
+        for loud in [true, false] {
+            let catalog = with(vec![answers(SourceKind::Winget), Arc::new(Broken(loud))]);
+            assert_eq!(catalog.search("davinci resolve").absent, None);
+            assert_eq!(catalog.search("waze").absent, None);
+        }
+    }
+
+    /// Family mode says nothing of what it leaves out, and so does not say either that
+    /// there is no such app.
+    #[test]
+    fn what_family_mode_leaves_out_is_not_said_to_be_missing() {
+        struct Rated;
+        impl Source for Rated {
+            fn kind(&self) -> SourceKind {
+                SourceKind::Steam
+            }
+            fn available_on(&self, _: &Platform) -> bool {
+                true
+            }
+            fn search(&self, query: &str, _: usize) -> Result<Vec<AppSummary>> {
+                let mut game = AppSummary::new(AppId::new(SourceKind::Steam, "7"), "Grim Arena");
+                game.min_age = Some(16);
+                Ok((query == "grim arena").then_some(game).into_iter().collect())
+            }
+            fn search_hits_are_final(&self) -> Option<&'static str> {
+                Some("Game")
+            }
+            fn summary(&self, key: &str) -> Result<AppSummary> {
+                Err(Error::NotFound(key.to_string()))
+            }
+            fn releases(&self, key: &str) -> Result<Vec<Release>> {
+                Err(Error::NotFound(key.to_string()))
+            }
+        }
+        let other = Slow(SourceKind::Winget, "Kdenlive", std::time::Duration::ZERO);
+        let platform = Platform::preset("windows-x64").unwrap();
+        let sources: Vec<Arc<dyn Source>> = vec![Arc::new(other), Arc::new(Rated)];
+        let mut catalog = Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default());
+        catalog.parental = crate::parental::Policy { family_mode: true, up_to_age: Some(12), ..Default::default() };
+        let found = catalog.search("grim arena");
+        assert!(found.apps.iter().all(|app| app.name != "Grim Arena"));
+        assert_eq!(found.absent, None);
+        assert!(catalog.search("ableton live").absent.is_some(), "of what nobody has it is said");
     }
 
     /// A source that lists three games of each kind it is asked for, in its own order.
@@ -3084,6 +3820,34 @@ mod tests {
         // Where Flatpak cannot be had from the system (Alpine here), Flathub is not asked.
         let alpine = Catalog::demo(Platform::preset("linux-x64-alpine").unwrap());
         assert!(alpine.search("quillpad").apps.iter().all(|app| app.id.source != SourceKind::Flathub));
+    }
+
+    #[test]
+    fn an_added_stores_copy_is_not_flathubs() {
+        let mut catalog = Catalog::demo(Platform::preset("linux-x64-arch").unwrap());
+        let of_flathub = |catalog: &Catalog| {
+            let found = catalog.search("quillpad").apps;
+            found.into_iter().find(|app| app.id.source == SourceKind::Flathub).expect("Flathub is asked")
+        };
+        let id = of_flathub(&catalog).id;
+        let root = std::env::temp_dir().join(format!("crumpet-fetch-two-stores-{}", std::process::id()));
+        let app = root.join("app").join(&id.key).join("current/active");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("deploy"), "teapot\0abc\0").unwrap();
+        let teapot = crate::source::flatpaks::Added { remote: "teapot".into(), ..Default::default() };
+        let installed = |catalog: &Catalog| {
+            let page = catalog.details(&id).unwrap();
+            assert_eq!(page.summary.installed_version, of_flathub(catalog).installed_version);
+            page.summary.installed_version.is_some()
+        };
+        catalog.use_flatpak(vec![root.clone()], "en");
+        assert!(installed(&catalog), "from a store nobody added here");
+        // Whichever of the two is said first.
+        catalog.use_flatpak_stores(vec![teapot], "flatpak".into(), vec![root.clone()]);
+        assert!(!installed(&catalog));
+        catalog.use_flatpak(vec![root.clone()], "de");
+        assert!(!installed(&catalog));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -3830,6 +4594,19 @@ mod tests {
         // Here under the very id that was asked for, and nothing here at all.
         assert_eq!(page(desk, &[(desk, "desk-v1.1")]), told(desk, None, "desk-v1.2"));
         assert_eq!(page(desk, &[]), told(desk, None, "desk-v1.2"));
+        // The same in Family mode with an age, where only what is here is still found.
+        let mut phone = phone;
+        (phone.parental.family_mode, phone.parental.up_to_age) = (true, Some(12));
+        let page = |asked: &str, here: &str, version: &str| {
+            let found = phone.details_here(&id(asked), &[(id(here), version.to_string())]);
+            found.map(|(details, _)| details.summary.id.key).ok()
+        };
+        assert_eq!(page(desk, whole, "desk-v1.1").as_deref(), Some(desk));
+        assert_eq!(page(whole, wall, "wall-v2.0").as_deref(), Some(wall));
+        assert_eq!(page(desk, desk, "desk-v1.1").as_deref(), Some(desk));
+        assert_eq!(page(desk, wall, "wall-v3.0"), None, "another app of the project");
+        assert_eq!(page(whole, desk, "desk-v1.1"), None);
+        assert!(phone.details_here(&id(desk), &[]).is_err());
     }
 
     #[test]
@@ -3995,6 +4772,168 @@ mod tests {
         assert!(page(&catalog, "younger").is_ok());
     }
 
+    /// GitHub, GitLab and Codeberg say of nothing for whom it is: with an age chosen, only
+    /// what people picked is offered from there. What is installed can still be updated.
+    #[test]
+    fn with_an_age_chosen_what_nobody_vouches_for_is_not_offered() {
+        let mut catalog = demo("linux-x64-debian");
+        let id = AppId::parse("github:kestrel-sh/kestrel").unwrap();
+        let found = |catalog: &Catalog| catalog.search("kestrel").apps.iter().any(|app| app.id == id);
+        catalog.parental.family_mode = true;
+        assert!(found(&catalog) && catalog.details(&id).is_ok(), "no age chosen");
+        catalog.parental.up_to_age = Some(12);
+        assert!(!found(&catalog));
+        assert!(catalog.details(&id).unwrap_err().to_string().contains("Family mode"));
+        assert!(catalog.details_for(&id, Some("0.0.1")).is_ok(), "installed already");
+        let vouched = |id: &str| !catalog.left_out(&AppSummary::new(AppId::parse(id).unwrap(), "An app"));
+        assert!(vouched("github:localsend/localsend") && vouched("github:OnCrumpet/Crumpet-Browser"));
+        assert!(vouched("flathub:org.x.Aged") && !vouched("gitlab:ann/lamps") && !vouched("codeberg:ann/lamps"));
+        assert!(vouched("github:LocalSend/LocalSend"), "whatever capitals");
+        assert!(vouched("github:oncrumpet/not-on-the-list") && !vouched("github:oncrumpet-fake/crumpet"));
+        // A project's own word on its age vouches for nothing, and can make it older.
+        let aged = |age| AppSummary { min_age: Some(age), ..AppSummary::new(id.clone(), "An app") };
+        assert!(catalog.left_out(&aged(0)) && catalog.for_this_family(&aged(18), true).is_err());
+        // An age that was chosen says nothing once Family mode is off.
+        catalog.parental.family_mode = false;
+        assert!(found(&catalog) && catalog.details(&id).is_ok());
+    }
+
+    /// What is installed goes on getting its updates though its words were read as being for
+    /// adults. What a store marks so, or is rated too old, is refused as ever.
+    #[test]
+    fn what_is_installed_is_refused_only_for_a_stores_own_mark() {
+        let mut catalog = demo("linux-x64-debian");
+        catalog.parental.family_mode = true;
+        catalog.parental.up_to_age = Some(12);
+        let app = |id: &str| AppSummary::new(AppId::parse(id).unwrap(), "An app");
+        for by_words in ["github:ann/harbor", "gitlab:ann/harbor", "codeberg:ann/harbor", "aur:quayside"] {
+            let speaks = AppSummary { restricted: true, ..app(by_words) };
+            assert!(catalog.for_this_family(&speaks, true).is_ok(), "{by_words}");
+            assert!(catalog.for_this_family(&speaks, false).is_err(), "{by_words}");
+        }
+        let marked = AppSummary { restricted: true, ..app("fdroid:org.example.Harbor") };
+        let adult = AppSummary { adult: true, ..app("github:ann/harbor") };
+        let older = AppSummary { min_age: Some(16), ..app("flathub:org.example.Harbor") };
+        for refused in [marked, adult, older] {
+            assert!(catalog.for_this_family(&refused, true).is_err(), "{refused:?}");
+        }
+    }
+
+    /// Pacman, with one package from the AUR installed.
+    struct Pacman;
+    impl Source for Pacman {
+        fn kind(&self) -> SourceKind {
+            SourceKind::Pacman
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            true
+        }
+        fn on_device(&self, key: &str) -> Option<(String, Option<std::path::PathBuf>)> {
+            (key == "harbor").then(|| ("1.0-1".to_string(), None))
+        }
+        fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+            Ok(Vec::new())
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            Err(Error::NotFound(key.to_string()))
+        }
+        fn releases(&self, key: &str) -> Result<Vec<Release>> {
+            Err(Error::NotFound(key.to_string()))
+        }
+    }
+
+    /// A package from the AUR that another program installed is on no list of the client's,
+    /// and has its updates through its page.
+    #[test]
+    fn a_package_from_the_aur_that_pacman_has_is_installed() {
+        let platform = Platform::preset("linux-x64-arch").unwrap();
+        let http = Arc::new(crate::demo::DemoHttp);
+        let mut catalog = Catalog::with_sources(platform, http, vec![Arc::new(Pacman)], Index::default());
+        catalog.parental.family_mode = true;
+        let speaks =
+            |key: &str| AppSummary { restricted: true, ..AppSummary::new(AppId::new(SourceKind::Aur, key), key) };
+        assert!(catalog.for_this_family(&speaks("harbor"), false).is_ok());
+        assert!(catalog.for_this_family(&speaks("lantern"), false).is_err());
+        // Nobody else is told by this what is installed here.
+        catalog.answer_anybody();
+        assert!(catalog.for_this_family(&speaks("harbor"), false).is_err());
+    }
+
+    /// One app, in everything a store can answer with.
+    struct Everywhere(AppSummary);
+    impl Source for Everywhere {
+        fn kind(&self) -> SourceKind {
+            SourceKind::Steam
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            true
+        }
+        fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+            Ok(vec![self.0.clone()])
+        }
+        fn search_hits_are_final(&self) -> Option<&'static str> {
+            Some("Get")
+        }
+        fn collections(&self, _: usize) -> Vec<(String, Vec<AppSummary>)> {
+            vec![("A row".to_string(), vec![self.0.clone()])]
+        }
+        fn browse(&self, _: &str, _: Option<&str>, _: usize) -> Option<crate::source::Browsed> {
+            Some(crate::source::Browsed { apps: vec![self.0.clone()], order: "Most played".into() })
+        }
+        fn similar(&self, _: &str, _: usize) -> Vec<AppSummary> {
+            vec![self.0.clone()]
+        }
+        fn add_ons(&self, _: &str) -> Vec<AppSummary> {
+            vec![self.0.clone()]
+        }
+        fn add_on_to(&self, _: &str) -> Option<AppSummary> {
+            Some(self.0.clone())
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            Err(Error::NotFound(key.to_string()))
+        }
+        fn releases(&self, key: &str) -> Result<Vec<Release>> {
+            Err(Error::NotFound(key.to_string()))
+        }
+    }
+
+    /// Every list a client can ask for keeps to Family mode's age.
+    #[test]
+    fn no_list_offers_what_nobody_vouches_for_with_an_age_chosen() {
+        let says = "Lanterns around a stormy harbour".to_string();
+        let app = AppSummary { summary: says.clone(), ..from("github:quillworks/Harborlight", "Harborlight", "") };
+        let mut catalog = Catalog::with_sources(
+            Platform::preset("linux-x64-debian").unwrap(),
+            Arc::new(crate::demo::DemoHttp),
+            vec![Arc::new(Everywhere(app.clone()))],
+            Index::default(),
+        );
+        let asked = AppId::new(SourceKind::Steam, "620");
+        let game = AppSummary { summary: says, ..AppSummary::new(asked.clone(), "Some game") };
+        let lists = |catalog: &Catalog| {
+            let here = |apps: Vec<AppSummary>| apps.iter().any(|found| found.id == app.id);
+            let rows = |rows: Vec<Section>| here(rows.into_iter().flat_map(|row| row.apps).collect());
+            [
+                ("search", here(catalog.search("Harborlight").apps)),
+                ("home", rows(catalog.collections(4))),
+                ("top this week", here(catalog.top_this_week(4).into_iter().map(|(app, _)| app).collect())),
+                ("a kind's lists", rows(catalog.category_lists("Games", 4))),
+                ("one store's", here(catalog.browse(SourceKind::Steam, 4))),
+                ("add-ons", here(catalog.add_ons(&asked))),
+                ("what it adds to", here(catalog.add_on_to(&asked).into_iter().collect())),
+                ("told to an assistant", catalog.vouched_for(std::slice::from_ref(&app)) == [Vouched::Yes]),
+                ("similar", here(catalog.similar(&game, &[], 4).apps)),
+            ]
+        };
+        for (list, there) in lists(&catalog) {
+            assert!(there, "{list}: Family mode is off");
+        }
+        catalog.parental.family_mode = true;
+        catalog.parental.up_to_age = Some(12);
+        let kept: Vec<&str> = lists(&catalog).into_iter().filter(|(_, there)| *there).map(|(list, _)| list).collect();
+        assert!(kept.is_empty(), "{kept:?}");
+    }
+
     /// Nor is it offered as where else an app can be had.
     #[test]
     fn where_else_an_app_can_be_had_keeps_to_family_modes_age() {
@@ -4011,6 +4950,21 @@ mod tests {
         catalog.parental.family_mode = false;
         let found = catalog.elsewhere(&from("github:quillworks/Aged", "Aged", code));
         assert!(found.iter().any(|app| app.id.to_string() == "flathub:org.x.Aged"));
+    }
+
+    /// A store the person added says what it likes of its apps: a page is not offered them
+    /// as the same app from another place, nor is the store told which page is open.
+    #[test]
+    fn an_app_of_an_added_store_is_not_offered_as_where_else_an_app_can_be_had() {
+        let code = "https://github.com/quillworks/Posed";
+        let theirs = from("flatpak:teapot/org.x.Posed", "Posed", code);
+        let added = Told::new(SourceKind::FlatpakStore, 0, vec![("Posed", theirs.clone())]);
+        let flathub = Told::new(SourceKind::Flathub, 0, vec![("Posed", from("flathub:org.x.Posed", "Posed", code))]);
+        let catalog = listed_by(&[added.clone(), flathub.clone()]);
+        let found = catalog.elsewhere(&from("github:quillworks/Posed", "Posed", code));
+        assert_eq!(found.iter().map(|app| app.id.to_string()).collect::<Vec<_>>(), ["flathub:org.x.Posed"]);
+        assert!(added.asked.lock().unwrap().is_empty());
+        assert!(catalog.elsewhere(&theirs).is_empty());
     }
 
     /// Epic's shop, which has only games, is not told of every app whose page is opened; and
@@ -4116,5 +5070,147 @@ mod tests {
         let asked = apt.1.load(Ordering::SeqCst);
         assert_eq!(catalog.featured_at_once().len(), full.len());
         assert_eq!(apt.1.load(Ordering::SeqCst), asked);
+    }
+
+    #[test]
+    fn an_age_that_only_an_apps_page_tells_is_looked_up_before_it_is_vouched_for() {
+        struct Rated;
+        impl crate::http::Http for Rated {
+            fn get(&self, url: &str) -> Result<String> {
+                let id = url.rsplit('/').next().unwrap();
+                let age = match id {
+                    "org.example.Chess" => 0,
+                    "org.example.Horror" => 16,
+                    "org.example.Adults" => 18,
+                    _ => return Err(Error::Network("no answer".into())),
+                };
+                Ok(format!(r#"{{"id":"{id}","name":"{id}","content_rating_details":{{"en":{{"minimumAge":{age}}}}}}}"#))
+            }
+            fn download(
+                &self,
+                url: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                Err(Error::NotFound(url.into()))
+            }
+        }
+        let http: Arc<dyn crate::http::Http> = Arc::new(Rated);
+        let flathub = crate::source::flathub::Flathub::new(http.clone(), Vec::new());
+        let platform = Platform::preset("linux-x64-arch").unwrap();
+        let mut catalog = Catalog::with_sources(platform, http, vec![Arc::new(flathub)], Index::bundled());
+        // As a search has them, without a word of any age; and one from another store.
+        let app = |kind, key: &str| AppSummary::new(AppId::new(kind, key), "An app");
+        let mut apps = ["Horror", "Chess", "Adults", "Unanswered"]
+            .map(|name| app(SourceKind::Flathub, &format!("org.example.{name}")))
+            .to_vec();
+        apps.push(app(SourceKind::GitHub, "a/b"));
+        use Vouched::{No, NotKnown, Yes};
+        assert_eq!(catalog.vouched_for(&apps), [Yes, Yes, No, NotKnown, Yes]);
+        let twelve = crate::parental::Policy { family_mode: true, up_to_age: Some(12), ..Default::default() };
+        catalog.set_parental(twelve);
+        assert_eq!(catalog.vouched_for(&apps)[..4], [No, Yes, No, NotKnown]);
+    }
+
+    #[test]
+    fn what_is_installed_is_not_told_where_the_answer_is_for_anybody() {
+        let mut catalog = Catalog::demo(Platform::preset("linux-x64-arch").unwrap());
+        let here = catalog.search("harbor").apps.into_iter().find(|app| app.installed_version.is_some());
+        let mut app = here.expect("the made-up pacman has one installed");
+        catalog.for_anybody(&mut app);
+        assert!(app.installed_version.is_some());
+
+        catalog.answer_anybody();
+        catalog.for_anybody(&mut app);
+        assert_eq!(app.installed_version, None);
+        assert!(catalog.search("harbor").apps.iter().all(|app| app.installed_version.is_none()));
+        assert_eq!(catalog.details(&app.id).unwrap().summary.installed_version, None);
+    }
+
+    /// Flathub's lists say nothing of an app's age. In Family mode its page is asked, so that
+    /// what the page would refuse is in no list either.
+    #[test]
+    fn lists_that_tell_no_age_keep_to_family_mode() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        /// Lists four apps without a word of their age; only their pages have it.
+        #[derive(Clone, Default)]
+        struct Ageless(Arc<AtomicUsize>);
+        impl Ageless {
+            fn all(&self) -> Vec<AppSummary> {
+                let app = |key: &str| AppSummary::new(AppId::new(SourceKind::Flathub, key), "Game");
+                ["org.x.Seven", "org.x.Sixteen", "org.x.Adults", "org.x.Silent"].map(app).to_vec()
+            }
+        }
+        impl Source for Ageless {
+            fn kind(&self) -> SourceKind {
+                SourceKind::Flathub
+            }
+            fn available_on(&self, _: &Platform) -> bool {
+                true
+            }
+            fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+                Ok(self.all())
+            }
+            fn search_hits_are_final(&self) -> Option<&'static str> {
+                Some("Flatpak")
+            }
+            fn collections(&self, _: usize) -> Vec<(String, Vec<AppSummary>)> {
+                vec![("Popular".to_string(), self.all())]
+            }
+            fn summary(&self, key: &str) -> Result<AppSummary> {
+                Err(Error::NotFound(key.into()))
+            }
+            fn releases(&self, _: &str) -> Result<Vec<Release>> {
+                Ok(Vec::new())
+            }
+            fn lists_tell_no_age(&self) -> bool {
+                true
+            }
+            fn age_on_its_page(&self, key: &str) -> Result<Option<(bool, Option<u8>)>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                match key {
+                    "org.x.Seven" => Ok(Some((false, Some(7)))),
+                    "org.x.Sixteen" => Ok(Some((false, Some(16)))),
+                    "org.x.Adults" => Ok(Some((true, Some(18)))),
+                    _ => Err(Error::Network("no answer".into())),
+                }
+            }
+        }
+        let listed = |policy: Option<Option<u8>>| {
+            let source = Ageless::default();
+            let platform = Platform::preset("linux-x64-debian").unwrap();
+            let sources: Vec<Arc<dyn Source>> = vec![Arc::new(source.clone())];
+            let mut catalog =
+                Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default());
+            catalog.essentials = false;
+            let entry = |key: &str| {
+                format!(
+                    r#"{{"id":"flathub:{key}","name":"{key}","author":"","summary":"","category":"Games","os":["linux"]}}"#
+                )
+            };
+            let entries = ["org.x.Seven", "org.x.Sixteen"].map(entry).join(",");
+            catalog.index = Index::from_json(&format!(r#"{{"apps":[{entries}]}}"#)).unwrap();
+            if let Some(up_to_age) = policy {
+                catalog.set_parental(crate::parental::Policy { family_mode: true, up_to_age, ..Default::default() });
+            }
+            let keys = |apps: Vec<AppSummary>| {
+                let mut keys: Vec<String> = apps.into_iter().map(|a| a.id.key.replace("org.x.", "")).collect();
+                keys.sort();
+                keys.join(" ")
+            };
+            // Home's own rows ask nobody: they show what is known to be for this age, and
+            // the rest once it is.
+            let own = || keys(catalog.featured().into_iter().flat_map(|row| row.apps).collect());
+            let by_age = policy.flatten().is_some();
+            assert_eq!(own(), if by_age { "" } else { "Seven Sixteen" });
+            let found = keys(catalog.search("game").apps);
+            let home = keys(catalog.collections(9).into_iter().flat_map(|row| row.apps).collect());
+            assert_eq!(found, home);
+            assert_eq!(own(), if by_age { "Seven" } else { "Seven Sixteen" });
+            (found, source.0.load(Ordering::SeqCst))
+        };
+        assert_eq!(listed(None), ("Adults Seven Silent Sixteen".into(), 0), "without Family mode nobody is asked");
+        assert_eq!(listed(Some(None)), ("Seven Silent Sixteen".into(), 4), "each page is asked once");
+        assert_eq!(listed(Some(Some(12))), ("Seven".into(), 4), "nor one that did not answer");
     }
 }

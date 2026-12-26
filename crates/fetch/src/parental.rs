@@ -125,6 +125,20 @@ impl Family {
         serde_json::from_slice(&std::fs::read(file).ok()?).ok()
     }
 
+    /// What counts just now, for a program that has no window to tell of a damaged file
+    /// in: nothing is set aside or written. Until an app finds such a file, Family mode is
+    /// on, with the age Crumpet Market's own settings still name.
+    pub fn look(library: &Path) -> Family {
+        let file = Family::file(library);
+        let of_market = || Family::of_market(library).unwrap_or_default();
+        match Family::read(&file) {
+            Some(family) => family,
+            // (One that cannot even be looked for counts as there.)
+            None if file.try_exists().unwrap_or(true) => Family { family_mode: true, ..of_market() },
+            None => of_market(),
+        }
+    }
+
     fn of_market(library: &Path) -> Option<Family> {
         #[derive(Deserialize)]
         struct Market {
@@ -287,9 +301,54 @@ pub fn age_in(ratings: &[Rating], country: &str) -> (Option<u8>, bool) {
     (age.map(|age| age.min(18) as u8), by("ESRB") == Some(18))
 }
 
+/// Does an app's own text say that it is for adults? For the places that have no mark for it
+/// (GitHub, GitLab, Codeberg, the AUR), where nothing else tells. What it says yes to is not
+/// necessarily for adults: a filter against such sites names them too. So it only ever
+/// keeps an app out of Family mode and out of what is recommended (`AppSummary::restricted`),
+/// as F-Droid's own mark does, and never covers one in a search.
+/// [English words, a few others and the best-known sites only: a text that says nothing,
+/// or says it in most other languages, is not caught.]
+pub fn speaks_of_adult_things<'a>(texts: impl IntoIterator<Item = &'a str>) -> bool {
+    /// Anywhere in a word: "pornographic", "nhentai".
+    const PARTS: &[&str] = // (not shown)
+        &["hentai", "xvideos", "xhamster", "chaturbate", "ポルノ", "포르노", "色情"]; // (not shown)
+    /// How a word starts, or ends: inside one it is often another word altogether, as in the
+    /// Russian for "supporting" and the Czech for "energy-saving".
+    const EDGES: &[&str] = &["porn", "порн"]; // (not shown)
+    /// Pictures of something to look at, and no more (how people show their desktops), and
+    /// words that only look alike.
+    const HARMLESS: &[&str] = &["unixporn", "foodporn", "earthporn", "ansporn", "pornichet"]; // (not shown)
+    /// Only as a word of its own.
+    const WORDS: &[&str] = // (not shown)
+        &["nsfw", "xnxx", "redtube", "tube8", "youjizz", "stripchat", "onlyfans", "rule34", "camgirls"]; // (not shown)
+    texts.into_iter().any(|text| {
+        let text = text.to_lowercase();
+        let an_address = |word: &str| {
+            let host =
+                word.trim_start_matches("https://").trim_start_matches("http://").split('/').next().unwrap_or("");
+            host.contains('.') && crate::source::web::adult_host(host.trim_matches('.'))
+        };
+        let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+        // (Three x alone stand in for a number or mark what is still to be done.)
+        let pairs = words.windows(2).any(|pair| {
+            matches!(pair, ["xxx", "video" | "videos" | "movie" | "movies" | "site" | "sites"] | ["rule", "34"])
+            // (not shown)
+        });
+        pairs
+            || words.iter().any(|word| {
+                WORDS.contains(word)
+                    || PARTS.iter().any(|part| word.contains(part))
+                    || (!HARMLESS.contains(word)
+                        && EDGES.iter().any(|edge| word.starts_with(edge) || word.ends_with(edge)))
+            })
+            || text.split(|c: char| c.is_whitespace() || "()[]<>,;\"'".contains(c)).any(an_address)
+    })
+}
+
 impl Policy {
     /// Is this left out in Family mode for its age? Something with no rating is not:
-    /// most apps have none, and hiding them all would leave little. (What is for
+    /// most apps have none, and hiding them all would leave little (but see
+    /// [`Policy::nobody_vouches`]). (What is for
     /// adults is left out whatever its rating says.) A game of Epic's, Amazon's,
     /// a launcher's or Xbox's cloud with none is. Nearly all that Epic sells and Xbox streams
     /// is rated, so little is left out.
@@ -302,6 +361,17 @@ impl Policy {
         let Some(age) = self.up_to_age.filter(|_| self.family_mode) else { return false };
         let hidden_unrated = matches!(app.id.source, Epic | Amazon | Launchers | XboxCloud);
         app.min_age.map_or(hidden_unrated, |min| min > age)
+    }
+
+    /// With an age chosen in Family mode: does this come from where anyone can put anything
+    /// and nobody says for whom it is (GitHub, GitLab, Codeberg)? What people chose for the
+    /// store's own list is vouched for, and so is what the store's makers publish. To be
+    /// asked beside [`Policy::too_old`] of what is offered, never of what is installed
+    /// already: that has to be updated and removed as before. An age there is a project's
+    /// own word (its `crumpet.json`), which can make it older and vouches for nothing.
+    pub fn nobody_vouches(&self, app: &crate::model::AppSummary) -> bool {
+        let by_age = self.family_mode && self.up_to_age.is_some();
+        by_age && app.id.source.is_forge() && !crate::index::chosen_by_people(&app.id)
     }
 }
 
@@ -514,6 +584,30 @@ mod tests {
     }
 
     #[test]
+    fn an_apps_own_words_say_that_it_is_for_adults() {
+        let says = |text: &str| speaks_of_adult_things([text]);
+        assert!(says("Pornhub and others in one app") && says("An unofficial nHentai reader") && says("NSFW gallery"));
+        assert!(says("Watch https://www.pornhub.com/ on a TV"), "by the bundled list of such sites");
+        assert!(says("XXX videos") && says("Rule 34 viewer") && says("Порнография") && says("Gayporn tube"));
+        for fine in [
+            "",
+            "Popcorn timer",
+            "A player for Essex radio",
+            "Reads example.org, and more",
+            "Adult education",
+            "My dotfiles, from unixporn",
+            "Writes file-XXX.log",
+            "34 rules",
+            "Опорный пункт",
+            "Бесспорно",
+            "Úsporný režim",
+            "Ansporn",
+        ] {
+            assert!(!says(fine), "{fine}");
+        }
+    }
+
+    #[test]
     fn google_plays_ratings_are_read_in_every_boards_words() {
         let us = |said: &str| age_on_google_play(said, "US");
         assert_eq!(
@@ -576,6 +670,22 @@ mod tests {
         market.remove_pin();
         assert!(!market.has_pin() && !market.is_the_pin("") && !market.pin_for_installs);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn looking_at_a_damaged_file_changes_nothing_and_keeps_the_age() {
+        let library = folder("look").join("library.json");
+        assert_eq!(Family::look(&library), Family::default());
+        let market = library.with_file_name("market");
+        std::fs::create_dir_all(&market).unwrap();
+        let settings = r#"{"settings": {"family_mode": false, "family_age": 7}}"#;
+        std::fs::write(market.join("settings.json"), settings).unwrap();
+        assert!(!Family::look(&library).family_mode);
+        std::fs::write(Family::file(&library), "{ half").unwrap();
+        let seen = Family::look(&library);
+        assert!(seen.family_mode && seen.policy().up_to_age == Some(7), "{seen:?}");
+        assert_eq!(std::fs::read_to_string(Family::file(&library)).unwrap(), "{ half");
+        assert_eq!(std::fs::read_dir(library.parent().unwrap()).unwrap().count(), 2);
     }
 
     #[test]
