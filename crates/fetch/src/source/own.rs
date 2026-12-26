@@ -425,7 +425,7 @@ fn only_with_checksums(app: &mut App) {
 /// each system they are for, the page to buy it at.
 fn for_sale(added: &Added, app: &App) -> Vec<Release> {
     use crate::asset::{classify, AssetInfo, Format, TargetArch, TargetOs};
-    let page = whole(&app.base, &app.buy).filter(|page| page.starts_with("https://"));
+    let page = whole(&app.base, &app.buy).filter(|page| page.starts_with("https://") && may_name(added, page));
     let Some(page) = page else { return Vec::new() };
     let mut releases = Vec::new();
     for release in &app.releases {
@@ -470,6 +470,14 @@ fn for_sale(added: &Added, app: &App) -> Vec<Release> {
 /// business on the person's own network.
 fn may_name(added: &Added, url: &str) -> bool {
     added.plugin.is_none() || recipe::on_a_website(url)
+}
+
+/// What a store answers itself, held to websites too where somebody shared it.
+fn held(added: &Added, live: Live) -> Live {
+    match added.plugin {
+        Some(_) => live.on_websites(),
+        None => live,
+    }
 }
 
 fn usable(app: &App) -> bool {
@@ -544,6 +552,7 @@ pub struct OwnSources {
 /// A list's text, the shared recipes' names it was held to, and the apps on it.
 struct Kept {
     text: String,
+    is_shelf: bool,
     known: Arc<Known>,
     apps: Vec<App>,
 }
@@ -593,7 +602,7 @@ impl OwnSources {
     fn live(&self, added: &Added) -> Live {
         match added.key.is_empty() {
             true => Live::default(),
-            false => self.signed(added).live(self.http.as_ref()).unwrap_or_default(),
+            false => held(added, self.signed(added).live(self.http.as_ref()).unwrap_or_default()),
         }
     }
 
@@ -608,7 +617,7 @@ impl OwnSources {
         let signed = |added: &Added| !added.key.is_empty();
         let (stores, _) = self.each(
             move |me, added| Ok(signed(added).then(|| of(added, me.live(added)))),
-            |added| Some(signed(added).then(|| of(added, self.signed(added).kept_live()))),
+            |added| Some(signed(added).then(|| of(added, held(added, self.signed(added).kept_live())))),
         );
         stores.into_iter().flatten().collect()
     }
@@ -639,20 +648,21 @@ impl OwnSources {
 
     /// The apps on a list that is not signed.
     fn plain(&self, added: &Added, text: String) -> Result<Vec<App>> {
-        let shelf = recipe::is_shelf(&text);
+        let lists = || self.lists.lock().unwrap_or_else(|e| e.into_inner());
+        let before = lists().get(&added.url).filter(|kept| kept.text == text).map(|kept| kept.is_shelf);
+        let shelf = before.unwrap_or_else(|| recipe::is_shelf(&text));
         if added.plugin.is_some_and(|kind| (kind == Kind::Recipes) != shelf) {
             return Err(crate::told::Told::new("This plugin is no longer what it was when you added it.")
                 .detail("Its list is of another kind now. If you still want it, remove the plugin and add it again.")
                 .into());
         }
         let known = if shelf { Known::now(self.http.as_ref(), false) } else { Arc::default() };
-        let lists = || self.lists.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(kept) = lists().get(&added.url).filter(|kept| kept.text == text && kept.known == known) {
             return Ok(kept.apps.clone());
         }
         let mut apps = parsed(&text, &added.url, &known)?.apps;
         apps.retain(usable);
-        lists().insert(added.url.clone(), Kept { text, known, apps: apps.clone() });
+        lists().insert(added.url.clone(), Kept { text, is_shelf: shelf, known, apps: apps.clone() });
         Ok(apps)
     }
 
@@ -678,12 +688,32 @@ impl OwnSources {
             .iter()
             .find(|added| slug(&added.name) == source)
             .ok_or_else(|| Error::NotFound(format!("The source “{source}” is no longer among yours.")))?;
-        let app = self
-            .read(added)?
-            .into_iter()
-            .find(|app| app.id == id)
-            .ok_or_else(|| Error::NotFound(format!("“{}” no longer lists “{id}”.", added.name)))?;
+        let app = self.read(added)?.into_iter().find(|app| app.id == id).ok_or_else(|| self.why_gone(added, id))?;
         Ok((added, app))
+    }
+
+    /// Why an app is no longer to be had from a source that could be read.
+    fn why_gone(&self, added: &Added, id: &str) -> Error {
+        let text = match added.key.is_empty() {
+            true => self.http.get(&added.url).unwrap_or_default(),
+            false => String::new(),
+        };
+        // (What would be on its list if no name were taken.)
+        let all = recipe::from_outside(&text, &Known::default()).map(|(recipes, _)| recipes).unwrap_or_default();
+        let known = Known::now(self.http.as_ref(), false);
+        match all.iter().find(|recipe| recipe.id == id).filter(|recipe| recipe.left_out(&known).is_some()) {
+            Some(recipe) => crate::told::Told::new(format!(
+                "Crumpet Market now has its own recipe for an app called {}.",
+                recipe.name.trim()
+            ))
+            .detail(format!(
+                "So it no longer gets this one from “{}”, and finds no newer version of it there. To have updates \
+                 again, search for the app and install it from its own page.",
+                added.name
+            ))
+            .into(),
+            None => Error::NotFound(format!("“{}” no longer lists “{id}”.", added.name)),
+        }
     }
 
     /// Every app there is, with what it has published: for saying how many of them a
@@ -932,7 +962,7 @@ impl Source for OwnSources {
     /// A store or list that fails, or is refused, is read as it last was: true of the
     /// past, and no word on whether there is anything newer.
     fn up_to_date(&self, key: &str) -> Result<()> {
-        let (source, _) = key.split_once('/').unwrap_or((key, ""));
+        let (source, id) = key.split_once('/').unwrap_or((key, ""));
         let Some(added) = self.added.iter().find(|added| slug(&added.name) == source) else { return Ok(()) };
         if added.key.is_empty() {
             let old = || Error::Network(format!("“{}” could not be read just now.", added.name));
@@ -945,8 +975,16 @@ impl Source for OwnSources {
             if !matches!(read, Ok(false) | Err(Error::PlainHttp { .. })) {
                 failed().insert(added.url.clone(), Instant::now());
             }
-            return match read? {
-                true => Err(old()),
+            if read? {
+                return Err(old());
+            }
+            // The list says how to look, and the app's own website what there is.
+            let app = self.read(added)?.into_iter().find(|app| app.id == id);
+            let Some(recipe) = app.and_then(|app| app.recipe) else { return Ok(()) };
+            let outside = recipe::Outside::new(self.http.as_ref());
+            super::recipes::followed(&recipe, &outside)?;
+            return match outside.gave_an_old_answer() {
+                true => Err(Error::Network(format!("{}'s website could not be read just now.", recipe.name.trim()))),
                 false => Ok(()),
             };
         }
@@ -1163,6 +1201,119 @@ mod tests {
         let none = look(&Shares(theirs), AT).unwrap_err().told("").summary;
         assert_eq!(none, "None of the recipes on this list can be used.");
         assert_eq!(recipes_at(&Shares(theirs), AT).unwrap().left_out, [("Gauge".into(), recipe::LeftOut::FalseName)]);
+        // Somebody who has it from there is told why nothing newer comes.
+        let gone = |list, app| own(list).summary(app).unwrap_err().told("");
+        let told = gone(theirs, "tools/gauge");
+        assert_eq!(told.summary, "Crumpet Market now has its own recipe for an app called Gauge.");
+        assert!(told.detail.contains("“Tools”"));
+        assert!(!gone(theirs, "tools/other").summary.contains("recipe"));
+        // The name is taken as well by one that only a newer version can use.
+        let newer = theirs.replace("\"id\"", "\"fetch\": \">=99.0.0\", \"id\"");
+        assert!(own(Box::leak(newer.into_boxed_str())).search("gauge", 5).unwrap().is_empty());
+    }
+
+    /// A website that does not answer has not said that there is nothing newer.
+    #[test]
+    fn an_old_answer_of_an_apps_website_is_not_up_to_date() {
+        use crate::http::CachedHttp;
+        struct Site(Arc<std::sync::atomic::AtomicBool>);
+        impl Http for Site {
+            fn get(&self, url: &str) -> Result<String> {
+                match url {
+                    AT => Ok(r#"{ "recipes": [ { "id": "gauge", "name": "Gauge", "homepage": "https://g.example/",
+                        "hosts": ["g.example"], "version": { "page": "https://g.example/", "find": "v([0-9.]+)" },
+                        "files": [ { "url": "https://g.example/g-{version}.zip" } ] } ] }"#
+                        .into()),
+                    "https://g.example/" if !self.0.load(std::sync::atomic::Ordering::SeqCst) => Ok("v2.0".into()),
+                    _ => Err(Error::Network("offline".into())),
+                }
+            }
+            fn download(
+                &self,
+                _: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("crumpet-fetch-old-site-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let down = Arc::new(std::sync::atomic::AtomicBool::default());
+        let web = Arc::new(CachedHttp::new(Site(down.clone()), dir.clone(), Duration::from_secs(3600)));
+        let own = OwnSources::new(web, shared(Kind::Recipes, RECIPES).added);
+        let version = || own.releases("tools/gauge").unwrap()[0].version.clone();
+        assert_eq!(version(), "2.0");
+        assert!(own.up_to_date("tools/gauge").is_ok());
+        let two_hours_ago = std::time::SystemTime::now() - Duration::from_secs(7200);
+        for file in std::fs::read_dir(&dir).unwrap().flatten() {
+            let file = std::fs::File::options().write(true).open(file.path()).unwrap();
+            file.set_modified(two_hours_ago).unwrap();
+        }
+        down.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(version(), "2.0", "what was found before is still shown");
+        let said = own.up_to_date("tools/gauge").unwrap_err().to_string();
+        assert!(said.contains("Gauge's website"), "{said}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a store somebody shared answers itself is held to websites as its lists are.
+    #[test]
+    fn a_shared_store_sends_nobody_home() {
+        let live: Live = serde_json::from_value(serde_json::json!({
+            "search": "https://api.github.com/search/repositories", "ratings": "https://192.168.1.1/x",
+            "reviews": "https://nas.lan/r", "owned": "https://shop.example/o", "files": "https://10.0.0.1/f",
+            "sign_in": { "device": "https://shop.example/d", "token": "https://router.home.arpa/t", "client_id": "c" }
+        }))
+        .unwrap();
+        let mut added = Added { name: "Tools".into(), url: AT.into(), ..Default::default() };
+        assert_eq!(held(&added, live.clone()), live, "one the person gave the address of may be at home");
+        added.plugin = Some(Kind::Source);
+        let left = Live { owned: "https://shop.example/o".into(), shared: true, ..Default::default() };
+        assert_eq!(held(&added, live), left);
+        // What it answers sends nobody there either, and is not read from where it leads.
+        struct Leads;
+        impl Http for Leads {
+            fn get(&self, _: &str) -> Result<String> {
+                Ok(r#"{"apps":["gauge"],"reviews":[{"stars":5,"link":"https://192.168.1.1/x"}]}"#.into())
+            }
+            fn get_landed(&self, url: &str) -> Result<(String, String)> {
+                Ok((self.get(url)?, url.replace("https://away.example/", "https://192.168.1.1/")))
+            }
+            fn get_signed(&self, _: &str, _: &str) -> Result<String> {
+                Ok(r#"{"url":"https://192.168.1.1/x"}"#.into())
+            }
+            fn download(
+                &self,
+                _: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let bought = live::Bought { store: "tools".into(), app: "g".into(), version: "1".into(), file: "g.zip".into() };
+        for shared in [true, false] {
+            let at = |host: &str| Live {
+                search: format!("https://{host}/s"),
+                ratings: format!("https://{host}/a"),
+                reviews: format!("https://{host}/r"),
+                files: format!("https://{host}/f"),
+                shared,
+                ..Default::default()
+            };
+            assert_eq!(live::search(&Leads, &at("away.example"), "g", 5).is_err(), shared);
+            assert_eq!(live::reviews(&Leads, &at("away.example"), "g", "en", "").is_err(), shared);
+            let (reviews, _) = live::reviews(&Leads, &at("shop.example"), "g", "en", "").unwrap();
+            assert_eq!(reviews[0].link.is_empty(), shared);
+            assert_eq!(live::file_address(&Leads, &at("shop.example"), "key", &bought).is_err(), shared);
+        }
+        // Nor the page to buy an app at.
+        const SOLD: &str = r#"{"apps":[{"id":"gauge","name":"Gauge","price":"€5","buy":"https://192.168.1.1/apply?x=1",
+            "releases":[{"version":"1","files":[{"url":"g.dmg"}]}]}]}"#;
+        assert!(shared(Kind::Source, SOLD).releases("tools/gauge").unwrap().is_empty());
+        let mine = OwnSources::new(Arc::new(Web(HashMap::from([(AT, SOLD)]))), vec![Added { plugin: None, ..added }]);
+        assert_eq!(mine.releases("tools/gauge").unwrap()[0].assets.len(), 1);
     }
 
     /// A list is read again as soon as it says something else, and is not before.

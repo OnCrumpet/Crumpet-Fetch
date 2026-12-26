@@ -572,6 +572,9 @@ fn repos(catalog: &mut Catalog, chosen: &Repositories, settings: &Path, args: &[
             println!("{}\n{}", offer.name, offer.description.trim());
             println!("Address:     {}\nFingerprint: {}\nApps:        {}", offer.address, offer.fingerprint, offer.apps);
             println!("\n{}\n{}", offer.warning, offer.detail);
+            if offer.unchecked {
+                println!("{}", crumpet_fetch::plugins::UNCHECKED);
+            }
             match (what, offer.built_in) {
                 ("add", Some(id)) => {
                     chosen.switched.retain(|(known, _)| known != id);

@@ -1051,27 +1051,34 @@ impl Catalog {
     /// this (see `crate::fdroid` for the steps). A refusal is told: `error.told(..)`
     /// has its short line, the fingerprints under it, and what would put it right.
     pub fn look_at_repository(&self, link: &str) -> Result<crate::fdroid::Offer> {
+        let unchecked = match crate::fdroid::link::parse(link) {
+            Some(link) => crate::plugins::not_reported(self.http.as_ref(), &link.address)?,
+            None => false,
+        };
         let cache = self.repos_cache.as_ref().ok_or_else(|| {
             Error::from(
                 crate::told::Told::new("Add repositories in Crumpet Market on your own device.")
                     .detail("This is a demonstration, or a preview of another device, which keeps no repositories."),
             )
         })?;
-        crate::fdroid::look_at(link, self.repositories.as_deref(), cache, self.http.clone(), self.language.clone())
+        let (there, language) = (self.repositories.as_deref(), self.language.clone());
+        let offer = crate::fdroid::look_at(link, there, cache, self.http.clone(), language)?;
+        Ok(crate::fdroid::Offer { unchecked, ..offer })
     }
 
     /// Work out what a pasted address leads to that can be added as a store, whichever
     /// of the kinds Crumpet knows it is, and say what adding it would add (see
     /// `crate::stores`). `have` is what the person added before. Nothing is added.
     pub fn look_at_store(&self, text: &str, have: &crate::stores::Have) -> Result<crate::stores::Offer> {
-        crate::plugins::not_reported(self.http.as_ref(), text)?;
         if crate::fdroid::link::parse(text).is_some() {
             if self.platform.os != crate::platform::Os::Android {
                 return Err(crate::stores::for_android().into());
             }
             return Ok(crate::stores::Offer::of_repository(self.look_at_repository(text)?));
         }
-        crate::stores::look_at(text, &self.http, &self.platform, have)
+        let unchecked = crate::plugins::not_reported(self.http.as_ref(), text)?;
+        let offer = crate::stores::look_at(text, &self.http, &self.platform, have)?;
+        Ok(crate::stores::Offer { unchecked, ..offer })
     }
 
     /// The plugins people have shared on GitHub (see `crate::plugins`). For when the

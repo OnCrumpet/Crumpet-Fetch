@@ -395,7 +395,7 @@ fn a_recipe_from_outside_asks_websites_only() {
     assert_eq!(web.0.load(std::sync::atomic::Ordering::SeqCst), 0, "refused before it is asked");
     assert!(outside.get("https://tide.example/download").is_ok() && outside.lands_at("https://tide.example/x").is_ok());
     assert!(on_a_website("https://cdn.tide.example/tide.exe"));
-    let late = Outside { http: &web, until: std::time::Instant::now() };
+    let late = Outside { until: std::time::Instant::now(), ..Outside::new(&web) };
     assert!(late.get("https://tide.example/download").unwrap_err().to_string().contains("too long"));
     assert!(late.lands_at("https://tide.example/download").is_err());
 }

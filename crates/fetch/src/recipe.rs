@@ -522,8 +522,8 @@ fn plain(text: &str) -> String {
 }
 
 impl Known {
-    fn add(&mut self, recipes: &[Recipe]) {
-        self.0.extend(recipes.iter().flat_map(|recipe| [plain(&recipe.id), plain(&recipe.name)]));
+    fn add<'a>(&mut self, names: impl Iterator<Item = &'a str>) {
+        self.0.extend(names.map(plain));
         self.0.remove("");
     }
 
@@ -532,7 +532,7 @@ impl Known {
         static BUNDLED: std::sync::OnceLock<Known> = std::sync::OnceLock::new();
         BUNDLED.get_or_init(|| {
             let mut known = Known::default();
-            known.add(&bundled());
+            known.add(bundled().iter().flat_map(|recipe| [recipe.id.as_str(), &recipe.name]));
             known
         })
     }
@@ -555,7 +555,10 @@ impl Known {
             return known.clone();
         }
         let mut known = Known::bundled().clone();
-        known.add(&shelf(&text).unwrap_or_default());
+        // (Also those only a newer version can use: the name is taken all the same.)
+        let shared = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default();
+        let shared = shared["recipes"].as_array().into_iter().flatten();
+        known.add(shared.flat_map(|entry| [&entry["id"], &entry["name"]]).filter_map(|name| name.as_str()));
         let known = Arc::new(known);
         *last = Some((text, known.clone()));
         known
@@ -597,11 +600,21 @@ const FOLLOWED_WITHIN: std::time::Duration = std::time::Duration::from_secs(90);
 pub(crate) struct Outside<'a> {
     http: &'a dyn Http,
     until: std::time::Instant,
+    old: std::sync::atomic::AtomicBool,
 }
 
 impl<'a> Outside<'a> {
     pub(crate) fn new(http: &'a dyn Http) -> Outside<'a> {
-        Outside { http, until: std::time::Instant::now() + FOLLOWED_WITHIN }
+        Outside { http, until: std::time::Instant::now() + FOLLOWED_WITHIN, old: Default::default() }
+    }
+
+    /// Did a website not answer, so that what it said before was gone by?
+    pub(crate) fn gave_an_old_answer(&self) -> bool {
+        self.old.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn note(&self, asked: &str) {
+        self.old.fetch_or(self.http.stale(asked), std::sync::atomic::Ordering::Relaxed);
     }
 
     fn in_time(&self) -> crate::error::Result<()> {
@@ -615,12 +628,16 @@ impl<'a> Outside<'a> {
 impl Http for Outside<'_> {
     fn get(&self, url: &str) -> crate::error::Result<String> {
         self.in_time()?;
-        Ok(self.http.get_only(url, &on_a_website)?.0)
+        let (text, _) = self.http.get_only(url, &on_a_website)?;
+        self.note(&crate::http::only(url));
+        Ok(text)
     }
 
     fn lands_at(&self, url: &str) -> crate::error::Result<String> {
         self.in_time()?;
-        self.http.lands_only(url, &on_a_website)
+        let landed = self.http.lands_only(url, &on_a_website)?;
+        self.note(&crate::http::only_lands_at(url));
+        Ok(landed)
     }
 
     fn download(

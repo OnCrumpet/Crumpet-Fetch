@@ -70,6 +70,9 @@ pub struct Offer {
     pub warning: String,
     /// What "More info" opens.
     pub detail: String,
+    /// It is on GitHub, and nobody could look whether it was reported: to be said with
+    /// `plugins::UNCHECKED`.
+    pub unchecked: bool,
     pub accepted: Accepted,
 }
 
@@ -138,6 +141,7 @@ impl Offer {
             apps: Some(offer.apps),
             warning: offer.warning.clone(),
             detail: offer.detail.clone(),
+            unchecked: offer.unchecked,
             accepted: Accepted::Repository(offer),
         }
     }
@@ -179,6 +183,7 @@ pub fn of_flatpak(text: &str, platform: &Platform, have: &Have) -> Result<Offer>
              this computer.",
             store.name
         ),
+        unchecked: false,
         accepted: Accepted::Flatpak(store),
     })
 }
@@ -361,6 +366,7 @@ fn of_signed(http: &Arc<dyn Http>, address: &str, key: Option<&str>, have: &Have
         apps: Some(apps),
         warning: WARNING.to_string(),
         detail,
+        unchecked: false,
         accepted: Accepted::List(added),
         name,
     })
@@ -382,6 +388,7 @@ fn of_list(http: &Arc<dyn Http>, address: &str, have: &Have) -> Result<Offer> {
              changed by someone who got into its server. Crumpet Market checks a download only where the list gives \
              a checksum for it."
         ),
+        unchecked: false,
         accepted: Accepted::List(own::Added { name: name.clone(), url: address.to_string(), ..Default::default() }),
         name,
     })

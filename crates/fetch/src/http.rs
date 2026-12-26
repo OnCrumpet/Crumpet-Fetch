@@ -243,6 +243,17 @@ fn fitting(url: &str, fits: &dyn Fn(&str) -> bool) -> Result<()> {
     }
 }
 
+/// What the answer of [`Http::get_only`] is kept under, for [`Http::stale`]. (Apart from
+/// that of `get`, which may have come from anywhere.)
+pub(crate) fn only(url: &str) -> String {
+    format!("only\n{url}")
+}
+
+/// The same for [`Http::lands_only`].
+pub(crate) fn only_lands_at(url: &str) -> String {
+    format!("only lands at\n{url}")
+}
+
 /// Asks what is there now, past the cache of answers: for whoever has just published
 /// something and wants to see it checked.
 pub struct Now(pub std::sync::Arc<dyn Http>);
@@ -257,6 +268,15 @@ impl Http for Now {
             Err(Error::Status { code: 404, .. }) => Err(Error::NotFound(format!("Nothing was found at {url}"))),
             Err(e) => Err(e),
         }
+    }
+
+    // (Each step of the way is looked at by the connection itself, or not at all.)
+    fn get_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> Result<(String, String)> {
+        self.0.get_only(url, fits)
+    }
+
+    fn lands_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> Result<String> {
+        self.0.lands_only(url, fits)
     }
 
     fn download(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
@@ -1612,9 +1632,8 @@ impl<H: Http> Http for CachedHttp<H> {
     fn get_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> Result<(String, String)> {
         fitting(url, fits)?;
         // Kept as one: where it was, and what was there. (An address has no line breaks.)
-        let kept = self.cached(&format!("only\n{url}"), || {
-            self.inner.get_only(url, fits).map(|(text, landed)| format!("{landed}\n{text}"))
-        })?;
+        let kept = self
+            .cached(&only(url), || self.inner.get_only(url, fits).map(|(text, landed)| format!("{landed}\n{text}")))?;
         let (landed, text) = kept.split_once('\n').unwrap_or((url, &kept));
         fitting(landed, fits)?;
         Ok((text.to_string(), landed.to_string()))
@@ -1622,7 +1641,7 @@ impl<H: Http> Http for CachedHttp<H> {
 
     fn lands_only(&self, url: &str, fits: &dyn Fn(&str) -> bool) -> Result<String> {
         fitting(url, fits)?;
-        let landed = self.cached(&format!("only lands at\n{url}"), || self.inner.lands_only(url, fits))?;
+        let landed = self.cached(&only_lands_at(url), || self.inner.lands_only(url, fits))?;
         fitting(&landed, fits)?;
         Ok(landed)
     }

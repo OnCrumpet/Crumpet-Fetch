@@ -23,7 +23,8 @@ A source plugin points at one of these:
 - an Android app repository in F-Droid's format
 
 Everything it names has to be on a website, over `https://` and without a port number: the
-list, the files, the pictures. A file or picture at an address on a home network, or at
+list, the files, the pictures, the page to buy an app at, and whatever a signed store answers
+itself (its search, its reviews). Anything at an address on a home network, or at
 `api.github.com`, where the person's own sign-in would go along, is left out.
 
 Only share apps you have the right to share.
@@ -50,9 +51,10 @@ that, so they may do less. One is left out, with the reason shown, when it:
   later, or a name that looks like it
 - can't be read, or needs a newer version
 
-One file can have up to 1000 recipes. A website that leads on to such an address isn't followed there. If a package sets up a
-software source, the person is asked when it is installed, whatever `adds_source` says. The
-apps are listed under your plugin's name, and never take the place of a shared recipe's.
+If a website leads on to an address that isn't a website, it isn't followed there. If a
+package sets up a software source, the person is asked when it is installed, whatever
+`adds_source` says. The apps are listed under your plugin's name, and never take the place of
+a shared recipe's. One file can have up to 1000 recipes.
 
 ### A theme
 
@@ -168,4 +170,6 @@ to share what they have no right to:
 
 `why` is `harmful`, `pretends` or `rights`. An `id` of `owner/*` stands for everything of
 that owner's. Crumpet Market reads the list together with the plugins, and doesn't show or add
-what is on it, whether somebody finds the plugin or gives its address. Where the list can't be read, it says so. It is public, so anyone can see what is on it and object.
+what is on it, whether somebody finds the plugin or gives an address in its repository. Where
+the list can't be read, it says so. A copy kept at another website isn't recognised. The list
+is public, so anyone can see what is on it and object.

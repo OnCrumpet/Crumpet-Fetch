@@ -179,8 +179,59 @@ fn a_plugin_given_by_its_address_is_looked_up_as_well() {
         catalog = crate::Catalog::with_sources(arch(), with(None), Vec::new(), crate::demo::index());
         assert_ne!(catalog.look_at_store(address, &said).unwrap_err().told("").summary, HARMFUL);
     }
-    assert!(not_reported(listed.as_ref(), "https://raw.githubusercontent.com/ada/other/HEAD/apps.json").is_ok());
-    assert!(not_reported(listed.as_ref(), "https://example.org/ada/tools").is_ok());
+    let raw = "https://raw.githubusercontent.com/ada/other/HEAD/apps.json";
+    assert!(!not_reported(listed.as_ref(), raw).unwrap());
+    assert!(!not_reported(listed.as_ref(), "https://example.org/ada/tools").unwrap());
+    // Where nobody could look, that is said, and only of what the list is about.
+    assert!(not_reported(with(None).as_ref(), raw).unwrap());
+    assert!(!not_reported(with(None).as_ref(), "https://example.org/ada/tools").unwrap());
+}
+
+/// One address written in several ways is one address.
+#[test]
+fn a_reported_repository_is_known_however_its_address_is_written() {
+    let list = r#"{"plugins":[{"id":"ada/tools","why":"harmful"},{"id":"eve/eve.github.io","why":"pretends"}]}"#;
+    let web: Arc<dyn Http> = Arc::new(Web([(REPORTED.to_string(), list.to_string())].into()));
+    for address in [
+        "https://raw.githubusercontent.com:443/ada/tools/HEAD/l.json",
+        "https://raw.githubusercontent.com./ada/tools/HEAD/l.json",
+        "https://raw.githubusercontent.com/%61da/tool%73/HEAD/l.json",
+        "https://raw.githubusercontent.com/x/../ada/./tools/HEAD/l.json",
+        "https://raw.githubusercontent.com/x/%2e%2e/ada//tools/HEAD/l.json",
+        "https://github.com/ada/tools.git",
+        "https://ADA.github.io:443/tools/",
+        "https://ada.github.io/tool%73",
+        "https://eve.github.io/apps/l.json",
+    ] {
+        assert!(not_reported(web.as_ref(), address).is_err(), "{address}");
+    }
+    for address in ["https://ada.github.io/other/l.json", "https://github.com/ada", "https://github.io/ada/tools"] {
+        assert!(!not_reported(web.as_ref(), address).unwrap(), "{address}");
+    }
+    // Neither as an Android repository, whichever way it is added.
+    let link = "https://ada.github.io/tools/fdroid/repo?fingerprint=".to_string() + &"ab".repeat(32);
+    let catalog = crate::Catalog::with_sources(
+        Platform::preset("android-arm64").unwrap(),
+        web.clone(),
+        Vec::new(),
+        crate::demo::index(),
+    );
+    assert_eq!(catalog.look_at_repository(&link).unwrap_err().told("").summary, HARMFUL);
+    assert_eq!(catalog.look_at_store(&link, &Default::default()).unwrap_err().told("").summary, HARMFUL);
+}
+
+/// What was looked at says itself whether it could be looked up.
+#[test]
+fn a_store_on_github_says_when_nobody_could_look_it_up() {
+    let list =
+        r#"{"name":"Tools","apps":[{"id":"g","name":"G","releases":[{"version":"1","files":[{"url":"g.zip"}]}]}]}"#;
+    let at = "https://raw.githubusercontent.com/ada/other/HEAD/apps.json";
+    for (reported, unchecked) in [(None, true), (Some(r#"{"plugins":[]}"#), false)] {
+        let mut pages = HashMap::from([(at.to_string(), list.to_string())]);
+        pages.extend(reported.map(|list| (REPORTED.to_string(), list.to_string())));
+        let catalog = crate::Catalog::with_sources(arch(), Arc::new(Web(pages)), Vec::new(), crate::demo::index());
+        assert_eq!(catalog.look_at_store(at, &Default::default()).unwrap().unchecked, unchecked);
+    }
 }
 
 /// One whose file could not be fetched just now is not said to have none.
@@ -327,6 +378,7 @@ fn offer_of(added: own::Added) -> Offer {
         apps: Some(1),
         warning: String::new(),
         detail: String::new(),
+        unchecked: false,
         accepted: Accepted::List(added),
     }
 }

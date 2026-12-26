@@ -582,24 +582,43 @@ fn refused(why: &str) -> Error {
     Told::new(why).detail("Crumpet Market doesn't add plugins that are on its list of reported ones.").into()
 }
 
-/// Refuse an address in a repository that was reported, given as an address and not as
-/// a plugin. Any other address is no business of that list's.
-pub(crate) fn not_reported(http: &dyn Http, address: &str) -> Result<()> {
+/// The repositories an address may be in, where it is one of GitHub's: for looking them up
+/// however the address is written.
+fn repositories_of(address: &str) -> Vec<String> {
     let address = address.trim();
     let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
-    let mut parts = rest.split(['/', '?', '#']);
-    let host = parts.next().unwrap_or("").to_ascii_lowercase();
-    let first = parts.next().unwrap_or("");
-    let id = match (host.as_str(), host.strip_suffix(".github.io")) {
-        ("raw.githubusercontent.com" | "github.com" | "www.github.com", _) => {
-            format!("{first}/{}", parts.next().unwrap_or(""))
+    let rest = rest.split(['?', '#']).next().unwrap_or("").replace('\\', "/");
+    let (host, path) = rest.split_once('/').unwrap_or((&rest, ""));
+    let host = host.split(':').next().unwrap_or("").trim_end_matches('.').to_ascii_lowercase();
+    let mut parts: Vec<String> = Vec::new();
+    for part in crate::demo::url_decode(&format!("{path}/")).split('/') {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()),
+            part => parts.push(part.trim_end_matches(".git").to_string()), // (not shown)
         }
-        (_, Some(owner)) => format!("{owner}/{first}"),
-        _ => return Ok(()),
-    };
-    match reported(http).and_then(|reported| reported.why(&id)) {
+    }
+    let part = |at: usize| parts.get(at).map_or("", String::as_str);
+    match (host.as_str(), host.strip_suffix(".github.io")) {
+        ("raw.githubusercontent.com" | "github.com" | "www.github.com", _) => vec![format!("{}/{}", part(0), part(1))],
+        // (A folder of the owner's own site, or a repository's.)
+        (_, Some(owner)) => vec![format!("{owner}/{}", part(0)), format!("{owner}/{owner}.github.io")],
+        _ => Vec::new(),
+    }
+}
+
+/// Refuse an address in a repository that was reported, given as an address and not as
+/// a plugin. Any other address is no business of that list's. Whether the list could not
+/// be read, where it should have been.
+pub(crate) fn not_reported(http: &dyn Http, address: &str) -> Result<bool> {
+    let repositories = repositories_of(address);
+    if repositories.is_empty() {
+        return Ok(false);
+    }
+    let Some(reported) = reported(http) else { return Ok(true) };
+    match repositories.iter().find_map(|id| reported.why(id)) {
         Some(why) => Err(refused(why)),
-        None => Ok(()),
+        None => Ok(false),
     }
 }
 
@@ -622,10 +641,11 @@ fn is_new(plugin: &Plugin, now: u64) -> Option<Fact> {
     new.then(|| fact(Mark::Risk, About::Review, "It has been on GitHub for less than a month."))
 }
 
-/// Could nobody look whether it was reported?
+/// Said of what is on GitHub where the list of reported plugins could not be read.
+pub const UNCHECKED: &str = "Crumpet Market couldn't check whether it has been reported.";
+
 fn is_unchecked(plugin: &Plugin) -> Option<Fact> {
-    let why = "Crumpet Market couldn't check whether it has been reported.";
-    plugin.unchecked.then(|| fact(Mark::Risk, About::Review, why))
+    plugin.unchecked.then(|| fact(Mark::Risk, About::Review, UNCHECKED))
 }
 
 /// What a theme can do, and what to know before it is added.

@@ -22,6 +22,7 @@ use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};
 use crate::model::Rating;
 use crate::ratings::Review;
+use crate::recipe::on_a_website;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 
@@ -38,6 +39,10 @@ pub struct Live {
     pub files: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<SignIn>,
+    /// Somebody shared this store as a plugin: it is asked only at websites, wherever it
+    /// leads on to (see [`Live::on_websites`]).
+    #[serde(skip)]
+    pub shared: bool,
 }
 
 /// How to sign in: the "device flow" (RFC 8628). The store shows a code, the person
@@ -121,6 +126,32 @@ impl Live {
         self
     }
 
+    /// The same for a store somebody shared as a plugin: only what is on a website is left.
+    /// (After [`Live::beside`], which makes the addresses whole.)
+    pub(super) fn on_websites(mut self) -> Live {
+        for url in [&mut self.search, &mut self.ratings, &mut self.reviews, &mut self.owned, &mut self.files] {
+            if !on_a_website(url) {
+                url.clear();
+            }
+        }
+        self.sign_in = self.sign_in.filter(|to| on_a_website(&to.device) && on_a_website(&to.token));
+        self.shared = true;
+        self
+    }
+
+    /// May the store send the person, or a request of theirs, to this address?
+    fn may_send_to(&self, url: &str) -> bool {
+        !self.shared || on_a_website(url)
+    }
+
+    /// Ask one of its addresses something anybody may.
+    fn get(&self, http: &dyn Http, url: &str) -> Result<String> {
+        match self.shared {
+            true => Ok(http.get_only(url, &on_a_website)?.0),
+            false => http.get(url),
+        }
+    }
+
     /// Make the addresses whole. What was written for those that cannot be used.
     fn fix(&mut self, base: &str) -> Vec<(&'static str, String)> {
         let mut unusable = Vec::new();
@@ -176,7 +207,7 @@ struct Ids {
 /// The ids the store's own search finds, the best first.
 pub(super) fn search(http: &dyn Http, live: &Live, query: &str, limit: usize) -> Result<Vec<String>> {
     let limit = limit.min(IDS_AT_MOST).to_string();
-    let found: Ids = serde_json::from_str(&http.get(&ask(&live.search, &[("q", query), ("limit", &limit)]))?)?;
+    let found: Ids = serde_json::from_str(&live.get(http, &ask(&live.search, &[("q", query), ("limit", &limit)]))?)?;
     Ok(found.apps.into_iter().take(IDS_AT_MOST).collect())
 }
 
@@ -192,7 +223,7 @@ struct Stars {
 
 /// What the store's people think of each of its apps, by the app's id.
 pub(super) fn ratings(http: &dyn Http, live: &Live) -> Result<HashMap<String, Rating>> {
-    let all: HashMap<String, serde_json::Value> = serde_json::from_str(&http.get(&live.ratings)?)?;
+    let all: HashMap<String, serde_json::Value> = serde_json::from_str(&live.get(http, &live.ratings)?)?;
     let rating =
         |stars: Stars| Rating { stars: stars.average.clamp(0.0, 5.0), count: stars.count, spread: stars.spread };
     Ok(all
@@ -237,7 +268,7 @@ pub(super) fn reviews(
     if !mark.is_empty() {
         question.push(("after", mark));
     }
-    let page: Page = serde_json::from_str(&http.get(&ask(&live.reviews, &question))?)?;
+    let page: Page = serde_json::from_str(&live.get(http, &ask(&live.reviews, &question))?)?;
     let short = |text: &str, most: usize| text.trim().chars().take(most).collect::<String>();
     let reviews = page
         .reviews
@@ -251,11 +282,9 @@ pub(super) fn reviews(
             author: short(&review.author, 80),
             date: short(&review.date, 10),
             version: short(&review.version, 40),
-            link: if review.link.starts_with("https://") && valid_address(&review.link) {
-                review.link
-            } else {
-                String::new()
-            },
+            link: Some(review.link)
+                .filter(|link| link.starts_with("https://") && valid_address(link) && live.may_send_to(link))
+                .unwrap_or_default(),
             cut: false,
             language: short(&review.language, 10),
         })
@@ -283,7 +312,7 @@ pub fn file_address(http: &dyn Http, live: &Live, access: &str, wanted: &Bought)
     }
     let question = [("app", wanted.app.as_str()), ("version", &wanted.version), ("file", &wanted.file)];
     let at: At = serde_json::from_str(&http.get_signed(&ask(&live.files, &question), &bearer(access))?)?;
-    safe(&live.files, &at.url)
+    (safe(&live.files, &at.url) && live.may_send_to(&at.url))
         .then_some(at.url)
         .ok_or_else(|| Error::Parse("The store gave no address to download from.".into()))
 }

@@ -372,6 +372,9 @@ fn show(offer: &Offer) {
         println!("Apps:        {apps}");
     }
     println!("\n{}\n{}", offer.warning, offer.detail);
+    if offer.unchecked {
+        println!("{}", crumpet_fetch::plugins::UNCHECKED);
+    }
 }
 
 /// A new file only its owner can read, never over one that is there: a store's old key

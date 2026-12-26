@@ -269,6 +269,8 @@ pub struct Offer {
     pub warning: String,
     /// What "More info" opens.
     pub detail: String,
+    /// See `stores::Offer::unchecked`.
+    pub unchecked: bool,
 }
 
 /// What is said of any repository the person adds.
@@ -374,6 +376,7 @@ pub fn look_at(
         built_in: built_in.filter(|known| known.id != known::FDROID.id).map(|known| known.id),
         warning: ADDING_WARNING.to_string(),
         detail,
+        unchecked: false,
         name,
     })
 }
