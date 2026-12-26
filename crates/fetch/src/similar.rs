@@ -300,7 +300,10 @@ impl Catalog {
                     let kind = source.kind();
                     source.available_on(&self.platform)
                         && !kind.is_forge()
-                        && !matches!(kind, SourceKind::Torrent | SourceKind::Web | SourceKind::Own)
+                        && !matches!(
+                            kind,
+                            SourceKind::Torrent | SourceKind::Web | SourceKind::Own | SourceKind::FlatpakStore
+                        )
                         && games(kind) == games(app.id.source)
                 })
                 .collect();

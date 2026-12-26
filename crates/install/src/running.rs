@@ -46,6 +46,9 @@ impl Known {
         if let Some(app) = now.id.strip_prefix("flathub:") {
             return Some(Known::Flatpak(app.to_string()));
         }
+        if let Some((_, app)) = now.id.strip_prefix("flatpak:").and_then(|key| key.split_once('/')) {
+            return Some(Known::Flatpak(app.to_string()));
+        }
         if !now.flatpak.is_empty() {
             return Some(Known::Flatpak(now.flatpak.clone()));
         }

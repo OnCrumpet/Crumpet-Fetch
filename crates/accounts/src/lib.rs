@@ -19,6 +19,7 @@ pub mod steam_account;
 pub mod steam_key;
 pub mod steam_played;
 pub mod steam_qr;
+pub mod store_account;
 pub mod sync;
 pub mod window;
 pub mod wishlist;

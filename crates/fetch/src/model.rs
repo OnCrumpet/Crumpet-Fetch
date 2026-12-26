@@ -60,6 +60,9 @@ pub enum SourceKind {
     /// The person's own files of games for older consoles, in folders they chose (see
     /// `crate::retro`): the key is where the file is.
     Retro,
+    /// A Flatpak store the person added, beside Flathub (see `source::flatpaks`):
+    /// `<Flatpak's name for it>/<app id>`. Each is shown under its own name.
+    FlatpakStore,
     /// The Epic Games Store.
     Epic,
     /// The games the person's Amazon account owns in Amazon Games, once signed in.
@@ -118,6 +121,7 @@ impl SourceKind {
             SourceKind::Torrent => "Torrents",
             SourceKind::Repo => "App repositories",
             SourceKind::Retro => "Retro games",
+            SourceKind::FlatpakStore => "Flatpak stores",
             SourceKind::Epic => "Epic Games",
             SourceKind::Amazon => "Amazon Games",
             SourceKind::Launchers => "Game launchers",
@@ -155,6 +159,7 @@ impl SourceKind {
             SourceKind::Torrent => "Files you brought as torrents",
             SourceKind::Repo => "Android apps from IzzyOnDroid and makers' own repositories",
             SourceKind::Retro => "Games for older consoles, from your own folders",
+            SourceKind::FlatpakStore => "Linux apps from Flatpak stores you added yourself",
             SourceKind::Epic => "Epic's store, which gives away a game every week",
             SourceKind::Amazon => "Games your Amazon account owns, once you sign in",
             SourceKind::Launchers => {
@@ -191,6 +196,7 @@ impl SourceKind {
             SourceKind::Torrent => "torrent",
             SourceKind::Repo => "repo",
             SourceKind::Retro => "retro",
+            SourceKind::FlatpakStore => "flatpak",
             SourceKind::Epic => "epic",
             SourceKind::Amazon => "amazon",
             SourceKind::Launchers => "launcher",
@@ -240,6 +246,7 @@ impl AppId {
             "torrent" => SourceKind::Torrent,
             "repo" => SourceKind::Repo,
             "retro" => SourceKind::Retro,
+            "flatpak" => SourceKind::FlatpakStore,
             "epic" => SourceKind::Epic,
             "amazon" => SourceKind::Amazon,
             "launcher" => SourceKind::Launchers,
@@ -434,7 +441,8 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         // added themselves has no page. An app from its maker's website has that
         // website, which its entry carries as its homepage.
         // A torrent has no page anywhere: it is only its own description.
-        // A repository's apps have no pages of their own that go by the key.
+        // A repository's apps have no pages of their own that go by the key, nor do
+        // those of a Flatpak store.
         // A file of the person's own has none either, nor has a game at Amazon or
         // on the list of launchers' games.
         SourceKind::Gog
@@ -447,7 +455,8 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         | SourceKind::Recipe
         | SourceKind::Torrent
         | SourceKind::Repo
-        | SourceKind::Retro => return None,
+        | SourceKind::Retro
+        | SourceKind::FlatpakStore => return None,
     })
 }
 
@@ -574,6 +583,9 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         // The repository's short name, then the app's package name in it.
         SourceKind::Repo => matches!(key.split_once('/'), Some((repo, package))
             if ok(repo, &[]) && repo.len() <= 40 && valid_key(SourceKind::FDroid, package)),
+        // Flatpak's name for the store, then the app's id in it.
+        SourceKind::FlatpakStore => matches!(key.split_once('/'), Some((remote, id))
+            if crate::source::flatpaks::valid_remote(remote) && valid_key(SourceKind::Flathub, id)),
         // A reverse-DNS application id: at least three dotted parts.
         SourceKind::Flathub => {
             key.len() <= 255 && key.split('.').count() >= 3 && key.split('.').all(|part| ok(part, &[]))

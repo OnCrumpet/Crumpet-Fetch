@@ -1193,6 +1193,45 @@ pub const QBITTORRENT: &str = "http://qbittorrent.example:8080";
 /// Where the demo's made-up "own source" lives, for trying that feature offline.
 pub const OWN_SOURCE: &str = "https://workshop.example/apps/index.json";
 
+/// A made-up store that signs its lists (signed with a key made for this and thrown
+/// away), and a made-up Flatpak store.
+pub const SIGNED_STORE: &str = "https://meadow.example/.well-known/crumpet-store.json";
+pub const FLATPAK_STORE: &str = "https://apps.harbor.example/harbor.flatpakrepo";
+const STORE_FILES: [(&str, &str); 4] = [
+    (SIGNED_STORE, include_str!("demo/crumpet-store.json")),
+    ("https://meadow.example/.well-known/crumpet-store.json.sig", include_str!("demo/crumpet-store.json.sig")),
+    ("https://meadow.example/.well-known/apps.json", include_str!("demo/apps.json")),
+    (FLATPAK_STORE, include_str!("demo/harbor.flatpakrepo")),
+];
+
+const MEADOW_API: &str = "https://meadow.example/api/";
+const MEADOW_KEY: &str = "Bearer demo-meadow-key"; // (not shown)
+
+/// What the made-up store answers to anybody.
+fn meadow_says(question: &str) -> Option<String> {
+    let said = match question.split('?').next()? {
+        "search" => {
+            let words = url_decode(question.split_once("q=")?.1.split('&').next()?).to_lowercase();
+            let known =
+                [("kettle", "kettle timer tea water brew"), ("almanac", "garden almanac sow plant weather moon")];
+            let fits = |about: &str| words.split_whitespace().all(|word| about.contains(word));
+            json!({ "apps": known.iter().filter(|(_, about)| fits(about)).map(|(id, _)| id).collect::<Vec<_>>() })
+        }
+        "ratings" => json!({
+            "kettle": { "average": 4.4, "count": 57, "spread": [2, 1, 5, 14, 35] },
+            "almanac": { "average": 4.7, "count": 23, "spread": [0, 0, 2, 3, 18] },
+        }),
+        "reviews" => json!({ "reviews": [
+            { "stars": 5, "title": "Tea, on time", "text": "It whistles when it should and never before. (Made-up review.)",
+              "author": "Ana", "date": "2026-12-02", "version": "1.4.0", "language": "en" },
+            { "stars": 2, "title": "Too quiet for me", "text": "I was in the next room and missed it twice. (Made-up review.)",
+              "author": "Ben", "date": "2026-11-28", "version": "1.4.0", "language": "en" },
+        ], "next": "" }),
+        _ => return None,
+    };
+    Some(said.to_string())
+}
+
 impl Http for DemoHttp {
     fn get(&self, url: &str) -> Result<String> {
         // Harbor Linux's folder of torrents, and its checksum list of them.
@@ -1357,6 +1396,12 @@ impl Http for DemoHttp {
             }
             return Ok(json!({ "response": { "numFound": docs.len(), "docs": docs } }).to_string());
         }
+        if let Some(question) = url.strip_prefix(MEADOW_API) {
+            return meadow_says(question).ok_or_else(|| Error::NotFound(url.to_string()));
+        }
+        if let Some((_, text)) = STORE_FILES.iter().find(|(address, _)| *address == url) {
+            return Ok(text.to_string());
+        }
         if url == OWN_SOURCE {
             return Ok(json!({
                 "name": "Workshop apps",
@@ -1402,6 +1447,9 @@ impl Http for DemoHttp {
             let mut parts = rest.split('/');
             let (owner, repo) = (parts.next(), parts.next());
             let app = all_apps().find(|a| Some(a.owner) == owner && Some(a.repo) == repo).ok_or_else(not_found)?;
+            if rest.ends_with("/crumpet.json") {
+                return Err(not_found());
+            }
             return Ok(format!(
                 "<p align=\"center\"><img src=\"logo.png\" width=\"120\"></p>\n\n# {name}\n\n[![build](https://example.invalid/badge.svg)](https://example.invalid)\n\n{summary}\n\n![Main window](docs/screenshot-1.png)\n![Another view](docs/screenshot-2.png)\n![A third](docs/screenshot-3.png)\n\n## Features\n\n- Starts in under a second\n- Works offline\n- Keyboard shortcuts for **everything**\n\n## Getting started\n\nInstall {name}, open it, and follow the short tour. See the [handbook](https://example.invalid/docs) for more.\n\n(Fictional project: this is demo data.)\n",
                 name = app.name,
@@ -1645,6 +1693,17 @@ impl Http for DemoHttp {
         if url == crate::account::github::TOKEN_URL {
             return Ok(json!({ "access_token": "demo-token", "token_type": "bearer", "scope": "" }).to_string());
         }
+        // Signing in to the made-up store that signs its lists: a code, and a yes.
+        if url == "https://meadow.example/api/device" {
+            return Ok(json!({
+                "device_code": "demo-meadow-code", "user_code": "TEAP-0T42",
+                "verification_uri": "https://meadow.example/code", "expires_in": 900, "interval": 1,
+            })
+            .to_string());
+        }
+        if url == "https://meadow.example/api/token" {
+            return Ok(json!({ "access_token": "demo-meadow-key", "token_type": "bearer" }).to_string());
+        }
         // Signing in to the fictional Steam with a code: a code, a fresh one the first
         // time it is asked about, and a yes the second.
         if url == crate::account::steam::BEGIN_URL {
@@ -1679,6 +1738,9 @@ impl Http for DemoHttp {
                 json!({ "number": 7, "html_url": "https://github.com/OnCrumpet/Crumpet-Market/issues/7" }).to_string()
             );
         }
+        if url == "https://meadow.example/api/reviews" && authorization == MEADOW_KEY {
+            return Ok("{}".to_string());
+        }
         // And takes a word on a run recipe from them.
         if url.starts_with(crate::report::RECIPE_ISSUES)
             && url.ends_with("/comments")
@@ -1690,6 +1752,14 @@ impl Http for DemoHttp {
     }
 
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
+        // What was bought at the made-up store, told to whoever signed in there.
+        if let Some(question) = url.strip_prefix(MEADOW_API).filter(|_| authorization == MEADOW_KEY) {
+            return Ok(match question.split('?').next() {
+                Some("owned") => json!({ "apps": ["almanac"], "account": "Ana" }),
+                _ => json!({ "url": format!("https://meadow.example/bought/{}", question.rsplit('=').next().unwrap_or("")) }),
+            }
+            .to_string());
+        }
         // What the fictional GOG account owns, told to whoever shows its key.
         if url == crate::account::gog::OWNED_URL && authorization == "Bearer demo-gog-key" {
             return Ok(json!({ "owned": [1207658924u64, 1495134320u64] }).to_string());

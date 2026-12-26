@@ -44,6 +44,9 @@ pub struct Flathub {
     declared: std::sync::OnceLock<std::collections::HashMap<String, crate::model::Controls>>,
     /// Whether that is of any use on this device (see `Platform::tells_fit`).
     tells_fit: bool,
+    /// The stores the person added: an app from one of those is not Flathub's, though it
+    /// has the same id.
+    added: Arc<std::sync::RwLock<Vec<super::flatpaks::Added>>>,
 }
 
 /// The app a `.flatpakref` file is for, where it is one of Flathub's: its `Name=`,
@@ -234,7 +237,14 @@ impl Flathub {
             arch: None,
             declared: Default::default(),
             tells_fit: true,
+            added: Arc::default(),
         }
+    }
+
+    /// Tell its apps from those of the stores the person added.
+    pub fn beside(mut self, added: Arc<std::sync::RwLock<Vec<super::flatpaks::Added>>>) -> Flathub {
+        self.added = added;
+        self
     }
 
     /// Read what apps declare about devices only where it is said (`Platform::tells_fit`).
@@ -271,8 +281,19 @@ impl Flathub {
     }
 
     fn installed(&self, id: &str) -> bool {
-        is_installed(&self.roots, id)
+        is_here(&self.roots, &self.added.read().unwrap_or_else(|held| held.into_inner()), id)
     }
+}
+
+/// Is this Flatpak app on the device, and not only from stores the person `added`? Those
+/// can have an app of any id, which is no copy of Flathub's.
+pub fn is_here(roots: &[PathBuf], added: &[super::flatpaks::Added], id: &str) -> bool {
+    let here = |root: &PathBuf, kind: &str| {
+        let from = super::flatpaks::origins(root, kind, id);
+        let theirs = !from.is_empty() && from.iter().all(|from| added.iter().any(|store| store.remote == *from));
+        root.join(kind).join(id).is_dir() && !theirs
+    };
+    valid_key(SourceKind::Flathub, id) && roots.iter().any(|root| here(root, "app") || here(root, "runtime"))
 }
 
 /// Is this Flatpak app on the device, in the system-wide or the per-user installation?
@@ -562,7 +583,7 @@ struct Metadata {
     permissions: Permissions,
 }
 
-/// What the app asks to reach outside its sandbox. Only the two lists Crumpet Market reads.
+/// What the app asks to reach outside its sandbox. Only the lists Crumpet Market reads.
 #[derive(Deserialize, Default)]
 struct Permissions {
     #[serde(default)]
@@ -571,6 +592,8 @@ struct Permissions {
     devices: Vec<String>,
     #[serde(default)]
     shared: Vec<String>,
+    #[serde(default)]
+    sockets: Vec<String>,
     /// The programs of the person's session it may talk to.
     #[serde(default, rename = "session-bus", alias = "session_bus")] // (not shown)
     session: serde_json::Value,
@@ -1130,7 +1153,14 @@ impl Source for Flathub {
         let Some(asked) = summary.and_then(|summary| summary.metadata).map(|metadata| metadata.permissions) else {
             return Vec::new();
         };
-        crate::safety::of_flatpak(key, &asked.filesystems, &asked.devices, &asked.shared, &asked.talks())
+        crate::safety::of_flatpak(
+            key,
+            &asked.filesystems,
+            &asked.devices,
+            &asked.shared,
+            &asked.sockets,
+            &asked.talks(),
+        )
     }
 
     fn search_hits_are_final(&self) -> Option<&'static str> {

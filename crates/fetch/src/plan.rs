@@ -224,6 +224,20 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 command: Some(format!("flatpak install fedora {}", asset.name)), // (not shown)
             };
         }
+        Format::FlathubApp if crate::source::flatpaks::asset_from(asset).is_some() => {
+            let (remote, what) = crate::source::flatpaks::asset_from(asset).unwrap_or_default();
+            return InstallPlan {
+                action: Action::Flatpak,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "Flatpak downloads it from the store you added and checks it".to_string(),
+                    "What it needs to run may come from Flathub".to_string(),
+                    "It is installed for you alone, so no password is needed".to_string(),
+                    "From then on Flatpak keeps it up to date".to_string(),
+                ],
+                command: Some(format!("flatpak install --user {remote} {what}")), // (not shown)
+            };
+        }
         Format::FlathubApp => {
             return InstallPlan {
                 action: Action::Flatpak,
@@ -320,6 +334,19 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                     "Crumpet Market fetches the game's installer from GOG, with your sign-in there".to_string(),
                     "Each file is checked against what GOG says it should be".to_string(),
                     last.to_string(),
+                ],
+                command: None,
+            };
+        }
+        // Sold by a store the person added: bought there, and installed from here.
+        Format::StoreApp if crate::source::live::buying_page(&asset.url).is_some() => {
+            return InstallPlan {
+                action: Action::OpenStore,
+                verb: "See it at its store".to_string(),
+                steps: vec![
+                    format!("Crumpet Market opens the app's page at {}, where you can buy it", asset.name),
+                    "You pay there, in your browser: Crumpet Market has no part in it".to_string(),
+                    "Signed in to that store in Settings, you can then install it from here".to_string(),
                 ],
                 command: None,
             };
@@ -537,4 +564,5 @@ pub fn store_link_ok(url: &str) -> bool {
         || url
             .strip_prefix("https://play.google.com/store/apps/details?id=")
             .is_some_and(|name| crate::model::valid_key(crate::model::SourceKind::GooglePlay, name))
+        || crate::source::live::buying_page(url).is_some()
 }

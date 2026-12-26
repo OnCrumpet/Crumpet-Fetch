@@ -199,6 +199,8 @@ fn only_what_was_here_before_and_is_a_program_can_be_open_as_it_was() {
     assert_eq!(Known::of(None, &two), None, "installed for the first time");
     let flatpak = app("flathub:org.example.Kestrel");
     assert_eq!(Known::of(Some(&flatpak), &flatpak), Some(Known::Flatpak("org.example.Kestrel".to_string())));
+    let added = app("flatpak:teapot/org.example.Kettle");
+    assert_eq!(Known::of(Some(&added), &added), Some(Known::Flatpak("org.example.Kettle".to_string())));
     let download = InstalledApp { store_managed: false, ..one };
     assert_eq!(Known::of(Some(&download), &download), None, "a file that was only saved");
 }

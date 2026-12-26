@@ -21,23 +21,42 @@
 //! on a code host. Nobody but its owner vouches for such a source, and the store
 //! says so where it is added.
 
+use super::live::{self, AddedStore, Live};
+use super::signed::Places;
 use super::Source;
 use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::model::{AppId, AppSummary, Asset, Release, SourceKind};
 use crate::platform::Platform;
 use serde::Deserialize;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// One source the person added: what they call it and where its file is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Added {
     pub name: String,
     pub url: String,
+    /// The key the person agreed to, for a store that signs its lists (see
+    /// `source::signed`): `url` is then its `crumpet-store.json`. Empty for a plain list.
+    pub key: String,
 }
+
+impl Added {
+    /// What a signed store is known by for all that is kept of it (see `signed::id`).
+    pub fn id(&self) -> String {
+        super::signed::id(&self.url, &self.key)
+    }
+}
+
+/// The version of the list's format this reads. A list that names none is the first.
+pub const FORMAT: u32 = 1;
 
 #[derive(Debug, Clone, Deserialize)]
 struct File {
+    #[serde(default)]
+    format: u32,
     #[serde(default)]
     name: String,
     #[serde(default, deserialize_with = "super::each")]
@@ -60,8 +79,37 @@ struct App {
     icon: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    /// Kinds of app, by the keys of `categories` ("video", "games").
+    #[serde(default, deserialize_with = "super::each")]
+    categories: Vec<String>,
+    #[serde(default, deserialize_with = "super::each")]
+    screenshots: Vec<String>,
+    /// The youngest age it is for.
+    #[serde(default)]
+    min_age: Option<u8>,
+    #[serde(default)]
+    links: Links,
+    /// What it costs, as the store writes it ("€4.99"). Empty for one that is free.
+    #[serde(default)]
+    price: String,
+    /// The page to buy it at.
+    #[serde(default)]
+    buy: String,
     #[serde(default)]
     releases: Vec<Version>,
+    /// The address its own addresses are beside: the list's.
+    #[serde(skip)]
+    base: String,
+}
+
+/// The app's other pages.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct Links {
+    bugs: String,
+    donate: String,
+    source: String,
+    help: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -151,7 +199,7 @@ fn checksum(given: Option<&str>) -> Option<Option<String>> {
 
 /// An address in the file made whole against the file's own: a bare file name sits
 /// beside it, `/x` at its server's root. Only http and https come out.
-fn whole(base: &str, given: &str) -> Option<String> {
+pub(super) fn whole(base: &str, given: &str) -> Option<String> {
     let url = if given.starts_with("https://") || given.starts_with("http://") {
         given.to_string()
     } else if given.contains("://") || given.starts_with("//") {
@@ -178,7 +226,7 @@ pub fn look(http: &dyn Http, url: &str) -> Result<(String, usize)> {
     if !valid_address(url) {
         return Err(Error::Unsupported("That is not a web address. It should start with https://.".into()));
     }
-    let file = read(http, url)?;
+    let file = parsed(&http.get(url)?, url)?;
     let apps = file.apps.iter().filter(|app| usable(app)).count();
     if apps == 0 {
         return Err(Error::Unsupported(
@@ -191,14 +239,147 @@ pub fn look(http: &dyn Http, url: &str) -> Result<(String, usize)> {
     Ok((name, apps))
 }
 
-fn read(http: &dyn Http, url: &str) -> Result<File> {
-    let text = http.get(url)?;
-    serde_json::from_str::<File>(&text).map_err(|_| {
+fn parsed(text: &str, address: &str) -> Result<File> {
+    let mut file = serde_json::from_str::<File>(text).map_err(|_| {
         Error::Parse(
             "That address did not give a list of apps in the form Crumpet Market reads (see docs/OWN-SOURCES.md)."
                 .into(),
         )
-    })
+    })?;
+    if file.format > FORMAT {
+        return Err(crate::told::Told::new("This list of apps needs a newer Crumpet Market.")
+            .detail(format!("It is written in format {}, and this version reads up to {FORMAT}.", file.format))
+            .into());
+    }
+    file.apps.iter_mut().for_each(|app| app.base = address.to_string());
+    Ok(file)
+}
+
+/// What is wrong with a list, for whoever keeps it: a line for each thing that would
+/// be left out or shown other than they mean it. `signed`: it is part of a store that
+/// signs, where every file needs its checksum.
+pub fn problems(text: &str, address: &str, signed: bool) -> Vec<String> {
+    let whole_file = match parsed(text, address) {
+        Ok(file) => file,
+        Err(e) => return vec![e.told("").summary],
+    };
+    let mut found = Vec::new();
+    let written = serde_json::from_str::<serde_json::Value>(text).ok();
+    let written = written.and_then(|file| file["apps"].as_array().map(Vec::len)).unwrap_or(0);
+    if written > whole_file.apps.len() {
+        let odd = "apps have no id or name, or are not written as an app"; // (not shown)
+        found.push(format!("{} {odd}", written - whole_file.apps.len()));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for app in &whole_file.apps {
+        let mut say = |what: String| found.push(format!("{}: {what}", app.id));
+        if !seen.insert(app.id.to_lowercase()) {
+            let why = "another app has the same id"; // (not shown)
+            say(why.into());
+        }
+        if !usable(app) {
+            let why = "left out: its id has other letters than a-z, 0-9, - _ and ., or it has no release with a file"; // (not shown)
+            say(why.into());
+        }
+        for key in app.categories.iter().filter(|key| crate::categories::by_key(key).is_none()) {
+            let known: Vec<&str> = crate::categories::ALL.iter().map(|category| category.key).collect();
+            say(format!(
+                "no category \"{key}\"; there are {}", // (not shown)
+                known.join(", ")
+            ));
+        }
+        let page = whole(address, &app.buy).filter(|page| page.starts_with("https://"));
+        if !app.price.trim().is_empty() && (app.buy.is_empty() || page.is_none()) {
+            let why = "it has a price, and no page to buy it at (\"buy\", an https:// address)"; // (not shown)
+            say(why.into());
+        }
+        if !app.price.trim().is_empty() && !signed {
+            let why = "it has a price: people who bought it can only have it from a signed store"; // (not shown)
+            say(why.into());
+        }
+        let pictures = app.icon.iter().chain(&app.screenshots);
+        for url in pictures.filter(|url| whole(address, url).is_none_or(|url| !url.starts_with("https://"))) {
+            say(format!(
+                "the picture {url} is not at an https:// address, and is not shown" // (not shown)
+            ));
+        }
+        for file in app.releases.iter().flat_map(|release| &release.files) {
+            let Some(url) = whole(address, &file.url) else {
+                say(format!(
+                    "the file {} has no address that can be used", // (not shown)
+                    file.url
+                ));
+                continue;
+            };
+            let from_url = url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+            let name = file.name.clone().unwrap_or(from_url);
+            if crate::asset::classify(&name).is_none() {
+                say(format!(
+                    "nothing can tell from the name {name} what the file is for" // (not shown)
+                ));
+            }
+            match (checksum(file.sha256.as_deref()), signed) {
+                (None, _) => say(format!("{name}'s sha256 is not one, and it is left out")), // (not shown)
+                (Some(None), true) => say(format!("{name} has no sha256, and is left out")), // (not shown)
+                (Some(None), false) => say(format!("{name} has no sha256, so its download can't be checked")), // (not shown)
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// Of a signed store, only the files whose checksum it signed: for any other, its
+/// signature would say nothing.
+fn only_with_checksums(app: &mut App) {
+    for release in &mut app.releases {
+        release.files.retain(|file| checksum(file.sha256.as_deref()).flatten().is_some());
+    }
+}
+
+/// An app that is sold, for somebody who has not bought it: in place of its files, for
+/// each system they are for, the page to buy it at.
+fn for_sale(added: &Added, app: &App) -> Vec<Release> {
+    use crate::asset::{classify, AssetInfo, Format, TargetArch, TargetOs};
+    let page = whole(&app.base, &app.buy).filter(|page| page.starts_with("https://"));
+    let Some(page) = page else { return Vec::new() };
+    let mut releases = Vec::new();
+    for release in &app.releases {
+        let mut systems: Vec<TargetOs> = Vec::new();
+        for file in &release.files {
+            let last = file.url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("");
+            let Some(info) = classify(file.name.as_deref().unwrap_or(last)) else { continue };
+            if matches!(info.os, TargetOs::Known(_)) && !systems.contains(&info.os) {
+                systems.push(info.os);
+            }
+        }
+        let asset = |os| Asset {
+            name: added.name.clone(),
+            size: 0,
+            url: live::to_buy(&page),
+            digest: None,
+            info: Some(AssetInfo {
+                format: Format::StoreApp,
+                os,
+                arch: TargetArch::Unknown,
+                libc: None,
+                tv: false,
+                debug: false,
+                android: None,
+            }),
+            adds_source: None,
+            classic: false,
+        };
+        releases.push(Release {
+            version: release.version.clone(),
+            published: release.date.clone(),
+            prerelease: release.prerelease,
+            downloads: None,
+            notes: release.notes.clone(),
+            assets: systems.into_iter().map(asset).collect(),
+        });
+    }
+    releases
 }
 
 fn usable(app: &App) -> bool {
@@ -209,16 +390,124 @@ fn usable(app: &App) -> bool {
     id_ok && !app.name.trim().is_empty() && app.releases.iter().any(|r| !r.files.is_empty())
 }
 
+/// How long the answers of all the sources are waited for.
+const WAIT_FOR_ALL: Duration = if cfg!(test) { Duration::from_secs(2) } else { Duration::from_secs(8) };
+
 /// Every source the person added, as one source of apps. An app's id is
 /// `own:<source>/<app>`.
+#[derive(Clone)]
 pub struct OwnSources {
     http: Arc<dyn Http>,
     added: Vec<Added>,
+    /// Where signed stores' lists are kept (see `source::signed`).
+    places: Option<Places>,
+    /// For each signed store, by its id (see `Places::since`).
+    since: BTreeMap<String, u64>,
+    /// When a plain list could not be read anew, by its address: not asked again for each
+    /// of its apps in a check for updates.
+    failed: Arc<Mutex<BTreeMap<String, Instant>>>,
+    owned: Owned,
 }
+
+/// What the person bought at each store, by the store's short name: the ids of the apps.
+pub type Owned = Arc<std::sync::RwLock<BTreeMap<String, BTreeSet<String>>>>;
 
 impl OwnSources {
     pub fn new(http: Arc<dyn Http>, added: Vec<Added>) -> OwnSources {
-        OwnSources { http, added }
+        OwnSources {
+            http,
+            added,
+            places: None,
+            since: BTreeMap::new(),
+            failed: Arc::default(),
+            owned: Owned::default(),
+        }
+    }
+
+    /// Keep what signed stores send in these folders.
+    pub fn kept_in(mut self, places: Option<Places>) -> OwnSources {
+        let signed = self.added.iter().filter(|added| !added.key.is_empty());
+        let since = signed.filter_map(|added| Some((added.id(), places.as_ref()?.since(&added.url, &added.key))));
+        self.since = since.collect();
+        self.places = places;
+        self
+    }
+
+    /// Take what the person bought from here, now and as it changes.
+    pub fn owned_by(mut self, owned: Owned) -> OwnSources {
+        self.owned = owned;
+        self
+    }
+
+    fn signed<'a>(&'a self, added: &'a Added) -> super::signed::Store<'a> {
+        super::signed::Store {
+            name: &added.name,
+            url: &added.url,
+            key: &added.key,
+            places: self.places.as_ref(),
+            since: self.since.get(&added.id()).copied().unwrap_or(0),
+        }
+    }
+
+    /// What one of the stores answers itself. Nothing for a list that is not signed.
+    fn live(&self, added: &Added) -> Live {
+        match added.key.is_empty() {
+            true => Live::default(),
+            false => self.signed(added).live(self.http.as_ref()).unwrap_or_default(),
+        }
+    }
+
+    /// The signed stores, each with what it answers itself.
+    pub fn stores(&self) -> Vec<AddedStore> {
+        let of = |added: &Added, live| AddedStore {
+            slug: slug(&added.name),
+            id: added.id(),
+            name: added.name.clone(),
+            live,
+        };
+        let signed = |added: &Added| !added.key.is_empty();
+        let (stores, _) = self.each(
+            move |me, added| Ok(signed(added).then(|| of(added, me.live(added)))),
+            |added| Some(signed(added).then(|| of(added, self.signed(added).kept_live()))),
+        );
+        stores.into_iter().flatten().collect()
+    }
+
+    /// Give these apps of one store the stars its people gave them, where it says.
+    fn rate(&self, live: &Live, apps: &mut [AppSummary]) {
+        if live.ratings.is_empty() || apps.is_empty() {
+            return;
+        }
+        let Ok(ratings) = live::ratings(self.http.as_ref(), live) else { return };
+        for app in apps {
+            app.rating = app.id.key.split_once('/').and_then(|(_, id)| ratings.get(id)).cloned();
+        }
+    }
+
+    /// How many apps there are to use, for looking at a source before it is added.
+    pub(crate) fn count(&self) -> Result<u64> {
+        self.added.iter().map(|added| Ok(self.read(added)?.len() as u64)).sum()
+    }
+
+    /// The apps one source lists.
+    fn read(&self, added: &Added) -> Result<Vec<App>> {
+        if !added.key.is_empty() {
+            return self.apps_of(self.signed(added).read(self.http.as_ref())?.lists);
+        }
+        let mut apps = parsed(&self.http.get(&added.url)?, &added.url)?.apps;
+        apps.retain(usable);
+        Ok(apps)
+    }
+
+    /// The apps in a signed store's lists.
+    fn apps_of(&self, lists: Vec<super::signed::List>) -> Result<Vec<App>> {
+        let mut apps = Vec::new();
+        for list in lists {
+            apps.extend(parsed(&list.text, &list.address)?.apps);
+        }
+        apps.iter_mut().for_each(only_with_checksums);
+        apps.retain(usable);
+        Ok(apps)
     }
 
     fn find(&self, key: &str) -> Result<(&Added, App)> {
@@ -230,10 +519,10 @@ impl OwnSources {
             .iter()
             .find(|added| slug(&added.name) == source)
             .ok_or_else(|| Error::NotFound(format!("The source “{source}” is no longer among yours.")))?;
-        let app = read(self.http.as_ref(), &added.url)?
-            .apps
+        let app = self
+            .read(added)?
             .into_iter()
-            .find(|app| app.id == id && usable(app))
+            .find(|app| app.id == id)
             .ok_or_else(|| Error::NotFound(format!("“{}” no longer lists “{id}”.", added.name)))?;
         Ok((added, app))
     }
@@ -246,24 +535,100 @@ impl OwnSources {
         summary.homepage = Some(app.homepage.as_str()).filter(|h| h.starts_with("https://")).unwrap_or("").to_string();
         summary.license = app.license.clone();
         summary.icon_url =
-            app.icon.as_deref().and_then(|icon| whole(&added.url, icon)).filter(|u| u.starts_with("https://"));
+            app.icon.as_deref().and_then(|icon| whole(&app.base, icon)).filter(|u| u.starts_with("https://"));
         summary.version = app.releases.first().map(|r| r.version.clone());
         // Which of the person's sources it is from, for its page and its tile.
         summary.origin = Some(added.name.clone());
+        summary.min_age = app.min_age;
+        summary.price =
+            Some(app.price.trim()).filter(|price| !price.is_empty()).map(|price| price.chars().take(40).collect());
+        summary.adult = app.min_age.is_some_and(|age| age >= 18);
+        let known = crate::categories::ALL.iter().map(|category| category.key);
+        summary.categories = known.filter(|key| app.categories.iter().any(|given| given == key)).collect();
+        for (kind, url) in [
+            ("bugs", &app.links.bugs),     // (not shown)
+            ("donate", &app.links.donate), // (not shown)
+            ("source", &app.links.source), // (not shown)
+            ("help", &app.links.help),     // (not shown)
+        ] {
+            if url.starts_with("https://") && valid_address(url) {
+                summary.links.push((kind, url.clone()));
+            }
+        }
         summary
     }
 
-    /// The apps of each source that can be read, with the sources that could not.
-    fn all(&self) -> (Vec<(&Added, Vec<App>)>, Option<Error>) {
-        let mut lists = Vec::new();
+    /// Ask something of every source at once, each for itself, so that one that stalls
+    /// does not keep the others' answers: it is gone on without after a while, and what
+    /// comes of it is there the next time. The answers in the sources' order, and why the
+    /// last one that has none could not be read. `late`: what to go by meanwhile.
+    fn each<T: Send + 'static>(
+        &self,
+        ask: impl Fn(&OwnSources, &Added) -> Result<T> + Send + Sync + 'static,
+        late: impl Fn(&Added) -> Option<T>,
+    ) -> (Vec<T>, Option<Error>) {
+        let ask = Arc::new(ask);
+        let (say, answers) = std::sync::mpsc::channel();
+        for (n, added) in self.added.iter().cloned().enumerate() {
+            let (me, ask, say) = (self.clone(), ask.clone(), say.clone());
+            std::thread::spawn(move || {
+                let _ = say.send((n, ask(&me, &added)));
+            });
+        }
+        drop(say);
+        let until = Instant::now() + WAIT_FOR_ALL;
+        let mut found: Vec<Option<Result<T>>> = self.added.iter().map(|_| None).collect();
+        while let Ok((n, answer)) = answers.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            found[n] = Some(answer);
+        }
         let mut failed = None;
-        for added in &self.added {
-            match read(self.http.as_ref(), &added.url) {
-                Ok(file) => lists.push((added, file.apps.into_iter().filter(usable).collect())),
+        let mut told = Vec::new();
+        for (added, answer) in self.added.iter().zip(found) {
+            let slow = || Error::Network(format!("{} takes too long to answer. Try again later.", added.name));
+            match answer.unwrap_or_else(|| late(added).ok_or_else(slow)) {
+                Ok(answer) => told.push(answer),
                 Err(e) => failed = Some(Error::Network(format!("“{}” could not be read: {e}", added.name))),
             }
         }
-        (lists, failed)
+        (told, failed)
+    }
+
+    /// The apps of one source as they are kept, without asking anybody.
+    fn read_kept(&self, added: &Added) -> Option<Vec<App>> {
+        if !added.key.is_empty() {
+            return self.apps_of(self.signed(added).kept()?.lists).ok();
+        }
+        let mut apps = parsed(&self.http.kept(&added.url)?, &added.url).ok()?.apps;
+        apps.retain(usable);
+        Some(apps)
+    }
+
+    /// Those of these apps that have every word in what is said of them.
+    fn with_words(added: &Added, apps: &[App], words: &[String]) -> Vec<AppSummary> {
+        let has_all = |app: &&App| {
+            let text = format!("{} {} {} {}", app.name, app.id, app.summary, app.author).to_lowercase();
+            !words.is_empty() && words.iter().all(|word| text.contains(word.as_str()))
+        };
+        apps.iter().filter(has_all).map(|app| Self::summary_of(added, app)).collect()
+    }
+
+    /// One source's answer to a search.
+    fn found_in(&self, added: &Added, query: &str, words: &[String], limit: usize) -> Result<Vec<AppSummary>> {
+        let apps = self.read(added)?;
+        // The store's own search knows more than the words in its lists. It says
+        // which apps, and what they are is still read from what it signed.
+        let live = self.live(added);
+        let asked = !live.search.is_empty() && !words.is_empty();
+        let theirs = asked.then(|| live::search(self.http.as_ref(), &live, query, limit).ok()).flatten();
+        let mut hits: Vec<AppSummary> = match theirs {
+            Some(ids) => {
+                let found = ids.iter().filter_map(|id| apps.iter().find(|app| app.id == *id));
+                found.map(|app| Self::summary_of(added, app)).collect()
+            }
+            None => Self::with_words(added, &apps, words),
+        };
+        self.rate(&live, &mut hits);
+        Ok(hits)
     }
 }
 
@@ -278,17 +643,14 @@ impl Source for OwnSources {
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
         let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        let (lists, failed) = self.all();
-        let mut hits = Vec::new();
-        for (added, apps) in &lists {
-            for app in apps {
-                let text = format!("{} {} {} {}", app.name, app.id, app.summary, app.author).to_lowercase();
-                if !words.is_empty() && words.iter().all(|word| text.contains(word.as_str())) {
-                    hits.push(Self::summary_of(added, app));
-                }
-            }
-        }
-        hits.truncate(limit.max(1));
+        let limit = limit.max(1);
+        let (theirs, wanted) = (query.to_string(), words.clone());
+        let (found, failed) = self.each(
+            move |me, added| me.found_in(added, &theirs, &wanted, limit),
+            |added| Some(Self::with_words(added, &self.read_kept(added)?, &words)),
+        );
+        let mut hits: Vec<AppSummary> = found.into_iter().flatten().collect();
+        hits.truncate(limit);
         // One source being down does not hide what the others have.
         match (hits.is_empty(), failed) {
             (true, Some(e)) => Err(e),
@@ -298,11 +660,20 @@ impl Source for OwnSources {
 
     fn summary(&self, key: &str) -> Result<AppSummary> {
         let (added, app) = self.find(key)?;
-        Ok(Self::summary_of(added, &app))
+        let mut summary = Self::summary_of(added, &app);
+        self.rate(&self.live(added), std::slice::from_mut(&mut summary));
+        Ok(summary)
     }
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         let (added, app) = self.find(key)?;
+        let store = slug(&added.name);
+        let sold = !app.price.trim().is_empty();
+        let mine = sold && self.owned.read().unwrap().get(&store).is_some_and(|mine| mine.contains(&app.id));
+        if sold && !mine {
+            return Ok(for_sale(added, &app));
+        }
+        let (base, id) = (app.base, app.id);
         // The author means the file to be checked, and it could not be: it is left out,
         // not installed as if nothing had been given.
         let mut unreadable = None;
@@ -310,7 +681,7 @@ impl Source for OwnSources {
             .releases
             .into_iter()
             .map(|release| Release {
-                version: release.version,
+                version: release.version.clone(),
                 published: release.date,
                 prerelease: release.prerelease,
                 downloads: None,
@@ -319,7 +690,7 @@ impl Source for OwnSources {
                     .files
                     .into_iter()
                     .filter_map(|file| {
-                        let url = whole(&added.url, &file.url)?;
+                        let url = whole(&base, &file.url)?;
                         // What the file is called decides what it is for, so a name
                         // can be given where the address does not end in one.
                         let from_url =
@@ -328,6 +699,16 @@ impl Source for OwnSources {
                         let Some(digest) = checksum(file.sha256.as_deref()) else {
                             unreadable.get_or_insert(name);
                             return None;
+                        };
+                        // One that was bought is asked for with the person's sign-in,
+                        // when it is installed.
+                        let url = match mine {
+                            true => {
+                                let (store, app) = (store.clone(), id.clone());
+                                live::Bought { store, app, version: release.version.clone(), file: name.clone() }
+                                    .written()
+                            }
+                            false => url,
                         };
                         (!name.is_empty()).then_some(Asset {
                             name,
@@ -350,23 +731,75 @@ impl Source for OwnSources {
         }
     }
 
+    /// A store or list that fails, or is refused, is read as it last was: true of the
+    /// past, and no word on whether there is anything newer.
+    fn up_to_date(&self, key: &str) -> Result<()> {
+        let (source, _) = key.split_once('/').unwrap_or((key, ""));
+        let Some(added) = self.added.iter().find(|added| slug(&added.name) == source) else { return Ok(()) };
+        if added.key.is_empty() {
+            let old = || Error::Network(format!("“{}” could not be read just now.", added.name));
+            let failed = || self.failed.lock().unwrap_or_else(|e| e.into_inner());
+            if failed().get(&added.url).is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
+                return Err(old());
+            }
+            let read = self.http.get(&added.url).map(|_| self.http.stale(&added.url));
+            // (Whether to ask over an open connection is a question to the person, no failure.)
+            if !matches!(read, Ok(false) | Err(Error::PlainHttp { .. })) {
+                failed().insert(added.url.clone(), Instant::now());
+            }
+            return match read? {
+                true => Err(old()),
+                false => Ok(()),
+            };
+        }
+        match self.signed(added).read(self.http.as_ref())?.old {
+            Some(why) => Err(Error::Network(why)),
+            None => Ok(()),
+        }
+    }
+
     fn about(&self, key: &str) -> Result<Option<String>> {
         Ok(self.find(key)?.1.description.filter(|text| !text.trim().is_empty()))
     }
 
+    fn reviews_in(&self, key: &str, language: &str) -> Vec<crate::ratings::Review> {
+        self.reviews_after(key, language, "").0
+    }
+
+    fn reviews(&self, key: &str) -> Vec<crate::ratings::Review> {
+        self.reviews_in(key, "en")
+    }
+
+    fn reviews_after(&self, key: &str, language: &str, mark: &str) -> (Vec<crate::ratings::Review>, String) {
+        let Some((store, app)) = key.split_once('/') else { return Default::default() };
+        let Some(added) = self.added.iter().find(|added| slug(&added.name) == store) else { return Default::default() };
+        let live = self.live(added);
+        match live.reviews.is_empty() {
+            true => Default::default(),
+            false => live::reviews(self.http.as_ref(), &live, app, language, mark).unwrap_or_default(),
+        }
+    }
+
+    fn pictures(&self, key: &str) -> Vec<String> {
+        let Ok((_, app)) = self.find(key) else { return Vec::new() };
+        let shots = app.screenshots.iter().take(12).filter_map(|shot| whole(&app.base, shot));
+        shots.filter(|url| url.starts_with("https://")).collect()
+    }
+
     /// Each source is a row on the home page, under its own name.
     fn collections(&self, limit: usize) -> Vec<(String, Vec<AppSummary>)> {
-        let (lists, _) = self.all();
-        lists
-            .into_iter()
-            .map(|(added, apps)| {
-                (
-                    added.name.clone(),
-                    apps.iter().take(limit).map(|app| Self::summary_of(added, app)).collect::<Vec<_>>(),
-                )
-            })
-            .filter(|(_, apps)| !apps.is_empty())
-            .collect()
+        let row = move |added: &Added, apps: &[App]| -> Vec<AppSummary> {
+            apps.iter().take(limit).map(|app| Self::summary_of(added, app)).collect()
+        };
+        let (rows, _) = self.each(
+            move |me, added| {
+                let mut apps = row(added, &me.read(added)?);
+                me.rate(&me.live(added), &mut apps);
+                Ok((added.name.clone(), apps))
+            },
+            |added| Some((added.name.clone(), row(added, &self.read_kept(added)?))),
+        );
+        rows.into_iter().filter(|(_, apps)| !apps.is_empty()).collect()
     }
 
     fn origins(&self) -> Vec<String> {
@@ -418,7 +851,7 @@ mod tests {
 
     fn sources() -> OwnSources {
         let web = Web(HashMap::from([(AT, LIST)]));
-        OwnSources::new(Arc::new(web), vec![Added { name: "Workshop apps".into(), url: AT.into() }])
+        OwnSources::new(Arc::new(web), vec![Added { name: "Workshop apps".into(), url: AT.into(), key: String::new() }])
     }
 
     #[test]
@@ -475,7 +908,8 @@ mod tests {
             &sum[1..]
         );
         let web = Web(HashMap::from([(AT, &*Box::leak(list.into_boxed_str()))]));
-        let own = OwnSources::new(Arc::new(web), vec![Added { name: "Mine".into(), url: AT.into() }]);
+        let own =
+            OwnSources::new(Arc::new(web), vec![Added { name: "Mine".into(), url: AT.into(), key: String::new() }]);
         let files: Vec<(String, Option<String>)> =
             own.releases("mine/one").unwrap().remove(0).assets.into_iter().map(|a| (a.name, a.digest)).collect();
         assert_eq!(files, [("one-1-setup.exe".into(), Some(format!("sha256:{sum}"))), ("one-1.dmg".into(), None)]);
@@ -522,7 +956,7 @@ mod tests {
         // A source that has gone away does not break the others, and says so when alone.
         let gone = OwnSources::new(
             Arc::new(web),
-            vec![Added { name: "Gone".into(), url: "https://example.org/gone.json".into() }],
+            vec![Added { name: "Gone".into(), url: "https://example.org/gone.json".into(), key: String::new() }],
         );
         assert!(gone.search("anything", 5).unwrap_err().to_string().contains("could not be read"));
         assert!(gone.collections(5).is_empty());
