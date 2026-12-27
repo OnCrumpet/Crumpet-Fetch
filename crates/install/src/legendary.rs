@@ -39,6 +39,7 @@ use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::turn::Turn;
 use crumpet_fetch_accounts::epic_account::{self, Kept};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
@@ -113,6 +114,8 @@ struct Session<'a> {
     real: PathBuf,
     /// What was lent, to tell whether the person signed in or out meanwhile.
     before: Option<String>,
+    /// How often they had signed out by then.
+    sign_outs: u32,
     kept: &'a dyn Kept,
     _turn: Turn,
     _one: MutexGuard<'static, ()>,
@@ -125,6 +128,7 @@ impl<'a> Session<'a> {
         std::fs::create_dir_all(&dirs.config)?;
         let _turn = Turn::wait(&dirs.config.join("epic-sign-in"));
         // Read only once it is this one's turn: it may just have been changed.
+        let sign_outs = kept.sign_outs();
         let before = kept.session()?;
         if before.is_none() && !signing_in {
             return Err(crate::said::sign_in_to_epic());
@@ -139,11 +143,11 @@ impl<'a> Session<'a> {
         }
         let file = data.join("user.json");
         let real = real(&file);
-        let before = before.map(|before| left_over(&file, &real, kept, before));
+        let before = before.map(|before| left_over(&file, &real, kept, before, sign_outs));
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_file(&real);
         let real = if point(&file, &real) { real } else { file.clone() };
-        let session = Session { file, real, before, kept, _turn, _one };
+        let session = Session { file, real, before, sign_outs, kept, _turn, _one };
         if let (Some(before), false) = (&session.before, signing_in) {
             private(&session.real, before)?;
         }
@@ -164,7 +168,11 @@ impl<'a> Session<'a> {
             return Err(crate::said::sign_in_to_epic());
         }
         if self.before.as_ref() != Some(&now) {
-            self.kept.keep(&now)?;
+            // (They may also sign out right now: then it is not kept.)
+            self.kept.keep(&now, self.sign_outs).map_err(|e| match e {
+                Error::Cancelled => crate::said::sign_in_to_epic(),
+                e => e,
+            })?;
         }
         Ok(now)
     }
@@ -180,12 +188,12 @@ impl Drop for Session<'_> {
 /// The session to lend: the one kept, or a newer one that an app which ended too early
 /// (it crashed; what is in memory only does not outlive the computer's own end) left lying there. Epic no longer takes
 /// the one kept once it has given another.
-fn left_over(file: &Path, real: &Path, kept: &dyn Kept, before: String) -> String {
+fn left_over(file: &Path, real: &Path, kept: &dyn Kept, before: String, sign_outs: u32) -> String {
     let found = [real, file].iter().find_map(|at| std::fs::read_to_string(at).ok());
     let Some(found) = found.and_then(|text| epic_account::session_of(&text, cfg!(windows))) else { return before };
     let account =
         |session: &str| serde_json::from_str::<serde_json::Value>(session).ok().map(|s| s["account_id"].clone());
-    if found == before || account(&found) != account(&before) || kept.keep(&found).is_err() {
+    if found == before || account(&found) != account(&before) || kept.keep(&found, sign_outs).is_err() {
         return before;
     }
     found
@@ -299,7 +307,10 @@ impl Kept for InHand {
     fn session(&self) -> Result<Option<String>> {
         Ok(self.0.lock().unwrap().clone())
     }
-    fn keep(&self, session: &str) -> Result<()> {
+    fn sign_outs(&self) -> u32 {
+        0
+    }
+    fn keep(&self, session: &str, _: u32) -> Result<()> {
         *self.0.lock().unwrap() = Some(session.to_string());
         Ok(())
     }
@@ -325,21 +336,73 @@ pub fn sign_in(
         e @ Error::Io(_) => e,
         _ => Error::NotFound("Epic did not know that sign-in. Try signing in again.".into()),
     })?;
-    // (The code is used up: a list that did not come is asked for once more, before the
+    // (The code is used up: a list that Epic broke off is asked for again, before the
     // person has to go through Epic's page again.)
-    let account = match library(http, dirs, &new, going) {
-        Err(Error::Cancelled) => Err(Error::Cancelled),
-        Err(_) => library(http, dirs, &new, going),
-        list => list,
-    }?;
+    let account = library_with(http, dirs, &new, &PAUSES, true, going)?;
     // (As the list left it: Epic may have given another meanwhile.)
     let session = new.session()?.ok_or_else(crate::said::sign_in_to_epic_again)?;
     Ok((session, account))
 }
 
-/// What the account owns now.
+/// What the account owns now. Legendary asks Epic about each thing in the library by itself,
+/// and Epic refuses after some hundreds of questions close together (it answers 429; a library
+/// of 800 never came through in one go). What it was told by then it keeps, so it is asked
+/// to go on after a pause, for as long as that brings more.
 pub fn library(http: &dyn Http, dirs: &Dirs, kept: &dyn Kept, going: &mut dyn FnMut() -> bool) -> Result<EpicAccount> {
+    library_with(http, dirs, kept, &PAUSES, false, going)
+}
+
+/// How long is waited before Legendary goes on: longer each time that brought nothing more.
+const PAUSES: [Duration; 3] = if cfg!(test) {
+    [Duration::from_millis(1), Duration::from_millis(2), Duration::from_millis(3)]
+} else {
+    [Duration::from_secs(5), Duration::from_secs(20), Duration::from_secs(60)]
+};
+
+/// Enough for thousands of things. (One it can never finish could be noted anew each time.)
+const TRIES: usize = 12;
+
+/// `insist`: also a list that brought nothing at all is asked for once more, after the
+/// longest pause.
+fn library_with(
+    http: &dyn Http,
+    dirs: &Dirs,
+    kept: &dyn Kept,
+    pauses: &[Duration],
+    insist: bool,
+    going: &mut dyn FnMut() -> bool,
+) -> Result<EpicAccount> {
     fetch(http, dirs, &mut |_, _| going())?;
+    // When each thing was noted last: a new one, or one it was told more about.
+    let noted = || -> BTreeMap<_, _> {
+        let all = std::fs::read_dir(data(dirs).join("metadata")).into_iter().flatten().flatten();
+        all.map(|one| (one.file_name(), one.metadata().and_then(|about| about.modified()).ok())).collect()
+    };
+    let (mut before, mut in_vain, mut tries) = (noted(), insist.then_some(pauses.len().saturating_sub(2)), 0);
+    loop {
+        let (name, answer) = library_once(dirs, kept, going)?;
+        let now = noted();
+        in_vain = if now != before { Some(0) } else { in_vain.map(|times: usize| times + 1) };
+        before = now;
+        tries += 1;
+        // (One that never brought anything has another reason, which is said at once.)
+        let pause = match in_vain.and_then(|times| pauses.get(times)) {
+            Some(pause) if !answer.ended_well && tries < TRIES => pause,
+            _ => return Ok(EpicAccount { name, owned: epic_account::owned(&well(answer)?)? }),
+        };
+        // The session isn't held meanwhile: a game can be started or fetched.
+        let until = std::time::Instant::now() + *pause;
+        while std::time::Instant::now() < until {
+            if !going() {
+                return Err(Error::Cancelled);
+            }
+            std::thread::sleep(Duration::from_millis(250).min(*pause));
+        }
+    }
+}
+
+/// The name the account shows, and what Legendary answered.
+fn library_once(dirs: &Dirs, kept: &dyn Kept, going: &mut dyn FnMut() -> bool) -> Result<(String, Answer)> {
     let session = Session::open(dirs, kept, false)?;
     let platform = if cfg!(target_os = "macos") { "Mac" } else { "Windows" };
     let answer = run(dirs, &["list", "--json", "--third-party", "--platform", platform], &mut quiet(), going);
@@ -347,7 +410,7 @@ pub fn library(http: &dyn Http, dirs: &Dirs, kept: &dyn Kept, going: &mut dyn Fn
     // or that nobody waits for any more.
     let session = session.close();
     let (answer, session) = (answer?, session?);
-    Ok(EpicAccount { name: epic_account::name_in(&session), owned: epic_account::owned(&well(answer)?)? })
+    Ok((epic_account::name_in(&session), answer))
 }
 
 /// Signed out: nothing of the account is left with Legendary. The games stay. (The
@@ -356,7 +419,8 @@ pub fn signed_out(dirs: &Dirs) {
     let _one = HOLDING.lock().unwrap_or_else(|e| e.into_inner());
     let _turn = Turn::wait(&dirs.config.join("epic-sign-in"));
     let _ = std::fs::remove_file(real(&data(dirs).join("user.json")));
-    for name in ["user.json", "entitlements.json", "assets.json"] {
+    // (The aliases are short names Legendary makes up for each game in the library.)
+    for name in ["user.json", "entitlements.json", "assets.json", "aliases.json"] {
         let _ = std::fs::remove_file(data(dirs).join(name));
     }
     let _ = std::fs::remove_dir_all(data(dirs).join("metadata"));

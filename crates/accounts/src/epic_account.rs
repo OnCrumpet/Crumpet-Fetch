@@ -80,15 +80,21 @@ pub fn name_in(session: &str) -> String {
 pub trait Kept: Send + Sync {
     /// `None` when signed out; an error when the keyring could not be asked.
     fn session(&self) -> Result<Option<String>>;
-    fn keep(&self, session: &str) -> Result<()>;
+    /// How often the person has signed out: asked before `session`, and handed to `keep`.
+    fn sign_outs(&self) -> u32;
+    /// Keep a renewed session, unless the person has signed out since `sign_outs` was asked.
+    fn keep(&self, session: &str, sign_outs: u32) -> Result<()>;
 }
 
 impl Kept for Keeper {
     fn session(&self) -> Result<Option<String>> {
         self.look(EPIC).ok_or_else(|| Error::Unsupported("The system's keyring did not answer.".into()))
     }
-    fn keep(&self, session: &str) -> Result<()> {
-        self.put(EPIC, session)
+    fn sign_outs(&self) -> u32 {
+        Keeper::sign_outs(self, EPIC)
+    }
+    fn keep(&self, session: &str, sign_outs: u32) -> Result<()> {
+        self.put_since(EPIC, session, sign_outs)
     }
 }
 
