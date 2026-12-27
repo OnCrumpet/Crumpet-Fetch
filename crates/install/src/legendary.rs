@@ -418,7 +418,8 @@ pub fn signed_out(dirs: &Dirs) {
     let _one = HOLDING.lock().unwrap_or_else(|e| e.into_inner());
     let _turn = Turn::wait(&dirs.config.join("epic-sign-in"));
     let _ = std::fs::remove_file(real(&data(dirs).join("user.json")));
-    for name in ["user.json", "entitlements.json", "assets.json"] {
+    // (The aliases are short names Legendary makes up for each game in the library.)
+    for name in ["user.json", "entitlements.json", "assets.json", "aliases.json"] {
         let _ = std::fs::remove_file(data(dirs).join(name));
     }
     let _ = std::fs::remove_dir_all(data(dirs).join("metadata"));

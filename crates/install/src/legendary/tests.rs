@@ -500,6 +500,18 @@ fn a_session_left_by_an_app_that_ended_too_early_is_not_lost_and_signing_out_rem
 }
 
 #[test]
+fn signed_out_only_what_is_installed_is_still_known() {
+    let Some(dirs) = device("names") else { return };
+    std::fs::create_dir_all(data(&dirs).join("metadata")).unwrap();
+    std::fs::write(data(&dirs).join("metadata").join("Tide.json"), "{}").unwrap();
+    std::fs::write(data(&dirs).join("aliases.json"), r#"{"Tide":["tide"]}"#).unwrap();
+    std::fs::write(data(&dirs).join("installed.json"), "{}").unwrap();
+    signed_out(&dirs);
+    let left: Vec<_> = std::fs::read_dir(data(&dirs)).unwrap().map(|one| one.unwrap().file_name()).collect();
+    assert_eq!(left, ["installed.json"]);
+}
+
+#[test]
 fn one_app_at_a_time_has_the_session() {
     let Some(dirs) = device("turn") else { return };
     std::fs::create_dir_all(&dirs.config).unwrap();
