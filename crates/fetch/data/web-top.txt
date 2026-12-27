@@ -1,16 +1,10 @@
-# Hosts among the 1,000 most visited by Chrome's users worldwide (Chrome UX Report, via github.com/zakird/crux-top-lists, fetched 2026-11-21), tidied: leading www./m./amp. removed, sign-in and service hosts and link shorteners left out. In no order: the report gives none within its top thousand.
+# Hosts among the 1,000 most visited by Chrome's users worldwide (Chrome UX Report, via github.com/zakird/crux-top-lists, fetched 2026-11-21), tidied: leading www./m./amp. removed, sign-in and service hosts and link shorteners left out. In no order: the report gives none within its top thousand. On 2026-12-27 gone through by hand: sites that offer films, comics, broadcasts or programs with no sign of a right to are left out.
 18comic.vip
 1mg.com
 1nto.com
 24h.com.vn
 2osb.com
 3bmeteo.com
-5movierulz.academy
-5movierulz.delivery
-5movierulz.directory
-5movierulz.green
-5movierulz.recipes
-5movierulz.works
 7hyy.com
 9ffyu1g9c.com
 aajtak.in
@@ -42,15 +36,12 @@ amazon.fr
 amazon.in
 amazon.it
 ameblo.jp
-an1.com
 ancestry.com
 annunci69.it
 antarvasna3.com
-anwap.media
 anybunny.org
 aparat.com
 apkpure.com
-apkvision.org
 apple.com
 apps.apple.com
 ar.xhamster.com
@@ -67,7 +58,6 @@ archiveofourown.org
 argos.co.uk
 arionplay.com
 as.com
-asurascans.com
 aternos.org
 auctions.yahoo.co.jp
 auto.bazos.sk
@@ -110,9 +100,6 @@ bilibili.com
 bilibili.tv
 bing.com
 bingoplus.com
-blacktoon423.com
-blacktoon424.com
-blacktoon425.com
 block.youtest.me
 bn.xhamster46.desi
 bol.com
@@ -161,7 +148,6 @@ cnnbrasil.com.br
 co.mileroticos.com
 colliderporn.com
 comic.naver.com
-comix.to
 conectate.com.do
 cookpad.com
 corriere.it
@@ -242,7 +228,6 @@ emaktab.uz
 emisgtk.kemenag.go.id
 en.luxuretv.com
 en.wikipedia.org
-en1.savefrom.net
 enlaces.edu.sv
 epicgames.com
 eporner.com
@@ -278,20 +263,11 @@ faq.whatsapp.com
 fast.com
 fastdl.app
 fatalmodel.com
-fawanews.sc
-fdown.net
 fe.afip.gob.ar
 fetlife.com
 ficbook.net
 filmeri.com
 filmweb.pl
-filmyfly.army
-filmyfly.broker
-filmyfly.care
-filmyfly.church
-filmyfly.family
-filmyzilla74.com
-filmyzilla76.com
 finance.yahoo.co.jp
 finance.yahoo.com
 finn.no
@@ -357,7 +333,6 @@ haberler.com
 hai8g.com
 hanime1.me
 happy-porn.com
-hdhub4u.bi
 hdtube.porn
 hentai.name
 heovl.im
@@ -405,7 +380,6 @@ inven.co.kr
 inxxx.com
 ipat.jra.go.jp
 iporntv.net
-isaidub.green
 it.pornhub.com
 it.wikipedia.org
 it.xvideos.com
@@ -456,7 +430,6 @@ larazon.es
 launchpad.classlink.com
 leakgallery.com
 leboncoin.fr
-lector-mangas.lat
 lemonde.fr
 lequipe.fr
 leroymerlin.es
@@ -467,14 +440,12 @@ letterboxd.com
 lg.com
 lichess.org
 linkedin.com
-liteapks.com
 litnet.com
 livehindustan.com
 livescore.com
 livescore.cz
 lms.lausd.net
 lms.moe.gov.om
-lookmovie2.to
 loteriadehoy.com
 lottery.sambad.com
 lowes.com
@@ -485,9 +456,6 @@ mail.google.com
 mail.ru
 mail.yahoo.com
 makemytrip.com
-mangabuff.ru
-mangago.me
-manhwaweb.com
 marca.com
 marktplaats.nl
 maynoe.com
@@ -519,12 +487,6 @@ mobilexh.live
 momon-ga.com
 moneycontrol.com
 movie.eroterest.net
-movies.downloadpage.xyz
-moviesda.ski
-moviezda.me
-moviezda.net
-moviezwap.codes
-mp4moviez.art
 msn.com
 mundodeportivo.com
 musicdel.ir
@@ -549,15 +511,9 @@ ncode.syosetu.com
 ndtv.com
 nesine.com
 netflix.com
-new10.hdhub4u.cl
-new2.hdhub4u.free
-new6.filesdl.top
-new8.hdhub4u.cl
-new9.hdhub4u.cl
 news.google.com
 news.yahoo.co.jp
 newsdig.tbs.co.jp
-newtoki1.org
 nexusmods.com
 nfse.gov.br
 nid.naver.com
@@ -787,7 +743,6 @@ tabletki.ua
 tabor.ru
 tabs.ultimate-guitar.com
 taktube.net
-tamildhool.tech
 tamilsexzone.com
 target.com
 tathya.uidai.gov.in
@@ -828,7 +783,6 @@ tube8.fr
 tupi.fm
 turbo.az
 turkiye.gov.tr
-tv12.lk21official.cc
 tvoe-porno.click
 tw.news.yahoo.com
 tw.stock.yahoo.com
@@ -887,7 +841,6 @@ wonporn.com
 wordwall.net
 workspace.google.com
 wp.pl
-ww1.goojara.to
 www1.folha.uol.com.br
 www2.hm.com
 www2.xxxpostpic.org
