@@ -10,7 +10,8 @@
 //!   what each is for. These are what the home page recommends.
 //! * `data/web-top.txt`: the hosts among the thousand most visited by Chrome's users,
 //!   so that a site is found by typing part of its name. Bare addresses, in no order,
-//!   and not vetted by anyone: they are found by searching, never recommended.
+//!   found by searching and never recommended. Gone through by hand: sites recognised as
+//!   offering films, comics, broadcasts or programs with no sign of a right to are left out.
 //! * `data/adult-hosts.txt.gz`: some sixty thousand addresses of sites for adults, so
 //!   that one is recognised whether or not it is on the other two lists.
 //!
@@ -99,13 +100,18 @@ impl Websites {
 /// The hosts among the thousand most visited, tidied. See the module's notes.
 pub fn top_hosts() -> &'static [&'static str] {
     static LIST: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| {
-        include_str!("../../data/web-top.txt")
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#') && valid_key(SourceKind::Web, line))
-            .collect()
-    })
+    LIST.get_or_init(|| hosts_in(include_str!("../../data/web-top.txt")))
+}
+
+/// The hosts of such a list that may be suggested.
+fn hosts_in(list: &str) -> Vec<&str> {
+    list.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#') && valid_key(SourceKind::Web, line))
+        // (Also after the list is fetched again: such sites move to a new address
+        // every few weeks, and no list of addresses keeps up.)
+        .filter(|line| !named_in_an_order(line))
+        .collect()
 }
 
 /// Widely visited addresses that are not what someone who types a service's name is
@@ -127,7 +133,6 @@ const NOT_THE_SERVICE: &[&str] = &[
     "support.microsoft.com",
     "tiktokio.com",
     "snaptik.app",
-    "en1.savefrom.net",
 ];
 
 /// Programs whose names are addresses, of pages that only tell of them: "paint.net" is
@@ -155,6 +160,21 @@ pub fn adult_host(host: &str) -> bool {
     on_list(LIST.get_or_init(|| unpack(include_bytes!("../../data/adult-hosts.txt.gz"))), host)
 }
 
+/// The names of sites that a court had blocked for showing films without permission,
+/// whatever address they are at today. [Delhi High Court, CS(COMM) 1279/2026, order of
+/// 2026-12-11, as TorrentFreak reported it; only names seen on the list of visited sites.]
+const NAMED_IN_AN_ORDER: &[&str] = &["movierulz", "filmyfly", "filmyzilla", "hdhub4u", "moviesda", "isaidub"]; // (not shown)
+
+/// Does the address, but for its ending, bear one of those names? Such sites put a number
+/// before or behind it. (Not letters: "moviesdatabase" is another's name.)
+fn named_in_an_order(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host.split('.').rev().skip(1).any(|label| {
+        NAMED_IN_AN_ORDER.contains(&label.trim_matches(|c: char| c.is_ascii_digit() || c == '-'))
+            || NAMED_IN_AN_ORDER.contains(&label)
+    })
+}
+
 /// Is this a gambling site, or one known for piracy? Such sites are shown like any
 /// other when searched for, never recommended, and gone in Family mode. [Gambling:
 /// the "gambling" extension of StevenBlack's hosts project, from lists by BigDargon
@@ -166,6 +186,7 @@ pub fn restricted_host(host: &str) -> bool {
     static GAMBLING: std::sync::OnceLock<Hosts> = std::sync::OnceLock::new();
     static PIRACY: std::sync::OnceLock<Hosts> = std::sync::OnceLock::new();
     host.to_ascii_lowercase().split('.').rev().skip(1).any(|label| label.contains("casino")) // (not shown)
+        || named_in_an_order(host)
         || on_list(GAMBLING.get_or_init(|| unpack(include_bytes!("../../data/gambling-hosts.txt.gz"))), host)
         || on_list(PIRACY.get_or_init(|| unpack(include_bytes!("../../data/piracy-hosts.txt.gz"))), host)
 }
@@ -305,7 +326,9 @@ impl Source for Websites {
                 .filter(|host| {
                     let long = typed_word.chars().count() >= 5;
                     let named = |label: &str| label == typed_word || (long && label.starts_with(typed_word.as_str()));
-                    *host == typed_word || host.split('.').any(named)
+                    // (Not its ending: "recip" found a site whose address ends in ".recipes".)
+                    let called = host.rsplit_once('.').map_or(*host, |(called, _)| called);
+                    *host == typed_word || called.split('.').any(named)
                 })
                 .filter(|host| {
                     !NOT_THE_SERVICE.contains(host)
@@ -527,10 +550,52 @@ mod list_tests {
         }
     }
 
+    /// Found by Crumpet OS's audience: "recip", typed for recipes, gave a site a court had
+    /// blocked, by the ending of its address.
+    #[test]
+    fn a_site_is_not_found_by_the_ending_of_its_address() {
+        let ids = |q: &str| -> Vec<String> { ON_TV.search(q, 20).unwrap().into_iter().map(|a| a.id.key).collect() };
+        for (typed, ending) in [("cloud", ".cloud"), ("health", ".health"), ("microsoft", ".microsoft")] {
+            // Only by a word before the ending, or by a listed site's name or what it is for.
+            for host in ids(typed).iter().filter(|host| listed(host).is_none() && host.ends_with(ending)) {
+                let called = host.rsplit_once('.').unwrap().0;
+                assert!(called.split('.').any(|label| label.starts_with(typed)), "{typed}: {host}");
+            }
+        }
+        assert!(top_hosts().contains(&"xnxx.health") && !ids("health").contains(&"xnxx.health".to_string()));
+        assert!(ids("zalan").contains(&"zalando.de".to_string()), "still by its name");
+    }
+
+    #[test]
+    fn a_site_a_court_had_blocked_is_never_suggested_whatever_its_address() {
+        for name in NAMED_IN_AN_ORDER {
+            assert!(!top_hosts().iter().any(|host| host.contains(name)), "{name}");
+            assert!(ON_TV.search(name, 20).unwrap().is_empty(), "{name}");
+            // Whoever types the whole address has it, marked, so that Family mode leaves it out.
+            for host in [format!("new7.{name}.example"), format!("5{name}.example"), format!("{name}36.example")] {
+                assert!(ON_TV.summary(&host).unwrap().restricted, "{host}");
+            }
+        }
+        assert!(!restricted_host("example.moviesda"), "an ending is no name");
+        assert!(!restricted_host("moviesdatabase.example"), "nor is the beginning of another's");
+        // A list fetched anew may hold one again.
+        assert_eq!(hosts_in("# made up\nkept.example\n7movierulz.example\nnew.moviesda-2.example\n"), ["kept.example"]);
+    }
+
+    /// Family mode knows a site by its marks alone, so one that plainly needs a mark and has
+    /// none is not on the list. (To be gone through again after the list is fetched anew.)
+    #[test]
+    fn no_much_visited_site_that_is_plainly_for_adults_or_betting_goes_unmarked() {
+        let plain = ["porn", "xnxx", "xvideo", "xhamster", "xxx", "missav", "faphouse", "satta", "dpboss"]; // (not shown)
+        for host in top_hosts().iter().filter(|host| plain.iter().any(|word| host.contains(word))) {
+            assert!(adult_host(host) || restricted_host(host), "{host}");
+        }
+    }
+
     #[test]
     fn widely_visited_sites_are_found_by_part_of_their_address_but_not_recommended() {
         let top = top_hosts();
-        assert!(top.len() > 800 && top.contains(&"archive.org"), "{}", top.len());
+        assert!(top.len() > 750 && top.contains(&"archive.org"), "{}", top.len());
         assert!(!top.iter().any(|h| h.starts_with("www.") || h.starts_with("accounts.")));
         // A site only on that list is found by searching.
         let only_there = top.iter().find(|h| listed(h).is_none() && !adult_host(h) && h.len() > 8).unwrap();

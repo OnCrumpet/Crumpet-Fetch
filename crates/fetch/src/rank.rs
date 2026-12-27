@@ -30,6 +30,11 @@ const EXACT_NAME: f32 = 0.20;
 /// own before a project anyone may call "Debian", however many download that.
 const MAKERS_OWN: f32 = 0.30;
 
+/// Added, beside an exact name, for a website on the list written by hand: "bbc" is the
+/// BBC before a chess program that a hundred people have starred. So little that a project
+/// many use keeps its place.
+const LISTED_SITE: f32 = 0.10;
+
 /// Added for an app on the hand-kept list of what nearly everyone expects: enough to
 /// lift the real Firefox above its look-alikes, not enough to beat an exact name.
 const ESSENTIAL: f32 = 0.12;
@@ -75,8 +80,9 @@ const MADE_FOR_TV: f32 = 1.0;
 const MADE_FOR_PHONE: f32 = 0.3;
 
 /// Taken off something that has to be bought, where what was typed is only the beginning
-/// of a longer word in its name: "disc" listed Disco Elysium before Discord, and "recip"
-/// three games before any app for recipes. Whoever has typed the whole word, or the
+/// of a longer word in its name, the first or a later one: "disc" listed Disco Elysium
+/// before Discord, "recip" three games before any app for recipes, and "solit" a game
+/// called something Solitaire before the free ones. Whoever has typed the whole word, or the
 /// whole name, may well mean the game. Not so much that a well-known game stands behind
 /// something hardly anyone uses ("hollow kn" is Hollow Knight).
 const TO_BE_BOUGHT: f32 = 0.2;
@@ -122,6 +128,7 @@ pub fn score(query: &str, app: &AppSummary, context: Context) -> f32 {
     CLOSENESS * close
         + if close >= 1.0 { EXACT_NAME } else { 0.0 }
         + if close >= 1.0 && makers_own(app) { MAKERS_OWN } else { 0.0 }
+        + if close >= 1.0 && listed_site(app) { LISTED_SITE } else { 0.0 }
         // (Not for a word in common with another of its makers' apps: Google Chrome is
         // not what "google authenticator" is for.)
         + if context.essential && close >= RESEMBLES { ESSENTIAL } else { 0.0 }
@@ -141,7 +148,8 @@ fn to_be_bought(app: &AppSummary) -> bool {
     app.installed_version.is_none() && crate::refine::cost(app).is_some_and(|cents| cents > 0)
 }
 
-/// Is what was typed the beginning of this app's name, and no whole word of it yet?
+/// Is what was typed the beginning of this app's name, or of a later word in it, and no
+/// whole word of it yet?
 fn only_begins(query: &str, app: &AppSummary) -> bool {
     let typed = words(query).concat();
     // (Thai, Lao, Burmese, Khmer, Chinese and Japanese are written with no spaces between
@@ -153,15 +161,37 @@ fn only_begins(query: &str, app: &AppSummary) -> bool {
     });
     spaced
         && !typed.is_empty()
-        && words(&app.name).concat().starts_with(&typed)
+        && {
+            let name = words(&app.name);
+            (0..name.len()).any(|from| ends_inside(&typed, &name[from..]))
+        }
         && !is_named(query, app)
         && !holds(query, app)
+}
+
+/// Is what was typed how these words begin, written together, and does it end inside one of
+/// them? ("spiderman" is two whole words of Marvel's Spider-Man Remastered.)
+fn ends_inside(typed: &str, name: &[String]) -> bool {
+    let mut left = typed;
+    for word in name {
+        match left.strip_prefix(word.as_str()) {
+            Some("") => return false,
+            Some(rest) => left = rest,
+            None => return word.starts_with(left),
+        }
+    }
+    false
 }
 
 /// From its maker itself, as Crumpet Market knows: a maker's website it lists, or a
 /// maker's own torrent.
 fn makers_own(app: &AppSummary) -> bool {
     app.id.source == SourceKind::Recipe || (app.id.source == SourceKind::Torrent && app.verified)
+}
+
+/// A website on the list written by hand.
+fn listed_site(app: &AppSummary) -> bool {
+    app.id.source == SourceKind::Web && crate::source::web::listed(&app.id.key).is_some()
 }
 
 /// Sort hits, best first. Ties keep the order they came in.
@@ -668,6 +698,13 @@ mod tests {
         let both = |price: &str| order("recip", vec![disaster(price), recipes()]);
         assert_eq!(both("$19.99")[0], "flathub:org.example.Recipes");
         assert_eq!(both("Free")[0], "steam:1", "one that costs nothing keeps its place");
+        // Nor where it begins a later word of the game's name.
+        let forbidden = |price: &str| game("steam:4", "Forbidden Solitaire", price, 4_000);
+        let patience = || app("flathub:org.example.Solitaire", "Solitaire", "Play patience", Some(600));
+        assert_eq!(order("solit", vec![forbidden("$11.19"), patience()])[0], "flathub:org.example.Solitaire");
+        // Two whole words of a name, typed as one, are no half a word.
+        let spider = game("steam:5", "Marvel's Spider-Man Remastered", "$59.99", 60_000);
+        assert!(!only_begins("spiderman", &spider) && only_begins("spiderm", &spider));
         // Where words are written together, half of one cannot be told from the whole.
         let climb = |price: &str| game("steam:3", "登山模拟器", price, 4_000);
         let map = || app("flathub:org.example.Map", "登山地图", "Paths", Some(600));
@@ -678,6 +715,17 @@ mod tests {
         let tool = app("aur:hollow-knight-mods", "hollow-knight-mods", "Mods for a game", Some(12));
         let knight = game("steam:2", "Hollow Knight", "$14.99", 90_000);
         assert_eq!(order("hollow kn", vec![tool, knight])[0], "steam:2");
+    }
+
+    /// Found by Crumpet OS's audience: a chess program called "bbc" came before the BBC.
+    #[test]
+    fn a_well_known_site_comes_before_a_little_used_project_of_its_name() {
+        let chess = |stars: u64| app("github:example/bbc", "bbc", "A chess engine", Some(stars));
+        let site = || app("web:bbc.co.uk", "BBC", "News and sport", None);
+        assert_eq!(order("bbc", vec![chess(113), site()])[0], "web:bbc.co.uk");
+        assert_eq!(order("bbc", vec![site(), chess(5_000)])[0], "github:example/bbc", "one that many use");
+        let unlisted = app("web:bbc.example", "BBC", "", None);
+        assert_eq!(order("bbc", vec![chess(300), unlisted])[0], "github:example/bbc", "not on the list");
     }
 
     /// Found on Google TV: the phone's Jellyfin from Google Play came first, the TV's
