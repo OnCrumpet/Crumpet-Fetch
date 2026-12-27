@@ -625,9 +625,23 @@ fn an_app_teacake_could_not_remove_stays() {
     std::fs::rename(&runner, trial.root.join("away")).unwrap();
     assert!(remove(&trial.dirs, &run).is_err() && run.is_file());
     std::fs::rename(trial.root.join("away"), &runner).unwrap();
-    // Removed already without Crumpet, it is only forgotten. (Teacake says no more of that
-    // than that it failed.)
+    // Removed already without Crumpet, it is only forgotten. (Teacake 0.1.0 says no more of
+    // that than that it failed, and leaves what was saved in it. Later ones take that away.)
     list(PACKAGE, "droidloom");
+    for later in ["0.1.1", "0.2.0", "0.10.0"] {
+        trial.says("version", &format!("teacake {later}"));
+        assert!(stays_behind(&trial.dirs, &run).is_none(), "{later}");
+        assert!(remove(&trial.dirs, &run).is_err() && run.is_file(), "{later}: what was saved may still be there");
+    }
+    trial.fails("uninstall", "not_installed", "not there");
+    let (kept, runs) = (trial.folder(), trial.root.join("kept"));
+    std::fs::create_dir(&runs).unwrap();
+    std::fs::copy(kept.join("run"), runs.join("run")).unwrap();
+    remove(&trial.dirs, &run).unwrap();
+    assert!(!kept.exists(), "nothing of it was there");
+    std::fs::rename(runs, kept).unwrap();
+    trial.fails("uninstall", "general", "not installed");
+    trial.says("version", "teacake 0.1.0");
     assert!(stays_behind(&trial.dirs, &run).unwrap().starts_with("This app had been removed"));
     // Its entry in the app menu goes, and nobody else's.
     std::fs::create_dir_all(&trial.dirs.menu).unwrap();
