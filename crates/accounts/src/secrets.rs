@@ -53,6 +53,10 @@ pub trait Vault: Send + Sync {
     fn take_over(&self) -> Result<()> {
         Ok(())
     }
+    /// The private file beside a keyring, for what the keyring does not take now.
+    fn aside(&self) -> Option<&FileVault> {
+        None
+    }
 }
 
 /// Where in the settings a sign-in is.
@@ -163,6 +167,10 @@ pub struct Keeper {
     /// What each sign-in was when last looked at, where the vault is a file: one that
     /// was there and is now empty was signed out of.
     seen: Mutex<BTreeMap<&'static str, bool>>,
+    /// Stores whose key the keyring did not take this run: it is in the private file, and
+    /// the keyring is not asked about it again before the next start, which moves it. (A
+    /// locked one would show its password prompt each time.)
+    aside: Mutex<Vec<&'static str>>,
 }
 
 impl Keeper {
@@ -177,6 +185,7 @@ impl Keeper {
             worker: Mutex::default(),
             stuck: Mutex::default(),
             seen: Mutex::default(),
+            aside: Mutex::default(),
         }
     }
 
@@ -278,14 +287,34 @@ impl Keeper {
 }
 
 impl Keeper {
-    /// Keep a store's key to the person's account (in the keyring, or without one in
-    /// the private file `secrets.json`). An error when it could not be kept: the
-    /// person is then not signed in, and is told.
+    /// The private file, where it has this store's key because the keyring did not take it
+    /// this run. (It may have since: a prompt answered late moves it.)
+    fn set_aside(&self, name: &str) -> Option<(&FileVault, String)> {
+        let file = self.vault.aside().filter(|_| self.aside.lock().unwrap().contains(&name))?;
+        Some((file, file.get(name).ok()??))
+    }
+
+    /// Keep a store's key to the person's account: in the keyring, or in the private file
+    /// `secrets.json` where there is none or it did not take the key. A computer or a TV
+    /// that logs in by itself has a locked keyring, and whoever has just been through a
+    /// store's sign-in page is not to lose that for it. [`Keeper::in_trouble`] then says so,
+    /// and the next start moves the key. An error when it could not be kept: the person is
+    /// then not signed in, and is told.
     pub fn put(&self, name: &'static str, value: &str) -> Result<()> {
-        let (vault, value) = (self.vault.clone(), value.to_string());
-        let kept = self.ask(self.patience, move || vault.set(name, &value)).unwrap_or_else(|| {
-            Err(crumpet_fetch::error::Error::Unsupported("The system's keyring did not answer.".into()))
-        });
+        let kept = match self.set_aside(name) {
+            Some((file, _)) => file.set(name, value),
+            None => {
+                let (vault, given) = (self.vault.clone(), value.to_string());
+                match (self.ask(self.patience, move || vault.set(name, &given)), self.vault.aside()) {
+                    (Some(Ok(())), _) => Ok(()),
+                    (_, Some(file)) => file.set(name, value).inspect(|()| self.aside.lock().unwrap().push(name)),
+                    (Some(refused), None) => refused,
+                    (None, None) => {
+                        Err(crumpet_fetch::error::Error::Unsupported("The system's keyring did not answer.".into()))
+                    }
+                }
+            }
+        };
         if kept.is_ok() {
             self.owed.lock().unwrap().retain(|other| *other != name);
             self.away.lock().unwrap().retain(|other| *other != name);
@@ -305,6 +334,9 @@ impl Keeper {
         if away || self.owed.lock().unwrap().contains(&name) {
             return Some(None);
         }
+        if let Some((_, kept)) = self.set_aside(name) {
+            return Some(Some(kept));
+        }
         let vault = self.vault.clone();
         self.ask(self.patience, move || vault.get(name)).and_then(|kept| kept.ok())
     }
@@ -320,7 +352,12 @@ impl Keeper {
             }
         }
         let vault = self.vault.clone();
-        if !matches!(self.ask(self.patience, move || vault.forget(name)), Some(Ok(()))) {
+        let told = self.ask(self.patience, move || vault.forget(name));
+        self.aside.lock().unwrap().retain(|other| *other != name);
+        if !matches!(told, Some(Ok(()))) {
+            // The file is cleared now, whenever the keyring can be: nothing encrypts it.
+            // (Where that fails, what is owed clears both.)
+            let _ = self.vault.aside().map(|file| file.forget(name));
             let mut owed = self.owed.lock().unwrap();
             if !owed.contains(&name) {
                 owed.push(name);
@@ -556,6 +593,21 @@ impl FileVault {
     }
 }
 
+impl FileVault {
+    /// Forget what is kept under `name`, if it is this and nothing newer.
+    fn forget_same(&self, name: &str, value: &str) -> Result<()> {
+        let _turn = self.turn.lock().unwrap();
+        let _other_apps = crumpet_fetch::turn::Turn::wait(&self.path);
+        let mut kept = self.read()?;
+        if kept.get(name).is_some_and(|there| there == value) {
+            kept.remove(name);
+            kept.remove(&format!("{name}{NEWER}"));
+            self.write(&kept)?;
+        }
+        Ok(())
+    }
+}
+
 impl Vault for FileVault {
     fn place(&self) -> Place {
         Place::File
@@ -629,8 +681,18 @@ impl Vault for Together {
     }
 
     fn set(&self, name: &str, value: &str) -> Result<()> {
+        let before = self.file.get(name).ok().flatten();
         self.keyring.set(name, value)?;
-        self.file.forget(name)
+        // The keyring may have waited long for its password. What came into the file
+        // meanwhile goes only where it is this very key: a store may have given a newer one.
+        for old in before.iter().map(String::as_str).chain([value]) {
+            self.file.forget_same(name, old)?;
+        }
+        Ok(())
+    }
+
+    fn aside(&self) -> Option<&FileVault> {
+        Some(&self.file)
     }
 
     fn forget(&self, name: &str) -> Result<()> {

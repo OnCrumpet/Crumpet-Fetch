@@ -532,3 +532,79 @@ fn signed_in_again_without_the_keyring_the_newer_sign_in_stands() {
     assert!(!dir.join("secrets.json").exists() && keeper.all_in_keyring());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A keyring that asks for its password, as one does on a computer that logs in by itself.
+fn asking(name: &str) -> (PathBuf, Arc<Pretend>, Keeper) {
+    let (dir, keyring) = (empty(name), Arc::new(Pretend::default()));
+    let mut keeper = start(Some(&keyring), &dir, &mut SignIns::default());
+    keeper.patience = std::time::Duration::from_millis(100);
+    *keyring.slow.lock().unwrap() = std::time::Duration::from_millis(600);
+    (dir, keyring, keeper)
+}
+
+const ANSWERED: std::time::Duration = std::time::Duration::from_millis(1500);
+
+#[test]
+fn a_keyring_waiting_for_its_password_does_not_cost_the_person_their_sign_in() {
+    let (dir, keyring, keeper) = asking("asking");
+    keeper.put(EPIC, "session").unwrap();
+    assert_eq!(keeper.take(EPIC).as_deref(), Some("session"), "signed in at once");
+    assert!(keeper.in_trouble(), "and it is said where it is");
+    // The person types the password after all: it moves, without another start.
+    std::thread::sleep(ANSWERED);
+    *keyring.slow.lock().unwrap() = std::time::Duration::ZERO;
+    assert_eq!(keyring.has(EPIC).as_deref(), Some("session"));
+    assert!(!dir.join("secrets.json").exists());
+    assert_eq!(keeper.take(EPIC).as_deref(), Some("session"));
+    assert!(keeper.all_in_keyring());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_password_typed_late_does_not_bring_an_older_session_back() {
+    let (dir, keyring, keeper) = asking("late");
+    keeper.put(EPIC, "first").unwrap();
+    // Epic gives another each time one is used.
+    keeper.put(EPIC, "second").unwrap();
+    std::thread::sleep(ANSWERED);
+    *keyring.slow.lock().unwrap() = std::time::Duration::ZERO;
+    assert_eq!(keyring.has(EPIC).as_deref(), Some("first"), "the late answer did land");
+    assert_eq!(keeper.take(EPIC).as_deref(), Some("second"));
+    let keeper = start(Some(&keyring), &dir, &mut SignIns::default());
+    assert_eq!((keyring.has(EPIC).as_deref(), keeper.take(EPIC).as_deref()), (Some("second"), Some("second")));
+    assert!(!dir.join("secrets.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn signed_out_while_the_keyring_waits_nothing_stays_in_the_private_file_or_comes_back() {
+    let (dir, keyring, keeper) = asking("out");
+    keeper.put(EPIC, "session").unwrap();
+    keeper.forget(EPIC);
+    assert!(!dir.join("secrets.json").exists(), "gone now, not at the next start");
+    assert_eq!(keeper.take(EPIC), None);
+    let mut state = keeper.stow(&SignIns::default());
+    assert_eq!(state.signed_out, ["epic"]);
+    std::thread::sleep(ANSWERED);
+    *keyring.slow.lock().unwrap() = std::time::Duration::ZERO;
+    let keeper = start(Some(&keyring), &dir, &mut state);
+    assert_eq!((keyring.has(EPIC), keeper.take(EPIC)), (None, None));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_locked_keyring_is_asked_once_for_a_sign_in_and_takes_it_at_the_next_start() {
+    let (dir, keyring) = (empty("refuses"), Arc::new(Pretend::default()));
+    let keeper = start(Some(&keyring), &dir, &mut SignIns::default());
+    *keyring.locked.lock().unwrap() = true;
+    keeper.put(EPIC, "first").unwrap();
+    let asked = *keyring.asked.lock().unwrap();
+    keeper.put(EPIC, "second").unwrap();
+    assert_eq!(keeper.take(EPIC).as_deref(), Some("second"));
+    assert_eq!(*keyring.asked.lock().unwrap(), asked, "its password box is not shown each time");
+    *keyring.locked.lock().unwrap() = false;
+    let keeper = start(Some(&keyring), &dir, &mut SignIns::default());
+    assert_eq!(keyring.has(EPIC).as_deref(), Some("second"));
+    assert!(!dir.join("secrets.json").exists() && keeper.all_in_keyring());
+    let _ = std::fs::remove_dir_all(&dir);
+}
