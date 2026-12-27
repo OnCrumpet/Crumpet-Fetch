@@ -163,10 +163,24 @@ fn only_begins(query: &str, app: &AppSummary) -> bool {
         && !typed.is_empty()
         && {
             let name = words(&app.name);
-            (0..name.len()).any(|from| name[from..].concat().starts_with(&typed))
+            (0..name.len()).any(|from| ends_inside(&typed, &name[from..]))
         }
         && !is_named(query, app)
         && !holds(query, app)
+}
+
+/// Is what was typed how these words begin, written together, and does it end inside one of
+/// them? ("spiderman" is two whole words of Marvel's Spider-Man Remastered.)
+fn ends_inside(typed: &str, name: &[String]) -> bool {
+    let mut left = typed;
+    for word in name {
+        match left.strip_prefix(word.as_str()) {
+            Some("") => return false,
+            Some(rest) => left = rest,
+            None => return word.starts_with(left),
+        }
+    }
+    false
 }
 
 /// From its maker itself, as Crumpet Market knows: a maker's website it lists, or a
@@ -688,6 +702,9 @@ mod tests {
         let forbidden = |price: &str| game("steam:4", "Forbidden Solitaire", price, 4_000);
         let patience = || app("flathub:org.example.Solitaire", "Solitaire", "Play patience", Some(600));
         assert_eq!(order("solit", vec![forbidden("$11.19"), patience()])[0], "flathub:org.example.Solitaire");
+        // Two whole words of a name, typed as one, are no half a word.
+        let spider = game("steam:5", "Marvel's Spider-Man Remastered", "$59.99", 60_000);
+        assert!(!only_begins("spiderman", &spider) && only_begins("spiderm", &spider));
         // Where words are written together, half of one cannot be told from the whole.
         let climb = |price: &str| game("steam:3", "登山模拟器", price, 4_000);
         let map = || app("flathub:org.example.Map", "登山地图", "Paths", Some(600));

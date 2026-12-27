@@ -26,6 +26,9 @@
 
 All fetched 2026-11-21. `web-top.txt` and `adult-hosts.txt.gz` go stale and want
 refreshing now and then; nothing in Crumpet Market fetches them at run time.
+`web-top.txt` was gone through by hand on 2026-12-27 (its first line says what was
+left out). A list fetched anew brings those sites back: compare it with the one here, and
+go through what is new in the same way.
 
 The credits these licences ask for are in [NOTICES.md](NOTICES.md), which goes into
 every release with the notices for the code (Crumpet Market's `scripts/notices.py`

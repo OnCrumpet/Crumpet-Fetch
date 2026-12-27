@@ -10,8 +10,8 @@
 //!   what each is for. These are what the home page recommends.
 //! * `data/web-top.txt`: the hosts among the thousand most visited by Chrome's users,
 //!   so that a site is found by typing part of its name. Bare addresses, in no order,
-//!   found by searching and never recommended. Gone through by hand for sites that offer
-//!   films, comics, broadcasts or programs with no sign of a right to: those are left out.
+//!   found by searching and never recommended. Gone through by hand: sites recognised as
+//!   offering films, comics, broadcasts or programs with no sign of a right to are left out.
 //! * `data/adult-hosts.txt.gz`: some sixty thousand addresses of sites for adults, so
 //!   that one is recognised whether or not it is on the other two lists.
 //!
@@ -100,16 +100,18 @@ impl Websites {
 /// The hosts among the thousand most visited, tidied. See the module's notes.
 pub fn top_hosts() -> &'static [&'static str] {
     static LIST: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| {
-        include_str!("../../data/web-top.txt")
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#') && valid_key(SourceKind::Web, line))
-            // (Also after the list is fetched again: such sites move to a new address
-            // every few weeks, and no list of addresses keeps up.)
-            .filter(|line| !named_in_an_order(line))
-            .collect()
-    })
+    LIST.get_or_init(|| hosts_in(include_str!("../../data/web-top.txt")))
+}
+
+/// The hosts of such a list that may be suggested.
+fn hosts_in(list: &str) -> Vec<&str> {
+    list.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#') && valid_key(SourceKind::Web, line))
+        // (Also after the list is fetched again: such sites move to a new address
+        // every few weeks, and no list of addresses keeps up.)
+        .filter(|line| !named_in_an_order(line))
+        .collect()
 }
 
 /// Widely visited addresses that are not what someone who types a service's name is
@@ -131,7 +133,6 @@ const NOT_THE_SERVICE: &[&str] = &[
     "support.microsoft.com",
     "tiktokio.com",
     "snaptik.app",
-    "en1.savefrom.net",
 ];
 
 /// Programs whose names are addresses, of pages that only tell of them: "paint.net" is
@@ -164,10 +165,14 @@ pub fn adult_host(host: &str) -> bool {
 /// 2026-12-11, as TorrentFreak reported it; only names seen on the list of visited sites.]
 const NAMED_IN_AN_ORDER: &[&str] = &["movierulz", "filmyfly", "filmyzilla", "hdhub4u", "moviesda", "isaidub"]; // (not shown)
 
-/// Does the address, but for its ending, hold one of those names?
+/// Does the address, but for its ending, bear one of those names? Such sites put a number
+/// before or behind it. (Not letters: "moviesdatabase" is another's name.)
 fn named_in_an_order(host: &str) -> bool {
     let host = host.to_ascii_lowercase();
-    host.split('.').rev().skip(1).any(|label| NAMED_IN_AN_ORDER.iter().any(|name| label.contains(name)))
+    host.split('.').rev().skip(1).any(|label| {
+        NAMED_IN_AN_ORDER.contains(&label.trim_matches(|c: char| c.is_ascii_digit() || c == '-'))
+            || NAMED_IN_AN_ORDER.contains(&label)
+    })
 }
 
 /// Is this a gambling site, or one known for piracy? Such sites are shown like any
@@ -572,12 +577,25 @@ mod list_tests {
             }
         }
         assert!(!restricted_host("example.moviesda"), "an ending is no name");
+        assert!(!restricted_host("moviesdatabase.example"), "nor is the beginning of another's");
+        // A list fetched anew may hold one again.
+        assert_eq!(hosts_in("# made up\nkept.example\n7movierulz.example\nnew.moviesda-2.example\n"), ["kept.example"]);
+    }
+
+    /// Family mode knows a site by its marks alone, so one that plainly needs a mark and has
+    /// none is not on the list. (To be gone through again after the list is fetched anew.)
+    #[test]
+    fn no_much_visited_site_that_is_plainly_for_adults_or_betting_goes_unmarked() {
+        let plain = ["porn", "xnxx", "xvideo", "xhamster", "xxx", "missav", "faphouse", "satta", "dpboss"]; // (not shown)
+        for host in top_hosts().iter().filter(|host| plain.iter().any(|word| host.contains(word))) {
+            assert!(adult_host(host) || restricted_host(host), "{host}");
+        }
     }
 
     #[test]
     fn widely_visited_sites_are_found_by_part_of_their_address_but_not_recommended() {
         let top = top_hosts();
-        assert!(top.len() > 800 && top.contains(&"archive.org"), "{}", top.len());
+        assert!(top.len() > 750 && top.contains(&"archive.org"), "{}", top.len());
         assert!(!top.iter().any(|h| h.starts_with("www.") || h.starts_with("accounts.")));
         // A site only on that list is found by searching.
         let only_there = top.iter().find(|h| listed(h).is_none() && !adult_host(h) && h.len() > 8).unwrap();
