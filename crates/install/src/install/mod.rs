@@ -523,8 +523,8 @@ fn execute_step(
         });
     }
 
-    // Teacake looks at no signature: what F-Droid's signed list says of the file is the only
-    // check there is.
+    // Teacake checks that a file is signed, not who by: only F-Droid's signed list says that
+    // this is the file it should be.
     if plan.action == Action::AndroidApp && checkable_digest(asset).is_none() {
         return Err(Error::Unsupported("There is no checksum for this app, so it was not installed.".to_string()));
     }

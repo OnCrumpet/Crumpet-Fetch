@@ -41,14 +41,35 @@ fn enough(version: libc::c_long) -> bool {
 /// The one to fetch on a computer that has none. Always one that was tried with Crumpet,
 /// never "the newest".
 ///
-/// [None yet: on 2026-12-26 Teacake had published no version. Until one is written here,
+/// [None for 64-bit ARM: Teacake publishes one, but on 2026-12-26 nobody had run it. There,
 /// only a computer that has Teacake already is offered Android apps.]
-pub fn release(_arch: Arch) -> Option<Release> {
-    None
+pub fn release(arch: Arch) -> Option<Release> {
+    (arch == Arch::X86_64).then_some(Release {
+        version: "0.1.1",
+        url: "https://github.com/OnCrumpet/Teacake/releases/download/v0.1.1/teacake-0.1.1-x86_64.tar.gz",
+        sha256: "08b4a095d3290775bdf46721f5158be0d3df49d883afd6a326dcec12b9e69892",
+    })
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
+    use crate::platform::Arch;
+
+    #[test]
+    fn the_version_to_fetch_is_named_the_same_throughout() {
+        let release = super::release(Arch::X86_64).unwrap();
+        let version = release.version;
+        assert_eq!(
+            release.url,
+            format!(
+                "https://github.com/OnCrumpet/Teacake/releases/download/v{version}/teacake-{version}-x86_64.tar.gz"
+            )
+        );
+        assert!(release.sha256.len() == 64 && release.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!([Arch::Aarch64, Arch::X86, Arch::Arm32].map(super::release), [None; 3], "none that was not tried");
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_engine_that_could_not_keep_apps_apart_is_not_enough() {
         assert_eq!([-1, 0, 1, 2, 7].map(super::enough), [false, false, false, true, true]);
