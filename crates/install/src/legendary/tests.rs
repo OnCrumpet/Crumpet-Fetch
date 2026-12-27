@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::test_program::a_program;
+use crumpet_fetch_accounts::secrets::{FileVault, Keeper, EPIC};
+use std::sync::Arc;
 
 const CODE: &str = "0123456789abcdef0123456789abcdef";
 
@@ -127,7 +129,10 @@ impl Kept for Ring {
     fn session(&self) -> Result<Option<String>> {
         Ok(self.0.lock().unwrap().clone())
     }
-    fn keep(&self, session: &str) -> Result<()> {
+    fn sign_outs(&self) -> u32 {
+        0
+    }
+    fn keep(&self, session: &str, _: u32) -> Result<()> {
         *self.0.lock().unwrap() = Some(session.to_string());
         Ok(())
     }
@@ -196,7 +201,7 @@ fn a_session_epic_refuses_is_told_apart_and_no_address_is_repeated() {
         .to_string()
         .contains("Sign in to Epic"));
     let ring = Ring::default();
-    ring.keep(r#"{"refresh_token":"old","account_id":"7","displayName":"Ada"}"#).unwrap();
+    ring.keep(r#"{"refresh_token":"old","account_id":"7","displayName":"Ada"}"#, 0).unwrap();
     let said = library(&NoNet, &dirs, &ring, &mut || true).unwrap_err().to_string();
     assert!(said.contains("Sign in to Epic again"), "{said}");
     assert!(nothing_left(&dirs));
@@ -208,7 +213,7 @@ fn a_session_epic_refuses_is_told_apart_and_no_address_is_repeated() {
 fn a_game_is_downloaded_found_and_forgotten_once_its_folder_is_gone() {
     let Some(dirs) = device("download") else { return };
     let ring = Ring::default();
-    ring.keep(r#"{"refresh_token":"r1","account_id":"7","displayName":"Ada"}"#).unwrap();
+    ring.keep(r#"{"refresh_token":"r1","account_id":"7","displayName":"Ada"}"#, 0).unwrap();
     let folder = dirs.applications.join("Epic").join("Tide");
     // What Legendary noted of what is owned: one add-on that comes, one that is gone from
     // the account, one that is no download, and another game's.
@@ -247,7 +252,7 @@ fn stopping_a_download_stops_legendary_and_the_session_was_gone_long_before() {
     let Some(dirs) = device("stopped") else { return };
     std::fs::write(home(&dirs).join("slow"), "").unwrap();
     let ring = Ring::default();
-    ring.keep(r#"{"refresh_token":"r1","account_id":"7","displayName":"Ada"}"#).unwrap();
+    ring.keep(r#"{"refresh_token":"r1","account_id":"7","displayName":"Ada"}"#, 0).unwrap();
     let (left, from) = (home(&dirs).join("left"), std::time::Instant::now());
     let folder = dirs.applications.join("Epic").join("Tide");
     let stopped = download(&NoNet, &dirs, &ring, "Tide", "windows", &folder, &mut |_, _| !left.is_file());
@@ -261,7 +266,7 @@ fn stopping_a_download_stops_legendary_and_the_session_was_gone_long_before() {
 fn a_download_that_failed_is_not_told_as_done_though_legendary_ends_well() {
     let Some(dirs) = device("ends-well") else { return };
     let ring = Ring::default();
-    ring.keep(LENT).unwrap();
+    ring.keep(LENT, 0).unwrap();
     let folder = dirs.applications.join("Epic").join("Tide");
     let set = |name: &str, on: bool| match on {
         true => std::fs::write(home(&dirs).join(name), "").unwrap(),
@@ -298,7 +303,7 @@ fn a_download_that_failed_is_not_told_as_done_though_legendary_ends_well() {
 fn a_download_with_a_file_that_cannot_be_written_goes_on_from_the_files_before_it() {
     let Some(dirs) = device("cannot-write") else { return };
     let ring = Ring::default();
-    ring.keep(LENT).unwrap();
+    ring.keep(LENT, 0).unwrap();
     let folder = dirs.applications.join("Epic").join("Tide");
     let set = |name: &str| std::fs::write(home(&dirs).join(name), "").unwrap();
     let get = || download(&NoNet, &dirs, &ring, "Tide", "windows", &folder, &mut |_, _| true);
@@ -338,7 +343,7 @@ fn a_new_key_is_kept_also_when_nobody_waits_for_the_list() {
     let Some(dirs) = device("list-left") else { return };
     std::fs::write(home(&dirs).join("list-waits"), "").unwrap();
     let ring = Ring::default();
-    ring.keep(LENT).unwrap();
+    ring.keep(LENT, 0).unwrap();
     let renewed = home(&dirs).join("renewed");
     let stopped = library(&NoNet, &dirs, &ring, &mut || !renewed.is_file());
     assert!(matches!(stopped, Err(Error::Cancelled)), "{stopped:?}");
@@ -354,6 +359,41 @@ fn a_new_key_is_kept_also_when_nobody_waits_for_the_list() {
     });
     assert!(stopped.is_err());
     assert_eq!(ring.session().unwrap(), None);
+}
+
+/// The person signs out right after the session was looked at for the second time: once
+/// lent, once to see whether they are still signed in.
+struct SignsOut(Keeper, Mutex<u32>);
+impl Kept for SignsOut {
+    fn session(&self) -> Result<Option<String>> {
+        let session = self.0.session();
+        let mut looks = self.1.lock().unwrap();
+        *looks += 1;
+        if *looks == 2 {
+            self.0.forget(EPIC);
+        }
+        session
+    }
+    fn sign_outs(&self) -> u32 {
+        Kept::sign_outs(&self.0)
+    }
+    fn keep(&self, session: &str, sign_outs: u32) -> Result<()> {
+        self.0.keep(session, sign_outs)
+    }
+}
+
+#[test]
+fn signed_out_just_before_the_new_key_is_kept_nobody_is_signed_in_again() {
+    let Some(dirs) = device("signs-out") else { return };
+    let file = dirs.config.join("secrets.json");
+    let keeper = Keeper::new(Arc::new(FileVault::new(file.clone())));
+    keeper.put(EPIC, LENT).unwrap();
+    let kept = SignsOut(keeper, Mutex::default());
+    let said = library(&NoNet, &dirs, &kept, &mut || true).unwrap_err().to_string();
+    assert!(said.contains("Sign in to Epic"), "{said}");
+    assert_eq!((*kept.1.lock().unwrap(), kept.0.look(EPIC)), (2, Some(None)));
+    assert!(!std::fs::read_to_string(&file).unwrap_or_default().contains("refresh_token"));
+    assert!(nothing_left(&dirs));
 }
 
 #[test]
@@ -372,7 +412,7 @@ fn large(name: &str, steps: &str) -> Option<(usize, Result<EpicAccount>)> {
     let dirs = device(name)?;
     std::fs::write(home(&dirs).join("large"), steps).unwrap();
     let ring = Ring::default();
-    ring.keep(LENT).unwrap();
+    ring.keep(LENT, 0).unwrap();
     let answer = library(&NoNet, &dirs, &ring, &mut || true);
     assert!(nothing_left(&dirs));
     let asked = lists(&dirs);
@@ -420,7 +460,7 @@ fn nobody_waits_out_a_pause_who_has_stopped_the_sign_in() {
     let Some(dirs) = device("large-stop") else { return };
     std::fs::write(home(&dirs).join("large"), "5 5 5").unwrap();
     let ring = Ring::default();
-    ring.keep(LENT).unwrap();
+    ring.keep(LENT, 0).unwrap();
     let noted = data(&dirs).join("metadata").join("4.json");
     // (Stopped once the first try has ended, which hands the session back.)
     let pause = Duration::from_secs(20);
@@ -434,7 +474,7 @@ fn nobody_waits_out_a_pause_who_has_stopped_the_sign_in() {
 fn a_session_left_by_an_app_that_ended_too_early_is_not_lost_and_signing_out_removes_it() {
     let Some(dirs) = device("left-over") else { return };
     let ring = Ring::default();
-    ring.keep(LENT).unwrap();
+    ring.keep(LENT, 0).unwrap();
     std::fs::create_dir_all(data(&dirs)).unwrap();
     let file = data(&dirs).join("user.json");
     let leave = |text: &str| {
@@ -465,7 +505,7 @@ fn one_app_at_a_time_has_the_session() {
     std::fs::create_dir_all(&dirs.config).unwrap();
     let theirs = Turn::wait(&dirs.config.join("epic-sign-in"));
     let ring = Ring::default();
-    ring.keep(LENT).unwrap();
+    ring.keep(LENT, 0).unwrap();
     std::thread::scope(|scope| {
         let waiting = scope.spawn(|| library(&NoNet, &dirs, &ring, &mut || true));
         std::thread::sleep(Duration::from_millis(1500));
@@ -507,6 +547,7 @@ fn live_the_real_legendary_says_what_epic_refused() {
     assert!(program(&dirs).is_file() && nothing_left(&dirs));
     ring.keep(
         r#"{"refresh_token":"made-up","account_id":"7","displayName":"Ada","expires_at":"1970-01-01T00:00:00.000Z"}"#,
+        0,
     )
     .unwrap();
     let said = library(&http, &dirs, &ring, &mut || true).unwrap_err().to_string();

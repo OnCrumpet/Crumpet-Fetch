@@ -773,6 +773,38 @@ fn a_key_looked_for_while_the_person_signs_out_is_not_handed_out() {
 }
 
 #[test]
+fn a_key_looked_for_is_not_handed_out_after_a_sign_out_that_is_over_already() {
+    let (dir, keyring) = (empty("over-already"), Arc::new(Pretend::default()));
+    let keeper = Arc::new(start(Some(&keyring), &dir, &mut SignIns::default()));
+    keeper.put(EPIC, "session").unwrap();
+    // (Signing out waits its turn with the keyring; what is left of one that is over is
+    // that it was counted.)
+    let signed_out = keeper.clone();
+    *keyring.during_a_look.lock().unwrap() = Some(Box::new(move || {
+        *signed_out.forgotten.lock().unwrap().entry(EPIC).or_default() += 1;
+    }));
+    assert_eq!(keeper.look(EPIC), Some(None));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_key_renewed_from_before_a_sign_out_is_not_kept_and_a_new_sign_in_is() {
+    let (dir, keyring) = (empty("renewed"), Arc::new(Pretend::default()));
+    let keeper = start(Some(&keyring), &dir, &mut SignIns::default());
+    keeper.put(EPIC, "first").unwrap();
+    let before = keeper.sign_outs(EPIC);
+    keeper.put_since(EPIC, "second", before).unwrap();
+    assert_eq!(keeper.take(EPIC).as_deref(), Some("second"));
+    keeper.forget(EPIC);
+    let renewed = keeper.put_since(EPIC, "third", before);
+    assert!(matches!(renewed, Err(Error::Cancelled)), "{renewed:?}");
+    assert_eq!((keyring.has(EPIC), keeper.look(EPIC)), (None, Some(None)));
+    keeper.put(EPIC, "in again").unwrap();
+    assert_eq!(keeper.take(EPIC).as_deref(), Some("in again"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_locked_keyring_is_asked_once_for_a_sign_in_and_takes_it_at_the_next_start() {
     let (dir, keyring) = (empty("refuses"), Arc::new(Pretend::default()));
     let keeper = start(Some(&keyring), &dir, &mut SignIns::default());

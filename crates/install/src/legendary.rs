@@ -114,6 +114,8 @@ struct Session<'a> {
     real: PathBuf,
     /// What was lent, to tell whether the person signed in or out meanwhile.
     before: Option<String>,
+    /// How often they had signed out by then.
+    sign_outs: u32,
     kept: &'a dyn Kept,
     _turn: Turn,
     _one: MutexGuard<'static, ()>,
@@ -126,6 +128,7 @@ impl<'a> Session<'a> {
         std::fs::create_dir_all(&dirs.config)?;
         let _turn = Turn::wait(&dirs.config.join("epic-sign-in"));
         // Read only once it is this one's turn: it may just have been changed.
+        let sign_outs = kept.sign_outs();
         let before = kept.session()?;
         if before.is_none() && !signing_in {
             return Err(crate::said::sign_in_to_epic());
@@ -140,11 +143,11 @@ impl<'a> Session<'a> {
         }
         let file = data.join("user.json");
         let real = real(&file);
-        let before = before.map(|before| left_over(&file, &real, kept, before));
+        let before = before.map(|before| left_over(&file, &real, kept, before, sign_outs));
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_file(&real);
         let real = if point(&file, &real) { real } else { file.clone() };
-        let session = Session { file, real, before, kept, _turn, _one };
+        let session = Session { file, real, before, sign_outs, kept, _turn, _one };
         if let (Some(before), false) = (&session.before, signing_in) {
             private(&session.real, before)?;
         }
@@ -165,7 +168,11 @@ impl<'a> Session<'a> {
             return Err(crate::said::sign_in_to_epic());
         }
         if self.before.as_ref() != Some(&now) {
-            self.kept.keep(&now)?;
+            // (They may also sign out right now: then it is not kept.)
+            self.kept.keep(&now, self.sign_outs).map_err(|e| match e {
+                Error::Cancelled => crate::said::sign_in_to_epic(),
+                e => e,
+            })?;
         }
         Ok(now)
     }
@@ -181,12 +188,12 @@ impl Drop for Session<'_> {
 /// The session to lend: the one kept, or a newer one that an app which ended too early
 /// (it crashed; what is in memory only does not outlive the computer's own end) left lying there. Epic no longer takes
 /// the one kept once it has given another.
-fn left_over(file: &Path, real: &Path, kept: &dyn Kept, before: String) -> String {
+fn left_over(file: &Path, real: &Path, kept: &dyn Kept, before: String, sign_outs: u32) -> String {
     let found = [real, file].iter().find_map(|at| std::fs::read_to_string(at).ok());
     let Some(found) = found.and_then(|text| epic_account::session_of(&text, cfg!(windows))) else { return before };
     let account =
         |session: &str| serde_json::from_str::<serde_json::Value>(session).ok().map(|s| s["account_id"].clone());
-    if found == before || account(&found) != account(&before) || kept.keep(&found).is_err() {
+    if found == before || account(&found) != account(&before) || kept.keep(&found, sign_outs).is_err() {
         return before;
     }
     found
@@ -300,7 +307,10 @@ impl Kept for InHand {
     fn session(&self) -> Result<Option<String>> {
         Ok(self.0.lock().unwrap().clone())
     }
-    fn keep(&self, session: &str) -> Result<()> {
+    fn sign_outs(&self) -> u32 {
+        0
+    }
+    fn keep(&self, session: &str, _: u32) -> Result<()> {
         *self.0.lock().unwrap() = Some(session.to_string());
         Ok(())
     }
@@ -326,7 +336,7 @@ pub fn sign_in(
         e @ Error::Io(_) => e,
         _ => Error::NotFound("Epic did not know that sign-in. Try signing in again.".into()),
     })?;
-    // (The code is used up: a list that did not come is asked for again, before the
+    // (The code is used up: a list that Epic broke off is asked for again, before the
     // person has to go through Epic's page again.)
     let account = library_with(http, dirs, &new, &PAUSES, true, going)?;
     // (As the list left it: Epic may have given another meanwhile.)

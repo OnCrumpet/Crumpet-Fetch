@@ -305,8 +305,21 @@ impl Keeper {
     /// and the next start moves the key. An error when it could not be kept: the person is
     /// then not signed in, and is told.
     pub fn put(&self, name: &'static str, value: &str) -> Result<()> {
-        let times = |forgotten: &BTreeMap<&str, u32>| forgotten.get(name).copied().unwrap_or_default();
-        let before = times(&self.forgotten.lock().unwrap());
+        self.put_since(name, value, self.sign_outs(name))
+    }
+
+    /// How often the person has signed out of this store in this run.
+    pub fn sign_outs(&self, name: &str) -> u32 {
+        self.forgotten.lock().unwrap().get(name).copied().unwrap_or_default()
+    }
+
+    /// [`Keeper::put`] for a key that was renewed rather than signed in with. `sign_outs` is
+    /// what [`Keeper::sign_outs`] said before the old one was read: if the person has signed
+    /// out since, however briefly ago, the new one is not kept (`Error::Cancelled`).
+    pub fn put_since(&self, name: &'static str, value: &str, sign_outs: u32) -> Result<()> {
+        if self.sign_outs(name) != sign_outs {
+            return Err(crumpet_fetch::error::Error::Cancelled);
+        }
         let answer = match self.set_aside(name) {
             Some(_) => None,
             None => {
@@ -315,7 +328,7 @@ impl Keeper {
             }
         };
         let forgotten = self.forgotten.lock().unwrap();
-        if times(&forgotten) != before {
+        if forgotten.get(name).copied().unwrap_or_default() != sign_outs {
             return Err(crumpet_fetch::error::Error::Cancelled);
         }
         match (answer, self.vault.aside()) {
@@ -353,6 +366,7 @@ impl Keeper {
             let away = self.place() == Place::Keyring && self.away.lock().unwrap().contains(&name);
             away || self.owed.lock().unwrap().contains(&name)
         };
+        let before = self.sign_outs(name);
         if signed_out() {
             return Some(None);
         }
@@ -361,8 +375,9 @@ impl Keeper {
         }
         let vault = self.vault.clone();
         let kept = self.ask(self.patience, move || vault.get(name)).and_then(|kept| kept.ok());
-        // (The person may have signed out while the keyring was waited for.)
-        if signed_out() {
+        // (The person may have signed out while the keyring was waited for, and that may be
+        // over and done with by now: then nothing is owed any more.)
+        if signed_out() || self.sign_outs(name) != before {
             Some(None)
         } else {
             kept
