@@ -326,13 +326,9 @@ pub fn sign_in(
         e @ Error::Io(_) => e,
         _ => Error::NotFound("Epic did not know that sign-in. Try signing in again.".into()),
     })?;
-    // (The code is used up: a list that did not come is asked for once more, before the
+    // (The code is used up: a list that did not come is asked for again, before the
     // person has to go through Epic's page again.)
-    let account = match library(http, dirs, &new, going) {
-        Err(Error::Cancelled) => Err(Error::Cancelled),
-        Err(_) => library(http, dirs, &new, going),
-        list => list,
-    }?;
+    let account = library_with(http, dirs, &new, &PAUSES, true, going)?;
     // (As the list left it: Epic may have given another meanwhile.)
     let session = new.session()?.ok_or_else(crate::said::sign_in_to_epic_again)?;
     Ok((session, account))
@@ -343,20 +339,26 @@ pub fn sign_in(
 /// of 800 never came through in one go). What it was told by then it keeps, so it is asked
 /// to go on after a pause, for as long as that brings more.
 pub fn library(http: &dyn Http, dirs: &Dirs, kept: &dyn Kept, going: &mut dyn FnMut() -> bool) -> Result<EpicAccount> {
-    library_with(http, dirs, kept, &PAUSES, going)
+    library_with(http, dirs, kept, &PAUSES, false, going)
 }
 
 /// How long is waited before Legendary goes on: longer each time that brought nothing more.
+#[cfg(not(test))]
 const PAUSES: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(20), Duration::from_secs(60)];
+#[cfg(test)]
+const PAUSES: [Duration; 3] = [Duration::from_millis(1), Duration::from_millis(2), Duration::from_millis(3)];
 
-/// Enough for thousands of things. (A thing it can never finish could be noted anew each time.)
-const TRIES: usize = 20;
+/// Enough for thousands of things. (One it can never finish could be noted anew each time.)
+const TRIES: usize = 12;
 
+/// `insist`: also a list that brought nothing at all is asked for once more, after the
+/// longest pause.
 fn library_with(
     http: &dyn Http,
     dirs: &Dirs,
     kept: &dyn Kept,
     pauses: &[Duration],
+    insist: bool,
     going: &mut dyn FnMut() -> bool,
 ) -> Result<EpicAccount> {
     fetch(http, dirs, &mut |_, _| going())?;
@@ -365,7 +367,7 @@ fn library_with(
         let all = std::fs::read_dir(data(dirs).join("metadata")).into_iter().flatten().flatten();
         all.map(|one| (one.file_name(), one.metadata().and_then(|about| about.modified()).ok())).collect()
     };
-    let (mut before, mut in_vain, mut tries) = (noted(), None, 0);
+    let (mut before, mut in_vain, mut tries) = (noted(), insist.then_some(pauses.len().saturating_sub(2)), 0);
     loop {
         let (name, answer) = library_once(dirs, kept, going)?;
         let now = noted();

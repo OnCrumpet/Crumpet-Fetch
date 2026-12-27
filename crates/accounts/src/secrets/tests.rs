@@ -15,6 +15,8 @@ struct Pretend {
     /// Waits for its password: no change is made until this is false again. (Linux's
     /// answers what it holds of a name without its password, if that is nothing.)
     waits: (Mutex<bool>, std::sync::Condvar),
+    /// Done once, in the middle of the next look.
+    during_a_look: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Pretend {
@@ -38,7 +40,11 @@ impl Vault for Pretend {
     }
     fn get(&self, name: &str) -> Result<Option<String>> {
         self.refused()?;
-        Ok(self.has(name))
+        let has = self.has(name);
+        if let Some(meanwhile) = self.during_a_look.lock().unwrap().take() {
+            meanwhile();
+        }
+        Ok(has)
     }
     fn set(&self, name: &str, value: &str) -> Result<()> {
         self.refused()?;
@@ -733,11 +739,36 @@ fn whoever_would_renew_a_key_finds_the_person_signed_out_before_the_keyring_has_
         while *keyring.asked.lock().unwrap() == asked {
             std::thread::yield_now();
         }
+        assert_eq!(keeper.owed(), ["epic"], "written down while the keyring still waits");
         assert_eq!(keeper.look(EPIC), Some(None), "not \"could not be asked\"");
         signing_out.join().unwrap();
     });
     assert_eq!((keeper.look(EPIC), keeper.owed()), (Some(None), vec!["epic".to_string()]));
     keyring.password_typed(&mut keeper);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_key_looked_for_while_the_person_signs_out_is_not_handed_out() {
+    let (dir, keyring) = (empty("looked-for"), Arc::new(Pretend::default()));
+    let keeper = Arc::new(start(Some(&keyring), &dir, &mut SignIns::default()));
+    keeper.put(EPIC, "session").unwrap();
+    let (signing_out, written) = (keeper.clone(), std::sync::mpsc::channel());
+    let other = Arc::new(Mutex::new(None));
+    let started = other.clone();
+    *keyring.during_a_look.lock().unwrap() = Some(Box::new(move || {
+        let asked = signing_out.clone();
+        *started.lock().unwrap() = Some(std::thread::spawn(move || asked.forget(EPIC)));
+        while signing_out.owed().is_empty() {
+            std::thread::yield_now();
+        }
+        written.0.send(()).unwrap();
+    }));
+    assert_eq!(keeper.look(EPIC), Some(None));
+    written.1.try_recv().unwrap();
+    let signing_out = other.lock().unwrap().take().unwrap();
+    signing_out.join().unwrap();
+    assert_eq!((keyring.has(EPIC), keeper.owed()), (None, vec![]));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -54,6 +54,11 @@ if words[0] == "list":
         steps = open(os.path.join(home, "..", "large")).read().split()
         if steps:
             open(os.path.join(home, "..", "large"), "w").write(" ".join(steps[1:]))
+            if steps[0] == "again":
+                # (Told more about a thing already noted; a later time, whatever the clock.)
+                then = os.stat(os.path.join(notes, "0.json")).st_mtime + 5
+                os.utime(os.path.join(notes, "0.json"), (then, then))
+                sys.exit(1)
             for _ in range(int(steps[0])):
                 open(os.path.join(notes, "%d.json" % len(os.listdir(notes))), "w").write("{}")
             sys.exit(1)
@@ -368,29 +373,46 @@ fn large(name: &str, steps: &str) -> Option<(usize, Result<EpicAccount>)> {
     std::fs::write(home(&dirs).join("large"), steps).unwrap();
     let ring = Ring::default();
     ring.keep(LENT).unwrap();
-    let answer = library_with(&NoNet, &dirs, &ring, &[Duration::from_millis(1); 2], &mut || true);
-    let asked = std::fs::read_to_string(home(&dirs).join("asked")).unwrap();
+    let answer = library(&NoNet, &dirs, &ring, &mut || true);
     assert!(nothing_left(&dirs));
-    assert!(ring.session().unwrap().unwrap().contains(&format!("\"r{}\"", asked.lines().count() + 1)));
-    Some((asked.lines().count(), answer))
+    let asked = lists(&dirs);
+    assert!(ring.session().unwrap().unwrap().contains(&format!("\"r{}\"", asked + 1)), "each new key is kept");
+    Some((asked, answer))
+}
+
+fn lists(dirs: &Dirs) -> usize {
+    std::fs::read_to_string(home(dirs).join("asked")).unwrap().matches("list ").count()
 }
 
 #[test]
 fn a_library_epic_does_not_tell_in_one_go_is_asked_on_for_as_long_as_that_brings_more() {
-    let Some((asked, answer)) = large("large", "500 280 0 9") else { return };
-    assert_eq!((asked, answer.unwrap().owned.len()), (5, 1));
-    // Twice nothing more, after all pauses: it is given up.
-    let (asked, answer) = large("large-ends", "500 0 0 9").unwrap();
+    let Some((asked, answer)) = large("large", "500 280 0 0 again 0 0 9") else { return };
+    assert_eq!((asked, answer.unwrap().owned.len()), (9, 1));
+}
+
+#[test]
+fn a_library_that_brings_nothing_more_is_given_up() {
+    let Some((asked, answer)) = large("large-ends", "500 0 0 0 9") else { return };
     assert!(answer.is_err());
-    assert_eq!(asked, 3);
-    // Something each time and never an end.
-    let (asked, answer) = large("large-endless", &"1 ".repeat(30)).unwrap();
-    assert!(answer.is_err());
-    assert_eq!(asked, TRIES);
-    // Nothing from the first: that has another reason.
-    let (asked, answer) = large("large-never", "0 9").unwrap();
+    assert_eq!(asked, 1 + PAUSES.len());
+}
+
+#[test]
+fn a_list_that_never_brought_anything_is_not_asked_for_again() {
+    let Some((asked, answer)) = large("large-never", "0 9") else { return };
     assert!(answer.is_err());
     assert_eq!(asked, 1);
+}
+
+#[test]
+fn a_library_without_an_end_is_not_asked_for_for_ever_also_when_signing_in() {
+    let Some((asked, answer)) = large("large-endless", &"1 ".repeat(50)) else { return };
+    assert!(answer.is_err());
+    assert_eq!(asked, TRIES);
+    let dirs = device("large-sign-in").unwrap();
+    std::fs::write(home(&dirs).join("large"), "1 ".repeat(50)).unwrap();
+    assert!(sign_in(&NoNet, &dirs, CODE, &mut || true).is_err());
+    assert_eq!(lists(&dirs), TRIES);
 }
 
 #[test]
@@ -401,11 +423,11 @@ fn nobody_waits_out_a_pause_who_has_stopped_the_sign_in() {
     ring.keep(LENT).unwrap();
     let noted = data(&dirs).join("metadata").join("4.json");
     // (Stopped once the first try has ended, which hands the session back.)
-    let stopped = library_with(&NoNet, &dirs, &ring, &[Duration::from_secs(600)], &mut || {
-        !(noted.exists() && nothing_left(&dirs))
-    });
+    let pause = Duration::from_secs(20);
+    let begun = std::time::Instant::now();
+    let stopped = library_with(&NoNet, &dirs, &ring, &[pause], false, &mut || !(noted.exists() && nothing_left(&dirs)));
     assert!(matches!(stopped, Err(Error::Cancelled)), "{stopped:?}");
-    assert_eq!(std::fs::read_to_string(home(&dirs).join("asked")).unwrap().lines().count(), 1);
+    assert!(begun.elapsed() < pause && lists(&dirs) == 1);
 }
 
 #[test]
