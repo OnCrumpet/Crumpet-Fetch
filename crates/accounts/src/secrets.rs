@@ -174,7 +174,12 @@ pub struct Keeper {
     /// How often each store was signed out of this run. Held while a key goes into the
     /// private file or out of it: one that was still on its way to the keyring when the
     /// person signed out is not kept after all.
-    forgotten: Mutex<BTreeMap<&'static str, u32>>,
+    forgotten: std::sync::Arc<Mutex<BTreeMap<&'static str, u32>>>,
+}
+
+/// How often a store was signed out of.
+fn times(forgotten: &BTreeMap<&'static str, u32>, name: &str) -> u32 {
+    forgotten.get(name).copied().unwrap_or_default()
 }
 
 impl Keeper {
@@ -190,7 +195,7 @@ impl Keeper {
             stuck: Mutex::default(),
             seen: Mutex::default(),
             aside: Mutex::default(),
-            forgotten: Mutex::default(),
+            forgotten: std::sync::Arc::default(),
         }
     }
 
@@ -310,7 +315,7 @@ impl Keeper {
 
     /// How often the person has signed out of this store in this run.
     pub fn sign_outs(&self, name: &str) -> u32 {
-        self.forgotten.lock().unwrap().get(name).copied().unwrap_or_default()
+        times(&self.forgotten.lock().unwrap(), name)
     }
 
     /// [`Keeper::put`] for a key that was renewed rather than signed in with. `sign_outs` is
@@ -324,11 +329,21 @@ impl Keeper {
             Some(_) => None,
             None => {
                 let (vault, given) = (self.vault.clone(), value.to_string());
-                self.ask(self.patience, move || vault.set(name, &given))
+                let forgotten = self.forgotten.clone();
+                self.ask(self.patience, move || {
+                    // Looked at once more when it is this one's turn with the keyring: a
+                    // sign-out may have had its own turn first, and nothing would remove
+                    // what is put there after it. (One that comes later removes it.)
+                    let now = times(&forgotten.lock().unwrap(), name);
+                    match now == sign_outs {
+                        true => vault.set(name, &given),
+                        false => Err(crumpet_fetch::error::Error::Cancelled),
+                    }
+                })
             }
         };
         let forgotten = self.forgotten.lock().unwrap();
-        if forgotten.get(name).copied().unwrap_or_default() != sign_outs {
+        if times(&forgotten, name) != sign_outs {
             return Err(crumpet_fetch::error::Error::Cancelled);
         }
         match (answer, self.vault.aside()) {
@@ -414,7 +429,8 @@ impl Keeper {
     }
 
     /// A sign-out that could not be written down did not happen: what [`Keeper::forget`] still
-    /// owed is not carried out later, and the key is there again if the keyring has it.
+    /// owed is not carried out later, and the key is there again if the keyring has it. (It still
+    /// counts for a key that was being renewed right then, which is not kept.)
     pub fn not_forgotten(&self, name: &'static str) {
         self.owed.lock().unwrap().retain(|other| *other != name);
         self.away.lock().unwrap().retain(|other| *other != name);

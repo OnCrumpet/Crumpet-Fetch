@@ -805,6 +805,46 @@ fn a_key_renewed_from_before_a_sign_out_is_not_kept_and_a_new_sign_in_is() {
 }
 
 #[test]
+fn a_renewed_key_whose_turn_comes_after_the_sign_out_does_not_reach_the_keyring() {
+    /// Does something once, before a key is on its way to the keyring: the private file is
+    /// asked for first.
+    struct Before(Together, Mutex<Option<Box<dyn FnOnce() + Send>>>);
+    impl Vault for Before {
+        fn place(&self) -> Place {
+            self.0.place()
+        }
+        fn get(&self, name: &str) -> Result<Option<String>> {
+            self.0.get(name)
+        }
+        fn set(&self, name: &str, value: &str) -> Result<()> {
+            self.0.set(name, value)
+        }
+        fn forget(&self, name: &str) -> Result<()> {
+            self.0.forget(name)
+        }
+        fn aside(&self) -> Option<&FileVault> {
+            let first = self.1.lock().unwrap().take();
+            if let Some(first) = first {
+                first();
+            }
+            self.0.aside()
+        }
+    }
+    let (dir, keyring) = (empty("its-turn"), Arc::new(Pretend::default()));
+    let file = FileVault::new(dir.join("secrets.json"));
+    let vault = Arc::new(Before(Together::new(keyring.clone(), file), Mutex::default()));
+    let keeper = Arc::new(Keeper::new(vault.clone()));
+    keeper.put(EPIC, "session").unwrap();
+    let signed_out = keeper.clone();
+    *vault.1.lock().unwrap() = Some(Box::new(move || signed_out.forget(EPIC)));
+    let renewed = keeper.put_since(EPIC, "renewed", keeper.sign_outs(EPIC));
+    assert!(matches!(renewed, Err(Error::Cancelled)), "{renewed:?}");
+    assert_eq!((keyring.has(EPIC), keeper.owed()), (None, vec![]));
+    assert!(!dir.join("secrets.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_locked_keyring_is_asked_once_for_a_sign_in_and_takes_it_at_the_next_start() {
     let (dir, keyring) = (empty("refuses"), Arc::new(Pretend::default()));
     let keeper = start(Some(&keyring), &dir, &mut SignIns::default());
