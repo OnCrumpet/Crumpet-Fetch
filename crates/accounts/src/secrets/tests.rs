@@ -12,6 +12,9 @@ struct Pretend {
     /// How long each answer takes, and how many were asked for.
     slow: Mutex<std::time::Duration>,
     asked: Mutex<u32>,
+    /// Waits for its password: no change is made until this is false again. (Linux's
+    /// answers what it holds of a name without its password, if that is nothing.)
+    waits: (Mutex<bool>, std::sync::Condvar),
 }
 
 impl Pretend {
@@ -39,6 +42,7 @@ impl Vault for Pretend {
     }
     fn set(&self, name: &str, value: &str) -> Result<()> {
         self.refused()?;
+        drop(self.waits.1.wait_while(self.waits.0.lock().unwrap(), |waits| *waits).unwrap());
         if *self.full.lock().unwrap() {
             return Err(Error::Unsupported("full".into()));
         }
@@ -405,7 +409,7 @@ fn a_stores_key_is_kept_by_name_and_signing_out_forgets_it_now_or_at_the_next_st
     assert!(!text.contains("gog-key"), "never in the settings file: {text}");
     assert_eq!(label(GOG), "GOG sign-in");
 
-    // A keyring that will not take it: an error, so the person is not half signed in.
+    // A keyring that will not take it, and no private file beside it: an error, so the person is not half signed in.
     *keyring.full.lock().unwrap() = true;
     assert!(keeper.put(GOG, "other").is_err());
     *keyring.full.lock().unwrap() = false;
@@ -533,26 +537,58 @@ fn signed_in_again_without_the_keyring_the_newer_sign_in_stands() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A keyring that asks for its password, as one does on a computer that logs in by itself.
+impl Pretend {
+    fn wait_for_password(&self) {
+        *self.waits.0.lock().unwrap() = true;
+    }
+
+    /// The person types it, and what was waiting for it is done.
+    fn password_typed(&self, keeper: &mut Keeper) {
+        *self.waits.0.lock().unwrap() = false;
+        self.waits.1.notify_all();
+        let until = std::time::Instant::now() + SOON * 2;
+        let under_way = || {
+            let stuck = keeper.stuck.lock().unwrap();
+            stuck.as_ref().is_some_and(|done| !done.load(std::sync::atomic::Ordering::SeqCst))
+        };
+        while under_way() {
+            assert!(std::time::Instant::now() < until, "the keyring's work never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        keeper.patience = SOON;
+    }
+}
+
+/// How long a keyring is waited for that will not answer.
+const BRIEFLY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// A start on a computer that logs in by itself: its keyring waits for its password.
+fn start_waiting(keyring: &Arc<Pretend>, dir: &Path, state: &mut SignIns) -> Keeper {
+    keyring.wait_for_password();
+    let file = FileVault::new(dir.join("secrets.json"));
+    let mut keeper = Keeper::new(Arc::new(Together::new(keyring.clone(), file)));
+    keeper.patience = BRIEFLY;
+    keeper.fill(state, BRIEFLY);
+    keeper
+}
+
+/// The same, with the password asked for only at the first change.
 fn asking(name: &str) -> (PathBuf, Arc<Pretend>, Keeper) {
     let (dir, keyring) = (empty(name), Arc::new(Pretend::default()));
     let mut keeper = start(Some(&keyring), &dir, &mut SignIns::default());
-    keeper.patience = std::time::Duration::from_millis(100);
-    *keyring.slow.lock().unwrap() = std::time::Duration::from_millis(600);
+    keeper.patience = BRIEFLY;
+    keyring.wait_for_password();
     (dir, keyring, keeper)
 }
 
-const ANSWERED: std::time::Duration = std::time::Duration::from_millis(1500);
-
 #[test]
 fn a_keyring_waiting_for_its_password_does_not_cost_the_person_their_sign_in() {
-    let (dir, keyring, keeper) = asking("asking");
+    let (dir, keyring, mut keeper) = asking("asking");
     keeper.put(EPIC, "session").unwrap();
     assert_eq!(keeper.take(EPIC).as_deref(), Some("session"), "signed in at once");
     assert!(keeper.in_trouble(), "and it is said where it is");
     // The person types the password after all: it moves, without another start.
-    std::thread::sleep(ANSWERED);
-    *keyring.slow.lock().unwrap() = std::time::Duration::ZERO;
+    keyring.password_typed(&mut keeper);
     assert_eq!(keyring.has(EPIC).as_deref(), Some("session"));
     assert!(!dir.join("secrets.json").exists());
     assert_eq!(keeper.take(EPIC).as_deref(), Some("session"));
@@ -562,12 +598,11 @@ fn a_keyring_waiting_for_its_password_does_not_cost_the_person_their_sign_in() {
 
 #[test]
 fn a_password_typed_late_does_not_bring_an_older_session_back() {
-    let (dir, keyring, keeper) = asking("late");
+    let (dir, keyring, mut keeper) = asking("late");
     keeper.put(EPIC, "first").unwrap();
     // Epic gives another each time one is used.
     keeper.put(EPIC, "second").unwrap();
-    std::thread::sleep(ANSWERED);
-    *keyring.slow.lock().unwrap() = std::time::Duration::ZERO;
+    keyring.password_typed(&mut keeper);
     assert_eq!(keyring.has(EPIC).as_deref(), Some("first"), "the late answer did land");
     assert_eq!(keeper.take(EPIC).as_deref(), Some("second"));
     let keeper = start(Some(&keyring), &dir, &mut SignIns::default());
@@ -577,18 +612,109 @@ fn a_password_typed_late_does_not_bring_an_older_session_back() {
 }
 
 #[test]
+fn a_key_waiting_in_the_private_file_is_used_at_every_start_until_the_password_is_typed() {
+    let (dir, keyring, mut keeper) = asking("starts");
+    keeper.put(EPIC, "old").unwrap();
+    // (That copy is closed before anybody types it.)
+    *keyring.full.lock().unwrap() = true;
+    keyring.password_typed(&mut keeper);
+    *keyring.full.lock().unwrap() = false;
+
+    let mut keeper = start_waiting(&keyring, &dir, &mut SignIns::default());
+    assert_eq!(keeper.take(EPIC).as_deref(), Some("old"), "signed in, though the keyring says nothing");
+    // Signed in anew while the old one is on its way into the keyring.
+    keeper.put(EPIC, "new").unwrap();
+    keyring.password_typed(&mut keeper);
+    assert_eq!(keyring.has(EPIC).as_deref(), Some("old"), "the late answer did land");
+    assert_eq!(keeper.take(EPIC).as_deref(), Some("new"));
+    let keeper = start(Some(&keyring), &dir, &mut SignIns::default());
+    assert_eq!((keyring.has(EPIC).as_deref(), keeper.take(EPIC).as_deref()), (Some("new"), Some("new")));
+    assert!(keeper.all_in_keyring());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_key_from_an_earlier_version_leaves_the_file_only_while_it_is_still_that_one() {
+    let (dir, keyring) = (empty("unmarked"), Arc::new(Pretend::default()));
+    keyring.set(EPIC, "the keyring's").unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("secrets.json"), r#"{"epic":"from long ago"}"#).unwrap();
+    /// A keyring during whose answer the other Crumpet app is signed in to.
+    struct Meanwhile(Arc<Pretend>, PathBuf);
+    impl Vault for Meanwhile {
+        fn place(&self) -> Place {
+            Place::Keyring
+        }
+        fn get(&self, name: &str) -> Result<Option<String>> {
+            FileVault::new(self.1.clone()).set(name, "new")?;
+            self.0.get(name)
+        }
+        fn set(&self, name: &str, value: &str) -> Result<()> {
+            self.0.set(name, value)
+        }
+        fn forget(&self, name: &str) -> Result<()> {
+            self.0.forget(name)
+        }
+    }
+    let file = || FileVault::new(dir.join("secrets.json"));
+    let slow = Meanwhile(keyring.clone(), dir.join("secrets.json"));
+    Together::new(Arc::new(slow), file()).take_over().unwrap();
+    assert_eq!(Together::new(keyring, file()).get(EPIC).unwrap().as_deref(), Some("new"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn signed_out_while_the_keyring_waits_nothing_stays_in_the_private_file_or_comes_back() {
-    let (dir, keyring, keeper) = asking("out");
+    let (dir, keyring, mut keeper) = asking("out");
     keeper.put(EPIC, "session").unwrap();
     keeper.forget(EPIC);
     assert!(!dir.join("secrets.json").exists(), "gone now, not at the next start");
     assert_eq!(keeper.take(EPIC), None);
     let mut state = keeper.stow(&SignIns::default());
     assert_eq!(state.signed_out, ["epic"]);
-    std::thread::sleep(ANSWERED);
-    *keyring.slow.lock().unwrap() = std::time::Duration::ZERO;
+    keyring.password_typed(&mut keeper);
+    assert!(keyring.has(EPIC).is_some(), "the late answer did land");
+    // A start with no keyring at all in between does not settle it.
+    let keeper = start(None, &dir, &mut state);
+    let mut state = keeper.stow(&state);
     let keeper = start(Some(&keyring), &dir, &mut state);
     assert_eq!((keyring.has(EPIC), keeper.take(EPIC)), (None, None));
+    assert!(keeper.stow(&state).signed_out.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn signed_in_again_after_signing_out_while_the_keyring_waits_the_new_sign_in_stands() {
+    let (dir, keyring, mut keeper) = asking("in-again");
+    keeper.put(EPIC, "first").unwrap();
+    keeper.forget(EPIC);
+    keeper.put(EPIC, "second").unwrap();
+    assert_eq!(keeper.take(EPIC).as_deref(), Some("second"));
+    let mut state = keeper.stow(&SignIns::default());
+    assert!(state.signed_out.is_empty());
+    keyring.password_typed(&mut keeper);
+    let keeper = start(Some(&keyring), &dir, &mut state);
+    assert_eq!((keyring.has(EPIC).as_deref(), keeper.take(EPIC).as_deref()), (Some("second"), Some("second")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_key_on_its_way_to_the_keyring_when_the_person_signs_out_is_not_kept() {
+    let (dir, keyring, mut keeper) = asking("on-its-way");
+    keeper.patience = std::time::Duration::from_millis(400);
+    let renewed = std::thread::scope(|scope| {
+        let asked = *keyring.asked.lock().unwrap();
+        let renewing = scope.spawn(|| keeper.put(EPIC, "renewed"));
+        while *keyring.asked.lock().unwrap() == asked {
+            std::thread::yield_now();
+        }
+        keeper.forget(EPIC);
+        renewing.join().unwrap()
+    });
+    assert!(matches!(renewed, Err(Error::Cancelled)), "{renewed:?}");
+    assert!(!dir.join("secrets.json").exists());
+    assert_eq!(keeper.owed(), ["epic"]);
+    keyring.password_typed(&mut keeper);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -606,5 +732,28 @@ fn a_locked_keyring_is_asked_once_for_a_sign_in_and_takes_it_at_the_next_start()
     let keeper = start(Some(&keyring), &dir, &mut SignIns::default());
     assert_eq!(keyring.has(EPIC).as_deref(), Some("second"));
     assert!(!dir.join("secrets.json").exists() && keeper.all_in_keyring());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn what_an_unlocked_keyring_takes_replaces_the_older_key_in_the_private_file() {
+    let (dir, keyring) = (empty("replaces"), Arc::new(Pretend::default()));
+    start(None, &dir, &mut SignIns::default()).put(EPIC, "old").unwrap();
+    let both = Together::new(keyring.clone(), FileVault::new(dir.join("secrets.json")));
+    both.set(EPIC, "new").unwrap();
+    assert!(both.waiting().is_empty());
+    assert_eq!(both.get(EPIC).unwrap().as_deref(), Some("new"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_key_neither_the_keyring_nor_the_private_file_takes_is_an_error() {
+    let (dir, keyring) = (empty("neither"), Arc::new(Pretend::default()));
+    // (A folder where the file should be.)
+    std::fs::create_dir_all(dir.join("secrets.json").join("in the way")).unwrap();
+    let keeper = start(Some(&keyring), &dir, &mut SignIns::default());
+    *keyring.locked.lock().unwrap() = true;
+    assert!(keeper.put(EPIC, "session").is_err());
+    assert_eq!(keeper.take(EPIC), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
