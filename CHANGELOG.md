@@ -7,6 +7,221 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+## 0.12.0 (2026-12-27)
+
+- OpenStore is a source on Ubuntu Touch (`source::openstore`, `SourceKind::OpenStore`):
+  search, shelves, pages and what is installed. Its packages are `Format::Click`,
+  installed (`Action::Click`) and removed through the phone's own service.
+- `icons::draw_svg_with`: a program that can draw SVGs has pictures published as SVG.
+- A `sha512:` digest is checked as a `sha256:` one is (`plan::checkable_sha512`).
+- Ubuntu Touch is not offered Windows programs (`Platform::could_run_windows`) or snaps,
+  which cannot be installed from a client there; a snap says so.
+- Nor are makers' .deb and .rpm packages among the essentials there, or GOG's games.
+- On Ubuntu Touch links open through its own `lomiri-url-dispatcher`, as it has no
+  `xdg-open`: a website added to the apps did nothing there.
+- OpenStore's version of an app is best here on Ubuntu Touch (`safety::tier`).
+- Signing out of Epic also removes Legendary's list of short names, which named every game of
+  the account.
+- An Epic library of several hundred games is listed: Epic refuses so many questions at once,
+  so Legendary is asked to go on after a pause. Signing in failed for such an account before.
+- A search no longer finds a website by the ending of its address ("recip" gave one
+  that ends in ".recipes"). The list of much visited sites has been gone through by hand,
+  and those recognised as offering films, comics, broadcasts or programs with no sign of a
+  right to are no longer suggested. Family mode also leaves out sites a court had blocked.
+- A search for half a word no longer puts games that have to be bought before a free app
+  where it begins a later word of the game's name.
+- A well-known website comes before a little-used project of the same name ("bbc").
+- Signing in to GOG, Epic or Amazon, or giving a key such as Steam's, where the system's
+  keyring is locked, as on a computer or a TV that logs in by itself, is no longer lost at its
+  end: the key is kept in the private file `secrets.json`, and used from there, until the
+  keyring takes it.
+- For whoever builds on Fetch: `epic_account::Kept` also says how often the person has signed
+  out, so that a session renewed at that moment is not kept.
+- A GOG game whose picture was kept as its upright cover or its small logo gets its wide
+  picture in its place, as Steam's games already do.
+- `merge::rating_noted` says what a game's own store said of its rating this run, for a
+  game known from the person's library alone. `Catalog::note_controls` notes it for
+  Steam's games, from the answer it already asks for, and for up to ten of GOG's.
+- `Catalog::art` answers for GOG's games too.
+- On Windows, a winget package whose description has several lines, such as VLC's, is
+  described again: it was shown with none.
+- With an age chosen in Family mode, Flathub's apps no longer go missing from the home page
+  after a change in the settings.
+- On a Windows in another language than English, winget's packages are found again, with
+  their version, maker, licence and home page: its tables were read by their English headings.
+- A tag of a game ("Roguelite") can be asked for as what it is, a kind of game, and not only
+  searched for as a word: `Catalog::tagged` lists what Steam and GOG file under it and the
+  games on Flathub that say it of themselves, those that fit best and are liked best first,
+  whichever of Steam's languages the tag is in. `crumpet-fetch tag <id> <tag>` shows the same.
+- F-Droid's games on Linux, set up to run through [Teacake](https://github.com/OnCrumpet/Teacake)
+  (`compat::through_teacake`, `Action::AndroidApp`, `teacake` in both crates). Off unless
+  the client asks (`Platform::offer_android`; the command's own settings have
+  `show_android_apps`). Teacake 0.1.1 is fetched with the first game on an ordinary 64-bit
+  computer (x86-64); on 64-bit ARM, only where Teacake is there already. Each game that
+  cannot run says why, a TV is offered only those made for a controller or for Android TV,
+  and with an age chosen in Family mode none are shown, because F-Droid gives no ages.
+- `merge::group_for` groups results for a device: on such a Linux an app made for it stands
+  before an Android one (`Why::NotAndroid`).
+- `install::start_menu_entry` finds what starts a program that winget installed on Windows,
+  so that a client can offer to open it.
+- With an age chosen in Family mode, apps from GitHub, GitLab and Codeberg, which say of
+  nothing for whom it is, are offered only where they are on Crumpet's own list or its makers'
+  own. What is installed already is updated as before.
+- Family mode goes by an app's own words where a source has no mark for it: GitHub, GitLab,
+  Codeberg and the AUR.
+- A search says when the app that was typed is not to be had on this device
+  (`SearchOutcome::absent`): no source has it, it is there for other devices only, it
+  has closed, or no app of that name was found. It names the app, its makers' own page
+  where that is known, and says whether the results beside it do the same job. Known
+  from a short list with its sources (`data/absent.json`) and the lists of well-known
+  apps. Nothing is said while a source that may have it is switched off or did not answer,
+  Codeberg aside, which turns most searches away. A source that keeps quiet about a
+  failed search tells of it in `Source::search_in_full`. The command says it too.
+- `os::SAYS` holds what Crumpet OS says today when it cannot make or install a version, so
+  that a client can show it in the person's language: 13 sentences were missing.
+- Once Flatpak has fetched everything, an install is told as `Stage::Installing`, not as
+  a download that stands at 99%.
+- An install that the system ended itself (`SIGKILL`) says so, and that memory usually ran
+  out, in place of "it gave no reason".
+- A search for half a word ("recip", "disc") no longer puts games that have to be bought
+  before a free app whose name begins that way. With the whole word typed nothing changed.
+- On a TV, Windows programs come after everything made for the system, unless one is
+  searched for by its name.
+- Family mode's age limit holds in every list of Flathub's apps, not only on their pages,
+  and the `crumpet-fetch` command goes by Family mode when it finds, shows or installs.
+- New `tested`: which apps Crumpet's own testers tried, on what device and system, and
+  how it went, failures included. `Known::mark` gives the few words for a tile,
+  `Known::page` what a page tells, and `tested::load` fetches the published list once a
+  day. A pass on a device like the person's lifts an app a little in a search, for half
+  a year; a failure lowers only the version that failed, where the source says in a
+  search which that is (Flathub does not). `Catalog::own_tests` switches both off.
+- `crumpet-fetch tested new`, `tested check` and `tested index` write such tests, check
+  them, and put them together as the one list.
+- A new made-up device, `linux-tv-fedora`: a TV with Fedora, such as Plasma Bigscreen on
+  Kinoite.
+- `crumpet-fetch mcp` lets an AI assistant on the same computer search the catalog, look at
+  one app and browse a kind of app, over the Model Context Protocol. It only looks things
+  up, tells nothing of what the person has, and goes by Family mode.
+- Starting a download again right after one ended no longer says now and then that the game
+  is already being downloaded: `Turn` lets go of its lock at once, also while another
+  program is being started.
+- On Windows, a winget app is uninstalled from winget's own list, as it is installed.
+  Asked of every list, winget did nothing until the person had agreed to the Microsoft
+  Store's terms. Afterwards winget is asked whether the app has gone.
+- `install::remove_with` answers `Error::NotFound` where winget has nothing by that name
+  or is not there. `install::msi::unless_listed` then asks Windows' own list, and says so
+  where the app is still installed.
+- Saying no to Windows' question about a removal answers `Error::Cancelled`; it was told as
+  "Not installed: Windows' permission wasn't given."
+- Family mode's age limit reaches the Microsoft Store: its apps carry the youngest age that
+  the ratings board of the person's country says they are for.
+- Plugins people share on GitHub can be found: `Catalog::community_plugins` asks for the
+  repositories filed under the topic `crumpet-plugin`, reads each one's
+  `crumpet-plugin.json`, and gives a reason for every one it leaves out.
+  `Catalog::look_at_plugin` says what one would add, how much of it is for this device and
+  what to know first. They hold data only: a source of apps, or recipes that say how to
+  find apps on their makers' websites (`docs/PLUGINS.md`).
+- A list of recipes can be added like a list of apps. `recipe::from_outside` holds it to
+  more than the shared ones: websites only, no name of an app there is a shared recipe for.
+  `Http::get_only` and `Http::lands_only` look at each address on the way before it is asked.
+- What was added as a plugin says so (`own::Added::plugin`, which a client keeps with the
+  rest): it has to stay the kind it was, and what it names has to be on a website.
+- A plugin can be a theme: nine colours for light pages, nine for dark, or both
+  (`Plugin::theme`). `themes::Theme::read` refuses one whose text or outlines would be hard
+  to see, and `crumpet-fetch plugin check` says which colours are too close.
+- `SourceKind::group` says which group a source is listed in, and `SourceKind::ALL` names
+  them all.
+- `crumpet-fetch plugin` lists shared plugins, looks at one, adds it and checks your own.
+- An added store or Flatpak store can be switched off and kept (`off`): it is left out of
+  searches, while its apps still open by their link and are still updated.
+- Xbox Cloud Gaming is a source (`SourceKind::XboxCloud`, `xcloud:<product id>`): the games
+  Xbox Game Pass streams to a browser in the person's country, found by name and added to
+  the device's apps as a website is (`Format::WebApp`). A game to have on the device leads
+  the same one in the cloud (`Why::ToHave`). `source::in_a_browser` says at which address an
+  app of the person's opens, for websites and these games alike.
+- The Microsoft Store has two lists for the end of the home page: what PC Game Pass has, and
+  what is new to it. Both come from Microsoft's own public lists (`gamepass`), which need no
+  account.
+- Family mode's age limit covers Xbox Cloud Gaming's games, by the ratings Microsoft gives for
+  the person's country.
+- Setting up a Windows program is over once it is installed, also where its installer opens
+  the program and leaves it open (Battle.net, the EA app), and one that keeps itself in a
+  folder named after its version is found.
+- Humble Bundle (opening on the person's own Humble library) and Game Jolt are among the
+  websites offered as apps. Both are only linked to: their terms allow no catalog.
+- A project on GitHub that publishes several apps for the same device, such as Ente's Auth
+  and Photos or Bitwarden's app and its command, is found as those apps, each with its own
+  name, page, versions and updates. Its id has the app after the project's:
+  `github:ente/ente#auth` (`AppId::project` and `AppId::program` give the two parts). A
+  project that has a release per system is still one app, and so is one whose files don't
+  tell. The project's own id goes on working: an app installed under it gets its new id
+  with its next update, as `Library::follow_rename` does for a renamed project.
+  Where its version doesn't tell which of them is installed, no update is offered, and it
+  is said.
+- `Catalog::details_here` opens a page knowing what the library has of the same project
+  (`Library::of_project`): an app that is there under the project's id is that app on its
+  own page as well, not one to install a second time. `Library::installed_as` tells the
+  same of a list's entries, as far as the version says it.
+- `SourceKind::Launchers` (`launcher:battle-net/hearthstone`): games played through their
+  maker's own launcher (Battle.net, Ubisoft Connect, the EA app, Rockstar's), from a list
+  kept by hand in Crumpet-Fetch-Run-Recipes (`launchers`). Their one download is
+  `Format::LauncherGame`, whose plan (`Action::OpenLauncher`) opens the launcher on the
+  game, on Linux through the Proton it was set up with. Where the launcher is not on the
+  device, the error's action is its page.
+  Family mode's age limit goes by Steam's rating of the same game, and leaves out one that
+  is not at Steam.
+- Games from the person's own Amazon Games library can be listed, searched, downloaded and
+  started (`SourceKind::Amazon`, `amazon:<key>`; `amazon_account`, `nile`,
+  `install::amazon`, `Catalog::set_amazon_owned`, `Format::AmazonGame`), through Nile, a
+  program of its own that is fetched when somebody first signs in. Amazon shows its games to
+  nobody else, so the source is empty until then. The sign-in is kept in the system's
+  keyring, and signing out takes the device off the account's list. `crumpet-fetch-signin`
+  shows Amazon's own page (`amazon`). `my_games::Places` has a new field, `amazon`.
+  Family mode's age goes by the ratings Amazon passes on, and hides a game without one.
+- On Windows, no black console window opens while the system is looked at (`reg`, `cmd`
+  and `powershell` run without one).
+- Where a finished release also carries test builds (a `-beta1` file beside the finished
+  one) and two files fit the device equally well, the finished one is offered first. The
+  test build could lead, by its name.
+- Other people's stores can be added by their address: `Catalog::look_at_store` works out
+  whether it leads to a Flatpak store, a signed Crumpet store, a list of apps or an F-Droid
+  repository, and says who runs it, its key and what to know before it is added.
+- Apps from added Flatpak stores are found, shown and installed like any others
+  (`SourceKind::FlatpakStore`, `Catalog::use_flatpak_stores`), without an administrator's
+  password. `install::add_store` and `install::remove_store` tell Flatpak about a store.
+  One Flatpak knew before (`Added::was_here`) stays when it is taken out here. What an
+  app needs to run comes from Flathub, or its own store where Flathub does not have it.
+- `install::uninstall_flatpak` takes the added Flatpak stores as well, and leaves their
+  copies where they are (`install::uninstall_from_store` is for those).
+  `source::flathub::is_here` says whether a copy is there that is from none of them.
+- Stores can sign their lists (`docs/STORES.md`). Once added, nothing the store's own key
+  did not sign is read from it, and an older list than the last one is refused. When the
+  person takes one out, save the settings, call `Catalog::forget_store`, and
+  `store_account::forget` where that says true: another Crumpet app may have it too.
+- Lists of apps can say an app's categories, screenshots, age and links.
+  `source::own::Added` has a `key`, empty for a list that is not signed.
+- `crumpet-fetch store` adds, removes, checks and signs stores.
+- A signed store can answer for itself (`live` in its file): a search of its own, ratings
+  and reviews, accounts, and apps it sells (`source::live`, `Catalog::added_stores`,
+  `accounts::store_account`). What is bought is bought on the store's own page. No such
+  answer can add an app or change a download: those come from what the store signed.
+- `Catalog::check_update` says "could not check" where a store's list could not be read
+  anew, in place of "up to date" (`Source::up_to_date`).
+- `Http::ask_form` is `post_form` for sign-ins that answer "not yet" with an error.
+- Makers can describe their app in a `crumpet.json` in its project on GitHub, GitLab or
+  Codeberg: its name, icon, screenshots, categories, age, and which file is for which system
+  (`docs/CRUMPET-JSON.md`). `Catalog::details`, `pictures` and `about` use it, and
+  `crumpet-fetch makers` checks one.
+- The Epic Games Store is a source (`SourceKind::Epic`, `epic:<namespace>`): search, game
+  pages, prices and sales in the person's country, lists of what is new and discounted, and
+  the games Epic gives away right now, with the day that ends. Family mode's age goes by
+  the rating of the person's own country, and leaves out a game of Epic's without one.
+- Games from the person's own Epic library can be listed, downloaded, brought up to date and
+  started (`epic_account`, `legendary`, `install::epic`, `Catalog::set_epic_owned`,
+  `Format::EpicGame`), through Legendary, a program of its own that is fetched when somebody
+  first signs in. The sign-in is kept in the system's keyring. `crumpet-fetch-signin` shows
+  Epic's own page (`epic`). `my_games::Places` has a new field, `epic`.
+
 ## 0.11.0 (2026-12-25)
 
 - The lists of what an account owns and of the sales told are files only the person can
