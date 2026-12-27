@@ -353,10 +353,11 @@ pub fn library(http: &dyn Http, dirs: &Dirs, kept: &dyn Kept, going: &mut dyn Fn
 }
 
 /// How long is waited before Legendary goes on: longer each time that brought nothing more.
-#[cfg(not(test))]
-const PAUSES: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(20), Duration::from_secs(60)];
-#[cfg(test)]
-const PAUSES: [Duration; 3] = [Duration::from_millis(1), Duration::from_millis(2), Duration::from_millis(3)];
+const PAUSES: [Duration; 3] = if cfg!(test) {
+    [Duration::from_millis(1), Duration::from_millis(2), Duration::from_millis(3)]
+} else {
+    [Duration::from_secs(5), Duration::from_secs(20), Duration::from_secs(60)]
+};
 
 /// Enough for thousands of things. (One it can never finish could be noted anew each time.)
 const TRIES: usize = 12;
