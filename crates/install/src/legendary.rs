@@ -39,6 +39,7 @@ use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::turn::Turn;
 use crumpet_fetch_accounts::epic_account::{self, Kept};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard};
@@ -337,9 +338,58 @@ pub fn sign_in(
     Ok((session, account))
 }
 
-/// What the account owns now.
+/// What the account owns now. Legendary asks Epic about each thing in the library by itself,
+/// and Epic refuses after some hundreds of questions close together (it answers 429; a library
+/// of 800 never came through in one go). What it was told by then it keeps, so it is asked
+/// to go on after a pause, for as long as that brings more.
 pub fn library(http: &dyn Http, dirs: &Dirs, kept: &dyn Kept, going: &mut dyn FnMut() -> bool) -> Result<EpicAccount> {
+    library_with(http, dirs, kept, &PAUSES, going)
+}
+
+/// How long is waited before Legendary goes on: longer each time that brought nothing more.
+const PAUSES: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(20), Duration::from_secs(60)];
+
+/// Enough for thousands of things. (A thing it can never finish could be noted anew each time.)
+const TRIES: usize = 20;
+
+fn library_with(
+    http: &dyn Http,
+    dirs: &Dirs,
+    kept: &dyn Kept,
+    pauses: &[Duration],
+    going: &mut dyn FnMut() -> bool,
+) -> Result<EpicAccount> {
     fetch(http, dirs, &mut |_, _| going())?;
+    // When each thing was noted last: a new one, or one it was told more about.
+    let noted = || -> BTreeMap<_, _> {
+        let all = std::fs::read_dir(data(dirs).join("metadata")).into_iter().flatten().flatten();
+        all.map(|one| (one.file_name(), one.metadata().and_then(|about| about.modified()).ok())).collect()
+    };
+    let (mut before, mut in_vain, mut tries) = (noted(), None, 0);
+    loop {
+        let (name, answer) = library_once(dirs, kept, going)?;
+        let now = noted();
+        in_vain = if now != before { Some(0) } else { in_vain.map(|times: usize| times + 1) };
+        before = now;
+        tries += 1;
+        // (One that never brought anything has another reason, which is said at once.)
+        let pause = match in_vain.and_then(|times| pauses.get(times)) {
+            Some(pause) if !answer.ended_well && tries < TRIES => pause,
+            _ => return Ok(EpicAccount { name, owned: epic_account::owned(&well(answer)?)? }),
+        };
+        // The session isn't held meanwhile: a game can be started or fetched.
+        let until = std::time::Instant::now() + *pause;
+        while std::time::Instant::now() < until {
+            if !going() {
+                return Err(Error::Cancelled);
+            }
+            std::thread::sleep(Duration::from_millis(250).min(*pause));
+        }
+    }
+}
+
+/// The name the account shows, and what Legendary answered.
+fn library_once(dirs: &Dirs, kept: &dyn Kept, going: &mut dyn FnMut() -> bool) -> Result<(String, Answer)> {
     let session = Session::open(dirs, kept, false)?;
     let platform = if cfg!(target_os = "macos") { "Mac" } else { "Windows" };
     let answer = run(dirs, &["list", "--json", "--third-party", "--platform", platform], &mut quiet(), going);
@@ -347,7 +397,7 @@ pub fn library(http: &dyn Http, dirs: &Dirs, kept: &dyn Kept, going: &mut dyn Fn
     // or that nobody waits for any more.
     let session = session.close();
     let (answer, session) = (answer?, session?);
-    Ok(EpicAccount { name: epic_account::name_in(&session), owned: epic_account::owned(&well(answer)?)? })
+    Ok((epic_account::name_in(&session), answer))
 }
 
 /// Signed out: nothing of the account is left with Legendary. The games stay. (The

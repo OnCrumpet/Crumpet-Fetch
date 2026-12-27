@@ -46,6 +46,17 @@ if words[0] == "list":
     if set_to("list-fails"):
         log("[cli] ERROR: Epic is resting.")
         sys.exit(1)
+    # A library too large for one go: each notes some more of it, and Epic refuses the next.
+    # (The real one ends with a Python error there, which is no line of its log.)
+    if set_to("large"):
+        notes = os.path.join(home, "metadata")
+        os.makedirs(notes, exist_ok=True)
+        steps = open(os.path.join(home, "..", "large")).read().split()
+        if steps:
+            open(os.path.join(home, "..", "large"), "w").write(" ".join(steps[1:]))
+            for _ in range(int(steps[0])):
+                open(os.path.join(notes, "%d.json" % len(os.listdir(notes))), "w").write("{}")
+            sys.exit(1)
     print(json.dumps([{"app_name": "Tide", "app_title": "Tidewater", "asset_infos": {"Windows": {"build_version": "1.2"}},
                        "metadata": {"namespace": "0a1b"}, "dlcs": []}]))
 elif words[0] == "launch":
@@ -348,6 +359,53 @@ fn a_sign_in_whose_list_does_not_come_is_none() {
     assert!(nothing_left(&dirs));
     let asked = std::fs::read_to_string(home(&dirs).join("asked")).unwrap();
     assert_eq!(asked.matches("list ").count(), 2, "asked once more before giving up");
+}
+
+/// How often the list was asked for, and what came of it, where each try before the last one
+/// noted so many more things.
+fn large(name: &str, steps: &str) -> Option<(usize, Result<EpicAccount>)> {
+    let dirs = device(name)?;
+    std::fs::write(home(&dirs).join("large"), steps).unwrap();
+    let ring = Ring::default();
+    ring.keep(LENT).unwrap();
+    let answer = library_with(&NoNet, &dirs, &ring, &[Duration::from_millis(1); 2], &mut || true);
+    let asked = std::fs::read_to_string(home(&dirs).join("asked")).unwrap();
+    assert!(nothing_left(&dirs));
+    assert!(ring.session().unwrap().unwrap().contains(&format!("\"r{}\"", asked.lines().count() + 1)));
+    Some((asked.lines().count(), answer))
+}
+
+#[test]
+fn a_library_epic_does_not_tell_in_one_go_is_asked_on_for_as_long_as_that_brings_more() {
+    let Some((asked, answer)) = large("large", "500 280 0 9") else { return };
+    assert_eq!((asked, answer.unwrap().owned.len()), (5, 1));
+    // Twice nothing more, after all pauses: it is given up.
+    let (asked, answer) = large("large-ends", "500 0 0 9").unwrap();
+    assert!(answer.is_err());
+    assert_eq!(asked, 3);
+    // Something each time and never an end.
+    let (asked, answer) = large("large-endless", &"1 ".repeat(30)).unwrap();
+    assert!(answer.is_err());
+    assert_eq!(asked, TRIES);
+    // Nothing from the first: that has another reason.
+    let (asked, answer) = large("large-never", "0 9").unwrap();
+    assert!(answer.is_err());
+    assert_eq!(asked, 1);
+}
+
+#[test]
+fn nobody_waits_out_a_pause_who_has_stopped_the_sign_in() {
+    let Some(dirs) = device("large-stop") else { return };
+    std::fs::write(home(&dirs).join("large"), "5 5 5").unwrap();
+    let ring = Ring::default();
+    ring.keep(LENT).unwrap();
+    let noted = data(&dirs).join("metadata").join("4.json");
+    // (Stopped once the first try has ended, which hands the session back.)
+    let stopped = library_with(&NoNet, &dirs, &ring, &[Duration::from_secs(600)], &mut || {
+        !(noted.exists() && nothing_left(&dirs))
+    });
+    assert!(matches!(stopped, Err(Error::Cancelled)), "{stopped:?}");
+    assert_eq!(std::fs::read_to_string(home(&dirs).join("asked")).unwrap().lines().count(), 1);
 }
 
 #[test]
