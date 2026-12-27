@@ -1,1 +1,96 @@
-{ "format": 2, "tests": [] }
+{
+  "format": 2,
+  "tests": [
+    {
+      "format": 1,
+      "id": "2026-12-25-flathub-org-audacityteam-audacity-linux-x64-fedora",
+      "app": "flathub:org.audacityteam.Audacity",
+      "name": "Audacity",
+      "version": "4.0.2",
+      "device": "linux-x64-fedora",
+      "system": "Fedora Linux 45",
+      "machine": "virtual",
+      "by": "ai",
+      "date": "2026-12-25",
+      "result": "works"
+    },
+    {
+      "format": 1,
+      "id": "2026-12-25-flathub-org-gimp-gimp-linux-x64-fedora",
+      "app": "flathub:org.gimp.GIMP",
+      "name": "GNU Image Manipulation Program",
+      "version": "3.2.8",
+      "device": "linux-x64-fedora",
+      "system": "Fedora Linux 45",
+      "machine": "virtual",
+      "by": "ai",
+      "date": "2026-12-25",
+      "result": "works"
+    },
+    {
+      "format": 1,
+      "id": "2026-12-25-flathub-org-inkscape-inkscape-linux-x64-fedora",
+      "app": "flathub:org.inkscape.Inkscape",
+      "name": "Inkscape",
+      "version": "1.4.4",
+      "device": "linux-x64-fedora",
+      "system": "Fedora Linux 45",
+      "machine": "virtual",
+      "by": "ai",
+      "date": "2026-12-25",
+      "result": "works"
+    },
+    {
+      "format": 1,
+      "id": "2026-12-25-flathub-org-keepassxc-keepassxc-linux-x64-fedora",
+      "app": "flathub:org.keepassxc.KeePassXC",
+      "name": "KeePassXC",
+      "version": "2.8.0",
+      "device": "linux-x64-fedora",
+      "system": "Fedora Linux 45",
+      "machine": "virtual",
+      "by": "ai",
+      "date": "2026-12-25",
+      "result": "works"
+    },
+    {
+      "format": 1,
+      "id": "2026-12-25-flathub-org-libreoffice-libreoffice-linux-x64-fedora",
+      "app": "flathub:org.libreoffice.LibreOffice",
+      "name": "LibreOffice",
+      "version": "26.8.4.1",
+      "device": "linux-x64-fedora",
+      "system": "Fedora Linux 45",
+      "machine": "virtual",
+      "by": "ai",
+      "date": "2026-12-25",
+      "result": "works"
+    },
+    {
+      "format": 1,
+      "id": "2026-12-25-flathub-org-mozilla-firefox-linux-x64-fedora",
+      "app": "flathub:org.mozilla.firefox",
+      "name": "Firefox",
+      "version": "162.0.2",
+      "device": "linux-x64-fedora",
+      "system": "Fedora Linux 45",
+      "machine": "virtual",
+      "by": "ai",
+      "date": "2026-12-25",
+      "result": "works"
+    },
+    {
+      "format": 1,
+      "id": "2026-12-25-flathub-org-videolan-vlc-linux-x64-fedora",
+      "app": "flathub:org.videolan.VLC",
+      "name": "VLC",
+      "version": "3.0.24",
+      "device": "linux-x64-fedora",
+      "system": "Fedora Linux 45",
+      "machine": "virtual",
+      "by": "ai",
+      "date": "2026-12-25",
+      "result": "works"
+    }
+  ]
+}
