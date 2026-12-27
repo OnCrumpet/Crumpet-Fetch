@@ -19,13 +19,13 @@
 //!
 //! What is not left to Teacake:
 //!
-//! - **Which file it is.** It looks at no signature. Only a file whose checksum the source
-//!   gives is installed, and only as the app that was asked for.
+//! - **Which file it is.** It checks that a file is signed, not who by. Only a file whose
+//!   checksum the source gives is installed, and only as the app that was asked for.
 //! - **Who made the update.** As on Android, a copy signed by somebody else does not take
-//!   the place of the one that is there.
-//! - **Which engine.** Where its own build of APK Starter cannot be had it installs the
-//!   official one and does not say so. That one lacks what keeps the apps apart from the
-//!   person's files, so it is not used here.
+//!   the place of the one that is there. (Teacake 0.1.0 and later refuse it too.)
+//! - **Which engine.** The official APK Starter lacks what keeps the apps apart from the
+//!   person's files, so it is not used here. Teacake 0.1.0 and later set it up only when
+//!   told to; the copy a system has may be another.
 
 use crate::install::stage::{self, Stage};
 use crate::install::{journal, Dirs};
@@ -252,8 +252,23 @@ pub fn stays_behind(dirs: &Dirs, program: &Path) -> Option<&'static str> {
     if engine_is_gone(dirs) {
         return Some("APK Starter had been removed before. This app and what you saved in it may still be in its folder, and come back with it.");
     }
-    let gone = has_app(&find_runner(dirs)?, &package) == Some(false);
-    gone.then_some("This app had been removed from APK Starter before. What you saved in it may still be there.")
+    let runner = find_runner(dirs)?;
+    (!takes_what_was_kept(&runner) && has_app(&runner, &package) == Some(false))
+        .then_some("This app had been removed from APK Starter before. What you saved in it may still be there.")
+}
+
+/// Which version of Teacake this is (`teacake 0.1.1`). `None`: it did not say.
+fn version_of(runner: &Path) -> Option<String> {
+    let mut command = Command::new(runner);
+    command.arg("--version");
+    let said = side_program::run(command, &|_| None, &mut |_| Ok(()), &mut || true).ok()?;
+    said.out.split_whitespace().last().map(str::to_string)
+}
+
+/// Teacake 0.1.1 and later take what was saved in an app away also where the app itself is
+/// gone, and have a word for one of which nothing is there (`not_installed`).
+fn takes_what_was_kept(runner: &Path) -> bool {
+    version_of(runner).is_some_and(|is| !crumpet_fetch::version::is_newer("0.1.1", &is))
 }
 
 /// Has the engine this app? `None`: Teacake could not say.
@@ -459,8 +474,8 @@ fn write_start(dirs: &Dirs, runner: &Path, folder: &Path, package: &str, signer:
     std::fs::write(folder.join("signer"), signer)?;
     let start = folder.join(RUN);
     // Teacake starts it in whatever engine it finds. Only in its own is the app kept apart,
-    // so without that one it is not started from here. [The entry Teacake makes in the app
-    // menu has no such check: that is for Teacake to add.]
+    // so without that one it is not started from here. (Teacake 0.1.1 and later check it
+    // too, also from the entry they make in the app menu.)
     let own = |root: &PathBuf| format!("{}/*/{}/active", quoted(&root.join("app").join(FLATPAK.0)), FLATPAK.1);
     let script = format!(
         "#!/bin/sh\n# Written by Crumpet Market.\n\
@@ -518,10 +533,13 @@ pub(crate) fn remove(dirs: &Dirs, program: &Path) -> Result<()> {
             Error::Unsupported("Teacake isn't on this computer any more, and only it can remove Android apps.".into())
         })?;
         let asked = ask(&runner, &["uninstall", &package, "--engine", ENGINE], &mut || true)?;
-        // It has no word for an app that was not there, one removed without Crumpet: so it
-        // is asked what is.
-        if let Err((_, said)) = asked {
-            if has_app(&runner, &package) != Some(false) {
+        // The app may have been gone already, removed without Crumpet. An older Teacake has no
+        // word for that, so it is asked what is there. A later one that failed otherwise may
+        // have left what was saved in it: then it can be tried again.
+        if let Err((code, said)) = asked {
+            let gone =
+                code == "not_installed" || !takes_what_was_kept(&runner) && has_app(&runner, &package) == Some(false);
+            if !gone {
                 return Err(Told::new(format!("{NAME} could not be removed."))
                     .plain("This could not be removed.")
                     .detail(format!("Teacake said: {said}"))

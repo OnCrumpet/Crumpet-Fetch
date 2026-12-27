@@ -146,7 +146,7 @@ mod tests {
         let said = carry_out(&NoNet, &dirs, &asset, &mut |_, _| true).unwrap_err().to_string();
         assert!(said.contains("Sign in to Epic"), "{said}");
         let ring = Arc::new(Ring::default());
-        ring.keep(r#"{"refresh_token":"r1","account_id":"7","displayName":"Ada"}"#).unwrap();
+        ring.keep(r#"{"refresh_token":"r1","account_id":"7","displayName":"Ada"}"#, 0).unwrap();
         epic_account::lend(ring.clone());
         let done = carry_out(&NoNet, &dirs, &asset, &mut |_, _| true).unwrap();
         epic_account::take_back();

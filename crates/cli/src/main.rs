@@ -293,8 +293,8 @@ fn main() -> ExitCode {
     if !pretending && !demo {
         platform.offer_windows(!own.hide_windows_apps);
         platform.offer_android(own.show_android_apps);
-        if own.show_android_apps && !platform.runs_android() && !for_an_assistant {
-            eprintln!("Android games are not shown: they need Teacake on a 64-bit Linux, and it was not found.");
+        if let Some(why) = platform.why_no_android().filter(|_| own.show_android_apps && !for_an_assistant) {
+            eprintln!("Android games are not shown: {why}");
         }
     }
     let token = std::env::var("GITHUB_TOKEN").ok().or(Some(saved.sign_ins.github_token.clone()));
