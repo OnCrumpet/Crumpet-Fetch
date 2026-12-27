@@ -349,22 +349,43 @@ impl Keeper {
     /// A store's key as it is kept now, telling "nothing is kept" (`Some(None)`) from
     /// "the keyring could not be asked" (`None`).
     pub fn look(&self, name: &'static str) -> Option<Option<String>> {
-        let away = self.place() == Place::Keyring && self.away.lock().unwrap().contains(&name);
-        if away || self.owed.lock().unwrap().contains(&name) {
+        let signed_out = || {
+            let away = self.place() == Place::Keyring && self.away.lock().unwrap().contains(&name);
+            away || self.owed.lock().unwrap().contains(&name)
+        };
+        if signed_out() {
             return Some(None);
         }
         if let Some((_, kept)) = self.set_aside(name) {
             return Some(Some(kept));
         }
         let vault = self.vault.clone();
-        self.ask(self.patience, move || vault.get(name)).and_then(|kept| kept.ok())
+        let kept = self.ask(self.patience, move || vault.get(name)).and_then(|kept| kept.ok());
+        // (The person may have signed out while the keyring was waited for.)
+        if signed_out() {
+            Some(None)
+        } else {
+            kept
+        }
     }
 
     /// Signed out of a store: its key is forgotten, now or, where the keyring cannot
     /// be told now, at the next start (the next save writes that it is owed). Without a
     /// keyring, one that comes back is told then: it may hold a key from before.
     pub fn forget(&self, name: &'static str) {
-        *self.forgotten.lock().unwrap().entry(name).or_default() += 1;
+        {
+            // Written down before the keyring is asked, which may take long: whoever looks
+            // meanwhile, to renew the key say, finds the person signed out. The private file
+            // is cleared now too, whenever the keyring can be: nothing encrypts it. (Where
+            // that fails, what is owed clears both.)
+            let mut forgotten = self.forgotten.lock().unwrap();
+            *forgotten.entry(name).or_default() += 1;
+            let mut owed = self.owed.lock().unwrap();
+            if !owed.contains(&name) {
+                owed.push(name);
+            }
+            let _ = self.vault.aside().map(|file| file.forget(name));
+        }
         if self.place() == Place::File {
             let mut away = self.away.lock().unwrap();
             if !away.contains(&name) {
@@ -372,15 +393,8 @@ impl Keeper {
             }
         }
         let vault = self.vault.clone();
-        let told = self.ask(self.patience, move || vault.forget(name));
-        if !matches!(told, Some(Ok(()))) {
-            // The file is cleared now, whenever the keyring can be: nothing encrypts it.
-            // (Where that fails, what is owed clears both.)
-            let _ = self.vault.aside().map(|file| file.forget(name));
-            let mut owed = self.owed.lock().unwrap();
-            if !owed.contains(&name) {
-                owed.push(name);
-            }
+        if matches!(self.ask(self.patience, move || vault.forget(name)), Some(Ok(()))) {
+            self.owed.lock().unwrap().retain(|other| *other != name);
         }
     }
 

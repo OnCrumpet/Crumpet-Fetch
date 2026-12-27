@@ -51,6 +51,7 @@ impl Vault for Pretend {
     }
     fn forget(&self, name: &str) -> Result<()> {
         self.refused()?;
+        drop(self.waits.1.wait_while(self.waits.0.lock().unwrap(), |waits| *waits).unwrap());
         self.kept.lock().unwrap().remove(name);
         Ok(())
     }
@@ -568,7 +569,8 @@ fn start_waiting(keyring: &Arc<Pretend>, dir: &Path, state: &mut SignIns) -> Kee
     let file = FileVault::new(dir.join("secrets.json"));
     let mut keeper = Keeper::new(Arc::new(Together::new(keyring.clone(), file)));
     keeper.patience = BRIEFLY;
-    keeper.fill(state, BRIEFLY);
+    // (Long enough for what it does answer, on a slow computer too.)
+    keeper.fill(state, std::time::Duration::from_secs(1));
     keeper
 }
 
@@ -701,7 +703,7 @@ fn signed_in_again_after_signing_out_while_the_keyring_waits_the_new_sign_in_sta
 #[test]
 fn a_key_on_its_way_to_the_keyring_when_the_person_signs_out_is_not_kept() {
     let (dir, keyring, mut keeper) = asking("on-its-way");
-    keeper.patience = std::time::Duration::from_millis(400);
+    keeper.patience = std::time::Duration::from_secs(1);
     let renewed = std::thread::scope(|scope| {
         let asked = *keyring.asked.lock().unwrap();
         let renewing = scope.spawn(|| keeper.put(EPIC, "renewed"));
@@ -714,6 +716,27 @@ fn a_key_on_its_way_to_the_keyring_when_the_person_signs_out_is_not_kept() {
     assert!(matches!(renewed, Err(Error::Cancelled)), "{renewed:?}");
     assert!(!dir.join("secrets.json").exists());
     assert_eq!(keeper.owed(), ["epic"]);
+    keyring.password_typed(&mut keeper);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn whoever_would_renew_a_key_finds_the_person_signed_out_before_the_keyring_has_answered() {
+    let (dir, keyring) = (empty("renewing"), Arc::new(Pretend::default()));
+    let mut keeper = start(Some(&keyring), &dir, &mut SignIns::default());
+    keeper.put(EPIC, "session").unwrap();
+    keeper.patience = std::time::Duration::from_secs(1);
+    keyring.wait_for_password();
+    std::thread::scope(|scope| {
+        let asked = *keyring.asked.lock().unwrap();
+        let signing_out = scope.spawn(|| keeper.forget(EPIC));
+        while *keyring.asked.lock().unwrap() == asked {
+            std::thread::yield_now();
+        }
+        assert_eq!(keeper.look(EPIC), Some(None), "not \"could not be asked\"");
+        signing_out.join().unwrap();
+    });
+    assert_eq!((keeper.look(EPIC), keeper.owed()), (Some(None), vec!["epic".to_string()]));
     keyring.password_typed(&mut keeper);
     let _ = std::fs::remove_dir_all(&dir);
 }
