@@ -35,6 +35,10 @@ pub struct Site {
     /// What it is for: watch, listen, play, read, social, shop, tools, adult.
     #[serde(default)]
     pub kind: String,
+    /// The category it is in (a key of `categories::ALL`), where that is not the usual one
+    /// for what it is for.
+    #[serde(default)]
+    pub category: String,
     /// For people of 18 or over.
     #[serde(default)]
     pub adult: bool,

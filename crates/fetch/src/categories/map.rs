@@ -40,15 +40,14 @@ pub fn game_kind(name: &str) -> Option<&'static str> {
     let word = word.strip_prefix("game ").unwrap_or(&word);
     let word = word.strip_suffix(" game").unwrap_or(word);
     Some(match word {
-        "action"
-        | "fighting"
-        | "action and adventure"
-        | "action adventure"
-        | "hack and slash"
-        | "beat em up"
-        | "survival" => "action",
-        "adventure" | "visual novel" | "point and click" | "interactive fiction" => "adventure",
-        "arcade" | "casual" | "platformer" | "classics" | "music" | "rhythm" => "arcade",
+        "action" | "action and adventure" | "action adventure" | "hack and slash" => "action",
+        "fighting" | "beat em up" => "fighting",
+        "survival" => "survival",
+        "horror" | "survival horror" | "psychological horror" => "horror",
+        "adventure" | "point and click" => "adventure",
+        "visual novel" | "interactive fiction" => "novel",
+        "casual" | "hidden object" | "idler" => "casual",
+        "arcade" | "platformer" | "classics" | "music" | "rhythm" => "arcade",
         "puzzle" | "logic" | "blocks" | "word" | "trivia" | "puzzle and trivia" => "puzzle",
         "board" | "card" | "dice" | "party" | "card and board" | "board game" | "card game" => "board",
         "role playing" | "role playing game" | "rpg" | "roleplaying" | "jrpg" => "rpg",
@@ -68,6 +67,7 @@ pub fn game_kind(name: &str) -> Option<&'static str> {
         "sports" | "sport" => "sports",
         "kids" | "family" | "educational" | "family and kids" | "kidsgame" => "kids",
         "tools" | "helper" | "launcherstore" | "gametool" => "launchers",
+        "emulator" | "emulators" | "emulation" => "emulators",
         _ => return None,
     })
 }
@@ -80,19 +80,31 @@ pub fn freedesktop<S: AsRef<str>>(names: &[S]) -> (Vec<&'static str>, Option<&'s
         Some(match name {
             "webbrowser" => "browsers",
             "chat" | "instantmessaging" | "email" | "videoconference" | "ircclient" | "telephony" => "chat",
-            "news" | "feed" | "literature" => "reading",
-            "music" | "midi" | "mixer" | "sequencer" | "tuner" | "audio" => "music",
+            "artificialintelligence" => "ai",
+            "news" | "feed" => "news",
+            "literature" | "spirituality" => "reading",
+            "maps" => "travel",
+            "sports" => "health",
+            "music" | "tuner" | "audio" => "music",
             "video" | "tv" => "video",
-            "2dgraphics" | "vectorgraphics" | "rastergraphics" | "3dgraphics" | "scanning" | "ocr" | "photography"
-            | "publishing" => "graphics",
-            "wordprocessor" | "spreadsheet" | "presentation" | "calendar" | "contactmanagement" | "finance"
-            | "flowchart" | "projectmanagement" | "chart" => "office",
-            "math" | "astronomy" | "biology" | "chemistry" | "geography" | "geology" | "physics" | "languages"
-            | "dictionary" => "learning",
+            "midi" | "mixer" | "sequencer" => "studio",
+            "photography" => "photos",
+            "2dgraphics" | "vectorgraphics" | "rastergraphics" | "3dgraphics" | "publishing" => "graphics",
+            "wordprocessor" | "spreadsheet" | "presentation" | "flowchart" | "chart" | "scanning" | "ocr" => "office",
+            "calendar" | "contactmanagement" | "projectmanagement" => "planning",
+            "finance" => "finance",
+            "geography" | "languages" | "dictionary" => "learning",
+            "math" | "astronomy" | "biology" | "chemistry" | "geology" | "physics" | "engineering" | "electronics"
+            | "hamradio" | "robotics" | "datavisualization" | "numericalanalysis" | "medicalsoftware" => "science",
             "ide" | "debugger" | "guidesigner" | "profiling" | "revisioncontrol" | "translation" | "building"
             | "webdevelopment" => "develop",
-            "filemanager" | "archiving" | "compression" | "terminalemulator" | "monitor" | "security"
-            | "accessibility" | "calculator" | "clock" | "discburning" | "packagemanager" => "utilities",
+            "filemanager" | "filetools" | "filetransfer" | "p2p" | "archiving" | "compression" | "discburning" => {
+                "files"
+            }
+            "security" => "privacy",
+            "accessibility" => "access",
+            "desktopsettings" | "screensaver" => "themes",
+            "terminalemulator" | "monitor" | "calculator" | "clock" | "packagemanager" | "remoteaccess" => "utilities",
             "exercise" | "medication" | "mindfulness" | "nutrition" | "sleep" | "careprovider" => "health",
             _ => return None,
         })
@@ -101,7 +113,8 @@ pub fn freedesktop<S: AsRef<str>>(names: &[S]) -> (Vec<&'static str>, Option<&'s
         Some(match name {
             "audiovideo" => "video",
             "development" => "develop",
-            "education" | "science" => "learning",
+            "education" => "learning",
+            "science" => "science",
             "game" => "games",
             "graphics" => "graphics",
             "network" | "utility" | "system" | "settings" => "utilities",
@@ -120,8 +133,27 @@ pub fn freedesktop<S: AsRef<str>>(names: &[S]) -> (Vec<&'static str>, Option<&'s
     if is_game {
         found.push("games");
     }
-    for name in &names {
-        if let Some(key) = narrow(name).filter(|key| !found.contains(key)) {
+    let says = |name: &str| names.contains(&name);
+    let mut said: Vec<&'static str> = names.iter().filter_map(|name| narrow(name)).collect();
+    // What edits or records is no player, whatever else it is filed under: Kdenlive with
+    // the video editors and not with Netflix, Audacity with the studios. (VLC records too,
+    // and a mixing desk for DJs is a "Player": what plays stays where it was.)
+    let edits = says("audiovideoediting") || (says("recorder") && !says("player"));
+    if edits || said.contains(&"studio") {
+        let sound = said.contains(&"studio") || (says("audio") && !says("video"));
+        said.retain(|key| !matches!(*key, "music" | "video"));
+        said.insert(0, if sound { "studio" } else { "photos" });
+    }
+    // A viewer of pictures; Okular, one of documents, is filed under Office as well.
+    if says("graphics") && says("viewer") && !says("office") {
+        said.push("photos");
+    }
+    // A subject taught (geometry, the planets) is for school as well as for the lab.
+    if says("education") {
+        said.push("learning");
+    }
+    for key in said {
+        if !found.contains(&key) {
             found.push(key);
         }
     }
@@ -137,8 +169,11 @@ pub fn freedesktop<S: AsRef<str>>(names: &[S]) -> (Vec<&'static str>, Option<&'s
     // filed under ActionGame, AdventureGame and Simulation too, and Supermodel, an
     // emulator, under ArcadeGame. [Seen on Flathub on 2026-12-24. Some say it nowhere:
     // ScummVM and the Modrinth App are filed as adventure and action games.]
-    const TOOLS: [&str; 4] = ["launcherstore", "gametool", "packagemanager", "emulator"]; // (not shown)
-    let kind = if is_game && names.iter().any(|name| TOOLS.contains(name)) {
+    // [RetroDECK, a set of emulators, is a PackageManager too: an emulator first.]
+    const TOOLS: [&str; 3] = ["launcherstore", "gametool", "packagemanager"]; // (not shown)
+    let kind = if is_game && says("emulator") {
+        Some("emulators")
+    } else if is_game && names.iter().any(|name| TOOLS.contains(name)) {
         Some("launchers")
     } else if is_game {
         names.iter().find_map(|name| match *name {
@@ -164,17 +199,23 @@ pub fn freedesktop<S: AsRef<str>>(names: &[S]) -> (Vec<&'static str>, Option<&'s
 /// The Snap Store's 20 categories.
 pub fn snap(name: &str) -> Filed {
     match name {
-        "art-and-design" | "photo-and-video" => category("graphics"),
-        "books-and-reference" | "news-and-weather" => category("reading"),
+        "art-and-design" => category("graphics"),
+        "photo-and-video" => category("photos"),
+        "books-and-reference" => category("reading"),
+        "news-and-weather" => category("news"),
         "development" | "server-and-cloud" => category("develop"),
-        "education" | "science" => category("learning"),
+        "education" => category("learning"),
+        "science" => category("science"),
         "entertainment" => category("video"),
-        "finance" | "productivity" => category("office"),
+        "finance" => category("finance"),
+        "productivity" => category("office"),
         "games" => category("games"),
         "health-and-fitness" => category("health"),
         "music-and-audio" => category("music"),
+        "personalisation" => category("themes"),
+        "security" => category("privacy"),
         "social" => category("chat"),
-        "devices-and-iot" | "personalisation" | "security" | "utilities" => category("utilities"),
+        "devices-and-iot" | "utilities" => category("utilities"),
         // "featured" is the store's own pick, not a kind of app.
         _ => NOTHING,
     }
@@ -183,24 +224,33 @@ pub fn snap(name: &str) -> Filed {
 /// OpenStore's 22 categories.
 pub fn openstore(name: &str) -> Filed {
     match name {
-        "Books & Comics" | "News & Magazines" => category("reading"),
-        "Business & Finance" | "Productivity" => category("office"),
+        "Accessibility" => category("access"),
+        "Books & Comics" => category("reading"),
+        "Business & Finance" => category("finance"),
         "Communication & Social" => category("chat"),
         "Developer Tools" => category("develop"),
-        "Education & Reference" | "Science & Engineering" => category("learning"),
+        "Education & Reference" => category("learning"),
         "Entertainment" | "Media & Video" => category("video"),
+        "Food & Drink" => category("food"),
         "Games" => category("games"),
         "Graphics" => category("graphics"),
         "Health & Fitness" => category("health"),
         "Music & Audio" => category("music"),
-        "Accessibility" | "Personalisation" | "Travel & Weather" | "Utilities" => category("utilities"),
+        "News & Magazines" => category("news"),
+        "Personalisation" => category("themes"),
+        "Productivity" => category("office"),
+        "Science & Engineering" => category("science"),
         "Shopping" => category("shopping"),
-        // ("Food & Drink", "Lifestyle" and "Sports" are no kind Crumpet has.)
+        "Sports" => category("scores"),
+        "Travel & Weather" => category("travel"),
+        "Utilities" => category("utilities"),
+        // ("Lifestyle" is whatever its makers thought it was.)
         _ => NOTHING,
     }
 }
 
-/// F-Droid's categories (117 since May 2026, `config/categories.yml` in fdroiddata).
+/// F-Droid's categories (118 on 2026-12-28, `config/categories.yml` in fdroiddata), and
+/// those of IzzyOnDroid, which keeps the shorter list F-Droid had before.
 pub fn fdroid(name: &str) -> Filed {
     if let Some(kind) = game_kind(name) {
         // Its game kinds are named "Action Game", "Puzzle Game" and so on.
@@ -209,66 +259,68 @@ pub fn fdroid(name: &str) -> Filed {
         }
     }
     match name {
-        "Emulator" => category("games"),
+        "Games" => category("games"),
+        "Emulator" => game("emulators"),
         "Game Helper" => game("launchers"),
         "Browser" => category("browsers"),
         "Email" | "Forum" | "Messaging" | "Phone & SMS" | "Social Network" | "Voice & Video Chat" => category("chat"),
-        "Audiobook" | "Ebook Reader" | "News" | "Reading" | "Religion" | "Weather" => category("reading"),
-        "Ambient Sound" | "Lyrics" | "Music Practice Tool" | "Podcast" | "Radio" | "Recorder" => category("music"),
+        "AI Chat" => category("ai"),
+        "News" | "Weather" => category("news"),
+        "Audiobook" | "Ebook Reader" | "Reading" | "Religion" => category("reading"),
+        "Location Tracker & Sharer" | "Navigation" | "Public Transport" => category("travel"),
+        "Food" | "Recipe Manager" => category("food"),
+        "Finance Manager" | "Money" | "Wallet" => category("finance"),
+        "Ambient Sound" | "Lyrics" | "Podcast" | "Radio" => category("music"),
+        "Music Practice Tool" | "Recorder" => category("studio"),
         "Cast" | "Local Media Player" | "Multimedia" | "Online Media Player" => category("video"),
-        "Camera" | "Draw" | "Gallery" | "Graphics" | "OCR" => category("graphics"),
-        "Calendar & Agenda" | "Contact" | "Finance Manager" | "Inventory" | "Note" | "Schedule" | "Task"
-        | "Text Editor" | "Time Tracker" | "Wallet" | "Writing" => category("office"),
+        "Camera" | "Gallery" => category("photos"),
+        "Draw" | "Graphics" => category("graphics"),
+        "OCR" | "Office" | "Text Editor" | "Writing" => category("office"),
+        "Calendar & Agenda" | "Contact" | "Inventory" | "Note" | "Schedule" | "Task" | "Time Tracker" => {
+            category("planning")
+        }
         "Science & Education" | "Translation & Dictionary" => category("learning"),
         "Code & Forge" | "Development" => category("develop"),
         "Covid" | "Diet" | "Digital Wellbeing" | "Habit Tracker" | "Health Manager" | "Medication" | "Meditation"
         | "Mental Health" | "Sports & Health" | "Workout" => category("health"),
         "Market & Price" | "Shopping List" => category("shopping"),
-        "AI Chat"
-        | "Alarm Clock"
+        "Cloud Storage & File Sync" | "Download" | "File Manager" | "File Transfer" => category("files"),
+        "DNS & Hosts"
+        | "File Encryption & Vault"
+        | "Firewall"
+        | "Password & 2FA"
+        | "Security"
+        | "Text Encryption"
+        | "VPN & Proxy" => category("privacy"),
+        "Icon Pack" | "Launcher" | "Theming" | "Wallpaper" => category("themes"),
+        "Accessibility" | "Speech Recognizer" | "Text to Speech" => category("access"),
+        "Alarm Clock"
         | "App Manager"
         | "App Store & Updater"
+        | "Automation"
         | "Battery"
         | "Bookmark"
         | "Calculator"
+        | "Clipboard"
         | "Clock"
-        | "Cloud Storage & File Sync"
         | "Connectivity"
-        | "DNS & Hosts"
-        | "Download"
         | "Emergency Action"
-        | "File Encryption & Vault"
-        | "File Manager"
-        | "File Transfer"
-        | "Firewall"
         | "Flashlight"
-        | "Icon Pack"
         | "Internet"
         | "Keyboard & IME"
-        | "Launcher"
-        | "Location Tracker & Sharer"
-        | "Navigation"
         | "Network Analyzer"
         | "Notification"
         | "Pass Wallet"
-        | "Password & 2FA"
-        | "Public Transport"
         | "Push"
-        | "Recipe Manager"
         | "Remote Access"
         | "Remote Controller"
-        | "Security"
-        | "Speech Recognizer"
         | "Stopwatch"
         | "System"
-        | "Text Encryption"
-        | "Text to Speech"
-        | "Theming"
+        | "Time"
         | "Timer"
         | "Unit Convertor"
         | "Volume"
-        | "VPN & Proxy"
-        | "Wallpaper" => category("utilities"),
+        | "Xposed" => category("utilities"),
         _ => NOTHING,
     }
 }
@@ -285,19 +337,25 @@ pub fn play(id: &str) -> Filed {
     }
     match id {
         "GAME" => category("games"),
-        "ART_AND_DESIGN" | "PHOTOGRAPHY" => category("graphics"),
-        "BOOKS_AND_REFERENCE" | "COMICS" | "NEWS_AND_MAGAZINES" | "WEATHER" => category("reading"),
-        "BUSINESS" | "FINANCE" | "PRODUCTIVITY" => category("office"),
+        "ART_AND_DESIGN" => category("graphics"),
+        "AUTO_AND_VEHICLES" | "MAPS_AND_NAVIGATION" | "TRAVEL_AND_LOCAL" => category("travel"),
+        "BOOKS_AND_REFERENCE" | "COMICS" => category("reading"),
+        "BUSINESS" | "PRODUCTIVITY" => category("office"),
         "COMMUNICATION" | "DATING" | "SOCIAL" => category("chat"),
         "EDUCATION" => category("learning"),
         "ENTERTAINMENT" | "VIDEO_PLAYERS" => category("video"),
+        "FINANCE" => category("finance"),
+        "FOOD_AND_DRINK" => category("food"),
         "HEALTH_AND_FITNESS" | "MEDICAL" => category("health"),
         "LIBRARIES_AND_DEMO" => category("develop"),
         "MUSIC_AND_AUDIO" => category("music"),
+        "NEWS_AND_MAGAZINES" | "WEATHER" => category("news"),
+        "PERSONALIZATION" => category("themes"),
+        "PHOTOGRAPHY" => category("photos"),
         "SHOPPING" => category("shopping"),
-        "AUTO_AND_VEHICLES" | "MAPS_AND_NAVIGATION" | "PERSONALIZATION" | "TOOLS" => category("utilities"),
-        // Beauty, events, food, home, lifestyle, parenting, sports and travel: kinds
-        // Crumpet Market has no category for yet.
+        "SPORTS" => category("scores"),
+        "TOOLS" => category("utilities"),
+        // Beauty, events, home, lifestyle and parenting: Google's alone.
         _ => NOTHING,
     }
 }
@@ -307,18 +365,25 @@ pub fn play(id: &str) -> Filed {
 pub fn apple(name: &str) -> Filed {
     match plain(name).as_str() {
         "games" => category("games"),
-        "books" | "magazines and newspapers" | "news" | "reference" | "weather" => category("reading"),
-        "business" | "finance" | "productivity" => category("office"),
+        "books" | "reference" => category("reading"),
+        "magazines and newspapers" | "news" | "weather" => category("news"),
+        "business" | "productivity" => category("office"),
+        "finance" => category("finance"),
         "developer tools" => category("develop"),
         "education" => category("learning"),
         "entertainment" => category("video"),
-        "graphics and design" | "photo and video" => category("graphics"),
+        "food and drink" => category("food"),
+        "graphics and design" => category("graphics"),
+        "photo and video" => category("photos"),
         "health and fitness" | "medical" => category("health"),
         "music" => category("music"),
-        "navigation" | "utilities" => category("utilities"),
+        "navigation" | "travel" => category("travel"),
+        "utilities" => category("utilities"),
         "safari extensions" => category("browsers"),
         "shopping" => category("shopping"),
         "social networking" => category("chat"),
+        // (Also the name of a kind of game, which "Games" beside it tells.)
+        "sports" => category("scores"),
         "casino" => NOTHING,
         other => game_kind(other).map(game).unwrap_or(NOTHING),
     }
@@ -328,15 +393,22 @@ pub fn apple(name: &str) -> Filed {
 pub fn msstore(name: &str) -> Filed {
     match plain(name).as_str() {
         "games" | "gaming" => category("games"),
-        "books and reference" | "news and weather" => category("reading"),
-        "business" | "personal finance" | "productivity" => category("office"),
+        "books and reference" => category("reading"),
+        "news and weather" => category("news"),
+        "business" | "productivity" => category("office"),
+        "personal finance" => category("finance"),
         "developer tools" => category("develop"),
         "education" => category("learning"),
         "entertainment" => category("video"),
+        "food and dining" => category("food"),
         "health and fitness" | "medical" => category("health"),
-        "multimedia design" | "photo and video" => category("graphics"),
+        "multimedia design" => category("graphics"),
+        "photo and video" => category("photos"),
         "music" => category("music"),
-        "navigation and maps" | "personalization" | "security" | "utilities and tools" => category("utilities"),
+        "navigation and maps" | "travel" => category("travel"),
+        "personalization" => category("themes"),
+        "security" => category("privacy"),
+        "utilities and tools" => category("utilities"),
         "shopping" => category("shopping"),
         "social" => category("chat"),
         "casino" | "other" => NOTHING,
@@ -347,13 +419,13 @@ pub fn msstore(name: &str) -> Filed {
 /// Steam's genres: games by kind, and the software Steam sells by category.
 pub fn steam(genre: &str) -> Filed {
     match plain(genre).as_str() {
-        "animation and modeling" | "design and illustration" | "photo editing" => category("graphics"),
-        "audio production" => category("music"),
-        "video production" => category("video"),
+        "animation and modeling" | "design and illustration" => category("graphics"),
+        "photo editing" | "video production" => category("photos"),
+        "audio production" => category("studio"),
         "education" | "software training" => category("learning"),
         "game development" | "web publishing" => category("develop"),
         "utilities" => category("utilities"),
-        "accounting" => category("office"),
+        "accounting" => category("finance"),
         other => game_kind(other).map(game).unwrap_or(NOTHING),
     }
 }
@@ -373,12 +445,31 @@ pub fn word(tag: &str) -> Filed {
         "music player" | "audio player" | "music" | "podcast" | "podcasts" => category("music"),
         "game" | "games" | "gaming" => category("games"),
         "messenger" | "chat" | "email client" | "irc" | "matrix client" | "xmpp" => category("chat"),
-        "office" | "spreadsheet" | "word processor" | "notes" | "note taking" => category("office"),
-        "image editor" | "photo editor" | "graphics" | "drawing" | "painting" => category("graphics"),
+        "llm" | "chatgpt" | "ai assistant" | "ai chat" | "local llm" | "ollama" => category("ai"),
+        "rss reader" | "feed reader" | "news" | "weather" | "weather app" => category("news"),
+        "ebook reader" | "ebooks" | "manga" | "manga reader" | "comics" | "comic reader" | "audiobook" => {
+            category("reading")
+        }
+        "maps" | "navigation" | "travel" | "openstreetmap" => category("travel"),
+        "recipes" | "recipe manager" | "cooking" => category("food"),
+        "personal finance" | "budget" | "budgeting" | "accounting" => category("finance"),
+        "sports" | "football" => category("scores"),
+        "office" | "spreadsheet" | "word processor" | "pdf viewer" => category("office"),
+        "notes" | "note taking" | "todo" | "todo app" | "calendar" | "task manager" => category("planning"),
+        "photo editor" | "photos" | "photo gallery" | "video editor" | "video editing" | "screen recorder" => {
+            category("photos")
+        }
+        "image editor" | "graphics" | "drawing" | "painting" | "pixel art" => category("graphics"),
+        "daw" | "audio editor" | "music production" | "synthesizer" => category("studio"),
         "ide" | "code editor" | "development" | "devtools" | "developer tools" => category("develop"),
-        "file manager" | "system monitor" | "backup" | "utility" | "utilities" => category("utilities"),
-        "ebook reader" | "rss reader" | "feed reader" | "news" => category("reading"),
-        "education" | "learning" => category("learning"),
+        "file manager" | "backup" | "file sync" | "file sharing" | "file transfer" | "bittorrent"
+        | "torrent client" => category("files"),
+        "password manager" | "vpn" | "vpn client" | "encryption" | "2fa" | "firewall" => category("privacy"),
+        "wallpaper" | "wallpapers" | "icon pack" | "theme" | "themes" => category("themes"),
+        "accessibility" | "screen reader" => category("access"),
+        "system monitor" | "utility" | "utilities" => category("utilities"),
+        "education" | "learning" | "dictionary" => category("learning"),
+        "cad" | "3d printing" | "astronomy" | "science" => category("science"),
         "fitness" | "health" => category("health"),
         _ => NOTHING,
     }
@@ -452,7 +543,7 @@ pub const OPENSTORE: [&str; 22] = [
     "Utilities",
 ];
 
-/// F-Droid's 117 categories, as `config/categories.yml` in fdroiddata names them.
+/// F-Droid's 118 categories, as `config/categories.yml` in fdroiddata names them.
 pub fn fdroid_names() -> Vec<&'static str> {
     include_str!("map/fdroid-categories.txt").lines().filter(|name| !name.is_empty()).collect()
 }

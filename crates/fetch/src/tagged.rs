@@ -112,7 +112,7 @@ impl Catalog {
         matches!(id.source, Steam | Gog | Epic | Amazon | Launchers | XboxCloud)
             || self
                 .source_summary(id)
-                .is_ok_and(|app| app.categories.contains(&"games") && app.game_kind != Some("launchers"))
+                .is_ok_and(|app| app.categories.contains(&"games") && !crate::categories::is_no_game(app.game_kind))
     }
 }
 

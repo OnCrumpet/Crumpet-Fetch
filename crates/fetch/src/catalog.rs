@@ -1560,10 +1560,38 @@ impl Catalog {
                     || (self.essentials && !category.known(&active, &self.platform).is_empty())
                     // Or a recipe that came with the store is filed under it.
                     || (active.contains(&SourceKind::Recipe)
-                        && crate::recipe::bundled().iter().any(|r| r.category.as_deref() == Some(category.title)))
+                        && crate::recipe::bundled().iter().any(|recipe| {
+                            let filed = recipe.category.as_deref().and_then(crate::categories::find);
+                            filed.is_some_and(|filed| filed.key == category.key)
+                        }))
             })
             .map(|category| category.title.to_string())
             .collect()
+    }
+
+    /// What Crumpet Market itself knows of a category, best known first, without asking
+    /// anyone: enough to show what is in it before it is opened.
+    pub fn known_in(&self, title: &str, limit: usize) -> Vec<AppSummary> {
+        let Some(category) = crate::categories::find(title).filter(|_| self.essentials) else { return Vec::new() };
+        let mut apps = category.known(&self.to_pick_from(), &self.platform);
+        self.for_this_family_only(&mut apps);
+        apps.retain(|app| !app.restricted && !app.adult);
+        apps.truncate(limit);
+        apps
+    }
+
+    /// The sources in use that have a list of this category, by which it is filled.
+    pub fn sources_filing(&self, title: &str) -> Vec<SourceKind> {
+        let Some(category) = crate::categories::find(title) else { return Vec::new() };
+        let sources =
+            self.sources.iter().filter(|source| self.uses(source.as_ref()) && source.lists_kind(category.key));
+        let mut kinds: Vec<SourceKind> = Vec::new();
+        for kind in sources.map(|source| source.kind()) {
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        kinds
     }
 
     /// The title of a category's first list: what Crumpet Market itself knows of the kind.
@@ -1708,10 +1736,10 @@ impl Catalog {
                 list.apps.retain(|app| !app.adult);
             }
             list.apps.retain(|app| !app.restricted && !self.not_for_this_age(app));
-            // Launchers and game tools have a page of their own: the whole of Games is
+            // Emulators and launchers have pages of their own: the whole of Games is
             // the games themselves (Crumpet Market's own picks aside, which name the launchers).
             if kind == Some(("games", None)) && list.title != Self::PICKS {
-                list.apps.retain(|app| app.game_kind != Some("launchers"));
+                list.apps.retain(|app| !crate::categories::is_no_game(app.game_kind));
             }
             for app in &mut list.apps {
                 app.rating = app.rating.or_else(|| self.rating_for(&app.id));

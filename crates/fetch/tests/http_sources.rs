@@ -988,7 +988,7 @@ fn the_snap_store_is_searched_and_installs_are_left_to_snapd() {
     assert_eq!(hits[0].id, AppId::new(SourceKind::Snap, "vlc"));
     assert_eq!((hits[0].name.as_str(), hits[0].author.as_str()), ("VLC", "VideoLAN"));
     // Filed under Crumpet Market's kind for the Snap Store's "photo-and-video".
-    assert_eq!(hits[0].categories, ["graphics"]);
+    assert_eq!(hits[0].categories, ["photos"]);
     let release = &source.releases("vlc").unwrap()[0];
     assert!(!release.version.is_empty() && release.assets[0].size > 0);
     assert_eq!(release.assets[0].info.as_ref().unwrap().format, crumpet_fetch::asset::Format::SnapStore);

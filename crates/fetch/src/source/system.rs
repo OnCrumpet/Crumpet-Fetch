@@ -1713,12 +1713,15 @@ impl Source for SystemRepos {
 
     /// Once the catalog is read, exactly. Before (reading it takes a moment, and this
     /// is asked as a page is drawn), wherever there is one to read, for the kinds a
-    /// desktop distribution's catalog holds: on Arch's, health, shopping and whole
-    /// systems had nothing.
+    /// desktop distribution's catalog holds: on Arch's, food, health, shopping,
+    /// sports and whole systems had nothing.
     fn lists_kind(&self, key: &str) -> bool {
         match self.kinds.get() {
             Some(kinds) => kinds.any_in(|filed| crate::categories::map::freedesktop_holds(filed, key, None)),
-            None => !matches!(key, "health" | "shopping" | "systems") && self.appstream.iter().any(|dir| dir.is_dir()),
+            None => {
+                !matches!(key, "food" | "health" | "shopping" | "scores" | "systems")
+                    && self.appstream.iter().any(|dir| dir.is_dir())
+            }
         }
     }
 

@@ -470,7 +470,7 @@ struct Asked<'a> {
 }
 
 /// Epic's genres for a kind of game, by its number for each. One, since Epic can be
-/// asked for one only. [Read from its games' own tags on 2026-12-24.]
+/// asked for one only. [Read from its games' own tags on 2026-12-24, and from its list of tags on 2026-12-28.]
 fn genre_of_kind(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "action" => "1216",
@@ -484,6 +484,10 @@ fn genre_of_kind(kind: &str) -> Option<&'static str> {
         "simulation" => "1393",
         "racing" => "1212",
         "sports" => "1283",
+        "fighting" => "1344",
+        "horror" => "1218",
+        "survival" => "1080",
+        "casual" => "1296",
         _ => return None,
     })
 }
