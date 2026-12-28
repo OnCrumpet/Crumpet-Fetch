@@ -142,7 +142,11 @@ fn each_device_is_asked_what_it_is_used_with() {
 
 #[test]
 fn nobody_is_asked_about_what_is_the_persons_own() {
-    for id in ["own:https://nas.home.example/apps/notes", "torrent:abc", "web:https://example.org"] {
+    let theirs = ["own:https://nas.home.example/apps/notes", "torrent:abc", "web:https://example.org"];
+    // (A repository can be an employer's, a package built at home, and a recipe one's own.)
+    let maybe =
+        ["apt:acme-internal-vpn", "pacman:mine", "aur:mine", "dnf:mine", "zypper:mine", "apk:mine", "recipe:mine"];
+    for id in theirs.into_iter().chain(maybe) {
         // (One that is no id at all is not asked about either.)
         assert!(!AppId::parse(id).is_some_and(|id| may_ask(&id)), "{id}");
     }
@@ -175,8 +179,9 @@ fn a_list_with_something_wrong_in_it_is_read_without_that() {
 
 struct GitHub {
     sent: Mutex<Vec<(String, String, serde_json::Value)>>,
-    /// The issue that is no longer there.
+    /// The issue that nobody can write on, and what GitHub says of it.
     gone: u64,
+    says: u16,
 }
 
 impl Http for GitHub {
@@ -190,7 +195,7 @@ impl Http for GitHub {
         let body = serde_json::from_str(body).unwrap();
         self.sent.lock().unwrap().push((url.to_string(), authorization.to_string(), body));
         if url == format!("{ISSUES}/{}/comments", self.gone) {
-            return Err(Error::Status { code: 410, url: url.to_string() });
+            return Err(Error::Status { code: self.says, url: url.to_string() });
         }
         Ok(r#"{"id": 9001, "number": 41}"#.to_string())
     }
@@ -202,7 +207,7 @@ fn answer() -> Answer {
 }
 
 fn sent_with(gone: u64, opened: Option<u64>) -> (u64, Vec<(String, String, serde_json::Value)>) {
-    let github = GitHub { sent: Default::default(), gone };
+    let github = GitHub { sent: Default::default(), gone, says: 410 };
     let issue = send(&github, " ghu_abc\n", &known(), &answer(), opened).unwrap();
     (issue, github.sent.into_inner().unwrap())
 }
@@ -220,6 +225,12 @@ fn an_answer_goes_to_the_apps_issue_or_opens_one() {
     // Nobody has said anything of it yet, but this device opened one an hour ago.
     FOR_THIS_TEST.set(Some(Arc::new(Known::default())));
     assert_eq!(sent_with(0, Some(12)).0, 12);
+    // Locked since, or its author does not want this person there: it goes out all the same.
+    let locked = GitHub { sent: Default::default(), gone: 12, says: 403 };
+    assert_eq!(send(&locked, "t", &known(), &answer(), Some(12)).unwrap(), 41);
+    // A sign-in that is over opens nothing.
+    let over = GitHub { sent: Default::default(), gone: 12, says: 401 };
+    assert!(send(&over, "t", &known(), &answer(), Some(12)).is_err() && over.sent.lock().unwrap().len() == 1);
     assert_eq!(sent_with(0, None).0, 41);
 }
 
@@ -234,9 +245,13 @@ fn an_answer_is_a_few_lines_that_can_be_counted_and_nothing_else() {
     // A version is somebody else's text: it cannot add a line, end the block or call anyone.
     let sly = Answer { version: "1.0\n```\ntv-remote: no @someone".into(), ..answer() }.body();
     assert_eq!(sly.lines().count(), body.lines().count());
-    assert!(!sly.contains('@') && sly.contains("version: 1.0tv-remote:nosomeone"), "{sly}");
+    assert!(!sly.contains('@') && sly.contains("version: 1.0-----tv-remote:-no--someone"), "{sly}");
+    // Nor become another version by what is left out of it.
+    let year = Answer { version: "7.1 (2023)".into(), ..answer() }.body();
+    let sent = year.lines().find_map(|line| line.strip_prefix("version: ")).unwrap();
+    assert_eq!(age(sent, Some("7.2")), Age::Older, "{sent}");
     // One about something of the person's own is never sent.
-    let github = GitHub { sent: Default::default(), gone: 0 };
+    let github = GitHub { sent: Default::default(), gone: 0, says: 410 };
     let theirs = AppId::new(SourceKind::Own, "nas.home.example/notes".to_string());
     assert!(send(&github, "t", &known(), &Answer { app: theirs, ..answer() }, None).is_err());
     assert!(send(&github, "t", &known(), &Answer { said: vec![], ..answer() }, None).is_err());

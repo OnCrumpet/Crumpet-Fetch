@@ -1290,6 +1290,10 @@ impl Http for DemoHttp {
                     row("linux-desk", "gamepad", "1.0.0", 9, 0, 1), row("android-tv", "gamepad", "1.0.0", 9, 0, 1)] },
                 { "app": "github:lumen-labs/lumen", "issue": 4, "said": [
                     row("android-tv", "tv-remote", "1.4.0", 6, 1, 0), row("linux-tv", "tv-remote", "1.4.0", 6, 1, 0)] },
+                { "app": "flathub:org.sundial.Sundial", "issue": 5, "said": [
+                    row("linux-tv", "tv-remote", "2.9.1", 11, 0, 1), row("linux-handheld", "gamepad", "2.9.1", 11, 0, 1)] },
+                { "app": "flathub:org.reelstudio.Reel", "issue": 6, "said": [
+                    row("linux-tv", "tv-remote", "1.14.0", 8, 1, 0), row("linux-handheld", "gamepad", "1.14.0", 8, 1, 0)] },
                 { "app": "github:tidewave/tidewave", "issue": 3, "said": [
                     row("android-tv", "tv-remote", "1.0.0", 2, 0, 0), row("linux-tv", "tv-remote", "1.0.0", 2, 0, 0)] },
             ] })
@@ -1805,8 +1809,11 @@ impl Http for DemoHttp {
         if url == "https://meadow.example/api/reviews" && authorization == MEADOW_KEY {
             return Ok("{}".to_string());
         }
-        // And takes what they say of their apps.
+        // And takes what they say of their apps. (Not of a version it has something against.)
         if url.starts_with(crate::works_with::ISSUES) && authorization == "Bearer demo-token" {
+            if _body.contains("version: 0.0.403") {
+                return Err(Error::Status { code: 403, url: url.to_string() });
+            }
             return Ok(json!({ "id": 32, "number": 9 }).to_string());
         }
         // And a word on a run recipe.

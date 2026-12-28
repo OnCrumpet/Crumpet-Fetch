@@ -35,7 +35,7 @@ pub const LIST: &str = "https://raw.githubusercontent.com/OnCrumpet/Crumpet-Work
 pub const ISSUES: &str = "https://api.github.com/repos/OnCrumpet/Crumpet-Works-With/issues";
 const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// More than any such list will be: what is longer is something else.
-const LONGEST_LIST: usize = 16 * 1024 * 1024;
+const LONGEST_LIST: usize = 10 * 1024 * 1024;
 /// How many people must say a thing before it is said to anyone, and how many times those
 /// who say otherwise: the rule run recipes go by.
 pub const ENOUGH: u32 = crate::runrecipe::ENOUGH;
@@ -120,10 +120,15 @@ fn holds_on(control: Control, said: &str, here: &str) -> bool {
 
 /// Is this a listing anyone else can have, so that there is a use in asking about it? One
 /// of the person's own (a list on their server, a store they added, a file of theirs) is
-/// nobody else's business: its very id could say where they keep it.
+/// nobody else's business: its very id could say where they keep it. Nor is a package of
+/// the system's package manager asked about, or a recipe: the repository may be their
+/// employer's, the package built at home and the recipe their own, and nothing in the id
+/// says which.
 pub fn may_ask(id: &AppId) -> bool {
     use SourceKind::*;
-    !matches!(id.source, Own | Repo | FlatpakStore | Retro | Torrent | Web) && fits_a_line(&id.to_string())
+    let theirs = matches!(id.source, Own | Repo | FlatpakStore | Retro | Torrent | Web | Recipe);
+    let packages = matches!(id.source, Aur | Pacman | Apt | Dnf | Zypper | Apk);
+    !theirs && !packages && fits_a_line(&id.to_string())
 }
 
 /// Can this id stand in an answer as it is? A comment is read line by line.
@@ -408,9 +413,10 @@ impl Answer {
     /// that an answer counts for what it was given about, whatever becomes of the issue's
     /// title. Nothing of the device goes with it beyond its kind.
     pub fn body(&self) -> String {
+        // (What does not fit is a dash, and not left out: "7.1 (2023)" is no 7.12023.)
         let word = |text: &str, longest: usize| -> String {
-            let fits = |c: &char| c.is_ascii_alphanumeric() || ".-_+~:".contains(*c);
-            text.chars().filter(fits).take(longest).collect()
+            let fits = |c: char| c.is_ascii_alphanumeric() || ".-_+~:".contains(c);
+            text.trim().chars().map(|c| if fits(c) { c } else { '-' }).take(longest).collect()
         };
         let mut lines = vec![format!("app: {}", self.app)]; // (not shown)
         for (control, said) in &self.said {
@@ -459,8 +465,10 @@ pub fn send(http: &dyn Http, token: &str, known: &Known, answer: &Answer, opened
         let url = format!("{ISSUES}/{issue}/comments");
         match post(&url, serde_json::json!({ "body": answer.body() })) {
             Ok(_) => return Ok(issue),
-            // It is gone (deleted, or moved away): a new one is opened.
-            Err(Error::NotFound(_) | Error::Status { code: 404 | 410, .. }) => {}
+            // Nobody can write there, or this person cannot: it is deleted, moved away,
+            // locked or full, or whoever opened it has blocked them. A new one is opened.
+            // (GitHub also says 403 to who posts too fast. Then it says so again.)
+            Err(Error::NotFound(_) | Error::Status { code: 403 | 404 | 410 | 422, .. }) => {}
             Err(e) => return Err(e),
         }
     }
@@ -511,6 +519,15 @@ pub fn load(http: &dyn Http, dir: &Path) -> bool {
 /// without it, every answer would open an issue of its own beside the one there is.
 pub fn listed(http: &dyn Http, dir: &Path) -> Result<Known> {
     read_list(http, dir).ok_or_else(|| Error::Network("the list of answers could not be read".to_string()))
+}
+
+/// Is there a list in use? Without one, that nobody answered is not known either.
+pub fn is_read() -> bool {
+    #[cfg(test)]
+    if tests::FOR_THIS_TEST.with_borrow(Option::is_some) {
+        return true;
+    }
+    now_in_use().read().unwrap().is_some()
 }
 
 /// The person does not want to see what others say: nothing is said or counted from here on.

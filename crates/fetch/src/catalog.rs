@@ -1546,6 +1546,27 @@ impl Catalog {
         sections
     }
 
+    /// The apps people say can be used on this device, `most` at the most, as the home page
+    /// may show them: each as its own source tells of it. Where anybody can publish anything
+    /// (a code host), only what is on the list people chose: it takes three accounts to say
+    /// that an app works, and nobody is to get a project of theirs onto everyone's home page
+    /// with three.
+    pub fn said_to_work(&self, known: &crate::works_with::Known, most: usize) -> Vec<AppSummary> {
+        let used = self.active_sources();
+        let vouched = |id: &AppId| !id.source.is_forge() || crate::index::chosen_by_people(id);
+        let from: Vec<AppId> = known
+            .suited(&self.platform)
+            .into_iter()
+            .filter(|id| used.contains(&id.source) && vouched(id))
+            .take(most)
+            .collect();
+        let apps = std::thread::scope(|scope| {
+            let asked: Vec<_> = from.iter().map(|id| scope.spawn(|| self.glance(id).ok())).collect();
+            asked.into_iter().filter_map(|one| one.join().ok().flatten()).map(|(app, _)| app).collect::<Vec<_>>()
+        });
+        self.fit_for_home(vec![(String::new(), apps)]).into_iter().flat_map(|list| list.apps).collect()
+    }
+
     /// The kinds of app this device can be shown, by name: a store's list of
     /// categories, not the home page's rows. Costs no network requests. A category is
     /// listed when there is something to put in it: names the store knows itself, or a
@@ -3511,6 +3532,21 @@ mod tests {
         fn releases(&self, key: &str) -> Result<Vec<Release>> {
             Err(Error::NotFound(key.to_string()))
         }
+    }
+
+    #[test]
+    fn what_people_say_works_is_put_forward_as_home_may_show_it() {
+        use crate::works_with::tests::known_of;
+        let mut catalog = Catalog::demo(Platform::preset("linux-tv").unwrap());
+        let yes = |app: &str| known_of(app, &[("linux-tv", "tv-remote", "1.0", 9, 0, 0)]);
+        let shown = |catalog: &Catalog, app: &str| !catalog.said_to_work(&yes(app), 12).is_empty();
+        let rated_13 = "flathub:org.reelstudio.Reel";
+        assert!(
+            shown(&catalog, rated_13) && !shown(&catalog, "github:kestrel-sh/kestrel"),
+            "anybody can publish there"
+        );
+        catalog.parental = crate::parental::Policy { family_mode: true, up_to_age: Some(12), ..Default::default() };
+        assert!(!shown(&catalog, rated_13));
     }
 
     #[test]
