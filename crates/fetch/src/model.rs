@@ -1284,7 +1284,7 @@ pub fn date_from_unix(secs: i64) -> String {
 }
 
 /// Days since the Unix epoch for a `YYYY-MM-DD` date (Howard Hinnant's days-from-civil).
-fn days_from_date(date: &str) -> Option<i64> {
+pub(crate) fn days_from_date(date: &str) -> Option<i64> {
     let mut parts = date.get(..10)?.split('-').map(|p| p.parse::<i64>().ok());
     let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) {

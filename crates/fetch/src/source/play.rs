@@ -25,9 +25,15 @@ use crate::model::{AppId, AppSummary, Asset, Rating, Release, SourceKind};
 use crate::platform::{Os, Platform};
 use serde::Deserialize;
 use serde_json::Value;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 pub const PLAY: &str = "https://play.google.com";
+
+/// Where Google Play serves its pictures, and what asks for one at 512 across (see
+/// `own_picture`).
+const PICTURES: &str = "https://play-lh.googleusercontent.com/";
+const SIZE: &str = "=s512";
 
 /// Its category that holds the others of games.
 const ALL_GAMES: &str = "GAME";
@@ -42,6 +48,65 @@ pub struct GooglePlay {
 /// An app's page on Google Play, which Android opens in Google Play itself.
 pub fn store_page(package: &str) -> String {
     format!("{PLAY}/store/apps/details?id={package}")
+}
+
+/// Where the pictures of the apps on this library's lists are, by package, each with the
+/// day it was first found there (see `scripts/play-icons.py`).
+fn known_pictures() -> &'static HashMap<&'static str, (&'static str, &'static str)> {
+    static KNOWN: OnceLock<HashMap<&str, (&str, &str)>> = OnceLock::new();
+    KNOWN.get_or_init(|| {
+        let lines = include_str!("../../data/play-icons.txt").lines().filter(|line| !line.starts_with('#'));
+        lines
+            .filter_map(|line| line.split_once(' '))
+            .filter_map(|(app, rest)| Some((app, rest.split_once(' ')?)))
+            .collect()
+    })
+}
+
+/// The address to ask for an app's picture: the picture's own where it is known, else that
+/// of the app's page, which names it. For `icons::fetch_picture`, which knows both.
+pub(crate) fn picture_of(package: &str) -> String {
+    match known_pictures().get(package) {
+        Some((picture, _)) => format!("{PICTURES}{picture}{SIZE}"),
+        None => store_page(package),
+    }
+}
+
+/// The app an address made by `picture_of` is for.
+pub(crate) fn pictured(url: &str) -> Option<String> {
+    if is_page(url) {
+        let package = url.strip_prefix(&store_page(""))?;
+        return crate::model::valid_key(SourceKind::GooglePlay, package).then(|| package.to_string());
+    }
+    let picture = url.strip_prefix(PICTURES)?.strip_suffix(SIZE)?;
+    known_pictures().iter().find(|(_, (known, _))| *known == picture).map(|(package, _)| package.to_string())
+}
+
+/// Is this an address Google Play's pictures are asked for by: a picture's, or the page
+/// that names one?
+pub(crate) fn gives(url: &str) -> bool {
+    url.starts_with(PICTURES) || pictured(url).is_some()
+}
+
+/// Was the picture this library's list has for an app first found there after this moment
+/// (in seconds since 1970)?
+pub(crate) fn listed_after(package: &str, then: u64) -> bool {
+    let day = known_pictures().get(package).and_then(|(_, day)| crate::model::days_from_date(day));
+    day.is_some_and(|day| day > (then / 86_400) as i64)
+}
+
+/// Is this the address of an app's page, not of a picture?
+pub(crate) fn is_page(url: &str) -> bool {
+    url.starts_with(&store_page(""))
+}
+
+/// Where the app's own page says its picture is. `Err` too where what came is not a page
+/// of an app: that says nothing about its picture.
+pub(crate) fn picture_on_page(http: &dyn Http, package: &str) -> Result<Option<String>> {
+    let page = http.get(&format!("{}&hl=en", store_page(package)))?;
+    let app =
+        described(&page).ok_or_else(|| Error::Parse(format!("Google Play's page for {package} could not be read.")))?;
+    Ok(app.image.as_deref().and_then(own_picture))
 }
 
 /// The block of structured data in a page, if it has one.
@@ -190,7 +255,7 @@ fn number(value: &Value) -> Option<f64> {
 fn own_picture(url: &str) -> Option<String> {
     let host = url.strip_prefix("https://")?.split('/').next()?;
     let own = host == "play-lh.googleusercontent.com";
-    (own && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '?')).then(|| format!("{url}=s512"))
+    (own && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '?')).then(|| format!("{url}{SIZE}"))
 }
 
 impl GooglePlay {
@@ -467,6 +532,31 @@ impl Source for GooglePlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The home page's apps come from `essentials`, with no address of their pictures: each
+    /// has to be known here, or its page of 1.3 MB is read for it. (After adding an app to a
+    /// list, run scripts/play-icons.py.) Of the longer list, which only a search shows, a few
+    /// have no page where the script was run.
+    #[test]
+    fn the_pictures_of_the_apps_on_home_are_known() {
+        let ids = crate::essentials::all().iter().flat_map(|app| &app.ids);
+        let without: Vec<&str> =
+            ids.filter_map(|id| id.strip_prefix("play:")).filter(|app| !known_pictures().contains_key(app)).collect();
+        assert!(without.is_empty(), "run scripts/play-icons.py: {without:?}");
+        for (package, (picture, day)) in known_pictures() {
+            assert!(crate::model::days_from_date(day).is_some(), "{package}: {day}");
+            assert!(crate::model::valid_key(SourceKind::GooglePlay, package), "{package}");
+            assert!(own_picture(&format!("{PICTURES}{picture}")).is_some_and(|url| url == picture_of(package)));
+            assert!(picture.len() > 20 && picture.chars().all(|c| c.is_ascii_alphanumeric() || "-_/".contains(c)));
+        }
+        let after = |then| listed_after("org.mozilla.firefox", then);
+        assert!(after(1_700_000_000) && !after(4_000_000_000) && !listed_after("org.example.moss", 0));
+        // Two builds of one app can share a picture: either page then says where it is now.
+        assert!(pictured(&picture_of("org.mozilla.firefox")).is_some());
+        assert_eq!(pictured(&picture_of("org.example.moss")).as_deref(), Some("org.example.moss"));
+        assert_eq!(pictured("https://play-lh.googleusercontent.com/another=s512"), None);
+        assert_eq!(pictured("https://play.google.com/store/apps/details?id=org.example.moss&hl=en"), None);
+    }
 
     /// Whatever letters stand before it, the figure beside "Downloads" is read.
     #[test]

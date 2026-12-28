@@ -91,13 +91,19 @@ pub fn icon_url(id: &AppId) -> Option<String> {
 
 /// Where an app's own logo is, when that follows from its name alone: nothing has to
 /// be asked of the source first, so a list can show it before the app's page was ever
-/// opened. Flathub publishes every app's icon at an address made from its id.
+/// opened. Flathub publishes every app's icon at an address made from its id. Google
+/// Play's have addresses of their own: those of well-known apps are kept with this
+/// library, and for any other the address is its page's, which says where its picture is
+/// (see `from_play`). Ask [`fetch_picture`] for what this gives, not the address itself.
 pub fn own_logo_url(id: &AppId) -> Option<String> {
     match id.source {
         SourceKind::Flathub if crate::model::valid_key(SourceKind::Flathub, &id.key) => Some(format!(
             "https://dl.flathub.org/repo/appstream/x86_64/icons/{FLATHUB_SIZE}x{FLATHUB_SIZE}/{}.png",
             id.key
         )),
+        SourceKind::GooglePlay if crate::model::valid_key(SourceKind::GooglePlay, &id.key) => {
+            Some(crate::source::play::picture_of(&id.key))
+        }
         _ => None,
     }
 }
@@ -603,6 +609,9 @@ fn better_kind(url: &str) -> bool {
 /// there. A server that turned the request away, or was busy, says nothing about the
 /// picture: that is an `Err`, like network trouble, and is asked again another time.
 pub fn fetch_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_bytes: u64) -> Result<Option<PathBuf>> {
+    if crate::source::play::gives(url) {
+        return from_play(http, dir, key, url, max_bytes);
+    }
     let kept = match cached(dir, key) {
         Some(Some(kept)) if worth_bettering(dir, key, &kept, url) => Some(kept),
         // One that can change, asked for again now and then.
@@ -647,6 +656,81 @@ pub fn fetch_picture(http: &dyn Http, dir: &Path, key: &str, url: &str, max_byte
     // No such picture, or something far too large to be one: remembered, for a while.
     std::fs::write(dir.join(format!("{key}.none")), b"")?;
     Ok(None)
+}
+
+/// The picture of an app on Google Play. Its address is one `own_logo_url` gave (the
+/// picture's own, kept with this library, or that of the app's page), or one Google Play
+/// has just said. Where a kept address no longer answers, or only the page is known, the
+/// page is asked: it is 1.3 MB, some 215 KB as sent [measured December 2026], so it is
+/// read only where it has to be.
+///
+/// An app that changes its picture gets another address for it, and the old one may go on
+/// answering. So one kept from an older address gives way to one from a newer (see
+/// `newer_on_play`), and stays until that has arrived.
+fn from_play(http: &dyn Http, dir: &Path, key: &str, url: &str, max_bytes: u64) -> Result<Option<PathBuf>> {
+    let none = dir.join(format!("{key}.none"));
+    match cached(dir, key) {
+        Some(Some(kept)) if !newer_on_play(dir, key, &kept, url) => return Ok(Some(kept)),
+        Some(Some(kept)) => {
+            let arriving = format!("{key}-better");
+            let Ok(Some(path)) = download_picture(http, dir, &arriving, url, max_bytes) else {
+                return Ok(Some(kept));
+            };
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("png").to_string();
+            let to = dir.join(format!("{key}.{ext}"));
+            std::fs::rename(&path, &to)?;
+            // One of the other format would be found before it, or after.
+            if to != kept {
+                let _ = std::fs::remove_file(&kept);
+            }
+            let _ = std::fs::remove_file(from_note(dir, &arriving));
+            write_from(dir, key, url, None, None);
+            return Ok(Some(to));
+        }
+        // That there was none by one address says nothing of another. (The page may be
+        // missing where this device seems to be, and be there for the person's country.)
+        Some(None) if std::fs::read_to_string(&none).is_ok_and(|asked| asked == url) => {
+            return Ok(None);
+        }
+        _ => {}
+    }
+    std::fs::create_dir_all(dir)?;
+    let mut found = None;
+    if !crate::source::play::is_page(url) {
+        found = download_picture(http, dir, key, url, max_bytes)?;
+    }
+    if let (None, Some(package)) = (&found, crate::source::play::pictured(url)) {
+        let now = match crate::source::play::picture_on_page(http, &package) {
+            Ok(now) => now.filter(|now| now != url),
+            Err(e) if says_missing(&e) => None,
+            // Offline, turned away, or a page that is not the app's: asked again another time.
+            Err(e) => return Err(e),
+        };
+        if let Some(now) = now {
+            found = download_picture(http, dir, key, &now, max_bytes)?;
+        }
+    }
+    match found {
+        Some(_) => drop(std::fs::remove_file(none)),
+        None => std::fs::write(none, url)?,
+    }
+    Ok(found)
+}
+
+/// Is this a newer address of an app's picture than the one it was kept from? One that
+/// Google Play has just said is, where it is another. One of this library's list is only
+/// where it was found after the picture was fetched: else what Google Play said since
+/// would give way to the older one again.
+fn newer_on_play(dir: &Path, key: &str, kept: &Path, url: &str) -> bool {
+    let note = from_note(dir, key);
+    let from = std::fs::read_to_string(&note).unwrap_or_default();
+    if crate::source::play::is_page(url) || from.lines().next() == Some(url) {
+        return false;
+    }
+    let Some(package) = crate::source::play::pictured(url) else { return true };
+    let fetched = std::fs::metadata(&note).or_else(|_| std::fs::metadata(kept)).and_then(|file| file.modified());
+    let fetched = fetched.ok().and_then(|then| then.duration_since(std::time::UNIX_EPOCH).ok());
+    fetched.is_some_and(|then| crate::source::play::listed_after(&package, then.as_secs()))
 }
 
 /// The picture at this address and no other, kept under `key` (a screenshot, a
@@ -1711,6 +1795,137 @@ mod tests {
         let kept = fetch_picture(&http, &dir, "harbor", url, 1024).unwrap().unwrap();
         assert!(std::fs::read(&kept).unwrap().ends_with(b"after"), "{:?}", http.0.lock().unwrap().1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Google Play as it stands: which pictures it has, what an app's page says, and what
+    /// was asked of it.
+    struct Play {
+        has: &'static str,
+        page: Result<String>,
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+    impl Play {
+        fn new(has: &'static str, page: Result<String>) -> Play {
+            Play { has, page, asked: Default::default() }
+        }
+        fn names(picture: &str) -> Result<String> {
+            Ok(format!(
+                r#"<script type="application/ld+json">{{"@type":"SoftwareApplication","name":"Moss","image":"https://play-lh.googleusercontent.com/{picture}"}}</script>"#
+            ))
+        }
+        fn asked(&self) -> Vec<String> {
+            std::mem::take(&mut self.asked.lock().unwrap())
+        }
+    }
+    impl Http for Play {
+        fn get(&self, url: &str) -> Result<String> {
+            self.asked.lock().unwrap().push(url.to_string());
+            match &self.page {
+                Ok(page) => Ok(page.clone()),
+                Err(Error::NotFound(url)) => Err(Error::NotFound(url.clone())),
+                Err(_) => Err(Error::Network("offline".into())),
+            }
+        }
+        fn download(&self, url: &str, to: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            self.asked.lock().unwrap().push(url.to_string());
+            if url != format!("https://play-lh.googleusercontent.com/{}=s512", self.has) {
+                // (What it answers for an address that leads nowhere.)
+                return Err(Error::Status { code: 400, url: url.to_string() });
+            }
+            std::fs::write(to, b"\x89PNG\r\n\x1a\n")?;
+            Ok(String::new())
+        }
+    }
+
+    #[test]
+    fn a_well_known_app_on_google_play_has_its_picture_without_its_page() {
+        let firefox = own_logo_url(&AppId::new(SourceKind::GooglePlay, "org.mozilla.firefox")).unwrap();
+        let has =
+            firefox.strip_prefix("https://play-lh.googleusercontent.com/").unwrap().strip_suffix("=s512").unwrap();
+        let play = Play::new(has.to_string().leak(), Err(Error::Network("offline".into())));
+        let d = dir("play-known");
+        assert!(fetch_picture(&play, &d, "firefox", &firefox, 1024).unwrap().is_some());
+        assert_eq!(play.asked(), std::slice::from_ref(&firefox), "its page is not read");
+        // Kept: nothing is asked the next time.
+        assert!(fetch_picture(&play, &d, "firefox", &firefox, 1024).unwrap().is_some());
+        assert!(play.asked().is_empty());
+    }
+
+    #[test]
+    fn an_app_google_play_has_moved_the_picture_of_is_asked_of_its_page() {
+        let firefox = own_logo_url(&AppId::new(SourceKind::GooglePlay, "org.mozilla.firefox")).unwrap();
+        let play = Play::new("new", Play::names("new"));
+        assert!(fetch_picture(&play, &dir("play-moved"), "firefox", &firefox, 1024).unwrap().is_some());
+        let asked = play.asked();
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        assert!(asked[1].starts_with("https://play.google.com/store/apps/details?id=org.mozilla.firefox"));
+    }
+
+    #[test]
+    fn an_app_on_no_list_has_its_picture_from_its_page() {
+        let moss = own_logo_url(&AppId::new(SourceKind::GooglePlay, "org.example.moss")).unwrap();
+        let play = Play::new("moss", Play::names("moss"));
+        assert!(fetch_picture(&play, &dir("play-page"), "moss", &moss, 1024).unwrap().is_some());
+        let asked = play.asked();
+        assert_eq!(asked.len(), 2, "the page is read, not fetched as a picture too: {asked:?}");
+        let d = std::env::temp_dir().join(format!("bilby-icons-play-page-{}", std::process::id()));
+        assert!(fetch_picture(&play, &d, "moss", &moss, 1024).unwrap().is_some());
+        assert!(play.asked().is_empty(), "nor is it read again");
+        assert!(own_logo_url(&AppId::new(SourceKind::GooglePlay, "org/../x")).is_none());
+    }
+
+    /// The old picture goes on answering at its old address. What Google Play says now is
+    /// taken, and the older one of the list does not come back.
+    #[test]
+    fn an_app_that_changed_its_picture_shows_the_new_one_once_google_play_says_so() {
+        let firefox = own_logo_url(&AppId::new(SourceKind::GooglePlay, "org.mozilla.firefox")).unwrap();
+        let new = "https://play-lh.googleusercontent.com/new=s512";
+        let d = dir("play-changed");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("firefox.png"), b"old").unwrap();
+        write_from(&d, "firefox", &firefox, None, None);
+        let read = |url: &str, play: &Play| {
+            std::fs::read(fetch_picture(play, &d, "firefox", url, 1024).unwrap().unwrap()).unwrap()
+        };
+        let offline = Play::new("nothing", Err(Error::Network("offline".into())));
+        assert_eq!(read(new, &offline), b"old", "the old one stays until the new one is here");
+        let play = Play::new("new", Err(Error::Network("offline".into())));
+        assert_ne!(read(new, &play), b"old");
+        assert_eq!(play.asked(), [new]);
+        read(&firefox, &play);
+        read(new, &play);
+        assert!(play.asked().is_empty(), "neither address is asked again");
+        // One a list has found since is the newer.
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::options().write(true).open(from_note(&d, "firefox")).unwrap().set_modified(long_ago).unwrap();
+        read(&firefox, &play);
+        assert_eq!(play.asked(), [firefox]);
+    }
+
+    /// Only Google Play saying so is "it has no picture". A page of another kind (the one
+    /// asking whether a robot is there) and being offline say nothing of it.
+    #[test]
+    fn only_google_play_says_that_an_app_there_has_no_picture() {
+        let moss = own_logo_url(&AppId::new(SourceKind::GooglePlay, "org.example.moss")).unwrap();
+        for (tag, page) in [
+            ("play-offline", Err(Error::Network("offline".into()))),
+            ("play-robot", Ok("<html>Are you a robot?</html>".to_string())),
+        ] {
+            let d = dir(tag);
+            assert!(fetch_picture(&Play::new("x", page), &d, "moss", &moss, 1024).is_err(), "{tag}");
+            assert_eq!(cached(&d, "moss"), None, "{tag}: asked again");
+        }
+        let d = dir("play-gone");
+        let gone = Play::new("x", Err(Error::NotFound(moss.clone())));
+        assert_eq!(fetch_picture(&gone, &d, "moss", &moss, 1024).unwrap(), None);
+        assert_eq!(cached(&d, "moss"), Some(None), "remembered for a week");
+        gone.asked();
+        assert_eq!(fetch_picture(&gone, &d, "moss", &moss, 1024).unwrap(), None);
+        assert!(gone.asked().is_empty());
+        // The page asked for the person's own country had it after all.
+        let play = Play::new("moss", Err(Error::NotFound(moss.clone())));
+        let said = "https://play-lh.googleusercontent.com/moss=s512";
+        assert!(fetch_picture(&play, &d, "moss", said, 1024).unwrap().is_some());
     }
 
     #[test]

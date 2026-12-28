@@ -2089,8 +2089,11 @@ impl Http for DemoHttp {
             std::fs::write(dest, b"")?;
             return Ok(hex(&Sha256::digest(b"")));
         }
-        // Icons: Flathub's, and the logo a fictional project's README shows.
-        if url.ends_with("/icon.png") || url.ends_with("/logo.png") {
+        // Icons: Flathub's, Google Play's, and the logo a fictional project's README shows.
+        if url.ends_with("/icon.png")
+            || url.ends_with("/logo.png")
+            || url.starts_with("https://play-lh.googleusercontent.com/")
+        {
             let seed = url.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)?;
