@@ -110,7 +110,7 @@ pub struct Catalog {
     ages_matter: Arc<std::sync::atomic::AtomicBool>,
     /// What only an app's own page says of its age, as far as it was asked for in Family
     /// mode, and when (see [`Catalog::look_up_ages`]). None: there was no answer.
-    ages: std::sync::Mutex<std::collections::HashMap<AppId, KnownAge>>,
+    pub(crate) ages: std::sync::Mutex<std::collections::HashMap<AppId, KnownAge>>,
     /// The games the person's GOG account owns, shared with the GOG source: for
     /// these it offers the installer itself, not only GOG's page.
     gog_owned: Arc<std::sync::RwLock<Vec<u64>>>,
@@ -2084,11 +2084,15 @@ impl Catalog {
         let ask = crate::charts::Ask { flathub: on(SourceKind::Flathub), homebrew: on(SourceKind::Homebrew) };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let fresh = Charts::load(self.http.as_ref(), cache_dir, &language, ask, now);
-        let mut held = self.charts.write().unwrap_or_else(|held| held.into_inner());
-        if **held == fresh {
-            return false;
+        {
+            let mut held = self.charts.write().unwrap_or_else(|held| held.into_inner());
+            if **held == fresh {
+                return false;
+            }
+            *held = Arc::new(fresh);
         }
-        *held = Arc::new(fresh);
+        // (Apps have joined the rows whose age nobody has asked for: Family mode needs it.)
+        self.look_up_featured_ages();
         true
     }
 
@@ -2097,8 +2101,9 @@ impl Catalog {
         *self.ratings.write().unwrap() = None;
     }
 
-    /// Keep using the ratings and the stores' numbers another catalog already loaded, and the ages it asked for:
-    /// without those, [`Catalog::featured`] leaves out in Family mode what was there before.
+    /// Keep using the ratings and the stores' numbers another catalog already loaded, and the
+    /// ages it asked for: without those, [`Catalog::featured`] leaves out in Family mode what
+    /// was there before.
     pub fn share_ratings_with(&mut self, other: &Catalog) {
         self.ratings = other.ratings.clone();
         self.charts = other.charts.clone();
@@ -2587,6 +2592,19 @@ impl Catalog {
             return None;
         }
         self.sources.iter().find(|source| source.kind() == app.id.source).filter(|source| source.lists_tell_no_age())
+    }
+
+    /// The app with what its page said of its age, where Family mode goes by that. `None`
+    /// where the page has not been asked, or gave no answer.
+    pub(crate) fn with_its_age(&self, app: &AppSummary) -> Option<AppSummary> {
+        let said = |id: &AppId| self.ages.lock().unwrap().get(id).is_some_and(|(_, said)| said.is_some());
+        if self.told_on_its_page(app).is_some() && !said(&app.id) {
+            return None;
+        }
+        let mut one = [app.clone()];
+        self.note_ages(&mut one);
+        let [app] = one;
+        Some(app)
     }
 
     /// In Family mode, learn the ages of the apps in [`Catalog::featured`], which itself asks

@@ -277,6 +277,9 @@ impl Charts {
     /// that does not answer keeps the numbers it had; one the person turned off is neither
     /// asked nor counted.
     pub fn load(http: &dyn Http, dir: &Path, language: &str, ask: Ask, now: u64) -> Charts {
+        // (One at a time: a setting switched to and fro asks twice, and both write the file.)
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|held| held.into_inner());
         let mut kept = Kept::read(dir);
         let before = kept.clone();
         kept.form = FORM;

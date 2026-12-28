@@ -14,7 +14,8 @@
 //! already, nor what does not suit this kind of device or whoever uses it; and, while there
 //! is enough to choose from, not what the last fourteen days showed, nor more than two of a
 //! kind. The day's picks are kept in a file, so that they stay the same all day, whatever
-//! arrives later.
+//! arrives later. Where the person has switched off that what is most used is recommended,
+//! the first rule gives way to what the stores' own lists hold.
 
 use crate::catalog::Catalog;
 use crate::index::Section;
@@ -58,6 +59,9 @@ pub struct From<'a> {
     pub all_in: bool,
     /// What is on the device: its id, and its name.
     pub have: &'a [(AppId, String)],
+    /// That is all there is: the device has been looked through. Until then a pick made
+    /// because of an app that is not among them stands.
+    pub all_here: bool,
     /// Days since 1970.
     pub day: u64,
     pub how_many: usize,
@@ -107,6 +111,12 @@ struct KeptPick {
 struct KeptDay {
     day: u64,
     picks: Vec<KeptPick>,
+    /// Chosen while what is most used was to be recommended (`Catalog::essentials`).
+    #[serde(default)]
+    by_use: bool,
+    /// Chosen without a single list of a store's: there was no network, most likely.
+    #[serde(default)]
+    bare: bool,
 }
 
 /// The days' picks as kept, the last day last.
@@ -178,7 +188,11 @@ struct Here {
 
 impl Here {
     fn new(have: &[(AppId, String)]) -> Here {
-        let ids = have.iter().flat_map(|(id, _)| crate::charts::whole_app([id.to_string().as_str()]).0).collect();
+        // (By a distribution's name for it, too: Debian's firefox-esr is Firefox.)
+        let known = |id: &AppId| crate::essentials::all().iter().find(|app| app.goes_by(id)).map(|app| app.ids.clone());
+        let all = |id: &AppId| -> Vec<String> { known(id).into_iter().flatten().chain([id.to_string()]).collect() };
+        let whole = |id: &AppId| crate::charts::whole_app(all(id).iter().map(String::as_str)).0;
+        let ids = have.iter().flat_map(|(id, _)| whole(id)).collect();
         Here { ids, names: have.iter().map(|(_, name)| name.to_lowercase()).collect() }
     }
 
@@ -209,11 +223,40 @@ fn drawn(day: u64, mut from: Vec<(f64, AppSummary)>) -> Vec<AppSummary> {
     from.into_iter().map(|(_, app)| app).collect()
 }
 
-/// Is it for saving videos from sites that mostly do not allow that? There to be found, as
-/// at its own store, and not put forward here.
+/// What saves videos and music from sites that mostly do not allow that, on Flathub.
+/// [Found there on 2026-12-28 by searching for what downloads videos, and read one by one.]
+const SAVERS: [&str; 20] = [
+    "cn.toside.lxmusic.lx-music-desktop",
+    "com.github.unrud.VideoDownloader",
+    "com.ktechpit.ultimate-media-downloader",
+    "com.markopejic.downloader",
+    "com.neosubhamoy.neodlp",
+    "com.warlordsoftwares.media-downloader",
+    "com.warlordsoftwares.youtube-downloader-4ktube",
+    "io.github.aandrew_me.ytdn",
+    "io.github.hakuneko.HakuNeko",
+    "io.github.helpseeker.Gyre",
+    "io.github.khaled_0.TubeSync",
+    "io.github.luandevcodes.Crimson",
+    "io.github.mhogomchungu.media-downloader",
+    "io.github.onionware_github.onionmedia",
+    "io.github.prateekmedia.pstube",
+    "net.fhannenheim.musicfetch",
+    "net.krafting.Playlifin",
+    "org.mediaharbor.MediaHarbor",
+    "org.nickvision.tubeconverter",
+    "page.codeberg.impromptux.ytdl-gui",
+];
+
+/// Is it for that? There to be found, as at its own store, and not put forward here. By id,
+/// as a store may tell what an app does in the person's language; and by the words of the
+/// app and its id, for one that came later.
 fn fetches_videos(app: &AppSummary) -> bool {
-    let said = format!("{} {}", app.name, app.summary).to_lowercase();
-    let saves = ["download", "yt-dlp", "youtube-dl"].iter().any(|word| said.contains(word)); // (not shown)
+    if app.id.source == SourceKind::Flathub && SAVERS.iter().any(|saver| saver.eq_ignore_ascii_case(&app.id.key)) {
+        return true;
+    }
+    let said = format!("{} {} {}", app.name, app.summary, app.id.key).to_lowercase();
+    let saves = ["download", "yt-dlp", "youtube-dl", "ytdl"].iter().any(|word| said.contains(word)); // (not shown)
     saves && ["video", "youtube", "media", "tube", "yt"].iter().any(|word| said.contains(word))
     // (not shown)
 }
@@ -249,9 +292,23 @@ impl Catalog {
         kept.days.retain(|kept| kept.day <= from.day && from.day - kept.day <= REST);
         let here = Here::new(from.have);
         let fits = |app: &AppSummary| self.may_be_picked(app) && !here.has(app);
-        let still_good = |day: &KeptDay| -> Vec<Pick> {
-            day.picks.iter().filter_map(KeptPick::pick).filter(|pick| fits(&pick.app)).collect()
+        // Is what was said of it still so? The app may have been removed since, or the store
+        // that counts switched off.
+        let holds = |why: &Why| match why {
+            Why::Because(name) => !from.all_here || from.have.iter().any(|(_, here)| here == name),
+            Why::Rising(store) => !self.disabled.iter().any(|off| off.label() == store),
+            _ => true,
         };
+        let still_good = |day: &KeptDay| -> Vec<Pick> {
+            let picks = day.picks.iter().filter(|_| day.by_use == self.essentials).filter_map(KeptPick::pick);
+            picks.filter(|pick| fits(&pick.app) && holds(&pick.why)).collect()
+        };
+        // Today's are chosen anew where the person has since switched what they go by on or
+        // off, and where the stores' lists have come that there were none of.
+        let anew = |last: &KeptDay| last.by_use != self.essentials || (last.bare && !from.lists.is_empty());
+        if kept.days.last().is_some_and(|last| last.day == from.day && anew(last)) {
+            kept.days.pop();
+        }
         let settled = kept.days.last().is_some_and(|last| last.day == from.day);
         let mut picks = kept.days.last().map(still_good).unwrap_or_default();
         if !settled {
@@ -282,7 +339,17 @@ impl Catalog {
                     let gone = |old: &KeptPick| !picks.iter().any(|pick| pick.app.id.to_string() == old.id);
                     today.picks = today.picks.iter().filter(|old| gone(old)).cloned().chain(picked).collect();
                 }
-                None => kept.days.push(KeptDay { day: from.day, picks: picked.collect() }),
+                None => {
+                    // (Of the days before only what was shown is of use, and not what the
+                    // person had: that is not kept on record here.)
+                    for pick in kept.days.iter_mut().flat_map(|day| &mut day.picks) {
+                        if matches!(pick.why, Why::Because(_)) {
+                            pick.why = Why::Any;
+                        }
+                    }
+                    let (by_use, bare) = (self.essentials, from.lists.is_empty());
+                    kept.days.push(KeptDay { day: from.day, picks: picked.collect(), by_use, bare });
+                }
             }
             if let Some(dir) = dir {
                 kept.write(dir);
@@ -293,6 +360,9 @@ impl Catalog {
 
     /// Is this fit to be put in front of whoever uses the device?
     fn may_be_picked(&self, app: &AppSummary) -> bool {
+        // (In Family mode, only what is known to be for its age, or for all.)
+        let Some(app) = self.with_its_age(app) else { return false };
+        let app = &app;
         let suits = match self.platform.form_factor {
             FormFactor::Tv => app.suits_tv() && good_on_tv(app),
             FormFactor::Mobile => app.id.source != SourceKind::Flathub || app.controls.touch,
@@ -350,11 +420,17 @@ impl Catalog {
         most_used.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
         most_used.truncate(MOST_USED);
         // (Nor are there numbers of a made-up device's apps: the first few of each row.)
-        let counted = !made_up && !most_used.is_empty();
+        // (And where the person wants no recommending by use, it is what the stores list.)
+        let by_use = self.essentials;
+        let counted = by_use && !made_up && !most_used.is_empty();
+        let any_from: Vec<&Section> = match by_use {
+            true => from.rows.iter().collect(),
+            false => from.lists.iter().chain(from.rows).collect(),
+        };
         let mostly = || if counted { Why::Popular } else { Why::Any };
         if !counted {
-            let few = if made_up { 4 } else { usize::MAX };
-            let first = from.rows.iter().flat_map(|row| row.apps.iter().filter(|app| new(app)).take(few));
+            let few = if made_up || !by_use { 4 } else { usize::MAX };
+            let first = any_from.iter().flat_map(|row| row.apps.iter().filter(|app| new(app)).take(few));
             most_used = first.map(|app| (1.0, app.clone())).collect();
         }
         // (The scores lie close together: what is used most is to come up most.)
@@ -419,7 +495,7 @@ impl Catalog {
         // the two weeks are over: then what was shown longest ago, not today's own, and in
         // the end more than two of a kind.
         let mut seen = HashSet::new();
-        let every = from.rows.iter().flat_map(|section| &section.apps);
+        let every = any_from.iter().flat_map(|section| &section.apps);
         let mut again: Vec<(u64, AppSummary)> = every
             .filter(|app| fits(app) && (!counted || charts.of(&app.id).score > 0.0) && seen.insert(app.id.clone()))
             .map(|app| (last_shown(app).unwrap_or(0), app.clone()))
