@@ -15,6 +15,17 @@ fn get(address: &str) -> String {
     answer
 }
 
+/// What came. The browser is thanked a moment before what it sent is handed on, so this
+/// asks for a while, as Crumpet Market does.
+fn taken(waiting: &FromPhone) -> Option<Sent> {
+    (0..250).find_map(|_| {
+        waiting.take().or_else(|| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            None
+        })
+    })
+}
+
 #[test]
 fn a_typed_code_holds_the_address_and_only_a_home_one() {
     let last = PORTS + 1023;
@@ -104,7 +115,7 @@ fn a_store_is_signed_in_to_by_scanning_or_by_typing() {
         let odd = crate::sealed::as_the_page_would(waiting.address(), "no code; at all").unwrap();
         for (sent, came) in [(made_up, Sent::MadeUp), (odd, Sent::MadeUp), (real, Sent::Answer(answer))] {
             assert!(get(&sent).contains("Sent."));
-            assert_eq!(waiting.take(), Some(came));
+            assert_eq!(taken(&waiting), Some(came));
         }
     }
 }
@@ -146,7 +157,7 @@ fn a_typed_code_reaches_the_tv() {
     let waiting = FromPhone::start(What::Gog, "en", "Look at your TV", "Sent.").unwrap();
     let onward = as_the_page_would(waiting.code().unwrap(), "one-time-code_1").unwrap();
     assert!(get(&onward).contains("Sent."));
-    assert_eq!(waiting.take(), Some(Sent::Answer("one-time-code_1".into())));
+    assert_eq!(taken(&waiting), Some(Sent::Answer("one-time-code_1".into())));
 }
 
 /// Steam's letters are its address, worked out again without anybody being asked.

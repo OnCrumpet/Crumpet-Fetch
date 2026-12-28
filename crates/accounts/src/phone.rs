@@ -13,13 +13,13 @@
 //! |---|---|
 //! | 3 | which sign-in ([`What`]) |
 //! | 2 | which kind of home address: 0 `192.168.x.x`, 1 `172.16.x.x` to `172.31.x.x`, 2 `10.x.x.x` |
-//! | 10 | the port, counted from [`PORTS`] |
+//! | 10 | the port, counted from `PORTS` |
 //! | 16, 20 or 24 | the rest of the address |
 //! | 44, 40 or 36 | the secret |
 //! | 5 | a check, so that a slip of the finger is said at once |
 //!
 //! The key that seals, and the place on the TV that is asked for, are both worked out from
-//! all of it with PBKDF2 ([`ROUNDS`] rounds of HMAC-SHA-256), by the TV and by the page.
+//! all of it with PBKDF2 (`ROUNDS` rounds of HMAC-SHA-256), by the TV and by the page.
 //!
 //! **How strong that is, said plainly.** The scanned code holds 256 random bits, this one
 //! 36 to 44. Someone on the home network who keeps what goes by has the sealed words and
