@@ -461,12 +461,17 @@ pub fn send(http: &dyn Http, token: &str, known: &Known, answer: &Answer, opened
             _ => Ok(made),
         }
     };
-    if let Some(issue) = known.issue(&answer.app).or(opened.filter(|issue| *issue != 0)) {
+    // (Where the listed one was refused before, the one this device opened then comes next,
+    // and not another new one for every answer.)
+    let opened = opened.filter(|issue| *issue != 0);
+    let listed = known.issue(&answer.app);
+    for issue in listed.into_iter().chain(opened.filter(|issue| Some(*issue) != listed)) {
         let url = format!("{ISSUES}/{issue}/comments");
         match post(&url, serde_json::json!({ "body": answer.body() })) {
             Ok(_) => return Ok(issue),
             // Nobody can write there, or this person cannot: it is deleted, moved away,
-            // locked or full, or whoever opened it has blocked them. A new one is opened.
+            // locked or full, or whoever opened it has blocked them. Without another, a new
+            // one is opened.
             // (GitHub also says 403 to who posts too fast. Then it says so again.)
             Err(Error::NotFound(_) | Error::Status { code: 403 | 404 | 410 | 422, .. }) => {}
             Err(e) => return Err(e),
@@ -508,11 +513,10 @@ fn now_in_use() -> &'static RwLock<Option<Arc<Known>>> {
 /// not call it, and nothing is fetched.
 pub fn load(http: &dyn Http, dir: &Path) -> bool {
     let Some(read) = read_list(http, dir) else { return false };
-    if read == *known() {
-        return false;
-    }
+    // (An empty one is put in use too: that nobody answered is known then.)
+    let new = read != *known();
     *now_in_use().write().unwrap() = Some(Arc::new(read));
-    true
+    new
 }
 
 /// The list, for sending by, whether or not it is in use. An error where it cannot be had:

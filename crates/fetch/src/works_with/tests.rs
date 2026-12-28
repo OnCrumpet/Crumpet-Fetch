@@ -224,14 +224,20 @@ fn an_answer_goes_to_the_apps_issue_or_opens_one() {
     assert_eq!(sent[1].2["title"], APP);
     // Nobody has said anything of it yet, but this device opened one an hour ago.
     FOR_THIS_TEST.set(Some(Arc::new(Known::default())));
+    assert_eq!(sent_with(0, None).0, 41);
     assert_eq!(sent_with(0, Some(12)).0, 12);
     // Locked since, or its author does not want this person there: it goes out all the same.
     let locked = GitHub { sent: Default::default(), gone: 12, says: 403 };
     assert_eq!(send(&locked, "t", &known(), &answer(), Some(12)).unwrap(), 41);
+    // From then on the one opened for that is the one, whatever the list says.
+    FOR_THIS_TEST.set(Some(Arc::new(known_of(APP, &[]))));
+    let locked = GitHub { sent: Default::default(), gone: 7, says: 403 };
+    assert_eq!(send(&locked, "t", &known(), &answer(), Some(41)).unwrap(), 41);
+    let urls: Vec<String> = locked.sent.into_inner().unwrap().into_iter().map(|sent| sent.0).collect();
+    assert_eq!(urls, [format!("{ISSUES}/7/comments"), format!("{ISSUES}/41/comments")]);
     // A sign-in that is over opens nothing.
-    let over = GitHub { sent: Default::default(), gone: 12, says: 401 };
+    let over = GitHub { sent: Default::default(), gone: 7, says: 401 };
     assert!(send(&over, "t", &known(), &answer(), Some(12)).is_err() && over.sent.lock().unwrap().len() == 1);
-    assert_eq!(sent_with(0, None).0, 41);
 }
 
 #[test]
