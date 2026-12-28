@@ -1,14 +1,15 @@
-//! The apps and websites nearly everyone expects.
+//! The apps and websites people look for by name, and the ids each goes by.
 //!
-//! The sources' own numbers say what is popular on each source. They do not say that
-//! a person setting up a computer wants a browser, a video player and the handful of
-//! names everyone knows, whichever source happens to carry them. That is a human
-//! judgement, so it is kept by hand in `data/essentials.json`: some sixty apps and
-//! sites, each with the ids it goes by at every source.
+//! Which id is Firefox at winget, at Homebrew and on Google Play, what kind of app it is
+//! and which devices it suits are facts no source says of the others, so they are kept by
+//! hand in `data/essentials.json`. How high any of them stands is not in it: that is
+//! worked out from the stores' own numbers (`charts`), and the order of the file means
+//! nothing.
 //!
-//! The store uses the list in two ways: rows on the home page showing, for each, the
-//! version this device can use; and extra weight for them in a search. Both can be
-//! switched off in Settings, which leaves only what the sources themselves say.
+//! The store uses the list in two ways: rows on the home page showing what is most used,
+//! in the version this device can use; and extra weight in a search, so that the app
+//! itself comes before its namesakes. Both can be switched off in Settings, which leaves
+//! only what the sources themselves say.
 
 use crate::model::{AppId, AppSummary, SourceKind};
 use crate::platform::{FormFactor, Platform};
@@ -36,9 +37,9 @@ pub struct Essential {
     /// The kinds of device it suits (`desktop`, `tv`, `mobile`). Empty for all of them.
     #[serde(default, rename = "for")]
     pub suits: Vec<String>,
-    /// The kinds of device where it is in the first row.
+    /// Google Play has one app of it for phones and TVs both.
     #[serde(default)]
-    pub top: Vec<String>,
+    pub play_on_tv: bool,
 }
 
 /// What the lists call this kind of device.
@@ -119,10 +120,6 @@ impl Essential {
         }
     }
 
-    fn leads_on(&self, platform: &Platform) -> bool {
-        self.top.iter().any(|kind| kind == form(platform))
-    }
-
     /// The version of it this device can use: the first id whose source applies here.
     /// A service that has an app of its own for this kind of device is shown as that
     /// app and not as its website: Plex HTPC on a TV, Plex's desktop app on a computer.
@@ -149,14 +146,15 @@ impl Essential {
         has: &dyn Fn(&AppId) -> bool,
     ) -> Option<AppSummary> {
         // An Android TV's build of an app often goes by another name on Google Play
-        // than the phone's, which is the one the list has: a TV is not offered those.
+        // than the phone's, which is the one the list has: a TV is not offered those,
+        // unless the list says that the one app is for both.
         let on_tv = platform.form_factor == FormFactor::Tv;
         let touch = platform.linux.as_ref().is_some_and(|linux| linux.ubuntu_touch);
         let usable: Vec<AppId> = self
             .ids
             .iter()
             .filter_map(|id| AppId::parse(id))
-            .filter(|id| !(on_tv && id.source == SourceKind::GooglePlay))
+            .filter(|id| !(on_tv && id.source == SourceKind::GooglePlay && !self.play_on_tv))
             // Makers publish .deb and .rpm packages, neither of which Ubuntu Touch
             // installs: Google Chrome led its home page with nothing to install.
             .filter(|id| !(touch && id.source == SourceKind::Recipe))
@@ -253,85 +251,136 @@ fn kind_of_site(site: &crate::source::web::Site) -> &'static str {
     }
 }
 
-/// Rows for the home page: the ones nearly everyone wants first, then by kind. Only
-/// what this device can use; a row with a single thing in it is left out. Nothing is
-/// in two rows: what leads is not repeated in the row of its kind beside it.
-pub fn rows(sources: &[SourceKind], platform: &Platform) -> Vec<(String, Vec<AppSummary>)> {
-    rows_with(sources, platform, &|_| false)
+/// The first of the rows, of what is most used of every kind.
+pub const MOST_POPULAR: &str = "Most popular";
+/// How many it holds. The rest are in the rows of their kinds.
+const LEADING: usize = 12;
+/// How many a row of one kind holds; its category's page has them all.
+const IN_A_ROW: usize = 30;
+
+/// The home page's row for what is filed under one of these categories: the first that
+/// has one. Shopping, news and the like have none, only a category.
+fn row_of(categories: &[&str]) -> &'static str {
+    let row = |key: &&str| match *key {
+        "browsers" => "browse",
+        "video" | "music" => "media",
+        "chat" => "chat",
+        "games" | "launchers" => "games",
+        "office" | "graphics" | "photos" | "studio" | "planning" => "work",
+        "develop" => "develop",
+        "utilities" | "files" | "privacy" | "systems" => "tools",
+        _ => "",
+    };
+    categories.iter().map(row).find(|row| !row.is_empty()).unwrap_or("")
 }
 
-/// The rows, where the device can say what its package manager has (see
+/// Rows for the home page: what is most used first, then by kind, each with the most used
+/// first, by what the stores count (`charts`). Only what this device can use, and only
+/// what is counted anywhere: what nobody has a number for is in its category and in a
+/// search, and not put forward. A row with a single thing in it is left out, and nothing
+/// is in two rows. `has` says whether the device's package manager has something (see
 /// [`Essential::here_with`]).
 pub fn rows_with(
     sources: &[SourceKind],
     platform: &Platform,
     has: &dyn Fn(&AppId) -> bool,
+    charts: &crate::charts::Charts,
 ) -> Vec<(String, Vec<AppSummary>)> {
+    let on_tv = platform.form_factor == FormFactor::Tv;
+    let mut found: Vec<(f32, &'static str, AppSummary)> = Vec::new();
+    let mut add = |score: f32, kind: &'static str, app: AppSummary| {
+        // (Two entries can come to the same app, where one stood in for another.)
+        let known = |seen: &AppSummary| seen.id == app.id || seen.name.eq_ignore_ascii_case(&app.name);
+        if score > 0.0 && !kind.is_empty() && !found.iter().any(|(_, _, seen)| known(seen)) {
+            found.push((score, kind, app));
+        }
+    };
     // Only what suits this kind of device: a TV is for watching and playing, not for
     // spreadsheets.
-    let pick = |wanted: &dyn Fn(&Essential) -> bool| -> Vec<AppSummary> {
-        all()
-            .iter()
-            .filter(|app| app.suits_device(platform) && wanted(app))
-            .filter_map(|app| app.here_with(sources, platform, has))
-            // (Two entries can come to the same app, where one stood in for
-            // another: it is listed once.)
-            .fold(Vec::new(), |mut kept: Vec<AppSummary>, app| {
-                if !kept.iter().any(|seen| seen.id == app.id) {
-                    kept.push(app);
-                }
-                kept
-            })
-    };
-    let mut rows = vec![("Essentials".to_string(), pick(&|app| app.leads_on(platform)))];
+    for app in all().iter().filter(|app| app.suits_device(platform)) {
+        let kind = KINDS.iter().find(|(kind, _)| *kind == app.kind).map_or("", |(kind, _)| kind);
+        if let Some(here) = app.here_with(sources, platform, has) {
+            add(charts.of_known(app).score, kind, here);
+        }
+    }
+    let named = |id: &str| all().iter().any(|app| app.ids.iter().any(|known| known.eq_ignore_ascii_case(id)));
+    if sources.contains(&SourceKind::Web) {
+        for site in crate::source::web::sites().iter().filter(|site| !site.adult) {
+            if !named(&format!("web:{}", site.host)) {
+                add(charts.of_site(&site.host).score, kind_of_site(site), crate::source::web::summary_of(&site.host));
+            }
+        }
+    }
+    // Flathub's most used that no list here names.
+    if sources.contains(&SourceKind::Flathub) {
+        let arch = crate::source::flathub::arch_here(platform.arch);
+        let families = crate::related::families();
+        for charted in charts.flathub() {
+            let Some(app) = charted.summary(Some(arch)) else { continue };
+            let id = app.id.to_string();
+            // (Nor a service's own app where the list has the service.)
+            let of_a_known_service = crate::related::family_of(families, &id).is_some_and(|family| {
+                let own = |member: &&crate::related::Member| member.official || !member.same_as.is_empty();
+                family.members.iter().filter(own).any(|member| member.id.eq_ignore_ascii_case(&id))
+                    && family.members.iter().filter(own).any(|member| named(&member.id))
+            });
+            let suits = match platform.form_factor {
+                FormFactor::Tv => app.suits_tv(),
+                FormFactor::Mobile => app.controls.touch,
+                FormFactor::Desktop => true,
+            };
+            if suits && !of_a_known_service && !named(&id) {
+                add(charts.of_ids([id.as_str()]).score, row_of(&app.categories), app);
+            }
+        }
+    }
+    // The order of the lists above decides nothing: a tie goes by name.
+    found.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.2.name.to_lowercase().cmp(&b.2.name.to_lowercase())));
+    // On a TV the first row, too, is for things to watch, hear and play.
+    let leads = |kind: &str| !on_tv || matches!(kind, "media" | "games");
+    let mut leading: Vec<AppSummary> = Vec::new();
+    let mut rest: Vec<(&'static str, AppSummary)> = Vec::new();
+    for (_, kind, app) in found {
+        match leading.len() < LEADING && leads(kind) {
+            true => leading.push(app),
+            false => rest.push((kind, app)),
+        }
+    }
     // The rows in the order that suits the device: things to watch and play first on
     // a TV, a browser first on a computer.
-    let kinds: [(&str, &str); 6] = match platform.form_factor {
-        FormFactor::Tv => [
-            ("media", "Music and video"),
-            ("games", "Games"),
-            ("tools", "Utilities"),
-            ("chat", "Chat and social"),
-            ("browse", "Web browsers"),
-            ("work", "Work and create"),
-        ],
-        FormFactor::Mobile => [
-            ("chat", "Chat and social"),
-            ("media", "Music and video"),
-            ("games", "Games"),
-            ("browse", "Web browsers"),
-            ("tools", "Utilities"),
-            ("work", "Work and create"),
-        ],
-        FormFactor::Desktop => [
-            ("browse", "Web browsers"),
-            ("media", "Music and video"),
-            ("chat", "Chat and social"),
-            ("games", "Games"),
-            ("work", "Work and create"),
-            ("tools", "Utilities"),
-        ],
+    let order: &[&str] = match platform.form_factor {
+        FormFactor::Tv => &["media", "games", "tools", "chat", "browse", "work"],
+        FormFactor::Mobile => &["chat", "media", "games", "browse", "tools", "work"],
+        FormFactor::Desktop => &["browse", "media", "chat", "games", "work", "tools", "develop"],
     };
-    // Websites the list does not name go in the row of their kind too, after the apps.
-    let named: std::collections::HashSet<&str> =
-        all().iter().flat_map(|app| &app.ids).filter_map(|id| id.strip_prefix("web:")).collect();
-    let sites: Vec<&crate::source::web::Site> = match sources.contains(&SourceKind::Web) {
-        true => crate::source::web::sites().iter().filter(|s| !s.adult && !named.contains(s.host.as_str())).collect(),
-        false => Vec::new(),
-    };
-    for (kind, title) in kinds {
-        // What already leads the page is not shown a second time just below it.
-        let mut row = pick(&|app| app.kind == kind && !app.leads_on(platform));
-        row.extend(sites.iter().filter(|s| kind_of_site(s) == kind).map(|s| crate::source::web::summary_of(&s.host)));
-        rows.push((title.to_string(), row));
+    let mut rows = vec![(MOST_POPULAR.to_string(), leading)];
+    for (kind, title) in order.iter().filter_map(|kind| KINDS.iter().find(|(known, _)| known == kind)) {
+        let of_it = rest.iter().filter(|(of, _)| of == kind).map(|(_, app)| app.clone());
+        rows.push((title.to_string(), of_it.take(IN_A_ROW).collect()));
     }
     rows.retain(|(_, apps)| apps.len() >= 2);
     rows
 }
 
+/// The kinds of app the home page has a row of, with its title.
+const KINDS: [(&str, &str); 7] = [
+    ("browse", "Web browsers"),
+    ("media", "Music and video"),
+    ("chat", "Chat and social"),
+    ("games", "Games"),
+    ("work", "Work and create"),
+    ("tools", "Utilities"),
+    ("develop", "Developer tools"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::charts::tests::told;
+
+    fn rows(sources: &[SourceKind], platform: &Platform) -> Vec<(String, Vec<AppSummary>)> {
+        rows_with(sources, platform, &|_| false, &told())
+    }
 
     fn device(preset: &str) -> Platform {
         Platform::preset(preset).unwrap()
@@ -366,7 +415,7 @@ mod tests {
             assert_eq!(offered(name, &sources, &debian, &has), Some((id.to_string(), name.to_string())));
         }
         // Each is in the rows once, as that package.
-        let rows = rows_with(&sources, &debian, &has);
+        let rows = rows_with(&sources, &debian, &has, &told());
         let ids: Vec<String> = rows.iter().flat_map(|(_, apps)| apps).map(|app| app.id.to_string()).collect();
         assert!(ids.contains(&"apt:firefox-esr".to_string()) && !ids.contains(&"winget:Mozilla.Firefox".to_string()));
 
@@ -467,9 +516,7 @@ mod tests {
         for app in list {
             assert!(!app.summary.is_empty() && kinds.contains(&app.kind.as_str()), "{}", app.name);
             assert!(crate::categories::keys().contains(&app.shelf()), "{}: {}", app.name, app.shelf());
-            assert!(app.suits.iter().chain(&app.top).all(|f| forms.contains(&f.as_str())), "{}", app.name);
-            // It cannot lead on a kind of device it does not suit.
-            assert!(app.top.iter().all(|f| app.suits.is_empty() || app.suits.contains(f)), "{}", app.name);
+            assert!(app.suits.iter().all(|f| forms.contains(&f.as_str())), "{}", app.name);
         }
         // Every website on it is one the store lists by hand, and none is for adults
         // or otherwise unfit to recommend.
@@ -488,7 +535,7 @@ mod tests {
         let sources = [SourceKind::Flathub, SourceKind::Apt, SourceKind::GitHub, SourceKind::Web];
         for platform in [device("linux-x64-debian"), tv(), touch()] {
             let rows = rows(&sources, &platform);
-            assert_eq!(rows[0].0, "Essentials");
+            assert_eq!(rows[0].0, MOST_POPULAR);
             let mut seen = std::collections::HashSet::new();
             for (title, apps) in &rows {
                 for app in apps {
@@ -497,14 +544,14 @@ mod tests {
             }
             // No row is only websites, and none is called after them.
             assert!(rows.iter().all(|(title, _)| !title.contains("Web apps")));
-            let row = |title: &str| &rows.iter().find(|(t, _)| t == title).unwrap_or_else(|| panic!("{title}")).1;
-            // A site the essentials do not name is in the row of its kind, after the apps.
-            let media = row("Music and video");
-            let vimeo =
-                media.iter().position(|a| a.id.to_string() == "web:vimeo.com").expect("Vimeo with the video apps");
-            assert!(media.iter().position(|a| a.id.source != SourceKind::Web).is_some_and(|app| app < vimeo));
-            assert!(row("Games").iter().any(|a| a.id.to_string() == "web:lichess.org"));
-            assert!(row("Utilities").iter().any(|a| a.id.to_string() == "web:duckduckgo.com"));
+            let has = |title: &str, id: &str| {
+                rows.iter().any(|(row, apps)| row == title && apps.iter().any(|app| app.id.to_string() == id))
+            };
+            // A site the list of apps does not name is in the row of its kind.
+            assert!(has("Music and video", "web:dailymotion.com"));
+            assert!(has("Utilities", "web:duckduckgo.com"));
+            // What nobody has a number for is not put forward.
+            assert!(!has("Music and video", "web:vimeo.com"));
         }
         // Without the websites source there are none.
         let without = rows(&[SourceKind::Flathub], &device("linux-x64-debian"));
@@ -520,19 +567,15 @@ mod tests {
                 .collect()
         };
         let linux = on(&[SourceKind::Flathub, SourceKind::Apt, SourceKind::GitHub, SourceKind::Web]);
-        assert_eq!(linux[0].0, "Essentials");
-        assert!(
-            linux[0].1.contains(&"flathub:org.mozilla.firefox".to_string())
-                && linux[0].1.contains(&"web:youtube.com".to_string())
-        );
+        assert_eq!(linux[0].0, MOST_POPULAR);
+        assert!(linux[0].1.contains(&"flathub:org.videolan.VLC".to_string()), "{:?}", linux[0].1);
+        assert!(linux[0].1.contains(&"web:youtube.com".to_string()), "{:?}", linux[0].1);
         assert!(!linux.iter().flat_map(|(_, ids)| ids).any(|id| id.starts_with("winget:") || id.starts_with("brew:")));
         let windows = on(&[SourceKind::Winget, SourceKind::GitHub, SourceKind::Web]);
-        assert!(windows[0].1.contains(&"winget:Mozilla.Firefox".to_string()));
-        assert!(
-            windows.iter().any(|(_, ids)| ids.contains(&"winget:7zip.7zip".to_string())),
-            "Windows-only tools are there on Windows"
-        );
-        assert!(!linux.iter().any(|(_, ids)| ids.iter().any(|id| id.contains("7zip"))), "and nowhere else");
+        assert!(windows.iter().any(|(_, ids)| ids.contains(&"winget:Mozilla.Firefox".to_string())));
+        // Flathub's most used are put forward where Flathub is, whoever has heard of them.
+        let has = |rows: &[(String, Vec<String>)], id: &str| rows.iter().any(|(_, ids)| ids.iter().any(|i| i == id));
+        assert!(has(&linux, "flathub:org.example.Unheard") && !has(&windows, "flathub:org.example.Unheard"));
         // With no web apps and no package source, what is left is what there is.
         assert!(on(&[SourceKind::GitHub]).is_empty());
     }
@@ -548,34 +591,61 @@ mod tests {
         };
         let has = |row: &[String], name: &str| row.iter().any(|n| n == name);
 
-        // A computer leads with a browser and what everyone installs first.
+        // A computer leads with what is most used of every kind, by the numbers.
         let desk = names(&device("linux-x64-debian"));
-        assert!(has(&desk[0].1, "Firefox") && has(&desk[0].1, "LibreOffice") && has(&desk[0].1, "Zoom"));
+        assert!(desk[0].1.len() == LEADING);
+        for name in ["YouTube", "Spotify", "VLC", "Google Chrome"] {
+            assert!(has(&desk[0].1, name), "{name}: {:?}", desk[0].1);
+        }
         assert_eq!(desk[1].0, "Web browsers");
 
-        // A TV leads with things to watch and play, and has no office suite at all.
+        // A TV leads with things to watch, hear and play, and has no office suite at all.
         let tv = names(&tv());
-        assert!(
-            has(&tv[0].1, "Netflix") && has(&tv[0].1, "Kodi") && has(&tv[0].1, "Prime Video") && has(&tv[0].1, "Steam")
-        );
-        assert!(!has(&tv[0].1, "Firefox") && !has(&tv[0].1, "Zoom"));
+        for name in ["YouTube", "Spotify", "VLC", "Netflix"] {
+            assert!(has(&tv[0].1, name), "{name}: {:?}", tv[0].1);
+        }
+        assert!(!has(&tv[0].1, "Firefox") && !has(&tv[0].1, "Zoom") && !has(&tv[0].1, "Flatseal"));
         assert_eq!(tv[1].0, "Music and video");
         assert!(!tv.iter().flat_map(|(_, row)| row).any(|n| n == "LibreOffice" || n == "Visual Studio Code"));
-        assert!(!tv.iter().any(|(title, _)| title == "Work and create"));
+        assert!(!tv.iter().any(|(title, _)| title == "Work and create" || title == "Developer tools"));
+        // An Android TV's too: Google Play has one VLC for phones and TVs both, and
+        // Netflix's for a TV goes by another name than the phone's the list has.
+        let sources = [SourceKind::GooglePlay, SourceKind::Web];
+        let android = rows(&sources, &device("android-tv"));
+        let from = |name: &str| android[0].1.iter().find(|app| app.name == name).map(|app| app.id.source);
+        assert_eq!((from("VLC"), from("YouTube").is_some()), (Some(SourceKind::GooglePlay), true));
+        assert_ne!(from("Netflix"), Some(SourceKind::GooglePlay));
+        // Flathub's own go to a TV only where they are to watch, hear or play.
+        assert!(tv.iter().flat_map(|(_, row)| row).any(|n| n == "Unheard Of"));
+        assert!(!tv.iter().flat_map(|(_, row)| row).any(|n| n == "Mission Center"));
 
         // A touch screen leads with what people use on phones.
         let touch_rows = names(&touch());
-        assert!(
-            has(&touch_rows[0].1, "Instagram")
-                && has(&touch_rows[0].1, "WhatsApp")
-                && has(&touch_rows[0].1, "Google Maps")
-        );
+        assert!(has(&touch_rows[0].1, "WhatsApp") && has(&touch_rows[0].1, "YouTube"), "{:?}", touch_rows[0].1);
         assert_eq!(touch_rows[1].0, "Chat and social");
+        assert!(!touch_rows.iter().flat_map(|(_, row)| row).any(|n| n == "Mission Center"), "made for a mouse");
 
         // The lift in a search follows the device too.
         let office = AppId::parse("flathub:org.libreoffice.LibreOffice").unwrap();
         assert!(is_essential(&office, &device("linux-x64-debian")) && !is_essential(&office, &self::tv()));
         let kodi = AppId::parse("flathub:tv.kodi.Kodi").unwrap();
         assert!(is_essential(&kodi, &self::tv()) && is_essential(&kodi, &device("linux-x64-debian")));
+    }
+
+    /// Nobody's hand decides the order: with the numbers turned about, so are the rows.
+    #[test]
+    fn the_order_is_the_numbers_and_not_the_lists() {
+        let sources = [SourceKind::Flathub, SourceKind::Web];
+        let desk = device("linux-x64-debian");
+        for (_, apps) in rows(&sources, &desk) {
+            let charts = told();
+            let scores: Vec<f32> = apps.iter().map(|app| charts.of(&app.id).score).collect();
+            assert!(scores.is_sorted_by(|a, b| a >= b), "{scores:?}");
+            assert!(scores.iter().all(|score| *score > 0.0));
+        }
+        // With no numbers but the bundled ones there are rows all the same.
+        let bundled = rows_with(&sources, &desk, &|_| false, &crate::charts::Charts::bundled());
+        assert!(bundled.iter().any(|(title, apps)| title == MOST_POPULAR && apps.len() == LEADING));
+        assert!(bundled.len() >= 5, "{}", bundled.len());
     }
 }
