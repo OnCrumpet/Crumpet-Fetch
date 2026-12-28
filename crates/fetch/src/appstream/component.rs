@@ -6,7 +6,7 @@
 //! <https://www.freedesktop.org/software/appstream/docs/chap-CatalogData.html>.
 //! [Read from Flathub Beta's catalog as Flatpak 1.14.6 fetched it, 298 entries.]
 
-use crate::source::flathub::{decode_entities, strip_html};
+use crate::source::flathub::{decode_entities, strip_html, unwrapped};
 
 /// One version it has had.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -249,7 +249,7 @@ impl Component {
                 Some(Version {
                     version: decode_entities(attribute(attributes, "version")?),
                     date: stamp.map(crate::model::date_from_unix).or(date).unwrap_or_default(),
-                    notes: strip_html(spoken(&each(inside, "description"), language)),
+                    notes: unwrapped(spoken(&each(inside, "description"), language)),
                 })
             })
             .collect();
@@ -261,7 +261,7 @@ impl Component {
         Some(Component {
             name,
             summary: one_line(spoken(&each(&own, "summary"), language)),
-            description: strip_html(spoken(&each(&own, "description"), language)),
+            description: unwrapped(spoken(&each(&own, "description"), language)),
             developer,
             license: first("project_license"),
             icon_url,
@@ -294,7 +294,8 @@ mod tests {
     <name>Kettle</name><name xml:lang="de">Kessel</name>
     <summary>Boils &amp; steeps</summary><summary xml:lang="pt_BR">Ferve</summary>
     <project_license>MIT</project_license>
-    <description><p>Long words.</p></description>
+    <description><p>Long
+      words.</p></description>
     <description xml:lang="de"><p>Lange Worte.</p></description>
     <developer id="org.example"><name>The Tea People</name></developer>
     <icon height="128" type="cached" width="128">org.example.Kettle.png</icon>
@@ -306,7 +307,8 @@ mod tests {
     <screenshots><screenshot type="default"><caption>One</caption>
       <image type="thumbnail" width="624">https://example.org/small.png</image>
       <image type="source" width="600">https://example.org/one.png</image></screenshot></screenshots>
-    <releases><release timestamp="1748736000" type="stable" version="2.0"><description><p>Hotter.</p></description></release>
+    <releases><release timestamp="1748736000" type="stable" version="2.0"><description><p>Hotter,
+      sooner.</p></description></release>
       <release date="2024-02-03" version="1.0"/></releases>
     <content_rating type="oars-1.1"><content_attribute id="drugs-tobacco">mild</content_attribute>
       <content_attribute id="social-chat">none</content_attribute></content_rating>
@@ -331,7 +333,7 @@ mod tests {
         assert_eq!(app.flatpak.as_deref(), Some("app/org.example.Kettle/x86_64/beta"));
         assert_eq!(app.min_age, Some(10));
         let versions: Vec<_> = app.versions.iter().map(|v| (&*v.version, &*v.date, &*v.notes)).collect();
-        assert_eq!(versions, [("2.0", "2025-06-01", "Hotter."), ("1.0", "2024-02-03", "")]);
+        assert_eq!(versions, [("2.0", "2025-06-01", "Hotter, sooner."), ("1.0", "2024-02-03", "")]);
 
         let german = Component::read(apps[0], "de").unwrap();
         assert_eq!((german.name.as_str(), german.description.as_str()), ("Kessel", "Lange Worte."));

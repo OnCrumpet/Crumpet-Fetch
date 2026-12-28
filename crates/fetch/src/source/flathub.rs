@@ -1238,7 +1238,7 @@ fn arch_for(arches: &[String]) -> TargetArch {
 /// An AppStream description as text. Makers wrap its paragraphs as they wrap their code,
 /// and Flathub passes the breaks on ("that plays most\n      multimedia files"): in HTML
 /// they are spaces, and kept they ended VLC's and GIMP's lines in mid-sentence.
-fn unwrapped(html: &str) -> String {
+pub(crate) fn unwrapped(html: &str) -> String {
     // (Without a tag it is no HTML, and its breaks are all the shape it has.)
     match html.contains('<') {
         true => strip_html(&html.replace(['\n', '\r'], " ")),
@@ -1510,6 +1510,29 @@ mod tests {
             "A media player that plays most multimedia files.\n\nIt has:\n\n•  Many codecs\n•  Skins"
         );
         assert_eq!(unwrapped("One.\nTwo."), "One.\nTwo.", "no HTML: its breaks are meant");
+        // What an app's page is given: Kodi's two paragraphs, as Flathub answered.
+        struct Kodi;
+        impl Http for Kodi {
+            fn get(&self, _: &str) -> crate::error::Result<String> {
+                Ok(include_str!("../../tests/fixtures/flathub_appstream_kodi.json").replacen(
+                    r#""description":null"#,
+                    r#""description":"<p>Mends\n  a crash.</p>""#,
+                    1,
+                ))
+            }
+            fn download(
+                &self,
+                url: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> crate::error::Result<String> {
+                Err(crate::error::Error::NotFound(url.to_string()))
+            }
+        }
+        let flathub = Flathub::with_api(Arc::new(Kodi), FLATHUB_API, Vec::new());
+        let about = flathub.about("tv.kodi.Kodi").unwrap().unwrap();
+        assert_eq!(about.lines().filter(|line| !line.is_empty()).count(), 2, "{about}");
+        assert_eq!(flathub.releases("tv.kodi.Kodi").unwrap()[0].notes, "Mends a crash.");
     }
 
     #[test]
