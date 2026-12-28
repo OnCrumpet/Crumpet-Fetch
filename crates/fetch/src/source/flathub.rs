@@ -1133,7 +1133,7 @@ impl Source for Flathub {
             .unwrap_or_default();
         // Many releases say nothing about what changed. Then there is no "What's new":
         // repeating the app's description under that heading would be untrue.
-        let notes = strip_html(latest.and_then(|r| r.description.as_deref()).unwrap_or(""));
+        let notes = unwrapped(latest.and_then(|r| r.description.as_deref()).unwrap_or(""));
         // The versions before it, by name and day only: Flathub installs the newest,
         // but when the others came out says how often the app is worked on.
         let earlier: Vec<Release> = app
@@ -1186,7 +1186,7 @@ impl Source for Flathub {
     }
 
     fn about(&self, key: &str) -> Result<Option<String>> {
-        Ok(self.appstream(key).ok().map(|a| strip_html(&a.description)).filter(|text| !text.is_empty()))
+        Ok(self.appstream(key).ok().map(|a| unwrapped(&a.description)).filter(|text| !text.is_empty()))
     }
 
     fn pictures(&self, key: &str) -> Vec<String> {
@@ -1232,6 +1232,17 @@ fn arch_for(arches: &[String]) -> TargetArch {
     match known.as_slice() {
         [only] => TargetArch::One(*only),
         _ => TargetArch::Any,
+    }
+}
+
+/// An AppStream description as text. Makers wrap its paragraphs as they wrap their code,
+/// and Flathub passes the breaks on ("that plays most\n      multimedia files"): in HTML
+/// they are spaces, and kept they ended VLC's and GIMP's lines in mid-sentence.
+fn unwrapped(html: &str) -> String {
+    // (Without a tag it is no HTML, and its breaks are all the shape it has.)
+    match html.contains('<') {
+        true => strip_html(&html.replace(['\n', '\r'], " ")),
+        false => strip_html(html),
     }
 }
 
@@ -1488,6 +1499,17 @@ mod tests {
         assert_eq!(strip_html(gog), "A game & its comic 🐰 'n' more…");
         // Decoded once: what was written as "&amp;nbsp;" is the text "&nbsp;".
         assert_eq!(decode_entities("&amp;nbsp; &unknown; & ; &#xZZ;"), "&nbsp; &unknown; & ; &#xZZ;");
+    }
+
+    /// As Flathub sends VLC's: wrapped where its makers wrapped it.
+    #[test]
+    fn a_wrapped_paragraph_is_one_line() {
+        let vlc = "<p>A media player that plays most\n      multimedia files.</p>\n    <p>It has:</p>\n    <ul>\n      <li>Many\r\n        codecs</li>\n      <li>Skins</li>\n    </ul>\n    ";
+        assert_eq!(
+            unwrapped(vlc),
+            "A media player that plays most multimedia files.\n\nIt has:\n\n•  Many codecs\n•  Skins"
+        );
+        assert_eq!(unwrapped("One.\nTwo."), "One.\nTwo.", "no HTML: its breaks are meant");
     }
 
     #[test]
