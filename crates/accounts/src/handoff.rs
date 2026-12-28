@@ -16,7 +16,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long the page is answered for at most.
@@ -98,11 +98,15 @@ pub fn start(page: Page) -> std::io::Result<Handoff> {
 /// The same, answering on this one address of the device's.
 pub fn start_on(ip: IpAddr, page: Page) -> std::io::Result<Handoff> {
     let listener = TcpListener::bind((ip, 0))?;
-    listener.set_nonblocking(true)?;
-    let port = listener.local_addr()?.port();
     let mut secret = [0u8; 16];
     getrandom::fill(&mut secret).map_err(|e| std::io::Error::other(e.to_string()))?;
-    let secret = crumpet_fetch::http::hex(&secret);
+    serve_at(listener, crumpet_fetch::http::hex(&secret), page)
+}
+
+/// The same with a listener and a secret of the caller's own (see `phone`).
+pub(crate) fn serve_at(listener: TcpListener, secret: String, page: Page) -> std::io::Result<Handoff> {
+    listener.set_nonblocking(true)?;
+    let (ip, port) = (listener.local_addr()?.ip(), listener.local_addr()?.port());
     let host = match ip {
         IpAddr::V4(v4) => v4.to_string(),
         IpAddr::V6(v6) => format!("[{v6}]"),
@@ -129,6 +133,10 @@ pub struct Page {
     /// sent to (`/<secret>?d=<sealed words>`). No box is shown and nothing typed is
     /// taken; `what` is what a browser that comes without sealed words is told.
     pub sealed: bool,
+    /// Nothing is handed over at all: whoever comes to the secret address is sent on to
+    /// this one, whatever it is by then (see `phone`: Steam's, which changes). Told `what`
+    /// while it is empty.
+    pub onward: Option<Arc<Mutex<String>>>,
 }
 
 fn serve(listener: TcpListener, secret: &str, page: &Page, stop: &AtomicBool, tell: &mpsc::Sender<String>) {
@@ -211,7 +219,16 @@ fn answer(stream: TcpStream, secret: &str, page: &Page) -> Answered {
         let plain = !handed.is_empty()
             && handed.len() <= MOST
             && handed.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-        return match (method, place.trim_start_matches('/') == secret) {
+        let ours = place.trim_start_matches('/') == secret;
+        if let Some(onward) = page.onward.as_ref().filter(|_| ours && method == "GET") {
+            let to = onward.lock().unwrap().clone();
+            let _ = match to.is_empty() {
+                true => reply(stream, "200 OK", &said(&page.what)),
+                false => send_on(stream, &to),
+            };
+            return Answered::Page;
+        }
+        return match (method, ours) {
             ("GET", true) if plain => {
                 let _ = reply(stream, "200 OK", &thanks(page));
                 Answered::Sent(handed.to_string())
@@ -260,6 +277,15 @@ fn answer(stream: TcpStream, secret: &str, page: &Page) -> Answered {
     }
 }
 
+/// `to` is an address of our own choosing, checked by whoever set it.
+fn send_on(stream: &mut TcpStream, to: &str) -> std::io::Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n" // (not shown)
+    )?;
+    stream.flush()
+}
+
 fn reply(stream: &mut TcpStream, status: &str, html: &str) -> std::io::Result<()> {
     write!(
         stream,
@@ -284,7 +310,7 @@ fn form(page: &Page) -> String {
 
 /// A page that only says something.
 fn said(words: &str) -> String {
-    thanks(&Page { what: String::new(), send: String::new(), done: words.to_string(), sealed: false })
+    thanks(&Page { what: String::new(), send: String::new(), done: words.to_string(), sealed: false, onward: None })
 }
 
 fn thanks(page: &Page) -> String {
