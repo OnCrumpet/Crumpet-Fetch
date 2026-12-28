@@ -61,10 +61,19 @@ impl Seal {
         Ok(Seal { key })
     }
 
+    /// A key that was worked out, not made up here (see `phone`).
+    pub(crate) fn from_key(key: [u8; 32]) -> Seal {
+        Seal { key }
+    }
+
+    pub(crate) fn key(&self) -> &[u8; 32] {
+        &self.key
+    }
+
     /// The address to show as a QR code: the page, and after its `#` what the page
     /// needs, which no server is sent. `to` is where on the home network the sealed
     /// words go (`192.168.1.20:41234/<secret>`), `what` which sign-in this is
-    /// (`gog`), `language` the person's, for the page's own words.
+    /// (`gog`, `epic`, `amazon`), `language` the person's, for the page's own words.
     pub fn address(&self, to: &str, what: &str, language: &str) -> String {
         format!("{PAGE}#to={to}&k={}&s={what}&l={language}", encode(&self.key))
     }
@@ -94,6 +103,13 @@ impl Seal {
         sent.extend(cipher.encrypt((&nonce).into(), words.as_bytes()).unwrap());
         encode(&sent)
     }
+
+    /// The same with a nonce never used before.
+    pub(crate) fn sealed(&self, words: &str) -> Option<String> {
+        let mut nonce = [0u8; 12];
+        getrandom::fill(&mut nonce).ok()?;
+        Some(self.seal(words, nonce))
+    }
 }
 
 /// What the page does with an address like the one [`Seal::address`] makes, done here
@@ -105,9 +121,7 @@ pub fn as_the_page_would(address: &str, words: &str) -> Option<String> {
     let kept = address.strip_prefix(PAGE)?.strip_prefix('#')?;
     let part = |name: &str| kept.split('&').find_map(|pair| pair.strip_prefix(name));
     let key: [u8; 32] = decode(part("k=")?)?.try_into().ok()?;
-    let mut nonce = [0u8; 12];
-    getrandom::fill(&mut nonce).ok()?;
-    Some(format!("http://{}?d={}", part("to=")?, Seal { key }.seal(words, nonce)))
+    Some(format!("http://{}?d={}", part("to=")?, Seal { key }.sealed(words)?))
 }
 
 /// The letters a web address can carry bytes in ("base64url", without padding).

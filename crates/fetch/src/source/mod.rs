@@ -269,6 +269,12 @@ pub trait Source: Send + Sync {
 
     fn summary(&self, key: &str) -> Result<AppSummary>;
 
+    /// The same with the day it came out ("" where that is not known), asking this source
+    /// alone: for an app that is only passed by.
+    fn glance(&self, key: &str) -> Result<(AppSummary, String)> {
+        self.summary(key).map(|app| (app, String::new()))
+    }
+
     /// Whether an app is for adults only, and the youngest age it is for, where this
     /// source's lists do not say so and its page does. `None`: the lists say it.
     fn age_on_its_page(&self, _key: &str) -> Result<Option<(bool, Option<u8>)>> {

@@ -98,11 +98,15 @@ pub fn start(page: Page) -> std::io::Result<Handoff> {
 /// The same, answering on this one address of the device's.
 pub fn start_on(ip: IpAddr, page: Page) -> std::io::Result<Handoff> {
     let listener = TcpListener::bind((ip, 0))?;
-    listener.set_nonblocking(true)?;
-    let port = listener.local_addr()?.port();
     let mut secret = [0u8; 16];
     getrandom::fill(&mut secret).map_err(|e| std::io::Error::other(e.to_string()))?;
-    let secret = crumpet_fetch::http::hex(&secret);
+    serve_at(listener, crumpet_fetch::http::hex(&secret), page)
+}
+
+/// The same with a listener and a secret of the caller's own (see `phone`).
+pub(crate) fn serve_at(listener: TcpListener, secret: String, page: Page) -> std::io::Result<Handoff> {
+    listener.set_nonblocking(true)?;
+    let (ip, port) = (listener.local_addr()?.ip(), listener.local_addr()?.port());
     let host = match ip {
         IpAddr::V4(v4) => v4.to_string(),
         IpAddr::V6(v6) => format!("[{v6}]"),

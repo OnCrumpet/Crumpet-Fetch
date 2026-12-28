@@ -2372,6 +2372,11 @@ impl Catalog {
         self.to_read(id.source)?.summary(&id.key)
     }
 
+    /// What its source says of an app that is only passed by (see [`Source::glance`]).
+    pub fn glance(&self, id: &AppId) -> Result<(AppSummary, String)> {
+        self.to_read(id.source)?.glance(&id.key)
+    }
+
     /// One name for an app wherever it shows (its page, a search, the home page): the
     /// one the store's own list gives it, over its repository's or package's.
     fn name_as_listed(&self, app: &mut AppSummary) {
