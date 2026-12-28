@@ -149,7 +149,7 @@ pub fn freedesktop<S: AsRef<str>>(names: &[S]) -> (Vec<&'static str>, Option<&'s
         said.push("photos");
     }
     // A subject taught (geometry, the planets) is for school as well as for the lab.
-    if says("education") && !said.is_empty() {
+    if says("education") && (is_game || !said.is_empty()) {
         said.push("learning");
     }
     for key in said {

@@ -2222,12 +2222,17 @@ fn a_category_leaves_out_what_flathub_files_elsewhere() {
         hit("Vault", "utility", "Security", "Keeps passwords", 900),
         hit("Chatty", "network", "Chat", "Talk", 8000),
     ]);
-    let server =
-        Server::start(vec![(page.as_str(), Reply::json(&first)), ("/fh/search?locale=en", Reply::json(&found))]);
+    let second = hits(&[hit("Keyring", "utility", "Security", "Keeps keys", 700)]);
+    let next = page.replace("page=1&", "page=2&");
+    let server = Server::start(vec![
+        (page.as_str(), Reply::json(&first)),
+        (next.as_str(), Reply::json(&second)),
+        ("/fh/search?locale=en", Reply::json(&found)),
+    ]);
     let flathub = Flathub::with_api(Arc::new(client(&server, None)), &server.url("/fh"), Vec::new());
     let list = flathub.browse("privacy", None, 10).unwrap().apps;
     let names: Vec<&str> = list.iter().map(|app| app.name.as_str()).collect();
-    assert_eq!(names, ["Said", "Vault"], "the most installed first, and no chat");
+    assert_eq!(names, ["Said", "Vault", "Keyring"], "the most installed first, and no chat");
 }
 
 /// A tag asks each store what it files under it: Steam by the tag's number, leaving out

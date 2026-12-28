@@ -50,6 +50,7 @@ fn what_makes_or_shows_things_is_filed_apart_from_what_plays_them() {
     // With nothing narrower said, each of the main ones counts.
     assert_eq!(freedesktop(&["Education", "Science"]).0, ["learning", "science"]);
     assert_eq!(freedesktop(&["Development", "Education"]).0, ["develop", "learning"]);
+    assert_eq!(freedesktop(&["Education", "Game", "KidsGame"]).0, ["games", "learning"]);
     // And what was only a utility has a place of its own.
     assert_eq!(freedesktop(&["Utility", "Security"]).0, ["privacy"]);
     assert_eq!(freedesktop(&["Network", "FileTransfer", "P2P"]).0, ["files"]);
