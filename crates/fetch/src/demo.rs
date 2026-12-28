@@ -1274,6 +1274,27 @@ impl Http for DemoHttp {
         if url == crate::news::ARCH_NEWS {
             return Ok(DEMO_ARCH_NEWS.to_string());
         }
+        // What people who use the made-up apps say of them: enough of them of one, of the
+        // version before of another, and too few of a third to say anything by.
+        if url == crate::works_with::LIST {
+            let row = |device: &str, control: &str, version: &str, yes: u32, partly: u32, no: u32| {
+                json!({ "device": device, "control": control, "version": version,
+                    "yes": yes, "partly": partly, "no": no, "last": "2026-12-20" })
+            };
+            return Ok(json!({ "format": 1, "apps": [
+                { "app": "github:kestrel-sh/kestrel", "issue": 1, "said": [
+                    row("android-tv", "tv-remote", "2.4.0", 14, 1, 1), row("linux-tv", "tv-remote", "2.4.0", 14, 1, 1),
+                    row("linux-desk", "gamepad", "2.4.0", 2, 5, 1), row("android-tv", "gamepad", "2.4.0", 2, 5, 1)] },
+                { "app": "github:driftnotes/drift", "issue": 2, "said": [
+                    row("android-tv", "tv-remote", "1.0.0", 1, 0, 7), row("linux-tv", "tv-remote", "1.0.0", 1, 0, 7),
+                    row("linux-desk", "gamepad", "1.0.0", 9, 0, 1), row("android-tv", "gamepad", "1.0.0", 9, 0, 1)] },
+                { "app": "github:lumen-labs/lumen", "issue": 4, "said": [
+                    row("android-tv", "tv-remote", "1.4.0", 6, 1, 0), row("linux-tv", "tv-remote", "1.4.0", 6, 1, 0)] },
+                { "app": "github:tidewave/tidewave", "issue": 3, "said": [
+                    row("android-tv", "tv-remote", "1.0.0", 2, 0, 0), row("linux-tv", "tv-remote", "1.0.0", 2, 0, 0)] },
+            ] })
+            .to_string());
+        }
         // How many of everyone who plays the game has each of its achievements.
         if url == format!("{}?gameid=620", crate::achievements::STEAM_GLOBAL_URL) {
             return Ok(json!({ "achievementpercentages": { "achievements": [
@@ -1784,7 +1805,11 @@ impl Http for DemoHttp {
         if url == "https://meadow.example/api/reviews" && authorization == MEADOW_KEY {
             return Ok("{}".to_string());
         }
-        // And takes a word on a run recipe from them.
+        // And takes what they say of their apps.
+        if url.starts_with(crate::works_with::ISSUES) && authorization == "Bearer demo-token" {
+            return Ok(json!({ "id": 32, "number": 9 }).to_string());
+        }
+        // And a word on a run recipe.
         if url.starts_with(crate::report::RECIPE_ISSUES)
             && url.ends_with("/comments")
             && authorization == "Bearer demo-token"
@@ -1802,6 +1827,10 @@ impl Http for DemoHttp {
                 _ => json!({ "url": format!("https://meadow.example/bought/{}", question.rsplit('=').next().unwrap_or("")) }),
             }
             .to_string());
+        }
+        // Who signed in to the fictional GitHub.
+        if url == "https://api.github.com/user" && authorization == "Bearer demo-token" {
+            return Ok(json!({ "login": "demo-person" }).to_string());
         }
         // What the fictional GOG account owns, told to whoever shows its key.
         if url == crate::account::gog::OWNED_URL && authorization == "Bearer demo-gog-key" {

@@ -105,6 +105,7 @@ pub mod torrent_match;
 pub mod torrent_search;
 pub mod turn;
 pub mod version;
+pub mod works_with;
 
 pub use catalog::Catalog;
 pub use error::{Error, Result};

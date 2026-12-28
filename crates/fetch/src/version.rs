@@ -163,6 +163,13 @@ fn parse(version: &str) -> Option<Parsed> {
     (!numbers.is_empty()).then(|| Parsed { epoch, numbers, letter, pre, suffix, commit: commit.map(str::to_string) })
 }
 
+/// A version's epoch and its numbers, for putting any versions in an order (what cannot be
+/// read has none). It looks at no more than that: 1.0-beta and 1.0 are alike to it, which
+/// [`compare`] tells apart.
+pub fn numbers(version: &str) -> Option<(u64, Vec<u64>)> {
+    parse(version).map(|parsed| (parsed.epoch, parsed.numbers))
+}
+
 /// `Some(Ordering)` when both versions could be understood.
 pub fn compare(a: &str, b: &str) -> Option<Ordering> {
     let (pa, pb) = (parse(a)?, parse(b)?);

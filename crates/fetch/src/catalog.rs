@@ -3271,7 +3271,7 @@ impl Catalog {
                 let on_handheld = self.platform.handheld;
                 let on_tv = self.platform.form_factor == crate::platform::FormFactor::Tv && !on_handheld;
                 let on_phone = self.platform.form_factor == crate::platform::FormFactor::Mobile;
-                let fit = if on_tv { Some(app.fit_for_tv()) } else { None };
+                let fit = if on_tv { app.fit_here(&self.platform) } else { None };
                 let made_for_tv = fit == Some(crate::model::Fit::TvReady);
                 let foreign = foreign || matches!(fit, Some(crate::model::Fit::Phone) | Some(crate::model::Fit::Desk));
                 // On a phone, likewise: what is made for one, or works well on one, a

@@ -80,9 +80,14 @@ pub fn start(http: &dyn Http) -> Result<DeviceCode> {
 
 /// Ask GitHub for a code for a sign-in with this permission ("" for none).
 pub fn start_for(http: &dyn Http, scope: &str) -> Result<DeviceCode> {
+    start_as(http, CLIENT_ID, scope)
+}
+
+/// The same for another of Crumpet's names at GitHub (see `github_answers`).
+pub(crate) fn start_as(http: &dyn Http, client_id: &str, scope: &str) -> Result<DeviceCode> {
     let body = match scope {
-        "" => format!("client_id={CLIENT_ID}"),
-        scope => format!("client_id={CLIENT_ID}&scope={}", crumpet_fetch::http::url_encode(scope)),
+        "" => format!("client_id={client_id}"),
+        scope => format!("client_id={client_id}&scope={}", crumpet_fetch::http::url_encode(scope)),
     };
     let code: DeviceCode = serde_json::from_str(&http.post_form(CODE_URL, &body)?)?;
     // Only GitHub's own page is ever shown or opened.
@@ -97,13 +102,18 @@ pub fn start_for(http: &dyn Http, scope: &str) -> Result<DeviceCode> {
 /// to be asked again, after a longer wait, as the rules for these codes ask (RFC 8628,
 /// section 3.5), for as long as the code is good.
 pub fn poll(http: &dyn Http, code: &DeviceCode) -> Result<Poll> {
+    poll_as(http, CLIENT_ID, code).map(|(poll, _)| poll)
+}
+
+/// The same for another of Crumpet's names at GitHub, with the whole of what GitHub said.
+pub(crate) fn poll_as(http: &dyn Http, client_id: &str, code: &DeviceCode) -> Result<(Poll, String)> {
     let body = format!(
-        "client_id={CLIENT_ID}&device_code={}&grant_type=urn:ietf:params:oauth:grant-type:device_code",
+        "client_id={client_id}&device_code={}&grant_type=urn:ietf:params:oauth:grant-type:device_code",
         crumpet_fetch::http::url_encode(&code.device_code)
     );
     match http.post_form(TOKEN_URL, &body) {
-        Ok(text) => parse_poll(&text, code.interval),
-        Err(e) if crate::passing(&e) => Ok(Poll::SlowDown((code.interval * 2).clamp(10, 60))),
+        Ok(text) => parse_poll(&text, code.interval).map(|poll| (poll, text)),
+        Err(e) if crate::passing(&e) => Ok((Poll::SlowDown((code.interval * 2).clamp(10, 60)), String::new())),
         Err(e) => Err(e),
     }
 }
