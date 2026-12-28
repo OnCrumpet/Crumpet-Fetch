@@ -149,7 +149,7 @@ pub fn freedesktop<S: AsRef<str>>(names: &[S]) -> (Vec<&'static str>, Option<&'s
         said.push("photos");
     }
     // A subject taught (geometry, the planets) is for school as well as for the lab.
-    if says("education") {
+    if says("education") && !said.is_empty() {
         said.push("learning");
     }
     for key in said {
@@ -547,6 +547,35 @@ pub const OPENSTORE: [&str; 22] = [
 pub fn fdroid_names() -> Vec<&'static str> {
     include_str!("map/fdroid-categories.txt").lines().filter(|name| !name.is_empty()).collect()
 }
+
+/// The 25 of IzzyOnDroid, as its index had them on 2026-12-28.
+pub const IZZY: [&str; 25] = [
+    "Automation",
+    "Connectivity",
+    "Development",
+    "Food",
+    "Games",
+    "Graphics",
+    "Internet",
+    "Messaging",
+    "Money",
+    "Multimedia",
+    "Navigation",
+    "Office",
+    "Phone & SMS",
+    "Reading",
+    "Religion",
+    "Science & Education",
+    "Security",
+    "Social Network",
+    "Sports & Health",
+    "System",
+    "Theming",
+    "Time",
+    "Weather",
+    "Writing",
+    "Xposed",
+];
 
 /// Google Play's 32 app and 17 game categories and "GAME", as the ids in its addresses.
 pub const PLAY: [&str; 50] = [

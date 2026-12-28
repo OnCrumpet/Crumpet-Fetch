@@ -2191,6 +2191,45 @@ fn a_project_that_only_goes_by_an_apps_name_never_stands_in_for_it() {
     assert_eq!(on("linux-x64-arch", "tern"), [["flathub:org.harbour.Tern", "github:harbour/tern"]]);
 }
 
+/// Flathub's lists are wider than a category: what is filed elsewhere is left out and
+/// another page read to make up for it, and what only says it of itself is found by the
+/// category's words, unless it is a game or a browser.
+#[test]
+fn a_category_leaves_out_what_flathub_files_elsewhere() {
+    use crumpet_fetch::source::{flathub::Flathub, Source};
+    let hit = |id: &str, main: &str, sub: &str, says: &str, installs: u32| {
+        format!(
+            r#"{{"app_id":"org.example.{id}","name":"{id}","summary":"{says}","main_categories":"{main}","sub_categories":["{sub}"],"installs_last_month":{installs}}}"#
+        )
+    };
+    let hits = |all: &[String]| format!(r#"{{"hits":[{}]}}"#, all.join(","));
+    let found = hits(&[
+        hit("Said", "utility", "", "A VPN for everyone", 5000),
+        hit("Played", "game", "ArcadeGame", "Escape the VPN", 9000),
+        hit("Unknown", "utility", "", "A VPN nobody uses", 3),
+        hit("Unrelated", "utility", "", "A clock", 9000),
+    ]);
+    let server = Server::start(vec![("/fh/search?locale=en", Reply::json(&found))]);
+    let flathub = Flathub::with_api(Arc::new(client(&server, None)), &server.url("/fh"), Vec::new());
+    let list = flathub.browse("privacy", None, 10).unwrap().apps;
+    let names: Vec<&str> = list.iter().map(|app| app.name.as_str()).collect();
+    assert_eq!(names, ["Said"]);
+    assert_eq!(list[0].categories[0], "privacy");
+    let asked: Vec<String> = server.requests().iter().map(|(path, _)| path.clone()).collect();
+    let page = asked.iter().find(|path| path.contains("/collection/category/")).unwrap().clone();
+
+    let first = hits(&[
+        hit("Vault", "utility", "Security", "Keeps passwords", 900),
+        hit("Chatty", "network", "Chat", "Talk", 8000),
+    ]);
+    let server =
+        Server::start(vec![(page.as_str(), Reply::json(&first)), ("/fh/search?locale=en", Reply::json(&found))]);
+    let flathub = Flathub::with_api(Arc::new(client(&server, None)), &server.url("/fh"), Vec::new());
+    let list = flathub.browse("privacy", None, 10).unwrap().apps;
+    let names: Vec<&str> = list.iter().map(|app| app.name.as_str()).collect();
+    assert_eq!(names, ["Said", "Vault"], "the most installed first, and no chat");
+}
+
 /// A tag asks each store what it files under it: Steam by the tag's number, leaving out
 /// what is only a little of the kind; GOG by its slug; Flathub's own search for the games
 /// that say it of themselves. What fits and is liked comes before what sells.

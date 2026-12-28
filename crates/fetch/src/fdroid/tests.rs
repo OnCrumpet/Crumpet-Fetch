@@ -1061,3 +1061,18 @@ fn walk(folder: &std::path::Path) -> Vec<PathBuf> {
     let inside = std::fs::read_dir(folder).unwrap().flatten().map(|entry| entry.path());
     inside.flat_map(|path| if path.is_dir() { walk(&path) } else { vec![path] }).collect()
 }
+
+/// IzzyOnDroid's own names for its categories file an app as well as F-Droid's do.
+#[test]
+fn an_app_is_filed_by_the_names_of_either_repository() {
+    let filed = |said: &str| {
+        let mut app = AppSummary::new(AppId::parse("repo:izzyondroid/org.example.app").unwrap(), "App");
+        super::file_under(&mut app, &[said.to_string()]);
+        app.categories
+    };
+    for name in crate::categories::map::IZZY {
+        assert!(!filed(name).is_empty(), "{name}");
+    }
+    assert_eq!((filed("Money"), filed("money"), filed("Games")), (vec!["finance"], vec!["finance"], vec!["games"]));
+    assert!(filed("Something of its own").is_empty());
+}

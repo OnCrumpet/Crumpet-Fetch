@@ -47,6 +47,9 @@ fn what_makes_or_shows_things_is_filed_apart_from_what_plays_them() {
     assert_eq!(freedesktop(&["Education", "Math"]).0, ["science", "learning"]);
     assert_eq!(freedesktop(&["Science"]).0, ["science"]);
     assert_eq!(freedesktop(&["Education", "Maps"]).0, ["travel", "learning"]);
+    // With nothing narrower said, each of the main ones counts.
+    assert_eq!(freedesktop(&["Education", "Science"]).0, ["learning", "science"]);
+    assert_eq!(freedesktop(&["Development", "Education"]).0, ["develop", "learning"]);
     // And what was only a utility has a place of its own.
     assert_eq!(freedesktop(&["Utility", "Security"]).0, ["privacy"]);
     assert_eq!(freedesktop(&["Network", "FileTransfer", "P2P"]).0, ["files"]);
@@ -70,34 +73,7 @@ fn every_stores_list_files_into_bilbys_categories() {
     assert!(PLAY.iter().all(|id| real(play(id))));
     assert!(OPENSTORE.iter().all(|name| real(openstore(name))));
     assert_eq!(openstore("Lifestyle"), NOTHING);
-    // The 25 of IzzyOnDroid, as its index had them on 2026-12-28.
-    for name in [
-        "Automation",
-        "Connectivity",
-        "Development",
-        "Food",
-        "Games",
-        "Graphics",
-        "Internet",
-        "Messaging",
-        "Money",
-        "Multimedia",
-        "Navigation",
-        "Office",
-        "Phone & SMS",
-        "Reading",
-        "Religion",
-        "Science & Education",
-        "Security",
-        "Social Network",
-        "Sports & Health",
-        "System",
-        "Theming",
-        "Time",
-        "Weather",
-        "Writing",
-        "Xposed",
-    ] {
+    for name in IZZY {
         assert!(fdroid(name).category.is_some() && real(fdroid(name)), "{name}");
     }
     assert_eq!(fdroid("Strategy Game"), game("strategy"));

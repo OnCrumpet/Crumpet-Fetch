@@ -1687,8 +1687,15 @@ impl Catalog {
                 Some(category) if self.essentials => category.known(&self.to_pick_from(), &self.platform),
                 _ => Vec::new(),
             };
-        // A row of the home page with this name holds what the bundled list adds to it.
-        for app in self.picks(true).into_iter().find(|row| row.title == title).map(|row| row.apps).unwrap_or_default() {
+        // A row of the home page with this name holds what the bundled list adds to it. The
+        // row is wider than the category (it has six kinds for all there is), so what is
+        // filed elsewhere is left there.
+        let own = |app: &AppSummary| match kind {
+            Some((key, None)) => app.categories.is_empty() || app.categories.contains(&key),
+            _ => true,
+        };
+        let row = self.picks(true).into_iter().find(|row| row.title == title).map(|row| row.apps);
+        for app in row.unwrap_or_default().into_iter().filter(own) {
             if !picks.iter().any(|seen| seen.id == app.id || seen.name.eq_ignore_ascii_case(&app.name)) {
                 picks.push(app);
             }
@@ -3885,6 +3892,42 @@ mod tests {
         assert_eq!(names, ["Steam strategy 1", "GOG strategy 1", "Steam strategy 2", "GOG strategy 2"]);
         assert_eq!(catalog.category("Games", 1)[0].name, "Steam any 1", "the whole category: no kind asked");
         assert!(catalog.category("Nothing of the kind", 10).is_empty());
+    }
+
+    /// The page of a category holds what is filed under it, and not all that shares its row
+    /// on the home page; and what is said of it beforehand is on that page.
+    #[test]
+    fn a_categorys_page_leaves_out_what_is_filed_elsewhere() {
+        let web: Arc<dyn Source> =
+            Arc::new(crate::source::web::Websites::new(&Platform::preset("linux-x64-arch").unwrap()));
+        let steam: Arc<dyn Source> = Arc::new(Lister(SourceKind::Steam, "Steam"));
+        let catalog = Catalog::with_sources(
+            Platform::preset("linux-x64-arch").unwrap(),
+            Arc::new(crate::demo::DemoHttp),
+            vec![web, steam],
+            Index::default(),
+        );
+        let page = |title: &str| -> Vec<String> {
+            let lists = catalog.category_lists(title, 200);
+            lists
+                .into_iter()
+                .filter(|list| list.title == Catalog::PICKS)
+                .flat_map(|list| list.apps)
+                .map(|app| app.name)
+                .collect()
+        };
+        let utilities = page("Utilities");
+        for elsewhere in ["NHL", "Allrecipes", "PayPal", "Amazon", "Google Docs", "Goodreads", "Wikipedia"] {
+            assert!(!utilities.iter().any(|name| name == elsewhere), "{elsewhere} is no utility");
+        }
+        assert!(page("Sports and scores").contains(&"NHL".to_string()));
+
+        let known: Vec<String> = catalog.known_in("Shopping", 3).into_iter().map(|app| app.name).collect();
+        assert_eq!(known.len(), 3);
+        assert!(known.iter().all(|name| page("Shopping").contains(name)), "{known:?}");
+        assert!(catalog.known_in("Nothing of the kind", 3).is_empty());
+        assert_eq!(catalog.sources_filing("Games"), [SourceKind::Steam]);
+        assert!(catalog.sources_filing("Money").is_empty() && catalog.sources_filing("Strategy").is_empty());
     }
 
     fn demo(preset: &str) -> Catalog {

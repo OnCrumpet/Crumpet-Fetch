@@ -244,7 +244,12 @@ fn kind_of_site(site: &crate::source::web::Site) -> &'static str {
         "watch" | "listen" => "media",
         "play" => "games",
         "social" => "chat",
-        _ => "tools",
+        // A shop, a newspaper or a league is no utility: they have categories of their own,
+        // and no row here.
+        _ => match crate::categories::key_of_site(site) {
+            "news" | "shopping" | "scores" | "food" | "finance" | "health" | "reading" => "",
+            _ => "tools",
+        },
     }
 }
 
