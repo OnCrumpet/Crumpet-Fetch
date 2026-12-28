@@ -186,16 +186,31 @@ fn nothing_is_picked_that_does_not_suit_the_device_or_whoever_uses_it() {
     let mut tv = catalog(true);
     let rows = tv.featured();
     let mut adult = app("flathub:org.example.Adult", "Adult", "games", "");
-    adult.adult = true;
+    (adult.adult, adult.game_kind) = (true, Some("horror"));
     let mut old = app("flathub:org.example.Eighteen", "Eighteen", "games", "");
-    old.min_age = Some(18);
+    (old.min_age, old.game_kind) = (Some(18), Some("horror"));
     let desk = app("flathub:org.example.Sheet", "Sheet", "office", "");
     let trending = [section("Trending on Flathub", vec![adult, desk, old])];
     let from = |day: u64| From { rows: &rows, lists: &trending, all_in: true, have: &[], day, how_many: 5 };
     let picks = tv.picks_of_the_day(Some(&dir.0), from(1));
     assert!(!picks.is_empty() && picks.iter().all(|pick| pick.app.suits_tv()));
     assert!(picks.iter().any(|pick| pick.app.name == "Eighteen"));
+    // (And read back from the file it is still fit for a TV: a pick would else be gone at the
+    // next look.)
+    assert!(picks.iter().all(|pick| tv.may_be_picked(&KeptPick::of(pick).pick().unwrap().app)));
     assert!(!picks.iter().any(|pick| matches!(pick.app.name.as_str(), "Adult" | "Sheet")));
+    // Nor, on a TV, what Flathub files with what is watched and played and is neither, by
+    // what it says of it. [Its own words for these on 2026-12-28.]
+    let filed = |id: &str, names: &[&str]| {
+        let mut app = AppSummary::new(AppId::parse(id).unwrap(), "One");
+        crate::categories::map::file_freedesktop(&mut app, names);
+        assert!(app.suits_tv(), "{id}");
+        tv.may_be_picked(&app)
+    };
+    assert!(!filed("flathub:io.github.gnostiko.ready2rip", &["audiovideo", "audio"]));
+    assert!(!filed("flathub:io.github.wivrn.wivrn", &["game", "network"]));
+    assert!(filed("flathub:com.github.k4zmu2a.spacecadetpinball", &["game", "arcadegame"]));
+    assert!(filed("flathub:org.videolan.VLC", &["audiovideo", "player", "recorder"]));
     // Family mode goes for what was already picked today, too.
     tv.set_parental(crate::parental::Policy { family_mode: true, up_to_age: Some(12), ..Default::default() });
     assert!(!tv.picks_of_the_day(Some(&dir.0), from(1)).iter().any(|pick| pick.app.name == "Eighteen"));

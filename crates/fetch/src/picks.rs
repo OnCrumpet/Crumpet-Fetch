@@ -91,7 +91,13 @@ struct KeptPick {
     #[serde(default)]
     kinds: Vec<String>,
     #[serde(default)]
+    game_kind: Option<String>,
+    #[serde(default)]
     remote: bool,
+    #[serde(default)]
+    gamepad: bool,
+    #[serde(default)]
+    touch: bool,
     #[serde(default)]
     min_age: Option<u8>,
     why: Why,
@@ -135,7 +141,10 @@ impl KeptPick {
             summary: pick.app.summary.clone(),
             icon: pick.app.icon_url.clone(),
             kinds: pick.app.categories.iter().map(|kind| kind.to_string()).collect(),
+            game_kind: pick.app.game_kind.map(str::to_string),
             remote: pick.app.controls.remote,
+            gamepad: pick.app.controls.gamepad,
+            touch: pick.app.controls.touch,
             min_age: pick.app.min_age,
             why: pick.why.clone(),
         }
@@ -148,7 +157,11 @@ impl KeptPick {
         app.summary = self.summary.clone();
         app.icon_url = self.icon.clone();
         app.categories = self.kinds.iter().filter_map(|key| Some(crate::categories::by_key(key)?.key)).collect();
+        let kinds = &crate::categories::GAME_KINDS;
+        app.game_kind = kinds.iter().find(|kind| Some(kind.key) == self.game_kind.as_deref()).map(|kind| kind.key);
         app.controls.remote = self.remote;
+        app.controls.gamepad = self.gamepad;
+        app.controls.touch = self.touch;
         app.min_age = self.min_age;
         Some(Pick { app, why: self.why.clone() })
     }
@@ -203,6 +216,20 @@ fn fetches_videos(app: &AppSummary) -> bool {
     let saves = ["download", "yt-dlp", "youtube-dl"].iter().any(|word| said.contains(word)); // (not shown)
     saves && ["video", "youtube", "media", "tube", "yt"].iter().any(|word| said.contains(word))
     // (not shown)
+}
+
+/// Is it worth the top of a TV's screen? Flathub files a ripper of CDs and the settings of a
+/// racing wheel under "audio and video" and "game", as it does what is watched and played.
+/// So there: what is told to work with a remote or a controller, what the lists know, and
+/// games of some kind.
+fn good_on_tv(app: &AppSummary) -> bool {
+    let id = app.id.to_string();
+    app.id.source != SourceKind::Flathub
+        || app.controls.remote
+        || app.controls.gamepad
+        || app.game_kind.is_some_and(|kind| kind != "launchers")
+        || crate::essentials::all().iter().any(|known| known.goes_by(&app.id))
+        || crate::related::family_of(crate::related::families(), &id).is_some()
 }
 
 /// The kind of app it is, for keeping the picks different.
@@ -267,7 +294,7 @@ impl Catalog {
     /// Is this fit to be put in front of whoever uses the device?
     fn may_be_picked(&self, app: &AppSummary) -> bool {
         let suits = match self.platform.form_factor {
-            FormFactor::Tv => app.suits_tv(),
+            FormFactor::Tv => app.suits_tv() && good_on_tv(app),
             FormFactor::Mobile => app.id.source != SourceKind::Flathub || app.controls.touch,
             FormFactor::Desktop => true,
         };
