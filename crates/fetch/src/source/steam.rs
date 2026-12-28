@@ -697,7 +697,8 @@ impl Steam {
     }
 
     /// An app's summary from the details Steam gave for it.
-    fn summary_from(&self, key: &str, d: Details) -> Result<AppSummary> {
+    /// (`players`: with what players report on ProtonDB, which is another's site.)
+    fn summary_from(&self, key: &str, d: Details, players: bool) -> Result<AppSummary> {
         let mut app = AppSummary::new(AppId::new(SourceKind::Steam, d.steam_appid.to_string()), d.name.clone());
         app.author = d.developers.first().map(|name| super::flathub::strip_html(name)).unwrap_or_default();
         app.summary = in_a_line(d.short_description.as_deref().unwrap_or(""));
@@ -753,7 +754,7 @@ impl Steam {
         app.through_proton = through_proton;
         if through_proton {
             notices.extend(tested.as_ref().and_then(|t| t.on_linux).map(str::to_string));
-            match self.on_linux(d.steam_appid) {
+            match players.then(|| self.on_linux(d.steam_appid)).flatten() {
                 Some(reported) => notices.extend(reported),
                 None => notices.push(PROTON[5].to_string()),
             }
@@ -1981,7 +1982,7 @@ impl Source for Steam {
                     scope.spawn(move || {
                         let d = self.details(id).ok()?;
                         self.runs_here(&d.platforms)?;
-                        self.summary_from(id, d).ok()
+                        self.summary_from(id, d, true).ok()
                     })
                 })
                 .collect();
@@ -1992,7 +1993,13 @@ impl Source for Steam {
 
     fn summary(&self, key: &str) -> Result<AppSummary> {
         let d = self.details(key)?;
-        self.summary_from(key, d)
+        self.summary_from(key, d, true)
+    }
+
+    fn glance(&self, key: &str) -> Result<(AppSummary, String)> {
+        let d = self.details(key)?;
+        let day = self.came_out(&d, &LANGUAGE.read().unwrap().to_string());
+        Ok((self.summary_from(key, d, false)?, day))
     }
 
     /// Fifty at a time: Steam answers for many games at once when asked only for

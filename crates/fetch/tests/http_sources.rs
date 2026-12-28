@@ -1202,6 +1202,19 @@ fn steam_apps_are_found_and_handed_to_steam() {
         assert!(notice(unsure).contains("works for most games but not all"), "{unsure:?}");
     }
 
+    // Only passed by, Steam alone is asked: which game it is goes to nobody else.
+    let server = Server::start(vec![
+        ("/st/appdetails?appids=620&l=english&cc=US", Reply::json(&windows_only)),
+        ("/st/protondb/reports/summaries/620.json", Reply::json(r#"{"tier":"gold","total":2109}"#)),
+    ]);
+    let steam = Steam::with_api(Arc::new(client(&server, None)), &server.url("/st"), &linux, vec![], true);
+    let (passed, day) = steam.glance("620").unwrap();
+    assert_eq!((passed.name.as_str(), day.as_str()), ("Portal 2", "2011-04-18"));
+    let to_protondb = || server.requests().iter().any(|(path, _)| path.contains("protondb"));
+    assert!(!to_protondb());
+    steam.summary("620").unwrap();
+    assert!(to_protondb(), "its page does ask");
+
     // Valve's own test on SteamOS comes first, and says why when it fails; a game that
     // needs another company's account says so, without Steam's remarks in brackets.
     let tested = |report: &str| {

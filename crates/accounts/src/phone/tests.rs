@@ -85,6 +85,7 @@ fn the_page_and_the_tv_work_out_the_same() {
     for name in ["code", "to", "key", "serial", "verifier"] {
         assert_eq!(said[name], made[name], "{made}");
     }
+    assert_eq!(said["steam"], steams_code("https://s.team/q/1/1234567890123456789").unwrap());
 }
 
 #[test]
@@ -105,6 +106,22 @@ fn a_store_is_signed_in_to_by_scanning_or_by_typing() {
             assert!(get(&sent).contains("Sent."));
             assert_eq!(waiting.take(), Some(came));
         }
+    }
+}
+
+/// Where the page would refuse this device's address, no code is offered at all.
+#[test]
+fn an_address_no_home_network_has_offers_no_codes() {
+    for not in [[100, 64, 1, 2], [169, 254, 1, 2], [8, 8, 8, 8]] {
+        for what in [What::Gog, What::Epic, What::Amazon] {
+            assert!(FromPhone::start_on(IpAddr::from(not), what, "en", "", "").is_err(), "{not:?}");
+        }
+        assert!(!reached_by_the_page(IpAddr::from(not)));
+    }
+    for (home, yes) in
+        [("192.168.1.2", true), ("172.31.0.1", true), ("10.0.0.1", true), ("fd12::1", true), ("fe80::1", false)]
+    {
+        assert_eq!(reached_by_the_page(home.parse().unwrap()), yes, "{home}");
     }
 }
 
@@ -130,21 +147,29 @@ fn a_typed_code_reaches_the_tv() {
     let onward = as_the_page_would(waiting.code().unwrap(), "one-time-code_1").unwrap();
     assert!(get(&onward).contains("Sent."));
     assert_eq!(waiting.take(), Some(Sent::Answer("one-time-code_1".into())));
+}
 
-    // Steam's leads on to where the code to scan leads, whatever that is by then, and only
-    // to an address of Steam's.
-    let steam = FromPhone::start(What::Steam, "en", "Look at your TV", "Sent.").unwrap();
-    assert_eq!(steam.address(), "");
-    let place = as_the_page_would(steam.code().unwrap(), "").unwrap();
-    assert!(get(&place).contains("Look at your TV"));
-    for to in ["https://s.team/q/1/1", "https://s.team/q/1/2"] {
-        steam.lead_to(to);
-        let answer = get(&place);
-        assert!(answer.starts_with("HTTP/1.1 302") && answer.contains(&format!("Location: {to}\r\n")), "{answer}");
+/// Steam's letters are its address, worked out again without anybody being asked.
+#[test]
+fn steams_code_is_its_own_address() {
+    for to in
+        ["https://s.team/q/1/1234567890123456789", "https://s.team/q/1/0", "https://s.team/q/15/18446744073709551615"]
+    {
+        let code = steams_code(to).unwrap();
+        assert_eq!((code.len(), as_the_page_would(&code, "").as_deref()), (19, Some(to)));
     }
-    for not in ["https://example.org/", "https://s.team/q\r\nX: y", ""] {
-        steam.lead_to(not);
-        assert!(get(&place).starts_with("HTTP/1.1 200"), "{not:?}");
+    for not in [
+        "https://s.team/q/16/1",
+        "https://s.team/q/1/18446744073709551616",
+        "https://s.team/q/1/01",
+        "https://s.team/q/+1/1",
+        "https://s.team/q/1/1/2",
+        "https://s.team/q/1/1?x",
+        "https://s.team.example.org/q/1/1",
+        "http://s.team/q/1/1",
+        "https://s.team/p/1/1",
+        "",
+    ] {
+        assert_eq!(steams_code(not), None, "{not}");
     }
-    assert_eq!(steam.take(), None);
 }

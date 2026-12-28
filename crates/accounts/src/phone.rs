@@ -24,17 +24,24 @@
 //! **How strong that is, said plainly.** The scanned code holds 256 random bits, this one
 //! 36 to 44. Someone on the home network who keeps what goes by has the sealed words and
 //! the address they went to, and can try secrets against them for as long as they like. Each
-//! try costs the rounds, so all of them take days or weeks of many machines, and what
-//! they would find is a one-time code that was used a moment after it was sent. Somebody
-//! guessing at the TV itself is hung up on after a few tries (`handoff`). For Steam nothing
-//! secret travels at all.
+//! try costs the rounds, so one fast graphics card needs years for a `192.168`
+//! address, most of a year for a `172` one and a few weeks for a `10` one (reckoned, not
+//! tried), and what it would find is a one-time code that was used a moment after it was
+//! sent. Finding it within the ten minutes that the code is good takes thousands of cards.
+//! Somebody guessing at the TV itself is hung up on after a few tries (`handoff`).
+//!
+//! **Steam** needs none of that: its sign-in is approved in Steam's own app, at an address
+//! of Steam's with a number in it (`https://s.team/q/1/<number>`), and nothing of the
+//! person's comes back to the TV this way. The letters hold that number itself
+//! ([`steams_code`]), so the page opens Steam's address with nobody asked in between: somebody
+//! on the home network who could answer in the TV's place would have the person approve a
+//! stranger's sign-in.
 
 use crate::handoff::{self, Handoff, Page};
 use crate::sealed::Seal;
 use crate::{epic_account, gog_account};
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::{Arc, Mutex};
 
 /// The first port a typed code can name; it can name the 1024 from here on.
 const PORTS: u16 = 49152;
@@ -54,10 +61,10 @@ pub enum What {
     Gog,
     Epic,
     Amazon,
-    /// The Steam app does this one: the typed code only leads to the address the scanned
-    /// one holds, which Steam changes every so often.
-    Steam,
 }
+
+/// What a typed code for Steam begins with, where the others have [`What::number`].
+const STEAM: u128 = 3;
 
 impl What {
     fn number(self) -> u8 {
@@ -65,7 +72,6 @@ impl What {
             What::Gog => 0,
             What::Epic => 1,
             What::Amazon => 2,
-            What::Steam => 3,
         }
     }
 
@@ -75,7 +81,6 @@ impl What {
             What::Gog => "gog",       // (not shown)
             What::Epic => "epic",     // (not shown)
             What::Amazon => "amazon", // (not shown)
-            What::Steam => "steam",   // (not shown)
         }
     }
 
@@ -90,7 +95,6 @@ impl What {
                 let line = serde_json::json!({ "code": words, "serial": serial, "verifier": verifier }).to_string();
                 crate::amazon_account::signed_in(&line).map(|_| line)
             }
-            What::Steam => None,
         }
     }
 }
@@ -159,8 +163,35 @@ impl Typed {
     }
 }
 
+/// The letters that stand for Steam's address `https://s.team/q/<version>/<number>`: 3 bits
+/// that say Steam, 4 of the version, 64 of the number, 4 of nothing and the check. `None` for
+/// any other address: then there is only Steam's own code to scan.
+pub fn steams_code(address: &str) -> Option<String> {
+    let (version, number) = address.strip_prefix("https://s.team/q/")?.split_once('/')?; // (not shown)
+    let (version, number): (u8, u64) = (version.parse().ok()?, number.parse().ok()?);
+    // (Only what is written the very same way again.)
+    if version > 15 || address != steams_address(version, number) {
+        return None;
+    }
+    let value = STEAM << 72 | u128::from(version) << 68 | u128::from(number) << 4;
+    Some(Typed(value << 5 | u128::from(check(value))).shown())
+}
+
+fn steams_address(version: u8, number: u64) -> String {
+    format!("https://s.team/q/{version}/{number}") // (not shown)
+}
+
 fn check(value: u128) -> u8 {
     Sha256::digest(&(value << 5).to_be_bytes()[6..])[0] >> 3
+}
+
+/// Would the page send to this address (`onHomeNetwork` in its `seal.js`)?
+fn reached_by_the_page(ip: IpAddr) -> bool {
+    match ip {
+        // (Under test this machine plays the TV.)
+        IpAddr::V4(v4) => v4.is_private() || (cfg!(test) && v4.is_loopback()),
+        IpAddr::V6(v6) => v6.segments()[0] & 0xff00 == 0xfd00 || v6.segments()[0] & 0xff00 == 0xfc00,
+    }
 }
 
 /// What a phone or a computer sent, once it has.
@@ -177,9 +208,8 @@ pub enum Sent {
 pub struct FromPhone {
     what: What,
     address: String,
-    scanned: Option<(Seal, Handoff)>,
+    scanned: (Seal, Handoff),
     typed: Option<(Seal, Handoff, String)>,
-    onward: Arc<Mutex<String>>,
 }
 
 impl FromPhone {
@@ -194,31 +224,20 @@ impl FromPhone {
 
     /// The same, at this one address of the device's.
     pub fn start_on(ip: IpAddr, what: What, language: &str, look: &str, done: &str) -> std::io::Result<FromPhone> {
-        let onward = Arc::new(Mutex::new(String::new()));
-        let page = Page {
-            what: look.to_string(),
-            send: String::new(),
-            done: done.to_string(),
-            sealed: true,
-            onward: (what == What::Steam).then(|| onward.clone()),
-        };
-        // (Steam's scanned code is Steam's own.)
-        let mut address = String::new();
-        let mut scanned = None;
-        if what != What::Steam {
-            let seal = Seal::new().map_err(|e| std::io::Error::other(e.to_string()))?;
-            let waiting = handoff::start_on(ip, page.clone())?;
-            address = seal.address(waiting.url().trim_start_matches("http://"), what.name(), language);
-            scanned = Some((seal, waiting));
-        }
-        let typed = type_in(ip, what, &page);
-        if scanned.is_none() && typed.is_none() {
+        let page = Page { what: look.to_string(), send: String::new(), done: done.to_string(), sealed: true };
+        // The page sends only to a home network's address: from anywhere else no code, scanned
+        // or typed, would bring anything back.
+        if !reached_by_the_page(ip) {
             return Err(std::io::Error::other("no home network")); // (not shown)
         }
-        Ok(FromPhone { what, address, scanned, typed, onward })
+        let seal = Seal::new().map_err(|e| std::io::Error::other(e.to_string()))?;
+        let waiting = handoff::start_on(ip, page.clone())?;
+        let address = seal.address(waiting.url().trim_start_matches("http://"), what.name(), language);
+        let typed = type_in(ip, what, &page);
+        Ok(FromPhone { what, address, scanned: (seal, waiting), typed })
     }
 
-    /// What to draw as a code to scan. Empty for Steam, whose own is scanned.
+    /// What to draw as a code to scan.
     pub fn address(&self) -> &str {
         &self.address
     }
@@ -229,18 +248,9 @@ impl FromPhone {
         self.typed.as_ref().map(|(_, _, code)| code.as_str())
     }
 
-    /// Where a typed code leads now: for Steam, whose address changes. Only Steam's own.
-    pub fn lead_to(&self, address: &str) {
-        let plain = address.bytes().all(|b| b.is_ascii_graphic());
-        *self.onward.lock().unwrap() = match plain && address.starts_with("https://s.team/") {
-            true => address.to_string(),
-            false => String::new(),
-        };
-    }
-
     /// What came, if something has.
     pub fn take(&self) -> Option<Sent> {
-        let scanned = self.scanned.as_ref().map(|(seal, waiting)| (seal, waiting));
+        let scanned = Some((&self.scanned.0, &self.scanned.1));
         let typed = self.typed.as_ref().map(|(seal, waiting, _)| (seal, waiting));
         let (seal, sent) = [scanned, typed].into_iter().flatten().find_map(|(seal, w)| Some((seal, w.take()?)))?;
         let answer = seal.open(&sent).and_then(|words| self.what.answer(seal, &words));
@@ -279,6 +289,9 @@ pub fn as_the_page_would(code: &str, words: &str) -> Option<String> {
     if letters != 16 || check(value >> 5) != (value & 31) as u8 {
         return None;
     }
+    if value >> 77 == STEAM {
+        return (value >> 5 & 15 == 0).then(|| steams_address((value >> 73 & 15) as u8, (value >> 9) as u64));
+    }
     let (kind, port) = (value >> 75 & 3, PORTS + (value >> 65 & 1023) as u16);
     let rest = |size: u32| (value >> (65 - size) & ((1 << size) - 1)) as u32;
     let ip = match kind {
@@ -289,10 +302,7 @@ pub fn as_the_page_would(code: &str, words: &str) -> Option<String> {
     };
     let (key, place) = Typed(value).made_of();
     let to = format!("http://{ip}:{port}/{}", crumpet_fetch::http::hex(&place)); // (not shown)
-    match value >> 77 {
-        3 => Some(to),
-        _ => Some(format!("{to}?d={}", Seal::from_key(key).sealed(words)?)),
-    }
+    Some(format!("{to}?d={}", Seal::from_key(key).sealed(words)?))
 }
 
 #[cfg(test)]

@@ -2,13 +2,7 @@ use super::*;
 use std::io::{Read, Write};
 
 fn page() -> Page {
-    Page {
-        what: "Address <of> Prowlarr".into(),
-        send: "Send to the TV".into(),
-        done: "Sent.".into(),
-        sealed: false,
-        onward: None,
-    }
+    Page { what: "Address <of> Prowlarr".into(), send: "Send to the TV".into(), done: "Sent.".into(), sealed: false }
 }
 
 /// Ask the server one raw request; its whole answer.
@@ -33,13 +27,8 @@ fn path_of(url: &str) -> String {
 /// to, shows no box, and takes nothing that is typed.
 #[test]
 fn sealed_words_arrive_in_the_address_and_nothing_else_is_taken() {
-    let sealed = Page {
-        what: "Scan the code on your TV".into(),
-        send: String::new(),
-        done: "Sent.".into(),
-        sealed: true,
-        onward: None,
-    };
+    let sealed =
+        Page { what: "Scan the code on your TV".into(), send: String::new(), done: "Sent.".into(), sealed: true };
     let handoff = start_on("127.0.0.1".parse().unwrap(), sealed).unwrap();
     let url = handoff.url().to_string();
     let secret = path_of(&url);
