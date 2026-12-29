@@ -32,19 +32,24 @@ jobs:
       - run: |
           set +e
           c=$PWD/target/debug/crumpet-fetch; say() { echo "=== $*"; }
-          say 'an older Rectangle, from its maker'
-          curl -fsSL -o r.dmg https://github.com/rxhanson/Rectangle/releases/download/v0.80/Rectangle0.80.dmg
-          hdiutil attach -nobrowse -mountpoint /tmp/r r.dmg; ditto /tmp/r/Rectangle.app /Applications/Rectangle.app; hdiutil detach /tmp/r
-          for app in /Applications/*.app; do plutil -extract SUFeedURL raw "$app/Contents/Info.plist" 2>/dev/null && echo "  $app"; done
-          v() { plutil -extract CFBundleShortVersionString raw /Applications/Rectangle.app/Contents/Info.plist; }
-          v; $c show sparkle:com.knollsoft.Rectangle
-          say open; /Applications/Rectangle.app/Contents/MacOS/Rectangle & sleep 3
-          $c install sparkle:com.knollsoft.Rectangle; echo "exit $?"; v; kill %1; sleep 1
-          say closed; $c install sparkle:com.knollsoft.Rectangle; echo "exit $?"; v
-          codesign --verify --deep --strict -v /Applications/Rectangle.app; ls -a /Applications | grep -i rect
-          say again; $c show sparkle:com.knollsoft.Rectangle
-          say font; $c install font:inter; echo "exit $?"; ls ~/Library/Fonts/crumpet/inter | head
-          swift -e 'import AppKit; print(NSFontManager.shared.availableFontFamilies.filter { $0.contains("Inter") })'
-          $c remove font:inter; echo "exit $?"; ls -a ~/Library/Fonts/crumpet
-          say log; find ~/Library/Caches/crumpet ~/Library/Application\ Support/crumpet -name '*.log' -exec tail -n 80 {} +
+          cat > /tmp/f.swift <<'S'
+          import AppKit
+          let all = NSFontManager.shared.availableFontFamilies
+          print(all.count, all.filter { $0.contains("Inter") })
+          let m = CTFontManagerCopyAvailableFontURLs() as! [URL]
+          print(m.filter { $0.path.contains("Inter") }.map { $0.path })
+          S
+          swiftc -o /tmp/f /tmp/f.swift
+          say before; /tmp/f
+          say font; $c install font:inter; echo "exit $?"
+          for t in 1 5 20; do sleep $t; say "after $t"; /tmp/f; done
+          system_profiler SPFontsDataType | grep -i -A3 'inter' | head -20
+          say 'the same files, straight in the folder'
+          cp ~/Library/Fonts/crumpet/inter/*.ttf ~/Library/Fonts/
+          for t in 1 5 20; do sleep $t; say "after $t"; /tmp/f; done
+          rm ~/Library/Fonts/Inter*.ttf; sleep 5
+          say 'one folder deep'; mkdir ~/Library/Fonts/inter-one; cp ~/Library/Fonts/crumpet/inter/*.ttf ~/Library/Fonts/inter-one/
+          for t in 1 5 20; do sleep $t; say "after $t"; /tmp/f; done
+          rm -r ~/Library/Fonts/inter-one
+          say remove; $c remove font:inter; sleep 5; /tmp/f
           exit 0
