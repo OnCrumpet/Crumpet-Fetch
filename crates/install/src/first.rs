@@ -461,4 +461,15 @@ mod tests {
         assert_eq!(line.done(&python).len(), 1);
         assert_eq!(line.done("winget:Blizzard.BattleNet")[0].then, "the other game");
     }
+
+    #[test]
+    fn a_models_own_terms_are_owed_until_they_are_accepted() {
+        let mut app = AppSummary::new(AppId::new(SourceKind::HuggingFace, "heronmark/Heron-3B"), "Heron");
+        let terms = Agreement { key: "heron".into(), name: "Heron's terms".into(), url: "https://example.com".into() };
+        app.agreements = vec![terms.clone()];
+        let plan = InstallPlan { action: Action::AiModel, verb: "Install".into(), steps: Vec::new(), command: None };
+        assert_eq!(owed_by_plan(&app, &plan, &[]), [terms.clone()]);
+        let accepted = Accepted { agreement: terms, on: "2026-12-29".into() };
+        assert_eq!(owed_by_plan(&app, &plan, &[accepted]), []);
+    }
 }

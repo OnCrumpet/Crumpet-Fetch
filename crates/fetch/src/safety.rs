@@ -381,7 +381,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     let reach = match kind {
         S::Flathub | S::FlatpakStore => (Good, "Sandboxed. Each app is limited to its own permissions, shown on its page."),
         S::FDroid | S::GooglePlay | S::Repo => (Good, "Sandboxed. It can only access what you allow."),
-        S::HuggingFace => (Good, "A model holds no program. It only answers, inside the app that runs it."),
+        S::HuggingFace => (Note, "A model holds no program. What it may do is up to the app that runs it."),
         S::MacAppStore => (Good, "Sandboxed by macOS."),
         S::Web | S::XboxCloud => (Good, "It can only do what a browser lets a website do."),
         S::Snap | S::OpenStore => (Note, "Usually sandboxed. Some apps ask for full access."),

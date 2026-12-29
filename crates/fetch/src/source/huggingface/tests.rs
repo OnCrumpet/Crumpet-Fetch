@@ -262,7 +262,7 @@ fn nothing_says_that_what_is_written_never_leaves_the_device() {
     let (_, source, device) = on("linux-x64-arch", 16);
     let site = crate::Catalog::new(device, on("linux-x64-arch", 16).0, crate::index::Index::default());
     let steps = site.resolve_release(&source.releases(LLAMA).unwrap()[0]).options[0].plan.steps.join("\n");
-    assert!(steps.contains("Jan may search the web") && steps.contains("switches that off"), "{steps}");
+    assert!(steps.contains("Jan may search the web, and run commands") && steps.contains("switch both off"), "{steps}");
     assert!(!steps.contains("stays on it"), "{steps}");
 }
 

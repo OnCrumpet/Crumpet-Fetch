@@ -300,9 +300,13 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
         Format::AiModel | Format::NewerAiModel => {
             steps.push("Put it into Jan, a free and open app that runs AI models".to_string());
             steps.push("From then on it runs on this device".to_string());
-            // [On by default in Jan, through a service called Exa: docs.jan.ai/desktop/web-search]
+            // [Both on by default. The web through a service called Exa:
+            // docs.jan.ai/desktop/web-search. Commands only where the system can shut them
+            // in: a folder of the chat's own, no network and nothing of the person's files
+            // (Jan 0.8.8's `tauri-plugin-agent-tools/src/tools/jail.rs`).]
             steps.push(
-                "Jan may search the web for its answers. The globe below what you write switches that off".to_string(),
+                "Jan may search the web, and run commands in a closed-off folder. Buttons below what you write switch both off"
+                    .to_string(),
             );
             (Action::AiModel, "Install", None)
         }
