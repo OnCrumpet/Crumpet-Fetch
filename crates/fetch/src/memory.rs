@@ -132,6 +132,9 @@ pub struct Fit {
     /// The memory it needs once it runs, and all this device has, in whole gigabytes.
     pub needs: u64,
     pub has: u64,
+    /// What its graphics card has besides, where it has memory of its own. 0 where not, or
+    /// where it is not known.
+    pub card: u64,
     /// All of it fits on the graphics card, where it answers quickly.
     pub quick: bool,
 }
@@ -141,9 +144,11 @@ pub struct Fit {
 pub fn fit(file: u64, platform: &Platform) -> Option<Fit> {
     let memory = platform.memory?;
     let needs = needed(file);
+    let card = if memory.graphics == Graphics::Shared { 0 } else { memory.quick() };
     (needs <= memory.most(platform.os)).then(|| Fit {
         needs: needs.div_ceil(GB),
         has: memory.ram.div_ceil(GB),
+        card: card.div_ceil(GB),
         quick: needs <= memory.quick(),
     })
 }

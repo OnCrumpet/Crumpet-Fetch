@@ -906,7 +906,7 @@ fn record(
                 }
             }
             Step::RemoveOld(old) => {
-                install::remove_replaced(dirs, &state, &id, old);
+                install::replace_old(dirs, &state, &mut finished.entry, old);
             }
             Step::BecomeStore(file) => {
                 install::repoint_self(dirs, file);
@@ -1068,7 +1068,7 @@ fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) ->
         return Err(format!("{} could not be removed: Teacake did not remove it. It is still here.", entry.name));
     }
     // Nor is a model of many gigabytes forgotten while it is here.
-    if !removed && !anothers && path.is_some_and(crumpet_fetch_install::ai_models::is_ours) {
+    if !anothers && crumpet_fetch_install::ai_models::still_here(dirs, &entry) {
         let said = crumpet_fetch_install::said::model_stays(&entry.name);
         return Err(format!("{} {}", said.summary, said.detail));
     }

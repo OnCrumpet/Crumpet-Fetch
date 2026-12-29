@@ -961,11 +961,19 @@ pub fn sweep_parcels(dirs: &Dirs) {
             };
             let in_use =
                 crumpet_fetch::turn::lock_of(&parcel).exists() && crumpet_fetch::turn::Turn::now(&parcel).is_none();
-            if entry.file_type().is_ok_and(|kind| kind.is_file()) && !coming && !in_use {
+            // (Nor half a model of the last week: installed again it goes on from there, which
+            // for something of twenty gigabytes is the difference of an evening.)
+            let kept = folder.ends_with("models") && age(&file).is_some_and(|age| age < 7 * 24 * 60 * 60); // (not shown)
+            if entry.file_type().is_ok_and(|kind| kind.is_file()) && !coming && !in_use && !kept {
                 let _ = std::fs::remove_file(file);
             }
         }
     }
+}
+
+/// How many seconds ago a file was last written.
+fn age(file: &Path) -> Option<u64> {
+    std::fs::metadata(file).ok()?.modified().ok()?.elapsed().ok().map(|age| age.as_secs())
 }
 
 /// What a paused (or broken-off) download of this file has fetched so far: beside where

@@ -268,7 +268,7 @@ impl HuggingFace {
         app.adult = model.is_for_adults();
         app.restricted = model.has_no_manners();
         // What has terms of its own is agreed to before it is fetched.
-        if !matches!(allows(app.license.as_deref().unwrap_or_default()), Allows::Anything) {
+        if model.allows() != Allows::Anything {
             app.agreements = vec![Agreement {
                 key: format!("hf:{}", model.id), // (not shown)
                 name: match &app.license {
@@ -599,6 +599,16 @@ impl Model {
             return Some(own.map_or("its maker's own".to_string(), str::to_string));
         }
         Some(licence_name(id))
+    }
+
+    /// What its licence allows. Terms of its maker's own stay that whatever they are called:
+    /// the name is anything the publisher typed, "mit" as well.
+    fn allows(&self) -> Allows {
+        let own = self.tags.iter().any(|tag| tag == "license:other"); // (not shown)
+        match allows(self.licence().as_deref().unwrap_or_default()) {
+            Allows::Anything if own => Allows::ItsOwn,
+            allows => allows,
+        }
     }
 
     /// Where its terms can be read, where it says.
@@ -953,7 +963,7 @@ impl Source for HuggingFace {
         let Ok(model) = self.model(key) else { return Vec::new() };
         let licence = model.licence();
         let named = licence.as_deref().unwrap_or_default();
-        let (mark, text) = match (allows(named), &licence) {
+        let (mark, text) = match (model.allows(), &licence) {
             (_, None) => (
                 Mark::Note,
                 "It does not say under which licence it is given. Read its page before you use it for work."

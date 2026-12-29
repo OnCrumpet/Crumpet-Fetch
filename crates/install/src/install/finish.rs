@@ -146,6 +146,9 @@ pub fn finish(done: Done) -> Finished {
             }
             steps.extend(old(file).map(Step::RemoveOld));
         }
+        // An AI model the person got in Jan themselves takes the place of the one put there
+        // from here.
+        (None, Some(file)) if crate::ai_models::is_model(file) => steps.extend(old(file).map(Step::RemoveOld)),
         _ => {}
     }
     // Where nothing could be found out this time, the last word stands: a change of

@@ -54,6 +54,11 @@ fn an_ai_model_gets_no_menu_entry_and_takes_the_place_of_the_one_before() {
     let finished = finish(Done { before: Some(&before), ..done(&summary, &outcome) });
     assert_eq!(finished.message, None, "the install's own message says where it is");
     assert_eq!(finished.steps, [Step::RemoveOld(at("Heron-Q4_K_M").into())]);
+    // Also where the person got the new one in Jan: the old one is still from here.
+    let theirs = Outcome { store_managed: false, ..outcome };
+    let finished = finish(Done { before: Some(&before), ..done(&summary, &theirs) });
+    assert_eq!(finished.steps, [Step::RemoveOld(at("Heron-Q4_K_M").into())]);
+    assert!(!finished.entry.store_managed);
 }
 
 #[test]

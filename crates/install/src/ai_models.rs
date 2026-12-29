@@ -22,6 +22,7 @@
 
 use crate::install::{journal, Dirs};
 use crumpet_fetch::error::{Error, Result};
+use crumpet_fetch::library::InstalledApp;
 use crumpet_fetch::model::Asset;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -115,9 +116,9 @@ fn put_in(folder: &Path, place: &str, asset: &Asset, sum: &str, file: &Path) -> 
     let size = std::fs::metadata(file)?.len();
     // (A text in quotes as JSON writes it is one in YAML too.)
     let quoted = |text: &str| serde_json::Value::from(text).to_string();
-    let sum = quoted(sum);
     // The same model again: what the person set for it in Jan, which is kept there, stays.
-    let same = std::fs::read_to_string(&listed).is_ok_and(|text| text.contains(&sum));
+    // (Jan writes the file anew in its own way, with no quotes round the sum.)
+    let same = std::fs::read_to_string(&listed).is_ok_and(|text| text.contains(sum));
     let beside = folder.join(".model.yml.coming"); // (not shown)
     if !same {
         // (`place` is from Jan's data folder, as Jan writes it: it stays true where that folder
@@ -125,9 +126,10 @@ fn put_in(folder: &Path, place: &str, asset: &Asset, sum: &str, file: &Path) -> 
         // lies elsewhere.)
         let known_as = crumpet_fetch::source::huggingface::name_at(&asset.url).unwrap_or_else(|| asset.name.clone());
         let text = format!(
-            "model_path: {}\nname: {}\nsize_bytes: {size}\nmodel_sha256: {sum}\nmodel_size_bytes: {size}\n",
+            "model_path: {}\nname: {}\nsize_bytes: {size}\nmodel_sha256: {}\nmodel_size_bytes: {size}\n",
             quoted(place),
             quoted(&known_as),
+            quoted(sum),
         ); // (not shown)
         std::fs::write(&beside, text)?;
     }
@@ -160,6 +162,33 @@ pub fn size_of(path: &Path) -> u64 {
 /// Is this a model Crumpet Market put there, and is it there still?
 pub fn is_ours(path: &Path) -> bool {
     is_model(path) && path.with_file_name(OURS).is_file() && path.with_file_name(FILE).exists()
+}
+
+/// Where the same model is in the Jan that is here now, where that is another place: Jan
+/// copies all it has when the person moves its data to another folder.
+fn moved_to(dirs: &Dirs, path: &Path) -> Option<PathBuf> {
+    let folder = path.parent().filter(|_| is_model(path))?;
+    let place = Path::new(folder.parent()?.file_name()?).join(folder.file_name()?).join(LISTED);
+    Some(models(&Jan::here(dirs)?).join(place)).filter(|now| now != path)
+}
+
+/// The model the library has at `path`, where it is now. `None`: it is not here any more.
+pub fn find(dirs: &Dirs, path: &Path) -> Option<PathBuf> {
+    let there = |path: &PathBuf| is_model(path) && path.is_file();
+    Some(path.to_path_buf()).filter(there).or_else(|| moved_to(dirs, path).filter(there))
+}
+
+/// All the places where Crumpet Market has a model for this entry of the library: where it
+/// put it, where Jan has it since, and one before it that would not go.
+pub(crate) fn placed_for(dirs: &Dirs, entry: &InstalledApp) -> Vec<PathBuf> {
+    let own = entry.path.as_deref().filter(|_| entry.store_managed).map(PathBuf::from);
+    let all = own.into_iter().chain(entry.left_behind.iter().map(PathBuf::from));
+    all.flat_map(|path| [moved_to(dirs, &path), Some(path)]).flatten().filter(|path| is_ours(path)).collect()
+}
+
+/// Is any model that Crumpet Market put on this device for this entry still here?
+pub fn still_here(dirs: &Dirs, entry: &InstalledApp) -> bool {
+    !placed_for(dirs, entry).is_empty()
 }
 
 /// Remove a model Crumpet Market put there. Whether it went: one the person got themselves

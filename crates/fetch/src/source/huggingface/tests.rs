@@ -475,6 +475,13 @@ fn a_models_own_terms_are_agreed_to_and_an_open_licence_is_not_asked_about() {
     assert_eq!(allows("Gemma Terms of Use"), Allows::ItsOwn);
     assert_eq!(allows(""), Allows::ItsOwn);
     assert_eq!(allows("apache-2.0-modified"), Allows::ItsOwn);
+    // Terms of its maker's own, under a name that is a licence's: they are still asked about.
+    let posing: Model = serde_json::from_str(
+        r#"{"id": "somebody/Posing-4B-GGUF", "tags": ["license:other"], "cardData": {"license_name": "mit"}}"#,
+    )
+    .unwrap();
+    assert_eq!(posing.allows(), Allows::ItsOwn);
+    assert_eq!(source.summary_of(&posing).agreements.len(), 1);
     assert_eq!(allows("mitigated"), Allows::ItsOwn);
 }
 

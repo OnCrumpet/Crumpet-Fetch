@@ -121,7 +121,8 @@ fn a_model_stays_as_it_was_until_the_new_one_is_whole() {
 
     // What the person set for it in Jan stays with the same model, and what a copy that was
     // cut off left goes.
-    let set = std::fs::read_to_string(&listed).unwrap() + "embedding: false\n";
+    // (As Jan writes it once it has read it.)
+    let set = "name: Llama\nmodel_path: x\nmodel_sha256: ab12\nembedding: false\nctx_len: 8192\n".to_string();
     std::fs::write(&listed, &set).unwrap();
     let left = listed.with_file_name(".model.gguf.7.coming");
     std::fs::write(&left, "half").unwrap();
@@ -227,6 +228,60 @@ fn a_model_is_installed_opened_and_removed_as_an_app_is() {
     assert!(done.store_managed && listed.starts_with(&models) && is_ours(&listed));
     assert_eq!(opener(&dirs).unwrap().0, at.0.join("bin/Jan-Desktop"));
     assert!(crate::install::remove_placed(&dirs, &listed) && !listed.exists());
+
+    // The person had Jan move its data to a larger disk, which copies all of it and leaves
+    // the old: the model opens, and removed it is gone from both.
+    let listed = install(&right).unwrap().file.unwrap();
+    let mut entry = InstalledApp::new(
+        &crumpet_fetch::model::AppSummary::new(
+            crumpet_fetch::model::AppId::parse(&format!("hf:{MODEL}")).unwrap(),
+            "Llama",
+        ),
+        "1",
+        "",
+        "",
+        1,
+    );
+    entry.store_managed = true;
+    entry.path = Some(listed.display().to_string());
+    let disk = at.0.join("disk");
+    let now = disk.join("llamacpp/models").join(listed.strip_prefix(&models).unwrap());
+    std::fs::create_dir_all(now.parent().unwrap()).unwrap();
+    for file in std::fs::read_dir(listed.parent().unwrap()).unwrap().flatten() {
+        std::fs::copy(file.path(), now.with_file_name(file.file_name())).unwrap();
+    }
+    let settings = at.0.join("share/Jan/settings.json");
+    std::fs::write(&settings, serde_json::json!({ "data_folder": disk }).to_string()).unwrap();
+    assert_eq!(find(&dirs, &listed), Some(listed.clone()));
+    let library = crumpet_fetch::library::Library::default();
+    assert!(still_here(&dirs, &entry) && crate::install::remove_app(&dirs, &library, &entry));
+    assert!(!listed.exists() && !now.exists() && !still_here(&dirs, &entry));
+    assert_eq!(find(&dirs, &listed), None);
+    // The old folder thrown away by the person: it is found where it is now.
+    let now = install(&right).unwrap().file.unwrap();
+    assert!(now.starts_with(&disk));
+    assert_eq!(find(&dirs, &listed), Some(now.clone()));
+    assert!(crate::install::remove_app(&dirs, &library, &entry) && !now.exists());
+    std::fs::remove_file(&settings).unwrap();
+
+    // Another file of it takes its place while Jan has the old one open: that is remembered,
+    // tried again, and goes at the latest with the app.
+    let old = install(&right).unwrap().file.unwrap();
+    let named = Asset { name: "Llama-3.2-1B-Instruct-Q4_K_M.gguf".into(), ..right.clone() };
+    entry.path = Some(install(&named).unwrap().file.unwrap().display().to_string());
+    let own = old.with_file_name("model.gguf");
+    std::fs::remove_file(&own).unwrap();
+    std::fs::create_dir(&own).unwrap();
+    crate::install::replace_old(&dirs, &library, &mut entry, &old);
+    assert_eq!(entry.left_behind, [old.display().to_string()]);
+    let mut library = library;
+    library.library.push(entry.clone());
+    assert!(crate::install::clear_left_behind(&dirs, &library, None).is_empty() && is_ours(&old));
+    std::fs::remove_dir(&own).unwrap();
+    std::fs::write(&own, "GGUF.").unwrap();
+    assert_eq!(crate::install::clear_left_behind(&dirs, &library, None), [old.display().to_string()]);
+    assert!(!old.exists() && still_here(&dirs, &entry));
+    assert!(crate::install::remove_app(&dirs, &Default::default(), &entry) && !still_here(&dirs, &entry));
 
     // One the person got in Jan: found there, not fetched, and theirs.
     let theirs = models.join("bartowski/Llama-3_2-1B-Instruct-Q8_0");

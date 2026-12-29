@@ -20,6 +20,19 @@ pub struct Jan {
 }
 
 impl Jan {
+    /// The same for a device as it was read: none on one that is only made up to be of
+    /// another kind than this.
+    pub fn on(platform: &crate::platform::Platform, dirs: &Dirs) -> Option<Jan> {
+        use crate::platform::Os;
+        let this = match std::env::consts::OS {
+            "linux" => Os::Linux,
+            "windows" => Os::Windows,
+            "macos" => Os::MacOs,
+            _ => return None,
+        };
+        (platform.os == this).then(|| Jan::here(dirs)).flatten()
+    }
+
     /// Where it is, if it is here.
     pub fn here(dirs: &Dirs) -> Option<Jan> {
         let set = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|path| path.is_absolute());

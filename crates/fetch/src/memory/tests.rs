@@ -48,10 +48,15 @@ fn what_a_model_takes_of_the_device_is_told_in_whole_gigabytes() {
     // (A device of 16 GB says a little less than that of itself.)
     let mut laptop = device("windows-x64", 16, Graphics::Unknown);
     laptop.memory = Some(Memory { ram: 16 * GB - GB / 3, graphics: Graphics::Unknown });
-    assert_eq!(fit(5 * GB, &laptop), Some(Fit { needs: 7, has: 16, quick: false }));
+    assert_eq!(fit(5 * GB, &laptop), Some(Fit { needs: 7, has: 16, card: 0, quick: false }));
     assert_eq!(fit(40 * GB, &laptop), None);
     let pc = device("linux-x64-arch", 32, Graphics::Own(12 * GB));
-    assert_eq!(fit(8 * GB, &pc), Some(Fit { needs: 10, has: 32, quick: true }));
+    assert_eq!(fit(8 * GB, &pc), Some(Fit { needs: 10, has: 32, card: 12, quick: true }));
+    // One the card holds and the device's own memory would not.
+    let large = device("linux-x64-arch", 16, Graphics::Own(24 * GB));
+    assert_eq!(fit(20 * GB, &large), Some(Fit { needs: 23, has: 16, card: 24, quick: true }));
+    let mac = device("macos-arm64", 24, Graphics::Shared);
+    assert_eq!(fit(GB, &mac).unwrap().card, 0, "it has none of its own");
     assert_eq!(fit(GB, &Platform { memory: None, ..pc }), None);
 }
 

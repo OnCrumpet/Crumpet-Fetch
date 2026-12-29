@@ -107,7 +107,10 @@ pub fn unpack_appimage(appimage: &Path) -> Result<PathBuf> {
 pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool {
     let anothers = |path: &Path| started_by_another(library, &entry.id, path);
     let own = entry.path.as_deref().filter(|_| entry.store_managed).map(Path::new);
-    let gone = own.is_some_and(|path| !anothers(path) && remove_placed(dirs, path));
+    // (An AI model may be in more than one place: see `ai_models::placed_for`.)
+    let models = crate::ai_models::placed_for(dirs, entry).into_iter().filter(|path| !anothers(path));
+    let models = models.filter(|path| remove_placed(dirs, path)).count();
+    let gone = models > 0 || own.is_some_and(|path| !anothers(path) && remove_placed(dirs, path));
     let windows = match AppId::parse(&entry.id) {
         Some(app) if app.source == SourceKind::Gog => {
             crate::winrun::folder_for(dirs, &format!("gog-game://{}/windows", app.key))
@@ -135,6 +138,16 @@ fn started_by_another(library: &Library, id: &str, path: &Path) -> bool {
 /// started by it. Whether it went.
 pub fn remove_replaced(dirs: &Dirs, library: &Library, id: &str, old: &Path) -> bool {
     !started_by_another(library, id, old) && remove_placed(dirs, old)
+}
+
+/// The same, and where an AI model would not go (Windows keeps a file that a program has
+/// open), `entry`, the app's new one, keeps where it is: it is tried again later (see
+/// [`clear_left_behind`](super::clear_left_behind)), and goes when the app does.
+pub fn replace_old(dirs: &Dirs, library: &Library, entry: &mut InstalledApp, old: &Path) {
+    let gone = remove_replaced(dirs, library, &entry.id, old);
+    if !gone && crate::ai_models::is_ours(old) && !started_by_another(library, &entry.id, old) {
+        entry.left_behind.push(old.display().to_string());
+    }
 }
 
 /// Remove what the store placed for an app: the file, or the whole folder of an app

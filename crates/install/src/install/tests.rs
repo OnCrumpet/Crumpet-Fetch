@@ -1993,7 +1993,10 @@ fn parcels_left_from_an_earlier_run_are_thrown_away_and_nothing_else() {
         std::fs::create_dir_all(folder).unwrap();
     }
     std::fs::write(bundles.join("left.flatpak"), "x").unwrap();
-    std::fs::write(&model, "x").unwrap();
+    let week_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 60 * 60);
+    std::fs::File::create(&model).unwrap().set_modified(week_ago).unwrap();
+    let lately = model.with_file_name(".lately.gguf.0123456789ab.download.part");
+    std::fs::write(&lately, "x").unwrap();
     std::fs::write(apks.join(".left.apk.0123456789ab.download.part"), "x").unwrap();
     std::fs::write(dirs.downloads.join("mine.apk"), "x").unwrap();
     std::fs::write(dirs.cache.join("http").join("kept.json"), "x").unwrap();
@@ -2015,6 +2018,7 @@ fn parcels_left_from_an_earlier_run_are_thrown_away_and_nothing_else() {
         std::fs::read_dir(&bundles).unwrap().next().is_none() && std::fs::read_dir(&apks).unwrap().next().is_none()
     );
     assert!(!model.exists(), "a model may be gigabytes");
+    assert!(lately.exists(), "and is carried on with where it was paused lately");
     assert!(dirs.downloads.join("mine.apk").exists(), "the person's own downloads are theirs");
     assert!(dirs.cache.join("http").join("kept.json").exists());
     // Nothing there to sweep is nothing to do.
