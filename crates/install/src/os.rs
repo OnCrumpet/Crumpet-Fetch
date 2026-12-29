@@ -2984,8 +2984,10 @@ const PACMAN_FRESH_LISTS: &str = "db=\"${XDG_CACHE_HOME:-${HOME:?}/.cache}/crump
 pub const APT_NO_LISTS: &str = "The list of updates has not been fetched yet. Check again fetches it.";
 
 /// pacman's updates could not be looked for: neither `checkupdates` nor `fakeroot`
-/// is here to fetch fresh lists without a password, or fetching them failed.
-const PACMAN_UNCHECKED: &str = "Install pacman-contrib so Crumpet Market can check for updates.";
+/// is here to fetch fresh lists without a password, or fetching them failed. An update
+/// fetches them itself, with the password, and needs neither.
+const PACMAN_UNCHECKED: &str =
+    "The list of updates could not be fetched. Update system fetches it and installs what is new.";
 
 /// Does `fwupdmgr get-devices --json` list a device whose new firmware is written
 /// and takes effect at the next restart or power-off? Its `UpdateState`, as a word
@@ -4695,7 +4697,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         // No way to ask for the password: said, and nothing run. A closed prompt likewise.
         let bare = FakeHost::default();
         let error = update_one(&bare, &waiting("vlc", Manager::Apt), &mut |_| {}).unwrap_err().to_string();
-        assert_eq!(error, "Install polkit so this system can ask for your password.");
+        assert_eq!(error, "This system has no way to ask for your password.");
         let closed = FakeHost { install_code: 126, ..FakeHost::default() }.program("pkexec");
         let error = update_one(&closed, &waiting("vlc", Manager::Apt), &mut |_| {}).unwrap_err().to_string();
         assert_eq!(error, "Nothing was changed: the password wasn't given.");
@@ -4742,7 +4744,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         host.programs.retain(|p| p != "pkexec");
         host.streamed.lock().unwrap().clear();
         let none = update(&host, &report, &mut |_| {}).unwrap_err().told("");
-        assert_eq!(none.summary, "Install polkit so this system can ask for your password.");
+        assert_eq!(none.summary, "This system has no way to ask for your password.");
         assert!(none.detail.contains("pkexec"), "what is missing is said under it");
         assert!(host.streamed.lock().unwrap().is_empty());
     }

@@ -58,8 +58,8 @@ const FLATPAK_ID: &str = "com.valvesoftware.Steam"; // (not shown)
 /// Where nothing here can take a `steam://` address.
 fn not_here() -> Error {
     use crumpet_fetch::told::{Action, Helper, Told};
-    Told::new("Install Steam first.")
-        .detail("Steam isn't installed as a program or as a Flatpak, and nothing on this computer opens Steam links. Install Steam, or start it yourself and find the game there.")
+    Told::new("This needs Steam.")
+        .detail("Steam isn't installed as a program or as a Flatpak, and nothing on this computer opens Steam links.")
         .action(Action::Install(Helper::Steam))
         .into()
 }

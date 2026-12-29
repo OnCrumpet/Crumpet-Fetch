@@ -361,7 +361,7 @@ fn execute_step(
             // (What the system said of it is for the log, in its own words.)
             journal::note(format!("No torrent app took the link: {e}")); // (not shown)
             crate::said::needs(
-                "Install a torrent app to download this.",
+                "This needs a torrent app.",
                 "No torrent app on this device took the link.",
                 crumpet_fetch::told::Helper::TorrentApp,
             )
@@ -507,7 +507,7 @@ fn execute_step(
         // that did not.
         let browser = find_tv_browser(dirs).ok_or_else(|| {
             crate::said::needs(
-                "Install Crumpet Browser to open web apps on this TV.",
+                "Web apps on a TV need Crumpet Browser.",
                 "Web apps open in Crumpet Browser, a browser for TVs, which isn't on this device.",
                 crumpet_fetch::told::Helper::Browser,
             )
