@@ -123,15 +123,21 @@ pub fn details(http: &dyn Http, ask: &Ask, id: BookId) -> Result<Details> {
     let mut book: Book = serde_json::from_value(found.clone())?;
     let writers = found.get("contributions").and_then(Value::as_array).into_iter().flatten();
     book.author_names = writers.filter_map(|one| Some(one.pointer("/author/name")?.as_str()?.to_string())).collect();
-    let title = book.title().ok_or_else(|| super::gone(id))?;
+    // What it is about, and so whom it is for, only its search says.
+    let known = search(http, ask, &book.title).ok();
+    let known = known.and_then(|all| all.into_iter().find(|other| other.number() == Some(id.number)));
+    let rated = known.is_some();
+    book.genres = known.map(|other| other.genres).unwrap_or_default();
+    let mut title = book.title().ok_or_else(|| super::gone(id))?;
+    if !rated && ask.policy.family_mode {
+        // (Not known is not taken for harmless.)
+        title.min_age = Some(18);
+    }
     let page = book.page();
     // Free to read or hear, where it is old enough; no connection is no reason to have no page.
     let same = |other: &Title| {
-        crate::meta::plain_name(&other.name) == crate::meta::plain_name(&title.name)
-            && other
-                .by
-                .iter()
-                .any(|by| title.by.iter().any(|own| crate::meta::plain_name(by) == crate::meta::plain_name(own)))
+        super::plain(&other.name) == super::plain(&title.name)
+            && other.by.iter().any(|by| title.by.iter().any(|own| super::plain(by) == super::plain(own)))
     };
     let old = title.year.is_none_or(|year| year < 1932);
     let free = if old { gutenberg::find(http, ask, &title.name, 10).unwrap_or_default() } else { Vec::new() };

@@ -23,6 +23,9 @@ pub struct Followed {
     /// Its page here, where it was followed from one.
     #[serde(default)]
     pub id: Option<BookId>,
+    /// The youngest age it is for, as its page said when it was followed.
+    #[serde(default)]
+    pub min_age: Option<u8>,
     /// Episodes up to this moment are not new to the person, in seconds since 1970.
     #[serde(default)]
     pub seen: i64,
@@ -70,6 +73,11 @@ pub fn unfollow(file: &Path, feed: &str) -> Result<()> {
     change(file, |all| all.retain(|known| known.feed != feed))
 }
 
+/// Those of them that Family mode does not leave out.
+pub fn shown<'a>(ask: &'a Ask, followed: &'a [Followed]) -> impl Iterator<Item = &'a Followed> {
+    followed.iter().filter(|series| !ask.leaves_out(series.min_age))
+}
+
 /// The person has seen what was new up to this moment.
 pub fn seen(file: &Path, feed: &str, until: i64) -> Result<()> {
     change(file, |all| {
@@ -83,7 +91,7 @@ pub fn seen(file: &Path, feed: &str, until: i64) -> Result<()> {
 /// could not be read. Asks for one feed at a time.
 pub fn new(http: &dyn Http, ask: &Ask, followed: &[Followed]) -> (Vec<New>, Vec<String>) {
     let (mut found, mut failed) = (Vec::new(), Vec::new());
-    for series in followed {
+    for series in shown(ask, followed) {
         match webtoon::read(http, ask, &series.feed) {
             Ok(read) => {
                 let episodes: Vec<Episode> =

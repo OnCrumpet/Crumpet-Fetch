@@ -71,19 +71,19 @@ pub fn run(
             None => println!("Family mode leaves this title out."),
         },
         ["follow", what] => {
-            let (feed, id, cover) = match webtoon::feed_of(what) {
-                Some(feed) => (feed, None, None),
+            let (feed, id, cover, min_age) = match webtoon::feed_of(what) {
+                Some(feed) => (feed, None, None, None),
                 None => {
                     let found = books::details(http, &ask, title(what)?).map_err(said)?;
                     let found = found.ok_or("Family mode leaves this title out.")?;
                     let feed = found.feed.ok_or("WEBTOON does not have this one.")?;
-                    (feed, Some(found.title.id), found.title.cover)
+                    (feed, Some(found.title.id), found.title.cover, found.title.min_age)
                 }
             };
             let series = webtoon::read(http, &ask, &feed).map_err(said)?;
             let name = series.name.clone();
             let seen = series.episodes.first().map_or(0, |episode| episode.published);
-            let followed = following::Followed { feed, name: series.name, cover, id, seen };
+            let followed = following::Followed { feed, name: series.name, cover, id, min_age, seen };
             following::follow(&file, followed).map_err(said)?;
             println!("Following {name}. {} episodes are in its feed.", series.episodes.len());
         }

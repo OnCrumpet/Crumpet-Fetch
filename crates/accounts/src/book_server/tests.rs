@@ -456,7 +456,50 @@ fn signing_out_while_the_list_is_read_leaves_no_list_behind() {
         sign_out(&Web::default(), &kept, &there.shelves(), &gone).unwrap();
     };
     *web.meanwhile.lock().unwrap() = Some(("/l1/items", Box::new(out)));
-    refresh(&web, &keeper, &home.shelves(), &first).unwrap();
+    refused(refresh(&web, &keeper, &home.shelves(), &first));
     assert!(servers(&keeper).is_empty());
     assert!(!home.written().contains("Emma"));
+}
+
+#[test]
+fn a_new_sign_in_while_the_list_is_read_is_not_given_the_old_ones_key_or_list() {
+    let home = Home::new();
+    let keeper = Arc::new(home.keeper());
+    let first = audiobookshelf_server("refresh_token=n0000001");
+    let bob = Server { who: "bob".into(), ..audiobookshelf_server("refresh_token=b0000001") };
+    for when in ["/auth/refresh", "/l1/items"] {
+        keep(&keeper, &first).unwrap();
+        let web = with_a_book("refresh_token=n0000002");
+        let (kept, other) = (keeper.clone(), bob.clone());
+        *web.meanwhile.lock().unwrap() = Some((when, Box::new(move || keep(&kept, &other).unwrap())));
+        refused(refresh(&web, &keeper, &home.shelves(), &first));
+        assert_eq!(servers(&keeper), std::slice::from_ref(&bob), "{when}");
+        assert!(!home.written().contains("Emma"), "{when}");
+    }
+}
+
+/// A newer Crumpet app may know a program that this one does not.
+#[test]
+fn a_sign_in_this_app_does_not_understand_is_left_alone() {
+    let home = Home::new();
+    let keeper = home.keeper();
+    let newer = json!({ "software": "Tomorrows", "address": "http://nas:1", "token": "t0morrow" });
+    let first = audiobookshelf_server("refresh_token=n0000001");
+    keeper.put(BOOK_SERVERS, &json!([newer, first]).to_string()).unwrap();
+    assert_eq!(servers(&keeper), std::slice::from_ref(&first));
+    let second = Server { address: "http://other".into(), ..first.clone() };
+    keep(&keeper, &second).unwrap();
+    assert_eq!(servers(&keeper).len(), 2);
+    for gone in [&first, &second] {
+        sign_out(&Web::default(), &keeper, &home.shelves(), gone).unwrap();
+    }
+    assert!(servers(&keeper).is_empty() && home.written().contains("t0morrow"));
+}
+
+#[test]
+fn a_server_that_answers_both_ways_is_signed_in_to_over_https() {
+    let status = says(json!({ "app": "audiobookshelf" }));
+    let web = Web::with(vec![("http://nas/status", status.clone()), ("https://nas/status", status)]);
+    let addresses: Vec<String> = look(&web, "nas").unwrap().into_iter().map(|one| one.address).collect();
+    assert_eq!(addresses, ["https://nas"]);
 }

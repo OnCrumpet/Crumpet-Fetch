@@ -169,7 +169,8 @@ pub(super) fn way(number: u64, language: &str) -> Way {
 }
 
 pub(super) fn find(http: &dyn Http, ask: &Ask, words: &str, most: usize) -> Result<Vec<Title>> {
-    if !ask.uses(Place::Gutenberg) {
+    // (The demo's books are all in the other list.)
+    if ask.made_up || !ask.uses(Place::Gutenberg) {
         return Ok(Vec::new());
     }
     let own = crate::meta::wikidata::language_code(&ask.language);

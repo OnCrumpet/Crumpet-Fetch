@@ -102,8 +102,8 @@ pub fn find(ask: &Ask, words: &str) -> Page {
         all(ask).iter().filter_map(|row| Some((fit(&row)?, row.language != own, row))).collect();
     // (What fits equally well stays in the list's order, the best known first.)
     found.sort_by_key(|(fit, foreign, _)| (*fit, *foreign));
-    let more = found.len() > AT_ONCE;
-    Page::of(found.iter().take(AT_ONCE).map(|(_, _, row)| row.title()).collect(), ask, 1, more)
+    // (A search has one page: whoever wants others types more of the name.)
+    Page::of(found.iter().take(AT_ONCE).map(|(_, _, row)| row.title()).collect(), ask, 1, false)
 }
 
 /// A recording of this book, by its name and one of its writers.
@@ -111,11 +111,10 @@ pub(super) fn of(ask: &Ask, name: &str, by: &[String], language: &str) -> Option
     if !ask.uses(Place::LibriVox) {
         return None;
     }
-    let (name, own) = (crate::meta::plain_name(name), language_code(language));
-    let writers: Vec<String> = by.iter().map(|by| crate::meta::plain_name(by)).collect();
+    let (name, own) = (super::plain(name), language_code(language));
+    let writers: Vec<String> = by.iter().map(|by| super::plain(by)).collect();
     let same = |row: &&Row| {
-        crate::meta::plain_name(row.name) == name
-            && row.makers().iter().any(|by| writers.contains(&crate::meta::plain_name(by)))
+        super::plain(row.name) == name && row.makers().iter().any(|by| writers.contains(&super::plain(by)))
     };
     let mut found: Vec<&Row> = all(ask).iter().filter(same).collect();
     found.sort_by_key(|row| (row.language != own, row.language != "en")); // (not shown)

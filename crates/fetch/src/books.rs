@@ -367,7 +367,7 @@ pub fn find(http: &dyn Http, ask: &Ask, kind: Kind, words: &str) -> Result<Page>
         Kind::Comic if ask.uses(Place::MangaUpdates) => mangaupdates::find(http, ask, &words),
         Kind::Audiobook if ask.uses(Place::LibriVox) => Ok(librivox::find(ask, &words)),
         Kind::Book if ask.uses(Place::Hardcover) => hardcover::find(http, ask, &words),
-        Kind::Book => Ok(openlibrary::find(http, ask, &words)),
+        Kind::Book => openlibrary::find(http, ask, &words),
         Kind::Comic | Kind::Audiobook => Ok(Page { page: 1, ..Page::default() }),
     }
 }
@@ -427,9 +427,38 @@ fn year(text: &str) -> Option<u16> {
     text.get(..4)?.parse().ok().filter(|year| (1000..2200).contains(year))
 }
 
+/// Letters without their marks, and those that are two in one taken apart: "Brontë" and
+/// "Bronte", "Nesbø" and "Nesbo". Lists write them in several ways, and few people type them.
+/// Only the marks of Latin, Greek and Cyrillic: in other scripts a mark makes another letter.
+fn unmarked(name: &str) -> std::borrow::Cow<'_, str> {
+    use unicode_normalization::UnicodeNormalization;
+    if name.is_ascii() {
+        return name.into();
+    }
+    let mut out = String::with_capacity(name.len());
+    for c in name.nfd().filter(|c| !('\u{300}'..='\u{36f}').contains(c)) {
+        match c {
+            'ø' | 'Ø' => out.push('o'),
+            'ł' | 'Ł' => out.push('l'),
+            'đ' | 'Đ' => out.push('d'),
+            'ß' => out.push_str("ss"),
+            'æ' | 'Æ' => out.push_str("ae"),
+            'œ' | 'Œ' => out.push_str("oe"),
+            c => out.push(c),
+        }
+    }
+    // (Put together again: a Korean syllable is one letter.)
+    out.nfc().collect::<String>().into()
+}
+
+/// A name as names are compared: letters and digits only, without marks.
+fn plain(name: &str) -> String {
+    crate::meta::plain_name(&unmarked(name))
+}
+
 /// How well a name fits what was typed: exactly, from its start, with every word, or not.
 fn fits(name: &str, by: &[String], words: &str) -> Option<u8> {
-    let (name, said) = (crate::meta::plain_name(name), crate::meta::plain_name(words));
+    let (name, said) = (plain(name), plain(words));
     if said.is_empty() {
         return None;
     }
@@ -439,8 +468,8 @@ fn fits(name: &str, by: &[String], words: &str) -> Option<u8> {
     if name.starts_with(&said) {
         return Some(1);
     }
-    let whole = format!("{name} {}", by.iter().map(|by| crate::meta::plain_name(by)).collect::<Vec<_>>().join(" "));
-    words.split_whitespace().map(crate::meta::plain_name).all(|word| whole.contains(&word)).then_some(2)
+    let whole = format!("{name} {}", by.iter().map(|by| plain(by)).collect::<Vec<_>>().join(" "));
+    words.split_whitespace().map(plain).all(|word| whole.contains(&word)).then_some(2)
 }
 
 #[cfg(test)]

@@ -1204,6 +1204,9 @@ impl Http for NetHttp {
         if !cookie.is_empty() {
             request = request.header("Cookie", cookie);
         }
+        // (In all: one that trickles its answer would hold up whatever waits for it, such as
+        // signing out.)
+        let request = request.config().timeout_global(Some(ANSWER_DEADLINE)).build();
         match request.send(form) {
             Ok(mut resp) if resp.status().as_u16() < 400 => {
                 // "NAME=value; HttpOnly; path=/": the first part is the cookie.

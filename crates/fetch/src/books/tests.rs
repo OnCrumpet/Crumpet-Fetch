@@ -170,11 +170,11 @@ fn wikidata_calls_it(name: &str) -> Web {
 #[test]
 fn a_book_is_called_what_it_is_called_where_the_person_is() {
     let nowhere = Web::default();
-    let german = openlibrary::find(&nowhere, &Asks::new().speaking("de"), "Wer die Nachtigall");
+    let german = openlibrary::find(&nowhere, &Asks::new().speaking("de"), "Wer die Nachtigall").unwrap();
     assert_eq!(german.titles.first().map(|title| title.id), Some(id(MOCKINGBIRD)));
     assert!(german.titles[0].name.starts_with("Wer die Nachtigall"));
     // Found by any of its names, and shown under the person's own.
-    let english = openlibrary::find(&nowhere, &Asks::new(), "Wer die Nachtigall");
+    let english = openlibrary::find(&nowhere, &Asks::new(), "Wer die Nachtigall").unwrap();
     assert_eq!(names(&english).first(), Some(&"To Kill a Mockingbird"));
     let page = openlibrary::details(&nowhere, &Asks::new().speaking("de"), id(MOCKINGBIRD)).unwrap();
     assert!(page.title.name.starts_with("Wer die Nachtigall"));
@@ -343,8 +343,14 @@ fn an_episode_is_its_name_its_day_and_a_link_and_no_picture() {
 fn a_followed_series_has_only_what_is_new_to_the_person() {
     let ask = Asks::new();
     let file = ask.cache.join("following.json");
-    let one =
-        |seen| following::Followed { feed: ITS_FEED.into(), name: "Tower of God".into(), cover: None, id: None, seen };
+    let one = |seen| following::Followed {
+        feed: ITS_FEED.into(),
+        name: "Tower of God".into(),
+        cover: None,
+        id: None,
+        min_age: None,
+        seen,
+    };
     following::follow(&file, one(1_740_000_000)).unwrap();
     following::follow(&file, one(0)).unwrap();
     let web = Web::with(vec![("/rss?title_no=95", FEED.into())]);
@@ -369,7 +375,8 @@ fn a_list_that_cannot_be_read_is_not_written_over() {
     let ask = Asks::new();
     let file = ask.cache.join("following.json");
     std::fs::write(&file, "[{ cut off").unwrap();
-    let one = following::Followed { feed: ITS_FEED.into(), name: "x".into(), cover: None, id: None, seen: 0 };
+    let one =
+        following::Followed { feed: ITS_FEED.into(), name: "x".into(), cover: None, id: None, min_age: None, seen: 0 };
     assert!(following::follow(&file, one).is_err());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "[{ cut off");
 }
@@ -428,6 +435,28 @@ fn hardcover_is_asked_only_with_the_persons_key_and_nothing_shows_it() {
     assert!(!format!("{:?}", *ask).contains("s3cret"));
 }
 
+#[test]
+fn hardcovers_page_knows_whom_a_book_is_for() {
+    let page = |genres: Option<&str>, family: bool| {
+        let hit =
+            json!({ "document": { "id": "7", "title": "A Night", "genres": genres.into_iter().collect::<Vec<_>>() } });
+        let hits = if genres.is_some() { vec![hit] } else { Vec::new() };
+        let said = json!({ "data": {
+            "books_by_pk": { "id": 7, "title": "A Night" },
+            "search": { "results": { "hits": hits } },
+        } });
+        let web = Web::with(vec![("api.hardcover.app", said.to_string())]);
+        let mut ask = if family { Asks::new().family(None) } else { Asks::new() };
+        ask.0.key = "s3cret".into();
+        details(&web, &ask, id("book:hc-7")).unwrap()
+    };
+    assert!(page(Some("Fantasy"), true).is_some());
+    assert!(page(Some("Erotica"), true).is_none());
+    assert_eq!(page(Some("Erotica"), false).unwrap().title.min_age, Some(18));
+    // Not known, a family does not see it, and anybody else does.
+    assert!(page(None, true).is_none() && page(None, false).is_some());
+}
+
 // ---- Catalogues
 
 /// [Two entries as Calibre-Web and Kiwix wrote them on 2026-12-29, shortened, and a folder.]
@@ -479,6 +508,26 @@ fn a_catalogue_is_read_with_its_titles_folders_and_next_page() {
 }
 
 /// Written by hand-made templates, these are not always as they should be.
+#[test]
+fn a_sign_that_opens_no_tag_is_a_sign() {
+    let said = |about: &str| {
+        let entry = format!("<entry><title>Été</title><content>{about}</content></entry>");
+        let feed = opds::parse(&format!("<feed>{entry}</feed>"), "https://x.example/opds").unwrap();
+        (feed.entries[0].name.clone(), feed.entries[0].about.clone())
+    };
+    assert_eq!(said("Si a &lt; été &gt; b"), ("Été".to_string(), "Si a < été > b".to_string()));
+    assert_eq!(said("Si a < été > b").1, "Si a < été > b");
+    assert_eq!(said("&lt;b&gt;One&lt;/b&gt; and all").1, "One and all");
+    assert_eq!(said("&lt;p\u{3000}class=x&gt;五 &lt; 六&lt;/p&gt;").1, "五 < 六");
+}
+
+#[test]
+fn a_page_of_nothing_but_pieces_is_read_only_so_far() {
+    // (Each would take eighty times its length.)
+    let feed = opds::parse(&format!("<feed>{}<entry><title>x</title></entry></feed>", "<a/>".repeat(600_000)), "x");
+    assert!(feed.unwrap().entries.is_empty());
+}
+
 #[test]
 fn a_broken_catalogue_is_read_as_far_as_it_goes() {
     for text in [
@@ -630,10 +679,63 @@ fn a_catalogues_newest_have_all_its_books_and_the_key_goes_nowhere_else() {
         ("/opds", format!("<feed>{}{}</feed>", folder("Hot", "/opds/hot"), folder("Recently added", "/opds/new"))),
     ]);
     let shelf = shelf::read(&web, &server(Software::Catalogue, "http://nas:8083/opds", "Basic x"), "Basic x").unwrap();
-    assert_eq!(lines(&shelf)[1], (Kind::Book, "Emma", "http://nas:8083/book/3"));
+    let emma = (Kind::Book, "Emma", "http://nas:8083/book/3");
+    assert_eq!(lines(&shelf), [emma, (Kind::Book, "Frankenstein", "http://nas:8083/book/2")]);
     let asked = web.asked();
-    assert!(asked.iter().all(|(url, signed)| url.contains("elsewhere") == signed.is_empty()), "{asked:?}");
+    assert!(asked.iter().all(|(url, signed)| url.starts_with("http://nas:8083/") && signed == "Basic x"), "{asked:?}");
     assert!(asked.iter().all(|(url, _)| !url.contains("hot")));
+}
+
+/// Every page names a new one after it.
+struct Endless {
+    asked: AtomicU32,
+    with: String,
+}
+
+impl Http for Endless {
+    fn get(&self, _: &str) -> Result<String> {
+        let number = self.asked.fetch_add(1, Ordering::Relaxed);
+        assert!(number <= 10_000, "it is asked for ever");
+        Ok(format!("<feed><link rel=\"next\" href=\"/opds?page={number}\"/>{}</feed>", self.with))
+    }
+    fn get_private(&self, url: &str) -> Result<String> {
+        self.get(url)
+    }
+    fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn a_catalogue_whose_pages_never_end_is_not_read_for_ever() {
+    let there = server(Software::Catalogue, "http://nas/opds", "");
+    let empty = Endless { asked: AtomicU32::new(0), with: String::new() };
+    assert!(shelf::read(&empty, &there, "").unwrap().items.is_empty());
+    assert!(empty.asked.into_inner() < 3, "a page with nothing in it is the last");
+    let same = Endless { asked: AtomicU32::new(0), with: book(1, "Emma") };
+    assert_eq!(shelf::read(&same, &there, "").unwrap().items.len(), 1);
+}
+
+#[test]
+fn a_catalogue_on_the_internet_names_nothing_at_home() {
+    let next = "<link rel=\"next\" href=\"http://192.168.1.1/reboot\"/>";
+    let cover = |at: &str| {
+        let link = format!("<link rel=\"http://opds-spec.org/image\" href=\"{at}\"/>");
+        book(1, "Emma").replace("</entry>", &format!("{link}</entry>"))
+    };
+    let read = |root: &'static str, at: &str| {
+        let web = Web::with(vec![("/opds", format!("<feed>{next}{}</feed>", cover(at)))]);
+        let shelf = shelf::read(&web, &server(Software::Catalogue, root, ""), "").unwrap();
+        assert_eq!(web.urls(), [root]);
+        shelf.items[0].cover.clone()
+    };
+    let away = "https://books.example.org/opds";
+    assert_eq!(read(away, "http://192.168.1.1/x.jpg"), None);
+    assert_eq!(read(away, "https://nas/x.jpg"), None);
+    assert_eq!(read(away, "http://pictures.example.org/x.jpg"), None);
+    let picture = Some("https://pictures.example.org/x.jpg".to_string());
+    assert_eq!(read(away, "https://pictures.example.org/x.jpg"), picture);
+    assert_eq!(read("http://nas/opds", "http://nas:9000/x.jpg").as_deref(), Some("http://nas:9000/x.jpg"));
 }
 
 #[test]
@@ -734,6 +836,49 @@ fn a_title_is_found_on_the_shelf_by_its_name_and_one_of_its_makers() {
 }
 
 #[test]
+fn two_titles_are_not_one_for_a_part_of_their_name() {
+    let joined = |kind: &str, title: &str, by: &str, there: &str, theirs: &str| {
+        let comic = kind == "comic:mu-1";
+        let title = Title {
+            name: title.into(),
+            by: vec![by.into()],
+            form: if comic { Form::Manga } else { Form::Book },
+            ..plain_title(kind)
+        };
+        let there = item(if comic { Kind::Comic } else { Kind::Book }, there, &[theirs]);
+        !shelf_of(vec![there]).find(&title, &[]).is_empty()
+    };
+    let comic = |title: &str, there: &str| joined("comic:mu-1", title, "X", there, "X");
+    assert!(!comic("Re:Zero", "Re:Monster"));
+    assert!(!comic("Tokyo Ghoul:re", "Tokyo Ghoul"));
+    assert!(comic("Re:Zero", "Re:ZERO"));
+    let book = |title: &str, there: &str| joined("book:ol-1", title, "Ann Author", there, "Author, Ann");
+    assert!(!book("Star Wars: Thrawn", "Star Wars: Heir to the Empire"));
+    assert!(book("Mistborn: The Final Empire", "Mistborn"));
+    assert!(book("Mistborn", "Mistborn: The Final Empire (Tenth Anniversary)"));
+    assert!(book("Les Misérables", "Les Miserables"));
+    // Two comics of one name are told apart by who made them, where both sides say.
+    assert!(!joined("comic:mu-1", "Emma", "MORI Kaoru", "Emma", "Nancy Butler"));
+    assert!(joined("comic:mu-1", "Emma", "MORI Kaoru", "Emma", "Kaoru Mori"));
+    assert!(joined("comic:mu-1", "Emma", "MORI Kaoru", "Emma", "森薫"));
+}
+
+#[test]
+fn a_name_is_found_with_its_marks_and_without() {
+    // [The second as LibriVox's list writes it: the letter and its dots are two.]
+    for by in ["Charlotte Brontë", "Charlotte Bronte\u{308}"] {
+        for words in ["bronte", "Brontë", "bronte\u{308}"] {
+            assert_eq!(fits("Jane Eyre", &[by.into()], words), Some(2), "{by} {words}");
+        }
+    }
+    assert_eq!(fits("Straße nach Tromsø", &[], "strasse nach tromso"), Some(0));
+    // A mark that makes another letter stays: these are "ka" and "ga".
+    assert_eq!(fits("か", &[], "が"), None);
+    assert_eq!(fits("हिन्दी", &[], "हिन्दी"), Some(0));
+    assert_eq!(plain("한국"), "한국");
+}
+
+#[test]
 fn a_shelf_is_kept_for_the_account_it_was_read_as_and_forgotten_whole() {
     let ask = Asks::new();
     let shelf = shelf_of(vec![Item { min_age: Some(18), ..item(Kind::Book, "Emma", &[]) }]);
@@ -761,7 +906,7 @@ fn keys(rows: &[front::Row]) -> Vec<String> {
 }
 
 fn followed(feed: &str, seen: i64) -> following::Followed {
-    following::Followed { feed: feed.into(), name: "Tower of God".into(), cover: None, id: None, seen }
+    following::Followed { feed: feed.into(), name: "Tower of God".into(), cover: None, id: None, min_age: None, seen }
 }
 
 #[test]
@@ -843,6 +988,86 @@ fn a_small_child_sees_only_rows_whose_titles_have_an_age() {
     assert_eq!(shown.cards.iter().map(|card| card.name.as_str()).collect::<Vec<_>>(), ["Middlemarch"]);
 }
 
+/// A followed series, a title without an age whose name the person has as something for
+/// adults: every road to them is closed in Family mode, and marked outside of it.
+#[test]
+fn family_mode_closes_every_road_to_what_is_for_adults() {
+    let web = Web::with(vec![("/rss?title_no=95", FEED.into())]);
+    let new = |ask: &Ask, min_age| {
+        let known = [following::Followed { min_age, ..followed(ITS_FEED, 0) }];
+        let shown = front::Row::New.read(&web, ask, &[], &known, 1).unwrap();
+        (keys(&front::rows(ask, &[], &known)).contains(&"new".into()), shown.cards)
+    };
+    let mut plain_ask = made_up();
+    plain_ask.0.policy.adult_on_home = true;
+    let (listed, cards) = new(&plain_ask, Some(18));
+    assert!(listed && cards[0].adult);
+    let (listed, cards) = new(&plain_ask, None);
+    assert!(listed && !cards[0].adult);
+    let episode = cards[0].episode.as_ref().unwrap();
+    assert_eq!((episode.feed.as_str(), episode.count > 0), (ITS_FEED, true));
+    assert_eq!(new(&made_up().family(Some(12)), Some(18)), (false, Vec::new()));
+    // For a small child only what has an age is shown.
+    assert_eq!(new(&made_up().family(Some(9)), None), (false, Vec::new()));
+
+    let titles = popular(&web, &made_up(), Kind::Book, 1).unwrap().titles;
+    let title = titles.iter().find(|title| title.min_age.is_some_and(|age| age < 12)).unwrap();
+    let by: Vec<&str> = title.by.iter().map(String::as_str).collect();
+    let shelves = [shelf_of(vec![Item { min_age: Some(18), ..item(Kind::Book, &title.name, &by) }])];
+    let roads = |ask: &Ask| {
+        let own = front::page(&web, ask, &shelves, &[], title.id).unwrap().unwrap().own;
+        let row = front::Row::Popular(Kind::Book).read(&web, ask, &shelves, &[], 1).unwrap();
+        (own.iter().map(|way| way.adult).collect::<Vec<_>>(), row.cards.iter().any(|card| card.own))
+    };
+    assert_eq!(roads(&made_up()), (vec![true], true));
+    assert_eq!(roads(&made_up().family(Some(12))), (Vec::new(), false));
+}
+
+#[test]
+fn a_title_left_out_by_family_mode_has_no_page_by_its_number_either() {
+    let grown = "comic:mu-9100008";
+    let web = crate::demo::DemoHttp;
+    assert!(details(&web, &made_up(), id(grown)).unwrap().is_some());
+    assert!(details(&web, &made_up().family(None), id(grown)).unwrap().is_none());
+}
+
+#[test]
+fn a_series_can_always_be_stopped_being_followed() {
+    let web = tower();
+    let ask = Asks::new();
+    let known = following::Followed { id: Some(id("comic:mu-95")), ..followed("https://its/german/feed", 0) };
+    let page = |ask: &Ask, known: &[following::Followed]| {
+        front::page(&web, ask, &[], known, id("comic:mu-95")).unwrap().unwrap()
+    };
+    assert_eq!(page(&ask, std::slice::from_ref(&known)).followed.as_deref(), Some("https://its/german/feed"));
+    assert_eq!(page(&ask, &[]).followed, None);
+    let mut off = Asks::new();
+    off.0.off = vec!["books:webtoon".into()];
+    assert!(page(&off, &[known]).can_follow(&off) && !page(&off, &[]).can_follow(&off));
+}
+
+#[test]
+fn all_of_the_persons_own_books_are_there() {
+    let ask = made_up();
+    let many = (0..101).map(|number| item(Kind::Book, &format!("Book {number}"), &[])).collect();
+    let shelves = [shelf_of(many), shelf_of(vec![item(Kind::Comic, "The last one", &[])])];
+    let shown = front::Row::Own.read(&Web::default(), &ask, &shelves, &[], 1).unwrap();
+    assert_eq!((shown.cards.len(), shown.cards.last().unwrap().name.as_str()), (102, "The last one"));
+}
+
+#[test]
+fn a_search_that_could_not_be_made_is_not_one_that_found_nothing() {
+    let mut ask = Asks::new();
+    ask.0.off = vec!["books:open-library".into()];
+    assert!(find(&Web::default(), &ask, Kind::Book, "time machine").is_err());
+    ask.0.off.push("books:gutenberg".into());
+    assert!(find(&Web::default(), &ask, Kind::Book, "time machine").unwrap().titles.is_empty());
+    // What is found without a connection is shown.
+    assert!(!find(&Web::default(), &Asks::new(), Kind::Book, "mockingbird").unwrap().titles.is_empty());
+    // A search has one page, and does not offer another.
+    assert!(!find(&Web::default(), &Asks::new(), Kind::Audiobook, "shakespeare").unwrap().more);
+}
+
 #[test]
 fn a_card_says_whether_the_person_has_it_and_opens_the_right_thing() {
     let (ask, web) = (made_up(), Web::default());
@@ -881,6 +1106,12 @@ fn what_is_switched_off_is_kept_and_a_file_that_cannot_be_read_is_not_written_ov
     std::fs::write(&files.choices, "{ broken").unwrap();
     assert!(front::Choices::switch(&files.choices, "books:kiwix", true).is_err());
     assert_eq!(std::fs::read_to_string(&files.choices).unwrap(), "{ broken");
+    // Only the person starts again, and what was there is still there to be mended.
+    front::start_again(&files.choices).unwrap();
+    front::start_again(&files.choices).unwrap();
+    assert_eq!(front::Choices::open(&files.choices).unwrap(), front::Choices::default());
+    let aside = files.choices.with_extension("json.unreadable");
+    assert_eq!(std::fs::read_to_string(aside).unwrap(), "{ broken");
 
     // A demonstration's are its own.
     let demo = front::Files::beside(&ask.cache.join("demo-library.json"), &ask.cache);

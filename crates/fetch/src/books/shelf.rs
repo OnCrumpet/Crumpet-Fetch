@@ -18,10 +18,9 @@
 //! 2026-12-29, each with three books, one of them also as an audiobook, and a comic in two
 //! volumes. Calibre's own server was not tried.]
 
-use super::{opds, Ask, BookId, Form, Kind, Title};
+use super::{opds, plain, Ask, BookId, Form, Kind, Title};
 use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};
-use crate::meta::plain_name;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -39,6 +38,9 @@ const MOST: usize = 100_000;
 const FOLDERS: usize = 300;
 /// What Komga calls the newest, in small letters.
 const RECENT: &str = "recently added"; // (not shown)
+/// How many pages of one list are asked for. (A catalogue that makes up a new address for
+/// every next page would never end.)
+const PAGES: usize = 5_000;
 /// The most one page of a catalogue may be.
 const PAGE: u64 = 32 * 1024 * 1024;
 
@@ -170,7 +172,7 @@ pub fn read(http: &dyn Http, server: &Server, key: &str) -> Result<Shelf> {
     }
     .map_err(|e| told(e, &server.name, &server.address))?;
     items.retain(|item| !item.name.is_empty());
-    items.sort_by_cached_key(|item| (plain_name(&item.name), item.key.clone()));
+    items.sort_by_cached_key(|item| (plain(&item.name), item.key.clone()));
     Ok(Shelf {
         software: server.software,
         address: server.address.clone(),
@@ -182,7 +184,7 @@ pub fn read(http: &dyn Http, server: &Server, key: &str) -> Result<Shelf> {
 }
 
 /// A key of an item: it goes into addresses.
-fn plain(key: &str) -> bool {
+fn is_plain(key: &str) -> bool {
     !key.is_empty() && key.len() <= 64 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
@@ -246,12 +248,12 @@ fn of_audiobookshelf(http: &dyn Http, at: &str, key: &str) -> Result<Vec<Item>> 
     let libraries: Libraries = serde_json::from_str(&http.get_signed(&format!("{at}/api/libraries"), &signed)?)?;
     let mut items = Vec::new();
     // (Podcasts are left out: they are not books.)
-    for library in those::<Library>(libraries.libraries).filter(|one| one.media_type == "book" && plain(&one.id)) {
+    for library in those::<Library>(libraries.libraries).filter(|one| one.media_type == "book" && is_plain(&one.id)) {
         for page in 0..MOST / AT_ONCE {
             let url = format!("{at}/api/libraries/{}/items?limit={AT_ONCE}&page={page}&minified=1", library.id);
             let listed: Listed = serde_json::from_str(&http.get_signed(&url, &signed)?)?;
             let here = listed.results.len();
-            for entry in those::<Entry>(listed.results).filter(|entry| plain(&entry.id)) {
+            for entry in those::<Entry>(listed.results).filter(|entry| is_plain(&entry.id)) {
                 let Media { metadata: about, num_tracks, duration, ebook_format, cover_path } = entry.media;
                 let written = ebook_format.as_deref().filter(|format| !format.is_empty());
                 let comic = written.is_some_and(|format| ["cbz", "cbr"].contains(&format)); // (not shown)
@@ -372,7 +374,7 @@ fn of_komga(http: &dyn Http, at: &str, key: &str) -> Result<Vec<Item>> {
     let mut items = Vec::new();
     for book in &books {
         let sort = book.media.media_type.as_deref().unwrap_or_default();
-        if !["application/epub+zip", "application/pdf"].contains(&sort) || !plain(&book.id) {
+        if !["application/epub+zip", "application/pdf"].contains(&sort) || !is_plain(&book.id) {
             continue;
         }
         written.insert(book.series_id.as_str());
@@ -391,7 +393,7 @@ fn of_komga(http: &dyn Http, at: &str, key: &str) -> Result<Vec<Item>> {
             page: format!("{at}/book/{}", book.id),
         });
     }
-    items.extend(series.iter().filter(|one| !written.contains(one.id.as_str()) && plain(&one.id)).map(|one| {
+    items.extend(series.iter().filter(|one| !written.contains(one.id.as_str()) && is_plain(&one.id)).map(|one| {
         let named = !one.metadata.title.is_empty();
         let about = if one.metadata.summary.is_empty() { &one.books_metadata } else { &one.metadata };
         Item {
@@ -436,7 +438,8 @@ pub fn catalogue(http: &dyn Http, root: &str, signed: &str) -> Result<opds::Feed
     feed(http, root, root, signed)
 }
 
-/// A page and all that follow it.
+/// A page and all that follow it, as far as they are at the catalogue's own address: a
+/// catalogue on the internet has no business naming something in the person's home.
 fn pages(
     http: &dyn Http,
     root: &str,
@@ -446,13 +449,16 @@ fn pages(
     take: &mut dyn FnMut(opds::Entry),
 ) -> Result<()> {
     let (mut page, mut seen, mut taken) = (first, BTreeSet::new(), 0);
-    loop {
-        taken += page.entries.len();
+    for _ in 0..PAGES {
+        let here = page.entries.len();
+        taken += here;
         page.entries.into_iter().for_each(&mut *take);
+        let next = page.next.filter(|next| origin(next) == origin(root) && here > 0 && taken < most);
         // (One that leads back to a page before it would never end.)
-        let Some(next) = page.next.filter(|next| taken < most && seen.insert(next.clone())) else { return Ok(()) };
+        let Some(next) = next.filter(|next| seen.insert(next.clone())) else { break };
         page = feed(http, root, &next, signed)?;
     }
+    Ok(())
 }
 
 fn of_kavita(http: &dyn Http, at: &str, key: &str) -> Result<Vec<Item>> {
@@ -467,7 +473,7 @@ fn of_kavita(http: &dyn Http, at: &str, key: &str) -> Result<Vec<Item>> {
         }
         let first = feed(http, &root, &inside, "")?;
         pages(http, &root, first, "", MOST, &mut |entry| {
-            if !plain(&entry.id) {
+            if !is_plain(&entry.id) {
                 return;
             }
             // "Format: Epub     Summary: ..."
@@ -560,8 +566,11 @@ fn of_entry(entry: opds::Entry, kind: Kind, root: &str) -> Item {
         minutes: None,
         min_age: None,
         // (One at home may want the sign-in for its pictures too, which a picture's address
-        // does not have.)
-        cover: entry.cover.filter(|cover| origin(cover) != origin(root)),
+        // does not have. One on the internet names no picture at home.)
+        cover: entry.cover.filter(|cover| {
+            let is_local = crate::http::is_local;
+            origin(cover) != origin(root) && (is_local(root) || (cover.starts_with("https://") && !is_local(cover)))
+        }),
         page,
     }
 }
@@ -586,29 +595,58 @@ impl Item {
 
     /// Is this the title a page is about? The same name, and one maker in common where both
     /// sides say who made it.
-    fn is(&self, names: &[String], by: &[BTreeSet<String>]) -> bool {
+    fn is(&self, names: &[Name], by: &[BTreeSet<String>]) -> bool {
         let own = [Some(&self.name), self.also.as_ref()];
-        if !own.into_iter().flatten().map(|name| compared(name)).any(|name| !name.is_empty() && names.contains(&name)) {
+        if !own.into_iter().flatten().map(|name| Name::of(name)).any(|own| names.iter().any(|name| name.is(&own))) {
             return false;
         }
-        by.is_empty() || self.by.is_empty() || self.by.iter().any(|name| by.iter().any(|by| alike(&parts(name), by)))
+        let makers: Vec<BTreeSet<String>> = self.by.iter().map(|name| parts(name)).collect();
+        if self.kind != Kind::Comic {
+            return by.is_empty()
+                || makers.is_empty()
+                || makers.iter().any(|own| by.iter().any(|other| alike(own, other)));
+        }
+        // A comic's makers are written in too many ways to ask for a whole name: a Japanese
+        // one in letters of ours is spelled differently from one list to the next. But not
+        // one word in common, where both sides use our letters, are other people.
+        let ours = |all: &[BTreeSet<String>]| all.iter().flatten().any(|word| word.is_ascii());
+        let shared = || makers.iter().flatten().any(|word| by.iter().any(|other| other.contains(word)));
+        !ours(&makers) || !ours(by) || shared()
     }
 }
 
-/// A name as it is compared: without a subtitle.
-pub(super) fn compared(name: &str) -> String {
-    let short = name.split([':', ';', '(']).next().unwrap_or_default();
-    let short = plain_name(short);
-    if short.is_empty() {
-        plain_name(name)
-    } else {
-        short
+/// A name as it is compared.
+pub(super) struct Name {
+    whole: String,
+    /// Without its subtitle, where it has one.
+    short: Option<String>,
+}
+
+impl Name {
+    pub(super) fn of(name: &str) -> Name {
+        // ("Dune (Penguin)": what is in brackets is about the edition.)
+        let bare = name.split('(').next().filter(|bare| !plain(bare).is_empty()).unwrap_or(name);
+        // ("Re:Zero" has no subtitle.)
+        let short = [": ", ";"].iter().filter_map(|mark| bare.split_once(*mark)).map(|(short, _)| short);
+        let short = short.min_by_key(|short| short.len()).map(plain).filter(|short| !short.is_empty());
+        Name { whole: plain(bare), short }
+    }
+
+    /// The same, where one side may leave the subtitle out. Two with different ones are two
+    /// books of a series.
+    pub(super) fn is(&self, other: &Name) -> bool {
+        let same = |one: &str, other: &str| !one.is_empty() && one == other;
+        same(&self.whole, &other.whole)
+            || self.short.as_ref().is_some_and(|short| other.short.is_none() && same(short, &other.whole))
+            || other.short.as_ref().is_some_and(|short| self.short.is_none() && same(short, &self.whole))
     }
 }
 
 /// The words of a person's name, whichever way round it is written.
 fn parts(name: &str) -> BTreeSet<String> {
-    name.split(|c: char| !c.is_alphanumeric()).filter(|part| part.chars().count() > 1).map(str::to_lowercase).collect()
+    let name = super::unmarked(name).to_lowercase();
+    let words = name.split(|c: char| !c.is_alphanumeric()).filter(|part| part.chars().count() > 1);
+    words.map(str::to_string).collect()
 }
 
 /// "Shelley, Mary" is "Mary Wollstonecraft Shelley": all the words of the shorter one are in
@@ -622,16 +660,9 @@ impl Shelf {
     /// This title on the server, with the other names it goes by: to read and to hear, if it
     /// is there as both.
     pub fn find(&self, title: &Title, also: &[String]) -> Vec<&Item> {
-        let names: Vec<String> = std::iter::once(&title.name)
-            .chain(also)
-            .map(|name| compared(name))
-            .filter(|name| !name.is_empty())
-            .collect();
+        let names: Vec<Name> = std::iter::once(&title.name).chain(also).map(|name| Name::of(name)).collect();
         let by: Vec<BTreeSet<String>> = title.by.iter().map(|name| parts(name)).filter(|by| !by.is_empty()).collect();
         let comic = title.id.kind == Kind::Comic && title.form != Form::LightNovel;
-        // (A comic's makers are written in too many ways to go by: a Japanese name in
-        // letters of ours is spelled differently from one list to the next.)
-        let by = if title.id.kind == Kind::Comic { Vec::new() } else { by };
         self.items.iter().filter(|item| (item.kind == Kind::Comic) == comic && item.is(&names, &by)).collect()
     }
 

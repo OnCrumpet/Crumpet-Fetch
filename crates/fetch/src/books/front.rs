@@ -112,6 +112,16 @@ impl Choices {
     }
 }
 
+/// The person starts again with a file that cannot be read: it is put beside, not
+/// deleted, and the new one is empty. For [`Files::choices`] and [`Files::following`].
+pub fn start_again(file: &Path) -> Result<()> {
+    let _alone = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    match std::fs::rename(file, file.with_extension("json.unreadable")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
 /// What pressing a card does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Opens {
@@ -180,7 +190,8 @@ pub struct Shown {
     pub failed: Vec<String>,
 }
 
-/// The person's own cards of a row: more than anybody scrolls past.
+/// The most cards of a page that is asked for. The person's own books are all there: only
+/// an app knows how many of them it shows at once.
 const MOST: usize = 60;
 
 impl Row {
@@ -250,7 +261,9 @@ impl Row {
         if self.is_on_the_front() && !ask.policy.adult_on_home {
             shown.cards.retain(|card| !card.adult);
         }
-        shown.cards.truncate(MOST);
+        if !matches!(self, Row::Own | Row::OwnFound(_)) {
+            shown.cards.truncate(MOST);
+        }
         Ok(shown)
     }
 
@@ -263,7 +276,7 @@ impl Row {
         page: u32,
     ) -> Result<Shown> {
         let of_titles = |page: super::Page| Shown {
-            cards: page.titles.iter().map(|title| Card::of(title, shelves)).collect(),
+            cards: page.titles.iter().map(|title| Card::of(title, ask, shelves)).collect(),
             more: page.more,
             left_out: page.left_out,
             failed: Vec::new(),
@@ -309,7 +322,7 @@ fn own<'a>(ask: &'a Ask, shelves: &'a [Shelf]) -> impl Iterator<Item = &'a Item>
 }
 
 impl Card {
-    fn of(title: &Title, shelves: &[Shelf]) -> Card {
+    fn of(title: &Title, ask: &Ask, shelves: &[Shelf]) -> Card {
         Card {
             key: title.id.to_string(),
             name: title.name.clone(),
@@ -317,7 +330,7 @@ impl Card {
             form: title.form,
             cover: title.cover.clone(),
             score: title.score,
-            own: shelves.iter().any(|shelf| !shelf.find(title, &[]).is_empty()),
+            own: shelves.iter().any(|shelf| shelf.find(title, &[]).iter().any(|item| !ask.leaves_out(item.min_age))),
             adult: is_for_adults(title.min_age),
             episode: None,
             opens: Opens::Page(title.id),
@@ -350,7 +363,7 @@ impl Card {
             cover: new.series.cover.clone(),
             score: None,
             own: false,
-            adult: false,
+            adult: is_for_adults(new.series.min_age),
             episode: Some(Fresh {
                 name: newest.name.clone(),
                 published: newest.published,
@@ -388,7 +401,7 @@ impl Card {
 /// nothing in it is left out once it was read.
 pub fn rows(ask: &Ask, shelves: &[Shelf], followed: &[Followed]) -> Vec<Row> {
     let mut rows = Vec::new();
-    if !followed.is_empty() && ask.has(WEBTOON) {
+    if following::shown(ask, followed).next().is_some() && ask.has(WEBTOON) {
         rows.push(Row::New);
     }
     if own(ask, shelves).next().is_some() {
@@ -437,6 +450,9 @@ pub struct OwnWay {
     pub server: String,
     pub form: Form,
     pub address: String,
+    /// The server marks it for adults, which the title's own place may not: an app asks
+    /// before it is opened.
+    pub adult: bool,
 }
 
 /// A title's page.
@@ -445,8 +461,9 @@ pub struct TitlePage {
     pub details: Details,
     /// On the person's own servers: before every other way.
     pub own: Vec<OwnWay>,
-    /// The person follows it.
-    pub followed: bool,
+    /// The feed the person follows it by. It may be another than [`Details::feed`], which
+    /// goes by the language, and be there where that is not.
+    pub followed: Option<String>,
 }
 
 impl TitlePage {
@@ -455,9 +472,9 @@ impl TitlePage {
         &self.details.ways
     }
 
-    /// Following it is offered: WEBTOON has a feed of it.
+    /// Following it is offered: WEBTOON has a feed of it. Stopping always is.
     pub fn can_follow(&self, ask: &Ask) -> bool {
-        self.details.feed.is_some() && ask.has(WEBTOON)
+        self.followed.is_some() || (self.details.feed.is_some() && ask.has(WEBTOON))
     }
 
     /// What is kept once the person follows it: everything up to the newest episode there is
@@ -470,6 +487,7 @@ impl TitlePage {
             name: self.details.title.name.clone(),
             cover: self.details.title.cover.clone(),
             id: Some(self.details.title.id),
+            min_age: self.details.title.min_age,
             seen: series.episodes.first().map_or(0, |episode| episode.published),
         }))
     }
@@ -487,13 +505,15 @@ pub fn page(
     let Some(details) = details(http, ask, id)? else { return Ok(None) };
     let own = shelves.iter().flat_map(|shelf| {
         let there = shelf.find(&details.title, &details.also);
-        there.into_iter().map(|item| OwnWay {
+        there.into_iter().filter(|item| !ask.leaves_out(item.min_age)).map(|item| OwnWay {
             server: shelf.name.clone(),
             form: item.form(),
             address: item.page.clone(),
+            adult: is_for_adults(item.min_age),
         })
     });
     let own = own.collect();
-    let followed = details.feed.as_ref().is_some_and(|feed| followed.iter().any(|known| known.feed == *feed));
+    let same = |known: &&Followed| known.id == Some(id) || Some(&known.feed) == details.feed.as_ref();
+    let followed = followed.iter().find(same).map(|known| known.feed.clone());
     Ok(Some(TitlePage { details, own, followed }))
 }

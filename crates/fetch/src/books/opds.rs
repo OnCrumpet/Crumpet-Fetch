@@ -136,15 +136,26 @@ impl<'a> Node<'a> {
 
 /// How deep pieces may be in one another. (What is deeper is a text's own, and is read flat.)
 const DEEPEST: usize = 40;
+/// How many pieces are read of one page. A page of five hundred books has some fifteen
+/// thousand; millions of empty ones would fill a phone's memory.
+const PIECES: usize = 500_000;
 
 /// Read XML forgivingly: these feeds are written by hand-made templates, and one odd entry
 /// is no reason to lose the page.
 fn read_xml(text: &str) -> Node<'_> {
     let mut open: Vec<Node> = vec![Node::default()];
     let mut rest = text;
-    while let Some(at) = rest.find('<') {
+    let mut pieces = 0;
+    while let Some(at) = rest.find('<').filter(|_| pieces < PIECES) {
+        pieces += 1;
         let (before, tag) = rest.split_at(at);
         say(&mut open, unescape(before));
+        // ("a < b" in a description is no tag.)
+        if !tag[1..].starts_with(|c: char| c.is_alphabetic() || "/!?_".contains(c)) {
+            say(&mut open, "<".into());
+            rest = &tag[1..];
+            continue;
+        }
         let until = |end: &str| tag.find(end).map_or("", |at| &tag[at + end.len()..]);
         if let Some(raw) = tag.strip_prefix("<![CDATA[") {
             say(&mut open, raw.split("]]>").next().unwrap_or_default().to_string());
@@ -178,12 +189,16 @@ fn read_xml(text: &str) -> Node<'_> {
         }
         let alone = said.ends_with('/');
         let said = said.trim_end_matches('/');
-        let name = said.split_whitespace().next().unwrap_or_default();
-        let node = Node { name: &name[short(name)..], given: given(&said[name.len()..]), ..Node::default() };
+        let (name, with) = said.split_once(char::is_whitespace).unwrap_or((said, ""));
+        let node = Node { name: &name[short(name)..], given: given(with), ..Node::default() };
         open.push(node);
         if alone || open.len() > DEEPEST {
             close(&mut open);
         }
+    }
+    // (What comes after the last tag, unless that is one cut off.)
+    if !rest.contains('<') {
+        say(&mut open, unescape(rest));
     }
     while open.len() > 1 {
         close(&mut open);

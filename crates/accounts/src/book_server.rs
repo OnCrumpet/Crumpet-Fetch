@@ -114,9 +114,13 @@ pub fn look(http: &dyn Http, typed: &str) -> Result<Vec<Found>> {
     let mut plain = None;
     for answer in answers {
         match answer {
-            // (The same one may answer over http and https: the first is kept.)
-            Ok(Some(one)) if !found.iter().any(|known| at(&known.address) == at(&one.address)) => found.push(one),
-            Ok(_) => {}
+            // (The same one may answer over http and https: the password goes over https.)
+            Ok(Some(one)) => match found.iter().position(|known| at(&known.address) == at(&one.address)) {
+                Some(before) if one.address.starts_with("https://") => found[before] = one,
+                Some(_) => {}
+                None => found.push(one),
+            },
+            Ok(None) => {}
             Err(e) => plain = Some(e),
         }
     }
@@ -352,30 +356,48 @@ fn kavita(http: &dyn Http, found: &Found, name: &str, password: &str) -> Result<
     })
 }
 
-fn read(keeper: &Keeper) -> Option<Vec<Server>> {
-    // (A keyring that does not answer is not one with nothing in it.)
+/// The sign-ins kept, and those a newer Crumpet app wrote that this one does not understand:
+/// they stay as they are. `None` where the keyring did not answer, which is not one with
+/// nothing in it.
+fn read(keeper: &Keeper) -> Option<(Vec<Server>, Vec<serde_json::Value>)> {
     let kept = keeper.look(BOOK_SERVERS)?;
-    Some(kept.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
+    let kept: Vec<serde_json::Value> = kept.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let (mut known, mut others) = (Vec::new(), Vec::new());
+    for one in kept {
+        match Server::deserialize(&one) {
+            Ok(server) => known.push(server),
+            Err(_) => others.push(one),
+        }
+    }
+    Some((known, others))
 }
 
 fn change(keeper: &Keeper, with: impl FnOnce(&mut Vec<Server>)) -> Result<()> {
     let _alone = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
-    let mut all = read(keeper).ok_or_else(|| Error::Unsupported("The system's keyring did not answer.".into()))?;
+    let unanswered = || Error::Unsupported("The system's keyring did not answer.".into());
+    let (mut all, others) = read(keeper).ok_or_else(unanswered)?;
     let before = all.clone();
     with(&mut all);
     if all == before {
         return Ok(());
     }
-    if all.is_empty() {
+    if all.is_empty() && others.is_empty() {
         keeper.forget(BOOK_SERVERS);
         return Ok(());
     }
-    keeper.put(BOOK_SERVERS, &serde_json::to_string(&all)?)
+    let known = all.iter().map(serde_json::to_value).collect::<std::result::Result<Vec<_>, _>>()?;
+    keeper.put(BOOK_SERVERS, &serde_json::to_string(&[known, others].concat())?)
 }
 
 /// The servers the person is signed in to. Asks the keyring, not the servers.
 pub fn servers(keeper: &Keeper) -> Vec<Server> {
-    read(keeper).unwrap_or_default()
+    known(keeper).unwrap_or_default()
+}
+
+/// The same, telling "signed in to none" from `None`, "the keyring did not answer": then a
+/// client asks again later.
+pub fn known(keeper: &Keeper) -> Option<Vec<Server>> {
+    read(keeper).map(|(known, _)| known)
 }
 
 fn same(one: &Server, other: &Server) -> bool {
@@ -410,18 +432,24 @@ pub fn sign_out(http: &dyn Http, keeper: &Keeper, shelves: &Path, server: &Serve
     Ok(http.talk(&format!("{}/logout", known.address), "", &known.token).is_ok())
 }
 
-/// Read what is on a server again and keep it.
+fn signed_out(server: &Server) -> Error {
+    Told::new(format!("You are signed out of {}.", server.name)).into()
+}
+
+/// Read what is on a server again and keep it. An error where the person signed out, or in
+/// as somebody else, before it was read.
 pub fn refresh(http: &dyn Http, keeper: &Keeper, shelves: &Path, server: &Server) -> Result<Shelf> {
     let alone = RENEWING.lock().unwrap_or_else(|e| e.into_inner());
     // (As it is kept now: another refresh may have renewed the key.)
     let Some(server) = servers(keeper).into_iter().find(|one| same(one, server)) else {
-        return Err(Told::new(format!("You are signed out of {}.", server.name)).into());
+        return Err(signed_out(server));
     };
     let key = if server.software == Software::Audiobookshelf {
         let (key, next) = renewed(http, &server)?;
         // Kept before anything else can go wrong: the one before is good no longer.
+        // (Unless somebody else signed in there meanwhile: this is not their key.)
         change(keeper, |all| {
-            if let Some(kept) = all.iter_mut().find(|kept| same(kept, &server)) {
+            if let Some(kept) = all.iter_mut().find(|kept| **kept == server) {
                 kept.token = next;
             }
         })?;
@@ -432,7 +460,7 @@ pub fn refresh(http: &dyn Http, keeper: &Keeper, shelves: &Path, server: &Server
     drop(alone);
     let shelf = shelf::read(http, &server, &key)?;
     // Only for a sign-in that is still there: the person may have signed out meanwhile.
-    let mut kept = Ok(());
+    let mut kept = Err(signed_out(&server));
     change(keeper, |all| {
         if all.iter().any(|one| same(one, &server) && one.who == server.who) {
             kept = shelf.keep(shelves);

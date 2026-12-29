@@ -316,7 +316,14 @@ mod tests {
         let id = books::popular(&DemoHttp, &ask, Kind::Comic, 1).unwrap().titles[0].id;
         let feed = books::details(&DemoHttp, &ask, id).unwrap().unwrap().feed.unwrap();
         assert_eq!(webtoon::read(&DemoHttp, &ask, &feed).unwrap().episodes.len(), 3);
-        let series = following::Followed { feed, name: "Moonlit Courier".into(), cover: None, id: Some(id), seen: 0 };
+        let series = following::Followed {
+            feed,
+            name: "Moonlit Courier".into(),
+            cover: None,
+            id: Some(id),
+            min_age: None,
+            seen: 0,
+        };
         assert_eq!(following::new(&DemoHttp, &ask, &[series]).0[0].episodes.len(), 3);
         for catalogue in opds::PUBLIC {
             assert_eq!(opds::public(&DemoHttp, &ask, &catalogue).unwrap().entries.len(), 2);

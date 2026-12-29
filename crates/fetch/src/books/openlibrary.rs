@@ -7,7 +7,7 @@
 //! person's language. Open Library's own descriptions are publishers' words, and are left
 //! where they are.
 
-use super::shelf::compared;
+use super::shelf::Name;
 use super::{gutenberg, librivox, Ask, BookId, Details, Form, Kind, Page, Place, Title, Way, HOUR};
 use crate::error::Result;
 use crate::http::Http;
@@ -102,7 +102,7 @@ pub fn popular(ask: &Ask, page: u32) -> Page {
 }
 
 /// Books by name or writer: the well-known ones, then Project Gutenberg's.
-pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Page {
+pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Result<Page> {
     let language = wikidata::language_code(&ask.language);
     let fit = |row: &Row| {
         let names = std::iter::once(row.name).chain(row.names().map(|(_, name)| name));
@@ -114,10 +114,14 @@ pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Page {
     found.truncate(AT_ONCE);
     let known: Vec<u64> = found.iter().filter_map(|(_, row)| row.gutenberg).collect();
     let mut titles: Vec<Title> = found.iter().map(|(_, row)| row.title(&language)).collect();
-    // (Without a connection the well-known ones are found all the same.)
-    let free = gutenberg::find(http, ask, words, AT_ONCE).unwrap_or_default();
-    titles.extend(free.into_iter().filter(|title| !known.contains(&title.id.number)));
-    Page::of(titles, ask, 1, false)
+    match gutenberg::find(http, ask, words, AT_ONCE) {
+        Ok(free) => titles.extend(free.into_iter().filter(|title| !known.contains(&title.id.number))),
+        // (Without a connection the well-known ones are found all the same. That there is
+        // none of them says nothing of what could not be looked in.)
+        Err(e) if titles.is_empty() => return Err(e),
+        Err(_) => {}
+    }
+    Ok(Page::of(titles, ask, 1, false))
 }
 
 pub fn details(http: &dyn Http, ask: &Ask, id: BookId) -> Result<Details> {
@@ -158,7 +162,7 @@ fn tell(http: &dyn Http, ask: &Ask, row: &Row, details: &mut Details) -> Result<
     // (Some of the numbers there are at the wrong book: a sequel's at the first one, a
     // translation's at the translation. The names have to be the same in some language.)
     let label = |code: &str| wikidata::text_in(entity, "labels", code);
-    let same = |code: &str, name: &str| label(code).is_some_and(|label| compared(&label) == compared(name));
+    let same = |code: &str, name: &str| label(code).is_some_and(|label| Name::of(&label).is(&Name::of(name)));
     if !same("en", row.name) && !row.names().any(|(code, name)| same(code, name)) {
         return Ok(());
     }
