@@ -181,6 +181,12 @@ impl SourceKind {
         )
     }
 
+    /// Does this one only have newer versions of what is on the device already? Then there
+    /// is nothing in it to search or to browse, and a client offers neither.
+    pub fn only_updates(self) -> bool {
+        matches!(self, SourceKind::Sparkle)
+    }
+
     /// A code host whose projects publish release files (as opposed to a package repository).
     pub fn is_forge(self) -> bool {
         matches!(self, SourceKind::GitHub | SourceKind::Codeberg | SourceKind::GitLab)
