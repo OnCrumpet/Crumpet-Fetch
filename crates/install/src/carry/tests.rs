@@ -24,6 +24,20 @@ impl Http for Nothing {
 
 type Instead = Box<dyn Fn(&mut Progress) -> Option<Result<Outcome>>>;
 
+/// A sign-in to Epic, as it is kept.
+struct Session;
+impl epic_account::Kept for Session {
+    fn session(&self) -> Result<Option<String>> {
+        Ok(None)
+    }
+    fn sign_outs(&self) -> u32 {
+        0
+    }
+    fn keep(&self, _: &str, _: u32) -> Result<()> {
+        Ok(())
+    }
+}
+
 struct Person {
     root: PathBuf,
     host: FakeHost,
@@ -99,7 +113,10 @@ impl Carrier for Person {
         }
     }
     fn epic_account(&self) -> Result<Arc<dyn epic_account::Kept>> {
-        Err(crate::said::sign_in_to_epic())
+        match self.signed_in {
+            true => Ok(Arc::new(Session)),
+            false => Err(crate::said::sign_in_to_epic()),
+        }
     }
     fn store_key(&self, address: &str) -> Result<store_account::Loan> {
         let vault = crumpet_fetch_accounts::secrets::FileVault::new(self.root.join("sign-ins.json"));
@@ -160,6 +177,17 @@ fn a_sign_in_is_lent_for_the_install_alone() {
         assert_eq!(carried.result.is_err(), fails);
         assert_eq!(lent(), None, "taken back, however it ended");
     }
+    // Epic's the same way.
+    epic_account::take_back();
+    for fails in [false, true] {
+        let person = Person::new("lent-epic", move |_| {
+            assert!(epic_account::lent().is_some());
+            Some(if fails { Err(Error::Cancelled) } else { Ok(Outcome::default()) })
+        });
+        let (carried, _) = person.installs(&wanted("epic:7", Action::EpicGame));
+        assert_eq!(carried.result.is_err(), fails);
+        assert!(epic_account::lent().is_none(), "taken back, however it ended");
+    }
     // An app that is not from GOG has nothing to do with the sign-in there.
     let person = Person::new("not-lent", |_| {
         assert_eq!(lent(), None);
@@ -171,6 +199,8 @@ fn a_sign_in_is_lent_for_the_install_alone() {
     person.signed_in = false;
     let why = person.installs(&wanted("gog:7", Action::GogGame)).0.result.unwrap_err().to_string();
     assert!(why.contains("Sign in to GOG"), "{why}");
+    let why = person.installs(&wanted("epic:7", Action::EpicGame)).0.result.unwrap_err().to_string();
+    assert!(why.contains("Sign in to Epic"), "{why}");
 }
 
 #[test]
