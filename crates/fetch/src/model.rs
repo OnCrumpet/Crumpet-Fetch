@@ -868,6 +868,8 @@ impl AppSummary {
     pub fn fit(&self, device: crate::platform::FormFactor) -> Option<Fit> {
         use crate::platform::FormFactor;
         match device {
+            // (Nobody drives a font.)
+            FormFactor::Tv if self.id.source == SourceKind::Fonts => None,
             FormFactor::Tv => Some(self.fit_for_tv()),
             FormFactor::Mobile => {
                 let controls = crate::merge::driven(self);
@@ -1481,6 +1483,7 @@ mod tests {
         // where nothing says, nothing is said.
         assert_eq!(at(SourceKind::Flathub).fit(FormFactor::Tv), Some(Fit::NotChecked));
         assert_eq!(at(SourceKind::Flathub).fit(FormFactor::Desktop), None);
+        assert_eq!(at(SourceKind::Fonts).fit(FormFactor::Tv), None, "a font is not driven");
         assert_eq!(desk.fit(FormFactor::Desktop), None);
         assert_eq!(at(SourceKind::FDroid).fit(FormFactor::Mobile), None);
         assert_eq!(at(SourceKind::GitHub).fit(FormFactor::Mobile), None);

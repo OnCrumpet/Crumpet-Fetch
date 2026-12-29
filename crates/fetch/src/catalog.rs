@@ -2886,6 +2886,10 @@ impl Catalog {
         installed: Option<&str>,
     ) -> Result<(Vec<Release>, Picked)> {
         let came = &self.came_as(id, installed.is_some());
+        // Of a source with nothing but updates, none is good news.
+        if releases.is_empty() && id.source.only_updates() {
+            return Ok((releases, (None, Some(NEWEST_HERE.to_string()))));
+        }
         let several = id.source.is_forge() && id.program().is_none();
         let Some(version) = installed.filter(|_| several) else {
             let picked = self.pick_as(&releases, installed, came);
@@ -2914,11 +2918,6 @@ impl Catalog {
                 }
                 (None, Some(NOT_AMONG_THEM.to_string()))
             }
-        };
-        // Of a source with nothing but updates, none is good news.
-        let picked = match releases.is_empty() && id.source.only_updates() {
-            true => (None, Some(NEWEST_HERE.to_string())),
-            false => picked,
         };
         Ok((releases, picked))
     }
@@ -3421,6 +3420,13 @@ impl Catalog {
         for ((result, meant), name) in checked.into_iter().zip(meant).zip(names) {
             match result {
                 Err(_) if !meant => {}
+                // A list somebody keeps still has a project that is gone since: nothing to
+                // offer of that one, and no fault of the search. (AppImageHub's whole
+                // search was said to have failed for one such, looking for "inter".)
+                Err(Error::NotFound(_)) if kind.is_a_kept_list() => {
+                    answer.hidden += 1;
+                    answer.left_out.push(name);
+                }
                 Ok(apps) if apps.is_empty() => {
                     answer.hidden += 1;
                     answer.left_out.push(name);
@@ -5418,6 +5424,55 @@ mod tests {
         let mut app = AppSummary::new(id(id_), name);
         app.homepage = homepage.to_string();
         app
+    }
+
+    /// Two that answer with no release at all: a Mac app that says itself where its newer
+    /// versions are, and a project that never published one.
+    struct NoReleases(SourceKind);
+    impl Source for NoReleases {
+        fn kind(&self) -> SourceKind {
+            self.0
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            true
+        }
+        fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+            Ok(Vec::new())
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            Ok(AppSummary::new(AppId::new(self.0, key.to_string()), "Harbor"))
+        }
+        fn releases(&self, _: &str) -> Result<Vec<Release>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn a_mac_app_with_nothing_newer_is_up_to_date() {
+        let platform = Platform::preset("macos-arm64").unwrap();
+        let sources: Vec<Arc<dyn Source>> =
+            vec![Arc::new(NoReleases(SourceKind::Sparkle)), Arc::new(NoReleases(SourceKind::GitHub))];
+        let catalog = Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default());
+        let said = |id: &str| {
+            let details = catalog.details_for(&AppId::parse(id).unwrap(), Some("1.0")).unwrap();
+            details.unavailable_reason.unwrap_or_default()
+        };
+        assert_eq!(said("sparkle:example.harbor.mac"), NEWEST_HERE);
+        assert_ne!(said("github:harbor/harbor"), NEWEST_HERE);
+        let status = catalog.check_update(&AppId::parse("sparkle:example.harbor.mac").unwrap(), "1.0");
+        assert!(matches!(status, UpdateStatus::UpToDate), "{status:?}");
+    }
+
+    #[test]
+    fn a_project_gone_from_a_kept_list_is_no_fault_of_the_search() {
+        for (kind, app, fault) in
+            [(SourceKind::AppImageHub, "appimage:Harbor", false), (SourceKind::GitHub, "github:harbor/harbor", true)]
+        {
+            let source = Told::new(kind, 0, vec![("Harbor", from(app, "Harbor", ""))]);
+            let answer = listed_by(&[source.clone()]).answer_of(source.as_ref(), "Harbor");
+            assert_eq!((answer.hits.len(), answer.error.is_some()), (0, fault), "{app}");
+            assert_eq!(answer.left_out, if fault { vec![] } else { vec!["Harbor".to_string()] });
+        }
     }
 
     #[test]
