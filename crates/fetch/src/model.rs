@@ -76,6 +76,9 @@ pub enum SourceKind {
     /// What other players made for a game, from the sites they publish it on (see
     /// `source::addons`): `<site>/<game>/<whose>/<name>`. Each is shown as its site's.
     AddOns,
+    /// What others made for an app, from the site that has them (see `source::extensions`):
+    /// `<site>/<whose>/<name>`. Each is shown as its site's.
+    Extensions,
 }
 
 /// What kind of place a source is, for listing the many there are in a few groups.
@@ -105,7 +108,7 @@ impl SourceGroup {
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 32] = {
+    pub const ALL: [SourceKind; 33] = {
         use SourceKind::*;
         [
             GitHub,
@@ -140,6 +143,7 @@ impl SourceKind {
             Launchers,
             XboxCloud,
             AddOns,
+            Extensions,
         ]
     };
 
@@ -206,6 +210,7 @@ impl SourceKind {
             SourceKind::Launchers => "Game launchers",
             SourceKind::XboxCloud => "Xbox Cloud Gaming",
             SourceKind::AddOns => "Game add-ons",
+            SourceKind::Extensions => "App add-ons",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -247,6 +252,7 @@ impl SourceKind {
             }
             SourceKind::XboxCloud => "Games played in the browser, with an Xbox Game Pass membership",
             SourceKind::AddOns => "Made by other players, for World of Warcraft and a few other games",
+            SourceKind::Extensions => "Made by others, for VSCodium, Blender, Kodi and GNOME",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -283,6 +289,7 @@ impl SourceKind {
             SourceKind::Launchers => "launcher",
             SourceKind::XboxCloud => "xcloud",
             SourceKind::AddOns => "addon",
+            SourceKind::Extensions => "ext",
         }
     }
 }
@@ -334,6 +341,7 @@ impl AppId {
             "launcher" => SourceKind::Launchers,
             "xcloud" => SourceKind::XboxCloud,
             "addon" => SourceKind::AddOns,
+            "ext" => SourceKind::Extensions,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -446,6 +454,9 @@ impl AppId {
         if stripped.starts_with("thunderstore.io/") {
             return crate::addons::games::from_page(stripped);
         }
+        if let Some(id) = crate::addons::apps::from_page(stripped) {
+            return Some(id);
+        }
         if let Some(rest) = stripped.strip_prefix("f-droid.org/") {
             let name = last(rest);
             return valid_key(SourceKind::FDroid, &name).then(|| AppId::new(SourceKind::FDroid, name));
@@ -513,6 +524,7 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         SourceKind::GooglePlay => format!("https://play.google.com/store/apps/details?id={key}"),
         SourceKind::Web => format!("https://{key}/"),
         SourceKind::AddOns => crate::addons::games::page(key)?,
+        SourceKind::Extensions => crate::addons::apps::Key::read(key)?.page(),
         // A system package: the page of that name in the distribution's own list.
         SourceKind::Pacman => format!("https://archlinux.org/packages/?name={key}"),
         SourceKind::Apt if ["ubuntu", "mint", "pop", "zorin", "elementary"].iter().any(|d| distro.contains(d)) => {
@@ -646,6 +658,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         SourceKind::Amazon => crate::account::amazon_key_ok(key),
         SourceKind::Launchers => crate::launchers::key_ok(key),
         SourceKind::AddOns => crate::addons::games::Key::read(key).is_some(),
+        SourceKind::Extensions => crate::addons::apps::Key::read(key).is_some(),
         // A namespace of Epic's: 32 letters and digits, or a word for its oldest games.
         SourceKind::Epic => {
             (1..=64).contains(&key.len())

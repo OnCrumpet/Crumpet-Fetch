@@ -372,7 +372,8 @@ impl Policy {
     pub fn nobody_vouches(&self, app: &crate::model::AppSummary) -> bool {
         let by_age = self.family_mode && self.up_to_age.is_some();
         // (An add-on for a game is anyone's too, whatever age the game is for.)
-        let anyones = app.id.source.is_forge() || app.id.source == crate::model::SourceKind::AddOns;
+        let anyones = app.id.source.is_forge()
+            || matches!(app.id.source, crate::model::SourceKind::AddOns | crate::model::SourceKind::Extensions);
         by_age && anyones && !crate::index::chosen_by_people(&app.id)
     }
 }

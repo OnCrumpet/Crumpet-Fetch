@@ -1259,7 +1259,7 @@ pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
 
 fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
     // What was made for a game is never the app that has the same name ("Details", "Cell").
-    if [a, b].iter().any(|app| app.id.source == SourceKind::AddOns) {
+    if [a, b].iter().any(|app| matches!(app.id.source, SourceKind::AddOns | SourceKind::Extensions)) {
         return Likeness::No;
     }
     // A source lists each app once; two entries from it are two apps, but for one
@@ -1725,7 +1725,7 @@ pub fn source_label(app: &AppSummary) -> String {
         },
         // A repository says which: "IzzyOnDroid", "Guardian Project".
         // So does a Flatpak store: "GNOME Nightly". And an add-on for a game says its site.
-        SourceKind::Repo | SourceKind::FlatpakStore | SourceKind::AddOns => {
+        SourceKind::Repo | SourceKind::FlatpakStore | SourceKind::AddOns | SourceKind::Extensions => {
             match app.origin.as_deref().map(str::trim).filter(|origin| !origin.is_empty()) {
                 Some(origin) => origin.to_string(),
                 None => app.id.source.label().to_string(),

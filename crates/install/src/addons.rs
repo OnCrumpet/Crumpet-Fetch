@@ -464,7 +464,7 @@ fn changed_meanwhile() -> Error {
 }
 
 fn in_the_way(name: &str, path: &Path) -> Error {
-    Told::new(format!("{name} is already in the game, and Crumpet Market didn't put it there."))
+    Told::new(format!("{name} is already in the game, and something else put it there."))
         .detail(format!(
             "It is in {}. It can be replaced: the one there now is then moved to a folder of Crumpet's, not deleted.",
             path.display()
@@ -578,7 +578,7 @@ fn target(place: &Place, folder: &GameFolder) -> Result<Target> {
             let (build, program) = games::program_in(&root, os, BALATRO).ok_or_else(gone)?;
             if build == Build::Mac {
                 // (Lovely is started by a script there, and not by Steam.)
-                return Err(Told::new("Crumpet Market can't add mods to Balatro on a Mac yet.").into());
+                return Err(Told::new("Mods can't be put into Balatro on a Mac from here yet.").into());
             }
             if is_open(&program) {
                 return Err(game_is_open());

@@ -118,7 +118,8 @@ const LOOKED_INTO: usize = 3;
 /// What says which file of a release is for which version of the game.
 const PACKED: &str = "release.json"; // (not shown)
 
-const NOT_FOR_THESE: &str = "This add-on is for versions of World of Warcraft that Crumpet Market can't add to yet.";
+const NOT_FOR_THESE: &str =
+    "This add-on is for versions of World of Warcraft that add-ons can't be put into from here yet.";
 
 /// Said where nothing its maker published can be put into the game from here.
 pub const NOT_FROM_HERE: &str = "This add-on can't be installed from here.";
@@ -128,7 +129,8 @@ pub const NOT_FROM_HERE: &str = "This add-on can't be installed from here.";
 const STARS: u32 = 5;
 
 /// What a search has besides the name: "wow addons", "mods for valheim".
-const GENERIC: &[&str] = &["addon", "addons", "add", "on", "ons", "mod", "mods", "plugin", "plugins", "for", "the"]; // (not shown)
+pub(super) const GENERIC: &[&str] =
+    &["addon", "addons", "add", "on", "ons", "mod", "mods", "plugin", "plugins", "for", "the"]; // (not shown)
 
 pub struct AddOns {
     http: Arc<dyn Http>,
@@ -301,7 +303,7 @@ struct Asked {
 }
 
 /// Its words, in small letters, apart at everything that is no letter or digit.
-fn words(text: &str) -> Vec<String> {
+pub(super) fn words(text: &str) -> Vec<String> {
     let text = super::searched(text);
     text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_string).collect()
 }
@@ -364,7 +366,7 @@ fn version(tag: &str) -> &str {
     tag.rsplit('/').next().filter(|last| !last.is_empty()).unwrap_or(tag)
 }
 
-fn day(stamp: Option<&str>) -> Option<String> {
+pub(super) fn day(stamp: Option<&str>) -> Option<String> {
     let day = stamp?.get(..10)?;
     (day.len() == 10 && day.chars().all(|c| c.is_ascii_digit() || c == '-')).then(|| day.to_string())
 }

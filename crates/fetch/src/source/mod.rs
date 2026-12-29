@@ -7,6 +7,7 @@ pub mod appstore;
 pub mod apt_pin;
 pub mod aur;
 pub mod epic;
+pub mod extensions;
 pub mod fdroid;
 pub mod flathub;
 pub mod flatpaks;
@@ -405,6 +406,12 @@ pub trait Source: Send + Sync {
     /// the game it goes.
     fn add_on_package(&self, _key: &str, _version: Option<&str>) -> Result<crate::addons::Package> {
         Err(crate::error::Error::Unsupported(format!("{} has no add-ons for games", self.kind().label())))
+        // (not shown)
+    }
+
+    /// The same for an add-on of an app: what to hand to the app, which puts it in itself.
+    fn extension(&self, _key: &str, _version: Option<&str>) -> Result<crate::addons::apps::Extension> {
+        Err(crate::error::Error::Unsupported(format!("{} has no add-ons for apps", self.kind().label())))
         // (not shown)
     }
 

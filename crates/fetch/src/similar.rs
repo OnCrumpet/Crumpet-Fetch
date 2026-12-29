@@ -118,7 +118,7 @@ impl Catalog {
         let mut found = Similar::default();
         // A torrent is whatever its maker named it: nothing is known of what it is. And
         // what is like an add-on for a game is not among the apps.
-        if matches!(app.id.source, SourceKind::Torrent | SourceKind::AddOns) {
+        if matches!(app.id.source, SourceKind::Torrent | SourceKind::AddOns | SourceKind::Extensions) {
             return found;
         }
         // The name desktops know it by, where a catalog on the device says: a system
