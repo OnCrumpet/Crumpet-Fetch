@@ -656,6 +656,10 @@ impl Catalog {
         ));
         // (After the stores that have the games: see `with_their_games`.)
         catalog.sources.push(Arc::new(crate::source::addons::AddOns::new(shared.clone()).kept_in(&cache_dir)));
+        catalog.sources.push(Arc::new(
+            crate::source::freetogame::FreeToGame::new(shared.clone(), &platform)
+                .kept_in(cache_dir.join("freetogame.json")),
+        ));
         let extensions = crate::source::extensions::Extensions::new(shared.clone(), &platform, dirs);
         catalog.sources.push(Arc::new(extensions));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay));
@@ -785,9 +789,10 @@ impl Catalog {
     /// Does Family mode leave out all this source has here? F-Droid and the repositories
     /// like it give no ages, and on a Linux no Android stands between an app and a child:
     /// with an age chosen, none of them is known to be for it.
+    /// FreeToGame gives none either, and has only games.
     fn nobody_rates(&self, kind: SourceKind) -> bool {
-        matches!(kind, SourceKind::FDroid | SourceKind::Repo)
-            && self.platform.runs_android()
+        (kind == SourceKind::FreeToGame
+            || (matches!(kind, SourceKind::FDroid | SourceKind::Repo) && self.platform.runs_android()))
             && self.parental.family_mode
             && self.parental.up_to_age.is_some()
     }
@@ -825,12 +830,12 @@ impl Catalog {
     /// is more than a name to say it is the same app (`merge::surely_same`). Code
     /// hosts are not asked: anyone may call a project anything, and a search finds
     /// those. Each source is asked once for an app in a run, whatever it answers;
-    /// nothing for a website, a torrent or a list of the person's own.
+    /// nothing for a website, a torrent, a list of the person's own or a game of FreeToGame's.
     pub fn elsewhere(&self, app: &AppSummary) -> Vec<AppSummary> {
-        use SourceKind::{AddOns, Extensions, FlatpakStore, Gog, Own, Steam, Torrent, Web};
+        use SourceKind::{AddOns, Extensions, FlatpakStore, FreeToGame, Gog, Own, Steam, Torrent, Web};
         static ASKED: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
         // (An add-on is on one site, and an app of its name is something else.)
-        let apart = [Web, Torrent, Own, FlatpakStore, AddOns, Extensions];
+        let apart = [Web, Torrent, Own, FlatpakStore, AddOns, Extensions, FreeToGame];
         if apart.contains(&app.id.source) || app.name.trim().chars().count() < 2 {
             return Vec::new();
         }
@@ -2265,6 +2270,7 @@ impl Catalog {
             | SourceKind::Itch
             | SourceKind::AddOns
             | SourceKind::Extensions
+            | SourceKind::FreeToGame
             | SourceKind::GooglePlay
             | SourceKind::Own
             | SourceKind::Repo

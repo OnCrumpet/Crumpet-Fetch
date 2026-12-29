@@ -59,6 +59,7 @@ pub fn icon_key(id: &AppId) -> Option<String> {
         | SourceKind::Itch
         | SourceKind::AddOns
         | SourceKind::Extensions
+        | SourceKind::FreeToGame
         | SourceKind::GooglePlay
         | SourceKind::Own
         | SourceKind::Repo

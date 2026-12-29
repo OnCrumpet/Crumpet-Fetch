@@ -455,7 +455,7 @@ fn liked(app: &AppSummary) -> f32 {
         SourceKind::AddOns => 1_500.0,
         // People who have the whole of a torrent.
         SourceKind::Torrent => 2_000.0,
-        // Epic, itch.io, makers' launchers and distribution repositories publish no such number,
+        // Epic, itch.io, FreeToGame, makers' launchers and distribution repositories publish no such number,
         // and Google Play's are not read.
         SourceKind::Epic
         | SourceKind::GooglePlay
@@ -464,6 +464,7 @@ fn liked(app: &AppSummary) -> f32 {
         | SourceKind::Launchers
         | SourceKind::Itch
         | SourceKind::Extensions
+        | SourceKind::FreeToGame
         | SourceKind::Pacman
         | SourceKind::Apt
         | SourceKind::Dnf

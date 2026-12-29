@@ -281,7 +281,9 @@ fn in_a_browser(app: &AppSummary) -> bool {
     matches!(app.id.source, SourceKind::Web | SourceKind::XboxCloud)
 }
 
-/// Is this one of the stores that sell games (and so name them with editions)?
+/// Is this one of the stores that sell games (and so name them with editions)? Not
+/// FreeToGame, which sells none and whose entries are never joined to a store's (see
+/// `likeness`).
 fn game_store(kind: SourceKind) -> bool {
     matches!(
         kind,
@@ -1156,7 +1158,8 @@ pub fn is_shop_game(app: &AppSummary) -> bool {
         | SourceKind::Amazon
         | SourceKind::Launchers
         | SourceKind::XboxCloud
-        | SourceKind::Itch => true,
+        | SourceKind::Itch
+        | SourceKind::FreeToGame => true,
         SourceKind::Steam => {
             app.beside != Some(crate::model::Beside::Program) && !STEAMS_PROGRAMS.contains(&&*app.id.key)
         }
@@ -1282,6 +1285,11 @@ fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
     // What the store's own lists say comes before any guessing from names.
     if known_same(&a.id, &b.id) {
         return Likeness::Yes;
+    }
+    // FreeToGame's list names no number a game has at a store: only the name would say that
+    // the two are one, and there are games of the same name.
+    if a.id.source == SourceKind::FreeToGame || b.id.source == SourceKind::FreeToGame {
+        return Likeness::No;
     }
     if something_else(a) || something_else(b) {
         return Likeness::No;

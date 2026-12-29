@@ -87,6 +87,9 @@ pub enum SourceKind {
     /// shortcut in Steam), of which no store Crumpet knows has an id: the key names the
     /// program and what it calls the game (see [`crate::elsewhere`]).
     Elsewhere,
+    /// FreeToGame's list of games for Windows and the browser that cost nothing to play:
+    /// each opens its page there (see `source::freetogame`).
+    FreeToGame,
 }
 
 /// What kind of place a source is, for listing the many there are in a few groups.
@@ -116,7 +119,7 @@ impl SourceGroup {
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 35] = {
+    pub const ALL: [SourceKind; 36] = {
         use SourceKind::*;
         [
             GitHub,
@@ -154,6 +157,7 @@ impl SourceKind {
             AddOns,
             Extensions,
             Elsewhere,
+            FreeToGame,
         ]
     };
 
@@ -182,6 +186,7 @@ impl SourceKind {
                 | SourceKind::Launchers
                 | SourceKind::XboxCloud
                 | SourceKind::Itch
+                | SourceKind::FreeToGame
         )
     }
 
@@ -234,6 +239,7 @@ impl SourceKind {
             SourceKind::AddOns => "Game add-ons",
             SourceKind::Extensions => "App add-ons",
             SourceKind::Elsewhere => "Other launchers",
+            SourceKind::FreeToGame => "FreeToGame",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -278,6 +284,7 @@ impl SourceKind {
             SourceKind::AddOns => "Made by other players, for World of Warcraft and a few other games",
             SourceKind::Extensions => "Made by others, for VSCodium, Blender, Kodi and GNOME",
             SourceKind::Elsewhere => "Games that other programs on this device installed",
+            SourceKind::FreeToGame => "Free-to-play games for Windows and the browser, from FreeToGame.com",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -317,6 +324,7 @@ impl SourceKind {
             SourceKind::AddOns => "addon",
             SourceKind::Extensions => "ext",
             SourceKind::Elsewhere => "elsewhere",
+            SourceKind::FreeToGame => "freetogame",
         }
     }
 }
@@ -371,6 +379,7 @@ impl AppId {
             "addon" => SourceKind::AddOns,
             "ext" => SourceKind::Extensions,
             "elsewhere" => SourceKind::Elsewhere,
+            "freetogame" => SourceKind::FreeToGame,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -584,6 +593,8 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         | SourceKind::Launchers
         // (A cloud game's page needs its name in its address, so its entry carries it.)
         | SourceKind::XboxCloud
+        // (FreeToGame's pages go by a word, which its entries carry.)
+        | SourceKind::FreeToGame
         | SourceKind::Own
         | SourceKind::Recipe
         | SourceKind::Torrent
@@ -688,7 +699,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         | SourceKind::Homebrew => ok(key, &['+', '@']) && !key.starts_with('-'),
         SourceKind::Snap => key.len() <= 40 && ok(key, &[]) && !key.starts_with('-'),
         // A number the store gave the app.
-        SourceKind::Steam | SourceKind::MacAppStore | SourceKind::Gog => {
+        SourceKind::Steam | SourceKind::MacAppStore | SourceKind::Gog | SourceKind::FreeToGame => {
             (1..=12).contains(&key.len()) && key.chars().all(|c| c.is_ascii_digit())
         }
         SourceKind::Amazon => crate::account::amazon_key_ok(key),
@@ -766,6 +777,7 @@ impl AppSummary {
                     | SourceKind::Launchers
                     | SourceKind::XboxCloud
                     | SourceKind::Itch
+                    | SourceKind::FreeToGame
             )
     }
 
