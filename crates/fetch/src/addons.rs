@@ -4,7 +4,64 @@
 //! which game it is for. So a list has the game first and its add-ons straight under it,
 //! wherever each would have stood by itself.
 
-use crate::model::AppSummary;
+use crate::model::{AppId, AppSummary};
+
+/// One version of a community add-on, as its site offers it for one game: what finding
+/// hands to installing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Package {
+    /// The add-on, whatever its version.
+    pub id: AppId,
+    pub name: String,
+    pub version: String,
+    /// A zip file, at an `https` address.
+    pub url: String,
+    pub file_name: String,
+    pub size: Option<u64>,
+    /// 64 letters of hexadecimal, where the site says.
+    pub sha256: Option<String>,
+    pub place: Place,
+    /// Other add-ons it does not work without, each with the version it names.
+    pub needs: Vec<(AppId, String)>,
+}
+
+/// Where in a game an add-on goes, and in what shape its file is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// World of Warcraft: the file's folders go into `Interface/AddOns` of the versions of
+    /// the game it is made for.
+    Warcraft(Vec<Warcraft>),
+    /// A game made with Unity, by its number at Steam: into the folders of the mod loader
+    /// BepInEx, in the game's own folder.
+    BepInEx(u64),
+    /// BepInEx itself, as a site packs it for that game: into the game's own folder.
+    BepInExItself(u64),
+}
+
+/// The versions of World of Warcraft that are played side by side, each in a folder of its
+/// own beside the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Warcraft {
+    /// The game as it is today.
+    Retail,
+    /// The expansions played again, one after another.
+    Classic,
+    /// The game as it first was.
+    ClassicEra,
+}
+
+impl Warcraft {
+    pub const ALL: [Warcraft; 3] = [Warcraft::Retail, Warcraft::Classic, Warcraft::ClassicEra];
+
+    /// Its folder in World of Warcraft's.
+    pub fn folder(self) -> &'static str {
+        match self {
+            Warcraft::Retail => "_retail_",          // (not shown)
+            Warcraft::Classic => "_classic_",        // (not shown)
+            Warcraft::ClassicEra => "_classic_era_", // (not shown)
+        }
+    }
+}
 
 /// Is `game` what this add-on is for? Also where the list has the game from another
 /// store than the add-on's.
@@ -60,7 +117,7 @@ pub fn under_their_games<T>(all: Vec<T>, of: impl for<'a> Fn(&'a T) -> Vec<&'a A
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{AddsTo, AppId};
+    use crate::model::AddsTo;
 
     fn app(id: &str, to: Option<&str>) -> AppSummary {
         let mut app = AppSummary::new(AppId::parse(id).unwrap(), id);
