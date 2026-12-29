@@ -704,6 +704,15 @@ impl Catalog {
         self.built_in = crate::built_in::found(&self.platform, menu);
     }
 
+    /// Look for the Mac apps that say where their own newer versions are in this folder, and
+    /// in no other: a made-up device's own, for a demonstration and for tests.
+    pub fn look_for_mac_apps(&mut self, folder: &std::path::Path) {
+        use crate::source::sparkle::Sparkle;
+        self.sources.retain(|source| source.kind() != SourceKind::Sparkle);
+        let sparkle = Sparkle::new(self.http.clone(), &self.platform).in_folders(vec![folder.to_path_buf()]);
+        self.sources.push(Arc::new(sparkle));
+    }
+
     /// Is this app part of the system itself, which then also brings its new versions?
     pub fn is_built_in(&self, id: &AppId) -> bool {
         self.built_in.iter().any(|app| app.is(id))

@@ -1322,6 +1322,14 @@ impl Http for DemoHttp {
             ] })
             .to_string());
         }
+        // Where a Mac app of that maker says its newest version is (see `source::sparkle`).
+        if url == "https://larkspur.example/mac.xml" {
+            return Ok("<rss><channel><item><sparkle:version>42</sparkle:version>\
+                <sparkle:shortVersionString>4.2.0</sparkle:shortVersionString>\
+                <enclosure url=\"https://dl.larkspur.example/Larkspur-4.2.0.zip\" length=\"52428800\" \
+                sparkle:edSignature=\"c2ln\"/></item></channel></rss>"
+                .to_string());
+        }
         if url == "https://larkspur.example/download" {
             return Ok("<h1>Larkspur 4.2.0 for Linux</h1>".to_string());
         }
