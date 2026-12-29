@@ -402,10 +402,11 @@ pub trait Source: Send + Sync {
     }
 
     /// What other players made for this game and published here, most used first: each an
-    /// add-on of its own, with a page. (What the game's own makers add is
+    /// add-on of its own, with a page; and whether that is all there is, by what the site
+    /// answered and not by what was left out of that here. (What the game's own makers add is
     /// [`Source::add_ons`].)
-    fn community_add_ons(&self, _game: &crate::model::AppId, _limit: usize) -> Result<Vec<AppSummary>> {
-        Ok(Vec::new())
+    fn community_add_ons(&self, _game: &crate::model::AppId, limit: usize) -> Result<crate::addons::Community> {
+        Ok(crate::addons::Community::first_of(Vec::new(), limit))
     }
 
     /// The other source that those of this game are had from, where that is one: they are not

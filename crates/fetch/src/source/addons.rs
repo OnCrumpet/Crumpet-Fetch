@@ -31,7 +31,7 @@ mod luanti;
 use super::github::{GitHub, Repo, SearchResponse};
 use super::Source;
 use crate::addons::games::{self, Game, Key, Site, GAMES};
-use crate::addons::{is_meant, Package, Place, Warcraft};
+use crate::addons::{is_meant, is_whole, Community, Package, Place, Warcraft};
 use crate::asset::{AssetInfo, Format, TargetArch, TargetOs};
 use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};
@@ -111,6 +111,8 @@ const MANAGERS: [(&str, &str); 2] = [("ebkr", "r2modman"), ("Kesomannen", "GaleM
 /// How many of Thunderstore's pages of twenty a list goes through.
 const PAGES: usize = 3;
 const PER_PAGE: usize = 20;
+/// How many projects GitHub is asked to name at a time.
+const ON_A_PAGE: usize = 50;
 /// How many projects are asked at once what they publish.
 const ASKED_AT_ONCE: usize = 12;
 /// How many releases, newest first, are looked into for one that can be installed.
@@ -455,11 +457,17 @@ impl AddOns {
 
     /// Those of the lists that are here already which somebody who named no game means by
     /// this (see `addons::is_meant`). A list that everybody has holds names that begin with
-    /// "Reddit" and "Minecraft": of one of those, the whole name.
+    /// "Reddit" and "Minecraft", and some that are "Solar" and "Soup": of one of those, the
+    /// whole name, and from six letters on. ("Blueprint" is one of them, and may be meant. An
+    /// app of the same name goes before it: see `addons::make_way_for_apps`.)
     fn known_on_lists(&self, typed: &str) -> Vec<AppSummary> {
         let of_one = |list: &dyn OneList| -> Vec<AppSummary> {
-            let is_it = if list.is_everywhere() { crate::addons::is_whole } else { is_meant };
-            list.known().into_iter().filter(|app| is_it(typed, &app.name)).collect()
+            let telling = words(typed).concat().chars().count() >= crate::addons::TELLING;
+            let is_it = |name: &str| match list.is_everywhere() {
+                true => telling && is_whole(typed, name),
+                false => is_meant(typed, name),
+            };
+            list.known().into_iter().filter(|app| is_it(&app.name)).collect()
         };
         self.lists.iter().flat_map(|(_, list)| of_one(list.as_ref())).collect()
     }
@@ -481,13 +489,16 @@ impl AddOns {
 
     /// The three searches a list of add-ons is made of, and which holds the well-known.
     fn lists(&self) -> [String; 3] {
-        let topics = TOPICS.map(|topic| self.found_at(&topic_query(topic), 50));
+        let topics = TOPICS.map(|topic| self.found_at(&topic_query(topic), ON_A_PAGE));
         let [first, second] = topics;
-        [self.found_at(&well_known_query(), 50), first, second]
+        [self.found_at(&well_known_query(), ON_A_PAGE), first, second]
     }
 
     fn read_projects(&self, answer: &str) -> Vec<AppSummary> {
-        let Ok(found) = serde_json::from_str::<SearchResponse>(answer) else { return Vec::new() };
+        serde_json::from_str(answer).map(|found| self.projects(found)).unwrap_or_default()
+    }
+
+    fn projects(&self, found: SearchResponse) -> Vec<AppSummary> {
         found.items.into_iter().filter(for_the_game).filter_map(|repo| self.project(repo.into())).collect()
     }
 
@@ -543,16 +554,20 @@ impl AddOns {
     /// Add-ons for World of Warcraft that can be installed from here, most starred first.
     /// None at all is an error where something was not answered: it may have been the answer
     /// that had some.
-    fn for_warcraft(&self, limit: usize) -> Result<Vec<AppSummary>> {
-        let answers: Vec<Result<String>> = std::thread::scope(|scope| {
-            let asked: Vec<_> = self.lists().into_iter().map(|url| scope.spawn(move || self.http.get(&url))).collect();
+    fn for_warcraft(&self, limit: usize) -> Result<Community> {
+        let ask = |url: String| -> Result<SearchResponse> { Ok(serde_json::from_str(&self.http.get(&url)?)?) };
+        let answers: Vec<Result<SearchResponse>> = std::thread::scope(|scope| {
+            let asked: Vec<_> = self.lists().into_iter().map(|url| scope.spawn(move || ask(url))).collect();
             asked.into_iter().filter_map(|one| one.join().ok()).collect()
         });
         let mut all: Vec<AppSummary> = Vec::new();
-        let mut failed = None;
+        let (mut failed, mut more) = (None, false);
         for answer in answers {
             match answer {
-                Ok(answer) => all.extend(self.read_projects(&answer)),
+                Ok(answer) => {
+                    more |= answer.total_count > ON_A_PAGE;
+                    all.extend(self.projects(answer));
+                }
                 Err(e) => failed = failed.or(Some(e)),
             }
         }
@@ -562,6 +577,7 @@ impl AddOns {
         let mut fitting = Vec::new();
         for some in all.chunks(ASKED_AT_ONCE) {
             if fitting.len() >= limit {
+                more = true;
                 break;
             }
             std::thread::scope(|scope| {
@@ -574,11 +590,12 @@ impl AddOns {
                 }
             });
         }
+        let whole = failed.is_none();
         if let (true, Some(e)) = (fitting.is_empty(), failed) {
             return Err(e);
         }
-        fitting.truncate(limit);
-        Ok(fitting)
+        let first = Community::first_of(fitting, limit);
+        Ok(Community { whole, more: more || first.more, ..first })
     }
 
     /// A well-known project as far as it is known without asking anybody.
@@ -750,27 +767,32 @@ impl AddOns {
         Ok((apps.filter_map(|one| one.shown(game)).collect(), listing.count))
     }
 
-    fn community(&self, game: &'static Game, limit: usize) -> Result<Vec<AppSummary>> {
+    fn community(&self, game: &'static Game, limit: usize) -> Result<Community> {
         let mut all: Vec<AppSummary> = Vec::new();
+        let (mut whole, mut more) = (true, false);
         for page in 1..=PAGES {
             let read = self.http.get(&self.listing_at(game, "", page));
             match read.and_then(|answer| self.read_listing(game, &answer)) {
                 Ok((some, count)) => {
                     all.extend(some);
-                    if all.len() >= limit || count <= page * PER_PAGE {
+                    more = count > page * PER_PAGE;
+                    if all.len() >= limit || !more {
                         break;
                     }
                 }
                 // (What was found so far is better than nothing.)
-                Err(_) if page > 1 => break,
+                Err(_) if page > 1 => {
+                    whole = false;
+                    break;
+                }
                 Err(e) => return Err(e),
             }
         }
         // (Something published between two of the requests moves the rest along.)
         let mut seen = HashSet::new();
         all.retain(|app| seen.insert(app.id.clone()));
-        all.truncate(limit);
-        Ok(all)
+        let first = Community::first_of(all, limit);
+        Ok(Community { whole, more: more || first.more, ..first })
     }
 
     /// The same among the lists that a game's page has fetched already. Nobody is asked: each
@@ -1188,16 +1210,15 @@ impl Source for AddOns {
         games::game(game).filter(|game| game.site == Site::GitHub).map(|_| SourceKind::GitHub)
     }
 
-    fn community_add_ons(&self, game: &AppId, limit: usize) -> Result<Vec<AppSummary>> {
+    fn community_add_ons(&self, game: &AppId, limit: usize) -> Result<Community> {
+        let all = |all| Community::first_of(all, limit);
         match games::game(game) {
             Some(game) if game.site == Site::GitHub => self.for_warcraft(limit),
             Some(game) if game.site.is_one_list() => {
-                let mut all = self.list(game.site).map_or(Ok(Vec::new()), |list| list.all())?;
-                all.truncate(limit);
-                Ok(all)
+                self.list(game.site).map_or(Ok(Vec::new()), |list| list.all()).map(all)
             }
             Some(game) if self.asks_for(game) => self.community(game, limit),
-            _ => Ok(Vec::new()),
+            _ => Ok(all(Vec::new())),
         }
     }
 
@@ -1320,7 +1341,7 @@ mod tests {
     fn thunderstore_is_not_asked() {
         let web = Arc::new(Web::with(&[("/listing/valheim/", VALHEIM)]));
         let source = AddOns::new(web.clone());
-        assert_eq!(source.community_add_ons(&valheim(), 10).unwrap(), Vec::new());
+        assert_eq!(source.community_add_ons(&valheim(), 10).unwrap().apps, Vec::new());
         assert_eq!(source.search("valheim inventory", 10).unwrap(), Vec::new());
         let key = "thunderstore/valheim/RandyKnapp/EpicLoot";
         assert!(source.summary(key).is_err() && source.releases(key).is_err() && source.about(key).is_err());
@@ -1368,7 +1389,7 @@ mod tests {
         ]));
         let source = AddOns::with_api(web.clone(), "https://api").asking_thunderstore();
         let warcraft = AppId::parse("launcher:battle-net/world-of-warcraft").unwrap();
-        let found = source.community_add_ons(&warcraft, 10).unwrap();
+        let found = source.community_add_ons(&warcraft, 10).unwrap().apps;
         let told: Vec<_> = found.iter().map(|app| (app.name.as_str(), app.version.as_deref())).collect();
         assert_eq!(told, [("BigWigs", Some("v433")), ("Bartender4", Some("4.19.3"))]);
         let first = &found[0];
@@ -1377,7 +1398,7 @@ mod tests {
         assert_eq!(first.adds_to.as_ref().map(|to| (&to.id, to.name.as_str())), Some((&warcraft, "World of Warcraft")));
         assert!(web.asked().iter().any(|url| url.contains("/VgerMods/Pawn/releases/latest/")));
         // The one that publishes nothing to install is not asked about a second time.
-        assert_eq!(source.community_add_ons(&warcraft, 10).unwrap().len(), 2);
+        assert_eq!(source.community_add_ons(&warcraft, 10).unwrap().apps.len(), 2);
         assert!(!web.asked().iter().any(|url| url.contains("Pawn") || url.contains("Bars-Old")));
         // GitHub not to be reached is said, and is no empty list.
         let offline = Web::with(&[("search/repositories", "offline")]);
@@ -1385,14 +1406,14 @@ mod tests {
             .asking_thunderstore()
             .community_add_ons(&warcraft, 10)
             .is_err());
-        assert!(source.community_add_ons(&AppId::new(SourceKind::Steam, "10"), 10).unwrap().is_empty());
+        assert!(source.community_add_ons(&AppId::new(SourceKind::Steam, "10"), 10).unwrap().apps.is_empty());
     }
 
     #[test]
     fn a_games_mods_are_listed_without_the_old_ones_and_the_managers() {
         let source = AddOns::with_api(Arc::new(Web::with(&[("/listing/valheim/", VALHEIM)])), "https://api")
             .asking_thunderstore();
-        let found = source.community_add_ons(&valheim(), 10).unwrap();
+        let found = source.community_add_ons(&valheim(), 10).unwrap().apps;
         let [slots] = found.as_slice() else { panic!("{found:?}") };
         assert_eq!(slots.id.to_string(), "addon:thunderstore/valheim/RandyKnapp/EquipmentAndQuickSlots");
         assert_eq!((slots.author.as_str(), slots.origin.as_deref()), ("RandyKnapp", Some("Thunderstore")));
@@ -1602,11 +1623,12 @@ mod tests {
             source.search(query, 10).unwrap().into_iter().map(|app| app.name).collect()
         };
         // Each is in the names of some of Balatro's mods, and some begin one.
-        for query in ["steam", "video", "clock", "art", "reddit", "minecraft", "twitch", "mobile", "d6 jokers extra"] {
+        for query in ["steam", "video", "clock", "art", "reddit", "minecraft", "twitch", "mobile", "solar", "soup"] {
             assert_eq!(names(query), Vec::<String>::new(), "{query}");
         }
         assert_eq!(names("steamodded"), ["Steamodded"]);
         assert_eq!(names("Talisman"), ["Talisman"]);
+        assert_eq!(names("blueprint"), ["Blueprint"], "an everyday word, and all of a mod's name");
         // World of Warcraft's best known, by the list that is in this file.
         let [bartender] = source.search("bartender", 10).unwrap().try_into().unwrap();
         assert_eq!(bartender.id.to_string(), "addon:github/world-of-warcraft/Nevcairiel/Bartender4");
@@ -1701,12 +1723,36 @@ mod tests {
         let found = ("search/repositories", PROJECTS);
         assert_eq!(list(&[("search/repositories", "offline")]), (Vec::new(), false));
         assert_eq!(list(&[found, silent]), (Vec::new(), false), "found, and none could be looked into");
-        assert_eq!(list(&[found, known, silent]), (vec!["BigWigs".to_string()], true));
+        assert_eq!(list(&[found, known, silent]), (vec!["BigWigs".to_string()], false), "the others may be more");
         assert_eq!(list(&[found]), (Vec::new(), true), "none of them has anything to install");
+        assert_eq!(list(&[("search/repositories", "<html>")]), (Vec::new(), false), "not a list at all");
         // One of the three lists was not heard, and the others had nothing.
         let nothing = ("search/repositories", r#"{"items":[]}"#);
         assert_eq!(list(&[("q=repo:", "offline"), nothing]), (Vec::new(), false));
         assert!(catalog(false, &[]).community_add_ons(&AppId::new(SourceKind::Steam, "10")).whole);
+    }
+
+    #[test]
+    fn a_site_that_has_more_than_was_asked_for_says_so() {
+        let warcraft = world_of_warcraft().id();
+        let more = |found: &str, limit: usize| {
+            let web = Web::with(&[("search/repositories", found), ("/release.json", BIGWIGS)]);
+            let all = AddOns::with_api(Arc::new(web), "https://api").community_add_ons(&warcraft, limit).unwrap();
+            (all.apps.len(), all.whole, all.more)
+        };
+        assert_eq!((more(PROJECTS, 3), more(PROJECTS, 2)), ((3, true, false), (2, true, true)));
+        let of_many = PROJECTS.replace(r#""total_count":4"#, r#""total_count":2954"#);
+        assert_eq!(more(&of_many, 3), (3, true, true));
+        // Thunderstore counts them, and its second page may not come.
+        let valheims = |answers: &[(&'static str, &str)]| {
+            let source = AddOns::with_api(Arc::new(Web::with(answers)), "https://api").asking_thunderstore();
+            let all = source.community_add_ons(&valheim(), 10).unwrap();
+            (all.apps.len(), all.whole, all.more)
+        };
+        let many = VALHEIM.replace(r#""count":5"#, r#""count":500"#);
+        assert_eq!(valheims(&[("/listing/valheim/", VALHEIM)]), (1, true, false));
+        assert_eq!(valheims(&[("/listing/valheim/", &many)]), (1, true, true));
+        assert!(!valheims(&[("page=2", "offline"), ("/listing/valheim/", &many)]).1);
     }
 
     /// Something on GitHub, as a source of add-ons shows it: one like any other, and one
@@ -1727,8 +1773,8 @@ mod tests {
             assert!(crate::declined::declined(&round));
             Ok(vec![bars, round])
         }
-        fn community_add_ons(&self, _: &AppId, limit: usize) -> Result<Vec<AppSummary>> {
-            self.search("", limit)
+        fn community_add_ons(&self, _: &AppId, limit: usize) -> Result<Community> {
+            Ok(Community::first_of(self.search("", limit)?, limit))
         }
         fn search_hits_are_final(&self) -> Option<&'static str> {
             Some("Game add-on")
@@ -1748,11 +1794,61 @@ mod tests {
     }
 
     #[test]
-    fn what_says_it_gets_round_a_check_is_not_among_the_add_ons() {
-        let catalog = with_made(Arc::default());
-        let names = |apps: Vec<AppSummary>| apps.into_iter().map(|app| app.name).collect::<Vec<_>>();
-        assert_eq!(names(catalog.search("bars").apps), ["Bars"]);
-        assert_eq!(names(catalog.community_add_ons(&world_of_warcraft().id()).apps), ["Bars"]);
+    fn a_search_leaves_out_an_add_on_that_says_it_gets_round_a_check() {
+        let found = with_made(Arc::default()).search("bars").apps;
+        assert_eq!(found.into_iter().map(|app| app.name).collect::<Vec<_>>(), ["Bars"]);
+    }
+
+    #[test]
+    fn a_games_list_leaves_out_an_add_on_that_says_it_gets_round_a_check() {
+        let listed = with_made(Arc::default()).community_add_ons(&world_of_warcraft().id()).apps;
+        assert_eq!(listed.into_iter().map(|app| app.name).collect::<Vec<_>>(), ["Bars"]);
+    }
+
+    /// An everyday word that a mod of Balatro is called by finds it, on purpose: somebody may
+    /// mean it. It makes way for an app of that name.
+    #[test]
+    fn a_mod_called_by_an_everyday_word_makes_way_for_an_app_of_that_name() {
+        /// A store with one app, which a search finds or does not.
+        struct One(AppSummary, bool);
+        impl Source for One {
+            fn kind(&self) -> SourceKind {
+                self.0.id.source
+            }
+            fn available_on(&self, _: &Platform) -> bool {
+                true
+            }
+            fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+                Ok(self.1.then(|| self.0.clone()).into_iter().collect())
+            }
+            fn search_hits_are_final(&self) -> Option<&'static str> {
+                Some("App")
+            }
+            fn summary(&self, _: &str) -> Result<AppSummary> {
+                Ok(self.0.clone())
+            }
+            fn releases(&self, _: &str) -> Result<Vec<Release>> {
+                Ok(Vec::new())
+            }
+        }
+        let found = |app: &str, name: &str, installed: bool, query: &str| -> Vec<String> {
+            let app = AppSummary::new(AppId::parse(app).unwrap(), name);
+            let mut game = AppSummary::new(AppId::new(SourceKind::Steam, "2379780"), "Balatro");
+            game.installed_version = installed.then(|| "installed".to_string());
+            let web: Arc<dyn Http> = Arc::new(Web::default());
+            let add_ons = Arc::new(AddOns::new(web.clone()));
+            let sources: Vec<Arc<dyn Source>> = vec![Arc::new(One(game, false)), Arc::new(One(app, true)), add_ons];
+            let linux = Platform::preset("linux-x64-arch").unwrap();
+            let catalog = crate::Catalog::with_sources(linux, web, sources, Default::default());
+            let mut names: Vec<String> = catalog.search(query).apps.into_iter().map(|app| app.name).collect();
+            names.sort();
+            names
+        };
+        let (other, app) = ("flathub:org.example.Other", "flathub:org.example.Blueprint");
+        assert_eq!(found(other, "Other", false, "blueprint"), ["Balatro", "Blueprint", "Other"]);
+        assert_eq!(found(app, "Blueprint", false, "blueprint"), ["Blueprint"]);
+        assert_eq!(found(app, "Blueprint", true, "blueprint"), ["Balatro", "Blueprint", "Blueprint"]);
+        assert!(found(app, "Blueprint", false, "balatro blueprint").len() >= 3, "the game is named");
     }
 
     #[test]

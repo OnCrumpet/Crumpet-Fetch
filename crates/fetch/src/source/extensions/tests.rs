@@ -216,7 +216,7 @@ fn blender_is_given_the_file_for_this_system_and_which_blenders_it_is_for() {
     let web = Web::with(&[("/api/v1/extensions/", BLENDER)]);
     let blender = id("flathub:org.blender.Blender");
     let linux = source(web.clone(), "blender", LINUX, None);
-    let listed = linux.community_add_ons(&blender, 48).unwrap();
+    let listed = linux.community_add_ons(&blender, 48).unwrap().apps;
     assert_eq!(names(&listed), ["DirectDim", "FDMfier"]);
     assert!(listed.iter().all(|app| app.adds_to.as_ref().unwrap().id == blender));
     let one = linux.extension("blender/add-ons/fdmfier", None).unwrap();
@@ -224,12 +224,12 @@ fn blender_is_given_the_file_for_this_system_and_which_blenders_it_is_for() {
     assert_eq!((one.app_from.as_deref(), one.app_before.as_deref()), (Some("5.2.0"), Some("5.4.0")));
     // Nothing for Windows is made of the files for the two others.
     let windows = source(web, "blender-windows", "windows-x64", None);
-    assert_eq!(names(&windows.community_add_ons(&blender, 48).unwrap()), ["DirectDim"]);
+    assert_eq!(names(&windows.community_add_ons(&blender, 48).unwrap().apps), ["DirectDim"]);
     assert!(windows.extension("blender/add-ons/fdmfier", None).is_err());
     // What Blender takes back is gone here too.
     let less = BLENDER.replace(r#""blocklist":[]"#, r#""blocklist":[{"id":"direct_dim","reason":"harmful"}]"#);
     let less = source(Web::with(&[("/api/v1/extensions/", &less)]), "blender-blocked", LINUX, None);
-    assert_eq!(names(&less.community_add_ons(&blender, 48).unwrap()), ["FDMfier"]);
+    assert_eq!(names(&less.community_add_ons(&blender, 48).unwrap().apps), ["FDMfier"]);
 }
 
 #[test]
@@ -287,7 +287,7 @@ fn kodis_list_is_checked_and_kept_for_a_day() {
     assert!(matches!(wrong.community_add_ons(&kodi, 48), Err(Error::DigestMismatch { .. })));
     let right = web(&sum);
     let there = source(right.clone(), "kodi-right", LINUX, None);
-    assert_eq!(names(&there.community_add_ons(&kodi, 48).unwrap()), ["Trakt"]);
+    assert_eq!(names(&there.community_add_ons(&kodi, 48).unwrap().apps), ["Trakt"]);
     assert_eq!(right.asked().len(), 2);
     assert_eq!(names(&there.search("trakt for kodi", 10).unwrap()), ["Trakt"]);
     assert_eq!(there.extension("kodi/official/script.trakt", None).unwrap().file, None);
@@ -348,6 +348,39 @@ fn a_search_and_an_apps_page_show_its_add_ons() {
     assert!(catalog.extension(&java, None, false).is_err() && catalog.extension(&java, None, true).is_ok());
 }
 
+/// By the site's own count, and not by what was left out of its answer here.
+#[test]
+fn a_site_says_whether_that_is_all_it_has() {
+    let list = |answers: &[(&'static str, &str)], app: &str, limit: usize| {
+        let source = source(Web::with(answers), "all-it-has", LINUX, Some("48"));
+        let all = source.community_add_ons(&id(app), limit).unwrap();
+        (all.apps.len(), all.whole, all.more)
+    };
+    let codium = "flathub:com.vscodium.codium";
+    // (Five were answered, of which two can be shown.)
+    assert_eq!(list(&[("/-/search", PYTHON)], codium, 5), (2, true, false));
+    let of_many = PYTHON.replace(r#""totalSize":5"#, r#""totalSize":9000"#);
+    assert_eq!(list(&[("/-/search", &of_many)], codium, 5), (2, true, true));
+    let blender = "flathub:org.blender.Blender";
+    let answers = [("/api/v1/extensions/", BLENDER)];
+    assert_eq!((list(&answers, blender, 2), list(&answers, blender, 1)), ((2, true, false), (1, true, true)));
+    // A page of GNOME's is full with 25. One of these is odd, and is counted all the same.
+    let page = |from: usize, count: usize| {
+        let one = |at: usize| match at {
+            7 => serde_json::json!({ "pk": "seven" }),
+            _ => serde_json::json!({ "uuid": format!("a{at}@x.org"), "name": "A", "pk": at }),
+        };
+        serde_json::json!({ "extensions": (from..from + count).map(one).collect::<Vec<_>>() }).to_string()
+    };
+    let (first, second, short) = (page(1, 25), page(26, 25), page(26, 3));
+    let gnome = |answers: &[(&'static str, &str)]| list(answers, "pacman:gnome-shell", 48);
+    let first = ("&page=1&", first.as_str());
+    assert_eq!(gnome(&[first, ("&page=2&", &second)]), (48, true, true));
+    assert_eq!(gnome(&[first, ("&page=2&", &short)]), (27, true, false));
+    assert_eq!(gnome(&[first]), (24, true, false), "the page after the last is not there");
+    assert!(!gnome(&[first, ("&page=2&", "offline")]).1);
+}
+
 /// The whole of what the sites answered, where somebody has put it into this folder.
 #[test]
 #[ignore = "needs CRUMPET_REAL_ANSWERS, a folder with the answers named below"]
@@ -374,7 +407,7 @@ fn the_real_lists_are_read() {
         ("/extension-query/", &answer("g-q.json")),
         ("/extension-info/", &answer("g-i.json")),
     ]);
-    let editors = openvsx::most_used(web.as_ref(), 20).unwrap();
+    let editors = openvsx::most_used(web.as_ref(), 20).unwrap().all;
     let java = Key::read("open-vsx/redhat/java").unwrap();
     let java = openvsx::one(web.as_ref(), &java, None, &Platform::preset(LINUX).unwrap()).unwrap();
     let shell = gnome::search(web.as_ref(), "dash", Some("48")).unwrap();

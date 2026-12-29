@@ -8,7 +8,7 @@
 //!   (The file itself then comes from openvsx.eclipsecontent.org.)
 
 use super::super::addons::day;
-use super::{some, Entry, Fetched, Sum};
+use super::{some, Entry, Fetched, Listed, Sum};
 use crate::addons::apps::{Key, Site};
 use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};
@@ -22,6 +22,9 @@ const SITE: &str = "https://open-vsx.org"; // (not shown)
 struct Found {
     #[serde(deserialize_with = "crate::source::each")]
     extensions: Vec<One>,
+    /// How many there are, not only in this answer.
+    #[serde(default, rename = "totalSize")]
+    total: usize,
 }
 
 /// An extension, in a list or by itself.
@@ -129,17 +132,21 @@ fn ours(url: &str) -> bool {
     url.strip_prefix(SITE).is_some_and(|rest| rest.starts_with('/')) && super::https(url)
 }
 
-fn read(answer: &str) -> Result<Vec<Entry>> {
+fn read(answer: &str) -> Result<(Vec<Entry>, usize)> {
     let found: Found = serde_json::from_str(answer)?;
-    Ok(found.extensions.into_iter().filter(|one| !one.deprecated).filter_map(|one| one.entry(None)).collect())
+    let kept = found.extensions.into_iter().filter(|one| !one.deprecated);
+    Ok((kept.filter_map(|one| one.entry(None)).collect(), found.total))
 }
 
-pub(super) fn most_used(http: &dyn Http, limit: usize) -> Result<Vec<Entry>> {
-    read(&http.get(&format!("{SITE}/api/-/search?size={limit}&sortBy=downloadCount&sortOrder=desc"))?)
+pub(super) fn most_used(http: &dyn Http, limit: usize) -> Result<Listed> {
+    let url = format!("{SITE}/api/-/search?size={limit}&sortBy=downloadCount&sortOrder=desc");
+    let (all, total) = read(&http.get(&url)?)?;
+    Ok(Listed { all, whole: true, more: total > limit })
 }
 
 pub(super) fn search(http: &dyn Http, typed: &str) -> Result<Vec<Entry>> {
     read(&http.get(&format!("{SITE}/api/-/search?query={}&size=20&sortBy=relevance", url_encode(typed)))?)
+        .map(|(all, _)| all)
 }
 
 fn read_one(http: &dyn Http, key: &Key, version: Option<&str>) -> Result<One> {

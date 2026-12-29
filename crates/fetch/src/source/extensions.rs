@@ -31,6 +31,7 @@ mod openvsx;
 use super::addons::{words, GENERIC};
 use super::Source;
 use crate::addons::apps::{self, App, Extension, File, Key, Site};
+use crate::addons::Community;
 use crate::asset::{AssetInfo, Format, TargetArch, TargetOs};
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
@@ -118,6 +119,15 @@ pub struct Extensions {
     shell: OnceLock<Option<String>>,
 }
 
+/// The first of what a site has for an app.
+struct Listed {
+    all: Vec<Entry>,
+    /// All that was asked for it answered.
+    whole: bool,
+    /// It has more, by its own count.
+    more: bool,
+}
+
 /// What was typed, as this source reads it.
 struct Asked {
     /// The app that is named in it.
@@ -201,11 +211,12 @@ impl Extensions {
         site != Site::Gnome || self.platform.os == Os::Linux
     }
 
-    fn list(&self, site: Site, limit: usize) -> Result<Vec<Entry>> {
+    fn list(&self, site: Site, limit: usize) -> Result<Listed> {
+        let all = |all: Vec<Entry>| Listed { more: all.len() > limit, whole: true, all };
         match site {
             Site::OpenVsx => openvsx::most_used(self.http.as_ref(), limit),
-            Site::Blender => blender::list(self.http.as_ref(), &self.platform),
-            Site::Kodi => self.kodi.read(self.http.as_ref(), &self.platform),
+            Site::Blender => blender::list(self.http.as_ref(), &self.platform).map(all),
+            Site::Kodi => self.kodi.read(self.http.as_ref(), &self.platform).map(all),
             Site::Gnome => gnome::most_used(self.http.as_ref(), self.shell(), limit),
         }
     }
@@ -213,10 +224,10 @@ impl Extensions {
     fn search_at(&self, site: Site, asked: &Asked, limit: usize) -> Result<Vec<Entry>> {
         let typed = asked.words.join(" ");
         let mut found = match site {
-            _ if asked.words.is_empty() => self.list(site, limit)?,
+            _ if asked.words.is_empty() => self.list(site, limit)?.all,
             Site::OpenVsx => openvsx::search(self.http.as_ref(), &typed)?,
             Site::Gnome => gnome::search(self.http.as_ref(), &typed, self.shell())?,
-            Site::Blender | Site::Kodi => self.list(site, limit)?,
+            Site::Blender | Site::Kodi => self.list(site, limit)?.all,
         };
         found.retain(|entry| asked.is_in(entry));
         Ok(found)
@@ -342,10 +353,13 @@ impl Source for Extensions {
         Some(AppSummary::new(app.id(&self.platform), app.name))
     }
 
-    fn community_add_ons(&self, id: &AppId, limit: usize) -> Result<Vec<AppSummary>> {
-        let Some(app) = apps::app(id).filter(|app| self.has_a_use(app.site)) else { return Ok(Vec::new()) };
-        let all = self.list(app.site, limit)?.into_iter().take(limit);
-        Ok(all.map(|entry| entry.shown(app, &self.platform)).collect())
+    fn community_add_ons(&self, id: &AppId, limit: usize) -> Result<Community> {
+        let Some(app) = apps::app(id).filter(|app| self.has_a_use(app.site)) else {
+            return Ok(Community::first_of(Vec::new(), limit));
+        };
+        let Listed { all, whole, more } = self.list(app.site, limit)?;
+        let apps = all.into_iter().take(limit).map(|entry| entry.shown(app, &self.platform)).collect();
+        Ok(Community { apps, whole, more })
     }
 
     fn extension(&self, key: &str, version: Option<&str>) -> Result<Extension> {

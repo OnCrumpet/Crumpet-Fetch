@@ -54,6 +54,9 @@ impl GitHub {
 
 #[derive(Deserialize)]
 pub(super) struct SearchResponse {
+    /// How many there are, not only on this page.
+    #[serde(default)]
+    pub(super) total_count: usize,
     #[serde(deserialize_with = "super::each")]
     pub(super) items: Vec<Repo>,
 }
