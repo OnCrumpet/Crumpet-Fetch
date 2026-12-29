@@ -147,9 +147,48 @@ fn a_version_for_apples_own_processors_is_not_for_an_intel_mac() {
     let (sparkle, dir) = mac("arm", &text);
     let path = put(&dir, "Harbor", &plist("com.example.Harbor", "1.5", "150", FEED));
     let here = installed_at(&path).unwrap();
-    assert_eq!(sparkle.offer(&here).unwrap().unwrap().version, "1.7");
+    let version = |now: Newer| match now {
+        Newer::Offered(offer) => offer.version,
+        other => format!("{other:?}"),
+    };
+    assert_eq!(version(sparkle.offer(&here).unwrap()), "1.7");
     let intel = Mac { arch: Arch::X86_64, ..sparkle.mac };
-    assert_eq!(offered(&Feed(text), &here, intel).unwrap().unwrap().version, "1.6");
+    assert_eq!(version(offered(&Feed(text), &here, intel).unwrap()), "1.6");
+}
+
+/// "You have the newest version" is said of no app that has a newer one it cannot be given
+/// here, nor where its maker's list cannot be read.
+#[test]
+fn a_newer_version_that_is_not_for_this_mac_is_not_kept_quiet() {
+    let needs = |what: &str| format!("<sparkle:{what}");
+    let not_here = [
+        item("200", "2.0", &needs("minimumSystemVersion>99.0</sparkle:minimumSystemVersion>")),
+        item("200", "2.0", &needs("minimumUpdateVersion>190</sparkle:minimumUpdateVersion>")),
+        item("200", "2.0", "").replace("sparkle:edSignature", "sparkle:dsaSignature"),
+        item("200", "2.0", "").replace(".zip?", ".pkg?"),
+    ];
+    for newer in not_here {
+        let (sparkle, dir) = mac("not-here", &feed(&[newer.clone(), item("150", "1.5", "")]));
+        put(&dir, "Harbor", &plist("com.example.Harbor", "1.5", "150", FEED));
+        let releases = sparkle.releases("com.example.Harbor").unwrap();
+        assert_eq!(releases.len(), 1, "{newer}");
+        assert!(releases[0].version == "2.0" && releases[0].assets.is_empty(), "{newer}");
+    }
+    // Tests for those who asked for them, and what is only to be read, are no news.
+    let quiet = [
+        item("200", "2.0", &needs("channel>beta</sparkle:channel>")),
+        item("200", "2.0", &needs("informationalUpdate></sparkle:informationalUpdate>")),
+        item("150", "1.5", ""),
+    ];
+    let (sparkle, dir) = mac("quiet", &feed(&quiet));
+    put(&dir, "Harbor", &plist("com.example.Harbor", "1.5", "150", FEED));
+    assert!(sparkle.releases("com.example.Harbor").unwrap().is_empty());
+    for page in ["<html><body>Back soon</body></html>", "", &feed(&[])] {
+        let (sparkle, dir) = mac("unread", page);
+        put(&dir, "Harbor", &plist("com.example.Harbor", "1.5", "150", FEED));
+        let said = sparkle.releases("com.example.Harbor").unwrap_err().to_string();
+        assert!(said.contains("could not be read"), "{page}: {said}");
+    }
 }
 
 /// What counts is the maker's own number. The one people read may stay as it was, and is

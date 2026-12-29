@@ -58,6 +58,17 @@ pub struct Offer {
     notes: String,
 }
 
+/// What a feed has for the app that is here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Newer {
+    /// This version, which can be put in here.
+    Offered(Box<Offer>),
+    /// A newer one that cannot: it needs a newer macOS or another processor, comes with an
+    /// installer of its own, or is not signed in a way that can be checked. Its version.
+    NotForHere(String),
+    Nothing,
+}
+
 /// The texts at the top of a property list written as XML, and its yes-or-nos as "true".
 fn property_list(xml: &str) -> BTreeMap<String, String> {
     let (mut found, mut depth, mut key) = (BTreeMap::new(), 0, None::<String>);
@@ -219,18 +230,32 @@ fn order(a: &str, b: &str) -> Ordering {
     crate::version::compare(a, b).unwrap_or_else(|| compare_deb(a, b))
 }
 
-/// The newest version in a feed that is for this Mac and signed, whatever is installed.
+/// The newest version in a feed that is newer than the one here, for this Mac and signed.
 /// Not one its maker keeps for people who asked for tests (a channel), nor one that is
-/// only to be read about.
-fn newest_in(feed: &str, here: &Installed, mac: Mac) -> Option<Offer> {
+/// only to be read about. An error where the feed names no version at all, as a page that
+/// says "back soon" does: nothing is known then, least of all that this is the newest.
+fn newer_in(feed: &str, here: &Installed, mac: Mac) -> Result<Newer> {
     let feed = without(feed, "<!--", "-->");
     let mut newest: Option<Offer> = None;
+    let mut not_for_here: Option<(String, String)> = None;
+    let mut names_a_version = false;
     for item in feed.split("<item").skip(1) {
         let item = item.split("</item>").next().unwrap_or_default();
         // (The changes from one version to the next have files of their own.)
         let item = without(item, "<sparkle:deltas", "</sparkle:deltas>"); // (not shown)
         let say = |name: &str| inside(&item, name).map(words).filter(|text| !text.is_empty());
         let for_all = say("sparkle:channel").is_none() && !item.contains("<sparkle:informationalUpdate"); // (not shown)
+        let files = item.split("<enclosure").skip(1).filter_map(|rest| rest.split('>').next());
+        let mut files = files.filter(|file| attribute(file, "sparkle:os").is_none_or(|os| os == "macos")); // (not shown)
+        let file = files.next();
+        // (Older feeds say the version with the file.)
+        let said = |name: &str| say(name).or_else(|| file.and_then(|file| attribute(file, name)));
+        let Some(build) = said("sparkle:version") else { continue }; // (not shown)
+        names_a_version = true;
+        if !for_all || order(&build, &here.build) != Ordering::Greater {
+            continue;
+        }
+        let shown = said("sparkle:shortVersionString").unwrap_or_else(|| build.clone()); // (not shown)
         let fits = say("sparkle:minimumSystemVersion").is_none_or(|least| mac.is_at_least(&least)) // (not shown)
             && say("sparkle:maximumSystemVersion") // (not shown)
                 .and_then(|most| Some(crate::platform::macos_version(&most)? >= mac.macos?))
@@ -239,26 +264,16 @@ fn newest_in(feed: &str, here: &Installed, mac: Mac) -> Option<Offer> {
                 .is_none_or(|least| order(&here.build, &least) != Ordering::Less)
             && say("sparkle:hardwareRequirements") // (not shown)
                 .is_none_or(|needs| !needs.contains("arm64") || mac.arch == Arch::Aarch64);
-        if !for_all || !fits {
-            continue;
-        }
-        let files = item.split("<enclosure").skip(1).filter_map(|rest| rest.split('>').next());
-        let mut files = files.filter(|file| attribute(file, "sparkle:os").is_none_or(|os| os == "macos")); // (not shown)
-        let Some(file) = files.next() else { continue };
+        // (A file for another system only is no news for a Mac.)
+        let Some(file) = file else { continue };
         // (An installer for the whole Mac is the app's own to open: it asks for the password.)
         let packed = attribute(file, "url").unwrap_or_default(); // (not shown)
         let packed = packed.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
-        let is_installer = packed.ends_with(".pkg") || packed.ends_with(".mpkg"); // (not shown)
-        if is_installer || attribute(file, "sparkle:installationType").is_some_and(|kind| kind != "application") {
-            // (not shown)
-            continue;
-        }
+        let is_installer = packed.ends_with(".pkg") || packed.ends_with(".mpkg") // (not shown)
+            || attribute(file, "sparkle:installationType").is_some_and(|kind| kind != "application"); // (not shown)
         let offer = (|| {
-            // (Older feeds say the version with the file.)
-            let build = say("sparkle:version").or_else(|| attribute(file, "sparkle:version"))?; // (not shown)
-            let shown = say("sparkle:shortVersionString").or_else(|| attribute(file, "sparkle:shortVersionString")); // (not shown)
             Some(Offer {
-                version: shown.unwrap_or_else(|| build.clone()),
+                version: shown.clone(),
                 url: attribute(file, "url").filter(|url| url.starts_with("https://"))?, // (not shown)
                 signature: attribute(file, "sparkle:edSignature")?,                     // (not shown)
                 size: attribute(file, "length").and_then(|size| size.trim().parse().ok()).unwrap_or(0), // (not shown)
@@ -266,16 +281,28 @@ fn newest_in(feed: &str, here: &Installed, mac: Mac) -> Option<Offer> {
                 notes: say("description").map(|notes| crate::news::without_tags(&notes)).unwrap_or_default(),
                 asks: say("sparkle:minimumAutoupdateVersion") // (not shown)
                     .is_some_and(|least| order(&here.build, &least) == Ordering::Less),
-                build,
+                build: build.clone(),
             })
         })();
-        if let Some(offer) = offer {
-            if newest.as_ref().is_none_or(|best| order(&offer.build, &best.build) == Ordering::Greater) {
-                newest = Some(offer);
+        match offer.filter(|_| fits && !is_installer) {
+            Some(offer) => {
+                if newest.as_ref().is_none_or(|best| order(&offer.build, &best.build) == Ordering::Greater) {
+                    newest = Some(offer);
+                }
+            }
+            None => {
+                if not_for_here.as_ref().is_none_or(|(best, _)| order(&build, best) == Ordering::Greater) {
+                    not_for_here = Some((build, shown));
+                }
             }
         }
     }
-    newest
+    match (newest, not_for_here) {
+        (Some(offer), _) => Ok(Newer::Offered(Box::new(offer))),
+        (None, Some((_, version))) => Ok(Newer::NotForHere(version)),
+        (None, None) if names_a_version => Ok(Newer::Nothing),
+        (None, None) => Err(Error::NotFound("Its maker's list of versions could not be read.".to_string())),
+    }
 }
 
 /// "2026-12-08" of a feed's date.
@@ -283,10 +310,9 @@ fn day(date: &str) -> Option<String> {
     Some(crate::model::date_from_unix(crate::news::moment(date)?)).filter(|day| !day.is_empty())
 }
 
-/// The version its maker offers now, where that is newer than the one here.
-pub fn offered(http: &dyn Http, here: &Installed, mac: Mac) -> Result<Option<Offer>> {
-    let feed = http.get(&here.feed)?;
-    Ok(newest_in(&feed, here, mac).filter(|offer| order(&offer.build, &here.build) == Ordering::Greater))
+/// What its maker offers now that is newer than the one here.
+pub fn offered(http: &dyn Http, here: &Installed, mac: Mac) -> Result<Newer> {
+    newer_in(&http.get(&here.feed)?, here, mac)
 }
 
 /// Where a Mac keeps apps: everybody's, and the person's own.
@@ -372,7 +398,7 @@ impl Sparkle {
         self.all().into_iter().find(|app| app.bundle == bundle).ok_or_else(gone)
     }
 
-    fn offer(&self, here: &Installed) -> Result<Option<Offer>> {
+    fn offer(&self, here: &Installed) -> Result<Newer> {
         offered(self.http.as_ref(), here, self.mac)
     }
 
@@ -413,12 +439,27 @@ impl Source for Sparkle {
         self.installed(key).map(|app| self.found(&app))
     }
 
-    /// The version its maker offers; the one that is here where there is no newer one.
+    /// The version its maker offers, none where there is no newer one. A newer one that is
+    /// not for this Mac is there without a file, so that nobody is told that they have the
+    /// newest.
     /// [Which is newer goes by the maker's own count, which people do not see: two builds
     /// of "1.5" are told apart here, and then shown with it.]
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         let here = self.installed(key)?;
-        let Some(offer) = self.offer(&here)? else { return Ok(Vec::new()) };
+        let offer = match self.offer(&here)? {
+            Newer::Offered(offer) => *offer,
+            Newer::NotForHere(version) => {
+                return Ok(vec![Release {
+                    version,
+                    published: String::new(),
+                    prerelease: false,
+                    downloads: None,
+                    notes: String::new(),
+                    assets: Vec::new(),
+                }])
+            }
+            Newer::Nothing => return Ok(Vec::new()),
+        };
         Ok(vec![Release {
             version: shown(&here, &offer),
             published: offer.published,
@@ -449,8 +490,8 @@ impl Source for Sparkle {
         let all = self.all();
         let asked = keys.iter().filter_map(|key| all.iter().find(|app| app.bundle == *key));
         let newest = |app: &Installed| match self.offer(app).ok()? {
-            Some(offer) => Some((app.bundle.clone(), shown(app, &offer))),
-            None => Some((app.bundle.clone(), app.version.clone())),
+            Newer::Offered(offer) => Some((app.bundle.clone(), shown(app, &offer))),
+            _ => Some((app.bundle.clone(), app.version.clone())),
         };
         asked.filter_map(newest).collect()
     }

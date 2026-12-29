@@ -381,8 +381,12 @@ fn execute_step(
         if !host.is_this_computer() {
             return Err(sparkle::only_on_a_mac());
         }
-        sparkle::update(http, dirs, &id.key, progress)?;
-        return Ok(Outcome { message: "Signature verified. Updated.".to_string(), ..Outcome::default() });
+        let asked = sparkle::Asked { url: &asset.url, knowing: plan.action == Action::UpgradeMacApp };
+        let message = match sparkle::update(http, dirs, &id.key, &asked, progress)? {
+            true => "Signature verified. Updated.",
+            false => crumpet_fetch::catalog::NEWEST_HERE,
+        };
+        return Ok(Outcome { message: message.to_string(), ..Outcome::default() });
     }
     if plan.action == Action::PlaceFont {
         let folder = fonts::install(http, dirs, &asset.url, progress)?;
