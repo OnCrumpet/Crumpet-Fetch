@@ -54,7 +54,7 @@
 mod games;
 mod unpack;
 
-pub use games::{find_game, games_here, Build, Game, GameFolder};
+pub use games::{find_game, games_here, is_here, Build, Game, GameFolder};
 
 use crate::install::{journal, sha256_of, Dirs};
 use crumpet_fetch::addons::{Package, Place, Warcraft, BALATRO, HOLLOW_KNIGHT, KERBAL};

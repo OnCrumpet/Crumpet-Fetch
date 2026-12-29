@@ -17,6 +17,8 @@
   for it. With the person's yes, its text goes back in as `take_over: Some(text)`, to
   `addons::install` or `community::add`. That yes holds for exactly what the question was
   about: if anything else is in the way, there is a new question, which names both.
+- `addons::is_here` says whether a game that has community add-ons is on the device, whoever
+  installed it.
 - `source::steam::installed_folder` says where Steam put a game.
 - `crumpet_fetch_install::community` does all of it in one call, for an add-on of a game or
   an app: `add` finds what it is for on this device, puts in what the add-on needs (the newest

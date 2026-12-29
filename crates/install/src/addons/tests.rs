@@ -1,4 +1,4 @@
-use super::games::{all_in, find_in, in_prefixes, prefixes, Places};
+use super::games::{all_in, find_in, in_prefixes, is_of, prefixes, Places};
 use super::*;
 use crumpet_fetch::model::SourceKind;
 use crumpet_fetch::platform::Platform;
@@ -826,6 +826,9 @@ fn games_are_found_where_launchers_put_them_and_only_with_their_program() {
         assert!(folder.chosen && folder.path == mine.path, "{choice:?}");
     }
     assert_eq!(Kept::open(&device.dirs).unwrap().folders, [mine.path]);
+    let here = |id: &str| is_here(&device.dirs, &platform, &AppId::parse(id).unwrap());
+    assert!(here("launcher:battle-net/world-of-warcraft"), "in the folder that was chosen");
+    assert!(!here("steam:2379780") && !here("steam:1"));
     assert!(remember_folder(&device.dirs, &platform, &home).is_err());
 }
 
@@ -835,6 +838,7 @@ fn a_manifest_that_leads_out_of_steams_folder_is_not_followed() {
     let game = device.unity();
     let steam = device.root.join("steamapps");
     let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam.clone()], roaming: None, luanti: vec![] };
+    assert!(is_of(&game, crumpet_fetch::addons::games::game(&AppId::parse("steam:892970").unwrap()).unwrap()));
     assert_eq!(all_in(&places, &[]), [game]);
     write(device.root.join("steamapps/other/x.exe"), "MZ");
     write(device.root.join("steamapps/other/x_Data/a"), "x");

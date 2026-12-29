@@ -5,6 +5,7 @@ use super::{Kept, Told};
 use crate::install::Dirs;
 use crumpet_fetch::addons::{Place, Warcraft, BALATRO, HOLLOW_KNIGHT, KERBAL};
 use crumpet_fetch::error::Result;
+use crumpet_fetch::model::AppId;
 use crumpet_fetch::platform::{Os, Platform};
 use crumpet_fetch::source::steam;
 use std::path::{Path, PathBuf};
@@ -350,6 +351,21 @@ pub(super) fn find_in(places: &Places, chosen: &[PathBuf], place: &Place) -> Vec
 /// games made with Unity and Balatro. (Whether anybody publishes add-ons for one is for finding to say.)
 pub fn games_here(dirs: &Dirs, platform: &Platform) -> Vec<GameFolder> {
     all_in(&Places::of(dirs, platform), &chosen(dirs))
+}
+
+/// Is this game, which has community add-ons (see [`crumpet_fetch::addons::games::game`]), on
+/// this device? Also one that no store here installed: World of Warcraft from Battle.net's own
+/// installer, or in a folder the person chose.
+pub fn is_here(dirs: &Dirs, platform: &Platform, game: &AppId) -> bool {
+    crumpet_fetch::addons::games::game(game)
+        .is_some_and(|game| games_here(dirs, platform).iter().any(|folder| is_of(folder, game)))
+}
+
+pub(super) fn is_of(folder: &GameFolder, game: &crumpet_fetch::addons::games::Game) -> bool {
+    match folder.game {
+        Game::Steam(number) => game.steam() == Some(number),
+        Game::Warcraft(_) | Game::Luanti => folder.name == game.name,
+    }
 }
 
 pub(super) fn all_in(places: &Places, chosen: &[PathBuf]) -> Vec<GameFolder> {
