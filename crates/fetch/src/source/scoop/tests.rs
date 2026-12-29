@@ -103,15 +103,17 @@ fn what_scoop_installed_is_known_with_the_list_it_came_from() {
     let (scoop, dir) = scoop_with(&all, "installed");
     assert!(scoop.installed_apps().is_empty() && scoop.on_device("extras/harbor").is_none());
 
-    let put = |name: &str, list: &str, version: &str| {
+    // As Scoop names them now, and as it did before version 0.6.
+    let put = |name: &str, list: &str, version: &str, now: &str| {
         let here = dir.join("scoop/apps").join(name).join("current");
         std::fs::create_dir_all(&here).unwrap();
         // (Scoop writes the first with a mark at its start on some Windows.)
-        std::fs::write(here.join("manifest.json"), format!("\u{feff}{{\"version\": \"{version}\"}}")).unwrap();
-        std::fs::write(here.join("install.json"), format!("{{\"bucket\": \"{list}\"}}")).unwrap();
+        std::fs::write(here.join(format!("{now}manifest.json")), format!("\u{feff}{{\"version\": \"{version}\"}}"))
+            .unwrap();
+        std::fs::write(here.join(format!("{now}install.json")), format!("{{\"bucket\": \"{list}\"}}")).unwrap();
     };
-    put("harbor", "extras", "3.1.0");
-    put("quay", "main", "1.0");
+    put("harbor", "extras", "3.1.0", "scoop-");
+    put("quay", "main", "1.0", "");
     let link = dir.join("menu/Scoop Apps/Harbor.lnk");
     std::fs::create_dir_all(link.parent().unwrap()).unwrap();
     std::fs::write(&link, "").unwrap();
