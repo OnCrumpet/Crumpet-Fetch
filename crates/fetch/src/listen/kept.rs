@@ -7,7 +7,7 @@
 use super::feed::Episode;
 use super::podcasts::Show;
 use super::radio::Station;
-use super::{left_out, podcasts, Ask};
+use super::{podcasts, Ask};
 use crate::error::{Error, Result};
 use crate::library::{self, Opened};
 use crate::turn::Turn;
