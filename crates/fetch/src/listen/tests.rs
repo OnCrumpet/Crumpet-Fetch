@@ -852,7 +852,13 @@ fn family_mode_does_not_offer_to_go_on_with_what_is_for_adults() {
     kept.listened(&show, &episode("1", true), 30.0, None);
     kept.listened(&show, &episode("2", false), 30.0, None);
     kept.listened(&Show { explicit: true, feed: "x".into(), ..show.clone() }, &episode("3", false), 30.0, None);
+    let titled = Episode { title: "Free porn tonight".into(), ..episode("4", false) };
+    kept.listened(&show, &titled, 30.0, None);
     let ids =
         |family_mode| kept.to_go_on_with(&ask(family_mode)).map(|begun| begun.episode.id.clone()).collect::<Vec<_>>();
-    assert_eq!((ids(false), ids(true)), (vec!["3".to_string(), "2".into(), "1".into()], vec!["2".to_string()]));
+    assert_eq!((ids(false), ids(true)), (["4", "3", "2", "1"].map(String::from).into(), vec!["2".to_string()]));
+    // Its show's page and what is on ask the same.
+    let hidden = |family_mode, one: &Episode| podcasts::hidden_episode(&ask(family_mode), &show, one);
+    assert!(hidden(true, &titled) && hidden(true, &episode("1", true)));
+    assert!(!hidden(false, &titled) && !hidden(true, &episode("2", false)));
 }

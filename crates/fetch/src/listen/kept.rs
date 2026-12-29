@@ -296,12 +296,8 @@ impl Kept {
 
     /// The episodes to go on with, the last one first.
     pub fn to_go_on_with<'a>(&'a self, ask: &'a Ask) -> impl Iterator<Item = &'a Begun> {
-        self.episodes.iter().filter(move |one| {
-            !one.heard
-                && one.at >= TRIED
-                && !podcasts::hidden(ask, &one.show)
-                && !(ask.policy.family_mode && one.episode.explicit)
-                && !left_out(ask, [one.episode.title.as_str()])
-        })
+        self.episodes
+            .iter()
+            .filter(move |one| !one.heard && one.at >= TRIED && !podcasts::hidden_episode(ask, &one.show, &one.episode))
     }
 }

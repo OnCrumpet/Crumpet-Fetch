@@ -18,6 +18,8 @@ pub struct Serves {
     pub codes: Mutex<Vec<Option<u16>>>,
     /// Where each request began.
     pub asked: Mutex<Vec<u64>>,
+    /// Where it leads to in the end.
+    pub lands: Option<&'static str>,
 }
 
 impl Serves {
@@ -30,6 +32,7 @@ impl Serves {
             picture: 0,
             codes: Mutex::default(),
             asked: Mutex::default(),
+            lands: None,
         }
     }
 }
@@ -79,7 +82,8 @@ impl Http for Serves {
             }
             _ => Box::new(Cursor::new(bytes)),
         };
-        Ok(Heard { landed: url.into(), content_type: self.kind.into(), length, from, names_every: None, body })
+        let landed = self.lands.unwrap_or(url).to_string();
+        Ok(Heard { landed, content_type: self.kind.into(), length, from, names_every: None, body })
     }
 }
 
@@ -259,6 +263,19 @@ fn a_station_that_was_heard_over_https_is_not_asked_about() {
     assert!(Reading::open(&from, true).is_ok(), "it is asked once more");
     let why = Reading::open(&from, true).err();
     assert!(matches!(why, Some(Error::Network(_))), "{why:?}");
+}
+
+/// Another player is handed the sound, not a list or an address that only leads to it.
+#[test]
+fn where_the_sound_was_found_can_be_told() {
+    let lands = Some("https://cdn.example/7/tones.mp3");
+    let server = Arc::new(Serves { live: true, lands, ..Serves::new("audio/mpeg") });
+    let from = From::address(server.clone(), "https://sound.example/tones.mp3", false);
+    assert_eq!((from.found(), from.may_be_plain()), (None, false));
+    let same = from.clone();
+    assert!(Reading::open(&from, true).is_ok());
+    assert_eq!(same.found().as_deref(), lands);
+    assert!(From::address(server, "http://sound.example/tones.mp3", true).may_be_plain());
 }
 
 /// An episode of an hour of which nobody says how long it is, `tones.aac` again and again.

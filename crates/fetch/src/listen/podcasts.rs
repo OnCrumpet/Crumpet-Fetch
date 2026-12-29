@@ -197,6 +197,11 @@ pub fn hidden(ask: &Ask, show: &Show) -> bool {
     ask.policy.family_mode && (show.explicit || left_out(ask, [show.title.as_str(), &show.author, &show.about]))
 }
 
+/// Does it leave this episode out? With its whole show, or by itself.
+pub fn hidden_episode(ask: &Ask, show: &Show, episode: &super::feed::Episode) -> bool {
+    hidden(ask, show) || (ask.policy.family_mode && episode.explicit) || left_out(ask, [episode.title.as_str()])
+}
+
 fn two(language: &str) -> &str {
     language.split(['-', '_']).next().unwrap_or_default()
 }

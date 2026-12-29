@@ -161,6 +161,23 @@ fn a_pause_keeps_the_place_and_lets_go_of_the_speakers() {
     assert!(!seconds.contains(&5), "{seconds:?}");
 }
 
+/// Whoever is called away while it is still being fetched pauses it, and does not lose it.
+#[test]
+fn what_has_not_begun_yet_can_be_paused_too() {
+    for live in [false, true] {
+        let server = Arc::new(Serves { live, ..Serves::new("audio/mpeg") });
+        let room = Room::new();
+        room.play(&server, "tones.mp3", if live { 0.0 } else { 5.0 });
+        room.ask.send(Do::Pause).unwrap();
+        let paused = room.until(|now| now.is == Is::Paused);
+        assert_eq!(paused.at, if live { 0.0 } else { 5.0 });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(room.ear.heard.lock().unwrap().is_empty(), "nothing is heard in a pause");
+        room.ask.send(Do::GoOn).unwrap();
+        room.until(|now| now.is == Is::Playing);
+    }
+}
+
 #[test]
 fn a_station_is_asked_for_again_when_it_breaks_off_and_after_a_pause() {
     let (room, server) = (Room::new(), Arc::new(Serves { live: true, ..Serves::new("audio/aac") }));

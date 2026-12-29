@@ -33,14 +33,36 @@ type Opens = dyn Fn(u64) -> Result<Sound> + Send + Sync;
 /// Where the sound comes from. Asked for it from some byte on, it opens it there, as often
 /// as that is needed: to go to a place, and after a connection broke off.
 #[derive(Clone)]
-pub struct From(Arc<Opens>);
+pub struct From {
+    opens: Arc<Opens>,
+    /// Where the sound itself was found the last time.
+    found: Arc<Mutex<Option<String>>>,
+    plain: bool,
+}
 
 impl From {
     /// From wherever a client knows to get it, such as a person's own server that has to be
     /// told who asks. `open` is told from which byte on, and says in [`Sound::from`] from
     /// where it really is: a server without parts begins at the front again.
     pub fn new(open: impl Fn(u64) -> Result<Sound> + Send + Sync + 'static) -> From {
-        From(Arc::new(open))
+        From { opens: Arc::new(open), found: Arc::default(), plain: false }
+    }
+
+    fn open(&self, from: u64) -> Result<Sound> {
+        let sound = (self.opens)(from)?;
+        *self.found.lock().unwrap() = Some(sound.address.clone());
+        Ok(sound)
+    }
+
+    /// Where the sound itself is, behind playlists and redirects, once it was found: what
+    /// another player can be handed. (It may lead there for a short while only.)
+    pub fn found(&self) -> Option<String> {
+        self.found.lock().unwrap().clone()
+    }
+
+    /// May it come over a connection that is not encrypted?
+    pub fn may_be_plain(&self) -> bool {
+        self.plain
     }
 
     /// From an address on the internet, a playlist's too. `plain`: the person has agreed to
@@ -51,7 +73,7 @@ impl From {
         // may lead to another copy the next time, with other advertisements.
         let landed: Mutex<Option<String>> = Mutex::default();
         let heard = AtomicBool::new(false);
-        From::new(move |from| {
+        let opens = From::new(move |from| {
             let known = landed.lock().unwrap().clone();
             let again = known.and_then(|landed| stream::open(&http, &landed, from, plain).ok());
             let sound = again.map_or_else(|| stream::open(&http, &address, from, plain), Ok).map_err(|e| match e {
@@ -65,7 +87,8 @@ impl From {
             heard.store(true, Ordering::Relaxed);
             *landed.lock().unwrap() = sound.whole.map(|_| sound.address.clone());
             Ok(sound)
-        })
+        });
+        From { plain, ..opens }
     }
 
     /// From a file on this device.
@@ -179,7 +202,7 @@ impl Reading {
 
     /// The same, until nobody `gone` wants it any more: then the next read ends it.
     pub(crate) fn open_while(from: &From, live: bool, gone: Arc<AtomicBool>) -> Result<Reading> {
-        let mut sound = (from.0)(0)?;
+        let mut sound = from.open(0)?;
         sound.whole = sound.whole.filter(|_| !live);
         let playing = sound.playing.clone();
         let (is_file, declared) = (sound.whole.is_some(), sound.codec);
@@ -447,7 +470,7 @@ impl Source {
 
     fn open(&mut self) -> Result<()> {
         let place = self.skipped + self.at;
-        let mut sound = (self.from.0)(place)?;
+        let mut sound = self.from.open(place)?;
         // (A server without parts begins at the front again.)
         if sound.from < place {
             self.watch.past(&mut sound.body, place - sound.from, false)?;
