@@ -221,6 +221,8 @@ fn a_launcher_that_is_gone_shows_nothing() {
     assert_eq!(through.kept_by(), "Updated and removed in Heroic.");
 }
 
+// (Paths of Linux, where alone this program is.)
+#[cfg(unix)]
 #[test]
 fn what_lutris_has_is_found_by_the_store_it_is_from() {
     let device = Device::new("lutris", Os::Linux);
@@ -269,6 +271,7 @@ fn a_game_hidden_in_lutris_stays_hidden() {
 
 /// Written by Bottles' own code (`BottleConfig.dump`), but for the folder. A long path goes
 /// on over the next line.
+#[cfg(unix)]
 const BOTTLE: &str = r#"Arch: win64
 Environment: Gaming
 Environment_Variables: {}
@@ -298,6 +301,8 @@ Notes: ''
 Path: Adas-games-old
 "#;
 
+// (Paths of Linux, where alone this program is.)
+#[cfg(unix)]
 #[test]
 fn programs_in_bottles_made_for_games_are_found() {
     let device = Device::new("bottles", Os::Linux);
@@ -368,13 +373,14 @@ fn games_added_to_steam_by_hand_are_found_once() {
     let own = device.put("crumpet/orchard", "x");
     device.places.own = vec![own.clone()];
     let config = ".local/share/Steam/userdata/22/config";
+    let gone = device.root.join("nowhere").display().to_string();
     let (game, own) = (format!("\"{}\"", game.display()), format!("\"{}\"", own.display()));
     let file = shortcuts_file(&[
         (3_000_000_001, "Tidewater", &game, "", 0),
         (3_000_000_002, "Hidden", &game, "", 1),
         (3_000_000_003, "Glasswing", "\"flatpak\"", "run com.heroicgameslauncher.hgl \"heroic://launch/gog/1\"", 0),
         (3_000_000_004, "Orchard", &own, "", 0),
-        (3_000_000_005, "Gone", "\"/nowhere/at/all\"", "", 0),
+        (3_000_000_005, "Gone", &gone, "", 0),
         (0, "Reef", "reef", "", 0),
     ]);
     device.put(&format!("{config}/shortcuts.vdf"), &file);
@@ -673,4 +679,16 @@ fn a_file_larger_than_any_list_is_not_read() {
     assert!(read_file(&path).is_err());
     assert!(read_file(&device.root).is_err(), "a folder is no file");
     assert!(read_file(&device.root.join("none/none")).unwrap().is_none());
+}
+
+#[test]
+fn one_switch_turns_all_of_it_off() {
+    let device = Device::new("switch", Os::Linux);
+    heroic(&device, ".config/heroic");
+    device.put("bin/heroic", "x");
+    let mut catalog = crate::Catalog::demo(crate::Platform::preset("linux-x64-debian").unwrap());
+    assert_eq!(catalog.games_elsewhere(&device.places).copies.len(), 6);
+    catalog.disabled = vec![SourceKind::Elsewhere];
+    let found = catalog.games_elsewhere(&device.places);
+    assert!(found.copies.is_empty() && found.unread.is_empty());
 }

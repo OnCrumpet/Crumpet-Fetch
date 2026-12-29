@@ -219,7 +219,8 @@ fn rockstar(finder: &mut Finder, programs: &[Section]) {
         let uninstall = program.get("UninstallString"); // (not shown)
         let Some((asked, id)) = uninstall.rsplit_once("-uninstall=") else { continue };
         let Some(folder) = whole_path(program.get("InstallLocation")) else { continue }; // (not shown)
-        if !asked.contains("Rockstar Games") || !plain_word(id.trim()) {
+        let theirs = asked.contains("Rockstar Games"); // (not shown)
+        if !theirs || !plain_word(id.trim()) {
             continue;
         }
         let through = Through {
