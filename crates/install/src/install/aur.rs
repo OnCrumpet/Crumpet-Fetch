@@ -230,13 +230,43 @@ fn held(host: &dyn Host, package: &Told) -> bool {
     any("IgnorePkg", name) || any("HoldPkg", name) || any("IgnoreGroup", &package.groups)
 }
 
-/// Would each of these installed packages make way for another package of its app: is it
-/// needed by nothing else, and not held back by the person? For a page to ask before a long
-/// build. (Whether the two are in conflict at all is known once the new one is built.)
-pub fn would_make_way(host: &dyn Host, names: &[String]) -> bool {
-    let args: Vec<&str> = ["-Qi", "--"].into_iter().chain(names.iter().map(String::as_str)).collect();
-    let here = asked(host, &args);
-    names.iter().all(|name| here.iter().any(|one| one.name == *name && !one.needed && !held(host, one)))
+/// What the AUR says of one package, by its exact name.
+fn told_by_the_aur(http: &dyn Http, aur: &str, name: &str) -> Option<serde_json::Value> {
+    let asked = crumpet_fetch::http::url_encode(name);
+    let text = http.get(&format!("{aur}/rpc/v5/info?arg[]={asked}")).ok()?; // (not shown)
+    let mut said: serde_json::Value = serde_json::from_str(&text).ok()?;
+    said["results"].as_array_mut()?.iter_mut().find(|one| one["Name"].as_str() == Some(name)).map(|one| one.take())
+}
+
+/// The installed packages that cannot be here together with one of the AUR's.
+#[derive(Debug, Default, PartialEq)]
+pub struct InTheWay {
+    pub names: Vec<String>,
+    /// Can they all go: is each needed by nothing else, and not held back by the person?
+    pub may_go: bool,
+}
+
+/// Which of `others`, installed packages of the same app, make way for the AUR's `name`?
+/// For a page to say before a long build, from what the AUR says of the package. None where
+/// it does not answer: what is built is looked at again (see [`in_place_of`]).
+pub fn in_the_way(host: &dyn Host, http: &dyn Http, name: &str, others: &[String]) -> InTheWay {
+    if others.is_empty() {
+        return InTheWay::default();
+    }
+    let Some(said) = told_by_the_aur(http, AUR, name) else { return InTheWay::default() };
+    let names = |what: &str| -> Vec<String> {
+        let all = said[what].as_array().into_iter().flatten().filter_map(|one| one.as_str());
+        all.map(|one| plain(one).to_string()).collect()
+    };
+    let chosen =
+        Told { name: name.to_string(), conflicts: names("Conflicts"), provides: names("Provides"), ..Told::default() };
+    // (One at a time: pacman fails for all of them where one is not here any more.)
+    let here = others.iter().flat_map(|other| asked(host, &["-Qi", "--", other]));
+    let found: Vec<Told> = here.filter(|package| chosen.conflicts_with(package)).collect();
+    InTheWay {
+        may_go: found.iter().all(|package| !package.needed && !held(host, package)),
+        names: found.into_iter().map(|package| package.name).collect(),
+    }
 }
 
 /// The installed packages that `name`, built as `files`, takes the place of: "wowup" when
@@ -268,7 +298,10 @@ fn in_place_of(host: &dyn Host, name: &str, files: &[&str]) -> Vec<String> {
     let known = crumpet_fetch::merge::sources_of(&format!("aur:{name}"));
     let one_app = |package: &Told| {
         crumpet_fetch::merge::same_app(&chosen.summary(), &package.summary())
-            || known.iter().any(|member| member.id == format!("aur:{}", package.name))
+            || known.iter().any(|member| {
+                let name = member.id.strip_prefix("aur:").or_else(|| member.id.strip_prefix("pacman:")); // (not shown)
+                name == Some(package.name.as_str())
+            })
     };
     let makes_way = |package: &&Told| !package.needed && one_app(package) && !held(host, package);
     let built =
@@ -370,14 +403,8 @@ impl<'a> Build<'a> {
     /// The name the AUR keeps the build script of `name` under: another package's where
     /// one script makes several. Its own where the AUR does not say.
     fn base_of(&self, name: &str) -> String {
-        let asked = crumpet_fetch::http::url_encode(name);
-        let answer = self.http.get(&format!("{}/rpc/v5/info?arg[]={asked}", self.aur)).ok(); // (not shown)
-        answer
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .and_then(|said| {
-                let found = said["results"].as_array()?.iter().find(|one| one["Name"].as_str() == Some(name))?;
-                found["PackageBase"].as_str().map(str::to_string)
-            })
+        told_by_the_aur(self.http, self.aur, name)
+            .and_then(|said| said["PackageBase"].as_str().map(str::to_string))
             .filter(|base| crumpet_fetch::model::valid_key(crumpet_fetch::model::SourceKind::Aur, base))
             .unwrap_or_else(|| name.to_string())
     }
@@ -676,6 +703,68 @@ mod tests {
         )
     }
 
+    /// The AUR's answer for `lumen-bin`, and for `lumen-beta`, which is in nothing's way.
+    struct Said;
+    impl Http for Said {
+        fn get(&self, url: &str) -> Result<String> {
+            Ok(match url.rsplit_once('=').unwrap().1 {
+                "lumen-bin" => r#"{"results":[{"Name":"lumen-bin","Provides":["lumen=1.0"],"Conflicts":["lumen"]}]}"#,
+                "lumen-beta" => r#"{"results":[{"Name":"lumen-beta"}]}"#,
+                other => return Err(Error::NotFound(other.to_string())),
+            }
+            .to_string())
+        }
+        fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            unreachable!()
+        }
+    }
+
+    /// Only what the chosen package cannot be here with is said to make way for it, whatever
+    /// else of the app is here, or was a moment ago.
+    #[test]
+    fn a_package_that_can_stay_is_not_said_to_make_way() {
+        let host = FakeHost::default()
+            .command("env LC_ALL=C pacman -Qi -- lumen", 0, &printed("lumen", "None", "None", "None"))
+            .command("env LC_ALL=C pacman -Qi -- lumen-cf", 0, &printed("lumen-cf", "None", "None", "desk"))
+            .command("env LC_ALL=C pacman -Qi -- gone", 1, "")
+            .command("pacman-conf IgnorePkg", 0, "")
+            .command("pacman-conf IgnoreGroup", 0, "")
+            .command("pacman-conf HoldPkg", 0, "");
+        let others = ["gone", "lumen", "lumen-cf"].map(str::to_string);
+        let found = in_the_way(&host, &Said, "lumen-bin", &others);
+        assert_eq!((found.names.join(" ").as_str(), found.may_go), ("lumen", true));
+        assert!(in_the_way(&host, &Said, "lumen-beta", &others).names.is_empty());
+        assert!(in_the_way(&host, &Said, "not-there", &others).names.is_empty(), "nothing is known of it");
+    }
+
+    /// One of the system's own packages makes way too, where it is known to be the same app.
+    #[test]
+    fn a_package_of_the_systems_makes_way_for_the_same_app_from_the_aur() {
+        let file = "/w/d.pkg.tar.zst";
+        let here = printed("dbeaver", "None", "None", "None").replace("lumen.example", "elsewhere.example");
+        let host = |here: &str| {
+            FakeHost::default()
+                .command(
+                    &format!("env LC_ALL=C pacman -Qip -- {file}"),
+                    0,
+                    &printed("dbeaver-ce-bin", "None", "dbeaver", "None"),
+                )
+                .command("env LC_ALL=C pacman -Qi", 0, here)
+                .command("pacman -T -- gtk4 glibc>=2.38", 0, "")
+                .command("pacman-conf IgnorePkg", 0, "")
+                .command("pacman-conf IgnoreGroup", 0, "")
+                .command("pacman-conf HoldPkg", 0, "")
+        };
+        // (As a search that found both, by what a catalog says of them, leaves it known.)
+        use crumpet_fetch::model::{AppId, AppSummary, SourceKind};
+        let found = [(SourceKind::Pacman, "dbeaver"), (SourceKind::Aur, "dbeaver-ce-bin")];
+        crumpet_fetch::merge::remember(&found.map(|(source, name)| AppSummary::new(AppId::new(source, name), name)));
+        assert_eq!(in_place_of(&host(&here), "dbeaver-ce-bin", &[file]), ["dbeaver"]);
+        let another =
+            here.replace(": dbeaver\n", ": dimmer\n").replace("Provides        : None", "Provides        : dbeaver");
+        assert!(in_place_of(&host(&another), "dbeaver-ce-bin", &[file]).is_empty());
+    }
+
     /// Choosing another package of an app that is here puts it in the other's place; with
     /// anything else in its way, or something that needs the other, pacman is left to refuse.
     #[test]
@@ -690,14 +779,20 @@ mod tests {
                 )
                 .command("env LC_ALL=C pacman -Qi", 0, here)
                 .command("pacman -T -- gtk4 glibc>=2.38", missing, "")
-                .command("env LC_ALL=C pacman -Qi -- lumen", 0, here)
+                .command(
+                    "env LC_ALL=C pacman -Qi -- lumen",
+                    0,
+                    &here[here.find("Name            : lumen\n").unwrap_or(here.len())..],
+                )
                 .command("pacman-conf IgnorePkg", 0, held[0])
                 .command("pacman-conf IgnoreGroup", 0, held[1])
                 .command("pacman-conf HoldPkg", 0, held[2]);
             let gone = in_place_of(&host, "lumen-bin", &[file]);
             // What a page says beforehand is what happens, as far as it can know.
-            if missing == 0 && !here.contains("dimmer") && !here.contains("lumen-bin") && here.contains(": lumen\n") {
-                assert_eq!(would_make_way(&host, &["lumen".to_string()]), !gone.is_empty(), "{here}");
+            if missing == 0 && !here.contains("dimmer") && !here.contains("lumen-bin") {
+                let before = in_the_way(&host, &Said, "lumen-bin", &["lumen".to_string()]);
+                assert_eq!(before.names == ["lumen"] && before.may_go, !gone.is_empty(), "{here}");
+                assert_eq!(before.names.is_empty(), !here.contains("Name            : lumen\n"), "{here}");
             }
             gone
         };

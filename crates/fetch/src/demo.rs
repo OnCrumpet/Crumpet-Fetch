@@ -589,11 +589,13 @@ fn packaged_from(name: &str) -> String {
 }
 
 fn aur_json(p: &DemoAurPackage) -> Value {
+    // (One package of an app or another: they are in each other's way.)
+    let made = p.name.strip_suffix("-bin").or_else(|| p.name.strip_suffix("-git"));
     json!({
         "Name": p.name, "PackageBase": p.name, "Version": p.version, "Description": p.summary,
         "URL": packaged_from(p.name), "NumVotes": p.votes, "Popularity": 1.0, "Maintainer": p.maintainer,
         "OutOfDate": if p.out_of_date { json!(1_792_000_000i64) } else { Value::Null }, "LastModified": 1_793_000_000i64, "URLPath": format!("/cgit/aur.git/snapshot/{}.tar.gz", p.name),
-        "License": ["MIT"],
+        "License": ["MIT"], "Provides": made.map(|made| vec![made]), "Conflicts": made.map(|made| vec![made]),
     })
 }
 
