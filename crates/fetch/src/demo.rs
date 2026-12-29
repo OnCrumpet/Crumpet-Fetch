@@ -1320,7 +1320,8 @@ fn wikidata(url: &str) -> Option<Value> {
     };
     let mut claims = json!({ "P5794": [number], "P31": points("P31", "Q7889") });
     match game.0 {
-        4100020 => claims["P178"] = points("P178", "Q41"),
+        // (The second of these is in none of their videos.)
+        4100020 | 4100040 => claims["P178"] = points("P178", "Q41"),
         steam => claims["P2397"] = channel(&steam.to_string()),
     }
     Some(json!({ "entities": { item: { "type": "item", "id": item,
