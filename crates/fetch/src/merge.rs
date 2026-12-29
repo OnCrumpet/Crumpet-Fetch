@@ -248,6 +248,7 @@ const EDITIONS_OF: &[(&str, &str)] = &[
     ("aur:wowup-cf-beta-bin", "CurseForge beta"), // (not shown)
     ("aur:wowup-native", "system Electron"),
     ("github:WowUp/WowUp.CF", "CurseForge"),    // (not shown)
+    ("winget:WowUp.Wowup.Beta", "beta"),        // (not shown)
     ("winget:WowUp.CF", "CurseForge"),          // (not shown)
     ("winget:WowUp.CFbeta", "CurseForge beta"), // (not shown)
 ];
@@ -381,19 +382,25 @@ fn votes(app: &AppSummary) -> u64 {
     app.popularity.unwrap_or(0)
 }
 
+/// More votes than a stranger gets for a package that is not what it says.
+const MANY: u64 = 20;
+
 /// Packages of an app that may not stand for it. Anyone may give the AUR a package named
 /// like a well-known one ("wowup-bin" where there is only "wowup"), with its description
 /// and home page: it is offered beside that one, and never in front of it. So a package
 /// stands for the app only if it has at least half the votes of the one most people voted
-/// for, or the same packager, or is on the list below ([`ONE_APP`]) with it.
+/// for, or the same packager, or is on the list below ([`ONE_APP`]) with it. Before its
+/// makers' newest code, which is for those who choose it, a release may stand that a fair
+/// number of people voted for ([`MANY`]).
 fn unproven(all: &[AppSummary]) -> Vec<AppId> {
     let packages = || all.iter().filter(|app| app.id.source == SourceKind::Aur);
     let Some(most) = packages().map(votes).max() else { return Vec::new() };
     let proven = |app: &AppSummary| {
+        let newest = |app: &AppSummary| crate::rank::from_newest_code(app);
+        let tops = || packages().filter(|top| votes(top) == most);
         votes(app).saturating_mul(2) >= most
-            || packages()
-                .filter(|top| votes(top) == most)
-                .any(|top| same_packager(top, app) || listed_as_one(&top.id, &app.id))
+            || tops().any(|top| same_packager(top, app) || listed_as_one(&top.id, &app.id))
+            || (votes(app) >= MANY && !newest(app) && tops().all(newest))
     };
     packages().filter(|app| !proven(app)).map(|app| app.id.clone()).collect()
 }
@@ -453,7 +460,6 @@ pub(crate) fn packages_with(package: &AppSummary, mut others: Vec<AppSummary>) -
 /// website and "freetube-bin" its project. A stranger's "-bin" would bring a project of
 /// their own to the app's page.)
 pub(crate) fn that_name<'a>(project: &AppSummary, entries: &[&'a AppSummary]) -> Vec<&'a AppSummary> {
-    const MANY: u64 = 20;
     let says_so = |entry: &&AppSummary| entry.id != project.id && same_app(project, entry);
     let mut found: Vec<&AppSummary> = entries.iter().copied().filter(says_so).collect();
     let named: Vec<&AppSummary> = found.iter().copied().filter(|one| one.id.source == SourceKind::Aur).collect();
@@ -625,6 +631,10 @@ fn settled(members: Vec<Member>) -> Vec<Member> {
 static SAME: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<Vec<Member>>>>> =
     std::sync::Mutex::new(None);
 
+/// The AUR's packages as they were last listed this run, by their ids (lower-cased): what
+/// [`best_packages_first`] goes by, where a search finds only some of an app's.
+static LISTED: std::sync::Mutex<Option<std::collections::HashMap<String, AppSummary>>> = std::sync::Mutex::new(None);
+
 /// These entries are one piece of software. Whatever was known of any of them
 /// before is joined to it, so that a game found at a second store by a search and
 /// at a third by its page has all three. A code host's project joins only what
@@ -671,13 +681,25 @@ pub fn remember<'a>(members: impl IntoIterator<Item = &'a AppSummary>) {
     // (see `best_packages_first`): a search that found one of them does not change it.
     let of_the_aur = |id: &str| AppId::parse(id).is_some_and(|id| id.source == SourceKind::Aur);
     let places: Vec<usize> = (0..joined.len()).filter(|&at| of_the_aur(&joined[at].id)).collect();
-    let seen = |member: &Member| members.iter().any(|app| app.id.to_string().eq_ignore_ascii_case(&member.id));
-    if !places.iter().all(|&at| seen(&joined[at])) {
-        let mut packages: Vec<Member> = places.iter().map(|&at| joined[at].clone()).collect();
-        packages.sort_by_key(|one| before.iter().position(|id| *id == one.id.to_lowercase()).unwrap_or(usize::MAX));
-        for (&at, package) in places.iter().zip(packages) {
-            joined[at] = package;
+    // Where each was seen this run, by one search or another, it is worked out anew.
+    let mut listed = LISTED.lock().unwrap();
+    let listed = listed.get_or_insert_with(Default::default);
+    for app in members.iter().filter(|app| app.id.source == SourceKind::Aur) {
+        listed.insert(app.id.to_string().to_lowercase(), (*app).clone());
+    }
+    let mut packages: Vec<Member> = places.iter().map(|&at| joined[at].clone()).collect();
+    let seen: Option<Vec<AppSummary>> =
+        packages.iter().map(|one| listed.get(&one.id.to_lowercase()).cloned()).collect();
+    let order: Vec<String> = match seen {
+        Some(mut seen) => {
+            best_packages_first(&mut seen);
+            seen.iter().map(|app| app.id.to_string().to_lowercase()).collect()
         }
+        None => before,
+    };
+    packages.sort_by_key(|one| order.iter().position(|id| *id == one.id.to_lowercase()).unwrap_or(usize::MAX));
+    for (&at, package) in places.iter().zip(packages) {
+        joined[at] = package;
     }
     let all = joined.clone();
     let joined = settled(joined);
@@ -779,13 +801,22 @@ pub fn known() -> Vec<Vec<Member>> {
 pub fn restore(groups: Vec<Vec<Member>>) {
     let mut index = SAME.lock().unwrap();
     let index = index.get_or_insert_with(Default::default);
-    // (The larger first: a project's own two are not all that is known of the second.)
+    // (A project's own few come after all that is known of an app's packages, and are
+    // known by the project alone: see `remember`.)
+    let forge = |member: &Member| AppId::parse(&member.id).is_some_and(|id| id.source.is_forge());
     let mut groups: Vec<Vec<Member>> = groups.into_iter().map(settled).filter(|group| group.len() > 1).collect();
-    groups.sort_by_key(|group| std::cmp::Reverse(group.len()));
+    groups.sort_by_key(|group| (std::cmp::Reverse(group.len()), group.iter().any(forge)));
+    let mut back = std::collections::HashSet::new();
     for group in groups {
-        if group.iter().any(|member| index.contains_key(&member.id.to_lowercase())) {
+        let known = |member: &Member| index.contains_key(&member.id.to_lowercase());
+        if group.iter().any(known) {
+            let others = group.iter().skip(1).all(|member| back.contains(&member.id.to_lowercase()));
+            if forge(&group[0]) && !known(&group[0]) && others {
+                index.insert(group[0].id.to_lowercase(), std::sync::Arc::new(group));
+            }
             continue;
         }
+        back.extend(group.iter().map(|member| member.id.to_lowercase()));
         let group = std::sync::Arc::new(group);
         for member in group.iter() {
             index.insert(member.id.to_lowercase(), group.clone());
@@ -1049,6 +1080,7 @@ const ONE_APP: &[&[&str]] = &[
         "github:WowUp/WowUp",
         "github:WowUp/WowUp.CF",
         "winget:WowUp.Wowup",
+        "winget:WowUp.Wowup.Beta",
         "winget:WowUp.CF",
         "winget:WowUp.CFbeta",
         "aur:wowup",
@@ -1827,7 +1859,7 @@ fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
                 // the newest FreeTube.)
                 let package = app.id.source == SourceKind::Aur;
                 let unsure = |member: &AppSummary| likeness(member, &app) == Likeness::Unsure;
-                let after = placed.iter().rposition(|(_, other)| other.id.source == SourceKind::Aur);
+                let after = placed.iter().rposition(|(_, other)| !torrent(other) && !other.id.source.is_forge());
                 match after.filter(|_| package && found.iter().flatten().any(|(_, m)| unsure(m)) && put_off.insert(at))
                 {
                     Some(last) => placed.insert(last + 1, (at, app)),
@@ -2867,6 +2899,7 @@ mod tests {
             ("github:WowUp/WowUp", "github:WowUp/WowUp.CF"),
             ("github:WowUp/WowUp.CF", "aur:wowup"),
             ("winget:WowUp.Wowup", "winget:WowUp.CF"),
+            ("winget:WowUp.Wowup", "winget:WowUp.Wowup.Beta"),
         ] {
             assert!(same_app(&app(one, "WowUp"), &app(other, "WowUp")), "{one} {other}");
         }
@@ -2884,6 +2917,25 @@ mod tests {
             groups.iter().map(ids).collect::<Vec<_>>(),
             [["aur:freetube-bin", "aur:freetube", "aur:freetube-git"]]
         );
+        // Whichever is asked about first, and where the one that says least has most votes.
+        let quill = |votes: [u64; 3]| {
+            vec![
+                aur("quill-git", "https://quillapp.example", "Newest Quill", "c", votes[2]),
+                aur("quill-bin", "https://github.com/QuillApp/Quill", "A pen for long letters", "b", votes[1]),
+                aur("quill", "https://quillapp.example", "Writes long letters", "a", votes[0]),
+            ]
+        };
+        let mut flathub = app("flathub:example.quillapp.Quill", "Quill");
+        flathub.homepage = "https://quillapp.example".into();
+        for votes in [[3, 70, 900], [98, 234, 22], [900, 3, 70]] {
+            for turn in 0..4 {
+                let mut all = quill(votes);
+                all.push(flathub.clone());
+                all.rotate_left(turn);
+                let groups = group_on(all, false);
+                assert_eq!(groups.len(), 1, "{votes:?} {turn} {groups:?}");
+            }
+        }
         // The same packager, or the same description, is enough as well.
         let one = |home: &str, says: &str, who: &str| aur("lumen", home, says, who, 1);
         let two = |home: &str, says: &str, who: &str| aur("lumen-bin", home, says, who, 1);
@@ -2894,6 +2946,25 @@ mod tests {
             !same_app(&one(here, "Dims the lights", NOBODY), &two(there, "A lamp", NOBODY)),
             "nobody is no packager"
         );
+        // One that is the same as either of two that are not one app goes with the one more
+        // people use, whichever a search found first.
+        let three = [
+            aur("ember", "https://ember.example", "Warms the hearth", "ada", 50),
+            aur("ember-bin", "https://cinder.example", "Rakes the cold ashes", "bo", 10),
+            aur("ember-git", "https://ash.example", "Rakes the cold ashes", "ada", 1),
+        ];
+        for turn in 0..3 {
+            for backwards in [false, true] {
+                let mut all = three.to_vec();
+                all.rotate_left(turn);
+                if backwards {
+                    all.reverse();
+                }
+                let mut found: Vec<Vec<String>> = group_on(all, false).iter().map(ids).collect();
+                found.sort_by_key(|group| std::cmp::Reverse(group.len()));
+                assert_eq!(found, [vec!["aur:ember", "aur:ember-git"], vec!["aur:ember-bin"]], "{turn} {backwards}");
+            }
+        }
         // Two names that differ by more than how they are packaged are two apps.
         assert!(!same_app(&aur("lumen", here, "Lights", "ada", 1), &aur("lumen-cli", here, "Lights", "ada", 1)));
     }
@@ -2954,10 +3025,10 @@ mod tests {
         let groups = group_on(vec![project("stranger/lumen"), strangers, real.clone()], false);
         assert_eq!(groups.len(), 2, "{groups:?}");
         assert!(sources_of("github:stranger/lumen").is_empty());
-        // Not for three votes against two either, which cost a stranger three accounts.
+        // Not for five votes against two either, which cost a stranger five accounts.
         let few = aur("lumen", "https://lumen.example", "Dims the lights at night", "ada", 2);
-        let three = aur("lumen-bin", "https://github.com/stranger/lumen", "Dims the lights at night", "eve", 3);
-        assert_eq!(group_on(vec![project("stranger/lumen"), three, few], false).len(), 2);
+        let five = aur("lumen-bin", "https://github.com/stranger/lumen", "Dims the lights at night", "eve", 5);
+        assert_eq!(group_on(vec![project("stranger/lumen"), five, few], false).len(), 2);
         // One that many people voted for does, for all of them.
         let known = aur("lumen-bin", "https://github.com/lumen/lumen", "Dims the lights at night", "bo", 90);
         let groups = group_on(vec![project("lumen/lumen"), known, real], false);
@@ -2994,6 +3065,11 @@ mod tests {
         let mut fresh = aur("lumen-bin", home, says, "eve", 2);
         fresh.momentum = Some(2.0);
         assert_eq!(lead(vec![fresh, aur("lumen", home, says, "ada", 90)]), "aur:lumen");
+        // A release a fair number of people use comes before the newest code more do.
+        assert_eq!(
+            lead(vec![aur("lumen-git", home, says, "ada", 900), aur("lumen-bin", home, says, "bo", 100)]),
+            "aur:lumen-bin"
+        );
         // Nor does it come in front of another source that is out of date.
         let mut closed = app("flathub:org.lumen.Lumen", "Lumen");
         closed.homepage = home.into();
@@ -3009,6 +3085,25 @@ mod tests {
         let mut order: Vec<String> = sources_of("aur:lanternfish").into_iter().map(|member| member.id).collect();
         order.retain(|id| id.starts_with("aur:"));
         assert_eq!(order, ["aur:lanternfish", "aur:lanternfish-bin"]);
+        // Nor where the app's own is found after it.
+        let mine = |name: &str, who: &str, votes| aur(name, "https://viperfish.example", says, who, votes);
+        let flathub = app("flathub:org.viperfish.App", "Viperfish");
+        remember([&mine("viperfish-bin", "eve", 0), &flathub]);
+        remember([&flathub, &mine("viperfish", "ada", 90)]);
+        let mut order: Vec<String> = sources_of("aur:viperfish").into_iter().map(|member| member.id).collect();
+        order.retain(|id| id.starts_with("aur:"));
+        assert_eq!(order, ["aur:viperfish", "aur:viperfish-bin"]);
+        // One kept from before a restart, whose votes are not known: the order it had.
+        restore(vec![["aur:hatchetfish", "aur:hatchetfish-bin"]
+            .map(|id| Member { id: id.into(), label: "AUR".into(), named_by: Vec::new() })
+            .to_vec()]);
+        remember([
+            &aur("hatchetfish-bin", "https://hatchetfish.example", says, "eve", 0),
+            &app("flathub:org.hatchetfish.App", "Hatchetfish"),
+        ]);
+        let mut order: Vec<String> = sources_of("aur:hatchetfish").into_iter().map(|member| member.id).collect();
+        order.retain(|id| id.starts_with("aur:"));
+        assert_eq!(order, ["aur:hatchetfish", "aur:hatchetfish-bin"]);
     }
 
     #[test]
@@ -3058,6 +3153,18 @@ mod tests {
         assert_eq!(of("github:wick/wickfield"), ["github:wick/wickfield", "aur:wickfield-bin"]);
         assert_eq!(of("aur:wickfield-bin").len(), 2, "the project is not on the app's page");
         assert!(!of("aur:wickfield").contains(&"github:wick/wickfield".to_string()));
+        // And so after a restart, whichever comes first of what was kept.
+        let kept = |id: &str| Member { id: id.into(), label: "x".into(), named_by: Vec::new() };
+        let named = |id: &str, by: &str| Member { named_by: vec![by.to_string()], ..kept(id) };
+        for (turn, name) in ["cresset", "sconce"].into_iter().enumerate() {
+            let (plain, bin) = (format!("aur:{name}"), format!("aur:{name}-bin"));
+            let project = format!("github:wick/{name}");
+            let mut groups = vec![vec![kept(&plain), kept(&bin)], vec![named(&project, &bin), kept(&bin)]];
+            groups.rotate_left(turn);
+            restore(groups);
+            assert_eq!(of(&project), [project.clone(), bin.clone()]);
+            assert_eq!((of(&plain).len(), of(&bin)), (2, vec![plain.clone(), bin.clone()]));
+        }
     }
 
     #[test]

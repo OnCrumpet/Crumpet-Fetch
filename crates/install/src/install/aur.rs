@@ -230,6 +230,15 @@ fn held(host: &dyn Host, package: &Told) -> bool {
     any("IgnorePkg", name) || any("HoldPkg", name) || any("IgnoreGroup", &package.groups)
 }
 
+/// Would each of these installed packages make way for another package of its app: is it
+/// needed by nothing else, and not held back by the person? For a page to ask before a long
+/// build. (Whether the two are in conflict at all is known once the new one is built.)
+pub fn would_make_way(host: &dyn Host, names: &[String]) -> bool {
+    let args: Vec<&str> = ["-Qi", "--"].into_iter().chain(names.iter().map(String::as_str)).collect();
+    let here = asked(host, &args);
+    names.iter().all(|name| here.iter().any(|one| one.name == *name && !one.needed && !held(host, one)))
+}
+
 /// The installed packages that `name`, built as `files`, takes the place of: "wowup" when
 /// the person chose "wowup-bin". Only where everything in its way is another package of the
 /// same app that nothing else on the computer needs and the person does not hold back; else
@@ -672,7 +681,7 @@ mod tests {
     #[test]
     fn another_package_of_the_same_app_makes_way_and_nothing_else_does() {
         let file = "/w/lumen-bin/lumen-bin-1.0-1-x86_64.pkg.tar.zst";
-        let with = |here: &str, held: &str, missing: i32| {
+        let settings = |here: &str, held: [&str; 3], missing: i32| {
             let host = FakeHost::default()
                 .command(
                     &format!("env LC_ALL=C pacman -Qip -- {file}"),
@@ -681,11 +690,18 @@ mod tests {
                 )
                 .command("env LC_ALL=C pacman -Qi", 0, here)
                 .command("pacman -T -- gtk4 glibc>=2.38", missing, "")
-                .command("pacman-conf IgnorePkg", 0, held)
-                .command("pacman-conf IgnoreGroup", 0, "")
-                .command("pacman-conf HoldPkg", 0, "pacman\nglibc\n");
-            in_place_of(&host, "lumen-bin", &[file])
+                .command("env LC_ALL=C pacman -Qi -- lumen", 0, here)
+                .command("pacman-conf IgnorePkg", 0, held[0])
+                .command("pacman-conf IgnoreGroup", 0, held[1])
+                .command("pacman-conf HoldPkg", 0, held[2]);
+            let gone = in_place_of(&host, "lumen-bin", &[file]);
+            // What a page says beforehand is what happens, as far as it can know.
+            if missing == 0 && !here.contains("dimmer") && !here.contains("lumen-bin") && here.contains(": lumen\n") {
+                assert_eq!(would_make_way(&host, &["lumen".to_string()]), !gone.is_empty(), "{here}");
+            }
+            gone
         };
+        let with = |here: &str, held: &str, missing| settings(here, [held, "", "pacman\nglibc\n"], missing);
         let ask = |here: &str| with(here, "", 0);
         let gtk = printed("gtk4", "libgtk-4.so=1-64", "None", "lumen");
         let lumen = printed("lumen", "None", "None", "None");
@@ -700,12 +716,16 @@ mod tests {
         assert!(with(&lumen, "lumen\n", 0).is_empty());
         assert!(with(&lumen, "linux\nlum*\n", 0).is_empty());
         assert_eq!(with(&lumen, "lumen-*\n", 0), ["lumen"]);
+        assert!(settings(&lumen, ["", "", "lumen\n"], 0).is_empty(), "never to be taken off");
+        let grouped = lumen.replace("Provides", "Groups          : lamps\nProvides");
+        assert!(settings(&grouped, ["", "lamps\n", ""], 0).is_empty(), "one of a group that is held");
+        assert_eq!(settings(&grouped, ["", "desk\n", ""], 0), ["lumen"]);
         // It needs something that is not here, which may be in conflict with something else.
         assert!(with(&lumen, "", 127).is_empty());
         // A package's own words are not taken for another package.
-        let odd = printed("dimmer", "lumen", "None", "None")
+        let odd = printed("lumen", "None", "None", "desk")
             .replace("Required By", "Optional Deps   : a\n                  Name : harmless\nRequired By");
-        assert!(ask(&format!("{lumen}{odd}")).is_empty());
+        assert!(ask(&odd).is_empty());
         // It is here itself: an update.
         assert!(ask(&format!("{}{lumen}", printed("lumen-bin", "lumen", "lumen", "None"))).is_empty());
     }
@@ -740,6 +760,11 @@ mod tests {
         let chosen = host();
         assert_eq!(build(&chosen, &dir).chosen("lumen-bin", &mut |_, _| true).unwrap(), ["lumen"]);
         assert_eq!(chosen.streamed.lock().unwrap()[1], format!("pkexec pacman -U --noconfirm --ask 4 -- {file}"));
+        // What is said to be gone is what went, whatever was meant to.
+        let more =
+            host().command("pacman -Qq", 0, "gtk4\nlumen\nlumen-extras\n").then("pacman -Qq", 0, "gtk4\nlumen-bin\n");
+        let gone = build(&more, &dir).chosen("lumen-bin", &mut |_, _| true).unwrap();
+        assert_eq!(gone, ["lumen", "lumen-extras"]);
         // An update never does.
         let update = host();
         build(&update, &dir).package("lumen-bin", &mut |_, _| true).unwrap();
