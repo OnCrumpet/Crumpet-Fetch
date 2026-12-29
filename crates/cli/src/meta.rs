@@ -41,6 +41,7 @@ pub fn run(catalog: &Catalog, cache: &Path, config: &Path, args: &[String]) -> R
         itad_key: key("ITAD_KEY"),
         choices,
         price_record: meta::price_record_file(config),
+        leave_out: Vec::new(),
     };
     let http = catalog.http();
     let found = meta::gather(http.as_ref(), &cache.join("meta"), &known, &ask, &|_| {});

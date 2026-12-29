@@ -104,6 +104,11 @@ pub struct Catalog {
     /// who switched them off while some are here (see [`Catalog::know_android_here`]), which
     /// get their updates still.
     pub new_android_apps: bool,
+    /// Go by the list of games whose anti-cheat keeps them off Linux (`anticheat`). On
+    /// unless the person switched it off.
+    pub anticheat: bool,
+    /// Set with [`Catalog::ask_protondb`], and shared with Steam's source.
+    no_protondb: Arc<std::sync::atomic::AtomicBool>,
     /// The kind of app the person asked to be offered first, where there is a choice.
     pub prefer: crate::compat::Prefer,
     /// Family mode and whether adult things may be on the home page. See `parental`.
@@ -425,6 +430,8 @@ impl Catalog {
             essentials: true,
             own_tests: true,
             new_android_apps: true,
+            anticheat: true,
+            no_protondb: Default::default(),
             prefer: Default::default(),
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
@@ -496,6 +503,8 @@ impl Catalog {
             essentials: true,
             own_tests: true,
             new_android_apps: true,
+            anticheat: true,
+            no_protondb: Default::default(),
             prefer: Default::default(),
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
@@ -616,7 +625,8 @@ impl Catalog {
             crate::source::steam::Steam::new(shared.clone(), &platform)
                 .in_country(country)
                 .rating_for(catalog.ages_matter.clone())
-                .answering(catalog.for_anybody.clone()),
+                .answering(catalog.for_anybody.clone())
+                .leaving_out_protondb(catalog.no_protondb.clone()),
         ));
         catalog.sources.push(Arc::new(
             crate::source::appstore::MacAppStore::new(shared.clone()).in_country(country).on_macos(platform.macos),
@@ -699,7 +709,9 @@ impl Catalog {
         catalog.sources.push(Arc::new(crate::source::recipes::Recipes::new(shared.clone()).without_bundled()));
         // A made-up Steam, so that a sale and a game's price are seen as they would be.
         catalog.sources.push(Arc::new(
-            crate::source::steam::Steam::new(shared.clone(), &platform).answering(catalog.for_anybody.clone()),
+            crate::source::steam::Steam::new(shared.clone(), &platform)
+                .answering(catalog.for_anybody.clone())
+                .leaving_out_protondb(catalog.no_protondb.clone()),
         ));
         // And a made-up Epic, with a game given away.
         catalog
@@ -1426,6 +1438,12 @@ impl Catalog {
     pub fn answer_anybody(&mut self) {
         self.for_anybody.store(true, std::sync::atomic::Ordering::Relaxed);
         self.http.leave_a_third();
+    }
+
+    /// Whether ProtonDB is asked how a Windows game runs on Linux, for its page. It is,
+    /// unless the person switched it off.
+    pub fn ask_protondb(&self, ask: bool) {
+        self.no_protondb.store(!ask, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// What the person chose about adult things and ages.
@@ -2741,7 +2759,7 @@ impl Catalog {
         // Where that, or the game's anti-cheat, says it will hardly work here, the
         // file does not say beside it that most programs do.
         if crate::cautions::not_for_linux(&summary)
-            || crate::anticheat::of(&summary.id, &summary.name, &self.platform).is_some()
+            || (self.anticheat && crate::anticheat::of(&summary.id, &summary.name, &self.platform).is_some())
         {
             for option in release.iter_mut().chain(&mut versions).flat_map(|r| &mut r.options) {
                 if option.verdict.note.as_deref() == Some(crate::compat::VIA_PROTON) {

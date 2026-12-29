@@ -165,8 +165,14 @@ pub fn language_code(language: &str) -> String {
 }
 
 /// The item an app is, and what it says; or, where nothing could be matched, what it
-/// might be.
-pub fn identify(http: &dyn Http, known: &Known, language: &str, choice: Option<&Choice>) -> Result<Found> {
+/// might be. `ask_repology`: whether Repology may be asked which project a package is of.
+pub fn identify(
+    http: &dyn Http,
+    known: &Known,
+    language: &str,
+    choice: Option<&Choice>,
+    ask_repology: bool,
+) -> Result<Found> {
     let language = language_code(language);
     match choice {
         Some(Choice::None) => return Ok(Found::default()),
@@ -201,7 +207,7 @@ pub fn identify(http: &dyn Http, known: &Known, language: &str, choice: Option<&
     }
     // A package of it, through the project Repology puts it in, which Wikidata's
     // items name (a package's own name, "supertuxkart-git", is not the app's).
-    if !known.packages.is_empty() {
+    if ask_repology && !known.packages.is_empty() {
         if let Some((project, _)) = super::repology::project(http, known, &super::Ids::default())? {
             let items = holding(http, &[format!("{REPOLOGY}={project}")])?;
             if let [item] = items.as_slice() {
