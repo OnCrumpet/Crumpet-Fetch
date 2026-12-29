@@ -58,6 +58,7 @@ pub fn icon_key(id: &AppId) -> Option<String> {
         | SourceKind::Own
         | SourceKind::Repo
         | SourceKind::Retro
+        | SourceKind::Elsewhere
         | SourceKind::FlatpakStore
         | SourceKind::Recipe => None,
     }

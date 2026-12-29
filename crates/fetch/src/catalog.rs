@@ -913,6 +913,18 @@ impl Catalog {
         }
     }
 
+    /// The games other programs on this device installed (see [`crate::elsewhere`]), for
+    /// `games::joined`: none where the person switched [`SourceKind::Elsewhere`] off, or on
+    /// a device made up for a test or the demo. It is no store that a search asks, so it is
+    /// not among [`Catalog::available_sources`]: a client on a computer offers the switch
+    /// ([`crate::elsewhere::offered_on`]). Reads the disk each time.
+    pub fn games_elsewhere(&self, places: &crate::elsewhere::Places) -> crate::elsewhere::Found {
+        match self.disabled.contains(&SourceKind::Elsewhere) || self.platform.os != places.os {
+            true => Default::default(),
+            false => crate::elsewhere::look(places),
+        }
+    }
+
     pub fn active_sources(&self) -> Vec<SourceKind> {
         self.sources.iter().filter(|s| self.uses(s.as_ref())).map(|s| s.kind()).collect()
     }
@@ -2085,6 +2097,7 @@ impl Catalog {
             | SourceKind::Own
             | SourceKind::Repo
             | SourceKind::Retro
+            | SourceKind::Elsewhere
             | SourceKind::FlatpakStore
             | SourceKind::Recipe => return None,
         };
