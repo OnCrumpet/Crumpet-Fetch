@@ -41,8 +41,9 @@ pub struct Components {
 type Suits = (u8, bool, u32);
 
 /// `rated`: does it say what age it is for? `length`: how much there is of it. A program
-/// that comes beside another says little of itself, so the one that says about twice as much
-/// goes first; between two that say as much, the catalog's order stands.
+/// that comes beside another says little of itself, so the one that says far more goes first;
+/// lengths count by the power of two they reach, so that between two of about the same
+/// length the catalog's order mostly stands.
 fn suits(package: &str, id: &str, name: &str, rated: bool, length: usize) -> Suits {
     let id = id.trim().trim_end_matches(".desktop"); // (not shown)
     let (package, name) = (crate::merge::squashed(package), crate::merge::squashed(name));
@@ -204,7 +205,8 @@ impl Components {
 
     /// AppStream catalog XML: `<component><id>..</id><pkgname>..</pkgname><url type=..>..</url>`.
     pub fn add_xml(&mut self, text: &str) {
-        for component in text.split("<component").skip(1) {
+        // (Cut as `component::apps` cuts them, so that both weigh the same length.)
+        for component in text.split("<component ").skip(1) {
             let component = component.split("</component>").next().unwrap_or(component);
             // Only applications people start; codecs, fonts and drivers have no ratings.
             let kind = component.split('>').next().unwrap_or("");
@@ -635,6 +637,10 @@ mod tests {
             one("org.civ.Game", "civ", "Civ", "Build a world", rated),
             one("org.viewer.View", "shelf", "Shelf Viewer", "Shows", ""),
             one("shelf-gui", "shelf", "shelf", "Keeps books", ""),
+            one("org.pair.one", "pair", "Helper", "Little", ""),
+            one("org.pair.two", "pair", "Studio", &"Much to say of itself. ".repeat(40), ""),
+            one("org.even.one", "even", "Red", "As long as that", ""),
+            one("org.even.two", "even", "Tan", "As long as this", ""),
             one("org.calm.Calm", "calm", "Calm", "For everyone", calm),
             one("org.calm.wild", "calm", "Beside it", "For adults", rated),
         ];
@@ -645,10 +651,13 @@ mod tests {
             ("office-fresh", "org.office.Office", "All of it"),
             ("civ", "org.civ.Game", "Build a world"),
             ("shelf", "shelf-gui", "Keeps books"),
+            ("even", "org.even.one", "As long as that"),
         ] {
             assert_eq!((read(package).id.as_str(), read(package).description.as_str()), (id, words), "{package}");
             assert_eq!(all.id_of_package(package), Some(id), "{package}: the list and the page agree");
         }
+        // Neither is called as the package is: the one that says far more of itself.
+        assert_eq!((read("pair").id.as_str(), all.id_of_package("pair")), ("org.pair.two", Some("org.pair.two")));
         // Whichever of them it is, the page and the lists go by the highest age in it.
         let age = read("civ").min_age;
         assert!(age.is_some_and(|age| age > 0), "{age:?}");
