@@ -1,4 +1,4 @@
-use super::retroarch::{On, Places, RetroArch};
+use super::retroarch::{Places, RetroArch};
 use super::*;
 
 /// A folder of its own for a test, gone after it.
@@ -203,9 +203,10 @@ fn find(folder: &Folder) -> Option<RetroArch> {
     })
 }
 
-// (RetroArch is looked for on Linux only.)
+// (These lay out a Linux device; `On` says which of the others is meant where one is.)
 #[cfg(target_os = "linux")]
 mod started {
+    use super::super::retroarch::On;
     use super::*;
 
     #[test]

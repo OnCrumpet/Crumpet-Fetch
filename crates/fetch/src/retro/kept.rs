@@ -230,6 +230,14 @@ mod tests {
         kept.add(Path::new("/games/d"));
         assert!(kept.save_beside(&file, &mut was).is_err());
         assert!(file.is_dir());
+        // One that could be replaced, though not read (a link that leads to itself), is left.
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir(&file).unwrap();
+            std::os::unix::fs::symlink(&file, &file).unwrap();
+            assert!(kept.save_beside(&file, &mut was).is_err());
+            assert!(std::fs::symlink_metadata(&file).unwrap().is_symlink());
+        }
         std::fs::remove_dir_all(here).unwrap();
     }
 }

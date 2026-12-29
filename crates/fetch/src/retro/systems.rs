@@ -107,7 +107,7 @@ systems! {
     /// Further ones, whose games are for programs of their own ([`super::emulators`]) more
     /// than for RetroArch: [`super::look_at_all`] finds these too. A game of the
     /// PlayStation 3, of MS-DOS or of ScummVM is a folder as often as a file, which
-    /// [`super::folders`] tells.
+    /// `folders.rs` tells.
     MORE:
     "ps2", "PlayStation 2", "Sony - PlayStation 2", [], ["iso" "chd" "cso" "zso" "cue" "bin" "img" "mdf" "nrg" "gz" "m3u"], ["ps2" "sonyplaystation2"], ["pcsx2"];
     "ps3", "PlayStation 3", "Sony - PlayStation 3", [], ["iso"], ["ps3" "sonyplaystation3"], [];

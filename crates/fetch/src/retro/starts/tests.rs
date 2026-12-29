@@ -96,7 +96,7 @@ fn arcade_games_and_scummvms_are_named_by_a_word_beside_their_folder() {
     let place = format!("--path={}", at("scummvm/Salt"));
     assert_eq!(device.start(&salt).unwrap().args, ["--fullscreen", &place, "scumm:salt"]);
     // What is written there is a word, and never an option.
-    for bad in ["--config=/tmp/else", "two words", "", "a/b"] {
+    for bad in ["--config=/tmp/else", "--version", "two words", "", "a/b"] {
         games.put("scummvm/Salt/salt.scummvm", bad.as_bytes());
         assert_eq!(device.start(&salt).unwrap().args[2], "--auto-detect", "{bad}");
     }
