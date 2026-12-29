@@ -272,6 +272,15 @@ const WINDOWS_CANCELLED: u32 = 0x8007_04C7;
 /// Windows' code for a server's name that could not be resolved: no internet.
 const WINDOWS_NO_NAME: u32 = 0x8007_2EE7;
 
+/// Is this the PowerShell that is part of Windows? Started from within a newer one (a
+/// store that was opened from its window), it is handed the newer one's folders of
+/// modules, takes those for its own, and then knows none of its everyday commands: seen
+/// with Scoop's installer. Without being told, it knows its folders.
+fn is_windows_powershell(program: &Path) -> bool {
+    program.file_name().is_some_and(|name| name.eq_ignore_ascii_case("powershell.exe"))
+    // (not shown)
+}
+
 pub(super) fn run_watched(
     program: &Path,
     args: &[&str],
@@ -293,6 +302,9 @@ pub(super) fn run_watched(
     cache_back(&mut command).args(args).stdin(Stdio::null()).stdout(out_file).stderr(err_file);
     if name == "Flatpak" {
         super::flatpak::say_it_in_english(&mut command);
+    }
+    if is_windows_powershell(program) {
+        command.env_remove("PSModulePath"); // (not shown)
     }
     // And one that changes the system leads a group of its own: what is sent to
     // this program's group (Ctrl-C in a terminal) is not sent to it.
