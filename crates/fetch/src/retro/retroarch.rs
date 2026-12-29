@@ -7,15 +7,49 @@
 //! (`retroarch.cfg`) where they say, else as its own code has them
 //! (`frontend/drivers/platform_unix.c`). All of it is only read, never written.
 //!
-//! [Linux only so far, from Flathub or the system's packages. Steam's own RetroArch is
-//! not looked for: its guide says it cannot be handed a file with a space in its name.]
+//! On Linux it is looked for from Flathub and the system's packages, on Windows where its
+//! installer puts it and on the PATH, on a Mac in the Applications folders. Android is
+//! left out: an app there cannot see another's cores, nor hand it a core and a game.
+//! Steam's own RetroArch is not looked for: its guide says it cannot be handed a file
+//! with a space in its name. [Where it keeps things on Windows and macOS is as its own
+//! code has it (`platform_win32.c`, `platform_darwin.m`, `configuration.c`, read
+//! 2026-12-29); not run on either.]
 
-use super::{ending, stem, Found, System, ARCHIVES};
+use super::{ending, stem, systems, Found, System, ARCHIVES};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-const FLATPAK: &str = "org.libretro.RetroArch"; // (not shown)
+pub(super) const FLATPAK: &str = "org.libretro.RetroArch"; // (not shown)
+
+/// The systems it is looked for on, which each keep it in a way of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum On {
+    Linux,
+    Windows,
+    Mac,
+}
+
+impl On {
+    /// This one; `None` for a phone.
+    pub(super) fn here() -> Option<On> {
+        match std::env::consts::OS {
+            "linux" => Some(On::Linux),
+            "windows" => Some(On::Windows),
+            "macos" => Some(On::Mac),
+            _ => None,
+        }
+    }
+
+    /// How the file of a core ends.
+    fn core(self) -> &'static str {
+        match self {
+            On::Linux => "_libretro.so",
+            On::Windows => "_libretro.dll", // (not shown)
+            On::Mac => "_libretro.dylib",   // (not shown)
+        }
+    }
+}
 
 /// A core, as its note describes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -103,6 +137,8 @@ pub struct RetroArch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoCore {
     pub system: &'static System,
+    /// The core to get (`bsnes`, of `bsnes_libretro.so`). Empty where none is known.
+    pub core: &'static str,
     /// What the core to get is listed as in RetroArch.
     pub get: String,
     /// RetroArch can download it itself, from its menu. (Some systems switch that off
@@ -121,6 +157,21 @@ pub struct Start {
     pub folder: PathBuf,
 }
 
+/// Where one RetroArch has its things.
+struct Kept<'a> {
+    on: On,
+    /// Its settings, and most of the rest.
+    base: &'a Path,
+    /// Folders of the person's own: on a Mac in their Documents.
+    papers: &'a Path,
+    /// Its settings as installed for everybody, or read already.
+    whole: &'a str,
+    /// What it sees as its own files.
+    inside: &'a Path,
+    /// Further folders of cores.
+    more: &'a [PathBuf],
+}
+
 /// The files in a folder with this ending, without it.
 fn named(folder: &Path, end: &str) -> Vec<(String, PathBuf)> {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
@@ -134,8 +185,14 @@ fn named(folder: &Path, end: &str) -> Vec<(String, PathBuf)> {
 impl RetroArch {
     /// The RetroArch here; of two, the one that has more cores.
     pub fn find(places: &Places) -> Option<RetroArch> {
-        if !cfg!(target_os = "linux") {
-            return None;
+        Self::find_on(On::here()?, places)
+    }
+
+    pub(super) fn find_on(on: On, places: &Places) -> Option<RetroArch> {
+        match on {
+            On::Linux => {}
+            On::Windows => return Self::of_windows(places),
+            On::Mac => return Self::of_mac(places),
         }
         let system = places.programs.iter().map(|folder| folder.join("retroarch")).find(|program| program.is_file());
         let system = system.map(|program| Self::of_system(places, program));
@@ -149,7 +206,8 @@ impl RetroArch {
         let files = app.join("current").join("active").join("files");
         let base = places.home.join(".var/app").join(FLATPAK).join("config/retroarch");
         let whole = std::fs::read_to_string(files.join("etc/retroarch.cfg")).unwrap_or_default();
-        let mut found = Self::with(places, &base, &whole, &files, &[]);
+        let of = Kept { on: On::Linux, base: &base, papers: &base, whole: &whole, inside: &files, more: &[] };
+        let mut found = Self::with(places, of);
         found.program = places.flatpak.to_path_buf();
         found.before = ["run", FLATPAK].map(String::from).into(); // (not shown)
         found
@@ -162,14 +220,53 @@ impl RetroArch {
         let mut folders = vec![usr.join("lib/libretro"), usr.join("lib64/libretro")];
         let machine = std::env::consts::ARCH;
         folders.push(usr.join(format!("lib/{machine}-linux-gnu/libretro"))); // (not shown)
-        let mut found = Self::with(places, &places.config.join("retroarch"), &whole, places.root, &folders);
+        let base = places.config.join("retroarch");
+        let of = Kept { on: On::Linux, base: &base, papers: &base, whole: &whole, inside: places.root, more: &folders };
+        let mut found = Self::with(places, of);
         found.program = program;
         found
     }
 
-    /// `base` is its settings folder, `whole` its settings as installed for everybody,
-    /// `inside` what it sees as its own files, and `more` further folders of cores.
-    fn with(places: &Places, base: &Path, whole: &str, inside: &Path, more: &[PathBuf]) -> RetroArch {
+    /// On Windows everything is in the folder it was put in: its installer's own, or one
+    /// that is on the PATH.
+    fn of_windows(places: &Places) -> Option<RetroArch> {
+        let usual = ["RetroArch-Win64", "RetroArch-Win32", "RetroArch", "Program Files/RetroArch"]; // (not shown)
+        let usual = usual.iter().map(|folder| places.root.join(folder));
+        let own = [places.home.join("scoop/apps/retroarch/current"), places.config.join("RetroArch")]; // (not shown)
+        let folders = places.programs.iter().cloned().chain(usual).chain(own);
+        let program = folders.map(|folder| folder.join("retroarch.exe")).find(|program| program.is_file())?; // (not shown)
+        let folder = program.parent()?;
+        // (Its settings are beside it, else in the person's own folder.)
+        let whole = match folder.join("retroarch.cfg").is_file() {
+            true => String::new(),
+            false => std::fs::read_to_string(places.config.join("RetroArch/retroarch.cfg")).unwrap_or_default(),
+        };
+        let of = Kept { on: On::Windows, base: folder, papers: folder, whole: &whole, inside: folder, more: &[] };
+        let mut found = Self::with(places, of);
+        found.program = program;
+        Some(found)
+    }
+
+    /// On a Mac the program is in the Applications folder, the cores and notes in the
+    /// person's Library, and what is theirs in their Documents.
+    fn of_mac(places: &Places) -> Option<RetroArch> {
+        let inside = "Applications/RetroArch.app/Contents/MacOS/RetroArch"; // (not shown)
+        let program = [places.root, places.home].map(|place| place.join(inside));
+        let program = program.into_iter().find(|program| program.is_file())?;
+        let base = places.home.join("Library/Application Support/RetroArch"); // (not shown)
+        let papers = match base.join("portable.txt").exists() {
+            true => base.clone(),
+            false => places.home.join("Documents/RetroArch"), // (not shown)
+        };
+        let whole = std::fs::read_to_string(base.join("config/retroarch.cfg")).unwrap_or_default();
+        let of = Kept { on: On::Mac, base: &base, papers: &papers, whole: &whole, inside: &base, more: &[] };
+        let mut found = Self::with(places, of);
+        found.program = program;
+        Some(found)
+    }
+
+    fn with(places: &Places, of: Kept) -> RetroArch {
+        let Kept { on, base, papers, whole, inside, more } = of;
         let mut said = settings(whole);
         said.extend(settings(&std::fs::read_to_string(base.join("retroarch.cfg")).unwrap_or_default()));
         let folder = |name: &str| -> Option<PathBuf> {
@@ -177,9 +274,11 @@ impl RetroArch {
             Some(match value.strip_prefix("~/") {
                 Some(rest) => places.home.join(rest),
                 // (Flatpak shows a program its own files at `/app`.)
-                None => match value.strip_prefix("/app/") {
-                    Some(rest) => inside.join(rest),
-                    None => PathBuf::from(value),
+                // (And on Windows `:\cores` is the one beside the program.)
+                None => match (value.strip_prefix("/app/"), value.strip_prefix(':')) {
+                    (Some(rest), _) => inside.join(rest),
+                    (_, Some(rest)) => inside.join(rest.replace('\\', "/").trim_start_matches('/')),
+                    _ => PathBuf::from(value),
                 },
             })
         };
@@ -189,6 +288,7 @@ impl RetroArch {
             folder("libretro_info_path"),
             Some(places.root.join("usr/share/libretro/info")),
             Some(inside.join("share/libretro/info")),
+            Some(base.join("info")),
             Some(cores.clone()),
         ];
         let known: Vec<Core> = notes
@@ -201,21 +301,22 @@ impl RetroArch {
             .map(|(key, path)| Core::read(&key, &String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default())))
             .collect();
         let mut here: Vec<(Core, PathBuf)> = Vec::new();
-        for (key, path) in std::iter::once(&cores).chain(more).flat_map(|folder| named(folder, "_libretro.so")) {
+        for (key, path) in std::iter::once(&cores).chain(more).flat_map(|folder| named(folder, on.core())) {
             if here.iter().all(|(core, _)| core.key != key) {
                 let note = known.iter().find(|core| core.key == key).cloned();
                 here.push((note.unwrap_or(Core { key, ..Core::default() }), path));
             }
         }
+        let theirs = |name: &str, usual: &str| folder(name).unwrap_or_else(|| papers.join(usual));
         RetroArch {
             program: PathBuf::new(),
             before: Vec::new(),
             cores: here,
             known,
-            system: own("system_directory", "system"),
+            system: theirs("system_directory", "system"),
             pictures: own("thumbnails_directory", "thumbnails"),
             logs: folder("runtime_log_directory")
-                .unwrap_or_else(|| own("playlist_directory", "playlists").join("logs")),
+                .unwrap_or_else(|| theirs("playlist_directory", "playlists").join("logs")),
             fetches_cores: said.get("menu_show_core_updater").is_none_or(|on| on == "true"),
         }
     }
@@ -255,11 +356,19 @@ impl RetroArch {
             let archive = ARCHIVES.contains(&ending(&game.path).as_str());
             let reads =
                 |key: &&&str| noted(key).is_some_and(|core| archive || core.endings.contains(&ending(&game.path)));
+            // (One under a free licence, where there is one: see `System::core_to_get`.)
+            let free = |key: &&&str| systems::is_free(key);
             let keys = game.system.cores;
-            let first = keys.iter().find(reads).or(keys.first()).copied().unwrap_or_default();
+            let keys: Vec<&&str> = keys.iter().filter(free).chain(keys.iter().filter(|key| !free(key))).collect();
+            // One that does without files from the console itself, before one that asks for them.
+            let easy = |key: &&&str| noted(key).is_some_and(|core| self.lacks(core).is_empty());
+            let known = || keys.iter().copied().filter(reads);
+            let first = known().filter(free).find(easy).or_else(|| known().next()).or(keys.first().copied());
+            let first = first.copied().unwrap_or_default();
             let noted = noted(&first).map(|core| core.title.clone());
             return Err(NoCore {
                 system: game.system,
+                core: first,
                 get: noted.filter(|title| !title.is_empty()).unwrap_or_else(|| first.to_string()),
                 in_retroarch: self.fetches_cores,
             });

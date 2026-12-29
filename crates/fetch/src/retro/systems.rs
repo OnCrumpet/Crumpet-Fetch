@@ -30,8 +30,12 @@ impl System {
     /// The core to get for it where none is here: one under a free licence. `None` where
     /// there is no such core, and another program has to do.
     pub fn core_to_get(&self) -> Option<&'static str> {
-        self.cores.iter().copied().find(|core| !NOT_FREE.contains(core))
+        self.cores.iter().copied().find(|core| is_free(core))
     }
+}
+
+pub(super) fn is_free(core: &str) -> bool {
+    !NOT_FREE.contains(&core)
 }
 
 /// Cores that may not be used in anything that earns money, as their notes say

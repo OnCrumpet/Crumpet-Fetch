@@ -1,4 +1,4 @@
-use super::retroarch::{Places, RetroArch};
+use super::retroarch::{On, Places, RetroArch};
 use super::*;
 
 /// A folder of its own for a test, gone after it.
@@ -238,8 +238,12 @@ mod started {
         games.put("Tidewater.sfc", b"");
         let folder = Folder::new("none");
         let why = flatpak(&folder, &["mednafen_psx"]).unwrap().start(&game(&games), false).unwrap_err();
-        assert_eq!((why.system.key, why.get.as_str()), ("snes", "Nintendo - SNES / SFC (Snes9x)"));
-        assert!(why.in_retroarch);
+        assert_eq!(
+            (why.system.key, why.get.as_str()),
+            ("snes", "Nintendo - SNES / SFC (bsnes)"),
+            "not Snes9x, whose licence is not free"
+        );
+        assert!(why.in_retroarch && why.core == "bsnes");
     }
 
     #[test]
@@ -267,11 +271,67 @@ mod started {
         folder.put("root/etc/retroarch.cfg", b"menu_show_core_updater = \"false\"\n");
         let why = find(&folder).unwrap().start(&game(&games), false).unwrap_err();
         assert!(!why.in_retroarch);
-        assert_eq!(why.get, "snes9x", "nothing here says what it is listed as");
+        assert_eq!(why.get, "bsnes", "nothing here says what it is listed as");
         // (Without a note of what it plays, a core is known by its name.)
         folder.put("root/usr/lib/libretro/snes9x_libretro.so", b"");
         let start = find(&folder).unwrap().start(&game(&games), false).unwrap();
         assert_eq!((start.program, start.args[0].as_str()), (program, "-L"));
+    }
+
+    #[test]
+    fn retroarch_on_windows_and_on_a_mac_keeps_its_things_elsewhere() {
+        let games = Folder::new("others-games");
+        games.put("snes/Tide water.sfc", b"");
+        games.put("psx/Orbit.chd", b"");
+        let shelf = look(std::slice::from_ref(&games.0));
+        let (orbit, tide) = (&shelf.games[0], &shelf.games[1]);
+        let folder = Folder::new("others");
+        let find = |on: On| {
+            let [home, config, root] = ["home", "roaming", "root"].map(|name| folder.0.join(name));
+            let programs = [folder.0.join("bin")];
+            let flatpak = Path::new("flatpak");
+            let places =
+                Places { home: &home, config: &config, flatpak_roots: &[], flatpak, programs: &programs, root: &root };
+            RetroArch::find_on(on, &places)
+        };
+        let note = |name: &str| {
+            format!("database = \"Sony - PlayStation\"\nsupported_extensions = \"chd\"\ncorename = \"{name}\"\nfirmware_count = 1\nfirmware0_path = \"one.bin\"\n")
+        };
+        assert_eq!((find(On::Windows), find(On::Mac)), (None, None));
+
+        let base = "root/RetroArch-Win64";
+        let program = folder.put(&format!("{base}/retroarch.exe"), b"");
+        folder.put(
+            &format!("{base}/retroarch.cfg"),
+            b"system_directory = \":\\system\\files\"\nlibretro_directory = \":\\cores\"\n",
+        );
+        let core = folder.put(&format!("{base}/cores/bsnes_libretro.dll"), b"");
+        folder.put(&format!("{base}/cores/pcsx_rearmed_libretro.dll"), b"");
+        folder.put(&format!("{base}/info/pcsx_rearmed_libretro.info"), note("PCSX-ReARMed").as_bytes());
+        folder.put(&format!("{base}/playlists/logs/PCSX-ReARMed/Orbit.lrtl"), b"{\"runtime\": \"0:01:00\"}");
+        let found = find(On::Windows).unwrap();
+        let start = found.start(tide, true).unwrap();
+        assert_eq!(start.program, program);
+        assert_eq!(start.args[..2], ["--fullscreen", "-L"]);
+        assert_eq!(PathBuf::from(&start.args[2]), core);
+        let start = found.start(orbit, true).unwrap();
+        assert_eq!(
+            (start.needs, start.folder),
+            (vec!["one.bin".to_string()], folder.0.join(base).join("system/files"))
+        );
+        assert_eq!(found.played(orbit).0, 60);
+
+        let program = folder.put("home/Applications/RetroArch.app/Contents/MacOS/RetroArch", b"");
+        let base = "home/Library/Application Support/RetroArch";
+        folder.put(&format!("{base}/config/retroarch.cfg"), b"libretro_directory = \"default\"\n");
+        folder.put(&format!("{base}/cores/pcsx_rearmed_libretro.dylib"), b"");
+        folder.put(&format!("{base}/info/pcsx_rearmed_libretro.info"), note("PCSX-ReARMed").as_bytes());
+        folder.put("home/Documents/RetroArch/playlists/logs/PCSX-ReARMed/Orbit.lrtl", b"{\"runtime\": \"0:02:00\"}");
+        let found = find(On::Mac).unwrap();
+        let start = found.start(orbit, false).unwrap();
+        assert_eq!((start.program, start.folder), (program, folder.0.join("home/Documents/RetroArch/system")));
+        assert_eq!(found.played(orbit).0, 120);
+        assert_eq!(found.start(tide, false).unwrap_err().get, "bsnes");
     }
 
     #[test]
