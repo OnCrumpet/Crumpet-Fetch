@@ -10,6 +10,7 @@
 //! Which program starts them, and with what, is [`retroarch`]'s.
 
 pub mod facts;
+pub mod kept;
 pub mod retroarch;
 mod systems;
 
