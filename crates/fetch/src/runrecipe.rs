@@ -926,7 +926,9 @@ pub fn from_lutris(answer: &str, which: usize) -> std::result::Result<(RunRecipe
 
 /// Write a recipe's files into a program's Windows. Nothing outside it is touched:
 /// each path was checked to lie inside, and is checked again against the folder.
-pub fn write_files(recipe: &RunRecipe, prefix: &Path) -> Result<()> {
+/// With `keep`, a file that is there already is left as it is: for a recipe the person
+/// did not choose, whose program may have been set up and used before.
+pub fn write_files(recipe: &RunRecipe, prefix: &Path, keep: bool) -> Result<()> {
     for file in &recipe.files {
         // Proton's Windows user is always called this.
         let path = file.path.replace("{user}", "steamuser");
@@ -936,6 +938,9 @@ pub fn write_files(recipe: &RunRecipe, prefix: &Path) -> Result<()> {
             )));
         }
         let target = prefix.join(&path);
+        if keep && target.exists() {
+            continue;
+        }
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -1239,13 +1244,13 @@ mod tests {
     fn its_files_are_written_inside_the_programs_windows_and_nowhere_else() {
         let prefix = std::env::temp_dir().join(format!("bilby-runrecipe-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&prefix);
-        write_files(&ubisoft(), &prefix).unwrap();
+        write_files(&ubisoft(), &prefix, false).unwrap();
         let written = prefix.join("drive_c/users/steamuser/AppData/Local/Ubisoft Game Launcher/settings.yaml");
         assert_eq!(std::fs::read_to_string(written).unwrap(), "overlay:\n  enabled: false\n");
         // One that got past the check some other way is still refused here.
         let mut escaping = ubisoft();
         escaping.files[0].path = "drive_c/../../escaped".into();
-        assert!(write_files(&escaping, &prefix).is_err());
+        assert!(write_files(&escaping, &prefix, false).is_err());
         assert!(!prefix.parent().unwrap().join("escaped").exists());
         let _ = std::fs::remove_dir_all(&prefix);
     }
