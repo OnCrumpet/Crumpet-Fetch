@@ -2291,6 +2291,14 @@ impl Catalog {
         (!self.left_out(&app)).then_some(app)
     }
 
+    /// What a game asks of a computer like this one, by its store's word (Steam's games):
+    /// hold it against [`crate::computer::Computer::here`] with [`crate::needs::Needs::on`].
+    /// May ask the store, so not for the thread that draws. `None` where nothing is said,
+    /// or there is no version for this system.
+    pub fn needs(&self, id: &AppId) -> Option<crate::needs::Needs> {
+        self.to_read(id.source).ok()?.needs(&id.key, self.platform.os)
+    }
+
     /// Videos the source publishes for the app (Steam's trailers).
     pub fn videos(&self, id: &AppId) -> Vec<crate::model::Video> {
         self.to_read(id.source).map(|s| s.videos(&id.key)).unwrap_or_default()
@@ -2557,6 +2565,7 @@ impl Catalog {
                 unavailable_reason: Some(reason),
                 versions: Vec::new(),
                 history: Vec::new(),
+                marks: source.marks(&id.key),
             });
         }
         let source = self.source(id.source)?;
@@ -2656,7 +2665,8 @@ impl Catalog {
         // Test builds come and go at their own pace: the pace is of real versions.
         let history: Vec<String> =
             releases.iter().filter(|r| !r.prerelease && !r.published.is_empty()).map(|r| r.published.clone()).collect();
-        Ok(AppDetails { summary, release, unavailable_reason, versions, history })
+        let marks = source.marks(&id.key);
+        Ok(AppDetails { summary, release, unavailable_reason, versions, history, marks })
     }
 
     /// The releases of an app, and which of them is offered: where it is installed under

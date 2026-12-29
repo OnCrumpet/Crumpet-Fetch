@@ -43,6 +43,9 @@ COMMANDS:
     export [file]          Write the library and favourites to a file (no settings, no token)
     import <file>          Add an exported library and favourites to this device
     classify <file name>   Explain how a release file name is interpreted
+    made-with <folder or steam:id>
+                           What an installed game is made with (engine, upscaling, anti-cheat),
+                           by the names of its files
     repos                  The Android app repositories there are (F-Droid's format),
                            which are on, and what is kept of each
     repos refresh [--now]  Ask F-Droid and each repository that is on whether it changed;
@@ -430,6 +433,7 @@ fn main() -> ExitCode {
             classify(&catalog, &args[1]);
             Ok(())
         }
+        Some("made-with") if args.len() == 2 => made_with(&catalog, &args[1]),
         _ => {
             eprint!("{USAGE}");
             return ExitCode::from(2);
@@ -564,6 +568,10 @@ fn show(catalog: &Catalog, id: &str) -> Result<(), String> {
     if let Some(w) = &s.warning {
         println!("! {w}");
     }
+    for mark in &details.marks {
+        println!("  {}: {}", mark.group().label(), mark.label());
+    }
+    print_needs(catalog, &s.id, s.installed_version.is_some());
     let Some(release) = details.release else {
         println!("\n{}", details.unavailable_reason.unwrap_or_default());
         return Ok(());
@@ -624,6 +632,32 @@ fn show(catalog: &Catalog, id: &str) -> Result<(), String> {
         println!("  {mark} {}", fact.text);
     }
     Ok(())
+}
+
+/// Whether this computer can run a game, line by line, where its store says what it needs.
+/// (The games are taken to go where the person's own files are.)
+fn print_needs(catalog: &Catalog, id: &AppId, installed: bool) {
+    let Some(needs) = catalog.needs(id) else { return };
+    let needs = if installed { needs.once_installed() } else { needs };
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default();
+    let Some(here) = crumpet_fetch::computer::Computer::here(&catalog.platform, std::path::Path::new(&home)) else {
+        return;
+    };
+    let answer = needs.on(&here);
+    let parts: Vec<&str> = answer.overall.parts().iter().map(|part| part.label()).collect();
+    let said = parts.is_empty() || answer.overall == crumpet_fetch::needs::Overall::NoRoom;
+    let about = if said { String::new() } else { format!(": {}", parts.join(", ")) };
+    println!("\n{}{about}", answer.overall.label());
+    for (title, lines) in [("Minimum", &answer.minimum), ("Recommended", &answer.recommended)] {
+        if !lines.is_empty() {
+            println!("  {title}:");
+        }
+        for line in lines {
+            let known = |text: &str| if text.is_empty() { "not known".to_string() } else { text.to_string() };
+            let (part, verdict) = (line.part.label(), line.verdict.label());
+            println!("    {part:<24} {verdict:<12} asked: {}; here: {}", known(&line.asked), known(&line.here));
+        }
+    }
 }
 
 /// `repos …`: the F-Droid-format repositories, as a client's Settings would have them.
@@ -1325,6 +1359,28 @@ fn doctor(catalog: &Catalog, demo: bool) -> Result<(), String> {
     } else {
         Err(format!("{problems} check{} failed", if problems == 1 { "" } else { "s" }))
     }
+}
+
+/// What the files of a game that is installed hold, for its folder or its id at Steam.
+fn made_with(catalog: &Catalog, game: &str) -> Result<(), String> {
+    use crumpet_fetch::source::steam;
+    let folder = match game.strip_prefix("steam:") {
+        Some(id) => steam::installed_folder(&steam::default_libraries(catalog.platform.os), id)
+            .ok_or_else(|| format!("Steam has no installed game {id} here."))?,
+        None => std::path::PathBuf::from(game),
+    };
+    let made = crumpet_fetch::made::of_folder(&folder);
+    println!("{}", folder.display());
+    for (kind, names) in made.groups() {
+        println!("  {:<32} {}", kind.label(), names.join(", "));
+    }
+    match (made.whole, made.is_empty()) {
+        (true, true) => println!("  Nothing known by the names of its files."),
+        (true, false) => {}
+        (false, true) => return Err("The folder could not be read, or not to its end.".into()),
+        (false, false) => println!("  Not every folder in it could be looked at: there may be more."),
+    }
+    Ok(())
 }
 
 fn classify(catalog: &Catalog, name: &str) {

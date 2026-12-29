@@ -1,7 +1,11 @@
 //! Wikidata: the item an app is, found by an id the app already has, and what the item
 //! says: who made it and published it, when it came out, its series, its website, its
-//! age ratings, a game's genres, how it is played and what critics gave it, and the ids other places know it by (HowLongToBeat,
+//! age ratings, a game's genres, engine and composers, how it is played and by how many,
+//! its trailer, what critics gave it, and the ids other places know it by (HowLongToBeat,
 //! Repology, SteamGridDB, IsThereAnyDeal, its Wikipedia articles).
+//!
+//! Awards are left out: a well-known game has a dozen and more (Hades, Cyberpunk 2077), a
+//! magazine's joke among them, and nothing says which count.
 //!
 //! * The item holding an id: `api.php?action=query&list=search&srsearch=haswbstatement:P1733=1091500`
 //!   (CirrusSearch's statement keyword; `|` between statements is "or").
@@ -56,6 +60,19 @@ pub struct Identity {
     /// How it is played: [`MODES`]' names, in English.
     #[serde(default)]
     pub modes: Vec<String>,
+    /// What a game is made with ("Unreal Engine 4"), the first few.
+    #[serde(default)]
+    pub engines: Vec<String>,
+    /// Who wrote a game's music, the first few.
+    #[serde(default)]
+    pub composers: Vec<String>,
+    /// How many can play a game.
+    #[serde(default)]
+    pub players: Option<Players>,
+    /// A link to a game's trailer on YouTube, empty where none is known. Nothing is to be
+    /// loaded from there until the person asks for it.
+    #[serde(default)]
+    pub trailer: String,
     /// What critics gave it on average.
     #[serde(default)]
     pub score: Option<Score>,
@@ -79,6 +96,14 @@ pub struct AgeRating {
     pub rating: String,
     /// The youngest age it is for, where the rating says one.
     pub age: Option<u8>,
+}
+
+/// How many can play a game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Players {
+    /// The fewest, where that is said.
+    pub fewest: Option<u32>,
+    pub most: u32,
 }
 
 /// What critics gave a game on average, by a site that gathers their reviews.
@@ -141,6 +166,27 @@ const ITAD: &str = "P12570"; // (not shown)
 const GENRE: &str = "P136"; // (not shown)
 const MODE: &str = "P404"; // (not shown)
 const SCORE: &str = "P444"; // (not shown)
+const ENGINE: &str = "P408"; // (not shown)
+const COMPOSER: &str = "P86"; // (not shown)
+const FEWEST_PLAYERS: &str = "P1872"; // (not shown)
+const MOST_PLAYERS: &str = "P1873"; // (not shown)
+const VIDEO: &str = "P1651"; // (not shown)
+const ENDED: &str = "P582"; // (not shown)
+const PLATFORM: &str = "P400"; // (not shown)
+/// What a video on a game's item may be (its "object of statement has role"), the one to
+/// show first. A video that says none of these is anything at all: a player's, a song.
+/// [Of 75 videos on 50 games' items on 2026-12-29, 63 said one of these and 12 nothing.]
+const TRAILERS: [&str; 9] = [
+    "Q101002274", // (not shown) launch trailer
+    "Q65972034",  // (not shown) video game trailer
+    "Q99839991",  // (not shown) gameplay trailer
+    "Q99840007",  // (not shown) cinematic trailer
+    "Q110148429", // (not shown) story trailer
+    "Q65552947",  // (not shown) announcement trailer
+    "Q110153033", // (not shown) release date trailer
+    "Q101002364", // (not shown) teaser trailer
+    "",           // none said, and called a trailer in its title
+];
 /// The ways to play a game that are told, by item. The same names as the stores'.
 pub const MODES: [(&str, &str); 3] = [("Q208850", "Single-player"), ("Q6895044", "Multiplayer"), ("Q1758804", "Co-op")]; // (not shown)
 /// The sites that gather critics' reviews, the first that has a score counting. OpenCritic
@@ -482,22 +528,78 @@ fn earliest(entity: &Value, property: &str) -> Option<String> {
     dates.into_iter().next()
 }
 
+/// The items a statement is qualified with, by property.
+fn qualified(statement: &Value, property: &str) -> Vec<String> {
+    let said = statement.pointer(&format!("/qualifiers/{property}")).and_then(Value::as_array);
+    let id = |one: &Value| one.pointer("/datavalue/value/id")?.as_str().map(str::to_string);
+    said.into_iter().flatten().filter_map(id).collect()
+}
+
+/// Whether a statement is of every version of a game, or of the one for Windows.
+fn for_windows(statement: &Value) -> bool {
+    let versions = qualified(statement, PLATFORM);
+    versions.is_empty() || versions.iter().any(|version| version == WINDOWS)
+}
+
+/// How many can play a game. Nothing where two numbers are given for it (Stardew Valley's
+/// four, and eight since an update), or where the numbers cannot be right together.
+fn players_of(entity: &Value) -> Option<Players> {
+    let only = |property: &str| -> Option<u32> {
+        let amount = |s: &Value| value_of(s)?.get("amount")?.as_str()?.trim_start_matches('+').parse().ok();
+        let mut all: Vec<u32> =
+            statements(entity, property).into_iter().filter(|s| for_windows(s)).filter_map(amount).collect();
+        all.sort();
+        all.dedup();
+        if let [one] = all.as_slice() {
+            Some(*one)
+        } else {
+            None
+        }
+    };
+    let (fewest, most) = (only(FEWEST_PLAYERS).filter(|n| *n > 0), only(MOST_PLAYERS)?);
+    // (Played with others and by one at most: one of the two is wrong, or of another version.)
+    let together = items(entity, MODE).iter().any(|mode| MODES[1..].iter().any(|(item, _)| item == mode));
+    (most > 0 && fewest.is_none_or(|n| n <= most) && !(together && most == 1)).then_some(Players { fewest, most })
+}
+
+/// The address of a game's trailer: of its videos the first of the first kind in
+/// [`TRAILERS`], one that is in English or says no language before the others.
+fn trailer_of(entity: &Value) -> Option<String> {
+    let kind = |s: &Value| -> Option<usize> {
+        let roles = qualified(s, "P3831"); // (not shown)
+        let titled = || {
+            let title = s.pointer("/qualifiers/P1476/0/datavalue/value/text").and_then(Value::as_str); // (not shown)
+            let words = title.unwrap_or_default().to_lowercase();
+            words.split(|c: char| !c.is_alphanumeric()).any(|word| word == "trailer").then_some(TRAILERS.len() - 1)
+        };
+        match roles.is_empty() {
+            true => titled(),
+            false => TRAILERS.iter().position(|trailer| roles.iter().any(|role| role == trailer)),
+        }
+    };
+    let foreign = |s: &Value| {
+        let languages = qualified(s, "P407"); // (not shown)
+        !languages.is_empty() && !languages.iter().any(|language| language == "Q1860")
+        // (not shown)
+    };
+    let video = |s: &Value| -> Option<String> {
+        let id = value_of(s)?.as_str()?;
+        let whole = id.len() == 11 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        whole.then(|| format!("https://www.youtube.com/watch?v={id}"))
+    };
+    let all = statements(entity, VIDEO).into_iter().filter_map(|s| Some(((foreign(s), kind(s)?), video(s)?)));
+    all.min_by_key(|(order, _)| *order).map(|(_, video)| video)
+}
+
 /// The score of the first of [`CRITICS`] that has one of a hundred, and of enough reviews
 /// where it says how many. (OpenCritic has a second number, how many of the critics
 /// recommend the game, which is written with a "%" and passed by here.)
 fn score_of(entity: &Value) -> Option<Score> {
     let all = entity.pointer(&format!("/claims/{SCORE}")).and_then(Value::as_array);
-    let qualified = |statement: &Value, property: &str| -> Vec<String> {
-        let said = statement.pointer(&format!("/qualifiers/{property}")).and_then(Value::as_array);
-        let id = |one: &Value| one.pointer("/datavalue/value/id")?.as_str().map(str::to_string);
-        said.into_iter().flatten().filter_map(id).collect()
-    };
     CRITICS.iter().find_map(|(site, name)| {
         let theirs = all.into_iter().flatten().filter(|s| qualified(s, "P447").iter().any(|by| by == site)); // (not shown)
         let read = |s: &Value| {
-            // (One version's score, only where it is the one for Windows.)
-            let versions = qualified(s, "P400"); // (not shown)
-            if !versions.is_empty() && !versions.iter().any(|version| version == WINDOWS) {
+            if !for_windows(s) {
                 return None;
             }
             let score = value_of(s)?.as_str()?.trim().strip_suffix("/100")?.trim().parse::<u8>().ok()?;
@@ -655,6 +757,14 @@ fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Re
     // (Of a game only: an app's "genre" here is what kind of program it is.)
     let game = items(entity, INSTANCE_OF).iter().any(|class| class == VIDEO_GAME);
     let genres: Vec<String> = items(entity, GENRE).into_iter().filter(|_| game).take(3).collect();
+    // (Not one it is said to have been moved from.)
+    let engines: Vec<String> = statements(entity, ENGINE)
+        .into_iter()
+        .filter(|s| game && s.pointer(&format!("/qualifiers/{ENDED}")).is_none())
+        .filter_map(|s| value_of(s)?.get("id")?.as_str().map(str::to_string))
+        .take(3)
+        .collect();
+    let composers: Vec<String> = items(entity, COMPOSER).into_iter().filter(|_| game).take(5).collect();
     let played = items(entity, MODE);
     // Who published it, not who did in one country (a statement with a place).
     let everywhere: Vec<String> = statements(entity, PUBLISHER)
@@ -668,6 +778,8 @@ fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Re
         .chain(&publishers)
         .chain(&series)
         .chain(&genres)
+        .chain(&engines)
+        .chain(&composers)
         .chain(boards.iter().map(|(rating, _)| rating))
         .cloned()
         .collect();
@@ -751,6 +863,10 @@ fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Re
             .filter(|(mode, _)| game && played.iter().any(|one| one == mode))
             .map(|(_, name)| name.to_string())
             .collect(),
+        engines: named(&engines),
+        composers: named(&composers),
+        players: players_of(entity).filter(|_| game),
+        trailer: trailer_of(entity).filter(|_| game).unwrap_or_default(),
         score: score_of(entity).filter(|_| game),
         how_long_to_beat: ids
             .how_long_to_beat

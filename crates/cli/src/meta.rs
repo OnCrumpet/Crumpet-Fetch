@@ -39,6 +39,8 @@ pub fn run(catalog: &Catalog, cache: &Path, config: &Path, args: &[String]) -> R
         country: crumpet_fetch::region::from_env().unwrap_or_else(|| "US".to_string()),
         steamgriddb_key: key("STEAMGRIDDB_KEY"),
         itad_key: key("ITAD_KEY"),
+        // This command shows all there is, on any system.
+        apple_chips: true,
         choices,
         price_record: meta::price_record_file(config),
     };
@@ -74,6 +76,15 @@ fn print(known: &Known, found: &Meta) {
         list("Series", &identity.series);
         list("Genre", &identity.genres);
         list("Ways to play", &identity.modes);
+        if let Some(players) = &identity.players {
+            let fewest = players.fewest.filter(|n| *n < players.most).map(|n| format!("{n} to ")).unwrap_or_default();
+            println!("  {:<14} {fewest}{}", "Players", players.most);
+        }
+        list("Made with", &identity.engines);
+        list("Music", &identity.composers);
+        if !identity.trailer.is_empty() {
+            println!("  {:<14} {}", "Trailer", identity.trailer);
+        }
         if !identity.released.is_empty() {
             println!("  {:<14} {}", "Released", identity.released);
         }
@@ -168,6 +179,15 @@ fn print(known: &Known, found: &Meta) {
             proton.reports,
             proton.trending,
             credit(&proton.credit)
+        );
+    }
+    if let Some(report) = &found.apple_chips {
+        let since = if report.since.is_empty() { String::new() } else { format!(" (version {})", report.since) };
+        println!(
+            "\nOn Macs with Apple's chips: {}{since}\n  \"{}\"\n  from {}",
+            report.runs.describe(),
+            report.said,
+            credit(&report.credit)
         );
     }
     if let Some(art) = &found.art {

@@ -1,6 +1,7 @@
 //! The fixtures in `tests/fixtures/meta` are the real services' answers of
 //! 2026-12-13, cut down to what is read (Wikidata's, Wikipedia's, OSV.dev's, GitHub's,
-//! Scorecard's, F-Droid's, endoflife.date's, Repology's, ProtonDB's). SteamGridDB's and
+//! Scorecard's, F-Droid's, endoflife.date's, Repology's, ProtonDB's; Does It ARM's of
+//! 2026-12-29). SteamGridDB's and
 //! IsThereAnyDeal's are written from their published API descriptions: no key was at
 //! hand to ask them.
 
@@ -283,6 +284,103 @@ fn a_games_genres_how_it_is_played_and_its_score_are_read() {
     // An app that is no game has none of them.
     let app = read("Q7397", &every);
     assert!(app.genres.is_empty() && app.modes.is_empty() && app.score.is_none());
+}
+
+/// The statements as Portal 2's, Stardew Valley's, World of Warcraft's and Hades's items had
+/// them on 2026-12-29, cut down.
+#[test]
+fn a_games_engine_music_players_and_trailer_are_read() {
+    let point = |id: &str, said: &str| {
+        format!(r#"{{"rank":"normal","mainsnak":{{"datavalue":{{"value":{{"id":"{id}"}}}}}},"qualifiers":{{{said}}}}}"#)
+    };
+    let number = |n: &str, version: &str| {
+        let said = if version.is_empty() { String::new() } else { is("P400", version) };
+        format!(
+            r#"{{"rank":"normal","mainsnak":{{"datavalue":{{"value":{{"amount":"{n}","unit":"1"}}}}}},"qualifiers":{{{said}}}}}"#
+        )
+    };
+    fn is(property: &str, id: &str) -> String {
+        format!(r#""{property}":[{{"datavalue":{{"value":{{"id":"{id}"}}}}}}]"#)
+    }
+    let video = |id: &str, said: &[String]| {
+        format!(
+            r#"{{"rank":"normal","mainsnak":{{"datavalue":{{"value":"{id}"}}}},"qualifiers":{{{}}}}}"#,
+            said.join(",")
+        )
+    };
+    let titled = |title: &str| format!(r#""P1476":[{{"datavalue":{{"value":{{"text":"{title}","language":"en"}}}}}}]"#);
+    let read = |class: &str, claims: &[(&str, Vec<String>)]| {
+        let claims: Vec<String> = claims.iter().map(|(p, all)| format!(r#""{p}":[{}]"#, all.join(","))).collect();
+        let claims = format!(r#""P31":[{}],{}"#, point(class, ""), claims.join(","));
+        let tern = format!(
+            r#"{{"entities":{{"Q9":{{"id":"Q9","labels":{{"en":{{"value":"Tern"}}}},"claims":{{{claims}}}}}}}}}"#
+        );
+        let names = r#"{"entities":{"Q1":{"labels":{"en":{"value":"Source"}}},"Q2":{"labels":{"en":{"value":"An older one"}}},
+            "Q3":{"labels":{"mul":{"value":"Mike Morasky"}}}}}"#;
+        let web = Web::with(&[("ids=Q9&", &tern), ("props=labels", names)]);
+        let choice = Choice::Item("Q9".to_string());
+        let read = wikidata::identify(&web, &hades(), "en", Some(&choice)).unwrap().identity.unwrap();
+        assert!(web.asked("") <= 2, "all the names in one request");
+        read
+    };
+    let game = "Q7889";
+    let trailer = |all: &[String]| read(game, &[("P1651", all.to_vec())]).trailer;
+    let players = |fewest: &[String], most: &[String], mode: &str| {
+        let claims = [("P1872", fewest.to_vec()), ("P1873", most.to_vec()), ("P404", vec![point(mode, "")])];
+        read(game, &claims).players.map(|players| (players.fewest, players.most))
+    };
+    let (alone, together) = ("Q208850", "Q6895044");
+    let one = || number("+1", "");
+
+    let moved = r#""P582":[{"datavalue":{"value":{"time":"+2021-12-01T00:00:00Z"}}}]"#;
+    let all = [
+        ("P408", vec![point("Q2", moved), point("Q1", "")]),
+        ("P86", vec![point("Q3", "")]),
+        ("P1872", vec![one()]),
+        ("P1873", vec![number("+2", "")]),
+        ("P1651", vec![video("vlVSJ0AvZe0", &[is("P3831", "Q65972034")])]),
+    ];
+    let portal = read(game, &all);
+    assert_eq!((portal.engines, portal.composers), (vec!["Source".to_string()], vec!["Mike Morasky".to_string()]));
+    assert_eq!(portal.players, Some(wikidata::Players { fewest: Some(1), most: 2 }));
+    assert_eq!(portal.trailer, "https://www.youtube.com/watch?v=vlVSJ0AvZe0");
+
+    // Two numbers for one thing say neither; another version's is not this one's.
+    assert_eq!(players(&[one()], &[number("+8", ""), number("+4", "")], together), None);
+    assert_eq!(players(&[one()], &[number("+8", "Q5014725"), number("+4", "Q1406")], together), Some((Some(1), 4)));
+    assert_eq!(players(&[one()], &[number("+8", "Q5014725")], together), None);
+    assert_eq!(players(&[], &[number("+16", "")], together), Some((None, 16)));
+    assert_eq!(players(&[one()], &[one()], alone), Some((Some(1), 1)));
+    // Not one at most where others can join, not fewer than the fewest, no odd numbers.
+    assert_eq!(players(&[one()], &[one()], together), None);
+    assert_eq!(players(&[number("+4", "")], &[number("+2", "")], together), None);
+    for odd in ["+0", "-1", "+2.5", "+99999999999999", "many"] {
+        assert_eq!(players(&[], &[number(odd, "")], together), None, "{odd}");
+    }
+
+    // What is not said to be a trailer may be anything.
+    assert_eq!(trailer(&[video("AVj79BoRNK8", &[])]), "");
+    assert_eq!(trailer(&[video("AVj79BoRNK8", &[titled("Let's play, part 1")])]), "");
+    assert_eq!(trailer(&[video("AVj79BoRNK8", &[is("P3831", "Q1"), titled("The trailer park")])]), "");
+    assert_eq!(
+        trailer(&[video("ot7uXNQskhs", &[titled("Stardew Valley Trailer")])]),
+        "https://www.youtube.com/watch?v=ot7uXNQskhs"
+    );
+    // The launch's before the teaser, and another language's last.
+    let several = [
+        video("aaaaaaaaaaa", &[is("P3831", "Q101002274"), is("P407", "Q7737")]),
+        video("bbbbbbbbbbb", &[is("P3831", "Q101002364")]),
+        video("ccccccccccc", &[is("P3831", "Q101002274"), is("P407", "Q1860")]),
+    ];
+    assert_eq!(trailer(&several), "https://www.youtube.com/watch?v=ccccccccccc");
+    assert_eq!(trailer(&several[..1]), "https://www.youtube.com/watch?v=aaaaaaaaaaa");
+    // No address is made of what is not a video's id.
+    assert_eq!(trailer(&[video("x&list=evil", &[is("P3831", "Q65972034")])]), "");
+    assert_eq!(trailer(&[video("short", &[is("P3831", "Q65972034")])]), "");
+
+    // Firefox has "software engines" too (Gecko): only a game's are told.
+    let app = read("Q7397", &all);
+    assert!(app.engines.is_empty() && app.composers.is_empty() && app.players.is_none() && app.trailer.is_empty());
 }
 
 #[test]
@@ -642,4 +740,112 @@ fn protondb_is_asked_by_a_steam_number_alone() {
     assert!(protondb::of_steam_game(&web, "not-a-number").unwrap().is_none());
     assert_eq!(protondb::tier_label("unheard-of"), "");
     assert_eq!(protondb::tier_label("pending"), "", "too few reports to say");
+}
+
+/// Does It ARM's list: real lines of it, and as many more as make it long enough.
+fn arm_list() -> String {
+    let more = (0..300)
+        .map(|n| format!("* [Filler {n}](https://filler{n}.example/) - ✅ Yes, Native Apple Silicon Support\n"));
+    format!("{}{}", fixture!("doesitarm.md"), more.collect::<String>())
+}
+
+#[test]
+fn how_an_app_runs_on_apples_chips_is_read_from_the_line_that_is_surely_its_own() {
+    use arm::Runs::*;
+    let dir = temp("arm");
+    let web = Web::with(&[(arm::LIST, &arm_list())]);
+    let ask = |known: &Known| {
+        let ids = Ids::of(known, None);
+        arm::report(&web, &dir, known, &ids, None, 1_800_000_000).unwrap()
+    };
+    let said = |known: &Known| ask(known).map(|report| (report.runs, report.credit.matched));
+    let app = |name: &str| Known { name: name.into(), ..Known::default() };
+    let at = |name: &str, site: &str| Known { website: Some(site.into()), ..app(name) };
+    let by = |name: &str, maker: &str| Known { developer: maker.into(), ..app(name) };
+
+    let bbedit = ask(&at("BBEdit", "https://barebones.com/products/bbedit/")).unwrap();
+    assert_eq!((bbedit.runs, bbedit.since.as_str()), (Native, "13.5"));
+    assert_eq!(bbedit.said, "Yes, full native support as of v13.5");
+    let credit = &bbedit.credit;
+    assert_eq!((credit.source.as_str(), credit.licence.as_str()), ("Does It ARM", "CC BY 4.0"));
+    assert_eq!((credit.by.as_str(), credit.matched), ("Sam Carlton and contributors", Matched::NameAndWebsite));
+
+    // By its Homebrew cask, whatever it is called there.
+    let cask = Known { packages: vec![("homebrew_casks".into(), "sunsama".into())], ..app("Another Name") };
+    assert_eq!(said(&cask).map(|(_, how)| how), Some(Matched::Package));
+    let elsewhere = Known { packages: vec![("aur".into(), "sunsama".into())], ..app("Another Name") };
+    assert_eq!(said(&elsewhere), None);
+    // By its code.
+    let code = |url: &str| Known { repository: Some(url.into()), ..app("Another Name") };
+    assert_eq!(said(&code("https://github.com/mattdavo/Yippy")).map(|(_, how)| how), Some(Matched::Repository));
+    assert_eq!(said(&code("https://github.com/somebody/Yippy")), None, "a fork is not the original");
+    // By its Steam id, with the name, as a line may link to any game.
+    let game = |name: &str, id: &str| Known { steam: Some(id.into()), ..app(name) };
+    assert_eq!(said(&game("Day of the Tentacle: Remastered", "388210")), Some((Rosetta, Matched::SteamId)));
+    assert_eq!(said(&game("Another Name", "388210")), None);
+    assert_eq!(said(&game("Day of the Tentacle: Remastered", "38821")), None);
+    // By its name and whose site the line links to.
+    assert_eq!(said(&by("Dreamweaver", "Adobe Inc.")), Some((Native, Matched::NameAndDeveloper)));
+
+    // Never by its name alone, nor with a site or maker that is another's.
+    assert_eq!(said(&app("BBEdit")), None);
+    assert_eq!(said(&at("BBEdit", "https://notbarebones.com/")), None);
+    assert_eq!(said(&at("BBEdit Lite", "https://barebones.com/")), None);
+    assert_eq!(said(&by("Dreamweaver", "Somebody Else")), None);
+    // Both have a page at the App Store, as every app there.
+    assert_eq!(said(&at("2048 Game", "https://apps.apple.com/us/app/other/id1")), None);
+    assert_eq!(said(&by("2048 Game", "Apple")), None);
+
+    // Not supported "yet", in a list that is years old in places: the words say so.
+    let chuzzle = ask(&at("Chuzzle", "https://www.raptisoft.com/")).unwrap();
+    assert_eq!((chuzzle.runs, chuzzle.since.as_str()), (ReportedNot, ""));
+    assert!(chuzzle.runs.describe().contains("may be old"));
+    // What is not known, or runs only beside Windows in a virtual machine, says nothing.
+    assert_eq!(said(&at("Dicey Dungeons", "https://diceydungeons.com/")), None);
+    assert_eq!(said(&by("Dicey Dungeons", "Dicey Dungeons")), None);
+    assert_eq!(said(&by("Xbox Game Pass for PC", "Xbox")), None);
+    assert_eq!(said(&at("Genshin Impact", "https://genshin.hoyoverse.com/")), None, "no Mac version is not a chip");
+    // The version of the native one, not of the one before it.
+    assert_eq!(ask(&by("Dorico", "Steinberg")).unwrap().since, "4");
+
+    assert_eq!(web.asked("doesitarm"), 1, "the list is kept from one app to the next");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn does_it_arm_is_asked_only_where_it_matters_and_only_after_days() {
+    let dir = temp("arm-when");
+    let list = arm_list();
+    let pages = [(arm::LIST, list.as_str())];
+    let known = |app: &str| Known {
+        app: app.into(),
+        name: "Yippy".into(),
+        repository: Some("https://github.com/mattDavo/Yippy".into()),
+        ..Known::default()
+    };
+    let elsewhere = Ask { choices: dir.join("choices.json"), price_record: dir.join("seen.json"), ..Ask::default() };
+    let wanted = Ask { apple_chips: true, ..elsewhere.clone() };
+    let now = 1_800_000_000;
+    let gathered = |web: &Web, app: &str, ask: &Ask, now: u64| {
+        gather_at(web, &dir, &known(app), ask, now, &|_| {}).apple_chips.map(|report| report.runs)
+    };
+    let web = Web::with(&pages);
+    assert_eq!(gathered(&web, "a", &elsewhere, now), None);
+    assert_eq!(web.asked("doesitarm"), 0);
+    assert_eq!(gathered(&web, "a", &wanted, now), Some(arm::Runs::Rosetta));
+    // A second app is found in the same list, and it is there again when the first is due.
+    assert_eq!(gathered(&web, "b", &wanted, now + DAY), Some(arm::Runs::Rosetta));
+    assert_eq!(gathered(&web, "a", &wanted, now + 3 * DAY), Some(arm::Runs::Rosetta));
+    assert_eq!(web.asked("doesitarm"), 1);
+    assert_eq!(gathered(&web, "b", &wanted, now + 4 * DAY), Some(arm::Runs::Rosetta));
+    assert_eq!(web.asked("doesitarm"), 2);
+    // A page that is not the list any more takes nothing away, on disk or on the page.
+    let other = Web::with(&[(arm::LIST, "# Moved\n* [Yippy](https://github.com/mattDavo/Yippy) - 🚫 No")]);
+    assert_eq!(gathered(&other, "b", &wanted, now + 9 * DAY), Some(arm::Runs::Rosetta));
+    assert_eq!(other.asked("doesitarm"), 1);
+    // Not wanted any more: gone from the page.
+    assert_eq!(gathered(&web, "a", &elsewhere, now + 9 * DAY), None);
+    // Kept by an older version, without any of this: still read.
+    assert!(serde_json::from_str::<Meta>(r#"{"candidates":[]}"#).unwrap().apple_chips.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
 }
