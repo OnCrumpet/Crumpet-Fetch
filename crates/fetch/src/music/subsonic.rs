@@ -12,6 +12,8 @@
 //! sign-ins ([`Server::token`]), and an address with it goes into no error and no log
 //! ([`ask`]). A salted sum cannot be read back, but a short password can be guessed from it,
 //! and it ends only when the password is changed: a key is the better one of the two.
+//!
+//! [Written from the protocol's description. Not run against a real server yet: 2026-12-29.]
 
 use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};

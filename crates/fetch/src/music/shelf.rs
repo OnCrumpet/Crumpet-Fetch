@@ -20,6 +20,9 @@
 //! everybody's.
 //!
 //! What was read is kept beside the movies' list, in a file of its own.
+//!
+//! [Written from what each server's makers say of its answers. Not run against a real
+//! server with music yet: 2026-12-29.]
 
 use super::list::folded;
 use super::{subsonic, Album, Artist, Id, Kind};

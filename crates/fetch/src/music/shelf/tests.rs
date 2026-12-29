@@ -322,6 +322,9 @@ impl Http for Said {
         let found = self.0.iter().find(|(part, _)| url.contains(part));
         found.map(|(_, answer)| answer.to_string()).ok_or_else(|| (self.1)(url))
     }
+    fn get_private(&self, url: &str) -> Result<String> {
+        self.get_signed(url, "")
+    }
     fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
         unreachable!()
     }
@@ -345,6 +348,141 @@ fn what_goes_wrong_is_told_without_the_key() {
     }
     let gone = read(&Said(Vec::new(), fails[0]), &server(Software::Plex)).unwrap_err();
     assert_eq!(gone.to_string(), "Home could not be reached. It may be off, or on another network.");
+}
+
+/// The names, who by, years, songs and pictures of what was read, one line each.
+fn lines(items: &[Item]) -> Vec<String> {
+    let line = |item: &Item| {
+        let (year, songs) = (item.year.unwrap_or_default(), item.songs.unwrap_or_default());
+        format!("{} {}|{}|{year}|{songs}|{}", item.key, item.name, item.by, item.pictured)
+    };
+    items.iter().map(line).collect()
+}
+
+/// [The shape is Jellyfin's own description of its answers, not a recorded one.]
+#[test]
+fn jellyfins_answer_is_read() {
+    let http = Said(
+        vec![
+            (
+                "/Artists/AlbumArtists?UserId=me&",
+                r#"{"Items":[
+                {"Name":"The Lantern Choir","Id":"a1","Type":"MusicArtist","ImageTags":{},
+                 "ProviderIds":{"MusicBrainzArtist":"8620b698-4a57-5202-9457-861617673396"}},
+                {"Name":"Ada Fern","Id":"a2","Type":"MusicArtist"}],"TotalRecordCount":2,"StartIndex":0}"#,
+            ),
+            (
+                "/Users/me/Items?Recursive=true&IncludeItemTypes=MusicAlbum&",
+                r#"{"Items":[
+                {"Name":"Paper Boats","Id":"b1","Type":"MusicAlbum","ProductionYear":2001,"ChildCount":10,
+                 "AlbumArtist":"The Lantern Choir","AlbumArtists":[{"Name":"The Lantern Choir","Id":"a1"}],
+                 "ImageTags":{"Primary":"77"},"ProviderIds":{
+                   "MusicBrainzAlbum":"48edcd5a-418c-52ea-811b-e2d26093a81d",
+                   "MusicBrainzAlbumArtist":"8620b698-4a57-5202-9457-861617673396/48edcd5a-418c-52ea-811b-e2d26093a81d",
+                   "MusicBrainzReleaseGroup":"dd306503-3133-51f8-ad32-b878015dfa0c"}},
+                {"Name":17,"Id":"b2"},
+                {"Name":"Not a key","Id":"../x"},
+                {"Name":"Two Rivers","Id":"b3","AlbumArtists":[{"Name":"Ada Fern"},{"Name":"Tin Harbour"}],
+                 "ImageTags":null,"ProviderIds":null},
+                {"Name":"Loose Tape","Id":"b4","AlbumArtists":[]}],"TotalRecordCount":5,"StartIndex":0}"#,
+            ),
+        ],
+        |url| Error::Network(url.into()),
+    );
+    let shelf = read(&http, &server(Software::Jellyfin)).unwrap();
+    assert_eq!(lines(&shelf.artists), ["a1 The Lantern Choir||0|0|false", "a2 Ada Fern||0|0|false"]);
+    assert_eq!(
+        lines(&shelf.albums),
+        [
+            "b1 Paper Boats|The Lantern Choir|2001|10|true",
+            "b3 Two Rivers|Ada Fern, Tin Harbour|0|0|false",
+            "b4 Loose Tape||0|0|false"
+        ]
+    );
+    assert_eq!(shelf.artists[0].ids.artists, [id(SINGER)]);
+    let ids = Ids { group: Some(id(GROUP)), release: Some(id(OTHER)), artists: vec![id(SINGER), id(OTHER)] };
+    assert_eq!(shelf.albums[0].ids, ids);
+    let cover = shelf.cover(&shelf.albums[0]);
+    assert_eq!(cover.as_deref(), Some("http://nas:8096/Items/b1/Images/Primary?maxWidth=400"));
+    assert_eq!(shelf.cover(&shelf.albums[1]), None);
+    assert_eq!(shelf.link(&shelf.albums[0]), "http://nas:8096/web/#/details?id=b1&serverId=abc");
+}
+
+/// [The shape is that of Plex's movies, which were read from a real one; not recorded.]
+#[test]
+fn plexs_answer_is_read_and_its_id_is_an_editions() {
+    let http = Said(
+        vec![
+            (
+                "/library/sections?",
+                r#"{"MediaContainer":{"Directory":[{"key":"1","type":"movie"},{"key":"2","type":"artist"}]}}"#,
+            ),
+            (
+                "/library/sections/2/all?type=8&",
+                r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[{"ratingKey":"10","title":"The Lantern Choir",
+                "Guid":[{"id":"mbid://8620b698-4a57-5202-9457-861617673396"}]}]}}"#,
+            ),
+            (
+                "/library/sections/2/all?type=9&",
+                r#"{"MediaContainer":{"size":1,"totalSize":1,"Metadata":[{"ratingKey":"11","title":"Paper Boats",
+                "parentTitle":"The Lantern Choir","year":2001,"leafCount":10,
+                "Guid":[{"id":"mbid://48edcd5a-418c-52ea-811b-e2d26093a81d"}]}]}}"#,
+            ),
+        ],
+        |url| Error::Network(url.into()),
+    );
+    let shelf = read(&http, &server(Software::Plex)).unwrap();
+    assert_eq!(lines(&shelf.artists), ["10 The Lantern Choir||0|0|false"]);
+    assert_eq!(lines(&shelf.albums), ["11 Paper Boats|The Lantern Choir|2001|10|false"]);
+    assert_eq!(shelf.artists[0].ids.artists, [id(SINGER)]);
+    assert_eq!(shelf.albums[0].ids, Ids { release: Some(id(OTHER)), ..Ids::default() });
+    // So the album is found by its name, whatever that id is.
+    assert!(shelf.album(&ours("Paper Boats", "The Lantern Choir", 2001)).is_some());
+
+    // A server with movies alone is asked for nothing more, and has no music.
+    let films = r#"{"MediaContainer":{"Directory":[{"key":"1","type":"movie"}]}}"#;
+    let http = Said(vec![("/library/sections?", films)], |url| Error::Network(url.into()));
+    let shelf = read(&http, &server(Software::Plex)).unwrap();
+    assert_eq!((shelf.artists.len(), shelf.albums.len()), (0, 0));
+}
+
+/// [The shape is OpenSubsonic's own description of its answers, not a recorded one.]
+#[test]
+fn an_opensubsonic_servers_answer_is_read() {
+    let http = Said(
+        vec![
+            (
+                "/rest/getArtists.view?",
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","artists":{"ignoredArticles":"The",
+                "index":[{"name":"A","artist":[{"id":"r2","name":"Ada Fern","albumCount":2}]},
+                {"name":"L","artist":[{"id":"r1","name":"The Lantern Choir","coverArt":"ar-r1",
+                 "musicBrainzId":"8620b698-4a57-5202-9457-861617673396"}]}]}}}"#,
+            ),
+            (
+                "&offset=0&",
+                r#"{"subsonic-response":{"status":"ok","version":"1.16.1","albumList2":{"album":[
+                {"id":"m1","name":"Paper Boats","artist":"The Lantern Choir","year":2021,"songCount":10,
+                 "musicBrainzId":"48edcd5a-418c-52ea-811b-e2d26093a81d","originalReleaseDate":{"year":2001,"month":2}},
+                {"id":"m2_x.7","name":"Two Rivers","artist":"Ada Fern","displayArtist":"Ada Fern & Tin Harbour",
+                 "year":0,"songCount":5,"musicBrainzId":"","originalReleaseDate":{}}]}}}"#,
+            ),
+            ("&offset=2&", r#"{"subsonic-response":{"status":"ok","version":"1.16.1","albumList2":{}}}"#),
+        ],
+        |url| Error::Network(url.into()),
+    );
+    let shelf = read(&http, &server(Software::Subsonic)).unwrap();
+    assert_eq!(lines(&shelf.artists), ["r2 Ada Fern||0|0|false", "r1 The Lantern Choir||0|0|false"]);
+    assert_eq!(shelf.artists[1].ids.artists, [id(SINGER)]);
+    assert_eq!(
+        lines(&shelf.albums),
+        ["m1 Paper Boats|The Lantern Choir|2001|10|false", "m2_x.7 Two Rivers|Ada Fern & Tin Harbour|0|5|false"]
+    );
+    assert_eq!(shelf.albums[0].ids, Ids { release: Some(id(OTHER)), ..Ids::default() });
+    // Only Navidrome's own pages are known.
+    assert_eq!(shelf.link(&shelf.albums[0]), "http://nas:8096");
+    let shelf = Shelf { server: format!("{NAVIDROME}1"), ..shelf };
+    assert_eq!(shelf.link(&shelf.albums[0]), "http://nas:8096/app/#/album/m1/show");
+    assert_eq!(shelf.link(&shelf.artists[1]), "http://nas:8096/app/#/artist/r1/show");
 }
 
 fn folder(name: &str) -> PathBuf {
@@ -381,24 +519,4 @@ fn the_list_is_kept_beside_the_movies_and_forgotten_alone() {
     assert!(crate::watch::shelf::Shelf::kept(&folder, &server).is_some());
     Shelf::forget(&folder, &server).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
-}
-
-#[test]
-#[ignore]
-fn speed() {
-    let albums: Vec<Item> = (0..100_000)
-        .map(|at| {
-            theirs(
-                &format!("{}ow of things {at}", char::from(b'A' + (at % 26) as u8)),
-                &format!("The Filler {}", at / 9),
-                1960 + (at % 60) as u16,
-            )
-        })
-        .collect();
-    let there = shelf(albums);
-    let t = std::time::Instant::now();
-    for at in 0..20 {
-        assert!(there.album(&ours(&format!("Row nothing {at}"), "The Filler 9", 1965)).is_none());
-    }
-    println!("{:?} each; {} bytes", t.elapsed() / 20, serde_json::to_vec(&there).unwrap().len());
 }
