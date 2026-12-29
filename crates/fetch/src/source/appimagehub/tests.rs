@@ -57,3 +57,29 @@ fn a_file_on_its_makers_own_site_is_taken_only_as_it_is() {
     }
     assert!(item(serde_json::json!({"name": "../x", "links": [{"type": "GitHub", "url": "ann/lamps"}]})).is_none());
 }
+
+#[test]
+fn only_the_appimages_of_its_project_are_taken() {
+    let dir = std::env::temp_dir().join(format!("crumpet-appimagehub-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let link = |kind: &str, url: &str| serde_json::json!([{"type": kind, "url": url}]);
+    let all = [
+        item(serde_json::json!({"name": "Lamps", "links": link("GitHub", "ann/lamps")})).unwrap(),
+        item(serde_json::json!({"name": "Boats", "links": link("Download", "https://boats.example/Boats.AppImage")}))
+            .unwrap(),
+    ];
+    std::fs::write(dir.join("appimagehub.json"), serde_json::to_vec(&all).unwrap()).unwrap();
+    let hosts = crate::source::hosts::tests::Lamps::host(&[
+        ("v3", "", &["lamps.deb"]),
+        ("v2", "", &["lamps.zip", "Lamps-x86_64.AppImage", "Lamps-x86_64.AppImage.zsync"]),
+    ]);
+    let hub = AppImageHub::new(Arc::new(crate::demo::DemoHttp), dir.clone(), hosts);
+    let files = |key: &str| -> Vec<String> {
+        let releases = hub.releases(key).unwrap();
+        releases.iter().flat_map(|r| r.assets.iter().map(|a| format!("{} {}", r.version, a.name))).collect()
+    };
+    assert_eq!(files("Lamps"), ["v2 Lamps-x86_64.AppImage"]);
+    assert_eq!(files("Boats"), ["latest Boats.AppImage"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

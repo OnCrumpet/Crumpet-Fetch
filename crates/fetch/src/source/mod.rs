@@ -303,6 +303,13 @@ pub trait Source: Send + Sync {
         Vec::new()
     }
 
+    /// What a project calls each of its releases, beside the release's version: a list that
+    /// points at the project may tell the releases of its app by that. As many as it was
+    /// `among`, at least. Empty where none has a name.
+    fn release_titles(&self, _key: &str, _among: usize) -> Result<Vec<(String, String)>> {
+        Ok(Vec::new())
+    }
+
     /// What each of these costs now, for a watch on prices: the key, the price as the
     /// store words it, and the cut, for each the store answered for. A key left out
     /// was not answered (which is not "not on sale"). Stores that sell things ask only

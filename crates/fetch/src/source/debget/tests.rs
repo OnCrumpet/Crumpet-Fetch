@@ -123,14 +123,24 @@ impl Http for Web {
 }
 
 fn source(files: &'static [&'static str], os_release: &str, test: &str) -> DebGet {
+    source_on("linux-x64-debian", Arc::new(Web(files)), files, os_release, test)
+}
+
+fn source_on(
+    device: &str,
+    http: Arc<dyn Http>,
+    files: &'static [&'static str],
+    os_release: &str,
+    test: &str,
+) -> DebGet {
     let dir = std::env::temp_dir().join(format!("crumpet-debget-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let all = [entry("lamps", LAMPS).unwrap(), entry("boats", BOATS).unwrap()];
     std::fs::write(dir.join("deb-get.json"), serde_json::to_vec(&all).unwrap()).unwrap();
     let hosts = Hosts::among(&[Arc::new(Web(files)) as Arc<dyn Source>]);
-    let platform = Platform::preset("linux-x64-debian").unwrap();
-    DebGet::new(Arc::new(Web(files)), dir, hosts, &platform, System::read(os_release))
+    let platform = Platform::preset(device).unwrap();
+    DebGet::new(http, dir, hosts, &platform, System::read(os_release))
 }
 
 const MINT: &str = "ID=linuxmint\nID_LIKE=\"ubuntu debian\"\nVERSION_CODENAME=zara\nUBUNTU_CODENAME=noble\n";
@@ -173,4 +183,60 @@ fn a_system_built_on_ubuntu_goes_by_the_ubuntu_underneath() {
     // Linux Mint's Debian edition names the Debian it is built on.
     let lmde = is("ID=linuxmint\nID_LIKE=debian\nVERSION_CODENAME=gigi\nDEBIAN_CODENAME=trixie");
     assert_eq!(lmde, System { id: "debian".into(), codename: "trixie".into() });
+}
+
+/// What does not fit is not there on its page either.
+#[test]
+fn what_is_not_for_this_release_or_processor_has_no_files() {
+    let bookworm = source(&[], "ID=debian\nVERSION_CODENAME=bookworm\n", "page-older");
+    assert!(bookworm.releases("boats").unwrap().is_empty());
+    let files = &["lamps_2_amd64.deb", "lamps_2_arm64.deb"];
+    let arm = source_on("linux-arm64-debian", Arc::new(Web(files)), files, MINT, "page-arm");
+    assert!(arm.releases("boats").unwrap().is_empty() && arm.search("boats", 9).unwrap().is_empty());
+    let lamps = arm.releases("lamps").unwrap().remove(0);
+    assert_eq!(lamps.assets.iter().map(|asset| asset.name.as_str()).collect::<Vec<_>>(), ["lamps_2_arm64.deb"]);
+}
+
+/// The makers' repository, packed as they all are, and what it was asked for.
+struct Packed(std::sync::Mutex<&'static str>, std::sync::atomic::AtomicUsize);
+impl Http for Packed {
+    fn get(&self, url: &str) -> Result<String> {
+        Err(Error::NotFound(url.to_string()))
+    }
+    fn download(&self, url: &str, to: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        assert_eq!(url, "https://apt.boats.example/ubuntu/dists/noble/main/binary-amd64/Packages.gz");
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let version = *self.0.lock().unwrap();
+        if version.is_empty() {
+            return Err(Error::NotFound(url.to_string()));
+        }
+        let list = format!("Package: boats\nVersion: {version}\nFilename: pool/b.deb\nSHA256: {}\n", "5".repeat(64));
+        let mut packed = flate2::write::GzEncoder::new(std::fs::File::create(to)?, Default::default());
+        std::io::Write::write_all(&mut packed, list.as_bytes())?;
+        packed.finish()?;
+        Ok(String::new())
+    }
+}
+
+#[test]
+fn a_makers_list_is_kept_some_hours_and_then_read_again() {
+    let web = Arc::new(Packed(std::sync::Mutex::new("1.0"), Default::default()));
+    let boats = source_on("linux-x64-debian", web.clone(), &[], MINT, "kept");
+    let now = || boats.releases("boats").unwrap().remove(0).version;
+    let asked = || web.1.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!((now().as_str(), asked()), ("1.0", 1));
+    *web.0.lock().unwrap() = "1.1";
+    assert_eq!((now().as_str(), asked()), ("1.0", 1), "not asked again so soon");
+    let kept = std::fs::read_dir(&boats.dir).unwrap().flatten().map(|file| file.path());
+    let kept = kept.into_iter().find(|path| path.extension().is_some_and(|end| end == "packages")).unwrap();
+    let age = |hours: u64| {
+        let at = SystemTime::now() - Duration::from_secs(hours * 60 * 60);
+        std::fs::File::options().write(true).open(&kept).unwrap().set_modified(at).unwrap();
+    };
+    age(7);
+    assert_eq!((now().as_str(), asked()), ("1.1", 2));
+    // One that cannot be had leaves the old one to go by.
+    age(7);
+    *web.0.lock().unwrap() = "";
+    assert_eq!((now().as_str(), asked()), ("1.1", 3));
 }

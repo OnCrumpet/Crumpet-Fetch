@@ -1932,6 +1932,8 @@ mod tests {
         let signal = with("flathub:org.signal.Signal", "Signal", "Signal Foundation", "https://signal.org/");
         assert!(surely_same(&signal, &with("snap:signal", "signal", "Signal Foundation", "")));
         assert!(!surely_same(&signal, &with("snap:signal", "signal", "somebody", "https://example.org/signal")));
+        let listed = with("appimage:Signal", "Signal", "somebody", "https://example.org/signal");
+        assert!(same_app(&signal, &listed) && !surely_same(&signal, &listed));
         assert!(!surely_same(&signal, &with("aur:signal", "signal", "", "https://github.com/someone/signal")));
         assert!(!surely_same(
             &signal,
@@ -2719,5 +2721,24 @@ mod tests {
         // A group takes one entry per source.
         let groups = group(vec![app("apt:vlc", "vlc"), app("snap:vlc", "VLC"), app("snap:vlc-other", "VLC")]);
         assert_eq!(groups.len(), 2);
+    }
+
+    /// A font called Signal is not the messenger, nor is a word a stranger put on a list
+    /// enough to tie a project to a shop's app.
+    #[test]
+    fn a_font_and_a_strangers_entry_are_not_taken_for_an_app() {
+        let font = app("font:signal", "Signal");
+        for other in ["flathub:org.signal.Signal", "appimage:Signal", "github:signalapp/Signal", "winget:Signal.Signal"]
+        {
+            assert!(!same_app(&font, &app(other, "Signal")), "{other}");
+        }
+        let ties = |said_by: &str| {
+            let entries = [app(said_by, "Harbor"), app("apt:harbor", "harbor")];
+            let says_so = |entry: &AppSummary| entry.id.to_string() == said_by;
+            vouched(&entries, says_so, |entry| Some(entry.id.source))
+        };
+        assert!(ties("flathub:org.example.Harbor") && !ties("appimage:Harbor") && !ties("snap:harbor"));
+        assert!(windows_build(&app("scoop:extras/harbor", "Harbor")));
+        assert!(!windows_build(&app("appimage:Harbor", "Harbor")));
     }
 }

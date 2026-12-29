@@ -297,6 +297,7 @@ impl DebGet {
         let page = crate::model::source_page(&id, "").unwrap_or_default();
         let mut app = AppSummary::new(id, entry.name.clone());
         app.summary = entry.about.clone();
+        app.restricted = crate::parental::speaks_of_adult_things([entry.name.as_str(), entry.about.as_str()]);
         app.homepage = if entry.website.is_empty() { page } else { entry.website.clone() };
         if let Place::Project { project, .. } = &entry.place {
             // Its project, for certain: that is where the package comes from.

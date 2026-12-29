@@ -443,7 +443,11 @@ fn needed_by(said: &str) -> Vec<String> {
 
 /// Scoop and Homebrew are run from their own folders, and looked at afterwards (see
 /// `scoop` and `brew`). `None` for every other tool.
-fn by_its_own_tool(removal: &Removal) -> Option<Result<()>> {
+fn by_its_own_tool(host: &dyn crate::os::Host, removal: &Removal) -> Option<Result<()>> {
+    // (A made-up computer has neither: it is asked as it is for everything else.)
+    if !host.is_this_computer() {
+        return None;
+    }
     match removal.command.split_whitespace().collect::<Vec<_>>()[..] {
         ["scoop", "uninstall", name] => Some(super::scoop::uninstall(name)), // (not shown)
         ["brew", "uninstall", name] => Some(super::brew::uninstall(name)),   // (not shown)
@@ -453,7 +457,7 @@ fn by_its_own_tool(removal: &Removal) -> Option<Result<()>> {
 
 /// Run a [`Removal`]'s command, asking for the system's password where it needs it.
 pub fn remove_with(removal: &Removal, dirs: &Dirs) -> Result<()> {
-    if let Some(done) = by_its_own_tool(removal) {
+    if let Some(done) = by_its_own_tool(&crate::os::RealHost, removal) {
         return done;
     }
     remove_asking_every(std::time::Duration::from_secs(3), removal, dirs)
@@ -547,7 +551,7 @@ pub(super) fn spoken_of(command: &str) -> &str {
 /// gives the host it installs package files with; a demonstration or a test, a
 /// made-up one.
 pub fn remove_on(host: &dyn crate::os::Host, removal: &Removal) -> Result<()> {
-    if let Some(done) = by_its_own_tool(removal) {
+    if let Some(done) = by_its_own_tool(host, removal) {
         return done;
     }
     let words: Vec<&str> = removal.command.split_whitespace().collect();

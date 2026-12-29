@@ -44,6 +44,12 @@ fn root() -> Result<PathBuf> {
     root_here().filter(|_| cfg!(windows)).ok_or_else(|| Error::Unsupported("Scoop is only for Windows.".to_string()))
 }
 
+/// Is Scoop here already, so that installing with it brings nothing else?
+pub(super) fn is_set_up() -> bool {
+    root().is_ok_and(|root| root.join("apps").join("scoop").join("current").is_dir())
+    // (not shown)
+}
+
 /// Install the program `key`, or bring it up to date where Scoop has it already.
 pub fn install(http: &dyn Http, dirs: &Dirs, key: &str, progress: &mut Progress) -> Result<()> {
     let git = dirs.programs.iter().any(|folder| folder.join("git.exe").is_file()); // (not shown)
@@ -123,6 +129,14 @@ impl Scoop<'_> {
         entry.get("version")?.as_str().map(str::to_string) // (not shown)
     }
 
+    fn fetch_list(&self, list: &str, progress: &mut Progress) -> Result<()> {
+        self.scoop(&["bucket", "add", list], progress)?; // (not shown)
+        match self.root.join("buckets").join(list).is_dir() {
+            true => Ok(()),
+            false => Err(did_not(&format!("Scoop could not fetch its list \"{list}\"."))),
+        }
+    }
+
     fn install(&self, http: &dyn Http, cache: &Path, key: &str, progress: &mut Progress) -> Result<()> {
         let (list, name) = parts(key)?;
         self.set_up(http, cache, progress)?;
@@ -138,11 +152,9 @@ impl Scoop<'_> {
                 .detail(format!("It came from Scoop's list \"{other}\". Scoop keeps one app of a name at a time."))
                 .into());
         }
-        if !self.root.join("buckets").join(list).is_dir() {
-            self.scoop(&["bucket", "add", list], progress)?; // (not shown)
-            if !self.root.join("buckets").join(list).is_dir() {
-                return Err(did_not(&format!("Scoop could not fetch its list \"{list}\".")));
-            }
+        let its_folder = self.root.join("buckets").join(list); // (not shown)
+        if !its_folder.is_dir() {
+            self.fetch_list(list, progress)?;
         } else if let Err(why) = self.scoop(&["update"], progress) {
             // The lists as they were are as good for an install: what matters is what
             // comes of that. Unless the person stopped it.
@@ -150,6 +162,14 @@ impl Scoop<'_> {
                 return Err(why);
             }
             journal::note(format!("Scoop's lists were not renewed: {why}")); // (not shown)
+        }
+        // A list whose fetching was cut short (the power went) is a folder with nothing of
+        // use in it, which Scoop never mends: fetched anew.
+        if self.newest(list, name).is_none() {
+            if its_folder.is_dir() {
+                self.scoop(&["bucket", "rm", list], progress)?; // (not shown)
+            }
+            self.fetch_list(list, progress)?;
         }
         match here {
             None => self.scoop(&["install", &format!("{list}/{name}")], progress)?,

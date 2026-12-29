@@ -163,3 +163,40 @@ fn what_is_left_of_a_font_is_tidied_and_nothing_else() {
     tidy(&ours);
     assert_eq!(names(&ours), [".pier.new", "quay"]);
 }
+
+/// A registry that says a font is larger than any is, or sends more than it said.
+#[test]
+fn a_font_larger_than_a_font_can_be_is_not_kept() {
+    struct Large(usize, u64, u64);
+    impl Http for Large {
+        fn get(&self, _: &str) -> Result<String> {
+            let file = |n: usize| serde_json::json!({"sha256": sum("x"), "filename": format!("Harbor-{n}.ttf"), "size": self.1, "type": "static", "fontVersion": "1"});
+            let licence = serde_json::json!({"id": "OFL-1.1", "text": "Use it for anything."});
+            let files: Vec<_> = (0..self.0).map(file).collect();
+            Ok(serde_json::json!({"family": "Harbor", "license": licence, "sources": files}).to_string())
+        }
+        fn download(&self, _: &str, to: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            assert!(self.2 > 0, "nothing of it is fetched");
+            std::fs::write(to, "x")?;
+            if progress(self.2, None) {
+                Ok(sum("x"))
+            } else {
+                Err(Error::Cancelled)
+            }
+        }
+    }
+    let place = place("large");
+    let mut asked = 0;
+    let mut install = |font: Large| {
+        let mut goes_on = |_, _| {
+            asked += 1;
+            true
+        };
+        install_in(&font, &place, &files_at("harbor"), &mut goes_on, &|_| {})
+    };
+    assert!(install(Large(MOST_FILES + 1, 1, 0)).is_err());
+    assert!(install(Large(2, MOST_BYTES / 2 + 1, 0)).is_err());
+    assert!(matches!(install(Large(1, 1, MOST_BYTES + 1)), Err(Error::Cancelled)), "stopped as it comes");
+    assert!(install(Large(2, 1, 1)).is_ok());
+    assert_eq!(asked, 2);
+}

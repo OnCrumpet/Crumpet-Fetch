@@ -12,7 +12,7 @@ use crumpet_fetch::dirs::Dirs;
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::platform::Platform;
-use crumpet_fetch::source::sparkle::{find, installed_at, is_the_makers, offered, Installed, Mac};
+use crumpet_fetch::source::sparkle::{find, folders, installed_at, is_the_makers, offered, Installed, Mac};
 use crumpet_fetch::told::{Action, Told, NAME};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -30,6 +30,7 @@ pub fn update(
     if !cfg!(target_os = "macos") {
         return Err(Error::Unsupported("This is only for a Mac.".to_string()));
     }
+    put_back_what_was_cut_off(&folders());
     let here = find(bundle)?;
     let Some(offer) = offered(http, &here, Mac::of(&Platform::detect()))? else {
         journal::note("It is up to date already"); // (not shown)
@@ -43,19 +44,46 @@ pub fn update(
     std::fs::create_dir_all(&folder)?;
     let name = offer.url.split(['?', '#']).next().and_then(|url| url.rsplit('/').next()).unwrap_or_default();
     let file = folder.join(crumpet_fetch::plan::safe_file_name(name));
-    let done = http.download(&offer.url, &file, &mut |so_far, total| so_far <= MOST && progress(so_far, total)).and_then(|_| {
-        // Before anything of it is opened.
-        if !is_the_makers(&here.key, &std::fs::read(&file)?, &offer.signature) {
-            return Err(Told::new(format!("The new version of {NAME} is not signed by its maker, so it was not installed."))
-                .plain("The new version is not signed by its maker, so it was not installed.")
-                .detail("Every update is signed with a key that the app you have knows. This file was not signed with it, or was changed on its way.")
-                .with_log()
-                .into());
-        }
-        put_in_place(&file, &here, &offer.build)
-    });
+    let done = http
+        .download(&offer.url, &file, &mut |so_far, total| so_far <= MOST && progress(so_far, total))
+        .and_then(|_| take(&file, &here, &offer.signature, &offer.build));
     let _ = std::fs::remove_file(&file);
     done.map(|_| here.path)
+}
+
+/// Put a fetched file in the app's place, if it is its maker's.
+fn take(file: &Path, here: &Installed, signature: &str, build: &str) -> Result<()> {
+    // Before anything of it is opened.
+    if !is_the_makers(&here.key, &std::fs::read(file)?, signature) {
+        return Err(Told::new(format!("The new version of {NAME} is not signed by its maker, so it was not installed."))
+            .plain("The new version is not signed by its maker, so it was not installed.")
+            .detail("Every update is signed with a key that the app you have knows. This file was not signed with it, or was changed on its way.")
+            .with_log()
+            .into());
+    }
+    put_in_place(file, here, build)
+}
+
+/// The power went between the two moves of an update: the app is there under our name for
+/// the old one only, and nowhere to be seen. Given its own again. (To be asked as a client
+/// starts, too: the person finds the app gone, and does not think of updating it.)
+pub fn put_back_what_was_cut_off(folders: &[PathBuf]) {
+    let inside = |folder: &PathBuf| -> Vec<PathBuf> {
+        std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect()
+    };
+    let there: Vec<PathBuf> = folders.iter().flat_map(inside).collect();
+    // (An app may be in its maker's folder in there: see finding's `apps_in`.)
+    let deeper = there.iter().filter(|path| path.extension().is_none() && path.is_dir()).flat_map(inside);
+    for old in there.iter().cloned().chain(deeper) {
+        let name = old.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let app = name.strip_prefix('.').and_then(|name| name.strip_suffix(".crumpet-old")); // (not shown)
+        let Some(app) = app.filter(|app| app.ends_with(".app")).map(|app| old.with_file_name(app)) else { continue };
+        if std::fs::symlink_metadata(&app).is_err() {
+            let done = std::fs::rename(&old, &app);
+            journal::note(format!("An update was cut off: {} put back: {done:?}", app.display()));
+            // (not shown)
+        }
+    }
 }
 
 fn not_updated(why: &str) -> Error {
@@ -75,8 +103,8 @@ fn say(program: &str, words: &[&std::ffi::OsStr]) -> Result<Output> {
     Ok(out)
 }
 
-/// Is it closed, and may this person change it?
-fn can_be_replaced(here: &Installed) -> Result<()> {
+/// Nothing is put in the place of an app that is open: it would lose what it runs from.
+fn is_closed(here: &Installed) -> Result<()> {
     let programs = here.path.join("Contents/MacOS"); // (not shown)
                                                      // (Every program there runs by its whole path: `ps` writes them out. Asked by exact
                                                      // text, since a path can hold anything a pattern would read as a sign.)
@@ -89,6 +117,17 @@ fn can_be_replaced(here: &Installed) -> Result<()> {
             .action(Action::TryAgain)
             .into());
     }
+    Ok(())
+}
+
+/// Is it closed, and may this person change it?
+fn can_be_replaced(here: &Installed) -> Result<()> {
+    is_closed(here)?;
+    // One an administrator put there (its maker's installer did) can be moved and not
+    // deleted: the old one would stay, and stand in the way of every update after this.
+    if !is_mine(&here.path) {
+        return Err(not_updated("Your account may not change it. The app can update itself."));
+    }
     // Tried, not worked out: macOS has several reasons to refuse.
     let beside = place_beside(&here.path, "trial"); // (not shown)
     if std::fs::create_dir(&beside).is_err() {
@@ -96,6 +135,20 @@ fn can_be_replaced(here: &Installed) -> Result<()> {
     }
     let _ = std::fs::remove_dir(&beside);
     Ok(())
+}
+
+fn is_mine(app: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // Safe: it takes nothing and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        [app.to_path_buf(), app.join("Contents")] // (not shown)
+            .iter()
+            .all(|place| std::fs::metadata(place).is_ok_and(|there| there.uid() == me))
+    }
+    #[cfg(not(unix))]
+    app.exists()
 }
 
 /// A hidden name of our own in the folder the app is in, so that going from one to the
@@ -114,7 +167,7 @@ fn put_in_place(file: &Path, here: &Installed, build: &str) -> Result<()> {
     // the app itself.
     if old.exists() {
         match here.path.exists() {
-            true => drop(std::fs::remove_dir_all(&old)),
+            true => std::fs::remove_dir_all(&old)?,
             false => std::fs::rename(&old, &here.path)?,
         }
     }
@@ -126,36 +179,69 @@ fn put_in_place(file: &Path, here: &Installed, build: &str) -> Result<()> {
         }
         // An app that Apple knows the maker of stays that maker's, whoever has the key.
         is_from_the_same(here, &new.path)?;
+        // (Again: fetching it may have taken minutes, in which it can have been opened.)
+        is_closed(here)?;
         std::fs::rename(&here.path, &old)?;
         if let Err(why) = std::fs::rename(&new.path, &here.path) {
             std::fs::rename(&old, &here.path)?;
             return Err(why.into());
         }
-        let _ = std::fs::remove_dir_all(&old);
+        if let Err(why) = std::fs::remove_dir_all(&old) {
+            journal::note(format!("The version before was left at {}: {why}", old.display()));
+            // (not shown)
+        }
         Ok(())
     });
     let _ = std::fs::remove_dir_all(&work);
     done
 }
 
+/// What a file is packed as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Packed {
+    Zip,
+    Tar,
+    Disk,
+}
+
+/// By what is in it: an address does not always end in the file's name
+/// (`…/download?build=170`).
+fn packed_as(file: &Path) -> Result<Option<Packed>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut open = std::fs::File::open(file)?;
+    let mut start = Vec::new();
+    Read::by_ref(&mut open).take(512).read_to_end(&mut start)?;
+    let tars: [&[u8]; 3] = [b"\x1f\x8b", b"BZh", b"\xfd7zXZ\0"];
+    if start.starts_with(b"PK\x03\x04") {
+        return Ok(Some(Packed::Zip));
+    }
+    if tars.iter().any(|tar| start.starts_with(tar)) || start.get(257..262) == Some(b"ustar") {
+        return Ok(Some(Packed::Tar));
+    }
+    // A disk image says so in its last 512 bytes.
+    let mut end = [0u8; 4];
+    let is_disk = open.seek(SeekFrom::End(-512)).and_then(|_| open.read_exact(&mut end)).is_ok() && &end == b"koly";
+    Ok(is_disk.then_some(Packed::Disk))
+}
+
 /// With macOS' own tools, which keep what an app's signature covers: links, and what is
 /// written beside a file.
 fn unpack(file: &Path, into: &Path) -> Result<()> {
-    let name = file.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let packed = packed_as(file)?;
     let (file, into) = (file.as_os_str(), into.as_os_str());
     let opened = |out: Output| match out.status.success() {
         true => Ok(()),
         false => Err(not_updated("The download could not be opened.")),
     };
-    if name.ends_with(".zip") {
+    if packed == Some(Packed::Zip) {
         return opened(say("/usr/bin/ditto", &["-x".as_ref(), "-k".as_ref(), file, into])?);
         // (not shown)
     }
-    if [".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tar.xz", ".txz"].iter().any(|ending| name.ends_with(ending)) {
+    if packed == Some(Packed::Tar) {
         return opened(say("/usr/bin/tar", &["-xf".as_ref(), file, "-C".as_ref(), into])?);
         // (not shown)
     }
-    if !name.ends_with(".dmg") {
+    if packed != Some(Packed::Disk) {
         return Err(not_updated(
             "The new version comes in a form that Crumpet Market cannot put in place. The app can update itself.",
         ));

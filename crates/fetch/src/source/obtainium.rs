@@ -185,13 +185,10 @@ impl Entry {
                 }))
     }
 
-    fn is_its_release(&self, release: &Release) -> bool {
-        (self.test_builds || !release.prerelease)
-            && (self.releases.is_empty()
-                || self
-                    .releases
-                    .iter()
-                    .any(|pattern| regex::Regex::new(pattern).is_ok_and(|pattern| pattern.is_match(&release.version))))
+    /// By what its project calls the release.
+    fn is_its_release(&self, title: &str) -> bool {
+        self.releases.is_empty()
+            || self.releases.iter().any(|said| regex::Regex::new(said).is_ok_and(|pattern| pattern.is_match(title)))
     }
 
     fn summary(&self) -> AppSummary {
@@ -254,8 +251,10 @@ impl Source for Obtainium {
         SourceKind::Obtainium
     }
 
+    /// (Not on a Linux that runs Android apps: what is offered there is told by its
+    /// processor and its checksum before it is shown, and this list has neither.)
     fn available_on(&self, platform: &Platform) -> bool {
-        platform.os == Os::Android || platform.runs_android()
+        platform.os == Os::Android
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
@@ -299,8 +298,17 @@ impl Source for Obtainium {
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         let (entry, project) = (self.entry(key)?, self.project(key)?);
-        let releases = self.hosts.releases(&project)?;
-        let mine = releases.into_iter().filter(|release| entry.is_its_release(release)).collect();
+        let mut releases = self.hosts.releases(&project)?;
+        releases.retain(|release| entry.test_builds || !release.prerelease);
+        // (The names are asked for only where they say something.)
+        let mine = match entry.releases.is_empty() {
+            true => releases,
+            false => {
+                let titles = self.hosts.titles(&project, &releases)?;
+                let named = releases.into_iter().zip(titles);
+                named.filter(|(_, title)| entry.is_its_release(title)).map(|(release, _)| release).collect()
+            }
+        };
         Ok(only(mine, |name| entry.is_its_file(name)))
     }
 }

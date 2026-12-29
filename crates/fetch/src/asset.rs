@@ -68,6 +68,9 @@ pub enum Format {
     Font,
     /// A newer version of an app that is on this Mac, as its maker signed it.
     MacUpdate,
+    /// The same, where its maker wants the person to choose the step up (see
+    /// `source::sparkle::Offer::asks`).
+    MacUpgrade,
 }
 
 impl Format {
@@ -105,7 +108,7 @@ impl Format {
             Format::ScoopPackage => "Scoop package",
             Format::BrewFormula => "Homebrew package",
             Format::Font => "Font",
-            Format::MacUpdate => "Update from its maker",
+            Format::MacUpdate | Format::MacUpgrade => "Update from its maker",
         }
     }
 
@@ -127,7 +130,7 @@ impl Format {
             | Format::Click
             | Format::BrewFormula
             | Format::FlathubApp => Os::Linux,
-            Format::Dmg | Format::MacPkg | Format::MacUpdate => Os::MacOs,
+            Format::Dmg | Format::MacPkg | Format::MacUpdate | Format::MacUpgrade => Os::MacOs,
             Format::Ipa => Os::Ios,
             Format::Archive
             | Format::Binary

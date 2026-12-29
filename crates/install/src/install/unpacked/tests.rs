@@ -171,13 +171,28 @@ fn every_usual_way_of_packing_is_read() {
     let xz = include_bytes!("hx.tar.xz").to_vec();
     let zst = ruzstd::encoding::compress_to_vec(&tar[..], ruzstd::encoding::CompressionLevel::Fastest);
     let bz2 = include_bytes!("hx.tar.bz2").to_vec();
-    for (name, bytes) in
-        [("tar", tar.clone()), ("tar.gz", gz(&tar)), ("zip", zip), ("tar.xz", xz), ("tar.zst", zst), ("tar.bz2", bz2)]
-    {
+    // Several one after the other, as what compresses on all processors at once writes them:
+    // `pbzip2`'s, and `pzstd`'s with a note of its own before each.
+    let two_bz2 = include_bytes!("hx-two.tar.bz2").to_vec();
+    let mut two_zst = Vec::new();
+    for half in tar.chunks(tar.len() / 2 + 1) {
+        two_zst.extend(b"\x50\x2a\x4d\x18\x04\0\0\0note");
+        two_zst.extend(ruzstd::encoding::compress_to_vec(half, ruzstd::encoding::CompressionLevel::Fastest));
+    }
+    for (name, bytes) in [
+        ("tar", tar.clone()),
+        ("tar.gz", gz(&tar)),
+        ("zip", zip),
+        ("tar.xz", xz),
+        ("tar.zst", zst),
+        ("tar.bz2", bz2),
+        ("two.tar.bz2", two_bz2),
+        ("two.tar.zst", two_zst),
+    ] {
         let id = format!("github:helix/{}", name.replace('.', "-"));
         let done = unpack(&home, &dirs, &id, &bytes, "hx-linux").unwrap();
         // (Those made beforehand, by `bzip2` and `xz`, are for one processor alone.)
-        if matches!(name, "tar.bz2" | "tar.xz") && std::env::consts::ARCH != "x86_64" {
+        if (name.ends_with("bz2") || name == "tar.xz") && std::env::consts::ARCH != "x86_64" {
             assert_eq!(done, Unpacked::NoProgram);
             continue;
         }
@@ -232,6 +247,66 @@ fn nothing_is_written_outside_its_folder() {
     let _ = std::fs::remove_dir_all(home);
 }
 
+/// The same of a zip, which says its names and links in ways of its own.
+#[test]
+#[cfg(unix)]
+fn nothing_is_written_outside_its_folder_from_a_zip() {
+    let (home, dirs) = home("escape-zip");
+    std::fs::write(home.join("mine"), "mine").unwrap();
+    let plain = zip::write::SimpleFileOptions::default();
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file("lumen", plain.unix_permissions(0o755)).unwrap();
+    zip.write_all(&program(WINDOW)).unwrap();
+    // (Names of one length, put into the finished file as they are: the writer would
+    // mend them.)
+    let names = ["../../../../mine", "../up", "/tmp/crumpet-unpacked-zip-escape"];
+    for name in names {
+        zip.start_file("_".repeat(name.len()), plain).unwrap();
+        zip.write_all(b"theirs").unwrap();
+    }
+    zip.add_symlink("out", "../../../..", plain).unwrap();
+    zip.add_symlink("again", "lumen", plain).unwrap();
+    let mut zip = zip.finish().unwrap().into_inner();
+    for name in names {
+        let stands = "_".repeat(name.len()).into_bytes();
+        for at in 1..zip.len() - stands.len() {
+            let whole = zip[at - 1] != b'_' && zip.get(at + stands.len()) != Some(&b'_');
+            if whole && zip[at..].starts_with(&stands) {
+                zip[at..at + stands.len()].copy_from_slice(name.as_bytes());
+            }
+        }
+    }
+    let done = unpack(&home, &dirs, LUMEN, &zip, "lumen").unwrap();
+    assert!(matches!(done, Unpacked::Ready(_)));
+    assert_eq!(std::fs::read_to_string(home.join("mine")).unwrap(), "mine");
+    assert!(!Path::new(names[2]).exists());
+    let app = app(&dirs, LUMEN);
+    assert!(!app.join("up").exists() && !folder_for(&dirs, LUMEN).join("up").exists());
+    assert!(app.join("out").symlink_metadata().is_err());
+    assert_eq!(std::fs::read_link(app.join("again")).unwrap(), Path::new("lumen"), "a link is one here too");
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// A small archive cannot fill the disk with files.
+#[test]
+fn an_archive_holds_only_so_much() {
+    let (home, _) = home("much");
+    let mut go_on = |_: u64, _: Option<u64>| true;
+    let mut into = Into {
+        top: home.clone(),
+        files: BTreeMap::new(),
+        links: Vec::new(),
+        written: MOST_BYTES - 3,
+        progress: &mut go_on,
+    };
+    into.file(Path::new("a"), &mut &b"123"[..], false).unwrap();
+    assert!(into.file(Path::new("b"), &mut &b"1"[..], false).is_err(), "more than fits");
+    into.written = 0;
+    into.files = (0..MOST_FILES).map(|n| (PathBuf::from(n.to_string()), Known::default())).collect();
+    assert!(into.file(Path::new("c"), &mut &b"1"[..], false).is_err(), "too many");
+    let _ = std::fs::remove_dir_all(home);
+}
+
 /// Which file is the program, in archives as makers pack them; and none where it could
 /// be any of several.
 #[test]
@@ -250,6 +325,14 @@ fn the_program_is_told_from_what_it_brings_along() {
         pick("github:BurntSushi/ripgrep", "ripgrep-15.0-x86_64-linux", &[Runs("rg", &tool), File("doc/rg.1", b"x")]),
         is("rg", true)
     );
+    // For both kinds of processor: this computer's, though the other has the shorter name.
+    if std::env::consts::ARCH == "x86_64" {
+        let mut narrow = window.clone();
+        narrow[18] = 3;
+        let both = [Runs("TideGame.x86", &narrow), Runs("TideGame.x86_64", &window)];
+        assert_eq!(pick("github:tide/game", "TideGame", &both), is("TideGame.x86_64", false));
+        assert_eq!(pick("github:tide/old", "TideGame", &both[..1]), is("TideGame.x86", false));
+    }
     // Beside its helpers, one of them larger than it.
     assert_eq!(
         pick(
@@ -312,7 +395,7 @@ fn an_update_keeps_what_the_person_has_in_the_folder() {
         std::fs::write(app.join(name), text).unwrap();
     };
     write("saves/one.sav", "mine");
-    write("same.ini", "my settings");
+    write("same.ini", "my own settings");
     write("new.ini", "my other settings");
     write("kept.txt", "my words");
     write("clash", "mine too");
@@ -325,7 +408,7 @@ fn an_update_keeps_what_the_person_has_in_the_folder() {
     let read = |name: &str| std::fs::read_to_string(app.join(name)).unwrap_or_default();
     assert_eq!(std::fs::read(app.join("lumen")).unwrap(), second, "the program is the new one");
     assert_eq!(read("saves/one.sav"), "mine");
-    assert_eq!(read("same.ini"), "my settings", "the maker's did not change");
+    assert_eq!(read("same.ini"), "my own settings", "the maker's did not change");
     assert_eq!((read("new.ini").as_str(), read("new.ini.yours").as_str()), ("second", "my other settings"));
     assert_eq!((read("clash").as_str(), read("clash.yours").as_str()), ("the maker's", "mine too"));
     assert_eq!(read("kept.txt"), "my words");
@@ -343,6 +426,93 @@ fn an_update_keeps_what_the_person_has_in_the_folder() {
     assert_eq!(unpack(&home, &dirs, LUMEN, &tar_of(&[File("a", b"b")]), "lumen").unwrap(), Unpacked::NoProgram);
     assert_eq!(std::fs::read(app.join("lumen")).unwrap(), second);
     assert!(!folder.join("new").exists());
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// What was the person's before an update is theirs after it, whatever the new version has
+/// in its place, and after the next one too.
+#[test]
+fn an_update_never_loses_what_the_person_has() {
+    let (home, dirs) = home("clash");
+    let lumen = program(WINDOW);
+    let version = |ini: &str, more: &[Piece]| {
+        let mut pieces = vec![Runs("lumen", &lumen), File("new.ini", ini.as_bytes())];
+        pieces.extend(more.iter().map(|piece| match piece {
+            File(name, bytes) => File(name, bytes),
+            Runs(name, bytes) => Runs(name, bytes),
+            Link(name, to) | Hard(name, to) => Link(name, to),
+        }));
+        tar_of(&pieces)
+    };
+    let app = app(&dirs, LUMEN);
+    let folder = folder_for(&dirs, LUMEN);
+    unpack(&home, &dirs, LUMEN, &version("1", &[File("lib64/a.so", b"a"), File("saves/none", b"-")]), "lumen").unwrap();
+    std::fs::write(app.join("new.ini"), "my first").unwrap();
+    std::fs::write(app.join("saves/one.sav"), "saved").unwrap();
+    // A folder of the maker's is a link now, and the one with something of the person's a file.
+    let second = version("2, longer", &[File("lib/a.so", b"a"), Link("lib64", "lib"), File("saves", b"a file")]);
+    unpack(&home, &dirs, LUMEN, &second, "lumen").unwrap();
+    let read = |name: &str| std::fs::read_to_string(app.join(name)).unwrap_or_default();
+    assert_eq!((read("saves").as_str(), read("saves.yours/one.sav").as_str()), ("a file", "saved"));
+    assert!(!app.join("saves.yours/none").exists() && !app.join("lib64.yours").exists(), "the maker's are not theirs");
+    assert!(!folder.join("before").exists(), "nothing is left to stand in the way of the next one");
+    // They change the same settings again.
+    std::fs::write(app.join("new.ini"), "my second").unwrap();
+    unpack(&home, &dirs, LUMEN, &version("3 is longer still", &[]), "lumen").unwrap();
+    assert_eq!(read("new.ini"), "3 is longer still");
+    assert_eq!((read("new.ini.yours").as_str(), read("new.ini.yours-2").as_str()), ("my first", "my second"));
+    assert_eq!(read("saves.yours/one.sav"), "saved");
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// They moved a folder to another disk and left a link: it leads there after an update too.
+#[test]
+#[cfg(unix)]
+fn a_folder_the_person_moved_away_stays_where_it_is() {
+    let (home, dirs) = home("moved");
+    let lumen = program(WINDOW);
+    let version =
+        |save: &str| tar_of(&[Runs("lumen", &lumen), File("saves/none", b"-"), File("maps/a", save.as_bytes())]);
+    unpack(&home, &dirs, LUMEN, &version("1"), "lumen").unwrap();
+    let app = app(&dirs, LUMEN);
+    for name in ["saves", "maps"] {
+        std::fs::rename(app.join(name), home.join(name)).unwrap();
+        std::fs::write(home.join(name).join("one.sav"), "saved").unwrap();
+        std::os::unix::fs::symlink(home.join(name), app.join(name)).unwrap();
+    }
+    unpack(&home, &dirs, LUMEN, &version("newer"), "lumen").unwrap();
+    assert_eq!(std::fs::read_to_string(app.join("saves/one.sav")).unwrap(), "saved");
+    // There is something new of the maker's in this one: both are kept.
+    assert_eq!(std::fs::read_to_string(app.join("maps/a")).unwrap(), "newer");
+    assert_eq!(std::fs::read_to_string(app.join("maps.yours/one.sav")).unwrap(), "saved");
+    assert_eq!(std::fs::read_to_string(home.join("maps/a")).unwrap(), "1", "and nothing is written there");
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// What cannot be read cannot be moved, and is not deleted either.
+#[test]
+#[cfg(unix)]
+fn what_could_not_be_moved_is_left_where_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, dirs) = home("closed");
+    let archive = tar_of(&[Runs("lumen", &program(WINDOW))]);
+    unpack(&home, &dirs, LUMEN, &archive, "lumen").unwrap();
+    let (folder, closed) = (folder_for(&dirs, LUMEN), app(&dirs, LUMEN).join("saves"));
+    std::fs::create_dir(&closed).unwrap();
+    std::fs::write(closed.join("one.sav"), "saved").unwrap();
+    let may = |place: &Path, mode| std::fs::set_permissions(place, std::fs::Permissions::from_mode(mode)).unwrap();
+    may(&closed, 0);
+    // (An administrator reads everything: then there is nothing to try.)
+    if std::fs::read_dir(&closed).is_err() {
+        unpack(&home, &dirs, LUMEN, &archive, "lumen").unwrap();
+        assert!(folder.join("before/saves").is_dir());
+        assert!(unpack(&home, &dirs, LUMEN, &archive, "lumen").is_err(), "nor by the next one");
+        may(&folder.join("before/saves"), 0o755);
+        unpack(&home, &dirs, LUMEN, &archive, "lumen").unwrap();
+        assert_eq!(std::fs::read_to_string(closed.join("one.sav")).unwrap(), "saved");
+        assert!(!folder.join("before").exists());
+    }
+    may(&closed, 0o755);
     let _ = std::fs::remove_dir_all(home);
 }
 
@@ -390,6 +560,11 @@ fn a_program_for_the_terminal_gets_its_command() {
     assert!(command.is_file());
     assert!(super::super::remove_placed(&dirs, &folder_for(&dirs, id).join("run")));
     assert!(!command.exists());
+    // They write one of their own over it: it is theirs from then on.
+    unpack(&home, &dirs, id, &tar_of(&[Runs("say", script)]), "say").unwrap();
+    std::fs::write(&command, "mine").unwrap();
+    assert!(remove(&folder_for(&dirs, id)));
+    assert_eq!(std::fs::read_to_string(&command).unwrap(), "mine");
     // The person's own is never replaced, nor removed.
     std::fs::write(&command, "mine").unwrap();
     unpack(&home, &dirs, id, &tar_of(&[Runs("say", script)]), "say").unwrap();
@@ -424,6 +599,48 @@ fn names_are_told_from_versions_and_systems() {
     ] {
         assert_eq!(plain(said), name, "{said}");
     }
+    for (said, name) in [
+        ("kubectl-linux-amd64", "kubectl"),
+        ("tool-v1.2", "tool"),
+        ("TideGame.x86_64", "TideGame"),
+        ("yt-dlp_linux", "yt-dlp"),
+        ("kube-vip", "kube-vip"),
+        ("log-viewer", "log-viewer"),
+        ("-odd", "-odd"),
+    ] {
+        assert_eq!(typed(said), name, "{said}");
+    }
     assert_eq!(without_ending("Lumen-1.2.tar.gz"), "Lumen-1.2");
     assert_eq!(without_ending(".zip"), ".zip");
+}
+
+/// What an app was unpacked into stays its folder when its project is renamed: the
+/// person's files are in it.
+#[test]
+fn an_app_keeps_its_folder_under_another_name() {
+    use crumpet_fetch::library::Library;
+    use crumpet_fetch::model::{AppId, AppSummary};
+    let (home, dirs) = home("renamed");
+    let archive = tar_of(&[Runs("lumen", &program("one"))]);
+    let Ok(Unpacked::Ready(run)) = unpack(&home, &dirs, LUMEN, &archive, "lumen") else { panic!() };
+    let summary = AppSummary::new(AppId::parse("github:bea/shine").unwrap(), "Shine");
+    let mut here = InstalledApp::new(&summary, "1", "Archive", "lumen.tar", 0);
+    let own = folder_for(&dirs, "github:bea/shine");
+    here.path = Some(run.display().to_string());
+    assert_eq!(folder_for_app(&dirs, "github:bea/shine", Some(&here)), own, "one the person keeps is theirs");
+    here.store_managed = true;
+    assert_eq!(folder_for_app(&dirs, "github:bea/shine", Some(&here)), run.parent().unwrap());
+
+    // It becomes an AppImage: the folder stays, with what the person saved in it, until
+    // the app is removed.
+    let image = dirs.applications.join("Shine.AppImage");
+    std::fs::write(&image, "an AppImage").unwrap();
+    here.path = Some(image.display().to_string());
+    here.left_behind = vec![run.display().to_string()];
+    let library = Library { library: vec![here.clone()], ..Library::default() };
+    assert!(crate::install::clear_left_behind(&dirs, &library, None).is_empty());
+    assert!(run.is_file());
+    assert!(crate::install::remove_app(&dirs, &Library::default(), &here));
+    assert!(!image.exists() && !run.parent().unwrap().exists());
+    std::fs::remove_dir_all(&home).unwrap();
 }

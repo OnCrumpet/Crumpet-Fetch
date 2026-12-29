@@ -22,6 +22,8 @@ struct Linux {
     programs: Vec<&'static str>,
     /// What brew is asked for, it does not do.
     broken: bool,
+    /// Another package of an Arch waits to be updated.
+    ahead: bool,
 }
 
 impl Linux {
@@ -29,7 +31,7 @@ impl Linux {
         let dir = std::env::temp_dir().join(format!("crumpet-brew-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        Linux { dir, said: Mutex::default(), programs: vec!["git", "curl", "apt-get"], broken: false }
+        Linux { dir, said: Mutex::default(), programs: vec!["git", "curl", "apt-get"], broken: false, ahead: false }
     }
 
     fn cellar(&self, name: &str) -> PathBuf {
@@ -47,6 +49,11 @@ impl Linux {
         self.said.lock().unwrap().push(short(&format!("{} {}", program.display(), words.join(" "))));
         let program = words.iter().position(|word| !word.contains('=')).unwrap();
         match &words[program + 1..] {
+            // (Asked of one that is behind, it ends badly; "2.0" is the newest.)
+            ["outdated", "--formula", name] => match installed_at(&self.dir.join("home/.linuxbrew"), name) {
+                Some(version) if version == "2.0" => {}
+                _ => return Err(Error::Unsupported("it ended with an error".into())),
+            },
             _ if self.broken => {}
             _ if words.contains(&"sh") => std::fs::create_dir_all(self.dir.join("home")).unwrap(),
             [script] if script.ends_with(".sh") => {
@@ -65,8 +72,9 @@ impl Linux {
     fn with<T>(&self, then: impl FnOnce(Brew) -> T) -> T {
         let run = |program: &Path, words: &[&str], _: &mut Progress| self.run(program, words);
         let has = |name: &str| self.programs.contains(&name);
-        let prefix = self.dir.join("home/.linuxbrew");
-        then(Brew { prefix, config: self.dir.join("config"), elevate: "pkexec".into(), has: &has, run: &run })
+        let (prefix, ahead) = (self.dir.join("home/.linuxbrew"), || self.ahead);
+        let config = self.dir.join("config");
+        then(Brew { prefix, config, elevate: "pkexec".into(), has: &has, ahead: &ahead, run: &run })
     }
 
     fn install(&self, name: &str) -> Result<()> {
@@ -127,9 +135,63 @@ fn what_homebrew_did_not_do_is_not_called_done() {
     linux.install("quay").unwrap();
     linux.broken = true;
     assert!(linux.install("harbor").is_err());
+    // Told to keep 1.0, it ends well without having brought the newer one.
+    let why = linux.install("quay").unwrap_err().told("Quay");
+    assert!(why.detail.contains("kept version 1.0"), "{why:?}");
+    linux.put("quay", "2.0");
+    linux.install("quay").unwrap();
     let why = linux.with(|brew| brew.uninstall("quay", &mut |_, _| true)).unwrap_err();
     assert_eq!(why.told("Quay").summary, "Quay is still on this device");
     assert!(linux.install("quay --HEAD").is_err() && linux.install("ann/tap/quay").is_err());
+}
+
+/// On Arch nothing is added to a system whose other updates wait.
+#[test]
+fn an_arch_that_is_behind_is_updated_first() {
+    let mut linux = Linux::new("behind");
+    (linux.programs, linux.ahead) = (vec!["curl", "pacman"], true);
+    assert!(linux.install("quay").is_err() && linux.said().is_empty());
+    linux.ahead = false;
+    linux.install("quay").unwrap();
+    assert!(linux.said()[0].ends_with("pacman -S --needed --noconfirm git curl"));
+}
+
+/// What the person wrote for their session themselves stays as they wrote it.
+#[test]
+fn the_sessions_own_settings_are_not_written_over() {
+    let linux = Linux::new("session");
+    let file = linux.dir.join("config/environment.d/60-homebrew.conf");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "mine").unwrap();
+    linux.install("quay").unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+}
+
+/// The one Homebrew of a computer is another account's: it is never run, whatever is asked.
+#[test]
+fn a_homebrew_that_others_can_change_is_not_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let linux = Linux::new("anothers");
+    linux.install("quay").unwrap();
+    linux.said();
+    let may = |place: &str, mode| {
+        std::fs::set_permissions(linux.dir.join(place), std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    for place in ["home/.linuxbrew", "home/.linuxbrew/bin", "home/.linuxbrew/bin/brew", "home"] {
+        may(place, 0o777);
+        let why = linux.install("quay").unwrap_err().told("Quay");
+        assert!(why.detail.contains("belongs to another account"), "{place}: {why:?}");
+        assert!(linux.with(|brew| brew.uninstall("quay", &mut |_, _| true)).is_err(), "{place}");
+        assert!(linux.said().is_empty(), "{place}");
+        may(place, 0o755);
+    }
+    linux.install("quay").unwrap();
+    assert!(!linux.said().is_empty(), "their own is asked again");
+    // (Only an administrator can give a file away.)
+    if std::os::unix::fs::chown(linux.dir.join("home/.linuxbrew/bin/brew"), Some(4321), None).is_ok() {
+        assert!(linux.install("quay").unwrap_err().told("Quay").detail.contains("another account"));
+        assert!(linux.said().is_empty());
+    }
 }
 
 /// The part that is run as administrator, on folders of this test's own.

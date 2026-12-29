@@ -38,21 +38,52 @@ fn an_apps_file_is_known_by_what_was_shared() {
     assert!(not.is_its_file("lamps.apk") && !not.is_its_file("lamps-wear.apk"));
 }
 
-#[test]
-fn a_release_that_is_another_apps_or_a_test_is_not_taken() {
-    let release = |version: &str, prerelease: bool| Release {
-        version: version.into(),
-        published: String::new(),
-        prerelease,
-        downloads: None,
-        notes: String::new(),
-        assets: Vec::new(),
+/// The versions and files of the app, of a project whose releases are these.
+fn found(
+    settings: &str,
+    test: &str,
+    releases: &'static [(&'static str, &'static str, &'static [&'static str])],
+) -> Vec<String> {
+    let dir = std::env::temp_dir().join(format!("crumpet-obtainium-{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let kept = serde_json::to_vec(&[entry(&shared(PROJECT, settings)).unwrap()]).unwrap();
+    std::fs::write(dir.join("obtainium.json"), kept).unwrap();
+    let hosts = crate::source::hosts::tests::Lamps::host(releases);
+    let obtainium = Obtainium::new(Arc::new(crate::demo::DemoHttp), dir.clone(), hosts);
+    let found = obtainium.releases("org.example.lamps").unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let one = |release: &Release| {
+        release.assets.iter().map(|asset| format!("{} {}", release.version, asset.name)).collect::<Vec<_>>()
     };
-    let lamps = entry(&shared(PROJECT, r#"{"filterReleaseTitlesByRegEx": "^lamps-"}"#)).unwrap();
-    assert!(lamps.is_its_release(&release("lamps-2", false)));
-    assert!(!lamps.is_its_release(&release("boats-2", false)) && !lamps.is_its_release(&release("lamps-3", true)));
-    let tests = entry(&shared(PROJECT, r#"{"includePrereleases": true}"#)).unwrap();
-    assert!(tests.is_its_release(&release("3-beta", true)));
+    found.iter().flat_map(one).collect()
+}
+
+#[test]
+fn an_apps_releases_are_told_by_the_names_they_were_given() {
+    let releases = &[
+        ("v9", "Boats 9", &["app.apk"] as &[&str]),
+        ("v8-beta", "Lamps 8", &["app.apk"]),
+        ("Lamps-7", "", &["app.apk", "lamps.zip"]),
+        ("v6", "Lamps 6", &["app.apk", "wear.apk"]),
+        ("v5", "Lamps 5", &["lamps.zip"]),
+    ];
+    let by_name = r#"{"filterReleaseTitlesByRegEx": "^Lamps", "apkFilterRegEx": "app"}"#;
+    assert_eq!(found(by_name, "named", releases), ["Lamps-7 app.apk", "v6 app.apk"]);
+    let any = found("", "any", releases);
+    assert_eq!(any, ["v9 app.apk", "Lamps-7 app.apk", "v6 app.apk", "v6 wear.apk"]);
+    let tests = found(r#"{"includePrereleases": true}"#, "tests", releases);
+    assert!(tests.contains(&"v8-beta app.apk".to_string()));
+}
+
+/// (A Linux that runs Android apps asks more of a file than this list says.)
+#[test]
+fn it_is_for_android_alone() {
+    let obtainium = Obtainium::new(Arc::new(crate::demo::DemoHttp), std::env::temp_dir(), Hosts::default());
+    let mut desk = Platform::preset("linux-x64-arch").unwrap();
+    desk.linux.iter_mut().for_each(|linux| linux.android = true);
+    assert!(desk.runs_android() && !obtainium.available_on(&desk));
+    assert!(obtainium.available_on(&Platform::preset("android-arm64").unwrap()));
 }
 
 #[test]

@@ -25,6 +25,8 @@ struct Windows {
     open: bool,
     /// Its installer does nothing.
     broken: bool,
+    /// The person presses Stop while it is asked for this.
+    stopped: &'static str,
 }
 
 impl Windows {
@@ -32,7 +34,7 @@ impl Windows {
         let dir = std::env::temp_dir().join(format!("crumpet-scoop-install-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        Windows { dir, said: Mutex::default(), newest: "2.0", open: false, broken: false }
+        Windows { dir, said: Mutex::default(), newest: "2.0", open: false, broken: false, stopped: "none" }
     }
 
     fn root(&self) -> PathBuf {
@@ -49,7 +51,10 @@ impl Windows {
     fn list(&self, list: &str) {
         let folder = self.root().join("buckets").join(list).join("bucket");
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("harbor.json"), format!("{{\"version\": \"{}\"}}", self.newest)).unwrap();
+        for name in ["harbor", "quay"] {
+            std::fs::write(folder.join(format!("{name}.json")), format!("{{\"version\": \"{}\"}}", self.newest))
+                .unwrap();
+        }
     }
 
     fn run(&self, script: &Path, words: &[&str]) -> Result<()> {
@@ -57,7 +62,9 @@ impl Windows {
         let own = script.starts_with("scoop-install-");
         self.said.lock().unwrap().push(format!("{} {}", if own { "installer" } else { "scoop" }, words.join(" ")));
         match words {
+            [first, ..] if *first == self.stopped => return Err(Error::Cancelled),
             _ if self.broken => {}
+            ["bucket", "rm", list] => std::fs::remove_dir_all(self.root().join("buckets").join(list)).unwrap(),
             ["-RunAsAdmin"] => {
                 self.put("scoop", "", "0.5");
                 let bin = self.root().join("apps/scoop/current/bin");
@@ -131,6 +138,37 @@ fn a_program_scoop_has_is_brought_up_to_date() {
     windows.open = true;
     let why = windows.install("extras/harbor").unwrap_err().told("Harbor");
     assert!(why.detail.contains("kept version 1.0"), "{why:?}");
+}
+
+/// The power went while a list was being fetched: its folder is there, and nothing in it.
+#[test]
+fn a_list_that_is_only_half_there_is_fetched_again() {
+    let windows = Windows::new("half");
+    windows.install("extras/harbor").unwrap();
+    std::fs::remove_dir_all(windows.root().join("buckets/extras/bucket")).unwrap();
+    windows.said();
+    windows.install("extras/quay").unwrap();
+    assert_eq!(
+        windows.said(),
+        ["scoop update", "scoop bucket rm extras", "scoop bucket add extras", "scoop install extras/quay"]
+    );
+}
+
+#[test]
+fn stop_stops_it_and_a_git_that_did_not_come_is_said() {
+    let mut windows = Windows::new("stop");
+    windows.install("extras/harbor").unwrap();
+    windows.said();
+    windows.stopped = "update";
+    assert!(matches!(windows.install("extras/quay"), Err(Error::Cancelled)));
+    assert_eq!(windows.said(), ["scoop update"], "and nothing is installed after it");
+
+    // Scoop itself is there, and its git did not arrive.
+    windows.stopped = "none";
+    std::fs::remove_dir_all(windows.root().join("apps/git")).unwrap();
+    windows.broken = true;
+    let why = windows.install("extras/quay").unwrap_err().told("Quay");
+    assert!(why.detail.contains("could not set up git"), "{why:?}");
 }
 
 #[test]

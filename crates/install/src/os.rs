@@ -61,6 +61,11 @@ pub enum Tell<'a> {
 
 /// The machine, as far as this module needs it.
 pub trait Host: Send + Sync {
+    /// Is this the computer the store is running on, and no made-up one? What has folders of
+    /// Is this the computer the store is running on, and no made-up one? What has folders of
+    /// its own to look in, as Homebrew has, is asked only there. (No answer of its own here:
+    /// see `link`.)
+    fn is_this_computer(&self) -> bool;
     fn read(&self, path: &str) -> Option<String>;
     fn exists(&self, path: &str) -> bool;
     /// When the file last changed, in seconds since 1970.
@@ -105,6 +110,9 @@ pub trait Host: Send + Sync {
 pub struct RealHost;
 
 impl Host for RealHost {
+    fn is_this_computer(&self) -> bool {
+        true
+    }
     fn read(&self, path: &str) -> Option<String> {
         std::fs::read(path).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
@@ -463,6 +471,9 @@ fn command_line(program: &str, args: &[&str]) -> String {
 }
 
 impl Host for FakeHost {
+    fn is_this_computer(&self) -> bool {
+        false
+    }
     fn read(&self, path: &str) -> Option<String> {
         self.files.get(path).filter(|_| !self.has_closed(path)).cloned()
     }
@@ -5104,6 +5115,9 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
     struct Noting(FakeHost, std::sync::Mutex<Vec<String>>);
 
     impl Host for Noting {
+        fn is_this_computer(&self) -> bool {
+            false
+        }
         fn link(&self, path: &str) -> Option<String> {
             self.0.link(path)
         }

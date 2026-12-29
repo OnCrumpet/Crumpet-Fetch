@@ -62,6 +62,30 @@ fn a_program_that_asks_for_an_administrator_is_not_listed() {
     }
 }
 
+/// The same said for one processor alone.
+#[test]
+fn a_program_that_asks_for_an_administrator_on_one_processor_is_not_listed_either() {
+    let asking = HARBOR.replacen("\"arm64\": {", "\"arm64\": {\"pre_install\": \"if (!(is_admin)) {}\", ", 1);
+    assert!(asking != HARBOR && entry("extras", "harbor", &asking).is_none());
+}
+
+/// Every program from Scoop is said to be checked: one Scoop would not check is not there.
+#[test]
+fn a_program_scoop_does_not_check_is_not_listed() {
+    let listed = |text: &str| entry("extras", "harbor", text).is_some();
+    assert!(!listed(&HARBOR.replace("3.2.1\",\n    \"desc", "nightly\",\n    \"desc")));
+    assert!(!listed(&HARBOR.replacen(", \"hash\": \"00\"", "", 1)), "for one processor of two");
+    assert!(!listed(&HARBOR.replacen("\"hash\": \"00\"", "\"hash\": \"\"", 1)));
+    let plain = |hash: &str| {
+        format!(r#"{{"version": "1", "url": ["https://a.example/a.zip", "https://a.example/b.zip"]{hash}}}"#)
+    };
+    assert!(listed(&plain(r#", "hash": ["00", "01"]"#)));
+    assert!(!listed(&plain(r#", "hash": ["00"]"#)) && !listed(&plain("")));
+    // Said once for every processor.
+    let shared = r#"{"version": "1", "hash": "00", "architecture": {"64bit": {"url": "https://a.example/a.zip"}}}"#;
+    assert!(listed(shared));
+}
+
 #[test]
 fn an_entry_is_only_of_a_list_that_is_read_and_named_plainly() {
     assert!(entry("somebodys", "harbor", HARBOR).is_none());
@@ -147,4 +171,8 @@ fn what_is_offered_is_installed_by_scoop_from_its_list() {
     assert_eq!(plan.command.as_deref(), Some("scoop install extras/harbor"));
     assert_eq!(plan.action, crate::plan::Action::RunCommand);
     assert!(scoop.releases("extras/none").is_err());
+    // Nothing for a processor it is not built for, in a search or on its page.
+    let narrow = HARBOR.replace("\"64bit\"", "\"arm64\"");
+    let (scoop, _) = scoop_with(&[("extras", "harbor", &narrow)], "narrow");
+    assert!(scoop.search("harbor", 9).unwrap().is_empty() && scoop.releases("extras/harbor").unwrap().is_empty());
 }

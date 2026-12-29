@@ -21,6 +21,9 @@ pub enum Action {
     /// Fetch a newer version of an app that is on this Mac, check its maker's signature,
     /// and put it in place of the one that is there.
     UpdateMacApp,
+    /// The same with a version that its maker wants the person to choose: never done with
+    /// nobody there.
+    UpgradeMacApp,
     /// Nothing to run: show the file in the downloads folder.
     Reveal,
     /// Ask Android's package installer to install the APK.
@@ -514,10 +517,10 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 action: Action::RunCommand,
                 verb: "Install".to_string(),
                 steps: vec![
-                    "The first time, Crumpet Market sets up Homebrew, which installs it, and your system asks for your password"
+                    "The first time, Crumpet Market sets up Homebrew, which installs it, with git and curl if they are missing, and your system asks for your password"
                         .to_string(),
                     "Homebrew downloads it ready built, checks it, and puts it in a folder of its own".to_string(),
-                    "Nothing of your system is changed".to_string(),
+                    "Nothing else of your system is changed".to_string(),
                 ],
                 command: Some(format!("brew install {}", asset.name)), // (not shown)
             };
@@ -533,14 +536,18 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 command: None,
             };
         }
-        Format::MacUpdate => {
+        Format::MacUpdate | Format::MacUpgrade => {
+            let asks = info.format == Format::MacUpgrade;
+            let first = asks
+                .then(|| "Its maker wants you to choose this version yourself: it may need a new licence".to_string());
+            let steps = [
+                "Crumpet Market downloads it from the app's maker and checks the maker's signature".to_string(),
+                "It takes the place of the version you have, with your settings kept".to_string(),
+            ];
             return InstallPlan {
-                action: Action::UpdateMacApp,
+                action: if asks { Action::UpgradeMacApp } else { Action::UpdateMacApp },
                 verb: "Update".to_string(),
-                steps: vec![
-                    "Crumpet Market downloads it from the app's maker and checks the maker's signature".to_string(),
-                    "It takes the place of the version you have, with your settings kept".to_string(),
-                ],
+                steps: first.into_iter().chain(steps).collect(),
                 command: None,
             };
         }

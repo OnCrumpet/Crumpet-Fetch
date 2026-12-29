@@ -191,6 +191,13 @@ impl SourceKind {
     pub fn is_forge(self) -> bool {
         matches!(self, SourceKind::GitHub | SourceKind::Codeberg | SourceKind::GitLab)
     }
+
+    /// A list that people keep of what others make, each entry leading to its maker's own
+    /// file. Anybody's app can get on it, and nobody there says for whom it is.
+    pub fn is_a_kept_list(self) -> bool {
+        matches!(self, SourceKind::AppImageHub | SourceKind::Obtainium | SourceKind::DebGet | SourceKind::Scoop)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             SourceKind::GitHub => "GitHub",

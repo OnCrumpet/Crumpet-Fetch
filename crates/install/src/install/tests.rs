@@ -2034,10 +2034,12 @@ fn a_program_that_closes_at_once_says_why_and_leaves_no_file() {
 fn parcels_left_from_an_earlier_run_are_thrown_away_and_nothing_else() {
     let dirs = planning_and_installing::temp_dirs("sweep");
     let (bundles, apks) = (dirs.cache.join("bundles"), dirs.cache.join("apks"));
-    for folder in [&bundles, &apks, &dirs.downloads, &dirs.cache.join("http")] {
+    let archives = dirs.cache.join("archives");
+    for folder in [&bundles, &apks, &archives, &dirs.downloads, &dirs.cache.join("http")] {
         std::fs::create_dir_all(folder).unwrap();
     }
     std::fs::write(bundles.join("left.flatpak"), "x").unwrap();
+    std::fs::write(archives.join("left.tar.gz"), "x").unwrap();
     std::fs::write(apks.join(".left.apk.0123456789ab.download.part"), "x").unwrap();
     std::fs::write(dirs.downloads.join("mine.apk"), "x").unwrap();
     std::fs::write(dirs.cache.join("http").join("kept.json"), "x").unwrap();
@@ -2058,6 +2060,7 @@ fn parcels_left_from_an_earlier_run_are_thrown_away_and_nothing_else() {
     assert!(
         std::fs::read_dir(&bundles).unwrap().next().is_none() && std::fs::read_dir(&apks).unwrap().next().is_none()
     );
+    assert!(std::fs::read_dir(&archives).unwrap().next().is_none());
     assert!(dirs.downloads.join("mine.apk").exists(), "the person's own downloads are theirs");
     assert!(dirs.cache.join("http").join("kept.json").exists());
     // Nothing there to sweep is nothing to do.
@@ -2764,4 +2767,39 @@ fn a_flatpak_store_is_added_for_this_person_alone_and_taken_out_again() {
     let refused = add_store(&dirs, &described("Teapot apps")).unwrap_err().told("");
     assert!(refused.detail.contains("told not to check"), "{refused:?}");
     let _ = std::fs::remove_dir_all(log.parent().unwrap());
+}
+
+/// What Scoop and a Mac app's own updates could not do is said, and not taken for done.
+#[test]
+#[cfg(target_os = "linux")]
+fn what_another_systems_tool_would_do_is_an_error_here() {
+    use crumpet_fetch::plan::{Action, InstallPlan};
+    let dirs = planning_and_installing::temp_dirs("own-tools");
+    let asset = Asset {
+        name: "extras/harbor".into(),
+        size: 0,
+        url: "https://example.org/harbor".into(),
+        digest: None,
+        info: None,
+        adds_source: None,
+        classic: false,
+    };
+    let go = |id: &str, action: Action, command: Option<&str>| {
+        let plan =
+            InstallPlan { action, verb: "Install".into(), steps: Vec::new(), command: command.map(str::to_string) };
+        let app = Some(ForApp { id, here: None });
+        let http = crumpet_fetch::demo::DemoHttp;
+        let open = |_: &Path| -> Result<()> { panic!("nothing is opened") };
+        execute_for(app, &crate::os::RealHost, &plan, &asset, &http, &dirs, &open, &[], &mut |_, _| true)
+    };
+    let scoop = go("scoop:extras/harbor", Action::RunCommand, Some("scoop install extras/harbor"));
+    assert!(scoop.unwrap_err().to_string().contains("Scoop is only for Windows"));
+    for action in [Action::UpdateMacApp, Action::UpgradeMacApp] {
+        assert!(go("sparkle:com.example.Harbor", action.clone(), None).is_err());
+        let not_said = go("github:ann/harbor", action, None).unwrap_err().to_string();
+        assert!(not_said.contains("not said which app"), "{not_said}");
+    }
+    let id = crumpet_fetch::model::AppId::parse("scoop:extras/harbor").unwrap();
+    let removal = removal(&id, &crumpet_fetch::Platform::preset("windows-x64").unwrap()).unwrap();
+    assert!(remove_with(&removal, &dirs).unwrap_err().to_string().contains("Scoop is only for Windows"));
 }
