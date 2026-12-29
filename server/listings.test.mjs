@@ -116,8 +116,10 @@ test("a key that is refused is said to be, without a word of it, and not tried a
   assert.equal((await get()).status, 501);
   assert.equal(sent.length, 1);
   t.mock.timers.tick(60_000);
-  signIn = () => new Response("", { status: 500 });
-  assert.equal((await get()).status, 503, "that says nothing of the key");
+  for (const status of [500, 429, 408, 200]) {
+    signIn = () => new Response("<html>", { status });
+    assert.equal((await get()).status, 503, `${status} says nothing of the key`);
+  }
   signIn = () => Response.json({ access_token: "token" });
   assert.equal((await get()).status, 200);
 });
@@ -140,8 +142,24 @@ test("a token that has run out is replaced, once", async () => {
   forget();
   sent = [];
   catalog = () => new Response("", { status: 401 });
-  assert.equal((await get()).status, 503);
+  assert.equal((await get()).status, 501);
   assert.equal(sent.length, 4);
+  assert.equal((await get()).status, 501);
+  assert.equal(sent.length, 4, "it is left alone for a while");
+  forget();
+  catalog = () => new Response("", { status: 403 });
+  assert.equal((await get()).status, 501);
+});
+
+test("a key that is allowed to search after all is taken a minute later", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const allowed = catalog;
+  catalog = () => new Response("", { status: 403 });
+  assert.equal((await get()).status, 501);
+  catalog = allowed;
+  t.mock.timers.tick(60 * 1000);
+  assert.equal((await get()).status, 200);
+  assert.equal(sent.length, 4, "it signed in again");
 });
 
 test("the same search is answered from memory for three minutes, and no longer", async (t) => {
@@ -233,10 +251,10 @@ test("one address cannot use up everybody's share", async () => {
 test("a home is one, whichever of its many addresses it asks from", async () => {
   const keys = [];
   const LIMITER = { limit: async ({ key }) => ({ success: Boolean(keys.push(key)) }) };
-  for (const from of ["2001:db8:1:2:aaaa::1", "2001:0db8:0001:0002:b:c:d:e", "2001:db8:1:3::1", "2001:db8::1", "2001:0:1:2:3:4:5::"]) {
+  for (const from of ["2001:db8:1:2:aaaa::1", "2001:0db8:0001:00ff:b:c:d:e", "2001:db8:1:103::1", "2001:db8::1", "2001:0:1:2:3:4:5::"]) {
     await get(PAGE, { ...KEY, LIMITER }, { "cf-connecting-ip": from });
   }
-  assert.deepEqual(keys, ["2001:db8:1:2::", "2001:db8:1:2::", "2001:db8:1:3::", "2001:db8:0:0::", "2001:0:1:2::"]);
+  assert.deepEqual(keys, ["2001:db8:1:0::", "2001:db8:1:0::", "2001:db8:1:100::", "2001:db8:0:0::", "2001:0:1:0::"]);
 });
 
 test("all together stay under what the key allows; an answer from memory costs nothing", async () => {

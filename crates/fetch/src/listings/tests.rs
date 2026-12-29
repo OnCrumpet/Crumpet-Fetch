@@ -124,6 +124,20 @@ fn another_thing_of_the_same_name_is_left_out() {
         "Example Quest scented candle",
         "Example Quest - Nightfall - PS5",
         "Example Quest - Nightfall (Nintendo Switch)",
+        "Example Quest - Nightfall PS5",
+        "Example Quest - PS5 - Nightfall",
+        "Example Quest (PS5) Nightfall",
+        "Example Quest | Nightfall | PS5",
+        "Example Quest, Nightfall PS5",
+        "Example Quest - The Nightfall Series - PS4",
+        "Example Quest Nightfall Standard Edition - PlayStation 4",
+        "Example Quest Nightfall Édition Standard PS4",
+        "Example Quest Nightfall Edition Standard PS4",
+        "Example Quest Nightfall Edición Limitada PS5",
+        "Example Quest Nightfall PAL Version PS4",
+        "Example Quest X/X-2 HD Remaster - PlayStation 4",
+        "Super Example Quest PS4",
+        "Ultra Example Quest PS4",
         "Beyond Example Quest PS5",
         "Sons of Example Quest - PS5",
         // (Made of it, on a console or with one's name.)
@@ -144,6 +158,23 @@ fn another_thing_of_the_same_name_is_left_out() {
         "Example Quest - Launch Edition - PS5",
         "Example Quest (Multi-Language) - PS5",
         "Example Quest [With Extras] - PS5",
+        "Example Quest [With Extras] (Sony PlayStation 4 PS4, 2020)",
+        "Example Quest Deluxe Edition for Xbox Series X, Stickers",
+        "Jeu PS5 Example Quest",
+        "Juego Example Quest PS5",
+        "Example Quest - Englisch - PS5",
+        "Example Quest - Edición Estándar - PS5",
+        "Factory Sealed Example Quest PS5",
+        "Special Edition Example Quest PS5",
+        "Example Quest - Edición Nightfall - PS5",
+        "Example Quest Day One Edition PS5",
+        "Example Quest Game of the Year Edition PS4",
+        "Example Quest - PlayStation Hits - PlayStation 4",
+        "Example Quest - Xbox 360 Platinum Hits",
+        "Example Quest - PlayStation 4 - Free Shipping",
+        "Example Quest - Pre-Owned - Good Condition - PS4",
+        "Example Quest - Nintendo Switch OLED",
+        "Example Quest PS4 d'occasion",
     ] {
         assert!(kept(held, &wanted), "{held}");
     }
@@ -191,6 +222,31 @@ fn what_it_is_on_is_read_from_the_title() {
         ("Example Quest", ""),
     ] {
         assert_eq!(format_of(Kind::Game, title), format, "{title}");
+    }
+    // Each console as shops write it, and none of them is taken for another game's name.
+    for (console, format) in [
+        ("Nintendo Switch 2", "Nintendo Switch 2"),
+        ("Switch2", "Nintendo Switch 2"),
+        ("NSW", "Nintendo Switch"),
+        ("Sony PlayStation5", "PlayStation 5"),
+        ("PS 4", "PlayStation 4"),
+        ("PlayStation 3", "PlayStation 3"),
+        ("Sony PlayStation 2", "PlayStation 2"),
+        ("PlayStation Vita", "PlayStation Vita"),
+        ("PS Vita", "PlayStation Vita"),
+        ("Sony PSP", "PSP"),
+        ("Xbox360", "Xbox 360"),
+        ("Microsoft Xbox Series X|S", "Xbox Series X|S"),
+        ("Xbox One", "Xbox One"),
+        ("Original Xbox", "Xbox"),
+        ("Nintendo Wii U", "Wii U"),
+        ("Nintendo Wii", "Wii"),
+        ("Nintendo 3DS", "Nintendo 3DS"),
+    ] {
+        for title in [format!("Example Quest - {console}"), format!("{console} Example Quest")] {
+            let found = sorted(vec![one(&title, 4000)], &game("Example Quest"));
+            assert_eq!(found.first().map(|found| found.format), Some(format), "{title}");
+        }
     }
     for (title, format) in [
         ("Example Night (4K Ultra HD + Blu-ray)", "4K Ultra HD"),
@@ -359,12 +415,13 @@ impl Http for Counting {
 #[test]
 fn going_back_to_a_page_asks_nothing_again() {
     let http = Counting { asked: AtomicUsize::new(0), code: 200, last: Mutex::default() };
-    let now = Instant::now();
-    let at = |later: Duration| find_at(&http, "https://one.example.com", &game("Counted Quest"), now + later).unwrap();
+    let now = Asked::now();
+    let later = |by: Duration| Asked { steady: now.steady + by, ..now };
+    let at = |by: Duration| find_at(&http, "https://one.example.com", &game("Counted Quest"), later(by)).unwrap();
     for later in [Duration::ZERO, KEPT / 2, KEPT - Duration::from_secs(1)] {
         let found = at(later);
         assert_eq!(found.listings.len(), 1);
-        assert_eq!(found.until, now + KEPT, "from when the shops were asked, not from now");
+        assert_eq!(found.asked, now, "from when the shops were asked, not from now");
     }
     assert_eq!(http.asked.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -375,7 +432,7 @@ fn going_back_to_a_page_asks_nothing_again() {
     assert!(http.last.lock().unwrap().ends_with("&country=DE&currency=EUR"));
     // And no longer than a price may be kept.
     let asked = http.asked.load(Ordering::SeqCst);
-    assert_eq!(at(KEPT).until, now + KEPT + KEPT);
+    assert_eq!(at(KEPT).asked, later(KEPT));
     assert_eq!(http.asked.load(Ordering::SeqCst), asked + 1);
 }
 
@@ -383,11 +440,26 @@ fn going_back_to_a_page_asks_nothing_again() {
 fn an_answer_that_is_none_is_not_remembered() {
     let answering = |code| {
         let http = Counting { asked: AtomicUsize::new(0), code, last: Mutex::default() };
-        find(&http, "https://one.example.com", &game("Counted Quest Garbled")).map(|_| ()).map_err(|e| e.told(""))
+        find(&http, "https://one.example.com", &game("Counted Quest Garbled"))
+            .map(|_| ())
+            .map_err(|e| Box::new(e.told("")))
     };
     let told = answering(0).unwrap_err();
     assert_eq!((told.summary.as_str(), told.action), ("This server gives no listings.", Action::TryAgain));
     assert!(answering(200).is_ok());
+}
+
+/// A device that slept did not count the time; its clock did. One that is set back says
+/// nothing of the time that passed.
+#[test]
+fn a_price_is_old_after_a_nights_sleep() {
+    assert!(Asked::now().left() > KEPT - Duration::from_secs(60));
+    assert!(Asked::before(Duration::from_secs(8 * 3600)).left().is_zero());
+    let now = Asked::now();
+    let awake = Asked { steady: now.steady + KEPT, clock: now.clock - Duration::from_secs(3600) };
+    assert!(now.left_at(awake).is_zero());
+    let asleep = Asked { clock: now.clock + KEPT, ..now };
+    assert!(now.left_at(asleep).is_zero());
 }
 
 /// Everything a picture's address may lead to is looked at before it is asked.
@@ -428,6 +500,8 @@ fn a_copy_is_new_only_where_its_shop_says_so() {
     assert_eq!(state("Example Quest PS5", ""), Condition::Unsaid);
     for title in [
         "Example Quest PS5 Used",
+        "Example Quest PS5 Occasion",
+        "Example Quest PS5 (d'occasion)",
         "Example Quest PS5 (Pre-owned)",
         "Example Quest PS5 - Refurbished",
         "Example Quest PS5 [Second Hand]",

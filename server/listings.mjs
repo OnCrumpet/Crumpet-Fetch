@@ -27,9 +27,16 @@ const NO_KEY = 501;
 
 // ---- Shopify's Global Catalog ----
 
+// The key was not taken. It is left alone for a minute.
+function refusal() {
+  refused = Date.now() + 60 * 1000;
+  // (It may be allowed more by then, which only a new sign-in shows.)
+  token.until = 0;
+  return new Trouble(NO_KEY, "The catalog did not take the key.");
+}
+
 async function signedIn(env) {
   if (token.until > Date.now()) return token.value;
-  if (refused > Date.now()) throw new Trouble(NO_KEY, "The catalog did not take the key.");
   const response = await ask(TOKENS, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -39,13 +46,10 @@ async function signedIn(env) {
       grant_type: "client_credentials",
     }),
   }, "The catalog");
-  if (response.status === 429 || response.status >= 500) throw new Trouble(503, "The catalog did not answer.");
-  const value = response.ok ? (await response.json().catch(() => ({}))).access_token : undefined;
   // (Nothing of what was said goes on to the app: it may name the key.)
-  if (typeof value !== "string" || !value) {
-    refused = Date.now() + 60 * 1000;
-    throw new Trouble(NO_KEY, "The catalog did not take the key.");
-  }
+  if ([400, 401, 403].includes(response.status)) throw refusal();
+  const value = response.ok ? (await response.json().catch(() => undefined))?.access_token : undefined;
+  if (typeof value !== "string" || !value) throw new Trouble(503, "The catalog did not answer.");
   // It lasts an hour.
   token = { value, until: Date.now() + 50 * 60 * 1000 };
   return value;
@@ -100,6 +104,7 @@ function smaller(picture) {
 async function shopify({ q, country, currency }, env, origin) {
   const keyed = Boolean(env.SHOPIFY_CLIENT_ID && env.SHOPIFY_CLIENT_SECRET);
   if (!keyed && env.TRY_WITHOUT_KEY !== "1") throw new Trouble(NO_KEY, "This server has no key yet.");
+  if (keyed && refused > Date.now()) throw new Trouble(NO_KEY, "The catalog did not take the key.");
   if (quiet > Date.now()) throw new Trouble(429, "Too many searches.", Math.ceil((quiet - Date.now()) / 1000));
   await within(env.TOGETHER, "shopify");
   const body = JSON.stringify({
@@ -129,6 +134,8 @@ async function shopify({ q, country, currency }, env, origin) {
       token.until = 0;
       continue;
     }
+    // (Also a key that may sign in and not search.)
+    if (response.status === 401 || response.status === 403) throw refusal();
     if (response.status === 429) {
       const wait = rest(response);
       quiet = Date.now() + wait * 1000;

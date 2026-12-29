@@ -17,7 +17,7 @@
 //!
 //! Shopify's terms let a price be kept ten minutes. The server keeps an answer three and this
 //! seven ([`KEPT`]), in memory only: nothing of it reaches the disk. A client takes the prices
-//! off its screen then too ([`Found::until`]). The links go out as
+//! off its screen then too ([`Asked::left`]). The links go out as
 //! they came, since they say which app sent the person.
 
 use crate::error::{Error, Result};
@@ -28,7 +28,7 @@ use crate::told::{Action, Told};
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How long an answer is kept, in memory.
 pub const KEPT: Duration = Duration::from_secs(7 * 60);
@@ -108,11 +108,42 @@ pub enum Condition {
     Unsaid,
 }
 
-/// What was found, and until when its prices may be shown.
+/// What was found, and when: its prices may be shown for as long as [`Asked::left`] says.
 #[derive(Debug, Clone)]
 pub struct Found {
     pub listings: Vec<Listing>,
-    pub until: Instant,
+    pub asked: Asked,
+}
+
+/// When the shops were asked, by two clocks: the one that only goes on stands still while a
+/// device sleeps, and the other may be set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asked {
+    steady: Instant,
+    clock: SystemTime,
+}
+
+impl Asked {
+    pub fn now() -> Asked {
+        Asked { steady: Instant::now(), clock: SystemTime::now() }
+    }
+
+    /// So long ago, all of it slept through.
+    pub fn before(asleep: Duration) -> Asked {
+        let now = Asked::now();
+        Asked { clock: now.clock.checked_sub(asleep).unwrap_or(now.clock), ..now }
+    }
+
+    /// How much longer the prices may be shown: nothing once [`KEPT`] has passed.
+    pub fn left(&self) -> Duration {
+        self.left_at(Asked::now())
+    }
+
+    fn left_at(&self, now: Asked) -> Duration {
+        let steady = now.steady.saturating_duration_since(self.steady);
+        let clock = now.clock.duration_since(self.clock).unwrap_or_default();
+        KEPT.saturating_sub(steady.max(clock))
+    }
 }
 
 /// The words a search is made of.
@@ -129,17 +160,17 @@ fn question(wanted: &Wanted) -> String {
 }
 
 /// The last answers, so that going back to a page asks nothing again.
-static ANSWERS: Mutex<Vec<(String, Instant, String)>> = Mutex::new(Vec::new());
+static ANSWERS: Mutex<Vec<(String, Asked, String)>> = Mutex::new(Vec::new());
 
 /// The copies for sale that can be sent to the person, the likeliest first.
 pub fn find(http: &dyn Http, server: &str, wanted: &Wanted) -> Result<Found> {
-    find_at(http, server, wanted, Instant::now())
+    find_at(http, server, wanted, Asked::now())
 }
 
-fn find_at(http: &dyn Http, server: &str, wanted: &Wanted, now: Instant) -> Result<Found> {
+fn find_at(http: &dyn Http, server: &str, wanted: &Wanted, now: Asked) -> Result<Found> {
     let country = crate::region::country(&wanted.country).unwrap_or_else(|| "US".to_string());
     if words(&wanted.title).is_empty() {
-        return Ok(Found { listings: Vec::new(), until: now + KEPT });
+        return Ok(Found { listings: Vec::new(), asked: now });
     }
     let url = format!(
         "{server}/v1/listings?q={}&country={country}&currency={}",
@@ -148,11 +179,11 @@ fn find_at(http: &dyn Http, server: &str, wanted: &Wanted, now: Instant) -> Resu
     );
     let kept = {
         let mut answers = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
-        answers.retain(|(_, when, _)| now.saturating_duration_since(*when) < KEPT);
+        answers.retain(|(_, when, _)| !when.left_at(now).is_zero());
         answers.iter().find(|(of, _, _)| *of == url).map(|(_, when, said)| (*when, said.clone()))
     };
     if let Some((when, said)) = kept {
-        return Ok(Found { listings: read(&said, wanted)?, until: when + KEPT });
+        return Ok(Found { listings: read(&said, wanted)?, asked: when });
     }
     // (Past the ordinary cache, which would keep it on the disk, for longer than a price may
     // be kept; and from this server only, wherever it would send one on to.)
@@ -165,7 +196,7 @@ fn find_at(http: &dyn Http, server: &str, wanted: &Wanted, now: Instant) -> Resu
     answers.push((url, now, said));
     let extra = answers.len().saturating_sub(20);
     answers.drain(..extra);
-    Ok(Found { listings, until: now + KEPT })
+    Ok(Found { listings, asked: now })
 }
 
 /// The picture of a listing, for its row and in memory only: it is the shop's. Its address is
@@ -288,7 +319,8 @@ fn look_at(given: Given, wanted: &Wanted, own: &str) -> Option<(bool, Listing)> 
     let after = &said[at + name.len()..];
     let format = format_of(wanted.kind, &title);
     // The next one in the series: "Hades" is not "Hades II". (An album's "2 LP" is.)
-    if wanted.kind != Kind::Album && after.first().is_some_and(|word| word.len() < 3 && is_number(word)) {
+    let next = |word: &String| word == "x" || (word.len() < 3 && is_number(word));
+    if wanted.kind != Kind::Album && after.first().is_some_and(next) {
         return None;
     }
     let mut rest = said[..at].to_vec();
@@ -310,21 +342,26 @@ fn look_at(given: Given, wanted: &Wanted, own: &str) -> Option<(bool, Listing)> 
             return None;
         }
     }
-    let (before, follows, next) = around_the_name(&title, &name);
-    // "Example Quest Nightfall" is the next game, "Example Quest Nightfall Edition" is not:
-    // better a copy too few than another game's on this one's page. (Records have no next one.)
+    let (before, after_it) = around_the_name(&title, &name);
     // (A colour is a record's. Before a film's name it makes another film of it.)
     let known = |word: &String| {
-        is_plain(word) || by.contains(word) || (is_edition(word) && (wanted.kind == Kind::Album || !is_colour(word)))
+        is_plain(word)
+            || by.contains(word)
+            || SALE.contains(&word.as_str())
+            || (is_edition(word) && (wanted.kind == Kind::Album || !is_colour(word)))
     };
-    let an_edition = |word: &String| ["edition", "version", "pressing"].contains(&word.as_str());
-    if wanted.kind != Kind::Album && !follows.iter().all(known) && !follows.iter().any(an_edition) {
-        return None;
-    }
-    // "Beyond Example Quest" and "Example Quest - Nightfall - PS5" are other games as well.
-    // (A shop's or a maker's name there loses a listing: better that than the other.)
-    let strange = |some: &[String]| !some.is_empty() && !some.iter().any(|word| known(word) || an_edition(word));
-    if wanted.kind != Kind::Album && (!before.iter().all(known) || strange(&next)) {
+    // "Beyond Example Quest", "Example Quest Nightfall" and "Example Quest - Nightfall PS5" are
+    // other games, "Example Quest Nightfall Edition" is not. Better a copy too few than another
+    // game's on this one's page, so a word nobody knows is taken for its name, even where it is
+    // only a maker's or a shop's. (Records have no next one.) What follows an edition is what
+    // comes with it.
+    let an_edition = |part: &Vec<String>| part.iter().any(|word| EDITION.contains(&word.as_str()));
+    let last = after_it.iter().position(an_edition).map_or(after_it.len(), |at| at + 1);
+    let of_it = after_it[..last].iter().all(|part| is_of_it(part, &known));
+    // (And "Super Example Quest" is one that nobody would call an edition.)
+    let greater = |word: &String| ["super", "ultra", "ultimate", "special"].contains(&word.as_str());
+    let greater = wanted.kind == Kind::Game && before.iter().any(greater) && !an_edition(&before);
+    if wanted.kind != Kind::Album && (greater || !before.iter().all(known) || !of_it) {
         return None;
     }
     // ("Example Film: Part Two", wherever the title says so.)
@@ -332,10 +369,11 @@ fn look_at(given: Given, wanted: &Wanted, own: &str) -> Option<(bool, Listing)> 
     if wanted.kind == Kind::Film && rest.iter().any(a_part) {
         return None;
     }
-    let plain =
-        follows.iter().all(|word| is_plain(word)) && !(wanted.kind == Kind::Game && format.is_empty()) && at <= 4;
+    let plain = after_it.first().is_none_or(|part| part.iter().all(|word| is_plain(word)))
+        && !(wanted.kind == Kind::Game && format.is_empty())
+        && at <= 4;
     let used = given.condition == "used"
-        || rest.iter().any(|word| ["used", "preowned", "secondhand", "refurbished"].contains(&word.as_str()))
+        || rest.iter().any(|word| USED.contains(&word.as_str()))
         || rest.windows(2).any(|two| two == ["pre", "owned"] || two == ["second", "hand"]);
     let condition = match given.condition.as_str() {
         _ if used => Condition::Used,
@@ -485,6 +523,11 @@ fn words(said: &str) -> Vec<String> {
             }
             _ if c.is_alphanumeric() => word.extend(c.to_lowercase()),
             _ => all.extend((!word.is_empty()).then(|| std::mem::take(&mut word))),
+        }
+        // (One console, not a "U" that may be a game's.)
+        if all.ends_with(&["wii".to_string(), "u".to_string()]) {
+            all.truncate(all.len() - 2);
+            all.push("wiiu".to_string());
         }
     }
     let numbered = |word: String| {
@@ -730,6 +773,171 @@ fn is_the_thing(kind: Kind, rest: &[String]) -> bool {
     }
 }
 
+/// Is all of this known, but for an edition's own name and what comes with the thing? In
+/// "Nightfall Edition" the first word is that name, in "Nightfall Standard Edition" it is
+/// another game's: a name stands right beside the word.
+fn is_of_it(part: &[String], known: &dyn Fn(&String) -> bool) -> bool {
+    let with = |word: &String| ["with", "avec", "con", "com", "mit", "includes", "including"].contains(&word.as_str());
+    let part = &part[..part.iter().position(with).unwrap_or(part.len())];
+    let mut fine: Vec<bool> = part.iter().map(known).collect();
+    for at in 0..part.len() {
+        let word = part[at].as_str();
+        let named = |at: &usize| !known(&part[*at]);
+        if NAMED_AFTER.contains(&word) {
+            (at + 1..part.len()).take_while(named).for_each(|at| fine[at] = true);
+        } else if EDITION.contains(&word) {
+            // ("Nightfall Edition Standard" is French, and that game's own.)
+            let kind = |word: &String| ["standard", "collector", "deluxe", "simple"].contains(&word.as_str());
+            if !part.get(at + 1).is_some_and(kind) {
+                (0..at).rev().take_while(named).for_each(|at| fine[at] = true);
+            }
+        }
+    }
+    fine.into_iter().all(|fine| fine)
+}
+
+/// Those of [`EDITION`] whose name comes after them: "Edición Nightfall".
+const NAMED_AFTER: &[&str] =
+    &["édition", "edición", "edicion", "edizione", "edição", "edicao", "versión", "versione", "versão"];
+
+/// What shops say of a sale, and the ranges makers sell old games in ("PlayStation Hits").
+const SALE: &[&str] = &[
+    "hits",
+    "greatest",
+    "platinum",
+    "selects",
+    "of",
+    "shipping",
+    "tested",
+    "working",
+    "authentic",
+    "genuine",
+    "condition",
+    "good",
+    "very",
+    "great",
+    "excellent",
+    "like",
+    "mint",
+    "manual",
+    "oled",
+    "disk",
+];
+
+/// "Edition", as shops write it in the languages Crumpet's apps speak.
+const EDITION: &[&str] = &[
+    "edition",
+    "version",
+    "pressing",
+    "édition",
+    "edición",
+    "edicion",
+    "edizione",
+    "edição",
+    "edicao",
+    "ausgabe",
+    "versión",
+    "versione",
+    "versão",
+    "издание",
+    "версия",
+    "版",
+    "エディション",
+    "에디션",
+    "إصدار",
+];
+
+/// "Used", the same way.
+const USED: &[&str] = &[
+    "used",
+    "preowned",
+    "secondhand",
+    "refurbished",
+    "occasion",
+    "doccasion",
+    "usado",
+    "usada",
+    "seminuevo",
+    "usato",
+    "gebraucht",
+    "seminovo",
+    "中古",
+    "二手",
+    "중고",
+];
+
+/// The other words a title is made of besides a name, the same way: that it is a game, that
+/// it is new, and the language it is in.
+const PLAIN_ELSEWHERE: &[&str] = &[
+    "jeu",
+    "jeux",
+    "vidéo",
+    "video",
+    "juego",
+    "videojuego",
+    "gioco",
+    "videogioco",
+    "jogo",
+    "spiel",
+    "игра",
+    "游戏",
+    "ゲーム",
+    "게임",
+    "لعبة",
+    "गेम",
+    "pour",
+    "para",
+    "per",
+    "für",
+    "fur",
+    "для",
+    "neuf",
+    "neuve",
+    "nouveau",
+    "nuevo",
+    "nueva",
+    "nuovo",
+    "novo",
+    "neu",
+    "новый",
+    "новая",
+    "全新",
+    "新品",
+    "새상품",
+    "standard",
+    "estándar",
+    "estandar",
+    "english",
+    "englisch",
+    "anglais",
+    "inglés",
+    "inglese",
+    "french",
+    "français",
+    "francais",
+    "französisch",
+    "german",
+    "deutsch",
+    "deutsche",
+    "spanish",
+    "español",
+    "espanol",
+    "italian",
+    "italiano",
+    "portuguese",
+    "português",
+    "russian",
+    "japanese",
+    "korean",
+    "chinese",
+    "multi",
+    "multilanguage",
+    "multilingual",
+    "language",
+    "euro",
+    "import",
+];
+
 /// A word that says nothing of which edition a thing is.
 fn is_plain(word: &str) -> bool {
     const PLAIN: &[&str] = &[
@@ -742,6 +950,7 @@ fn is_plain(word: &str) -> bool {
         "new",
         "used",
         "sealed",
+        "factory",
         "brand",
         "preowned",
         "pre",
@@ -788,6 +997,13 @@ fn is_plain(word: &str) -> bool {
         "pc",
         "windows",
         "wii",
+        "wiiu",
+        "3ds",
+        "vita",
+        "psp",
+        "ps",
+        "nsw",
+        "swi",
         "blu",
         "ray",
         "bluray",
@@ -807,8 +1023,11 @@ fn is_plain(word: &str) -> bool {
         "case",
     ];
     PLAIN.contains(&word)
+        || PLAIN_ELSEWHERE.contains(&word)
+        || USED.contains(&word)
+        || EDITION.contains(&word)
         || is_number(word)
-        || ["ps", "lp", "cd"]
+        || ["ps", "lp", "cd", "playstation", "switch", "nsw", "xbox"]
             .iter()
             .any(|on| word.strip_prefix(on).or_else(|| word.strip_suffix(on)).is_some_and(is_number))
 }
@@ -817,6 +1036,14 @@ fn is_plain(word: &str) -> bool {
 fn is_edition(word: &str) -> bool {
     const EDITIONS: &[&str] = &[
         "deluxe",
+        "limitée",
+        "limitada",
+        "limitata",
+        "especial",
+        "speciale",
+        "spéciale",
+        "coleccionista",
+        "day",
         "super",
         "limited",
         "special",
@@ -865,16 +1092,21 @@ fn is_colour(word: &str) -> bool {
     ["colored", "coloured", "black", "white", "blue", "red", "clear"].contains(&word)
 }
 
-/// What stands around its name in a listing's title: straight before it and straight after,
-/// up to the next dash or bracket; and all of what comes after that dash, where it is one.
-fn around_the_name(title: &str, name: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) {
+/// What stands around its name in a listing's title: straight before it, up to a dash or a
+/// bracket, and each part of what comes after it. Not what is in brackets there: that is what
+/// comes with it, or the languages it is in.
+fn around_the_name(title: &str, name: &[String]) -> (Vec<String>, Vec<Vec<String>>) {
     // (A dash within a word, as in "Spider-Man", parts nothing.)
     let spaced = title.replace(" -", " –").replace("- ", "– ");
-    let mut parts: Vec<(char, Vec<String>)> = Vec::new();
-    let mut opened = ' ';
+    let mut parts: Vec<(bool, Vec<String>)> = Vec::new();
+    let mut bracketed = false;
     for part in spaced.split_inclusive(['(', ')', '[', ']', '|', '–', '—', '/', ',']) {
-        parts.push((opened, words(part)));
-        opened = part.chars().last().unwrap_or(' ');
+        parts.push((bracketed, words(part)));
+        bracketed = match part.chars().last() {
+            Some('(' | '[') => true,
+            Some(')' | ']') => false,
+            _ => bracketed,
+        };
     }
     let found = parts.iter().enumerate().find_map(|(at, (_, part))| {
         part.windows(name.len().max(1)).position(|some| some == name).map(|within| (at, within))
@@ -882,14 +1114,9 @@ fn around_the_name(title: &str, name: &[String]) -> (Vec<String>, Vec<String>, V
     // (A name with such a dash in it is in no part whole: nothing is known, nothing is held
     // against it.)
     let Some((at, within)) = found else { return Default::default() };
-    let part = &parts[at].1;
-    // (In brackets a shop says what comes with it, or in which language.)
-    let next = parts.get(at + 1).filter(|(opened, _)| ['–', '—'].contains(opened));
-    (
-        part[..within].to_vec(),
-        part[within + name.len()..].to_vec(),
-        next.map(|(_, words)| words.clone()).unwrap_or_default(),
-    )
+    let straight = parts[at].1[within + name.len()..].to_vec();
+    let others = parts[at + 1..].iter().filter(|(bracketed, _)| !bracketed).map(|(_, words)| words.clone());
+    (parts[at].1[..within].to_vec(), std::iter::once(straight).chain(others).collect())
 }
 
 /// A way to get it that is fetching it oneself, by what the shop calls it.

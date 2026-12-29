@@ -61,18 +61,22 @@ export async function fairly(request, env) {
   if (from) await within(env.LIMITER, household(from));
 }
 
-// All that is asked of one service in everybody's name, together: `within(env.TOGETHER, "x")`.
+// All that is asked of one service in everybody's name, together (at each of Cloudflare's
+// places, which count for themselves): `within(env.TOGETHER, "x")`.
 export async function within(limiter, key) {
   if (limiter && !(await limiter.limit({ key })).success) throw new Trouble(429, "Too many questions.", 60);
 }
 
-// Who counts as one: an address, and of the newer kind its first half, since every home has
-// the whole second half to itself and could ask from another one each time.
+// Who counts as one: an address, and of the newer kind its first 56 bits, since a home has all
+// the addresses behind those to itself and could ask from another one each time. (Some have
+// more: `within` holds for them too.)
 function household(address) {
   if (!address.includes(":")) return address;
   const [front, back = []] = address.split("::").map((half) => half.split(":").filter(Boolean));
   const parts = [...front, ...Array(Math.max(8 - front.length - back.length, 0)).fill("0"), ...back];
-  return parts.slice(0, 4).map((part) => parseInt(part, 16).toString(16)).join(":") + "::";
+  const bits = parts.slice(0, 4).map((part) => parseInt(part, 16));
+  bits[3] &= 0xff00;
+  return bits.map((part) => part.toString(16)).join(":") + "::";
 }
 
 // ---- asking others ----

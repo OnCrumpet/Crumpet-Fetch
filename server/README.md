@@ -47,7 +47,7 @@ npx wrangler deploy
 ```
 
 The last one prints the server's address. `wrangler.toml` limits each network address to 30
-questions a minute, all searches together to 240, and switches Cloudflare's logs off.
+questions a minute, all searches together to 240 at each of Cloudflare's places, and switches Cloudflare's logs off.
 
 ## On a machine of your own
 
