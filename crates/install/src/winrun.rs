@@ -1117,8 +1117,8 @@ pub fn install_in(
 ) -> Result<PathBuf> {
     if python(dirs).is_none() && find_runner(dirs).is_none() {
         return Err(crate::said::needs(
-            "Install Python 3 to set up Windows programs.",
-            "Windows programs need Python 3 to be set up here, and it isn't on this device.",
+            "Windows programs need Python 3.",
+            "Python 3 is what sets them up here, and it isn't on this device.",
             crumpet_fetch::told::Helper::Python,
         ));
     }
@@ -1319,7 +1319,7 @@ pub fn add_to(
     seen: &dyn Fn(&Path) -> bool,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<()> {
-    let not_here = crate::said::game_first;
+    let not_here = || crate::said::needs_game(None);
     if !is_set_up(folder) {
         return Err(not_here());
     }
@@ -1466,7 +1466,7 @@ mod tests {
         // With no game set up there, nothing is run and nothing is fetched.
         assert!(!is_set_up(&folder));
         let refused = add_to(&dirs, &folder, Path::new("setup.exe"), &|_| true, &mut |_, _| true).unwrap_err();
-        assert!(refused.to_string().contains("Install the game first"), "{refused}");
+        assert!(refused.to_string().contains("needs its game"), "{refused}");
     }
 
     #[test]

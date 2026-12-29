@@ -463,7 +463,7 @@ fn search_for(
     let python = python().ok_or_else(|| {
         use crate::told::{Action, Helper, Told};
         Error::from(
-            Told::new("Install Python to use search plugins.")
+            Told::new("Search plugins need Python.")
                 .detail("Plugins are small Python programs, and Python isn't on this device.")
                 .action(Action::Install(Helper::Python)),
         )

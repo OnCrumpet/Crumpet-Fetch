@@ -25,9 +25,9 @@ pub struct Verdict {
 
 /// Why a Flatpak is not for this device: it has no Flatpak. A client offers to set
 /// it up where it can (`needs::set_up_package` in Crumpet Fetch's installer).
-pub const NO_FLATPAK: &str = "Install Flatpak to get this.";
+pub const NO_FLATPAK: &str = "This needs Flatpak.";
 /// The same for a snap.
-pub const NO_SNAPD: &str = "Install snapd to get this.";
+pub const NO_SNAPD: &str = "This needs snapd.";
 /// The same for an app of Flathub's, where Flatpak has Flathub turned off.
 pub const NO_FLATHUB: &str = "Turn on Flathub to get this.";
 /// The same for a package of Arch's multilib repository, where pacman.conf has it
@@ -257,7 +257,7 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
             }
             Format::Flatpak | Format::FlathubApp if !linux.flatpak => Some(NO_FLATPAK),
             Format::FlathubApp if linux.flathub_off => Some(NO_FLATHUB),
-            // (Its snapd is there already: "Install snapd" would lead nowhere.)
+            // (Its snapd is there already: To be told that it needs snapd would lead nowhere.)
             Format::Snap | Format::SnapStore if linux.ubuntu_touch => {
                 Some("Snaps can't be installed from here on Ubuntu Touch")
             }

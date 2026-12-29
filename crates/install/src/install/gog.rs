@@ -32,7 +32,7 @@
 use super::{Dirs, Outcome};
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
-use crumpet_fetch::model::Asset;
+use crumpet_fetch::model::{AppId, Asset, SourceKind};
 use crumpet_fetch_accounts::gog_account;
 // How a game's installer is named, which finding needs too, lives with GOG's titles.
 pub use crumpet_fetch::gog_titles::{game_of, name_of, name_of_add_on, parts_of};
@@ -114,7 +114,8 @@ pub fn carry_out(
             _ => true,
         };
         if !here {
-            return Err(crate::said::game_first());
+            let game = AppId::new(SourceKind::Gog, game.to_string());
+            return Err(crate::said::needs_game(Some(game)));
         }
     }
     let all = gog_account::installers(id, &http.get(&gog_account::product_url(id))?)?;
@@ -475,7 +476,7 @@ fn take_out(installer: &Path, fresh: &Path, progress: &mut dyn FnMut(u64, Option
 /// (see `carry_over`), unless the game itself has a file by the same name.
 pub fn unpack_over(installer: &Path, game: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<()> {
     if !game.join("start.sh").is_file() {
-        return Err(crate::said::game_first());
+        return Err(crate::said::needs_game(None));
     }
     let fresh = game.with_extension("adding");
     take_out(installer, &fresh, progress)?;

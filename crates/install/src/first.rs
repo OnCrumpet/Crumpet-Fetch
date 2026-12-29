@@ -1,0 +1,317 @@
+//! What goes in first: an app needs another one (its launcher, Steam, Flatpak, Python), a
+//! client installs that, and then goes on with the app itself. The person presses once and
+//! is never sent to get something.
+//!
+//! What a client does with it:
+//!
+//! 1. Before an install, ask [`missing`]; after one that failed, [`missing_after_all`].
+//!    Either gives a [`First`]: what is needed, and what it can be had as here.
+//! 2. [`Line::wait`] keeps what was to be installed, or whatever else was asked for.
+//! 3. [`look_up`] finds the one to install, with the licences to be accepted for it. It is
+//!    installed like any app, and may miss something in its turn: Battle.net on Linux
+//!    needs Python, which waits in the same line.
+//! 4. As an install ends, [`Line::done`] gives back what can go on now, and
+//!    [`Line::let_go`] what cannot (it failed or was cancelled).
+//!
+//! Nothing here is about a window: the questions, the queue and the words on the page are
+//! the client's.
+
+use crate::install::Dirs;
+use crate::needs;
+use crumpet_fetch::agreements::{self, Accepted, Agreement, How};
+use crumpet_fetch::catalog::Catalog;
+use crumpet_fetch::error::Error;
+use crumpet_fetch::model::{AppDetails, AppId, AppSummary, InstallOption, SourceKind};
+use crumpet_fetch::plan::{Action, InstallPlan};
+use crumpet_fetch::platform::Platform;
+use crumpet_fetch::source::steam;
+use crumpet_fetch::told::{self, First, Helper, Told};
+
+/// What people call a helper.
+pub fn name_of(helper: Helper) -> &'static str {
+    match helper {
+        Helper::Steam => "Steam",
+        Helper::Fuse => "FUSE",
+        Helper::Browser => "Crumpet Browser",
+        Helper::Python => "Python",
+        Helper::Flatpak => "Flatpak",
+        Helper::Snapd => "snapd",
+        Helper::TorrentApp => "qBittorrent",
+        Helper::PasswordPrompt => "polkit",
+        Helper::GameMode => "GameMode",
+        Helper::MangoHud => "MangoHud",
+    }
+}
+
+/// `helper`, and what to install for it on this device, whose `sources` are searched.
+pub fn for_helper(helper: Helper, platform: &Platform, sources: &[SourceKind]) -> First {
+    let any = match helper {
+        Helper::Steam => steam::steam_itself(platform, sources).into_iter().collect(),
+        Helper::Browser => vec![AppId::new(SourceKind::GitHub, crumpet_fetch::source::web::BROWSER)],
+        _ => needs::to_install(platform, helper),
+    };
+    First { name: name_of(helper).to_string(), any }
+}
+
+/// What installing `id` from `option` cannot do without and is not on this device, where
+/// that is known before it starts. `lacks_steam` is the client's word: it may be shown for
+/// another device than the one it runs on.
+pub fn missing(
+    id: &AppId,
+    option: &InstallOption,
+    platform: &Platform,
+    dirs: &Dirs,
+    sources: &[SourceKind],
+    lacks_steam: bool,
+) -> Option<First> {
+    if option.plan.action == Action::OpenStore && id.source == SourceKind::Steam {
+        return lacks_steam.then(|| for_helper(Helper::Steam, platform, sources));
+    }
+    needs::first(platform, dirs, option)
+}
+
+/// The same, from what an install that was under way stopped at. None where it stopped at
+/// something else.
+pub fn missing_after_all(error: &Error, platform: &Platform, sources: &[SourceKind]) -> Option<First> {
+    let Error::Told(told) = error else { return None };
+    match &told.action {
+        told::Action::Install(helper) => Some(for_helper(*helper, platform, sources)),
+        told::Action::InstallFirst(first) => Some(first.clone()),
+        _ => None,
+    }
+}
+
+/// What was found to install.
+#[derive(Debug, Clone)]
+pub struct Found {
+    pub details: AppDetails,
+    /// Its best file for this device.
+    pub option: InstallOption,
+    pub version: String,
+    /// What to call it.
+    pub name: String,
+    /// The licences installing it accepts that the person has not accepted yet: to be read
+    /// and accepted before it is installed.
+    pub owed: Vec<Agreement>,
+}
+
+/// The first of `first`'s apps that a source here has a file of for this device. `pieces`
+/// says what the run recipe of a Windows program puts in with it, by the installer's name
+/// and address: their licences are owed too.
+#[allow(clippy::result_large_err)] // asked once, on a press
+pub fn look_up(
+    first: &First,
+    catalog: &Catalog,
+    accepted: &[Accepted],
+    pieces: &dyn Fn(&str, &str) -> Vec<String>,
+) -> Result<Found, Told> {
+    let mut why = None;
+    for id in &first.any {
+        let details = match catalog.details(id) {
+            Ok(details) => details,
+            Err(e) => {
+                why.get_or_insert(e.told(&first.name));
+                continue;
+            }
+        };
+        let Some(release) = details.release.clone().filter(|release| !release.options.is_empty()) else { continue };
+        let option = release.options[0].clone();
+        let name = match first.name.is_empty() {
+            true => details.summary.name.clone(),
+            false => first.name.clone(),
+        };
+        let owed = licences(&details.summary, &option, accepted, pieces);
+        return Ok(Found { option, version: release.version, name, owed, details });
+    }
+    let nowhere = match first.name.as_str() {
+        "" => "What it needs isn't in this device's sources.".to_string(),
+        name => format!("{name} isn't in this device's sources."),
+    };
+    Err(why.unwrap_or_else(|| Told::new(nowhere)))
+}
+
+fn licences(
+    app: &AppSummary,
+    option: &InstallOption,
+    accepted: &[Accepted],
+    pieces: &dyn Fn(&str, &str) -> Vec<String>,
+) -> Vec<Agreement> {
+    match option.plan.action {
+        Action::WindowsApp => {
+            let mut all = agreements::of_app(app, How::QuietInstaller);
+            let pieces = pieces(&option.asset.name, &option.asset.url);
+            all.extend(pieces.iter().map(|piece| agreements::of_winetricks(piece)));
+            agreements::not_yet(&all, accepted).into_iter().cloned().collect()
+        }
+        _ => owed_by_plan(app, &option.plan, accepted),
+    }
+}
+
+/// The licences this plan tells winget to accept that the person has not accepted yet.
+pub fn owed_by_plan(app: &AppSummary, plan: &InstallPlan, accepted: &[Accepted]) -> Vec<Agreement> {
+    if plan.action != Action::RunCommand || app.id.source != SourceKind::Winget {
+        return Vec::new();
+    }
+    agreements::not_yet(&agreements::of_app(app, How::Winget), accepted).into_iter().cloned().collect()
+}
+
+/// Something that waits for an app to be installed.
+#[derive(Debug)]
+pub struct After<T> {
+    /// The app it waits for, by its id: empty while that is being looked up.
+    pub id: String,
+    /// What people call that app.
+    pub name: String,
+    /// Where all of this was asked for (the page of an app, by its id), which shows how
+    /// far it is. Empty where it was no page.
+    pub page: String,
+    /// The app whose install goes on then, by its id, where it is one.
+    pub app: Option<String>,
+    /// What goes on then.
+    pub then: T,
+    /// Tells it from the others while it has no `id`.
+    pub key: u64,
+}
+
+/// Everything that waits for something to be installed first, in the order it was asked
+/// for.
+#[derive(Debug)]
+pub struct Line<T> {
+    waiting: Vec<After<T>>,
+    keys: u64,
+}
+
+impl<T> Default for Line<T> {
+    fn default() -> Self {
+        Line { waiting: Vec::new(), keys: 0 }
+    }
+}
+
+fn same(one: &str, other: &str) -> bool {
+    !one.is_empty() && one.eq_ignore_ascii_case(other)
+}
+
+impl<T> Line<T> {
+    /// `then` waits for `name`, asked for from `page`; `app` is the app whose install it
+    /// is, if it is one. The key is for [`Line::found`].
+    pub fn wait(&mut self, name: &str, page: &str, app: Option<String>, then: T) -> u64 {
+        self.keys += 1;
+        let (name, page) = (name.to_string(), page.to_string());
+        self.waiting.push(After { id: String::new(), name, page, app, then, key: self.keys });
+        self.keys
+    }
+
+    /// It was looked up: this is the app it waits for. False where it no longer waits.
+    pub fn found(&mut self, key: u64, id: &str, name: &str) -> bool {
+        let Some(after) = self.waiting.iter_mut().find(|after| after.key == key) else { return false };
+        (after.id, after.name) = (id.to_string(), name.to_string());
+        true
+    }
+
+    pub fn waits(&self, key: u64) -> bool {
+        self.waiting.iter().any(|after| after.key == key)
+    }
+
+    /// What this page already waits for by that name.
+    pub fn asked(&self, name: &str, page: &str) -> Option<&After<T>> {
+        self.waiting.iter().find(|after| after.name == name && same(&after.page, page))
+    }
+
+    /// Does anything wait for this app?
+    pub fn wants(&self, id: &str) -> bool {
+        self.waiting.iter().any(|after| same(&after.id, id))
+    }
+
+    /// The page an install belongs to: that of whatever waits for it, else its own.
+    pub fn page_of(&self, id: &str) -> String {
+        self.waiting.iter().find(|after| same(&after.id, id)).map_or_else(|| id.to_string(), |after| after.page.clone())
+    }
+
+    /// What a page is waiting for now: the one asked for last, which the others wait for.
+    pub fn of_page(&self, page: &str) -> Option<&After<T>> {
+        self.waiting.iter().rfind(|after| same(&after.page, page))
+    }
+
+    /// Take this one out, for a question to be answered before it goes on.
+    pub fn take(&mut self, key: u64) -> Option<After<T>> {
+        let at = self.waiting.iter().position(|after| after.key == key)?;
+        Some(self.waiting.remove(at))
+    }
+
+    /// This app is installed: what waited for it, to go on now.
+    pub fn done(&mut self, id: &str) -> Vec<After<T>> {
+        self.waiting.extract_if(.., |after| same(&after.id, id)).collect()
+    }
+
+    /// This app is not to be had after all: what waited for it, then what waited for that,
+    /// to be let go of. The last is what was asked for to begin with.
+    pub fn let_go(&mut self, id: &str) -> Vec<After<T>> {
+        let mut gone = self.done(id);
+        let mut at = 0;
+        while at < gone.len() {
+            let next = gone[at].app.clone();
+            gone.extend(next.map(|id| self.done(&id)).unwrap_or_default());
+            at += 1;
+        }
+        gone
+    }
+
+    /// Everything a page waits for, to be let go of.
+    pub fn let_go_of_page(&mut self, page: &str) -> Vec<After<T>> {
+        self.waiting.extract_if(.., |after| same(&after.page, page)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// World of Warcraft waits for Battle.net, which turns out to wait for Python.
+    fn line() -> Line<&'static str> {
+        let mut line = Line::default();
+        let game = "launcher:battle-net/wow";
+        let key = line.wait("Battle.net", game, Some(game.to_string()), "the game");
+        assert_eq!(line.of_page(game).unwrap().name, "Battle.net");
+        assert!(line.found(key, "winget:Blizzard.BattleNet", "Battle.net"));
+        let page = line.page_of("winget:blizzard.battlenet");
+        assert_eq!(page, game, "whatever the launcher needs is shown on the game's page");
+        let key = line.wait("Python", &page, Some("winget:Blizzard.BattleNet".to_string()), "the launcher");
+        assert!(line.found(key, "apt:python3", "Python"));
+        line
+    }
+
+    #[test]
+    fn each_goes_on_as_what_it_waited_for_is_in() {
+        let mut line = line();
+        assert_eq!(line.of_page("launcher:battle-net/wow").unwrap().name, "Python", "what is going in now");
+        let done = line.done("apt:python3");
+        assert_eq!(done.iter().map(|after| after.then).collect::<Vec<_>>(), ["the launcher"]);
+        assert!(line.wants("winget:Blizzard.BattleNet"), "the game still waits");
+        assert_eq!(line.done("winget:Blizzard.BattleNet")[0].then, "the game");
+        assert!(line.of_page("launcher:battle-net/wow").is_none());
+    }
+
+    #[test]
+    fn what_fails_lets_go_of_everything_that_waited_for_it() {
+        let mut line = line();
+        line.wait("Steam", "steam:570", Some("steam:570".to_string()), "another game");
+        let gone: Vec<&str> = line.let_go("apt:python3").into_iter().map(|after| after.then).collect();
+        assert_eq!(gone, ["the launcher", "the game"], "what was asked for comes last");
+        assert!(line.of_page("steam:570").is_some(), "and nothing else");
+        // Not looked up yet, it has no id: nothing is taken for it by an empty one.
+        assert!(line.done("").is_empty() && line.let_go("").is_empty());
+        assert_eq!(line.let_go_of_page("steam:570").len(), 1);
+    }
+
+    #[test]
+    fn an_error_names_what_to_put_in() {
+        let arch = Platform::preset("linux-x64-arch").unwrap();
+        let sources = [SourceKind::Pacman];
+        let python = crate::said::needs("x", "y", Helper::Python);
+        let first = missing_after_all(&python, &arch, &sources).unwrap();
+        assert_eq!((first.name.as_str(), first.any[0].to_string().as_str()), ("Python", "pacman:python"));
+        let steam = crate::said::needs("x", "y", Helper::Steam);
+        assert_eq!(missing_after_all(&steam, &arch, &sources).unwrap().any[0].to_string(), "pacman:steam");
+        assert!(missing_after_all(&Error::Cancelled, &arch, &sources).is_none());
+    }
+}

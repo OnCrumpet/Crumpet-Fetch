@@ -104,7 +104,7 @@ fn runner_to_install_with(
     let here = find_runner(dirs);
     let (Some(release), None | Some(true)) = (release, here.as_ref().map(|here| here.starts_with(root(dirs)))) else {
         return here.ok_or_else(|| {
-            Told::new("Install Teacake to get this.")
+            Told::new("This needs Teacake.")
                 .detail("Teacake is what runs Android apps on Linux. It isn't on this computer, and Crumpet Market has no version of it to fetch yet.")
                 .into()
         });
@@ -316,7 +316,7 @@ fn set_up_engine(dirs: &Dirs, runner: &Path, going: &mut dyn FnMut() -> bool) ->
     let flatpak = Command::new(&dirs.flatpak).arg("--version").stdin(std::process::Stdio::null()).output();
     if flatpak.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         return Err(crate::said::needs(
-            "Install Flatpak to get this.",
+            crumpet_fetch::compat::NO_FLATPAK,
             "Android apps run in APK Starter, which is a Flatpak.",
             Helper::Flatpak,
         ));

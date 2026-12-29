@@ -11,8 +11,11 @@
 //! the text `libfuse.so.2` in its first megabyte; run on a system without that
 //! library it prints "AppImages require FUSE to run" and closes.]
 
-use crumpet_fetch::model::{AppId, SourceKind};
+use crate::install::Dirs;
+use crumpet_fetch::model::{AppId, InstallOption, SourceKind};
+use crumpet_fetch::plan::Action;
 use crumpet_fetch::platform::{LinuxFamily, Os, Platform};
+use crumpet_fetch::told::{First, Helper};
 use std::path::{Path, PathBuf};
 
 /// Something missing, in words, and the package that provides it when there is one.
@@ -113,27 +116,108 @@ pub fn fuse3_packages(platform: &Platform) -> Vec<AppId> {
     vec![AppId::new(source, "fuse3")]
 }
 
-/// The package in this system's own repositories that sets up `helper`, where it is
-/// one that is set up that way: Flatpak on any Linux with a package manager, snapd
-/// on Ubuntu (whose own it is; Debian and the rest offer the Snap Store nowhere by
-/// default). None on a read-only image, which comes with Flatpak and takes packages
-/// only on top of itself, and for anything else.
-pub fn set_up_package(platform: &Platform, helper: crumpet_fetch::told::Helper) -> Option<AppId> {
-    use crumpet_fetch::told::Helper;
+/// Where this system's own packages come from. None on a read-only image, which takes
+/// packages only on top of itself, and on a system without a package manager.
+fn own_packages(platform: &Platform) -> Option<SourceKind> {
     let linux = platform.linux.as_ref().filter(|linux| platform.os == Os::Linux && !linux.image)?;
-    let source = match linux.family {
+    Some(match linux.family {
         LinuxFamily::Debian => SourceKind::Apt,
         LinuxFamily::Arch => SourceKind::Pacman,
         LinuxFamily::Fedora => SourceKind::Dnf,
         LinuxFamily::Suse => SourceKind::Zypper,
         LinuxFamily::Alpine => SourceKind::Apk,
         LinuxFamily::CrumpetOs | LinuxFamily::Other => return None,
-    };
+    })
+}
+
+/// The package in this system's own repositories that sets up `helper`, where it is
+/// one a client may offer by itself, with nobody having asked for an app that needs it:
+/// Flatpak on any Linux with a package manager, snapd on Ubuntu (whose own it is; Debian
+/// and the rest offer the Snap Store nowhere by default). None on a read-only image,
+/// which comes with Flatpak, and for anything else. For an app that needs it, ask
+/// [`to_install`].
+pub fn set_up_package(platform: &Platform, helper: Helper) -> Option<AppId> {
+    let source = own_packages(platform)?;
+    let linux = platform.linux.as_ref()?;
     match helper {
         Helper::Flatpak if !linux.flatpak => Some(AppId::new(source, "flatpak")),
         Helper::Snapd if !linux.snap && source == SourceKind::Apt && is_ubuntu(&linux.distro) => {
             Some(AppId::new(source, "snapd"))
         }
+        _ => None,
+    }
+}
+
+/// What to install for `helper` on this system when something the person asked for needs
+/// it, best first: the first of them that the sources here have. Empty where nothing is
+/// known to provide it, or where the client has a way of its own to put it in (Steam by
+/// `source::steam::steam_itself`, Crumpet Browser through its own page).
+pub fn to_install(platform: &Platform, helper: Helper) -> Vec<AppId> {
+    let own = |names: &dyn Fn(SourceKind) -> &'static str| {
+        own_packages(platform).map(|source| AppId::new(source, names(source))).into_iter().collect::<Vec<AppId>>()
+    };
+    match helper {
+        Helper::Flatpak => set_up_package(platform, helper).into_iter().collect(),
+        Helper::Snapd => {
+            let Some(linux) = platform.linux.as_ref().filter(|linux| !linux.snap) else { return Vec::new() };
+            // Linux Mint keeps snapd out on purpose; Arch, openSUSE and Alpine have no
+            // package of it.
+            match own_packages(platform) {
+                Some(source @ (SourceKind::Apt | SourceKind::Dnf)) if !linux.distro.to_lowercase().contains("mint") => {
+                    vec![AppId::new(source, "snapd")]
+                }
+                _ => Vec::new(),
+            }
+        }
+        Helper::Python => own(&|source| match source {
+            SourceKind::Pacman => "python",
+            _ => "python3",
+        }),
+        Helper::GameMode => own(&|_| "gamemode"),
+        Helper::MangoHud => own(&|_| "mangohud"),
+        Helper::Fuse => {
+            let mut packages = fuse_packages(platform);
+            packages.extend(fuse3_packages(platform));
+            packages
+        }
+        // An app like any other: the one Flathub has is newer than most systems' own.
+        Helper::TorrentApp => match platform.os {
+            Os::Linux => {
+                let mut apps = own(&|_| "qbittorrent");
+                let flatpak = platform.linux.as_ref().is_some_and(|linux| linux.flatpak);
+                if flatpak {
+                    apps.insert(0, AppId::new(SourceKind::Flathub, "org.qbittorrent.qBittorrent"));
+                }
+                apps
+            }
+            Os::Windows => vec![AppId::new(SourceKind::Winget, "qBittorrent.qBittorrent")],
+            Os::MacOs => vec![AppId::new(SourceKind::Homebrew, "cask/qbittorrent")],
+            _ => Vec::new(),
+        },
+        Helper::Steam | Helper::Browser | Helper::PasswordPrompt => Vec::new(),
+    }
+}
+
+/// What installing `option` cannot do without and is not on this device: the launcher a
+/// game is played through, Python for what sets Windows programs up on Linux. Asked before
+/// an install starts, so that a client can say so on the app's page and put it in first.
+/// An install started without it fails with the same in its error
+/// ([`Action::InstallFirst`](crumpet_fetch::told::Action), or `Install`).
+pub fn first(platform: &Platform, dirs: &Dirs, option: &InstallOption) -> Option<First> {
+    let python = || match platform.os == Os::Linux && crate::winrun::python(dirs).is_none() {
+        true => Some(First { name: "Python".to_string(), any: to_install(platform, Helper::Python) }),
+        false => None,
+    };
+    match option.plan.action {
+        Action::OpenLauncher => {
+            let (program, _) = crumpet_fetch::launchers::asked_in(&option.asset.url)?;
+            if crate::install::launcher::is_here(dirs, program) {
+                return None;
+            }
+            Some(First { name: option.asset.name.clone(), any: program.page(platform).into_iter().collect() })
+        }
+        Action::WindowsApp if crate::winrun::find_runner(dirs).is_none() => python(),
+        Action::EpicGame => python(),
         _ => None,
     }
 }
@@ -254,8 +338,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_an_app_asked_for_needs_has_something_to_install() {
+        let on = |preset: &str, helper| {
+            let mut platform = Platform::preset(preset).unwrap();
+            if let Some(linux) = platform.linux.as_mut() {
+                (linux.flatpak, linux.snap) = (false, false);
+            }
+            to_install(&platform, helper).iter().map(AppId::to_string).collect::<Vec<String>>().join(" ")
+        };
+        assert_eq!(on("linux-x64-debian", Helper::Python), "apt:python3");
+        assert_eq!(on("linux-x64-arch", Helper::Python), "pacman:python");
+        // Where snapd is not the system's own it is still put in for a snap that was asked for.
+        assert_eq!(on("linux-arm64-debian", Helper::Snapd), "apt:snapd");
+        assert_eq!(on("linux-x64-fedora", Helper::Snapd), "dnf:snapd");
+        assert_eq!(on("linux-x64-arch", Helper::Snapd), "");
+        assert_eq!(on("linux-x64-fedora", Helper::GameMode), "dnf:gamemode");
+        assert_eq!(on("linux-x64-arch", Helper::MangoHud), "pacman:mangohud");
+        assert_eq!(on("linux-x64-debian", Helper::TorrentApp), "apt:qbittorrent");
+        assert_eq!(on("windows-x64", Helper::TorrentApp), "winget:qBittorrent.qBittorrent");
+        assert_eq!(on("windows-x64", Helper::Python), "");
+        let with_flatpak = Platform::preset("linux-x64-debian").unwrap();
+        assert_eq!(to_install(&with_flatpak, Helper::TorrentApp)[0].to_string(), "flathub:org.qbittorrent.qBittorrent");
+        // Linux Mint keeps snapd out: nothing is put in against its word.
+        let mut mint = Platform::preset("linux-arm64-debian").unwrap();
+        let linux = mint.linux.as_mut().unwrap();
+        (linux.snap, linux.distro) = (false, "Linux Mint 22".to_string());
+        assert!(to_install(&mint, Helper::Snapd).is_empty());
+    }
+
+    #[test]
     fn flatpak_is_set_up_from_the_systems_own_package_and_snapd_only_on_ubuntu() {
-        use crumpet_fetch::told::Helper;
         let without = |preset: &str| {
             let mut platform = Platform::preset(preset).unwrap();
             if let Some(linux) = platform.linux.as_mut() {
