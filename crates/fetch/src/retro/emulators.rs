@@ -11,8 +11,15 @@
 //! There is none for the Switch. DuckStation is started where it is, and never offered:
 //! its licence keeps others from handing it on.
 //!
-//! [Run with a game of this repository's own making, on Linux: see the tests' note in
-//! `starts`. Flatpak's, Windows' and macOS' were written from what their makers say.]
+//! [Tried on Linux under a virtual screen, started as `starts` says, with small games made
+//! for it. Shown on the whole screen: RetroArch 1.18 (Nestopia, mGBA), mGBA 0.10.5, melonDS
+//! 1.0, DOSBox Staging 0.82.2, ScummVM 2.8 (a game its makers gave away) and ares 134, whose
+//! first start was in a window. PPSSPP 1.19.3 opened the game, which draws nothing. MAME
+//! 0.264, Flycast 2.5 and Azahar 2122.1 read the file they were handed and refused it, as it
+//! was no whole game; Flycast's was not seen to fill the screen, nor Azahar's. PCSX2 2.4,
+//! xemu 0.8.96 and Cemu 2.6 took their words and showed the questions of a first start, which
+//! come before the game. Mesen 2.1.1 crashed there whatever it was told. Dolphin, RPCS3 and
+//! DuckStation were not run; nor was anything from Flathub, on Windows or on a Mac.]
 
 use super::retroarch::On;
 use super::{ending, folders, parts, retroarch, Found, LISTS};

@@ -12,8 +12,7 @@
 //! those that play many. A core or program whose licence is not free is started where it
 //! is, and never offered.
 //!
-//! [Tried on Linux on 2026-12-29; which programs, and with what, is in
-//! `docs/DEVELOPMENT.md` under "Own games". On Windows and macOS nothing was.]
+//! What was tried with the real programs is said in [`emulators`].
 
 use super::emulators::{self, emulator, Emulator, Installed, Not, EMULATORS};
 use super::kept::Kept;
