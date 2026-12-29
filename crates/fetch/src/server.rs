@@ -5,21 +5,74 @@
 //! those keys and passes the questions on. Everything else works without it: where there is
 //! none, or the person switched it off, what needs it is not offered.
 
+use crate::error::Result;
 use crate::http::is_local;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 /// Crumpet's own server. Empty until there is one: then nobody is asked, unless the
 /// person gives the address of their own. (Whoever fills it in also changes what a client
 /// says of servers: Crumpet Market tells people that it has none.)
 pub const ADDRESS: &str = "";
 
-/// The address to ask: the person's own if they gave one that can be used, else
-/// Crumpet's. None where there is neither.
-pub fn chosen(own: &str) -> Option<String> {
-    let own = own.trim();
-    if own.is_empty() {
-        return (!ADDRESS.is_empty()).then(|| ADDRESS.to_string());
+/// The server to ask on this device, for a library kept at `library`: None where the person
+/// switched it off, or there is none. Asked each time one is needed, so that switching it
+/// off holds at once, in whichever Crumpet app that was done.
+pub fn to_ask(library: &Path) -> Option<String> {
+    let choice = Choice::read(library);
+    choice.address().filter(|_| !choice.off)
+}
+
+/// What the person chose about the server, kept in one file every Crumpet app on the device
+/// goes by (`server.json`, beside the shared library), as Family mode is.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choice {
+    /// Ask it nothing.
+    pub off: bool,
+    /// The address of a server of the person's own, asked instead of Crumpet's; empty for
+    /// Crumpet's.
+    pub own: String,
+    /// What a newer app wrote here, kept for it.
+    #[serde(flatten)]
+    more: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Choice {
+    /// Where it is kept, for a library kept at `library`.
+    pub fn file(library: &Path) -> PathBuf {
+        // (A demonstration's is its own, as its library is: `demo-library.json`.)
+        let name = library.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        library.with_file_name(name.strip_suffix("library.json").unwrap_or_default().to_string() + "server.json")
     }
-    address(own)
+
+    /// What is chosen now. A file that is there and cannot be read may have said "off", so
+    /// it counts as that until the person chooses again.
+    pub fn read(library: &Path) -> Choice {
+        match std::fs::read(Choice::file(library)) {
+            Ok(text) => serde_json::from_slice(&text).unwrap_or_else(|_| Choice { off: true, ..Choice::default() }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Choice::default(),
+            Err(_) => Choice { off: true, ..Choice::default() },
+        }
+    }
+
+    /// Change it, with what another app wrote a moment ago kept.
+    pub fn change(library: &Path, change: impl FnOnce(&mut Choice)) -> Result<()> {
+        let file = Choice::file(library);
+        let _turn = crate::turn::Turn::wait(&file);
+        let mut choice = Choice::read(library);
+        change(&mut choice);
+        crate::library::write_private(&file, serde_json::to_string_pretty(&choice)?.as_bytes())
+    }
+
+    /// The person's own server if they gave one that can be used, else Crumpet's; None where
+    /// there is neither. (Whether it may be asked is [`to_ask`]'s to say.)
+    pub fn address(&self) -> Option<String> {
+        if self.own.trim().is_empty() {
+            return (!ADDRESS.is_empty()).then(|| ADDRESS.to_string());
+        }
+        address(&self.own)
+    }
 }
 
 /// A server's address as typed, made whole: https, or http on the person's own network.

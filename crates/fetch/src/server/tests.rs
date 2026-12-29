@@ -17,8 +17,64 @@ fn an_address_is_https_or_on_the_persons_own_network() {
     ] {
         assert_eq!(address(not), None, "{not}");
     }
-    // Nobody is asked until there is somebody to ask.
-    assert_eq!(chosen(""), (!ADDRESS.is_empty()).then(|| ADDRESS.to_string()));
-    assert_eq!(chosen("ftp://nas"), None);
-    assert_eq!(chosen("nas:8787").as_deref(), Some("http://nas:8787"));
+}
+
+/// A folder of its own for one test, gone with it.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Folder {
+        let folder = std::env::temp_dir().join(format!("crumpet-server-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        Folder(folder)
+    }
+    fn library(&self) -> PathBuf {
+        self.0.join("library.json")
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn nobody_is_asked_until_there_is_somebody_and_never_once_switched_off() {
+    let folder = Folder::new("asked");
+    let library = folder.library();
+    assert_eq!(to_ask(&library), (!ADDRESS.is_empty()).then(|| ADDRESS.to_string()));
+    assert!(!Choice::file(&library).exists(), "looking writes nothing");
+    Choice::change(&library, |choice| choice.own = "nas:8787".into()).unwrap();
+    assert_eq!(to_ask(&library).as_deref(), Some("http://nas:8787"));
+    Choice::change(&library, |choice| choice.off = true).unwrap();
+    assert_eq!(to_ask(&library), None);
+    assert_eq!(Choice::read(&library).own, "nas:8787", "it is there again when switched on");
+    Choice::change(&library, |choice| (choice.off, choice.own) = (false, "ftp://nas".into())).unwrap();
+    assert_eq!(to_ask(&library), None, "an address that is none is not Crumpet's either");
+}
+
+#[test]
+fn a_choice_that_cannot_be_read_counts_as_off() {
+    let folder = Folder::new("damaged");
+    let library = folder.library();
+    std::fs::write(Choice::file(&library), "{\"off\": tr").unwrap();
+    assert!(Choice::read(&library).off);
+    assert_eq!(to_ask(&library), None);
+    Choice::change(&library, |choice| (choice.off, choice.own) = (false, "nas".into())).unwrap();
+    assert_eq!(to_ask(&library).as_deref(), Some("http://nas"));
+}
+
+#[test]
+fn what_a_newer_app_wrote_is_kept_and_a_demonstration_has_its_own() {
+    let folder = Folder::new("newer");
+    let library = folder.library();
+    std::fs::write(Choice::file(&library), r#"{"own":"nas","later":[1,2]}"#).unwrap();
+    Choice::change(&library, |choice| choice.off = true).unwrap();
+    let text = std::fs::read_to_string(Choice::file(&library)).unwrap();
+    assert!(text.contains("later") && text.contains("nas"), "{text}");
+    let demo = library.with_file_name("demo-library.json");
+    assert_eq!(Choice::file(&demo).file_name().unwrap(), "demo-server.json");
+    assert!(!Choice::read(&demo).off);
 }

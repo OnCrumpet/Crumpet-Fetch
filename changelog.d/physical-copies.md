@@ -4,5 +4,6 @@
   same name are left out. It asks a server you name; without one it asks nobody.
 - `server/` is that server. It is small, runs on Cloudflare's free plan or with
   `node server.mjs` on a machine of your own, and keeps the shops' key secret.
-  `crumpet_fetch::server` has its address, or the person's own.
+  `crumpet_fetch::server` says which server to ask, if any:
+  the person's own address and the switch for it are in `server.json`, for every Crumpet app.
 - `crumpet-fetch copies game <name>` (or `film`, `album`) lists copies in a terminal.

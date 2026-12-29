@@ -357,6 +357,6 @@ fn the_demo_has_made_up_shops() {
             ("Nintendo Switch", 4499, "CAD"),
         ]
     );
-    assert!(found("Starfall Tactics").unwrap().is_empty());
-    assert!(found("Lanternlight").is_err());
+    assert!(found("Small Orchard").unwrap().is_empty());
+    assert!(found("Kiln and Kettle").is_err());
 }

@@ -4,7 +4,7 @@
 //! code. None of these projects exist.
 
 use crate::error::{Error, Result};
-use crate::http::{hex, Http};
+use crate::http::{hex, Changed, Http};
 use crate::index::{Index, IndexEntry};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1248,12 +1248,16 @@ fn meadow_says(question: &str) -> Option<String> {
     Some(said.to_string())
 }
 
-/// Copies of a game in shops that do not exist, as the listings server answers.
+/// Where the pictures of made-up boxes are (drawn as the screenshots are).
+const BOXES: &str = "https://shop.example.com/boxes/";
+
+/// Copies of a game in shops that do not exist, as Crumpet's server answers.
 fn copies(game: &str, currency: &str) -> Value {
     let amount = |amount: u64| json!({ "amount": amount, "currency": currency });
     let one = |on: &str, seller: &str, price: u64, condition: &str| {
         json!({ "title": format!("{game} - {on}"), "seller": seller, "price": amount(price), "condition": condition,
-            "link": format!("https://shop.example.com/{price}?_gsid=demo"), "from": "Shopify" })
+            "link": format!("https://shop.example.com/{price}?_gsid=demo"), "from": "Shopify",
+            "picture": format!("{BOXES}{price}.png") })
     };
     let mut sale = one("Nintendo Switch", "Corner Cartridges", 3499, "new");
     sale["usual"] = amount(4999);
@@ -1901,14 +1905,27 @@ impl Http for DemoHttp {
         Err(Error::NotFound("that address".to_string()))
     }
 
+    fn get_if_changed(
+        &self,
+        url: &str,
+        _etag: Option<&str>,
+        _modified: Option<&str>,
+        _max_bytes: u64,
+    ) -> Result<Option<Changed>> {
+        let Some(seed) = url.strip_prefix(BOXES).and_then(|name| name.strip_suffix(".png")?.parse().ok()) else {
+            return Err(Error::NotFound(url.to_string()));
+        };
+        Ok(Some(Changed { bytes: mock_screenshot(seed, 0), etag: None, modified: None }))
+    }
+
     fn get_private(&self, url: &str) -> Result<String> {
-        // Copies of a game in made-up shops: Lanternlight when the server is busy, none of
-        // Starfall Tactics.
+        // Copies of a game in made-up shops: Kiln and Kettle when the server is busy, none of
+        // Small Orchard.
         if let Some((_, asked)) = url.split_once("/v1/listings?q=") {
             let currency = asked.split("&currency=").nth(1).unwrap_or("USD");
             return match asked.split("%20video%20game").next().unwrap_or("").replace("%20", " ").as_str() {
-                "Lanternlight" => Err(Error::Status { code: 429, url: url.to_string() }),
-                "Starfall Tactics" => Ok(json!({ "listings": [] }).to_string()),
+                "Kiln and Kettle" => Err(Error::Status { code: 429, url: url.to_string() }),
+                "Small Orchard" => Ok(json!({ "listings": [] }).to_string()),
                 game => Ok(copies(game, currency).to_string()),
             };
         }

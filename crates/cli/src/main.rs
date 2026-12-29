@@ -425,7 +425,9 @@ fn main() -> ExitCode {
         Some("tested") if args.len() >= 3 && args[1] == "check" => tested_check(&args[2..]),
         Some("tested") if (3..=4).contains(&args.len()) && args[1] == "index" => tested_index(&args[2], args.get(3)),
         Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
-        Some("copies") if args.len() >= 3 => copies::run(&catalog, &country, &args[1..]),
+        // (What a shop writes nobody has looked at.)
+        Some("copies") if family.family_mode => Err("Copies for sale are not looked for in Family mode.".into()),
+        Some("copies") if args.len() >= 3 => copies::run(&catalog, &state_path.library, &country, &args[1..]),
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
         Some("makers") => makers(&catalog, &args[1..]),
         Some("store") if !demo => stores::run(&catalog, &own.stores, &dirs, &keeper, &state_path.settings, &args[1..]),
