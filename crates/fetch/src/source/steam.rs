@@ -2314,6 +2314,104 @@ impl Source for Steam {
         Ok(Some((apps, last)))
     }
 
+    /// The games whose whole price is taken off, to keep. (Not those that may be played for a
+    /// weekend: Steam counts them as free too, at a price that is not nothing.)
+    /// [Run against api.steampowered.com on 2026-12-29, when two add-ons were given away and
+    /// no game: their answer's shape is what is read here.]
+    fn giveaways(&self, limit: usize) -> Vec<crate::giveaways::Giveaway> {
+        #[derive(Deserialize)]
+        struct Answer {
+            response: Items,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Items {
+            #[serde(deserialize_with = "super::each")]
+            store_items: Vec<Item>,
+        }
+        #[derive(Deserialize)]
+        struct Item {
+            appid: u64,
+            name: String,
+            #[serde(rename = "type")]
+            kind: u32,
+            #[serde(default)]
+            platforms: On,
+            best_purchase_option: Offered,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct On {
+            windows: bool,
+            mac: bool,
+            steamos_linux: bool,
+        }
+        // (Its prices come as strings of cents.)
+        #[derive(Deserialize)]
+        struct Offered {
+            final_price_in_cents: String,
+            original_price_in_cents: String,
+            formatted_original_price: String,
+            #[serde(default)]
+            free_to_keep_ends: Option<u64>,
+            #[serde(default)]
+            active_discounts: Vec<Cut>,
+        }
+        #[derive(Deserialize)]
+        struct Cut {
+            #[serde(default)]
+            discount_end_date: Option<u64>,
+        }
+        let country: String = self.country.chars().filter(char::is_ascii_alphabetic).take(2).collect();
+        let input = format!(
+            "{{\"query\":{{\"start\":0,\"count\":50,\"filters\":{{\"type_filters\":{{\"include_games\":true}},\"price_filters\":{{\"only_free_items\":true,\"min_discount_percent\":99}}}}}},\"context\":{{\"language\":\"english\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_basic_info\":true,\"include_platforms\":true}}}}",
+            country.to_ascii_uppercase()
+        );
+        let url = format!("{}/IStoreQueryService/Query/v1?input_json={}", self.browse, url_encode(&input));
+        let Ok(text) = self.http.get(&url) else { return Vec::new() };
+        let Ok(answer) = serde_json::from_str::<Answer>(&text) else { return Vec::new() };
+        let given: Vec<(Item, Discount)> = answer
+            .response
+            .store_items
+            .into_iter()
+            .filter(|item| item.kind == 0 && !item.name.trim().is_empty())
+            .filter(|item| {
+                let on = &item.platforms;
+                let on = Platforms { windows: on.windows, mac: on.mac, linux: on.steamos_linux };
+                self.runs_here(&on).is_some()
+            })
+            .filter_map(|item| {
+                let offered = &item.best_purchase_option;
+                let now = offered.final_price_in_cents.parse::<u64>().ok().filter(|now| *now == 0)?;
+                let usual = offered.original_price_in_cents.parse().ok()?;
+                let cut = Discount::between(usual, now, 100, offered.formatted_original_price.clone())?;
+                Some((item, cut))
+            })
+            .collect();
+        let ids: Vec<u64> = given.iter().map(|(item, _)| item.appid).collect();
+        let rated = self.rated_among(&ids);
+        let mut given: Vec<crate::giveaways::Giveaway> = given
+            .into_iter()
+            .map(|(item, cut)| {
+                let id = item.appid;
+                let mut app = AppSummary::new(AppId::new(SourceKind::Steam, id.to_string()), item.name);
+                app.price = Some("Free".to_string()); // (not shown)
+                app.discount = Some(cut);
+                Self::mark_rated(&mut app, id, &rated);
+                app.homepage = format!("https://store.steampowered.com/app/{id}");
+                app.icon_url = art_or(&rated, id, None);
+                app.categories = vec!["games"]; // (not shown)
+                let offered = item.best_purchase_option;
+                let ends = offered.active_discounts.iter().filter_map(|cut| cut.discount_end_date).min();
+                crate::giveaways::Giveaway { app: self.mark_installed(app), until: offered.free_to_keep_ends.or(ends) }
+            })
+            .collect();
+        // What most have an opinion of, first.
+        given.sort_by_key(|one| std::cmp::Reverse(one.app.rating.as_ref().map_or(0, |rating| rating.count)));
+        given.truncate(limit);
+        given
+    }
+
     /// What Steam has on sale today, and its new games, that run here: from its own
     /// front page, one request for both.
     fn collections(&self, limit: usize) -> Vec<(String, Vec<AppSummary>)> {
@@ -3286,6 +3384,49 @@ mod tests {
         assert!(new[0].discount.is_none() && new[1].discount.is_some(), "a new game on sale says so");
         assert_eq!(new[2].price.as_deref(), Some("Free"));
         assert_eq!(new[0].id.to_string(), "steam:20");
+    }
+
+    /// As Steam answered on 2026-12-29 for "The Holiday Express", an add-on given away, and
+    /// "Train Simulator Classic", a game that could be played for a while; the names made up.
+    #[test]
+    fn what_steam_gives_away_to_keep_is_told_from_what_is_only_cheaper() {
+        struct Given;
+        impl Http for Given {
+            fn get(&self, url: &str) -> Result<String> {
+                if !url.contains("/IStoreQueryService/Query/v1?input_json=") {
+                    return Err(Error::NotFound(url.to_string()));
+                }
+                assert!(crate::demo::url_decode(url).contains(r#""country_code":"CA""#));
+                let item = |id: u64, name: &str, kind: u8, on: &str, now: u64, ends: &str| {
+                    format!(
+                        r#"{{"item_type":0,"id":{id},"appid":{id},"name":"{name}","type":{kind},"is_free":true,"is_free_temporarily":true,
+                        "platforms":{{"{on}":true,"vr_support":{{}}}},
+                        "best_purchase_option":{{"final_price_in_cents":"{now}","original_price_in_cents":"699","formatted_original_price":"CDN$ 6.99","discount_pct":100{ends}}}}}"#
+                    )
+                };
+                let keep = r#","is_free_to_keep":true,"free_to_keep_ends":1799085600"#;
+                let cut = r#","active_discounts":[{"discount_amount":"699","discount_end_date":1799085700}]"#;
+                Ok(format!(
+                    r#"{{"response":{{"metadata":{{}},"store_items":[{},{},{},{},{},{{"id":6,"appid":6,"name":"Never Sold","type":0}}]}}}}"#,
+                    item(1, "Kept", 0, "windows", 0, keep),
+                    item(2, "An Add-on", 4, "windows", 0, keep),
+                    item(3, "For A Weekend", 0, "windows", 599, cut),
+                    item(4, "All Off", 0, "steamos_linux", 0, cut),
+                    item(5, "Mac Only", 0, "mac", 0, keep),
+                ))
+            }
+            fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                Err(Error::NotFound(url.to_string()))
+            }
+        }
+        let linux = Platform::preset("linux-x64-arch").unwrap();
+        let steam = Steam::with_api(Arc::new(Given), STEAM_API, &linux, Vec::new(), false).in_country("ca");
+        let given = steam.giveaways(10);
+        let said: Vec<(&str, Option<u64>)> = given.iter().map(|one| (one.app.name.as_str(), one.until)).collect();
+        assert_eq!(said, [("Kept", Some(1_799_085_600)), ("All Off", Some(1_799_085_700))]);
+        let app = &given[0].app;
+        assert_eq!((app.id.to_string().as_str(), app.price.as_deref()), ("steam:1", Some("Free")));
+        assert_eq!(app.discount, Some(Discount { percent: 100, was: "CDN$ 6.99".to_string() }));
     }
 
     #[test]

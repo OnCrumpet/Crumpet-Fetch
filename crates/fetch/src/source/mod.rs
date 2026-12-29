@@ -437,6 +437,13 @@ pub trait Source: Send + Sync {
         Vec::new()
     }
 
+    /// The games this store gives away for a while (see [`crate::giveaways`]), what it puts
+    /// first being first. Not what the person's account there has already, where that is
+    /// known. Fetched over the network; nothing where the store does not answer.
+    fn giveaways(&self, _limit: usize) -> Vec<crate::giveaways::Giveaway> {
+        Vec::new()
+    }
+
     /// More such lists, which cost enough to fetch (megabytes) that they are asked for
     /// only once the person has come to where they would be shown: the end of the
     /// home page. Nothing by default.
