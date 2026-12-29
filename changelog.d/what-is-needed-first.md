@@ -13,4 +13,7 @@
   chosen, unless enough people on that kind of system say it fails: Battle.net then installs
   without questions, with what its sign-in window needs.
 - A piece that a run recipe names and that cannot be fetched is left out and written in the
-  log, and the others still go in. It kept the whole program from being installed.
+  log, and the others still go in. It kept the whole program from being installed. A piece
+  that is in there already is not asked for again, which stopped updates.
+- `runrecipe::write_files` takes `keep`: a settings file that is there stays, where the
+  person did not choose the recipe.
