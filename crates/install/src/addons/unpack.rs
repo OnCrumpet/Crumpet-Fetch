@@ -394,6 +394,68 @@ pub(super) fn for_lovely(all: &[Entry]) -> Result<Sorted> {
     }
 }
 
+/// Where a mod for Hollow Knight goes: all of it into a folder of its own among the others, in
+/// `mods`. The Modding API loads the libraries that lie straight in that folder, so one that
+/// has its own folder around them loses that.
+/// \[Thirty-three mods of the list were looked into on 2026-12-29: each has them on top.\]
+pub(super) fn for_hollow_knight(all: &[Entry], mods: &str, folder: &str) -> Result<Sorted> {
+    if let Some(program) = all.iter().find(|entry| is_run(entry.name())) {
+        return Err(can_be_run(&program.whole()));
+    }
+    if let Some(why) = wrong_with(folder) {
+        return Err(unsafe_file(folder, why));
+    }
+    let library = |entry: &&Entry| ending(entry.name()) == "dll"; // (not shown)
+    let depth = all.iter().filter(library).map(|entry| entry.path.len() - 1).min().ok_or_else(holds_nothing)?;
+    let around: BTreeSet<&[String]> = all.iter().map(|entry| &entry.path[..depth.min(entry.path.len() - 1)]).collect();
+    let (1, Some(top)) = (around.len(), around.first()) else { return Err(holds_nothing()) };
+    let own = format!("{mods}/{folder}");
+    let going = |entry: &Entry| {
+        let to = format!("{own}/{}", entry.path[top.len()..].join("/"));
+        Going { entry: entry.clone(), to, settings: false }
+    };
+    Ok(Sorted { files: all.iter().map(going).collect(), own: BTreeSet::from([own.clone()]), left_out: Vec::new() })
+}
+
+/// The Modding API: libraries, and what describes them, beside the game's own in `managed`.
+pub(super) fn for_the_modding_api(all: &[Entry], managed: &str) -> Result<Sorted> {
+    if let Some(program) = all.iter().find(|entry| is_run(entry.name())) {
+        return Err(can_be_run(&program.whole()));
+    }
+    let known = |entry: &&Entry| entry.path.len() == 1 && (is_library(entry.name()) || ending(entry.name()) == "xml"); // (not shown)
+    let (good, left): (Vec<&Entry>, Vec<&Entry>) = all.iter().partition(known);
+    if !good.iter().any(|entry| entry.name() == super::games::CODE) {
+        return Err(holds_nothing());
+    }
+    let going =
+        |entry: &Entry| Going { to: format!("{managed}/{}", entry.name()), entry: entry.clone(), settings: false };
+    Ok(Sorted {
+        files: good.into_iter().map(going).collect(),
+        own: BTreeSet::new(),
+        left_out: left.into_iter().map(Entry::whole).collect(),
+    })
+}
+
+/// The one file of an add-on that is not packed, as a zip with that file in it: so that it is
+/// checked and put in as every other. None for one that is no single library.
+pub(super) fn packed(file: &Path, name: &str) -> Result<Option<std::path::PathBuf>> {
+    use std::io::Read;
+    let mut from = std::fs::File::open(file)?;
+    let mut start = [0u8; 2];
+    // (A library for Windows, and for Unity on any system, begins so.)
+    if ending(name) != "dll" || from.read_exact(&mut start).is_err() || start != *b"MZ" {
+        return Ok(None);
+    }
+    let packed = file.with_extension("packed"); // (not shown)
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&packed)?);
+    let broken = |e: zip::result::ZipError| Error::Io(std::io::Error::other(e));
+    let how = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file(name, how.large_file(true)).map_err(broken)?;
+    std::io::copy(&mut start.chain(from), &mut zip)?;
+    zip.finish().map_err(broken)?;
+    Ok(Some(packed))
+}
+
 /// Where a plug-in for BepInEx goes, by the rules Thunderstore's own programs follow: a
 /// folder called after one of BepInEx's goes into that one, under the add-on's full name;
 /// what is in no such folder goes beside its plug-ins, without the folders it was in.

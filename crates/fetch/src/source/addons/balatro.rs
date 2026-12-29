@@ -217,6 +217,7 @@ impl OneList for Balatro {
             sha256: None,
             place: if itself { Place::Lovely } else { Place::Balatro { folder: one.folder.clone() } },
             needs,
+            others: Vec::new(),
         })
     }
 

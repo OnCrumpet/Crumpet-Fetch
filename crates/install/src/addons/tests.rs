@@ -158,6 +158,7 @@ fn package(id: &str, version: &str, place: Place) -> Package {
         sha256: None,
         place,
         needs: vec![],
+        others: vec![],
     }
 }
 
@@ -962,4 +963,175 @@ fn a_mod_for_balatro_goes_where_the_game_saves_and_its_loader_beside_the_game() 
         remove(&device.dirs, one).unwrap();
     }
     assert_eq!(all_of(&device.root.join("steamapps")), before);
+}
+
+const API_FOR: &str = "1.5.78.11833";
+const MANAGED: &str = "hollow_knight_Data/Managed";
+
+/// The game's own code, as far as it is looked at: its version, two bytes to a letter.
+fn code(version: &str, more: &str) -> String {
+    version.chars().flat_map(|c| [c, '\0']).collect::<String>() + more
+}
+
+fn api(version: &str) -> Package {
+    package("list/hk-modding/api", version, Place::HollowKnightApi { made_for: API_FOR.into() })
+}
+
+fn api_files(version: &str) -> Vec<u8> {
+    let code = code(API_FOR, &format!("ModHooks {version}"));
+    plain_zip(&[("Assembly-CSharp.dll", &code), ("MMHOOK.dll", "MZ"), ("mscorlib.dll", "MZ api's"), ("README.md", "x")])
+}
+
+impl Device {
+    /// Hollow Knight as Steam has it for Linux.
+    fn hollow_knight(&self) -> GameFolder {
+        let steam = self.root.join("steamapps");
+        write(
+            steam.join("appmanifest_367520.acf"),
+            "\"AppState\"\n{\n\"name\" \"Hollow Knight\"\n\"StateFlags\" \"4\"\n\"installdir\" \"Hollow Knight\"\n}",
+        );
+        let game = steam.join("common/Hollow Knight");
+        write(game.join("hollow_knight.x86_64"), "ELF");
+        write(game.join(MANAGED).join("Assembly-CSharp.dll"), &code(API_FOR, "Team's"));
+        write(game.join(MANAGED).join("mscorlib.dll"), "MZ game's");
+        let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam], roaming: None };
+        find_in(&places, &[], &api("1").place).pop().unwrap()
+    }
+}
+
+#[test]
+fn the_modding_api_gives_the_games_own_files_back_exactly() {
+    let device = device("hollow");
+    let game = device.hollow_knight();
+    let before = all_of(&game.path);
+    let ours = |name: &str| game.path.join(MANAGED).join(name);
+    let read = |name: &str| std::fs::read_to_string(ours(name)).unwrap();
+
+    let first = device.put(&api("77"), &game, api_files("77")).unwrap();
+    assert!(read("Assembly-CSharp.dll").contains("ModHooks 77") && loader_is_here(&game));
+    assert_eq!((first.needs_launch_option.as_ref(), first.replaced.as_ref()), (None, None));
+    assert!(!ours("README.md").exists());
+    remove(&device.dirs, &first).unwrap();
+    assert_eq!(all_of(&game.path), before);
+
+    // A newer one after it: what is kept is still the game's own, not the older API's.
+    device.put(&api("77"), &game, api_files("77")).unwrap();
+    let second = device.put(&api("78"), &game, api_files("78")).unwrap();
+    assert!(read("Assembly-CSharp.dll").contains("ModHooks 78"));
+    remove(&device.dirs, &second).unwrap();
+    assert_eq!(all_of(&game.path), before);
+
+    // One that has a file less puts that one back, and keeps the others.
+    device.put(&api("77"), &game, api_files("77")).unwrap();
+    let fewer = plain_zip(&[("Assembly-CSharp.dll", &code(API_FOR, "ModHooks 79"))]);
+    let fewer = device.put(&api("79"), &game, fewer).unwrap();
+    assert_eq!(read("mscorlib.dll"), "MZ game's");
+    remove(&device.dirs, &fewer).unwrap();
+    assert_eq!(all_of(&game.path), before);
+}
+
+#[test]
+fn a_game_that_steam_changed_since_keeps_what_steam_put_there() {
+    let device = device("hollow-updated");
+    let game = device.hollow_knight();
+    let ours = |name: &str| game.path.join(MANAGED).join(name);
+    let done = device.put(&api("77"), &game, api_files("77")).unwrap();
+    let need = Package {
+        needs: vec![(api("77").id, "77".into())],
+        ..package("m/Mod", "1", Place::HollowKnight { folder: "Mod".into() })
+    };
+    assert_eq!(missing(&device.dirs, &need, &game).unwrap(), []);
+
+    // Steam brings a new version of the game: the API is gone from it, and said to be.
+    let newer = code("1.6.0.1", "Team's newer");
+    std::fs::write(ours("Assembly-CSharp.dll"), &newer).unwrap();
+    assert!(!loader_is_here(&game));
+    assert_eq!(missing(&device.dirs, &need, &game).unwrap().len(), 1);
+    // This API is not for it, and nothing is changed.
+    let now = all_of(&game.path);
+    let told = said(device.put(&api("77"), &game, api_files("77")));
+    assert!(told.summary.contains("isn't made for the version") && told.detail.contains(API_FOR), "{told:?}");
+    assert_eq!(all_of(&game.path), now);
+    // Taken out, it leaves the new code, and not the old one that was kept.
+    remove(&device.dirs, &done).unwrap();
+    assert_eq!(std::fs::read_to_string(ours("Assembly-CSharp.dll")).unwrap(), newer);
+    assert_eq!(std::fs::read_to_string(ours("mscorlib.dll")).unwrap(), "MZ game's");
+    assert_eq!(names(&game.path).len(), 3, "{:?}", names(&game.path));
+
+    // An update of the same version (Steam checked the files): the API goes in again, and
+    // what is kept is what Steam put there.
+    let again = code(API_FOR, "Team's again");
+    std::fs::write(ours("Assembly-CSharp.dll"), code(API_FOR, "Team's")).unwrap();
+    device.put(&api("77"), &game, api_files("77")).unwrap();
+    std::fs::write(ours("Assembly-CSharp.dll"), &again).unwrap();
+    let done = device.put(&api("77"), &game, api_files("77")).unwrap();
+    // What is kept gone, nothing is taken out: the game would be without its code.
+    let kept = game.path.join(".crumpet-originals");
+    std::fs::rename(&kept, device.root.join("away")).unwrap();
+    assert!(remove(&device.dirs, &done).unwrap_err().told("").detail.contains("Steam"));
+    assert!(loader_is_here(&game));
+    std::fs::rename(device.root.join("away"), &kept).unwrap();
+    remove(&device.dirs, &done).unwrap();
+    assert_eq!(std::fs::read_to_string(ours("Assembly-CSharp.dll")).unwrap(), again);
+
+    // Somebody else's API is only replaced with a yes, and then put back like the game's own.
+    let theirs = code(API_FOR, "ModHooks theirs");
+    std::fs::write(ours("Assembly-CSharp.dll"), &theirs).unwrap();
+    assert_eq!(missing(&device.dirs, &need, &game).unwrap(), []);
+    assert!(matches!(said(device.put(&api("77"), &game, api_files("77"))).action, Action::TakeOver(_)));
+    let done = device.take_over(&api("77"), &game, api_files("77")).unwrap();
+    remove(&device.dirs, &done).unwrap();
+    assert_eq!(std::fs::read_to_string(ours("Assembly-CSharp.dll")).unwrap(), theirs);
+}
+
+#[test]
+fn a_mod_for_hollow_knight_has_its_library_straight_in_its_own_folder() {
+    let device = device("hollow-mods");
+    let game = device.hollow_knight();
+    let before = all_of(&game.path);
+    let put = |id: &str, folder: &str, zip: Vec<u8>| {
+        device.put(&package(id, "1", Place::HollowKnight { folder: folder.into() }), &game, zip)
+    };
+    let paths = |done: &Installed| done.files.iter().map(|put| put.path.replace(MANAGED, "")).collect::<Vec<_>>();
+    let court = put("l/mods/Pale-Court", "Pale Court", plain_zip(&[("a.dll", "MZ"), ("art/a.png", "x")])).unwrap();
+    assert_eq!(paths(&court), ["/Mods/Pale Court/a.dll", "/Mods/Pale Court/art/a.png"]);
+    let wrapped = put("l/mods/W", "W", plain_zip(&[("W-1/w.dll", "MZ"), ("W-1/lib/x.txt", "x")])).unwrap();
+    assert_eq!(paths(&wrapped), ["/Mods/W/lib/x.txt", "/Mods/W/w.dll"].iter().rev().copied().collect::<Vec<_>>());
+    for (what, zip) in [
+        ("no library", plain_zip(&[("a.png", "x")])),
+        ("two folders side by side", plain_zip(&[("a/a.dll", "MZ"), ("b/b.dll", "MZ")])),
+        ("a program", plain_zip(&[("a.dll", "MZ"), ("setup.exe", "MZ")])),
+    ] {
+        assert!(said(put("l/mods/N", "N", zip)).summary.contains("nothing was installed"), "{what}");
+    }
+    // Its folder has the name on the list, and its key can't: it is still known to be there.
+    let need = |id: &str| Package {
+        needs: vec![(AppId::new(SourceKind::Own, id), String::new())],
+        ..package("m/M", "1", Place::HollowKnight { folder: "M".into() })
+    };
+    std::fs::create_dir_all(game.path.join(MANAGED).join("Mods/Isma's Embrace")).unwrap();
+    assert_eq!(missing(&device.dirs, &need("l/mods/Isma-s-Embrace"), &game).unwrap(), []);
+    std::fs::remove_dir(game.path.join(MANAGED).join("Mods/Isma's Embrace")).unwrap();
+    assert_eq!(missing(&device.dirs, &need("l/mods/Isma-s-Embrace"), &game).unwrap().len(), 1);
+
+    // A mod that is one library and no zip, and its file for the system the game is built for.
+    let bare = Package {
+        file_name: "One Mod.dll".into(),
+        others: vec![crumpet_fetch::addons::ForSystem {
+            os: Os::Linux,
+            url: "https://files.example/linux.dll".into(),
+            file_name: "For Linux.dll".into(),
+            sha256: Some(sum(b"MZ library")),
+        }],
+        sha256: Some(sum(b"something else")),
+        ..package("l/mods/One", "1", Place::HollowKnight { folder: "One".into() })
+    };
+    let one = device.put(&bare, &game, b"MZ library".to_vec()).unwrap();
+    assert_eq!(paths(&one), ["/Mods/One/For Linux.dll"]);
+    assert_eq!(std::fs::read(game.path.join(&one.files[0].path)).unwrap(), b"MZ library");
+    assert!(names(&device.dirs.cache).is_empty());
+    for one in [&one, &wrapped, &court] {
+        remove(&device.dirs, one).unwrap();
+    }
+    assert_eq!(all_of(&game.path), before);
 }

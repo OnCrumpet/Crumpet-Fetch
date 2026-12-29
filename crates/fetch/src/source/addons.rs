@@ -2,7 +2,7 @@
 //! projects on GitHub, and mods for games on Steam, from Thunderstore and from lists that a
 //! game's players keep. Each has a page of its own here, and says which game it is for. (Which
 //! games there are is in [`crate::addons::games`]; the lists, each with what it allows, are in
-//! the modules below: [`balatro`].)
+//! the modules below: [`balatro`], [`hollow_knight`].)
 //!
 //! **Thunderstore is switched off** (see [`AddOns::asking_thunderstore`]): it says nowhere
 //! whether an app that earns money may read its lists, and its `robots.txt` asks programs to
@@ -24,6 +24,7 @@
 //!   requests with a check for browsers.
 
 mod balatro;
+mod hollow_knight;
 
 use super::github::{GitHub, Repo, SearchResponse};
 use super::Source;
@@ -401,7 +402,10 @@ impl AddOns {
         AddOns {
             github: GitHub::with_api(http.clone(), api).without_lists(),
             api: api.trim_end_matches('/').to_string(),
-            lists: vec![(Site::BalatroIndex, Box::new(balatro::Balatro::new(http.clone())))],
+            lists: vec![
+                (Site::BalatroIndex, Box::new(balatro::Balatro::new(http.clone()))),
+                (Site::ModLinks, Box::new(hollow_knight::HollowKnight::new(http.clone()))),
+            ],
             http,
             without: Mutex::default(),
             thunderstore: false,
@@ -661,6 +665,7 @@ impl AddOns {
                         file_name: file.name,
                         place: Place::Warcraft(made_for),
                         needs: Vec::new(),
+                        others: Vec::new(),
                     });
                 }
                 None => why = Some(NOT_FOR_THESE),
@@ -807,6 +812,7 @@ impl AddOns {
             sha256: None,
             place: if itself { Place::BepInExItself(steam) } else { Place::BepInEx(steam) },
             needs,
+            others: Vec::new(),
             version,
         })
     }

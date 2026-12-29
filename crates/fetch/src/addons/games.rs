@@ -16,6 +16,8 @@ pub enum Site {
     },
     /// The Balatro Mod Index, as it comes with Crumpet Fetch (see `source::addons::balatro`).
     BalatroIndex,
+    /// ModLinks, Hollow Knight's list (see `source::addons::hollow_knight`).
+    ModLinks,
 }
 
 impl Site {
@@ -25,6 +27,7 @@ impl Site {
             Site::GitHub => GITHUB,
             Site::Thunderstore { .. } => THUNDERSTORE,
             Site::BalatroIndex => "balatro-mod-index", // (not shown)
+            Site::ModLinks => "modlinks",              // (not shown)
         }
     }
 
@@ -113,6 +116,8 @@ pub const GAMES: &[Game] = &[
     ),
     at_steam("1385380", "Across the Obelisk", "across-the-obelisk", ("BepInEx", "BepInExPack_AcrossTheObelisk")),
     on_a_list("2379780", "Balatro", "balatro", Site::BalatroIndex),
+    // (After Silksong, whose name begins as this one's does.)
+    on_a_list("367520", "Hollow Knight", "hollow-knight", Site::ModLinks),
 ];
 
 impl Game {

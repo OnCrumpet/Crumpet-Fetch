@@ -5,6 +5,9 @@
   what the person or another program put there without being told to.
 - The same for Balatro: mods go where the game keeps what it saves, and their loader Lovely
   beside the game. `GameFolder::mods` and `Installed::outside` name that other folder.
+- The same for Hollow Knight. Its Modding API replaces files of the game's own: they are kept,
+  and are put back exactly when it is taken out. It is only put into the version of the game
+  that it is made for, and what Steam put there since is left alone.
 - `told::Action::TakeOver`: what an add-on would take the place of was not put there by
   Crumpet, and the person is asked first. A client that matches every `Action` needs a line
   for it.

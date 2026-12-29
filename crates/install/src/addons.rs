@@ -16,6 +16,10 @@
 //! - **Balatro**, from Steam: mods are Lua, pictures and sounds, each in a folder of its own
 //!   where the game keeps what it saves (`Balatro/Mods`). The loader Lovely, a library, goes
 //!   into the game's folder. A mod's code runs in the game with all that it may do.
+//! - **Hollow Knight**, from Steam: mods are libraries, below the game's own. What loads them,
+//!   the Modding API, takes the place of the game's own code. The files it replaces are kept in
+//!   the game's folder and moved back when it is taken out. Where Steam has put newer ones
+//!   there since, those stay.
 //!
 //! What holds for both:
 //!
@@ -36,6 +40,7 @@
 //! <settings>/addons.json                 what was put where, and the folders the person chose
 //! <settings>/addons-replaced/<day>-<…>/  what an add-on took the place of
 //! <game>/.crumpet-addon-<…>/             while one is being put in, and no longer
+//! <game>/.crumpet-originals/             files of the game's own that an add-on replaced
 //! ```
 //!
 //! \[Tried only with made-up games and files, on Linux. Not with World of Warcraft or a game
@@ -47,7 +52,7 @@ mod unpack;
 pub use games::{find_game, games_here, Build, Game, GameFolder};
 
 use crate::install::{journal, sha256_of, Dirs};
-use crumpet_fetch::addons::{Package, Place, Warcraft, BALATRO};
+use crumpet_fetch::addons::{Package, Place, Warcraft, BALATRO, HOLLOW_KNIGHT};
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::library::{now_unix, write_private};
@@ -90,6 +95,10 @@ pub struct Installed {
     /// The versions of World of Warcraft it is in, by their folders (`_retail_`).
     pub versions: Vec<String>,
     pub files: Vec<Put>,
+    /// Which of them took the place of a file of the game's own, which is kept and is put
+    /// back when the add-on is taken out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub originals: Vec<String>,
     /// The folders that were made for it, from the game's folder.
     pub folders: Vec<String>,
     pub installed_at: u64,
@@ -146,7 +155,7 @@ impl Doing {
         let there = |path: &Path| std::fs::symlink_metadata(path).is_ok();
         let mut whole = true;
         for (from, to) in self.moves.iter().rev() {
-            let old = to.starts_with(&self.staging);
+            let old = to.starts_with(&self.staging) || to.starts_with(ORIGINALS);
             let (from, to) = (self.game.join(from), self.game.join(to));
             match (there(&from), there(&to)) {
                 (false, true) => {
@@ -179,6 +188,8 @@ struct Kept {
 }
 
 const STAGING: &str = ".crumpet-addon-"; // (not shown)
+/// Where files of a game's own are kept while an add-on is in their place.
+const ORIGINALS: &str = ".crumpet-originals"; // (not shown)
 
 impl Kept {
     fn file(dirs: &Dirs) -> PathBuf {
@@ -469,6 +480,8 @@ struct Target {
     root: PathBuf,
     versions: Vec<Warcraft>,
     build: Build,
+    /// Where a game made with Unity has its libraries, from its folder.
+    managed: String,
 }
 
 fn target(place: &Place, folder: &GameFolder) -> Result<Target> {
@@ -489,7 +502,7 @@ fn target(place: &Place, folder: &GameFolder) -> Result<Target> {
                     Told::new("This add-on is for a version of World of Warcraft that isn't on this device.").into()
                 );
             }
-            Ok(Target { root, versions, build: folder.build })
+            Ok(Target { root, versions, build: folder.build, managed: String::new() })
         }
         (Place::BepInEx(number) | Place::BepInExItself(number), Game::Steam(game)) if number == game => {
             let os = if folder.build == Build::Proton { Os::Linux } else { Os::Windows };
@@ -497,7 +510,25 @@ fn target(place: &Place, folder: &GameFolder) -> Result<Target> {
             if is_open(&program) {
                 return Err(game_is_open());
             }
-            Ok(Target { root, versions: Vec::new(), build })
+            Ok(Target { root, versions: Vec::new(), build, managed: String::new() })
+        }
+        (Place::HollowKnight { .. } | Place::HollowKnightApi { .. }, Game::Steam(HOLLOW_KNIGHT)) => {
+            let os = if folder.build == Build::Proton { Os::Linux } else { Os::Windows };
+            let (build, program) = games::unity_in(&root, os).ok_or_else(gone)?;
+            let managed = games::managed(build, &program).ok_or_else(gone)?;
+            if is_open(&program) {
+                return Err(game_is_open());
+            }
+            if let Place::HollowKnightApi { made_for } = place {
+                if !games::code_holds(&root.join(&managed).join(games::CODE), made_for) {
+                    return Err(Told::new("This isn't made for the version of Hollow Knight on this device.")
+                        .detail(format!(
+                            "The Modding API changes the game's own code, and this one is for version {made_for}. Nothing was changed."
+                        ))
+                        .into());
+                }
+            }
+            Ok(Target { root, versions: Vec::new(), build, managed })
         }
         (Place::Balatro { .. } | Place::Lovely, Game::Steam(BALATRO)) => {
             let os = if folder.build == Build::Proton { Os::Linux } else { Os::Windows };
@@ -513,7 +544,7 @@ fn target(place: &Place, folder: &GameFolder) -> Result<Target> {
                 Place::Lovely => root,
                 _ => folder.mods.as_ref().and_then(|mods| std::fs::canonicalize(mods).ok()).ok_or_else(not_started)?,
             };
-            Ok(Target { root, versions: Vec::new(), build })
+            Ok(Target { root, versions: Vec::new(), build, managed: String::new() })
         }
         _ => Err(not_for_it()),
     }
@@ -546,6 +577,9 @@ fn full_name(id: &AppId) -> Result<String> {
 /// one. On Linux, Proton uses its own `winhttp.dll` unless told to take the game's; a game
 /// built for Linux or a Mac is started through BepInEx's script.
 fn launch_option(place: &Place, root: &Path, build: Build) -> Option<String> {
+    if matches!(place, Place::HollowKnight { .. } | Place::HollowKnightApi { .. }) {
+        return None;
+    }
     match build {
         // (Each of Balatro's mods needs Lovely, which is what this is for.)
         Build::Proton if matches!(place, Place::Balatro { .. } | Place::Lovely) => {
@@ -576,15 +610,24 @@ pub fn install(
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Installed> {
     // Said before anything is fetched, where it can be known.
-    target(&package.place, folder)?;
+    let build = target(&package.place, folder)?.build;
+    let package = &package.on(match build {
+        Build::Windows | Build::Proton => Os::Windows,
+        Build::Linux => Os::Linux,
+        Build::Mac => Os::MacOs,
+    });
     let secure = "https://"; // (not shown)
     if !package.url.starts_with(secure) {
         return Err(Error::Unsupported("This add-on's file has no secure address, so it was not fetched.".to_string()));
     }
     journal::note(format!("Fetching {}", package.url)); // (not shown)
     let file = dirs.cache.join("addons").join(format!("{}.zip", new_name()));
-    let done =
-        fetch(http, package, &file, progress).and_then(|()| put_in(dirs, package, folder, take_over, &file, progress));
+    let done = fetch(http, package, &file, progress).and_then(|()| {
+        let packed = unpack::packed(&file, &package.file_name)?;
+        let done = put_in(dirs, package, folder, take_over, packed.as_ref().unwrap_or(&file), progress);
+        let _ = packed.map(std::fs::remove_file);
+        done
+    });
     let _ = std::fs::remove_file(&file);
     match &done {
         Ok(_) => journal::note(format!("{} {} is in the game", package.name, package.version)), // (not shown)
@@ -631,6 +674,7 @@ struct Laid {
     /// The folders that are not there yet for them.
     folders: BTreeSet<String>,
     moves: Vec<(String, String)>,
+    originals: Vec<String>,
 }
 
 fn put_in(
@@ -650,7 +694,7 @@ fn put_in(
     let _turn = Turn::wait(&Kept::file(dirs));
     let mut kept = Kept::open(dirs)?;
     kept.mend(dirs)?;
-    let Target { root, versions, build } = target(&package.place, folder)?;
+    let Target { root, versions, build, managed } = target(&package.place, folder)?;
     if kept.doing.iter().any(|doing| same_folder(&doing.game, &root)) {
         return Err(not_mended());
     }
@@ -660,6 +704,8 @@ fn put_in(
         Place::BepInExItself(_) => unpack::for_the_loader(&entries, build)?,
         Place::Balatro { folder } => unpack::for_balatro(&entries, folder)?,
         Place::Lovely => unpack::for_lovely(&entries)?,
+        Place::HollowKnight { folder } => unpack::for_hollow_knight(&entries, &format!("{managed}/Mods"), folder)?, // (not shown)
+        Place::HollowKnightApi { .. } => unpack::for_the_modding_api(&entries, &managed)?,
     };
     for name in &sorted.left_out {
         journal::note(format!("Left out: {name}")); // (not shown)
@@ -686,7 +732,19 @@ fn put_in(
     kept.spent.push(work.clone());
     kept.save(dirs)?;
     let laid = (|| -> Result<Laid> {
-        let mut moves = leaving(&root, &before, &staging, &aside)?;
+        let replaces = matches!(package.place, Place::HollowKnightApi { .. });
+        let going: Vec<&str> = sorted.files.iter().map(|going| going.to.as_str()).collect();
+        let Originals { mut moves, back, kept: originals, stay } =
+            Originals::find(&root, &before, &staging, if replaces { &going } else { &[] })?;
+        // (Somebody else's, which may be newer or older: theirs is replaced with their yes,
+        // and put back as the game's own would be.)
+        let code = originals.iter().find(|path| path.ends_with(games::CODE) && stay.contains(*path));
+        if let Some(code) = code.filter(|code| !take_over && games::code_holds(&root.join(code), "ModHooks")) {
+            // (not shown)
+            return Err(in_the_way(&package.name, &root.join(code)));
+        }
+        moves.extend(leaving(&root, &before, &staging, &aside, &stay)?);
+        moves.extend(back);
         let mut away: HashSet<String> = moves.iter().map(|(from, _)| from.to_lowercase()).collect();
         let in_way = standing_there(&root, &own, &sorted.files, &before, &others, &away)?;
         for path in &in_way {
@@ -720,8 +778,10 @@ fn put_in(
             }
         }
         reach_the_disk(&work);
-        let folders = missing_folders(&root, files.iter().map(|put| put.path.as_str()), &in_way);
-        Ok(Laid { files, folders, moves })
+        let stores: Vec<String> = originals.iter().map(|path| store(path)).collect();
+        let paths = files.iter().map(|put| put.path.as_str()).chain(stores.iter().map(String::as_str));
+        let folders = missing_folders(&root, paths, &in_way);
+        Ok(Laid { files, folders, moves, originals })
     })();
     let laid = match laid {
         Ok(laid) => laid,
@@ -749,6 +809,7 @@ fn put_in(
         },
         versions,
         files: laid.files,
+        originals: laid.originals,
         folders: folders.into_iter().collect(),
         installed_at: now_unix(),
         needs_launch_option: None,
@@ -847,11 +908,85 @@ fn parted(all: &[Installed], id: &AppId, root: &Path, versions: &[String]) -> (V
     (its, others)
 }
 
-/// The moves that take an add-on's files out, except its settings. One that was changed
-/// since it was put there is copied aside first: somebody's work may be in it.
-fn leaving(root: &Path, its: &[Installed], staging: &str, aside: &Aside) -> Result<Vec<(String, String)>> {
+/// Where a file of the game's own is kept.
+fn store(path: &str) -> String {
+    format!("{ORIGINALS}/{path}")
+}
+
+/// What is done with the files of the game's own that an add-on takes the place of.
+#[derive(Default)]
+struct Originals {
+    /// To be done before anything else.
+    moves: Vec<(String, String)>,
+    /// To be done once the add-on's old files are gone: the game's own go back.
+    back: Vec<(String, String)>,
+    /// Which are kept from now on.
+    kept: Vec<String>,
+    /// Paths where the game's own file stands now, not the add-on's: Steam has put a newer one
+    /// there, or had Steam check the game's files. None of these is taken out with the add-on.
+    stay: HashSet<String>,
+}
+
+impl Originals {
+    /// `its`: the add-on as it is in the game now. `going`: the paths it will have from now on
+    /// where it may replace the game's own; none when it is taken out.
+    fn find(root: &Path, its: &[Installed], staging: &str, going: &[&str]) -> Result<Originals> {
+        let mut found = Originals::default();
+        let is_kept = |path: &str| its.iter().any(|one| one.originals.iter().any(|kept| kept == path));
+        let is_there = |path: &str| {
+            let is_file = std::fs::symlink_metadata(root.join(path)).is_ok_and(|there| there.is_file());
+            plain(path) && stays_in(root, path) && is_file
+        };
+        let old = its.iter().flat_map(|one| &one.originals).map(String::as_str);
+        let mut paths: Vec<&str> = going.iter().copied().chain(old).collect();
+        paths.sort_unstable();
+        paths.dedup();
+        for path in paths {
+            let its_own = its.iter().flat_map(|one| &one.files).find(|put| put.path == path);
+            let state = its_own.map(|put| now(root, put)).transpose()?;
+            let stored = store(path);
+            // The game's own stands there now, and what was kept of it is out of date.
+            if is_there(path) && state != Some(Now::AsPut) {
+                if is_there(&stored) {
+                    found.moves.push((stored.clone(), format!("{staging}/old/{stored}")));
+                    // (not shown)
+                }
+                if going.contains(&path) {
+                    found.moves.push((path.to_string(), stored));
+                    found.kept.push(path.to_string());
+                }
+                found.stay.insert(path.to_string());
+            } else if !is_kept(path) {
+                continue;
+            } else if !is_there(&stored) {
+                return Err(Told::new("The game's own files that were kept are gone, so nothing was changed.")
+                    .detail(
+                        "In Steam, open the game's properties and have its installed files verified. Then try again.",
+                    )
+                    .action(Action::TryAgain)
+                    .into());
+            } else if going.contains(&path) {
+                found.kept.push(path.to_string());
+            } else {
+                found.back.push((stored, path.to_string()));
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// The moves that take an add-on's files out, except its settings and what of the game's own
+/// is to `stay`. One that was changed since it was put there is copied aside first: somebody's
+/// work may be in it.
+fn leaving(
+    root: &Path,
+    its: &[Installed],
+    staging: &str,
+    aside: &Aside,
+    stay: &HashSet<String>,
+) -> Result<Vec<(String, String)>> {
     let mut moves = Vec::new();
-    for put in its.iter().flat_map(|one| &one.files).filter(|put| !put.settings) {
+    for put in its.iter().flat_map(|one| &one.files).filter(|put| !put.settings && !stay.contains(&put.path)) {
         let now = now(root, put)?;
         if now == Now::Changed {
             copy_aside(&root.join(&put.path), &aside.folder.join(&put.path))?;
@@ -989,7 +1124,10 @@ pub fn remove(dirs: &Dirs, add_on: &Installed) -> Result<Removed> {
     let aside = Aside::new(dirs, &one.name);
     let mut removed = Removed::default();
     let moves = (|| -> Result<Vec<(String, String)>> {
-        let mut moves = leaving(&root, std::slice::from_ref(&one), &staging, &aside)?;
+        let its = std::slice::from_ref(&one);
+        let Originals { mut moves, back, stay, .. } = Originals::find(&root, its, &staging, &[])?;
+        moves.extend(leaving(&root, its, &staging, &aside, &stay)?);
+        moves.extend(back);
         for put in one.files.iter().filter(|put| put.settings) {
             match now(&root, put)? {
                 Now::AsPut => moves.push((put.path.clone(), format!("{staging}/old/{}", put.path))), // (not shown)
@@ -1031,12 +1169,17 @@ pub fn remember_folder(dirs: &Dirs, platform: &crumpet_fetch::platform::Platform
     all.into_iter().find(|folder| same_folder(&folder.path, &path)).ok_or_else(changed_meanwhile)
 }
 
-/// Is what loads mods in this game (BepInEx, or Lovely for Balatro), whoever put it there?
+/// Is what loads mods in this game (BepInEx, Lovely for Balatro, the Modding API for Hollow
+/// Knight), whoever put it there? No longer, once Steam has put a new version of Hollow Knight
+/// in its place.
 pub fn loader_is_here(folder: &GameFolder) -> bool {
     if folder.game == Game::Steam(BALATRO) {
         // (Lovely went by another of Windows' names before.)
         return [unpack::LOVELY, "version.dll"].iter().any(|name| folder.path.join(name).is_file());
         // (not shown)
+    }
+    if folder.game == Game::Steam(HOLLOW_KNIGHT) {
+        return games::modding_api_is_in(&folder.path, folder.build);
     }
     let core = folder.path.join("BepInEx").join("core"); // (not shown)
     let names = std::fs::read_dir(core).into_iter().flatten().flatten();
@@ -1049,13 +1192,21 @@ pub fn loader_is_here(folder: &GameFolder) -> bool {
 /// Is this add-on among the game's mods, put there by somebody else? By the name of its
 /// folder, which people leave as it was when they unpacked it: `smods-main` is `smods`.
 fn put_by_somebody(folder: &GameFolder, id: &AppId) -> bool {
-    let mods = folder.mods.as_ref().map(|mods| mods.join("Mods")); // (not shown)
+    let mods = match folder.game {
+        Game::Steam(HOLLOW_KNIGHT) => {
+            let os = if folder.build == Build::Proton { Os::Linux } else { Os::Windows };
+            let found = games::unity_in(&folder.path, os);
+            found.and_then(|(build, program)| Some(folder.path.join(games::managed(build, &program)?).join("Mods")))
+        }
+        _ => folder.mods.as_ref().map(|mods| mods.join("Mods")), // (not shown)
+    };
     let name = id.key.rsplit('/').next().unwrap_or_default().to_lowercase();
     // (Steamodded's project has a short name, and its folder often the long one.)
     let names = [name.as_str(), if name == "smods" { "steamodded" } else { &name }]; // (not shown)
     let entries = mods.into_iter().flat_map(std::fs::read_dir).flatten().flatten();
     entries.filter_map(|entry| entry.file_name().into_string().ok()).any(|there| {
-        let there = there.to_lowercase();
+        // (A key has a dash where a name has what a key can't hold: `Pale Court` is `Pale-Court`.)
+        let there = there.to_lowercase().replace(|c: char| !(c.is_alphanumeric() || "-_.".contains(c)), "-");
         let is = |name: &str| there.strip_prefix(name).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric));
         names.into_iter().any(is)
     })
@@ -1083,9 +1234,13 @@ pub fn missing(dirs: &Dirs, package: &Package, folder: &GameFolder) -> Result<Ve
             .filter(|one| version.is_empty() || !crumpet_fetch::version::is_newer(version, &one.version))
             .collect();
         let known = here.iter().any(|one| one.id == id_text);
-        let is_loader = ["bepinexpack", "/lovely-injector"].iter().any(|name| id.key.to_lowercase().contains(name)); // (not shown)
+        let is_loader = ["bepinexpack", "/lovely-injector", "/hk-modding/api"]
+            .iter()
+            .any(|name| id.key.to_lowercase().contains(name)); // (not shown)
         let by_somebody = || (is_loader && loader_is_here(folder)) || put_by_somebody(folder, id);
         match into.is_empty() {
+            // (Steam replaces the Modding API with every new version of the game.)
+            true if is_loader && known => !new_enough.is_empty() && loader_is_here(folder),
             true => !new_enough.is_empty() || (!known && by_somebody()),
             false => into.iter().all(|version| new_enough.iter().any(|one| one.versions.contains(version))),
         }

@@ -7,6 +7,7 @@
 pub mod games;
 
 use crate::model::{AppId, AppSummary};
+use crate::platform::Os;
 
 /// One version of a community add-on, as its site offers it for one game: what finding
 /// hands to installing.
@@ -26,6 +27,33 @@ pub struct Package {
     /// Other add-ons it does not work without, each with the version it names (none, where
     /// any will do).
     pub needs: Vec<(AppId, String)>,
+    /// Its files for other systems, where it is not the same everywhere: the one above is
+    /// then for Windows (see [`Package::on`]).
+    pub others: Vec<ForSystem>,
+}
+
+/// An add-on's file as it is made for one system. What counts is what the game is built for:
+/// one that Proton runs on Linux is Windows'.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForSystem {
+    pub os: Os,
+    pub url: String,
+    pub file_name: String,
+    pub sha256: Option<String>,
+}
+
+impl Package {
+    /// The same with the file for a game that is built for `os`.
+    pub fn on(&self, os: Os) -> Package {
+        let mut package = self.clone();
+        if let Some(its) = self.others.iter().find(|other| other.os == os) {
+            package.url = its.url.clone();
+            package.file_name = its.file_name.clone();
+            package.sha256 = its.sha256.clone();
+            package.size = None;
+        }
+        package
+    }
 }
 
 /// Where in a game an add-on goes, and in what shape its file is.
@@ -45,10 +73,18 @@ pub enum Place {
     /// Lovely, the loader without which Balatro takes no notice of mods: into the game's own
     /// folder.
     Lovely,
+    /// Hollow Knight: into a folder of this name among the mods of the Modding API, in the
+    /// game's own folder.
+    HollowKnight { folder: String },
+    /// The Modding API itself. It takes the place of files of the game's own, which are kept
+    /// and put back when it is taken out, and is made for this version of the game and no other.
+    HollowKnightApi { made_for: String },
 }
 
 /// Balatro's number at Steam.
 pub const BALATRO: u64 = 2_379_780;
+/// Hollow Knight's.
+pub const HOLLOW_KNIGHT: u64 = 367_520;
 
 /// The versions of World of Warcraft that are played side by side, each in a folder of its
 /// own beside the others.

@@ -3,7 +3,7 @@
 
 use super::{Kept, Told};
 use crate::install::Dirs;
-use crumpet_fetch::addons::{Place, Warcraft, BALATRO};
+use crumpet_fetch::addons::{Place, Warcraft, BALATRO, HOLLOW_KNIGHT};
 use crumpet_fetch::error::Result;
 use crumpet_fetch::platform::{Os, Platform};
 use crumpet_fetch::source::steam;
@@ -188,6 +188,39 @@ pub(super) fn program_in(folder: &Path, os: Os, number: u64) -> Option<(Build, P
     }
 }
 
+/// Where a game made with Unity has the libraries it runs, from its folder.
+pub(super) fn managed(build: Build, program: &Path) -> Option<String> {
+    let name = |path: Option<&std::ffi::OsStr>| Some(path?.to_str()?.to_string());
+    Some(match build {
+        Build::Mac => format!("{}/Contents/Resources/Data/Managed", name(program.file_name())?), // (not shown)
+        _ => format!("{}_Data/Managed", name(program.file_stem())?),                             // (not shown)
+    })
+}
+
+/// The library of a game made with Unity that is the game's own code.
+pub(super) const CODE: &str = "Assembly-CSharp.dll"; // (not shown)
+
+/// Does this library of the game's hold `name`? As it holds the names of what is in it, or as
+/// it holds words that it shows (two bytes to a letter).
+pub(super) fn code_holds(code: &Path, name: &str) -> bool {
+    /// Hollow Knight's is 4 MB.
+    const MOST: u64 = 64 * 1024 * 1024;
+    if !std::fs::metadata(code).is_ok_and(|there| there.is_file() && there.len() <= MOST) {
+        return false;
+    }
+    let Ok(code) = std::fs::read(code) else { return false };
+    let wide: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    [name.as_bytes(), &wide].iter().any(|name| code.windows(name.len()).any(|some| some == *name))
+}
+
+/// Is Hollow Knight's Modding API in the game in this folder?
+pub(super) fn modding_api_is_in(folder: &Path, build: Build) -> bool {
+    let os = if build == Build::Proton { Os::Linux } else { Os::Windows };
+    let code =
+        unity_in(folder, os).and_then(|(build, program)| Some(folder.join(managed(build, &program)?).join(CODE)));
+    code.is_some_and(|code| code_holds(&code, "ModHooks")) // (not shown)
+}
+
 /// The folder Balatro saves to: LÖVE's, for a game of that name.
 /// \[As Lovely's instructions have it, read on 2026-12-29. Not tried with the game.\]
 fn balatro_saves(places: &Places, folder: &Path, build: Build) -> Option<PathBuf> {
@@ -239,6 +272,9 @@ pub(super) fn find_in(places: &Places, chosen: &[PathBuf], place: &Place) -> Vec
         Place::Warcraft(_) => warcraft(places, chosen),
         Place::BepInEx(number) | Place::BepInExItself(number) => from_steam(places, *number).into_iter().collect(),
         Place::Balatro { .. } | Place::Lovely => from_steam(places, BALATRO).into_iter().collect(),
+        Place::HollowKnight { .. } | Place::HollowKnightApi { .. } => {
+            from_steam(places, HOLLOW_KNIGHT).into_iter().collect()
+        }
     }
 }
 
