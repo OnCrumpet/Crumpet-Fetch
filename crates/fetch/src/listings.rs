@@ -313,7 +313,10 @@ fn look_at(given: Given, wanted: &Wanted, own: &str) -> Option<(bool, Listing)> 
     let (before, follows, next) = around_the_name(&title, &name);
     // "Example Quest Nightfall" is the next game, "Example Quest Nightfall Edition" is not:
     // better a copy too few than another game's on this one's page. (Records have no next one.)
-    let known = |word: &String| is_plain(word) || is_edition(word) || by.contains(word);
+    // (A colour is a record's. Before a film's name it makes another film of it.)
+    let known = |word: &String| {
+        is_plain(word) || by.contains(word) || (is_edition(word) && (wanted.kind == Kind::Album || !is_colour(word)))
+    };
     let an_edition = |word: &String| ["edition", "version", "pressing"].contains(&word.as_str());
     if wanted.kind != Kind::Album && !follows.iter().all(known) && !follows.iter().any(an_edition) {
         return None;
@@ -851,35 +854,37 @@ fn is_edition(word: &str) -> bool {
         "heavyweight",
         "picture",
         "double",
-        "colored",
-        "coloured",
-        "black",
-        "white",
-        "blue",
-        "red",
-        "clear",
     ];
-    EDITIONS.contains(&word) || ["st", "nd", "rd", "th"].iter().any(|end| word.strip_suffix(end).is_some_and(is_number))
+    EDITIONS.contains(&word)
+        || is_colour(word)
+        || ["st", "nd", "rd", "th"].iter().any(|end| word.strip_suffix(end).is_some_and(is_number))
+}
+
+/// A record's colour, as shops name it.
+fn is_colour(word: &str) -> bool {
+    ["colored", "coloured", "black", "white", "blue", "red", "clear"].contains(&word)
 }
 
 /// What stands around its name in a listing's title: straight before it and straight after,
 /// up to the next dash or bracket; and all of what comes after that dash, where it is one.
 fn around_the_name(title: &str, name: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) {
+    // (A dash within a word, as in "Spider-Man", parts nothing.)
+    let spaced = title.replace(" -", " –").replace("- ", "– ");
     let mut parts: Vec<(char, Vec<String>)> = Vec::new();
     let mut opened = ' ';
-    for part in title.split_inclusive(['(', ')', '[', ']', '|', '–', '—', '-', '/', ',']) {
+    for part in spaced.split_inclusive(['(', ')', '[', ']', '|', '–', '—', '/', ',']) {
         parts.push((opened, words(part)));
         opened = part.chars().last().unwrap_or(' ');
     }
     let found = parts.iter().enumerate().find_map(|(at, (_, part))| {
         part.windows(name.len().max(1)).position(|some| some == name).map(|within| (at, within))
     });
-    // (A name with a dash in it is in no part whole: nothing is known, nothing is held
+    // (A name with such a dash in it is in no part whole: nothing is known, nothing is held
     // against it.)
     let Some((at, within)) = found else { return Default::default() };
     let part = &parts[at].1;
     // (In brackets a shop says what comes with it, or in which language.)
-    let next = parts.get(at + 1).filter(|(opened, _)| ['-', '–', '—'].contains(opened));
+    let next = parts.get(at + 1).filter(|(opened, _)| ['–', '—'].contains(opened));
     (
         part[..within].to_vec(),
         part[within + name.len()..].to_vec(),

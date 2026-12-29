@@ -158,6 +158,12 @@ fn another_thing_of_the_same_name_is_left_out() {
         assert!(!kept(not, &film("Example Night")), "{not}");
     }
     assert!(kept("Example Quest: Nightfall Edition - PS5", &wanted));
+    assert!(!kept("Red Example Night 4K Ultra-HD", &film("Example Night")));
+    // A dash within the name is part of it.
+    let dashed = game("Example-Hero");
+    assert!(kept("Example-hero - Sony PlayStation 2 (PS2)", &dashed) && kept("PS5-Example Hero", &dashed));
+    assert!(!kept("Example-Hero: Another Hero - PlayStation 4", &dashed));
+    assert!(!kept("Example-Hero - Nightfall - PS5", &dashed));
     // An album is told by who made it, where the shop says.
     let wanted = album("Blue Example", "Test Player");
     assert!(kept("Test Player - Blue Example (180g LP)", &wanted));
