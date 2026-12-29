@@ -48,7 +48,7 @@ pub fn place_of(section: Section) -> &'static str {
 
 /// What is switched on and off on this device. A name an app does not know (a newer
 /// app's) stays as it is.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Switches {
     /// The sources that are off, by their short names (see [`SourceKind::prefix`]).
@@ -60,13 +60,33 @@ pub struct Switches {
     /// Offer Android apps on Linux, set up to run through Teacake. Off until the person
     /// asks for them: they are made for touch, and need about 2 GB of room.
     pub android_apps: bool,
+    /// What a newer app has switches for and this one does not: written back as the file
+    /// has it, and otherwise left out of account.
+    #[serde(flatten)]
+    others: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for Switches {
     fn default() -> Switches {
-        Switches { sources_off: BTreeSet::new(), not_asked: BTreeSet::new(), windows_apps: true, android_apps: false }
+        Switches {
+            sources_off: BTreeSet::new(),
+            not_asked: BTreeSet::new(),
+            windows_apps: true,
+            android_apps: false,
+            others: Default::default(),
+        }
     }
 }
+
+/// By the switches this app knows.
+impl PartialEq for Switches {
+    fn eq(&self, other: &Switches) -> bool {
+        let known = |all: &Switches| (all.windows_apps, all.android_apps);
+        known(self) == known(other) && self.sources_off == other.sources_off && self.not_asked == other.not_asked
+    }
+}
+
+impl Eq for Switches {}
 
 impl Switches {
     pub fn source_on(&self, kind: SourceKind) -> bool {
@@ -149,6 +169,9 @@ impl Switches {
         }
         let _turn = crate::turn::Turn::wait(file);
         let took_in = self.take_in(file, was);
+        if let Some(theirs) = Switches::read(file) {
+            self.others = theirs.others;
+        }
         crate::library::write_private(file, serde_json::to_string_pretty(self)?.as_bytes())?;
         *was = self.clone();
         Ok(took_in)
@@ -216,6 +239,7 @@ impl OfMarket {
             not_asked,
             windows_apps: !self.hide_windows_apps,
             android_apps: self.show_android_apps,
+            ..Switches::default()
         }
     }
 }
@@ -285,6 +309,22 @@ mod tests {
         // A file that is gone says nothing.
         std::fs::remove_file(&file).unwrap();
         assert!(!games.take_in(&file, &mut games_was) && games == market);
+    }
+
+    #[test]
+    fn a_newer_apps_own_switches_stay_as_they_are() {
+        let library = library("newer");
+        let file = Switches::file(&library);
+        std::fs::write(&file, r#"{"windows_apps":false,"mac_apps":false}"#).unwrap();
+        let (mut ours, _) = Switches::open(&library);
+        let mut was = ours.clone();
+        assert_eq!(ours, Switches { windows_apps: false, ..Switches::default() });
+        // Changed by the newer one since: what the file holds counts.
+        std::fs::write(&file, r#"{"windows_apps":false,"mac_apps":true}"#).unwrap();
+        ours.android_apps = true;
+        ours.save_beside(&file, &mut was).unwrap();
+        let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!((&kept["mac_apps"], &kept["android_apps"]), (&true.into(), &true.into()));
     }
 
     #[test]
