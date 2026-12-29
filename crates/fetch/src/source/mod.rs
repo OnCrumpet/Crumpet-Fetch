@@ -10,6 +10,7 @@ pub mod fdroid;
 pub mod flathub;
 pub mod flatpaks;
 pub mod forgejo;
+pub mod freetogame;
 pub mod github;
 pub mod gitlab;
 pub mod gog;

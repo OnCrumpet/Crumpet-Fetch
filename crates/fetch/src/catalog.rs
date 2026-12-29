@@ -602,6 +602,10 @@ impl Catalog {
                 .kept_in(cache_dir.join("game-pass-names.json")),
         ));
         catalog.sources.push(Arc::new(
+            crate::source::freetogame::FreeToGame::new(shared.clone(), &platform)
+                .kept_in(cache_dir.join("freetogame.json")),
+        ));
+        catalog.sources.push(Arc::new(
             crate::source::amazon::Amazon::new(catalog.amazon_owned.clone(), &platform).in_country(country),
         ));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared).in_country(country)));
@@ -717,9 +721,9 @@ impl Catalog {
 
     /// Does Family mode leave out all this source has here? F-Droid gives no ages, and on
     /// a Linux all it shows is games: with an age chosen, none of them is known to be for it.
+    /// FreeToGame gives none either, and has only games.
     fn nobody_rates(&self, kind: SourceKind) -> bool {
-        kind == SourceKind::FDroid
-            && self.platform.runs_android()
+        (kind == SourceKind::FreeToGame || (kind == SourceKind::FDroid && self.platform.runs_android()))
             && self.parental.family_mode
             && self.parental.up_to_age.is_some()
     }
@@ -756,11 +760,11 @@ impl Catalog {
     /// is more than a name to say it is the same app (`merge::surely_same`). Code
     /// hosts are not asked: anyone may call a project anything, and a search finds
     /// those. Each source is asked once for an app in a run, whatever it answers;
-    /// nothing for a website, a torrent or a list of the person's own.
+    /// nothing for a website, a torrent, a list of the person's own or a game of FreeToGame's.
     pub fn elsewhere(&self, app: &AppSummary) -> Vec<AppSummary> {
-        use SourceKind::{FlatpakStore, Gog, Own, Steam, Torrent, Web};
+        use SourceKind::{FlatpakStore, FreeToGame, Gog, Own, Steam, Torrent, Web};
         static ASKED: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
-        let apart = [Web, Torrent, Own, FlatpakStore];
+        let apart = [Web, Torrent, Own, FlatpakStore, FreeToGame];
         if apart.contains(&app.id.source) || app.name.trim().chars().count() < 2 {
             return Vec::new();
         }
@@ -2081,6 +2085,7 @@ impl Catalog {
             | SourceKind::Amazon
             | SourceKind::Launchers
             | SourceKind::XboxCloud
+            | SourceKind::FreeToGame
             | SourceKind::GooglePlay
             | SourceKind::Own
             | SourceKind::Repo

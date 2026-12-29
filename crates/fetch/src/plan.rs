@@ -362,6 +362,20 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 command: None,
             };
         }
+        // A list of games, not a store: what is behind its page is the makers' own.
+        Format::StoreApp if crate::source::freetogame::page_ok(&asset.url) => {
+            return InstallPlan {
+                action: Action::OpenStore,
+                verb: "See it on FreeToGame".to_string(),
+                steps: vec![
+                    "Crumpet Market opens the game's page at FreeToGame, a website that lists free-to-play games"
+                        .to_string(),
+                    "From there you go on to the game's own site, to play it or to install it".to_string(),
+                    "Crumpet Market downloads nothing itself".to_string(),
+                ],
+                command: None,
+            };
+        }
         Format::AmazonGame => {
             let last = match p.os {
                 crate::platform::Os::Linux => "It is set up to run on Linux through Proton, in a folder of its own",
@@ -575,5 +589,6 @@ pub fn store_link_ok(url: &str) -> bool {
         || url
             .strip_prefix("https://play.google.com/store/apps/details?id=")
             .is_some_and(|name| crate::model::valid_key(crate::model::SourceKind::GooglePlay, name))
+        || crate::source::freetogame::page_ok(url)
         || crate::source::live::buying_page(url).is_some()
 }

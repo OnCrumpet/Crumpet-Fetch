@@ -73,6 +73,9 @@ pub enum SourceKind {
     /// Games streamed from Microsoft's computers and played in the browser, with an Xbox
     /// Game Pass membership (see [`crate::gamepass`]).
     XboxCloud,
+    /// FreeToGame's list of games for Windows and the browser that cost nothing to play:
+    /// each opens its page there (see `source::freetogame`).
+    FreeToGame,
 }
 
 /// What kind of place a source is, for listing the many there are in a few groups.
@@ -102,7 +105,7 @@ impl SourceGroup {
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 31] = {
+    pub const ALL: [SourceKind; 32] = {
         use SourceKind::*;
         [
             GitHub,
@@ -136,6 +139,7 @@ impl SourceKind {
             Amazon,
             Launchers,
             XboxCloud,
+            FreeToGame,
         ]
     };
 
@@ -159,6 +163,7 @@ impl SourceKind {
                 | SourceKind::Amazon
                 | SourceKind::Launchers
                 | SourceKind::XboxCloud
+                | SourceKind::FreeToGame
         )
     }
 
@@ -199,6 +204,7 @@ impl SourceKind {
             SourceKind::Amazon => "Amazon Games",
             SourceKind::Launchers => "Game launchers",
             SourceKind::XboxCloud => "Xbox Cloud Gaming",
+            SourceKind::FreeToGame => "FreeToGame",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -239,6 +245,7 @@ impl SourceKind {
                 "Games played through Battle.net, Ubisoft Connect, the EA app and Rockstar's launcher"
             }
             SourceKind::XboxCloud => "Games played in the browser, with an Xbox Game Pass membership",
+            SourceKind::FreeToGame => "Free-to-play games for Windows and the browser, from FreeToGame.com",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -274,6 +281,7 @@ impl SourceKind {
             SourceKind::Amazon => "amazon",
             SourceKind::Launchers => "launcher",
             SourceKind::XboxCloud => "xcloud",
+            SourceKind::FreeToGame => "freetogame",
         }
     }
 }
@@ -324,6 +332,7 @@ impl AppId {
             "amazon" => SourceKind::Amazon,
             "launcher" => SourceKind::Launchers,
             "xcloud" => SourceKind::XboxCloud,
+            "freetogame" => SourceKind::FreeToGame,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -524,6 +533,8 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         | SourceKind::Launchers
         // (A cloud game's page needs its name in its address, so its entry carries it.)
         | SourceKind::XboxCloud
+        // (FreeToGame's pages go by a word, which its entries carry.)
+        | SourceKind::FreeToGame
         | SourceKind::Own
         | SourceKind::Recipe
         | SourceKind::Torrent
@@ -626,7 +637,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         | SourceKind::Homebrew => ok(key, &['+', '@']) && !key.starts_with('-'),
         SourceKind::Snap => key.len() <= 40 && ok(key, &[]) && !key.starts_with('-'),
         // A number the store gave the app.
-        SourceKind::Steam | SourceKind::MacAppStore | SourceKind::Gog => {
+        SourceKind::Steam | SourceKind::MacAppStore | SourceKind::Gog | SourceKind::FreeToGame => {
             (1..=12).contains(&key.len()) && key.chars().all(|c| c.is_ascii_digit())
         }
         SourceKind::Amazon => crate::account::amazon_key_ok(key),
@@ -700,6 +711,7 @@ impl AppSummary {
                     | SourceKind::Amazon
                     | SourceKind::Launchers
                     | SourceKind::XboxCloud
+                    | SourceKind::FreeToGame
             )
     }
 
