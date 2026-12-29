@@ -102,7 +102,8 @@ impl Item {
         Some(Entry {
             project: project.as_ref().and_then(|id| crate::model::source_page(id, "")).unwrap_or_default(),
             file: file.unwrap_or_default().to_string(),
-            about: super::kept_list::one_line(&self.description),
+            // (Some makers wrote theirs for a web page.)
+            about: super::kept_list::one_line(&crate::news::without_tags(&self.description)),
             author: self.authors.iter().find_map(|author| author.name.clone()).unwrap_or_default(),
             license: self.license.clone().unwrap_or_default(),
             categories: self

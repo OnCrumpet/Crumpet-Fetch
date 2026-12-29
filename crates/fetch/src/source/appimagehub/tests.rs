@@ -19,7 +19,7 @@ fn item(json: serde_json::Value) -> Option<Entry> {
 #[test]
 fn an_entry_leads_to_its_project() {
     let lamps = item(serde_json::json!({
-        "name": "My_Lamps", "description": "Switches\nlamps", "categories": ["Utility;Qt"],
+        "name": "My_Lamps", "description": "<p>Switches\nlamps</p>", "categories": ["Utility;Qt"],
         "authors": [{"name": "ann", "url": "https://github.com/ann"}], "license": "MIT",
         "links": [{"type": "GitHub", "url": "ann/lamps"}, {"type": "Download", "url": "https://github.com/ann/lamps/releases"}],
         "icons": ["My_Lamps/icons/64x64/my lamps.png"], "screenshots": ["My_Lamps/shot.png", "https://elsewhere.example/x.png"],
@@ -36,6 +36,9 @@ fn an_entry_leads_to_its_project() {
     // Only pictures the list has itself.
     assert_eq!(lamps.pictures, ["https://appimage.github.io/database/My_Lamps/shot.png"]);
 
+    // Most say the project's name and nothing else.
+    let named = item(serde_json::json!({"name": "Lamps", "links": [{"type": "GitHub", "url": "ann/lamps"}]}));
+    assert_eq!(named.unwrap().project, "https://github.com/ann/lamps");
     let nothing = serde_json::json!({"name": "Bare", "categories": [null], "authors": null, "license": null, "links": null, "icons": null, "screenshots": null});
     assert!(item(nothing).is_none(), "there is nothing to fetch");
 }

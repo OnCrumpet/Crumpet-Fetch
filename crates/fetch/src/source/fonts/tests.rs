@@ -35,7 +35,7 @@ fn sources() -> serde_json::Value {
 fn fonts(test: &str) -> Fonts {
     let families = serde_json::json!([
         family("harbor", "Harbor", "sans-serif", "OFL-1.1", "active", &["/Feeling/Calm"]),
-        family("harbor-mono", "Harbor Mono", "monospace", "OFL-1.1", "active", &[]),
+        family("harbor-mono", "Harbor Mono", "monospace", "OFL-1.1", "active", &["/Feeling/Calm"]),
         family("quay", "Quay", "sans-serif", "Apache-2.0", "active", &["/Feeling/Calm"]),
         family("signal", "Signal", "display", "UFL-1.0", "active", &[]),
         family("harbor-old", "Harbor Old", "sans-serif", "OFL-1.1", "deprecated", &["/Feeling/Calm"]),

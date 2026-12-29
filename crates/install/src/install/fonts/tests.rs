@@ -104,6 +104,7 @@ fn removing_a_font_removes_that_font() {
     for folder in [ours.join("harbor"), ours.join("quay"), place.join("mine")] {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("a.ttf"), "").unwrap();
+        std::fs::write(folder.join("LICENSE.txt"), "").unwrap();
     }
     for not in [place.join("mine"), ours.clone(), place.clone(), ours.join("harbor/a.ttf"), ours.join("..")] {
         assert_eq!(remove(&dirs, &not), None, "{}", not.display());
@@ -111,4 +112,54 @@ fn removing_a_font_removes_that_font() {
     assert!(super::super::remove_placed(&dirs, &ours.join("harbor")));
     assert_eq!(names(&ours), ["quay"]);
     assert_eq!(remove(&dirs, &ours.join("harbor")), Some(false), "it is gone already");
+}
+
+/// What Windows does while a program shows the font: its folder cannot be moved, and
+/// here a file in it cannot be deleted either.
+#[test]
+#[cfg(windows)]
+fn a_font_that_is_in_use_is_replaced_all_the_same() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const READ_ONLY_FOR_OTHERS: u32 = 1;
+    let place = place("held");
+    let ours = place.join("crumpet");
+    let install = |text: &'static str| {
+        let font = Registry(vec![("Harbor-Regular.ttf", text)], false);
+        install_in(&font, &place, &files_at("harbor"), &mut |_, _| true, &|_| {}).unwrap()
+    };
+    let read = |folder: &Path| std::fs::read_to_string(folder.join("Harbor-Regular.ttf")).unwrap();
+    let first = install("first");
+    let hold = |folder: &Path| {
+        let mut open = std::fs::OpenOptions::new();
+        open.read(true).share_mode(READ_ONLY_FOR_OTHERS).open(folder.join("Harbor-Regular.ttf")).unwrap()
+    };
+    let held = hold(&first);
+    let second = install("second");
+    assert_eq!((second.clone(), read(&second).as_str()), (ours.join("harbor (2)"), "second"));
+    assert_eq!(in_use(&ours, "harbor"), Some(second.clone()));
+    // Once nothing holds it, what was left goes.
+    drop(held);
+    let third = install("third");
+    assert_eq!((names(&ours), read(&third).as_str()), (vec!["harbor".to_string()], "third"));
+    // Taken away while it is held, it is gone for whoever looks, and its files later.
+    let held = hold(&third);
+    assert!(retire(&third) && in_use(&ours, "harbor").is_none() && third.exists());
+    drop(held);
+    tidy(&ours);
+    assert!(!third.exists());
+}
+
+#[test]
+fn what_is_left_of_a_font_is_tidied_and_nothing_else() {
+    let place = place("tidy");
+    let ours = place.join("crumpet");
+    for (folder, licence) in [("harbor", false), ("quay", true), (".pier.new", false)] {
+        std::fs::create_dir_all(ours.join(folder)).unwrap();
+        std::fs::write(ours.join(folder).join("a.ttf"), "").unwrap();
+        if licence {
+            std::fs::write(ours.join(folder).join("LICENSE.txt"), "").unwrap();
+        }
+    }
+    tidy(&ours);
+    assert_eq!(names(&ours), [".pier.new", "quay"]);
 }

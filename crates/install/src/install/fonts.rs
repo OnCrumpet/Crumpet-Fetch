@@ -69,10 +69,42 @@ pub fn install(
         .ok_or_else(|| Error::Unsupported("This device has no place for fonts of your own.".to_string()))?;
     let done = install_in(http, &place, url, progress, &forget);
     // (Also where it did not go through: the version before was told to go, and stayed.)
-    if let Some(folder) = id_in(url).map(|id| place.join(OURS).join(id)).filter(|folder| folder.is_dir()) {
+    if let Some(folder) = id_in(url).and_then(|id| in_use(&place.join(OURS), id)) {
         made_known(&folder);
     }
     done
+}
+
+/// The folder names a font may have, the first that is free being taken: its id, and
+/// where Windows still holds an earlier version's files, that with a number (no font's
+/// id has brackets in it).
+fn names_for(id: &str) -> impl Iterator<Item = String> + '_ {
+    std::iter::once(id.to_string()).chain((2..100).map(move |n| format!("{id} ({n})")))
+}
+
+/// The folder font `id` is in now.
+fn in_use(ours: &Path, id: &str) -> Option<PathBuf> {
+    names_for(id).map(|name| ours.join(name)).find(|folder| folder.join(LICENCE).is_file())
+}
+
+/// Take a font's folder away. On Windows a program that shows the font holds its files,
+/// and some may stay for now: its licence goes first, and a folder without one is what
+/// is left of a font, for [`tidy`]. Says whether the font is gone, as far as anybody
+/// who looks for it is concerned.
+fn retire(folder: &Path) -> bool {
+    let gone = std::fs::remove_file(folder.join(LICENCE)).is_ok();
+    std::fs::remove_dir_all(folder).is_ok() || gone
+}
+
+/// Take away what is left of fonts whose files were held when they went.
+fn tidy(ours: &Path) {
+    for entry in std::fs::read_dir(ours).into_iter().flatten().flatten() {
+        // (One that is being fetched has a name with a dot in front.)
+        let left = !entry.file_name().to_string_lossy().starts_with('.') && !entry.path().join(LICENCE).exists();
+        if left && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// [`install`] with the person's fonts in `place`. `leaving` is told the folder of the
@@ -87,28 +119,40 @@ fn install_in(
     let id = id_in(url).ok_or_else(|| Error::Unsupported("That is not a font's address.".to_string()))?; // (not shown)
     let font = files_in(&http.get(&files_at(id))?)?;
     let ours = place.join(OURS);
-    let folder = ours.join(id);
+    tidy(&ours);
+    let now = in_use(&ours, id);
     // Fetched beside where it goes, so that putting it in place is one move; under a name
     // that is no font's, and whose files (`.part`) no program takes for fonts.
     let work = ours.join(format!(".{id}.new")); // (not shown)
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)?;
     let done = fetch(http, &font, &work, progress).and_then(|_| {
+        let free = || names_for(id).map(|name| ours.join(name)).find(|folder| !folder.exists());
+        let no_place = || Error::Unsupported("There is no folder left for the font.".to_string()); // (not shown)
+        let Some(now) = now else {
+            let folder = free().ok_or_else(no_place)?;
+            std::fs::rename(&work, &folder)?;
+            return Ok(folder);
+        };
+        leaving(&now);
         let before = ours.join(format!(".{id}.old")); // (not shown)
         let _ = std::fs::remove_dir_all(&before);
-        let had = folder.is_dir();
-        if had {
-            leaving(&folder);
-            std::fs::rename(&folder, &before)?;
+        if std::fs::rename(&now, &before).is_err() {
+            // Windows moves no folder with a file in it that some program has open. The
+            // new version goes beside it, as Windows' own installer of fonts does it, and
+            // the one before goes when nothing holds it any more.
+            let folder = free().ok_or_else(no_place)?;
+            std::fs::rename(&work, &folder)?;
+            retire(&now);
+            return Ok(folder);
         }
+        let folder = free().ok_or_else(no_place)?;
         if let Err(why) = std::fs::rename(&work, &folder) {
-            if had {
-                let _ = std::fs::rename(&before, &folder);
-            }
+            let _ = std::fs::rename(&before, &now);
             return Err(why.into());
         }
         let _ = std::fs::remove_dir_all(&before);
-        Ok(folder.clone())
+        Ok(folder)
     });
     let _ = std::fs::remove_dir_all(&work);
     done
@@ -144,12 +188,9 @@ pub fn remove(dirs: &Dirs, path: &Path) -> Option<bool> {
         return None;
     }
     forget(path);
-    let gone = std::fs::remove_dir_all(path).is_ok();
-    match gone {
-        true => made_known(&ours),
-        // (Still in use, on Windows: what is left of it goes on working.)
-        false => made_known(path),
-    }
+    let gone = retire(path);
+    made_known(if gone { &ours } else { path });
+    tidy(&ours);
     Some(gone)
 }
 
