@@ -11,49 +11,49 @@ use crate::meta::wikidata::language_code;
 const PLACES: &[(&str, &str, &str)] = &[
     // (not shown: names of places)
     ("webtoons.com", "WEBTOON", ""),
-    ("mangaplus.shueisha.co.jp", "MANGA Plus", ""),
+    ("mangaplus.shueisha.co.jp", "MANGA Plus", ""), // (not shown)
     ("viz.com", "VIZ", "en"),
     ("tapas.io", "Tapas", "en"),
     ("manta.net", "Manta", "en"),
     ("tappytoon.com", "Tappytoon", ""),
-    ("pocketcomics.com", "Pocket Comics", "en"),
+    ("pocketcomics.com", "Pocket Comics", "en"), // (not shown)
     ("comikey.com", "Comikey", ""),
     ("azuki.co", "Azuki", "en"),
     ("kmanga.kodansha.com", "K MANGA", "en"),
     ("kodansha.us", "Kodansha", "en"),
-    ("global.manga-up.com", "Manga UP!", "en"),
+    ("global.manga-up.com", "Manga UP!", "en"), // (not shown)
     ("mangaplaza.com", "MangaPlaza", "en"),
-    ("global.bookwalker.jp", "BOOK WALKER", "en"),
-    ("yenpress.com", "Yen Press", "en"),
-    ("sevenseasentertainment.com", "Seven Seas", "en"),
-    ("darkhorse.com", "Dark Horse", "en"),
+    ("global.bookwalker.jp", "BOOK WALKER", "en"), // (not shown)
+    ("yenpress.com", "Yen Press", "en"), // (not shown)
+    ("sevenseasentertainment.com", "Seven Seas", "en"), // (not shown)
+    ("darkhorse.com", "Dark Horse", "en"), // (not shown)
     ("webnovel.com", "Webnovel", "en"),
     ("lezhinus.com", "Lezhin", "en"),
     ("lezhinfr.com", "Lezhin", "fr"),
     ("lezhinde.com", "Lezhin", "de"),
     ("lezhin.com", "Lezhin", "ko"),
-    ("comic.naver.com", "Naver Webtoon", "ko"),
-    ("series.naver.com", "Naver Series", "ko"),
+    ("comic.naver.com", "Naver Webtoon", "ko"), // (not shown)
+    ("series.naver.com", "Naver Series", "ko"), // (not shown)
     ("page.kakao.com", "KakaoPage", "ko"),
-    ("th.kakaowebtoon.com", "Kakao Webtoon", "th"),
-    ("webtoon.kakao.com", "Kakao Webtoon", "ko"),
+    ("th.kakaowebtoon.com", "Kakao Webtoon", "th"), // (not shown)
+    ("webtoon.kakao.com", "Kakao Webtoon", "ko"), // (not shown)
     ("ridibooks.com", "RIDI", "ko"),
     ("mrblue.com", "Mr. Blue", "ko"),
-    ("shonenjumpplus.com", "Shonen Jump+", "ja"),
+    ("shonenjumpplus.com", "Shonen Jump+", "ja"), // (not shown)
     ("zebrack-comic.shueisha.co.jp", "Zebrack", "ja"),
-    ("ynjn.jp", "Young Jump+", "ja"),
-    ("manga.line.me", "LINE Manga", "ja"),
+    ("ynjn.jp", "Young Jump+", "ja"), // (not shown)
+    ("manga.line.me", "LINE Manga", "ja"), // (not shown)
     ("piccoma.com", "Piccoma", "ja"),
-    ("comic.pixiv.net", "pixiv Comic", "ja"),
-    ("comic-walker.com", "Comic Walker", "ja"),
-    ("tonarinoyj.jp", "Tonari no Young Jump", "ja"),
-    ("sunday-webry.com", "Sunday Webry", "ja"),
-    ("dongmanmanhua.cn", "Dongman Manhua", "zh-hans"),
-    ("manga.bilibili.com", "Bilibili Comics", "zh-hans"),
+    ("comic.pixiv.net", "pixiv Comic", "ja"), // (not shown)
+    ("comic-walker.com", "Comic Walker", "ja"), // (not shown)
+    ("tonarinoyj.jp", "Tonari no Young Jump", "ja"), // (not shown)
+    ("sunday-webry.com", "Sunday Webry", "ja"), // (not shown)
+    ("dongmanmanhua.cn", "Dongman Manhua", "zh-hans"), // (not shown)
+    ("manga.bilibili.com", "Bilibili Comics", "zh-hans"), // (not shown)
     ("kuaikanmanhua.com", "Kuaikan", "zh-hans"),
-    ("ac.qq.com", "Tencent Comics", "zh-hans"),
+    ("ac.qq.com", "Tencent Comics", "zh-hans"), // (not shown)
     ("carlsen.de", "Carlsen", "de"),
-    ("egmont-manga.de", "Egmont Manga", "de"),
+    ("egmont-manga.de", "Egmont Manga", "de"), // (not shown)
     ("tokyopop.de", "Tokyopop", "de"),
     ("altraverse.de", "altraverse", "de"),
     ("panini.it", "Panini", "it"),
@@ -71,10 +71,10 @@ const PLACES: &[(&str, &str, &str)] = &[
 const LANGUAGES: &[(&str, &str)] = &[
     // (not shown: read, never written)
     ("English", "en"), ("French", "fr"), ("German", "de"), ("Spanish", "es"), ("Italian", "it"),
-    ("Portuguese", "pt"), ("Portugese", "pt"), ("Brazilian Portuguese", "pt"), ("Polish", "pl"),
+    ("Portuguese", "pt"), ("Portugese", "pt"), ("Brazilian Portuguese", "pt"), ("Polish", "pl"), // (not shown)
     ("Russian", "ru"), ("Turkish", "tr"), ("Japanese", "ja"), ("Korean", "ko"), ("Chinese", "zh-hans"),
-    ("S.Chinese", "zh-hans"), ("S. Chinese", "zh-hans"), ("Simplified Chinese", "zh-hans"),
-    ("T.Chinese", "zh-hant"), ("T. Chinese", "zh-hant"), ("Traditional Chinese", "zh-hant"),
+    ("S.Chinese", "zh-hans"), ("S. Chinese", "zh-hans"), ("Simplified Chinese", "zh-hans"), // (not shown)
+    ("T.Chinese", "zh-hant"), ("T. Chinese", "zh-hant"), ("Traditional Chinese", "zh-hant"), // (not shown)
     ("Indonesian", "id"), ("Thai", "th"), ("Vietnamese", "vi"), ("Arabic", "ar"),
 ];
 

@@ -31,7 +31,7 @@ pub struct Public {
 pub const PUBLIC: [Public; 2] = [
     Public {
         plugin: "books:standard-ebooks", // (not shown)
-        name: "Standard Ebooks",
+        name: "Standard Ebooks",         // (not shown)
         feed: "https://standardebooks.org/feeds/atom/new-releases",
         page: "https://standardebooks.org/",
     },

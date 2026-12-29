@@ -58,6 +58,7 @@ pub struct Found {
 impl std::fmt::Debug for Found {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Found {{ {:?} {} signed: {} }}", self.software, self.address, self.signed)
+        // (not shown)
     }
 }
 

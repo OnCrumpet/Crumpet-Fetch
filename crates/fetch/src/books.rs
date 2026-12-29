@@ -99,10 +99,10 @@ impl Place {
     const ALL: [Place; 5] =
         [Place::OpenLibrary, Place::Gutenberg, Place::Hardcover, Place::LibriVox, Place::MangaUpdates];
 
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
-            Place::OpenLibrary => "Open Library",
-            Place::Gutenberg => "Project Gutenberg",
+            Place::OpenLibrary => "Open Library",    // (not shown)
+            Place::Gutenberg => "Project Gutenberg", // (not shown)
             Place::Hardcover => "Hardcover",
             Place::LibriVox => "LibriVox",
             Place::MangaUpdates => "MangaUpdates",

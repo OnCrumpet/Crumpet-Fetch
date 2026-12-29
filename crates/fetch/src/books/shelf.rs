@@ -37,6 +37,8 @@ const MOST: usize = 100_000;
 /// How many folders of a catalogue are opened to find its books, where it has no list of
 /// them all.
 const FOLDERS: usize = 300;
+/// What Komga calls the newest, in small letters.
+const RECENT: &str = "recently added"; // (not shown)
 /// The most one page of a catalogue may be.
 const PAGE: u64 = 32 * 1024 * 1024;
 
@@ -503,7 +505,7 @@ fn whole(first: &opds::Feed) -> Option<String> {
         let new = |url: &str| url.split('?').next().is_some_and(|path| path.trim_end_matches('/').ends_with("/new"));
         let found = folders().find(|(_, inside)| new(inside));
         let found = found.or_else(|| folders().find(|(entry, _)| says(entry, "newest"))); // (not shown)
-        found.or_else(|| folders().find(|(entry, _)| says(entry, "recently added"))).map(|(_, inside)| inside)
+        found.or_else(|| folders().find(|(entry, _)| says(entry, RECENT))).map(|(_, inside)| inside)
         // (not shown)
     })
 }

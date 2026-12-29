@@ -31,10 +31,10 @@ pub struct Source {
 pub const SOURCES: [Source; 8] = [
     Source { plugin: "books:mangaupdates", name: "MangaUpdates", page: "https://www.mangaupdates.com/", about: "Manga, webcomics and light novels, with links to their official translations." },
     Source { plugin: WEBTOON, name: "WEBTOON", page: "https://www.webtoons.com/", about: "New episodes of the series you follow, from WEBTOON's own feeds." },
-    Source { plugin: "books:open-library", name: "Open Library", page: "https://openlibrary.org/", about: "The books most people keep on their shelves there." },
-    Source { plugin: "books:gutenberg", name: "Project Gutenberg", page: "https://www.gutenberg.org/", about: "Tens of thousands of older books, free to read." },
+    Source { plugin: "books:open-library", name: Place::OpenLibrary.label(), page: "https://openlibrary.org/", about: "The books most people keep on their shelves there." },
+    Source { plugin: "books:gutenberg", name: Place::Gutenberg.label(), page: "https://www.gutenberg.org/", about: "Tens of thousands of older books, free to read." },
     Source { plugin: "books:librivox", name: "LibriVox", page: "https://librivox.org/", about: "Audiobooks read by volunteers, free to hear." },
-    Source { plugin: "books:standard-ebooks", name: "Standard Ebooks", page: "https://standardebooks.org/", about: "Older books, carefully made anew and free." },
+    Source { plugin: "books:standard-ebooks", name: super::opds::PUBLIC[0].name, page: "https://standardebooks.org/", about: "Older books, carefully made anew and free." },
     Source { plugin: "books:kiwix", name: "Kiwix", page: "https://library.kiwix.org/", about: "Encyclopedias and other reference works to keep for reading offline." },
     Source { plugin: "books:hardcover", name: "Hardcover", page: "https://hardcover.app/", about: "Every book, found with your own key." },
 ];
@@ -73,7 +73,7 @@ impl Files {
         Files {
             choices: named("books.json"),
             following: named("following.json"),
-            shelves: cache.join(format!("{before}book-shelves")),
+            shelves: cache.join(format!("{before}book-shelves")), // (not shown)
         }
     }
 }
