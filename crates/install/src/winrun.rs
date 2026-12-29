@@ -941,6 +941,37 @@ pub fn run_with(
     }
 }
 
+/// Put in the pieces a recipe names: all at once, which takes the least time. winetricks
+/// stops at the first that it cannot have (some come from one old server only), and the
+/// others would be missing for it: then each is put in by itself, and what cannot be had is
+/// left out and written in the log. The program is not installed only when none can be had,
+/// or when WebView2 cannot: what asks for it signs in in it, and shows an empty window.
+/// [Seen 2026-12-29: web.archive.org, the only place for `msls31`, answered "too many
+/// requests", and Battle.net could not be installed at all.]
+fn put_in_pieces(pieces: &[String], run: &mut dyn FnMut(&[&str]) -> Result<()>) -> Result<()> {
+    let all: Vec<&str> = pieces.iter().map(String::as_str).collect();
+    let stopped = match run(&all) {
+        Err(e) if !matches!(e, Error::Cancelled) && all.len() > 1 => e,
+        done => return done,
+    };
+    let mut left_out = Vec::new();
+    for piece in &all {
+        match run(&[piece]) {
+            Ok(()) => {}
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) if *piece == "webview2" => return Err(e),
+            Err(e) => {
+                crate::install::journal::note(format!("Left out {piece}: {e}")); // (not shown)
+                left_out.push(*piece);
+            }
+        }
+    }
+    match left_out.len() == all.len() {
+        true => Err(stopped),
+        false => Ok(()),
+    }
+}
+
 /// Write what starts an installed program: a small script, so that the app menu, the
 /// store's Open button and a terminal all start it the same way.
 pub fn write_launcher(folder: &Path, runner: &Path, program: &Path) -> Result<PathBuf> {
@@ -1216,8 +1247,9 @@ pub fn install_in(
                     "Putting in what it needs first: {}.",
                     recipe.winetricks.join(", ")
                 ));
-                let pieces: Vec<&str> = recipe.winetricks.iter().map(String::as_str).collect();
-                run_with(&runner, &prefix, Path::new("winetricks"), &pieces, &recipe_says, progress, &mut || false)?;
+                put_in_pieces(&recipe.winetricks, &mut |pieces: &[&str]| {
+                    run_with(&runner, &prefix, Path::new("winetricks"), pieces, &recipe_says, progress, &mut || false)
+                })?;
             }
         }
         // None any more (it had one at an earlier install): nothing of it is left to be read.
@@ -1417,6 +1449,50 @@ mod tests {
     }
 
     /// The EA app's own folders (seen on Arch, 2026-12-24).
+    #[test]
+    fn a_piece_that_cannot_be_had_does_not_keep_the_others_out() {
+        let pieces: Vec<String> = ["old", "font", "webview2"].map(String::from).to_vec();
+        let lost = |what: &str| Err(Error::Unsupported(format!("{what} is gone")));
+        // All of them at once, where all can be had.
+        let mut ran = Vec::new();
+        put_in_pieces(&pieces, &mut |some| {
+            ran.push(some.join(" "));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(ran, ["old font webview2"]);
+        // One cannot: the others go in one by one.
+        ran.clear();
+        put_in_pieces(&pieces, &mut |some| {
+            ran.push(some.join(" "));
+            if some.contains(&"old") {
+                lost("old")
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert_eq!(ran, ["old font webview2", "old", "font", "webview2"]);
+        // None can: it is not installed without any. Nor is it gone on with once stopped.
+        let said = put_in_pieces(&pieces, &mut |some| lost(some[0])).unwrap_err().to_string();
+        assert!(said.contains("is gone"), "{said}");
+        let no_window = put_in_pieces(&pieces, &mut |some| match some.contains(&"webview2") {
+            true => lost("webview2"),
+            false => Ok(()),
+        });
+        assert!(no_window.unwrap_err().to_string().contains("webview2 is gone"));
+        ran.clear();
+        let stopped = put_in_pieces(&pieces, &mut |some| {
+            ran.push(some.join(" "));
+            if some.len() > 1 {
+                lost("old")
+            } else {
+                Err(Error::Cancelled)
+            }
+        });
+        assert!(matches!(stopped, Err(Error::Cancelled)) && ran.len() == 2, "{ran:?}");
+    }
+
     #[test]
     fn a_program_kept_below_its_version_is_found() {
         let dirs = dirs("by-version");
