@@ -83,6 +83,10 @@ pub enum SourceKind {
     /// What others made for an app, from the site that has them (see `source::extensions`):
     /// `<site>/<whose>/<name>`. Each is shown as its site's.
     Extensions,
+    /// Games another program on this device installed or keeps (Lutris, Bottles, a
+    /// shortcut in Steam), of which no store Crumpet knows has an id: the key names the
+    /// program and what it calls the game (see [`crate::elsewhere`]).
+    Elsewhere,
 }
 
 /// What kind of place a source is, for listing the many there are in a few groups.
@@ -112,7 +116,7 @@ impl SourceGroup {
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 34] = {
+    pub const ALL: [SourceKind; 35] = {
         use SourceKind::*;
         [
             GitHub,
@@ -149,6 +153,7 @@ impl SourceKind {
             Itch,
             AddOns,
             Extensions,
+            Elsewhere,
         ]
     };
 
@@ -156,7 +161,9 @@ impl SourceKind {
     pub fn group(self) -> SourceGroup {
         match self {
             kind if kind.is_forge() => SourceGroup::OpenSource,
-            kind if kind.has_only_games() || matches!(kind, SourceKind::Retro | SourceKind::AddOns) => {
+            kind if kind.has_only_games()
+                || matches!(kind, SourceKind::Retro | SourceKind::AddOns | SourceKind::Elsewhere) =>
+            {
                 SourceGroup::Games
             }
             SourceKind::Own | SourceKind::FlatpakStore => SourceGroup::Added,
@@ -226,6 +233,7 @@ impl SourceKind {
             SourceKind::Itch => "itch.io",
             SourceKind::AddOns => "Game add-ons",
             SourceKind::Extensions => "App add-ons",
+            SourceKind::Elsewhere => "Other launchers",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -269,6 +277,7 @@ impl SourceKind {
             SourceKind::Itch => "Independent games, put up by the people who make them",
             SourceKind::AddOns => "Made by other players, for World of Warcraft and a few other games",
             SourceKind::Extensions => "Made by others, for VSCodium, Blender, Kodi and GNOME",
+            SourceKind::Elsewhere => "Games that other programs on this device installed",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -307,6 +316,7 @@ impl SourceKind {
             SourceKind::Itch => "itch",
             SourceKind::AddOns => "addon",
             SourceKind::Extensions => "ext",
+            SourceKind::Elsewhere => "elsewhere",
         }
     }
 }
@@ -360,6 +370,7 @@ impl AppId {
             "itch" => SourceKind::Itch,
             "addon" => SourceKind::AddOns,
             "ext" => SourceKind::Extensions,
+            "elsewhere" => SourceKind::Elsewhere,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -578,6 +589,7 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         | SourceKind::Torrent
         | SourceKind::Repo
         | SourceKind::Retro
+        | SourceKind::Elsewhere
         | SourceKind::FlatpakStore => return None,
     })
 }
@@ -654,6 +666,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         SourceKind::Recipe => crate::recipe::valid_id(key),
         SourceKind::Torrent => crate::torrent::valid_hash(key) && key == key.to_ascii_lowercase(),
         SourceKind::Retro => std::path::Path::new(key).is_absolute(),
+        SourceKind::Elsewhere => crate::elsewhere::key_ok(key),
         // The person's source, then the app's id within it.
         SourceKind::Own => {
             matches!(key.split_once('/'), Some((source, app)) if ok(source, &[]) && ok(app, &[]) && key.len() <= 120)
@@ -1358,7 +1371,7 @@ pub fn date_from_unix(secs: i64) -> String {
 }
 
 /// Days since the Unix epoch for a `YYYY-MM-DD` date (Howard Hinnant's days-from-civil).
-fn days_from_date(date: &str) -> Option<i64> {
+pub(crate) fn days_from_date(date: &str) -> Option<i64> {
     let mut parts = date.get(..10)?.split('-').map(|p| p.parse::<i64>().ok());
     let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) {

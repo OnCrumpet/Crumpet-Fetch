@@ -108,6 +108,10 @@ COMMANDS:
     scan [folder]...       Find AppImages already on this computer and where each
                            says its updates come from
 
+    elsewhere              List the games other launchers on this computer installed
+                           (Heroic, Lutris, Bottles, Epic, GOG Galaxy and others)
+    elsewhere start <id>   Start one of them, through its own launcher
+
     mcp                    Let an AI assistant on this computer search the catalog and
                            read about apps (Model Context Protocol). The assistant
                            starts it; it installs nothing, and tells nothing of what
@@ -399,6 +403,9 @@ fn main() -> ExitCode {
         Some("scan") => {
             scan(&args[1..]);
             Ok(())
+        }
+        Some("elsewhere") if !pretending && !demo && matches!(args.len(), 1 | 3) => {
+            elsewhere(&catalog, &dirs, &saved, args.get(1).map(String::as_str), args.get(2))
         }
         Some("qbittorrent") if args.len() >= 4 => qbittorrent(&catalog, &args[1..]),
         Some("torrent") if args.len() == 3 => fetch_torrent(&args[1], &args[2]),
@@ -1713,6 +1720,56 @@ fn recipe_share(catalog: &Catalog, file: &str) -> Result<(), String> {
         crumpet_fetch::http::url_encode(&text)
     );
     Ok(())
+}
+
+/// The games other launchers have here, or start one. (An assistant is not told of them:
+/// see `mcp`.)
+fn elsewhere(
+    catalog: &Catalog,
+    dirs: &Dirs,
+    saved: &Library,
+    what: Option<&str>,
+    id: Option<&String>,
+) -> Result<(), String> {
+    use crumpet_fetch::elsewhere::{start, Places, Start};
+    let mut places = Places::here(dirs);
+    places.own = saved.library.iter().filter_map(|app| app.path.as_ref()).map(std::path::PathBuf::from).collect();
+    let found = catalog.games_elsewhere(&places);
+    for (launcher, file) in &found.unread {
+        eprintln!("Some games of {} may be missing: {} cannot be read.", launcher.name(), file.display());
+    }
+    let games = found.copies.iter().filter_map(|copy| Some((copy, copy.through.as_ref()?)));
+    match (what, id) {
+        (Some("start"), Some(id)) => {
+            let (copy, through) =
+                games.into_iter().find(|(copy, _)| copy.id.to_string() == *id).ok_or("No launcher here has it.")?;
+            let how = start(&places, through).map_err(|e| e.told(&copy.name).summary)?;
+            install::launch_through(&how).map_err(|e| e.to_string())?;
+            println!("Asked {} to start {}.", through.launcher.name(), copy.name);
+            Ok(())
+        }
+        (None, None) => {
+            for (copy, through) in games {
+                println!("{}  ({}, {})", copy.name, copy.id, through.launcher.name());
+                if copy.played > 0 {
+                    println!("    Played for {} minutes", copy.played / 60);
+                }
+                if let Some(folder) = &through.folder {
+                    println!("    {}", folder.display());
+                }
+                match start(&places, through) {
+                    Ok(Start::Address(address)) => println!("    Starts by {address}"),
+                    Ok(Start::Program { program, args, .. }) => println!("    Starts by {program:?} {args:?}"),
+                    Err(e) => println!("    {}", e.told(&copy.name).summary),
+                }
+            }
+            if found.copies.is_empty() {
+                println!("None found.");
+            }
+            Ok(())
+        }
+        _ => Err("What to do with it? See --help.".to_string()),
+    }
 }
 
 /// AppImages already on the computer, and where each says its updates come from.

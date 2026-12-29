@@ -804,6 +804,24 @@ pub fn launch_with(path: &Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Start a game another program installed, the way `crumpet_fetch::elsewhere::start` says.
+pub fn launch_through(start: &crumpet_fetch::elsewhere::Start) -> Result<()> {
+    use crumpet_fetch::elsewhere::Start;
+    use std::process::{Command, Stdio};
+    match start {
+        Start::Address(address) => open_with_system(Path::new(address)),
+        Start::Program { program, args, folder } => {
+            let mut command = Command::new(program);
+            not_ours(&mut command);
+            if let Some(folder) = folder {
+                command.current_dir(folder);
+            }
+            command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+            Ok(())
+        }
+    }
+}
+
 /// Open a file or folder with the desktop's default handler. A `steam://` address
 /// waits for Steam to be ready where Steam is not running yet (see [`steam_link`]).
 pub fn open_with_system(path: &Path) -> Result<()> {
