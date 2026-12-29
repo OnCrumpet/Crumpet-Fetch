@@ -70,7 +70,7 @@ pub const OPERATING_SYSTEMS: &str = "Operating systems";
 
 pub struct Catalog {
     pub platform: Platform,
-    sources: Vec<Arc<dyn Source>>,
+    pub(crate) sources: Vec<Arc<dyn Source>>,
     index: Index,
     http: Arc<dyn Http>,
     /// How many search hits per source get their releases checked. Each check is one

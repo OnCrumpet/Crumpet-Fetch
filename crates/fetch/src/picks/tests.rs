@@ -319,6 +319,48 @@ fn a_change_of_family_mode_chooses_anew() {
     assert_eq!(catalog.picks_of_the_day(Some(&dir.0), from).len(), 1);
     catalog.set_parental(crate::parental::Policy { family_mode: true, up_to_age: Some(12), ..Default::default() });
     assert_eq!(catalog.picks_of_the_day(Some(&dir.0), From { lists: &asked, ..from }), []);
+    // Nor does it stay for the day where the list that tells no age came first after that.
+    let next = From { day: 40, ..from };
+    assert_eq!(catalog.picks_of_the_day(Some(&dir.0), From { lists: &[], ..next }), []);
+    assert_eq!(catalog.picks_of_the_day(Some(&dir.0), next).len(), 1);
+    assert_eq!(catalog.picks_of_the_day(Some(&dir.0), From { lists: &asked, ..next }), []);
+}
+
+/// Two lists may tell of one app, and one of them know less of it (our own never say that an
+/// app takes touch): it stays the day's pick all the same.
+#[test]
+fn a_list_that_knows_less_of_an_app_does_not_take_it_out() {
+    let mut platform = Platform::preset("linux-x64-debian").unwrap();
+    platform.form_factor = FormFactor::Mobile;
+    let (catalog, dir) =
+        (Catalog::new(platform, Arc::new(crate::demo::DemoHttp), Index::default()), Folder::new("knows-less"));
+    let less = app("flathub:org.example.Riser", "Riser", "utilities", "Bakes bread.");
+    let mut more = less.clone();
+    more.controls.touch = true;
+    let (rows, lists) = ([section("Utilities", vec![less])], [section("Trending on Flathub", vec![more])]);
+    let from = From { rows: &rows, lists: &lists, all_in: true, all_here: true, have: &[], day: 1, how_many: 5 };
+    for look in 1..=3 {
+        assert_eq!(catalog.picks_of_the_day(Some(&dir.0), from).len(), 1, "look {look}");
+    }
+}
+
+/// What does the job of an app on the device and is on no list has been asked its age by
+/// nobody: not put forward in Family mode.
+#[test]
+fn in_family_mode_nothing_off_the_lists_stands_in_for_an_app() {
+    let platform = Platform::preset("macos-arm64").unwrap();
+    let http = Arc::new(crate::demo::DemoHttp);
+    let mut catalog = Catalog::new(platform.clone(), http.clone(), Index::default());
+    catalog.sources.push(Arc::new(crate::source::homebrew::Homebrew::new(http, &platform)));
+    let (have, dir) = (have(&[("brew:gimp", "GIMP")]), Folder::new("off-the-lists"));
+    let from = From { rows: &[], lists: &[], all_in: true, all_here: true, have: &have, day: 1, how_many: 5 };
+    let because = |catalog: &Catalog| {
+        let picks = catalog.picks_of_the_day(Some(&dir.0), from);
+        picks.iter().filter(|pick| pick.why == Why::Because("GIMP".to_string())).count()
+    };
+    assert_eq!(because(&catalog), 1);
+    catalog.set_parental(crate::parental::Policy { family_mode: true, up_to_age: Some(12), ..Default::default() });
+    assert_eq!(because(&catalog), 0);
 }
 
 /// "Recommend the most used apps", switched off, holds for the picks at once.

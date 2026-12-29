@@ -297,6 +297,14 @@ impl Catalog {
         kept.days.retain(|kept| kept.day <= from.day && from.day - kept.day <= REST);
         let here = Here::new(from.have);
         let fits = |app: &AppSummary| self.may_be_picked(app) && !here.has(app);
+        // For whom it is, as the lists have it now, too: they may have learned that since.
+        // (Not whether it suits the device: a list that knows less of it than the one it was
+        // picked from would take it out again.)
+        let for_them = |app: &AppSummary| {
+            let sections = from.lists.iter().chain(from.rows);
+            let mut listed = sections.flat_map(|section| &section.apps).filter(|listed| listed.id == app.id);
+            listed.all(|listed| !listed.adult && !listed.restricted && !self.left_out(listed))
+        };
         // Is what was said of it still so? The app may have been removed since, or the store
         // that counts switched off.
         let holds = |why: &Why| match why {
@@ -309,7 +317,10 @@ impl Catalog {
         let still_good = |day: &KeptDay| -> Vec<Pick> {
             let picks = day.picks.iter().filter(|_| !otherwise(day)).filter_map(KeptPick::pick);
             // (No more than there are places: one that had gone may be fit again.)
-            picks.filter(|pick| fits(&pick.app) && holds(&pick.why)).take(from.how_many).collect()
+            picks
+                .filter(|pick| fits(&pick.app) && for_them(&pick.app) && holds(&pick.why))
+                .take(from.how_many)
+                .collect()
         };
         // Today's are chosen anew where the person has since changed what they go by or whom
         // they are for, and where the stores' lists have come that there were none of.
