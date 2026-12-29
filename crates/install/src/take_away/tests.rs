@@ -1,0 +1,140 @@
+//! With a stand-in for Flatpak: nothing real is taken off.
+
+use super::*;
+use crumpet_fetch::error::Error;
+use crumpet_fetch::model::AppSummary;
+use std::cell::RefCell;
+use std::path::PathBuf;
+
+fn entry(id: &str) -> InstalledApp {
+    InstalledApp::new(&AppSummary::new(AppId::parse(id).unwrap(), "Kestrel"), "1.0", "", "", 1)
+}
+
+#[test]
+fn each_app_is_taken_off_by_what_put_it_there() {
+    let steam = By::Steam("steam://uninstall/10".into());
+    assert_eq!(by_whom("steam:10", None), Some(steam.clone()));
+    assert_eq!(by_whom("steam:10", Some(&entry("steam:10"))), Some(steam));
+    let flatpak = |key: &str, store: Option<&str>, from_file| {
+        Some(By::Flatpak { key: key.into(), store: store.map(String::from), from_file })
+    };
+    assert_eq!(by_whom("flathub:org.example.Kestrel", None), flatpak("org.example.Kestrel", None, false));
+    let added = by_whom("flatpak:shop/org.example.Kestrel", None);
+    assert_eq!(added, flatpak("org.example.Kestrel", Some("shop"), false));
+    // What came from a page of its own, by what the library says of it.
+    let github = "github:kestrel-sh/kestrel";
+    assert_eq!(by_whom(github, None), None, "nothing says how it came");
+    let mut kept = entry(github);
+    assert_eq!(by_whom(github, Some(&kept)), Some(By::Files));
+    kept.flatpak = "org.example.Kestrel".into();
+    assert_eq!(by_whom(github, Some(&kept)), flatpak("org.example.Kestrel", None, true));
+    kept.package = "apt:kestrel".into();
+    let package = |id: &str, from_file| Some(By::Package { id: AppId::parse(id).unwrap(), from_file });
+    assert_eq!(by_whom(github, Some(&kept)), package("apt:kestrel", true));
+    // A Windows program that winget looks after, and one in the store's own folder.
+    let mut winget = entry("winget:Kestrel.Kestrel");
+    assert_eq!(by_whom(&winget.id, Some(&winget)), package("winget:Kestrel.Kestrel", false));
+    winget.store_managed = true;
+    assert_eq!(by_whom(&winget.id, Some(&winget)), Some(By::Files));
+    assert_eq!(by_whom("gog:7", Some(&entry("gog:7"))), Some(By::Files));
+}
+
+struct Shelf(RefCell<Library>);
+impl Shelf {
+    fn of(entries: Vec<InstalledApp>) -> Shelf {
+        Shelf(RefCell::new(Library { library: entries, ..Library::default() }))
+    }
+    fn save(&self, change: &mut dyn FnMut(&mut Library)) -> Result<()> {
+        change(&mut self.0.borrow_mut());
+        Ok(())
+    }
+    fn ids(&self) -> Vec<String> {
+        self.0.borrow().library.iter().map(|app| app.id.clone()).collect()
+    }
+}
+
+fn dirs_in(tag: &str) -> (PathBuf, Dirs) {
+    let root = std::env::temp_dir().join(format!("crumpet-away-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("apps")).unwrap();
+    let dirs = Dirs {
+        applications: root.join("apps"),
+        menu: root.join("menu"),
+        cache: root.join("cache"),
+        config: root.join("config"),
+        downloads: root.join("downloads"),
+        flatpak: root.join("flatpak-program"),
+        flatpak_roots: vec![root.join("everyones"), root.join("own")],
+        ..Dirs::for_current_user()
+    };
+    (root, dirs)
+}
+
+#[test]
+fn a_games_files_go_and_its_extra_content_leaves_the_library_with_it() {
+    let (root, dirs) = dirs_in("files");
+    let file = root.join("apps/Kestrel.AppImage");
+    std::fs::write(&file, "").unwrap();
+    let mut game = entry("gog:7");
+    game.store_managed = true;
+    game.path = Some(file.display().to_string());
+    let mut extra = entry("gog:9");
+    extra.inside = "gog:7".into();
+    let shelf = Shelf::of(vec![game.clone(), extra.clone(), entry("gog:8")]);
+    let take = |id: &str| files(id, &dirs, &|change| shelf.save(change)).unwrap();
+    // The extra content alone: its files are among the game's.
+    assert_eq!(take("gog:9"), Gone::StaysInTheGame);
+    assert!(file.exists());
+    shelf.save(&mut |library| library.library.push(extra.clone())).unwrap();
+    assert_eq!(take("GOG:7"), Gone::Uninstalled);
+    assert!(!file.exists());
+    assert_eq!(shelf.ids(), ["gog:8"]);
+    // Taken away by hand before: as gone as was asked.
+    shelf.save(&mut |library| library.library.push(game.clone())).unwrap();
+    assert_eq!(take("gog:7"), Gone::Uninstalled);
+    // One the person keeps in a place of their own stays there, and one that is in no
+    // library is nobody's to take.
+    let own = root.join("Kestrel.AppImage");
+    std::fs::write(&own, "").unwrap();
+    game.store_managed = false;
+    game.path = Some(own.display().to_string());
+    shelf.save(&mut |library| library.library.push(game.clone())).unwrap();
+    assert_eq!((take("gog:7"), take("gog:7")), (Gone::OutOfTheLibrary, Gone::OutOfTheLibrary));
+    assert!(own.exists());
+    // Not written down: nothing goes.
+    std::fs::write(&file, "").unwrap();
+    assert!(files("gog:8", &dirs, &|_| Err(Error::Cancelled)).is_err());
+    assert!(file.exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_flatpak_stays_in_the_library_until_flatpak_has_taken_it_off() {
+    let (root, dirs) = dirs_in("flatpak");
+    let there = root.join("own/app/org.example.Kestrel");
+    std::fs::create_dir_all(&there).unwrap();
+    let id = "flathub:org.example.Kestrel";
+    let shelf = Shelf::of(vec![entry(id)]);
+    let take = || flatpak(id, ("org.example.Kestrel", None, false), &dirs, &[], &|change| shelf.save(change));
+    let log = root.join("asked");
+    let program = |goes: &str| {
+        let says = format!("#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in uninstall*Kestrel*) {goes};; esac\n", log.display());
+        crate::test_program::a_program(&dirs.flatpak, &says);
+    };
+    // The password was not given.
+    program("exit 1");
+    assert!(take().is_err());
+    assert_eq!(shelf.ids(), [id]);
+    program(&format!("rm -r '{}'", there.display()));
+    assert_eq!(take().unwrap(), Gone::Uninstalled);
+    assert!(shelf.ids().is_empty());
+    let asked = std::fs::read_to_string(&log).unwrap();
+    assert!(asked.trim_end().ends_with("uninstall --unused --noninteractive --assumeyes"), "{asked}");
+    // Gone already, by another way: that is no failure.
+    shelf.save(&mut |library| library.library.push(entry(id))).unwrap();
+    program("exit 1");
+    assert_eq!(take().unwrap(), Gone::Uninstalled);
+    assert!(shelf.ids().is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -2424,6 +2424,7 @@ mod gog_games {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_game_is_fetched_with_the_lent_key_and_set_up_and_not_without_one() {
+        let _one_at_a_time = crate::carry::tests::LENDING.lock().unwrap_or_else(|e| e.into_inner());
         let dirs = temp_dirs("gog-game");
         let gog = Gog { installer: installer(true), asked: Mutex::default() };
         let asset = game("linux");

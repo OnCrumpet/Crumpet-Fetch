@@ -4,6 +4,7 @@
 //! the torrent client. Uses the person's sign-ins (`crumpet-fetch-accounts`) where
 //! a store asks for one.
 
+pub mod carry;
 pub mod first;
 pub mod galaxy;
 pub mod gog_play;
@@ -19,10 +20,12 @@ pub mod running;
 pub mod said;
 mod side_program;
 pub mod storage;
+pub mod take_away;
 pub mod teacake;
 #[cfg(all(test, unix))]
 mod test_program;
 #[cfg(feature = "torrents")]
 pub mod torrent_client;
+pub mod turns;
 pub mod umu;
 pub mod winrun;
