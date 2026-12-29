@@ -102,8 +102,8 @@ pub fn streams(http: &dyn Http, server: &str, igdb: &[String], language: &str) -
     // hour ago is no use to anybody.
     let text = http.get_private(&url)?;
     if text.len() > MOST_BYTES {
-        return Err(Error::Parse("The list of live streams was far too long.".into()));
-        // (not shown)
+        let what = "The list of live streams was far too long."; // (not shown)
+        return Err(Error::Parse(what.into()));
     }
     read(&text)
 }
