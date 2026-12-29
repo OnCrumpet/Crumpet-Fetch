@@ -400,7 +400,7 @@ impl Read for Measured {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let left = self.left.get();
         if left == 0 {
-            return Err(std::io::Error::other("too long a name")); // (not shown)
+            return Err(std::io::Error::other("too much said of one file")); // (not shown)
         }
         let most = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
         let read = self.from.read(&mut buf[..most])?;

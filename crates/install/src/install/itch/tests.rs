@@ -149,16 +149,20 @@ fn every_archive_it_says_it_unpacks_is_unpacked() {
     }
 }
 
-/// A name said to be hundreds of megabytes long is not read into memory.
+/// What an archive says of a file before the file itself is kept in memory: not without end.
 #[test]
-fn an_archive_with_an_endless_name_is_given_up_on() {
+fn an_archive_that_says_without_end_of_a_file_is_given_up_on() {
     let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
     let mut header = tar::Header::new_gnu();
-    header.set_entry_type(tar::EntryType::GNULongName);
-    header.set_path("././@LongLink").unwrap();
-    header.set_size(8 * A_NAME);
+    header.set_entry_type(tar::EntryType::XHeader);
+    header.set_path("more-of-the-next").unwrap();
+    // (`<its own length> comment=aaa…` and a line's end, as such a record is written.)
+    let length = 8 * A_NAME;
+    let start = format!("{length} comment=");
+    header.set_size(length);
     header.set_cksum();
-    tar.append(&header, std::io::repeat(b'a').take(8 * A_NAME)).unwrap();
+    let filler = std::io::repeat(b'a').take(length - start.len() as u64 - 1);
+    tar.append(&header, start.as_bytes().chain(filler).chain(&b"\n"[..])).unwrap();
     let mut header = tar::Header::new_gnu();
     header.set_path("a.txt").unwrap();
     header.set_size(1);
@@ -267,6 +271,8 @@ fn the_program_is_the_one_that_looks_most_like_the_game() {
         ("g/Glasswing.txt", b"MZ"),
     ];
     assert_eq!(guessed(unity, Os::Windows).as_deref(), Some("g/Glass Wing.exe"));
+    let helped: &[(&str, &[u8])] = &[("UnityCrashHandler64.exe", b"MZ the larger one"), ("Tide.exe", b"MZ")];
+    assert_eq!(guessed(helped, Os::Windows).as_deref(), Some("Tide.exe"));
     let other = if cfg!(target_arch = "x86_64") { 183 } else { 62 };
     let here = if cfg!(target_arch = "x86_64") { 62 } else { 183 };
     let (small, large, foreign) = (elf(here, 100), elf(here, 900), elf(other, 5000));
