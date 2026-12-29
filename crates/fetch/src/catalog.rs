@@ -606,6 +606,8 @@ impl Catalog {
         ));
         // (After the stores that have the games: see `with_their_games`.)
         catalog.sources.push(Arc::new(crate::source::addons::AddOns::new(shared.clone())));
+        let extensions = crate::source::extensions::Extensions::new(shared.clone(), &platform, &dirs);
+        catalog.sources.push(Arc::new(extensions));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared).in_country(country)));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
@@ -760,10 +762,10 @@ impl Catalog {
     /// those. Each source is asked once for an app in a run, whatever it answers;
     /// nothing for a website, a torrent or a list of the person's own.
     pub fn elsewhere(&self, app: &AppSummary) -> Vec<AppSummary> {
-        use SourceKind::{AddOns, FlatpakStore, Gog, Own, Steam, Torrent, Web};
+        use SourceKind::{AddOns, Extensions, FlatpakStore, Gog, Own, Steam, Torrent, Web};
         static ASKED: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
         // (An add-on is on one site, and an app of its name is something else.)
-        let apart = [Web, Torrent, Own, FlatpakStore, AddOns];
+        let apart = [Web, Torrent, Own, FlatpakStore, AddOns, Extensions];
         if apart.contains(&app.id.source) || app.name.trim().chars().count() < 2 {
             return Vec::new();
         }
@@ -2085,6 +2087,7 @@ impl Catalog {
             | SourceKind::Launchers
             | SourceKind::XboxCloud
             | SourceKind::AddOns
+            | SourceKind::Extensions
             | SourceKind::GooglePlay
             | SourceKind::Own
             | SourceKind::Repo
@@ -2288,16 +2291,17 @@ impl Catalog {
         found
     }
 
-    /// What other players made for this game and published on the sites that are known here
-    /// (see `source::addons`), most used first: the page of each is opened by its id, as any
+    /// What others made for this game or app and published on the sites that are known here
+    /// (see `source::addons` and `source::extensions`), most used first where the site says: the page of each is opened by its id, as any
     /// other. Empty for a game that has none here, or where that source is switched off.
     pub fn community_add_ons(&self, game: &AppId) -> Vec<AppSummary> {
         /// Of the thousands some games have: enough to look through.
         const MOST: usize = 48;
-        let source =
-            self.sources.iter().find(|source| source.kind() == SourceKind::AddOns && self.uses(source.as_ref()));
-        let found = source.map(|source| source.community_add_ons(game, MOST));
-        let mut found = found.and_then(Result::ok).unwrap_or_default();
+        let having = self.sources.iter().filter(|source| {
+            matches!(source.kind(), SourceKind::AddOns | SourceKind::Extensions) && self.uses(source.as_ref())
+        });
+        let mut found: Vec<AppSummary> =
+            having.filter_map(|source| source.community_add_ons(game, MOST).ok()).flatten().collect();
         found.retain(|app| !crate::declined::declined(app) && !self.left_out(app));
         found
     }
@@ -2313,6 +2317,16 @@ impl Catalog {
             self.for_this_family(&source.summary(&id.key)?, true)?;
         }
         source.add_on_package(&id.key, version)
+    }
+
+    /// The same for an app's add-on (`SourceKind::Extensions`): what `crumpet_fetch_install`'s
+    /// `extensions::install` hands to the app.
+    pub fn extension(&self, id: &AppId, version: Option<&str>) -> Result<crate::addons::apps::Extension> {
+        let source = self.source(id.source)?;
+        if self.parental.family_mode {
+            self.for_this_family(&source.summary(&id.key)?, true)?;
+        }
+        source.extension(&id.key, version)
     }
 
     /// A search's add-ons with the game of each among them, just before the first of its
@@ -2481,7 +2495,8 @@ impl Catalog {
     /// already is still found where nobody says for whom it is, or only its own words were
     /// read as being for adults (which can be a mistake): it would get no more updates.
     fn for_this_family(&self, app: &AppSummary, installed: bool) -> Result<()> {
-        let by_its_words = app.id.source.is_forge() || matches!(app.id.source, SourceKind::Aur | SourceKind::AddOns);
+        let by_its_words = app.id.source.is_forge()
+            || matches!(app.id.source, SourceKind::Aur | SourceKind::AddOns | SourceKind::Extensions);
         let marked = app.adult || (app.restricted && !by_its_words) || self.parental.too_old(app);
         // (The AUR's packages are installed as any other of pacman's, by whichever program.)
         let here = || {
@@ -2684,6 +2699,9 @@ impl Catalog {
         // (The reason is not that its files are for another system.)
         let unavailable_reason = match id.source {
             SourceKind::AddOns => unavailable_reason.map(|_| crate::source::addons::NOT_FROM_HERE.to_string()),
+            SourceKind::Extensions => {
+                unavailable_reason.map(|_| crate::source::extensions::NOT_FOR_THIS_DEVICE.to_string())
+            }
             _ => unavailable_reason,
         };
         if let Some(r) = &release {
@@ -3239,7 +3257,8 @@ impl Catalog {
         // Where anyone can publish, what says of itself that it gets round a licence
         // or a check of ownership is not listed (see `declined`), and not counted.
         // (A repository in F-Droid's format holds whatever its keeper puts in it.)
-        let open_to_all = kind.is_forge() || matches!(kind, SourceKind::Aur | SourceKind::Repo | SourceKind::AddOns);
+        let open_to_all = kind.is_forge()
+            || matches!(kind, SourceKind::Aur | SourceKind::Repo | SourceKind::AddOns | SourceKind::Extensions);
         let hits: Vec<AppSummary> =
             hits.into_iter().filter(|app| !(open_to_all && crate::declined::declined(app))).collect();
         // winget lists a build for ARM processors beside the usual one, and says so only
@@ -3254,7 +3273,7 @@ impl Catalog {
         if let Some(label) = source.search_hits_are_final().or((!here).then_some(NOT_HERE)) {
             let label = if here { label } else { NOT_HERE };
             let mut hits: Vec<AppSummary> = hits.into_iter().take(self.check_limit).collect();
-            if kind == SourceKind::AddOns {
+            if matches!(kind, SourceKind::AddOns | SourceKind::Extensions) {
                 hits = self.with_their_games(kind, hits);
             }
             let finished = hits.into_iter().map(|mut app| {

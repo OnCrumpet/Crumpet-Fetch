@@ -109,7 +109,7 @@ impl Catalog {
 
     fn is_a_game(&self, id: &AppId) -> bool {
         // (What is made for a game is filed under games too.)
-        if id.source == SourceKind::AddOns {
+        if matches!(id.source, SourceKind::AddOns | SourceKind::Extensions) {
             return false;
         }
         use SourceKind::{Amazon, Epic, Gog, Launchers, Steam, XboxCloud};

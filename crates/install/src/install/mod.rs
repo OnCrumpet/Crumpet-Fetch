@@ -349,6 +349,9 @@ fn execute_step(
     if plan.action == Action::AddOn {
         return Err(Error::Unsupported("An add-on is installed from its page, into the game it is for.".to_string()));
     }
+    if plan.action == Action::Extension {
+        return Err(Error::Unsupported("An add-on is installed from its page, into the app it is for.".to_string()));
+    }
     if plan.action == Action::OpenLauncher {
         return launcher::carry_out(dirs, asset);
     }
@@ -805,6 +808,7 @@ fn execute_step(
         | Action::AmazonGame
         | Action::OpenLauncher
         | Action::AddOn
+        | Action::Extension
         | Action::OpenStore => unreachable!("handled above"), // (not shown)
     }
 }
