@@ -129,6 +129,16 @@ impl Scoop<'_> {
         entry.get("version")?.as_str().map(str::to_string) // (not shown)
     }
 
+    /// Is there no program at all in the copy of a list on this computer?
+    fn is_empty(&self, list: &str) -> bool {
+        let list = self.root.join("buckets").join(list); // (not shown)
+        let has = |folder: &Path| {
+            let mut inside = std::fs::read_dir(folder).into_iter().flatten().flatten();
+            inside.any(|entry| entry.path().extension().is_some_and(|ending| ending == "json"))
+        };
+        !has(&list.join("bucket")) && !has(&list) // (not shown)
+    }
+
     fn fetch_list(&self, list: &str, progress: &mut Progress) -> Result<()> {
         self.scoop(&["bucket", "add", list], progress)?; // (not shown)
         match self.root.join("buckets").join(list).is_dir() {
@@ -163,13 +173,15 @@ impl Scoop<'_> {
             }
             journal::note(format!("Scoop's lists were not renewed: {why}")); // (not shown)
         }
-        // A list whose fetching was cut short (the power went) is a folder with nothing of
-        // use in it, which Scoop never mends: fetched anew.
-        if self.newest(list, name).is_none() {
-            if its_folder.is_dir() {
-                self.scoop(&["bucket", "rm", list], progress)?; // (not shown)
-            }
+        // A list whose fetching was cut short (the power went) is a folder with nothing in it
+        // to install, which Scoop never mends: fetched anew. Any other is left as it is: it
+        // may be one the person put there, and without it Scoop updates nothing from it.
+        if self.is_empty(list) {
+            self.scoop(&["bucket", "rm", list], progress)?; // (not shown)
             self.fetch_list(list, progress)?;
+        }
+        if self.newest(list, name).is_none() {
+            return Err(did_not(&format!("Scoop's list \"{list}\" on this computer does not have it.")));
         }
         match here {
             None => self.scoop(&["install", &format!("{list}/{name}")], progress)?,

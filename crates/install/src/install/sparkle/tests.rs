@@ -31,21 +31,27 @@ fn a_file_its_maker_did_not_sign_is_not_opened() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The power went between the two moves: the app is given its name again, and one that is
-/// there is not taken away for the old one.
+/// The power went between the two moves: the app is given its name again. An old one that
+/// is not needed any more goes, and never comes back as an app that was deleted since.
 #[test]
 fn an_app_that_was_cut_off_is_put_back() {
     let dir = folder("cut");
-    for place in
-        ["Mine.app/new", ".Mine.app.crumpet-old/old", ".Gone.app.crumpet-old/old", "Maker/.In.app.crumpet-old/old"]
-    {
+    for place in [
+        "Mine.app/new",
+        ".Mine.app.crumpet-old/old",
+        ".Gone.app.crumpet-old/old",
+        ".Half.app.crumpet-gone/old",
+        "Maker 2.1/.In.app.crumpet-old/old",
+        "Whole.app/.Not.app.crumpet-old/old",
+        ".Other.crumpet-old",
+    ] {
         std::fs::create_dir_all(dir.join(place)).unwrap();
     }
-    std::fs::create_dir_all(dir.join(".Other.crumpet-old")).unwrap();
     put_back_what_was_cut_off(std::slice::from_ref(&dir));
-    assert_eq!(names(&dir), [".Mine.app.crumpet-old", ".Other.crumpet-old", "Gone.app", "Maker", "Mine.app"]);
+    assert_eq!(names(&dir), [".Other.crumpet-old", "Gone.app", "Maker 2.1", "Mine.app", "Whole.app"]);
     assert!(dir.join("Mine.app/new").is_dir() && dir.join("Gone.app/old").is_dir());
-    assert_eq!(names(&dir.join("Maker")), ["In.app"]);
+    assert_eq!(names(&dir.join("Maker 2.1")), ["In.app"]);
+    assert_eq!(names(&dir.join("Whole.app")), [".Not.app.crumpet-old"], "what is in an app is its own");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -159,7 +165,10 @@ fn an_app_stays_as_it_is_where_the_download_is_not_what_was_said() {
 #[test]
 #[cfg(target_os = "macos")]
 fn an_app_that_is_open_is_not_replaced() {
-    let dir = folder("open");
+    // (A name with a letter that is not English, in a folder far down.)
+    let top = folder("open");
+    let dir = top.join("a folder with a rather long name, as people have them, in another").join("Müllers Programme");
+    std::fs::create_dir_all(&dir).unwrap();
     let here = installed_at(&app(&dir, "com.example.Harbor", "1")).unwrap();
     can_be_replaced(&here).unwrap();
     let mut open = Command::new(here.path.join("Contents/MacOS/Harbor")).arg("60").spawn().unwrap();
@@ -176,7 +185,7 @@ fn an_app_that_is_open_is_not_replaced() {
     assert_eq!(late.unwrap_err().told("Harbor").summary, "Close Harbor to update it.");
     assert_eq!(names(&dir), ["Harbor.app", "download", "new"]);
     assert_eq!(installed_at(&here.path).unwrap().build, "1");
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&top).unwrap();
 }
 
 /// An app Apple signed: what is not Apple's is not taken for a newer version of it.

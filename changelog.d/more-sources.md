@@ -12,7 +12,7 @@
   makers' own feeds (`SourceKind::Sparkle`, `plan::Action::UpdateMacApp`): each download is
   checked against the key the app itself carries before it takes the app's place. A version
   its maker wants the person to choose is `plan::Action::UpgradeMacApp`. A client on a Mac
-  calls `install::put_back_what_was_cut_off` as it starts.
+  calls `install::sparkle::put_back_what_was_cut_off` as it starts.
 - For who builds on Fetch: `os::Host` has `is_this_computer`, `install::unattended_update`
   is asked instead of `unattended` for an update made with nobody there, and
   `SourceKind::is_a_kept_list` says which sources are lists of other makers' apps.

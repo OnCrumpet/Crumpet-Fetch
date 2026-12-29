@@ -1313,6 +1313,12 @@ mod planning_and_installing {
         let nothing = nothing.unwrap();
         assert!(!nothing.store_managed && opened == 1 && downloads() == 1, "{nothing:?}");
         assert_eq!(nothing.file, Some(dirs.downloads.join(name)));
+        // The next one is not fetched by itself, to be put beside it.
+        let summary = crumpet_fetch::model::AppSummary::new(AppId::parse("github:a/say").unwrap(), "Say");
+        let mut entry = crumpet_fetch::library::InstalledApp::new(&summary, "1", "Archive", name, 0);
+        assert!(!unattended_update(&p, &entry));
+        entry.store_managed = true;
+        assert!(unattended_update(&p, &entry));
         let (out, opened) = run(b"#!/bin/sh\necho hello\n", None);
         let out = out.unwrap();
         let program = out.file.clone().unwrap();

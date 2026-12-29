@@ -298,7 +298,9 @@ fn carry_over(old: &Path, new: &Path, before: &CameWith, now: &CameWith) -> bool
                     None => move_to(&from, &to),
                     // They moved something of the maker's elsewhere and left the link: it
                     // leads there still, where the maker has nothing new in its place.
-                    Some(_) if is_as_before(&key, before, now) => take_away(&to) && move_to(&from, &to),
+                    Some(_) if is_as_before(&key, before, now) && is_as_it_came(new, &key, now) => {
+                        take_away(&to) && move_to(&from, &to)
+                    }
                     Some(_) => move_to(&from, &to.with_file_name(beside(old, &inside, new, &to))),
                 };
                 continue;
@@ -309,7 +311,7 @@ fn carry_over(old: &Path, new: &Path, before: &CameWith, now: &CameWith) -> bool
             all &= match (there, now.files.get(&key)) {
                 (None, _) => move_to(&from, &to),
                 // The maker's own file is as it was: the person's changes go on.
-                (Some(_), Some(new)) if came.is_some_and(|came| (came.bytes, came.sum) == (new.bytes, new.sum)) => {
+                (Some(_), Some(new)) if came.is_some_and(|came| same(came, new)) && unchanged(&to, new) => {
                     move_to(&from, &to)
                 }
                 // A program that updated itself changed its own files: those are not the
@@ -339,10 +341,34 @@ fn beside(old: &Path, inside: &Path, new: &Path, to: &Path) -> String {
 fn is_as_before(key: &str, before: &CameWith, now: &CameWith) -> bool {
     let folder = format!("{key}/");
     let brought = now.files.iter().filter(|(file, _)| *file == key || file.starts_with(&folder));
-    let same = |(file, new): (&String, &Known)| {
-        before.files.get(file).is_some_and(|came| (came.bytes, came.sum) == (new.bytes, new.sum))
-    };
-    brought.into_iter().all(same) && !now.links.iter().any(|link| link == key || link.starts_with(&folder))
+    let was_there = |(file, new): (&String, &Known)| before.files.get(file).is_some_and(|came| same(came, new));
+    brought.into_iter().all(was_there) && !now.links.iter().any(|link| link == key || link.starts_with(&folder))
+}
+
+fn same(one: &Known, other: &Known) -> bool {
+    (one.bytes, one.sum) == (other.bytes, other.sum)
+}
+
+/// Is there nothing at this place in `new` but what the archive put there? An update that
+/// was cut short is finished only by the next one, and the app was used in between.
+fn is_as_it_came(new: &Path, key: &str, now: &CameWith) -> bool {
+    let mut waiting = vec![key.to_string()];
+    while let Some(key) = waiting.pop() {
+        let place = new.join(&key);
+        let Ok(there) = std::fs::symlink_metadata(&place) else { return false };
+        if !there.is_dir() {
+            if !there.is_file() || !now.files.get(&key).is_some_and(|came| unchanged(&place, came)) {
+                return false;
+            }
+            continue;
+        }
+        let Ok(inside) = std::fs::read_dir(&place).and_then(|inside| inside.collect::<std::io::Result<Vec<_>>>())
+        else {
+            return false;
+        };
+        waiting.extend(inside.iter().map(|entry| format!("{key}/{}", entry.file_name().to_string_lossy())));
+    }
+    true
 }
 
 fn take_away(place: &Path) -> bool {
@@ -489,7 +515,7 @@ fn take_out(archive: &Path, alone: &str, into: &mut Into) -> Result<()> {
     let unpacked: Box<dyn Read> = match start {
         [0x1f, 0x8b, ..] => Box::new(flate2::read::MultiGzDecoder::new(open()?)),
         [0xfd, b'7', b'z', b'X', b'Z', 0] => Box::new(lzma_rust2::XzReader::new(open()?, true)),
-        [b'B', b'Z', b'h', ..] => Box::new(streams::Bz2::new(open()?)),
+        [b'B', b'Z', b'h', ..] => Box::new(bzip2::read::MultiBzDecoder::new(open()?)),
         // (Or a frame to be passed over first, as `pzstd` writes.)
         [0x28, 0xb5, 0x2f, 0xfd, ..] | [0x50..=0x5f, 0x2a, 0x4d, 0x18, ..] => Box::new(streams::Zst::new(open()?)),
         [b'7', b'z', 0xbc, 0xaf, ..] => return Err(not_one("it is a 7z archive")),

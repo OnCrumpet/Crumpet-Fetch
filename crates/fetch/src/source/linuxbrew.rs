@@ -134,7 +134,9 @@ pub fn is_the_persons(prefix: &Path) -> bool {
             // (Its own installer lets the person's group write there, which on most systems is
             // the person alone. In a folder with the sticky bit, as `/tmp`, everybody may
             // write, and nobody may touch what is another's.)
-            let others = there.mode() & 0o1002 == 0o002 || (there.mode() & 0o020 != 0 && there.gid() != me.gid());
+            let group = there.gid() == me.gid() || (systems && there.gid() == 0);
+            let others = there.mode() & 0o002 != 0 || (there.mode() & 0o020 != 0 && !group);
+            let others = others && there.mode() & 0o1000 == 0;
             owner && !others
         };
         let bin = prefix.join("bin"); // (not shown)
