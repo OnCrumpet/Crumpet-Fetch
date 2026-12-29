@@ -97,8 +97,8 @@ pub fn put_back_what_was_cut_off(folders: &[PathBuf]) {
             continue;
         }
         let done = std::fs::rename(&left, &app);
-        journal::note(format!("An update was cut off: {} put back: {done:?}", app.display()));
-        // (not shown)
+        let line = format!("An update was cut off: {} put back: {done:?}", app.display()); // (not shown)
+        journal::note(line);
     }
 }
 
@@ -108,8 +108,8 @@ fn delete_old(app: &Path, old: &Path) {
     let gone = place_beside(app, "gone"); // (not shown)
     let _ = std::fs::remove_dir_all(&gone);
     if let Err(why) = std::fs::rename(old, &gone).and_then(|_| std::fs::remove_dir_all(&gone)) {
-        journal::note(format!("The version before was left at {}: {why}", gone.display()));
-        // (not shown)
+        let line = format!("The version before was left at {}: {why}", gone.display()); // (not shown)
+        journal::note(line);
     }
 }
 
