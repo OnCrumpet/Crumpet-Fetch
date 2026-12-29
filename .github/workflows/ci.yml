@@ -22,68 +22,8 @@ env:
 
 jobs:
 
-  trial-windows:
-    runs-on: windows-latest
-    timeout-minutes: 40
-    defaults: { run: { shell: pwsh } }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build -p crumpet-fetch-cli
-      - run: |
-          $ErrorActionPreference = 'Continue'
-          $PSNativeCommandUseErrorActionPreference = $false
-          $c = "$pwd\target\debug\crumpet-fetch.exe"
-          function Say($what) { Write-Host "=== $what" -ForegroundColor Cyan }
-          Say 'no scoop yet'; Test-Path $env:USERPROFILE\scoop
-          Say 'the installer, as the store runs it'
-          Invoke-WebRequest https://raw.githubusercontent.com/ScoopInstaller/Install/master/install.ps1 -OutFile $env:TEMP\scoop-try.ps1
-          "PSModulePath: $env:PSModulePath"; "CI: $env:CI"; Get-Command scoop -ErrorAction SilentlyContinue
-          & $env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command 'Get-ExecutionPolicy; $PSVersionTable.PSVersion'
-          "exit $LASTEXITCODE"
-          Say 'search'; & $c search vlc
-          Say 'show'; & $c show scoop:main/jq
-          Say 'install jq'; & $c install scoop:main/jq; "exit $LASTEXITCODE"
-          Say 'does it run'; & $env:USERPROFILE\scoop\shims\jq.exe --version
-          Say 'install one with a window'; & $c install scoop:extras/notepadplusplus; "exit $LASTEXITCODE"
-          Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Scoop Apps"
-          Say 'library'; & $c library
-          Say 'same name, other list'; & $c install scoop:main/flux; "exit $LASTEXITCODE"; & $c install scoop:extras/flux; "exit $LASTEXITCODE"; & $c remove scoop:main/flux
-          Say 'an older one, then updates'
-          & $env:USERPROFILE\scoop\shims\scoop.ps1 uninstall jq
-          & $env:USERPROFILE\scoop\shims\scoop.ps1 install jq@1.7.1
-          Get-ChildItem $env:USERPROFILE\scoop\apps\jq\current; Get-Content $env:USERPROFILE\scoop\apps\jq\current\scoop-install.json
-          Say 'one the person keeps at a version'
-          & $c install scoop:main/jq; "exit $LASTEXITCODE"
-          & $env:USERPROFILE\scoop\shims\jq.exe --version
-          Say 'one that is only old'
-          Set-Content $env:USERPROFILE\scoop\apps\jq\current\scoop-install.json '{"bucket":"main","architecture":"64bit"}'
-          & $c show scoop:main/jq
-          & $c install scoop:main/jq; "exit $LASTEXITCODE"
-          & $env:USERPROFILE\scoop\shims\jq.exe --version
-          Say 'open while it is removed'
-          Start-Process "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Scoop Apps\Notepad++.lnk"; Start-Sleep 5; Get-Process notepad++
-          & $c remove scoop:extras/notepadplusplus; "exit $LASTEXITCODE"
-          Stop-Process -Name notepad++; Start-Sleep 2
-          Say 'remove'; & $c remove scoop:main/jq; "exit $LASTEXITCODE"
-          & $c remove scoop:extras/notepadplusplus; "exit $LASTEXITCODE"
-          Get-ChildItem $env:USERPROFILE\scoop\apps
-          Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Scoop Apps"
-          Say 'font'; & $c search 'inter font'
-          & $c install font:inter; "exit $LASTEXITCODE"
-          Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Windows\Fonts" -Recurse | Select-Object FullName,Length
-          reg query 'HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
-          Add-Type -AssemblyName System.Drawing
-          (New-Object System.Drawing.Text.InstalledFontCollection).Families.Name | Select-String Inter
-          Say 'font again'; & $c install font:inter; "exit $LASTEXITCODE"
-          Say 'remove font'; & $c remove font:inter; "exit $LASTEXITCODE"
-          Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Windows\Fonts" -Recurse | Select-Object FullName
-          reg query 'HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
-          Say 'log'; Get-ChildItem -Recurse "$env:LOCALAPPDATA\crumpet","$env:APPDATA\crumpet" -Filter *.log | ForEach-Object { Get-Content $_ -Tail 150 }
-          exit 0
-
   trial-mac:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
