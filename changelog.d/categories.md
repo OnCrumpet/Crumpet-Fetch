@@ -13,5 +13,5 @@
   `Catalog::sources_filing` say what is known to be in one, and which sources list it,
   without asking anyone.
 - Twenty more websites that can be added as apps: sport, recipes, learning, travel, books.
-- While F-Droid's website is down, its part of a category comes from its signed index, where
-  that is on the device.
+- When F-Droid's website does not answer, its part of a category comes from its signed
+  index, where that is on the device.

@@ -28,6 +28,7 @@ use crate::model::{AppId, AppSummary, Asset, Release, SourceKind};
 use crate::platform::{Os, Platform};
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, RwLock};
 
 pub const FDROID_SEARCH: &str = "https://search.f-droid.org/api";
@@ -178,8 +179,8 @@ impl FDroid {
 
     /// The apps in any of these categories of F-Droid's, by what is kept of the index: the
     /// one that changed last comes first. None where the index is not here.
-    fn kept_under(&self, names: &[&str]) -> Vec<AppSummary> {
-        let Some(repo) = self.index.as_ref().filter(|repo| repo.kept()) else { return Vec::new() };
+    pub(crate) fn kept_under(&self, names: &[&str]) -> Vec<AppSummary> {
+        let Some(repo) = &self.index else { return Vec::new() };
         let listing = repo.listing();
         let within = |said: &String| names.iter().any(|name| name.eq_ignore_ascii_case(said));
         let mut rows: Vec<_> = listing.rows.iter().filter(|row| row.categories.iter().any(within)).collect();
@@ -543,9 +544,21 @@ impl Source for FDroid {
         }
         let names = crate::categories::map::fdroid_names();
         let names = crate::categories::map::names_under(&names, crate::categories::map::fdroid, key, game);
+        // Its website is down now and then (on 2026-12-29 these pages answered 502, or not at
+        // all, while its repository was well). What is kept of the index does then, and the
+        // pages that are left are not waited for.
+        let kept = self.index.as_ref().is_some_and(|repo| repo.kept());
+        let down = std::sync::atomic::AtomicBool::new(false);
         let lists = super::read_lists(&names, |name| {
+            if kept && down.load(Relaxed) {
+                return Vec::new();
+            }
             let url = format!("{}/en/categories/{}/", self.site, category_page(name));
-            let mut listed = self.http.get(&url).map(|html| listed_on(&html)).unwrap_or_default();
+            let page = self.http.get(&url);
+            if matches!(&page, Err(e) if !matches!(e, Error::NotFound(_))) {
+                down.store(true, Relaxed);
+            }
+            let mut listed = page.map(|html| listed_on(&html)).unwrap_or_default();
             for app in &mut listed {
                 crate::categories::map::file(app, [crate::categories::map::fdroid(name)]);
             }
@@ -558,9 +571,7 @@ impl Source for FDroid {
             }
         }
         let mut order = "As F-Droid's website lists them";
-        if apps.is_empty() {
-            // Its website is down now and then (on 2026-12-29 every one of these pages
-            // answered 502 while its repository was well): what is kept of the index will do.
+        if kept && (down.into_inner() || apps.is_empty()) {
             order = "Recently updated on F-Droid";
             apps = self.kept_under(&names);
         }

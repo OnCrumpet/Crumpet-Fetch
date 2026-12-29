@@ -30,6 +30,8 @@ fn key() -> String {
 struct Server {
     files: Mutex<HashMap<String, Vec<u8>>>,
     asked: Mutex<Vec<String>>,
+    /// The start of the addresses that answer 502.
+    down: Mutex<Option<String>>,
 }
 
 impl Server {
@@ -70,6 +72,9 @@ fn tag(bytes: &[u8]) -> String {
 impl Http for Server {
     fn get(&self, url: &str) -> Result<String> {
         self.asked.lock().unwrap().push(url.to_string());
+        if self.down.lock().unwrap().as_ref().is_some_and(|down| url.starts_with(down)) {
+            return Err(Error::Status { code: 502, url: url.to_string() });
+        }
         Ok(String::from_utf8_lossy(&self.file(url)?).into_owned())
     }
 
@@ -867,30 +872,48 @@ fn f_droid_installs_from_its_signed_index_and_searches_its_search_service() {
 fn f_droids_categories_come_from_its_index_while_its_website_is_down() {
     use crate::source::fdroid::FDroid;
     use crate::source::Source;
-    let (server, cache) = (Server::at(1), folder("website-down"));
+    let (server, cache) = (Server::at(2), folder("website-down"));
     let source = FDroid::with_api(server.clone(), "https://search.example", "https://f-droid.example").with_index_at(
         ADDRESS,
         &key(),
         &cache,
         speaking("en"),
     );
+    let pages = "https://f-droid.example/en/categories/";
+    let lists = |url: &str, id: &str| {
+        let page =
+            format!(r#"<a class="package-header" href="/en/packages/{id}/"><h4 class="package-name">App</h4></a>"#);
+        server.files.lock().unwrap().insert(format!("{pages}{url}/"), page.into_bytes());
+    };
     let names = |key: &str| -> Option<(String, Vec<String>)> {
         let browsed = source.browse(key, None, 9)?;
-        Some((browsed.order, browsed.apps.into_iter().map(|app| app.id.to_string()).collect()))
+        Some((browsed.order, browsed.apps.into_iter().map(|app| app.id.key).collect()))
     };
-    assert_eq!(names("video"), None, "nothing is kept yet, and a category does not wait for the whole index");
-    assert!(server.asked().iter().all(|asked| asked.starts_with("https://f-droid.example/en/categories/")));
+    let from = |order: &str, id: &str| Some((order.to_string(), vec![id.to_string()]));
+    lists("cast", "org.example.cast");
+    *server.down.lock().unwrap() = Some(format!("{pages}multimedia"));
+    let website = "As F-Droid's website lists them";
+    assert_eq!(names("video"), from(website, "org.example.cast"), "what answers is all there is before the index is");
+    assert!(server.asked().iter().all(|asked| asked.starts_with(pages)), "which a category does not wait for");
     source.index().unwrap().refresh(false).unwrap();
-    let kept = |id: &str| Some(("Recently updated on F-Droid".to_string(), vec![id.to_string()]));
-    assert_eq!(names("video"), kept("fdroid:org.example.radio"));
+    // One page that fails is enough: the rest of the list would be missing without a word.
+    let index = "Recently updated on F-Droid";
+    assert_eq!(names("video"), from(index, "org.example.radio"));
+    *server.down.lock().unwrap() = Some(pages.to_string());
+    server.asked();
+    assert_eq!(names("video"), from(index, "org.example.radio"));
     assert_eq!(names("finance"), None);
+    // Games are more lists than are read at once: those left are not asked for.
+    server.asked();
+    assert_eq!(names("games"), None);
+    let asked = server.asked().len();
+    assert!(asked <= crate::source::LISTS_AT_ONCE, "{asked} pages of a website that is down");
+    // The one that changed last comes first, wherever it stands in the index.
+    let kept: Vec<String> = source.kept_under(&["Writing", "multimedia"]).into_iter().map(|app| app.id.key).collect();
+    assert_eq!(kept, ["org.example.radio", "org.example.notes"]);
     // The website's own list, once it answers again.
-    let page =
-        r#"<a class="package-header" href="/en/packages/org.example.film/"><h4 class="package-name">Film</h4></a>"#;
-    let address = "https://f-droid.example/en/categories/multimedia/";
-    server.files.lock().unwrap().insert(address.to_string(), page.as_bytes().to_vec());
-    let listed = vec!["fdroid:org.example.film".to_string()];
-    assert_eq!(names("video"), Some(("As F-Droid's website lists them".to_string(), listed)));
+    *server.down.lock().unwrap() = None;
+    assert_eq!(names("video"), from(website, "org.example.cast"));
 }
 
 /// A repository that does not answer is asked once, not by every hit and every page.

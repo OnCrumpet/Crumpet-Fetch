@@ -80,7 +80,6 @@ fn every_stores_list_files_into_bilbys_categories() {
     assert_eq!(fdroid("Visual Novel"), game("novel"));
     assert_eq!(fdroid("Emulator"), game("emulators"));
     assert_eq!(fdroid("Workout").category, Some("health"));
-    // Apple, Microsoft, Steam, GOG.
     // Asked the other way: what to ask each store for, to fill a page.
     assert_eq!(names_under(&SNAP, snap, "health", None), ["health-and-fitness"]);
     assert!(names_under(&SNAP, snap, "games", Some("racing")).is_empty(), "the Snap Store has no kinds of game");
