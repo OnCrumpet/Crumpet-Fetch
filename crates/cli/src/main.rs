@@ -6,6 +6,7 @@ use crumpet_fetch::library::{now_unix, Files, InstalledApp, Library, Opened};
 use crumpet_fetch::model::{human_count, human_size, AppId, SourceKind};
 use crumpet_fetch::parental::Family;
 use crumpet_fetch::platform::PRESETS;
+use crumpet_fetch::switches::{self, Switches};
 use crumpet_fetch::{Catalog, Platform};
 use crumpet_fetch_install::install::{self, Dirs};
 use std::path::Path;
@@ -134,7 +135,7 @@ struct Own {
     country: String,
     include_prereleases: bool,
     hide_windows_apps: bool,
-    /// Offer F-Droid's games on Linux, through Teacake. Off until it is asked for: Teacake
+    /// Offer Android apps on Linux, through Teacake. Off until it is asked for: Teacake
     /// is young, and says itself that it is not ready for everyday use.
     show_android_apps: bool,
     /// The Android app repositories switched on or off, and those added (`repos`).
@@ -294,7 +295,7 @@ fn main() -> ExitCode {
         platform.offer_windows(!own.hide_windows_apps);
         platform.offer_android(own.show_android_apps);
         if let Some(why) = platform.why_no_android().filter(|_| own.show_android_apps && !for_an_assistant) {
-            eprintln!("Android games are not shown: {why}");
+            eprintln!("Android apps are not shown: {why}");
         }
     }
     let token = std::env::var("GITHUB_TOKEN").ok().or(Some(saved.sign_ins.github_token.clone()));
@@ -309,6 +310,7 @@ fn main() -> ExitCode {
         Catalog::live_for(platform, token, &if for_an_assistant { mcp::dirs(&dirs) } else { dirs.clone() }, &country)
     };
     let mut catalog = catalog;
+    catalog.know_android_here(crumpet_fetch_install::teacake::here(&dirs, &saved));
     catalog.include_prereleases = own.include_prereleases;
     // The language texts are wanted in where a source has several: the system's.
     let language = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok());
@@ -329,6 +331,14 @@ fn main() -> ExitCode {
     if !demo && !for_an_assistant {
         own.stores.use_in(&mut catalog, &dirs);
     }
+    // The sources and the places asked about an app that the person switched off in a
+    // Crumpet app are off here too. (Windows and Android apps have settings of the
+    // command's own, from before.)
+    let switches = Switches::look(&state_path.library);
+    catalog.disabled = switches.disabled();
+    catalog.ask_protondb(switches.asks(switches::PROTONDB));
+    catalog.anticheat &= switches.asks(switches::ANTICHEAT);
+    catalog.own_tests &= switches.asks(switches::OWN_TESTS);
 
     // (Before the system's keyring is reached: an assistant has no use for it.)
     if for_an_assistant && args.len() == 1 {
@@ -419,7 +429,7 @@ fn main() -> ExitCode {
         Some("tested") if args.len() >= 8 && args[1] == "new" => tested_new(&catalog, demo, &args[2..]),
         Some("tested") if args.len() >= 3 && args[1] == "check" => tested_check(&args[2..]),
         Some("tested") if (3..=4).contains(&args.len()) && args[1] == "index" => tested_index(&args[2], args.get(3)),
-        Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
+        Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &switches, &args[1..]),
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
         Some("makers") => makers(&catalog, &args[1..]),
         Some("store") if !demo => stores::run(&catalog, &own.stores, &dirs, &keeper, &state_path.settings, &args[1..]),
@@ -836,7 +846,9 @@ fn why_not(error: &crumpet_fetch::Error, name: &str) -> String {
                     error.told(name).summary
                 )
             }
-            _ => error.to_string(),
+            // (With why: there is no page here to say it on.)
+            _ if !told.detail.is_empty() => format!("{} {}", error.told(name).summary, told.detail),
+            _ => error.told(name).summary,
         },
         _ => error.to_string(),
     }
@@ -1042,13 +1054,11 @@ fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) ->
     let (mut state, mut was) = state_to_change(state_path)?;
     let entry = state.remove(id).ok_or_else(|| format!("{id} is not in the library; see `crumpet-fetch library`"))?;
     let path = entry.path.as_deref().map(std::path::Path::new);
-    let android = path.is_some_and(|path| crumpet_fetch_install::teacake::folder_of(dirs, path).is_some());
     let stays = path.and_then(|path| crumpet_fetch_install::teacake::stays_behind(dirs, path));
     let removed = install::remove_app(dirs, &state, &entry);
     // Android apps are Teacake's to remove. One that is still there stays in the library,
     // unless it stays for another entry that is started by the same file.
-    let anothers = state.library.iter().any(|other| other.path == entry.path);
-    if android && !removed && !anothers && path.is_some_and(|path| path.is_file()) {
+    if !removed && crumpet_fetch_install::teacake::is_still_here(dirs, &state, &entry) {
         return Err(format!("{} could not be removed: Teacake did not remove it. It is still here.", entry.name));
     }
     if let Some(stays) = stays.filter(|_| removed) {

@@ -680,6 +680,23 @@ fn family_mode_holds_in_the_command_too() {
     assert!(run(&["library"]).0);
 }
 
+/// A source switched off in a Crumpet app is not looked in here either. An app of it that is
+/// named still opens.
+#[test]
+fn a_source_switched_off_in_another_app_is_off_in_the_command_too() {
+    const REEL: &str = "flathub:org.reelstudio.Reel";
+    let home = home();
+    let run = |args: &[&str]| {
+        let output = run_in(&home, &[&["--demo", "--as", "linux-x64-debian"], args].concat());
+        (output.status.success(), String::from_utf8(output.stdout).unwrap())
+    };
+    assert!(run(&["install", "github:kestrel-sh/kestrel"]).0 && run(&["search", "reel"]).1.contains(REEL));
+    let library = find(&home, "demo-library.json").unwrap();
+    std::fs::write(library.with_file_name("demo-switches.json"), r#"{"sources_off":["flathub"]}"#).unwrap();
+    assert!(!run(&["search", "reel"]).1.contains(REEL));
+    assert!(run(&["show", REEL]).0);
+}
+
 /// A made-up web server on this device, whose files the test changes. Each request is
 /// answered with the file of that name.
 fn server(files: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>) -> String {

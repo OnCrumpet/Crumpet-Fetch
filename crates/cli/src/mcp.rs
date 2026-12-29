@@ -499,13 +499,13 @@ fn listed(catalog: &Catalog, app: &AppSummary) -> Value {
     say("price", app.price.as_deref(), 40);
     say("licence", app.license.as_deref(), 120);
     say("warning", app.warning.as_deref(), 500);
-    let blocked = anticheat::of(&app.id, &app.name, &catalog.platform);
+    let blocked = catalog.anticheat.then(|| anticheat::of(&app.id, &app.name, &catalog.platform)).flatten();
     say("will_not_work_here", blocked.as_ref().map(|blocked| blocked.sentences().join(" ")).as_deref(), 500);
     // Asked by an assistant, "it runs here" alone would leave out how.
     if catalog.platform.os == Os::Linux && for_windows(app) {
         let doubtful = blocked.is_some() || cautions::not_for_linux(app);
         say("note", Some(if doubtful { compat::VIA_PROTON_ONLY } else { compat::VIA_PROTON }), 300);
-    } else if catalog.platform.runs_android() && app.id.source == SourceKind::FDroid {
+    } else if catalog.platform.runs_android() && crumpet_fetch::merge::for_android(app) {
         say("note", Some(compat::VIA_TEACAKE), 300);
     } else if app.through_proton {
         say("note", Some("A Windows game, which Steam runs here through Proton."), 300);
