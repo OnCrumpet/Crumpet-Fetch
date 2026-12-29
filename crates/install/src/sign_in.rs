@@ -255,11 +255,18 @@ impl Account {
 
 /// Somebody signed in, and nothing of it is kept yet: for [`keep`], or, where the sign-in was
 /// stopped meanwhile, for nobody.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct SignedIn {
     pub account: Account,
     /// The store's key to the account, for where sign-ins are kept and nowhere else.
     key: Option<String>,
+}
+
+/// (Without the key: what is printed may end in a log.)
+impl std::fmt::Debug for SignedIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("SignedIn").field("account", &self.account).finish_non_exhaustive()
+    }
 }
 
 /// How [`ask`] ended.
@@ -543,8 +550,8 @@ pub fn keep(signed_in: SignedIn, dirs: &Dirs, keeper: &Keeper, save: Save) -> Re
     });
     if let Err(why) = written {
         // (A keyring that did not answer may yet take it: that it is to be forgotten is
-        // written down, where that can be.) The key from before is written over, so nobody is
-        // signed in now; but Steam has none, and whoever was signed in there still is.
+        // written down, where that can be.) The key from before is written over, or may be, so
+        // nobody is signed in now; but Steam has none, and whoever was signed in there still is.
         if let Some(name) = name {
             keeper.forget(name);
         }
@@ -564,6 +571,11 @@ pub fn keep(signed_in: SignedIn, dirs: &Dirs, keeper: &Keeper, save: Save) -> Re
             _ => None,
         };
         kept.key_stays = of_another_account(&steamid, before, dirs, keeper);
+        // (A keyring that would not forget that key is told at the next start.)
+        let owed = keeper.owed();
+        if !owed.is_empty() {
+            let _ = save(&mut |library| library.sign_ins.signed_out = owed.clone());
+        }
         // How long each game was played, where Steam said, beside what the Steam app's own
         // files here say.
         let hours = steams_hours(dirs);
@@ -613,9 +625,12 @@ pub struct SignedOut {
 pub fn sign_out(shop: Shop, dirs: &Dirs, keeper: &Keeper, window: &SignInWindow, save: Save) -> Result<SignedOut> {
     forget_hand_back(dirs, shop);
     window.close();
-    let key = shop.key().and_then(|name| keeper.take(name));
+    // Steam's own key to the account is no sign-in, and goes with it all the same.
+    let has_steam_key = shop == Shop::Steam && steam_key::kept(&dirs.config).is_some();
+    let names = shop.key().into_iter().chain(has_steam_key.then_some(secrets::STEAM_KEY));
+    let keys: Vec<(&'static str, Option<String>)> = names.map(|name| (name, keeper.take(name))).collect();
     // Before the library is written, which says what the keyring could not be told to forget.
-    if let Some(name) = shop.key() {
+    for (name, _) in &keys {
         keeper.forget(name);
     }
     let owed = keeper.owed();
@@ -626,7 +641,7 @@ pub fn sign_out(shop: Shop, dirs: &Dirs, keeper: &Keeper, window: &SignInWindow,
         library.sign_ins.signed_out = owed.clone();
     });
     if let Err(why) = written {
-        if let Some(name) = shop.key() {
+        for (name, key) in &keys {
             // The key is what a second try needs. Where it cannot be kept again, only what is
             // owed is taken back.
             if key.as_ref().is_none_or(|key| keeper.put(name, key).is_err()) {
@@ -646,10 +661,7 @@ pub fn sign_out(shop: Shop, dirs: &Dirs, keeper: &Keeper, window: &SignInWindow,
     let mut revoke = false;
     if shop == Shop::Steam {
         let _ = std::fs::remove_file(steams_hours(dirs));
-        if steam_key::kept(&dirs.config).is_some() {
-            keeper.forget(secrets::STEAM_KEY);
-            revoke = steam_key::forget(&dirs.config);
-        }
+        revoke = has_steam_key && steam_key::forget(&dirs.config);
     }
     if !revoke {
         window.sign_out(&shop.session(dirs));
@@ -675,13 +687,16 @@ pub fn after_sign_out(signed_out: SignedOut, dirs: &Dirs, window: &SignInWindow)
 /// in the middle of: with nobody signed in, neither the window's session nor what the store's
 /// helper program noted of the account stays, or the next person to press "Sign in" would come
 /// in as the one before. `library` is the file every Crumpet app shares: another may have
-/// signed in meanwhile. For Epic; the others leave nothing that needs it.
+/// signed in meanwhile.
 pub fn came_to_nothing(shop: Shop, dirs: &Dirs, library: &Path, window: &SignInWindow) -> Result<()> {
-    if shop != Shop::Epic {
+    let session = shop.session(dirs);
+    let kept = window::session_kept(&session);
+    if !kept && (shop != Shop::Epic || !legendary::home(dirs).exists()) {
         return Ok(());
     }
-    let session = shop.session(dirs);
-    if !window::session_kept(&session) && !legendary::home(dirs).exists() {
+    // A key that is still to be taken away on Steam is taken away with this session, which goes
+    // after it (see [`SignedOut::revoke`]).
+    if shop == Shop::Steam && steam_key::owed(&dirs.config, None, kept) == steam_key::Owed::Ask {
         return Ok(());
     }
     let nobody = || match Library::open(library) {
@@ -690,7 +705,9 @@ pub fn came_to_nothing(shop: Shop, dirs: &Dirs, library: &Path, window: &SignInW
     };
     window.came_to_nothing(shop.site(), &session, nobody, || {
         forget_hand_back(dirs, shop);
-        legendary::signed_out(dirs);
+        if shop == Shop::Epic {
+            legendary::signed_out(dirs);
+        }
     })
 }
 
