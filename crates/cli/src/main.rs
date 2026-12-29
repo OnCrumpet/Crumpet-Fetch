@@ -15,6 +15,7 @@ mod mcp;
 mod meta;
 mod plugins;
 mod stores;
+mod watch;
 
 const USAGE: &str = "\
 crumpet-fetch - an app store that only shows what runs on your device, without the window
@@ -97,6 +98,14 @@ COMMANDS:
                            ProtonDB, SteamGridDB, IsThereAnyDeal), with sources
     meta <id> choose <Q…|none|forget>
                            Say which of the offered candidates an app is
+    watch                  The streaming services there are (Netflix, Disney+, ...)
+    watch on <service> [movies|shows] [newest] [buy] [page]
+                           What one has: with your own key in your country now, without
+                           one what is known to be on it, or to have been, somewhere.
+                           (buy: what it rents and sells, with a key)
+    watch find <words>     Movies and shows by name
+    watch show <id>        One of them, with who has it (movie:45745)
+    watch new              The shows with a new episode today
     scan [folder]...       Find AppImages already on this computer and where each
                            says its updates come from
 
@@ -122,6 +131,7 @@ ENVIRONMENT:
     GITHUB_TOKEN           Raises GitHub's API limit from 60 to 5,000 requests per hour
     STEAMGRIDDB_KEY        Your own SteamGridDB key, for `meta` to ask it for pictures
     ITAD_KEY               Your own IsThereAnyDeal key, for `meta` to ask it for prices
+    TMDB_KEY               Your own key for The Movie Database (themoviedb.org), for `watch`
 ";
 
 /// The command's own settings (`fetch/settings.json` in Crumpet's settings folder):
@@ -313,7 +323,8 @@ fn main() -> ExitCode {
     // The language texts are wanted in where a source has several: the system's.
     let language = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok());
     let language = language.as_deref().and_then(|said| said.split(['.', '@']).next()).unwrap_or("en");
-    catalog.set_language(if matches!(language, "C" | "POSIX" | "") { "en" } else { language });
+    let catalog_language = if matches!(language, "C" | "POSIX" | "") { "en" } else { language };
+    catalog.set_language(catalog_language);
     let mut repositories = own.repositories.settings();
     if for_an_assistant {
         repositories.added.clear();
@@ -420,6 +431,9 @@ fn main() -> ExitCode {
         Some("tested") if args.len() >= 3 && args[1] == "check" => tested_check(&args[2..]),
         Some("tested") if (3..=4).contains(&args.len()) && args[1] == "index" => tested_index(&args[2], args.get(3)),
         Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
+        Some("watch") if !demo => {
+            watch::run(catalog.http().as_ref(), &dirs.cache, &country, catalog_language, family, &args[1..])
+        }
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
         Some("makers") => makers(&catalog, &args[1..]),
         Some("store") if !demo => stores::run(&catalog, &own.stores, &dirs, &keeper, &state_path.settings, &args[1..]),

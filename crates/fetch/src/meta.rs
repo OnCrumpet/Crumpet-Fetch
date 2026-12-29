@@ -788,7 +788,7 @@ fn waiting(http: &dyn Http, url: &str) -> bool {
 }
 
 /// GET through `http` unless the place said to wait.
-fn get(http: &dyn Http, url: &str) -> crate::Result<String> {
+pub(crate) fn get(http: &dyn Http, url: &str) -> crate::Result<String> {
     if waiting(http, url) {
         let source = "a metadata source"; // (not shown)
         return Err(crate::Error::RateLimited { source, hint: String::new() });

@@ -278,7 +278,7 @@ fn website_statements(url: &str) -> Vec<String> {
 }
 
 /// The items holding any of these statements (at most five).
-fn holding(http: &dyn Http, statements: &[String]) -> Result<Vec<String>> {
+pub(crate) fn holding(http: &dyn Http, statements: &[String]) -> Result<Vec<String>> {
     if statements.is_empty() {
         return Ok(Vec::new());
     }
@@ -299,7 +299,7 @@ fn not_wikidata(url: &str) -> Error {
 }
 
 /// The items themselves, with their names in the person's language and English.
-fn entities(http: &dyn Http, items: &[String], language: &str) -> Result<Vec<Value>> {
+pub(crate) fn entities(http: &dyn Http, items: &[String], language: &str) -> Result<Vec<Value>> {
     let items: Vec<&String> = items.iter().filter(|item| is_item(item)).take(50).collect();
     if items.is_empty() {
         return Ok(Vec::new());
@@ -345,7 +345,7 @@ fn wikis(language: &str) -> Vec<String> {
 
 /// The names of these items, in the person's language where there is one, else
 /// English's.
-fn labels(http: &dyn Http, items: &[String], language: &str) -> Result<BTreeMap<String, String>> {
+pub(crate) fn labels(http: &dyn Http, items: &[String], language: &str) -> Result<BTreeMap<String, String>> {
     let mut names = BTreeMap::new();
     let mut wanted: Vec<&String> = items.iter().filter(|item| is_item(item)).collect();
     wanted.sort();
@@ -369,7 +369,7 @@ fn labels(http: &dyn Http, items: &[String], language: &str) -> Result<BTreeMap<
 }
 
 /// A label or description, in the person's language, else English.
-fn text_in(entity: &Value, field: &str, language: &str) -> Option<String> {
+pub(crate) fn text_in(entity: &Value, field: &str, language: &str) -> Option<String> {
     let texts = entity.get(field)?;
     [language, "en", "mul"]
         .iter()
@@ -378,7 +378,7 @@ fn text_in(entity: &Value, field: &str, language: &str) -> Option<String> {
 
 /// The statements of a property that count: the preferred ones where there are any,
 /// else the normal ones; never the deprecated.
-fn statements<'a>(entity: &'a Value, property: &str) -> Vec<&'a Value> {
+pub(crate) fn statements<'a>(entity: &'a Value, property: &str) -> Vec<&'a Value> {
     let all: Vec<&Value> = entity
         .pointer(&format!("/claims/{property}"))
         .and_then(Value::as_array)
@@ -395,17 +395,17 @@ fn statements<'a>(entity: &'a Value, property: &str) -> Vec<&'a Value> {
     }
 }
 
-fn value_of(statement: &Value) -> Option<&Value> {
+pub(crate) fn value_of(statement: &Value) -> Option<&Value> {
     statement.pointer("/mainsnak/datavalue/value")
 }
 
 /// A property's texts (an id, an address).
-fn strings(entity: &Value, property: &str) -> Vec<String> {
+pub(crate) fn strings(entity: &Value, property: &str) -> Vec<String> {
     statements(entity, property).into_iter().filter_map(|s| value_of(s)?.as_str().map(str::to_string)).collect()
 }
 
 /// The items a property points to.
-fn items(entity: &Value, property: &str) -> Vec<String> {
+pub(crate) fn items(entity: &Value, property: &str) -> Vec<String> {
     statements(entity, property)
         .into_iter()
         .filter_map(|s| value_of(s)?.get("id")?.as_str().map(str::to_string))
@@ -414,7 +414,7 @@ fn items(entity: &Value, property: &str) -> Vec<String> {
 
 /// The earliest date a property gives, written as precisely as it is known:
 /// `2020-12-10`, `2020-12` or `2020`.
-fn earliest(entity: &Value, property: &str) -> Option<String> {
+pub(crate) fn earliest(entity: &Value, property: &str) -> Option<String> {
     let mut dates: Vec<String> = statements(entity, property)
         .into_iter()
         .filter_map(|s| {
