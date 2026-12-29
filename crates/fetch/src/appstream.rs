@@ -5,10 +5,12 @@
 //! them, and it is already on disk: XML on Arch (`archlinux-appstream-data`), YAML
 //! ("DEP-11") on Debian and Ubuntu. Reading it costs no network requests.
 //!
-//! Only three things are read from each entry: its id, its package name, and the
-//! addresses of its homepage and source repository. The formats were read from
-//! AppStream's documentation (<https://github.com/ximion/appstream>, `docs/xml`); the
-//! reader has been tried on files written for the tests, not on a real system's.
+//! Of every entry a few things are kept: its id, its package, what it is filed under, the
+//! devices and the age it is for, its maker and its other pages. The rest (descriptions,
+//! pictures, what is new) is read when an app's page asks for it, see [`entry_of_package`].
+//! The formats were read from AppStream's documentation
+//! (<https://github.com/ximion/appstream>, `docs/xml`), and tried on the catalogs of Arch
+//! (2026-12-27), Debian 13 and Ubuntu 24.04.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -16,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 pub mod component;
 pub mod relations;
+pub mod yaml;
 
 #[derive(Debug, Default)]
 pub struct Components {
@@ -26,6 +29,39 @@ pub struct Components {
     categories: HashMap<String, Vec<String>>,
     /// What each package's app's makers declare about the devices it is for.
     relations: HashMap<String, relations::Relations>,
+    /// And what each package's app's page shows beside its name.
+    facts: HashMap<String, Facts>,
+}
+
+/// What a catalog says of an app that its page shows beside its name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Facts {
+    /// Who makes it, as they write it themselves.
+    pub developer: String,
+    /// Its other pages: where to report a problem, to donate, its code, its help (see
+    /// [`component::page`]).
+    pub links: Vec<(&'static str, String)>,
+    /// The youngest age it is for, by its own content rating.
+    pub min_age: Option<u8>,
+}
+
+/// One app of a catalog, as far as every one of them is read.
+#[derive(Default)]
+struct Entry {
+    id: String,
+    packages: Vec<String>,
+    /// Its homepage and where its code is.
+    urls: Vec<String>,
+    categories: Vec<String>,
+    relations: relations::Relations,
+    facts: Facts,
+}
+
+/// Its links, of all the addresses it names.
+fn links_of(urls: impl Iterator<Item = (String, String)>) -> Vec<(&'static str, String)> {
+    urls.filter(|(_, url)| url.starts_with("https://") && url.len() < 600)
+        .filter_map(|(kind, url)| Some((component::page(&kind)?, url)))
+        .collect()
 }
 
 /// Where distributions keep their catalogs, current locations first.
@@ -57,16 +93,10 @@ fn repo_key(url: &str) -> Option<String> {
 impl Components {
     pub fn load(dirs: &[PathBuf]) -> Components {
         let mut all = Components::default();
-        for dir in dirs {
-            let Ok(entries) = std::fs::read_dir(dir) else { continue };
-            for path in entries.flatten().map(|e| e.path()) {
-                let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-                let Some(text) = read_maybe_gz(&path) else { continue };
-                if name.ends_with(".xml") || name.ends_with(".xml.gz") {
-                    all.add_xml(&text);
-                } else if name.ends_with(".yml") || name.ends_with(".yml.gz") {
-                    all.add_yaml(&text);
-                }
+        for (name, text) in catalogs(dirs) {
+            match name.contains(".xml") {
+                true => all.add_xml(&text),
+                false => all.add_yaml(&text),
             }
         }
         all
@@ -100,6 +130,11 @@ impl Components {
         self.relations.get(package).map(relations::Relations::controls).unwrap_or_default()
     }
 
+    /// What the catalog says of a package's app for its page (nothing, where it has none).
+    pub fn facts_of_package(&self, package: &str) -> Facts {
+        self.facts.get(package).cloned().unwrap_or_default()
+    }
+
     pub fn id_of_package(&self, package: &str) -> Option<&str> {
         self.by_package.get(package).map(String::as_str)
     }
@@ -109,32 +144,24 @@ impl Components {
         self.by_repo.get(&format!("github.com/{}", key.to_lowercase())).map(String::as_str)
     }
 
-    fn add(
-        &mut self,
-        id: &str,
-        packages: &[String],
-        urls: &[String],
-        categories: &[String],
-        relations: relations::Relations,
-    ) {
-        let id = id.trim();
+    fn add(&mut self, entry: Entry) {
+        let id = entry.id.trim();
         if id.is_empty() {
             return;
         }
-        if !relations.is_empty() {
-            for package in packages {
-                self.relations.entry(package.trim().to_string()).or_insert_with(|| relations.clone());
+        for package in entry.packages.iter().map(|package| package.trim()) {
+            if !entry.relations.is_empty() {
+                self.relations.entry(package.to_string()).or_insert_with(|| entry.relations.clone());
             }
-        }
-        if !categories.is_empty() {
-            for package in packages {
-                self.categories.entry(package.trim().to_string()).or_insert_with(|| categories.to_vec());
+            if !entry.categories.is_empty() {
+                self.categories.entry(package.to_string()).or_insert_with(|| entry.categories.clone());
             }
+            if entry.facts != Facts::default() {
+                self.facts.entry(package.to_string()).or_insert_with(|| entry.facts.clone());
+            }
+            self.by_package.entry(package.to_string()).or_insert_with(|| id.to_string());
         }
-        for package in packages {
-            self.by_package.entry(package.trim().to_string()).or_insert_with(|| id.to_string());
-        }
-        for key in urls.iter().filter_map(|u| repo_key(u)) {
+        for key in entry.urls.iter().filter_map(|u| repo_key(u)) {
             self.by_repo.entry(key).or_insert_with(|| id.to_string());
         }
     }
@@ -161,58 +188,116 @@ impl Components {
                     })
                     .collect()
             };
-            let urls: Vec<String> = component
+            let urls: Vec<(String, String)> = component
                 .split("<url")
                 .skip(1)
                 .filter_map(|rest| {
                     let (attributes, after) = rest.split_once('>')?;
-                    (attributes.contains("homepage") || attributes.contains("vcs-browser"))
-                        .then(|| after.split('<').next().unwrap_or("").trim().to_string())
+                    let kind = attributes.split("type=\"").nth(1)?.split('"').next()?;
+                    let url = crate::source::flathub::decode_entities(after.split('<').next().unwrap_or("").trim());
+                    Some((kind.to_string(), url))
                 })
                 .collect();
-            if let Some(id) = texts("id").first() {
-                self.add(id, &texts("pkgname"), &urls, &texts("category"), relations::Relations::from_xml(component));
-            }
+            let Some(id) = texts("id").into_iter().next() else { continue };
+            self.add(Entry {
+                id,
+                packages: texts("pkgname"),
+                categories: texts("category"),
+                relations: relations::Relations::from_xml(component),
+                facts: Facts {
+                    developer: component::maker(component),
+                    links: links_of(urls.iter().cloned()),
+                    min_age: component::age_of(component),
+                },
+                urls: urls.into_iter().filter(|(kind, _)| names_the_project(kind)).map(|(_, url)| url).collect(),
+            });
         }
     }
 
     /// DEP-11 YAML: documents separated by `---`, with `ID:`, `Package:` and a `Url:` block.
     pub fn add_yaml(&mut self, text: &str) {
         for document in text.split("\n---") {
-            let (mut id, mut kind, mut packages, mut urls) = (String::new(), String::new(), Vec::new(), Vec::new());
-            let mut categories = Vec::new();
-            let mut in_categories = false;
-            for line in document.lines() {
-                // `Categories:`, then `  - AudioVideo` lines.
-                if in_categories {
-                    if let Some(name) = line.trim_start().strip_prefix("- ").filter(|_| line.starts_with(' ')) {
-                        categories.push(name.trim().to_string());
-                        continue;
-                    }
-                    in_categories = false;
-                }
-                if line.trim_end() == "Categories:" {
-                    in_categories = true;
-                    continue;
-                }
-                let value = |key: &str| line.strip_prefix(key).map(|v| v.trim().trim_matches(['\'', '"']).to_string());
-                if let Some(v) = value("ID:") {
-                    id = v;
-                } else if let Some(v) = value("Type:") {
-                    kind = v;
-                } else if let Some(v) = value("Package:") {
-                    packages.push(v);
-                } else if let Some((key, v)) = line.trim().split_once(": ") {
-                    if key == "homepage" || key == "vcs-browser" {
-                        urls.push(v.trim().trim_matches(['\'', '"']).to_string());
-                    }
-                }
+            let value = |key: &str| document.lines().find_map(|line| line.strip_prefix(key)).map(plain).unwrap_or("");
+            if !value("Type:").contains("application") {
+                continue;
             }
-            if kind.contains("application") {
-                self.add(&id, &packages, &urls, &categories, relations::Relations::from_yaml(document));
-            }
+            let part = |name: &str| yaml::part(document, name).and_then(|part| yaml::read(part).get(name).cloned());
+            // (Lists made before AppStream 1.0, Ubuntu 24.04's among them, write the name
+            // by itself.)
+            let developer = || -> Option<String> {
+                let now = part("Developer").and_then(|developer| developer.get("name").cloned());
+                Some(now.or_else(|| part("DeveloperName"))?.get("C")?.text()?.to_string())
+            };
+            let urls: Vec<(String, String)> = part("Url")
+                .iter()
+                .flat_map(yaml::Node::entries)
+                .filter_map(|(kind, url)| Some((kind.clone(), url.text()?.to_string())))
+                .collect();
+            let categories = part("Categories");
+            let categories = categories.iter().flat_map(yaml::Node::list).filter_map(yaml::Node::text);
+            self.add(Entry {
+                id: value("ID:").to_string(),
+                packages: vec![value("Package:").to_string()].into_iter().filter(|name| !name.is_empty()).collect(),
+                categories: categories.map(str::to_string).collect(),
+                relations: relations::Relations::from_yaml(document),
+                facts: Facts {
+                    developer: developer().unwrap_or_default(),
+                    links: links_of(urls.iter().cloned()),
+                    min_age: part("ContentRating").as_ref().and_then(component::age_in),
+                },
+                urls: urls.into_iter().filter(|(kind, _)| names_the_project(kind)).map(|(_, url)| url).collect(),
+            });
         }
     }
+}
+
+/// A value on the line of its name, without the quotes it may stand in.
+fn plain(value: &str) -> &str {
+    value.trim().trim_matches(['\'', '"'])
+}
+
+/// Is this the address of the project itself, by which it is known?
+fn names_the_project(kind: &str) -> bool {
+    ["homepage", "vcs-browser"].contains(&kind) // (not shown)
+}
+
+/// Everything the catalog in these folders says of a package's app, in `language` (a
+/// client's code). Its files are read for it: a tenth of a second or two, for one page.
+pub fn entry_of_package(dirs: &[PathBuf], package: &str, language: &str) -> Option<component::Component> {
+    catalogs(dirs).find_map(|(name, text)| match name.contains(".xml") {
+        true => {
+            let media = text.split_once("<component ").map_or("", |(start, _)| start);
+            let media = media.split("media_baseurl=\"").nth(1).and_then(|rest| rest.split('"').next()).unwrap_or("");
+            let named = format!("<pkgname>{package}</pkgname>");
+            let entry = component::apps(&text).find(|entry| entry.contains(&named))?;
+            component::Component::read_with(entry, language, media)
+        }
+        false => {
+            let start = text.split("\n---\n").next().unwrap_or("");
+            let media = start.lines().find_map(|line| line.strip_prefix("MediaBaseUrl:")).map(plain).unwrap_or("");
+            let named = |entry: &&str| {
+                let value = |key: &str| entry.lines().find_map(|line| line.strip_prefix(key)).map(plain);
+                value("Package:") == Some(package) && value("Type:").is_some_and(|kind| kind.contains("application"))
+            };
+            component::Component::read_yaml(text.split("\n---\n").find(named)?, language, media)
+        }
+    })
+}
+
+/// Everything the file an installed app brings of itself says (`/usr/share/metainfo`).
+pub fn entry_of_metainfo(text: &str, language: &str) -> Option<component::Component> {
+    component::Component::read(component::apps(text).next()?, language)
+}
+
+/// The catalog's files in these folders, one after the other: the name of each, in small
+/// letters, and what is in it.
+fn catalogs(dirs: &[PathBuf]) -> impl Iterator<Item = (String, String)> + '_ {
+    let files = dirs.iter().filter_map(|dir| std::fs::read_dir(dir).ok()).flatten().flatten().map(|entry| entry.path());
+    files.filter_map(|path| {
+        let name = path.file_name()?.to_string_lossy().to_lowercase();
+        let known = [".xml", ".xml.gz", ".yml", ".yml.gz"].iter().any(|ending| name.ends_with(ending));
+        Some((name, read_maybe_gz(&path).filter(|_| known)?))
+    })
 }
 
 /// How each app in an AppStream catalog's XML is used, by its id, where its makers
@@ -402,6 +487,66 @@ mod tests {
         assert_eq!(c.id_of_package("some-codec"), None, "only applications");
         assert_eq!(c.id_of_package("fonts-example"), None);
         assert_eq!(c.id_of_package("unknown"), None);
+    }
+
+    /// As Debian writes its catalog: lists as far in as their names, pictures on the
+    /// server the first lines name.
+    const DEBIAN: &str = "---\nFile: DEP-11\nVersion: '1.0'\nOrigin: debian-trixie-main\nMediaBaseUrl: https://appstream.debian.org/media/trixie\n---\nType: desktop-application\nID: org.example.Kettle\nPackage: kettle\nName:\n  C: Kettle\n  de: Kessel\nSummary:\n  C: Boils & steeps\nDescription:\n  C: >-\n    <p>Boils water, and\n    steeps.</p>\n\n    <ul>\n      <li>Tea</li>\n    </ul>\n  de: >-\n    <p>Kocht Wasser.</p>\nDeveloper:\n  name:\n    de: Das Team\n    C: The Tea People\nProjectLicense: MIT\nCategories:\n- Utility\n- Kitchen\nUrl:\n  homepage: https://github.com/Tea/kettle\n  donation: https://tea.example/give\n  bugtracker: http://tea.example/plain\nIcon:\n  cached:\n  - name: kettle.png\n    width: 64\n    height: 64\n  remote:\n  - url: org/kettle/icon.png\n    width: 128\n    height: 128\nScreenshots:\n- default: true\n  caption: {}\n  thumbnails:\n  - url: org/kettle/shot@624.png\n    width: 624\n    height: 351\n  - url: org/kettle/shot@1248.png\n    width: 1248\n    height: 702\nReleases:\n- version: '2.0'\n  type: stable\n  unix-timestamp: 1748736000\n  description:\n    C: >-\n      <p>Hotter.</p>\n- version: 1.0\nContentRating:\n  oars-1.1:\n    violence-bloodshed: intense\n    social-chat: mild\n---\nType: addon\nID: org.example.Kettle.Addon\nPackage: kettle-addon\nName:\n  C: Addon\n";
+
+    #[test]
+    fn debians_catalog_is_read_as_debian_writes_it() {
+        let mut c = Components::default();
+        c.add_yaml(DEBIAN);
+        assert_eq!(c.categories_of_package("kettle"), ["Utility", "Kitchen"], "lists as far in as their names");
+        let facts = c.facts_of_package("kettle");
+        assert_eq!(facts.developer, "The Tea People");
+        assert_eq!(facts.links, [("donate", "https://tea.example/give".to_string())], "https only");
+        assert_eq!(facts.min_age, Some(18));
+        assert_eq!(c.id_of_repo("tea/kettle"), Some("org.example.Kettle"));
+        assert_eq!(c.facts_of_package("kettle-addon"), Facts::default());
+        // (As Ubuntu 24.04's was still written.)
+        let older = DEBIAN.replace("Developer:\n  name:\n    de: Das Team\n    C:", "DeveloperName:\n  C:");
+        let mut before = Components::default();
+        before.add_yaml(&older);
+        assert_eq!(before.facts_of_package("kettle").developer, "The Tea People");
+
+        let dir = std::env::temp_dir().join(format!("crumpet-dep11-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main_Components-amd64.yml"), DEBIAN).unwrap();
+        let read = |package: &str, language: &str| entry_of_package(std::slice::from_ref(&dir), package, language);
+        let app = read("kettle", "en").unwrap();
+        assert_eq!((app.name.as_str(), app.summary.as_str()), ("Kettle", "Boils & steeps"));
+        assert!(app.description.starts_with("Boils water, and steeps."), "{}", app.description);
+        assert!(app.description.contains("Tea"));
+        assert_eq!(app.screenshots, ["https://appstream.debian.org/media/trixie/org/kettle/shot@1248.png"]);
+        assert_eq!(app.icon_url.as_deref(), Some("https://appstream.debian.org/media/trixie/org/kettle/icon.png"));
+        assert_eq!((app.license.as_deref(), app.min_age), (Some("MIT"), Some(18)));
+        let versions: Vec<_> = app.versions.iter().map(|v| (&*v.version, &*v.date, &*v.notes)).collect();
+        assert_eq!(versions, [("2.0", "2025-06-01", "Hotter."), ("1.0", "", "")]);
+        let german = read("kettle", "de").unwrap();
+        assert_eq!((german.name.as_str(), german.developer.as_str()), ("Kessel", "Das Team"));
+        assert_eq!(german.description, "Kocht Wasser.");
+        assert!(read("kettle-addon", "en").is_none(), "no app of its own");
+        assert!(read("ket", "en").is_none(), "part of another's name");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_apps_own_file_has_each_paragraph_in_every_language() {
+        let own = r#"<?xml version="1.0"?><component type="desktop-application"><id>org.example.Kettle</id>
+  <name>Kettle</name><name xml:lang="de">Kessel</name>
+  <description>
+    <p>Boils water.</p><p xml:lang="de">Kocht Wasser.</p><p xml:lang="fr">Fait bouillir.</p>
+    <p>It can:</p>
+    <ul><li>Steep</li><li xml:lang="de">Ziehen</li><li>Pour</li></ul>
+  </description></component>"#;
+        let words = |language: &str| {
+            let text = entry_of_metainfo(own, language).unwrap().description;
+            text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(words("en"), "Boils water It can Steep Pour");
+        assert_eq!(words("de"), "Kocht Wasser It can Ziehen Pour", "what nobody translated stays as it is");
     }
 
     #[test]

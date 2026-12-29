@@ -2,10 +2,14 @@
 //! language where its makers wrote it in that.
 //!
 //! For the Flatpak stores the person added (see `source::flatpaks`), whose catalog is
-//! all that is known of an app there. The format:
+//! all that is known of an app there, and for the packages of a Linux system (see
+//! `source::system`), whose catalog is on the device already: XML on Arch, Fedora and
+//! Alpine, YAML ("DEP-11") on Debian and Ubuntu. The formats:
 //! <https://www.freedesktop.org/software/appstream/docs/chap-CatalogData.html>.
-//! [Read from Flathub Beta's catalog as Flatpak 1.14.6 fetched it, 298 entries.]
+//! [Read from Flathub Beta's catalog as Flatpak 1.14.6 fetched it, 298 entries, and from
+//! Arch's of 2026-12-27, Debian 13's and Ubuntu 24.04's.]
 
+use super::yaml::Node;
 use crate::source::flathub::{decode_entities, strip_html, unwrapped};
 
 /// One version it has had.
@@ -137,6 +141,13 @@ fn spoken<'a>(all: &[(&'a str, &'a str)], language: &str) -> &'a str {
     best.map(|(_, text)| text).or(plain.map(|(_, text)| *text)).unwrap_or("")
 }
 
+/// Who makes it, as they write it themselves.
+pub(super) fn maker(component: &str) -> String {
+    let developer = each(component, "developer").first().map(|(_, inside)| each(inside, "name"));
+    let named = developer.filter(|names| !names.is_empty()).unwrap_or_else(|| each(component, "developer_name"));
+    strip_html(spoken(&named, "")).trim().to_string()
+}
+
 /// The ages Common Sense Media's guidance gives for each kind of content, at "mild",
 /// "moderate" and "intense", as AppStream's own library has them:
 /// <https://github.com/ximion/appstream/blob/main/src/as-content-rating.c>
@@ -172,26 +183,123 @@ const AGES: [(&str, [u8; 3]); 28] = [
     ("violence-slavery", [13, 15, 18]),
 ];
 
+/// The youngest age for this much of each kind of content. Nothing in it says there is
+/// nothing to mind.
+fn oldest<'a>(said: impl Iterator<Item = (&'a str, &'a str)>) -> u8 {
+    let age = |(id, value): (&str, &str)| {
+        let level = ["mild", "moderate", "intense"].iter().position(|level| *level == value.trim())?; // (not shown)
+        AGES.iter().find(|(known, _)| *known == id).map(|(_, ages)| ages[level])
+    };
+    said.filter_map(age).max().unwrap_or(0)
+}
+
 /// The youngest age an app is for, from what it says of itself (OARS). `None` where it
 /// says nothing; an empty rating says there is nothing to mind.
-fn age_of(component: &str) -> Option<u8> {
+pub(super) fn age_of(component: &str) -> Option<u8> {
     let rating = component.split_once("<content_rating")?.1;
     let inside = match rating.split_once('>')? {
         (attributes, _) if attributes.ends_with('/') => "",
         (_, after) => after.split("</content_rating>").next().unwrap_or(""),
     };
-    let age = |(attributes, value): &(&str, &str)| {
-        let level = ["mild", "moderate", "intense"].iter().position(|level| *level == value.trim())?; // (not shown)
-        let id = attribute(attributes, "id")?;
-        AGES.iter().find(|(known, _)| *known == id).map(|(_, ages)| ages[level])
+    let said = each(inside, "content_attribute");
+    Some(oldest(said.iter().filter_map(|(attributes, value)| Some((attribute(attributes, "id")?, *value)))))
+}
+
+/// The same from a DEP-11 entry's `ContentRating`, under each version of the rating.
+pub(super) fn age_in(rating: &Node) -> Option<u8> {
+    let said = rating.entries().iter().map(|(_, said)| said);
+    said.map(|said| oldest(said.entries().iter().filter_map(|(id, value)| Some((id.as_str(), value.text()?))))).max()
+}
+
+/// What Crumpet Market calls each of an app's other pages, by AppStream's word for it:
+/// those its page has a link for.
+pub fn page(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "bugtracker" => "bugs",    // (not shown)
+        "donation" => "donate",    // (not shown)
+        "vcs-browser" => "source", // (not shown)
+        "help" => "help",          // (not shown)
+        _ => return None,
+    })
+}
+
+/// An address that may be opened, or the end of one on the catalog's own server
+/// (`media`, as its first lines give it).
+fn address(url: &str, media: &str) -> Option<String> {
+    let url = decode_entities(url.trim());
+    let whole = match url.contains("://") || media.is_empty() || url.is_empty() {
+        true => url,
+        false => format!("{}/{}", media.trim_end_matches('/'), url.trim_start_matches('/')),
     };
-    Some(each(inside, "content_attribute").iter().filter_map(age).max().unwrap_or(0))
+    (whole.starts_with("https://") && whole.len() < 600).then_some(whole)
+}
+
+/// A description whose paragraphs are each in several languages, one after the other, as
+/// an app's own file has them: the person's where there is one, else the one with none
+/// named. (A catalog has a whole description for each language.)
+fn one_language(description: &str, language: &str) -> String {
+    if !description.contains("xml:lang") {
+        return description.to_string();
+    }
+    let mut out = String::with_capacity(description.len() / 4);
+    // One paragraph in each of its languages, waiting for the last of them.
+    let mut same: Vec<(&str, &str)> = Vec::new();
+    let mut tag = "";
+    let settle = |same: &mut Vec<(&str, &str)>, tag: &str, out: &mut String| {
+        let text = spoken(same, language);
+        if !text.trim().is_empty() {
+            out.push_str(&format!("<{tag}>{text}</{tag}>"));
+        }
+        same.clear();
+    };
+    let mut rest = description;
+    while let Some(open) = rest.find('<') {
+        let after = &rest[open + 1..];
+        let Some((inside, below)) = after.split_once('>') else { break };
+        let name = inside.split(|c: char| c.is_whitespace()).next().unwrap_or("");
+        let block = ["p", "li"].into_iter().find(|block| *block == name);
+        let Some((block, end)) = block.and_then(|block| Some((block, below.find(&format!("</{block}>"))?))) else {
+            // The start or end of a list.
+            settle(&mut same, tag, &mut out);
+            out.push_str(&rest[open..open + inside.len() + 2]);
+            rest = below;
+            continue;
+        };
+        let attributes = &inside[name.len()..];
+        if attribute(attributes, "xml:lang").is_none() || tag != block {
+            settle(&mut same, tag, &mut out);
+        }
+        tag = block;
+        same.push((attributes, &below[..end]));
+        rest = &below[end + block.len() + 3..];
+    }
+    settle(&mut same, tag, &mut out);
+    out
+}
+
+/// A text a DEP-11 entry has in several languages, by language (`C` is none).
+fn said_in<'a>(texts: Option<&'a Node>, language: &str) -> &'a str {
+    let texts = texts.map(Node::entries).unwrap_or(&[]);
+    let best = texts
+        .iter()
+        .filter(|(has, _)| has != "C")
+        .map(|(has, text)| (suits(has, language), text))
+        .filter(|(suits, _)| *suits > 0)
+        .max_by_key(|(suits, _)| *suits);
+    let plain = texts.iter().find(|(has, _)| has == "C").map(|(_, text)| text); // (not shown)
+    best.map(|(_, text)| text).or(plain).and_then(Node::text).unwrap_or("")
 }
 
 impl Component {
     /// Read one of [`apps`], its texts in `language` (a client's code, such as "pt-BR").
     /// `None` for one with no id or name.
     pub fn read(component: &str, language: &str) -> Option<Component> {
+        Component::read_with(component, language, "")
+    }
+
+    /// The same, where the catalog's pictures are on a server that its first lines name
+    /// (`media_baseurl`).
+    pub fn read_with(component: &str, language: &str, media: &str) -> Option<Component> {
         let one_line = |text: &str| strip_html(text).trim().to_string();
         // The parts with names and descriptions of their own come out first.
         let releases = each(component, "releases").first().map_or("", |(_, inside)| *inside);
@@ -208,10 +316,7 @@ impl Component {
             .filter(|name| !name.is_empty())
             .or_else(|| Some(one_line(spoken(&each(&own, "developer_name"), language))).filter(|name| !name.is_empty()))
             .unwrap_or_default();
-        let https = |url: &str| {
-            let url = decode_entities(url.trim());
-            (url.starts_with("https://") && url.len() < 600).then_some(url)
-        };
+        let https = |url: &str| address(url, media);
         let icon_url = each(&own, "icon")
             .into_iter()
             .filter(|(attributes, _)| attribute(attributes, "type") == Some("remote"))
@@ -249,7 +354,7 @@ impl Component {
                 Some(Version {
                     version: decode_entities(attribute(attributes, "version")?),
                     date: stamp.map(crate::model::date_from_unix).or(date).unwrap_or_default(),
-                    notes: unwrapped(spoken(&each(inside, "description"), language)),
+                    notes: unwrapped(&one_language(spoken(&each(inside, "description"), language), language)),
                 })
             })
             .collect();
@@ -261,7 +366,7 @@ impl Component {
         Some(Component {
             name,
             summary: one_line(spoken(&each(&own, "summary"), language)),
-            description: unwrapped(spoken(&each(&own, "description"), language)),
+            description: unwrapped(&one_language(spoken(&each(&own, "description"), language), language)),
             developer,
             license: first("project_license"),
             icon_url,
@@ -269,7 +374,7 @@ impl Component {
             keywords: list("keywords", "keyword"),
             urls: each(&own, "url")
                 .into_iter()
-                .filter_map(|(attributes, url)| Some((attribute(attributes, "type")?.to_string(), https(url)?)))
+                .filter_map(|(attributes, url)| Some((attribute(attributes, "type")?.to_string(), address(url, "")?)))
                 .collect(),
             screenshots,
             versions,
@@ -279,6 +384,59 @@ impl Component {
                 .map(|(_, whole)| whole.trim().to_string()),
             min_age: age_of(&own),
             controls: super::relations::Relations::from_xml(component).controls(),
+            id: id.strip_suffix(".desktop").unwrap_or(&id).to_string(), // (not shown)
+        })
+    }
+
+    /// Read one entry of a DEP-11 catalog, its texts in `language` and its pictures on
+    /// the server the catalog's first lines name (`MediaBaseUrl`).
+    pub fn read_yaml(entry: &str, language: &str, media: &str) -> Option<Component> {
+        let node = super::yaml::read(entry);
+        let one_line = |text: &str| strip_html(text).trim().to_string();
+        let plain = |name: &str| node.get(name).and_then(Node::text).map(one_line).filter(|text| !text.is_empty());
+        let number = |of: &Node, name: &str| of.get(name).and_then(|n| n.text()?.parse::<u32>().ok()).unwrap_or(0);
+        let largest = |pictures: &[Node]| {
+            let found = pictures.iter().filter_map(|one| Some((number(one, "width"), one.get("url")?.text()?)));
+            found.max_by_key(|(width, _)| *width).and_then(|(_, url)| address(url, media))
+        };
+        let id = plain("ID")?;
+        let name = Some(one_line(said_in(node.get("Name"), language))).filter(|name| !name.is_empty())?;
+        let developer = node.get("Developer").and_then(|developer| developer.get("name"));
+        let texts = |name: &str| -> Vec<String> {
+            let of = node.get(name);
+            let list = of.and_then(|of| of.get("C")).or(of).map(Node::list).unwrap_or(&[]);
+            list.iter().filter_map(Node::text).map(one_line).collect()
+        };
+        let versions = node.get("Releases").map(Node::list).unwrap_or(&[]).iter().filter_map(|release| {
+            let stamp = release.get("unix-timestamp").and_then(|secs| secs.text()?.parse::<i64>().ok());
+            let date = release.get("date").and_then(Node::text).map(|date| date.chars().take(10).collect::<String>());
+            Some(Version {
+                version: release.get("version")?.text()?.to_string(),
+                date: stamp.map(crate::model::date_from_unix).or(date).unwrap_or_default(),
+                notes: unwrapped(said_in(release.get("description"), language)),
+            })
+        });
+        let shots = node.get("Screenshots").map(Node::list).unwrap_or(&[]).iter().filter_map(|shot| {
+            // (The original where the catalog has it, else the largest it made.)
+            let whole = shot.get("source-image").and_then(|image| address(image.get("url")?.text()?, media));
+            whole.or_else(|| largest(shot.get("thumbnails").map(Node::list).unwrap_or(&[])))
+        });
+        let urls = node.get("Url").map(Node::entries).unwrap_or(&[]).iter();
+        Some(Component {
+            name,
+            summary: one_line(said_in(node.get("Summary"), language)),
+            description: unwrapped(said_in(node.get("Description"), language)),
+            developer: one_line(said_in(developer.or(node.get("DeveloperName")), language)),
+            license: plain("ProjectLicense"),
+            icon_url: node.get("Icon").and_then(|icon| largest(icon.get("remote")?.list())),
+            categories: texts("Categories"),
+            keywords: texts("Keywords"),
+            urls: urls.filter_map(|(kind, url)| Some((kind.clone(), address(url.text()?, "")?))).collect(),
+            screenshots: shots.collect(),
+            versions: versions.collect(),
+            flatpak: None,
+            min_age: node.get("ContentRating").and_then(age_in),
+            controls: super::relations::Relations::from_yaml(entry).controls(),
             id: id.strip_suffix(".desktop").unwrap_or(&id).to_string(), // (not shown)
         })
     }

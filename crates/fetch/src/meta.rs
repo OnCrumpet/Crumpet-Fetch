@@ -3,7 +3,8 @@
 //! version on offer, how a project keeps its house (OpenSSF Scorecard), F-Droid's
 //! anti-features, when a version stops being supported, the newest version anyone
 //! packages, what ProtonDB says of a game on Linux, pictures for a game whose store
-//! has none, and what it costs and has cost.
+//! has none, what it costs and has cost, where its makers take donations, and how many
+//! people look it up.
 //!
 //! How an app is tied to another place's page is the whole difficulty: a wrong match
 //! shows the person facts about something else. So an app is matched by an id it
@@ -49,6 +50,9 @@ pub mod steamgriddb;
 pub mod wikidata;
 pub mod wikipedia;
 
+pub mod funding;
+pub mod pageviews;
+
 use crate::http::Http;
 use crate::model::{AppSummary, SourceKind};
 use serde::{Deserialize, Serialize};
@@ -79,6 +83,8 @@ pub enum Matched {
     /// The other place's record of this very app, under the id the app has there
     /// (F-Droid's own metadata of an F-Droid app).
     Itself,
+    /// A list that people keep names the app.
+    Named,
 }
 
 impl Matched {
@@ -98,6 +104,7 @@ impl Matched {
             Matched::Chosen => "You chose it",
             Matched::Wikidata => "Through Wikidata",
             Matched::Itself => "From its own entry there",
+            Matched::Named => "By its name on the list",
         }
     }
 
@@ -134,6 +141,11 @@ impl Credit {
             matched,
             by: String::new(),
         }
+    }
+
+    /// For a list that comes with Crumpet Fetch, under the name it calls itself.
+    pub(crate) fn of_list(source: &str, link: &str, licence: Licence, matched: Matched) -> Credit {
+        Credit::new(source, link, licence, matched)
     }
 }
 
@@ -357,6 +369,10 @@ pub struct Meta {
     pub prices: Option<prices::Prices>,
     /// What the person has seen it cost, where it is a favourite (see [`prices::note`]).
     pub seen: Option<prices::Seen>,
+    /// Where its makers take money for it, by their own word.
+    pub funding: Option<funding::Funding>,
+    /// How many people looked it up on Wikipedia last month.
+    pub views: Option<pageviews::Views>,
     /// Nothing was matched by an id or by two facts: these may be it, for the person
     /// to choose from (at most three). Empty once matched or chosen.
     pub candidates: Vec<Candidate>,
@@ -388,13 +404,15 @@ pub enum Section {
     Proton,
     Art,
     Prices,
+    Funding,
+    Views,
 }
 
 const HOUR: u64 = 60 * 60;
 const DAY: u64 = 24 * HOUR;
 
 impl Section {
-    pub const ALL: [Section; 10] = [
+    pub const ALL: [Section; 12] = [
         Section::Identity,
         Section::About,
         Section::Security,
@@ -405,6 +423,8 @@ impl Section {
         Section::Proton,
         Section::Art,
         Section::Prices,
+        Section::Funding,
+        Section::Views,
     ];
 
     fn key(self) -> &'static str {
@@ -419,6 +439,8 @@ impl Section {
             Section::Proton => "proton",
             Section::Art => "art",
             Section::Prices => "prices",
+            Section::Funding => "funding",
+            Section::Views => "views",
         }
     }
 
@@ -432,6 +454,9 @@ impl Section {
             Section::Security | Section::AntiFeatures | Section::Newest | Section::Proton => DAY,
             Section::Art => 30 * DAY,
             Section::Prices => 6 * HOUR,
+            Section::Funding => 7 * DAY,
+            // (And whenever another month is over, see `inputs_of`.)
+            Section::Views => 7 * DAY,
         }
     }
 }
@@ -649,6 +674,11 @@ fn inputs_of(
             let game = id(&ids.steam)?;
             Some(format!("{game}|{}|{}", ask.country, key.len()))
         }
+        Section::Funding => id(&ids.repository).filter(|url| url.starts_with("https://github.com/")),
+        Section::Views => {
+            let (code, title) = pageviews::article(identity?, &ask.language)?;
+            Some(format!("{code}|{title}|{}", pageviews::last_month(crate::library::now_unix())))
+        }
     }
 }
 
@@ -665,6 +695,8 @@ fn clear(meta: &mut Meta, section: Section) {
         Section::Proton => meta.proton = None,
         Section::Art => meta.art = None,
         Section::Prices => meta.prices = None,
+        Section::Funding => meta.funding = None,
+        Section::Views => meta.views = None,
     }
 }
 
@@ -679,6 +711,8 @@ enum Found {
     Proton(Option<protondb::Proton>),
     Art(Option<Box<steamgriddb::Art>>),
     Prices(Option<prices::Prices>),
+    Funding(Option<funding::Funding>),
+    Views(Option<pageviews::Views>),
 }
 
 impl Found {
@@ -693,6 +727,8 @@ impl Found {
             Found::Proton(found) => meta.proton = found,
             Found::Art(found) => meta.art = found.map(|art| *art),
             Found::Prices(found) => meta.prices = found,
+            Found::Funding(found) => meta.funding = found,
+            Found::Views(found) => meta.views = found,
         }
     }
 }
@@ -722,6 +758,13 @@ fn fetch(
             Found::Art(steamgriddb::art(http, ids, ask.steamgriddb_key.as_deref().unwrap_or(""))?.map(Box::new))
         }
         Section::Prices => Found::Prices(prices::prices(http, ids, ask)?),
+        Section::Funding => Found::Funding(funding::fetch(http, ids)?),
+        Section::Views => match identity {
+            Some(identity) => {
+                Found::Views(pageviews::fetch(http, identity, &ask.language, crate::library::now_unix())?)
+            }
+            None => Found::Views(None),
+        },
     })
 }
 

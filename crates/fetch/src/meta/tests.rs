@@ -565,3 +565,89 @@ fn protondb_is_asked_by_a_steam_number_alone() {
     assert_eq!(protondb::tier_label("unheard-of"), "");
     assert_eq!(protondb::tier_label("pending"), "", "too few reports to say");
 }
+
+#[test]
+fn a_project_says_itself_where_it_takes_money() {
+    let ids = |code: &str| Ids { repository: Some((code.to_string(), Matched::Repository)), ..Ids::default() };
+    // Ventoy's own file: GitHub's example filled in, most of it left empty with its notes.
+    let web = Web::with(&[("ventoy/Ventoy/HEAD/.github/FUNDING.yml", fixture!("funding_ventoy.yml"))]);
+    let found = funding::fetch(&web, &ids("https://github.com/ventoy/Ventoy")).unwrap().unwrap();
+    let ways: Vec<_> = found.ways.iter().map(|way| (way.place.as_str(), way.link.as_str())).collect();
+    assert_eq!(
+        ways,
+        [
+            ("Liberapay", "https://liberapay.com/Ventoy"),
+            ("Open Collective", "https://opencollective.com/ventoy"),
+            ("PayPal", "https://www.paypal.me/ventoy"),
+            ("ventoy.net", "https://www.ventoy.net/en/donation.html"),
+        ]
+    );
+    assert_eq!(found.credit.link, "https://github.com/ventoy/Ventoy/blob/HEAD/.github/FUNDING.yml");
+
+    // A project without one: its owner's stands for all of theirs. (Godot's.)
+    let web = Web::with(&[("godotengine/.github/HEAD/FUNDING.yml", "custom: https://fund.godotengine.org/\n")]);
+    let found = funding::fetch(&web, &ids("https://github.com/godotengine/godot")).unwrap().unwrap();
+    assert_eq!(found.ways[0].link, "https://fund.godotengine.org/");
+    assert_eq!(web.asked("FUNDING.yml"), 3);
+
+    // Nobody says anything, or not on GitHub: nothing, and nothing asked in vain.
+    let web = Web::default();
+    assert_eq!(funding::fetch(&web, &ids("https://github.com/a/b")).unwrap(), None);
+    assert_eq!(funding::fetch(&web, &ids("https://gitlab.com/a/b")).unwrap(), None);
+    assert_eq!(web.asked("gitlab"), 0);
+    // Out of reach is not "it takes none".
+    let web = Web { down: vec!["raw.githubusercontent.com".into()], ..Web::default() };
+    assert!(funding::fetch(&web, &ids("https://github.com/a/b")).is_err());
+}
+
+#[test]
+fn a_funding_file_leads_nowhere_but_to_the_places_it_names() {
+    let links = |text: &str| funding::read(text).into_iter().map(|way| way.link).collect::<Vec<_>>();
+    assert_eq!(links("github: [one, 'two']\n"), ["https://github.com/sponsors/one", "https://github.com/sponsors/two"]);
+    assert_eq!(links("github:\n  - one\n  - two # both\n").len(), 2);
+    assert_eq!(links("tidelift: npm/babel\nthanks_dev: u/gh/ann\n").len(), 2);
+    assert_eq!(links("custom: www.paypal.me/ann\n"), ["https://www.paypal.me/ann"]);
+    assert_eq!(links("custom: ['https://a.example/#give', \"https://b.example\"]\n").len(), 2);
+    // Not an account's name, not https, made to be misread, or a place nobody knows.
+    for bad in [
+        "github: ../../evil\n",
+        "patreon: a b\n",
+        "ko_fi: x?y=z\n",
+        "custom: http://plain.example\n",
+        "custom: javascript:alert(1)\n",
+        "custom: https://paypal.com@evil.example/\n",
+        "custom: file:///etc/passwd\n",
+        "bank: 12345\n",
+        "github: {a: b}\n",
+        "- github\n",
+        "",
+    ] {
+        assert!(links(bad).is_empty(), "{bad}");
+    }
+    let many: String = (0..20).map(|n| format!("  - https://{n}.example\n")).collect();
+    assert_eq!(links(&format!("custom:\n{many}")).len(), 6);
+}
+
+#[test]
+fn an_articles_views_are_those_of_the_last_whole_month() {
+    // 2026-12-29: December is still being counted, and the service says so far how many.
+    const NOW: u64 = 1_798_530_000;
+    let web = Web::with(&[("wikimedia.org/api/rest_v1/metrics/pageviews", fixture!("pageviews_hades.json"))]);
+    let identity = wikidata::identify(&Web::with(&HADES_PAGES), &hades(), "en", None).unwrap().identity.unwrap();
+    let views = pageviews::fetch(&web, &identity, "de", NOW).unwrap().unwrap();
+    assert_eq!((views.views, views.month.as_str(), views.language.as_str()), (22_992, "2026-11", "en"));
+    assert_eq!(views.credit.licence, "CC0 1.0");
+    let asked = web.asked.lock().unwrap()[0].clone();
+    assert!(
+        asked.contains("/en.wikipedia/all-access/user/Hades_%28video_game%29/monthly/2026100100/2026112800"),
+        "{asked}"
+    );
+    // In January the month before is another year's.
+    assert_eq!(pageviews::last_month(NOW + 5 * 86_400), "2026-12");
+    let _ = pageviews::fetch(&web, &identity, "de", NOW + 5 * 86_400);
+    assert!(web.asked.lock().unwrap()[1].contains("/monthly/2026110100/2026122800"));
+    // An article nobody counted, or an app without one.
+    assert_eq!(pageviews::fetch(&Web::default(), &identity, "en", NOW).unwrap(), None);
+    let bare = wikidata::Identity { wikipedia: Default::default(), ..identity };
+    assert_eq!(pageviews::fetch(&web, &bare, "en", NOW).unwrap(), None);
+}

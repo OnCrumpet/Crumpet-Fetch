@@ -117,7 +117,7 @@ impl Group {
 
 /// Letters and digits only, lower-cased: "VLC media player" and "vlc" differ, but
 /// "Free-Tube" and "freetube" do not.
-fn squash(text: &str) -> String {
+pub(crate) fn squash(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
