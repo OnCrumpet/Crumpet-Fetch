@@ -14,6 +14,7 @@ use std::process::ExitCode;
 mod mcp;
 mod meta;
 mod plugins;
+mod servers;
 mod stores;
 
 const USAGE: &str = "\
@@ -67,6 +68,20 @@ COMMANDS:
     store sign <crumpet-store.json> <key file>...
                            Fill in the checksums of its lists and sign it, ready to publish
     store check <address>  Look at a store as a stranger would, and list what is wrong with it
+    server                 Apps for a home server: those there are, and those set up here
+    server install <id> [folder=path]...
+                           Set one up, with the folders of yours it may see (video=/films)
+    server account <id> <name>
+                           Make its owner's account, with the password from CRUMPET_PASSWORD
+    server share|unshare <id>
+                           Let the other devices at home reach it, or this computer alone
+    server update <id>     Update it. If the new version does not start, the old one stays
+    server back <id>       Go back to the version before the last update, with its data
+    server start|stop <id>
+    server remove <id> [--data]
+                           Remove it. Its data stays unless --data is given
+    server check <servers.json>
+                           Say what is wrong with a list of such apps you are writing
     makers <crumpet.json, or a project>
                            What an app's makers say of it, and what of that is left out
     system                 Say what updates wait for the system itself (its packages, Flatpaks)
@@ -423,6 +438,7 @@ fn main() -> ExitCode {
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
         Some("makers") => makers(&catalog, &args[1..]),
         Some("store") if !demo => stores::run(&catalog, &own.stores, &dirs, &keeper, &state_path.settings, &args[1..]),
+        Some("server") if !demo => servers::run(&catalog, &dirs, &args[1..]),
         Some("plugin") if !demo || args.get(1).is_none_or(|what| what != "add") => {
             plugins::run(&catalog, &own.stores, &dirs, &state_path.settings, &args[1..])
         }

@@ -1269,6 +1269,10 @@ impl Http for DemoHttp {
                 _ => return Err(Error::NotFound(url.to_string())),
             });
         }
+        // A made-up app for a home server, which goes with the made-up Reel.
+        if url == crate::servers::SHARED {
+            return Ok(include_str!("demo/servers.json").to_string());
+        }
         // Arch's news: one item, about a made-up package nothing on the demo's Arch
         // waits on unless a test says so.
         if url == crate::news::ARCH_NEWS {

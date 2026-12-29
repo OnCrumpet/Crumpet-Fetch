@@ -15,7 +15,11 @@ publishes for Crumpet Fetch to read:
 - the tests Crumpet's own testers did, published beside the recipes (`tested.json`,
   `crate::tested`; form 2 from its start). Of these no last good copy is kept test by
   test: one a copy cannot read is left out, and the whole list that last worked stands
-  in only where none can be had.
+  in only where none can be had;
+- the apps for a home server, published beside the recipes (`servers.json`,
+  `crate::servers`; form 2 from its start). The last good copy is kept app by app, and an
+  app the list no longer has goes on running where it is installed: what it needs is
+  written down there.
 
 The way they are read is in `crates/fetch/src/published.rs`.
 
@@ -90,5 +94,6 @@ So `index.json` holds, for each id, only the copy for those releases, with no
 - A new form: a new file name in `recipe::SHARED` (and `runrecipe::SHARED`), the
   newer reader added to `scripts/readers.sh`, and the previous file still put
   together for as long as a release in the window reads it.
-- Before a release, the bundled lists (`data/recipes.json`, `data/run-recipes.json`, `data/launchers.json`)
+- Before a release, the bundled lists (`data/recipes.json`, `data/run-recipes.json`, `data/launchers.json`,
+  `data/servers.json`)
   are refreshed from the published newest file.

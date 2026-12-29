@@ -145,6 +145,8 @@ pub enum Helper {
     Snapd,
     /// A program that downloads torrents.
     TorrentApp,
+    /// Podman, which runs apps for a home server.
+    Podman,
     /// A way to ask for the system's password (pkexec, from polkit).
     PasswordPrompt,
 }

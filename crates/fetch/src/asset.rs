@@ -60,6 +60,8 @@ pub enum Format {
     /// A game its maker's own launcher installs and runs: the launcher is opened on it
     /// (see `launchers`).
     LauncherGame,
+    /// An app for a home server, which is set up to run by itself (see `servers`).
+    ServerApp,
 }
 
 impl Format {
@@ -94,6 +96,7 @@ impl Format {
             Format::EpicGame => "Epic download",
             Format::AmazonGame => "Amazon download",
             Format::LauncherGame => "Opens in its launcher",
+            Format::ServerApp => "Server app",
         }
     }
 
@@ -113,6 +116,7 @@ impl Format {
             | Format::WebApp
             | Format::SnapStore
             | Format::Click
+            | Format::ServerApp
             | Format::FlathubApp => Os::Linux,
             Format::Dmg | Format::MacPkg => Os::MacOs,
             Format::Ipa => Os::Ios,

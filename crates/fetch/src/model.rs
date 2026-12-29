@@ -73,6 +73,9 @@ pub enum SourceKind {
     /// Games streamed from Microsoft's computers and played in the browser, with an Xbox
     /// Game Pass membership (see [`crate::gamepass`]).
     XboxCloud,
+    /// Apps for a home server, which run by themselves and are used from other devices,
+    /// from a list kept by hand (see [`crate::servers`]).
+    Server,
 }
 
 /// What kind of place a source is, for listing the many there are in a few groups.
@@ -102,7 +105,7 @@ impl SourceGroup {
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 31] = {
+    pub const ALL: [SourceKind; 32] = {
         use SourceKind::*;
         [
             GitHub,
@@ -136,6 +139,7 @@ impl SourceKind {
             Amazon,
             Launchers,
             XboxCloud,
+            Server,
         ]
     };
 
@@ -199,6 +203,7 @@ impl SourceKind {
             SourceKind::Amazon => "Amazon Games",
             SourceKind::Launchers => "Game launchers",
             SourceKind::XboxCloud => "Xbox Cloud Gaming",
+            SourceKind::Server => "Home server apps",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -239,6 +244,7 @@ impl SourceKind {
                 "Games played through Battle.net, Ubisoft Connect, the EA app and Rockstar's launcher"
             }
             SourceKind::XboxCloud => "Games played in the browser, with an Xbox Game Pass membership",
+            SourceKind::Server => "Apps that run at home and are used from every device in the house",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -274,6 +280,7 @@ impl SourceKind {
             SourceKind::Amazon => "amazon",
             SourceKind::Launchers => "launcher",
             SourceKind::XboxCloud => "xcloud",
+            SourceKind::Server => "server",
         }
     }
 }
@@ -324,6 +331,7 @@ impl AppId {
             "amazon" => SourceKind::Amazon,
             "launcher" => SourceKind::Launchers,
             "xcloud" => SourceKind::XboxCloud,
+            "server" => SourceKind::Server,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -524,6 +532,8 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         | SourceKind::Launchers
         // (A cloud game's page needs its name in its address, so its entry carries it.)
         | SourceKind::XboxCloud
+        // (A server's page is its maker's, which its entry carries.)
+        | SourceKind::Server
         | SourceKind::Own
         | SourceKind::Recipe
         | SourceKind::Torrent
@@ -631,6 +641,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         }
         SourceKind::Amazon => crate::account::amazon_key_ok(key),
         SourceKind::Launchers => crate::launchers::key_ok(key),
+        SourceKind::Server => crate::servers::key_ok(key),
         // A namespace of Epic's: 32 letters and digits, or a word for its oldest games.
         SourceKind::Epic => {
             (1..=64).contains(&key.len())

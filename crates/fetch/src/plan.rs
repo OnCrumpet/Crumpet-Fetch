@@ -52,6 +52,9 @@ pub enum Action {
     AmazonGame,
     /// Open the launcher of the game's maker on it, which installs and runs it.
     OpenLauncher,
+    /// Set an app for a home server up to run by itself, on this computer or another (see
+    /// `servers`).
+    ServerApp,
     /// Hand a downloaded package file (`.deb`, `.rpm`, pacman's) to the system's own
     /// package manager, which installs it with what it needs, through the password
     /// prompt. From then on it is that manager's package: see [`PackageTool`].
@@ -390,6 +393,18 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                     "Legendary, an open program for Epic's games, downloads it with your sign-in there".to_string(),
                     "Each piece is checked against what Epic says it should be".to_string(),
                     last.to_string(),
+                ],
+                command: None,
+            };
+        }
+        Format::ServerApp => {
+            return InstallPlan {
+                action: Action::ServerApp,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "It is kept apart from the rest of this computer, and needs no administrator rights".to_string(),
+                    "It starts together with this computer".to_string(),
+                    "Only this computer can open it, until you share it with your home".to_string(),
                 ],
                 command: None,
             };

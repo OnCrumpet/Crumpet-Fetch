@@ -116,6 +116,8 @@ pub struct Catalog {
     /// The same for the stores the person added, which sell apps.
     stores_owned: crate::source::own::Owned,
     own: Option<Arc<crate::source::own::OwnSources>>,
+    /// The apps for a home server, whose whole entries whoever sets one up asks for.
+    servers: Option<Arc<crate::source::servers::Servers>>,
     /// The games the person's Epic account owns, shared with the Epic source likewise.
     epic_owned: Arc<std::sync::RwLock<Vec<crate::account::EpicGame>>>,
     /// The games the person's Amazon account owns, which are all the Amazon source has.
@@ -394,6 +396,7 @@ impl Catalog {
             gog_owned: Default::default(),
             stores_owned: Default::default(),
             own: None,
+            servers: None,
             epic_owned: Default::default(),
             amazon_owned: Default::default(),
             turns: Default::default(),
@@ -463,6 +466,7 @@ impl Catalog {
             gog_owned: Default::default(),
             stores_owned: Default::default(),
             own: None,
+            servers: None,
             epic_owned: Default::default(),
             amazon_owned: Default::default(),
             turns: Default::default(),
@@ -601,6 +605,10 @@ impl Catalog {
                 .in_country(country)
                 .kept_in(cache_dir.join("game-pass-names.json")),
         ));
+        let servers = crate::source::servers::Servers::new(shared.clone(), &platform);
+        let servers = Arc::new(servers.kept_in(cache_dir.join("servers-kept.json")));
+        catalog.sources.push(servers.clone());
+        catalog.servers = Some(servers);
         catalog.sources.push(Arc::new(
             crate::source::amazon::Amazon::new(catalog.amazon_owned.clone(), &platform).in_country(country),
         ));
@@ -668,6 +676,11 @@ impl Catalog {
         let launchers = crate::source::launchers::Launchers::new(shared_github.clone(), &platform).without_bundled();
         catalog.sources.push(Arc::new(launchers));
         catalog.sources.push(Arc::new(crate::source::xcloud::XboxCloud::new(shared_github.clone(), &platform)));
+        // And a made-up app for a home server.
+        let servers = crate::source::servers::Servers::new(shared_github.clone(), &platform).without_bundled();
+        let servers = Arc::new(servers);
+        catalog.servers = Some(servers.clone());
+        catalog.sources.push(servers);
         // Its GitHub has no topics to list at the end of the home page.
         if let Some(at) = catalog.sources.iter().position(|source| source.kind() == SourceKind::GitHub) {
             catalog.sources[at] = Arc::new(GitHub::new(shared_github).without_lists());
@@ -2081,6 +2094,7 @@ impl Catalog {
             | SourceKind::Amazon
             | SourceKind::Launchers
             | SourceKind::XboxCloud
+            | SourceKind::Server
             | SourceKind::GooglePlay
             | SourceKind::Own
             | SourceKind::Repo
@@ -2375,6 +2389,29 @@ impl Catalog {
     /// What its source says of an app that is only passed by (see [`Source::glance`]).
     pub fn glance(&self, id: &AppId) -> Result<(AppSummary, String)> {
         self.to_read(id.source)?.glance(&id.key)
+    }
+
+    /// The apps for a home server, as whoever sets one up needs them. The list is asked for
+    /// where it is not at hand.
+    pub fn servers(&self) -> Vec<crate::servers::Server> {
+        self.servers.as_ref().map(|servers| servers.all()).unwrap_or_default()
+    }
+
+    /// What goes with an app: for a server (Jellyfin Server), the app it is used with on
+    /// this device; for such an app, the server. Each is an app of its own, for the page of
+    /// the other to show. `None` where there is none, or none for this device.
+    pub fn goes_with(&self, id: &AppId) -> Option<AppSummary> {
+        let sources = self.available_sources();
+        let linux = self.platform.os == crate::platform::Os::Linux;
+        let candidates = match id.source {
+            SourceKind::Server => crate::servers::apps_of(&id.key),
+            _ => crate::servers::server_of(id).into_iter().collect(),
+        };
+        let here = |id: &AppId| sources.contains(&id.source) && !(linux && borrows(id.source));
+        let mut app = candidates.iter().filter(|id| here(id)).find_map(|id| self.glance(id).ok())?.0;
+        self.name_as_listed(&mut app);
+        self.for_anybody(&mut app);
+        (!self.left_out(&app)).then_some(app)
     }
 
     /// One name for an app wherever it shows (its page, a search, the home page): the
@@ -3451,6 +3488,7 @@ impl Catalog {
         if !on_tv {
             sites_beside_their_apps(&mut apps, linux);
         }
+        crate::servers::beside_their_apps(&mut apps);
         self.for_this_family_only(&mut apps);
         // On a TV a Windows program comes after everything made for this system: it is set
         // up with a mouse, and few on a sofa have one. Unless it is what was typed, or the

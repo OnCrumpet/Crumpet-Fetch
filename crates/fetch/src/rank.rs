@@ -455,6 +455,7 @@ fn liked(app: &AppSummary) -> f32 {
         SourceKind::Epic
         | SourceKind::Amazon
         | SourceKind::Launchers
+        | SourceKind::Server
         | SourceKind::Pacman
         | SourceKind::Apt
         | SourceKind::Dnf

@@ -16,6 +16,7 @@ pub mod os;
 pub mod qbittorrent;
 pub mod running;
 pub mod said;
+pub mod servers;
 mod side_program;
 pub mod storage;
 pub mod teacake;

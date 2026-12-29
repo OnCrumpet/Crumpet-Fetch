@@ -116,7 +116,7 @@ pub fn fuse3_packages(platform: &Platform) -> Vec<AppId> {
 /// The package in this system's own repositories that sets up `helper`, where it is
 /// one that is set up that way: Flatpak on any Linux with a package manager, snapd
 /// on Ubuntu (whose own it is; Debian and the rest offer the Snap Store nowhere by
-/// default). None on a read-only image, which comes with Flatpak and takes packages
+/// default), Podman on any. None on a read-only image, which comes with Flatpak and takes packages
 /// only on top of itself, and for anything else.
 pub fn set_up_package(platform: &Platform, helper: crumpet_fetch::told::Helper) -> Option<AppId> {
     use crumpet_fetch::told::Helper;
@@ -130,6 +130,8 @@ pub fn set_up_package(platform: &Platform, helper: crumpet_fetch::told::Helper) 
         LinuxFamily::CrumpetOs | LinuxFamily::Other => return None,
     };
     match helper {
+        // (Whether it is there already is for the asker to say: see `servers::Podman::ready`.)
+        Helper::Podman => Some(AppId::new(source, "podman")),
         Helper::Flatpak if !linux.flatpak => Some(AppId::new(source, "flatpak")),
         Helper::Snapd if !linux.snap && source == SourceKind::Apt && is_ubuntu(&linux.distro) => {
             Some(AppId::new(source, "snapd"))

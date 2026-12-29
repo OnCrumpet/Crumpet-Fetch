@@ -175,6 +175,13 @@ pub trait Http: Send + Sync {
         Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
     }
 
+    /// Ask a server app the person runs at home something, or tell it something (JSON):
+    /// its status and what it answered. Never cached, and only ever sent to an address on
+    /// the person's own device or network.
+    fn speak(&self, url: &str, _tell: Option<&str>) -> Result<(u16, String)> {
+        Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
+    }
+
     /// POST JSON that changes something at the other end (a review someone wrote).
     /// Never cached and never repeated. What the server says is returned even when it
     /// refuses, since its answer says why.
@@ -1174,6 +1181,22 @@ impl Http for NetHttp {
         }
     }
 
+    fn speak(&self, url: &str, tell: Option<&str>) -> Result<(u16, String)> {
+        // (What is told may be a password.)
+        if !is_local(url) {
+            return Err(Error::Unsupported(format!("{url} is not on your own network.")));
+            // (not shown)
+        }
+        let sent = match tell {
+            Some(tell) => self.agent_for(url).post(url).header("Content-Type", "application/json").send(tell),
+            None => self.agent_for(url).get(url).call(),
+        };
+        match sent {
+            Ok(mut resp) => Ok((resp.status().as_u16(), read_text(&mut resp)?)),
+            Err(e) => Err(Error::Network(describe_transport_error(url, &e))),
+        }
+    }
+
     fn talk(&self, url: &str, form: &str, cookie: &str) -> Result<(String, Option<String>)> {
         let mut request = self.agent_for(url).post(url).header("Content-Type", "application/x-www-form-urlencoded");
         // Such programs check where a request says it comes from: from themselves.
@@ -1758,6 +1781,10 @@ impl<H: Http> Http for CachedHttp<H> {
         self.inner.talk(url, form, cookie)
     }
 
+    fn speak(&self, url: &str, tell: Option<&str>) -> Result<(u16, String)> {
+        self.inner.speak(url, tell)
+    }
+
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
         self.inner.get_signed(url, authorization)
     }
@@ -1914,6 +1941,10 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
 
     fn talk(&self, url: &str, form: &str, cookie: &str) -> Result<(String, Option<String>)> {
         (**self).talk(url, form, cookie)
+    }
+
+    fn speak(&self, url: &str, tell: Option<&str>) -> Result<(u16, String)> {
+        (**self).speak(url, tell)
     }
 
     fn post_form(&self, url: &str, body: &str) -> Result<String> {

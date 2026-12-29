@@ -22,6 +22,7 @@ pub mod own;
 pub mod play;
 pub mod recipes;
 pub mod repos;
+pub mod servers;
 pub mod signed;
 pub mod snap;
 pub mod steam;

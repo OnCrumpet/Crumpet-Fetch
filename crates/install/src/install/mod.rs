@@ -345,6 +345,10 @@ fn execute_step(
     if plan.action == Action::EpicGame {
         return epic::carry_out(http, dirs, asset, progress);
     }
+    if plan.action == Action::ServerApp {
+        // Asks more of the person than a file does (folders, an account): see `servers`.
+        return Err(Error::Unsupported("This app is set up from its own page.".to_string()));
+    }
     if plan.action == Action::OpenLauncher {
         return launcher::carry_out(dirs, asset);
     }
@@ -800,6 +804,7 @@ fn execute_step(
         | Action::EpicGame
         | Action::AmazonGame
         | Action::OpenLauncher
+        | Action::ServerApp
         | Action::OpenStore => unreachable!("handled above"), // (not shown)
     }
 }
