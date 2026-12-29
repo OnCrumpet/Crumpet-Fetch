@@ -72,11 +72,17 @@ fn print(known: &Known, found: &Meta) {
         list("Developer", &identity.developers);
         list("Publisher", &identity.publishers);
         list("Series", &identity.series);
+        list("Genre", &identity.genres);
+        list("Ways to play", &identity.modes);
         if !identity.released.is_empty() {
             println!("  {:<14} {}", "Released", identity.released);
         }
         if !identity.website.is_empty() {
             println!("  {:<14} {}", "Website", identity.website);
+        }
+        if let Some(score) = &identity.score {
+            let reviews = score.reviews.map(|n| format!(", {n} reviews")).unwrap_or_default();
+            println!("  {:<14} {}/100 at {}{reviews}", "Critics", score.score, score.by);
         }
         for rating in &identity.ratings {
             println!("  {:<14} {}", rating.board, rating.rating);

@@ -1,6 +1,6 @@
 //! Wikidata: the item an app is, found by an id the app already has, and what the item
 //! says: who made it and published it, when it came out, its series, its website, its
-//! age ratings, and the ids other places know it by (HowLongToBeat,
+//! age ratings, a game's genres, how it is played and what critics gave it, and the ids other places know it by (HowLongToBeat,
 //! Repology, SteamGridDB, IsThereAnyDeal, its Wikipedia articles).
 //!
 //! * The item holding an id: `api.php?action=query&list=search&srsearch=haswbstatement:P1733=1091500`
@@ -50,6 +50,15 @@ pub struct Identity {
     /// What the rating boards say: shown, never used to filter (Family mode goes by the
     /// app's own store).
     pub ratings: Vec<AgeRating>,
+    /// A game's genres, the first few, in the person's language ("real-time strategy").
+    #[serde(default)]
+    pub genres: Vec<String>,
+    /// How it is played: [`MODES`]' names, in English.
+    #[serde(default)]
+    pub modes: Vec<String>,
+    /// What critics gave it on average.
+    #[serde(default)]
+    pub score: Option<Score>,
     /// A link to its page at HowLongToBeat, which is all that is taken from there.
     pub how_long_to_beat: String,
     pub ids: OtherIds,
@@ -70,6 +79,17 @@ pub struct AgeRating {
     pub rating: String,
     /// The youngest age it is for, where the rating says one.
     pub age: Option<u8>,
+}
+
+/// What critics gave a game on average, by a site that gathers their reviews.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Score {
+    /// Of a hundred.
+    pub score: u8,
+    /// Who gathered them: "OpenCritic".
+    pub by: String,
+    /// How many reviews it is of, where that is said.
+    pub reviews: Option<u32>,
 }
 
 /// The ids other places know the item by, as Wikidata holds them.
@@ -118,6 +138,19 @@ const HLTB: &str = "P2816"; // (not shown)
 const REPOLOGY: &str = "P6931"; // (not shown)
 const STEAMGRIDDB: &str = "P12561"; // (not shown)
 const ITAD: &str = "P12570"; // (not shown)
+const GENRE: &str = "P136"; // (not shown)
+const MODE: &str = "P404"; // (not shown)
+const SCORE: &str = "P444"; // (not shown)
+/// The ways to play a game that are told, by item. The same names as the stores'.
+pub const MODES: [(&str, &str); 3] = [("Q208850", "Single-player"), ("Q6895044", "Multiplayer"), ("Q1758804", "Co-op")]; // (not shown)
+/// The sites that gather critics' reviews, the first that has a score counting. OpenCritic
+/// goes first: its score is one for all a game's versions, Metacritic's is each version's.
+/// [Seen on the items of nine games on 2026-12-29.]
+const CRITICS: [(&str, &str); 3] =
+    [("Q21039459", "OpenCritic"), ("Q150248", "Metacritic"), ("Q117190337", "Kritikanstvo")]; // (not shown)
+const WINDOWS: &str = "Q1406"; // (not shown)
+/// Fewer reviews than this say little.
+const ENOUGH_REVIEWS: u32 = 5;
 /// The boards whose ratings are read, by property: PEGI, ESRB, USK.
 const BOARDS: [(&str, &str); 3] = [("P908", "PEGI"), ("P852", "ESRB"), ("P914", "USK")]; // (not shown)
 /// What makes an item software or a game for matching by name: a developer, a
@@ -127,6 +160,8 @@ const SOFTWARE_LIKE: [&str; 9] = [DEVELOPER, "P348", REPOSITORY, "P400", "P306",
 /// What is never taken for the game itself when matching by name: downloadable
 /// content, an expansion, a soundtrack, a demo, a mod.
 const NOT_THE_GAME: [&str; 6] = ["Q1066707", "Q209163", "Q4176708", "Q100749465", "Q1755420", "Q865493"]; // (not shown)
+/// The series that is called what its first game is (StarCraft).
+const SERIES_OF_GAMES: &str = "Q7058673"; // (not shown)
 const VIDEO_GAME: &str = "Q7889"; // (not shown)
 
 /// `Q` and digits: a Wikidata item.
@@ -151,7 +186,8 @@ pub fn inputs(known: &Known, language: &str, choice: Option<&Choice>) -> String 
         &known.website,
     ];
     let ids: Vec<&str> = ids.iter().map(|id| id.as_deref().unwrap_or("")).collect();
-    format!("{}|{}|{}|{}|{choice}|{language}", known.name, known.developer, known.year.unwrap_or(0), ids.join(","))
+    // (The number goes up when more is read of an item: what was kept has none of it.)
+    format!("2|{}|{}|{}|{}|{choice}|{language}", known.name, known.developer, known.year.unwrap_or(0), ids.join(","))
 }
 
 /// The two letters of a language, for Wikidata and Wikipedia (`pt-BR` is `pt`).
@@ -346,6 +382,13 @@ fn wikis(language: &str) -> Vec<String> {
 /// The names of these items, in the person's language where there is one, else
 /// English's.
 fn labels(http: &dyn Http, items: &[String], language: &str) -> Result<BTreeMap<String, String>> {
+    let names = called(http, items, language)?;
+    Ok(names.into_iter().filter_map(|(item, names)| Some((item, names.into_iter().next()?))).collect())
+}
+
+/// Every name these items go by in the person's language and in English, that one first.
+/// (An app's maker is written one way everywhere, whatever language the person reads.)
+fn called(http: &dyn Http, items: &[String], language: &str) -> Result<BTreeMap<String, Vec<String>>> {
     let mut names = BTreeMap::new();
     let mut wanted: Vec<&String> = items.iter().filter(|item| is_item(item)).collect();
     wanted.sort();
@@ -360,9 +403,7 @@ fn labels(http: &dyn Http, items: &[String], language: &str) -> Result<BTreeMap<
         let answer: Value = serde_json::from_str(&super::get(http, &url)?)?;
         let found = answer.get("entities").and_then(Value::as_object).ok_or_else(|| not_wikidata(&url))?;
         for (item, entity) in found {
-            if let Some(name) = text_in(entity, "labels", language) {
-                names.insert(item.clone(), name);
-            }
+            names.insert(item.clone(), texts_in(entity, "labels", language));
         }
     }
     Ok(names)
@@ -370,10 +411,13 @@ fn labels(http: &dyn Http, items: &[String], language: &str) -> Result<BTreeMap<
 
 /// A label or description, in the person's language, else English.
 fn text_in(entity: &Value, field: &str, language: &str) -> Option<String> {
-    let texts = entity.get(field)?;
-    [language, "en", "mul"]
-        .iter()
-        .find_map(|code| texts.pointer(&format!("/{code}/value"))?.as_str().map(str::to_string))
+    texts_in(entity, field, language).into_iter().next()
+}
+
+/// The same in each of those languages that has one.
+fn texts_in(entity: &Value, field: &str, language: &str) -> Vec<String> {
+    let text = |code: &&str| entity.pointer(&format!("/{field}/{code}/value"))?.as_str().map(str::to_string);
+    [language, "en", "mul"].iter().filter_map(text).collect()
 }
 
 /// The statements of a property that count: the preferred ones where there are any,
@@ -438,14 +482,53 @@ fn earliest(entity: &Value, property: &str) -> Option<String> {
     dates.into_iter().next()
 }
 
+/// The score of the first of [`CRITICS`] that has one of a hundred, and of enough reviews
+/// where it says how many. (OpenCritic has a second number, how many of the critics
+/// recommend the game, which is written with a "%" and passed by here.)
+fn score_of(entity: &Value) -> Option<Score> {
+    let all = entity.pointer(&format!("/claims/{SCORE}")).and_then(Value::as_array);
+    let qualified = |statement: &Value, property: &str| -> Vec<String> {
+        let said = statement.pointer(&format!("/qualifiers/{property}")).and_then(Value::as_array);
+        let id = |one: &Value| one.pointer("/datavalue/value/id")?.as_str().map(str::to_string);
+        said.into_iter().flatten().filter_map(id).collect()
+    };
+    CRITICS.iter().find_map(|(site, name)| {
+        let theirs = all.into_iter().flatten().filter(|s| qualified(s, "P447").iter().any(|by| by == site)); // (not shown)
+        let read = |s: &Value| {
+            // (One version's score, only where it is the one for Windows.)
+            let versions = qualified(s, "P400"); // (not shown)
+            if !versions.is_empty() && !versions.iter().any(|version| version == WINDOWS) {
+                return None;
+            }
+            let score = value_of(s)?.as_str()?.trim().strip_suffix("/100")?.trim().parse::<u8>().ok()?;
+            let reviews = s.pointer("/qualifiers/P7887/0/datavalue/value/amount").and_then(Value::as_str); // (not shown)
+            let reviews: Option<u32> = reviews.and_then(|n| n.trim_start_matches('+').parse().ok());
+            (score <= 100 && reviews.is_none_or(|n| n >= ENOUGH_REVIEWS)).then(|| Score {
+                score,
+                by: name.to_string(),
+                reviews,
+            })
+        };
+        // (The preferred one is picked among this site's that can be read: it hides neither
+        // another site's nor, where it is another version's, this site's own.)
+        let ranked = |s: &Value| s.get("rank").and_then(Value::as_str).map(str::to_string);
+        let read =
+            theirs.filter(|s| ranked(s).as_deref() != Some("deprecated")).filter_map(|s| Some((ranked(s), read(s)?)));
+        read.max_by_key(|(rank, score)| (rank.as_deref() == Some("preferred"), score.reviews)).map(|(_, score)| score)
+    })
+}
+
 fn year_of(entity: &Value) -> Option<u16> {
     earliest(entity, RELEASED).or_else(|| earliest(entity, INCEPTION)).and_then(|date| date.get(..4)?.parse().ok())
 }
 
 /// Whether the item is something matching by name must never take for the app:
-/// downloadable content, a soundtrack, a demo.
+/// downloadable content, a soundtrack, a demo, a series. (Some thirty items say they are
+/// both a game and the series it began: those are the game.)
 fn excluded(entity: &Value) -> bool {
-    items(entity, INSTANCE_OF).iter().any(|class| NOT_THE_GAME.contains(&class.as_str()))
+    let classes = items(entity, INSTANCE_OF);
+    let is = |class: &str| classes.iter().any(|one| one == class);
+    NOT_THE_GAME.iter().any(|class| is(class)) || (is(SERIES_OF_GAMES) && !is(VIDEO_GAME))
 }
 
 /// Whether the item is software or a game at all (see [`SOFTWARE_LIKE`]).
@@ -511,9 +594,9 @@ fn by_name(http: &dyn Http, known: &Known, language: &str) -> Result<Found> {
     let makers = if named.is_empty() || known.developer.trim().is_empty() {
         BTreeMap::new()
     } else {
-        labels(http, &makers, language)?
+        called(http, &makers, language)?
     };
-    let agreeing: Vec<(&Value, Matched)> = named
+    let mut agreeing: Vec<(&Value, Matched)> = named
         .iter()
         .filter_map(|entity| {
             let developer = plain_name(&known.developer);
@@ -521,6 +604,7 @@ fn by_name(http: &dyn Http, known: &Known, language: &str) -> Result<Found> {
                 && items(entity, DEVELOPER)
                     .iter()
                     .filter_map(|maker| makers.get(maker))
+                    .flatten()
                     .any(|maker| plain_name(maker) == developer);
             let site = known.website.as_deref().and_then(super::domain);
             let same_site = site.is_some() && strings(entity, WEBSITE).iter().any(|url| super::domain(url) == site);
@@ -537,6 +621,12 @@ fn by_name(http: &dyn Http, known: &Known, language: &str) -> Result<Found> {
             Some((*entity, how))
         })
         .collect();
+    // A new game by the same maker with the same name (StarCraft, of 1998 and announced for
+    // 2030): what can be had now is not the one still to come.
+    let today = super::prices::day_of(crate::library::now_unix());
+    if agreeing.len() > 1 && known.year.is_none_or(|year| today.get(..4) >= Some(year.to_string().as_str())) {
+        agreeing.retain(|(entity, _)| earliest(entity, RELEASED).is_none_or(|date| date <= today));
+    }
     if let [(only, how)] = agreeing.as_slice() {
         return Ok(Found { identity: Some(read(http, only, language, *how)?), candidates: Vec::new() });
     }
@@ -562,6 +652,10 @@ fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Re
         .flat_map(|(property, board)| items(entity, property).into_iter().map(move |rating| (rating, *board)))
         .collect();
     let (developers, series) = (items(entity, DEVELOPER), items(entity, SERIES));
+    // (Of a game only: an app's "genre" here is what kind of program it is.)
+    let game = items(entity, INSTANCE_OF).iter().any(|class| class == VIDEO_GAME);
+    let genres: Vec<String> = items(entity, GENRE).into_iter().filter(|_| game).take(3).collect();
+    let played = items(entity, MODE);
     // Who published it, not who did in one country (a statement with a place).
     let everywhere: Vec<String> = statements(entity, PUBLISHER)
         .into_iter()
@@ -573,6 +667,7 @@ fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Re
         .iter()
         .chain(&publishers)
         .chain(&series)
+        .chain(&genres)
         .chain(boards.iter().map(|(rating, _)| rating))
         .cloned()
         .collect();
@@ -650,6 +745,13 @@ fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Re
             .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
             .unwrap_or_default(),
         ratings,
+        genres: named(&genres),
+        modes: MODES
+            .iter()
+            .filter(|(mode, _)| game && played.iter().any(|one| one == mode))
+            .map(|(_, name)| name.to_string())
+            .collect(),
+        score: score_of(entity).filter(|_| game),
         how_long_to_beat: ids
             .how_long_to_beat
             .as_ref()
@@ -657,7 +759,7 @@ fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Re
             .unwrap_or_default(),
         ids,
         wikipedia,
-        game: items(entity, INSTANCE_OF).iter().any(|class| class == VIDEO_GAME),
+        game,
         credit: Credit::new("Wikidata", format!("https://www.wikidata.org/wiki/{item}"), CC0, matched),
         item,
     })

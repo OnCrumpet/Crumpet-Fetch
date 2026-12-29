@@ -167,14 +167,19 @@ fn entities(items: &[String]) -> String {
 
 #[test]
 fn by_name_two_facts_must_agree_and_never_with_downloadable_content() {
-    let search = r#"{"search":[{"id":"Q1"},{"id":"Q2"},{"id":"Q3"},{"id":"Q4"}]}"#;
+    let search = r#"{"search":[{"id":"Q1"},{"id":"Q2"},{"id":"Q3"},{"id":"Q4"},{"id":"Q5"},{"id":"Q6"}]}"#;
     let all = entities(&[
         item("Q1", "Lantern", &["Q7889"], Some("Q100"), Some("2019"), None),
-        item("Q2", "Lantern", &["Q7889"], Some("Q200"), Some("2021"), None),
+        // (Its item says it is a series too, as some do.)
+        item("Q2", "Lantern", &["Q7889", "Q7058673"], Some("Q200"), Some("2021"), None),
         // Downloadable content by the same maker, named the same.
         item("Q3", "Lantern", &["Q1066707"], Some("Q300"), Some("2021"), None),
         // Not software at all: a word.
         r#""Q4":{"id":"Q4","labels":{"en":{"value":"Lantern"}},"claims":{}}"#.to_string(),
+        // One still to come, by the same maker and with the same name.
+        item("Q6", "Lantern", &["Q7889"], Some("Q200"), Some("9030"), None),
+        // The series the second one began, by the same maker and with its name.
+        item("Q5", "Lantern", &["Q7058673"], Some("Q200"), Some("2021"), None),
     ]);
     let labels = r#"{"entities":{"Q100":{"labels":{"en":{"value":"Old Studio"}}},"Q200":{"labels":{"en":{"value":"Bright Games"}}},"Q300":{"labels":{"en":{"value":"Bright Games"}}}}}"#;
     let web = Web::with(&[("wbsearchentities", search), ("props=labels&", labels), ("wbgetentities", &all)]);
@@ -190,21 +195,94 @@ fn by_name_two_facts_must_agree_and_never_with_downloadable_content() {
     let identity = found.identity.unwrap();
     assert_eq!((identity.item.as_str(), identity.credit.matched), ("Q2", Matched::NameAndDeveloper));
 
+    // The same for somebody who reads Arabic, where Wikidata writes the maker in Arabic too.
+    let arabic = labels.replace(r#""Q200":{"labels":{"#, r#""Q200":{"labels":{"ar":{"value":"ألعاب مشرقة"},"#);
+    let web_in_arabic = Web::with(&[("wbsearchentities", search), ("props=labels&", &arabic), ("wbgetentities", &all)]);
+    let found = wikidata::identify(&web_in_arabic, &lantern("Bright Games", None), "ar", None).unwrap();
+    let identity = found.identity.unwrap();
+    assert_eq!((identity.item.as_str(), identity.developers), ("Q2", vec!["ألعاب مشرقة".to_string()]));
+
     let found = wikidata::identify(&web, &lantern("", Some(2019)), "en", None).unwrap();
     assert_eq!(found.identity.unwrap().credit.matched, Matched::NameAndYear);
 
     // The name alone: nothing attached, and the person is offered what it may be,
-    // never the downloadable content or the word.
+    // never the downloadable content, the word or the series.
     let found = wikidata::identify(&web, &lantern("Someone Else", None), "en", None).unwrap();
     assert!(found.identity.is_none());
     let offered: Vec<&str> = found.candidates.iter().map(|candidate| candidate.item.as_str()).collect();
-    assert_eq!(offered, ["Q1", "Q2"]);
+    assert_eq!(offered, ["Q1", "Q2", "Q6"]);
     assert_eq!(found.candidates[1].year, Some(2021));
     assert_eq!(found.candidates[0].link, "https://www.wikidata.org/wiki/Q1");
 
     // The downloadable content of the same year does not make it two.
     let found = wikidata::identify(&web, &lantern("", Some(2021)), "en", None).unwrap();
     assert_eq!(found.identity.unwrap().item, "Q2");
+}
+
+/// The statements as World of Warcraft's, Hearthstone's and Cyberpunk 2077's items had them on
+/// 2026-12-29, cut down.
+#[test]
+fn a_games_genres_how_it_is_played_and_its_score_are_read() {
+    let point = |id: &str| format!(r#"{{"rank":"normal","mainsnak":{{"datavalue":{{"value":{{"id":"{id}"}}}}}}}}"#);
+    let score = |score: &str, by: &str, reviews: Option<u32>, version: Option<&str>| {
+        let item = |property: &str, id: &str| format!(r#""{property}":[{{"datavalue":{{"value":{{"id":"{id}"}}}}}}]"#);
+        let mut said = vec![item("P447", by)];
+        said.extend(reviews.map(|n| format!(r#""P7887":[{{"datavalue":{{"value":{{"amount":"+{n}"}}}}}}]"#)));
+        said.extend(version.map(|version| item("P400", version)));
+        let said = said.join(",");
+        format!(r#"{{"rank":"normal","mainsnak":{{"datavalue":{{"value":"{score}"}}}},"qualifiers":{{{said}}}}}"#)
+    };
+    let read = |class: &str, scores: &[String]| {
+        let genres = ["Q1", "Q2", "Q3", "Q4"].map(point).join(",");
+        let modes = ["Q6895044", "Q719798", "Q1758804"].map(point).join(",");
+        let claims =
+            format!(r#""P31":[{}],"P136":[{genres}],"P404":[{modes}],"P444":[{}]"#, point(class), scores.join(","));
+        let tern = format!(
+            r#"{{"entities":{{"Q9":{{"id":"Q9","labels":{{"en":{{"value":"Tern"}}}},"claims":{{{claims}}}}}}}}}"#
+        );
+        let names = r#"{"entities":{"Q1":{"labels":{"en":{"value":"MMORPG"}}},"Q2":{"labels":{"mul":{"value":"high fantasy"}}},
+            "Q3":{"labels":{}},"Q4":{"labels":{"en":{"value":"one too many"}}}}}"#;
+        let web = Web::with(&[("ids=Q9&", &tern), ("props=labels", names)]);
+        let choice = Choice::Item("Q9".to_string());
+        wikidata::identify(&web, &hades(), "en", Some(&choice)).unwrap().identity.unwrap()
+    };
+    let (opencritic, metacritic, kritikanstvo, windows) = ("Q21039459", "Q150248", "Q117190337", "Q1406");
+    let warcraft = read("Q7889", &[score("90/100", kritikanstvo, Some(7), None)]);
+    assert_eq!(warcraft.genres, ["MMORPG", "high fantasy"]);
+    assert_eq!(warcraft.modes, ["Multiplayer", "Co-op"]);
+    let said = |identity: wikidata::Identity| identity.score.map(|s| (s.score, s.by, s.reviews));
+    assert_eq!(said(warcraft), Some((90, "Kritikanstvo".to_string(), Some(7))));
+    // OpenCritic's average, not how many recommend it; and before anybody else's.
+    let every = [
+        score("66%", opencritic, Some(225), None),
+        score("57/100", metacritic, Some(38), Some("Q5014725")),
+        score("86/100", metacritic, Some(92), Some(windows)),
+        score("76/100", opencritic, Some(220), None),
+    ];
+    assert_eq!(said(read("Q7889", &every)), Some((76, "OpenCritic".to_string(), Some(220))));
+    // One version's score only where it is Windows's.
+    assert_eq!(said(read("Q7889", &every[1..3])), Some((86, "Metacritic".to_string(), Some(92))));
+    assert_eq!(said(read("Q7889", &every[1..2])), None);
+    // One site's preferred score hides neither another site's nor counts before it.
+    // Nor, where it is another version's, the same site's for Windows.
+    let ranked = |score: &str, rank: &str| score.replacen("normal", rank, 1);
+    let preferred = ranked(&every[2], "preferred");
+    assert_eq!(said(read("Q7889", &[preferred, every[3].clone()])), Some((76, "OpenCritic".to_string(), Some(220))));
+    let elsewhere = ranked(&every[1], "preferred");
+    assert_eq!(said(read("Q7889", &[elsewhere, every[2].clone()])), Some((86, "Metacritic".to_string(), Some(92))));
+    let fewer = ranked(&score("80/100", metacritic, Some(20), None), "preferred");
+    assert_eq!(said(read("Q7889", &[every[2].clone(), fewer])), Some((80, "Metacritic".to_string(), Some(20))));
+    assert_eq!(said(read("Q7889", &[ranked(&every[3], "deprecated")])), None);
+    // Too few reviews, somebody's own review, and no number.
+    let little = [score("90/100", kritikanstvo, Some(4), None), score("10/10", "Q2366665", None, None)];
+    assert_eq!(said(read("Q7889", &little)), None);
+    assert_eq!(
+        said(read("Q7889", &[score("★★★★★", opencritic, None, None), score("101/100", opencritic, None, None)])),
+        None
+    );
+    // An app that is no game has none of them.
+    let app = read("Q7397", &every);
+    assert!(app.genres.is_empty() && app.modes.is_empty() && app.score.is_none());
 }
 
 #[test]
