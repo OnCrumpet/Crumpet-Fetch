@@ -5,7 +5,7 @@
 
 use crate::asset::{AssetInfo, Format};
 use crate::model::Asset;
-use crate::platform::{LinuxFamily, Platform};
+use crate::platform::{LinuxFamily, Os, Platform};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -13,6 +13,9 @@ pub enum Action {
     OpenFile,
     /// Make executable and move to the per-user applications folder.
     PlaceAppImage,
+    /// Unpack an archive (or take a bare program) into a folder of its own in the
+    /// per-user applications folder, and put the program in it among the person's apps.
+    PlaceArchive,
     /// Nothing to run: show the file in the downloads folder.
     Reveal,
     /// Ask Android's package installer to install the APK.
@@ -148,10 +151,21 @@ pub struct InstallPlan {
 
 /// Whether a file of this kind ("Portable archive · x86_64", as an option's label
 /// says) is only fetched, not installed: its button says "Download" (see `plan`), and a
-/// list's button for it says the same.
-pub fn only_downloaded(label: &str) -> bool {
+/// list's button for it says the same. On Linux a program in an archive is installed.
+pub fn only_downloaded(label: &str, os: Os) -> bool {
     let kind = label.split(" · ").next().unwrap_or(label);
+    if os == Os::Linux && [Format::Archive, Format::Binary].iter().any(|f| f.label() == kind) {
+        return false;
+    }
     [Format::Ipa, Format::Archive, Format::Binary, Format::ApkBundle, Format::Torrent].iter().any(|f| f.label() == kind)
+}
+
+/// Is a program that comes as this file unpacked and installed on this system? Linux's
+/// are (a 7z archive aside, which hardly any maker packs one for Linux in).
+/// [On Windows and macOS they are still only downloaded: Scoop's lists say what is in
+/// such an archive on Windows, and are read for that.]
+fn is_unpacked(name: &str, os: Os) -> bool {
+    os == Os::Linux && !name.to_ascii_lowercase().ends_with(".7z")
 }
 
 pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
@@ -276,6 +290,11 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
         Format::Ipa => {
             steps.push("Hand it to your sideloading app (AltStore, SideStore, ...)".to_string());
             (Action::OpenFile, "Download", None)
+        }
+        Format::Archive | Format::Binary if is_unpacked(&asset.name, p.os) => {
+            steps.push("Unpack it into a folder of its own in ~/Applications, and add it to your apps".to_string());
+            steps.push("Removing it removes that folder, with anything the app saved in it".to_string());
+            (Action::PlaceArchive, "Install", None)
         }
         Format::Archive | Format::Binary | Format::ApkBundle => {
             steps.push("Show it in your downloads folder; unpack and run it from there".to_string());

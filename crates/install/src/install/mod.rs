@@ -38,6 +38,7 @@ pub mod providers;
 mod remove;
 pub mod stage;
 mod start_menu;
+pub mod unpacked;
 
 pub use appimage::*;
 pub use browser::*;
@@ -141,6 +142,7 @@ pub fn is_kernel_package(name: &str) -> bool {
 pub fn unattended(plan: &InstallPlan) -> bool {
     match plan.action {
         Action::PlaceAppImage
+        | Action::PlaceArchive
         | Action::Flatpak
         | Action::FlatpakBundle
         | Action::Click
@@ -611,26 +613,77 @@ fn execute_step(
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755))?;
             }
-            std::fs::create_dir_all(&dirs.applications)?;
-            let mine = app.and_then(|app| app.here).filter(|here| here.store_managed);
-            let mine = mine.and_then(|here| here.path.as_deref()).map(Path::new);
-            let target = appimage::place_of_program(&dirs.applications, &safe_file_name(&asset.name), mine);
-            // (Between two disks a file cannot be renamed.)
-            if std::fs::rename(&dest, &target).is_err() {
-                let copied = appimage::copy_into_place(&dest, &target);
-                let _ = std::fs::remove_file(&dest);
-                copied?;
+            put_appimage(app, dirs, &dest, &safe_file_name(&asset.name), verified)
+        }
+        Action::PlaceArchive => {
+            let known_as = app.map(|app| app.id).unwrap_or(&asset.url);
+            let here = app.and_then(|app| app.here);
+            let folder = unpacked::folder_for_app(dirs, known_as, here);
+            // What the program may be called: as its project is, or as the archive.
+            let project = known_as.rsplit(['/', ':']).next().unwrap_or_default();
+            let done = unpacked::install(dirs, &dest, &folder, &[project, &asset.name], progress);
+            match done {
+                Ok(unpacked::Unpacked::Ready(run)) => {
+                    let _ = std::fs::remove_file(&dest);
+                    crumpet_fetch::library::on_disk(&run);
+                    Ok(Outcome {
+                        message: format!("{verified}Installed to {}", folder.display()),
+                        file: Some(run),
+                        store_managed: true,
+                        flatpak_app: None,
+                        package: None,
+                        source: None,
+                    })
+                }
+                Ok(unpacked::Unpacked::AppImage(file)) => {
+                    let _ = std::fs::remove_file(&dest);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
+                    }
+                    // Its name has no version in it that could be told: the archive's has.
+                    let name = safe_file_name(&asset.name);
+                    let stem = unpacked::without_ending(&name);
+                    let placed = put_appimage(app, dirs, &file, &format!("{stem}.AppImage"), verified);
+                    unpacked::clear_work(&folder);
+                    placed
+                }
+                // Nothing in it to start. One that is installed stays as it is; for the
+                // rest, what was fetched is the person's to look at.
+                Ok(unpacked::Unpacked::NoProgram) if here.is_some_and(|here| here.store_managed) => {
+                    let _ = std::fs::remove_file(&dest);
+                    Err(Error::Unsupported(
+                        "The new version has no program in it that Crumpet Market can start. The one you have was left as it is."
+                            .to_string(),
+                    ))
+                }
+                Ok(unpacked::Unpacked::NoProgram) => {
+                    std::fs::create_dir_all(&dirs.downloads)?;
+                    let kept = free_name(&dirs.downloads, &safe_file_name(&asset.name));
+                    if std::fs::rename(&dest, &kept).is_err() {
+                        let copied = std::fs::copy(&dest, &kept);
+                        let _ = std::fs::remove_file(&dest);
+                        copied?;
+                    }
+                    let _ = open(&dirs.downloads);
+                    Ok(Outcome {
+                        message: format!(
+                            "{verified}There is no program in it that Crumpet Market can start. Saved to {}",
+                            kept.display()
+                        ),
+                        file: Some(kept),
+                        store_managed: false,
+                        flatpak_app: None,
+                        package: None,
+                        source: None,
+                    })
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&dest);
+                    Err(e)
+                }
             }
-            // There for good before anything is said to be installed.
-            crumpet_fetch::library::on_disk(&target);
-            Ok(Outcome {
-                message: format!("{verified}Installed to {}", target.display()),
-                file: Some(target),
-                store_managed: true,
-                flatpak_app: None,
-                package: None,
-                source: None,
-            })
         }
         Action::SystemPackage => {
             let tool =
@@ -804,6 +857,30 @@ fn execute_step(
     }
 }
 
+/// Put an AppImage, fetched and checked, where the person's programs are.
+fn put_appimage(app: Option<ForApp>, dirs: &Dirs, from: &Path, name: &str, verified: &str) -> Result<Outcome> {
+    std::fs::create_dir_all(&dirs.applications)?;
+    let mine = app.and_then(|app| app.here).filter(|here| here.store_managed);
+    let mine = mine.and_then(|here| here.path.as_deref()).map(Path::new);
+    let target = appimage::place_of_program(&dirs.applications, name, mine);
+    // (Between two disks a file cannot be renamed.)
+    if std::fs::rename(from, &target).is_err() {
+        let copied = appimage::copy_into_place(from, &target);
+        let _ = std::fs::remove_file(from);
+        copied?;
+    }
+    // There for good before anything is said to be installed.
+    crumpet_fetch::library::on_disk(&target);
+    Ok(Outcome {
+        message: format!("{verified}Installed to {}", target.display()),
+        file: Some(target),
+        store_managed: true,
+        flatpak_app: None,
+        package: None,
+        source: None,
+    })
+}
+
 /// A `.torrent` file a source published with its SHA-256: fetched by Crumpet Market and
 /// checked, before any torrent client is handed it. A client fetching it from the
 /// address itself would take whatever is there. Gives the checked file, in Crumpet Market's
@@ -841,10 +918,10 @@ fn staged_for(folder: &Path, asset: &Asset) -> PathBuf {
 }
 
 /// Where the file for this install is fetched to. Most go to the downloads folder,
-/// where the person finds them. Three are only parcels, kept in Crumpet Market's own folder and
+/// where the person finds them. Four are only parcels, kept in Crumpet Market's own folder and
 /// thrown away afterwards: a Flatpak bundle (Flatpak copies the app out of it), a
-/// package file for the system's package manager, and an APK about to be
-/// installed. The downloads folder there is storage other apps may write to (on
+/// package file for the system's package manager, an archive that is unpacked, and an APK
+/// about to be installed. The downloads folder there is storage other apps may write to (on
 /// Android 7 to 10, any app allowed at shared storage), and a file swapped between
 /// its check and Android's installer would be installed in its place; nothing else
 /// can write where Crumpet Market keeps its own. A package file is installed as
@@ -853,6 +930,7 @@ fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
     match plan.action {
         Action::FlatpakBundle => dirs.cache.join("bundles"),
         Action::SystemPackage | Action::Click => dirs.cache.join("packages"),
+        Action::PlaceArchive => dirs.cache.join("archives"),
         Action::AndroidInstaller if cfg!(target_os = "android") => dirs.cache.join("apks"), // (not shown)
         Action::AndroidApp => dirs.cache.join("apks"),                                      // (not shown)
         _ => dirs.downloads.clone(),
@@ -864,7 +942,7 @@ fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
 /// before anything is fetched. Only Crumpet Market's own folders for them, and only files.
 pub fn sweep_parcels(dirs: &Dirs) {
     click::sweep(Path::new(click::OPEN_TO_ALL), click::LEFT_BEHIND);
-    for folder in [dirs.cache.join("bundles"), dirs.cache.join("apks"), dirs.cache.join("packages")] {
+    for folder in ["bundles", "apks", "packages", "archives"].map(|name| dirs.cache.join(name)) {
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             let file = entry.path();
             // (One the command line is fetching just now is not from before.)

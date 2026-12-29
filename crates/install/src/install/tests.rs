@@ -932,7 +932,23 @@ mod planning_and_installing {
         assert_eq!(plan_for("A-x86_64.AppImage", "linux-x64-fedora").action, Action::PlaceAppImage);
         assert_eq!(plan_for("a-arm64-v8a.apk", "android-arm64").action, Action::AndroidInstaller);
         assert_eq!(plan_for("a-x64.msi", "windows-x64").action, Action::OpenFile);
-        assert_eq!(plan_for("a-linux-x86_64.tar.gz", "linux-x64-debian").verb, "Download");
+        // A program in an archive is installed on Linux, and only fetched elsewhere.
+        let archive = plan_for("a-linux-x86_64.tar.gz", "linux-x64-debian");
+        assert_eq!((archive.action, archive.verb.as_str()), (Action::PlaceArchive, "Install"));
+        assert_eq!(plan_for("a-linux-amd64", "linux-x64-debian").action, Action::PlaceArchive);
+        assert_eq!(plan_for("a-linux-x86_64.7z", "linux-x64-debian").action, Action::Reveal);
+        assert_eq!(plan_for("a-windows-x64.zip", "windows-x64").action, Action::Reveal);
+        assert_eq!(plan_for("a-macos-arm64.zip", "macos-arm64").verb, "Download");
+        use crumpet_fetch::platform::Os;
+        for (label, os, only) in [
+            ("Portable archive · x86_64", Os::Linux, false),
+            ("Standalone binary", Os::Linux, false),
+            ("Portable archive · x86_64", Os::Windows, true),
+            ("Torrent", Os::Linux, true),
+            ("AppImage", Os::Linux, false),
+        ] {
+            assert_eq!(only_downloaded(label, os), only, "{label}");
+        }
     }
 
     /// Each package file goes to its own system's package manager: zypper on
@@ -1271,6 +1287,50 @@ mod planning_and_installing {
         let a = asset("a-linux-x86_64.tar.gz", Some(upper));
         let out = execute(&p, &a, &Fake(b"data"), &dirs, &|_| Ok(()), &mut |_, _| true).unwrap();
         assert!(out.message.starts_with("Checksum verified."));
+    }
+
+    /// An archive with a program in it: fetched to the store's own folder, unpacked, and
+    /// kept in the library by what starts it. One without is the person's to look at.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_program_in_an_archive_is_installed_and_leaves_no_archive_behind() {
+        let dirs = temp_dirs("archive");
+        let (name, p) = ("say-linux-x86_64", plan_for("say-linux-x86_64", "linux-x64-debian"));
+        let run = |bytes: &'static [u8], here: Option<&crumpet_fetch::library::InstalledApp>| {
+            let app = Some(ForApp { id: "github:a/say", here });
+            let host = crate::os::RealHost;
+            let opened = RefCell::new(0);
+            let open = |_: &Path| {
+                *opened.borrow_mut() += 1;
+                Ok(())
+            };
+            let a = asset(name, None);
+            let out = execute_for(app, &host, &p, &a, &Fake(bytes), &dirs, &open, &[], &mut |_, _| true);
+            (out, opened.into_inner())
+        };
+        let downloads = || std::fs::read_dir(&dirs.downloads).map_or(0, |files| files.count());
+        let (nothing, opened) = run(b"only words", None);
+        let nothing = nothing.unwrap();
+        assert!(!nothing.store_managed && opened == 1 && downloads() == 1, "{nothing:?}");
+        assert_eq!(nothing.file, Some(dirs.downloads.join(name)));
+        let (out, opened) = run(b"#!/bin/sh\necho hello\n", None);
+        let out = out.unwrap();
+        let program = out.file.clone().unwrap();
+        assert!(out.store_managed && opened == 0 && downloads() == 1, "{out:?}");
+        assert!(unpacked::is_launcher(&program) && unattended(&p));
+        assert_eq!(std::fs::read_dir(dirs.cache.join("archives")).unwrap().count(), 0);
+        // Installed, and the next version has nothing to start: the one there stays.
+        let summary = crumpet_fetch::model::AppSummary::new(AppId::parse("github:a/say").unwrap(), "Say");
+        let mut entry = crumpet_fetch::library::InstalledApp::new(&summary, "1", "Standalone binary", name, 0);
+        entry.path = Some(program.display().to_string());
+        entry.store_managed = true;
+        let (refused, _) = run(b"only words", Some(&entry));
+        assert!(refused.is_err() && program.is_file() && downloads() == 1);
+        // Removed, it goes whole, whatever its entry in the library is started by now.
+        let library = crumpet_fetch::library::Library::default();
+        entry.path = Some(dirs.applications.join("Say.AppImage").display().to_string());
+        remove_app(&dirs, &library, &entry);
+        assert!(!program.parent().unwrap().exists());
     }
 
     /// OpenStore gives SHA-512 sums, and those are checked too.

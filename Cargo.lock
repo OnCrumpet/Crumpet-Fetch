@@ -903,6 +903,7 @@ dependencies = [
  "librqbit",
  "lzma-rust2",
  "md-5",
+ "ruzstd",
  "serde",
  "serde_json",
  "sha2",

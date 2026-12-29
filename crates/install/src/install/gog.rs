@@ -626,7 +626,7 @@ fn carry_over(old: &Path, new: &Path) -> bool {
 }
 
 /// The most links a game is given: far more than any has.
-const MOST_LINKS: usize = 100_000;
+pub(super) const MOST_LINKS: usize = 100_000;
 
 /// Make the links an installer holds, each only where it leads to something that is
 /// really inside the game's folder.
@@ -638,7 +638,7 @@ const MOST_LINKS: usize = 100_000;
 /// through the links already made, is there and is inside. A link to a link not made
 /// yet waits for another round; one that leads nowhere, or out, is never made.
 #[cfg(unix)]
-fn make_links(fresh: &Path, mut links: Vec<(PathBuf, String)>) -> Result<()> {
+pub(super) fn make_links(fresh: &Path, mut links: Vec<(PathBuf, String)>) -> Result<()> {
     let top = std::fs::canonicalize(fresh)?;
     loop {
         let before = links.len();
@@ -681,6 +681,6 @@ fn make_links(fresh: &Path, mut links: Vec<(PathBuf, String)>) -> Result<()> {
 /// Where links are not a thing every program can make (Windows), none is made: a
 /// Linux game is not unpacked there in any case.
 #[cfg(not(unix))]
-fn make_links(_fresh: &Path, _links: Vec<(PathBuf, String)>) -> Result<()> {
+pub(super) fn make_links(_fresh: &Path, _links: Vec<(PathBuf, String)>) -> Result<()> {
     Ok(())
 }

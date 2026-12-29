@@ -79,7 +79,9 @@ pub fn measure(dirs: &Dirs, downloads: &Path, library: &[InstalledApp]) -> Repor
             continue;
         }
         // (One kept in the downloads folder is counted there already.)
-        let bytes = size_of(path);
+        // (One unpacked from an archive is its whole folder.)
+        let folder = crate::install::unpacked::folder_of(dirs, path);
+        let bytes = size_of(folder.as_deref().unwrap_or(path));
         if bytes > 0 {
             report.largest.push((app.name.clone(), bytes));
             if !path.starts_with(downloads) {
