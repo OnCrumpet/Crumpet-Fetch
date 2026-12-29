@@ -1135,3 +1135,105 @@ fn a_mod_for_hollow_knight_has_its_library_straight_in_its_own_folder() {
     }
     assert_eq!(all_of(&game.path), before);
 }
+
+fn kerbal(id: &str, rules: &str, conflicts: &[&str]) -> Package {
+    let ids = conflicts.iter().map(|id| AppId::new(SourceKind::Own, *id)).collect();
+    let made_for = crumpet_fetch::addons::kerbal::MadeFor { from: Some("1.12.3".into()), ..Default::default() };
+    let rules = serde_json::from_str(rules).unwrap();
+    package(
+        id,
+        "1",
+        Place::Kerbal(crumpet_fetch::addons::kerbal::Install { rules, made_for, conflicts: ids, instead: vec![] }),
+    )
+}
+
+impl Device {
+    /// Kerbal Space Program as Steam has it for Linux.
+    fn kerbal(&self) -> GameFolder {
+        let steam = self.root.join("steamapps");
+        write(
+            steam.join("appmanifest_220200.acf"),
+            "\"AppState\"\n{\n\"name\" \"Kerbal\"\n\"StateFlags\" \"4\"\n\"installdir\" \"Kerbal\"\n}",
+        );
+        let game = steam.join("common/Kerbal");
+        write(game.join("KSP.x86_64"), "ELF");
+        // Its launcher is made with Unity too.
+        write(game.join("Launcher.exe"), "MZ");
+        write(game.join("Launcher_Data/level0"), "a level");
+        write(game.join("GameData/Squad/part.cfg"), "the game's");
+        write(game.join("readme.txt"), "=====\r\nKERBAL\r\nVersion 1.12.5\r\n");
+        let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam], roaming: None };
+        find_in(&places, &[], &kerbal("x", "[]", &[]).place).pop().unwrap()
+    }
+}
+
+#[test]
+fn a_mod_for_kerbal_goes_where_its_rules_say_and_nowhere_among_the_games_own() {
+    let device = device("kerbal");
+    let game = device.kerbal();
+    assert_eq!(game.build, Build::Linux);
+    let before = all_of(&game.path);
+    let find = r#"[{"find":"Mod","install_to":"GameData"},{"file":"Ships/VAB","install_to":"Ships"}]"#;
+    let files = plain_zip(&[("x/GameData/Mod/a.dll", "MZ"), ("Ships/VAB/a.craft", "ship"), ("tool.exe", "MZ")]);
+    let done = device.put(&kerbal("k/c/Mod", find, &[]), &game, files).unwrap();
+    let paths: Vec<_> = done.files.iter().map(|put| put.path.as_str()).collect();
+    assert_eq!(paths, ["GameData/Mod/a.dll", "Ships/VAB/a.craft"]);
+    assert_eq!((done.needs_launch_option.as_ref(), done.steam), (None, 220200));
+
+    let whole = r#"[{"file":"GameData","install_to":"GameData"}]"#;
+    let other = |rules: &str, files: &[(&str, &str)]| {
+        let now = all_of(&game.path);
+        let told = said(device.put(&kerbal("k/c/Other", rules, &[]), &game, plain_zip(files)));
+        assert_eq!(all_of(&game.path), now);
+        told
+    };
+    let among = other(whole, &[("GameData/squad/part.cfg", "mine")]);
+    assert!(among.detail.contains("game's own files"), "{among:?}");
+    assert!(other(whole, &[("GameData/Other/run.exe", "MZ")]).summary.contains("holds a program"));
+    let twice = r#"[{"find":"a.cfg","install_to":"GameData"},{"find":"b.cfg","install_to":"GameData","as":"A.cfg"}]"#;
+    assert!(other(twice, &[("a.cfg", "1"), ("b.cfg", "2")]).detail.contains("same place"));
+    let out = r#"[{"find":"a.cfg","install_to":"GameData","as":".."}]"#;
+    assert!(other(out, &[("a.cfg", "1")]).detail.contains("leads out"));
+    assert!(other(find, &[("Else/a.cfg", "1")]).summary.contains("no add-on for this game"));
+    // Two mods may share a folder, but not a file.
+    let shared = other(whole, &[("GameData/Mod/b.cfg", "1"), ("GameData/Mod/a.dll", "MZ 2")]);
+    assert!(shared.summary.starts_with("Remove Mod first"), "{shared:?}");
+
+    remove(&device.dirs, &done).unwrap();
+    assert_eq!(all_of(&game.path), before);
+}
+
+#[test]
+fn a_mod_for_kerbal_is_not_put_in_beside_one_it_cannot_be_with_or_in_an_older_game() {
+    let device = device("kerbal-with");
+    let game = device.kerbal();
+    let whole = r#"[{"file":"GameData","install_to":"GameData"}]"#;
+    let file = |name: &str| plain_zip(&[(&format!("GameData/{name}/a.cfg"), "1")]);
+    let first = device.put(&kerbal("k/c/First", whole, &[]), &game, file("First")).unwrap();
+    let second = kerbal("k/c/Second", whole, &["k/c/First"]);
+    // (Said before anything is fetched.)
+    let told = said(install(&Site(vec![]), &device.dirs, &second, &game, false, &mut |_, _| panic!("fetched")));
+    assert_eq!(told.summary, "Remove First first: it doesn't work together with this one.");
+
+    // What it needs is there by another that does as well, in any version; or by hand.
+    let id = |id: &str| AppId::new(SourceKind::Own, id);
+    let mut needs = kerbal("k/c/Third", whole, &[]);
+    needs.needs = vec![(id("k/c/Wanted"), "v1.10".into()), (id("k/c/Module"), "2".into())];
+    assert_eq!(missing(&device.dirs, &needs, &game).unwrap().len(), 2);
+    let Place::Kerbal(install) = &mut needs.place else { panic!() };
+    install.instead = vec![(id("k/c/Wanted"), id("k/c/First"))];
+    write(game.path.join("GameData/Module.4.2.dll"), "MZ");
+    assert_eq!(missing(&device.dirs, &needs, &game).unwrap(), []);
+    // Versions are told apart as CKAN does: an epoch before one comes first.
+    needs.needs = vec![(id("k/c/First"), "2:0.1".into())];
+    assert_eq!(missing(&device.dirs, &needs, &game).unwrap().len(), 1);
+    needs.needs = vec![(id("k/c/First"), "0:1".into())];
+    assert_eq!(missing(&device.dirs, &needs, &game).unwrap(), []);
+
+    remove(&device.dirs, &first).unwrap();
+    std::fs::write(game.path.join("readme.txt"), "Version 1.11.2\n").unwrap();
+    let told = said(device.put(&second, &game, file("Second")));
+    assert!(told.summary.contains("isn't made for the version") && told.detail.contains("1.11.2"), "{told:?}");
+    std::fs::write(game.path.join("readme.txt"), "?").unwrap();
+    assert!(said(device.put(&second, &game, file("Second"))).summary.contains("can't be told"));
+}

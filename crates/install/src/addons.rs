@@ -20,8 +20,10 @@
 //!   the Modding API, takes the place of the game's own code. The files it replaces are kept in
 //!   the game's folder and moved back when it is taken out. Where Steam has put newer ones
 //!   there since, those stay.
+//! - **Kerbal Space Program**, from Steam: mods go into `GameData` and `Ships`, by rules that
+//!   the list of mods has for each. They hold libraries, which the game loads by itself.
 //!
-//! What holds for both:
+//! What holds for all:
 //!
 //! - All of the file is checked before the game is touched (see `unpack`). It is unpacked
 //!   beside the game's own folders, on the same disk, and moved into place file by file.
@@ -52,7 +54,7 @@ mod unpack;
 pub use games::{find_game, games_here, Build, Game, GameFolder};
 
 use crate::install::{journal, sha256_of, Dirs};
-use crumpet_fetch::addons::{Package, Place, Warcraft, BALATRO, HOLLOW_KNIGHT};
+use crumpet_fetch::addons::{Package, Place, Warcraft, BALATRO, HOLLOW_KNIGHT, KERBAL};
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::library::{now_unix, write_private};
@@ -530,6 +532,29 @@ fn target(place: &Place, folder: &GameFolder) -> Result<Target> {
             }
             Ok(Target { root, versions: Vec::new(), build, managed })
         }
+        (Place::Kerbal(install), Game::Steam(KERBAL)) => {
+            let os = if folder.build == Build::Proton { Os::Linux } else { Os::Windows };
+            let (build, program) = games::program_in(&root, os, KERBAL).ok_or_else(gone)?;
+            if is_open(&program) {
+                return Err(game_is_open());
+            }
+            let version = games::kerbal_version(&root).ok_or_else(|| {
+                Told::new("The version of Kerbal Space Program on this device can't be told, so nothing was changed.")
+                    .detail(
+                        "In Steam, open the game's properties and have its installed files verified. Then try again.",
+                    )
+                    .action(Action::TryAgain)
+            })?;
+            if !install.made_for.fits(&version) {
+                return Err(Told::new("This isn't made for the version of Kerbal Space Program on this device.")
+                    .detail(format!(
+                        "It is made for version {}, and the game is version {version}. Nothing was changed.",
+                        install.made_for.said()
+                    ))
+                    .into());
+            }
+            Ok(Target { root, versions: Vec::new(), build, managed: String::new() })
+        }
         (Place::Balatro { .. } | Place::Lovely, Game::Steam(BALATRO)) => {
             let os = if folder.build == Build::Proton { Os::Linux } else { Os::Windows };
             let (build, program) = games::program_in(&root, os, BALATRO).ok_or_else(gone)?;
@@ -577,7 +602,8 @@ fn full_name(id: &AppId) -> Result<String> {
 /// one. On Linux, Proton uses its own `winhttp.dll` unless told to take the game's; a game
 /// built for Linux or a Mac is started through BepInEx's script.
 fn launch_option(place: &Place, root: &Path, build: Build) -> Option<String> {
-    if matches!(place, Place::HollowKnight { .. } | Place::HollowKnightApi { .. }) {
+    // (These load their mods by themselves.)
+    if matches!(place, Place::HollowKnight { .. } | Place::HollowKnightApi { .. } | Place::Kerbal(_)) {
         return None;
     }
     match build {
@@ -610,7 +636,9 @@ pub fn install(
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Installed> {
     // Said before anything is fetched, where it can be known.
-    let build = target(&package.place, folder)?.build;
+    let here = target(&package.place, folder)?;
+    against(&Kept::open(dirs)?, package, &here.root)?;
+    let build = here.build;
     let package = &package.on(match build {
         Build::Windows | Build::Proton => Os::Windows,
         Build::Linux => Os::Linux,
@@ -634,6 +662,18 @@ pub fn install(
         Err(e) => journal::note(format!("Failed: {e}")),                                        // (not shown)
     }
     done
+}
+
+/// Is there an add-on in the game that this one can't be with?
+fn against(kept: &Kept, package: &Package, root: &Path) -> Result<()> {
+    let Place::Kerbal(install) = &package.place else { return Ok(()) };
+    let ids: Vec<String> = install.conflicts.iter().map(AppId::to_string).collect();
+    match kept.installed.iter().find(|one| ids.contains(&one.id) && same_folder(one.root(), root)) {
+        None => Ok(()),
+        Some(one) => Err(Told::new(format!("Remove {} first: it doesn't work together with this one.", one.name))
+            .detail("The list of this game's mods says so.")
+            .into()),
+    }
 }
 
 fn fetch(
@@ -698,6 +738,7 @@ fn put_in(
     if kept.doing.iter().any(|doing| same_folder(&doing.game, &root)) {
         return Err(not_mended());
     }
+    against(&kept, package, &root)?;
     let mut sorted = match &package.place {
         Place::Warcraft(_) => unpack::for_warcraft(&entries, &versions)?,
         Place::BepInEx(_) => unpack::for_bepinex(&entries, &full_name(&package.id)?)?,
@@ -706,6 +747,7 @@ fn put_in(
         Place::Lovely => unpack::for_lovely(&entries)?,
         Place::HollowKnight { folder } => unpack::for_hollow_knight(&entries, &format!("{managed}/Mods"), folder)?, // (not shown)
         Place::HollowKnightApi { .. } => unpack::for_the_modding_api(&entries, &managed)?,
+        Place::Kerbal(install) => unpack::for_kerbal(&entries, &install.rules)?,
     };
     for name in &sorted.left_out {
         journal::note(format!("Left out: {name}")); // (not shown)
@@ -1198,7 +1240,8 @@ fn put_by_somebody(folder: &GameFolder, id: &AppId) -> bool {
             let found = games::unity_in(&folder.path, os);
             found.and_then(|(build, program)| Some(folder.path.join(games::managed(build, &program)?).join("Mods")))
         }
-        _ => folder.mods.as_ref().map(|mods| mods.join("Mods")), // (not shown)
+        Game::Steam(KERBAL) => Some(folder.path.join("GameData")), // (not shown)
+        _ => folder.mods.as_ref().map(|mods| mods.join("Mods")),   // (not shown)
     };
     let name = id.key.rsplit('/').next().unwrap_or_default().to_lowercase();
     // (Steamodded's project has a short name, and its folder often the long one.)
@@ -1226,12 +1269,29 @@ pub fn missing(dirs: &Dirs, package: &Package, folder: &GameFolder) -> Result<Ve
         _ => Vec::new(),
     };
     let here: Vec<&Installed> = kept.installed.iter().filter(|one| same_folder(&one.game, &folder.path)).collect();
+    // (Kerbal's list has rules of its own for which of two versions is the older.)
+    let older = |is: &str, than: &str| match package.place {
+        Place::Kerbal(_) => crumpet_fetch::version::compare_deb(is, than).is_lt(),
+        _ => crumpet_fetch::version::is_newer(than, is),
+    };
+    // Another that does as well is as good, whatever its version.
+    let does_as_well = |id: &AppId| match &package.place {
+        Place::Kerbal(install) => {
+            let instead = install.instead.iter().filter(|(needed, _)| needed == id).map(|(_, other)| other);
+            let mut instead = instead.map(AppId::to_string);
+            instead.any(|other| here.iter().any(|one| one.id == other))
+        }
+        _ => false,
+    };
     let is_there = |(id, version): &&(AppId, String)| {
+        if does_as_well(id) {
+            return true;
+        }
         let id_text = id.to_string();
         let new_enough: Vec<&&Installed> = here
             .iter()
             .filter(|one| one.id == id_text)
-            .filter(|one| version.is_empty() || !crumpet_fetch::version::is_newer(version, &one.version))
+            .filter(|one| version.is_empty() || !older(&one.version, version))
             .collect();
         let known = here.iter().any(|one| one.id == id_text);
         let is_loader = ["bepinexpack", "/lovely-injector", "/hk-modding/api"]

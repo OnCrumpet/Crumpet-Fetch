@@ -5,6 +5,7 @@
 //! wherever each would have stood by itself.
 
 pub mod games;
+pub mod kerbal;
 
 use crate::model::{AppId, AppSummary};
 use crate::platform::Os;
@@ -79,12 +80,16 @@ pub enum Place {
     /// The Modding API itself. It takes the place of files of the game's own, which are kept
     /// and put back when it is taken out, and is made for this version of the game and no other.
     HollowKnightApi { made_for: String },
+    /// Kerbal Space Program: into its folders for mods, by the rules that come with each.
+    Kerbal(kerbal::Install),
 }
 
 /// Balatro's number at Steam.
 pub const BALATRO: u64 = 2_379_780;
 /// Hollow Knight's.
 pub const HOLLOW_KNIGHT: u64 = 367_520;
+/// Kerbal Space Program's.
+pub const KERBAL: u64 = 220_200;
 
 /// The versions of World of Warcraft that are played side by side, each in a folder of its
 /// own beside the others.

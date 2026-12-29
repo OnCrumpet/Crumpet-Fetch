@@ -2,7 +2,7 @@
 //! projects on GitHub, and mods for games on Steam, from Thunderstore and from lists that a
 //! game's players keep. Each has a page of its own here, and says which game it is for. (Which
 //! games there are is in [`crate::addons::games`]; the lists, each with what it allows, are in
-//! the modules below: [`balatro`], [`hollow_knight`].)
+//! the modules below: [`balatro`], [`hollow_knight`], [`kerbal`].)
 //!
 //! **Thunderstore is switched off** (see [`AddOns::asking_thunderstore`]): it says nowhere
 //! whether an app that earns money may read its lists, and its `robots.txt` asks programs to
@@ -25,6 +25,7 @@
 
 mod balatro;
 mod hollow_knight;
+mod kerbal;
 
 use super::github::{GitHub, Repo, SearchResponse};
 use super::Source;
@@ -405,11 +406,20 @@ impl AddOns {
             lists: vec![
                 (Site::BalatroIndex, Box::new(balatro::Balatro::new(http.clone()))),
                 (Site::ModLinks, Box::new(hollow_knight::HollowKnight::new(http.clone()))),
+                (Site::Ckan, Box::new(kerbal::Kerbal::new(http.clone(), None))),
             ],
             http,
             without: Mutex::default(),
             thunderstore: false,
         }
+    }
+
+    /// Keep the lists that are large in this folder (the cache's), from one time to the next.
+    pub fn kept_in(mut self, folder: &std::path::Path) -> AddOns {
+        let kept = kerbal::Kerbal::new(self.http.clone(), Some(folder.join("ckan-kept.json"))); // (not shown)
+        self.lists.retain(|(site, _)| *site != Site::Ckan);
+        self.lists.push((Site::Ckan, Box::new(kept)));
+        self
     }
 
     /// With Thunderstore too, which has to agree to it first (see above).

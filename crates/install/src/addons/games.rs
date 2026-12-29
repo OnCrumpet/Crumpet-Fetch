@@ -3,7 +3,7 @@
 
 use super::{Kept, Told};
 use crate::install::Dirs;
-use crumpet_fetch::addons::{Place, Warcraft, BALATRO, HOLLOW_KNIGHT};
+use crumpet_fetch::addons::{Place, Warcraft, BALATRO, HOLLOW_KNIGHT, KERBAL};
 use crumpet_fetch::error::Result;
 use crumpet_fetch::platform::{Os, Platform};
 use crumpet_fetch::source::steam;
@@ -180,10 +180,29 @@ fn balatro_in(folder: &Path, os: Os) -> Option<(Build, PathBuf)> {
     }
 }
 
+/// Kerbal Space Program in this folder. (Its launcher beside it is made with Unity as well.)
+fn kerbal_in(folder: &Path, os: Os) -> Option<(Build, PathBuf)> {
+    let windows = if os == Os::Linux { Build::Proton } else { Build::Windows };
+    let all = [("KSP_x64.exe", windows), ("KSP.x86_64", Build::Linux), ("KSP.app", Build::Mac)]; // (not shown)
+    all.into_iter().map(|(name, build)| (build, folder.join(name))).find(|(_, program)| program.exists())
+}
+
+/// Which version of Kerbal Space Program is in this folder, as its own words for the person
+/// begin (`Version 1.12.5`).
+/// \[CKAN's program reads it there too. Not tried with the game.\]
+pub(super) fn kerbal_version(folder: &Path) -> Option<String> {
+    let words = std::fs::read(folder.join(super::as_spelled(folder, "readme.txt"))).ok()?; // (not shown)
+    let words = String::from_utf8_lossy(&words);
+    let version = words.lines().find_map(|line| line.trim_start_matches('\u{feff}').strip_prefix("Version "))?; // (not shown)
+    let version = version.trim().split(|c: char| !(c.is_ascii_digit() || c == '.')).next()?;
+    (version.split('.').count() >= 2).then(|| version.to_string())
+}
+
 /// The game of this number at Steam in this folder: what it is built for and its program.
 pub(super) fn program_in(folder: &Path, os: Os, number: u64) -> Option<(Build, PathBuf)> {
     match number {
         BALATRO => balatro_in(folder, os),
+        KERBAL => kerbal_in(folder, os),
         _ => unity_in(folder, os),
     }
 }
@@ -275,6 +294,7 @@ pub(super) fn find_in(places: &Places, chosen: &[PathBuf], place: &Place) -> Vec
         Place::HollowKnight { .. } | Place::HollowKnightApi { .. } => {
             from_steam(places, HOLLOW_KNIGHT).into_iter().collect()
         }
+        Place::Kerbal(_) => from_steam(places, KERBAL).into_iter().collect(),
     }
 }
 

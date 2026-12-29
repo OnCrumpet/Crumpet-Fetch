@@ -18,6 +18,8 @@ pub enum Site {
     BalatroIndex,
     /// ModLinks, Hollow Knight's list (see `source::addons::hollow_knight`).
     ModLinks,
+    /// CKAN, Kerbal Space Program's (see `source::addons::kerbal`).
+    Ckan,
 }
 
 impl Site {
@@ -28,6 +30,7 @@ impl Site {
             Site::Thunderstore { .. } => THUNDERSTORE,
             Site::BalatroIndex => "balatro-mod-index", // (not shown)
             Site::ModLinks => "modlinks",              // (not shown)
+            Site::Ckan => "ckan",                      // (not shown)
         }
     }
 
@@ -118,6 +121,7 @@ pub const GAMES: &[Game] = &[
     on_a_list("2379780", "Balatro", "balatro", Site::BalatroIndex),
     // (After Silksong, whose name begins as this one's does.)
     on_a_list("367520", "Hollow Knight", "hollow-knight", Site::ModLinks),
+    called(on_a_list("220200", "Kerbal Space Program", "kerbal-space-program", Site::Ckan), &["ksp", "kerbal"]),
 ];
 
 impl Game {

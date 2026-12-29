@@ -605,7 +605,7 @@ impl Catalog {
             crate::source::amazon::Amazon::new(catalog.amazon_owned.clone(), &platform).in_country(country),
         ));
         // (After the stores that have the games: see `with_their_games`.)
-        catalog.sources.push(Arc::new(crate::source::addons::AddOns::new(shared.clone())));
+        catalog.sources.push(Arc::new(crate::source::addons::AddOns::new(shared.clone()).kept_in(&cache_dir)));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared).in_country(country)));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.

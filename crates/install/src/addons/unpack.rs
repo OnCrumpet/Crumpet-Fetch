@@ -7,7 +7,7 @@
 
 use super::games::Build;
 use super::Told;
-use crumpet_fetch::addons::Warcraft;
+use crumpet_fetch::addons::{kerbal, Warcraft};
 use crumpet_fetch::error::{Error, Result};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -434,6 +434,39 @@ pub(super) fn for_the_modding_api(all: &[Entry], managed: &str) -> Result<Sorted
         own: BTreeSet::new(),
         left_out: left.into_iter().map(Entry::whole).collect(),
     })
+}
+
+/// Where a mod for Kerbal Space Program goes, by the rules that came with it. What they don't
+/// name is left out. Folders are shared between mods there, so none is this one's alone.
+pub(super) fn for_kerbal(all: &[Entry], rules: &[kerbal::Rule]) -> Result<Sorted> {
+    let paths: Vec<String> = all.iter().map(Entry::whole).collect();
+    let places = kerbal::places(rules, &paths).ok_or_else(holds_nothing)?;
+    let mut sorted = Sorted::default();
+    let mut taken: BTreeSet<String> = BTreeSet::new();
+    for (index, to) in places {
+        let entry = &all[index];
+        // (The rules come from the list, and make names of what is in the file.)
+        if let Some(why) = to.split('/').find_map(wrong_with) {
+            return Err(unsafe_file(&to, why));
+        }
+        if is_run(entry.name()) || is_run(to.rsplit('/').next().unwrap_or_default()) {
+            return Err(can_be_run(&entry.whole()));
+        }
+        let low = to.to_lowercase();
+        if kerbal::GAMES_OWN.iter().any(|own| low.starts_with(&format!("{}/", own.to_lowercase()))) {
+            return Err(unsafe_file(&entry.whole(), "It would go among the game's own files."));
+        }
+        if !taken.insert(low) {
+            return Err(unsafe_file(&entry.whole(), "Two of its files would go to the same place."));
+        }
+        sorted.files.push(Going { entry: entry.clone(), to, settings: false });
+    }
+    let placed: BTreeSet<usize> = sorted.files.iter().map(|going| going.entry.index).collect();
+    sorted.left_out = all.iter().filter(|entry| !placed.contains(&entry.index)).map(Entry::whole).collect();
+    match sorted.files.is_empty() {
+        true => Err(holds_nothing()),
+        false => Ok(sorted),
+    }
 }
 
 /// The one file of an add-on that is not packed, as a zip with that file in it: so that it is

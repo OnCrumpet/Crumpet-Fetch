@@ -8,6 +8,8 @@
 - The same for Hollow Knight. Its Modding API replaces files of the game's own: they are kept,
   and are put back exactly when it is taken out. It is only put into the version of the game
   that it is made for, and what Steam put there since is left alone.
+- The same for Kerbal Space Program: each mod's files go where CKAN's list says, never among
+  the game's own parts, and a mod is not put in beside one that it can't be with.
 - `told::Action::TakeOver`: what an add-on would take the place of was not put there by
   Crumpet, and the person is asked first. A client that matches every `Action` needs a line
   for it.

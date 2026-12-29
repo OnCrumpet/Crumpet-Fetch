@@ -7,6 +7,9 @@
 - Hollow Knight's mods are found, some 720, from ModLinks, the list that its players' own
   programs install from, each with its checksum and what it needs. `Package::others` has the
   files of a mod that is not the same on every system.
+- Kerbal Space Program's mods are found, some 1,170, from the list of CKAN, the program its
+  players use: those on GitHub that are for the game as it is now, with what they need. The
+  list is fetched once a day at most, and only where that game or its mods are looked at.
 - `Catalog::community_add_ons` lists what players made for a game, the most used first. A
   search finds them by name and has their game before them. Family mode holds for both.
 - `Catalog::add_on_package` tells everything that is needed to put an add-on into its game:
