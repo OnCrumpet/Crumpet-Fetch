@@ -85,6 +85,27 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   file made from it is under the same licence. Credited where Crumpet Market says an
   app works on phones.
 
+- **Trackers in Android apps** (`trackers.json`): from
+  [Exodus Privacy](https://exodus-privacy.eu.org)'s list, kept in
+  [ETIP](https://etip.exodus-privacy.eu.org), under the Open Database License 1.0
+  (https://opendatacommons.org/licenses/odbl/1-0/). Changed: cut down to the trackers
+  Exodus Privacy looks for, each with its name, its kinds and how its code is named. The
+  file made from it is under the same licence. Credited where trackers are shown. Exodus
+  Privacy has nothing to do with Crumpet Market.
+
+- **Apps recommended for privacy** (`privacy-guides.json`): from
+  [Privacy Guides](https://www.privacyguides.org), by its contributors, under Creative
+  Commons Attribution-ShareAlike 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
+  Changed: only which apps it recommends, with their addresses and ids. The file made from
+  it is under the same licence. Privacy Guides does not endorse Crumpet Market.
+
+- **What is known of a service or of a flaw**, where Crumpet Market says so, is asked of
+  [Have I Been Pwned](https://haveibeenpwned.com) (CC BY 4.0), [ToS;DR](https://tosdr.org)
+  (CC BY-SA 3.0), [2FA Directory](https://2fa.directory) (MIT),
+  [JustDeleteMe](https://justdeleteme.xyz) (MIT), [CISA](https://www.cisa.gov) (CC0) and
+  [IzzyOnDroid](https://codeberg.org/IzzyOnDroid/rbtlog) (AGPL-3.0), and credited where it
+  is shown.
+
 - **How well a game runs on Linux**, where Crumpet Market says so, is asked of
   [ProtonDB](https://www.protondb.com) each time, and credited where it is shown.
 

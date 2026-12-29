@@ -19,6 +19,7 @@
 //! * [`library`]  – what the person has and has marked, shared by every client
 //! * [`makers`]   – `crumpet.json`, what an app's makers say of it in their project
 //! * [`meta`]     – what other places know of an app (Wikidata, Wikipedia, OSV.dev, ...)
+//! * [`trackers`] – trackers in Android apps, by Exodus Privacy's list
 //! * [`version`]  – is this release newer than the installed one?
 //! * [`demo`]     – fictional offline catalog for demos and tests
 
@@ -60,6 +61,7 @@ pub mod index;
 pub mod indexers;
 pub mod launchers;
 pub mod library;
+pub mod looked;
 pub mod makers;
 pub mod merge;
 pub mod meta;
@@ -103,6 +105,7 @@ pub mod told;
 pub mod torrent;
 pub mod torrent_match;
 pub mod torrent_search;
+pub mod trackers;
 pub mod turn;
 pub mod version;
 

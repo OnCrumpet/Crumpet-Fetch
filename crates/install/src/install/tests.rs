@@ -1125,6 +1125,35 @@ mod planning_and_installing {
         serde_json::from_value(json).unwrap()
     }
 
+    /// An Android app is gone through once it is here, and what is in it kept for its page.
+    /// (`tracked.apk` holds three made-up classes, one of them named as Adjust's are, and
+    /// names one of Facebook's that is not in it.)
+    #[test]
+    fn the_trackers_in_a_fetched_app_are_kept_for_its_page() {
+        let dirs = temp_dirs("looked");
+        let made = plan_for("Notes.apk", "android-arm64");
+        assert_eq!(made.action, Action::AndroidInstaller);
+        let app = ForApp { id: "github:harbor/notes", here: None };
+        let open = |_: &Path| -> Result<()> { Ok(()) };
+        let (host, body) = (&crate::os::RealHost, include_bytes!("../../tests/fixtures/tracked.apk"));
+        // (Only Android itself installs it: here it is fetched and looked at, no more.)
+        let file = asset("Notes.apk", None);
+        let _ = execute_for(Some(app), host, &made, &file, &Fake(body), &dirs, &open, &[], &mut |_, _| true);
+        let summary = crumpet_fetch::model::AppSummary::new(
+            crumpet_fetch::model::AppId::parse("github:harbor/notes").unwrap(),
+            "Notes",
+        );
+        let known = crumpet_fetch::meta::Known::of(&summary);
+        let kept = crumpet_fetch::meta::kept(&crumpet_fetch::meta::folder(&dirs.cache), &known);
+        let looked = kept.and_then(|meta| meta.looked).expect("what was seen is kept");
+        assert_eq!((looked.file.as_str(), looked.url.as_str()), ("Notes.apk", file.url.as_str()));
+        assert_eq!(looked.sha256, crumpet_fetch::http::hex(&<sha2::Sha256 as sha2::Digest>::digest(body)));
+        let trackers = looked.trackers.unwrap();
+        assert!(trackers.whole);
+        assert_eq!(trackers.found.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["Adjust"]);
+        let _ = std::fs::remove_dir_all(&dirs.cache);
+    }
+
     /// What is in the Applications folder is replaced by a newer version of the same app
     /// only: neither a program the person put there nor another app that publishes under
     /// the same file name is.

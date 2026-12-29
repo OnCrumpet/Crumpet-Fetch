@@ -11,9 +11,11 @@ use std::sync::Mutex;
 
 macro_rules! fixture {
     ($name:literal) => {
-        include_str!(concat!("../../tests/fixtures/meta/", $name))
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/meta/", $name))
     };
 }
+
+mod safety;
 
 /// Answers by a piece of the address they are for; anything else is not found.
 #[derive(Default)]
@@ -292,7 +294,7 @@ fn names_are_compared_as_people_write_them() {
 #[test]
 fn gathering_asks_each_part_when_due_and_keeps_what_it_had_when_a_place_fails() {
     let dir = temp("gather");
-    let mut pages: Vec<(&str, &str)> = HADES_PAGES.to_vec();
+    let mut pages: Vec<(&str, &str)> = [&HADES_PAGES[..], &safety::LISTS].concat();
     pages.push(("protondb.com/api/v1/reports/summaries/1145360.json", fixture!("protondb_hades.json")));
     let found = r#"{"found":true,"game":{"id":"018d937f-33f0-7200-80fc-87f769196c84","slug":"hades","title":"Hades"}}"#;
     pages.push(("api.isthereanydeal.com/games/lookup/v1?key=the-key&appid=1145360", found));

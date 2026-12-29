@@ -9,7 +9,8 @@
 //!
 //! An APK is a zip file, and its manifest a few kilobytes of it: read from a server
 //! by asking for those parts of the file alone (see [`Http::get_range`]), so that a
-//! page can say it before anything is downloaded.
+//! page can say it before anything is downloaded. It also names the parts the app is made
+//! of, which [`crate::trackers`] goes through.
 
 use crate::http::Http;
 use crate::model::Controls;
@@ -40,7 +41,7 @@ impl Manifest {
     pub fn parse(bytes: &[u8]) -> Option<Manifest> {
         let mut found = Manifest { tv_launcher: false, needs_touch: true, gamepad: false };
         let mut any = false;
-        elements(bytes, |tag, name, required| {
+        elements(bytes, |Element { tag, name, required, .. }| {
             any = true;
             match (tag, name) {
                 ("category", Some("android.intent.category.LEANBACK_LAUNCHER")) => found.tv_launcher = true,
@@ -62,6 +63,30 @@ impl Manifest {
             needs_touch: self.needs_touch && !self.tv_launcher,
             ..Default::default()
         }
+    }
+}
+
+/// What an APK's manifest names: the app itself, and the parts of its code Android may
+/// start.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Contents {
+    /// The app's Android name (`org.schabi.newpipe`).
+    pub package: String,
+    /// The class of each activity, service, receiver and provider, as the manifest writes
+    /// it. Not everything in the app: code nothing outside starts is not named.
+    pub parts: Vec<String>,
+}
+
+impl Contents {
+    /// Read from a manifest as an APK holds it (Android's binary XML).
+    pub fn parse(bytes: &[u8]) -> Option<Contents> {
+        let mut found = Contents::default();
+        elements(bytes, |element| match (element.tag, element.name) {
+            ("manifest", _) if found.package.is_empty() => found.package = element.package.unwrap_or_default().into(),
+            ("activity" | "service" | "receiver" | "provider", Some(name)) => found.parts.push(name.to_string()),
+            _ => {}
+        })?;
+        (!found.package.is_empty() || !found.parts.is_empty()).then_some(found)
     }
 }
 
@@ -108,10 +133,18 @@ fn string(chunk: &[u8], index: usize) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
-/// Each element of a binary XML: its tag, its `android:name` and its
-/// `android:required` (true where it has none).
+/// One element of a manifest: its tag, its `android:name`, its `android:required` (true
+/// where it has none), and the `package` of the manifest itself.
+struct Element<'a> {
+    tag: &'a str,
+    name: Option<&'a str>,
+    required: bool,
+    package: Option<&'a str>,
+}
+
+/// Each element of a binary XML.
 /// [The format as Android's `ResourceTypes.h` lays it out.]
-fn elements(bytes: &[u8], mut each: impl FnMut(&str, Option<&str>, bool)) -> Option<()> {
+fn elements(bytes: &[u8], mut each: impl FnMut(Element)) -> Option<()> {
     const NAME: usize = 0x0101_0003;
     const REQUIRED: usize = 0x0101_028e;
     if u16_at(bytes, 0)? != 0x0003 {
@@ -137,7 +170,7 @@ fn elements(bytes: &[u8], mut each: impl FnMut(&str, Option<&str>, bool)) -> Opt
                 if count > 0 && step < 20 {
                     return None;
                 }
-                let (mut name, mut required) = (None, true);
+                let (mut name, mut required, mut package) = (None, true, None);
                 for index in 0..count {
                     let attribute = head + start + index * step;
                     let which = u32_at(chunk, attribute + 4)?;
@@ -147,10 +180,18 @@ fn elements(bytes: &[u8], mut each: impl FnMut(&str, Option<&str>, bool)) -> Opt
                         Some(&NAME) if kind == 0x03 => name = Some(data),
                         // A yes or no: 0 is no.
                         Some(&REQUIRED) if kind == 0x12 => required = data != 0,
+                        // (An attribute of the manifest's own, not one of Android's: it
+                        // has no number, only its name.)
+                        _ if tag == "manifest" && package.is_none() && kind == 0x03 => {
+                            let named = string(pool, which).is_some_and(|name| name == "package"); // (not shown)
+                            package = named.then_some(data);
+                        }
                         _ => {}
                     }
                 }
-                each(&tag, name.and_then(|index| string(pool, index)).as_deref(), required);
+                let name = name.and_then(|index| string(pool, index));
+                let package = package.and_then(|index| string(pool, index));
+                each(Element { tag: &tag, name: name.as_deref(), required, package: package.as_deref() });
             }
             _ => {}
         }
@@ -166,28 +207,44 @@ fn list_at(tail: &[u8]) -> Option<(u64, u64)> {
     Some((at as u64, length as u64))
 }
 
-/// The manifest's entry in that list: where it starts in the file, its length there,
-/// and whether it is packed.
-fn manifest_in(list: &[u8]) -> Option<(u64, u64, bool)> {
-    let mut at = 0;
-    while list.get(at..at + 4)? == b"PK\x01\x02" {
-        let (name, extra, comment) = (u16_at(list, at + 28)?, u16_at(list, at + 30)?, u16_at(list, at + 32)?);
-        if list.get(at + 46..at + 46 + name)? == b"AndroidManifest.xml" {
-            let packed = match u16_at(list, at + 10)? {
-                0 => false,
-                8 => true,
-                _ => return None,
-            };
-            return Some((u32_at(list, at + 42)? as u64, u32_at(list, at + 20)? as u64, packed));
-        }
-        at += 46 + name + extra + comment;
-    }
-    None
+/// A file in a zip, as its list says.
+struct Entry<'a> {
+    name: &'a [u8],
+    /// Where it starts, and its length there.
+    at: u64,
+    length: u64,
+    /// Packed (`Some(true)`), as it is (`Some(false)`), or in a way not read here.
+    packed: Option<bool>,
 }
 
-/// The manifest of an APK of `size` bytes, from any part of it `part` can give
-/// (where it starts, and how long).
-fn read(size: u64, mut part: impl FnMut(u64, u64) -> Option<Vec<u8>>) -> Option<Manifest> {
+/// Each file in a zip's list, in order.
+fn entries(list: &[u8]) -> impl Iterator<Item = Entry<'_>> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        if list.get(at..at + 4)? != b"PK\x01\x02" {
+            return None;
+        }
+        let (name, extra, comment) = (u16_at(list, at + 28)?, u16_at(list, at + 30)?, u16_at(list, at + 32)?);
+        let entry = Entry {
+            name: list.get(at + 46..at + 46 + name)?,
+            at: u32_at(list, at + 42)? as u64,
+            length: u32_at(list, at + 20)? as u64,
+            packed: match u16_at(list, at + 10)? {
+                0 => Some(false),
+                8 => Some(true),
+                _ => None,
+            },
+        };
+        at += 46 + name + extra + comment;
+        Some(entry)
+    })
+}
+
+/// A file's part: where it starts, and how long.
+type Part<'a> = &'a mut dyn FnMut(u64, u64) -> Option<Vec<u8>>;
+
+/// The list of files of a zip of `size` bytes, from any part of it `part` can give.
+fn list_of(size: u64, part: Part) -> Option<Vec<u8>> {
     let tail_from = size.saturating_sub(TAIL);
     let tail = part(tail_from, size - tail_from)?;
     let (at, length) = list_at(&tail)?;
@@ -195,52 +252,149 @@ fn read(size: u64, mut part: impl FnMut(u64, u64) -> Option<Vec<u8>>) -> Option<
         return None;
     }
     // A small app's list came with the end of the file already.
-    let list = match at.checked_sub(tail_from) {
-        Some(from) => tail.get(from as usize..(from + length) as usize)?.to_vec(),
-        None => part(at, length)?,
-    };
-    let (entry, length, packed) = manifest_in(&list)?;
-    if length > MOST_MANIFEST {
+    match at.checked_sub(tail_from) {
+        Some(from) => Some(tail.get(from as usize..(from + length) as usize)?.to_vec()),
+        None => part(at, length),
+    }
+}
+
+/// What a file in the zip holds, unpacked: `None` where it is longer than `most`, there
+/// or once unpacked.
+fn unpacked(entry: &Entry, size: u64, most: u64, part: Part) -> Option<Vec<u8>> {
+    if entry.length > most {
         return None;
     }
     // The entry's own head comes first: 30 bytes, its name and padding of its own.
-    let bytes = part(entry, (30 + 19 + 8192 + length).min(size.checked_sub(entry)?))?;
+    let head = 30 + entry.name.len() as u64 + 8192;
+    let mut bytes = part(entry.at, (head + entry.length).min(size.checked_sub(entry.at)?))?;
     let from = 30 + u16_at(&bytes, 26)? + u16_at(&bytes, 28)?;
-    let data = bytes.get(from..from.checked_add(length as usize)?)?;
-    if !packed {
-        return Manifest::parse(data);
+    let until = from.checked_add(entry.length as usize).filter(|until| *until <= bytes.len())?;
+    if !entry.packed? {
+        bytes.truncate(until);
+        bytes.drain(..from);
+        return Some(bytes);
     }
     let mut plain = Vec::new();
-    flate2::read::DeflateDecoder::new(data).take(4 * MOST_MANIFEST).read_to_end(&mut plain).ok()?;
-    Manifest::parse(&plain)
+    flate2::read::DeflateDecoder::new(&bytes[from..until]).take(most + 1).read_to_end(&mut plain).ok()?;
+    (plain.len() as u64 <= most).then_some(plain)
 }
 
-/// The manifest of the APK at this address, asking only for the parts it is in.
-/// `None` where the server gives no parts, or the file is no APK. Each file is asked
-/// about once a run, whatever it answered.
-pub fn manifest_at(http: &dyn Http, url: &str, size: u64) -> Option<Manifest> {
-    static ASKED: Mutex<Option<HashMap<String, Option<Manifest>>>> = Mutex::new(None);
-    if size == 0 {
-        return None;
-    }
-    if let Some(known) = ASKED.lock().unwrap().get_or_insert_with(Default::default).get(url) {
-        return *known;
-    }
-    let found = read(size, |from, length| http.get_range(url, from, length).ok());
-    ASKED.lock().unwrap().get_or_insert_with(Default::default).insert(url.to_string(), found);
-    found
+/// The manifest of an APK of `size` bytes, as it is in the file, from any part of it
+/// `part` can give.
+fn manifest_bytes(size: u64, part: Part) -> Option<Vec<u8>> {
+    let list = list_of(size, part)?;
+    let entry = entries(&list).find(|entry| entry.name == b"AndroidManifest.xml")?;
+    unpacked(&entry, size, 4 * MOST_MANIFEST, part).filter(|_| entry.length <= MOST_MANIFEST)
 }
 
 #[cfg(test)]
-mod tests {
+fn read(size: u64, mut part: impl FnMut(u64, u64) -> Option<Vec<u8>>) -> Option<Manifest> {
+    Manifest::parse(&manifest_bytes(size, &mut part)?)
+}
+
+/// What was seen in one APK's manifest.
+type Seen = (Option<Manifest>, Option<Contents>);
+
+/// The manifest of the APK at this address, asking only for the parts it is in. Each
+/// file is asked about once a run, whatever it answered.
+fn read_at(http: &dyn Http, url: &str, size: u64) -> Seen {
+    static ASKED: Mutex<Option<HashMap<String, Seen>>> = Mutex::new(None);
+    if size == 0 {
+        return (None, None);
+    }
+    if let Some(known) = ASKED.lock().unwrap().get_or_insert_with(Default::default).get(url) {
+        return known.clone();
+    }
+    let bytes = manifest_bytes(size, &mut |from, length| http.get_range(url, from, length).ok());
+    let found = match bytes {
+        Some(bytes) => (Manifest::parse(&bytes), Contents::parse(&bytes)),
+        None => (None, None),
+    };
+    ASKED.lock().unwrap().get_or_insert_with(Default::default).insert(url.to_string(), found.clone());
+    found
+}
+
+/// The devices the APK at this address says it is for. `None` where the server gives no
+/// parts of a file, or it is no APK.
+pub fn manifest_at(http: &dyn Http, url: &str, size: u64) -> Option<Manifest> {
+    read_at(http, url, size).0
+}
+
+/// What the manifest of the APK at this address names. `None` as for [`manifest_at`].
+pub fn contents_at(http: &dyn Http, url: &str, size: u64) -> Option<Contents> {
+    read_at(http, url, size).1
+}
+
+/// The most one file of an app's code is once unpacked. (Android's own tools stop at
+/// 65,536 methods a file, some ten megabytes.)
+const MOST_CODE: u64 = 128 * 1024 * 1024;
+
+/// Every class in the APK on this device, each told as `com.example.Name`: from the files
+/// its code is in (`classes.dex`, `classes2.dex`, …), one at a time. `None` where it is no
+/// APK or a part of its code cannot be read, whatever was told by then.
+pub fn classes_in(file: &std::path::Path, each: &mut dyn FnMut(&str)) -> Option<()> {
+    use std::io::{Seek, SeekFrom};
+    let mut open = std::fs::File::open(file).ok()?;
+    let size = open.metadata().ok()?.len();
+    let mut part = |from: u64, length: u64| -> Option<Vec<u8>> {
+        open.seek(SeekFrom::Start(from)).ok()?;
+        let mut bytes = Vec::new();
+        (&open).take(length).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 == length).then_some(bytes)
+    };
+    let list = list_of(size, &mut part)?;
+    let mut any = false;
+    for entry in entries(&list) {
+        if entry.name.starts_with(b"classes") && entry.name.ends_with(b".dex") {
+            classes(&unpacked(&entry, size, MOST_CODE, &mut part)?, each)?;
+            any = true;
+        }
+    }
+    any.then_some(())
+}
+
+/// The classes one file of code holds. [The format as Android's documentation lays it
+/// out, source.android.com/docs/core/runtime/dex-format.]
+fn classes(code: &[u8], each: &mut dyn FnMut(&str)) -> Option<()> {
+    if code.get(..4)? != b"dex\n" {
+        return None;
+    }
+    let (strings, types) = (u32_at(code, 0x3c)?, u32_at(code, 0x44)?);
+    let (count, defined) = (u32_at(code, 0x60)?, u32_at(code, 0x64)?);
+    // (Thirty-two bytes each: a count the file has no room for is not gone through.)
+    if count.checked_mul(32)?.checked_add(defined)? > code.len() {
+        return None;
+    }
+    for index in 0..count {
+        let of_type = u32_at(code, defined + index * 32)?;
+        let of_string = u32_at(code, types.checked_add(of_type.checked_mul(4)?)?)?;
+        let mut at = u32_at(code, strings.checked_add(of_string.checked_mul(4)?)?)?;
+        // Its length comes first, in as many bytes as have their top bit set and one more.
+        while code.get(at)? & 0x80 != 0 {
+            at += 1;
+        }
+        let text = code.get(at + 1..)?;
+        let end = text.iter().take(MOST_NAME).position(|byte| *byte == 0)?;
+        // `Lcom/example/Name;`
+        let name = String::from_utf8_lossy(&text[..end]);
+        if let Some(name) = name.strip_prefix('L').and_then(|name| name.strip_suffix(';')) {
+            each(&name.replace('/', "."));
+        }
+    }
+    Some(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
 
-    /// A binary manifest of these elements: tag, `android:name`, `android:required`.
+    /// A binary manifest of these elements: tag, `android:name`, `android:required`. The
+    /// name of a `manifest` is its `package`.
     fn manifest(elements: &[(&str, &str, Option<bool>)]) -> Vec<u8> {
         // "name" and "required" come first, as the two numbers below name them; left
         // empty, as a shrunk app has them.
-        let mut words = vec![String::new(), String::new()];
+        let mut words = vec![String::new(), String::new(), "package".to_string()];
         for (tag, name, _) in elements {
             words.extend([tag.to_string(), name.to_string()]);
         }
@@ -270,10 +424,10 @@ mod tests {
         pool.extend(text);
         let mut body = chunk(1, 28, pool);
         body.extend(chunk(0x180, 8, [0x0101_0003u32, 0x0101_028e].iter().flat_map(|id| id.to_le_bytes()).collect()));
-        for (index, (_, _, required)) in elements.iter().enumerate() {
+        for (index, (tag, _, required)) in elements.iter().enumerate() {
             let mut element = vec![0; 8];
             element.extend(u32::MAX.to_le_bytes());
-            element.extend((2 + 2 * index as u32).to_le_bytes());
+            element.extend((3 + 2 * index as u32).to_le_bytes());
             for value in [20u16, 20, 1 + required.is_some() as u16, 0, 0, 0] {
                 element.extend(value.to_le_bytes());
             }
@@ -284,7 +438,7 @@ mod tests {
                 element.extend([8, 0, 0, kind]);
                 element.extend(data.to_le_bytes());
             };
-            attribute(0, 0x03, 3 + 2 * index as u32);
+            attribute(if *tag == "manifest" { 2 } else { 0 }, 0x03, 4 + 2 * index as u32);
             if let Some(required) = required {
                 attribute(1, 0x12, if *required { u32::MAX } else { 0 });
             }
@@ -295,18 +449,35 @@ mod tests {
 
     /// An APK that holds this manifest, after a file of other bytes.
     fn apk(manifest: &[u8], packed: bool) -> Vec<u8> {
+        zip(&[("AndroidManifest.xml", manifest)], packed)
+    }
+
+    fn zip(files: &[(&str, &[u8])], packed: bool) -> Vec<u8> {
+        let mut all = vec![7u8; 200_000];
+        let mut list = Vec::new();
+        for (name, held) in files {
+            one_of(name.as_bytes(), held, packed, &mut all, &mut list);
+        }
+        let at = all.len() as u32;
+        all.extend(&list);
+        all.extend(b"PK\x05\x06");
+        all.extend([0; 8]);
+        all.extend((list.len() as u32).to_le_bytes());
+        all.extend(at.to_le_bytes());
+        all.extend([0; 2]);
+        all
+    }
+
+    fn one_of(name: &[u8], held: &[u8], packed: bool, all: &mut Vec<u8>, list: &mut Vec<u8>) {
         let data = match packed {
-            false => manifest.to_vec(),
+            false => held.to_vec(),
             true => {
                 let mut to = flate2::write::DeflateEncoder::new(Vec::new(), Default::default());
-                to.write_all(manifest).unwrap();
+                to.write_all(held).unwrap();
                 to.finish().unwrap()
             }
         };
         let method: u16 = if packed { 8 } else { 0 };
-        let mut all = vec![7u8; 200_000];
-        let mut list = Vec::new();
-        let name = b"AndroidManifest.xml";
         let entry = all.len() as u32;
         all.extend(b"PK\x03\x04");
         all.extend([0; 22]);
@@ -320,19 +491,81 @@ mod tests {
         list.extend(method.to_le_bytes());
         list.extend([0; 8]);
         list.extend((data.len() as u32).to_le_bytes());
-        list.extend((manifest.len() as u32).to_le_bytes());
+        list.extend((held.len() as u32).to_le_bytes());
         list.extend((name.len() as u16).to_le_bytes());
         list.extend([0; 12]);
         list.extend(entry.to_le_bytes());
         list.extend(name);
-        let at = all.len() as u32;
-        all.extend(&list);
-        all.extend(b"PK\x05\x06");
-        all.extend([0; 8]);
-        all.extend((list.len() as u32).to_le_bytes());
-        all.extend(at.to_le_bytes());
-        all.extend([0; 2]);
-        all
+    }
+
+    /// A file of code that holds these classes, and names another it does not hold.
+    pub(crate) fn dex(held: &[&str]) -> Vec<u8> {
+        let mut code = b"dex\n035\0".to_vec();
+        code.resize(0x70, 0);
+        let named: Vec<String> =
+            held.iter().chain(&["com.elsewhere.Only"]).map(|name| format!("L{};", name.replace('.', "/"))).collect();
+        let (mut strings, mut types, mut classes) = (Vec::new(), Vec::new(), Vec::new());
+        for (index, name) in named.iter().enumerate() {
+            strings.extend((code.len() as u32).to_le_bytes());
+            types.extend((index as u32).to_le_bytes());
+            code.push(name.len() as u8);
+            code.extend(name.as_bytes());
+            code.push(0);
+            if index < held.len() {
+                classes.extend((index as u32).to_le_bytes());
+                classes.extend([0; 28]);
+            }
+        }
+        for (count, at, table) in [(0x38, 0x3c, strings), (0x40, 0x44, types), (0x60, 0x64, classes)] {
+            let each = if count == 0x60 { 32 } else { 4 };
+            let (length, from) = (table.len() as u32 / each, code.len() as u32);
+            code[count..count + 4].copy_from_slice(&length.to_le_bytes());
+            code[at..at + 4].copy_from_slice(&from.to_le_bytes());
+            code.extend(table);
+        }
+        code
+    }
+
+    /// An APK on this device with these classes, in two files of code.
+    pub(crate) fn apk_with(file: &std::path::Path, first: &[&str], second: &[&str]) {
+        let named = manifest(&[("manifest", "org.example.app", None), ("activity", ".Main", None)]);
+        let files: [(&str, &[u8]); 3] =
+            [("AndroidManifest.xml", &named), ("classes.dex", &dex(first)), ("classes2.dex", &dex(second))];
+        std::fs::write(file, zip(&files, true)).unwrap();
+    }
+
+    #[test]
+    fn a_manifest_names_the_app_and_its_parts() {
+        let found = Contents::parse(&manifest(&[
+            ("manifest", "org.example.app", None),
+            ("uses-permission", "android.permission.INTERNET", None),
+            ("activity", ".Main", None),
+            ("service", "com.adjust.sdk.Service", None),
+            ("meta-data", "com.google.android.gms.ads.APPLICATION_ID", None),
+        ]))
+        .unwrap();
+        assert_eq!(found.package, "org.example.app");
+        assert_eq!(found.parts, [".Main", "com.adjust.sdk.Service"], "only what is code of its own");
+    }
+
+    #[test]
+    fn every_class_of_an_app_on_this_device_is_told() {
+        let file = std::env::temp_dir().join(format!("crumpet-classes-{}.apk", std::process::id()));
+        apk_with(&file, &["org.example.app.Main"], &["com.adjust.sdk.Adjust", "a.b"]);
+        let mut told = Vec::new();
+        classes_in(&file, &mut |name| told.push(name.to_string())).unwrap();
+        assert_eq!(told, ["org.example.app.Main", "com.adjust.sdk.Adjust", "a.b"]);
+        // Never a panic, however its code is written.
+        let code = dex(&["org.example.app.Main"]);
+        for at in 0..code.len() {
+            let mut wrong = code.clone();
+            wrong[at] = 0xff;
+            let _ = classes(&wrong, &mut |_| {});
+            let _ = classes(&code[..at], &mut |_| {});
+        }
+        std::fs::write(&file, b"not an app").unwrap();
+        assert_eq!(classes_in(&file, &mut |_| {}), None);
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]
