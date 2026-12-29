@@ -183,7 +183,6 @@ pub enum Account {
     Gog,
     Steam,
     Epic,
-    Amazon,
     Itch,
 }
 

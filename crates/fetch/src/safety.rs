@@ -253,7 +253,7 @@ pub fn best_here_on(candidates: &[Candidate], lowest_price: bool, image: bool) -
     let free_elsewhere = usable.iter().any(|(_, c)| named(c) && cost(c) == Some(0));
     let unpaid = |c: &Candidate| !(free_elsewhere && cost(c).is_some_and(|cents| cents > 0));
     // A game streamed to a browser, for as long as a membership is paid, comes after one to
-    // have, however much Microsoft reviews (see `merge::Why::ToHave`).
+    // have, however much Microsoft reviews.
     let to_have = |c: &Candidate| c.kind != Some(SourceKind::XboxCloud);
     let best = usable.iter().max_by_key(|(at, c)| {
         let named = named(c);
@@ -422,13 +422,12 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     };
     let updates = match kind {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => (Good, "Updated together with the rest of your system."),
-        S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay => (Good, store_updates.as_str()),
+        S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Amazon => (Good, store_updates.as_str()),
         S::Web => (Good, "Always current. A website needs no updates."),
         S::OpenStore => (Good, "Ubuntu Touch updates it, from its System Settings."),
         S::Gog => (Note, "You update it yourself, from GOG."),
         S::Launchers => (Good, "Its launcher keeps it up to date."),
         S::XboxCloud => (Good, "Always current. Microsoft updates the game on its own computers."),
-        S::Amazon => (Note, "You update it yourself, by installing it again."),
         S::Epic => (
             Note,
             "Crumpet Market updates a game it downloaded itself. One that Epic's launcher installed is updated there.",
@@ -1289,6 +1288,17 @@ mod tests {
         // Anyone else's copy of it is anyone's.
         for other in ["someone/Crumpet-Browser", "OnCrumpets/Crumpet-Browser"] {
             assert_eq!((page(other).0, page(other).3.as_str()), (Mark::Risk, "Not reviewed"), "{other}");
+        }
+    }
+
+    /// A game played in a browser, on a membership, is on nobody's device.
+    #[test]
+    fn a_game_to_have_is_better_than_the_same_one_streamed() {
+        let steam = Candidate { kind: Some(SourceKind::Steam), price: "$19.99".into(), ..Default::default() };
+        let streamed = Candidate { kind: Some(SourceKind::XboxCloud), ..Default::default() };
+        for lowest_price in [false, true] {
+            let best = best_here_on(&[streamed.clone(), steam.clone()], lowest_price, false).unwrap();
+            assert_eq!(best.0, 1, "{lowest_price}");
         }
     }
 

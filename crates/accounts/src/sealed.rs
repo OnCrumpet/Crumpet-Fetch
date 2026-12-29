@@ -66,14 +66,10 @@ impl Seal {
         Seal { key }
     }
 
-    pub(crate) fn key(&self) -> &[u8; 32] {
-        &self.key
-    }
-
     /// The address to show as a QR code: the page, and after its `#` what the page
     /// needs, which no server is sent. `to` is where on the home network the sealed
     /// words go (`192.168.1.20:41234/<secret>`), `what` which sign-in this is
-    /// (`gog`, `epic`, `amazon`), `language` the person's, for the page's own words.
+    /// (`gog`, `epic`), `language` the person's, for the page's own words.
     pub fn address(&self, to: &str, what: &str, language: &str) -> String {
         format!("{PAGE}#to={to}&k={}&s={what}&l={language}", encode(&self.key))
     }

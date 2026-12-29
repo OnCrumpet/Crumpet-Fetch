@@ -971,7 +971,6 @@ impl Source for Epic {
                     .iter()
                     .flatten()
                     .any(|category| category.path.starts_with("attention/in-app-purchases")),
-                ..Inside::default()
             },
             ..Standing::default()
         }

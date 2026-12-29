@@ -60,10 +60,10 @@ const LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 pub enum What {
     Gog,
     Epic,
-    Amazon,
 }
 
-/// What a typed code for Steam begins with, where the others have [`What::number`].
+/// What a typed code for Steam begins with, where the others have [`What::number`]. (2 was
+/// Amazon, and is not to be given to another: the page may still be asked by an older app.)
 const STEAM: u128 = 3;
 
 impl What {
@@ -71,46 +71,25 @@ impl What {
         match self {
             What::Gog => 0,
             What::Epic => 1,
-            What::Amazon => 2,
         }
     }
 
     /// Its name in the address the page is opened with.
     fn name(self) -> &'static str {
         match self {
-            What::Gog => "gog",       // (not shown)
-            What::Epic => "epic",     // (not shown)
-            What::Amazon => "amazon", // (not shown)
+            What::Gog => "gog",   // (not shown)
+            What::Epic => "epic", // (not shown)
         }
     }
 
     /// What came from the phone, as the store's own sign-in window would have handed it
     /// back; `None` for what is no answer of that store's.
-    fn answer(self, seal: &Seal, words: &str) -> Option<String> {
+    fn answer(self, words: &str) -> Option<String> {
         match self {
             What::Gog => gog_account::code_of(&serde_json::json!({ "code": words }).to_string()),
             What::Epic => epic_account::code_of(words),
-            What::Amazon => {
-                let (serial, verifier) = amazon(seal.key());
-                let line = serde_json::json!({ "code": words, "serial": serial, "verifier": verifier }).to_string();
-                crate::amazon_account::signed_in(&line).map(|_| line)
-            }
         }
     }
-}
-
-/// What Amazon is told of this device and what its one-time code is good with
-/// (`amazon_account::SignedIn`), worked out from the key: the page needs them too, to open
-/// Amazon's sign-in, and only the key is in the code.
-fn amazon(key: &[u8; 32]) -> (String, String) {
-    let of = |name: &str| {
-        let mut hash = Sha256::new();
-        hash.update(name.as_bytes());
-        hash.update(key);
-        crumpet_fetch::http::hex(&hash.finalize())
-    };
-    (of("crumpet amazon serial\n")[..32].to_uppercase(), of("crumpet amazon verifier\n"))
-    // (not shown)
 }
 
 /// A code to type, taken apart or put together.
@@ -253,7 +232,7 @@ impl FromPhone {
         let scanned = Some((&self.scanned.0, &self.scanned.1));
         let typed = self.typed.as_ref().map(|(seal, waiting, _)| (seal, waiting));
         let (seal, sent) = [scanned, typed].into_iter().flatten().find_map(|(seal, w)| Some((seal, w.take()?)))?;
-        let answer = seal.open(&sent).and_then(|words| self.what.answer(seal, &words));
+        let answer = seal.open(&sent).and_then(|words| self.what.answer(&words));
         Some(answer.map_or(Sent::MadeUp, Sent::Answer))
     }
 }

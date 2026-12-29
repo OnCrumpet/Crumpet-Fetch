@@ -1,4 +1,4 @@
-- `crumpet_fetch_accounts::phone` signs in to GOG, Epic and Amazon on a TV from any
+- `crumpet_fetch_accounts::phone` signs in to GOG and Epic on a TV from any
   other device: a code to scan or sixteen letters to type, either of which leads to a page
   that seals the store's one-time code for that TV alone. `phone::steams_code` puts the
   address of Steam's own code into sixteen letters as well.

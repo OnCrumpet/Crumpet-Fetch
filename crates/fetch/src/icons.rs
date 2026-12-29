@@ -12,7 +12,9 @@
 use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::model::{AppId, SourceKind};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Edge length asked of GitHub, in pixels: the most it gives. It never gives more than
 /// the owner uploaded (an avatar uploaded at 200 comes back at 200), and Codeberg
@@ -103,6 +105,22 @@ pub fn own_logo_url(id: &AppId) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+/// Where the picture of an app is whose source gives none that may be shown: the same
+/// software's entry on Flathub, or its makers' own website. For the apps of Google Play
+/// on this library's lists (`data/play-pictures.txt`): Google's own pages are not read.
+/// A Flathub id is fetched by its [`own_logo_url`], a website by [`fetch_site`].
+pub fn pictured_by(id: &AppId) -> Option<AppId> {
+    static KNOWN: OnceLock<HashMap<&'static str, AppId>> = OnceLock::new();
+    if id.source != SourceKind::GooglePlay {
+        return None;
+    }
+    let known = KNOWN.get_or_init(|| {
+        let lines = include_str!("../data/play-pictures.txt").lines().filter(|line| !line.starts_with('#'));
+        lines.filter_map(|line| line.split_once(' ')).filter_map(|(app, by)| Some((app, AppId::parse(by)?))).collect()
+    });
+    known.get(id.key.as_str()).cloned()
 }
 
 /// A project's own logo, for a project on GitHub: the picture its README leads with,
@@ -779,6 +797,21 @@ pub fn forget_small(dir: &Path) {
     let _ = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&note, b""));
 }
 
+/// Pictures kept from when Google Play's own pages were read are dropped, once: its terms
+/// do not allow them here, and the same apps have others now (see `pictured_by`).
+pub fn forget_google_plays(dir: &Path) {
+    let note = dir.join("without-google-play");
+    if note.is_file() {
+        return;
+    }
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with("app-play-") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    let _ = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&note, b""));
+}
+
 /// Pictures kept from before a site was given another address to ask for its picture
 /// (see `Site::icon_from`) may be some other service's: they are dropped, once, so the
 /// right one is fetched. A note beside them says which address they now come from.
@@ -920,7 +953,10 @@ pub fn fetch_site(http: &dyn Http, dir: &Path, key: &str, host: &str) -> Result<
     // be the one that did not answer. Everything answered, with nothing usable: remember.
     match unreachable {
         Some(e) => {
-            let _ = std::fs::write(dir.join(format!("{key}.refused")), b"");
+            // (Only where the site itself said no: being offline for a moment is not that.)
+            if matches!(e, Error::Status { .. }) {
+                let _ = std::fs::write(dir.join(format!("{key}.refused")), b"");
+            }
             Err(e)
         }
         _ => {
@@ -1026,9 +1062,14 @@ pub fn manifest_icons(json: &str, base: &str) -> Vec<String> {
             .as_str()
             .and_then(|sizes| sizes.split_whitespace().filter_map(|s| s.split(['x', 'X']).next()?.parse().ok()).max())
             .unwrap_or(0);
-        let maskable = icon["purpose"]
-            .as_str()
-            .is_some_and(|p| !p.split_whitespace().any(|w| w == "any") && p.contains("maskable"));
+        let purpose = icon["purpose"].as_str().unwrap_or("any");
+        let any = purpose.split_whitespace().any(|w| w == "any");
+        // One in a single colour is a stencil for the system to fill in, not the site's
+        // picture (YouTube's largest is a white shape). [Seen December 2026.]
+        if !any && !purpose.contains("maskable") && purpose.contains("monochrome") {
+            continue;
+        }
+        let maskable = !any && purpose.contains("maskable");
         if let Some(url) = whole(src, base) {
             if !found.iter().any(|(_, _, seen)| *seen == url) {
                 found.push((maskable, size, url));
@@ -1230,8 +1271,33 @@ fn png_of(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod site_tests {
     use super::*;
-    use std::collections::HashMap;
     use std::sync::Mutex;
+
+    /// Every app of Google Play's on the home page has its picture from somewhere else, or
+    /// is one of the few whose makers' website shows only the maker's.
+    #[test]
+    fn google_plays_apps_have_their_pictures_from_elsewhere() {
+        let play = |key: &str| AppId::new(SourceKind::GooglePlay, key);
+        let without: Vec<&str> = crate::essentials::all()
+            .iter()
+            .flat_map(|app| &app.ids)
+            .filter(|id| id.starts_with("play:") && pictured_by(&AppId::parse(id).unwrap()).is_none())
+            .map(String::as_str)
+            .collect();
+        assert_eq!(without, ["play:com.microsoft.skydrive"]);
+        // Each line is read, and names something whose picture can be asked for.
+        let lines = include_str!("../data/play-pictures.txt").lines().filter(|line| !line.starts_with('#'));
+        for line in lines {
+            let (app, by) = line.split_once(' ').unwrap();
+            assert!(crate::model::valid_key(SourceKind::GooglePlay, app), "{line}");
+            let from = pictured_by(&play(app)).unwrap_or_else(|| panic!("{line}"));
+            assert_eq!(from.to_string(), by);
+            assert!(crate::model::valid_key(from.source, &from.key), "{line}");
+            assert!(from.source == SourceKind::Web || own_logo_url(&from).is_some(), "{line}");
+        }
+        assert_eq!(pictured_by(&play("org.nowhere.nothing")), None);
+        assert_eq!(pictured_by(&AppId::new(SourceKind::Flathub, "org.mozilla.firefox")), None);
+    }
 
     /// A device on the person's own network is never asked for a picture, nor is a
     /// site that turned Crumpet Market away within the last day.
@@ -1248,6 +1314,28 @@ mod site_tests {
         assert!(fetch_site(&web, &dir, "web-busy.example", "busy.example").unwrap().is_none());
         assert!(web.1.lock().unwrap().is_empty(), "nothing was asked: {:?}", web.1.lock().unwrap());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Started without a connection, a device asks again when it has one. A site that said
+    /// no is left alone for a day.
+    #[test]
+    fn being_offline_is_not_taken_for_a_refusal() {
+        struct No(fn() -> Error);
+        impl Http for No {
+            fn get(&self, _: &str) -> Result<String> {
+                Err((self.0)())
+            }
+            fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                Err((self.0)())
+            }
+        }
+        let dir = folder("offline");
+        let offline = No(|| Error::Network("offline".into()));
+        assert!(fetch_site(&offline, &dir, "site", "example.org").is_err());
+        assert!(!dir.join("site.refused").exists());
+        let refused = No(|| Error::Status { code: 403, url: String::new() });
+        assert!(fetch_site(&refused, &dir, "site", "example.org").is_err());
+        assert!(dir.join("site.refused").exists());
     }
 
     /// A made-up web: each address answers with what the test gave it.
@@ -1389,6 +1477,7 @@ mod site_tests {
             {"src":"/pwa/192.png","sizes":"192x192","type":"image/png"},
             {"src":"https://cdn.example.org/512-maskable.png","sizes":"512x512","type":"image/png","purpose":"maskable"},
             {"src":"https://cdn.example.org/512.png","sizes":"512x512","type":"image/png","purpose":"any"},
+            {"src":"https://cdn.example.org/stencil.png","sizes":"1024x1024","type":"image/png","purpose":"monochrome"},
             {"src":"/logo.svg","sizes":"any","type":"image/svg+xml"}]}"#;
         assert_eq!(
             manifest_icons(manifest, "https://example.org/"),
@@ -2163,6 +2252,20 @@ mod tests {
         }
         // The address of the logo leads to the wide one too.
         assert!(gog_wide(&larger(logo).unwrap()) && !gog_wide(logo));
+    }
+
+    #[test]
+    fn pictures_kept_from_google_play_are_dropped_and_no_others() {
+        let d = dir("without-play");
+        std::fs::create_dir_all(&d).unwrap();
+        let play = ["app-play-org-x.png", "app-play-org-x.from", "app-play-org-y.none"];
+        let staying = ["app-flathub-org-x.png", "app-web-x-com.png", "octo-org.png"];
+        for name in play.iter().chain(&staying) {
+            std::fs::write(d.join(name), b"x").unwrap();
+        }
+        forget_google_plays(&d);
+        assert!(play.iter().all(|name| !d.join(name).exists()));
+        assert!(staying.iter().all(|name| d.join(name).exists()));
     }
 
     #[test]

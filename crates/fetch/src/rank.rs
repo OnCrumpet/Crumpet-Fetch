@@ -442,11 +442,9 @@ fn liked(app: &AppSummary) -> f32 {
         SourceKind::Steam => 100_000.0,
         SourceKind::MacAppStore => 5_000.0,
         // Ratings on the Microsoft Store, which has many more people rating.
-        SourceKind::MicrosoftStore | SourceKind::XboxCloud => 20_000.0,
+        SourceKind::MicrosoftStore => 20_000.0,
         // Ratings on GOG.
         SourceKind::Gog => 5_000.0,
-        // Installs on Google Play, where the well-known are counted in hundreds of millions.
-        SourceKind::GooglePlay => 50_000_000.0,
         // Installs in the last month.
         SourceKind::Flathub => 100_000.0,
         SourceKind::Aur => 1_500.0,
@@ -455,8 +453,11 @@ fn liked(app: &AppSummary) -> f32 {
         SourceKind::AddOns => 1_500.0,
         // People who have the whole of a torrent.
         SourceKind::Torrent => 2_000.0,
-        // Epic, Amazon, itch.io, makers' launchers and distribution repositories publish no such number.
+        // Epic, itch.io, makers' launchers and distribution repositories publish no such number,
+        // and Google Play's are not read.
         SourceKind::Epic
+        | SourceKind::GooglePlay
+        | SourceKind::XboxCloud
         | SourceKind::Amazon
         | SourceKind::Launchers
         | SourceKind::Itch
@@ -754,7 +755,7 @@ mod tests {
     #[test]
     fn on_a_tv_the_tv_build_comes_before_the_phone_app_of_that_name() {
         let apps = vec![
-            app("play:org.jellyfin.mobile", "Jellyfin", "Media client", Some(50_000_000)),
+            app("play:org.jellyfin.mobile", "Jellyfin", "Media client", None),
             app("web:app.plex.tv", "Plex", "Stream your media, jellyfin alternative", None),
             app("fdroid:org.jellyfin.androidtv", "Jellyfin for Android TV", "Jellyfin client for TVs", Some(50_000)),
             app("fdroid:org.example.tvremote", "TV Remote", "Works with jellyfin and others", Some(50_000)),

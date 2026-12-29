@@ -1377,7 +1377,8 @@ fn microsoft_store_apps_and_games_are_found_and_handed_to_the_store_app() {
     assert!(names.contains(&"Asphalt 8: Airborne") && names.contains(&"Forza Horizon 6 Official Theme"), "{names:?}");
     assert!(!names.iter().any(|name| name.contains("Hot Wheels")), "{names:?}");
     assert_eq!(hits[0].author, "Xbox Game Studios");
-    assert_eq!(hits[0].price.as_deref(), Some("Included with Xbox Game Pass"));
+    // Part of a membership, and the Store names no price without it.
+    assert_eq!(hits[0].price, None);
     let priced = hits.iter().find(|app| app.name.contains("Deluxe")).unwrap();
     assert_eq!(priced.price.as_deref(), Some("$31.99"));
     assert_eq!(hits.iter().find(|app| app.name.contains("Asphalt")).unwrap().price.as_deref(), Some("Free"));
@@ -1585,48 +1586,6 @@ fn gog_games_are_found_with_what_people_think_of_them_and_handed_to_gogs_website
     assert!(matches!(source.summary("../secrets"), Err(Error::NotFound(_))));
     assert!(matches!(source.summary("42"), Err(Error::NotFound(_))));
     assert!(source.reviews("x/../y").is_empty());
-}
-
-#[test]
-fn a_google_play_page_is_read_and_google_play_is_never_searched() {
-    use crumpet_fetch::source::play::GooglePlay;
-    let server = Server::start(vec![(
-        "/gp/store/apps/details?id=com.mojang.minecraftpe&hl=en&gl=CA",
-        Reply::json(&fixture("play_app.html")),
-    )]);
-    let source = GooglePlay::with_site(Arc::new(client(&server, None)), &server.url("/gp")).in_country("ca");
-    assert!(source.available_on(&Platform::preset("android-arm64").unwrap()));
-    assert!(!source.available_on(&Platform::preset("linux-x64-debian").unwrap()));
-
-    // The page's own description of the app: who made it, what people think of it,
-    // how many have installed it, and the price in the country asked for.
-    let app = source.summary("com.mojang.minecraftpe").unwrap();
-    assert_eq!(app.id, AppId::new(SourceKind::GooglePlay, "com.mojang.minecraftpe"));
-    assert!(app.name.starts_with("Minecraft") && app.author == "Mojang", "{} by {}", app.name, app.author);
-    assert_eq!(app.price.as_deref(), Some("$9.99"));
-    let rating = app.rating.unwrap();
-    assert!(rating.stars > 4.0 && rating.count > 1_000_000, "{rating:?}");
-    assert_eq!(app.downloads, Some(100_000_000));
-    assert_eq!(app.popularity, Some(100_000_000));
-    assert_eq!((app.min_age, app.adult), (Some(10), false), "\"Everyone 10+\", as its page says");
-    // Its page files it under Google Play's "GAME_ARCADE".
-    assert_eq!((app.categories.as_slice(), app.game_kind), (&["games"][..], Some("arcade")));
-    assert!(app.icon_url.as_deref().unwrap().starts_with("https://play-lh.googleusercontent.com/"));
-    let release = &source.releases("com.mojang.minecraftpe").unwrap()[0];
-    assert_eq!(release.assets[0].url, "https://play.google.com/store/apps/details?id=com.mojang.minecraftpe");
-    assert!(crumpet_fetch::plan::store_link_ok(&release.assets[0].url));
-
-    // A search asks Google nothing: it finds the names everyone knows in Crumpet Market's own list.
-    let asked = server.requests().len();
-    let hits = source.search("spotify", 10).unwrap();
-    assert_eq!(hits[0].id, AppId::new(SourceKind::GooglePlay, "com.spotify.music"));
-    assert!(source.search("some app nobody listed", 10).unwrap().is_empty());
-    assert_eq!(server.requests().len(), asked, "no request was made for a search");
-    for (path, _) in server.requests() {
-        assert!(path.starts_with("/gp/store/apps/details?id="), "only an app's own page is read: {path}");
-    }
-    assert!(matches!(source.summary("../secrets"), Err(Error::NotFound(_))));
-    assert!(matches!(source.summary("com.example.nothing"), Err(Error::NotFound(_))));
 }
 
 #[test]

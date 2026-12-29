@@ -45,7 +45,7 @@ pub enum SourceKind {
     MicrosoftStore,
     /// GOG: games for Windows, macOS and Linux, bought on its website.
     Gog,
-    /// Google Play: an app's own page, read; Google Play itself installs it.
+    /// Google Play: well-known apps by name; Google Play itself says more and installs it.
     GooglePlay,
     /// A list of apps on the person's own server or storage, added in Settings.
     Own,
@@ -65,13 +65,14 @@ pub enum SourceKind {
     FlatpakStore,
     /// The Epic Games Store.
     Epic,
-    /// The games the person's Amazon account owns in Amazon Games, once signed in.
+    /// Amazon Games: the games of its that are on this device (see [`crate::source::theirs`]).
     Amazon,
     /// Games played through their maker's own launcher (Battle.net, Ubisoft Connect),
     /// from a list kept by hand: the launcher installs and runs them.
     Launchers,
     /// Games streamed from Microsoft's computers and played in the browser, with an Xbox
-    /// Game Pass membership (see [`crate::gamepass`]).
+    /// Game Pass membership: those the person already has among their apps (see
+    /// [`crate::source::theirs`]).
     XboxCloud,
     /// itch.io, where makers put up their own games (see `source::itch`): the key is
     /// `<maker>/<game>`, as its page's address has them.
@@ -177,6 +178,14 @@ impl SourceKind {
         )
     }
 
+    /// Is nothing to be found or offered there? All that is known of such a place is what
+    /// the person has from it already, which keeps its page, starts and can be removed
+    /// (see [`crate::source::theirs`]). It is no source to switch on or off, or to list
+    /// among the others.
+    pub fn lists_nothing(self) -> bool {
+        matches!(self, SourceKind::Amazon | SourceKind::XboxCloud)
+    }
+
     /// A code host whose projects publish release files (as opposed to a package repository).
     pub fn is_forge(self) -> bool {
         matches!(self, SourceKind::GitHub | SourceKind::Codeberg | SourceKind::GitLab)
@@ -252,7 +261,7 @@ impl SourceKind {
             SourceKind::Retro => "Games for older consoles, from your own folders",
             SourceKind::FlatpakStore => "Linux apps from Flatpak stores you added yourself",
             SourceKind::Epic => "Epic's store, which gives away a game every week",
-            SourceKind::Amazon => "Games your Amazon account owns, once you sign in",
+            SourceKind::Amazon => "Games from Amazon Games that are on this device",
             SourceKind::Launchers => {
                 "Games played through Battle.net, Ubisoft Connect, the EA app and Rockstar's launcher"
             }

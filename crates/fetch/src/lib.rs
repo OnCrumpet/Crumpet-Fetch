@@ -59,7 +59,6 @@ pub mod error;
 pub mod essentials;
 pub mod fdroid;
 pub mod found;
-pub mod gamepass;
 pub mod games;
 pub mod giveaways;
 pub mod gog_titles;

@@ -4,7 +4,7 @@
 //!
 //! The lists were read from each store's published list on 2026-12-03: freedesktop's
 //! menu specification, Snap's `/v2/snaps/categories`, F-Droid's `categories.yml`,
-//! Microsoft's category and genre tables, Google Play's and Apple's lists, GOG's
+//! Microsoft's category and genre tables, Apple's list, GOG's
 //! catalogue genres, Steam's genres. A name not here files nothing: it stays a tag,
 //! for "similar apps".
 
@@ -34,7 +34,7 @@ fn plain(name: &str) -> String {
 }
 
 /// The kind of a game, from any store's word for it: genres and game tags read much
-/// the same everywhere ("Role Playing", "Role-playing", "RPG", "GAME_ROLE_PLAYING").
+/// the same everywhere ("Role Playing", "Role-playing", "RPG").
 pub fn game_kind(name: &str) -> Option<&'static str> {
     let word = plain(name);
     let word = word.strip_prefix("game ").unwrap_or(&word);
@@ -273,35 +273,6 @@ pub fn fdroid(name: &str) -> Filed {
     }
 }
 
-/// Google Play's 32 app and 17 game categories, by the ids in its addresses
-/// (`/store/apps/category/VIDEO_PLAYERS`).
-pub fn play(id: &str) -> Filed {
-    if let Some(genre) = id.strip_prefix("GAME_") {
-        // Casino games are gambling, which Crumpet Market never recommends.
-        return match genre {
-            "CASINO" => NOTHING,
-            other => game_kind(other).map(game).unwrap_or(category("games")),
-        };
-    }
-    match id {
-        "GAME" => category("games"),
-        "ART_AND_DESIGN" | "PHOTOGRAPHY" => category("graphics"),
-        "BOOKS_AND_REFERENCE" | "COMICS" | "NEWS_AND_MAGAZINES" | "WEATHER" => category("reading"),
-        "BUSINESS" | "FINANCE" | "PRODUCTIVITY" => category("office"),
-        "COMMUNICATION" | "DATING" | "SOCIAL" => category("chat"),
-        "EDUCATION" => category("learning"),
-        "ENTERTAINMENT" | "VIDEO_PLAYERS" => category("video"),
-        "HEALTH_AND_FITNESS" | "MEDICAL" => category("health"),
-        "LIBRARIES_AND_DEMO" => category("develop"),
-        "MUSIC_AND_AUDIO" => category("music"),
-        "SHOPPING" => category("shopping"),
-        "AUTO_AND_VEHICLES" | "MAPS_AND_NAVIGATION" | "PERSONALIZATION" | "TOOLS" => category("utilities"),
-        // Beauty, events, food, home, lifestyle, parenting, sports and travel: kinds
-        // Crumpet Market has no category for yet.
-        _ => NOTHING,
-    }
-}
-
 /// Apple's categories and game subcategories, by name, as its lookup gives them
 /// ("Graphics & Design").
 pub fn apple(name: &str) -> Filed {
@@ -456,60 +427,6 @@ pub const OPENSTORE: [&str; 22] = [
 pub fn fdroid_names() -> Vec<&'static str> {
     include_str!("map/fdroid-categories.txt").lines().filter(|name| !name.is_empty()).collect()
 }
-
-/// Google Play's 32 app and 17 game categories and "GAME", as the ids in its addresses.
-pub const PLAY: [&str; 50] = [
-    "ART_AND_DESIGN",
-    "AUTO_AND_VEHICLES",
-    "BEAUTY",
-    "BOOKS_AND_REFERENCE",
-    "BUSINESS",
-    "COMICS",
-    "COMMUNICATION",
-    "DATING",
-    "EDUCATION",
-    "ENTERTAINMENT",
-    "EVENTS",
-    "FINANCE",
-    "FOOD_AND_DRINK",
-    "HEALTH_AND_FITNESS",
-    "HOUSE_AND_HOME",
-    "LIBRARIES_AND_DEMO",
-    "LIFESTYLE",
-    "MAPS_AND_NAVIGATION",
-    "MEDICAL",
-    "MUSIC_AND_AUDIO",
-    "NEWS_AND_MAGAZINES",
-    "PARENTING",
-    "PERSONALIZATION",
-    "PHOTOGRAPHY",
-    "PRODUCTIVITY",
-    "SHOPPING",
-    "SOCIAL",
-    "SPORTS",
-    "TOOLS",
-    "TRAVEL_AND_LOCAL",
-    "VIDEO_PLAYERS",
-    "WEATHER",
-    "GAME",
-    "GAME_ACTION",
-    "GAME_ADVENTURE",
-    "GAME_ARCADE",
-    "GAME_BOARD",
-    "GAME_CARD",
-    "GAME_CASINO",
-    "GAME_CASUAL",
-    "GAME_EDUCATIONAL",
-    "GAME_MUSIC",
-    "GAME_PUZZLE",
-    "GAME_RACING",
-    "GAME_ROLE_PLAYING",
-    "GAME_SIMULATION",
-    "GAME_SPORTS",
-    "GAME_STRATEGY",
-    "GAME_TRIVIA",
-    "GAME_WORD",
-];
 
 /// File `app` from what its source says of it: its kinds (the first two, without
 /// repeats) and, for a game, its kind.

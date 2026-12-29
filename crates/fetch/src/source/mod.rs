@@ -2,7 +2,6 @@
 //! winget, ...) means implementing [`Source`]; nothing else in the app changes.
 
 pub mod addons;
-pub mod amazon;
 pub mod appstore;
 pub mod apt_pin;
 pub mod aur;
@@ -29,6 +28,7 @@ pub mod signed;
 pub mod snap;
 pub mod steam;
 pub mod system;
+pub mod theirs;
 pub mod torrent;
 pub mod web;
 pub mod winget;
@@ -78,7 +78,7 @@ pub struct OnDevice {
 }
 
 /// Several lists taken in turn, one from each until all are used up: a source's two
-/// lists of one kind ("ENTERTAINMENT" and "VIDEO_PLAYERS") read as one.
+/// lists of one kind ("Multimedia" and "Local Media Player") read as one.
 pub(crate) fn in_turn<T>(mut lists: Vec<std::vec::IntoIter<T>>) -> impl Iterator<Item = T> {
     let mut at = 0;
     std::iter::from_fn(move || {
@@ -97,9 +97,8 @@ pub(crate) fn in_turn<T>(mut lists: Vec<std::vec::IntoIter<T>>) -> impl Iterator
 pub(crate) const LISTS_AT_ONCE: usize = 6;
 
 /// Read several lists of one source, a few at a time, and give them back in the order of
-/// their names. One after another, the 17 lists of games on Google Play (nearly 3 MB each)
-/// or F-Droid's (whose site can take ten seconds over one) kept the person waiting for
-/// more than a minute.
+/// their names. One after another, F-Droid's (whose site can take ten seconds over one)
+/// kept the person waiting for more than a minute.
 pub(crate) fn read_lists(
     names: &[&str],
     read: impl Fn(&str) -> Vec<AppSummary> + Sync,
@@ -669,5 +668,32 @@ mod each_tests {
         assert_eq!(found.items.iter().map(|item| item.size).sum::<u64>(), 4);
         // Not a list at all is still an answer that cannot be read.
         assert!(serde_json::from_str::<Found>(r#"{"items": "nothing"}"#).is_err());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::AppId;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    /// F-Droid's games are 17 lists: several are asked for at once, and still
+    /// come in their order.
+    #[test]
+    fn the_lists_of_one_kind_are_read_together_and_kept_in_order() {
+        let names: Vec<String> = (0..20).map(|n| format!("list {n}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let lists = read_lists(&names, |name| {
+            most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+            // The first asked for is the last to answer.
+            std::thread::sleep(std::time::Duration::from_millis(if name == names[0] { 200 } else { 20 }));
+            now.fetch_sub(1, SeqCst);
+            vec![AppSummary::new(AppId::new(SourceKind::FDroid, name), name)]
+        });
+        let read: Vec<String> = in_turn(lists).map(|app| app.name).collect();
+        assert_eq!(read, names);
+        let most = most.into_inner();
+        assert!((2..=LISTS_AT_ONCE).contains(&most), "{most} at once");
     }
 }

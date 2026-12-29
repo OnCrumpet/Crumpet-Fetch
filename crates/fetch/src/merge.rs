@@ -44,9 +44,6 @@ pub enum Why {
     /// It stood lower, but nothing is the matter with it, where the one above it is
     /// closed, unmaintained or out of date there.
     Current,
-    /// It stood lower, but is a game to have, where the one above it streams the same
-    /// game to a browser with a membership.
-    ToHave,
     /// The app is here already, installed from it.
     Installed,
     /// The person owns it there.
@@ -68,7 +65,6 @@ impl Why {
             Why::Easier => "This source is shown first because it installs the app for you. Another came higher in the search, but would have left you a file to unpack and set up yourself.",
             Why::Native => "This source is shown first because it is made for this system. Another came higher in the search, but is made for Windows and would run here through Proton.",
             Why::NotAndroid => "This source is shown first because it is made for this system. Another came higher in the search, but is made for Android and would run here through Teacake.",
-            Why::ToHave => "This source is shown first because the game is then on your device. Another came higher in the search, but plays it in a browser and needs a membership.",
             Why::Current => "This source is shown first because nothing is the matter with it. Another came higher in the search, but is out of date or no longer maintained there.",
             Why::Safer => "This source is shown first because it does more to keep you safe: it reviews what it lists, keeps apps in a sandbox, or is updated with your system. Another came higher in the search.",
             Why::Installed => "This source is shown first because you have the app from it.",
@@ -1553,19 +1549,6 @@ fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
             }
         }
     }
-    // A game to have does not come after the same game streamed to a browser, which takes
-    // a membership.
-    for group in &mut groups {
-        if group.lead.id.source == SourceKind::XboxCloud {
-            let to_have = |other: &AppSummary| {
-                runs_here(other) && !in_a_browser(other) && !by_hand(other) && other.id.source != SourceKind::Torrent
-            };
-            if let Some(one) = group.others.iter().position(to_have) {
-                std::mem::swap(&mut group.lead, &mut group.others[one]);
-                group.why = Why::ToHave;
-            }
-        }
-    }
     // An entry that only hands over a file to unpack and set up by hand does not lead
     // when the same app can be installed properly from another source: Jellyfin's own
     // page has a zip for Linux, Flathub has the app.
@@ -2264,33 +2247,6 @@ mod tests {
         assert_eq!(groups[0].why, Why::Installed, "there is no such entry");
     }
 
-    #[test]
-    fn a_game_to_have_leads_the_same_game_played_in_a_browser() {
-        use crate::safety::{best_here_on, Candidate};
-        let game = |kind: SourceKind, key: &str| {
-            let mut app = AppSummary::new(AppId::new(kind, key), "Copper Tides");
-            app.categories = vec!["games"];
-            app
-        };
-        let cloud = game(SourceKind::XboxCloud, "9AAAAAAAAAA1");
-        let groups = group(vec![cloud.clone(), game(SourceKind::Steam, "4000")]);
-        assert_eq!(groups.len(), 1);
-        assert_eq!((groups[0].lead.id.source, groups[0].why), (SourceKind::Steam, Why::ToHave));
-        // Nor is it the best here, whatever is said of each: an app asks this of every group.
-        let steam = Candidate { kind: Some(SourceKind::Steam), price: "$19.99".into(), ..Default::default() };
-        let streamed = Candidate {
-            kind: Some(SourceKind::XboxCloud),
-            price: "Included with Xbox Game Pass".into(),
-            ..Default::default()
-        };
-        for lowest_price in [false, true] {
-            let best = best_here_on(&[steam.clone(), streamed.clone()], lowest_price, false).unwrap();
-            assert_eq!(best.0, 0, "{lowest_price}");
-        }
-        // Alone, or beside a torrent, it is what there is.
-        assert_eq!(group(vec![cloud])[0].why, Why::Ranked);
-    }
-
     /// Microsoft's own number says it, though its page for playing is no page of the maker's.
     #[test]
     fn a_game_in_microsofts_store_and_in_its_cloud_is_one() {
@@ -2305,7 +2261,7 @@ mod tests {
         cloud.author = String::new();
         cloud.homepage = "https://www.xbox.com/play/games/copper-tides/9AAAAAAAAAA1".into();
         let groups = group_on(vec![cloud.clone(), game(SourceKind::MicrosoftStore, "9AAAAAAAAAA1")], true);
-        assert_eq!((groups.len(), groups[0].lead.id.source), (1, SourceKind::MicrosoftStore));
+        assert_eq!(groups.len(), 1);
         // Another number of the same makers' and the same name: by its makers, then.
         assert_eq!(group_on(vec![cloud, game(SourceKind::MicrosoftStore, "9AAAAAAAAAA7")], true).len(), 1);
     }

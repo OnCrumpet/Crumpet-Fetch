@@ -358,9 +358,6 @@ fn execute_step(
     if plan.action == Action::OpenLauncher {
         return launcher::carry_out(dirs, asset);
     }
-    if plan.action == Action::AmazonGame {
-        return amazon::carry_out(http, dirs, asset, progress);
-    }
 
     if plan.action == Action::ItchGame {
         return itch::carry_out(app, http, dirs, asset, open, accepted, progress);
@@ -816,7 +813,6 @@ fn execute_step(
         | Action::Torrent
         | Action::GogGame
         | Action::EpicGame
-        | Action::AmazonGame
         | Action::ItchGame
         | Action::OpenLauncher
         | Action::AddOn
