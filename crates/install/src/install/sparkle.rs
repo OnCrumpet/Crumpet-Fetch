@@ -13,7 +13,9 @@ use crumpet_fetch::dirs::Dirs;
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::platform::Platform;
-use crumpet_fetch::source::sparkle::{find, folders, installed_at, is_the_makers, offered, Installed, Mac};
+use crumpet_fetch::source::sparkle::{
+    find, folders, installed_at, is_the_makers, offered, Installed, Mac, Newer, Offer,
+};
 use crumpet_fetch::told::{Action, Told, NAME};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -21,21 +23,41 @@ use std::process::{Command, Output, Stdio};
 /// The signature is over the whole file at once, which has to be in memory for it.
 const MOST: u64 = 3 << 30;
 
-/// Update the app whose bundle's identifier is `bundle`. Where it is, and its version now.
+/// The version somebody was shown and asked for: where its file is, and whether they were
+/// told that its maker wants it chosen (it may need a new licence, and the old one goes).
+pub struct Asked<'a> {
+    pub url: &'a str,
+    pub knowing: bool,
+}
+
+/// What to put in now, of what the feed has: only the version that was asked for. The page
+/// may have been open for hours, and its maker may have published one since that is to be
+/// chosen. None where there is nothing newer any more: the app brought itself up to date.
+fn still_as_asked(now: Newer, asked: &Asked) -> Result<Option<Offer>> {
+    match now {
+        Newer::Nothing => Ok(None),
+        Newer::Offered(offer) if offer.url == asked.url && (asked.knowing || !offer.asks) => Ok(Some(*offer)),
+        _ => Err(not_updated("Its maker has published another version since you looked. Look for updates again.")),
+    }
+}
+
+/// Update the app whose bundle's identifier is `bundle`. False where it has the newest
+/// version already, and nothing was done.
 pub fn update(
     http: &dyn Http,
     dirs: &Dirs,
     bundle: &str,
+    asked: &Asked,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
-) -> Result<PathBuf> {
+) -> Result<bool> {
     if !cfg!(target_os = "macos") {
         return Err(only_on_a_mac());
     }
     put_back_what_was_cut_off(&folders());
     let here = find(bundle)?;
-    let Some(offer) = offered(http, &here, Mac::of(&Platform::detect()))? else {
+    let Some(offer) = still_as_asked(offered(http, &here, Mac::of(&Platform::detect()))?, asked)? else {
         journal::note("It is up to date already"); // (not shown)
-        return Ok(here.path);
+        return Ok(false);
     };
     can_be_replaced(&here)?;
     if offer.size > MOST {
@@ -49,7 +71,7 @@ pub fn update(
         .download(&offer.url, &file, &mut |so_far, total| so_far <= MOST && progress(so_far, total))
         .and_then(|_| take(&file, &here, &offer.signature, &offer.build));
     let _ = std::fs::remove_file(&file);
-    done.map(|_| here.path)
+    done.map(|_| true)
 }
 
 pub(super) fn only_on_a_mac() -> Error {

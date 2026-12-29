@@ -201,3 +201,43 @@ fn an_app_of_a_known_maker_stays_that_makers() {
     assert!(is_from_the_same(&here, &here.path).is_ok());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The page may have been open for hours. What is put in is what was asked for there, and a
+/// version its maker wants chosen only where that was said.
+#[test]
+fn only_the_version_that_was_asked_for_is_put_in() {
+    struct Feed(&'static str, bool);
+    impl Http for Feed {
+        fn get(&self, _: &str) -> Result<String> {
+            let asks =
+                if self.1 { "<sparkle:minimumAutoupdateVersion>90</sparkle:minimumAutoupdateVersion>" } else { "" };
+            Ok(format!(
+                "<rss><item><sparkle:version>{}</sparkle:version>{asks}<enclosure url=\"https://harbor.example/{}.zip\" \
+                 sparkle:edSignature=\"x\"/></item></rss>",
+                self.0, self.0
+            ))
+        }
+        fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            Err(Error::Cancelled)
+        }
+    }
+    let here = Installed {
+        path: PathBuf::from("/Applications/Harbor.app"),
+        bundle: "com.example.Harbor".into(),
+        name: "Harbor".into(),
+        version: "1.5".into(),
+        build: "50".into(),
+        feed: "https://harbor.example/feed.xml".into(),
+        key: String::new(),
+    };
+    let mac = Mac::of(&Platform::preset("macos-arm64").unwrap());
+    let put_in = |feed: Feed, url: &str, knowing: bool| {
+        still_as_asked(offered(&feed, &here, mac).unwrap(), &Asked { url, knowing }).map(|offer| offer.map(|o| o.build))
+    };
+    let (sixty, seventy) = ("https://harbor.example/60.zip", "https://harbor.example/70.zip");
+    assert_eq!(put_in(Feed("60", false), sixty, false).unwrap().as_deref(), Some("60"));
+    assert!(put_in(Feed("70", false), sixty, false).is_err(), "another one is there since");
+    assert!(put_in(Feed("70", true), seventy, false).is_err(), "nobody was told that it is to be chosen");
+    assert_eq!(put_in(Feed("70", true), seventy, true).unwrap().as_deref(), Some("70"));
+    assert_eq!(put_in(Feed("50", false), sixty, false).unwrap(), None, "it brought itself up to date");
+}
