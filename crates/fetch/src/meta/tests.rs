@@ -671,6 +671,8 @@ fn a_funding_file_made_to_be_misread_or_to_take_forever_names_nothing() {
     assert!(ways("custom: https://\u{440}\u{430}\u{443}\u{440}al.com/x\n").is_empty());
     assert!(ways("custom: https://xn--l-7sba6dbr.com/x\n").is_empty());
     assert_eq!(ways("custom: https://paypal.com/x\n"), ["PayPal"]);
+    // Far longer than any such file is.
+    assert!(ways(&format!("ko_fi: kettle\n{}", "# note\n".repeat(3000))).is_empty());
     // A text in quotes that never ends, over a hundred thousand lines.
     let endless = format!("custom: \"x\n{}", "  a b\n".repeat(100_000));
     let begun = std::time::Instant::now();

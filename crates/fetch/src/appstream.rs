@@ -38,10 +38,11 @@ pub struct Components {
 /// How well an entry suits the package it names, the better the higher. Several apps may
 /// come in one package (LibreOffice's Base with its Writer, a game with its map editor),
 /// and the package is about the one that is called as it is.
-type Suits = (u8, bool, usize);
+type Suits = (u8, bool, u32);
 
 /// `rated`: does it say what age it is for? `length`: how much there is of it. A program
-/// that comes beside another says little of itself.
+/// that comes beside another says little of itself, so the one that says about twice as much
+/// goes first; between two that say as much, the catalog's order stands.
 fn suits(package: &str, id: &str, name: &str, rated: bool, length: usize) -> Suits {
     let id = id.trim().trim_end_matches(".desktop"); // (not shown)
     let (package, name) = (crate::merge::squashed(package), crate::merge::squashed(name));
@@ -54,7 +55,7 @@ fn suits(package: &str, id: &str, name: &str, rated: bool, length: usize) -> Sui
         _ if begins(&last, &package) || begins(&name, &package) => 1,
         _ => 0,
     };
-    (called, rated, length)
+    (called, rated, length.max(1).ilog2())
 }
 
 /// What a catalog says of an app that its page shows beside its name.
@@ -306,7 +307,7 @@ fn names_the_project(kind: &str) -> bool {
 /// any of them is for; of two lists that have it (Ubuntu's and that of its updates), the
 /// one that knows the newer version.
 pub fn entry_of_package(dirs: &[PathBuf], package: &str, language: &str) -> Option<component::Component> {
-    let mut best: Option<((u8, bool, String, usize), component::Component)> = None;
+    let mut best: Option<((u8, bool, String, u32), component::Component)> = None;
     let mut age = None;
     let mut found = |entry: &str, read: &dyn Fn(&str) -> Option<component::Component>| {
         // (A package is called after the name in English, not after a translation.)
@@ -634,6 +635,8 @@ mod tests {
             one("org.civ.Game", "civ", "Civ", "Build a world", rated),
             one("org.viewer.View", "shelf", "Shelf Viewer", "Shows", ""),
             one("shelf-gui", "shelf", "shelf", "Keeps books", ""),
+            one("org.calm.Calm", "calm", "Calm", "For everyone", calm),
+            one("org.calm.wild", "calm", "Beside it", "For adults", rated),
         ];
         std::fs::write(dir.join("extra.xml"), format!("<components>{}</components>", xml.concat())).unwrap();
         let read = |package: &str| entry_of_package(std::slice::from_ref(&dir), package, "en").unwrap();
@@ -651,6 +654,9 @@ mod tests {
         assert!(age.is_some_and(|age| age > 0), "{age:?}");
         assert_eq!(all.facts_of_package("civ").min_age, age);
         assert_eq!(all.facts_of_package("civ").developer, "", "not the maker of what comes beside it");
+        // Also where what comes beside it is the one that is not for children.
+        assert_eq!((read("calm").id.as_str(), read("calm").min_age), ("org.calm.Calm", age));
+        assert_eq!(all.facts_of_package("calm").min_age, age);
         let turned = [xml[3].clone(), xml[2].clone()].concat();
         let mut other_way = Components::default();
         other_way.add_xml(&turned);
@@ -683,6 +689,27 @@ mod tests {
         let kept = near(app.clone(), "https://media.example.org/arch").screenshots;
         assert_eq!(kept, ["https://media.example.org/arch/a.png", "https://raw.githubusercontent.com/o/r/HEAD/c.png"]);
         assert_eq!(near(app, "").screenshots, ["https://raw.githubusercontent.com/o/r/HEAD/c.png"], "none of its own");
+
+        // So it is on every way to an app's page: from either kind of list, and its own file.
+        let dir = std::env::temp_dir().join(format!("crumpet-near-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let xml = format!("<component {}</component>", entry.replace("<name>", "<pkgname>c</pkgname><name>"));
+        std::fs::write(
+            dir.join("a.xml"),
+            format!("<components media_baseurl=\"https://media.example.org/arch\">{xml}</components>"),
+        )
+        .unwrap();
+        let shots = |package: &str| entry_of_package(std::slice::from_ref(&dir), package, "en").unwrap().screenshots;
+        assert_eq!(shots("c"), kept);
+        assert_eq!(entry_of_metainfo(&xml, "en").unwrap().screenshots, kept[1..]);
+        std::fs::write(
+            dir.join("b.yml"),
+            DEBIAN.replace("url: org/kettle/shot@1248.png", "url: https://i.imgur.com/b.png"),
+        )
+        .unwrap();
+        assert!(shots("kettle").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
