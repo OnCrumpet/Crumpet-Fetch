@@ -80,6 +80,10 @@ const COMICS: &[Comic] = &[
     Comic { number: 9100007, name: "Ink and Thunder", kind: "Manga", by: "Arai Sota", year: "2019", genres: &["Drama", "School Life"], score: 8.5, chapters: "14 Volumes (Ongoing)",
         about: "The calligraphy club has one member, one brush, and a storm that answers to it.",
         links: "[English](https://mangaplus.shueisha.co.jp/titles/9100007)" },
+    // For adults: only a search finds it, and it is covered until the person chooses it.
+    Comic { number: 9100008, name: "After the Last Tram", kind: "Manga", by: "Nagai Fumi", year: "2018", genres: &["Adult", "Romance"], score: 7.4, chapters: "3 Volumes (Complete)",
+        about: "Two people who keep missing the same tram stop pretending that it is by chance.",
+        links: "[English](https://www.viz.com/after-the-last-tram)" },
 ];
 
 /// On the person's own server: number, name, writer, year, minutes, a file to read.
@@ -184,7 +188,11 @@ pub(super) fn sent(url: &str, body: &str) -> Option<Result<String>> {
     let asked: Value = serde_json::from_str(body).unwrap_or_default();
     let words = asked["search"].as_str().unwrap_or_default().to_lowercase();
     let first = asked["page"].as_u64().unwrap_or(1) < 2;
-    let found = COMICS.iter().filter(|comic| first && comic.name.to_lowercase().contains(&words));
+    let not = asked["exclude_genre"].as_array().cloned().unwrap_or_default();
+    let found = COMICS
+        .iter()
+        .filter(|comic| first && comic.name.to_lowercase().contains(&words))
+        .filter(|comic| !not.iter().any(|genre| comic.genres.iter().any(|one| genre == one)));
     Some(Ok(
         json!({ "results": found.map(|comic| json!({ "record": comic.record() })).collect::<Vec<_>>() }).to_string()
     ))

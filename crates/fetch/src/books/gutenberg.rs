@@ -70,7 +70,8 @@ fn all(http: &dyn Http, ask: &Ask) -> Result<Arc<Vec<Book>>> {
 fn parse(file: &Path) -> Result<Vec<Book>> {
     let mut text = Vec::new();
     flate2::read::GzDecoder::new(std::fs::File::open(file)?).take(MOST).read_to_end(&mut text)?;
-    books(&String::from_utf8_lossy(&text)).ok_or_else(|| Error::Parse("Project Gutenberg's list was not one".into()))
+    let list = books(&String::from_utf8_lossy(&text));
+    list.ok_or_else(|| Error::Parse("Project Gutenberg's list was not one".into()))
     // (not shown)
 }
 

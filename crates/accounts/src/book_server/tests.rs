@@ -277,7 +277,7 @@ fn audiobookshelf_gives_a_sign_in_of_this_devices_own() {
     let server = sign_in(&web, &keeper, &found(Software::Audiobookshelf), " ada ", PASSWORD).unwrap();
     assert_eq!((server.who.as_str(), server.token.as_str()), ("ada", "refresh_token=r3n3w1r3n3w1"));
     assert_eq!(web.asked()[0].body, "username=ada&password=hunter2%26%3D%2B%20%C3%BC");
-    assert_eq!(servers(&keeper), [server.clone()]);
+    assert_eq!(servers(&keeper), std::slice::from_ref(&server));
     assert!(!home.written().contains("hunter2"));
     assert!(!format!("{server:?}").contains("r3n3w"));
     // An older version, which has one key for good.

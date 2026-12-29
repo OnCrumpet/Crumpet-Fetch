@@ -59,6 +59,7 @@ impl std::fmt::Debug for Found {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Found {{ {:?} {} signed: {} }}", self.software, self.address, self.signed)
         // (not shown)
+        // (not shown)
     }
 }
 
@@ -73,7 +74,7 @@ impl Found {
 const PORTS: [u16; 5] = [13378, 5000, 25600, 8083, 8080];
 
 /// The addresses to try for what the person typed: "192.168.1.10", "nas:5000",
-/// "https://books.example.org/kavita". In the home, servers answer over http; elsewhere
+/// `https://books.example.org/kavita`. In the home, servers answer over http; elsewhere
 /// only https is tried, whatever was typed.
 fn addresses(typed: &str) -> Vec<String> {
     let typed = typed.trim();
@@ -327,7 +328,7 @@ fn komga(http: &dyn Http, found: &Found, name: &str, password: &str) -> Result<S
         key: String,
     }
     // (Komga takes no two keys of one name. The person sees it in their list there.)
-    let body = serde_json::json!({ "comment": format!("Crumpet {}", new_device_id()) }).to_string();
+    let body = serde_json::json!({ "comment": format!("Crumpet {}", new_device_id()) }).to_string(); // (not shown)
     let url = format!("{}/api/v2/users/me/api-keys", found.address);
     let text = http.post_signed(&url, &basic(name, password), &body)?;
     let made: Made = serde_json::from_str(&text).map_err(|_| odd(&found.name))?;
