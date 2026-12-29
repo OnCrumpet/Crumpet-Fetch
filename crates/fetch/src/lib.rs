@@ -91,6 +91,7 @@ pub mod shelves;
 pub mod similar;
 pub mod source;
 pub mod spelling;
+pub(crate) mod sqlite;
 pub mod standing;
 pub mod steam_titles;
 pub mod stores;
