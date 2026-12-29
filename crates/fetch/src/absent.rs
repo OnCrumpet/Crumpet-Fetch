@@ -388,7 +388,15 @@ fn is_the_app(app: &AppSummary, entry: &Entry) -> bool {
     let author = squash(&app.author);
     let theirs = entry.makers.iter().any(|maker| author.contains(&squash(maker)));
     let packaged = crate::essentials::distribution(app.id.source)
-        || matches!(app.id.source, SourceKind::Aur | SourceKind::Homebrew);
+        || matches!(
+            app.id.source,
+            SourceKind::Aur
+                | SourceKind::Homebrew
+                | SourceKind::Scoop
+                | SourceKind::AppImageHub
+                | SourceKind::DebGet
+                | SourceKind::Obtainium
+        );
     let added = matches!(app.id.source, SourceKind::Own | SourceKind::FlatpakStore | SourceKind::Repo);
     let of_their_site = app.id.source == SourceKind::Web || app.id.source == SourceKind::Recipe;
     named && !crate::merge::is_shop_game(app) && (theirs || packaged || added || of_their_site)

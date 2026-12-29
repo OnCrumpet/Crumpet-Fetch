@@ -165,7 +165,7 @@ fn kind_of_thing(word: &str) -> bool {
 
 /// Does this source name its apps by Android's package ids?
 fn android_store(kind: SourceKind) -> bool {
-    matches!(kind, SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo)
+    matches!(kind, SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo | SourceKind::Obtainium)
 }
 
 /// Words that say a program is the one with a window, or for which devices it is.
@@ -332,7 +332,7 @@ pub struct Member {
 /// first (or only the keeper of a repository the person added)? What such an entry
 /// says of a project holds for that entry alone.
 fn open_to_all(kind: SourceKind) -> bool {
-    matches!(kind, SourceKind::Aur | SourceKind::Snap | SourceKind::Repo | SourceKind::Own)
+    matches!(kind, SourceKind::Aur | SourceKind::Snap | SourceKind::Repo | SourceKind::Own | SourceKind::AppImageHub)
 }
 
 /// Does something other than the code host's `project` itself say it is the software
@@ -901,7 +901,9 @@ pub fn surely_same(a: &AppSummary, b: &AppSummary) -> bool {
     if !same_app(a, b) {
         return false;
     }
-    let open = |kind: SourceKind| matches!(kind, SourceKind::Snap | SourceKind::OpenStore | SourceKind::Aur);
+    let open = |kind: SourceKind| {
+        matches!(kind, SourceKind::Snap | SourceKind::OpenStore | SourceKind::Aur | SourceKind::AppImageHub)
+    };
     if !open(a.id.source) && !open(b.id.source) {
         return true;
     }
@@ -1103,7 +1105,11 @@ fn makers(app: &AppSummary) -> Vec<String> {
     match app.id.source {
         // Backwards, a maker's address: `org.mozilla.firefox`. One of the code hosts'
         // own (`io.github.owner.app`) names the owner next.
-        SourceKind::Flathub | SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo => {
+        SourceKind::Flathub
+        | SourceKind::GooglePlay
+        | SourceKind::FDroid
+        | SourceKind::Repo
+        | SourceKind::Obtainium => {
             let id = key.rsplit('/').next().unwrap_or(key);
             let parts: Vec<&str> = id.split('.').collect();
             let end = parts.len().saturating_sub(1);
@@ -1181,7 +1187,12 @@ pub fn made_by_site(app: &AppSummary, site: &AppSummary) -> bool {
         || (site_name.chars().count() >= 3
             && !matches!(
                 app.id.source,
-                SourceKind::Aur | SourceKind::Snap | SourceKind::Torrent | SourceKind::OpenStore
+                SourceKind::Aur
+                    | SourceKind::Snap
+                    | SourceKind::Torrent
+                    | SourceKind::OpenStore
+                    | SourceKind::AppImageHub
+                    | SourceKind::Fonts
             )
             && makers(app).contains(&site_name))
 }
@@ -1280,6 +1291,10 @@ fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
     if something_else(a) || something_else(b) {
         return Likeness::No;
     }
+    // A font has a word for its name, and so has everything else.
+    if a.id.source == SourceKind::Fonts || b.id.source == SourceKind::Fonts {
+        return Likeness::No;
+    }
     // A list of the person's own is its own thing, whatever it calls its entries. So is
     // a Flatpak store they added: its build of an app Flathub has is another's work.
     if from_an_added_store(&a.id) || from_an_added_store(&b.id) {
@@ -1349,6 +1364,9 @@ fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
             other.id.source,
             SourceKind::Flathub
                 | SourceKind::Winget
+                | SourceKind::Scoop
+                | SourceKind::AppImageHub
+                | SourceKind::DebGet
                 | SourceKind::Snap
                 | SourceKind::Recipe
                 | SourceKind::MicrosoftStore
@@ -1673,7 +1691,7 @@ fn by_hand(app: &AppSummary) -> bool {
 fn windows_build(app: &AppSummary) -> bool {
     use crate::asset::Format;
     let label = app.install_label.as_deref().unwrap_or("");
-    matches!(app.id.source, SourceKind::Winget | SourceKind::MicrosoftStore)
+    matches!(app.id.source, SourceKind::Winget | SourceKind::MicrosoftStore | SourceKind::Scoop)
         || [Format::Exe, Format::Msi, Format::Msix, Format::WingetPackage].iter().any(|f| label.starts_with(f.label()))
 }
 

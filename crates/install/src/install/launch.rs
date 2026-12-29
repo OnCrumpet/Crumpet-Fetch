@@ -627,6 +627,10 @@ fn start_watched(
     args: &[String],
     watch: std::time::Duration,
 ) -> Result<Option<(std::process::Child, std::time::Instant)>> {
+    // A font is not run: its files are shown, where the desktop opens one to look at.
+    if super::fonts::is_font(path) {
+        return open_with_system(path).map(|_| None);
+    }
     use std::io::Read;
     use std::process::{Command, Stdio};
     let mut child = not_while_busy(|| {

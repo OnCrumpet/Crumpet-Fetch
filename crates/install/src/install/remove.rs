@@ -280,7 +280,13 @@ pub fn removal_purging(id: &AppId, p: &Platform) -> Option<Removal> {
 }
 
 fn removal_of(id: &AppId, p: &Platform, purge: bool) -> Option<Removal> {
-    let name = id.key.as_str();
+    // (Scoop is asked for a program by its name alone, without the list it is from; and a
+    // Homebrew key without "formula/" is a Mac app's, which is not removed this way.)
+    let name = match id.source {
+        SourceKind::Scoop => id.key.split_once('/')?.1,
+        SourceKind::Homebrew => id.key.strip_prefix(crumpet_fetch::source::linuxbrew::FORMULA)?,
+        _ => id.key.as_str(),
+    };
     let plain = !name.is_empty()
         && !name.starts_with('-')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || "+-._:@".contains(c));
@@ -322,6 +328,8 @@ fn removal_of(id: &AppId, p: &Platform, purge: bool) -> Option<Removal> {
         }
         SourceKind::Snap => (format!("sudo snap remove {name}"), None), // (not shown)
         SourceKind::OpenStore => (super::click::removal(name), None),
+        SourceKind::Scoop => (format!("scoop uninstall {name}"), None), // (not shown)
+        SourceKind::Homebrew => (format!("brew uninstall {name}"), None), // (not shown)
         // Asked of winget's own list only, as the install is. With no list named, winget
         // asks the Microsoft Store's too, and does nothing at all until the person has
         // agreed to that store's terms: on a Windows where nobody had, the app stayed.
@@ -433,8 +441,21 @@ fn needed_by(said: &str) -> Vec<String> {
     found
 }
 
+/// Scoop and Homebrew are run from their own folders, and looked at afterwards (see
+/// `scoop` and `brew`). `None` for every other tool.
+fn by_its_own_tool(removal: &Removal) -> Option<Result<()>> {
+    match removal.command.split_whitespace().collect::<Vec<_>>()[..] {
+        ["scoop", "uninstall", name] => Some(super::scoop::uninstall(name)), // (not shown)
+        ["brew", "uninstall", name] => Some(super::brew::uninstall(name)),   // (not shown)
+        _ => None,
+    }
+}
+
 /// Run a [`Removal`]'s command, asking for the system's password where it needs it.
 pub fn remove_with(removal: &Removal, dirs: &Dirs) -> Result<()> {
+    if let Some(done) = by_its_own_tool(removal) {
+        return done;
+    }
     remove_asking_every(std::time::Duration::from_secs(3), removal, dirs)
 }
 
@@ -526,6 +547,9 @@ pub(super) fn spoken_of(command: &str) -> &str {
 /// gives the host it installs package files with; a demonstration or a test, a
 /// made-up one.
 pub fn remove_on(host: &dyn crate::os::Host, removal: &Removal) -> Result<()> {
+    if let Some(done) = by_its_own_tool(removal) {
+        return done;
+    }
     let words: Vec<&str> = removal.command.split_whitespace().collect();
     let (program, rest): (&str, Vec<&str>) = match words.split_first() {
         Some((&"sudo", rest)) => ("pkexec", rest.to_vec()),
@@ -644,6 +668,16 @@ mod tests {
     }
 
     /// A winget that says it uninstalled an app, and still lists it, is not believed.
+    #[test]
+    fn scoop_and_homebrew_are_asked_for_a_program_by_its_name() {
+        let command = |id: &str, system: &str| {
+            removal(&AppId::parse(id).unwrap(), &Platform::preset(system).unwrap()).map(|removal| removal.command)
+        };
+        assert_eq!(command("scoop:extras/harbor", "windows-x64").as_deref(), Some("scoop uninstall harbor"));
+        assert_eq!(command("brew:formula/quay", "linux-x64-debian").as_deref(), Some("brew uninstall quay"));
+        assert_eq!(command("brew:quay", "linux-x64-debian"), None, "a Mac app's name");
+    }
+
     #[test]
     #[cfg(unix)]
     fn an_app_winget_still_lists_after_uninstalling_it_is_not_called_gone() {

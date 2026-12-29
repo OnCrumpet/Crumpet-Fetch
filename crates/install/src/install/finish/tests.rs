@@ -142,7 +142,28 @@ fn a_package_file_is_kept_as_the_system_package_it_became() {
 #[test]
 fn what_winget_installed_is_kept_in_the_library_and_a_system_package_is_not() {
     use crumpet_fetch::model::SourceKind;
+    assert_eq!(keeper_of(&Action::RunCommand, SourceKind::Scoop), Keeper::Library);
+    assert_eq!(keeper_of(&Action::RunCommand, SourceKind::Homebrew), Keeper::Library);
     assert_eq!(keeper_of(&Action::RunCommand, SourceKind::Winget), Keeper::Library);
     assert_eq!(keeper_of(&Action::RunCommand, SourceKind::Pacman), Keeper::System);
     assert_eq!(keeper_of(&Action::OpenStore, SourceKind::Winget), Keeper::Nobody);
+}
+
+/// And of a program unpacked from an archive: what it saved is beside it.
+#[test]
+fn neither_a_font_nor_an_unpacked_program_is_handled_as_a_file_of_its_own() {
+    let (summary, outcome) = (summary(), placed("/home/ann/.local/share/fonts/crumpet/harbor"));
+    let finished = finish(done(&summary, &outcome));
+    assert_eq!(finished.steps, [], "a font is nothing to start");
+    assert_eq!(finished.message, None, "nor is it in the app menu");
+    assert!(finished.entry.store_managed);
+
+    let outcome = placed("/apps/Kestrel-2.1.0.AppImage");
+    let mut before = InstalledApp::new(&summary, "2.0.0", "Portable archive", "kestrel.tar.gz", 1);
+    before.store_managed = true;
+    let file =
+        PathBuf::from("/apps").join(super::super::unpacked::FOLDER).join("kestrel").join(super::super::unpacked::RUN);
+    before.path = Some(file.display().to_string());
+    let finished = finish(Done { before: Some(&before), ..done(&summary, &outcome) });
+    assert!(matches!(finished.steps.as_slice(), [Step::MenuEntry { .. }]), "{:?}", finished.steps);
 }

@@ -2,26 +2,34 @@
 //! winget, ...) means implementing [`Source`]; nothing else in the app changes.
 
 pub mod amazon;
+pub mod appimagehub;
 pub mod appstore;
 pub mod apt_pin;
 pub mod aur;
+pub mod debget;
 pub mod epic;
 pub mod fdroid;
 pub mod flathub;
 pub mod flatpaks;
+pub mod fonts;
 pub mod forgejo;
 pub mod github;
 pub mod gitlab;
 pub mod gog;
 pub mod homebrew;
+pub mod hosts;
+pub mod kept_list;
 pub mod launchers;
+pub mod linuxbrew;
 pub mod live;
 pub mod msstore;
+pub mod obtainium;
 pub mod openstore;
 pub mod own;
 pub mod play;
 pub mod recipes;
 pub mod repos;
+pub mod scoop;
 pub mod signed;
 pub mod snap;
 pub mod steam;

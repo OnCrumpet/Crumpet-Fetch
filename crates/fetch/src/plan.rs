@@ -16,6 +16,8 @@ pub enum Action {
     /// Unpack an archive (or take a bare program) into a folder of its own in the
     /// per-user applications folder, and put the program in it among the person's apps.
     PlaceArchive,
+    /// Put a font's files among the person's own fonts, where every app finds them.
+    PlaceFont,
     /// Nothing to run: show the file in the downloads folder.
     Reveal,
     /// Ask Android's package installer to install the APK.
@@ -481,6 +483,43 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 verb: "Install".to_string(),
                 steps,
                 command: Some(format!("sudo snap install {name}{channel}{classic}")), // (not shown)
+            };
+        }
+        Format::ScoopPackage => {
+            return InstallPlan {
+                action: Action::RunCommand,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "The first time, Crumpet Market sets up Scoop, which installs it, and git, which Scoop needs"
+                        .to_string(),
+                    "Scoop downloads it from its publisher, checks it, and puts it in a folder of your own".to_string(),
+                    "No administrator password is needed".to_string(),
+                ],
+                command: Some(format!("scoop install {}", asset.name)), // (not shown)
+            };
+        }
+        Format::BrewFormula => {
+            return InstallPlan {
+                action: Action::RunCommand,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "The first time, Crumpet Market sets up Homebrew, which installs it, and your system asks for your password"
+                        .to_string(),
+                    "Homebrew downloads it ready built, checks it, and puts it in a folder of its own".to_string(),
+                    "Nothing of your system is changed".to_string(),
+                ],
+                command: Some(format!("brew install {}", asset.name)), // (not shown)
+            };
+        }
+        Format::Font => {
+            return InstallPlan {
+                action: Action::PlaceFont,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "Crumpet Market downloads its files and checks each against its SHA-256".to_string(),
+                    "They go among your own fonts, with their licence, and every app can use them".to_string(),
+                ],
+                command: None,
             };
         }
         Format::WingetPackage => {

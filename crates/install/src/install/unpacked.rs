@@ -28,8 +28,8 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-const FOLDER: &str = "Unpacked"; // (not shown)
-const RUN: &str = "run"; // (not shown)
+pub(super) const FOLDER: &str = "Unpacked"; // (not shown)
+pub(super) const RUN: &str = "run"; // (not shown)
 const CAME_WITH: &str = "came-with.json"; // (not shown)
 /// The same of the version before, while its files are being moved.
 const BEFORE_WITH: &str = ".before-with"; // (not shown)
@@ -522,7 +522,8 @@ fn take_out_of_zip(archive: &Path, into: &mut Into) -> Result<()> {
 /// An archive's name without what says how it is packed.
 pub(super) fn without_ending(name: &str) -> &str {
     const ENDINGS: [&str; 13] = [
-        ".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tgz", ".txz", ".tbz", ".tar", ".zip", ".gz", ".xz", ".zst", ".bz2",
+        ".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tgz", ".txz", ".tbz", ".tar", ".zip", ".gz", ".xz", ".zst",
+        ".bz2",
     ]; // (not shown)
     let lower = name.to_ascii_lowercase();
     let ending = ENDINGS.iter().find(|ending| lower.ends_with(*ending) && lower.len() > ending.len());
@@ -583,9 +584,34 @@ fn is_program(file: &Path) -> bool {
 /// "kubectl" for `kubectl-v1.30-linux-amd64`, "lumeneditor" for "Lumen Editor".
 fn plain(name: &str) -> String {
     const NOT_NAMES: [&str; 28] = [
-        "linux", "linux64", "linux32", "x86", "x64", "x32", "amd64", "i386", "i686", "aarch64", "arm64", "arm", "armv7",
-        "armhf", "gnu", "musl", "glibc", "unknown", "portable", "release", "stable", "static", "bin", "tar", "zip",
-        "standalone", "64bit", "gtk",
+        "linux",
+        "linux64",
+        "linux32",
+        "x86",
+        "x64",
+        "x32",
+        "amd64",
+        "i386",
+        "i686",
+        "aarch64",
+        "arm64",
+        "arm",
+        "armv7",
+        "armhf",
+        "gnu",
+        "musl",
+        "glibc",
+        "unknown",
+        "portable",
+        "release",
+        "stable",
+        "static",
+        "bin",
+        "tar",
+        "zip",
+        "standalone",
+        "64bit",
+        "gtk",
     ]; // (not shown)
     let lower = name.to_lowercase();
     let mut out = String::new();
@@ -616,8 +642,20 @@ const HELPERS: [&str; 22] = [
 /// Folders that hold what a program brings along for itself: another language's own
 /// programs, libraries, pictures.
 const NOT_HERE: [&str; 14] = [
-    "lib", "lib64", "libexec", "node_modules", "jre", "jdk", "jbr", "runtime", "python", "plugins", "locales", "doc",
-    "docs", "completions",
+    "lib",
+    "lib64",
+    "libexec",
+    "node_modules",
+    "jre",
+    "jdk",
+    "jbr",
+    "runtime",
+    "python",
+    "plugins",
+    "locales",
+    "doc",
+    "docs",
+    "completions",
 ]; // (not shown)
 
 /// Which of these files is the program, if that can be told. Its name goes first: the
@@ -646,17 +684,24 @@ fn choose<'a>(top: &Path, files: impl Iterator<Item = &'a String> + Clone, names
         let is_named = wanted.contains(&called);
         let started = entries.iter().any(|entry| entry.program == name);
         let helps = |word: &&str| called.contains(*word) && !wanted.iter().any(|wanted| wanted.contains(*word));
-        if !started && HELPERS.iter().any(|word| helps(&word)) {
+        if !started && HELPERS.iter().any(helps) {
             continue;
         }
-        let near = called.len() > 2 && wanted.iter().any(|w| w.len() > 2 && (w.starts_with(&called) || called.starts_with(w.as_str())));
+        let near = called.len() > 2
+            && wanted.iter().any(|w| w.len() > 2 && (w.starts_with(&called) || called.starts_with(w.as_str())));
         let mut score = match kind {
             Kind::AppImage => 60,
             Kind::Program => 10,
             Kind::Script => 0,
         };
         score += if started { 100 } else { 0 };
-        score += if is_named { 60 } else if near { 25 } else { 0 };
+        score += if is_named {
+            60
+        } else if near {
+            25
+        } else {
+            0
+        };
         score -= 5 * folders.iter().filter(|folder| **folder != "bin" && **folder != "usr").count() as i32;
         score -= if folders.iter().any(|folder| NOT_HERE.contains(folder)) { 40 } else { 0 };
         found.push((score, folders.len(), file, kind));
@@ -671,7 +716,8 @@ fn choose<'a>(top: &Path, files: impl Iterator<Item = &'a String> + Clone, names
     found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.len().cmp(&b.2.len())).then(a.2.cmp(b.2)));
     let (_, _, program, kind) = found.into_iter().find(|(score, ..)| *score >= 25)?;
     let name = name_of(program);
-    let entry = entries.iter().find(|entry| entry.program == name).or_else(|| entries.iter().find(|_| entries.len() == 1));
+    let entry =
+        entries.iter().find(|entry| entry.program == name).or_else(|| entries.iter().find(|_| entries.len() == 1));
     let has_window = || has_window(&top.join(program)) || files.clone().any(|file| name_of(file) == "icudtl.dat"); // (not shown)
     let terminal = match entry {
         Some(entry) => entry.terminal,
@@ -694,7 +740,14 @@ fn choose<'a>(top: &Path, files: impl Iterator<Item = &'a String> + Clone, names
 /// in the file whether it is linked with them or looks for them as it starts.
 fn has_window(program: &Path) -> bool {
     const DRAWS: [&[u8]; 9] = [
-        b"libX11.so", b"libX11-xcb.so", b"libwayland-client.so", b"libgtk-", b"libQt", b"libSDL", b"libglfw", b"libwebkit",
+        b"libX11.so",
+        b"libX11-xcb.so",
+        b"libwayland-client.so",
+        b"libgtk-",
+        b"libQt",
+        b"libSDL",
+        b"libglfw",
+        b"libwebkit",
         b"libxcb.so",
     ]; // (not shown)
     const LONGEST: usize = 32;
@@ -851,7 +904,8 @@ const COMMAND_OF: &str = "# Crumpet Market put this here, for "; // (not shown)
 /// The person's own folder of commands, where they have the usual one.
 fn commands(dirs: &Dirs) -> Option<PathBuf> {
     let home = dirs.menu.parent()?.parent()?.parent()?;
-    (dirs.menu == home.join(".local/share/applications")).then(|| home.join(".local/bin")) // (not shown)
+    (dirs.menu == home.join(".local/share/applications")).then(|| home.join(".local/bin"))
+    // (not shown)
 }
 
 /// Is this file a command the store wrote for the program in `folder`?
@@ -875,7 +929,8 @@ fn give_command(dirs: &Dirs, folder: &Path, mut came: CameWith) {
             .filter(|at| *at > 0)
             .min();
         let name = &whole[..end.unwrap_or(whole.len())];
-        let safe = !name.starts_with(['-', '.']) && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c));
+        let safe =
+            !name.starts_with(['-', '.']) && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c));
         let file = bin.join(name);
         let taken = std::fs::symlink_metadata(&file).is_ok() && !is_command_of(&file, folder);
         let elsewhere = dirs.programs.iter().any(|dir| *dir != bin && dir.join(name).exists());

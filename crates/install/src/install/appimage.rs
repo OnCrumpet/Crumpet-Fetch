@@ -114,9 +114,11 @@ pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool 
         }
         _ => crate::winrun::folder_for_app(dirs, &entry.id, None),
     };
-    let left = entry.left_behind.iter().map(PathBuf::from).filter(|left| {
-        crate::winrun::is_launcher(left) || super::unpacked::is_launcher(left)
-    });
+    let left = entry
+        .left_behind
+        .iter()
+        .map(PathBuf::from)
+        .filter(|left| crate::winrun::is_launcher(left) || super::unpacked::is_launcher(left));
     // (Or what it was unpacked into, where a later version came as something else.)
     for left in left.chain([windows.join("run"), super::unpacked::launcher_of(dirs, &entry.id)]) {
         if left.is_file() && !anothers(&left) {
@@ -141,8 +143,12 @@ pub fn remove_replaced(dirs: &Dirs, library: &Library, id: &str, old: &Path) -> 
 }
 
 /// Remove what the store placed for an app: the file, or the whole folder of an app
-/// that was unpacked. Only ever inside the store's own Applications folder.
+/// that was unpacked. Only ever inside the store's own Applications folder, and its own
+/// among the person's fonts.
 pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
+    if let Some(gone) = super::fonts::remove(dirs, program) {
+        return gone;
+    }
     if !program.starts_with(&dirs.applications) {
         return false;
     }

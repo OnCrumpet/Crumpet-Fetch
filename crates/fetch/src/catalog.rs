@@ -328,7 +328,7 @@ fn fdroid_for(
 /// Is what a Linux gets from this source made for another system, and set up to run here:
 /// winget's Windows programs, and F-Droid's Android games?
 fn borrows(kind: SourceKind) -> bool {
-    matches!(kind, SourceKind::Winget | SourceKind::FDroid)
+    matches!(kind, SourceKind::Winget | SourceKind::FDroid | SourceKind::Obtainium)
 }
 
 /// Put an app that the lists know to be the same as a website straight before it,
@@ -539,7 +539,30 @@ impl Catalog {
         // demo has no stand-in for them.
         let shared = catalog.http.clone();
         catalog.sources.push(Arc::new(crate::source::gitlab::GitLab::new(shared.clone())));
-        catalog.sources.push(Arc::new(crate::source::homebrew::Homebrew::new(shared.clone(), &platform)));
+        // (Homebrew has Mac apps, and for Linux programs for the command line.)
+        catalog.sources.push(match platform.os {
+            crate::platform::Os::Linux => Arc::new(crate::source::linuxbrew::LinuxBrew::new(shared.clone(), &platform)),
+            _ => Arc::new(crate::source::homebrew::Homebrew::new(shared.clone(), &platform)),
+        });
+        // Lists that are kept whole on the device. Those that point at projects on the
+        // code hosts read them through the sources above.
+        let lists = cache_dir.join("lists");
+        let hosts = crate::source::hosts::Hosts::among(&catalog.sources);
+        catalog.sources.push(Arc::new(crate::source::scoop::Scoop::new(shared.clone(), lists.clone(), &platform)));
+        catalog.sources.push(Arc::new(crate::source::appimagehub::AppImageHub::new(
+            shared.clone(),
+            lists.clone(),
+            hosts.clone(),
+        )));
+        catalog.sources.push(Arc::new(crate::source::debget::DebGet::new(
+            shared.clone(),
+            lists.clone(),
+            hosts.clone(),
+            &platform,
+            crate::source::debget::System::here(),
+        )));
+        catalog.sources.push(Arc::new(crate::source::obtainium::Obtainium::new(shared.clone(), lists.clone(), hosts)));
+        catalog.sources.push(Arc::new(crate::source::fonts::Fonts::new(shared.clone(), lists, platform.os)));
         catalog.sources.push(Arc::new(crate::source::snap::SnapStore::new(shared.clone()).for_arch(platform.arch)));
         // Ubuntu Touch's own store, on Ubuntu Touch.
         if platform.linux.as_ref().is_some_and(|l| l.ubuntu_touch) {
@@ -2086,6 +2109,11 @@ impl Catalog {
             | SourceKind::Repo
             | SourceKind::Retro
             | SourceKind::FlatpakStore
+            | SourceKind::Scoop
+            | SourceKind::AppImageHub
+            | SourceKind::DebGet
+            | SourceKind::Obtainium
+            | SourceKind::Fonts
             | SourceKind::Recipe => return None,
         };
         Some(appstream_id.to_string())
@@ -2886,7 +2914,15 @@ impl Catalog {
     /// you here". A project that publishes several apps is each of those that has
     /// something (see `several`), the one it would offer as a single app first.
     fn check(&self, source: &dyn Source, app: AppSummary) -> Result<Vec<AppSummary>> {
-        if (app.id.source.is_forge() || matches!(app.id.source, SourceKind::Aur | SourceKind::Repo))
+        if (app.id.source.is_forge()
+            || matches!(
+                app.id.source,
+                SourceKind::Aur
+                    | SourceKind::Repo
+                    | SourceKind::AppImageHub
+                    | SourceKind::Scoop
+                    | SourceKind::Obtainium
+            ))
             && crate::declined::declined(&app)
         {
             return Ok(Vec::new());
@@ -3155,7 +3191,15 @@ impl Catalog {
         // Where anyone can publish, what says of itself that it gets round a licence
         // or a check of ownership is not listed (see `declined`), and not counted.
         // (A repository in F-Droid's format holds whatever its keeper puts in it.)
-        let open_to_all = kind.is_forge() || matches!(kind, SourceKind::Aur | SourceKind::Repo);
+        let open_to_all = kind.is_forge()
+            || matches!(
+                kind,
+                SourceKind::Aur
+                    | SourceKind::Repo
+                    | SourceKind::AppImageHub
+                    | SourceKind::Scoop
+                    | SourceKind::Obtainium
+            );
         let hits: Vec<AppSummary> =
             hits.into_iter().filter(|app| !(open_to_all && crate::declined::declined(app))).collect();
         // winget lists a build for ARM processors beside the usual one, and says so only
@@ -3182,6 +3226,8 @@ impl Catalog {
         // hour, and a search should not spend a tenth of it.
         let limit = match (kind, self.github_signed_in) {
             (SourceKind::GitHub, false) => self.check_limit.min(5),
+            // (Its apps are projects on GitHub, nearly all: the same allowance.)
+            (SourceKind::AppImageHub, false) => self.check_limit.min(3),
             _ => self.check_limit,
         };
         // What is wrong with a recipe for something else is not worth a word: a search

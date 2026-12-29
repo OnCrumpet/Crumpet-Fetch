@@ -1,0 +1,114 @@
+use super::*;
+use sha2::Digest;
+use std::sync::Mutex;
+
+/// The registry with one font of these files, each with what is in it.
+struct Registry(Vec<(&'static str, &'static str)>, bool);
+
+fn sum(text: &str) -> String {
+    crumpet_fetch::http::hex(&sha2::Sha256::digest(text.as_bytes()))
+}
+
+impl Http for Registry {
+    fn get(&self, url: &str) -> Result<String> {
+        assert_eq!(url, files_at("harbor"));
+        let files = self.0.iter().map(|(name, text)| {
+            serde_json::json!({"sha256": sum(text), "filename": name, "size": text.len(), "type": "static", "fontVersion": "1"})
+        });
+        let licence = serde_json::json!({"id": "OFL-1.1", "text": "Use it for anything."});
+        Ok(serde_json::json!({"family": "Harbor", "license": licence, "sources": files.collect::<Vec<_>>()})
+            .to_string())
+    }
+    fn download(&self, url: &str, to: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        let (_, text) = self.0.iter().find(|(_, text)| url.contains(&sum(text))).unwrap();
+        let text = if self.1 { "something else" } else { text };
+        std::fs::write(to, text)?;
+        if !progress(text.len() as u64, None) {
+            return Err(Error::Cancelled);
+        }
+        Ok(sum(text))
+    }
+}
+
+fn place(test: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("crumpet-font-install-{test}-{}", std::process::id())).join("fonts");
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_font_goes_into_a_folder_of_its_own_with_its_licence() {
+    let place = place("whole");
+    let left = Mutex::new(Vec::new());
+    let leaving = |folder: &Path| left.lock().unwrap().push(folder.to_path_buf());
+    let mut last = (0, None);
+    let font = Registry(vec![("Harbor-Bold.ttf", "bold"), ("Harbor-Regular.ttf", "regular")], false);
+    let mut progress = |so_far, total| {
+        last = (so_far, total);
+        true
+    };
+    let folder = install_in(&font, &place, &files_at("harbor"), &mut progress, &leaving).unwrap();
+    assert_eq!(folder, place.join("crumpet").join("harbor"));
+    assert!(is_font(&folder) && !is_font(&place) && !is_font(&folder.join("Harbor-Bold.ttf")));
+    assert_eq!(names(&folder), ["Harbor-Bold.ttf", "Harbor-Regular.ttf", "LICENSE.txt"]);
+    assert_eq!(std::fs::read_to_string(folder.join("LICENSE.txt")).unwrap(), "Use it for anything.");
+    assert_eq!(last, (11, Some(11)), "of all its files together");
+    assert!(left.lock().unwrap().is_empty());
+
+    // A newer version takes its place: a file it has no more is gone.
+    let newer = Registry(vec![("Harbor-Regular.ttf", "newer")], false);
+    install_in(&newer, &place, &files_at("harbor"), &mut |_, _| true, &leaving).unwrap();
+    assert_eq!(names(&folder), ["Harbor-Regular.ttf", "LICENSE.txt"]);
+    assert_eq!(*left.lock().unwrap(), [folder]);
+    assert_eq!(names(&place.join("crumpet")), ["harbor"], "nothing is left beside it");
+}
+
+#[test]
+fn a_font_that_did_not_come_whole_changes_nothing() {
+    let place = place("spoiled");
+    let whole = Registry(vec![("Harbor-Regular.ttf", "regular")], false);
+    let folder = install_in(&whole, &place, &files_at("harbor"), &mut |_, _| true, &|_| {}).unwrap();
+    let another = Registry(vec![("Harbor-Regular.ttf", "newer")], true);
+    let why = install_in(&another, &place, &files_at("harbor"), &mut |_, _| true, &|_| {}).unwrap_err();
+    assert!(matches!(why, Error::DigestMismatch { .. }), "{why:?}");
+    let stopped = install_in(&whole, &place, &files_at("harbor"), &mut |_, _| false, &|_| {}).unwrap_err();
+    assert!(matches!(stopped, Error::Cancelled));
+    assert_eq!(std::fs::read_to_string(folder.join("Harbor-Regular.ttf")).unwrap(), "regular");
+    assert_eq!(names(&place.join("crumpet")), ["harbor"]);
+    for not in [
+        "https://x.example/v1/registry/families/harbor/sources",
+        "https://api.fontsource.org/v1/registry/families/../sources",
+    ] {
+        assert!(install_in(&whole, &place, not, &mut |_, _| true, &|_| {}).is_err(), "{not}");
+    }
+}
+
+/// Only a font's own folder, among those put there from here, is ever taken away.
+#[test]
+#[cfg(target_os = "linux")]
+fn removing_a_font_removes_that_font() {
+    let place = place("remove");
+    let mut dirs = Dirs::for_current_user();
+    dirs.menu = place.with_file_name("applications");
+    let ours = place.join("crumpet");
+    for folder in [ours.join("harbor"), ours.join("quay"), place.join("mine")] {
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("a.ttf"), "").unwrap();
+    }
+    for not in [place.join("mine"), ours.clone(), place.clone(), ours.join("harbor/a.ttf"), ours.join("..")] {
+        assert_eq!(remove(&dirs, &not), None, "{}", not.display());
+    }
+    assert!(super::super::remove_placed(&dirs, &ours.join("harbor")));
+    assert_eq!(names(&ours), ["quay"]);
+    assert_eq!(remove(&dirs, &ours.join("harbor")), Some(false), "it is gone already");
+}

@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 pub mod amazon;
 mod appimage;
 pub mod aur;
+pub mod brew;
 mod browser;
 mod bundle;
 mod click;
@@ -27,6 +28,7 @@ pub mod epic;
 pub mod finish;
 mod flatpak;
 mod flatpak_size;
+pub mod fonts;
 pub mod gog;
 pub mod journal;
 mod launch;
@@ -36,6 +38,7 @@ pub mod msi;
 pub mod package;
 pub mod providers;
 mod remove;
+pub mod scoop;
 pub mod stage;
 mod start_menu;
 pub mod unpacked;
@@ -143,6 +146,7 @@ pub fn unattended(plan: &InstallPlan) -> bool {
     match plan.action {
         Action::PlaceAppImage
         | Action::PlaceArchive
+        | Action::PlaceFont
         | Action::Flatpak
         | Action::FlatpakBundle
         | Action::Click
@@ -282,6 +286,17 @@ fn execute_step(
     if plan.action == Action::RunCommand {
         // The command is one this store built from a checked name: words, no quoting.
         let command = plan.command.clone().unwrap_or_default();
+        // (Scoop and Homebrew are set up where they are not there yet, and asked again
+        // about a program they have: more than one command.)
+        let own = match command.split_whitespace().collect::<Vec<_>>()[..] {
+            ["scoop", "install", key] => Some(scoop::install(http, dirs, key, progress)), // (not shown)
+            ["brew", "install", name] => Some(brew::install(http, dirs, name, progress)), // (not shown)
+            _ => None,
+        };
+        if let Some(done) = own {
+            done?;
+            return Ok(Outcome { message: "Installed.".to_string(), ..Outcome::default() });
+        }
         let mut words = command.split_whitespace();
         let (program, rest): (PathBuf, Vec<&str>) = match words.next() {
             // "sudo" stands for "as administrator": the desktop's own prompt does that here.
@@ -331,6 +346,15 @@ fn execute_step(
             flatpak_app: None,
             package: None,
             source: None,
+        });
+    }
+    if plan.action == Action::PlaceFont {
+        let folder = fonts::install(http, dirs, &asset.url, progress)?;
+        return Ok(Outcome {
+            message: "Checksum verified. Installed. Apps you open from now on can use it.".to_string(),
+            file: Some(folder),
+            store_managed: true,
+            ..Outcome::default()
         });
     }
     if plan.action == Action::BuildFromAur {
@@ -845,6 +869,7 @@ fn execute_step(
         }
         Action::ShowCommand
         | Action::RunCommand
+        | Action::PlaceFont
         | Action::BuildFromAur
         | Action::WebApp
         | Action::Flatpak

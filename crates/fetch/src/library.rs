@@ -1005,6 +1005,9 @@ fn named_as_its_package(name: &str, id: &str) -> String {
             | S::OpenStore
             | S::Winget
             | S::Homebrew
+            | S::Scoop
+            | S::DebGet
+            | S::Obtainium
     );
     let plain = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     let (whole, key): (String, String) = (plain(name), plain(&id.key));

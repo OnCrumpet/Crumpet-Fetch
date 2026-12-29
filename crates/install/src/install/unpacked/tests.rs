@@ -255,7 +255,11 @@ fn the_program_is_told_from_what_it_brings_along() {
         pick(
             "github:zed/zed",
             "zed-linux-x86_64.tar.gz",
-            &[Runs("zed.app/bin/zed", &tool), Runs("zed.app/libexec/zed-editor", &window), Runs("zed.app/lib/ld.so", &tool)]
+            &[
+                Runs("zed.app/bin/zed", &tool),
+                Runs("zed.app/libexec/zed-editor", &window),
+                Runs("zed.app/lib/ld.so", &tool)
+            ]
         ),
         is("bin/zed", true),
     );

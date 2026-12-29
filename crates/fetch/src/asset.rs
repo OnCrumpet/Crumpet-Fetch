@@ -60,6 +60,12 @@ pub enum Format {
     /// A game its maker's own launcher installs and runs: the launcher is opened on it
     /// (see `launchers`).
     LauncherGame,
+    /// A Windows program on one of Scoop's lists, installed by Scoop.
+    ScoopPackage,
+    /// A program for the command line, installed by Homebrew on Linux.
+    BrewFormula,
+    /// The files of a font, put among the person's own.
+    Font,
 }
 
 impl Format {
@@ -94,6 +100,9 @@ impl Format {
             Format::EpicGame => "Epic download",
             Format::AmazonGame => "Amazon download",
             Format::LauncherGame => "Opens in its launcher",
+            Format::ScoopPackage => "Scoop package",
+            Format::BrewFormula => "Homebrew package",
+            Format::Font => "Font",
         }
     }
 
@@ -101,7 +110,7 @@ impl Format {
     pub fn implied_os(self) -> Option<Os> {
         Some(match self {
             Format::Apk | Format::ApkBundle => Os::Android,
-            Format::Exe | Format::Msi | Format::Msix | Format::WingetPackage => Os::Windows,
+            Format::Exe | Format::Msi | Format::Msix | Format::WingetPackage | Format::ScoopPackage => Os::Windows,
             Format::Deb
             | Format::Rpm
             | Format::AppImage
@@ -113,6 +122,7 @@ impl Format {
             | Format::WebApp
             | Format::SnapStore
             | Format::Click
+            | Format::BrewFormula
             | Format::FlathubApp => Os::Linux,
             Format::Dmg | Format::MacPkg => Os::MacOs,
             Format::Ipa => Os::Ios,
@@ -123,6 +133,7 @@ impl Format {
             | Format::GogGame
             | Format::EpicGame
             | Format::AmazonGame
+            | Format::Font
             | Format::LauncherGame => return None,
         })
     }

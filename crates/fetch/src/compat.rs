@@ -303,6 +303,9 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
                     | Format::FlathubApp
                     | Format::SnapStore
                     | Format::WingetPackage
+                    | Format::ScoopPackage
+                    | Format::BrewFormula
+                    | Format::Font
                     | Format::StoreApp
                     | Format::GogGame
                     | Format::EpicGame

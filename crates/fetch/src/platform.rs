@@ -881,7 +881,7 @@ pub fn has_controller_buttons(keys: &str) -> bool {
 }
 
 /// What the system says about itself.
-fn os_release() -> String {
+pub(crate) fn os_release() -> String {
     std::fs::read_to_string("/etc/os-release")
         .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
         .unwrap_or_default()
