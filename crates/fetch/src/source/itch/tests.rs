@@ -312,6 +312,25 @@ fn signed_in_a_free_games_files_are_offered_and_a_sold_ones_are_not() {
 }
 
 #[test]
+fn a_sign_in_that_ran_out_leaves_a_game_its_page() {
+    struct Refuses(fn() -> Error);
+    impl ItchFiles for Refuses {
+        fn files(&self, _: u64, _: Option<u64>) -> Result<Vec<ItchUpload>> {
+            Err(self.0())
+        }
+    }
+    let (source, _) = itch(Site::default().game("glasswing/tidewater", data(7, "Tidewater", None, &[])), &linux());
+    let with = |why: fn() -> Error| {
+        source.mine.write().unwrap().files = Some(Arc::new(Refuses(why)));
+        source.releases("glasswing/tidewater")
+    };
+    let release = with(|| crate::told::Told::new("Sign in to itch.io first.").into()).unwrap().remove(0);
+    assert_eq!((release.version.as_str(), release.assets[0].name.as_str()), ("latest", "Get it on itch.io"));
+    // Out of reach is another thing: it may have files.
+    assert!(with(|| Error::Network("no network".into())).is_err());
+}
+
+#[test]
 fn what_is_owned_is_found_by_name_and_keeps_its_page_when_itch_has_none() {
     let (source, _) = itch(Site::default(), &linux());
     let own = |key: &str, title: &str, kind: &str| ItchGame {

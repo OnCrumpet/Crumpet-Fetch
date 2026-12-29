@@ -502,7 +502,8 @@ impl Itch {
         let mut uploads = match files.files(game, Some(download_key).filter(|key| *key > 0)) {
             Ok(uploads) => uploads,
             // (Its maker may hand its files to nobody but on the page.)
-            Err(Error::NotFound(_) | Error::Status { code: 400..=404, .. }) => Vec::new(),
+            // (Nor to a sign-in the person took back on itch.io. Its page is there all the same.)
+            Err(Error::NotFound(_) | Error::Told(_) | Error::Status { code: 400..=404, .. }) => Vec::new(),
             Err(other) => return Err(other),
         };
         // The newest first: a maker may leave the old ones up.
