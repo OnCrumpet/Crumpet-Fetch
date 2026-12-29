@@ -2304,15 +2304,18 @@ impl Catalog {
                 && self.uses(source.as_ref())
                 && !source.made_at(game).is_some_and(|at| self.disabled.contains(&at))
         });
-        let (mut apps, mut whole) = (Vec::new(), true);
+        let (mut apps, mut whole, mut more) = (Vec::new(), true, false);
         for source in having {
             match source.community_add_ons(game, MOST) {
-                Ok(some) => apps.extend(some),
+                Ok(some) => {
+                    more |= some.len() >= MOST;
+                    apps.extend(some);
+                }
                 Err(_) => whole = false,
             }
         }
         apps.retain(|app| !crate::declined::declined(app) && !self.left_out(app));
-        crate::addons::Community { apps, whole }
+        crate::addons::Community { apps, whole, more }
     }
 
     /// The file of a community add-on to install, of this version or the newest, where in
@@ -3991,6 +3994,14 @@ mod tests {
 
     fn demo(preset: &str) -> Catalog {
         Catalog::demo(Platform::preset(preset).unwrap())
+    }
+
+    #[test]
+    fn a_long_list_of_add_ons_says_that_there_are_more() {
+        let balatro = demo("linux-x64-arch").community_add_ons(&AppId::parse("steam:2379780").unwrap());
+        assert!(balatro.more && balatro.whole && balatro.apps.len() > 40, "{}", balatro.apps.len());
+        let other = demo("linux-x64-arch").community_add_ons(&AppId::parse("steam:4100010").unwrap());
+        assert_eq!(other, crate::addons::Community { apps: Vec::new(), whole: true, more: false });
     }
 
     #[test]

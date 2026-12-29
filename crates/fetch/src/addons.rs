@@ -17,6 +17,8 @@ pub struct Community {
     /// Every site in use that has something for this game answered. Where one did not, there
     /// may be more: with no `apps`, that is not "there are none".
     pub whole: bool,
+    /// A site has more of them than are listed here. A search by name finds those.
+    pub more: bool,
 }
 
 /// One version of a community add-on, as its site offers it for one game: what finding
