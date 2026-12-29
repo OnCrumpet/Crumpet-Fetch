@@ -110,7 +110,7 @@ pub(super) fn folder_for_app(dirs: &Dirs, id: &str, here: Option<&InstalledApp>)
 
 /// Is this path what starts a program unpacked here, wherever the Applications folder
 /// is? (See [`folder_of`], which knows where.)
-pub(crate) fn is_launcher(path: &Path) -> bool {
+pub fn is_launcher(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name == RUN)
         && path.ancestors().nth(2).and_then(Path::file_name).is_some_and(|name| name == FOLDER)
 }
