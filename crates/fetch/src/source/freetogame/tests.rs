@@ -229,10 +229,10 @@ fn family_mode_with_an_age_shows_none_of_them() {
     let sources: Vec<Arc<dyn Source>> = vec![Arc::new(on(WINDOWS, &web))];
     let platform = Platform::preset(WINDOWS).unwrap();
     let mut catalog = crate::Catalog::with_sources(platform, web.clone(), sources, Default::default());
-    catalog.parental.family_mode = true;
     let found = |catalog: &crate::Catalog| catalog.search("tidewater").apps.len();
-    assert_eq!(found(&catalog), 1, "without an age, as anything unrated");
-    let asked = web.asked.load(Ordering::Relaxed);
+    catalog.parental.family_mode = true;
     catalog.parental.up_to_age = Some(12);
-    assert_eq!((found(&catalog), web.asked.load(Ordering::Relaxed)), (0, asked));
+    assert_eq!((found(&catalog), web.asked.load(Ordering::Relaxed)), (0, 0));
+    catalog.parental.up_to_age = None;
+    assert_eq!(found(&catalog), 1, "without an age, as anything unrated");
 }

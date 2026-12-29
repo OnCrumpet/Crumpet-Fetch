@@ -130,6 +130,16 @@ fn live_xbox_cloud() {
     finds(&cloud, "halo", "halo");
 }
 
+/// FreeToGame's list, and that the way to a game is still its own page there.
+#[test]
+#[ignore]
+fn live_free_to_game() {
+    let list = crumpet_fetch::source::freetogame::FreeToGame::new(net(), &linux());
+    let (apps, _) = list.shelf("browser", 1).unwrap().expect("games for the browser");
+    assert!(apps.iter().all(|app| crumpet_fetch::source::freetogame::page_ok(&app.homepage)));
+    finds(&list, "runescape", "runescape");
+}
+
 /// The launchers' games: the list comes with Crumpet Fetch, so this asks for Steam's part.
 #[test]
 #[ignore]
