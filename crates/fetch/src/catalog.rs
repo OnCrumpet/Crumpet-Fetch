@@ -1358,9 +1358,13 @@ impl Catalog {
 
     /// What the library has installed and marked: a game of Amazon's or one in Xbox's cloud
     /// has its page from that, which nothing else would give it (see `source::theirs`).
-    /// To be told again whenever either changes.
+    /// To be told again whenever either changes. One that was among them keeps its page until
+    /// the app is closed: it may be the page it was just removed on.
     pub fn set_theirs(&self, installed: &[crate::library::InstalledApp], marked: &[crate::library::Favourite]) {
-        *self.theirs.write().unwrap() = crate::source::theirs::kept(installed, marked);
+        let mut theirs = self.theirs.write().unwrap();
+        let now = crate::source::theirs::kept(installed, marked);
+        theirs.retain(|before| !now.iter().any(|app| app.id == before.id));
+        theirs.extend(now);
     }
 
     /// From now on, answer as anybody with such a device would be answered: what is
@@ -3579,6 +3583,9 @@ mod tests {
         catalog.disabled = vec![SourceKind::Amazon, SourceKind::XboxCloud];
         assert!(catalog.details(&copper).is_ok() && catalog.details_for(&tide, Some("latest")).is_ok());
         assert!(!catalog.search("copper tides").apps.iter().any(|app| app.id == copper));
+        // Removed a moment ago: the page it was removed on can still be read.
+        catalog.set_theirs(&here, &[]);
+        assert!(catalog.details(&copper).is_ok());
         // Family mode with an age: what is installed stays, what is only marked does not.
         catalog.set_parental(crate::parental::Policy { family_mode: true, adult_on_home: false, up_to_age: Some(12) });
         assert!(catalog.details_for(&tide, Some("latest")).is_ok() && catalog.details(&copper).is_err());
