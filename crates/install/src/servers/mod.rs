@@ -15,7 +15,8 @@
 //!
 //! The apps run in Podman, as the person and never as administrator, started by systemd
 //! together with the computer. [`Podman`] does it on any [`Machine`]: this computer, or
-//! another one at home.
+//! another one at home. A home server with TrueNAS on it does the same in its own way
+//! ([`truenas`]). Which of them it is makes no difference to the store ([`Place`]).
 //!
 //! **An update can fail or be cut off at any point, and the app and its data are still
 //! there.** The data of a server cannot be got again, and a newer version changes it in
@@ -26,11 +27,21 @@
 
 pub mod account;
 mod machine;
+#[cfg(feature = "remote")]
+mod pinned;
 mod place;
 mod podman;
 pub mod quadlet;
+#[cfg(feature = "remote")]
+pub mod remote;
+#[cfg(feature = "remote")]
+pub mod sunshine;
+#[cfg(feature = "remote")]
+pub mod truenas;
 
 pub use machine::{Here, Machine};
+#[cfg(feature = "remote")]
+pub use place::{AtHome, Reach};
 pub use place::{Computer, Folders, Owner, Place, Pretend};
 pub use podman::Podman;
 

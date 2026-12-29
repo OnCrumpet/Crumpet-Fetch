@@ -380,7 +380,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::FDroid | S::GooglePlay | S::Repo => (Good, "Sandboxed. It can only access what you allow."),
         S::MacAppStore => (Good, "Sandboxed by macOS."),
         S::Server => {
-            (Good, "Kept apart from the rest of this computer. It can only access the folders you give it.")
+            (Good, "Kept apart from the rest of the computer it runs on. It can only access the folders you give it.")
         }
         S::Web | S::XboxCloud => (Good, "It can only do what a browser lets a website do."),
         S::Snap | S::OpenStore => (Note, "Usually sandboxed. Some apps ask for full access."),

@@ -2405,7 +2405,10 @@ impl Catalog {
         let linux = self.platform.os == crate::platform::Os::Linux;
         let candidates = match id.source {
             SourceKind::Server => crate::servers::apps_of(&id.key),
-            _ => crate::servers::server_of(id).into_iter().collect(),
+            _ => match crate::servers::server_of(id) {
+                Some(server) => vec![server],
+                None => crate::servers::other_half(id),
+            },
         };
         let here = |id: &AppId| sources.contains(&id.source) && !(linux && borrows(id.source));
         let mut app = candidates.iter().filter(|id| here(id)).find_map(|id| self.glance(id).ok())?.0;

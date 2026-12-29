@@ -358,6 +358,51 @@ pub fn server_of(id: &AppId) -> Option<AppId> {
     Some(AppId::new(SourceKind::Server, server.clone()))
 }
 
+/// Sunshine sends a computer's games to Moonlight on another device. It is no app of this
+/// list (it needs the screen and the graphics card, so it is installed as any program is),
+/// and the two go together all the same.
+const SUNSHINE: &[&str] = &[
+    "flathub:dev.lizardbyte.app.Sunshine",
+    "winget:LizardByte.Sunshine",
+    "github:LizardByte/Sunshine",
+    // (From its makers' own package lists, or built from the AUR.)
+    "apt:sunshine",
+    "dnf:Sunshine",
+    "pacman:sunshine",
+    "aur:sunshine",
+    "aur:sunshine-bin",
+];
+const MOONLIGHT: &[&str] = &[
+    "flathub:com.moonlight_stream.Moonlight",
+    "winget:MoonlightGameStreamingProject.Moonlight",
+    "brew:moonlight",
+    "play:com.limelight",
+    "github:moonlight-stream/moonlight-qt",
+    "github:moonlight-stream/moonlight-android",
+];
+
+fn among(list: &[&str], id: &AppId) -> bool {
+    let id = id.to_string();
+    list.iter().any(|one| one.eq_ignore_ascii_case(&id))
+}
+
+/// Is it Sunshine, from any source it is known in?
+pub fn is_sunshine(id: &AppId) -> bool {
+    among(SUNSHINE, id)
+}
+
+/// The other half of Sunshine and Moonlight, by its ids, the best first.
+pub fn other_half(id: &AppId) -> Vec<AppId> {
+    let other = if is_sunshine(id) {
+        MOONLIGHT
+    } else if among(MOONLIGHT, id) {
+        SUNSHINE
+    } else {
+        &[]
+    };
+    other.iter().filter_map(|id| AppId::parse(id)).collect()
+}
+
 /// Put a server and the app it is used with next to each other in what a search found, in
 /// the place of whichever stands higher: Jellyfin and Jellyfin Server.
 pub(crate) fn beside_their_apps(apps: &mut Vec<AppSummary>) {
@@ -375,6 +420,17 @@ pub(crate) fn beside_their_apps(apps: &mut Vec<AppSummary>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sunshine_and_moonlight_are_each_others_other_half() {
+        let id = |id: &str| AppId::parse(id).unwrap();
+        for one in SUNSHINE.iter().chain(MOONLIGHT) {
+            let others = other_half(&id(one));
+            assert!(others.iter().all(|other| is_sunshine(other) != is_sunshine(&id(one))), "{one}");
+            assert!(others.iter().any(|other| other_half(other).contains(&id(one))), "{one}");
+        }
+        assert!(other_half(&id("flathub:org.videolan.VLC")).is_empty());
+    }
 
     #[test]
     fn the_list_that_comes_with_it_is_in_shape() {

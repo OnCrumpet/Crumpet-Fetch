@@ -1,6 +1,10 @@
 //! A place server apps run at: this computer, another one at home, a server system. What
 //! the store does with an app is the same at each.
 
+#[cfg(feature = "remote")]
+use super::remote::{Key, Known, Remote};
+#[cfg(feature = "remote")]
+use super::truenas::TrueNas;
 use super::{account, Found, Installed, Machine, Podman, Ready, State, Step, Tell, Updated};
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
@@ -26,12 +30,35 @@ pub trait Place: Send + Sync {
     fn remove(&self, id: &str, data_too: bool) -> Result<()>;
     fn kept(&self, id: &str) -> Result<bool>;
 
+    /// The other devices at home can open every app here, as soon as it has its owner: there
+    /// is nothing to switch on.
+    fn always_shared(&self) -> bool {
+        false
+    }
+
     fn address(&self, installed: &Installed) -> Result<String>;
     fn address_at_home(&self, installed: &Installed) -> Option<String>;
 
     /// The folders in `at` there, by name, to choose one from; hidden ones left out. With
     /// nothing given, the person's own folder. Also where that is.
     fn folders_in(&self, at: &str) -> Result<(String, Vec<String>)>;
+    /// The folder all others there are in.
+    fn top(&self) -> &str {
+        "/"
+    }
+    /// Whether an app may be given that folder.
+    fn may_give(&self, at: &str) -> bool {
+        at != self.top()
+    }
+
+    /// Install Podman, where [`Place::ready`] says it is lacking.
+    fn get_podman(&self) -> Result<()>;
+
+    /// See [`Machine::remember`] and [`Machine::let_go`].
+    fn remember(&self, _password: &str) {}
+    fn let_go(&self) -> Result<()> {
+        Ok(())
+    }
 
     /// Does the app have its owner ([`account::is_made`])?
     fn has_owner(&self, http: &dyn Http, installed: &Installed) -> Result<bool> {
@@ -39,7 +66,7 @@ pub trait Place: Send + Sync {
     }
 
     fn make_owner(&self, http: &dyn Http, installed: &Installed, who: &Owner) -> Result<()> {
-        account::make(http, &installed.app, &self.address(installed)?, &who.name, &who.password, &who.language)
+        account::make(http, installed, &self.address(installed)?, who)
     }
 }
 
@@ -49,6 +76,9 @@ pub struct Owner {
     pub password: String,
     /// Theirs, as `de-DE`.
     pub language: String,
+    /// What each kind of folder is called in it, by its key: the app's libraries are called
+    /// that. (Without one, in English.)
+    pub folders: BTreeMap<String, String>,
 }
 
 /// A computer, with Podman on it.
@@ -115,6 +145,47 @@ for one in */; do if [ -d "$one" ]; then echo "${one%/}"; fi; done"#, // (not sh
         names.sort_by_key(|name| name.to_lowercase());
         Ok((here, names))
     }
+    fn get_podman(&self) -> Result<()> {
+        self.podman()?.get_podman()
+    }
+    fn remember(&self, password: &str) {
+        self.0.remember(password);
+    }
+    fn let_go(&self) -> Result<()> {
+        self.0.let_go()
+    }
+}
+
+/// How the person's other computers at home are reached, or how a test has it.
+#[cfg(feature = "remote")]
+pub trait Reach: Send + Sync {
+    /// Add one, with the person's password there (see [`Remote::add`] and [`TrueNas::add`]).
+    fn add(&self, address: &str, user: &str, password: &str, key: Key) -> Result<(Known, Arc<dyn Place>)>;
+    /// One that was added before.
+    fn open(&self, known: &Known, key: Key) -> Arc<dyn Place>;
+}
+
+/// A TrueNAS over its own interface, any other over SSH.
+#[cfg(feature = "remote")]
+pub struct AtHome;
+
+#[cfg(feature = "remote")]
+impl Reach for AtHome {
+    fn add(&self, address: &str, user: &str, password: &str, key: Key) -> Result<(Known, Arc<dyn Place>)> {
+        if let Some((there, word)) = TrueNas::add(address, user, password)? {
+            let known = Known { sealed: key.seal(&word)?, ..there.known().clone() };
+            return Ok((known, Arc::new(there)));
+        }
+        let remote = Remote::add(address, user, password, key)?;
+        Ok((remote.known().clone(), Arc::new(Computer(Arc::new(remote)))))
+    }
+    fn open(&self, known: &Known, key: Key) -> Arc<dyn Place> {
+        if known.sealed.is_empty() {
+            return Arc::new(Computer(Arc::new(Remote::new(known.clone(), key))));
+        }
+        // (Sealed with another key than this device has now: turned away there, and said so.)
+        Arc::new(TrueNas::new(known.clone(), &key.unseal(&known.sealed).unwrap_or_default()))
+    }
 }
 
 /// A made-up place, for a demonstration and for tests: nothing is downloaded and nothing
@@ -129,9 +200,16 @@ struct Made {
     owners: BTreeSet<String>,
     kept: BTreeSet<String>,
     lacks_podman: bool,
+    nas: bool,
 }
 
 impl Pretend {
+    /// One that goes as a TrueNAS does: an app waits at another port for its owner, and every
+    /// device at home can open it after that.
+    pub fn nas() -> Pretend {
+        Pretend(Mutex::new(Made { nas: true, ..Made::default() }))
+    }
+
     /// One without Podman. It is there once it was asked for, as if it was installed then.
     pub fn bare() -> Pretend {
         Pretend(Mutex::new(Made { lacks_podman: true, ..Made::default() }))
@@ -183,8 +261,11 @@ impl Place for Pretend {
         tell(Step::Starting);
         let mut installed = Installed::of(app.clone(), app.port);
         installed.folders = folders.clone();
-        let found = Found { installed: installed.clone(), state: State::Running, before: None, unfinished: false };
         let mut made = self.made();
+        if made.nas {
+            installed.port = 24_680;
+        }
+        let found = Found { installed: installed.clone(), state: State::Running, before: None, unfinished: false };
         if !made.kept.remove(&app.id) {
             made.owners.remove(&app.id);
         }
@@ -240,6 +321,9 @@ impl Place for Pretend {
     fn kept(&self, id: &str) -> Result<bool> {
         Ok(self.made().kept.contains(id))
     }
+    fn always_shared(&self) -> bool {
+        self.made().nas
+    }
     fn address(&self, installed: &Installed) -> Result<String> {
         Ok(format!("http://127.0.0.1:{}", installed.port)) // (not shown)
     }
@@ -258,6 +342,10 @@ impl Place for Pretend {
         let here = if at.is_empty() { "/home/sam" } else { at }; // (not shown)
         Ok((here.into(), names.iter().map(|name| name.to_string()).collect()))
     }
+    fn get_podman(&self) -> Result<()> {
+        self.made().lacks_podman = false;
+        Ok(())
+    }
     fn has_owner(&self, _: &dyn Http, installed: &Installed) -> Result<bool> {
         Ok(!account::known(&installed.app) || self.made().owners.contains(&installed.app.id))
     }
@@ -266,6 +354,11 @@ impl Place for Pretend {
             return Err(Error::Unsupported(problem.into()));
         }
         self.made().owners.insert(installed.app.id.clone());
+        if self.always_shared() {
+            self.change(&installed.app.id, |found| {
+                (found.installed.port, found.installed.shared) = (found.installed.app.port, true);
+            })?;
+        }
         Ok(())
     }
 }

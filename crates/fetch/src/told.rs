@@ -93,6 +93,8 @@ pub enum Action {
     /// Install something this needs first.
     Install(Helper),
     SignIn(Account),
+    /// The person's password on the other computer this is done on (`servers::remote`).
+    Password,
     /// Android's "install unknown apps", for this app.
     AllowInstalls,
     /// Make room on the disk.

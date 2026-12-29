@@ -1,6 +1,7 @@
 //! Setting apps up with a stand-in for Podman and one for systemd: scripts that keep what
 //! they are told in files, and an "app" that is up or not by what its image's name says.
-//! Everything else (`sh`, copying, renaming, `sync`) is the real thing.
+//! Everything else (`sh`, copying, renaming) is the real thing. `sync` does nothing: no
+//! power is really cut here, and waiting for the disk hundreds of times takes minutes.
 
 use super::machine::Machine;
 use super::podman::Patience;
@@ -25,7 +26,9 @@ case "$1 $2" in
      echo "$3" >> "$STATE/images"; echo pulled ;;
   "image exists") grep -qxF "$3" "$STATE/images" 2>/dev/null ;;
   "image rm") grep -vxF "$4" "$STATE/images" > "$STATE/images.new"; mv "$STATE/images.new" "$STATE/images" ;;
-  "exec "*) [ "$(cat "$STATE/$2.service" 2>/dev/null)" = active ] && echo up ;;
+  "container inspect") [ "$(cat "$STATE/$5.service" 2>/dev/null)" = active ] && cat "$STATE/$5.image" ;;
+  # 8 stands for a version that runs and never answers.
+  "exec "*) [ "$(cat "$STATE/$2.service" 2>/dev/null)" = active ] && ! grep -q "@sha256:8" "$STATE/$2.image" && echo up ;;
 esac
 "#;
 
@@ -46,6 +49,7 @@ case "$1" in
     file="$XDG_CONFIG_HOME/containers/systemd/${unit%.service}.container"
     data="$XDG_DATA_HOME/crumpet/servers/${unit#crumpet-}"; data="${data%.service}/data/main/config"
     [ -f "$file" ] || { echo "no such unit" >&2; exit 5; }
+    sed -n 's/^Image=//p' "$file" > "$STATE/${unit%.service}.image"
     new=$(sed -n 's/^Image=.*@sha256:\(.\).*/\1/p' "$file")
     old=$(cat "$data/version" 2>/dev/null || echo 0)
     if [ ! -d "$data" ] || [ "$old" -gt "$new" ]; then echo failed > "$STATE/$unit"; exit 0; fi
@@ -75,6 +79,7 @@ impl Box_ {
         for name in ["loginctl", "ufw", "firewall-cmd"] {
             a_program(&root.join("bin").join(name), OTHERS);
         }
+        a_program(&root.join("bin/sync"), "#!/bin/sh\n");
         a_program(&root.join("bin/journalctl"), "#!/bin/sh\necho '[ERR] Error: the library could not be opened'\n");
         Box_ { root, left: Mutex::new(None) }
     }
@@ -244,6 +249,46 @@ fn an_update_that_does_not_start_or_cannot_be_had_leaves_it_as_it_was() {
     assert!(!exists(&here.home().join("data.failed")) && here.images() == 1);
 }
 
+/// A version that runs and never answers: called off, it is as it was. Cut off, it is left to
+/// what it may be doing, nothing else is done to it, and the person can still go back at once.
+#[test]
+fn a_version_that_never_answers_can_be_left() {
+    let here = Box_::with("silent", '1');
+    let podman = here.podman();
+    assert!(matches!(podman.update(&jellyfin('8'), &mut |_| true).unwrap(), Updated::WentBack(_)), "in the end");
+    let mut asked = 0;
+    let called_off = podman.update(&jellyfin('8'), &mut |step| {
+        asked += usize::from(step == Step::Starting);
+        asked < 3
+    });
+    assert!(matches!(called_off, Err(Error::Cancelled)));
+    assert_eq!(here.kept(), ("1".into(), "mine".into()));
+    let found = podman.find("jellyfin").unwrap().unwrap();
+    assert_eq!((found.state, found.unfinished), (State::Running, false));
+    let cut_off = (1..200).find(|cuts| {
+        here.cut_after(Some(*cuts));
+        let _ = podman.update(&jellyfin('8'), &mut |_| true);
+        here.cut_after(None);
+        let found = podman.find("jellyfin").unwrap().unwrap();
+        found.state == State::Starting && found.unfinished
+    });
+    assert!(cut_off.is_some());
+    let started = |here: &Box_| {
+        let log = std::fs::read_to_string(here.root.join("state/log")).unwrap();
+        log.lines().filter(|line| line.contains(" restart ")).count()
+    };
+    let before = started(&here);
+    podman.mend("jellyfin", &mut |_| true).unwrap();
+    assert_eq!(started(&here), before, "it is not disturbed");
+    assert!(podman.find("jellyfin").unwrap().unwrap().unfinished);
+    let wrong = podman.share("jellyfin", true, &mut |_| true).unwrap_err();
+    assert!(wrong.to_string().contains("still starting"), "{wrong}");
+    podman.go_back("jellyfin", &mut |_| true).unwrap();
+    assert_eq!(here.kept(), ("1".into(), "mine".into()));
+    let found = podman.find("jellyfin").unwrap().unwrap();
+    assert_eq!((found.installed.app.version.as_str(), found.state, found.unfinished), ("1.0", State::Running, false));
+}
+
 /// The power goes after the first command, after the second, and so on through the whole
 /// of it. Whenever that is, the app is there afterwards, running, with a version that can
 /// read its data and the person's library in it.
@@ -358,7 +403,12 @@ fn sharing_opens_it_to_the_home_and_stopping_keeps_it_off() {
     let mut one = podman.share("jellyfin", true, &mut |_| true).unwrap();
     assert!(!here.unit().contains("127.0.0.1"));
     assert_eq!(podman.address_at_home(&one).unwrap(), format!("http://192.168.1.5:{}", one.port));
-    let wall = |does: &str| std::fs::read_to_string(here.root.join("state/log")).unwrap().contains(does);
+    // (Another number where the computer the tests run on has a Jellyfin of its own.)
+    let port = one.port;
+    let wall = |does: &str| {
+        let log = std::fs::read_to_string(here.root.join("state/log")).unwrap();
+        log.contains(&does.replace("8096", &port.to_string()))
+    };
     assert!(wall("allow 8096/tcp") || (wall("--add-port=8096/tcp") && wall("--permanent --add-port=8096/tcp")));
     one = podman.share("jellyfin", false, &mut |_| true).unwrap();
     assert!(here.unit().contains("PublishPort=127.0.0.1:") && podman.address_at_home(&one).is_none());

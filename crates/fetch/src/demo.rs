@@ -778,6 +778,39 @@ const FLATPAKS: &[DemoFlatpak] = &[
     },
 ];
 
+/// Two that are real: they are known by their ids, and each page shows the other one. Not
+/// in any list or search here.
+const PAIR: &[DemoFlatpak] = &[
+    DemoFlatpak {
+        id: "dev.lizardbyte.app.Sunshine",
+        name: "Sunshine",
+        summary: "Play this computer's games on your other devices.",
+        developer: "LizardByte",
+        license: "GPL-3.0-only",
+        version: "2026.914.233613",
+        date_unix: 1_789_428_973,
+        size: 61_000_000,
+        installs: 9_000,
+        stars: [1, 1, 2, 6, 20],
+    },
+    DemoFlatpak {
+        id: "com.moonlight_stream.Moonlight",
+        name: "Moonlight",
+        summary: "Play games from another computer.",
+        developer: "Moonlight Game Streaming Project",
+        license: "GPL-3.0-only",
+        version: "6.2.0",
+        date_unix: 1_789_000_000,
+        size: 34_000_000,
+        installs: 9_000,
+        stars: [1, 1, 2, 6, 20],
+    },
+];
+
+fn flatpak(id: &str) -> Option<&'static DemoFlatpak> {
+    FLATPAKS.iter().chain(PAIR).find(|app| app.id == id)
+}
+
 /// An app as Flathub's search and its lists describe it.
 fn flatpak_hit(a: &DemoFlatpak) -> Value {
     json!({
@@ -802,12 +835,13 @@ fn flatpak_kinds(id: &str) -> [&'static str; 2] {
 
 fn flatpak_appstream(app: &DemoFlatpak) -> Value {
     let media = format!("https://dl.flathub.org/media/{}", app.id);
+    let real = PAIR.iter().any(|one| one.id == app.id);
     json!({
         "type": "desktop-application",
         "id": app.id,
         "name": app.name,
         "summary": app.summary,
-        "description": format!("<p>{} {} is free software, made by volunteers.</p><p>What it does:</p><ul><li>Starts quickly</li><li>Works without an account</li><li>Keeps your data on your computer</li></ul><p>(Fictional app: this is demo data.)</p>", app.name, app.summary.trim_end_matches('.')),
+        "description": format!("<p>{} {} is free software, made by volunteers.</p><p>What it does:</p><ul><li>Starts quickly</li><li>Works without an account</li><li>Keeps your data on your computer</li></ul><p>({}his is demo data.)</p>", app.name, app.summary.trim_end_matches('.'), if real { "T" } else { "Fictional app: t" }),
         "developer_name": app.developer,
         "icon": format!("{media}/icon.png"),
         "project_license": app.license,
@@ -1507,11 +1541,7 @@ impl Http for DemoHttp {
             // (Asked in another language, with `?locale=`: the same made-up app. In
             // any language but English its page would not load at all.)
             let id = id.split('?').next().unwrap_or(id);
-            return FLATPAKS
-                .iter()
-                .find(|a| a.id == id)
-                .map(|a| flatpak_appstream(a).to_string())
-                .ok_or_else(not_found);
+            return flatpak(id).map(|a| flatpak_appstream(a).to_string()).ok_or_else(not_found);
         }
         if let Some(rest) = url.strip_prefix("https://flathub.org/api/v2/collection/") {
             // The made-up Flathub files one app by kind, its least installed, as a handy
@@ -1539,11 +1569,11 @@ impl Http for DemoHttp {
             return Ok(json!({ "hits": hits, "totalHits": hits.len() }).to_string());
         }
         if let Some(id) = url.strip_prefix("https://flathub.org/api/v2/stats/") {
-            let app = FLATPAKS.iter().find(|a| a.id == id).ok_or_else(|| Error::NotFound(url.to_string()))?;
+            let app = flatpak(id).ok_or_else(|| Error::NotFound(url.to_string()))?;
             return Ok(json!({ "installs_total": app.installs * 31, "installs_last_month": app.installs }).to_string());
         }
         if let Some(id) = url.strip_prefix("https://flathub.org/api/v2/summary/") {
-            let app = FLATPAKS.iter().find(|a| a.id == id).ok_or_else(not_found)?;
+            let app = flatpak(id).ok_or_else(not_found)?;
             return Ok(
                 json!({ "arches": ["x86_64", "aarch64"], "download_size": app.size, "installed_size": app.size * 3 })
                     .to_string(),

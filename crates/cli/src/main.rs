@@ -80,8 +80,12 @@ COMMANDS:
     server start|stop <id>
     server remove <id> [--data]
                            Remove it. Its data stays unless --data is given
+    server mend <id>       Finish or undo what was cut off
+    server podman          Install Podman, which runs these apps
     server check <servers.json>
                            Say what is wrong with a list of such apps you are writing
+                           (CRUMPET_COMPUTER=name@address does any of these on another
+                           Linux computer or a TrueNAS, with CRUMPET_COMPUTER_PASSWORD)
     makers <crumpet.json, or a project>
                            What an app's makers say of it, and what of that is left out
     system                 Say what updates wait for the system itself (its packages, Flatpaks)

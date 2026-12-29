@@ -402,9 +402,10 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 action: Action::ServerApp,
                 verb: "Install".to_string(),
                 steps: vec![
-                    "It is kept apart from the rest of this computer, and needs no administrator rights".to_string(),
-                    "It starts together with this computer".to_string(),
-                    "Only this computer can open it, until you share it with your home".to_string(),
+                    "It is kept apart from the rest of the computer it runs on, and needs no administrator rights"
+                        .to_string(),
+                    "It starts together with that computer".to_string(),
+                    "Only that computer can open it, until you share it with your home".to_string(),
                 ],
                 command: None,
             };

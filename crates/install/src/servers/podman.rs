@@ -6,6 +6,7 @@ use super::{Found, Installed, Machine, Ready, State, Step, Tell, Updated};
 use crate::install::journal;
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::model::human_size;
+use crumpet_fetch::platform::{parse_os_release, LinuxFamily};
 use crumpet_fetch::servers::{key_ok, Server};
 use crumpet_fetch::told::{Action, Told, NAME};
 use serde::{Deserialize, Serialize};
@@ -30,7 +31,7 @@ pub struct Patience {
     pub pause: Duration,
 }
 
-const PATIENCE: Patience = Patience {
+pub(super) const PATIENCE: Patience = Patience {
     first: Duration::from_secs(5 * 60),
     update: Duration::from_secs(45 * 60),
     pause: Duration::from_secs(1),
@@ -83,6 +84,13 @@ impl Doing {
         self.images = gone.map(images).unwrap_or_default().into_iter().filter(|one| !kept.contains(one)).collect();
         self
     }
+}
+
+/// Is this line of an app's log the one that says why it stopped?
+pub(super) fn sounds_wrong(line: &str) -> bool {
+    let low = line.to_lowercase();
+    let words = ["error", "fatal", "fail", "exception", "denied", "not allowed", "invalid", "cannot"]; // (not shown)
+    words.iter().any(|word| low.contains(word)) && !low.contains(".service") // (not shown)
 }
 
 fn images(installed: &Installed) -> Vec<String> {
@@ -153,7 +161,7 @@ sync -f data"#; // (not shown)
 const TAKE_AWAY: &str = r#"set -e
 cd "$1"
 rm -rf again before before.new before.old data.failed data.kept.new folders app.json
-if [ "$2" = "as it was" ] && [ -e kept ]; then
+if [ "$2" = "restore" ] && [ -e kept ]; then
   if [ -d data.kept ]; then rm -rf data; mv data.kept data; fi
 elif [ "$2" = kept ]; then
   : > kept
@@ -227,6 +235,32 @@ impl<'a> Podman<'a> {
         Ok(Ready::Yes)
     }
 
+    /// Install Podman from the system's own packages.
+    pub fn get_podman(&self) -> Result<()> {
+        let system = self.machine.script("cat /etc/os-release /usr/lib/os-release 2>/dev/null || true", &[])?; // (not shown)
+        let (name, family) = parse_os_release(&system);
+        let how = match family {
+            LinuxFamily::Debian => {
+                "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get install -y podman dbus-user-session"
+                // (not shown)
+            }
+            LinuxFamily::Fedora => "dnf install -y podman",
+            LinuxFamily::Suse => "zypper --non-interactive install podman",
+            LinuxFamily::Arch => "pacman -S --needed --noconfirm podman",
+            LinuxFamily::Alpine | LinuxFamily::CrumpetOs | LinuxFamily::Other => {
+                return Err(Told::new("Home server apps can't run on this system.")
+                    .detail(format!("They need Podman, which can't be installed from here on {name}."))
+                    .into())
+            }
+        };
+        let said = self.machine.as_administrator(&["sh", "-c", how])?;
+        super::machine::well(said).map(drop).map_err(|e| {
+            let why = e.to_string();
+            let why = why.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or_default().to_string();
+            Told::new("Podman couldn't be installed there.").detail(why).action(Action::TryAgain).with_log().into()
+        })
+    }
+
     /// The apps that are set up here.
     pub fn list(&self) -> Result<Vec<Found>> {
         let ids = self.machine.script(
@@ -279,7 +313,7 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         if let Some(problem) = app.problem() {
             return Err(Error::Unsupported(problem));
         }
-        self.mend_now(&app.id, tell)?;
+        self.mended(&app.id, tell)?;
         if let Some(there) = self.find(&app.id)? {
             return Ok(there.installed);
         }
@@ -293,8 +327,12 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         let doing = Doing::new(Stage::Installing, &installed, None);
         self.set_doing(&doing)?;
         if let Err(why) = self.set_up(&installed, tell) {
+            let called_off = matches!(why, Error::Cancelled);
             let why = self.in_its_words(&installed, why);
             self.take_away(&doing)?;
+            if called_off {
+                return Err(Error::Cancelled);
+            }
             return Err(Told::new(format!("{NAME} didn't start, so it was taken off again."))
                 .plain("The app didn't start, so it was taken off again.")
                 .detail(why)
@@ -322,7 +360,7 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         if let Some(problem) = app.problem() {
             return Err(Error::Unsupported(problem));
         }
-        self.mend_now(&app.id, tell)?;
+        self.mended(&app.id, tell)?;
         let now = self.installed(&app.id)?;
         if now.app.same_images(app) {
             return Ok(Updated::Same);
@@ -366,17 +404,65 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
                 Ok(Updated::Yes)
             }
             Err(why) => {
+                let called_off = matches!(why, Error::Cancelled);
                 let why = self.in_its_words(target, why);
                 journal::note(format!("It did not start: {why}")); // (not shown)
                 self.put_before_back(target, tell)?;
-                Ok(Updated::WentBack(why))
+                if called_off {
+                    Err(Error::Cancelled)
+                } else {
+                    Ok(Updated::WentBack(why))
+                }
             }
         }
+    }
+
+    /// An update that was cut off after the new version was put in place. That one may be
+    /// converting a large library since, which must not be disturbed: where it runs it is left
+    /// to it, and asked again another time.
+    fn switch_again(&self, doing: &Doing, tell: Tell) -> Result<()> {
+        let target = &doing.target;
+        self.put(target, doing.from.as_ref())?;
+        let up = if target.off {
+            Ok(true)
+        } else if self.runs(target)? {
+            self.answers(target)
+        } else {
+            self.comes_up(target, self.patience.first, tell)
+        };
+        match up {
+            Ok(true) => self.done(doing),
+            Ok(false) => Ok(()),
+            Err(why) => {
+                journal::note(format!("It did not start: {}", self.in_its_words(target, why))); // (not shown)
+                self.put_before_back(target, tell).map(drop)
+            }
+        }
+    }
+
+    /// Is every part of it running, from the very image it should be?
+    fn runs(&self, installed: &Installed) -> Result<bool> {
+        for (name, part) in quadlet::names(installed).iter().zip(&installed.app.parts) {
+            let image = self.machine.ask(&["podman", "container", "inspect", "--format", "{{.ImageName}}", name])?; // (not shown)
+            let unit = self.unit(name)?;
+            let coming = matches!(unit.active, Active::Up | Active::Coming) && unit.restarts < RESTARTS;
+            if !coming || image.stdout.trim() != part.pinned() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Go back to the version before the last update, and its data as it was then.
     pub fn go_back(&self, id: &str, tell: Tell) -> Result<Installed> {
         let _one_at_a_time = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+        // (Straight from an update that is not finished: it is what the person has enough of.)
+        if let Some(doing) = self.doing(id)?.filter(|doing| doing.stage == Stage::Switching) {
+            let old = self.put_before_back(&doing.target, tell)?;
+            // (And the images the update would have let go.)
+            self.done(&doing)?;
+            return Ok(old);
+        }
         self.mend_now(id, tell)?;
         let now = self.installed(id)?;
         let old = self.before(id)?;
@@ -397,6 +483,11 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
     fn finish_going_back(&self, doing: &Doing, tell: Tell) -> Result<()> {
         let (target, from) = (&doing.target, doing.from.as_ref());
         tell(Step::GoingBack);
+        // (The way back is not called off: there would be nothing to go to.)
+        let tell: Tell = &mut |step| {
+            tell(step);
+            true
+        };
         let home = self.home(&target.app.id);
         self.stop(from.unwrap_or(target))?;
         self.inside(PUT_BACK, &[&home])?;
@@ -424,6 +515,19 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         self.mend_now(id, tell)
     }
 
+    /// Before something else is done with it.
+    fn mended(&self, id: &str, tell: Tell) -> Result<()> {
+        self.mend_now(id, tell)?;
+        match self.doing(id)? {
+            None => Ok(()),
+            Some(_) => Err(Told::new(format!("{NAME} is still starting after its update."))
+                .plain("The app is still starting after its update.")
+                .detail("With a large library that can take a while. Try again when it is running.")
+                .action(Action::TryAgain)
+                .into()),
+        }
+    }
+
     fn mend_now(&self, id: &str, tell: Tell) -> Result<()> {
         let Some(doing) = self.doing(id)? else { return Ok(()) };
         journal::note(format!("Finishing what was cut off: {:?}", doing.stage)); // (not shown)
@@ -440,7 +544,7 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
             Stage::Changing => self.finish_changing(&doing, tell),
             // (The new version may have been running for days, with nobody to say it had
             // come up: it is asked again, and kept if it does.)
-            Stage::Switching => self.switch(&doing, tell).map(drop),
+            Stage::Switching => self.switch_again(&doing, tell),
             Stage::GoingBack => self.finish_going_back(&doing, tell),
             Stage::Removing => self.take_away(&doing),
         }
@@ -449,7 +553,10 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
     fn undo_copying(&self, now: &Installed, tell: Tell) -> Result<()> {
         self.inside(COPY_CUT, &[&self.home(&now.app.id)])?;
         if !now.off {
-            self.start(now, self.patience.first, tell)?;
+            self.start(now, self.patience.first, &mut |step| {
+                tell(step);
+                true
+            })?;
         }
         self.done(&Doing::new(Stage::Copying, now, None))
     }
@@ -483,7 +590,7 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
 
     fn change(&self, id: &str, change: &dyn Fn(&mut Installed), tell: Tell) -> Result<Installed> {
         let _one_at_a_time = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
-        self.mend_now(id, tell)?;
+        self.mended(id, tell)?;
         let old = self.installed(id)?;
         let mut new = old.clone();
         change(&mut new);
@@ -498,18 +605,18 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
 
     fn finish_changing(&self, doing: &Doing, tell: Tell) -> Result<()> {
         let (new, from) = (&doing.target, doing.from.as_ref());
-        let mut set = |one: &Installed, was: Option<&Installed>| {
+        let mut set = |one: &Installed, was: Option<&Installed>, back: bool| {
             self.stop(was.unwrap_or(one))?;
             self.put(one, was)?;
             if one.off {
                 Ok(())
             } else {
-                self.start(one, self.patience.first, tell)
+                self.start(one, self.patience.first, &mut |step| tell(step) || back)
             }
         };
-        let (Err(why), Some(old)) = (set(new, from), from) else { return self.done(doing) };
+        let (Err(why), Some(old)) = (set(new, from, false), from) else { return self.done(doing) };
         let why = self.in_its_words(new, why);
-        set(old, Some(new))?;
+        set(old, Some(new), true)?;
         self.done(doing)?;
         Err(Told::new(format!("{NAME} didn't start that way, so nothing was changed."))
             .plain("The app didn't start that way, so nothing was changed.")
@@ -568,7 +675,7 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         self.take_files(&names)?;
         self.said_well(&["systemctl", "--user", "daemon-reload"])?;
         let data = match (doing.stage, doing.data_too) {
-            (Stage::Installing, _) => "as it was", // (not shown)
+            (Stage::Installing, _) => "restore", // (not shown)
             (_, true) => "gone",
             (_, false) => "kept",
         };
@@ -754,6 +861,14 @@ sync ."#, // (not shown)
 
     /// Start it with the computer from now on, and now, and wait until it answers.
     fn start(&self, installed: &Installed, patience: Duration, tell: Tell) -> Result<()> {
+        match self.comes_up(installed, patience, tell)? {
+            true => Ok(()),
+            false => Err(Error::Unsupported("It was started, but did not answer in time.".into())),
+        }
+    }
+
+    /// The same, saying whether it answered in that time: if not, it is running and may yet.
+    fn comes_up(&self, installed: &Installed, patience: Duration, tell: Tell) -> Result<bool> {
         tell(Step::Starting);
         // Without this it would run only while the person is signed in. (Asks for nothing
         // where they are signed in at the computer; elsewhere it may be refused, and the app
@@ -761,7 +876,6 @@ sync ."#, // (not shown)
         let linger = self.machine.ask(&["loginctl", "enable-linger"]); // (not shown)
         if !linger.is_ok_and(|said| said.code == 0) {
             journal::note("It starts when you sign in: the system did not let it start before that.");
-            // (not shown)
         }
         let names: Vec<String> = quadlet::names(installed).iter().map(|name| format!("{name}.service")).collect();
         // (Whatever it failed at before is not counted.)
@@ -785,12 +899,14 @@ sync ."#, // (not shown)
                 return Err(Error::Unsupported(failed.into()));
             }
             if self.answers(installed)? {
-                return Ok(());
+                return Ok(true);
             }
             if started.elapsed() >= patience {
-                return Err(Error::Unsupported("It was started, but did not answer in time.".into()));
+                return Ok(false);
             }
-            tell(Step::Starting);
+            if !tell(Step::Starting) {
+                return Err(Error::Cancelled);
+            }
         }
     }
 
@@ -850,12 +966,7 @@ sync ."#, // (not shown)
             for line in log.stdout.lines() {
                 journal::note(format!("{name}: {line}")); // (not shown)
             }
-            let wrong = |line: &&str| {
-                let low = line.to_lowercase();
-                ["error", "fatal", "fail", "exception", "denied"].iter().any(|word| low.contains(word)) // (not shown)
-                    && !low.contains(".service") // (not shown)
-            };
-            if let Some(line) = log.stdout.lines().rev().find(wrong) {
+            if let Some(line) = log.stdout.lines().rev().find(|line| sounds_wrong(line)) {
                 said += &format!(" It said: {}", line.trim().chars().take(200).collect::<String>());
                 break;
             }
@@ -931,8 +1042,9 @@ if [ -d "$1/data" ]; then du -sk "$1/data" | awk '{print "data", $1}'; else echo
                 continue;
             }
             journal::note(format!("Downloading {image}")); // (not shown)
-                                                           // Podman says nothing of how far it is. What it has fetched is first put in a
-                                                           // folder, which is one of ours here, and its size is the answer.
+
+            // Podman says nothing of how far it is. What it has fetched is first put in a
+            // folder, which is one of ours here, and its size is the answer.
             let pull = r#"rm -rf "$1" && mkdir -p "$1" && TMPDIR="$1" exec podman pull -q "$2""#; // (not shown)
             let on = AtomicBool::new(true);
             let pulled = std::thread::scope(|scope| {
@@ -968,6 +1080,10 @@ if [ -d "$1/data" ]; then du -sk "$1/data" | awk '{print "data", $1}'; else echo
             })?;
             before += part.sizes.get(processor.trim()).copied().unwrap_or(0);
         }
+        // Podman leaves its last files to the computer to write down when it pleases: with the
+        // power cut soon after, the app was there and could not be started.
+        let written = r#"sync -f "$(podman info --format '{{.Store.GraphRoot}}')" || true"#; // (not shown)
+        self.machine.script(written, &[])?;
         tell(Step::Downloading(of, of));
         Ok(())
     }

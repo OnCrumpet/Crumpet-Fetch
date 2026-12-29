@@ -24,6 +24,15 @@ pub trait Machine: Send + Sync {
 
     /// Its address for the other devices at home, where it is known.
     fn address(&self) -> Option<String>;
+
+    /// The person's password there, for as long as the store runs: for a computer that has no
+    /// way of its own to ask them for it.
+    fn remember(&self, _password: &str) {}
+
+    /// The person takes the computer off their list: leave nothing of this device there.
+    fn let_go(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 impl dyn Machine + '_ {
