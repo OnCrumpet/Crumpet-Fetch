@@ -31,6 +31,9 @@ pub struct Asked {
     pub memory: Option<u64>,
     /// The graphics card's own memory, in bytes, where it is asked for by itself.
     pub graphics_memory: Option<u64>,
+    /// That was said in one breath with several cards, and may be the size of one of them:
+    /// "GTX 1060 6GB or RX 580 with 8GB VRAM".
+    pub memory_of_one: bool,
     /// Room on the disk, in bytes.
     pub space: Option<u64>,
     /// A solid-state drive is required (in the minimum), or advised (in the recommended).
@@ -224,7 +227,10 @@ fn asked(html: &str, recommended: bool) -> Asked {
             }
             "graphics" | "videocard" | "graphicscard" | "video" | "gpu" => {
                 set(&mut asked.graphics);
-                asked.graphics_memory = asked.graphics_memory.or_else(|| memory_in(value));
+                if asked.graphics_memory.is_none() {
+                    asked.graphics_memory = memory_in(value);
+                    asked.memory_of_one = asked.graphics_memory.is_some() && cards(value).len() > 1;
+                }
             }
             "vram" | "videomemory" | "graphicsmemory" | "videoram" => {
                 asked.graphics_memory = asked.graphics_memory.or_else(|| size(value, GIB).map(|(bytes, _)| bytes));
@@ -385,7 +391,8 @@ impl Needs {
                 // What is set aside for a processor's own graphics is not missing: a handheld
                 // with 16 GB may say that it has 12.
                 let kept: u64 = if discrete(here).is_empty() {
-                    here.graphics.iter().filter_map(|one| one.memory).fold(0, u64::saturating_add)
+                    let built_in = here.graphics.iter().filter(|one| !workstation(&one.name));
+                    built_in.filter_map(|one| one.memory).fold(0, u64::saturating_add)
                 } else {
                     0
                 };
@@ -401,11 +408,9 @@ impl Needs {
         let sized = |bytes: Option<u64>, gb| bytes.map(|bytes| in_words(bytes, gb)).unwrap_or_default();
         line(Part::Memory, sized(asked.memory, GIB), sized(here.memory, GIB), verdict, true);
         // A Mac's graphics are part of its processor, and pages may leave them out.
-        let mut card = Verdict::CannotTell;
         let in_processor = asked.graphics.is_empty() && !processors_of(&asked.processor, Maker::Apple).is_empty();
         if !in_processor {
             let (verdict, name) = graphics(asked, here);
-            card = verdict;
             line(Part::Graphics, asked.graphics.clone(), name, verdict, true);
         }
         if let Some(wanted) = asked.graphics_memory {
@@ -413,12 +418,9 @@ impl Needs {
             // of the computer's, as much as they need.
             let has = discrete(here).into_iter().filter_map(|(at, _)| here.graphics[at].memory).max();
             let verdict = has.map_or(Verdict::CannotTell, |has| Verdict::of(has as f64 >= wanted as f64 * 0.9));
-            // ("GTX 1060 6GB or RX 580 with 8GB VRAM": it may be the size of the other card alone.)
-            let others = verdict == Verdict::NotEnough && cards(&asked.graphics).len() > 1;
-            let verdict = if others { Verdict::CannotTell } else { verdict };
-            if !(others && card == Verdict::Enough) {
-                line(Part::GraphicsMemory, in_words(wanted, GIB), sized(has, GIB), verdict, true);
-            }
+            let of_another = asked.memory_of_one && verdict == Verdict::NotEnough;
+            let verdict = if of_another { Verdict::CannotTell } else { verdict };
+            line(Part::GraphicsMemory, in_words(wanted, GIB), sized(has, GIB), verdict, true);
         }
         if own && here.os == Os::Windows && !asked.directx.is_empty() {
             // What Windows itself brings. Whether the graphics card keeps up is the card's line.
@@ -584,7 +586,11 @@ fn processor(asked: &Asked, here: &Computer) -> Verdict {
 /// Not where it names one that is not known here ("Snapdragon X Elite", "Core i5 at 3 GHz").
 fn speed(text: &str, here: &Computer) -> Verdict {
     let text = text.to_lowercase();
-    let words: Vec<&str> = text.split(|c: char| !(c.is_alphanumeric() || c == '.')).filter(|w| !w.is_empty()).collect();
+    let words: Vec<&str> = text
+        .split(|c: char| !(c.is_alphanumeric() || c == '.'))
+        // ("Intel(R) Core(TM) 2 Duo")
+        .filter(|w| !matches!(*w, "" | "r" | "tm"))
+        .collect();
     const NAMES: [&str; 14] = [
         "i3",
         "i5",
@@ -614,8 +620,10 @@ fn speed(text: &str, here: &Computer) -> Verdict {
             mhz = mhz.max(Some((ghz * 1000.0) as u32));
         }
         // (In "Intel Core 2 Duo" it is a name.)
-        let named = matches!(words.get(n + 2), Some(&("2" | "duo" | "solo" | "quad" | "extreme")));
-        if next.starts_with("core") && !(next == "core" && named) {
+        let after = |at: usize| words.get(n + at).copied().unwrap_or("");
+        let model = |word: &str| matches!(word, "duo" | "solo" | "quad" | "extreme");
+        let named = next == "core2" || next == "core" && (model(after(2)) || after(2) == "2" && model(after(3)));
+        if next.starts_with("core") && !named {
             let many = match *word {
                 "single" | "one" => 1,
                 "dual" | "two" => 2,
@@ -661,6 +669,13 @@ fn discrete(here: &Computer) -> Vec<(usize, Vec<Card>)> {
         (at, named)
     });
     read.filter(|(_, named)| !named.is_empty()).collect()
+}
+
+/// A card with its own memory that is not known by its number here: a workstation's.
+fn workstation(name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["nvidia", "quadro", "tesla", "firepro", "radeon pro"].iter().any(|said| name.contains(said))
+    // (not shown)
 }
 
 /// The graphics cards, and the name of the one that the answer is about.
