@@ -121,7 +121,7 @@ impl Device {
         write(path.join("_retail_/WTF/Config.wtf"), "SET mine");
         // Left by an uninstall: no program, so not the game.
         write(path.join("_classic_/WTF/Config.wtf"), "SET old");
-        let places = Places { os: Os::Windows, warcraft: vec![path], steam: vec![] };
+        let places = Places { os: Os::Windows, warcraft: vec![path], steam: vec![], roaming: None };
         find_in(&places, &[], &Place::Warcraft(vec![])).pop().unwrap()
     }
 
@@ -134,7 +134,7 @@ impl Device {
         );
         write(steam.join("common/Vikings Game/vikings.exe"), "MZ");
         write(steam.join("common/Vikings Game/vikings_Data/level0"), "a level");
-        let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam] };
+        let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam], roaming: None };
         find_in(&places, &[], &Place::BepInEx(892970)).pop().unwrap()
     }
 
@@ -804,7 +804,7 @@ fn games_are_found_where_launchers_put_them_and_only_with_their_program() {
     at.iter().for_each(|prefix| write(prefix.join(game), "MZ"));
     write(home.join("Games/other/drive_c/Program Files/World of Warcraft/_retail_/WTF/x"), "no game");
     let warcraft = in_prefixes(&prefixes(&own, &home, std::slice::from_ref(&steam)));
-    let places = Places { os: Os::Linux, warcraft, steam: vec![steam] };
+    let places = Places { os: Os::Linux, warcraft, steam: vec![steam], roaming: None };
     let mut found: Vec<PathBuf> = all_in(&places, &[]).into_iter().map(|game| game.path).collect();
     let mut wanted: Vec<PathBuf> =
         at.iter().map(|prefix| prefix.join("drive_c/Program Files (x86)/World of Warcraft")).collect();
@@ -828,7 +828,7 @@ fn a_manifest_that_leads_out_of_steams_folder_is_not_followed() {
     let device = device("manifest");
     let game = device.unity();
     let steam = device.root.join("steamapps");
-    let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam.clone()] };
+    let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam.clone()], roaming: None };
     assert_eq!(all_in(&places, &[]), [game]);
     write(device.root.join("steamapps/other/x.exe"), "MZ");
     write(device.root.join("steamapps/other/x_Data/a"), "x");
@@ -872,4 +872,94 @@ fn a_game_that_is_open_is_not_changed() {
     assert_eq!(said(device.put(&plug_in, &game, zip.clone())).summary, "Close the game first.");
     drop(held);
     device.put(&plug_in, &game, zip).unwrap();
+}
+
+/// Balatro on Linux, its loader and a mod, each as its maker's file has it.
+#[test]
+fn a_mod_for_balatro_goes_where_the_game_saves_and_its_loader_beside_the_game() {
+    let device = device("balatro");
+    let steam = device.root.join("steamapps");
+    write(
+        steam.join("appmanifest_2379780.acf"),
+        "\"AppState\"\n{\n\"name\" \"Balatro\"\n\"StateFlags\" \"4\"\n\"installdir\" \"Balatro\"\n}",
+    );
+    write(steam.join("common/Balatro/Balatro.exe"), "MZ");
+    let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam.clone()], roaming: None };
+    let place = |folder: &str| Place::Balatro { folder: folder.to_string() };
+    let game = find_in(&places, &[], &place("Fox")).pop().unwrap();
+    assert_eq!(find_in(&places, &[], &Place::Lovely), std::slice::from_ref(&game));
+    assert!(all_in(&places, &[]).contains(&game));
+    let fox = Package {
+        needs: vec![(AppId::new(SourceKind::Own, "ann/smods"), String::new())],
+        ..package("ann/fox", "2", place("Fox"))
+    };
+    let packed = [
+        ("Fox-main/fox.lua", "print(1)"),
+        ("Fox-main/lovely/a.toml", "[manifest]"),
+        ("Fox-main/assets/1x/fox.png", "picture"),
+        ("Fox-main/LICENSE", "free"),
+        ("Fox-main/.github/a.json", "{}"),
+        ("Fox-main/tools/pack.py", "import os"),
+    ];
+    // Never started: there is no folder for mods yet, and none is made up.
+    assert_eq!(said(device.put(&fox, &game, plain_zip(&packed))).summary, "Start Balatro once first.");
+    let saves = steam.join("compatdata/2379780/pfx/drive_c/users/steamuser/AppData/Roaming/Balatro");
+    write(saves.join("1/profile.jkr"), "mine");
+    let before = all_of(&device.root.join("steamapps"));
+
+    let done = device.put(&fox, &game, plain_zip(&packed)).unwrap();
+    assert_eq!(
+        names(&saves),
+        [
+            "1/profile.jkr",
+            "Mods/Fox/LICENSE",
+            "Mods/Fox/assets/1x/fox.png",
+            "Mods/Fox/fox.lua",
+            "Mods/Fox/lovely/a.toml"
+        ]
+    );
+    assert_eq!(done.needs_launch_option.as_deref(), Some("WINEDLLOVERRIDES=\"winmm=n,b\" %command%"));
+    assert_eq!((done.game.as_path(), done.outside.as_deref()), (game.path.as_path(), Some(saves.as_path())));
+    let loader = package("a/lovely-injector", "0.9", Place::Lovely);
+    assert!(!loader_is_here(&game));
+    let told = said(device.put(&loader, &game, plain_zip(&[("winmm.dll", "MZ"), ("other.dll", "MZ")])));
+    assert!(told.detail.contains("other.dll"), "{told:?}");
+    let lovely = device.put(&loader, &game, plain_zip(&[("winmm.dll", "MZ")])).unwrap();
+    assert_eq!(names(&game.path), ["Balatro.exe", "winmm.dll"]);
+    assert!(loader_is_here(&game));
+
+    // What the person unpacked there counts as there; a name that only begins alike does not.
+    assert_eq!(missing(&device.dirs, &fox, &game).unwrap().len(), 1);
+    std::fs::create_dir_all(saves.join("Mods/smodsextra")).unwrap();
+    assert_eq!(missing(&device.dirs, &fox, &game).unwrap().len(), 1);
+    std::fs::create_dir_all(saves.join("Mods/smods-main")).unwrap();
+    assert_eq!(missing(&device.dirs, &fox, &game).unwrap(), []);
+    for name in ["smodsextra", "smods-main"] {
+        std::fs::remove_dir(saves.join("Mods").join(name)).unwrap();
+    }
+
+    // Two mods in one file, a mod without a folder around it, and one with a library in it.
+    let two = plain_zip(&[("One/a.lua", "1"), ("Two/lovely/a.toml", "2"), ("README.md", "x")]);
+    let both = device.put(&package("ann/two", "1", place("Pair")), &game, two).unwrap();
+    assert_eq!(
+        both.files.iter().map(|put| put.path.as_str()).collect::<Vec<_>>(),
+        ["Mods/One/a.lua", "Mods/Two/lovely/a.toml"]
+    );
+    let bare = plain_zip(&[("README.md", "x"), ("lovely/a.toml", "1"), ("src/a.lua", "2")]);
+    let bare = device.put(&package("ann/bare", "1", place("Bare")), &game, bare).unwrap();
+    assert_eq!(
+        bare.files.iter().map(|put| put.path.as_str()).collect::<Vec<_>>(),
+        ["Mods/Bare/README.md", "Mods/Bare/lovely/a.toml", "Mods/Bare/src/a.lua"]
+    );
+    let library = plain_zip(&[("Bad/a.lua", "1"), ("Bad/a.dll", "MZ")]);
+    assert!(said(device.put(&package("ann/bad", "1", place("Bad")), &game, library)).detail.contains("Bad/a.dll"));
+
+    // Another mod may not have the same folder, and all of it goes without a trace.
+    let told = said(device.put(&package("bob/fox", "1", place("Fox")), &game, plain_zip(&packed)));
+    assert_eq!(told.summary, "Remove fox first: it has files in the same place.");
+    // (The first made the folder that they are all in, so it goes last.)
+    for one in [&lovely, &both, &bare, &done] {
+        remove(&device.dirs, one).unwrap();
+    }
+    assert_eq!(all_of(&device.root.join("steamapps")), before);
 }

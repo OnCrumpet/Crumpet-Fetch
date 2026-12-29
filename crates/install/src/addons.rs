@@ -13,6 +13,9 @@
 //!   game's folder, and plug-ins for it, which go below `BepInEx`. Those are programs, run
 //!   by the game with all that it may do. Nothing here can tell a good one from a bad one:
 //!   that is for whoever offers them to say.
+//! - **Balatro**, from Steam: mods are Lua, pictures and sounds, each in a folder of its own
+//!   where the game keeps what it saves (`Balatro/Mods`). The loader Lovely, a library, goes
+//!   into the game's folder. A mod's code runs in the game with all that it may do.
 //!
 //! What holds for both:
 //!
@@ -44,7 +47,7 @@ mod unpack;
 pub use games::{find_game, games_here, Build, Game, GameFolder};
 
 use crate::install::{journal, sha256_of, Dirs};
-use crumpet_fetch::addons::{Package, Place, Warcraft};
+use crumpet_fetch::addons::{Package, Place, Warcraft, BALATRO};
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::library::{now_unix, write_private};
@@ -59,7 +62,7 @@ use std::path::{Path, PathBuf};
 /// One file that was put into a game.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Put {
-    /// From the game's folder, with `/` between folders.
+    /// From the game's folder (or [`Installed::outside`]), with `/` between folders.
     pub path: String,
     pub size: u64,
     pub sha256: String,
@@ -78,6 +81,10 @@ pub struct Installed {
     pub version: String,
     /// The game's folder.
     pub game: PathBuf,
+    /// The folder its files are in, where that is not the game's own (see
+    /// [`GameFolder::mods`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outside: Option<PathBuf>,
     /// The game's number at Steam; 0 for World of Warcraft.
     pub steam: u64,
     /// The versions of World of Warcraft it is in, by their folders (`_retail_`).
@@ -96,6 +103,11 @@ pub struct Installed {
 }
 
 impl Installed {
+    /// The folder that its files' paths begin at.
+    fn root(&self) -> &Path {
+        self.outside.as_deref().unwrap_or(&self.game)
+    }
+
     /// What the person does to have the add-on in their game. World of Warcraft may be
     /// open while one is put in; it reads its add-ons again when told to.
     pub fn next_step(&self) -> &'static str {
@@ -453,6 +465,7 @@ fn is_open(program: &Path) -> bool {
 /// The game's folder as it really is, with what is there now: the page that offered it may
 /// have been open for days.
 struct Target {
+    /// Where its files' paths begin: the game's folder, or the one it reads its mods from.
     root: PathBuf,
     versions: Vec<Warcraft>,
     build: Build,
@@ -486,8 +499,31 @@ fn target(place: &Place, folder: &GameFolder) -> Result<Target> {
             }
             Ok(Target { root, versions: Vec::new(), build })
         }
+        (Place::Balatro { .. } | Place::Lovely, Game::Steam(BALATRO)) => {
+            let os = if folder.build == Build::Proton { Os::Linux } else { Os::Windows };
+            let (build, program) = games::program_in(&root, os, BALATRO).ok_or_else(gone)?;
+            if build == Build::Mac {
+                // (Lovely is started by a script there, and not by Steam.)
+                return Err(Told::new("Crumpet Market can't add mods to Balatro on a Mac yet.").into());
+            }
+            if is_open(&program) {
+                return Err(game_is_open());
+            }
+            let root = match place {
+                Place::Lovely => root,
+                _ => folder.mods.as_ref().and_then(|mods| std::fs::canonicalize(mods).ok()).ok_or_else(not_started)?,
+            };
+            Ok(Target { root, versions: Vec::new(), build })
+        }
         _ => Err(not_for_it()),
     }
+}
+
+fn not_started() -> Error {
+    Told::new("Start Balatro once first.")
+        .detail("The folder for its mods is where it saves, and is made the first time it starts.")
+        .action(Action::TryAgain)
+        .into()
 }
 
 /// An add-on's name with its maker's before it, as Thunderstore writes it and names its
@@ -509,8 +545,12 @@ fn full_name(id: &AppId) -> Result<String> {
 /// The launch option without which Steam starts the game with no add-ons, where it needs
 /// one. On Linux, Proton uses its own `winhttp.dll` unless told to take the game's; a game
 /// built for Linux or a Mac is started through BepInEx's script.
-fn launch_option(root: &Path, build: Build) -> Option<String> {
+fn launch_option(place: &Place, root: &Path, build: Build) -> Option<String> {
     match build {
+        // (Each of Balatro's mods needs Lovely, which is what this is for.)
+        Build::Proton if matches!(place, Place::Balatro { .. } | Place::Lovely) => {
+            Some("WINEDLLOVERRIDES=\"winmm=n,b\" %command%".to_string()) // (not shown)
+        }
         Build::Windows => None,
         Build::Proton => Some("WINEDLLOVERRIDES=\"winhttp=n,b\" %command%".to_string()), // (not shown)
         Build::Linux | Build::Mac => {
@@ -618,6 +658,8 @@ fn put_in(
         Place::Warcraft(_) => unpack::for_warcraft(&entries, &versions)?,
         Place::BepInEx(_) => unpack::for_bepinex(&entries, &full_name(&package.id)?)?,
         Place::BepInExItself(_) => unpack::for_the_loader(&entries, build)?,
+        Place::Balatro { folder } => unpack::for_balatro(&entries, folder)?,
+        Place::Lovely => unpack::for_lovely(&entries)?,
     };
     for name in &sorted.left_out {
         journal::note(format!("Left out: {name}")); // (not shown)
@@ -700,6 +742,7 @@ fn put_in(
         name: package.name.clone(),
         version: package.version.clone(),
         game: folder.path.clone(),
+        outside: folder.mods.clone().filter(|_| matches!(package.place, Place::Balatro { .. })),
         steam: match folder.game {
             Game::Steam(number) => number,
             Game::Warcraft(_) => 0,
@@ -716,7 +759,7 @@ fn put_in(
     let carried = carry_out(dirs, &mut kept, doing, |kept| {
         // (Which script there is to start it with is known once it is there.)
         result.needs_launch_option = match folder.game {
-            Game::Steam(_) => launch_option(&root, build),
+            Game::Steam(_) => launch_option(&package.place, &root, build),
             Game::Warcraft(_) => None,
         };
         result.folders = still_used(&root, &result.folders);
@@ -778,7 +821,7 @@ fn parted(all: &[Installed], id: &AppId, root: &Path, versions: &[String]) -> (V
     let id = id.to_string();
     let (mut its, mut others) = (Vec::new(), Vec::new());
     for one in all {
-        if one.id != id || !same_folder(&one.game, root) {
+        if one.id != id || !same_folder(one.root(), root) {
             others.push(one.clone());
             continue;
         }
@@ -838,7 +881,7 @@ fn standing_there(
     others: &[Installed],
     away: &HashSet<String>,
 ) -> Result<Vec<String>> {
-    let others: Vec<&Installed> = others.iter().filter(|one| same_folder(&one.game, root)).collect();
+    let others: Vec<&Installed> = others.iter().filter(|one| same_folder(one.root(), root)).collect();
     let taken_by = |folder: &str| others.iter().find(|one| one.files.iter().any(|put| in_folder(&put.path, folder)));
     let another = |one: &Installed| -> Error {
         Told::new(format!("Remove {} first: it has files in the same place.", one.name)).into()
@@ -923,10 +966,10 @@ pub fn remove(dirs: &Dirs, add_on: &Installed) -> Result<Removed> {
     let Some(one) = kept.installed.iter().find(|one| its(one)).cloned() else {
         return Err(Error::NotFound("This add-on isn't installed any more.".to_string()));
     };
-    let Ok(root) = std::fs::canonicalize(&one.game) else {
+    let Ok(root) = std::fs::canonicalize(one.root()) else {
         // The game may be gone, or on a disk that is not here now. Which of them it is
         // shows by the folder it is in: with that gone too, nothing is forgotten.
-        if !one.game.parent().is_some_and(Path::is_dir) {
+        if !one.root().parent().is_some_and(Path::is_dir) {
             return Err(Told::new("The disk this game is on isn't here.")
                 .detail(one.game.display().to_string())
                 .action(Action::TryAgain)
@@ -939,7 +982,7 @@ pub fn remove(dirs: &Dirs, add_on: &Installed) -> Result<Removed> {
     if kept.doing.iter().any(|doing| same_folder(&doing.game, &root)) {
         return Err(not_mended());
     }
-    if one.steam != 0 && games::unity_in(&root, Os::Windows).is_some_and(|(_, program)| is_open(&program)) {
+    if one.steam != 0 && games::program_in(&one.game, Os::Windows, one.steam).is_some_and(|(_, at)| is_open(&at)) {
         return Err(game_is_open());
     }
     let staging = format!("{STAGING}{}", new_name());
@@ -988,8 +1031,13 @@ pub fn remember_folder(dirs: &Dirs, platform: &crumpet_fetch::platform::Platform
     all.into_iter().find(|folder| same_folder(&folder.path, &path)).ok_or_else(changed_meanwhile)
 }
 
-/// Is BepInEx in this game, whoever put it there?
+/// Is what loads mods in this game (BepInEx, or Lovely for Balatro), whoever put it there?
 pub fn loader_is_here(folder: &GameFolder) -> bool {
+    if folder.game == Game::Steam(BALATRO) {
+        // (Lovely went by another of Windows' names before.)
+        return [unpack::LOVELY, "version.dll"].iter().any(|name| folder.path.join(name).is_file());
+        // (not shown)
+    }
     let core = folder.path.join("BepInEx").join("core"); // (not shown)
     let names = std::fs::read_dir(core).into_iter().flatten().flatten();
     names.filter_map(|entry| entry.file_name().into_string().ok()).any(|name| {
@@ -998,11 +1046,26 @@ pub fn loader_is_here(folder: &GameFolder) -> bool {
     })
 }
 
+/// Is this add-on among the game's mods, put there by somebody else? By the name of its
+/// folder, which people leave as it was when they unpacked it: `smods-main` is `smods`.
+fn put_by_somebody(folder: &GameFolder, id: &AppId) -> bool {
+    let mods = folder.mods.as_ref().map(|mods| mods.join("Mods")); // (not shown)
+    let name = id.key.rsplit('/').next().unwrap_or_default().to_lowercase();
+    // (Steamodded's project has a short name, and its folder often the long one.)
+    let names = [name.as_str(), if name == "smods" { "steamodded" } else { &name }]; // (not shown)
+    let entries = mods.into_iter().flat_map(std::fs::read_dir).flatten().flatten();
+    entries.filter_map(|entry| entry.file_name().into_string().ok()).any(|there| {
+        let there = there.to_lowercase();
+        let is = |name: &str| there.strip_prefix(name).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric));
+        names.into_iter().any(is)
+    })
+}
+
 /// Which add-ons this one needs that Crumpet has not put into the game in `folder`, or only
 /// in an older version than it names. Install them first, in the order [`plan`] gives.
 ///
-/// BepInEx that somebody else put there counts as there, whatever its version: it is the
-/// person's, and asking for it would stop at theirs every time.
+/// A loader that somebody else put there counts as there, whatever its version, and so does a
+/// mod of Balatro's: it is the person's, and asking for it would stop at theirs every time.
 pub fn missing(dirs: &Dirs, package: &Package, folder: &GameFolder) -> Result<Vec<(AppId, String)>> {
     let kept = Kept::open(dirs)?;
     let into: Vec<String> = match (&package.place, &folder.game) {
@@ -1016,12 +1079,14 @@ pub fn missing(dirs: &Dirs, package: &Package, folder: &GameFolder) -> Result<Ve
         let id_text = id.to_string();
         let new_enough: Vec<&&Installed> = here
             .iter()
-            .filter(|one| one.id == id_text && !crumpet_fetch::version::is_newer(version, &one.version))
+            .filter(|one| one.id == id_text)
+            .filter(|one| version.is_empty() || !crumpet_fetch::version::is_newer(version, &one.version))
             .collect();
         let known = here.iter().any(|one| one.id == id_text);
-        let is_loader = id.key.to_lowercase().contains("bepinexpack"); // (not shown)
+        let is_loader = ["bepinexpack", "/lovely-injector"].iter().any(|name| id.key.to_lowercase().contains(name)); // (not shown)
+        let by_somebody = || (is_loader && loader_is_here(folder)) || put_by_somebody(folder, id);
         match into.is_empty() {
-            true => !new_enough.is_empty() || (!known && is_loader && loader_is_here(folder)),
+            true => !new_enough.is_empty() || (!known && by_somebody()),
             false => into.iter().all(|version| new_enough.iter().any(|one| one.versions.contains(version))),
         }
     };

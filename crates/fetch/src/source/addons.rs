@@ -1,7 +1,8 @@
 //! What other players made for a game: add-ons for World of Warcraft, from their
-//! projects on GitHub, and mods for games on Steam, from Thunderstore. Each has a page of
-//! its own here, and says which game it is for. (Which games there are is in
-//! [`crate::addons::games`].)
+//! projects on GitHub, and mods for games on Steam, from Thunderstore and from lists that a
+//! game's players keep. Each has a page of its own here, and says which game it is for. (Which
+//! games there are is in [`crate::addons::games`]; the lists, each with what it allows, are in
+//! the modules below: [`balatro`].)
 //!
 //! **Thunderstore is switched off** (see [`AddOns::asking_thunderstore`]): it says nowhere
 //! whether an app that earns money may read its lists, and its `robots.txt` asks programs to
@@ -21,6 +22,8 @@
 //!   website asks, and are not among the documented ones. Those can't be searched by name
 //!   (`/api/experimental/package/` takes no notice of `q`), and answer a handful of
 //!   requests with a check for browsers.
+
+mod balatro;
 
 use super::github::{GitHub, Repo, SearchResponse};
 use super::Source;
@@ -132,6 +135,31 @@ pub struct AddOns {
     /// there is no answer that the cache keeps.)
     without: Mutex<HashSet<String>>,
     thunderstore: bool,
+    /// The sites that are one list each.
+    lists: Vec<(Site, Box<dyn OneList>)>,
+}
+
+/// A site that is one list of one game's add-ons, which is had whole and looked through
+/// here. (An add-on's key says `whose` it is, and its `name`.)
+trait OneList: Send + Sync {
+    /// Everything on it that can be installed from here, the most used first, where the list
+    /// says that. Asked for where it is not here yet, or is old.
+    fn all(&self) -> Result<Vec<AppSummary>>;
+    /// The same as far as it is here already. Nobody is asked.
+    fn known(&self) -> Vec<AppSummary>;
+    /// The newest version of one.
+    fn version(&self, whose: &str, name: &str) -> Option<String>;
+    fn package(&self, id: AppId, whose: &str, name: &str, wanted: Option<&str>) -> Result<Package>;
+    /// More about it than its summary.
+    fn about(&self, whose: &str, name: &str) -> Result<Option<String>>;
+}
+
+/// These lists have the newest version of each add-on, and no other.
+fn only_the_newest(wanted: Option<&str>, newest: &str) -> Result<()> {
+    match wanted.filter(|wanted| *wanted != newest) {
+        Some(wanted) => Err(Error::NotFound(format!("Version {wanted} of this add-on can no longer be downloaded."))),
+        None => Ok(()),
+    }
 }
 
 /// `release.json`, as BigWigs' packager attaches it to a release.
@@ -373,6 +401,7 @@ impl AddOns {
         AddOns {
             github: GitHub::with_api(http.clone(), api).without_lists(),
             api: api.trim_end_matches('/').to_string(),
+            lists: vec![(Site::BalatroIndex, Box::new(balatro::Balatro::new(http.clone())))],
             http,
             without: Mutex::default(),
             thunderstore: false,
@@ -388,7 +417,17 @@ impl AddOns {
 
     /// Is this game's site one that is asked?
     fn asks_for(&self, game: &Game) -> bool {
-        game.site == Site::GitHub || self.thunderstore
+        !matches!(game.site, Site::Thunderstore { .. }) || self.thunderstore
+    }
+
+    /// The one list this site is.
+    fn list(&self, site: Site) -> Option<&dyn OneList> {
+        self.lists.iter().find(|(one, _)| *one == site).map(|(_, list)| list.as_ref())
+    }
+
+    /// Those of the lists that are here already whose name holds what was typed.
+    fn known_on_lists(&self, asked: &Asked) -> Vec<AppSummary> {
+        self.lists.iter().flat_map(|(_, list)| list.known()).filter(|app| asked.is_in(&app.name)).collect()
     }
 
     /// The add-on a key is of, and its game.
@@ -511,7 +550,7 @@ impl AddOns {
             asked.is_in(&app.name)
                 || Key::read(&app.id.key).is_some_and(|key| match key {
                     Key::GitHub { project, .. } => asked.is_in(project.rsplit('/').next().unwrap_or_default()),
-                    Key::Thunderstore { .. } => false,
+                    Key::Thunderstore { .. } | Key::Listed { .. } => false,
                 })
         };
         let lists = self.lists();
@@ -676,7 +715,7 @@ impl AddOns {
     /// fetched already. Nobody is asked: each game's list is a request of its own.
     fn known_at_thunderstore(&self, asked: &Asked) -> Vec<AppSummary> {
         let mut found: Vec<AppSummary> = Vec::new();
-        for game in GAMES.iter().filter(|game| game.site != Site::GitHub && self.asks_for(game)) {
+        for game in GAMES.iter().filter(|game| matches!(game.site, Site::Thunderstore { .. }) && self.asks_for(game)) {
             for page in 1..=PAGES {
                 let Some(answer) = self.http.kept(&self.listing_at(game, "", page)) else { break };
                 let some = self.read_listing(game, &answer).map(|(some, _)| some).unwrap_or_default();
@@ -889,7 +928,8 @@ impl Source for AddOns {
         self.search_in_full(query, limit).map(|(found, _)| found)
     }
 
-    /// One request, or none. Thunderstore is searched one game at a time, so it is asked
+    /// One request, or none. A list that is had whole is looked through where it is here, and
+    /// asked for where its game is typed too. Thunderstore is searched one game at a time, so it is asked
     /// where the game is typed too ("valheim inventory"). Otherwise what is known of it is
     /// what a game's page has listed before. That something was not heard is no word for
     /// the person: they searched for apps. (The game itself is put before its add-ons by the
@@ -899,6 +939,13 @@ impl Source for AddOns {
         let letters = asked.words.iter().map(|word| word.chars().count()).sum::<usize>();
         let (mut found, heard) = match asked.game {
             Some(game) if !self.asks_for(game) => (Vec::new(), true),
+            Some(game) if game.site.is_one_list() => {
+                let all = self.list(game.site).map(|list| list.all());
+                match all {
+                    Some(Ok(all)) => (all.into_iter().filter(|app| asked.is_in(&app.name)).collect(), true),
+                    _ => (Vec::new(), false),
+                }
+            }
             Some(game) if game.site != Site::GitHub => {
                 let answer = self.http.get(&self.listing_at(game, &asked.words.join(" "), 1));
                 match answer.and_then(|answer| self.read_listing(game, &answer)) {
@@ -915,6 +962,7 @@ impl Source for AddOns {
             Some(_) => self.search_warcraft(&asked),
             None => {
                 let (mut found, heard) = self.search_warcraft(&asked);
+                found.extend(self.known_on_lists(&asked));
                 found.extend(self.known_at_thunderstore(&asked));
                 (found, heard)
             }
@@ -944,6 +992,13 @@ impl Source for AddOns {
                 .package_page(game, namespace, name)?
                 .shown(game)
                 .ok_or_else(|| nothing_there(&AppId::new(SourceKind::AddOns, key))),
+            (Key::Listed { site, whose, name, .. }, _) => {
+                let id = AppId::new(SourceKind::AddOns, key);
+                let list = self.list(site).ok_or_else(|| nothing_there(&id))?;
+                let mut app = list.all()?.into_iter().find(|app| app.id == id).ok_or_else(|| nothing_there(&id))?;
+                app.version = list.version(whose, name).or(app.version);
+                Ok(app)
+            }
         }
     }
 
@@ -951,6 +1006,18 @@ impl Source for AddOns {
         let (namespace, name, game) = match self.read(key)? {
             (Key::GitHub { project, .. }, _) => return self.project_releases(project),
             (Key::Thunderstore { namespace, name, .. }, game) => (namespace, name, game),
+            (Key::Listed { .. }, _) => {
+                let package = self.add_on_package(key, None)?;
+                let (size, sum) = (package.size.unwrap_or(0), package.sha256.map(|sum| format!("sha256:{sum}"))); // (not shown)
+                return Ok(vec![Release {
+                    version: package.version,
+                    published: String::new(),
+                    prerelease: false,
+                    downloads: None,
+                    notes: String::new(),
+                    assets: vec![to_install(package.file_name, size, package.url, sum)],
+                }]);
+            }
         };
         if is(&MANAGERS, namespace, name) {
             return Ok(Vec::new());
@@ -999,6 +1066,7 @@ impl Source for AddOns {
             (Key::Thunderstore { namespace, name, .. }, game) => {
                 self.package_page(game, namespace, name).ok()?.latest_version_number
             }
+            (Key::Listed { site, whose, name, .. }, _) => self.list(site)?.version(whose, name),
         };
         keys.iter().filter_map(|key| Some((key.clone(), newest(key)?))).collect()
     }
@@ -1015,13 +1083,14 @@ impl Source for AddOns {
                 };
                 Ok(Some(super::flathub::strip_html(&written.html)).filter(|text| !text.is_empty()))
             }
+            Key::Listed { site, whose, name, .. } => self.list(site).map_or(Ok(None), |list| list.about(whose, name)),
         }
     }
 
     fn file_address(&self, key: &str, path: &str) -> Option<String> {
         match self.read(key).ok()?.0 {
             Key::GitHub { project, .. } => self.github.file_address(project, path),
-            Key::Thunderstore { .. } => None,
+            Key::Thunderstore { .. } | Key::Listed { .. } => None,
         }
     }
 
@@ -1033,6 +1102,11 @@ impl Source for AddOns {
     fn community_add_ons(&self, game: &AppId, limit: usize) -> Result<Vec<AppSummary>> {
         match games::game(game) {
             Some(game) if game.site == Site::GitHub => self.for_warcraft(limit),
+            Some(game) if game.site.is_one_list() => {
+                let mut all = self.list(game.site).map_or(Ok(Vec::new()), |list| list.all())?;
+                all.truncate(limit);
+                Ok(all)
+            }
             Some(game) if self.asks_for(game) => self.community(game, limit),
             _ => Ok(Vec::new()),
         }
@@ -1045,6 +1119,10 @@ impl Source for AddOns {
             (Key::Thunderstore { namespace, name, .. }, game) => {
                 self.thunderstore_package(id, game, (namespace, name), version)
             }
+            (Key::Listed { site, whose, name, .. }, _) => match self.list(site) {
+                Some(list) => list.package(id, whose, name, version),
+                None => Err(nothing_there(&id)),
+            },
         }
     }
 }

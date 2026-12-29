@@ -3,7 +3,7 @@
 
 use super::{Kept, Told};
 use crate::install::Dirs;
-use crumpet_fetch::addons::{Place, Warcraft};
+use crumpet_fetch::addons::{Place, Warcraft, BALATRO};
 use crumpet_fetch::error::Result;
 use crumpet_fetch::platform::{Os, Platform};
 use crumpet_fetch::source::steam;
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 pub enum Game {
     /// World of Warcraft, and which of its versions are in the folder.
     Warcraft(Vec<Warcraft>),
-    /// A game made with Unity, by its number at Steam.
+    /// A game from Steam, by its number there: one made with Unity, or Balatro.
     Steam(u64),
 }
 
@@ -35,6 +35,9 @@ pub struct GameFolder {
     pub name: String,
     pub path: PathBuf,
     pub build: Build,
+    /// Where the game reads its mods, for one that does so outside its own folder: Balatro's
+    /// are below the folder that it saves to. (That is made when the game first starts.)
+    pub mods: Option<PathBuf>,
     /// The person said where it is (see [`super::remember_folder`]).
     pub chosen: bool,
 }
@@ -49,6 +52,8 @@ pub(super) struct Places {
     pub warcraft: Vec<PathBuf>,
     /// Steam's `steamapps` folders.
     pub steam: Vec<PathBuf>,
+    /// Where programs on Windows keep what is a person's: `%APPDATA%`.
+    pub roaming: Option<PathBuf>,
 }
 
 impl Places {
@@ -75,7 +80,7 @@ impl Places {
             }
             _ => Vec::new(),
         };
-        Places { os: platform.os, warcraft, steam }
+        Places { os: platform.os, warcraft, steam, roaming: var("APPDATA") } // (not shown)
     }
 }
 
@@ -164,6 +169,39 @@ pub(super) fn unity_in(folder: &Path, os: Os) -> Option<(Build, PathBuf)> {
     on_windows.or_else(on_linux).or_else(on_a_mac)
 }
 
+/// Balatro in this folder: what it is built for and its program. (It is made with LÖVE.)
+fn balatro_in(folder: &Path, os: Os) -> Option<(Build, PathBuf)> {
+    let windows = if os == Os::Linux { Build::Proton } else { Build::Windows };
+    let (program, app) = (folder.join("Balatro.exe"), folder.join("Balatro.app")); // (not shown)
+    match (program.is_file(), app.is_dir()) {
+        (true, _) => Some((windows, program)),
+        (_, true) => Some((Build::Mac, app)),
+        _ => None,
+    }
+}
+
+/// The game of this number at Steam in this folder: what it is built for and its program.
+pub(super) fn program_in(folder: &Path, os: Os, number: u64) -> Option<(Build, PathBuf)> {
+    match number {
+        BALATRO => balatro_in(folder, os),
+        _ => unity_in(folder, os),
+    }
+}
+
+/// The folder Balatro saves to: LÖVE's, for a game of that name.
+/// \[As Lovely's instructions have it, read on 2026-12-29. Not tried with the game.\]
+fn balatro_saves(places: &Places, folder: &Path, build: Build) -> Option<PathBuf> {
+    let roaming = match build {
+        Build::Windows => places.roaming.clone()?,
+        // (Proton's Windows for a game is in the same library as the game.)
+        Build::Proton => {
+            folder.parent()?.parent()?.join(format!("compatdata/{BALATRO}/pfx/drive_c/users/steamuser/AppData/Roaming"))
+        } // (not shown)
+        Build::Linux | Build::Mac => return None,
+    };
+    Some(roaming.join("Balatro")) // (not shown)
+}
+
 fn warcraft(places: &Places, chosen: &[PathBuf]) -> Vec<GameFolder> {
     let build = match places.os {
         Os::Windows => Build::Windows,
@@ -178,15 +216,16 @@ fn warcraft(places: &Places, chosen: &[PathBuf]) -> Vec<GameFolder> {
         let real = std::fs::canonicalize(path).ok().filter(|real| !versions.is_empty() && !seen.contains(real))?;
         seen.push(real);
         let name = WARCRAFT.to_string();
-        Some(GameFolder { game: Game::Warcraft(versions), name, path: path.clone(), build, chosen })
+        Some(GameFolder { game: Game::Warcraft(versions), name, path: path.clone(), build, mods: None, chosen })
     })
     .collect()
 }
 
 fn from_steam(places: &Places, number: u64) -> Option<GameFolder> {
     let (path, name) = steam::installed_folder(&places.steam, &number.to_string())?;
-    let (build, _) = unity_in(&path, places.os)?;
-    Some(GameFolder { game: Game::Steam(number), name, path, build, chosen: false })
+    let (build, _) = program_in(&path, places.os, number)?;
+    let mods = if number == BALATRO { balatro_saves(places, &path, build) } else { None };
+    Some(GameFolder { game: Game::Steam(number), name, path, build, mods, chosen: false })
 }
 
 /// Where the game that `place` names is on this device: none, one, or several (World of
@@ -199,11 +238,12 @@ pub(super) fn find_in(places: &Places, chosen: &[PathBuf], place: &Place) -> Vec
     match place {
         Place::Warcraft(_) => warcraft(places, chosen),
         Place::BepInEx(number) | Place::BepInExItself(number) => from_steam(places, *number).into_iter().collect(),
+        Place::Balatro { .. } | Place::Lovely => from_steam(places, BALATRO).into_iter().collect(),
     }
 }
 
 /// Every game on this device that add-ons can go into: World of Warcraft, and Steam's games
-/// made with Unity. (Whether anybody publishes add-ons for one is for finding to say.)
+/// made with Unity and Balatro. (Whether anybody publishes add-ons for one is for finding to say.)
 pub fn games_here(dirs: &Dirs, platform: &Platform) -> Vec<GameFolder> {
     all_in(&Places::of(dirs, platform), &chosen(dirs))
 }

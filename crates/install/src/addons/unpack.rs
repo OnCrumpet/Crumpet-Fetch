@@ -288,6 +288,112 @@ pub(super) fn for_warcraft(all: &[Entry], versions: &[Warcraft]) -> Result<Sorte
     Ok(sorted)
 }
 
+/// What Balatro and its loaders read, and what comes with a mod for people to read.
+const FOR_BALATRO: [&str; 20] = [
+    "lua",
+    "toml",
+    "json",
+    "png",
+    "jpg",
+    "jpeg",
+    "ogg",
+    "wav",
+    "mp3",
+    "fs",
+    "vs",
+    "glsl",
+    "ttf",
+    "otf",
+    "fnt",
+    "csv",
+    "txt",
+    "md",
+    "po",
+    "lovelyignore",
+]; // (not shown)
+
+/// Where a mod for Balatro goes: into a folder of its own among the others, `folder`. Lovely
+/// looks for its patches straight in that folder and no deeper, so the folders that only
+/// wrap a mod (`Name-main`, as GitHub packs a project) are left away. A file that holds
+/// several mods beside each other has a folder for each.
+/// \[Tried on the files of some thirty mods, on 2026-12-29.\]
+pub(super) fn for_balatro(all: &[Entry], folder: &str) -> Result<Sorted> {
+    if let Some(library) = all.iter().find(|entry| is_library(entry.name())) {
+        return Err(can_be_run(&library.whole()));
+    }
+    if let Some(why) = wrong_with(folder) {
+        return Err(unsafe_file(folder, why));
+    }
+    // (A project's own tools and settings, of which the game has no use, are left out: also
+    // programs, which are never put anywhere.)
+    let hidden = |part: &String| part.starts_with('.') && part != ".lovelyignore"; // (not shown)
+    let known = |entry: &&Entry| {
+        let name = entry.name().to_lowercase();
+        !entry.path.iter().any(hidden) && (FOR_BALATRO.contains(&ending(&name).as_str()) || TO_READ.contains(&&*name))
+    };
+    let (good, left): (Vec<&Entry>, Vec<&Entry>) = all.iter().partition(known);
+    // Is the folder this deep in it a mod's own? A mod's code or its patches lie there.
+    let is_a_mod = |top: &[String]| {
+        good.iter().filter_map(|entry| entry.path.strip_prefix(top)).any(|rest| match rest {
+            [name] => matches!(ending(name).as_str(), "lua" | "json" | "toml"), // (not shown)
+            [folder, _, ..] => folder == "lovely",                              // (not shown)
+            [] => false,
+        })
+    };
+    let mut top: Vec<String> = Vec::new();
+    let tops: Vec<Vec<String>> = loop {
+        if is_a_mod(&top) {
+            break vec![top];
+        }
+        let inside = good.iter().filter_map(|entry| entry.path.strip_prefix(top.as_slice()));
+        let folders: BTreeSet<&String> = inside.filter(|rest| rest.len() > 1).map(|rest| &rest[0]).collect();
+        let below = |name: &String| [top.as_slice(), std::slice::from_ref(name)].concat();
+        match folders.into_iter().collect::<Vec<_>>()[..] {
+            [only] => top = below(only),
+            ref several => break several.iter().map(|name| below(name)).filter(|top| is_a_mod(top)).collect(),
+        }
+    };
+    let mut sorted = Sorted { left_out: left.into_iter().map(Entry::whole).collect(), ..Sorted::default() };
+    let several = tops.len() > 1;
+    for entry in good {
+        let Some(top) = tops.iter().find(|top| entry.path.starts_with(top)) else {
+            sorted.left_out.push(entry.whole());
+            continue;
+        };
+        let own = if several { top.last().map_or(folder, String::as_str) } else { folder };
+        let own = format!("Mods/{own}"); // (not shown)
+        let to = format!("{own}/{}", entry.path[top.len()..].join("/"));
+        sorted.own.insert(own);
+        sorted.files.push(Going { entry: entry.clone(), to, settings: false });
+    }
+    match sorted.files.is_empty() {
+        true => Err(holds_nothing()),
+        false => Ok(sorted),
+    }
+}
+
+/// Lovely is one library, by the name of one of Windows' own, which the game loads in its
+/// place. Nothing else belongs beside the game.
+pub(super) const LOVELY: &str = "winmm.dll"; // (not shown)
+
+pub(super) fn for_lovely(all: &[Entry]) -> Result<Sorted> {
+    if let Some(other) =
+        all.iter().find(|entry| (is_run(entry.name()) || is_library(entry.name())) && entry.whole() != LOVELY)
+    {
+        return Err(can_be_run(&other.whole()));
+    }
+    let (loader, left): (Vec<&Entry>, Vec<&Entry>) = all.iter().partition(|entry| entry.whole() == LOVELY);
+    let going = |entry: &&Entry| Going { entry: (*entry).clone(), to: LOVELY.to_string(), settings: false };
+    match loader.is_empty() {
+        true => Err(holds_nothing()),
+        false => Ok(Sorted {
+            files: loader.iter().map(going).collect(),
+            own: BTreeSet::new(),
+            left_out: left.into_iter().map(Entry::whole).collect(),
+        }),
+    }
+}
+
 /// Where a plug-in for BepInEx goes, by the rules Thunderstore's own programs follow: a
 /// folder called after one of BepInEx's goes into that one, under the add-on's full name;
 /// what is in no such folder goes beside its plug-ins, without the folders it was in.

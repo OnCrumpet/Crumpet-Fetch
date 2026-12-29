@@ -2,6 +2,8 @@
   of Warcraft's from GitHub. What fourteen Steam games have at Thunderstore (Valheim, Lethal
   Company, Risk of Rain 2 and others, see `addons::games::GAMES`) is written and switched
   off until Thunderstore says that an app may read its lists.
+- Balatro's mods are found too: some 440, from the Balatro Mod Index, whose list comes with
+  Crumpet Fetch. (The index has not been looked after since September 2026.)
 - `Catalog::community_add_ons` lists what players made for a game, the most used first. A
   search finds them by name and has their game before them. Family mode holds for both.
 - `Catalog::add_on_package` tells everything that is needed to put an add-on into its game:
@@ -9,3 +11,5 @@
   it is for, and the add-ons it needs itself.
 - `Action::AddOn` and `Format::AddOn` are new: a program that matches on either has one more
   case.
+- `addons::Place` has new kinds: a program that matches on it has more cases. In
+  `Package::needs`, no version means that any will do.

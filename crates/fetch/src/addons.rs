@@ -23,7 +23,8 @@ pub struct Package {
     /// 64 letters of hexadecimal, where the site says.
     pub sha256: Option<String>,
     pub place: Place,
-    /// Other add-ons it does not work without, each with the version it names.
+    /// Other add-ons it does not work without, each with the version it names (none, where
+    /// any will do).
     pub needs: Vec<(AppId, String)>,
 }
 
@@ -38,7 +39,16 @@ pub enum Place {
     BepInEx(u64),
     /// BepInEx itself, as a site packs it for that game: into the game's own folder.
     BepInExItself(u64),
+    /// Balatro: into a folder of this name among its mods, which are not in the game's own
+    /// folder but where it keeps what was saved.
+    Balatro { folder: String },
+    /// Lovely, the loader without which Balatro takes no notice of mods: into the game's own
+    /// folder.
+    Lovely,
 }
+
+/// Balatro's number at Steam.
+pub const BALATRO: u64 = 2_379_780;
 
 /// The versions of World of Warcraft that are played side by side, each in a folder of its
 /// own beside the others.

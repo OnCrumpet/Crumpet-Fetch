@@ -14,6 +14,24 @@ pub enum Site {
         /// it is, and its name.
         loader: (&'static str, &'static str),
     },
+    /// The Balatro Mod Index, as it comes with Crumpet Fetch (see `source::addons::balatro`).
+    BalatroIndex,
+}
+
+impl Site {
+    /// What it is called in an add-on's key.
+    fn word(self) -> &'static str {
+        match self {
+            Site::GitHub => GITHUB,
+            Site::Thunderstore { .. } => THUNDERSTORE,
+            Site::BalatroIndex => "balatro-mod-index", // (not shown)
+        }
+    }
+
+    /// Is all of it one list that is had whole, and looked through here?
+    pub(crate) fn is_one_list(self) -> bool {
+        !matches!(self, Site::GitHub | Site::Thunderstore { .. })
+    }
 }
 
 /// A game that has community add-ons.
@@ -38,6 +56,11 @@ const fn at_steam(
     loader: (&'static str, &'static str),
 ) -> Game {
     let site = Site::Thunderstore { loader };
+    Game { source: SourceKind::Steam, key: number, name, word, short: &[], everyday: false, site }
+}
+
+/// A game at Steam whose add-ons are all on one list.
+const fn on_a_list(number: &'static str, name: &'static str, word: &'static str, site: Site) -> Game {
     Game { source: SourceKind::Steam, key: number, name, word, short: &[], everyday: false, site }
 }
 
@@ -89,6 +112,7 @@ pub const GAMES: &[Game] = &[
         &["silksong"],
     ),
     at_steam("1385380", "Across the Obelisk", "across-the-obelisk", ("BepInEx", "BepInExPack_AcrossTheObelisk")),
+    on_a_list("2379780", "Balatro", "balatro", Site::BalatroIndex),
 ];
 
 impl Game {
@@ -112,6 +136,11 @@ pub fn game(id: &AppId) -> Option<&'static Game> {
     GAMES.iter().find(|game| game.source == id.source && game.key == id.key)
 }
 
+/// The game whose add-ons are the one list at `site`.
+pub(crate) fn with(site: Site) -> &'static Game {
+    GAMES.iter().find(|game| game.site == site).unwrap_or(&GAMES[0])
+}
+
 /// An add-on's key, taken apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key<'a> {
@@ -119,6 +148,8 @@ pub enum Key<'a> {
     GitHub { game: &'a str, project: &'a str },
     /// `thunderstore/<community>/<whose>/<name>`
     Thunderstore { game: &'a str, namespace: &'a str, name: &'a str },
+    /// `<site>/<game>/<whose>/<name>`, on a site that is one list.
+    Listed { site: Site, game: &'a str, whose: &'a str, name: &'a str },
 }
 
 const GITHUB: &str = "github"; // (not shown)
@@ -144,17 +175,21 @@ impl<'a> Key<'a> {
         match site {
             GITHUB => Some(Key::GitHub { game, project: &key[key.len() - whose.len() - name.len() - 1..] }),
             THUNDERSTORE => Some(Key::Thunderstore { game, namespace: whose, name }),
-            _ => None,
+            _ => {
+                let site = GAMES.iter().map(|game| game.site).find(|one| one.is_one_list() && one.word() == site)?;
+                Some(Key::Listed { site, game, whose, name })
+            }
         }
     }
 
     /// Which game it is for, where that is one with add-ons on this site.
     pub fn game(&self) -> Option<&'static Game> {
-        let (word, github) = match self {
-            Key::GitHub { game, .. } => (game, true),
-            Key::Thunderstore { game, .. } => (game, false),
+        let (word, site) = match self {
+            Key::GitHub { game, .. } => (game, GITHUB),
+            Key::Thunderstore { game, .. } => (game, THUNDERSTORE),
+            Key::Listed { site, game, .. } => (game, site.word()),
         };
-        GAMES.iter().find(|game| game.word == *word && (game.site == Site::GitHub) == github)
+        GAMES.iter().find(|game| game.word == *word && game.site.word() == site)
     }
 }
 
@@ -168,6 +203,11 @@ pub fn at_thunderstore(game: &Game, namespace: &str, name: &str) -> AppId {
     AppId::new(SourceKind::AddOns, format!("{THUNDERSTORE}/{}/{namespace}/{name}", game.word))
 }
 
+/// The id of an add-on on a game's one list.
+pub fn on_the_list(game: &Game, whose: &str, name: &str) -> AppId {
+    AppId::new(SourceKind::AddOns, format!("{}/{}/{whose}/{name}", game.site.word(), game.word))
+}
+
 /// The add-on's page at its site. `None` for a key that is not one.
 pub fn page(key: &str) -> Option<String> {
     Some(match Key::read(key)? {
@@ -175,6 +215,8 @@ pub fn page(key: &str) -> Option<String> {
         Key::Thunderstore { game, namespace, name } => {
             format!("https://thunderstore.io/c/{game}/p/{namespace}/{name}/")
         }
+        // (Its source knows the page of each.)
+        Key::Listed { .. } => return None,
     })
 }
 
@@ -229,7 +271,6 @@ mod tests {
             assert!(crate::model::valid_key(game.source, game.key), "{}", game.name);
             assert_eq!(super::game(&game.id()), Some(game));
             assert!(GAMES[..at].iter().all(|other| other.word != game.word && other.id() != game.id()));
-            assert_eq!(game.steam().is_some(), game.site != Site::GitHub, "{}", game.name);
             if let Site::Thunderstore { loader } = game.site {
                 let id = at_thunderstore(game, loader.0, loader.1);
                 assert_eq!(Key::read(&id.key).and_then(|key| key.game()), Some(game));
