@@ -303,7 +303,7 @@ fn cover(place: usize) -> Vec<u8> {
     let [dark, light] = COLOURS[(place * 5 + 1) % COLOURS.len()];
     drawn(400, |x, y| {
         let far = ((x - 0.5).powi(2) + (y - 0.62).powi(2)).sqrt();
-        let ring = (far * (14.0 + (place % 4) as f32 * 3.0)) as usize % 2 == 0;
+        let ring = ((far * (14.0 + (place % 4) as f32 * 3.0)) as usize).is_multiple_of(2);
         match (y > 0.62, ring) {
             (true, _) => mix(dark, light, (y - 0.62) * 0.9),
             (false, true) => light,
