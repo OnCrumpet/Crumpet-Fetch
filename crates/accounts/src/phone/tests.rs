@@ -105,6 +105,12 @@ fn a_store_is_signed_in_to_by_scanning_or_by_typing() {
     for (what, words, answer) in [
         (What::Gog, "one-time-code_1", "one-time-code_1".to_string()),
         (What::Epic, "0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef".into()),
+        (What::Streaming, " abcdEFGH0123456789abcdEFGH0123456789 ", "abcdEFGH0123456789abcdEFGH0123456789".into()),
+        (
+            What::Server,
+            r#"{"address":" nas:8096 ","name":"ana","password":" kept as it is "}"#,
+            r#"{"address":"nas:8096","name":"ana","password":" kept as it is "}"#.into(),
+        ),
     ] {
         let waiting = FromPhone::start_on(here, what, "en", "Look at your TV", "Sent.").unwrap();
         assert_eq!(waiting.code(), None, "this is no address of a home network, and the page would refuse it");
@@ -134,6 +140,32 @@ fn an_address_no_home_network_has_offers_no_codes() {
     {
         assert_eq!(reached_by_the_page(home.parse().unwrap()), yes, "{home}");
     }
+}
+
+/// Which sign-in a typed code is for is in its first letter: a new one must not be read as
+/// Steam's, whose letters are an address to go to at once.
+#[test]
+fn every_kind_has_a_number_of_its_own() {
+    let all = [What::Gog, What::Epic, What::Amazon, What::Streaming, What::Server];
+    let numbers: std::collections::BTreeSet<u8> = all.iter().map(|what| what.number()).collect();
+    assert_eq!(numbers.len(), all.len());
+    assert!(!numbers.contains(&(STEAM as u8)) && numbers.iter().all(|number| *number < 8));
+    for what in all {
+        let code = Typed::new(what, ip(10, 0, 0, 5), 49_200, 7).unwrap().shown();
+        assert!(as_the_page_would(&code, "words").unwrap().starts_with("http://10.0.0.5:49200/"), "{what:?}");
+    }
+}
+
+#[test]
+fn what_is_said_of_a_server_is_an_address_at_least_and_the_password_is_in_no_log() {
+    let said = OwnServer::of(r#"{"address":"nas"}"#).unwrap();
+    assert_eq!((said.address.as_str(), said.name.as_str(), said.password.as_str()), ("nas", "", ""));
+    for not in ["nas", "{}", r#"{"address":"  "}"#, r#"{"address":"a\nb"}"#] {
+        assert_eq!(OwnServer::of(not), None, "{not}");
+    }
+    assert_eq!(OwnServer::of(&format!(r#"{{"address":"{}"}}"#, "a".repeat(301))), None);
+    let whole = OwnServer::of(r#"{"address":"nas","name":"ana","password":"hush"}"#).unwrap();
+    assert!(!format!("{whole:?}").contains("hush"));
 }
 
 /// Amazon's page has to be opened with what the TV will hand on with the code.
