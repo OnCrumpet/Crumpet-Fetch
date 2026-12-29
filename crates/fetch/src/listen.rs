@@ -131,7 +131,7 @@ pub(crate) fn may_ask(url: &str) -> bool {
 
 /// The same address over https. (Port 80 is plain http's own: where it is written out, the
 /// one of https takes its place.)
-pub(crate) fn over_https(url: &str) -> String {
+pub fn over_https(url: &str) -> String {
     match url.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => {
             let (host, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));

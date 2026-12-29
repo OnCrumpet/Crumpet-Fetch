@@ -161,19 +161,24 @@ fn decode(
         while let Ok((asked, place)) = sought.try_recv() {
             (turn, to) = (asked, Some(place));
         }
+        let mut goes_on = true;
         if let Some(place) = to.take() {
             some.clear();
-            if let Err(why) = reading.seek(place) {
+            goes_on = match reading.seek(place) {
                 // (Where the server does not say how long it is, the way back is from its
                 // beginning.)
-                if reading.is_file || matches!(why, Error::Network(_) | Error::Cancelled) {
-                    return Err(why);
+                Err(why) if reading.is_file || matches!(why, Error::Network(_) | Error::Cancelled) => return Err(why),
+                Err(_) => {
+                    reading = open()?;
+                    reading.seek(place)?
                 }
-                reading = open()?;
-                reading.seek(place)?;
-            }
+                Ok(goes_on) => goes_on,
+            };
+            come = place;
         }
-        let Some(mut at) = reading.next(&mut some)? else {
+        // (Past its end is its end.)
+        let next = if goes_on { reading.next(&mut some)? } else { None };
+        let Some(mut at) = next else {
             some.resize(BLOCK * 2, 0.0);
             let last = Fed::Block { turn, at: reading.seconds.unwrap_or(come), sound: std::mem::take(&mut some) };
             if give.send(last).is_err() || give.send(Fed::Ended(turn)).is_err() {

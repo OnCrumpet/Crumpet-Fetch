@@ -50,10 +50,19 @@ impl From {
         // Where a file was in the end, which is asked for the parts of it: the same address
         // may lead to another copy the next time, with other advertisements.
         let landed: Mutex<Option<String>> = Mutex::default();
+        let heard = AtomicBool::new(false);
         From::new(move |from| {
             let known = landed.lock().unwrap().clone();
             let again = known.and_then(|landed| stream::open(&http, &landed, from, plain).ok());
-            let sound = again.map_or_else(|| stream::open(&http, &address, from, plain), Ok)?;
+            let sound = again.map_or_else(|| stream::open(&http, &address, from, plain), Ok).map_err(|e| match e {
+                // (It was heard before: this is an outage, and no reason to ask for anything.)
+                Error::PlainHttp { url, .. } if heard.load(Ordering::Relaxed) => Error::Network(url),
+                Error::Status { code: code @ 500.., url } if heard.load(Ordering::Relaxed) => {
+                    Error::Network(format!("{url} answered {code}")) // (not shown)
+                }
+                e => e,
+            })?;
+            heard.store(true, Ordering::Relaxed);
             *landed.lock().unwrap() = sound.whole.map(|_| sound.address.clone());
             Ok(sound)
         })
@@ -83,6 +92,59 @@ const RATES: std::ops::RangeInclusive<u32> = 4_000..=400_000;
 /// recognised is taken for MP3, whose reader looks for a beginning for ever.)
 const NO_SOUND: u64 = if cfg!(test) { 2 << 20 } else { 16 << 20 };
 
+/// What the reading and what fetches for it tell each other.
+#[derive(Default)]
+struct Watch {
+    /// Nobody wants it any more.
+    gone: Arc<AtomicBool>,
+    /// How much was read since there last was sound in it.
+    silent: AtomicU64,
+    /// A place is looked for: all that is read on the way there has sound in it, unheard.
+    finding: AtomicBool,
+    /// Its end was come to.
+    over: AtomicBool,
+}
+
+impl Watch {
+    fn may_go_on(&self) -> Result<()> {
+        if self.gone.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        if self.silent.load(Ordering::Relaxed) > NO_SOUND {
+            return Err(not_read("nothing that is sound")); // (not shown)
+        }
+        Ok(())
+    }
+
+    fn has_read(&self, bytes: u64) {
+        if !self.finding.load(Ordering::Relaxed) {
+            self.silent.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// Read so much and throw it away, for as long as somebody waits for what is after it.
+    /// `counts`: it is not known to have sound in it.
+    fn past(&self, body: &mut dyn Read, length: u64, counts: bool) -> Result<u64> {
+        let (mut some, mut past) = ([0; 16 << 10], 0);
+        while past < length {
+            self.may_go_on()?;
+            let most = (length - past).min(some.len() as u64) as usize;
+            match body.read(&mut some[..most]) {
+                Ok(0) => break,
+                Ok(read) => {
+                    past += read as u64;
+                    if counts {
+                        self.has_read(read as u64);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(network(e)),
+            }
+        }
+        Ok(past)
+    }
+}
+
 pub struct Reading {
     reader: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
@@ -96,8 +158,7 @@ pub struct Reading {
     pub playing: Arc<Mutex<String>>,
     /// Why the network gave no more, where it did not.
     lost: Arc<Mutex<Option<Error>>>,
-    /// How much was read since there last was sound in it.
-    silent: Arc<AtomicU64>,
+    watch: Arc<Watch>,
     even: Even,
     samples: Vec<f32>,
 }
@@ -123,9 +184,9 @@ impl Reading {
         let playing = sound.playing.clone();
         let (is_file, declared) = (sound.whole.is_some(), sound.codec);
         let lost = Arc::new(Mutex::new(None));
-        let silent = Arc::new(AtomicU64::new(0));
+        let watch = Arc::new(Watch { gone, ..Watch::default() });
         let mut source = Source::new(from.clone(), sound, lost.clone());
-        (source.ends, source.gone, source.silent) = (!live, gone, silent.clone());
+        (source.ends, source.watch) = (!live, watch.clone());
         let kind = source.kind().map_err(|e| lost.lock().unwrap().take().unwrap_or_else(|| network(e)))?;
         let bytes = MediaSourceStream::new(Box::new(source), MediaSourceStreamOptions::default());
         let options = FormatOptions::default();
@@ -140,7 +201,7 @@ impl Reading {
         let (decoder, track, base, seconds) = decoder_for(reader.as_ref())?;
         let even = Even::new(RATE);
         let samples = Vec::new();
-        Ok(Reading { reader, decoder, track, base, seconds, is_file, playing, lost, silent, even, samples })
+        Ok(Reading { reader, decoder, track, base, seconds, is_file, playing, lost, watch, even, samples })
     }
 
     /// Add the next stretch to `out`, and say how many seconds in it begins. `None` at the
@@ -187,7 +248,7 @@ impl Reading {
             if self.samples.is_empty() || sides == 0 {
                 continue;
             }
-            self.silent.store(0, Ordering::Relaxed);
+            self.watch.silent.store(0, Ordering::Relaxed);
             self.even.put(&self.samples, sides, rate, out);
             let at = self.base.and_then(|base| base.calc_time(packet.pts)).map_or(0.0, |time| time.as_secs_f64());
             return Ok(Some(at.max(0.0)));
@@ -195,22 +256,32 @@ impl Reading {
         Err(not_read("too much of it is damaged")) // (not shown)
     }
 
-    /// Go to a place, as near as the file lets it be found.
-    pub fn seek(&mut self, seconds: f64) -> Result<()> {
+    /// Go to a place, as near as the file lets it be found. False where it ends before that,
+    /// which is only found out on the way where nothing says how long it is.
+    pub fn seek(&mut self, seconds: f64) -> Result<bool> {
         // (Its very end cannot be gone to, and has nothing to hear.)
         let most = self.seconds.map_or(f64::MAX, |whole| (whole - 1.0).max(0.0));
         let time = Time::try_from_secs_f64(seconds.clamp(0.0, most)).unwrap_or(Time::ZERO);
         let to = || SeekTo::Time { time, track_id: Some(self.track) };
         // Coarse: by the share of the file. To the exact place would be to read all before it,
         // which is the only way where the server does not say how long the file is.
+        self.watch.over.store(false, Ordering::Relaxed);
+        self.watch.finding.store(true, Ordering::Relaxed);
         let gone = self.reader.seek(SeekMode::Coarse, to()).or_else(|e| match e {
             Broken::SeekError(_) => self.reader.seek(SeekMode::Accurate, to()),
             e => Err(e),
         });
-        gone.map_err(|e| said(&self.lost, &e))?;
+        self.watch.finding.store(false, Ordering::Relaxed);
+        self.watch.silent.store(0, Ordering::Relaxed);
+        if let Err(e) = gone {
+            if self.watch.over.load(Ordering::Relaxed) && self.lost.lock().unwrap().is_none() {
+                return Ok(false);
+            }
+            return Err(said(&self.lost, &e));
+        }
         self.decoder.reset();
         self.even = Even::new(RATE);
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -292,9 +363,7 @@ struct Source {
     /// It has an end: an episode whose server does not say how long it is ends where no more
     /// comes, where a station has broken off.
     ends: bool,
-    /// Nobody wants it any more.
-    gone: Arc<AtomicBool>,
-    silent: Arc<AtomicU64>,
+    watch: Arc<Watch>,
 }
 
 impl Source {
@@ -310,8 +379,7 @@ impl Source {
             broke: 0,
             lost,
             ends: true,
-            gone: Arc::default(),
-            silent: Arc::default(),
+            watch: Arc::default(),
         }
     }
 
@@ -369,7 +437,8 @@ impl Source {
         } else {
             self.ahead.clear();
             let body = self.body.as_mut().ok_or(std::io::ErrorKind::NotConnected)?;
-            std::io::copy(&mut body.take(length - seen), &mut std::io::sink())?;
+            let past = self.watch.past(body, length - seen, true);
+            past.map_err(|why| self.give_up(why))?;
         }
         self.skipped += length;
         self.body_at = self.ahead.len() as u64;
@@ -381,8 +450,7 @@ impl Source {
         let mut sound = (self.from.0)(place)?;
         // (A server without parts begins at the front again.)
         if sound.from < place {
-            let gone = std::io::copy(&mut sound.body.by_ref().take(place - sound.from), &mut std::io::sink());
-            gone.map_err(network)?;
+            self.watch.past(&mut sound.body, place - sound.from, false)?;
         }
         (self.body, self.body_at) = (Body::new(sound.body), self.at);
         Ok(())
@@ -425,16 +493,15 @@ impl Read for Source {
             return Ok(some);
         }
         let end = self.whole.map(|whole| whole.saturating_sub(self.skipped));
-        if into.is_empty() || end.is_some_and(|end| self.at >= end) {
+        if into.is_empty() {
+            return Ok(0);
+        }
+        if end.is_some_and(|end| self.at >= end) {
+            self.watch.over.store(true, Ordering::Relaxed);
             return Ok(0);
         }
         loop {
-            if self.gone.load(Ordering::Relaxed) {
-                return Err(self.give_up(Error::Cancelled));
-            }
-            if self.silent.load(Ordering::Relaxed) > NO_SOUND {
-                return Err(self.give_up(not_read("nothing that is sound"))); // (not shown)
-            }
+            self.watch.may_go_on().map_err(|why| self.give_up(why))?;
             if self.body.is_none() || self.body_at != self.at {
                 if let Err(why) = self.open() {
                     return Err(self.give_up(why));
@@ -446,11 +513,12 @@ impl Read for Source {
                     self.at += read as u64;
                     self.body_at = self.at;
                     self.broke = 0;
-                    self.silent.fetch_add(read as u64, Ordering::Relaxed);
+                    self.watch.has_read(read as u64);
                     return Ok(read);
                 }
                 Ok(_) if end.is_none() && self.ends => {
                     self.whole = Some(self.skipped + self.at);
+                    self.watch.over.store(true, Ordering::Relaxed);
                     return Ok(0);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}

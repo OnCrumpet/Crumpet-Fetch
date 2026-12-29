@@ -152,9 +152,8 @@ impl Kept {
     fn over(&self, was: &Written) -> Result<Value> {
         let mut now = serde_json::to_value(self)?;
         for name in ["stations", "shows", "episodes"] {
-            let (Some(now), Some(was)) = (now[name].as_array_mut(), was.get(name).and_then(Value::as_array)) else {
-                continue;
-            };
+            let Some(now) = now[name].as_array_mut() else { continue };
+            let Some(was) = was.get(name).and_then(Value::as_array) else { continue };
             for one in now.iter_mut() {
                 let id = id_of(name, one);
                 if let Some(was) = was.iter().find(|was| id_of(name, was) == id) {
@@ -166,7 +165,24 @@ impl Kept {
                 "shows" => read_one::<Show>(one).is_some(),
                 _ => read_one::<Begun>(one).is_some(),
             };
-            now.extend(was.iter().filter(|one| !known(one)).cloned());
+            for (at, one) in was.iter().enumerate().filter(|(_, one)| !known(one)) {
+                // (Where it was. One that was kept anew since can be read now.)
+                let id = id_of(name, one);
+                if id == [String::new(), String::new()] || now.iter().all(|now| id_of(name, now) != id) {
+                    now.insert(at.min(now.len()), one.clone());
+                }
+            }
+        }
+        for name in ["stations", "shows", "episodes", "plain", "off"] {
+            match (now[name].as_array_mut(), was.get(name)) {
+                (Some(now), Some(Value::Array(was))) if name == "plain" || name == "off" => {
+                    now.extend(was.iter().filter(|one| !one.is_string()).cloned());
+                }
+                (_, None | Some(Value::Array(_))) => {}
+                // (A list that has become something else is only written over by what is new.)
+                (Some(nothing), Some(other)) if nothing.is_empty() => now[name] = other.clone(),
+                _ => {}
+            }
         }
         if let Value::Object(now) = &mut now {
             for (name, value) in was {

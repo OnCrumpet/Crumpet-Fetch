@@ -253,8 +253,9 @@ pub fn read(text: &str, address: &str) -> Option<Feed> {
     if !a_feed || title.is_empty() {
         return None;
     }
-    // (Most feeds are in this order already. One without a day stays with the one before it.)
-    let mut before = i64::MAX;
+    // (Most feeds are in this order already. One without a day stays with the one before it,
+    // and at the beginning with the one after it.)
+    let mut before = episodes.iter().find_map(|episode| episode.published).unwrap_or_default();
     let mut dated: Vec<(i64, Episode)> = Vec::with_capacity(episodes.len());
     for episode in episodes {
         before = episode.published.unwrap_or(before);

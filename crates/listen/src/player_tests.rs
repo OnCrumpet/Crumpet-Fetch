@@ -117,6 +117,19 @@ fn an_episode_whose_length_nobody_says_ends_and_is_gone_back_in() {
     }
 }
 
+#[test]
+fn past_its_end_is_its_end() {
+    let room = Room::new();
+    let server = Arc::new(Serves { live: true, ..Serves::new("audio/mpeg") });
+    for name in ["tones.mp3", "tones.aac", "tones.ogg"] {
+        room.ask.send(Do::Play(Item { from: from(&server, name), live: false, at: 0.0 })).unwrap();
+        room.until(|now| now.is == Is::Playing && now.at >= 1.0);
+        room.ask.send(Do::Seek(30.0)).unwrap();
+        let now = room.until(|now| matches!(now.is, Is::Ended | Is::Failed));
+        assert!(now.is == Is::Ended, "{name}: {now:?}");
+    }
+}
+
 /// Whatever is wrong with a file, it is said, and not waited for for ever.
 #[test]
 fn a_decoder_that_falls_over_is_said_to_have() {

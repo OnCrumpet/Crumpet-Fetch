@@ -122,8 +122,24 @@ fn reach(http: &dyn Http, address: &str, from: u64, plain: bool) -> Result<Heard
         return Err(nothing_there(address));
     }
     let secure = |url: &str| may_ask(url) && url.starts_with("https://"); // (not shown)
-    let first = http.listen(&over_https(address), &secure, from, false);
-    if first.is_ok() || over_https(address) == address {
+    let safe = over_https(address);
+    let mut first = http.listen(&safe, &secure, from, false);
+    // The person is asked about a plain connection only where there is no other: neither for
+    // want of any, nor for a server that is out of order for a moment.
+    let in_doubt = match &first {
+        Err(Error::Network(_) | Error::PlainHttp { .. }) => true,
+        Err(Error::Status { code, .. }) => *code >= 500,
+        _ => false,
+    };
+    if in_doubt && !plain {
+        if !http.is_there(address) {
+            return first;
+        }
+        if http.is_there(&safe) {
+            first = http.listen(&safe, &secure, from, false);
+        }
+    }
+    if first.is_ok() || safe == address {
         return match first {
             // (It answers over https, but leads on to where there is none.)
             Err(_) if plain => http.listen(address, &may_ask, from, true),
@@ -131,10 +147,6 @@ fn reach(http: &dyn Http, address: &str, from: u64, plain: bool) -> Result<Heard
         };
     }
     if !plain {
-        // (No connection at all is no reason to ask for a plain one.)
-        if let (Err(Error::Network(_)), false) = (&first, http.is_there(address)) {
-            return first;
-        }
         let host = address.split("://").nth(1).unwrap_or(address).split(['/', '?', '#']).next().unwrap_or_default();
         return Err(Error::PlainHttp { url: address.to_string(), host: host.to_string() });
     }

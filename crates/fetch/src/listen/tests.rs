@@ -696,6 +696,15 @@ fn what_a_newer_app_wrote_of_a_thing_stays_with_it() {
     assert_eq!((&said["stations"][0]["colour"], said["stations"].as_array().unwrap().len()), (&"red".into(), 2));
     assert_eq!(said["stations"][1], serde_json::json!({"id": 7, "name": "odd"}));
     assert_eq!((&said["episodes"][0]["at"], &said["episodes"][0]["episode"]["chapters"]), (&9.0.into(), &[1].into()));
+    // Its place among the others too, and a list of another kind than this one knows.
+    let written =
+        r#"{"stations":{"by name":[]},"shows":[{"feed":"f"},{"feed":"g","title":8},{"feed":"h"}],"off":[{"until":9}]}"#;
+    std::fs::write(&file, written).unwrap();
+    Kept::change(&file, |kept| kept.listened(&show, &episode, 9.0, None)).unwrap();
+    let said: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(said["stations"], serde_json::json!({"by name": []}));
+    assert_eq!((&said["shows"][1]["feed"], &said["shows"][2]["feed"]), (&"g".into(), &"h".into()));
+    assert_eq!(said["off"], serde_json::json!([{"until": 9}]));
     // One that is broken is put aside, and whoever finds it is told, also who only looked.
     std::fs::write(&file, "{").unwrap();
     assert!(Kept::read(&file).set_aside.is_some_and(|aside| aside.exists()));
@@ -720,6 +729,15 @@ fn a_feed_with_odd_days_is_still_the_newest_first() {
     let titles: Vec<_> = feed.episodes.iter().map(|episode| episode.title.as_str()).collect();
     assert_eq!(titles, ["east", "new", "old", "beside"]);
     assert_eq!(feed.episodes[0].published, Some(1_764_673_200));
+    // The oldest first, and before them all a word about the show, without a day.
+    let text = format!(
+        r#"<rss><channel><title>T</title>{}{}{}</channel></rss>"#,
+        item("word", ""),
+        item("old", "Mon, 01 Dec 2025 15:42:00 +0000"),
+        item("new", "Tue, 02 Dec 2025 10:59:00 GMT"),
+    );
+    let turned = feed::read(&text, "https://c.example/f").unwrap();
+    assert_eq!(turned.episodes[0].title, "new");
     assert_eq!(feed.show.picture.as_deref(), Some("https://c.example/t.png"));
 }
 

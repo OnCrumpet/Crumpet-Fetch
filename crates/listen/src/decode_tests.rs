@@ -14,13 +14,23 @@ pub struct Serves {
     pub no_parts: bool,
     /// A picture this large goes before the sound.
     pub picture: u32,
+    /// The first requests are answered so, one after another: with this code, or as usual.
+    pub codes: Mutex<Vec<Option<u16>>>,
     /// Where each request began.
     pub asked: Mutex<Vec<u64>>,
 }
 
 impl Serves {
     pub fn new(kind: &'static str) -> Serves {
-        Serves { kind, live: false, breaks: None, no_parts: false, picture: 0, asked: Mutex::default() }
+        Serves {
+            kind,
+            live: false,
+            breaks: None,
+            no_parts: false,
+            picture: 0,
+            codes: Mutex::default(),
+            asked: Mutex::default(),
+        }
     }
 }
 
@@ -46,6 +56,10 @@ impl Http for Serves {
 
     fn listen(&self, url: &str, _: &dyn Fn(&str) -> bool, from: u64, _: bool) -> Result<Heard> {
         self.asked.lock().unwrap().push(from);
+        let mut codes = self.codes.lock().unwrap();
+        if let Some(code) = (!codes.is_empty()).then(|| codes.remove(0)).flatten() {
+            return Err(Error::Status { code, url: url.into() });
+        }
         let name = url.rsplit('/').next().unwrap();
         let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sounds").join(name);
         let mut bytes = std::fs::read(file).map_err(|_| Error::NotFound(url.to_string()))?;
@@ -233,6 +247,59 @@ fn what_never_becomes_sound_is_given_up_and_at_once_when_nobody_waits() {
     assert!(format!("{why:?}").contains("nothing that is sound"), "{why:?}");
     let why = Reading::open_while(&noise(), true, Arc::new(AtomicBool::new(true))).err();
     assert!(matches!(why, Some(Error::Cancelled)), "{why:?}");
+}
+
+/// A server that is out of order for a moment is no reason to ask whether a connection
+/// anybody can listen in to will do: less so once it was heard over another.
+#[test]
+fn a_station_that_was_heard_over_https_is_not_asked_about() {
+    let server = Arc::new(Serves { live: true, ..Serves::new("audio/mpeg") });
+    let from = From::address(server.clone(), "http://sound.example/tones.mp3", false);
+    *server.codes.lock().unwrap() = vec![Some(503), None, Some(503), Some(502)];
+    assert!(Reading::open(&from, true).is_ok(), "it is asked once more");
+    let why = Reading::open(&from, true).err();
+    assert!(matches!(why, Some(Error::Network(_))), "{why:?}");
+}
+
+/// An episode of an hour of which nobody says how long it is, `tones.aac` again and again.
+fn hour() -> From {
+    let bytes = std::fs::read("tests/sounds/tones.aac").unwrap().repeat(80);
+    From::new(move |_| {
+        let body = Box::new(Cursor::new(bytes.clone()));
+        Ok(Sound { codec: Codec::Aac, address: String::new(), whole: None, from: 0, playing: Arc::default(), body })
+    })
+}
+
+#[test]
+fn a_place_far_into_a_file_that_cannot_be_jumped_in_is_come_to() {
+    let mut reading = Reading::open(&hour(), false).unwrap();
+    assert!(reading.seek(600.0).unwrap());
+    let mut out = Vec::new();
+    let at = reading.next(&mut out).unwrap().unwrap();
+    assert!((at - 600.0).abs() < 1.0, "{at}");
+}
+
+/// Titles of 256 MB at the front, as many as a file can say it has.
+#[test]
+fn titles_without_an_end_are_not_waited_for() {
+    struct Counts(Arc<AtomicU64>);
+    impl Read for Counts {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            into.fill(0);
+            if self.0.fetch_add(into.len() as u64, Ordering::Relaxed) == 0 {
+                into[..10].copy_from_slice(b"ID3\x03\x00\x00\x7f\x7f\x7f\x7f");
+            }
+            Ok(into.len())
+        }
+    }
+    let read = Arc::new(AtomicU64::new(0));
+    let gives = read.clone();
+    let from = From::new(move |_| {
+        let body = Box::new(Counts(gives.clone()));
+        Ok(Sound { codec: Codec::Mp3, address: String::new(), whole: None, from: 0, playing: Arc::default(), body })
+    });
+    assert!(Reading::open(&from, true).is_err());
+    assert!(read.load(Ordering::Relaxed) < 2 * NO_SOUND, "{read:?}");
 }
 
 /// Some servers do not say how long an episode is, and some say it of a station.

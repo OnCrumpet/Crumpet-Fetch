@@ -355,12 +355,28 @@ fn is_local_ip(ip: std::net::IpAddr) -> bool {
 /// gives to those within it (100.64.0.0/10).
 #[cfg(feature = "net")]
 fn is_at_home(ip: std::net::IpAddr) -> bool {
-    let ip = ip.to_canonical();
+    let ip = match ip.to_canonical() {
+        // (An address of the old kind may be written within one of the new: as it is, or for
+        // a router that takes it out again, 64:ff9b::/96 and 2002::/16.)
+        std::net::IpAddr::V6(v6) => match v6.segments() {
+            [0x64, 0xff9b, 0, 0, 0, 0, a, b] | [0x2002, a, b, ..] => v4_of(a, b),
+            [0, 0, 0, 0, 0, 0, a, b] if a != 0 => v4_of(a, b),
+            _ => std::net::IpAddr::V6(v6),
+        },
+        v4 => v4,
+    };
     let within = match ip {
         std::net::IpAddr::V4(v4) => v4.is_broadcast() || (v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64),
-        std::net::IpAddr::V6(_) => false,
+        // (fec0::/10, which was once for within a house.)
+        std::net::IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfec0,
     };
     is_local_ip(ip) || ip.is_unspecified() || ip.is_multicast() || within
+}
+
+#[cfg(feature = "net")]
+fn v4_of(high: u16, low: u16) -> std::net::IpAddr {
+    let ([a, b], [c, d]) = (high.to_be_bytes(), low.to_be_bytes());
+    std::net::Ipv4Addr::new(a, b, c, d).into()
 }
 
 /// Looks up names, and passes over the addresses that are on the person's own network: a
@@ -2205,6 +2221,29 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "net")]
+    /// Whichever way an address at home is written.
+    #[cfg(feature = "net")]
+    #[test]
+    fn an_address_at_home_is_known_for_one() {
+        for home in [
+            "192.168.1.1",
+            "100.64.0.9",
+            "0.0.0.0",
+            "::ffff:10.0.0.1",
+            "::192.168.1.1",
+            "64:ff9b::c0a8:101",
+            "2002:c0a8:101::1",
+            "fec0::1",
+            "fd00::1",
+            "::1",
+        ] {
+            assert!(super::is_at_home(home.parse().unwrap()), "{home}");
+        }
+        for out in ["8.8.8.8", "64:ff9b::808:808", "2002:808:808::1", "2606:4700::1111"] {
+            assert!(!super::is_at_home(out.parse().unwrap()), "{out}");
+        }
+    }
+
     #[test]
     fn a_redirect_is_followed_however_it_is_written() {
         let here = "https://site.example/dl/latest?os=linux#top";

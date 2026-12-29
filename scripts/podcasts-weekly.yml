@@ -19,11 +19,12 @@ jobs:
       # (The index asks for a name that says who asks, and refuses curl's own.)
       WHO: CrumpetPodcastList/1.0 (+https://github.com/OnCrumpet)
     steps:
-      # Only the script that makes it, from a commit that was looked at.
+      # Only the script that makes it, from a commit that was looked at: what runs here can
+      # write to the lists. When the script changes, its new commit is named here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: OnCrumpet/Crumpet-Fetch
-          ref: main
+          ref: 86ba6e6237e83fb10320c093b23c2e6aa9369bdd
           sparse-checkout: scripts/podcasts.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -34,6 +35,8 @@ jobs:
           curl -fsSL --retry 3 -A "$WHO" https://public.podcastindex.org/podcastindex_feeds.db.tgz | tar -xzO > index/feeds.db
           curl -fsSG --retry 3 -A "$WHO" https://query.wikidata.org/sparql -H 'Accept: text/csv' \
             --data-urlencode "query=$(python3 -I maker/scripts/podcasts.py --query)" -o index/known.csv
+          # (Without it the best known would no longer come first.)
+          test "$(wc -l < index/known.csv)" -gt 5000
       - name: Make the list
         run: |
           python3 -I maker/scripts/podcasts.py index/feeds.db index/known.csv list/podcasts-1.gz
