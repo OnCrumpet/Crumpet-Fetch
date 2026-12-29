@@ -244,7 +244,10 @@ pub fn is_named(query: &str, app: &AppSummary) -> bool {
 /// "alacritty-git"? Never what someone who typed "alacritty" means.
 pub(crate) fn from_newest_code(app: &AppSummary) -> bool {
     matches!(app.id.source, SourceKind::Aur | SourceKind::Pacman)
-        && [app.name.as_str(), &app.id.key].iter().any(|name| name.to_lowercase().ends_with("-git"))
+        && [app.name.as_str(), &app.id.key]
+            .iter()
+            .any(|name| ["-git", "-svn", "-hg"].iter().any(|end| name.to_lowercase().ends_with(end)))
+    // (not shown)
 }
 
 /// Does the name of this app hold every word that was typed, as whole words?

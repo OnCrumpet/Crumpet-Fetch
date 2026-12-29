@@ -877,21 +877,21 @@ impl Catalog {
         if let Some(packaged) = packaged {
             let source = self.sources.iter().find(|s| s.kind() == SourceKind::Aur && self.uses(s.as_ref()));
             let mut more = source.map(|source| source.packagings(&packaged.id.key)).unwrap_or_default();
-            more.retain(|other| {
-                crate::merge::same_app(&packaged, other)
-                    && !found.iter().any(|known| known.id == other.id)
-                    // (On a project's page only those that name the project: see
-                    // `merge::names_project`.)
-                    && (!app.id.source.is_forge() || crate::merge::same_app(app, other))
-                    && !self.left_out(other)
-            });
+            more.retain(|other| !found.iter().any(|known| known.id == other.id) && !self.left_out(other));
+            let mut more = crate::merge::packages_with(&packaged, more);
+            // (On a project's page all of them, or where nothing says it is the app of them
+            // all, those that name it: see `merge::that_name`.)
+            if app.id.source.is_forge() {
+                let all: Vec<&AppSummary> = std::iter::once(&packaged).chain(&more).collect();
+                let naming: Vec<AppId> =
+                    crate::merge::that_name(app, &all).into_iter().map(|one| one.id.clone()).collect();
+                more.retain(|other| naming.contains(&other.id));
+            }
             found.extend(more);
         }
         // Known to every page from now on, not only to the one that asked; and none
         // of them is asked about in its turn.
-        let mut together: Vec<AppSummary> = std::iter::once(app).chain(&found).cloned().collect();
-        crate::merge::best_packages_first(&mut together);
-        crate::merge::remember(&together);
+        crate::merge::remember(std::iter::once(app).chain(&found));
         let mut asked = ASKED.lock().unwrap();
         for other in &found {
             asked.get_or_insert_with(Default::default).insert(other.id.to_string().to_lowercase());
@@ -4971,6 +4971,10 @@ mod tests {
             assert!(self.kind != SourceKind::Snap, "a source that fails has no rows, and takes none from the others");
             self.answers.iter().map(|(name, app)| (name.to_string(), vec![app.clone()])).collect()
         }
+        fn packagings(&self, key: &str) -> Vec<AppSummary> {
+            let packages = self.answers.iter().filter(|(_, app)| app.id.source == SourceKind::Aur);
+            packages.map(|(_, app)| app.clone()).filter(|app| app.id.key != key).collect()
+        }
         fn summary(&self, key: &str) -> Result<AppSummary> {
             Err(Error::NotFound(key.to_string()))
         }
@@ -5205,6 +5209,47 @@ mod tests {
         catalog.parental.up_to_age = Some(12);
         let kept: Vec<&str> = lists(&catalog).into_iter().filter(|(_, there)| *there).map(|(list, _)| list).collect();
         assert!(kept.is_empty(), "{kept:?}");
+    }
+
+    /// A page asks the AUR for the app's other packages, and takes those that are the app.
+    #[test]
+    fn a_page_finds_the_other_packages_of_its_app_in_the_aur() {
+        let package = |name: &str, home: &str, says: &str, votes| {
+            let mut one = from(&format!("aur:{name}"), name, home);
+            one.summary = says.into();
+            one.popularity = Some(votes);
+            one
+        };
+        let (home, code) = ("https://tallow.example", "https://github.com/quillworks/tallow");
+        let aur = Told::new(
+            SourceKind::Aur,
+            0,
+            vec![
+                ("other", package("tallow-bin", home, "Pours candles", 90)),
+                ("other", package("tallow-git", code, "Newest of it", 40)),
+                ("other", package("tallow-hg", "https://github.com/someone/fat", "Melts fat", 3)),
+            ],
+        );
+        let found = |app: &AppSummary| -> Vec<String> {
+            listed_by(std::slice::from_ref(&aur)).elsewhere(app).iter().map(|app| app.id.to_string()).collect()
+        };
+        assert_eq!(found(&package("tallow", home, "Pours candles", 60)), ["aur:tallow-bin"]);
+        // On the page of the project, those that name it.
+        let mut by_name = package("tallow", code, "Pours candles", 60);
+        by_name.links = vec![("source", code.to_string())];
+        let named = Told::new(
+            SourceKind::Aur,
+            0,
+            vec![
+                ("tallow", by_name),
+                ("other", package("tallow-git", code, "Newest of it", 40)),
+                ("other", package("tallow-bin", "https://github.com/quillworks/other", "Pours", 50)),
+            ],
+        );
+        let project = from("github:quillworks/tallow", "tallow", code);
+        let found: Vec<String> =
+            listed_by(std::slice::from_ref(&named)).elsewhere(&project).iter().map(|app| app.id.to_string()).collect();
+        assert_eq!(found, ["aur:tallow", "aur:tallow-git"]);
     }
 
     /// Nor is it offered as where else an app can be had.

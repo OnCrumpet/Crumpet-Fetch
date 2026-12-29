@@ -326,17 +326,26 @@ fn arch_siblings(a: &AppSummary, b: &AppSummary) -> Likeness {
         return Likeness::No;
     }
     let same = |x: &str, y: &str| x.trim().chars().count() >= 3 && x.trim().eq_ignore_ascii_case(y.trim());
-    let packager = a.id.source == SourceKind::Aur && a.author != NOBODY && same(&a.author, &b.author);
-    if packager || (a.summary.split_whitespace().count() >= 3 && same(&a.summary, &b.summary)) {
+    if same_packager(a, b) || (a.summary.split_whitespace().count() >= 3 && same(&a.summary, &b.summary)) {
         return Likeness::Yes;
     }
     let (Some(one_home), Some(other_home)) = (home(a), home(b)) else { return Likeness::Unsure };
     if one_home == other_home {
-        return Likeness::Yes;
+        // (At a code host of somebody's own, "gitlab.gnome.org", every project has that
+        // home: there the whole address says it, or that of a page under the other's.)
+        let shared = home_page(a).zip(home_page(b)).is_none_or(|(x, y)| {
+            let under = |x: &str, y: &str| x == y || x.strip_prefix(y).is_some_and(|rest| rest.starts_with('/'));
+            under(&x, &y) || under(&y, &x)
+        });
+        return if one_home.contains('/') || shared { Likeness::Yes } else { Likeness::Unsure };
     }
     let (x, y): (Vec<&str>, Vec<&str>) = (one_home.split('/').collect(), other_home.split('/').collect());
     let (site, project) = match (x.as_slice(), y.as_slice()) {
-        ([host, owner, _], [host_b, owner_b, _]) => return (host == host_b && owner == owner_b).into(),
+        ([host, owner, _], [host_b, owner_b, _]) => {
+            // (SourceForge has every project under "projects", which is no owner.)
+            return (host == host_b && owner == owner_b && !["projects", "p"].contains(owner)).into();
+            // (not shown)
+        }
         ([site], [_, owner, project]) | ([_, owner, project], [site]) => (*site, [squash(owner), squash(project)]),
         _ => return Likeness::No,
     };
@@ -361,11 +370,41 @@ fn arch_siblings(a: &AppSummary, b: &AppSummary) -> Likeness {
 /// What the AUR's packages that nobody looks after have for an author.
 pub(crate) const NOBODY: &str = "orphaned";
 
+/// Does one person look after both of these packages of the AUR? (The AUR says who does,
+/// not the package: nobody can write another's name there.)
+fn same_packager(a: &AppSummary, b: &AppSummary) -> bool {
+    let of_the_aur = a.id.source == SourceKind::Aur && b.id.source == SourceKind::Aur;
+    of_the_aur && a.author != NOBODY && a.author.len() >= 3 && a.author.eq_ignore_ascii_case(&b.author)
+}
+
+fn votes(app: &AppSummary) -> u64 {
+    app.popularity.unwrap_or(0)
+}
+
+/// Packages of an app that may not stand for it. Anyone may give the AUR a package named
+/// like a well-known one ("wowup-bin" where there is only "wowup"), with its description
+/// and home page: it is offered beside that one, and never in front of it. So a package
+/// stands for the app only if it has at least half the votes of the one most people voted
+/// for, or the same packager, or is on the list below ([`ONE_APP`]) with it.
+fn unproven(all: &[AppSummary]) -> Vec<AppId> {
+    let packages = || all.iter().filter(|app| app.id.source == SourceKind::Aur);
+    let Some(most) = packages().map(votes).max() else { return Vec::new() };
+    let proven = |app: &AppSummary| {
+        votes(app).saturating_mul(2) >= most
+            || packages()
+                .filter(|top| votes(top) == most)
+                .any(|top| same_packager(top, app) || listed_as_one(&top.id, &app.id))
+    };
+    packages().filter(|app| !proven(app)).map(|app| app.id.clone()).collect()
+}
+
 /// Put an app's Arch packages in the order they suit most people, in the places they have
-/// among its other entries: the makers' own release before their newest code or a test
-/// version, one that is kept up to date before one that is not, the app itself before
-/// an edition of it, then the one more people use.
+/// among its other entries: the ones that may stand for the app first (see [`unproven`]),
+/// then the makers' own release before their newest code or a test version, one that is
+/// kept up to date before one that is not, the app itself before an edition of it, then
+/// the one more people use.
 pub(crate) fn best_packages_first(all: &mut [AppSummary]) {
+    let unproven = unproven(all);
     for kind in [SourceKind::Aur, SourceKind::Pacman] {
         let places: Vec<usize> = (0..all.len()).filter(|&at| all[at].id.source == kind).collect();
         let mut packages: Vec<AppSummary> = places.iter().map(|&at| all[at].clone()).collect();
@@ -373,9 +412,10 @@ pub(crate) fn best_packages_first(all: &mut [AppSummary]) {
             let which = which_package(&app.id);
             let unfinished = which.iter().any(|what| what.ends_with("beta")); // (not shown)
             let edition = EDITIONS_OF.iter().any(|(known, _)| known.eq_ignore_ascii_case(&app.id.to_string()));
-            (crate::rank::from_newest_code(app), unfinished, app.warning.is_some(), edition)
+            let newest = crate::rank::from_newest_code(app);
+            (unproven.contains(&app.id), newest, unfinished, app.warning.is_some(), edition)
         };
-        let used = |app: &AppSummary| (app.momentum.unwrap_or(0.0), app.popularity.unwrap_or(0));
+        let used = |app: &AppSummary| (app.momentum.unwrap_or(0.0), votes(app));
         packages.sort_by(|a, b| {
             let ((now_a, votes_a), (now_b, votes_b)) = (used(a), used(b));
             last(a).cmp(&last(b)).then(now_b.total_cmp(&now_a)).then(votes_b.cmp(&votes_a))
@@ -386,25 +426,46 @@ pub(crate) fn best_packages_first(all: &mut [AppSummary]) {
     }
 }
 
-/// The entries that say this code host's `project` is their app. Where all there is are
-/// packages of the AUR, which anyone may write, the one most people voted for speaks for
-/// the app's other packages too: "freetube" names FreeTube's website and "freetube-bin"
-/// its project. Never one that fewer did: a stranger's "-bin" would bring a project of
-/// their own to the app's page.
-fn that_name<'a>(project: &AppSummary, entries: &[&'a AppSummary]) -> Vec<&'a AppSummary> {
+/// These other packages of the AUR's that are one app with `package`, as a search puts them
+/// together (see [`grouped`]): none that is there may say no and one must say yes, the most
+/// voted first, so that which of them a page happened to begin with does not decide.
+pub(crate) fn packages_with(package: &AppSummary, mut others: Vec<AppSummary>) -> Vec<AppSummary> {
+    others.sort_by_key(|other| std::cmp::Reverse(votes(other)));
+    let mut taken: Vec<AppSummary> = Vec::new();
+    // (Twice: one that says too little to tell may be known by another that comes after it.)
+    for _ in 0..2 {
+        for other in std::mem::take(&mut others) {
+            let said: Vec<Likeness> = std::iter::once(package).chain(&taken).map(|one| likeness(one, &other)).collect();
+            let agreed = said.contains(&Likeness::Yes) && !said.contains(&Likeness::No);
+            match agreed || listed_as_one(&package.id, &other.id) {
+                true => taken.push(other),
+                false => others.push(other),
+            }
+        }
+    }
+    taken
+}
+
+/// The entries that say this code host's `project` is their app. A package of the AUR,
+/// which anyone may write, says it for itself, and for the app's other packages only where
+/// it may speak for them: they have one packager, are on the list below together, or it is
+/// one that many people chose, twice as many as the other. ("freetube" names FreeTube's
+/// website and "freetube-bin" its project. A stranger's "-bin" would bring a project of
+/// their own to the app's page.)
+pub(crate) fn that_name<'a>(project: &AppSummary, entries: &[&'a AppSummary]) -> Vec<&'a AppSummary> {
+    const MANY: u64 = 20;
     let says_so = |entry: &&AppSummary| entry.id != project.id && same_app(project, entry);
     let mut found: Vec<&AppSummary> = entries.iter().copied().filter(says_so).collect();
-    let voted = |entry: &AppSummary| entry.popularity.unwrap_or(0);
-    let aurs = || entries.iter().copied().filter(|entry| entry.id.source == SourceKind::Aur);
-    let most = aurs().map(voted).max().unwrap_or(0);
-    // (Two with as many votes: both must say so.)
-    let mut leading = aurs().filter(|entry| voted(entry) == most).peekable();
-    if leading.peek().is_some() && leading.all(|entry| found.contains(&entry)) {
-        let leads: Vec<&AppSummary> = found.iter().copied().filter(|entry| voted(entry) == most).collect();
-        for entry in aurs().filter(|entry| leads.iter().any(|lead| same_app(lead, entry))).collect::<Vec<_>>() {
-            if !found.contains(&entry) {
-                found.push(entry);
-            }
+    let named: Vec<&AppSummary> = found.iter().copied().filter(|one| one.id.source == SourceKind::Aur).collect();
+    for entry in entries.iter().copied().filter(|entry| entry.id.source == SourceKind::Aur) {
+        let speaks_for_it = |one: &&AppSummary| {
+            same_app(one, entry)
+                && (same_packager(one, entry)
+                    || listed_as_one(&one.id, &entry.id)
+                    || (votes(one) >= MANY && votes(one) >= votes(entry).saturating_mul(2)))
+        };
+        if !found.iter().any(|known| known.id == entry.id) && named.iter().any(speaks_for_it) {
+            found.push(entry);
         }
     }
     found
@@ -570,8 +631,11 @@ static SAME: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync
 /// something other than itself ties it to (see `vouched`), also where what was known
 /// before would have brought it along.
 pub fn remember<'a>(members: impl IntoIterator<Item = &'a AppSummary>) {
-    let members: Vec<&AppSummary> = members.into_iter().collect();
+    let mut members: Vec<AppSummary> = members.into_iter().cloned().collect();
+    best_packages_first(&mut members);
+    let members: Vec<&AppSummary> = members.iter().collect();
     let mut joined: Vec<Member> = Vec::new();
+    let mut before: Vec<String> = Vec::new();
     let mut add = |member: Member| match joined.iter_mut().find(|known| known.id.eq_ignore_ascii_case(&member.id)) {
         Some(known) => {
             for id in member.named_by {
@@ -599,10 +663,38 @@ pub fn remember<'a>(members: impl IntoIterator<Item = &'a AppSummary>) {
         };
         add(Member { label: source_label(app), id: id.clone(), named_by });
         for known in index.get(&id.to_lowercase()).map(|known| known.to_vec()).unwrap_or_default() {
+            before.push(known.id.to_lowercase());
             add(known);
         }
     }
+    // Which of an app's packages comes first was worked out where all of them were seen
+    // (see `best_packages_first`): a search that found one of them does not change it.
+    let of_the_aur = |id: &str| AppId::parse(id).is_some_and(|id| id.source == SourceKind::Aur);
+    let places: Vec<usize> = (0..joined.len()).filter(|&at| of_the_aur(&joined[at].id)).collect();
+    let seen = |member: &Member| members.iter().any(|app| app.id.to_string().eq_ignore_ascii_case(&member.id));
+    if !places.iter().all(|&at| seen(&joined[at])) {
+        let mut packages: Vec<Member> = places.iter().map(|&at| joined[at].clone()).collect();
+        packages.sort_by_key(|one| before.iter().position(|id| *id == one.id.to_lowercase()).unwrap_or(usize::MAX));
+        for (&at, package) in places.iter().zip(packages) {
+            joined[at] = package;
+        }
+    }
+    let all = joined.clone();
     let joined = settled(joined);
+    // A project that some of the app's packages in the AUR name, and that nothing says is
+    // the app of them all, is not on their page; those that name it are still on its own.
+    for project in
+        all.iter().filter(|one| members.iter().any(|app| app.id.source.is_forge() && app.id.to_string() == one.id))
+    {
+        if joined.iter().any(|kept| kept.id == project.id) {
+            continue;
+        }
+        let naming = all.iter().filter(|one| of_the_aur(&one.id) && project.named_by.contains(&one.id));
+        let own = settled(std::iter::once(project).chain(naming).cloned().collect());
+        if own.len() > 1 {
+            index.insert(project.id.to_lowercase(), std::sync::Arc::new(own));
+        }
+    }
     if joined.len() < 2 {
         return;
     }
@@ -687,7 +779,10 @@ pub fn known() -> Vec<Vec<Member>> {
 pub fn restore(groups: Vec<Vec<Member>>) {
     let mut index = SAME.lock().unwrap();
     let index = index.get_or_insert_with(Default::default);
-    for group in groups.into_iter().map(settled).filter(|group| group.len() > 1) {
+    // (The larger first: a project's own two are not all that is known of the second.)
+    let mut groups: Vec<Vec<Member>> = groups.into_iter().map(settled).filter(|group| group.len() > 1).collect();
+    groups.sort_by_key(|group| std::cmp::Reverse(group.len()));
+    for group in groups {
         if group.iter().any(|member| index.contains_key(&member.id.to_lowercase())) {
             continue;
         }
@@ -1059,13 +1154,24 @@ fn plain_name(name: &str) -> String {
 /// its home page, and for a code host (where one host is everybody's) the project
 /// too. `None` where the listing gives no home page.
 fn home(app: &AppSummary) -> Option<String> {
+    homes(app).find_map(home_at)
+}
+
+/// The whole address that [`home`] is taken from, without what only says how to fetch it.
+fn home_page(app: &AppSummary) -> Option<String> {
+    let url = homes(app).find(|url| home_at(url).is_some())?;
+    let rest = url.trim().split_once("://").map_or(url.trim(), |(_, rest)| rest);
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    Some(rest.trim_start_matches("www.").trim_end_matches('/').to_lowercase())
+}
+
+fn homes(app: &AppSummary) -> impl Iterator<Item = &str> {
     // A listing's own page at its store says nothing of its makers; where that is all
     // the home page is, the website it names among its links is taken.
     let named = |kind: &str| app.links.iter().find(|(what, _)| *what == kind).map(|(_, url)| url.as_str());
     std::iter::once(app.homepage.as_str())
         .chain(named("website")) // (not shown)
         .chain(named("source")) // (not shown)
-        .find_map(home_at)
 }
 
 /// Hosts of the stores' own pages, one of which is every app's there.
@@ -1660,8 +1766,18 @@ fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
     let torrent = |app: &AppSummary| app.id.source == SourceKind::Torrent;
     let mut placed: Vec<(usize, AppSummary)> = apps.into_iter().enumerate().collect();
     placed.sort_by_key(|(at, app)| (torrent(app), app.id.source.is_forge(), *at));
+    // (The AUR's by votes, in the places they have: a package that two others could each
+    // take, which are not one app with each other, goes to the one most people use.)
+    let slots: Vec<usize> = (0..placed.len()).filter(|&i| placed[i].1.id.source == SourceKind::Aur).collect();
+    let mut packages: Vec<(usize, AppSummary)> = slots.iter().map(|&i| placed[i].clone()).collect();
+    packages.sort_by_key(|(at, app)| (std::cmp::Reverse(votes(app)), *at));
+    for (&slot, package) in slots.iter().zip(packages) {
+        placed[slot] = package;
+    }
     let mut found: Vec<Vec<(usize, AppSummary)>> = Vec::new();
-    for (at, app) in placed {
+    let mut placed = std::collections::VecDeque::from(placed);
+    let mut put_off = std::collections::HashSet::new();
+    while let Some((at, app)) = placed.pop_front() {
         // The same app must agree with everything already in the group, so a chain of
         // near-misses cannot pull unrelated things together.
         // (A torrent goes by the stores' entries alone: one store's entry that it is
@@ -1705,7 +1821,19 @@ fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
         });
         match home {
             Some(group) => group.push((at, app)),
-            None => found.push(vec![(at, app)]),
+            None => {
+                // (A package that says too little to tell is asked again after the other
+                // packages: one of them may know it. "freetube-git" says only that it is
+                // the newest FreeTube.)
+                let package = app.id.source == SourceKind::Aur;
+                let unsure = |member: &AppSummary| likeness(member, &app) == Likeness::Unsure;
+                let after = placed.iter().rposition(|(_, other)| other.id.source == SourceKind::Aur);
+                match after.filter(|_| package && found.iter().flatten().any(|(_, m)| unsure(m)) && put_off.insert(at))
+                {
+                    Some(last) => placed.insert(last + 1, (at, app)),
+                    None => found.push(vec![(at, app)]),
+                }
+            }
         }
     }
     for group in &mut found {
@@ -1734,12 +1862,15 @@ fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
     }
     // Of one app's packages in winget the newest stands before the rest: SketchUp 2027
     // before 2023, whichever of them the search put first.
-    // (And of its packages in the AUR, the one that suits most people.)
+    // (And of its packages in the AUR, the one that suits most people. One that may not
+    // stand for the app is put before no other below either.)
+    let mut behind: Vec<AppId> = Vec::new();
     for group in &mut groups {
         newest_first(group);
         let mut all: Vec<AppSummary> = vec![group.lead.clone()];
         all.append(&mut group.others);
         best_packages_first(&mut all);
+        behind.extend(unproven(&all));
         group.lead = all.remove(0);
         group.others = all;
     }
@@ -1747,6 +1878,7 @@ fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
     for group in groups.iter().filter(|group| !group.others.is_empty()) {
         remember(group.members());
     }
+    let may_lead = |app: &AppSummary| runs_here(app) && !behind.contains(&app.id);
     // A Windows build does not lead where the same app is made for this system: GIMP
     // from Flathub, not GIMP's Windows installer through Proton. (On Windows it is made
     // for this system.) Nor does an Android app on Linux.
@@ -1760,7 +1892,7 @@ fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
             let native = |other: &&AppSummary| {
                 !in_a_browser(other)
                     && !borrowed(other)
-                    && runs_here(other)
+                    && may_lead(other)
                     && (!by_hand(other) || unpacked)
                     && other.id.source != SourceKind::Torrent
             };
@@ -1775,7 +1907,7 @@ fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
     for group in &mut groups {
         if group.lead.id.source == SourceKind::XboxCloud {
             let to_have = |other: &AppSummary| {
-                runs_here(other) && !in_a_browser(other) && !by_hand(other) && other.id.source != SourceKind::Torrent
+                may_lead(other) && !in_a_browser(other) && !by_hand(other) && other.id.source != SourceKind::Torrent
             };
             if let Some(one) = group.others.iter().position(to_have) {
                 std::mem::swap(&mut group.lead, &mut group.others[one]);
@@ -1793,7 +1925,7 @@ fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
             let torrent = group.lead.id.source == SourceKind::Torrent;
             let easier = |other: &&AppSummary| {
                 !by_hand(other)
-                    && runs_here(other)
+                    && may_lead(other)
                     && other.id.source != SourceKind::Torrent
                     && (torrent || !android(other))
             };
@@ -1810,7 +1942,7 @@ fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
     for group in &mut groups {
         let lead = (crate::safety::merit(group.lead.id.source), borrowed(&group.lead));
         let fits = |other: &AppSummary| {
-            runs_here(other)
+            may_lead(other)
                 && !by_hand(other)
                 && other.id.source != SourceKind::Torrent
                 && !in_a_browser(other)
@@ -1839,7 +1971,7 @@ fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
         let elsewhere = borrowed(&group.lead);
         let current = |other: &AppSummary| {
             other.warning.is_none()
-                && runs_here(other)
+                && may_lead(other)
                 && !by_hand(other)
                 && other.id.source != SourceKind::Torrent
                 && (elsewhere || !borrowed(other))
@@ -2743,10 +2875,10 @@ mod tests {
     #[test]
     fn an_app_packaged_in_several_ways_is_one_app() {
         // The website of one is named like the other's project, and they say the same of it.
-        let site = aur("freetube", "https://freetubeapp.io", "An open source desktop YouTube player", "a", 3);
+        let site = aur("freetube", "https://freetubeapp.io", "An open source desktop YouTube player", "a", 98);
         let code = "https://github.com/FreeTubeApp/FreeTube";
-        let bin = aur("freetube-bin", code, "A desktop YouTube player built with privacy in mind", "b", 70);
-        let git = aur("freetube-git", "https://freetubeapp.io", "Newest FreeTube", "c", 900);
+        let bin = aur("freetube-bin", code, "A desktop YouTube player built with privacy in mind", "b", 234);
+        let git = aur("freetube-git", "https://freetubeapp.io", "Newest FreeTube", "c", 22);
         let groups = group_on(vec![git.clone(), site.clone(), bin.clone()], false);
         assert_eq!(
             groups.iter().map(ids).collect::<Vec<_>>(),
@@ -2822,11 +2954,110 @@ mod tests {
         let groups = group_on(vec![project("stranger/lumen"), strangers, real.clone()], false);
         assert_eq!(groups.len(), 2, "{groups:?}");
         assert!(sources_of("github:stranger/lumen").is_empty());
-        // The one most people voted for does, for all of them.
+        // Not for three votes against two either, which cost a stranger three accounts.
+        let few = aur("lumen", "https://lumen.example", "Dims the lights at night", "ada", 2);
+        let three = aur("lumen-bin", "https://github.com/stranger/lumen", "Dims the lights at night", "eve", 3);
+        assert_eq!(group_on(vec![project("stranger/lumen"), three, few], false).len(), 2);
+        // One that many people voted for does, for all of them.
         let known = aur("lumen-bin", "https://github.com/lumen/lumen", "Dims the lights at night", "bo", 90);
         let groups = group_on(vec![project("lumen/lumen"), known, real], false);
         assert_eq!(groups.len(), 1, "{groups:?}");
         assert!(sources_of("aur:lumen").iter().any(|member| member.id == "github:lumen/lumen"));
+    }
+
+    /// Anyone may give the AUR a package named like a known one, with its description and
+    /// home page. (From the review of 2026-12-29, which did each of these.)
+    #[test]
+    fn a_strangers_package_never_stands_for_the_app() {
+        let (home, says) = ("https://lumen.example", "Dims the lights at night");
+        let lead = |apps: Vec<AppSummary>| {
+            let mut backwards = apps.clone();
+            backwards.reverse();
+            let leads: Vec<String> = [apps, backwards]
+                .map(|apps| {
+                    let groups = group_on(apps, false);
+                    assert_eq!(groups.len(), 1, "{groups:?}");
+                    groups[0].lead.id.to_string()
+                })
+                .into();
+            assert_eq!(leads[0], leads[1], "whichever was found first");
+            leads[0].clone()
+        };
+        let stranger = || aur("lumen-bin", home, says, "eve", 0);
+        // The app is only there as its newest code.
+        assert_eq!(lead(vec![stranger(), aur("lumen-git", home, says, "ada", 900)]), "aur:lumen-git");
+        // Somebody reported the real one out of date, which anyone can.
+        let mut flagged = aur("lumen", home, says, "ada", 900);
+        flagged.warning = Some("Flagged out of date on the AUR".into());
+        assert_eq!(lead(vec![stranger(), flagged.clone()]), "aur:lumen");
+        // Two votes of this week against ninety old ones.
+        let mut fresh = aur("lumen-bin", home, says, "eve", 2);
+        fresh.momentum = Some(2.0);
+        assert_eq!(lead(vec![fresh, aur("lumen", home, says, "ada", 90)]), "aur:lumen");
+        // Nor does it come in front of another source that is out of date.
+        let mut closed = app("flathub:org.lumen.Lumen", "Lumen");
+        closed.homepage = home.into();
+        closed.warning = Some("No longer updated".into());
+        assert_ne!(lead(vec![closed, stranger(), flagged.clone()]), "aur:lumen-bin");
+        // One of the same packager's does, and one that about as many people use.
+        assert_eq!(lead(vec![flagged.clone(), aur("lumen-bin", home, says, "ada", 3)]), "aur:lumen-bin");
+        assert_eq!(lead(vec![flagged, aur("lumen-bin", home, says, "bo", 600)]), "aur:lumen-bin");
+        // A search that finds only the stranger's does not put it first among them.
+        let mine = |name: &str, who: &str, votes| aur(name, "https://lanternfish.example", says, who, votes);
+        remember([&mine("lanternfish-bin", "eve", 0), &mine("lanternfish", "ada", 90)]);
+        remember([&mine("lanternfish-bin", "eve", 0), &app("flathub:org.lanternfish.App", "Lanternfish")]);
+        let mut order: Vec<String> = sources_of("aur:lanternfish").into_iter().map(|member| member.id).collect();
+        order.retain(|id| id.starts_with("aur:"));
+        assert_eq!(order, ["aur:lanternfish", "aur:lanternfish-bin"]);
+    }
+
+    #[test]
+    fn a_newest_code_package_never_comes_before_another_source() {
+        for end in ["-git", "-svn", "-hg"] {
+            let mut windows = app("winget:Dimmer.Dimmer", "Dimmer");
+            windows.homepage = "https://dimmer.example".into();
+            let newest = aur(&format!("dimmer{end}"), "https://dimmer.example", "Dims", "ada", 90);
+            let groups = group_on(vec![windows.clone(), newest], false);
+            assert_eq!((groups.len(), groups[0].lead.id.clone()), (1, windows.id), "{end}");
+        }
+    }
+
+    #[test]
+    fn packages_of_one_name_at_one_host_are_not_one_app_for_that() {
+        let two = |one: &str, other: &str| {
+            same_app(&aur("lumen", one, "Lights", "ada", 1), &aur("lumen-bin", other, "A lamp", "bo", 1))
+        };
+        // The same owner at a code host, or a page under the other's.
+        assert!(two("https://github.com/lumen/lumen", "https://github.com/Lumen/lumen-desktop"));
+        assert!(two("https://lumen.example", "https://www.lumen.example/download/"));
+        assert!(two("https://gitlab.gnome.org/ada/lumen", "https://gitlab.gnome.org/ada/lumen/"));
+        // Two projects at a code host of somebody's own; SourceForge's "projects".
+        assert!(!two("https://gitlab.gnome.org/ada/lumen", "https://gitlab.gnome.org/bo/lamp"));
+        assert!(!two("https://sourceforge.net/projects/lumen", "https://sourceforge.net/projects/lamp"));
+        // One listed as something else than the app of its name, and one that is not.
+        let (server, client) = (
+            aur("nextcloud", "https://nextcloud.com", "Files", "ada", 1),
+            aur("nextcloud-bin", "https://nextcloud.com", "Files", "ada", 1),
+        );
+        assert!(something_else(&app("pacman:nextcloud", "nextcloud")));
+        assert_eq!(same_app(&server, &client), something_else(&server) == something_else(&client));
+    }
+
+    /// The page of a project that one of an app's packages names keeps that package, also
+    /// where nothing says the project is the app of the others.
+    #[test]
+    fn a_projects_page_keeps_the_package_that_names_it() {
+        let says = "Trims the wicks of the lamps";
+        let plain = aur("wickfield", "https://wickfield.example", says, "ada", 9);
+        let bin = aur("wickfield-bin", "https://github.com/wick/wickfield", says, "bo", 9);
+        let mut project = app("github:wick/wickfield", "wickfield");
+        project.homepage = "https://github.com/wick/wickfield".into();
+        remember([&plain, &bin]);
+        remember([&project, &bin]);
+        let of = |id: &str| -> Vec<String> { sources_of(id).into_iter().map(|member| member.id).collect() };
+        assert_eq!(of("github:wick/wickfield"), ["github:wick/wickfield", "aur:wickfield-bin"]);
+        assert_eq!(of("aur:wickfield-bin").len(), 2, "the project is not on the app's page");
+        assert!(!of("aur:wickfield").contains(&"github:wick/wickfield".to_string()));
     }
 
     #[test]
