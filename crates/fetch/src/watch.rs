@@ -64,6 +64,7 @@ pub mod streaming;
 use crate::error::{Error, Result};
 use crate::http::{CachedHttp, Http};
 use crate::parental::Policy;
+use crate::told::Told;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
@@ -238,8 +239,7 @@ impl Ask {
     }
 }
 
-/// What nobody has looked at for this long is dropped. (The Movie Database allows six
-/// months at most.)
+/// What nobody has looked at for this long is dropped.
 const FORGOTTEN: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
@@ -418,7 +418,7 @@ pub struct Page {
     /// The service has them in the person's country now, not just somewhere or once.
     pub here: bool,
     /// Why this is only what is known without a key, though there is one: to be shown.
-    pub note: Option<String>,
+    pub note: Option<Told>,
 }
 
 /// How a service offers a title.
@@ -521,7 +521,7 @@ pub struct Details {
     /// Where this title's own words and picture are from, by name and page.
     pub from: Vec<(String, String)>,
     /// Why this is only what is known without a key, though there is one: to be shown.
-    pub note: Option<String>,
+    pub note: Option<Told>,
 }
 
 /// The streaming services there are for the person, the big ones first. Where the key does
@@ -556,7 +556,7 @@ pub fn on(http: &dyn Http, ask: &Ask, service: &Service, wanted: Wanted) -> Resu
         Err(e) => e,
     };
     match open::on(http, ask, service, wanted) {
-        Ok(page) if !page.titles.is_empty() => Ok(Page { note: Some(e.to_string()), ..page }),
+        Ok(page) if !page.titles.is_empty() => Ok(Page { note: Some(e.told("")), ..page }),
         _ => Err(e),
     }
 }
@@ -575,7 +575,7 @@ pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Result<Page> {
     let (theirs, known) = match (theirs, known) {
         (Ok(theirs), Ok(known)) => (theirs, known),
         (Ok(theirs), Err(_)) => return Ok(theirs),
-        (Err(e), Ok(known)) => return Ok(Page { note: Some(e.to_string()), ..known }),
+        (Err(e), Ok(known)) => return Ok(Page { note: Some(e.told("")), ..known }),
         (Err(e), Err(_)) => return Err(e),
     };
     let mut left_out = theirs.left_out.max(known.left_out);
@@ -605,7 +605,7 @@ pub fn details(http: &dyn Http, ask: &Ask, id: TitleId) -> Result<Option<Details
                 (Ok(Some(show)), known) => streaming::add(ask, known.ok(), show)
                     .ok_or_else(|| Error::NotFound("This title could not be found.".into()))?,
                 (Ok(None), known) => known?,
-                (Err(e), Ok(page)) => Details { note: Some(e.to_string()), ..page },
+                (Err(e), Ok(page)) => Details { note: Some(e.told("")), ..page },
                 (Err(e), Err(_)) => return Err(e),
             }
         }

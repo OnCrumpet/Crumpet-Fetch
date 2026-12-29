@@ -3,6 +3,8 @@
 //! screenshots run with no network, while exercising the real parsing and filtering
 //! code. None of these projects exist.
 
+pub mod watch;
+
 use crate::error::{Error, Result};
 use crate::http::{hex, Http};
 use crate::index::{Index, IndexEntry};
@@ -1250,6 +1252,9 @@ fn meadow_says(question: &str) -> Option<String> {
 
 impl Http for DemoHttp {
     fn get(&self, url: &str) -> Result<String> {
+        if let Some(answer) = watch::get(url) {
+            return answer;
+        }
         // Harbor Linux's folder of torrents, and its checksum list of them.
         if let Some(rest) = url.strip_prefix(HARBOR).and_then(|rest| rest.strip_prefix("amd64/")) {
             return Ok(match rest {
@@ -1774,7 +1779,10 @@ impl Http for DemoHttp {
         Err(Error::NotFound(url.to_string()))
     }
 
-    fn post_signed(&self, url: &str, authorization: &str, _body: &str) -> Result<String> {
+    fn post_signed(&self, url: &str, authorization: &str, body: &str) -> Result<String> {
+        if let Some(answer) = watch::sent(url, body) {
+            return answer;
+        }
         // The fictional GitHub files a report for whoever signed in to it.
         if url == crate::report::ISSUES && authorization == "Bearer demo-token" {
             return Ok(
@@ -1794,7 +1802,14 @@ impl Http for DemoHttp {
         Err(Error::Status { code: 401, url: url.to_string() })
     }
 
+    fn get_with_key(&self, url: &str, _header: &str, key: &str) -> Result<String> {
+        watch::with_key(url, key).unwrap_or_else(|| Err(Error::NotFound("that address".to_string())))
+    }
+
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
+        if let Some(answer) = watch::signed(url, authorization) {
+            return answer;
+        }
         // What was bought at the made-up store, told to whoever signed in there.
         if let Some(question) = url.strip_prefix(MEADOW_API).filter(|_| authorization == MEADOW_KEY) {
             return Ok(match question.split('?').next() {
@@ -1880,6 +1895,9 @@ impl Http for DemoHttp {
     }
 
     fn get_private(&self, url: &str) -> Result<String> {
+        if url.starts_with(watch::SERVER) {
+            return self.get(url);
+        }
         // Which of a game's achievements the fictional Steam account has, asked with its
         // own key, and which of them are hidden until earned.
         if url.starts_with(crate::achievements::STEAM_PLAYER_URL)
@@ -2088,6 +2106,15 @@ impl Http for DemoHttp {
             }
             std::fs::write(dest, b"")?;
             return Ok(hex(&Sha256::digest(b"")));
+        }
+        // The made-up movies' posters.
+        if let Some(bytes) = watch::picture(url) {
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            progress(bytes.len() as u64, Some(bytes.len() as u64));
+            std::fs::write(dest, &bytes)?;
+            return Ok(hex(&Sha256::digest(&bytes)));
         }
         // Icons: Flathub's, and the logo a fictional project's README shows.
         if url.ends_with("/icon.png") || url.ends_with("/logo.png") {

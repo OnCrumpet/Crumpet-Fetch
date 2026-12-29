@@ -77,7 +77,7 @@ fn on(http: &dyn Http, ask: &Ask, service: &str, rest: &[&str]) -> Result<(), St
     let page = watch::on(http, ask, service, Wanted { kind, sort, paid, page }).map_err(|e| e.to_string())?;
     print(&page);
     if let Some(note) = &page.note {
-        println!("\n{note}");
+        println!("\n{}", note.plainly());
     }
     if !page.here {
         println!("\nKnown to be on {}, or to have been. It may not have them in your country.", service.name);
@@ -146,7 +146,7 @@ fn page(http: &dyn Http, ask: &Ask, details: &Details) {
         let way = links::way(offer, details);
         println!("  {:<20} {} {:?} {}", format!("{}{channel}", offer.name), deals.join(", "), way.leads, way.url);
     }
-    list("But", details.note.as_deref().unwrap_or_default());
+    list("But", &details.note.as_ref().map(|note| note.plainly().to_string()).unwrap_or_default());
     list("Who has it", details.offers_page.as_deref().unwrap_or_default());
     let similar = open::similar(http, ask, &details.title).unwrap_or_default();
     let similar: Vec<String> = similar.iter().take(8).map(|title| title.name.clone()).collect();

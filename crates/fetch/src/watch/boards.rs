@@ -2,8 +2,8 @@
 //! "TV-MA", "FSK 16", "12A". What a letter means is each board's own word for it; where a
 //! letter is used by two for different ages, the older one counts.
 //!
-//! [The letters are from the boards' own published lists as The Movie Database, Jellyfin
-//! and Plex pass them on. A letter that is not here is no rating, and Family mode leaves
+//! [The letters are from the boards' own published lists as Jellyfin and Plex pass them
+//! on. A letter that is not here is no rating, and Family mode leaves
 //! the title out.]
 
 /// `None` for no rating, and for one that is not known here.

@@ -2,7 +2,6 @@ use super::*;
 use crate::error::Error;
 use crate::watch::shelf::{Server, Shelf, Software};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
@@ -12,6 +11,8 @@ struct Web {
     answers: Vec<(&'static str, String)>,
     asked: Mutex<Vec<String>>,
     signed: Mutex<Vec<String>>,
+    /// The header and the key of each question that had one.
+    keys: Mutex<Vec<(String, String)>>,
     /// Every question fails with this status.
     refuses: Option<u16>,
 }
@@ -46,6 +47,10 @@ impl Http for Web {
         self.signed.lock().unwrap().push(authorization.to_string());
         self.answer(url)
     }
+    fn get_with_key(&self, url: &str, header: &str, key: &str) -> Result<String> {
+        self.keys.lock().unwrap().push((header.to_string(), key.to_string()));
+        self.answer(url)
+    }
     fn download(&self, _: &str, _: &std::path::Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
         unreachable!()
     }
@@ -64,10 +69,10 @@ fn ask() -> Ask {
     Ask { language: "de".into(), country: "DE".into(), cache: folder(), ..Ask::default() }
 }
 
-const SHORT_KEY: &str = "0123456789abcdef0123456789abcdef";
+const KEY: &str = "Zk3-made_up-key-0123456789";
 
 fn with_key() -> Ask {
-    Ask { key: SHORT_KEY.into(), ..ask() }
+    Ask { key: KEY.into(), ..ask() }
 }
 
 fn family(age: Option<u8>) -> Policy {
@@ -217,49 +222,21 @@ fn family_mode_leaves_out_what_is_too_old_and_what_nobody_rated() {
 
 #[test]
 fn a_service_is_one_whatever_its_plans_are_called() {
-    let id = |name: &str| services::entry(77, name).id;
-    // [As JustWatch names them for the United States, read on 2026-12-29.]
+    let id = |name: &str| services::called(name).map(|known| known.id);
     for (name, service) in [
         ("Netflix", "netflix"),
-        ("Netflix Standard with Ads", "netflix"),
-        ("Netflix Kids", "netflix"),
-        ("Amazon Prime Video", "prime-video"),
-        ("Amazon Prime Video with Ads", "prime-video"),
-        ("Amazon Prime Video Free with Ads", "prime-video"),
-        ("Amazon Video", "prime-video"),
-        ("Disney Plus", "disney-plus"),
+        ("Prime Video", "prime-video"),
+        ("Disney+", "disney-plus"),
         ("HBO Max", "hbo-max"),
         ("Apple TV", "apple-tv"),
-        ("Apple TV Store", "apple-tv"),
-        ("Paramount Plus Essential", "paramount-plus"),
-        ("Paramount Plus Premium", "paramount-plus"),
-        ("Peacock Premium", "peacock"),
-        ("Peacock Premium Plus", "peacock"),
-        ("YouTube", "youtube"),
+        ("Paramount+", "paramount-plus"),
         ("YouTube Premium", "youtube"),
-        ("YouTube Free", "youtube"),
-        ("Tubi TV", "tubi"),
-        ("Fandango At Home", "fandango-at-home"),
-        ("Fandango at Home Free", "fandango-at-home"),
-        ("The Roku Channel", "roku-channel"),
-        ("Plex", "plex"),
-        // Another thing altogether, though it begins with the same word.
-        ("YouTube TV", "tmdb-77"),
-        ("Peacock TV Live", "tmdb-77"),
-        ("Hoichoi", "tmdb-77"),
+        ("BBC iPlayer", "bbc-iplayer"),
     ] {
-        assert_eq!(id(name), service, "{name}");
-        assert!(!services::entry(77, name).channel, "{name}");
+        assert_eq!(id(name), Some(service), "{name}");
     }
-    for (name, service) in [
-        ("MUBI Amazon Channel", "prime-video"),
-        ("ALLBLK Amazon channel", "prime-video"),
-        ("Starz Apple TV channel", "apple-tv"),
-        ("AMC+ Roku Premium Channel", "roku-channel"),
-    ] {
-        let entry = services::entry(77, name);
-        assert_eq!((entry.id.as_str(), entry.name.as_str(), entry.channel), (service, name, true));
-    }
+    // Another thing altogether, though it begins with the same word.
+    assert_eq!((id("YouTube TV"), id("Hoichoi"), id("")), (None, None, None));
 }
 
 #[test]
@@ -329,7 +306,7 @@ fn a_list_without_a_key_is_read_and_says_that_it_is_not_of_this_country() {
     let netflix = service(&ask, "netflix");
     let page = on(&web, &ask, &netflix, Wanted::first(Kind::Movie)).unwrap();
     assert_eq!(names(&page), ["Laterne", "Nachts", "Ohne Nummer"]);
-    assert!(!page.here && !page.more && page.total.is_none());
+    assert!(!page.here && !page.more);
     let first = &page.titles[0];
     assert_eq!((first.id.to_string().as_str(), first.year, first.min_age), ("movie:11", Some(1997), Some(16)));
     let logo = "https://commons.wikimedia.org/wiki/Special:FilePath/Laterne%20logo.svg?width=500";
@@ -398,7 +375,7 @@ fn a_search_joins_what_both_know_and_leaves_out_what_only_sounds_alike() {
     assert_eq!(names(&page), ["Lampe", "Lampe und Licht", "Lampe Zwei"]);
     let show = &page.titles[0];
     assert_eq!(show.poster.as_deref(), Some("https://static.tvmaze.com/m/5.jpg"), "Wikidata had none");
-    assert_eq!(show.score, Some(Score { of_100: 84, from: Place::TvMaze }));
+    assert_eq!(show.score, Some(Score { of_100: 84, from: Rater::TvMaze }));
     let asked = queries(&web);
     assert!(asked[0].contains("VALUES ?i { wd:Q20 wd:Q21 }"), "{}", asked[0]);
     // Family mode: nobody rated any of them.
@@ -488,7 +465,7 @@ fn a_page_without_a_key_has_what_the_open_places_know() {
         page.offers.iter().map(|offer| offer.service.as_str()).collect::<Vec<_>>(),
         ["netflix", "apple-tv", "hulu"]
     );
-    assert!(!page.here && page.offers.iter().all(|offer| offer.how.is_empty()));
+    assert!(!page.here && page.offers.iter().all(|offer| offer.deals.is_empty()));
     assert_eq!(page.offers_page.as_deref(), Some("https://www.themoviedb.org/tv/30/watch?locale=DE"));
     let from: Vec<&str> = page.from.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(from, ["Wikidata", "Wikipedia", "TVmaze"]);
@@ -554,136 +531,334 @@ fn a_show_without_a_picture_gets_tvmazes() {
     assert_eq!(web.asked().len(), before, "it only has shows");
 }
 
-fn the_movie_database() -> Web {
-    let provider = |id: u32, name: &str, order: u32| {
-        json!({ "provider_id": id, "provider_name": name, "logo_path": format!("/{id}.jpg"),
-                "display_priority": 500, "display_priorities": { "DE": order, "US": 1 } })
+/// Its answers as they are written. [After the examples it publishes, read on 2026-12-29:
+/// the shape is theirs, the titles, people and prices are made up.]
+fn its_service(id: &str, name: &str) -> Value {
+    let logo = |ground: &str| format!("https://media.movieofthenight.com/services/{id}/logo-{ground}.svg");
+    json!({ "id": id, "name": name, "homePage": format!("https://{id}.example/"), "themeColorCode": "#E50914",
+            "imageSet": { "lightThemeImage": logo("light-theme"), "darkThemeImage": logo("dark-theme"), "whiteImage": logo("white") } })
+}
+
+fn in_country(id: &str, name: &str, ways: &[&str]) -> Value {
+    let mut service = its_service(id, name);
+    let has = |way: &str| ways.contains(&way);
+    service["streamingOptionTypes"] = json!({ "addon": has("addon"), "buy": has("buy"), "rent": has("rent"),
+        "free": has("free"), "subscription": has("subscription") });
+    service["addons"] = json!([]);
+    service
+}
+
+fn a_way(service: Value, how: &str, link: &str, more: Value) -> Value {
+    let mut way = json!({ "service": service, "type": how, "link": link, "quality": "hd",
+        "audios": [{ "language": "deu" }], "subtitles": [{ "closedCaptions": false, "locale": { "language": "deu" } }],
+        "expiresSoon": false, "availableSince": 1729176599 });
+    for (key, value) in more.as_object().unwrap() {
+        way[key] = value.clone();
+    }
+    way
+}
+
+fn a_price(amount: &str) -> Value {
+    json!({ "price": { "amount": amount, "currency": "EUR", "formatted": format!("{amount} EUR") } })
+}
+
+fn its_title(id: &str, name: &str, more: Value) -> Value {
+    let pictures = |what: &str, all: [u32; 3]| -> Value {
+        let one = |wide: u32| {
+            (format!("w{wide}"), json!(format!("https://cdn.movieofthenight.com/show/1/{what}/{wide}.jpg?Expires=1844942522&Signature=a~b-c__&Key-Pair-Id=K1")))
+        };
+        Value::Object(all.into_iter().map(one).collect())
     };
-    let movies = json!({ "results": [
-        provider(1796, "Netflix Standard with Ads", 9), provider(8, "Netflix", 0), provider(11, "MUBI", 5),
-        provider(201, "MUBI Amazon Channel", 6), provider(777, "Kino Daheim", 3) ] });
-    let shows = json!({ "results": [provider(8, "Netflix", 0), provider(778, "Serienkiste", 4)] });
-    let listed = json!({ "page": 1, "total_pages": 900, "total_results": 18000, "results": [
-        { "id": 11, "title": "Laterne", "release_date": "1997-11-01", "overview": " Eine Laterne. ",
-          "poster_path": "/lat.jpg", "backdrop_path": "/../x.jpg", "vote_average": 7.84, "vote_count": 900, "adult": false },
-        { "id": 12, "title": "Kaum gesehen", "release_date": "", "vote_average": 10.0, "vote_count": 2, "poster_path": null },
-        { "id": 13, "title": "Nur für Erwachsene", "adult": true },
-        { "id": "broken" } ] });
-    let found = json!({ "page": 1, "total_pages": 1, "total_results": 3, "results": [
-        { "id": 5, "media_type": "person", "name": "Ada Moss" },
-        { "id": 30, "media_type": "tv", "name": "Die Laterne", "first_air_date": "2016-07-15" },
-        { "id": 11, "media_type": "movie", "title": "Laterne", "release_date": "1997-11-01" } ] });
-    let whole = json!({
-        "id": 11, "title": "Laterne", "original_title": "Lantern", "release_date": "1997-11-01", "overview": "Eine Laterne.",
-        "poster_path": "/lat.jpg", "backdrop_path": "/wide.jpg", "vote_average": 7.8, "vote_count": 900, "runtime": 118,
-        "genres": [{ "id": 18, "name": "Drama" }],
-        "credits": { "cast": [{ "name": "Ben Reed" }], "crew": [{ "name": "Cara Holt", "job": "Editor" }, { "name": "Ada Moss", "job": "Director" }] },
-        "external_ids": { "imdb_id": "tt0000011", "wikidata_id": "Q30" },
-        "release_dates": { "results": [
-            { "iso_3166_1": "US", "release_dates": [{ "certification": "R", "type": 3 }] },
-            { "iso_3166_1": "DE", "release_dates": [{ "certification": "", "type": 1 }, { "certification": "12", "type": 3 }] } ] },
-        "watch/providers": { "results": {
-            "US": { "link": "https://www.themoviedb.org/movie/11/watch?locale=US", "flatrate": [provider(15, "Hulu", 1)] },
-            "DE": { "link": "https://www.themoviedb.org/movie/11-laterne/watch?locale=DE",
-                "buy": [provider(3, "Apple TV Store", 1), provider(8, "Netflix", 0)],
-                "rent": [provider(3, "Apple TV Store", 1)],
-                "flatrate": [provider(8, "Netflix", 0), provider(1796, "Netflix Standard with Ads", 9), provider(201, "MUBI Amazon Channel", 6)] } } },
-        "recommendations": { "page": 1, "total_pages": 1, "total_results": 1, "results": [{ "id": 14, "title": "Kerze" }] } });
-    Web::with(vec![
-        ("watch/providers/movie", movies),
-        ("watch/providers/tv", shows),
-        ("discover/movie", listed),
-        ("search/multi", found),
-        (
-            "movie/11/release_dates",
-            json!({ "results": [{ "iso_3166_1": "DE", "release_dates": [{ "certification": "12" }] }] }),
+    let kind = if id.starts_with("movie/") { "movie" } else { "series" };
+    let mut show = json!({
+        "itemType": "show", "showType": kind, "id": "82", "imdbId": "tt0000011", "tmdbId": id, "title": name,
+        "overview": "A lantern goes out.", "originalTitle": name, "genres": [{ "id": "drama", "name": "Drama" }],
+        "cast": ["Ben Reed"], "rating": 78,
+        "imageSet": { "verticalPoster": pictures("poster", [240, 360, 480]), "horizontalPoster": pictures("wide", [360, 720, 1080]),
+                      "horizontalBackdrop": pictures("backdrop", [360, 720, 1080]) },
+        "streamingOptions": {} });
+    if kind == "movie" {
+        show["releaseYear"] = json!(1997);
+        show["runtime"] = json!(118);
+        show["directors"] = json!(["Ada Moss"]);
+    } else {
+        show["firstAirYear"] = json!(2016);
+        show["seasonCount"] = json!(3);
+        show["episodeCount"] = json!(24);
+        show["creators"] = json!(["Cara Holt"]);
+    }
+    for (key, value) in more.as_object().unwrap() {
+        show[key] = value.clone();
+    }
+    show
+}
+
+fn the_lantern() -> Value {
+    let (prime, apple) = (|| its_service("prime", "Prime Video"), || its_service("apple", "Apple TV"));
+    let here = json!([
+        a_way(apple(), "buy", "https://tv.apple.com/de/movie/x/umc.1", a_price("12.99")),
+        a_way(prime(), "rent", "https://www.amazon.de/gp/video/detail/A1", a_price("4.99")),
+        a_way(prime(), "rent", "https://www.amazon.de/gp/video/detail/A1", a_price("3.99")),
+        a_way(prime(), "addon", "https://www.amazon.de/gp/video/detail/A1", json!({ "addon": its_service("mubi", "MUBI") })),
+        a_way(prime(), "subscription", "https://www.amazon.de/gp/video/detail/A1", json!({ "expiresOn": 1893455940 })),
+        a_way(its_service("joyn", "Joyn"), "free", "javascript:alert(1)", json!({})),
+        a_way(prime(), "smell", "https://www.amazon.de/", json!({})),
+        { "type": 5 },
+    ]);
+    let elsewhere =
+        json!([a_way(its_service("hulu", "Hulu"), "subscription", "https://www.hulu.com/movie/x", json!({}))]);
+    its_title("movie/11", "The Lantern", json!({ "streamingOptions": { "de": here, "us": elsewhere } }))
+}
+
+fn movie_of_the_night() -> Web {
+    let country = json!({ "countryCode": "de", "name": "Germany", "services": [
+        in_country("netflix", "Netflix", &["subscription"]),
+        in_country("prime", "Prime Video", &["addon", "buy", "rent", "free", "subscription"]),
+        in_country("joyn", "Joyn", &["free"]),
+        in_country("../x", "Not one", &["free"]),
+    ] });
+    let list = |titles: Value, next: Option<&str>| {
+        let mut list = json!({ "shows": titles, "hasMore": next.is_some() });
+        if let Some(next) = next {
+            list["nextCursor"] = json!(next);
+        }
+        list
+    };
+    let first = json!([
+        its_title("movie/11", "The Lantern", json!({})),
+        its_title("movie/12", "Seldom Seen", json!({ "imdbId": "", "rating": 0, "imageSet": { "verticalPoster": { "w360": "https://elsewhere.example/x.jpg" } } })),
+        its_title("tv/30", "Not a movie", json!({})),
+        { "title": 7 },
+    ]);
+    let second = json!([its_title("movie/13", "The Candle", json!({ "imdbId": "tt0000013" }))]);
+    let known = rows(vec![
+        row(
+            "Q11",
+            "Die Laterne",
+            &[
+                ("movie", "11"),
+                ("iDescription", "Film von Ada Moss (1997)"),
+                ("german", "http://www.wikidata.org/entity/Q20644796"),
+            ],
         ),
-        ("movie/12/release_dates", json!({ "results": [] })),
-        ("tv/30/content_ratings", json!({ "results": [{ "iso_3166_1": "US", "rating": "TV-MA" }] })),
-        ("3/movie/11?", whole),
-        ("ids=Q30&", an_item()),
+        row("Q13", "Die Kerze", &[("movie", "13"), ("german", "http://www.wikidata.org/entity/Q20644797")]),
+    ]);
+    Web::with(vec![
+        ("/v4/countries/de", country),
+        ("cursor=2546%3A80", list(second, None)),
+        ("/v4/shows/search/filters", list(first, Some("2546:80"))),
+        ("/v4/shows/search/title", json!([its_title("movie/11", "The Lantern", json!({}))])),
+        ("/v4/shows/", the_lantern()),
+        ("/v4/genres", json!([])),
+        ("query.wikidata.org", known),
+        ("srsearch", json!({ "query": { "search": [{ "title": "Q11" }, { "title": "Q13" }] } })),
+        ("search/shows", json!([])),
     ])
+}
+
+fn of_the_api(web: &Web) -> Vec<String> {
+    web.asked().into_iter().filter(|url| url.contains("movieofthenight")).collect()
 }
 
 #[test]
 fn with_a_key_the_services_are_those_of_the_country() {
-    let web = the_movie_database();
-    let all = services(&web, &with_key()).unwrap();
-    let seen: Vec<_> = all.iter().map(|s| (s.id.as_str(), s.name.as_str(), s.movies, s.shows)).collect();
+    let web = movie_of_the_night();
+    let all = services(&web, &with_key());
+    let seen: Vec<_> = all.iter().map(|s| (s.id.as_str(), s.name.as_str())).collect();
+    // The country's own first, then YouTube, which is in no country's list there. (Hulu is
+    // known here, and is not in Germany.)
     assert_eq!(
         seen,
-        [
-            ("netflix", "Netflix", true, true),
-            ("tmdb-777", "Kino Daheim", true, false),
-            ("tmdb-778", "Serienkiste", false, true),
-            ("mubi", "MUBI", true, false),
-        ]
+        [("netflix", "Netflix"), ("prime-video", "Prime Video"), ("joyn", "Joyn"), ("youtube", "YouTube")]
     );
-    let mut numbers = all[0].numbers.clone();
-    numbers.sort();
-    assert_eq!(numbers, [8, 1796], "every plan of it");
-    assert_eq!(all[0].logo.as_deref(), Some("https://image.tmdb.org/t/p/w154/8.jpg"), "its own, not a plan's");
-    assert!(web.asked()[0].contains("watch_region=DE"));
+    assert!(all.is_sorted_by_key(|service| service.order));
+    assert_eq!(all[2].plugin(), "watch:joyn");
+    let logo = all[0].logo.clone().unwrap();
+    assert_eq!(logo.on_dark, "https://media.movieofthenight.com/services/netflix/logo-dark-theme.svg");
+    assert!(all[0].offers(Paid::Included) && !all[0].offers(Paid::RentOrBuy), "Netflix sells nothing by the piece");
+    assert!(all[1].offers(Paid::RentOrBuy));
+    assert!(all[3].there.is_none() && !all[3].offers(Paid::RentOrBuy));
+    // Asked once a week.
+    let ask = with_key();
+    services(&web, &ask);
+    services(&web, &ask);
+    assert_eq!(web.asked().len(), 2);
+    // A key that is not taken leaves what is known without one.
+    let down = Web { refuses: Some(401), ..Web::default() };
+    assert_eq!(services(&down, &with_key()), open::services("DE"));
 }
 
 #[test]
 fn with_a_key_a_service_shows_what_it_has_here() {
-    let web = the_movie_database();
-    let ask = with_key();
-    let netflix = services(&web, &ask).unwrap().remove(0);
-    let page = on(&web, &ask, &netflix, Wanted::first(Kind::Movie)).unwrap();
-    assert_eq!(names(&page), ["Laterne", "Kaum gesehen"]);
-    assert!(page.here && page.more);
-    assert_eq!(page.total, Some(18000));
+    let web = movie_of_the_night();
+    let ask = Ask { language: "en".into(), ..with_key() };
+    let prime = services(&web, &ask).remove(1);
+    let page = on(&web, &ask, &prime, Wanted::first(Kind::Movie)).unwrap();
+    assert_eq!(names(&page), ["The Lantern", "Seldom Seen"]);
+    assert!(page.here && page.more && page.note.is_none());
     let first = &page.titles[0];
-    assert_eq!(first.poster.as_deref(), Some("https://image.tmdb.org/t/p/w342/lat.jpg"));
-    assert_eq!(first.backdrop, None, "not a file's name");
-    assert_eq!(first.score, Some(Score { of_100: 78, from: Place::Tmdb }));
-    assert_eq!(page.titles[1].score, None, "two people say little");
-    let asked = web.asked().pop().unwrap();
-    for part in
-        ["watch_region=DE", "language=de", "include_adult=false", "with_watch_monetization_types=flatrate%7Cfree%7Cads"]
-    {
+    assert_eq!((first.id.to_string().as_str(), first.year), ("movie:11", Some(1997)));
+    assert!(first.poster.as_deref().unwrap().contains("/poster/360.jpg?Expires="));
+    assert_eq!(first.score, Some(Score { of_100: 78, from: Rater::MovieOfTheNight }));
+    let second = &page.titles[1];
+    assert_eq!((second.score, second.poster.clone(), second.ids.imdb.clone()), (None, None, None));
+    let asked = of_the_api(&web).pop().unwrap();
+    for part in [
+        "country=de&",
+        "catalogs=prime.subscription%2Cprime.free%2Cprime.addon&",
+        "show_type=movie",
+        "output_language=en",
+    ] {
         assert!(asked.contains(part), "{part} in {asked}");
     }
-    let plans = ["with_watch_providers=1796%7C8&", "with_watch_providers=8%7C1796&"];
-    assert!(plans.iter().any(|plans| asked.contains(plans)), "{asked}");
-    on(&web, &ask, &netflix, Wanted { paid: Paid::RentOrBuy, sort: Sort::Newest, ..Wanted::first(Kind::Movie) })
-        .unwrap();
-    let asked = web.asked().pop().unwrap();
-    assert!(asked.contains("types=rent%7Cbuy") && asked.contains("primary_release_date.lte=20"), "{asked}");
-    // The last page it gives.
-    let last = on(&web, &ask, &netflix, Wanted { page: 500, ..Wanted::first(Kind::Movie) }).unwrap();
-    assert!(!last.more);
+    assert!(!web.asked().iter().any(|url| url.contains("wikidata")), "there is nothing it could add");
+    let wanted = Wanted { paid: Paid::RentOrBuy, sort: Sort::Newest, ..Wanted::first(Kind::Show) };
+    on(&web, &ask, &prime, wanted).unwrap();
+    let asked = of_the_api(&web).pop().unwrap();
+    assert!(asked.contains("prime.rent%2Cprime.buy&show_type=series"), "{asked}");
+    assert!(asked.contains("order_by=release_date&order_direction=desc"), "{asked}");
+    // What it does not have in any way costs no question.
+    let before = web.asked().len();
+    let netflix = services(&web, &ask).remove(0);
+    let none = on(&web, &ask, &netflix, Wanted { paid: Paid::RentOrBuy, ..Wanted::first(Kind::Movie) }).unwrap();
+    assert!(none.titles.is_empty() && none.here && web.asked().len() == before);
     // One remembered from before there was a key is looked up.
-    let old = Service { numbers: vec![], ..netflix };
-    assert_eq!(on(&web, &ask, &old, Wanted::first(Kind::Movie)).unwrap().titles.len(), 2);
+    let old = Service { there: None, ..prime };
+    assert!(on(&web, &ask, &old, Wanted::first(Kind::Movie)).unwrap().here);
 }
 
 #[test]
-fn family_mode_asks_who_each_title_is_for() {
-    let web = the_movie_database();
-    let kids = Ask { policy: family(Some(12)), ..with_key() };
-    let netflix = services(&web, &kids).unwrap().remove(0);
-    let page = on(&web, &kids, &netflix, Wanted::first(Kind::Movie)).unwrap();
-    assert_eq!((names(&page), page.left_out), (vec!["Laterne"], 1), "12 is let in; what has no rating is not");
-    let page = find(&web, &kids, "laterne").unwrap();
-    assert_eq!((names(&page), page.left_out), (vec!["Laterne"], 1), "TV-MA is left out");
-    // A page of its own is another way in.
-    let younger = Ask { policy: family(Some(7)), ..with_key() };
-    assert!(details(&web, &younger, TitleId::parse("movie:11").unwrap()).unwrap().is_none());
+fn a_long_list_with_a_key_goes_on_where_the_last_page_ended() {
+    let web = movie_of_the_night();
+    let ask = Ask { language: "en".into(), ..with_key() };
+    let netflix = services(&web, &ask).remove(0);
+    let page = |page: u32| on(&web, &ask, &netflix, Wanted { page, ..Wanted::first(Kind::Movie) }).unwrap();
+    page(1);
+    let before = web.asked().len();
+    let second = page(2);
+    assert_eq!((names(&second), second.more, second.page), (vec!["The Candle"], false, 2));
+    assert_eq!(web.asked().len(), before + 1, "the first page is kept: a question saved");
+    let third = page(3);
+    assert!(third.titles.is_empty() && !third.more);
+    assert_eq!(web.asked().len(), before + 1);
+}
+
+#[test]
+fn a_language_it_does_not_have_gets_its_names_from_wikidata() {
+    let web = movie_of_the_night();
+    let ask = with_key(); // (German)
+    let netflix = services(&web, &ask).remove(0);
+    let page = on(&web, &ask, &netflix, Wanted::first(Kind::Movie)).unwrap();
+    assert_eq!(names(&page), ["Die Laterne", "Seldom Seen"], "in English where there is no other");
+    assert_eq!(page.titles[0].about, "Film von Ada Moss (1997)");
+    assert_eq!(page.titles[0].ids.wikidata.as_deref(), Some("Q11"));
+    let asked = queries(&web).pop().unwrap();
+    assert!(asked.contains("VALUES ?number { \"11\" \"12\" } ?i wdt:P4947 ?number"), "{asked}");
+    for (language, spoken) in [("es-MX", "es"), ("fr", "fr"), ("tr", "tr"), ("ja", "en")] {
+        on(&web, &Ask { language: language.into(), ..with_key() }, &netflix, Wanted::first(Kind::Movie)).unwrap();
+        let asked = of_the_api(&web).pop().unwrap();
+        assert!(asked.contains(&format!("output_language={spoken}&")), "{language}: {asked}");
+    }
+}
+
+#[test]
+fn family_mode_goes_by_wikidatas_ratings_with_a_key() {
+    let web = movie_of_the_night();
+    let kids = Ask { policy: family(Some(12)), language: "en".into(), ..with_key() };
+    let netflix = services(&web, &kids).remove(0);
+    let page = |page: u32| on(&web, &kids, &netflix, Wanted { page, ..Wanted::first(Kind::Movie) }).unwrap();
+    let (first, second) = (page(1), page(2));
+    // FSK 12 is let in. What nobody rated is not, nor what is for sixteen.
+    assert_eq!((names(&first), first.left_out), (vec!["The Lantern"], 1));
+    assert_eq!((names(&second), second.left_out), (vec![], 1));
+    assert_eq!(names(&find(&web, &kids, "lantern").unwrap()), ["The Lantern"]);
     // Not knowing for want of an answer is said, not taken for "nobody rated it".
-    struct Busy(Web);
-    impl Http for Busy {
+    let web = Web {
+        answers: movie_of_the_night().answers.into_iter().filter(|(part, _)| *part != "query.wikidata.org").collect(),
+        ..Web::default()
+    };
+    let kids = Ask { cache: folder(), ..kids };
+    assert!(on(&web, &kids, &netflix, Wanted::first(Kind::Movie)).is_err());
+    assert!(details(&web, &kids, TitleId::parse("movie:11").unwrap()).is_err());
+}
+
+#[test]
+fn a_search_with_a_key_has_the_names_of_both() {
+    let web = movie_of_the_night();
+    let page = find(&web, &with_key(), "kerze").unwrap();
+    assert_eq!(names(&page), ["Die Laterne", "Die Kerze"]);
+    assert!(page.titles[0].poster.is_some(), "one that both have, once, with its picture");
+    let page = find(&web, &with_key(), "Die Kerze").unwrap();
+    assert_eq!(names(&page), ["Die Kerze", "Die Laterne"]);
+    assert_eq!(page.note, None);
+}
+
+#[test]
+fn a_page_with_a_key_says_who_has_it_here_and_how() {
+    let web = movie_of_the_night();
+    let page = details(&web, &with_key(), TitleId::parse("movie:11").unwrap()).unwrap().unwrap();
+    let offers: Vec<_> = page
+        .offers
+        .iter()
+        .map(|offer| {
+            let deals: Vec<_> = offer
+                .deals
+                .iter()
+                .map(|deal| (deal.how, deal.price.as_ref().map(|(amount, _)| amount.as_str())))
+                .collect();
+            (offer.service.as_str(), offer.channel.as_deref(), deals)
+        })
+        .collect();
+    assert_eq!(
+        offers,
+        [
+            ("prime-video", None, vec![(How::Subscription, None), (How::Rent, Some("3.99"))]),
+            ("joyn", None, vec![(How::Free, None)]),
+            ("prime-video", Some("MUBI"), vec![(How::Channel, None)]),
+            ("apple-tv", None, vec![(How::Buy, Some("12.99"))]),
+        ]
+    );
+    assert_eq!(page.offers[0].deals[0].until, Some(1893455940));
+    assert_eq!(page.offers[0].name, "Prime Video");
+    assert!(page.here && page.note.is_none());
+    assert_eq!((page.by, page.minutes), (vec!["Ada Moss".to_string()], Some(118)));
+    assert!(page.title.poster.unwrap().contains("/poster/480.jpg"));
+    assert!(page.title.backdrop.unwrap().contains("/backdrop/1080.jpg"));
+    assert!(page.from.iter().any(|(name, _)| name == "Movie of the Night"));
+    let asked = of_the_api(&web);
+    assert!(asked[0].contains("/v4/shows/movie/11?country=de&series_granularity=show"), "{asked:?}");
+}
+
+#[test]
+fn what_both_know_of_a_title_is_one_page() {
+    let mut web = the_open_web();
+    let known = its_title(
+        "tv/30",
+        "The Lantern",
+        json!({ "streamingOptions": { "de": [
+        a_way(its_service("prime", "Prime Video"), "subscription", "https://www.amazon.de/gp/video/detail/B2", json!({})) ] } }),
+    );
+    web.answers.insert(0, ("/v4/shows/tt30?", known.to_string()));
+    let page = details(&web, &with_key(), TitleId::parse("show:30").unwrap()).unwrap().unwrap();
+    // The name and the words in the person's language; who has it, and the picture, theirs.
+    assert_eq!((page.title.name.as_str(), page.title.about.as_str()), ("Die Laterne", "Die Laterne ist eine Serie."));
+    assert_eq!((page.title.min_age, page.seasons, page.episodes), (Some(13), Some(3), Some(42)));
+    // Netflix and Hulu, where it was once or is elsewhere, do not have it here.
+    assert_eq!(page.offers.iter().map(|offer| offer.service.as_str()).collect::<Vec<_>>(), ["prime-video"]);
+    assert!(page.here && page.offers_page.is_none());
+    assert!(page.title.poster.unwrap().starts_with("https://cdn.movieofthenight.com/"));
+}
+
+#[test]
+fn where_the_key_does_not_help_the_rest_is_shown_with_the_reason() {
+    // The month's questions are used up.
+    struct UsedUp(Web, u16);
+    impl Http for UsedUp {
         fn get(&self, url: &str) -> Result<String> {
             self.0.get(url)
         }
-        fn get_private(&self, url: &str) -> Result<String> {
-            if url.contains("release_dates?") {
-                Err(Error::Status { code: 500, url: url.into() })
-            } else {
-                self.0.get(url)
-            }
+        fn get_with_key(&self, url: &str, _: &str, _: &str) -> Result<String> {
+            Err(Error::Status { code: self.1, url: url.into() })
         }
         fn download(
             &self,
@@ -694,101 +869,112 @@ fn family_mode_asks_who_each_title_is_for() {
             unreachable!()
         }
     }
-    let busy = Busy(the_movie_database());
-    let kids = Ask { cache: folder(), ..kids };
-    assert!(on(&busy, &kids, &netflix, Wanted::first(Kind::Movie)).is_err());
-}
-
-#[test]
-fn a_page_with_a_key_says_who_has_it_here_and_how() {
-    let web = the_movie_database();
-    let page = details(&web, &with_key(), TitleId::parse("movie:11").unwrap()).unwrap().unwrap();
-    let offers: Vec<_> = page.offers.iter().map(|o| (o.service.as_str(), o.name.as_str(), o.how.clone())).collect();
-    assert_eq!(
-        offers,
-        [
-            ("netflix", "Netflix", vec![How::Subscription, How::Buy]),
-            ("prime-video", "MUBI Amazon Channel", vec![How::Subscription]),
-            ("apple-tv", "Apple TV", vec![How::Rent, How::Buy]),
-        ]
-    );
-    assert!(page.here);
-    assert_eq!(page.offers_page.as_deref(), Some("https://www.themoviedb.org/movie/11-laterne/watch?locale=DE"));
-    assert_eq!((page.rating.as_deref(), page.title.min_age), (Some("12"), Some(12)), "the country's own board");
-    assert_eq!(
-        (page.by, page.original.as_deref(), page.minutes),
-        (vec!["Ada Moss".to_string()], Some("Lantern"), Some(118))
-    );
-    assert_eq!(page.title.ids.imdb.as_deref(), Some("tt0000011"));
-    assert_eq!(page.pages.get("netflix").map(String::as_str), Some("https://www.netflix.com/title/80057281"));
-    assert_eq!(page.similar[0].name, "Kerze");
+    for (code, reason) in [(429, "reached its limit"), (401, "didn't accept your key")] {
+        let web = UsedUp(the_open_web(), code);
+        let page = details(&web, &with_key(), TitleId::parse("show:30").unwrap()).unwrap().unwrap();
+        assert!(!page.here && page.offers.len() == 3);
+        assert!(page.note.unwrap().summary.contains(reason));
+        let web = UsedUp(movie_of_the_night(), code);
+        let netflix = service(&ask(), "netflix");
+        let page = on(&web, &with_key(), &netflix, Wanted::first(Kind::Movie)).unwrap();
+        assert!(!page.here && !page.titles.is_empty());
+        assert!(page.note.unwrap().summary.contains(reason));
+        assert!(find(&web, &with_key(), "kerze").unwrap().note.unwrap().summary.contains(reason));
+        // Where nothing is known without a key either, the reason is all there is.
+        let joyn = Service {
+            id: "joyn".into(),
+            there: Some(services::There { id: "joyn".into(), how: vec![How::Free] }),
+            ..netflix
+        };
+        assert!(on(&web, &with_key(), &joyn, Wanted::first(Kind::Movie)).is_err());
+    }
 }
 
 #[test]
 fn the_key_is_never_written_down_nor_told() {
-    let long_key = "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiIwMTIz.c2lnbmF0dXJl";
-    for key in [SHORT_KEY, long_key] {
-        let web = the_movie_database();
-        let ask = Ask { key: format!(" {key}\n"), ..ask() };
-        services(&web, &ask).unwrap();
-        let asked = web.asked();
-        if key == long_key {
-            assert!(!asked.iter().any(|url| url.contains(key)), "{asked:?}");
-            assert_eq!(web.signed.lock().unwrap()[0], format!("Bearer {key}"));
-        } else {
-            assert!(asked[0].ends_with(&format!("&api_key={key}")), "{asked:?}");
-        }
-        let kept: Vec<_> = std::fs::read_dir(&ask.cache).unwrap().flatten().collect();
-        assert_eq!(kept.len(), 2);
-        for file in kept {
-            assert!(!std::fs::read_to_string(file.path()).unwrap().contains(key));
-        }
-        assert!(!format!("{ask:?}").contains(key));
-        for code in [401, 404, 429, 500] {
-            let down = Web { refuses: Some(code), ..Web::default() };
-            let ask = Ask { cache: folder(), ..ask.clone() };
-            let e = services(&down, &ask).unwrap_err();
-            assert!(!format!("{e} {e:?} {:?}", e.told("")).contains(key), "{code}: {e:?}");
-        }
+    let web = movie_of_the_night();
+    let ask = Ask { key: format!(" {KEY}\n"), ..ask() };
+    let netflix = services(&web, &ask).remove(0);
+    on(&web, &ask, &netflix, Wanted::first(Kind::Movie)).unwrap();
+    assert!(!web.asked().iter().any(|url| url.contains(KEY)), "it goes in a header");
+    let keys = web.keys.lock().unwrap().clone();
+    assert!(!keys.is_empty() && keys.iter().all(|(header, key)| header == "X-API-Key" && key == KEY), "{keys:?}");
+    let kept: Vec<_> = std::fs::read_dir(&ask.cache).unwrap().flatten().collect();
+    assert!(kept.len() >= 3);
+    for file in kept {
+        assert!(!std::fs::read_to_string(file.path()).unwrap().contains(KEY));
     }
+    assert!(!format!("{ask:?}").contains(KEY));
+    for code in [401, 404, 429, 500] {
+        let down = Web { refuses: Some(code), ..Web::default() };
+        let ask = Ask { cache: folder(), ..ask.clone() };
+        let e = streaming::services(&down, &ask).unwrap_err();
+        assert!(!format!("{e} {e:?} {:?}", e.told("")).contains(KEY), "{code}: {e:?}");
+    }
+    assert!(streaming::check(&web, KEY).is_ok());
     let down = Web { refuses: Some(401), ..Web::default() };
-    let e = tmdb::check(&down, SHORT_KEY).unwrap_err();
+    let e = streaming::check(&down, KEY).unwrap_err();
     assert!(e.to_string().contains("didn't accept your key"), "{e}");
 }
 
 #[test]
 fn what_is_no_key_is_not_sent_anywhere() {
-    let web = the_movie_database();
-    for wrong in ["hunter2", "0123456789abcdef", "a.b", "a.b.c&x=y", "https://www.themoviedb.org/settings/api"] {
-        assert!(!tmdb::looks_like_a_key(wrong), "{wrong}");
-        assert!(tmdb::check(&web, wrong).is_err());
-        assert!(services(&web, &Ask { key: wrong.into(), ..ask() }).is_err());
+    let web = movie_of_the_night();
+    for wrong in ["hunter2", "two words are not a key", "a-key-with-a\r\nHeader: of-its-own", "schlüssel-schlüssel"] {
+        assert!(!streaming::looks_like_a_key(wrong), "{wrong}");
+        assert!(streaming::check(&web, wrong).is_err());
+        assert!(streaming::services(&web, &Ask { key: wrong.into(), ..ask() }).is_err());
     }
     assert!(web.asked().is_empty());
     assert_eq!(ask().guide(), Guide::Open);
     assert_eq!(Ask { key: "  ".into(), ..ask() }.guide(), Guide::Open);
-    assert_eq!(with_key().guide(), Guide::Tmdb);
+    assert_eq!(with_key().guide(), Guide::Streaming);
 }
 
 #[test]
 fn a_title_opens_at_its_own_page_else_in_the_search_else_at_the_front() {
-    let web = the_movie_database();
-    let mut page = details(&web, &with_key(), TitleId::parse("movie:11").unwrap()).unwrap().unwrap();
+    use links::Leads;
+    let web = the_open_web();
+    let mut page = details(&web, &ask(), TitleId::parse("show:30").unwrap()).unwrap().unwrap();
     page.title.name = "Licht & Schatten".into();
-    let way = |service: &str, page: &Details| {
-        let way = links::way(service, page);
+    let offer = |service: &str, url: Option<&str>| Offer {
+        service: service.into(),
+        name: String::new(),
+        channel: None,
+        logo: None,
+        deals: vec![],
+        url: url.map(str::to_string),
+    };
+    let way = |offer: Offer, page: &Details| {
+        let way = links::way(&offer, page);
         (way.leads, way.url)
     };
-    use links::Leads;
-    assert_eq!(way("netflix", &page), (Leads::Title, "https://www.netflix.com/title/80057281".into()));
-    assert_eq!(way("tubi", &page), (Leads::Search, "https://tubitv.com/search/Licht%20%26%20Schatten".into()));
-    assert_eq!(way("hulu", &page), (Leads::Front, "https://www.hulu.com/".into()));
-    assert_eq!(way("tmdb-777", &page), (Leads::List, page.offers_page.clone().unwrap()));
+    let theirs = "https://www.netflix.com/title/1";
+    assert_eq!(way(offer("netflix", Some(theirs)), &page), (Leads::Title, theirs.into()), "their word for it first");
+    assert_eq!(way(offer("netflix", None), &page), (Leads::Title, "https://www.netflix.com/title/80057281".into()));
+    assert_eq!(
+        way(offer("tubi", None), &page),
+        (Leads::Search, "https://tubitv.com/search/Licht%20%26%20Schatten".into())
+    );
+    assert_eq!(way(offer("hulu", None), &page), (Leads::Front, "https://www.hulu.com/".into()));
+    assert!(!way(offer("youtube", None), &page).1.contains("sp="));
     // On YouTube a movie is looked for among its movies.
-    let (leads, url) = way("youtube", &page);
+    page.title.id.kind = Kind::Movie;
+    let (leads, url) = way(offer("youtube", None), &page);
     assert!(leads == Leads::Search && url.ends_with("&sp=EgIQBA%253D%253D"), "{url}");
-    page.title.id.kind = Kind::Show;
-    assert!(!way("youtube", &page).1.contains("sp="));
+}
+
+#[test]
+fn a_guides_words_are_there_to_show() {
+    let said = |guide: Guide| {
+        credits(guide).iter().map(|(words, link)| format!("{words} {link}")).collect::<Vec<_>>().join(" ")
+    };
+    // Word for word: its terms have it so, with the link.
+    assert!(said(Guide::Streaming).contains(
+        "metadata and images are provided by Streaming Availability API by Movie of the Night. https://www.movieofthenight.com/about/api"));
+    for name in ["Wikidata", "TVmaze", "Wikipedia"] {
+        assert!(said(Guide::Open).contains(name) && said(Guide::Streaming).contains(name), "{name}");
+    }
 }
 
 fn server(software: Software) -> Server {
@@ -931,15 +1117,4 @@ fn what_is_on_a_server_is_kept_for_its_account_until_signing_out() {
     Shelf::forget(&folder, &jellyfin).unwrap();
     assert!(!file.exists());
     Shelf::forget(&folder, &jellyfin).unwrap();
-}
-
-#[test]
-fn a_guides_words_are_there_to_show() {
-    let said: BTreeMap<_, _> = credits(Guide::Tmdb).iter().copied().collect();
-    // Word for word: The Movie Database's terms have it so.
-    assert!(said.contains_key("This product uses the TMDB API but is not endorsed or certified by TMDB."));
-    assert!(credits(Guide::Tmdb).iter().any(|(words, _)| words.contains("JustWatch")));
-    for name in ["Wikidata", "TVmaze", "Wikipedia"] {
-        assert!(credits(Guide::Open).iter().any(|(words, _)| words.contains(name)), "{name}");
-    }
 }

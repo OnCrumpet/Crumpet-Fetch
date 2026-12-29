@@ -55,7 +55,7 @@ struct WithKey<'a> {
 
 impl Http for WithKey<'_> {
     fn get(&self, url: &str) -> Result<String> {
-        self.http.get_with_key(url, "X-API-Key", self.key).map_err(told) // (not shown)
+        self.http.get_with_key(url, "X-API-Key", self.key) // (not shown)
     }
 
     fn download(&self, url: &str, _: &std::path::Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
@@ -67,6 +67,9 @@ impl Http for WithKey<'_> {
 fn told(e: Error) -> Error {
     match e {
         Error::Status { code: 401 | 403, .. } => refused(),
+        Error::Status { code: 429, .. } => Told::new("Your key for Movie of the Night has reached its limit for now.")
+            .detail("A free key allows 1,000 requests a month. Until then, what is known without a key is shown.")
+            .into(),
         other => other,
     }
 }
@@ -92,7 +95,7 @@ pub fn check(http: &dyn Http, key: &str) -> Result<()> {
             .detail("Copy it from developers.movieofthenight.com, where it is shown once you have an account.")
             .into());
     }
-    WithKey { http, key }.get(&format!("{API}/genres")).map(|_| ())
+    WithKey { http, key }.get(&format!("{API}/genres")).map(|_| ()).map_err(told)
 }
 
 fn ask_for<T: DeserializeOwned>(http: &dyn Http, ask: &Ask, url: &str, long: Duration) -> Result<T> {
@@ -101,7 +104,8 @@ fn ask_for<T: DeserializeOwned>(http: &dyn Http, ask: &Ask, url: &str, long: Dur
         return Err(refused());
     }
     let kept = CachedHttp::new(WithKey { http, key }, ask.cache.clone(), long);
-    Ok(serde_json::from_str(&kept.get(url)?)?)
+    // (Told after the cache, which gives an older answer where the limit is reached.)
+    Ok(serde_json::from_str(&kept.get(url).map_err(told)?)?)
 }
 
 fn country(ask: &Ask) -> String {

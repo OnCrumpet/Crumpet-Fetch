@@ -181,12 +181,13 @@ fn odd(name: &str) -> Error {
 }
 
 fn unreachable(name: &str, e: Error) -> Error {
+    // (With no key in it: only what the person typed.)
+    let keyless = |url: String| url.split('?').next().unwrap_or_default().to_string();
     match e {
-        // (With no key in it: only what the person typed.)
-        Error::Status { code, url } => {
-            Error::Status { code, url: url.split('?').next().unwrap_or_default().to_string() }
-        }
-        Error::PlainHttp { .. } => e,
+        Error::Status { code, url } => Error::Status { code, url: keyless(url) },
+        // (It answered: a code it no longer knows has run out, and is not waited for.)
+        Error::NotFound(_) => Error::NotFound(format!("{name} no longer knows of this.")),
+        Error::PlainHttp { url, host } => Error::PlainHttp { url: keyless(url), host },
         _ => Error::Network(format!("{name} could not be reached. Try again later.")),
     }
 }
@@ -368,6 +369,10 @@ fn poll_plex(http: &dyn Http, id: u64, device: &str) -> Result<Option<Vec<Server
             device: device.to_string(),
         });
     }
+    // (Nothing would be kept, which is not being signed in.)
+    if reached.is_empty() {
+        return Err(Told::new("Plex gives no address for your server. Turn the server on, then sign in again.").into());
+    }
     Ok(Some(reached))
 }
 
@@ -494,17 +499,16 @@ pub fn refresh(http: &dyn Http, keeper: &Keeper, shelves: &Path, server: &Server
         }
     }
     let shelf = shelf?;
-    // Only for a sign-in that is still there: the person may have signed out meanwhile.
-    let mut there = false;
+    // Only for a sign-in that is still there: the person may have signed out meanwhile. (The
+    // list is written before anybody else has a turn, or signing out just then would leave it.)
+    let mut written = Ok(());
     change(keeper, |all| {
         if let Some(kept) = all.iter_mut().find(|kept| kept.token == server.token && kept.id == server.id) {
-            there = true;
             kept.address = server.address.clone();
+            written = shelf.keep(shelves);
         }
     })?;
-    if there {
-        shelf.keep(shelves)?;
-    }
+    written?;
     Ok(shelf)
 }
 
