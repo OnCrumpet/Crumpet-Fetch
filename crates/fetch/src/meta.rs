@@ -2,8 +2,8 @@
 //! game and when, a few lines about it from Wikipedia, known vulnerabilities in the
 //! version on offer, how a project keeps its house (OpenSSF Scorecard), F-Droid's
 //! anti-features, when a version stops being supported, the newest version anyone
-//! packages, what ProtonDB says of a game on Linux, pictures for a game whose store
-//! has none, and what it costs and has cost.
+//! packages, what ProtonDB says of a game on Linux, how an app runs on Apple's chips,
+//! pictures for a game whose store has none, and what it costs and has cost.
 //!
 //! How an app is tied to another place's page is the whole difficulty: a wrong match
 //! shows the person facts about something else. So an app is matched by an id it
@@ -39,6 +39,7 @@
 //! wide screens comes, where it comes at all, from the stores themselves.
 
 pub mod antifeatures;
+pub mod arm;
 pub mod eol;
 pub mod prices;
 pub mod protondb;
@@ -149,7 +150,7 @@ pub const CC0: Licence = Licence { name: "CC0 1.0", link: "https://creativecommo
 /// Wikipedia's text: credited to its authors (the article's link) and shared alike.
 pub const CC_BY_SA_4: Licence =
     Licence { name: "CC BY-SA 4.0", link: "https://creativecommons.org/licenses/by-sa/4.0/" }; // (not shown)
-/// The GitHub Advisory Database and most of what OSV.dev gathers.
+/// The GitHub Advisory Database, most of what OSV.dev gathers, and Does It ARM's list.
 pub const CC_BY_4: Licence = Licence { name: "CC BY 4.0", link: "https://creativecommons.org/licenses/by/4.0/" }; // (not shown)
 /// ProtonDB's reports.
 pub const ODBL: Licence = Licence { name: "ODbL 1.0", link: "https://opendatacommons.org/licenses/odbl/1-0/" }; // (not shown)
@@ -325,6 +326,9 @@ pub struct Ask {
     /// The person's own IsThereAnyDeal key: without one, no prices are asked for (the
     /// record of what favourites cost is the device's own).
     pub itad_key: Option<String>,
+    /// Say how an app runs on Macs with Apple's chips on other devices too. On such a Mac
+    /// it is always asked for.
+    pub apple_chips: bool,
     /// The file the person's choices among candidates are kept in, in Crumpet's
     /// settings folder (it is theirs, not a cache to be cleared).
     pub choices: PathBuf,
@@ -355,6 +359,8 @@ pub struct Meta {
     pub newest: Option<repology::Newest>,
     /// ProtonDB's summary of how a game runs on Linux.
     pub proton: Option<protondb::Proton>,
+    /// Whether it runs natively on Apple's chips, through Rosetta 2, or was reported not to.
+    pub apple_chips: Option<arm::Report>,
     /// Pictures from SteamGridDB, for a game whose store has none.
     pub art: Option<steamgriddb::Art>,
     pub prices: Option<prices::Prices>,
@@ -401,6 +407,7 @@ pub enum Section {
     Support,
     Newest,
     Proton,
+    AppleChips,
     Art,
     Prices,
 }
@@ -409,7 +416,7 @@ const HOUR: u64 = 60 * 60;
 const DAY: u64 = 24 * HOUR;
 
 impl Section {
-    pub const ALL: [Section; 10] = [
+    pub const ALL: [Section; 11] = [
         Section::Identity,
         Section::About,
         Section::Security,
@@ -418,6 +425,7 @@ impl Section {
         Section::Support,
         Section::Newest,
         Section::Proton,
+        Section::AppleChips,
         Section::Art,
         Section::Prices,
     ];
@@ -432,6 +440,7 @@ impl Section {
             Section::Support => "support",
             Section::Newest => "newest",
             Section::Proton => "proton",
+            Section::AppleChips => "apple-chips",
             Section::Art => "art",
             Section::Prices => "prices",
         }
@@ -443,7 +452,7 @@ impl Section {
     pub fn every(self) -> u64 {
         match self {
             Section::Identity | Section::About => 7 * DAY,
-            Section::Scorecard | Section::Support => 3 * DAY,
+            Section::Scorecard | Section::Support | Section::AppleChips => 3 * DAY,
             Section::Security | Section::AntiFeatures | Section::Newest | Section::Proton => DAY,
             Section::Art => 30 * DAY,
             Section::Prices => 6 * HOUR,
@@ -537,6 +546,7 @@ pub fn kept(dir: &Path, known: &Known) -> Option<Meta> {
 /// when the app's page is opened. Nothing is asked of a place that said to wait
 /// (see `Http::spent`).
 pub fn gather(http: &dyn Http, dir: &Path, known: &Known, ask: &Ask, partial: &(dyn Fn(&Meta) + Sync)) -> Meta {
+    let ask = &Ask { apple_chips: ask.apple_chips || arm::here(), ..ask.clone() };
     gather_at(http, dir, known, ask, crate::library::now_unix(), partial)
 }
 
@@ -585,7 +595,7 @@ fn gather_at(
             }
             let (shared, ids, identity) = (&shared, &ids, identity.as_ref());
             scope.spawn(move || {
-                let found = fetch(section, http, known, ids, identity, ask);
+                let found = fetch(section, http, dir, known, ids, identity, ask, now);
                 let mut record = shared.lock().unwrap_or_else(|e| e.into_inner());
                 match found {
                     Ok(found) => {
@@ -665,6 +675,7 @@ fn inputs_of(
             id(&ids.repology).or_else(|| repology::guessable(known).map(|(repo, name)| format!("{repo}/{name}")))
         }
         Section::Proton => id(&ids.steam),
+        Section::AppleChips => arm::inputs(known, ids, identity).filter(|_| ask.apple_chips),
         Section::Art => {
             let key = ask.steamgriddb_key.as_deref().filter(|key| !key.trim().is_empty())?;
             let game = id(&ids.steamgriddb).or_else(|| id(&ids.steam))?;
@@ -694,6 +705,7 @@ fn clear(meta: &mut Meta, section: Section) {
         Section::Support => meta.support = None,
         Section::Newest => meta.newest = None,
         Section::Proton => meta.proton = None,
+        Section::AppleChips => meta.apple_chips = None,
         Section::Art => meta.art = None,
         Section::Prices => meta.prices = None,
     }
@@ -708,6 +720,7 @@ enum Found {
     Support(Option<eol::Support>),
     Newest(Option<repology::Newest>),
     Proton(Option<protondb::Proton>),
+    AppleChips(Option<arm::Report>),
     Art(Option<Box<steamgriddb::Art>>),
     Prices(Option<prices::Prices>),
 }
@@ -722,19 +735,23 @@ impl Found {
             Found::Support(found) => meta.support = found,
             Found::Newest(found) => meta.newest = found,
             Found::Proton(found) => meta.proton = found,
+            Found::AppleChips(found) => meta.apple_chips = found,
             Found::Art(found) => meta.art = found.map(|art| *art),
             Found::Prices(found) => meta.prices = found,
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fetch(
     section: Section,
     http: &dyn Http,
+    dir: &Path,
     known: &Known,
     ids: &Ids,
     identity: Option<&wikidata::Identity>,
     ask: &Ask,
+    now: u64,
 ) -> crate::Result<Found> {
     Ok(match section {
         Section::Identity => return Err(crate::Error::Unsupported("asked first, by itself".into())), // (not shown)
@@ -752,6 +769,7 @@ fn fetch(
         }
         Section::Newest => Found::Newest(repology::newest(http, known, ids)?),
         Section::Proton => Found::Proton(protondb::summary(http, ids)?),
+        Section::AppleChips => Found::AppleChips(arm::report(http, dir, known, ids, identity, now)?),
         Section::Art => {
             Found::Art(steamgriddb::art(http, ids, ask.steamgriddb_key.as_deref().unwrap_or(""))?.map(Box::new))
         }

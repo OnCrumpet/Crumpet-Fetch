@@ -1307,6 +1307,9 @@ pub struct AppDetails {
     /// The days its versions came out, newest first, whether or not each has a
     /// file for this machine: how often it is worked on (see `advice::health`).
     pub history: Vec<String>,
+    /// What its store ticks off besides what the summary says: accessibility, sound,
+    /// controllers, in the order they are shown in (Steam's games; see `marks`).
+    pub marks: Vec<crate::marks::Mark>,
 }
 
 pub fn human_size(bytes: u64) -> String {

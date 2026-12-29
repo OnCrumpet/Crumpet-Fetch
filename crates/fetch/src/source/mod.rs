@@ -452,6 +452,18 @@ pub trait Source: Send + Sync {
         // (not shown)
     }
 
+    /// What the store ticks off on its page besides what the summary says (see `marks`),
+    /// from the answer the summary is made of. Empty where it ticks nothing off.
+    fn marks(&self, _key: &str) -> Vec<crate::marks::Mark> {
+        Vec::new()
+    }
+
+    /// What the app asks of a computer with this system, where its store says. `None`
+    /// where it says nothing, or the app is not for that system.
+    fn needs(&self, _key: &str, _os: crate::platform::Os) -> Option<crate::needs::Needs> {
+        None
+    }
+
     /// Videos the source publishes for the app (Steam's trailers).
     fn videos(&self, _key: &str) -> Vec<crate::model::Video> {
         Vec::new()
