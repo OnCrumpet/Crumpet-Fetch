@@ -139,11 +139,15 @@ impl Device {
     }
 
     fn put(&self, package: &Package, folder: &GameFolder, zip: Vec<u8>) -> Result<Installed> {
-        install(&Site(zip), &self.dirs, package, folder, false, &mut |_, _| true)
+        install(&Site(zip), &self.dirs, package, folder, None, &mut |_, _| true)
     }
 
+    /// The same, with a yes to the question that comes, if one does.
     fn take_over(&self, package: &Package, folder: &GameFolder, zip: Vec<u8>) -> Result<Installed> {
-        install(&Site(zip), &self.dirs, package, folder, true, &mut |_, _| true)
+        let first = self.put(package, folder, zip.clone());
+        let Err(Error::Told(told)) = &first else { return first };
+        let Action::TakeOver(text) = &told.action else { return first };
+        install(&Site(zip), &self.dirs, package, folder, Some(text), &mut |_, _| true)
     }
 }
 
@@ -329,7 +333,7 @@ fn a_small_file_that_unpacks_to_a_huge_one_is_refused_before_it_does() {
         lying[at..at + 4].copy_from_slice(&3u32.to_le_bytes());
     }
     let mut pieces = 0;
-    let result = install(&Site(lying), &device.dirs, &retail("bags", "2"), &game, false, &mut |_, _| {
+    let result = install(&Site(lying), &device.dirs, &retail("bags", "2"), &game, None, &mut |_, _| {
         pieces += 1;
         true
     });
@@ -475,21 +479,21 @@ fn a_move_that_fails_half_way_is_taken_back() {
     let last = addons.join("Bags/z/last.lua");
     let newer = plain_zip(&[("Bags/Bags.toc", "2"), ("Bags/bags.lua", "2"), ("Bags/z/last.lua", "2")]);
     let mut turn = 0;
-    let done = install(&Site(newer.clone()), &device.dirs, &retail("bags", "2"), &game, false, &mut |_, _| {
+    let done = install(&Site(newer.clone()), &device.dirs, &retail("bags", "2"), &game, None, &mut |_, _| {
         turn += 1;
         if turn == 3 {
             write(last.clone(), "from elsewhere");
         }
         true
     });
-    assert_eq!(said(done).summary, "The game's folder changed meanwhile, so nothing was installed.");
+    assert_eq!(said(done).summary, "Something else changed the game's folder meanwhile, so nothing was done.");
     std::fs::remove_dir_all(addons.join("Bags/z")).unwrap();
     assert_eq!(all_of(&game.path), before);
     assert_eq!(installed(&device.dirs).unwrap(), kept);
     // Stopped by the person, at any moment before the moves.
     for stop in 0..4 {
         let mut turn = 0;
-        let done = install(&Site(newer.clone()), &device.dirs, &retail("bags", "2"), &game, false, &mut |_, _| {
+        let done = install(&Site(newer.clone()), &device.dirs, &retail("bags", "2"), &game, None, &mut |_, _| {
             turn += 1;
             turn <= stop
         });
@@ -1212,7 +1216,7 @@ fn a_mod_for_kerbal_is_not_put_in_beside_one_it_cannot_be_with_or_in_an_older_ga
     let first = device.put(&kerbal("k/c/First", whole, &[]), &game, file("First")).unwrap();
     let second = kerbal("k/c/Second", whole, &["k/c/First"]);
     // (Said before anything is fetched.)
-    let told = said(install(&Site(vec![]), &device.dirs, &second, &game, false, &mut |_, _| panic!("fetched")));
+    let told = said(install(&Site(vec![]), &device.dirs, &second, &game, None, &mut |_, _| panic!("fetched")));
     assert_eq!(told.summary, "Remove First first: it doesn't work together with this one.");
 
     // What it needs is there by another that does as well, in any version; or by hand.
@@ -1328,7 +1332,9 @@ fn an_add_on_comes_with_what_it_needs_and_takes_it_along_again() {
             shares.push(done * 100 / total.unwrap());
             true
         };
-        community::into_its_game(&site, &device.dirs, &find, package, &folder, false, &mut progress).unwrap().message
+        let game =
+            community::IntoGame { http: &site, dirs: &device.dirs, find: &find, folder: &folder, only_one: true };
+        game.put_in(package, None, &mut progress).unwrap().message
     };
     let there = || {
         let mut names: Vec<String> = installed(&device.dirs).unwrap().into_iter().map(|one| one.name).collect();
@@ -1350,4 +1356,444 @@ fn an_add_on_comes_with_what_it_needs_and_takes_it_along_again() {
     assert_eq!(there(), "Asked");
     remove("Asked");
     assert_eq!(there(), "");
+}
+
+type Gone = (&'static str, fn(&Dirs));
+
+/// Add-ons for a game made with Unity as their site has them, each a file with one plug-in.
+struct Shelf<'a> {
+    device: &'a Device,
+    folder: &'a GameFolder,
+    all: Vec<Package>,
+    /// Which one's file can't be fetched, and what happens meanwhile.
+    gone: Option<Gone>,
+}
+
+fn on_the_shelf(name: &str) -> AppId {
+    AppId::new(SourceKind::AddOns, format!("thunderstore/valheim/a/{name}"))
+}
+
+/// One of them, with what it needs and in which version at least.
+fn shelved(name: &str, version: &str, needs: &[(&str, &str)]) -> Package {
+    Package {
+        id: on_the_shelf(name),
+        url: format!("https://site/{name}.zip"),
+        needs: needs.iter().map(|(name, least)| (on_the_shelf(name), least.to_string())).collect(),
+        ..package(name, version, Place::BepInEx(892970))
+    }
+}
+
+impl Http for Shelf<'_> {
+    fn get(&self, url: &str) -> Result<String> {
+        panic!("nothing is asked but the files: {url}")
+    }
+    fn download(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        if let Some((name, meanwhile)) = self.gone.filter(|(name, _)| url.ends_with(&format!("/{name}.zip"))) {
+            meanwhile(&self.device.dirs);
+            return Err(Error::NotFound(format!("{name} is gone, so nothing was installed.")));
+        }
+        Site(plain_zip(&[("plugins/mod.dll", "MZ")])).download(url, dest, progress)
+    }
+}
+
+impl<'a> Shelf<'a> {
+    fn new(device: &'a Device, folder: &'a GameFolder, all: Vec<Package>) -> Shelf<'a> {
+        Shelf { device, folder, all, gone: None }
+    }
+
+    /// Its newest version. (As on some lists, there is no other to ask for.)
+    fn find(&self, id: &AppId, version: Option<&str>) -> Result<Package> {
+        let one = self.all.iter().find(|one| one.id == *id).unwrap();
+        match version.is_some_and(|version| version != one.version) {
+            true => Err(Error::NotFound("Only the newest can be had.".into())),
+            false => Ok(one.clone()),
+        }
+    }
+
+    fn add(&self, name: &str, take_over: Option<&str>) -> Result<String> {
+        self.add_while(name, take_over, &mut |_, _| true)
+    }
+
+    fn add_while(
+        &self,
+        name: &str,
+        take_over: Option<&str>,
+        progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+    ) -> Result<String> {
+        let find = |id: &AppId, version: Option<&str>| self.find(id, version);
+        let (dirs, folder) = (&self.device.dirs, self.folder);
+        let game = crate::community::IntoGame { http: self, dirs, find: &find, folder, only_one: true };
+        Ok(game.put_in(self.find(&on_the_shelf(name), None)?, take_over, progress)?.message)
+    }
+
+    fn remove(&self, name: &str) -> Option<String> {
+        let platform = Platform::preset("arch-desktop").unwrap_or_else(Platform::detect);
+        crate::community::remove(&self.device.dirs, &platform, &on_the_shelf(name), &mut || true).unwrap()
+    }
+
+    /// The names of what is in the game; in brackets what only came with another.
+    fn there(&self) -> String {
+        let all = installed(&self.device.dirs).unwrap().into_iter();
+        let mut names: Vec<String> =
+            all.map(|one| if one.brought { format!("({})", one.name) } else { one.name }).collect();
+        names.sort();
+        names.join(" ")
+    }
+}
+
+fn asked(result: Result<String>) -> String {
+    match result.expect_err("it was installed").told("it").action {
+        Action::TakeOver(text) => text,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_name_that_begins_alike_or_a_file_left_behind_does_not_count_as_there() {
+    let device = device("alike");
+    let there = |folder: &GameFolder, key: &str| put_by_somebody(folder, &AppId::new(SourceKind::Own, key));
+    let kerbal = device.kerbal();
+    let data = kerbal.path.join("GameData");
+    for (name, counts) in [
+        ("ModuleManager.ConfigCache", false),
+        ("ModuleManager.TechTree", false),
+        ("ModuleManager.4.2.3.dll.bak", false),
+        ("ModuleManager.Extra.dll", false),
+        ("ModuleManagerWatchDog.dll", false),
+        ("ModuleManager.dll", true),
+        ("ModuleManager.4.2.3.dll", true),
+    ] {
+        write(data.join(name), "x");
+        assert_eq!(there(&kerbal, "ckan/kerbal/ckan/ModuleManager"), counts, "{name}");
+        std::fs::remove_file(data.join(name)).unwrap();
+    }
+
+    let home = device.root.join("luanti");
+    let luanti = GameFolder { game: Game::Luanti, path: home.clone(), ..kerbal };
+    for (folder, counts) in [
+        ("mobs_sky", false),
+        ("mobs-sky", false),
+        ("mobs_2", false),
+        ("mobs-1.2-sky", false),
+        ("mobsters", false),
+        ("mobs", true),
+        ("Mobs-main", true),
+        ("mobs-master", true),
+        ("mobs-1.2.3", true),
+        ("mobs_v2", true),
+        ("mobs-1.0.0-beta-0827a", true),
+    ] {
+        let path = home.join("mods").join(folder);
+        std::fs::create_dir_all(&path).unwrap();
+        assert_eq!(there(&luanti, "contentdb/luanti/ann/mobs"), counts, "{folder}");
+        std::fs::remove_dir(&path).unwrap();
+    }
+    // A packed one that lies beside them is none that Luanti has.
+    write(home.join("mods/mobs"), "x");
+    assert!(!there(&luanti, "contentdb/luanti/ann/mobs"));
+}
+
+#[test]
+fn a_yes_holds_for_what_was_named_and_the_next_thing_in_the_way_is_asked_about() {
+    let device = device("one-yes");
+    let folder = device.unity();
+    let shelf =
+        Shelf::new(&device, &folder, vec![shelved("One", "1", &[("Library", "1")]), shelved("Library", "1", &[])]);
+    let plugins = folder.path.join("BepInEx/plugins");
+    write(plugins.join("a-Library/old.dll"), "their library");
+    write(plugins.join("a-One/old.dll"), "their one");
+    std::fs::create_dir_all(plugins.join("a-Library/saves/empty")).unwrap();
+    let before = all_of(&folder.path);
+    // One question at a time, and until all are answered everything is where it was.
+    assert_eq!(asked(shelf.add("One", None)), "a-Library");
+    assert_eq!(asked(shelf.add("One", Some("a-One"))), "a-Library");
+    assert_eq!(all_of(&folder.path), before);
+    let both = asked(shelf.add("One", Some("a-Library")));
+    assert_eq!(both, "a-Library and a-One");
+    assert_eq!((all_of(&folder.path), shelf.there()), (before, String::new()));
+    let said = shelf.add("One", Some(&both)).unwrap();
+    assert_eq!(names(&plugins), ["a-Library/mod.dll", "a-One/mod.dll"]);
+    let kept = device.dirs.config.join("addons-replaced");
+    let found: Vec<String> = names(&kept).iter().map(|name| name.split_once('/').unwrap().1.to_string()).collect();
+    let wanted = ["BepInEx/plugins/a-Library/old.dll", "BepInEx/plugins/a-One/old.dll"];
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(wanted.iter().all(|one| found.iter().any(|found| found == one)), "{found:?}");
+    assert!(said.contains(&format!("What was there before is kept in {}", kept.display())), "{said}");
+}
+
+#[test]
+fn a_yes_to_many_things_holds_for_exactly_those() {
+    let device = device("many");
+    let game = device.kerbal();
+    let whole = r#"[{"file":"GameData","install_to":"GameData"}]"#;
+    let zip = |names: &[u8]| {
+        let names: Vec<String> = names.iter().map(|name| format!("GameData/Mod/{name}.cfg")).collect();
+        plain_zip(&names.iter().map(|name| (name.as_str(), "new")).collect::<Vec<_>>())
+    };
+    let old = |name: u8| game.path.join(format!("GameData/Mod/{name}.cfg"));
+    (1..=6).for_each(|name| write(old(name), "old"));
+    let package = kerbal("k/c/Mod", whole, &[]);
+    let told = said(device.put(&package, &game, zip(&[1, 2, 3, 4, 5])));
+    assert_eq!(
+        told.summary,
+        "1.cfg, 2.cfg, 3.cfg and 2 more are already in the game, and something else put them there."
+    );
+    assert!(told.detail.starts_with("The first is in ") && told.detail.contains("1.cfg"), "{told:?}");
+    let Action::TakeOver(text) = told.action else { panic!() };
+    // The same words, and not the same files.
+    let put = |names: &[u8]| install(&Site(zip(names)), &device.dirs, &package, &game, Some(&text), &mut |_, _| true);
+    assert_eq!(said(put(&[1, 2, 3, 4, 6])).action, Action::TakeOver(text.clone()));
+    assert_eq!(std::fs::read_to_string(old(6)).unwrap(), "old");
+    let done = put(&[1, 2, 3, 4, 6]).unwrap();
+    assert_eq!((done.files.len(), names(&done.replaced.unwrap()).len()), (5, 5));
+    assert_eq!(std::fs::read_to_string(old(5)).unwrap(), "old");
+    assert_eq!(named(&["a"]), "a");
+    assert_eq!(named(&["a", "b", "c"]), "a, b and c");
+}
+
+#[test]
+fn what_is_needed_comes_in_its_newest_version_and_that_has_to_be_new_enough() {
+    let device = device("least");
+    let folder = device.unity();
+    let all = |least: &str| vec![shelved("One", "1", &[("Library", least)]), shelved("Library", "2.10", &[])];
+    let told = Shelf::new(&device, &folder, all("3.0")).add("One", None).unwrap_err().told("it");
+    assert!(told.summary.starts_with("This add-on needs Library 3.0 or newer"), "{told:?}");
+    assert!(told.detail.contains("2.10") && installed(&device.dirs).unwrap().is_empty(), "{told:?}");
+    let shelf = Shelf::new(&device, &folder, all("2.9"));
+    shelf.add("One", None).unwrap();
+    assert_eq!(shelf.there(), "(Library) One");
+}
+
+#[test]
+fn what_does_as_well_as_a_library_stays_for_the_one_that_uses_it() {
+    let device = device("as-well");
+    let game = device.kerbal();
+    let whole = r#"[{"file":"GameData","install_to":"GameData"}]"#;
+    let id = |name: &str| AppId::new(SourceKind::AddOns, format!("ckan/kerbal/ckan/{name}"));
+    let put = |name: &str, needs: &str, instead: &str| {
+        let mut one = kerbal(name, whole, &[]);
+        one.id = id(name);
+        one.needs = vec![(id(needs), String::new())].into_iter().filter(|_| !needs.is_empty()).collect();
+        let Place::Kerbal(install) = &mut one.place else { panic!() };
+        install.instead = vec![(id(needs), id(instead))];
+        device.put(&one, &game, plain_zip(&[(&format!("GameData/{name}/a.cfg"), "1")])).unwrap()
+    };
+    put("Skies", "", "");
+    mark_brought(&device.dirs, &game.path, &[id("Skies").to_string()], true).unwrap();
+    put("First", "Skies", "");
+    assert_eq!(put("Second", "Clouds", "Skies").needs, [id("Skies").to_string()]);
+    let platform = Platform::preset("arch-desktop").unwrap_or_else(Platform::detect);
+    let remove = |name: &str| crate::community::remove(&device.dirs, &platform, &id(name), &mut || true).unwrap();
+    remove("First");
+    assert!(game.path.join("GameData/Skies/a.cfg").is_file());
+    remove("Second");
+    assert!(!game.path.join("GameData/Skies").exists());
+}
+
+#[test]
+fn an_add_on_that_fails_takes_out_again_what_came_for_it() {
+    let device = device("fails");
+    let folder = device.unity();
+    let all = vec![
+        shelved("One", "1", &[("Library", ""), ("Asked", "")]),
+        shelved("Library", "1", &[("Deep", "")]),
+        shelved("Deep", "1", &[]),
+        shelved("Asked", "1", &[]),
+    ];
+    let mut shelf = Shelf::new(&device, &folder, all);
+    shelf.add("Asked", None).unwrap();
+    let before = all_of(&folder.path);
+    shelf.gone = Some(("One", |_| {}));
+    let told = shelf.add("One", None).unwrap_err().told("it");
+    assert_eq!((told.summary.as_str(), told.detail.as_str()), ("One is gone, so nothing was installed.", ""));
+    assert_eq!((shelf.there(), all_of(&folder.path)), ("Asked".to_string(), before.clone()));
+    // Stopped by the person, when all but the last is in.
+    shelf.gone = None;
+    let stopped = shelf.add_while("One", None, &mut |done, _| done < 2000);
+    assert!(matches!(stopped, Err(Error::Cancelled)), "{stopped:?}");
+    assert_eq!((shelf.there(), all_of(&folder.path)), ("Asked".to_string(), before));
+    // Where they can't be taken out either, it is said which are still there.
+    shelf.gone = Some(("One", |dirs| std::fs::write(Kept::file(dirs), "{").unwrap()));
+    let told = shelf.add("One", None).unwrap_err().told("it");
+    assert!(told.detail.ends_with("is still there: Deep, Library."), "{told:?}");
+}
+
+#[test]
+fn no_mod_for_kerbal_takes_the_place_of_a_folder() {
+    let device = device("kerbal-folders");
+    let game = device.kerbal();
+    write(game.path.join("Ships/VAB/a.craft"), "the game's");
+    write(game.path.join("GameData/Theirs/a.cfg"), "theirs");
+    write(game.path.join("GameData/note"), "theirs");
+    let before = all_of(&game.path);
+    let put = |into: &str, name: &str| {
+        let rules = format!(r#"[{{"find":"a.cfg","install_to":"{into}","as":"{name}"}}]"#);
+        device.take_over(&kerbal("k/c/Mod", &rules, &[]), &game, plain_zip(&[("a.cfg", "x")]))
+    };
+    for (into, name) in [("GameData", "squad"), ("GameData", "SquadExpansion"), ("Ships", "vab"), ("Ships", "SPH")] {
+        let told = said(put(into, name));
+        assert!(told.detail.contains("one of the game's own folders"), "{into}/{name}: {told:?}");
+    }
+    let told = said(put("GameData", "Theirs"));
+    assert_eq!(told.summary, "The add-on has a file where a folder is already, so nothing was installed.");
+    assert!(put("GameData/note", "b.cfg").is_err());
+    assert_eq!(all_of(&game.path), before);
+    // The other way round, where a whole folder is the add-on's own.
+    let game = device.unity();
+    write(game.path.join("BepInEx/plugins/a-Mod"), "theirs");
+    assert!(device.take_over(&shelved("Mod", "1", &[]), &game, plain_zip(&[("Mod.dll", "MZ")])).is_err());
+    assert_eq!(names(&game.path.join("BepInEx")), ["plugins/a-Mod"]);
+}
+
+#[test]
+fn a_cut_off_change_ends_also_where_steam_put_the_games_file_back() {
+    let device = device("cut-and-verified");
+    let game = device.hollow_knight();
+    let root = std::fs::canonicalize(&game.path).unwrap();
+    let own = format!("{MANAGED}/Assembly-CSharp.dll");
+    let read = || std::fs::read_to_string(root.join(&own)).unwrap();
+    let (first, again) = (read(), code(API_FOR, "Team's again"));
+    let staging = format!("{STAGING}cut");
+    let cut_off = |moves: Vec<(String, String)>| {
+        let mut kept = Kept::open(&device.dirs).unwrap();
+        // (The first of them was made, and then nothing more.)
+        let (from, to) = (root.join(&moves[0].0), root.join(&moves[0].1));
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::rename(from, to).unwrap();
+        kept.doing.push(Doing { game: root.clone(), staging: staging.clone(), moves, folders: vec![] });
+        kept.save(&device.dirs).unwrap();
+        std::fs::write(root.join(&own), &again).unwrap();
+        kept.mend(&device.dirs).unwrap();
+        assert_eq!((kept.doing, read()), (vec![], again.clone()));
+        assert!(!root.join(&staging).exists());
+    };
+    let kept = || all_of(&device.dirs.config.join("addons-replaced")).into_iter().map(|(_, text)| text);
+    // While it was put in: the game's own was put away, and the new one was not there yet.
+    write(root.join(&staging).join("new").join(&own), "never arrived");
+    cut_off(vec![(own.clone(), store(&own)), (format!("{staging}/new/{own}"), own.clone())]);
+    assert!(kept().any(|text| text == first) && !root.join(store(&own)).exists());
+    // While it was taken out: its own was gone, and the game's was not back yet.
+    device.put(&api("77"), &game, api_files("77")).unwrap();
+    cut_off(vec![(own.clone(), format!("{staging}/old/{own}")), (store(&own), own.clone())]);
+    assert!(kept().any(|text| text.contains("ModHooks 77")));
+    remove(&device.dirs, &installed(&device.dirs).unwrap()[0]).unwrap();
+    assert_eq!(read(), again);
+}
+
+#[test]
+fn a_folder_that_was_to_be_replaced_is_back_in_its_place_when_that_fails() {
+    let device = device("folder-back");
+    let game = device.warcraft();
+    let addons = game.path.join(ADDONS);
+    write(addons.join("Bags/art/old.tga"), "theirs");
+    let before = all_of(&game.path);
+    let Action::TakeOver(yes) = said(device.put(&retail("bags", "1"), &game, plain_zip(&BAGS))).action else {
+        panic!()
+    };
+    // One of the new files is lost while they are unpacked: the old folder is out and another
+    // file is in by the time that is found.
+    let mut turn = 0;
+    let done = install(&Site(plain_zip(&BAGS)), &device.dirs, &retail("bags", "1"), &game, Some(&yes), &mut |_, _| {
+        turn += 1;
+        if turn == 4 {
+            let entries = std::fs::read_dir(&game.path).unwrap().flatten();
+            let staging = entries.map(|entry| entry.path()).find(|path| path.to_string_lossy().contains(STAGING));
+            std::fs::remove_file(staging.unwrap().join("new").join(ADDONS).join("Bags/bags.lua")).unwrap();
+        }
+        true
+    });
+    assert!(said(done).summary.contains("everything is as it was"));
+    assert_eq!(all_of(&game.path), before);
+    assert_eq!(Kept::open(&device.dirs).unwrap().doing, []);
+    assert!(names(&device.dirs.config.join("addons-replaced")).is_empty());
+}
+
+#[test]
+fn an_update_does_not_make_what_came_along_the_persons_own() {
+    let device = device("update-brought");
+    let folder = device.unity();
+    let with = |version: &str| vec![shelved("One", "1", &[("Library", "1")]), shelved("Library", version, &[])];
+    Shelf::new(&device, &folder, with("1.0")).add("One", None).unwrap();
+    let shelf = Shelf::new(&device, &folder, with("1.1"));
+    shelf.add("Library", None).unwrap();
+    assert_eq!(shelf.there(), "(Library) One");
+    // In the version that is there, it was the person who asked for it.
+    shelf.add("Library", None).unwrap();
+    assert_eq!(shelf.there(), "Library One");
+    shelf.remove("One");
+    assert_eq!(shelf.there(), "Library");
+}
+
+#[test]
+fn only_what_came_for_an_add_on_goes_with_it() {
+    let device = device("unrelated");
+    let folder = device.unity();
+    let all = vec![
+        shelved("One", "1", &[("Library", "")]),
+        shelved("Library", "1", &[("Deep", "")]),
+        shelved("Deep", "1", &[]),
+        shelved("Other", "1", &[]),
+    ];
+    let shelf = Shelf::new(&device, &folder, all);
+    shelf.add("One", None).unwrap();
+    shelf.add("Other", None).unwrap();
+    mark_brought(&device.dirs, &folder.path, &[on_the_shelf("Other").to_string()], true).unwrap();
+    shelf.remove("One");
+    assert_eq!(shelf.there(), "(Other)");
+}
+
+#[test]
+fn it_is_said_where_things_are_kept_and_an_update_does_not_forget_it() {
+    let device = device("said");
+    let folder = device.unity();
+    let with = |version: &str| vec![shelved("One", version, &[("Library", "1")]), shelved("Library", "1", &[])];
+    let mut shelf = Shelf::new(&device, &folder, with("1"));
+    let mod_of = |name: &str| folder.path.join(format!("BepInEx/plugins/a-{name}/mod.dll"));
+    write(mod_of("One"), "theirs");
+    let question = asked(shelf.add("One", None));
+    shelf.add("One", Some(&question)).unwrap();
+    let kept = |name: &str| {
+        let all = installed(&device.dirs).unwrap();
+        all.into_iter().find(|one| one.name == name).unwrap().replaced
+    };
+    let first = kept("One").unwrap();
+    shelf.all = with("2");
+    let said = shelf.add("One", None).unwrap();
+    assert!(!said.contains("kept in"), "nothing was replaced this time: {said}");
+    assert_eq!(kept("One").as_ref(), Some(&first));
+    // What the person changed since is kept beside what was there first.
+    write(mod_of("One"), "changed");
+    shelf.all = with("3");
+    let said = shelf.add("One", None).unwrap();
+    assert!(said.contains(&format!("kept in {}", first.display())), "{said}");
+    assert_eq!((kept("One").as_ref(), names(&first).len()), (Some(&first), 2));
+
+    // When they go: every folder, and the settings that stay.
+    write(mod_of("One"), "changed");
+    write(mod_of("Library"), "changed");
+    let mut all = Kept::open(&device.dirs).unwrap();
+    let settings = "BepInEx/config/one.cfg";
+    write(folder.path.join(settings), "changed");
+    let put = Put { path: settings.into(), size: 1, sha256: String::new(), settings: true };
+    all.installed.iter_mut().find(|one| one.name == "One").unwrap().files.push(put);
+    all.save(&device.dirs).unwrap();
+    let said = shelf.remove("One").unwrap();
+    let kept = device.dirs.config.join("addons-replaced");
+    assert_eq!(said.matches(&kept.display().to_string()).count(), 2, "{said}");
+    assert!(said.contains("Settings that were changed since stay") && said.contains("one.cfg"), "{said}");
+}
+
+#[test]
+fn the_copy_of_a_game_is_named_where_there_are_several() {
+    let device = device("several");
+    let folder = device.unity();
+    let shelf = Shelf::new(&device, &folder, vec![shelved("One", "1", &[])]);
+    let find = |id: &AppId, version: Option<&str>| shelf.find(id, version);
+    let said = |only_one: bool| {
+        let dirs = &device.dirs;
+        let game = crate::community::IntoGame { http: &shelf, dirs, find: &find, folder: &folder, only_one };
+        game.put_in(shelved("One", "1", &[]), None, &mut |_, _| true).unwrap().message
+    };
+    let path = folder.path.display().to_string();
+    assert!(!said(true).contains(&path) && said(false).contains(&path));
 }

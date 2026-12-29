@@ -14,6 +14,8 @@ use crumpet_fetch::model::{AppId, SourceKind};
 use crumpet_fetch::platform::Platform;
 use crumpet_fetch::told::{Action, Told};
 use crumpet_fetch::Catalog;
+use std::collections::HashSet;
+use std::path::PathBuf;
 
 /// How many add-ons one may bring along. [A guess: the longest seen, a mod for Kerbal Space
 /// Program, needs 25.]
@@ -25,15 +27,19 @@ pub fn is_one(id: &AppId) -> bool {
 }
 
 /// Put this version of an add-on, or the newest, into its game or app, after what it needs.
-/// One that is there already is brought up to date. `take_over`: the person said that what
-/// stands in its place may go (see `told::Action::TakeOver`).
+/// One that is there already is brought up to date. Where it fails half way, what was put in
+/// for it is taken out again.
+///
+/// `take_over`: the text of the `told::Action::TakeOver` that the person said yes to, as the
+/// last call gave it. It holds for what that question named; if anything else is in the way,
+/// that is asked about too.
 pub fn add(
     catalog: &Catalog,
     dirs: &Dirs,
     platform: &Platform,
     id: &AppId,
     version: Option<&str>,
-    take_over: bool,
+    take_over: Option<&str>,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Outcome> {
     let http = catalog.http();
@@ -44,7 +50,8 @@ pub fn add(
     let package = find(id, version)?;
     let games = addons::find_game(dirs, platform, &package.place);
     let Some(folder) = chosen(dirs, id, &games)? else { return Err(not_here(id, platform)) };
-    into_its_game(http.as_ref(), dirs, &find, package, folder, take_over, progress)
+    let game = IntoGame { http: http.as_ref(), dirs, find: &find, folder, only_one: games.len() == 1 };
+    game.put_in(package, take_over, progress)
 }
 
 /// The game to put it into, of those on this device: where it is already, else the first
@@ -56,67 +63,176 @@ fn chosen<'a>(dirs: &Dirs, id: &AppId, games: &'a [addons::GameFolder]) -> Resul
     Ok(games.iter().find(has_it).or(games.first()))
 }
 
-pub(crate) fn into_its_game(
-    http: &dyn Http,
-    dirs: &Dirs,
-    find: &dyn Fn(&AppId, Option<&str>) -> Result<Package>,
-    package: Package,
-    folder: &addons::GameFolder,
-    take_over: bool,
-    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
-) -> Result<Outcome> {
-    let (id, name) = (package.id.clone(), package.name.clone());
-    let before = addons::installed(dirs)?;
-    let mut packages = vec![package];
-    let mut looked_at = 0;
-    while let Some(package) = packages.get(looked_at) {
-        for (needed, version) in addons::missing(dirs, package, folder)? {
-            let newer = |one: &Package| version.is_empty() || !crumpet_fetch::version::is_newer(&version, &one.version);
-            if packages.iter().any(|one| one.id == needed && newer(one)) {
-                continue;
+/// How much is done of what is done, for whoever shows it; false to stop.
+type Progress<'a> = &'a mut dyn FnMut(u64, Option<u64>) -> bool;
+
+/// A game that an add-on goes into, and how it and what it needs are had.
+pub(crate) struct IntoGame<'a> {
+    pub http: &'a dyn Http,
+    pub dirs: &'a Dirs,
+    pub find: &'a dyn Fn(&AppId, Option<&str>) -> Result<Package>,
+    pub folder: &'a addons::GameFolder,
+    /// There is no other copy of the game on this device.
+    pub only_one: bool,
+}
+
+impl IntoGame<'_> {
+    pub(crate) fn put_in(&self, package: Package, take_over: Option<&str>, progress: Progress) -> Result<Outcome> {
+        let name = package.name.clone();
+        let packages = self.with_what_it_needs(package)?;
+        let before = addons::installed(self.dirs)?;
+        let mut done = Vec::new();
+        let all_in = self.each(&packages, &before, take_over, &mut done, progress);
+        let is_new = |one: &addons::Done| self.known(&before, &one.add_on.id).is_none();
+        match all_in {
+            Ok(()) => Ok(outcome(self.said(&name, &done, is_new))),
+            Err(why) => {
+                done.retain(is_new);
+                Err(taken_back(self.dirs, done, why))
             }
-            if packages.len() >= MOST {
-                return Err(Told::new("This add-on needs too many others to be installed from here.").into());
-            }
-            packages.push(find(&needed, Some(version.as_str()).filter(|version| !version.is_empty()))?);
         }
-        looked_at += 1;
     }
 
-    let order = addons::plan(&packages);
-    let count = order.len() as u64;
-    let known = |id: &str| before.iter().any(|one| one.id == id && one.game == folder.path);
-    let (mut brought, mut next, mut launch_option) = (Vec::new(), String::new(), None);
-    let mut said = vec![format!("{name} is in {}.", folder.name)];
-    for (at, package) in order.into_iter().enumerate() {
-        // (A thousand for each: the size of most is not known before its turn.)
-        let mut part = |done: u64, total: Option<u64>| {
-            let share = total.filter(|total| *total > 0).map_or(0, |total| (done.min(total)) * 1000 / total);
-            progress(at as u64 * 1000 + share, Some(count * 1000))
-        };
-        let done = addons::install(http, dirs, package, folder, take_over, &mut part)?;
-        let itself = package.id == id;
-        if !itself && !known(&done.id) {
-            // (At once: what comes after it may fail, and it then has nobody.)
-            addons::mark_brought(dirs, &folder.path, std::slice::from_ref(&done.id), true)?;
-            brought.push(package.name.clone());
-        }
-        if itself {
-            addons::mark_brought(dirs, &folder.path, std::slice::from_ref(&done.id), false)?;
-            next = done.next_step().to_string();
-        }
-        launch_option = done.needs_launch_option.or(launch_option);
+    fn known<'b>(&self, before: &'b [addons::Installed], id: &str) -> Option<&'b addons::Installed> {
+        before.iter().find(|one| one.id == id && one.game == self.folder.path)
     }
-    if !brought.is_empty() {
-        said.push(format!("It came with what it needs: {}.", brought.join(", ")));
+
+    /// The add-on, and the newest of each that it needs and that is not in the game, or only
+    /// in a version that is too old.
+    fn with_what_it_needs(&self, package: Package) -> Result<Vec<Package>> {
+        let mut packages = vec![package];
+        let mut looked_at = 0;
+        while let Some(package) = packages.get(looked_at) {
+            let place = package.place.clone();
+            let good = |one: &Package, least: &str| least.is_empty() || !addons::older(&place, &one.version, least);
+            for (needed, least) in addons::missing(self.dirs, package, self.folder)? {
+                if packages.iter().any(|one| one.id == needed && good(one, &least)) {
+                    continue;
+                }
+                if packages.len() >= MOST {
+                    return Err(Told::new("This add-on needs too many others to be installed from here.").into());
+                }
+                // (The version that is named is the oldest that will do. Some lists only have
+                // the newest of each.)
+                let newest = (self.find)(&needed, None)?;
+                if !good(&newest, &least) {
+                    return Err(too_old(&newest, &least));
+                }
+                packages.push(newest);
+            }
+            looked_at += 1;
+        }
+        Ok(packages)
     }
-    said.push(match launch_option {
-        Some(option) => format!(
-            "One step is left, once for this game: in Steam, open its Properties and set the launch options to {option}"
-        ),
-        None => next,
+
+    /// Put these in, each after what it needs. `done` has those that are in, also where the
+    /// next one fails.
+    fn each(
+        &self,
+        packages: &[Package],
+        before: &[addons::Installed],
+        take_over: Option<&str>,
+        done: &mut Vec<addons::Done>,
+        progress: Progress,
+    ) -> Result<()> {
+        let mut yes = addons::Yes::to(take_over);
+        let order = addons::plan(packages);
+        let count = order.len() as u64;
+        for (at, package) in order.into_iter().enumerate() {
+            // (A thousand for each: the size of most is not known before its turn.)
+            let mut part = |done: u64, total: Option<u64>| {
+                let share = total.filter(|total| *total > 0).map_or(0, |total| (done.min(total)) * 1000 / total);
+                progress(at as u64 * 1000 + share, Some(count * 1000))
+            };
+            let one = addons::install_with(self.http, self.dirs, package, self.folder, &mut yes, &mut part)?;
+            let id = one.add_on.id.clone();
+            done.push(one);
+            let was = self.known(before, &id);
+            let asked_for = packages.first().is_some_and(|first| first.id == package.id);
+            // Asked for by itself, one that only came with another is the person's from then on.
+            // Not with an update: that is offered for all that is there, whoever wanted it.
+            let is_update = was.is_some_and(|was| addons::older(&package.place, &was.version, &package.version));
+            match asked_for {
+                true if is_update => {}
+                true => addons::mark_brought(self.dirs, &self.folder.path, &[id], false)?,
+                false if was.is_none() => addons::mark_brought(self.dirs, &self.folder.path, &[id], true)?,
+                false => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// What is said once all of them are in: the last is the one that was asked for.
+    fn said(&self, name: &str, done: &[addons::Done], is_new: impl Fn(&addons::Done) -> bool) -> Vec<String> {
+        let game = &self.folder.name;
+        let mut said = vec![match self.only_one {
+            true => format!("{name} is in {game}."),
+            false => format!("{name} is in the copy of {game} in {}.", self.folder.path.display()),
+        }];
+        let needed = &done[..done.len().saturating_sub(1)];
+        let brought: Vec<&str> = needed.iter().filter(|one| is_new(one)).map(|one| one.add_on.name.as_str()).collect();
+        if !brought.is_empty() {
+            said.push(format!("It came with what it needs: {}.", brought.join(", ")));
+        }
+        said.extend(kept_in(done.iter().filter_map(|one| one.aside.as_ref())));
+        let option = done.iter().rev().find_map(|one| one.add_on.needs_launch_option.as_ref());
+        said.extend(match option {
+            Some(option) => Some(format!(
+                "One step is left, once for this game: in Steam, open its Properties and set the launch options to {option}"
+            )),
+            None => done.last().map(|one| one.add_on.next_step().to_string()),
+        });
+        said
+    }
+}
+
+/// Where what add-ons took the place of is kept, if they did.
+fn kept_in<'a>(folders: impl Iterator<Item = &'a PathBuf>) -> Option<String> {
+    let folders = paths(folders);
+    (!folders.is_empty()).then(|| format!("What was there before is kept in {folders}."))
+}
+
+/// These places, as they are named in a sentence.
+fn paths<'a>(all: impl Iterator<Item = &'a PathBuf>) -> String {
+    addons::named(&all.map(|path| path.display().to_string()).collect::<Vec<_>>())
+}
+
+/// What an add-on needs is only to be had in an older version than it names.
+fn too_old(newest: &Package, least: &str) -> Error {
+    let name = &newest.name;
+    Told::new(format!("This add-on needs {name} {least} or newer, which can't be had yet, so nothing was installed."))
+        .detail(format!("The newest version of {name} that can be installed from here is {}.", newest.version))
+        .into()
+}
+
+/// Take out what was put in just now for an add-on that failed in the end, the newest first,
+/// and put back what it took the place of. Gives why it failed, with what could not be undone.
+fn taken_back(dirs: &Dirs, mut new: Vec<addons::Done>, why: Error) -> Error {
+    let mut kept = Vec::new();
+    while let Some(one) = new.last() {
+        // (What it needs stays with it, or the game may not start.)
+        if addons::remove(dirs, &one.add_on).is_err() {
+            break;
+        }
+        let aside = one.aside.as_ref().filter(|aside| addons::put_back(dirs, &one.add_on, aside).is_err());
+        kept.extend(aside.cloned());
+        new.pop();
+    }
+    if new.is_empty() && kept.is_empty() {
+        return why;
+    }
+    let mut told = match why {
+        Error::Told(told) => *told,
+        other => other.told("this add-on"),
+    };
+    let stayed: Vec<&str> = new.iter().map(|one| one.add_on.name.as_str()).collect();
+    let stayed = (!stayed.is_empty()).then(|| {
+        format!("What was put in first could not be taken out again and is still there: {}.", stayed.join(", "))
     });
-    Ok(outcome(said))
+    let kept = kept_in(kept.iter().chain(new.iter().filter_map(|one| one.aside.as_ref())));
+    let lines = [Some(told.detail).filter(|detail| !detail.is_empty()), stayed, kept];
+    told.detail = lines.into_iter().flatten().collect::<Vec<_>>().join(" ");
+    told.into()
 }
 
 fn into_its_app(
@@ -148,7 +264,7 @@ fn outcome(said: Vec<String>) -> Outcome {
 
 /// Take an add-on out of its game or app, wherever it is on this device, and with it what
 /// only came along for it. One that is there no more is only taken off the list. What is
-/// said: where what the person changed in it is kept, if anything is.
+/// said: where what the person changed in it is kept, and which settings stay, if any do.
 pub fn remove(dirs: &Dirs, platform: &Platform, id: &AppId, going: &mut dyn FnMut() -> bool) -> Result<Option<String>> {
     let text = id.to_string();
     if id.source == SourceKind::Extensions {
@@ -157,23 +273,47 @@ pub fn remove(dirs: &Dirs, platform: &Platform, id: &AppId, going: &mut dyn FnMu
         }
         return Ok(None);
     }
-    let mut kept = None;
+    let mut removed = Vec::new();
     for one in addons::installed(dirs)?.iter().filter(|one| one.id == text) {
-        kept = addons::remove(dirs, one)?.kept.or(kept);
+        let its = all_it_needs(&addons::installed(dirs)?, one);
+        removed.push(addons::remove(dirs, one)?);
         // One at a time, since what goes may be the last that needed another.
         loop {
             let there = addons::installed(dirs)?;
             let needed = |other: &addons::Installed| {
                 there.iter().any(|one| one.game == other.game && one.id != other.id && one.needs.contains(&other.id))
             };
-            let Some(alone) = there.iter().find(|other| other.brought && other.game == one.game && !needed(other))
-            else {
-                break;
+            let came_along = |other: &&addons::Installed| {
+                other.brought && other.game == one.game && its.contains(&other.id) && !needed(other)
             };
-            kept = addons::remove(dirs, alone)?.kept.or(kept);
+            let Some(alone) = there.iter().find(came_along) else { break };
+            removed.push(addons::remove(dirs, alone)?);
         }
     }
-    Ok(kept.map(|folder| format!("What you changed in it is kept in {}.", folder.display())))
+    Ok(what_is_left(&removed))
+}
+
+/// The ids of what an add-on needs, and of what those need, as far as it is in its game.
+fn all_it_needs(there: &[addons::Installed], add_on: &addons::Installed) -> HashSet<String> {
+    let mut found = HashSet::new();
+    let mut waiting = add_on.needs.clone();
+    while let Some(id) = waiting.pop() {
+        if found.insert(id.clone()) {
+            let its = there.iter().filter(|one| one.id == id && one.game == add_on.game);
+            waiting.extend(its.flat_map(|one| one.needs.iter().cloned()));
+        }
+    }
+    found
+}
+
+/// What is said of what stays on the device once add-ons are out, if anything does.
+fn what_is_left(removed: &[addons::Removed]) -> Option<String> {
+    let kept = paths(removed.iter().filter_map(|one| one.kept.as_ref()));
+    let left = paths(removed.iter().flat_map(|one| &one.left));
+    let kept = (!kept.is_empty()).then(|| format!("What you changed in it is kept in {kept}."));
+    let left = (!left.is_empty()).then(|| format!("Settings that were changed since stay in the game: {left}."));
+    let said: Vec<String> = kept.into_iter().chain(left).collect();
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 /// What an add-on is for is not on this device: said with the way to its page, where it is

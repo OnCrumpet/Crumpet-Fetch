@@ -14,10 +14,14 @@
   where Luanti is a Flatpak. `Installed::next_step` says how it is turned on there.
 - `told::Action::TakeOver`: what an add-on would take the place of was not put there by
   Crumpet, and the person is asked first. A client that matches every `Action` needs a line
-  for it.
+  for it. With the person's yes, its text goes back in as `take_over: Some(text)`, to
+  `addons::install` or `community::add`. That yes holds for exactly what the question was
+  about: if anything else is in the way, there is a new question, which names both.
 - `source::steam::installed_folder` says where Steam put a game.
 - `crumpet_fetch_install::community` does all of it in one call, for an add-on of a game or
-  an app: `add` finds what it is for on this device, puts in what the add-on needs and then
-  the add-on, and says what is left to do; `remove` takes it out again, with what only came
-  along for it. Where a game is not found, `told::Action::FindGame` asks for its folder, and
+  an app: `add` finds what it is for on this device, puts in what the add-on needs (the newest
+  of each) and then the add-on, and says what is left to do and where anything it replaced is
+  kept. If it fails or is stopped half way, what it put in is taken out again. `remove` takes
+  an add-on out, with what only came along for it, and says what stays on the device. Where a
+  game is not found, `told::Action::FindGame` asks for its folder, and
   `addons::remember_folder` keeps the answer.
