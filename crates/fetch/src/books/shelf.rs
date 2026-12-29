@@ -424,7 +424,19 @@ fn feed(http: &dyn Http, root: &str, url: &str, signed: &str) -> Result<opds::Fe
         let (bytes, _) = http.get_signed_bytes(url, signed, &[], PAGE)?;
         String::from_utf8_lossy(&bytes).into_owned()
     };
-    opds::parse(&text, url)
+    let mut read = opds::parse(&text, url)?;
+    // A server behind another that adds the encryption may name its own pages without it.
+    let host = |url: &str| origin(url).split_once("://").map_or(String::new(), |(_, host)| host.to_string());
+    let (from, own) = (host(root), origin(root).to_string());
+    let same_way = |to: &mut Option<String>| {
+        if let Some(there) = to.as_mut().filter(|there| host(there) == from && origin(there) != own) {
+            *there = format!("{own}{}", &there[origin(there).len()..]);
+        }
+    };
+    same_way(&mut read.next);
+    same_way(&mut read.newest);
+    read.entries.iter_mut().for_each(|entry| same_way(&mut entry.inside));
+    Ok(read)
 }
 
 /// `http://nas:8083`
@@ -596,8 +608,9 @@ impl Item {
     /// Is this the title a page is about? The same name, and one maker in common where both
     /// sides say who made it.
     fn is(&self, names: &[Name], by: &[BTreeSet<String>]) -> bool {
-        let own = [Some(&self.name), self.also.as_ref()];
-        if !own.into_iter().flatten().map(|name| Name::of(name)).any(|own| names.iter().any(|name| name.is(&own))) {
+        let own = [Some(&self.name), self.also.as_ref()].into_iter().flatten().map(|name| Name::of(name));
+        let same: Vec<Name> = own.filter(|own| names.iter().any(|name| name.is(own))).collect();
+        if same.is_empty() {
             return false;
         }
         let makers: Vec<BTreeSet<String>> = self.by.iter().map(|name| parts(name)).collect();
@@ -606,20 +619,29 @@ impl Item {
                 || makers.is_empty()
                 || makers.iter().any(|own| by.iter().any(|other| alike(own, other)));
         }
-        // A comic's makers are written in too many ways to ask for a whole name: a Japanese
-        // one in letters of ours is spelled differently from one list to the next. But not
-        // one word in common, where both sides use our letters, are other people.
+        // A comic's makers are written in too many ways to ask for: a Japanese name in letters
+        // of ours is spelled differently from one list to the next, and many have a pen name.
+        // Only a name of one word, which two comics may well have, wants one word in common,
+        // where both sides use our letters.
         let ours = |all: &[BTreeSet<String>]| all.iter().flatten().any(|word| word.is_ascii());
         let shared = || makers.iter().flatten().any(|word| by.iter().any(|other| other.contains(word)));
-        !ours(&makers) || !ours(by) || shared()
+        same.iter().any(|name| !name.one_word) || !ours(&makers) || !ours(by) || shared()
     }
 }
 
 /// A name as it is compared.
 pub(super) struct Name {
     whole: String,
-    /// Without its subtitle, where it has one.
-    short: Option<String>,
+    /// It is a word like any other: "Emma", "Pluto".
+    one_word: bool,
+    subtitle: Option<Subtitle>,
+}
+
+/// What stands before it, and it, without an "or" at its start.
+struct Subtitle {
+    before: String,
+    itself: String,
+    words: usize,
 }
 
 impl Name {
@@ -627,18 +649,34 @@ impl Name {
         // ("Dune (Penguin)": what is in brackets is about the edition.)
         let bare = name.split('(').next().filter(|bare| !plain(bare).is_empty()).unwrap_or(name);
         // ("Re:Zero" has no subtitle.)
-        let short = [": ", ";"].iter().filter_map(|mark| bare.split_once(*mark)).map(|(short, _)| short);
-        let short = short.min_by_key(|short| short.len()).map(plain).filter(|short| !short.is_empty());
-        Name { whole: plain(bare), short }
+        let cut = [": ", ";"].iter().filter_map(|mark| bare.split_once(*mark)).min_by_key(|(before, _)| before.len());
+        let subtitle = cut.map(|(before, after)| {
+            let words: Vec<&str> = after.split_whitespace().collect();
+            let or = words.first().is_some_and(|word| ["or", "or,"].contains(&word.to_lowercase().as_str()));
+            let words = &words[usize::from(or)..];
+            Subtitle { before: plain(before), itself: plain(&words.join(" ")), words: words.len() }
+        });
+        let subtitle = subtitle.filter(|cut| !cut.before.is_empty() && !cut.itself.is_empty());
+        Name { whole: plain(bare), one_word: bare.split_whitespace().count() < 2, subtitle }
     }
 
-    /// The same, where one side may leave the subtitle out. Two with different ones are two
-    /// books of a series.
+    /// The same, where one side may leave the subtitle out, or some of it. Two with different
+    /// ones are two books of a series.
     pub(super) fn is(&self, other: &Name) -> bool {
-        let same = |one: &str, other: &str| !one.is_empty() && one == other;
-        same(&self.whole, &other.whole)
-            || self.short.as_ref().is_some_and(|short| other.short.is_none() && same(short, &other.whole))
-            || other.short.as_ref().is_some_and(|short| self.short.is_none() && same(short, &self.whole))
+        let without = |one: &Name, other: &Name| {
+            other.subtitle.is_none() && one.subtitle.as_ref().is_some_and(|cut| cut.before == other.whole)
+        };
+        if self.whole.is_empty() || other.whole.is_empty() {
+            return false;
+        }
+        if self.whole == other.whole || without(self, other) || without(other, self) {
+            return true;
+        }
+        let (Some(one), Some(other)) = (&self.subtitle, &other.subtitle) else { return false };
+        let (short, long) = if one.words <= other.words { (one, other) } else { (other, one) };
+        // ("Thrawn" is not "Thrawn Ascendancy"; "A Brief History" says enough.)
+        short.before == long.before
+            && (short.itself == long.itself || (short.words >= 3 && long.itself.starts_with(&short.itself)))
     }
 }
 

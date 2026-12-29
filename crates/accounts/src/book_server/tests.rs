@@ -445,6 +445,22 @@ fn signing_out_leaves_nothing_and_ends_it_at_the_server() {
 }
 
 #[test]
+fn a_list_that_cannot_be_deleted_leaves_the_person_signed_in() {
+    let home = Home::new();
+    let keeper = home.keeper();
+    let first = audiobookshelf_server("refresh_token=n0000001");
+    keep(&keeper, &first).unwrap();
+    let web = with_a_book("refresh_token=n0000002");
+    refresh(&web, &keeper, &home.shelves(), &first).unwrap();
+    // (A folder of its name is not a file that can be deleted.)
+    let file = std::fs::read_dir(home.shelves()).unwrap().next().unwrap().unwrap().path();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    refused(sign_out(&web, &keeper, &home.shelves(), &first));
+    assert_eq!(servers(&keeper).len(), 1);
+}
+
+#[test]
 fn signing_out_while_the_list_is_read_leaves_no_list_behind() {
     let home = Arc::new(Home::new());
     let keeper = Arc::new(home.keeper());

@@ -116,7 +116,10 @@ impl Choices {
 /// deleted, and the new one is empty. For [`Files::choices`] and [`Files::following`].
 pub fn start_again(file: &Path) -> Result<()> {
     let _alone = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
-    match std::fs::rename(file, file.with_extension("json.unreadable")) {
+    // (Another may be there from before.)
+    let names = std::iter::once("json.unreadable".to_string()).chain((2..).map(|at| format!("json.unreadable-{at}")));
+    let aside = names.map(|name| file.with_extension(name)).find(|aside| !aside.exists());
+    match std::fs::rename(file, aside.unwrap_or_default()) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
         _ => Ok(()),
     }

@@ -2522,6 +2522,7 @@ mod tests {
                 scope.spawn(|| http.get_if_changed(&at, None, None, 64 << 20).is_err()),
                 scope.spawn(|| http.ask_form(&at, "a=b").is_err()),
                 scope.spawn(|| http.get_signed(&at, "Bearer x").is_err()),
+                scope.spawn(|| http.talk(&at, "a=b", "").is_err()),
             ];
             asked.into_iter().for_each(|asked| assert!(asked.join().unwrap()));
         });

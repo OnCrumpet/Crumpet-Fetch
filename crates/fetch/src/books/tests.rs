@@ -717,6 +717,17 @@ fn a_catalogue_whose_pages_never_end_is_not_read_for_ever() {
 }
 
 #[test]
+fn a_catalogue_behind_encryption_may_forget_to_say_so() {
+    let next = "<link rel=\"next\" href=\"http://books.example.org/opds?page=2\"/>";
+    let web = Web::with(vec![
+        ("https://books.example.org/opds?page=2", format!("<feed>{}</feed>", book(2, "Persuasion"))),
+        ("https://books.example.org/opds", format!("<feed>{next}{}</feed>", book(1, "Emma"))),
+    ]);
+    let there = server(Software::Catalogue, "https://books.example.org/opds", "Basic x");
+    assert_eq!(shelf::read(&web, &there, "Basic x").unwrap().items.len(), 2);
+}
+
+#[test]
 fn a_catalogue_on_the_internet_names_nothing_at_home() {
     let next = "<link rel=\"next\" href=\"http://192.168.1.1/reboot\"/>";
     let cover = |at: &str| {
@@ -857,6 +868,11 @@ fn two_titles_are_not_one_for_a_part_of_their_name() {
     assert!(book("Mistborn: The Final Empire", "Mistborn"));
     assert!(book("Mistborn", "Mistborn: The Final Empire (Tenth Anniversary)"));
     assert!(book("Les Misérables", "Les Miserables"));
+    assert!(!book("Star Wars: Thrawn", "Star Wars: Thrawn Ascendancy"));
+    assert!(book("Sapiens: A Brief History of Humankind", "Sapiens: A Brief History"));
+    assert!(book("Frankenstein; Or, The Modern Prometheus", "Frankenstein: The Modern Prometheus"));
+    // Pen names, and names written together: few comics share a name of several words.
+    assert!(joined("comic:mu-1", "Tower of God", "SIU", "Tower of God", "Lee Jong-hui"));
     // Two comics of one name are told apart by who made them, where both sides say.
     assert!(!joined("comic:mu-1", "Emma", "MORI Kaoru", "Emma", "Nancy Butler"));
     assert!(joined("comic:mu-1", "Emma", "MORI Kaoru", "Emma", "Kaoru Mori"));
@@ -1110,8 +1126,11 @@ fn what_is_switched_off_is_kept_and_a_file_that_cannot_be_read_is_not_written_ov
     front::start_again(&files.choices).unwrap();
     front::start_again(&files.choices).unwrap();
     assert_eq!(front::Choices::open(&files.choices).unwrap(), front::Choices::default());
-    let aside = files.choices.with_extension("json.unreadable");
-    assert_eq!(std::fs::read_to_string(aside).unwrap(), "{ broken");
+    let aside = |name: &str| std::fs::read_to_string(files.choices.with_extension(name)).unwrap();
+    assert_eq!(aside("json.unreadable"), "{ broken");
+    std::fs::write(&files.choices, "{ again").unwrap();
+    front::start_again(&files.choices).unwrap();
+    assert_eq!((aside("json.unreadable").as_str(), aside("json.unreadable-2").as_str()), ("{ broken", "{ again"));
 
     // A demonstration's are its own.
     let demo = front::Files::beside(&ask.cache.join("demo-library.json"), &ask.cache);

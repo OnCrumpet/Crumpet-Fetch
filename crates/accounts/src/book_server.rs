@@ -421,8 +421,12 @@ pub fn sign_out(http: &dyn Http, keeper: &Keeper, shelves: &Path, server: &Serve
     let known = servers(keeper).into_iter().find(|one| same(one, server)).unwrap_or_else(|| server.clone());
     let mut forgotten = Ok(());
     change(keeper, |all| {
-        all.retain(|other| !same(other, server));
+        // (A list that cannot be deleted leaves the person signed in: they are told, and try
+        // again.)
         forgotten = Shelf::forget(shelves, server);
+        if forgotten.is_ok() {
+            all.retain(|other| !same(other, server));
+        }
     })?;
     drop(alone);
     forgotten?;
