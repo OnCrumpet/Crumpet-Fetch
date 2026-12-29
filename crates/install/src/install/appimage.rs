@@ -151,6 +151,7 @@ fn whole_of(dirs: &Dirs, program: &Path) -> Option<PathBuf> {
         .or_else(|| super::gog::folder_of(dirs, program))
         .or_else(|| super::epic::folder_of(dirs, program))
         .or_else(|| super::amazon::folder_of(dirs, program))
+        .or_else(|| super::itch::folder_of(dirs, program))
         .or_else(|| unpacked_folder(program));
     Some(folder.unwrap_or_else(|| program.to_path_buf()))
 }

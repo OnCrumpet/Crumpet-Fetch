@@ -5,7 +5,7 @@
 //! the device. `crumpet_fetch::games` makes one list of it.
 
 use crate::steam_played;
-use crumpet_fetch::account::{AmazonAccount, EpicAccount, GogAccount, SteamAccount};
+use crumpet_fetch::account::{AmazonAccount, EpicAccount, GogAccount, ItchAccount, SteamAccount};
 use crumpet_fetch::games::Copy;
 use crumpet_fetch::http::Http;
 use crumpet_fetch::library::InstalledApp;
@@ -20,7 +20,8 @@ pub struct Places<'a> {
     pub gog: Option<&'a GogAccount>,
     pub epic: Option<&'a EpicAccount>,
     pub amazon: Option<&'a AmazonAccount>,
-    /// What Crumpet's apps installed (`Library::library`): GOG's, Epic's and Amazon's games among it.
+    pub itch: Option<&'a ItchAccount>,
+    /// What Crumpet's apps installed (`Library::library`): GOG's, Epic's, Amazon's and itch.io's games among it.
     pub library: &'a [InstalledApp],
     pub flatpak_roots: &'a [PathBuf],
     /// Steam's own folders, and those it keeps games in (`source::steam`'s `roots` and
@@ -92,6 +93,10 @@ pub fn copies(places: &Places, http: &dyn Http, going: &dyn Fn() -> bool) -> Vec
         let icon = if game.icon.is_empty() { &game.wide } else { &game.icon };
         found.push(Copy { icon: icon.clone(), ..Copy::new(SourceKind::Amazon, &game.key, &game.title) });
     }
+    // itch.io: the same, but for the tools, drawings and books it sells beside games.
+    for game in places.itch.map(|itch| itch.owned.as_slice()).unwrap_or_default().iter().filter(|game| game.is_game()) {
+        found.push(Copy { icon: game.cover.clone(), ..Copy::new(SourceKind::Itch, &game.key, &game.title) });
+    }
     // GOG: what is owned. Then what Crumpet put on this device.
     if let Some(gog) = places.gog {
         let titles = gog_titles::of(http, &places.cache.join(GOG), &gog.owned, going);
@@ -101,8 +106,10 @@ pub fn copies(places: &Places, http: &dyn Http, going: &dyn Fn() -> bool) -> Vec
         }
     }
     for app in places.library.iter().filter(|app| app.inside.is_empty()) {
-        let Some(AppId { source: source @ (SourceKind::Gog | SourceKind::Epic | SourceKind::Amazon), key }) =
-            AppId::parse(&app.id)
+        let Some(AppId {
+            source: source @ (SourceKind::Gog | SourceKind::Epic | SourceKind::Amazon | SourceKind::Itch),
+            key,
+        }) = AppId::parse(&app.id)
         else {
             continue;
         };
@@ -132,7 +139,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn epics_and_amazons_games_are_listed_owned_and_installed() {
+    fn games_of_epic_amazon_and_itch_are_listed_owned_and_installed() {
         let game = |key: &str, title: &str| crumpet_fetch::account::EpicGame {
             app: title.into(),
             namespace: key.into(),
@@ -143,6 +150,21 @@ mod tests {
         let reef =
             crumpet_fetch::account::AmazonGame { key: "0c-1".into(), title: "Reef".into(), ..Default::default() };
         let amazon = AmazonAccount { name: "Ada".into(), owned: vec![reef] };
+        // (itch.io sells more than games. Its Tidewater is Epic's too.)
+        let theirs = |key: &str, title: &str, kind: &str| crumpet_fetch::account::ItchGame {
+            key: key.into(),
+            title: title.into(),
+            kind: kind.into(),
+            ..Default::default()
+        };
+        let itch = ItchAccount {
+            name: "Ada".into(),
+            owned: vec![
+                theirs("tarn/tidewater", "Tidewater", "game"),
+                theirs("tarn/moss", "Moss", ""),
+                theirs("tarn/brushes", "Brushes", "assets"),
+            ],
+        };
         let nowhere = Path::new("/nowhere");
         let known = AppId::new(SourceKind::Epic, "0a1b");
         let known = crumpet_fetch::model::AppSummary::new(known, "Tidewater".to_string());
@@ -154,6 +176,7 @@ mod tests {
             gog: None,
             epic: Some(&epic),
             amazon: Some(&amazon),
+            itch: Some(&itch),
             library: &[here],
             flatpak_roots: &[],
             steam_roots: &[],
@@ -163,8 +186,8 @@ mod tests {
         };
         let games = joined(copies(&places, &Stores::default(), &|| false));
         let said: Vec<_> = games.iter().map(|g| (g.name(), g.installed(), g.played())).collect();
-        assert_eq!(said.len(), 3, "{said:?}");
-        assert!(said.contains(&("Reef", false, 0)), "{said:?}");
+        assert_eq!(said.len(), 4, "{said:?}");
+        assert!(said.contains(&("Reef", false, 0)) && said.contains(&("Moss", false, 0)), "{said:?}");
         assert!(said.contains(&("Tidewater", true, 60)) && said.contains(&("Orchard", false, 0)), "{said:?}");
     }
     use crumpet_fetch::error::{Error, Result};
@@ -210,6 +233,7 @@ mod tests {
             gog: Some(&gog),
             epic: None,
             amazon: None,
+            itch: None,
             library: &[],
             flatpak_roots: &[],
             steam_roots: &[],

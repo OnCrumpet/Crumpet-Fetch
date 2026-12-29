@@ -295,6 +295,7 @@ fn game_store(kind: SourceKind) -> bool {
             | SourceKind::Amazon
             | SourceKind::Launchers
             | SourceKind::XboxCloud
+            | SourceKind::Itch
     )
 }
 
@@ -1154,7 +1155,12 @@ fn makers_agree(a: &AppSummary, b: &AppSummary) -> Option<bool> {
 /// has (Blender, OBS Studio), which Steam says of each it lists.
 pub fn is_shop_game(app: &AppSummary) -> bool {
     match app.id.source {
-        SourceKind::Gog | SourceKind::Epic | SourceKind::Amazon | SourceKind::Launchers | SourceKind::XboxCloud => true,
+        SourceKind::Gog
+        | SourceKind::Epic
+        | SourceKind::Amazon
+        | SourceKind::Launchers
+        | SourceKind::XboxCloud
+        | SourceKind::Itch => true,
         SourceKind::Steam => {
             app.beside != Some(crate::model::Beside::Program) && !STEAMS_PROGRAMS.contains(&&*app.id.key)
         }
@@ -1321,6 +1327,12 @@ fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
     }
     // Two game stores: one game, whichever printing of it each sells.
     if game_store(a.id.source) && game_store(b.id.source) {
+        // (Anyone puts a game on itch.io under any name: there it is the same game only by
+        // the same maker, or a stranger's upload would stand on the card of a known one.)
+        let anyones = a.id.source == SourceKind::Itch || b.id.source == SourceKind::Itch;
+        if anyones && makers_agree(a, b) != Some(true) {
+            return Likeness::No;
+        }
         let stem = game_stem(&a.name);
         return (stem.chars().count() >= 2 && stem == game_stem(&b.name)).into();
     }

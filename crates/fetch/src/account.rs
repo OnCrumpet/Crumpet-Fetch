@@ -232,9 +232,182 @@ pub fn amazon_key_ok(key: &str) -> bool {
         && key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+/// itch.io's interface for other programs, as it documents it (itch.io/docs/api), and the
+/// page a person signs in on.
+pub mod itch {
+    pub const AUTHORIZE_URL: &str = "https://itch.io/user/oauth"; // (not shown)
+    pub const API: &str = "https://api.itch.io"; // (not shown)
+}
+
+/// An itch.io account, as kept: the name it shows and what it owns (see `itch_account`).
+/// Nothing here can act as the account.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItchAccount {
+    pub name: String,
+    pub owned: Vec<ItchGame>,
+}
+
+impl ItchAccount {
+    /// Does the account own this? `key` as in `itch:<key>`.
+    pub fn owns_key(&self, key: &str) -> bool {
+        self.owned.iter().any(|game| game.key.eq_ignore_ascii_case(key))
+    }
+}
+
+/// Something an itch.io account owns: bought, or claimed in a bundle. itch.io sells more
+/// than games (tools, drawings, books), and says which it is.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItchGame {
+    /// The key of its page here: `<maker>/<game>`.
+    pub key: String,
+    /// itch.io's own number for it, and for the account's ownership of it.
+    pub id: u64,
+    pub download_key: u64,
+    pub title: String,
+    pub about: String,
+    pub maker: String,
+    pub cover: String,
+    /// "game", "tool", "assets", "book" ... in itch.io's words.
+    pub kind: String,
+    /// The day it was published, as `2019-03-04`; empty where it is not said.
+    pub released: String,
+    /// The systems its maker marked it for.
+    pub systems: ItchSystems,
+}
+
+impl ItchGame {
+    pub fn is_game(&self) -> bool {
+        // (What says nothing is a game: nearly everything there is.)
+        matches!(self.kind.as_str(), "" | "game")
+    }
+}
+
+/// What a maker ticked on itch.io for a game or for one of its files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItchSystems {
+    pub windows: bool,
+    pub mac: bool,
+    pub linux: bool,
+    pub android: bool,
+}
+
+impl ItchSystems {
+    pub fn list(self) -> Vec<crate::platform::Os> {
+        use crate::platform::Os;
+        let each =
+            [(self.windows, Os::Windows), (self.mac, Os::MacOs), (self.linux, Os::Linux), (self.android, Os::Android)];
+        each.into_iter().filter_map(|(on, os)| on.then_some(os)).collect()
+    }
+}
+
+/// One file of a game on itch.io, as its interface lists it for a person who is signed in.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ItchUpload {
+    pub id: u64,
+    /// The file's name, as its maker called it: not to be used as a path.
+    pub file: String,
+    pub size: u64,
+    pub systems: ItchSystems,
+    /// Part of the game, to try it by.
+    pub demo: bool,
+    /// The version its maker gave the build, or itch.io's number for the build; for a file
+    /// put up by hand, which has neither, the day it was put up.
+    pub version: String,
+    /// The day it was put up, as `2019-03-04`.
+    pub published: String,
+}
+
+/// Whoever is signed in to itch.io, as far as finding needs them: the list of a game's
+/// files, which itch.io gives to nobody who has not signed in. The token stays with whoever
+/// made this (`itch_account::Files` of the accounts crate).
+pub trait ItchFiles: Send + Sync {
+    /// The files of the game with this number. `download_key` for one the account owns.
+    fn files(&self, game: u64, download_key: Option<u64>) -> crate::error::Result<Vec<ItchUpload>>;
+}
+
+/// What a download from itch.io is: which file of which game, for which system, and by what
+/// right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItchDownload {
+    pub game: u64,
+    pub upload: u64,
+    /// 0 for a game that costs nothing, which needs none.
+    pub download_key: u64,
+    pub os: crate::platform::Os,
+}
+
+const ITCH_DOWNLOAD: &str = "itch-upload://"; // (not shown)
+
+impl ItchDownload {
+    /// Its name on a game's page, which is not an address: only a name, read back by
+    /// installing.
+    pub fn name(&self) -> String {
+        format!("{ITCH_DOWNLOAD}{}/{}/{}/{}", self.game, self.upload, self.download_key, self.os.key())
+    }
+
+    /// Read that name.
+    pub fn read(name: &str) -> Option<ItchDownload> {
+        use crate::platform::Os;
+        let mut parts = name.strip_prefix(ITCH_DOWNLOAD)?.split('/');
+        let mut number = || {
+            let part = parts.next().filter(|part| part.chars().all(|c| c.is_ascii_digit()))?;
+            part.parse::<u64>().ok()
+        };
+        let (game, upload, download_key) = (number()?, number()?, number()?);
+        let word = parts.next()?;
+        let os = [Os::Windows, Os::Linux, Os::MacOs, Os::Android].into_iter().find(|os| os.key() == word)?;
+        (parts.next().is_none() && game > 0 && upload > 0).then_some(ItchDownload { game, upload, download_key, os })
+    }
+}
+
+/// `<maker>/<game>`: the first is the name of a place on the internet, the second a folder
+/// in it, and both become the name of a folder on the disk.
+pub fn itch_key_ok(key: &str) -> bool {
+    let plain = |part: &str, most: usize| {
+        (1..=most).contains(&part.len())
+            && !part.starts_with('-')
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    };
+    key.split_once('/').is_some_and(|(maker, game)| {
+        plain(maker, 63) && !maker.chars().any(|c| c.is_ascii_uppercase()) && plain(game, 150)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_itch_download_is_numbers_and_a_system_and_nothing_else() {
+        let one = ItchDownload { game: 7, upload: 81, download_key: 0, os: crate::platform::Os::Linux };
+        assert_eq!(ItchDownload::read(&one.name()), Some(one));
+        for no in [
+            "itch-upload://7/81/0/plan9",
+            "itch-upload://7/81/linux",
+            "itch-upload://7/../0/linux",
+            "itch-upload://7/+81/0/linux",
+            "itch-upload://0/81/0/linux",
+            "itch-upload://7/81/0/linux/x",
+            "https://7/81/0/linux",
+        ] {
+            assert_eq!(ItchDownload::read(no), None, "{no}");
+        }
+        for (key, ok) in [
+            ("glasswing/tidewater-2", true),
+            ("glass_wing/Tide_Water", true),
+            ("glasswing", false),
+            ("Glasswing/tide", false),
+            ("glasswing/..", false),
+            ("glass.wing/tide", false),
+            ("glasswing/a/b", false),
+            ("-x/tide", false),
+        ] {
+            assert_eq!(itch_key_ok(key), ok, "{key}");
+        }
+    }
 
     #[test]
     fn an_amazon_download_is_a_plain_name_and_nothing_else() {

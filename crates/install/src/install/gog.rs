@@ -358,7 +358,7 @@ pub(crate) fn words_of(said: &str) -> Vec<String> {
 /// `to` end up at something inside that folder? A link that is absolute, or climbs out
 /// with `..`, does not, and is not made: followed later, it would read or write
 /// somewhere that is not the game's.
-fn stays_inside(at: &Path, to: &Path) -> bool {
+pub(super) fn stays_inside(at: &Path, to: &Path) -> bool {
     use std::path::Component;
     if to.as_os_str().is_empty() {
         return false;
@@ -380,8 +380,8 @@ fn stays_inside(at: &Path, to: &Path) -> bool {
 
 /// The most a game may unpack to, and the most files it may hold: a zip can claim to
 /// hold far more than it does, and one that does is not a game.
-const MOST_BYTES: u64 = 400 * 1024 * 1024 * 1024;
-const MOST_FILES: usize = 2_000_000;
+pub(super) const MOST_BYTES: u64 = 400 * 1024 * 1024 * 1024;
+pub(super) const MOST_FILES: usize = 2_000_000;
 
 fn not_one() -> Error {
     Error::Unsupported("This is not one of GOG's installers for Linux.".to_string())
@@ -559,10 +559,19 @@ pub fn unpack(installer: &Path, into: &Path, progress: &mut dyn FnMut(u64, Optio
             return Err(e.into());
         }
     }
-    // What the person has in the old folder that the game did not come with (saved
-    // games, settings a game keeps beside itself) goes with them into the new one.
-    // A file the game does come with is the new one's.
-    // [Whether GOG's games keep saves there was not looked into: some surely do.]
+    put_in_place(&fresh, into)?;
+    Ok(into.join("start.sh"))
+}
+
+/// Put a game that was unpacked whole into `fresh` where it lives, `into`, in place of the
+/// one an earlier install left there. Where that fails, `fresh` is gone and what was there is
+/// there still.
+///
+/// What the person has in the old folder that the game did not come with (saved games,
+/// settings a game keeps beside itself) goes with them into the new one. A file the game does
+/// come with is the new one's.
+/// [Whether GOG's games keep saves there was not looked into: some surely do.]
+pub(super) fn put_in_place(fresh: &Path, into: &Path) -> Result<()> {
     // The new one is put in place first and the old one's own things moved in after,
     // so that at no moment are they anywhere but in one of the two folders.
     let old = into.with_extension("replaced");
@@ -589,7 +598,7 @@ pub fn unpack(installer: &Path, into: &Path, progress: &mut dyn FnMut(u64, Optio
         if was_there {
             std::fs::rename(into, &old)?;
         }
-        if let Err(e) = std::fs::rename(&fresh, into) {
+        if let Err(e) = std::fs::rename(fresh, into) {
             // The game that was there is put back as it was.
             if was_there {
                 let _ = std::fs::rename(&old, into);
@@ -604,10 +613,10 @@ pub fn unpack(installer: &Path, into: &Path, progress: &mut dyn FnMut(u64, Optio
         Ok(())
     })();
     if let Err(e) = placed {
-        let _ = std::fs::remove_dir_all(&fresh);
+        let _ = std::fs::remove_dir_all(fresh);
         return Err(e);
     }
-    Ok(into.join("start.sh"))
+    Ok(())
 }
 
 /// Move into `new` everything in `old` that `new` has nothing of the same name for,
@@ -632,7 +641,7 @@ fn carry_over(old: &Path, new: &Path) -> bool {
 }
 
 /// The most links a game is given: far more than any has.
-const MOST_LINKS: usize = 100_000;
+pub(super) const MOST_LINKS: usize = 100_000;
 
 /// Make the links an installer holds, each only where it leads to something that is
 /// really inside the game's folder.
@@ -644,7 +653,7 @@ const MOST_LINKS: usize = 100_000;
 /// through the links already made, is there and is inside. A link to a link not made
 /// yet waits for another round; one that leads nowhere, or out, is never made.
 #[cfg(unix)]
-fn make_links(fresh: &Path, mut links: Vec<(PathBuf, String)>) -> Result<()> {
+pub(super) fn make_links(fresh: &Path, mut links: Vec<(PathBuf, String)>) -> Result<()> {
     let top = std::fs::canonicalize(fresh)?;
     loop {
         let before = links.len();
@@ -687,6 +696,6 @@ fn make_links(fresh: &Path, mut links: Vec<(PathBuf, String)>) -> Result<()> {
 /// Where links are not a thing every program can make (Windows), none is made: a
 /// Linux game is not unpacked there in any case.
 #[cfg(not(unix))]
-fn make_links(_fresh: &Path, _links: Vec<(PathBuf, String)>) -> Result<()> {
+pub(super) fn make_links(_fresh: &Path, _links: Vec<(PathBuf, String)>) -> Result<()> {
     Ok(())
 }

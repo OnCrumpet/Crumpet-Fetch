@@ -6,7 +6,7 @@ use crumpet_fetch::asset::{AssetInfo, Format};
 use crumpet_fetch::model::{AppId, SourceKind};
 use crumpet_fetch::platform::Platform;
 
-mod planning_and_installing {
+pub(super) mod planning_and_installing {
     use super::*;
     use crumpet_fetch::asset::classify;
     use crumpet_fetch::http::hex;
@@ -681,7 +681,7 @@ mod planning_and_installing {
         assert!(crate::install::copy_downloaded(&dirs.downloads.join("missing"), &to, &dirs).is_err());
     }
 
-    pub(super) fn temp_dirs(tag: &str) -> Dirs {
+    pub(in crate::install) fn temp_dirs(tag: &str) -> Dirs {
         let root = std::env::temp_dir().join(format!("bilby-install-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         Dirs {

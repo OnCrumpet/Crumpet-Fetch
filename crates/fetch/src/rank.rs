@@ -451,10 +451,11 @@ fn liked(app: &AppSummary) -> f32 {
         SourceKind::Aur => 1_500.0,
         // People who have the whole of a torrent.
         SourceKind::Torrent => 2_000.0,
-        // Epic, Amazon, makers' launchers and distribution repositories publish no such number.
+        // Epic, Amazon, itch.io, makers' launchers and distribution repositories publish no such number.
         SourceKind::Epic
         | SourceKind::Amazon
         | SourceKind::Launchers
+        | SourceKind::Itch
         | SourceKind::Pacman
         | SourceKind::Apt
         | SourceKind::Dnf
