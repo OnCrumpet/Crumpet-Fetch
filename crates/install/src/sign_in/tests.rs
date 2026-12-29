@@ -97,6 +97,9 @@ impl Asks for App {
     fn going(&self) -> bool {
         self.going.load(SeqCst)
     }
+    fn waits(&self) -> Waits {
+        Waits { starts_within: Duration::from_millis(300), ..Waits::default() }
+    }
     fn step(&self, step: Step) {
         self.steps.lock().unwrap().push(step);
     }
@@ -269,7 +272,7 @@ fn steams_key_is_never_used_for_another_account_and_the_hours_are_the_new_ones()
     let (keeper, shelf) = (keeper(), Shelf(Library::default().into(), true));
     let save = |change: &mut dyn FnMut(&mut Library)| shelf.save(change);
     let account = |steamid: &str, played: &[(u32, u64, u64)]| {
-        steams(SteamAccount {
+        SignedIn::from(SteamAccount {
             steamid: steamid.into(),
             owned: vec![440],
             played: played.to_vec(),

@@ -185,6 +185,25 @@ pub trait Asks: Sync {
     fn start(&self, program: &Path, args: &[String]) -> Result<()> {
         install::launch_with(program, args)
     }
+    /// How long is waited for whom. For an app's own tests, where nobody answers.
+    fn waits(&self) -> Waits {
+        Waits::default()
+    }
+}
+
+/// How long a sign-in waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Waits {
+    /// For Crumpet Browser to say that it knows what is asked of it.
+    pub starts_within: Duration,
+    /// For the person, in Crumpet Browser or on another device.
+    pub answers_within: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Self {
+        Waits { starts_within: Duration::from_secs(25), answers_within: Duration::from_secs(600) }
+    }
 }
 
 pub fn no_browser() -> String {
@@ -268,12 +287,12 @@ pub fn ask(shop: Shop, way: Way, with: &dyn Asks) -> Asked {
 fn asked(shop: Shop, way: Way, with: &dyn Asks) -> Result<Option<SignedIn>> {
     let line = match way {
         Way::Elsewhere => match shop {
-            Shop::Steam => return Ok(in_steams_app(with)?.map(steams)),
+            Shop::Steam => return Ok(in_steams_app(with)?.map(SignedIn::from)),
             Shop::Gog => elsewhere(What::Gog, with)?,
             Shop::Epic => elsewhere(What::Epic, with)?,
         },
         Way::Browser => match in_browser(shop, with) {
-            Ok(Answer::Steams(account)) => return Ok(Some(steams(account))),
+            Ok(Answer::Steams(account)) => return Ok(Some(account.into())),
             Ok(Answer::Line(line)) => Some(line),
             Ok(Answer::No) => None,
             Err(why) => {
@@ -288,7 +307,8 @@ fn asked(shop: Shop, way: Way, with: &dyn Asks) -> Result<Option<SignedIn>> {
     let mut going = || with.going();
     let signed_in = match shop {
         Shop::Steam => {
-            steams(steam_account::parse(&line).ok_or_else(|| Error::Parse("Steam's answer could not be read.".into()))?)
+            let account = steam_account::parse(&line);
+            account.ok_or_else(|| Error::Parse("Steam's answer could not be read.".into()))?.into()
         }
         Shop::Gog => {
             let (account, key) = gog_account::library(http.as_ref(), &line)?;
@@ -302,8 +322,11 @@ fn asked(shop: Shop, way: Way, with: &dyn Asks) -> Result<Option<SignedIn>> {
     Ok(Some(signed_in))
 }
 
-fn steams(account: SteamAccount) -> SignedIn {
-    SignedIn { account: Account::Steam(account), key: None }
+/// (Steam gives no key.)
+impl From<SteamAccount> for SignedIn {
+    fn from(account: SteamAccount) -> SignedIn {
+        SignedIn { account: Account::Steam(account), key: None }
+    }
 }
 
 /// The store's page in the window: what it handed back, as the store's own part of
@@ -327,11 +350,6 @@ enum Answer {
     No,
 }
 
-/// How long Crumpet Browser is given to say that it knows what is asked of it, and how long
-/// the person has.
-const STARTS_WITHIN: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 25_000 });
-const TEN_MINUTES: Duration = Duration::from_secs(600);
-
 /// The store's page in Crumpet Browser. The one-time code it ends with comes back in a file
 /// that only this person can read, which is gone once it was read. An error says why the
 /// window opens instead.
@@ -352,12 +370,13 @@ fn in_browser(shop: Shop, with: &dyn Asks) -> std::result::Result<Answer, String
         };
         with.start(&browser.program, &browser.args_writing(&args, &folder))?;
         let going = || with.going();
+        let Waits { starts_within, answers_within } = with.waits();
         if shop == Shop::Steam {
             // (Older ones than know any other store know Steam, and do not say so first.)
-            let account = steam_account::await_hand_back(&file, TEN_MINUTES, &going)?;
+            let account = steam_account::await_hand_back(&file, answers_within, &going)?;
             return Ok(Some(account.map_or(Answer::No, Answer::Steams)));
         }
-        Ok(match gog_account::await_hand_back(&file, STARTS_WITHIN, TEN_MINUTES, &going)? {
+        Ok(match gog_account::await_hand_back(&file, starts_within, answers_within, &going)? {
             HandedBack::Code(line) => Some(Answer::Line(line)),
             HandedBack::Declined => Some(Answer::No),
             HandedBack::NotUnderstood => None,
@@ -400,7 +419,7 @@ fn elsewhere(what: What, with: &dyn Asks) -> Result<Option<String>> {
         }
         None => Step::NoOtherDevice,
     });
-    let answer = sent(&|| waiting.as_ref().and_then(FromPhone::take), &|| with.going(), TEN_MINUTES)?;
+    let answer = sent(&|| waiting.as_ref().and_then(FromPhone::take), &|| with.going(), with.waits().answers_within)?;
     if answer.is_some() {
         with.step(Step::Answered);
     }
