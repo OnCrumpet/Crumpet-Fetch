@@ -270,6 +270,31 @@ fn a_website_shared_by_its_makers_matches_only_with_the_name() {
 }
 
 #[test]
+fn a_games_launcher_stands_for_the_game_at_its_own_website_only() {
+    let shared = r#"{"query":{"search":[{"title":"Q10"},{"title":"Q11"}]}}"#;
+    let all = entities(&[
+        item("Q10", "Bright Games", &["Q4830453"], None, None, Some("https://lantern.example")),
+        item("Q11", "Lantern", &["Q7889"], None, None, Some("https://lantern.example")),
+    ]);
+    let web = Web::with(&[
+        ("P856", shared),
+        ("wbsearchentities", r#"{"search":[]}"#),
+        ("wbgetentities", &all),
+        ("props=labels", r#"{"entities":{}}"#),
+    ]);
+    let found = |name: &str, website: Option<&str>| {
+        let known =
+            Known { app: "web:x".into(), name: name.into(), website: website.map(Into::into), ..Known::default() };
+        wikidata::identify(&web, &known, "en", None).unwrap().identity.map(|it| (it.item, it.credit.matched))
+    };
+    let site = Some("https://lantern.example");
+    assert_eq!(found("Lantern Launcher", site), Some(("Q11".into(), Matched::NameAndWebsite)));
+    // A maker's launcher for all it makes is no game, and a name alone says nothing.
+    assert_eq!(found("Bright Games Launcher", site), None);
+    assert_eq!(found("Lantern Launcher", None), None);
+}
+
+#[test]
 fn what_a_listing_knows_is_gathered_from_each_of_its_sources() {
     let mut gog = AppSummary::new(AppId::new(SourceKind::Gog, "1207658787"), "Heroes of Might and Magic® 3: Complete");
     gog.homepage = "https://www.gog.com/en/game/heroes_of_might_and_magic_3_complete_edition".into();

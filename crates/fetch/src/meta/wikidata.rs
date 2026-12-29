@@ -236,8 +236,13 @@ pub fn identify(http: &dyn Http, known: &Known, language: &str, choice: Option<&
         let items = holding(http, &website_statements(website))?;
         if !items.is_empty() {
             let entities = entities(http, &items, &language)?;
-            let named: Vec<&Value> =
+            let mut named: Vec<&Value> =
                 entities.iter().filter(|entity| named_as(entity, &known.name) && !excluded(entity)).collect();
+            // A game may be had only as its launcher ("Minecraft Launcher"), which has no
+            // item of its own: with the game's own website, it stands for the game.
+            if let Some(game) = known.name.strip_suffix(" Launcher").filter(|_| named.is_empty()) {
+                named = entities.iter().filter(|entity| named_as(entity, game) && is_game(entity)).collect();
+            }
             if let [only] = named.as_slice() {
                 return Ok(Found {
                     identity: Some(read(http, only, &language, Matched::NameAndWebsite)?),
@@ -464,6 +469,11 @@ fn year_of(entity: &Value) -> Option<u16> {
 /// downloadable content, a soundtrack, a demo.
 fn excluded(entity: &Value) -> bool {
     items(entity, INSTANCE_OF).iter().any(|class| NOT_THE_GAME.contains(&class.as_str()))
+}
+
+/// Whether the item is a video game.
+fn is_game(entity: &Value) -> bool {
+    items(entity, INSTANCE_OF).iter().any(|class| class == VIDEO_GAME)
 }
 
 /// Whether the item is software or a game at all (see [`SOFTWARE_LIKE`]).
