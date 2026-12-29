@@ -24,6 +24,7 @@
 
 use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};
+use crate::meta::{wikidata::Identity, Matched};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -68,6 +69,16 @@ pub fn allowed(family_mode: bool) -> bool {
 /// A number of IGDB's: digits, and no more than such a number has.
 pub(crate) fn is_number(text: &str) -> bool {
     (1..=12).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The numbers to ask by, of the item an app was matched to. None where only its name and
+/// the year it came out say that it is this game: another program called "Inside" would
+/// be given the game's streams.
+pub fn numbers(identity: &Identity) -> &[String] {
+    match identity.credit.matched {
+        Matched::NameAndYear => &[],
+        _ => &identity.ids.igdb,
+    }
 }
 
 /// Who streams the game with these numbers at IGDB now, those in the person's language
@@ -329,7 +340,11 @@ mod tests {
         let numbers = |steam: &str| {
             let known = crate::meta::Known { steam: Some(steam.into()), ..Default::default() };
             let found = crate::meta::wikidata::identify(&crate::demo::DemoHttp, &known, "de", None).unwrap();
-            found.identity.unwrap().ids.igdb
+            let mut identity = found.identity.unwrap();
+            let sure = super::numbers(&identity).to_vec();
+            identity.credit.matched = Matched::NameAndYear;
+            assert!(super::numbers(&identity).is_empty(), "a name and a year are not enough");
+            sure
         };
         let ask = |steam: &str| streams(&crate::demo::DemoHttp, "https://demo.example", &numbers(steam), "de");
         let names: Vec<String> = ask("4100010").unwrap().into_iter().map(|stream| stream.name).collect();
