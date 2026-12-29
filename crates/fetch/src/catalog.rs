@@ -1916,10 +1916,18 @@ impl Catalog {
         // person sees other Windows programs set up here and wonders about this one.
         let only_msix =
             !newest.hidden.is_empty() && newest.hidden.iter().all(|file| file.reason == crate::compat::MSIX_NOT_HERE);
-        let reason = match fixable {
-            Some(said) => said,
-            None if only_msix => crate::compat::MSIX_NOT_HERE.to_string(),
-            None => format!("None of the files in recent releases work on {}.", self.platform.title()),
+        // Of an AI model, what keeps its smallest file from running here: every file is for
+        // every system, and what the device lacks is the memory.
+        let model = |file: &&crate::model::HiddenAsset| {
+            use crate::asset::Format::{AiModel, NewerAiModel};
+            file.asset.info.as_ref().is_some_and(|info| matches!(info.format, AiModel | NewerAiModel))
+        };
+        let smallest = newest.hidden.iter().filter(model).min_by_key(|file| file.asset.size);
+        let reason = match (fixable, smallest) {
+            (Some(said), _) => said,
+            (None, Some(file)) => file.reason.clone(),
+            (None, None) if only_msix => crate::compat::MSIX_NOT_HERE.to_string(),
+            (None, None) => format!("None of the files in recent releases work on {}.", self.platform.title()),
         };
         (Some(newest), Some(reason))
     }
