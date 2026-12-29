@@ -351,6 +351,60 @@ fn gathering_asks_each_part_when_due_and_keeps_what_it_had_when_a_place_fails() 
 }
 
 #[test]
+fn a_place_left_out_is_not_asked_and_what_it_said_is_gone() {
+    let dir = temp("left-out");
+    let mut pages: Vec<(&str, &str)> = HADES_PAGES.to_vec();
+    pages.push(("protondb.com/api/v1/reports/summaries/1145360.json", fixture!("protondb_hades.json")));
+    let ask = Ask { language: "en".into(), choices: dir.join("choices.json"), ..Ask::default() };
+    let now = 1_800_000_000;
+    let all = gather_at(&Web::with(&pages), &dir, &hades(), &ask, now, &|_| {});
+    assert!(all.identity.is_some() && all.about.is_some() && all.proton.is_some());
+
+    // Switched off: gone from what is kept as well, and the others stay.
+    let mut shown = all.clone();
+    shown.leave_out(&[Section::About]);
+    assert!(shown.about.is_none() && shown.identity == all.identity);
+    let web = Web::with(&pages);
+    let without = Ask { leave_out: vec![Section::About, Section::Proton], ..ask.clone() };
+    let some = gather_at(&web, &dir, &hades(), &without, now + 60, &|_| {});
+    assert!(some.about.is_none() && some.proton.is_none() && some.identity == all.identity);
+    assert_eq!(kept(&dir, &hades()), Some(some));
+    // Not when it would be due again either.
+    gather_at(&web, &dir, &hades(), &without, now + 30 * DAY, &|_| {});
+    assert_eq!((web.asked("wikipedia.org"), web.asked("protondb")), (0, 0));
+    assert!(web.asked("wikidata.org") > 0, "the others are");
+
+    // Switched on again it is asked at once.
+    let web = Web::with(&pages);
+    let back = gather_at(&web, &dir, &hades(), &ask, now + 30 * DAY + 60, &|_| {});
+    assert_eq!((back.about, back.proton), (all.about, all.proton));
+
+    // Without Wikidata there is no telling which article is the app's: neither is asked.
+    let web = Web::with(&pages);
+    let alone = Ask { leave_out: vec![Section::Identity], ..ask };
+    let found = gather_at(&web, &dir, &hades(), &alone, now + 60 * DAY, &|_| {});
+    assert!(found.identity.is_none() && found.about.is_none() && found.candidates.is_empty());
+    assert_eq!((web.asked("wikidata.org"), web.asked("wikipedia.org")), (0, 0));
+    assert!(found.proton.is_some(), "by Steam's own number");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn support_does_not_ask_repology_where_that_is_left_out() {
+    let web = Web::with(&[
+        ("repology.org/tools/project-by", "https://repology.org/api/v1/project/firefox"),
+        ("identifiers/repology", fixture!("eol_identifiers_repology.json")),
+        ("products/firefox", fixture!("eol_firefox.json")),
+    ]);
+    let packages = vec![("arch".to_string(), "firefox".to_string())];
+    let known = Known { version: "162.0".into(), packages, ..Known::default() };
+    assert!(eol::support(&web, &known, &Ids::default(), true).unwrap().is_some());
+    assert_eq!(web.asked("repology.org"), 1);
+    assert_eq!(eol::support(&web, &known, &Ids::default(), false).unwrap(), None);
+    assert_eq!(web.asked("repology.org"), 1, "not asked");
+}
+
+#[test]
 fn osv_and_github_advisories_are_read_for_the_version_on_offer() {
     let osv = serde_json::from_str(fixture!("osv_curl.json")).unwrap();
     let found = security::read_osv(&osv, Matched::Repository);
@@ -456,9 +510,9 @@ fn support_is_said_only_for_a_cycle_the_version_is_in() {
     ]);
     let known = Known { version: "162.0".into(), ..Known::default() };
     let ids = Ids { repology: Some(("firefox".into(), Matched::Wikidata)), ..Ids::default() };
-    assert_eq!(eol::support(&web, &known, &ids).unwrap().unwrap().cycle, "162");
+    assert_eq!(eol::support(&web, &known, &ids, true).unwrap().unwrap().cycle, "162");
     let ids = Ids { repology: Some(("kodi".into(), Matched::Wikidata)), ..Ids::default() };
-    assert_eq!(eol::support(&web, &known, &ids).unwrap(), None, "not listed: nothing guessed");
+    assert_eq!(eol::support(&web, &known, &ids, true).unwrap(), None, "not listed: nothing guessed");
 }
 
 #[test]

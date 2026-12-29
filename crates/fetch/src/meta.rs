@@ -331,6 +331,9 @@ pub struct Ask {
     /// The file the prices seen of the person's favourites are kept in
     /// (see [`prices::note`]).
     pub price_record: PathBuf,
+    /// The places the person switched off, each by the part it is asked for: none of
+    /// these is asked, and nothing it said before is given.
+    pub leave_out: Vec<Section>,
 }
 
 /// Everything borrowed about one app, each part there only where it was found.
@@ -362,6 +365,16 @@ pub struct Meta {
     pub candidates: Vec<Candidate>,
 }
 
+impl Meta {
+    /// Take away what these places said: for what is [`kept`], where the person has
+    /// switched some of them off since.
+    pub fn leave_out(&mut self, places: &[Section]) {
+        for place in places {
+            clear(self, *place);
+        }
+    }
+}
+
 /// One thing the app might be, for "Which of these is it?".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Candidate {
@@ -375,7 +388,9 @@ pub struct Candidate {
     pub link: String,
 }
 
-/// The parts of [`Meta`], each fetched and kept by itself.
+/// The parts of [`Meta`], each fetched and kept by itself, and each asked of one place:
+/// Wikidata, Wikipedia, OSV.dev, OpenSSF Scorecard, F-Droid's records, endoflife.date,
+/// Repology, ProtonDB, SteamGridDB and IsThereAnyDeal, in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Section {
     Identity,
@@ -489,6 +504,15 @@ impl Record {
     fn failed(&mut self, section: Section, now: u64) {
         self.failed.insert(section.key().to_string(), now);
     }
+
+    /// Nothing is kept of a place the person switched off. Switched on again, it is
+    /// asked at once.
+    fn forget(&mut self, section: Section) {
+        clear(&mut self.meta, section);
+        self.checked.remove(section.key());
+        self.asked_for.remove(section.key());
+        self.failed.remove(section.key());
+    }
 }
 
 /// The file one app's facts are kept in, in `dir`.
@@ -528,9 +552,12 @@ fn gather_at(
     let mut record = Record::read(&file);
     // Kept on the device by the price watch, not asked of anyone.
     record.meta.seen = prices::seen(&ask.price_record, &known.app);
+    for section in &ask.leave_out {
+        record.forget(*section);
+    }
     let choice = chosen(&ask.choices, &known.app);
     let inputs = wikidata::inputs(known, &ask.language, choice.as_ref());
-    if record.due(Section::Identity, &inputs, now) {
+    if !ask.leave_out.contains(&Section::Identity) && record.due(Section::Identity, &inputs, now) {
         match wikidata::identify(http, known, &ask.language, choice.as_ref()) {
             Ok(found) => {
                 record.meta.identity = found.identity;
@@ -545,7 +572,7 @@ fn gather_at(
     let identity = record.meta.identity.clone();
     let shared = std::sync::Mutex::new(record);
     std::thread::scope(|scope| {
-        for section in Section::ALL.into_iter().skip(1) {
+        for section in Section::ALL.into_iter().skip(1).filter(|section| !ask.leave_out.contains(section)) {
             let inputs = inputs_of(section, known, &ids, identity.as_ref(), ask);
             let Some(inputs) = inputs else {
                 // Nothing to ask it with: whatever was there is not this app's.
@@ -655,7 +682,10 @@ fn inputs_of(
 /// Take away what a section held.
 fn clear(meta: &mut Meta, section: Section) {
     match section {
-        Section::Identity => meta.identity = None,
+        Section::Identity => {
+            meta.identity = None;
+            meta.candidates.clear();
+        }
         Section::About => meta.about = None,
         Section::Security => meta.security = None,
         Section::Scorecard => meta.scorecard = None,
@@ -715,7 +745,10 @@ fn fetch(
         Section::Security => Found::Security(security::check(http, known, ids)?),
         Section::Scorecard => Found::Scorecard(scorecard::fetch(http, ids)?),
         Section::AntiFeatures => Found::AntiFeatures(antifeatures::fetch(http, ids)?),
-        Section::Support => Found::Support(eol::support(http, known, ids)?),
+        Section::Support => {
+            // (Which project it is may have to be asked of Repology.)
+            Found::Support(eol::support(http, known, ids, !ask.leave_out.contains(&Section::Newest))?)
+        }
         Section::Newest => Found::Newest(repology::newest(http, known, ids)?),
         Section::Proton => Found::Proton(protondb::summary(http, ids)?),
         Section::Art => {
