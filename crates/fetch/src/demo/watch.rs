@@ -56,6 +56,8 @@ const MADE: &[Made] = &[
         about: "They were built to say nothing. On the last day, one of them hums.", on: &[("apple", "subscription", ""), ("prime", "buy", "9.99")], own: false },
     Made { number: 9000018, show: false, name: "The Weather House", year: 2020, genre: "Mystery", by: "Rosa Quill", cast: ["Ada Moss", "Otto Falk", "Sol Arden"], age: 0, score: 69, long: 97,
         about: "Every room has another season, and somebody has locked November.", on: &[("tubi", "free", "")], own: false },
+    Made { number: 9000019, show: false, name: "The Clockwork Ferry", year: 1927, genre: "Adventure", by: "Otto Falk", cast: ["Pia Wren", "Emil Strand", "Ada Moss"], age: 6, score: 82, long: 71,
+        about: "A silent film about a ferry that is wound up every morning, and the day it is not.", on: &[("commons", "free", "")], own: false },
     Made { number: 9000031, show: true, name: "Harbour Lights", year: 2022, genre: "Drama", by: "Mina Okoro", cast: ["Rosa Quill", "Idris Vane", "Pia Wren"], age: 12, score: 85, long: 3,
         about: "Three families, one ferry, and a timetable nobody dares to change.", on: &[("netflix", "subscription", "")], own: true },
     Made { number: 9000032, show: true, name: "Second Moon", year: 2025, genre: "Science fiction", by: "Emil Strand", cast: ["Ben Reed", "Juno Park", "Teo Lind"], age: 12, score: 90, long: 1,
@@ -80,7 +82,8 @@ const SERVICES: &[(&str, &str, &str, &[&str])] = &[
 ];
 
 /// What Wikidata's lists are asked by, and which service that is.
-const LISTED_BY: [(&str, &str); 9] = [
+const LISTED_BY: [(&str, &str); 10] = [
+    ("?whole pq:P3831", "commons"),
     ("P1874 ", "netflix"),
     ("Q907311", "netflix"),
     ("P14462", "prime"),
@@ -105,6 +108,11 @@ impl Made {
         self.on.iter().any(|(on, _, _)| *on == service)
     }
 
+    /// The file at Wikimedia Commons, of one that is free for everyone.
+    fn film(&self) -> Option<String> {
+        self.is_on("commons").then(|| format!("Demo-{}.webm", self.number))
+    }
+
     /// Its rating's Wikidata item, of Germany's board.
     fn board(&self) -> Option<&'static str> {
         Some(match self.age {
@@ -127,6 +135,9 @@ impl Made {
         row[if self.show { "show" } else { "movie" }] = text(self.number.to_string());
         if self.show {
             row["maze"] = text(self.number.to_string());
+        }
+        if let Some(film) = self.film() {
+            row["film"] = text(format!("http://commons.wikimedia.org/wiki/Special:FilePath/{film}"));
         }
         if let Some(board) = self.board() {
             row["german"] = text(format!("http://www.wikidata.org/entity/{board}"));
@@ -157,6 +168,11 @@ impl Made {
         }
         if self.is_on("netflix") {
             claims["P1874"] = claim(json!(self.number.to_string()));
+        }
+        if let Some(film) = self.film() {
+            claims["P10"] = claim(json!(film));
+            claims["P10"][0]["qualifiers"] =
+                json!({ "P3831": [{ "datavalue": { "value": { "id": crate::watch::services::WHOLE_FILM } } }] });
         }
         if let Some(board) = self.board() {
             claims["P1981"] = claim(json!({ "id": board }));
@@ -424,15 +440,18 @@ pub(super) fn sent(url: &str, body: &str) -> Option<Result<String>> {
     }
 }
 
+/// The frames of the films at Wikimedia Commons.
+const FRAMES: &str = "https://commons.wikimedia.org/wiki/Special:FilePath/Demo-"; // (not shown)
+
 /// A poster or a wide picture of one of these: drawn, a moon over hills in the title's own
 /// colours.
 pub(super) fn picture(url: &str) -> Option<Vec<u8>> {
-    let ours = ["https://static.tvmaze.com/uploads/demo/", "https://cdn.movieofthenight.com/show/", SERVER];
+    let ours = ["https://static.tvmaze.com/uploads/demo/", "https://cdn.movieofthenight.com/show/", SERVER, FRAMES];
     if !ours.iter().any(|at| url.starts_with(at)) {
         return None;
     }
     let made = MADE.iter().find(|made| url.contains(&made.number.to_string()))?;
-    let (w, h) = if url.contains("/backdrop/") { (960usize, 540usize) } else { (300, 450) };
+    let (w, h) = if url.contains("/backdrop/") || url.starts_with(FRAMES) { (960usize, 540usize) } else { (300, 450) };
     let seed = made.number as usize;
     // A sky in one of eight colours, dark above and light at the horizon.
     const SKIES: [[(f32, f32, f32); 2]; 8] = [
@@ -505,6 +524,11 @@ mod tests {
                 assert!(page.title.min_age.is_some());
                 assert!(!open::similar(&http, &ask, &page.title).unwrap().iter().any(|other| other.is(&page.title)));
             }
+            let free = watch::services(&http, &ask).into_iter().find(|on| on.id == "wikimedia-commons").unwrap();
+            let page = watch::on(&http, &ask, &free, Wanted::first(Kind::Movie)).unwrap();
+            assert_eq!((page.titles.len(), page.here), (1, true));
+            let film = watch::details(&http, &ask, page.titles[0].id).unwrap().unwrap();
+            assert_eq!(film.offers[0].deals[0].how, How::Free);
             assert_eq!(open::new_episodes(&http, &ask, 1_798_545_600).unwrap().len(), 4);
         }
         let page = watch::details(&http, &ask(KEY), TitleId::parse("movie:9000013").unwrap()).unwrap().unwrap();
@@ -518,6 +542,7 @@ mod tests {
         for url in [
             "https://static.tvmaze.com/uploads/demo/9000031.jpg",
             "https://cdn.movieofthenight.com/show/9000012/backdrop/demo.jpg",
+            "https://commons.wikimedia.org/wiki/Special:FilePath/Demo-9000019.webm?width=500",
         ] {
             DemoHttp.download(url, &at, &mut |_, _| true).unwrap();
             assert!(std::fs::read(&at).unwrap().starts_with(b"\x89PNG"));

@@ -2,8 +2,8 @@
 //!
 //! With a key, which there are in a country is the Streaming Availability API's word
 //! (`streaming::services`), so one nobody has heard of here is offered in the country it is
-//! in. Without one they are those of [`KNOWN`] that Wikidata has ids or shows for. What
-//! neither has a word for is in [`KNOWN`] too: where a service's site is, and how to search
+//! in. Without one they are those of `KNOWN` that Wikidata has ids or shows for. What
+//! neither has a word for is in `KNOWN` too: where a service's site is, and how to search
 //! it.
 
 use super::Kind;
@@ -51,6 +51,11 @@ impl Service {
         }
     }
 
+    /// Its films are free for everyone, in every country.
+    pub fn is_free_for_everyone(&self) -> bool {
+        known_by(&self.id).is_some_and(|known| known.free.is_some())
+    }
+
     /// Is there anything on it that is paid for so? A client offers only those: Netflix
     /// sells nothing by the piece, and Fandango at Home little else. `true` for everything
     /// included where nobody has said.
@@ -88,7 +93,23 @@ pub(super) struct Known {
     /// had none at the addresses tried; Hulu and Peacock sent the asker elsewhere.]
     pub search: Option<&'static str>,
     pub exact: &'static [Exact],
+    /// Its films are free for everyone, everywhere.
+    pub free: Option<Free>,
 }
+
+/// How the films of a place that gives them away are known.
+#[derive(Clone, Copy)]
+pub(super) enum Free {
+    /// Wikidata names the film's file at Wikimedia Commons, and says that it is the whole
+    /// film.
+    Commons,
+    /// These: a film's Wikidata item, and its page there with `{}` for this.
+    These(&'static [(&'static str, &'static str)], &'static str),
+}
+
+/// What Wikidata writes beside a film's file (its property P10) where that is all of it,
+/// and not a trailer or a scene: "full video available on Wikimedia Commons".
+pub(crate) const WHOLE_FILM: &str = "Q89347362"; // (not shown)
 
 #[allow(clippy::too_many_arguments)] // (A table's columns.)
 const fn known(
@@ -102,7 +123,18 @@ const fn known(
     search: Option<&'static str>,
     exact: &'static [Exact],
 ) -> Known {
-    Known { id, name, there, names, item, countries, front, search, exact }
+    Known { id, name, there, names, item, countries, front, search, exact, free: None }
+}
+
+/// A place whose films anyone may see for nothing.
+const fn free(
+    id: &'static str,
+    name: &'static str,
+    front: &'static str,
+    search: Option<&'static str>,
+    films: Free,
+) -> Known {
+    Known { free: Some(films), ..known(id, name, "", &[], None, &[], front, search, &[]) }
 }
 
 const MOVIE: Option<Kind> = Some(Kind::Movie);
@@ -160,6 +192,32 @@ pub(super) const KNOWN: &[Known] = &[
     known("bbc-iplayer", "BBC iPlayer", "iplayer", &["bbc iplayer"], Some("Q2557489"), &["GB"], "www.bbc.co.uk", None, &[]), // (not shown)
     known("itvx", "ITVX", "itvx", &["itvx"], Some("Q5975124"), &["GB"], "www.itv.com", None, &[]), // (not shown)
     known("channel-4", "Channel 4", "all4", &["channel 4", "all 4"], Some("Q501070"), &["GB"], "www.channel4.com", None, &[]), // (not shown)
+    // Old films whose copyright has ended, and new ones given away by those who made them:
+    // about 3,100 on 2026-12-29. (The same films as on WikiFlix, a volunteer's site that
+    // is made of them. They are opened where they are kept, with their licence beside them.)
+    free("wikimedia-commons", "Wikimedia Commons", "commons.wikimedia.org/wiki/Category:Films", // (not shown)
+        Some("https://commons.wikimedia.org/w/index.php?title=Special:MediaSearch&type=video&search={}"), Free::Commons),
+    // The films the makers of Blender make with it, under CC BY 4.0. [Its pages and their
+    // items were looked up on 2026-12-29. Eight more have no item in Wikidata.]
+    free("blender-studio", "Blender Studio", "studio.blender.org/films", None, // (not shown)
+        Free::These(BLENDERS_FILMS, "https://studio.blender.org/projects/{}/")),
+];
+
+const BLENDERS_FILMS: &[(&str, &str)] = &[
+    ("Q825197", "elephants-dream"),     // (not shown)
+    ("Q282456", "big-buck-bunny"),      // (not shown)
+    ("Q925587", "sintel"),              // (not shown)
+    ("Q1173161", "tears-of-steel"),     // (not shown)
+    ("Q20968125", "cosmos-laundromat"), // (not shown)
+    ("Q64221136", "glass-half"),        // (not shown)
+    ("Q35250860", "agent-327"),         // (not shown)
+    ("Q64215000", "dailydweebs"),       // (not shown)
+    ("Q64221221", "hero"),              // (not shown)
+    ("Q62770443", "spring"),            // (not shown)
+    ("Q95909732", "coffee-run"),        // (not shown)
+    ("Q100999451", "sprite-fright"),    // (not shown)
+    ("Q115715270", "charge"),           // (not shown)
+    ("Q118732564", "wing-it"),          // (not shown)
 ];
 
 pub(super) fn known_by(id: &str) -> Option<&'static Known> {

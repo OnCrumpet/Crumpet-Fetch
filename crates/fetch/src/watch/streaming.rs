@@ -27,8 +27,8 @@
 
 use super::services::{Service, There, KNOWN};
 use super::{
-    open, positive, Ask, Deal, Details, How, Ids, Kind, Logo, Offer, Page, Rater, Score, Sort, Title, TitleId, Wanted,
-    HOUR,
+    open, positive, Ask, Deal, Details, Guide, How, Ids, Kind, Logo, Offer, Page, Place, Rater, Score, Sort, Title,
+    TitleId, Wanted, HOUR,
 };
 use crate::error::{Error, Result};
 use crate::http::{url_encode, CachedHttp, Http};
@@ -55,7 +55,7 @@ struct WithKey<'a> {
 
 impl Http for WithKey<'_> {
     fn get(&self, url: &str) -> Result<String> {
-        self.http.get_with_key(url, "X-API-Key", self.key) // (not shown)
+        super::whole(self.http.get_with_key(url, "X-API-Key", self.key)?) // (not shown)
     }
 
     fn download(&self, url: &str, _: &std::path::Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
@@ -98,14 +98,26 @@ pub fn check(http: &dyn Http, key: &str) -> Result<()> {
     WithKey { http, key }.get(&format!("{API}/genres")).map(|_| ()).map_err(told)
 }
 
-fn ask_for<T: DeserializeOwned>(http: &dyn Http, ask: &Ask, url: &str, long: Duration) -> Result<T> {
+/// What an address says, and whether that is an old answer, given for want of a new one.
+fn ask_for<T: DeserializeOwned>(http: &dyn Http, ask: &Ask, url: &str, long: Duration) -> Result<(T, bool)> {
     let key = ask.key.trim();
     if !looks_like_a_key(key) {
         return Err(refused());
     }
     let kept = CachedHttp::new(WithKey { http, key }, ask.cache.clone(), long);
     // (Told after the cache, which gives an older answer where the limit is reached.)
-    Ok(serde_json::from_str(&kept.get(url).map_err(told)?)?)
+    let said = serde_json::from_str(&kept.get(url).map_err(told)?)?;
+    Ok((said, kept.stale(url)))
+}
+
+/// What is said beside an old answer: a service may have added and dropped things since.
+fn of_before() -> Told {
+    Told::new("This is what Movie of the Night said a while ago, and may have changed.")
+        .detail("It could not be asked again: it did not answer, or your key has reached its limit for now.")
+}
+
+fn now() -> i64 {
+    crate::library::now_unix() as i64
 }
 
 fn country(ask: &Ask) -> String {
@@ -172,14 +184,14 @@ fn word(how: How) -> &'static str {
     WAYS.iter().find(|(_, known)| *known == how).map_or("", |(word, _)| word)
 }
 
-/// What a service of theirs is called here: its id among [`KNOWN`], else theirs.
+/// What a service of theirs is called here: its id among `KNOWN`, else theirs.
 fn own_id(there: &str) -> Option<String> {
     let known = KNOWN.iter().find(|known| known.there == there && !there.is_empty());
     let plain = !there.is_empty() && there.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
     known.map(|known| known.id.to_string()).or_else(|| plain.then(|| there.to_string()))
 }
 
-/// The services of the person's country, the best liked first; then those of [`KNOWN`] it
+/// The services of the person's country, the best liked first; then those of `KNOWN` it
 /// has no word for (YouTube), with what is known of them without a key.
 pub fn services(http: &dyn Http, ask: &Ask) -> Result<Vec<Service>> {
     #[derive(Deserialize)]
@@ -188,7 +200,7 @@ pub fn services(http: &dyn Http, ask: &Ask) -> Result<Vec<Service>> {
         services: Vec<Named>,
     }
     let url = format!("{API}/countries/{}?output_language=en", country(ask));
-    let here: Country = ask_for(http, ask, &url, 7 * 24 * HOUR)?;
+    let (here, _): (Country, _) = ask_for(http, ask, &url, 7 * 24 * HOUR)?;
     let read = |(order, named): (usize, Named)| {
         let id = own_id(&named.id)?;
         let has = |word: &str| named.streaming_option_types.get(word).copied().unwrap_or(false);
@@ -266,17 +278,24 @@ impl Show {
         }
     }
 
+    /// Its number at TMDB. (`movie/155`, `tv/87108`)
+    fn number(&self) -> Option<u64> {
+        self.tmdb_id.split_once('/').and_then(|(_, number)| positive(number))
+    }
+
+    fn ids(&self) -> Ids {
+        let imdb = Some(self.imdb_id.clone()).filter(|id| open::imdb(id));
+        Ids { tmdb: self.number(), imdb, ..Ids::default() }
+    }
+
     fn title(&self, large: bool) -> Option<Title> {
-        let kind = self.kind()?;
-        // (`movie/155`, `tv/87108`)
-        let ids = Ids {
-            tmdb: self.tmdb_id.split_once('/').and_then(|(_, number)| positive(number)),
-            imdb: Some(self.imdb_id.clone()).filter(|id| open::imdb(id)),
-            ..Ids::default()
-        };
+        self.title_of(TitleId::of(self.kind()?, &self.ids())?, large)
+    }
+
+    fn title_of(&self, id: TitleId, large: bool) -> Option<Title> {
         let size = |all: &BTreeMap<String, String>, wide: &str| all.get(wide).and_then(|url| picture(url));
         Some(Title {
-            id: TitleId::of(kind, &ids)?,
+            id,
             name: Some(self.title.trim().to_string()).filter(|name| !name.is_empty())?,
             year: self.release_year.or(self.first_air_year),
             about: self.overview.trim().to_string(),
@@ -287,7 +306,7 @@ impl Show {
                 .filter(|of_100| (1..=100).contains(of_100))
                 .map(|of_100| Score { of_100, from: Rater::MovieOfTheNight }),
             min_age: None,
-            ids,
+            ids: self.ids(),
         })
     }
 
@@ -300,6 +319,10 @@ impl Show {
             let Some(how) = WAYS.iter().find(|(word, _)| *word == way.how).map(|(_, how)| *how) else { continue };
             let (Some(service), url) = (own_id(&way.service.id), page(&way.link)) else { continue };
             let channel = way.addon.map(|addon| addon.name.trim().to_string()).filter(|name| !name.is_empty());
+            // (An old answer has what was there for a time as well.)
+            if way.expires_on.is_some_and(|unix| unix > 0 && unix < now()) {
+                continue;
+            }
             let price = way.price.filter(|price| !price.amount.is_empty() && !price.currency.is_empty());
             let deal = Deal {
                 how,
@@ -355,10 +378,13 @@ fn made_known(http: &dyn Http, ask: &Ask, mut titles: Vec<Title>) -> Result<(Vec
         Err(_) => return Ok((titles, 0)),
     };
     titles.retain_mut(|title| {
-        let Some((there, shown)) = known.iter().find(|(there, _)| there.is(title)) else {
+        // (Of two items with its number, the one for the older counts, and either's "no".)
+        let these = || known.iter().filter(|(there, _)| there.is(title));
+        let (age, shown) = (these().filter_map(|(there, _)| there.min_age).max(), these().all(|(_, shown)| *shown));
+        let Some((there, _)) = these().next() else {
             return !ask.leaves_out(None);
         };
-        title.min_age = there.min_age;
+        title.min_age = age;
         title.ids.wikidata = there.ids.wikidata.clone();
         title.ids.tvmaze = there.ids.tvmaze;
         title.ids.tvdb = there.ids.tvdb;
@@ -368,7 +394,7 @@ fn made_known(http: &dyn Http, ask: &Ask, mut titles: Vec<Title>) -> Result<(Vec
                 title.about = there.about.clone();
             }
         }
-        *shown
+        shown
     });
     let left_out = (all - titles.len()) as u32;
     Ok((titles, left_out))
@@ -385,8 +411,8 @@ pub fn on(http: &dyn Http, ask: &Ask, there: &There, wanted: Wanted) -> Result<P
         #[serde(default)]
         next_cursor: Option<String>,
     }
-    let Wanted { kind, sort, paid, page } = wanted;
-    let nothing = Page { page, here: true, ..Page::default() };
+    let Wanted { kind, sort, paid, page, .. } = wanted;
+    let nothing = Page { page, here: true, guide: Guide::Streaming, ..Page::default() };
     let catalogs: Vec<String> =
         there.how.iter().filter(|how| how.paid() == paid).map(|how| format!("{}.{}", there.id, word(*how))).collect();
     if catalogs.is_empty() {
@@ -406,17 +432,17 @@ pub fn on(http: &dyn Http, ask: &Ask, there: &There, wanted: Wanted) -> Result<P
     );
     // Each page says where the next begins. (Those before this one were just looked at, and
     // are kept.)
-    let mut listed: Listed = ask_for(http, ask, &first, LISTS)?;
+    let (mut listed, mut old): (Listed, _) = ask_for(http, ask, &first, LISTS)?;
     for _ in 1..page {
         let next = listed.next_cursor.filter(|next| listed.has_more && !next.is_empty());
         let Some(next) = next else { return Ok(nothing) };
-        listed = ask_for(http, ask, &format!("{first}&cursor={}", url_encode(&next)), LISTS)?;
+        (listed, old) = ask_for(http, ask, &format!("{first}&cursor={}", url_encode(&next)), LISTS)?;
     }
     let more = listed.has_more && listed.next_cursor.is_some_and(|next| !next.is_empty());
     let shows = listed.shows.iter().filter_map(|show| Show::deserialize(show).ok());
     let titles = shows.filter_map(|show| show.title(false)).filter(|title| title.id.kind == kind).collect();
     let (titles, left_out) = made_known(http, ask, titles)?;
-    Ok(Page { titles, more, left_out, ..nothing })
+    Ok(Page { titles, more, left_out, note: old.then(of_before), ..nothing })
 }
 
 /// Movies and shows by name, on a service or not.
@@ -427,44 +453,60 @@ pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Result<Page> {
         url_encode(words),
         in_language(ask)
     );
-    let found: Vec<Value> = ask_for(http, ask, &url, LISTS)?;
+    // (Who has them is not said of what is found, so an old answer does no harm.)
+    let (found, _): (Vec<Value>, _) = ask_for(http, ask, &url, LISTS)?;
     let shows = found.iter().filter_map(|show| Show::deserialize(show).ok());
     let (titles, left_out) = made_known(http, ask, shows.filter_map(|show| show.title(false)).collect())?;
     Ok(Page { titles, page: 1, left_out, ..Page::default() })
 }
 
-/// A title by its ids. `None` where it is not known there.
-pub(super) fn show(http: &dyn Http, ask: &Ask, kind: Kind, ids: &Ids) -> Result<Option<Show>> {
-    let id = match (kind, ids.tmdb, ids.imdb.as_deref().filter(|id| open::imdb(id))) {
-        (_, _, Some(id)) => id.to_string(),
-        (Kind::Movie, Some(number), None) => format!("movie/{number}"), // (not shown)
-        (Kind::Show, Some(number), None) => format!("tv/{number}"),     // (not shown)
-        _ => return Ok(None),
-    };
-    let url = format!(
-        "{API}/shows/{id}?country={}&series_granularity=show&output_language={}",
-        country(ask),
-        in_language(ask)
-    );
-    match ask_for::<Show>(http, ask, &url, LISTS) {
-        Ok(show) => Ok(Some(show).filter(|show| show.kind() == Some(kind))),
-        Err(Error::NotFound(_) | Error::Status { code: 404, .. }) => Ok(None),
-        Err(e) => Err(e),
+/// A title by its ids, and whether that is an old answer. `None` where it is not known
+/// there. Its number first, which is what it was opened by: a slip among the ids Wikidata
+/// has for a title would show another one's services. Where that number is not known there,
+/// by the id at IMDb, unless what is found has another number.
+pub(super) fn show(http: &dyn Http, ask: &Ask, kind: Kind, ids: &Ids) -> Result<Option<(Show, bool)>> {
+    let numbered = ids.tmdb.map(|number| match kind {
+        Kind::Movie => format!("movie/{number}"), // (not shown)
+        Kind::Show => format!("tv/{number}"),     // (not shown)
+    });
+    let at_imdb = ids.imdb.clone().filter(|id| open::imdb(id));
+    let ways = [(numbered, false), (at_imdb, true)];
+    for (id, by_imdb) in ways.into_iter().filter_map(|(id, by_imdb)| Some((id?, by_imdb))) {
+        let url = format!(
+            "{API}/shows/{id}?country={}&series_granularity=show&output_language={}",
+            country(ask),
+            in_language(ask)
+        );
+        let (show, old) = match ask_for::<Show>(http, ask, &url, LISTS) {
+            Ok(found) => found,
+            Err(Error::NotFound(_) | Error::Status { code: 404, .. }) => continue,
+            Err(e) => return Err(e),
+        };
+        let another = by_imdb && ids.tmdb.zip(show.number()).is_some_and(|(one, other)| one != other);
+        if show.kind() == Some(kind) && !another {
+            return Ok(Some((show, old)));
+        }
     }
+    Ok(None)
 }
 
 /// What it adds to what is known of a title without it: who has it in the person's country,
 /// how, and at what address; a poster; and what else the page has no word for.
-pub(super) fn add(ask: &Ask, page: Option<Details>, show: Show) -> Option<Details> {
-    let title = show.title(true)?;
+pub(super) fn add(ask: &Ask, page: Option<Details>, (show, old): (Show, bool)) -> Option<Details> {
+    // (One found by its id at IMDb need not have a number there.)
+    let title = match &page {
+        Some(page) => show.title_of(page.title.id, true)?,
+        None => show.title(true)?,
+    };
     let known = page.is_some();
     let mut page = page.unwrap_or_else(|| open::bare(title.clone()));
     let mine = &mut page.title;
     mine.poster = title.poster.or(mine.poster.take());
-    mine.backdrop = title.backdrop;
+    mine.backdrop = title.backdrop.or(mine.backdrop.take());
     mine.score = title.score.or(mine.score);
     mine.year = mine.year.or(title.year);
-    mine.ids.tmdb = mine.ids.tmdb.or(title.ids.tmdb);
+    // (Of one that is known by its item, the number is another title's too.)
+    mine.ids.tmdb = mine.ids.tmdb.or(title.ids.tmdb.filter(|_| mine.id.place != Place::Wikidata));
     mine.ids.imdb = mine.ids.imdb.take().or(title.ids.imdb);
     // (An article's opening, in the person's language, is better than a line in English.)
     let article = page.from.iter().any(|(name, _)| name == "Wikipedia" || name == "TVmaze");
@@ -491,12 +533,16 @@ pub(super) fn add(ask: &Ask, page: Option<Details>, show: Show) -> Option<Detail
         page.original = Some(original.to_string()).filter(|name| !name.is_empty() && *name != page.title.name);
     }
     let mut offers = show.offers(&country(ask));
-    // What it has no word for at all stays as it was known.
+    // What it has no word for at all stays as it was known: a film that is free, and what
+    // was made for YouTube, of which nobody says that it is there now (no deals).
     let unheard = |offer: &Offer| KNOWN.iter().any(|known| known.id == offer.service && known.there.is_empty());
     offers.extend(std::mem::take(&mut page.offers).into_iter().filter(unheard));
+    // Those the person may pay nothing more for first, also of these.
+    offers.sort_by_key(|offer| offer.deals.first().map_or((true, None), |deal| (false, Some(deal.how))));
     page.offers = offers;
     page.here = true;
     page.offers_page = None;
+    page.note = old.then(of_before);
     page.from.push(("Movie of the Night".into(), "https://www.movieofthenight.com/about/api".into()));
     Some(page)
 }

@@ -142,12 +142,22 @@ pub fn authorization(software: Software, device: &str, token: &str) -> String {
     signed
 }
 
-/// A Plex address with who asks and the key: it takes them in the address too, and what is
-/// asked this way is never kept (`Http::get_private`).
-pub fn plex_address(address: &str, path: &str, device: &str, token: &str) -> String {
+/// A Plex address with who asks. (The key goes in a header, [`ask_plex`]: an address is
+/// written into the logs of whoever is asked.)
+pub fn plex_address(address: &str, path: &str, device: &str) -> String {
     let and = if path.contains('?') { '&' } else { '?' };
-    let (device, token) = (url_encode(device), url_encode(token));
-    format!("{address}{path}{and}X-Plex-Client-Identifier={device}&X-Plex-Product=Crumpet&X-Plex-Token={token}")
+    format!("{address}{path}{and}X-Plex-Client-Identifier={}&X-Plex-Product=Crumpet", url_encode(device))
+}
+
+/// Ask Plex, or a Plex server, with the key where there is one. Never kept, and in JSON.
+pub fn ask_plex(http: &dyn Http, address: &str, path: &str, device: &str, token: &str) -> Result<String> {
+    let url = plex_address(address, path, device);
+    match token {
+        // (Its answers are in XML unless JSON is asked for, which `get_signed` does. The
+        // header that goes with it is one Plex does not look at.)
+        "" => http.get_signed(&url, "Crumpet"),                  // (not shown)
+        token => http.get_with_key(&url, "X-Plex-Token", token), // (not shown)
+    }
 }
 
 /// An error of a server's, told without the address it was asked by, which may have the
@@ -207,18 +217,18 @@ fn of_jellyfin(http: &dyn Http, server: &Server) -> Result<Vec<Item>> {
         items: Vec<serde_json::Value>,
     }
     let signed = authorization(server.software, &server.device, &server.token);
-    let mut items = Vec::new();
+    let mut items = Read::default();
     for start in (0..MOST).step_by(AT_ONCE) {
         let url = format!(
             "{}/Users/{}/Items?Recursive=true&IncludeItemTypes=Movie,Series&Fields=ProviderIds,RecursiveItemCount,\
-             ProductionYear,OfficialRating&EnableImageTypes=Primary&SortBy=SortName&StartIndex={start}&Limit={AT_ONCE}",
+             ProductionYear,OfficialRating&EnableImageTypes=Primary&SortBy=DateCreated&SortOrder=Descending&StartIndex={start}&Limit={AT_ONCE}",
             server.address,
             url_encode(&server.user)
         );
         let answer: Answer = serde_json::from_str(&http.get_signed(&url, &signed)?)?;
         let here = answer.items.len();
         let entries = answer.items.into_iter().filter_map(|entry| serde_json::from_value::<Entry>(entry).ok());
-        items.extend(entries.filter_map(|entry| {
+        let new = items.add(entries.filter_map(|entry| {
             let kind = match entry.kind.as_str() {
                 "Movie" => Kind::Movie, // (not shown)
                 "Series" => Kind::Show, // (not shown)
@@ -249,11 +259,30 @@ fn of_jellyfin(http: &dyn Http, server: &Server) -> Result<Vec<Item>> {
                 key: entry.id,
             })
         }));
-        if here < AT_ONCE {
+        if here < AT_ONCE || !new {
             break;
         }
     }
-    Ok(items)
+    Ok(items.items)
+}
+
+/// What was read so far, each item once. (A server that gives the same page again whatever
+/// it is asked for would else be read for hours.)
+#[derive(Default)]
+struct Read {
+    items: Vec<Item>,
+    seen: std::collections::HashSet<String>,
+}
+
+impl Read {
+    /// Says whether there was anything new, and room for more.
+    fn add(&mut self, items: impl Iterator<Item = Item>) -> bool {
+        let before = self.items.len();
+        let Read { items: all, seen } = self;
+        all.extend(items.filter(|item| seen.insert(item.key.clone())));
+        all.truncate(MOST);
+        self.items.len() > before && self.items.len() < MOST
+    }
 }
 
 fn of_plex(http: &dyn Http, server: &Server) -> Result<Vec<Item>> {
@@ -296,12 +325,9 @@ fn of_plex(http: &dyn Http, server: &Server) -> Result<Vec<Item>> {
     struct Guid {
         id: String,
     }
-    // (Without being asked for JSON it answers in XML; `get_signed` asks, and its header
-    // is one Plex does not look at.)
-    let get =
-        |path: &str| http.get_signed(&plex_address(&server.address, path, &server.device, &server.token), "Crumpet"); // (not shown)
+    let get = |path: &str| ask_plex(http, &server.address, path, &server.device, &server.token);
     let sections: Answer<Sections> = serde_json::from_str(&get("/library/sections")?)?;
-    let mut items = Vec::new();
+    let mut items = Read::default();
     for section in sections.inside.all {
         let kind = match section.kind.as_str() {
             "movie" => Kind::Movie, // (not shown)
@@ -313,13 +339,13 @@ fn of_plex(http: &dyn Http, server: &Server) -> Result<Vec<Item>> {
         }
         for start in (0..MOST).step_by(AT_ONCE) {
             let path = format!(
-                "/library/sections/{}/all?includeGuids=1&X-Plex-Container-Start={start}&X-Plex-Container-Size={AT_ONCE}",
+                "/library/sections/{}/all?includeGuids=1&sort=addedAt%3Adesc&X-Plex-Container-Start={start}&X-Plex-Container-Size={AT_ONCE}",
                 section.key
             );
             let answer: Answer<Listed> = serde_json::from_str(&get(&path)?)?;
             let here = answer.inside.all.len();
             let entries = answer.inside.all.into_iter().filter_map(|entry| serde_json::from_value::<Entry>(entry).ok());
-            items.extend(entries.filter(|entry| plain(&entry.rating_key)).map(|entry| {
+            let new = items.add(entries.filter(|entry| plain(&entry.rating_key)).map(|entry| {
                 // `tmdb://45745`
                 let id = |place: &str| {
                     entry
@@ -346,12 +372,12 @@ fn of_plex(http: &dyn Http, server: &Server) -> Result<Vec<Item>> {
                     key: entry.rating_key,
                 }
             }));
-            if here < AT_ONCE {
+            if here < AT_ONCE || !new {
                 break;
             }
         }
     }
-    Ok(items)
+    Ok(items.items)
 }
 
 impl Shelf {
@@ -397,6 +423,21 @@ impl Shelf {
         let bytes = std::fs::read(Shelf::file(folder, server.software, &server.id)).ok()?;
         let shelf: Shelf = serde_json::from_slice(&bytes).ok()?;
         (shelf.server == server.id && shelf.user == server.user).then_some(shelf)
+    }
+
+    /// Drop the lists of servers that are none of these: signing out leaves one behind where
+    /// its file could not be removed just then.
+    pub fn only(folder: &Path, servers: &[Server]) {
+        let kept: Vec<PathBuf> =
+            servers.iter().map(|server| Shelf::file(folder, server.software, &server.id)).collect();
+        let ours = |path: &Path| {
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+            name.ends_with(".json") && Software::ALL.iter().any(|one| name.starts_with(&format!("{}-", one.id())))
+        };
+        let there = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+        for path in there.filter(|path| ours(path) && !kept.contains(path)) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     /// Signed out: nothing of it stays.

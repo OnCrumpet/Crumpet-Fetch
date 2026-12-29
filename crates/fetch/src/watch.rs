@@ -4,13 +4,15 @@
 //! Nothing is played or downloaded here. A title is opened where it is: in the service's
 //! own app or website, or on the person's own server.
 //!
-//! * [`services`] – the streaming services, each a plugin of its own that can be switched
+//! * [`mod@services`] – the streaming services, each a plugin of its own that can be switched
 //!   off (`watch:netflix`)
 //! * [`open`]     – what is known of them without a key: Wikidata, TVmaze and Wikipedia
 //! * [`streaming`] – with the person's own key: the Streaming Availability API by Movie of
 //!   the Night, which has who shows what in which country, at which address and price
 //! * [`links`]    – a title's own page at a service, by the ids Wikidata has
 //! * [`shelf`]    – what the person has on their own Jellyfin, Emby or Plex
+//! * [`front`]    – which rows an app's front page has and in what order, what the person
+//!   switched off and marked to watch, and a title's page with their own library first
 //! * [`boards`]   – the youngest age a rating means, for Family mode
 //!
 //! The services themselves are not asked: Netflix ended its interface for others in 2014,
@@ -29,6 +31,7 @@
 //! | opening a title there | its page where Wikidata has it, else a search | its page |
 //! | pictures | of shows, and the few of movies that are free to use | nearly all |
 //! | search, a title's page, the person's own servers | yes | yes |
+//! | films that are free for everyone, at Wikimedia Commons and Blender Studio | yes | yes |
 //!
 //! Only places that let an app that earns money use them are asked. The Movie Database is
 //! not, with nobody's key: it is free for what earns nothing alone (its developers' FAQ,
@@ -40,14 +43,14 @@
 //!
 //! # For a client
 //!
-//! 1. [`services`](fn@services) when the person opens Movies & TV, [`on`] for what is on those
-//!    that are switched on, [`find`] to search and [`details`] for a page. Each asks
-//!    whichever guide there is. [`open::new_episodes`] needs no key.
+//! 1. [`services`](fn@services) when the person opens Movies & TV, and then [`front`]: its
+//!    rows for the front page and for a search, and its page of a title. For all there is on
+//!    one service, [`on`]. Each asks whichever guide there is.
 //! 2. Shows without a picture get theirs one at a time, as they come into view
 //!    ([`open::picture`]).
-//! 3. On a title's page [`shelf::Shelf::find`] comes first: what the person has is offered
-//!    before any service. Then [`Details::offers`], each opened with [`links::way`].
-//!    [`open::similar`] comes last, once the page is there.
+//! 3. On a title's page what the person has comes first ([`front::TitlePage::own`]), then
+//!    [`Details::offers`], each opened with [`links::way`]. [`open::similar`] comes last,
+//!    once the page is there.
 //! 4. The words in [`credits`] are shown wherever any of this is, with their links: every
 //!    one of these places asks for it.
 //! 5. Where a key stops being taken, or its questions for the month are used up, what is
@@ -55,6 +58,7 @@
 //!    [`Details::note`] to show beside it.
 
 pub mod boards;
+pub mod front;
 pub mod links;
 pub mod open;
 pub mod services;
@@ -73,9 +77,10 @@ use std::time::Duration;
 pub use services::Service;
 
 /// Who answers: see the table above.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Guide {
     /// Wikidata, TVmaze and Wikipedia, which ask for no key.
+    #[default]
     Open,
     /// The Streaming Availability API, with the person's own key, and those too.
     Streaming,
@@ -248,7 +253,7 @@ struct Lent<'a>(&'a dyn Http);
 
 impl Http for Lent<'_> {
     fn get(&self, url: &str) -> Result<String> {
-        crate::meta::get(self.0, url)
+        whole(crate::meta::get(self.0, url)?)
     }
 
     fn download(
@@ -258,6 +263,18 @@ impl Http for Lent<'_> {
         progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
     ) -> Result<String> {
         self.0.download(url, dest, progress)
+    }
+}
+
+/// An answer worth keeping: a whole one, and no word of trouble sent as one (Wikimedia says
+/// "too busy" with a status that says all is well). Else what was kept before is given, and
+/// it is asked again the next time.
+fn whole(text: String) -> Result<String> {
+    let odd = || Error::Network("The answer could not be read. Try again later.".into());
+    let read: serde_json::Value = serde_json::from_str(&text).map_err(|_| odd())?;
+    match read.get("error").is_none_or(serde_json::Value::is_null) {
+        true => Ok(text),
+        false => Err(odd()),
     }
 }
 
@@ -398,11 +415,14 @@ pub struct Wanted {
     pub paid: Paid,
     /// From 1.
     pub page: u32,
+    /// Whose list it goes on with: [`Page::guide`] of the page before it. The two are not in
+    /// one order, so a list that began without the key ends without it.
+    pub guide: Option<Guide>,
 }
 
 impl Wanted {
     pub fn first(kind: Kind) -> Wanted {
-        Wanted { kind, sort: Sort::default(), paid: Paid::default(), page: 1 }
+        Wanted { kind, sort: Sort::default(), paid: Paid::default(), page: 1, guide: None }
     }
 }
 
@@ -417,7 +437,10 @@ pub struct Page {
     pub left_out: u32,
     /// The service has them in the person's country now, not just somewhere or once.
     pub here: bool,
-    /// Why this is only what is known without a key, though there is one: to be shown.
+    /// Whose list it is, for the next page of it ([`Wanted::guide`]).
+    pub guide: Guide,
+    /// Why this is not all there would be, to be shown: the key did not help, or somebody
+    /// did not answer.
     pub note: Option<Told>,
 }
 
@@ -483,8 +506,9 @@ pub struct Offer {
     /// is not the service itself.
     pub channel: Option<String>,
     pub logo: Option<Logo>,
-    /// Every way it has it, the cheapest to the person first. Empty where that is not
-    /// known, without a key.
+    /// Every way it has it, the cheapest to the person first. Empty where nobody said that
+    /// it has it now and here, only that it did once, somewhere, or that it was made for it:
+    /// a client says so of each such offer, whatever [`Details::here`] is.
     pub deals: Vec<Deal>,
     /// The title's own page there, for this country.
     pub url: Option<String>,
@@ -512,7 +536,8 @@ pub struct Details {
     /// The services that have it.
     pub offers: Vec<Offer>,
     /// They have it in the person's country now. Else it is only known to be, or to have
-    /// been, on them somewhere, and a client says so.
+    /// been, on them somewhere, and a client says so: but for an offer that says how
+    /// ([`Offer::deals`]), of a film that is free for everyone.
     pub here: bool,
     /// The page that lists who has it in the person's country, for the browser.
     pub offers_page: Option<String>,
@@ -520,7 +545,8 @@ pub struct Details {
     pub pages: links::Pages,
     /// Where this title's own words and picture are from, by name and page.
     pub from: Vec<(String, String)>,
-    /// Why this is only what is known without a key, though there is one: to be shown.
+    /// Why this is not all there would be, to be shown: the key did not help, or somebody
+    /// did not answer.
     pub note: Option<Told>,
 }
 
@@ -538,7 +564,9 @@ pub fn services(http: &dyn Http, ask: &Ask) -> Vec<Service> {
 /// What a service has.
 pub fn on(http: &dyn Http, ask: &Ask, service: &Service, wanted: Wanted) -> Result<Page> {
     let wanted = Wanted { page: wanted.page.max(1), ..wanted };
-    if ask.guide() == Guide::Open {
+    // (Nor is it asked about one it has no word for.)
+    let open = ask.guide() == Guide::Open || wanted.guide == Some(Guide::Open);
+    if open || services::known_by(&service.id).is_some_and(|known| known.there.is_empty()) {
         return open::on(http, ask, service, wanted);
     }
     // (One remembered from before there was a key does not know what it is there.)
@@ -555,6 +583,10 @@ pub fn on(http: &dyn Http, ask: &Ask, service: &Service, wanted: Wanted) -> Resu
         },
         Err(e) => e,
     };
+    // (A later page of the one list is not the next page of the other.)
+    if wanted.page > 1 {
+        return Err(e);
+    }
     match open::on(http, ask, service, wanted) {
         Ok(page) if !page.titles.is_empty() => Ok(Page { note: Some(e.told("")), ..page }),
         _ => Err(e),
@@ -574,22 +606,25 @@ pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Result<Page> {
     let (theirs, known) = (streaming::find(http, ask, &words), open::find(http, ask, &words));
     let (theirs, known) = match (theirs, known) {
         (Ok(theirs), Ok(known)) => (theirs, known),
-        (Ok(theirs), Err(_)) => return Ok(theirs),
+        // (That one found nothing is not that there is nothing, while the other did not answer.)
+        (Ok(theirs), Err(e)) if theirs.titles.is_empty() => return Err(e),
+        (Ok(theirs), Err(e)) => return Ok(Page { note: theirs.note.or(Some(e.told(""))), ..theirs }),
+        (Err(e), Ok(known)) if known.titles.is_empty() => return Err(e),
         (Err(e), Ok(known)) => return Ok(Page { note: Some(e.told("")), ..known }),
         (Err(e), Err(_)) => return Err(e),
     };
-    let mut left_out = theirs.left_out.max(known.left_out);
+    // (Each has left out already what Family mode does.)
+    let left_out = theirs.left_out.max(known.left_out);
     let mut titles = theirs.titles;
     for title in known.titles {
         match titles.iter_mut().find(|known| known.is(&title)) {
             Some(known) => known.min_age = known.min_age.or(title.min_age),
-            None if ask.leaves_out(title.min_age) => left_out += 1,
             None => titles.push(title),
         }
     }
     let said = crate::meta::plain_name(&words);
     titles.sort_by_key(|title| crate::meta::plain_name(&title.name) != said);
-    Ok(Page { titles, page: 1, left_out, ..Page::default() })
+    Ok(Page { titles, page: 1, left_out, note: theirs.note.or(known.note), ..Page::default() })
 }
 
 /// A title's page. `None` where Family mode leaves it out.

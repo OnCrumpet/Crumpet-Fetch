@@ -15,6 +15,8 @@ struct Web {
     keys: Mutex<Vec<(String, String)>>,
     /// Every question fails with this status.
     refuses: Option<u16>,
+    /// The same for those to an address with this in it.
+    fails: Mutex<Option<(&'static str, u16)>>,
 }
 
 impl Web {
@@ -27,8 +29,15 @@ impl Web {
         if let Some(code) = self.refuses {
             return Err(Error::Status { code, url: url.to_string() });
         }
+        if let Some((_, code)) = self.fails.lock().unwrap().filter(|(part, _)| url.contains(part)) {
+            return Err(Error::Status { code, url: url.to_string() });
+        }
         let found = self.answers.iter().find(|(part, _)| url.contains(part));
         found.map(|(_, said)| said.clone()).ok_or_else(|| Error::NotFound(format!("Nothing was found at {url}")))
+    }
+
+    fn fail(&self, part: &'static str, code: u16) {
+        *self.fails.lock().unwrap() = Some((part, code));
     }
 
     fn asked(&self) -> Vec<String> {
@@ -53,6 +62,14 @@ impl Http for Web {
     }
     fn download(&self, _: &str, _: &std::path::Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
         unreachable!()
+    }
+}
+
+/// Make every answer that is kept so many days older.
+fn grow_older(ask: &Ask, days: u64) {
+    for file in std::fs::read_dir(&ask.cache).unwrap().flatten() {
+        let then = std::time::SystemTime::now() - 24 * HOUR * days as u32;
+        std::fs::File::options().write(true).open(file.path()).unwrap().set_modified(then).unwrap();
     }
 }
 
@@ -324,6 +341,107 @@ fn a_list_without_a_key_is_read_and_says_that_it_is_not_of_this_country() {
 }
 
 #[test]
+fn films_that_are_free_for_everyone_are_listed_too() {
+    let list = rows(vec![
+        row(
+            "Q40",
+            "Nachtexpress",
+            &[
+                ("movie", "40"),
+                ("day", "1922-03-04T00:00:00Z"),
+                ("film", "http://commons.wikimedia.org/wiki/Special:FilePath/Nachtexpress%20%281922%29.webm"),
+            ],
+        ),
+        row("Q41", "Ohne Nummer", &[]),
+    ]);
+    let web = Web::with(vec![("query.wikidata.org", list)]);
+    // They need no key, and none is sent where there is one.
+    for ask in [ask(), with_key()] {
+        let web = Web { answers: web.answers.clone(), ..Web::default() };
+        let page = |id: &str, kind: Kind| on(&web, &ask, &service(&ask, id), Wanted::first(kind)).unwrap();
+        let films = page("wikimedia-commons", Kind::Movie);
+        assert_eq!((names(&films), films.here), (vec!["Nachtexpress", "Ohne Nummer"], true));
+        assert_eq!(films.titles[0].poster, None);
+        let frame = "https://commons.wikimedia.org/wiki/Special:FilePath/Nachtexpress%20%281922%29.webm?width=500";
+        assert_eq!(films.titles[0].backdrop.as_deref(), Some(frame));
+        assert!(page("blender-studio", Kind::Movie).here);
+        let asked = queries(&web);
+        let whole = "{ ?i p:P10 ?whole . ?whole pq:P3831 wd:Q89347362 }";
+        assert!(asked[0].contains(whole) && asked[0].contains("wdt:P4947 []"), "{}", asked[0]);
+        assert!(asked[0].contains("ps:P10 ?fi") && asked[0].contains("AS ?film"), "{}", asked[0]);
+        // Blender's are named one by one, and not each has a number.
+        assert!(asked[1].contains("VALUES ?i { wd:Q825197 wd:Q282456 "), "{}", asked[1]);
+        assert!(!asked[1].contains("wdt:P4947 []"), "{}", asked[1]);
+        // There are no shows among them, and nothing is asked for that.
+        assert!(page("wikimedia-commons", Kind::Show).titles.is_empty());
+        assert!(page("blender-studio", Kind::Show).titles.is_empty());
+        assert_eq!((web.asked().len(), web.keys.lock().unwrap().len()), (2, 0));
+        let free = service(&ask, "blender-studio");
+        assert!(free.movies && !free.shows && free.offers(Paid::Included) && !free.offers(Paid::RentOrBuy));
+    }
+    // (A list of another service is not asked for their files, which would take it twice as long.)
+    on(&web, &ask(), &service(&ask(), "netflix"), Wanted::first(Kind::Movie)).unwrap();
+    assert!(!queries(&web)[0].contains("P10 "), "{}", queries(&web)[0]);
+}
+
+/// Sintel's item, with its film: the files are all of it, a trailer, or not said to be either.
+fn a_free_film(files: &[(&str, Option<&str>)]) -> Web {
+    let files: Vec<Value> = files
+        .iter()
+        .map(|(name, role)| {
+            let mut file = claim(name, "normal");
+            if let Some(role) = role {
+                file["qualifiers"] = json!({ "P3831": [{ "datavalue": { "value": { "id": role } } }] });
+            }
+            file
+        })
+        .collect();
+    let item = json!({ "entities": { "Q925587": { "id": "Q925587", "labels": { "en": { "value": "Sintel" } },
+        "claims": { "P10": files, "P1874": [claim("80057281", "normal")], "P4947": [claim("45745", "normal")] } } } });
+    Web::with(vec![("ids=Q925587&", item), ("/v4/shows/movie/45745", the_lantern()), ("props=labels", json!({}))])
+}
+
+#[test]
+fn a_free_film_opens_where_it_can_be_seen_for_nothing() {
+    let (whole, trailer) = (Some("Q89347362"), Some("Q622550"));
+    let id = TitleId::parse("movie:Q925587").unwrap();
+    let web = a_free_film(&[("Trailer.webm", trailer), ("Clip.webm", None), ("Sintel (4K) & more.webm", whole)]);
+    let page = details(&web, &ask(), id).unwrap().unwrap();
+    let on: Vec<(&str, Vec<How>)> = page
+        .offers
+        .iter()
+        .map(|offer| (offer.service.as_str(), offer.deals.iter().map(|deal| deal.how).collect()))
+        .collect();
+    assert_eq!(on, [("wikimedia-commons", vec![How::Free]), ("blender-studio", vec![How::Free]), ("netflix", vec![])]);
+    let way = |service: usize| links::way(&page.offers[service], &page).unwrap();
+    let file = "https://commons.wikimedia.org/wiki/File:Sintel_%284K%29_%26_more.webm";
+    assert_eq!(way(0), links::Way { url: file.into(), leads: links::Leads::Title });
+    assert_eq!(way(1).url, "https://studio.blender.org/projects/sintel/");
+    let frame = "https://commons.wikimedia.org/wiki/Special:FilePath/Sintel_%284K%29_%26_more.webm?width=1280";
+    assert_eq!(page.title.backdrop.as_deref(), Some(frame));
+    assert!(page.from.contains(&("Wikimedia Commons".into(), file.into())), "whoever made it is named there");
+    // A trailer is not the film.
+    let web = a_free_film(&[("Trailer.webm", trailer), ("Clip.webm", None)]);
+    let page = details(&web, &ask(), id).unwrap().unwrap();
+    assert!(!page.pages.contains_key("wikimedia-commons") && page.title.backdrop.is_none());
+    // With a key they stay, before what is to be paid for.
+    let web = a_free_film(&[("Sintel.webm", whole)]);
+    let page = details(&web, &with_key(), id).unwrap().unwrap();
+    let on: Vec<&str> = page.offers.iter().map(|offer| offer.service.as_str()).collect();
+    assert_eq!(on, ["prime-video", "joyn", "wikimedia-commons", "blender-studio", "prime-video", "apple-tv"]);
+    assert!(page.here);
+}
+
+#[test]
+fn a_number_that_two_items_have_is_neithers() {
+    let two = json!({ "query": { "search": [{ "title": "Q30" }, { "title": "Q31" }] } });
+    let mut web = the_open_web();
+    web.answers.insert(0, ("haswbstatement%3AP4983%3D30", two.to_string()));
+    let missing = details(&web, &ask(), TitleId::parse("show:30").unwrap()).unwrap_err();
+    assert!(matches!(missing, Error::NotFound(_)), "{missing:?}");
+}
+
+#[test]
 fn a_long_list_is_cut_into_pages() {
     let many = |count: usize| {
         let row = |n: usize| row(&format!("Q{}", n + 1), &format!("Film {n}"), &[("movie", &(n + 1).to_string())]);
@@ -395,6 +513,194 @@ fn a_search_goes_on_without_the_one_that_does_not_answer() {
     assert_eq!(names(&find(&web, &ask(), "lampe").unwrap()), ["Lampe"]);
     let down = Web { refuses: Some(503), ..Web::default() };
     assert!(find(&down, &ask(), "lampe").is_err(), "nothing found is not what happened");
+}
+
+#[test]
+fn nothing_found_is_only_said_where_everybody_was_asked() {
+    // Wikidata does not answer, and TVmaze has no movies.
+    let web = Web::with(vec![("search/shows", json!([]))]);
+    web.fail("wikidata.org", 503);
+    assert!(find(&web, &ask(), "laterne").is_err());
+    // With something to show, that some of it is missing is said beside it.
+    let web = Web::with(vec![("search/shows", json!([{ "show": a_show(7, "Laterne", json!({})) }]))]);
+    web.fail("wikidata.org", 503);
+    let page = find(&web, &ask(), "laterne").unwrap();
+    assert!(names(&page) == ["Laterne"] && page.note.is_some());
+    // Who it is for is not known: that is no "nobody rated it".
+    assert!(find(&web, &Ask { policy: family(None), ..ask() }, "laterne").is_err());
+    // The same with a key: one half finds nothing, the other could not be asked.
+    let mut web = movie_of_the_night();
+    web.answers.insert(0, ("/v4/shows/search/title", "[]".into()));
+    web.fail("wikidata.org", 503);
+    assert!(find(&web, &with_key(), "laterne").is_err());
+    let web = movie_of_the_night();
+    web.fail("wikidata.org", 503);
+    let page = find(&web, &Ask { language: "en".into(), ..with_key() }, "lantern").unwrap();
+    assert!(names(&page) == ["The Lantern"] && page.note.is_some());
+}
+
+#[test]
+fn an_answer_that_is_none_is_not_kept() {
+    let good = rows(vec![row("Q1", "Laterne", &[("movie", "11")])]);
+    for odd in ["{\"results\": {\"bind", "<html>Busy</html>", "{\"error\": {\"code\": \"maxlag\"}}"] {
+        let ask = ask();
+        let netflix = service(&ask, "netflix");
+        let web = Web { answers: vec![("query.wikidata.org", odd.into())], ..Web::default() };
+        assert!(on(&web, &ask, &netflix, Wanted::first(Kind::Movie)).is_err(), "{odd}");
+        let web = Web::with(vec![("query.wikidata.org", good.clone())]);
+        assert_eq!(names(&on(&web, &ask, &netflix, Wanted::first(Kind::Movie)).unwrap()), ["Laterne"], "{odd}");
+        // And what there was before is better than it.
+        grow_older(&ask, 20);
+        let web = Web { answers: vec![("query.wikidata.org", odd.into())], ..Web::default() };
+        assert_eq!(names(&on(&web, &ask, &netflix, Wanted::first(Kind::Movie)).unwrap()), ["Laterne"], "{odd}");
+    }
+}
+
+#[test]
+fn names_are_found_however_their_accents_are_written() {
+    let shogun = json!([{ "show": a_show(8, "Shōgun", json!({})) }]);
+    let web = Web::with(vec![
+        ("search/shows", shogun),
+        ("srsearch", json!({ "query": { "search": [] } })),
+        ("query.wikidata.org", rows(vec![])),
+    ]);
+    assert_eq!(names(&find(&web, &ask(), "shogun").unwrap()), ["Shōgun"]);
+    // A mark that is a character of its own is part of its word; the search's own signs are not.
+    find(&web, &ask(), "Poke\u{301}mon \"a\"|b हिन्दी").unwrap();
+    let asked = web.asked().into_iter().rfind(|url| url.contains("srsearch")).unwrap();
+    assert!(asked.contains(&crate::http::url_encode("Poke\u{301}mon a b हिन्दी haswbstatement")), "{asked}");
+    // Nothing for adults only, which TVmaze has a name for.
+    let web = Web { answers: web.answers.clone(), ..Web::default() };
+    let mut adult = web;
+    adult.answers[0].1 = json!([{ "show": a_show(8, "Shōgun", json!({ "genres": ["Adult"] })) }]).to_string();
+    assert!(find(&adult, &ask(), "shogun").unwrap().titles.is_empty());
+}
+
+#[test]
+fn two_items_with_one_number_are_each_known_by_their_own() {
+    // (The other one need not be on the same list.)
+    let list = rows(vec![
+        row("Q30", "Laterne", &[("show", "30"), ("othershow", "Q31"), ("imdb", "tt30")]),
+        row("Q32", "Kerze", &[("show", "32"), ("othermovie", "Q9")]),
+    ]);
+    let web = Web::with(vec![("query.wikidata.org", list)]);
+    let page = on(&web, &ask(), &service(&ask(), "netflix"), Wanted::first(Kind::Show)).unwrap();
+    let ids: Vec<String> = page.titles.iter().map(|title| title.id.to_string()).collect();
+    assert_eq!(ids, ["show:Q30", "show:32"]);
+    let asked = queries(&web);
+    assert!(asked[0].contains("OPTIONAL { ?os wdt:P4983 ?s FILTER(?os != ?i) }"), "{asked:?}");
+    assert!(asked[0].contains("OPTIONAL { ?om wdt:P4947 ?m FILTER(?om != ?i) }"), "{asked:?}");
+}
+
+#[test]
+fn a_title_that_shares_its_number_keeps_its_own_page_and_its_own_services() {
+    let mut web = movie_of_the_night();
+    web.answers.splice(0..0, the_open_web().answers);
+    let two = json!({ "query": { "search": [{ "title": "Q30" }, { "title": "Q31" }] } });
+    web.answers.insert(0, ("haswbstatement%3AP4983%3D30", two.to_string()));
+    let ways = |id: &str| json!({ "streamingOptions": { "de": [ a_way(its_service(id, id), "subscription", "https://www.netflix.com/title/1", json!({})) ] } });
+    web.answers.insert(0, ("/v4/shows/tv/30?", its_title("tv/30", "The other", ways("prime")).to_string()));
+    web.answers.insert(0, ("/v4/shows/tt30?", its_title("tv/30", "The Lantern", ways("netflix")).to_string()));
+    let own = TitleId::parse("show:Q30").unwrap();
+    let page = details(&web, &with_key(), own).unwrap().unwrap();
+    assert_eq!((page.title.id, page.title.ids.tmdb), (own, None), "it can be opened again");
+    let on: Vec<&str> = page.offers.iter().map(|offer| offer.service.as_str()).collect();
+    assert_eq!(on, ["netflix"], "not where the other one is");
+    // With the number to itself, that is what it goes by.
+    let alone = json!({ "query": { "search": [{ "title": "Q30" }] } });
+    web.answers.insert(0, ("haswbstatement%3AP4983%3D30", alone.to_string()));
+    let page = details(&web, &ask(), own).unwrap().unwrap();
+    assert_eq!(page.title.id.to_string(), "show:30");
+}
+
+#[test]
+fn a_search_shows_a_show_that_shares_its_number_once() {
+    let hits = json!({ "query": { "search": [{ "title": "Q30" }] } });
+    let known =
+        rows(vec![row("Q30", "Laterne", &[("show", "30"), ("othershow", "Q31"), ("maze", "5"), ("imdb", "tt5")])]);
+    let shows = json!([{ "score": 0.9, "show": a_show(5, "Laterne", json!({})) }]);
+    let web = Web::with(vec![("srsearch", hits), ("query.wikidata.org", known), ("search/shows", shows)]);
+    let page = find(&web, &ask(), "laterne").unwrap();
+    let ids: Vec<String> = page.titles.iter().map(|title| title.id.to_string()).collect();
+    assert_eq!(ids, ["show:Q30"]);
+    assert!(page.titles[0].poster.is_some());
+}
+
+#[test]
+fn a_wrong_id_at_imdb_does_not_bring_another_shows_page() {
+    // Found by the id at IMDb: called otherwise, of another time, with another id at TheTVDB.
+    let other = json!({ "premiered": "1994-01-01", "externals": { "thetvdb": 1, "imdb": "tt30" } });
+    let page = |name: &str, more: Value| {
+        let mut item = an_item();
+        item["entities"]["Q30"]["claims"]["P8600"] = json!([]);
+        let mut web = the_open_web();
+        web.answers.insert(0, ("ids=Q30&", item.to_string()));
+        web.answers.insert(0, ("lookup/shows?imdb=tt30", a_show(77, name, more).to_string()));
+        details(&web, &ask(), TitleId::parse("show:30").unwrap()).unwrap().unwrap()
+    };
+    let wrong = page("Harbour Nights", other.clone());
+    assert_eq!((wrong.title.poster, wrong.title.score, wrong.title.ids.tvmaze), (None, None, None));
+    assert!(!wrong.from.iter().any(|(name, _)| name == "TVmaze"));
+    assert!(page("The Lantern", other).title.poster.is_some(), "by its English name");
+    let year = page("Harbour Nights", json!({})).title.year.unwrap();
+    let of_then = json!({ "premiered": format!("{}-12-31", year - 1), "externals": null });
+    assert!(page("El farol", of_then).title.poster.is_some(), "by its time");
+}
+
+#[test]
+fn a_page_names_the_service_its_list_had_it_on() {
+    let mut item = an_item();
+    let claims = &mut item["entities"]["Q30"]["claims"];
+    claims["P449"] = json!([points_to("Q27903045"), points_to("Q1")]);
+    claims["P1874"] = json!([]);
+    claims["P9751"] = json!([]);
+    let mut web = the_open_web();
+    web.answers.insert(0, ("ids=Q30&", item.to_string()));
+    let on_starz = json!({ "webChannel": null, "network": { "name": "Starz" } });
+    web.answers.insert(0, ("api.tvmaze.com/shows/5", a_show(5, "The Lantern", on_starz).to_string()));
+    let page = details(&web, &ask(), TitleId::parse("show:30").unwrap()).unwrap().unwrap();
+    let on: Vec<&str> = page.offers.iter().map(|offer| offer.service.as_str()).collect();
+    assert_eq!(on, ["paramount-plus", "starz"]);
+}
+
+#[test]
+fn a_pages_name_is_the_one_its_list_had() {
+    let mut item = an_item();
+    item["entities"]["Q30"]["labels"] = json!({ "pt": { "value": "A Lanterna" }, "pt-br": { "value": "O Lampião" } });
+    let mut web = the_open_web();
+    web.answers.insert(0, ("ids=Q30&", item.to_string()));
+    let name = |language: &str| {
+        let ask = Ask { language: language.into(), ..ask() };
+        details(&web, &ask, TitleId::parse("show:30").unwrap()).unwrap().unwrap().title.name
+    };
+    assert_eq!((name("pt-BR"), name("pt")), ("O Lampião".to_string(), "A Lanterna".to_string()));
+    let of_the_item = |url: &String| url.contains("ids=Q30&") && url.contains("languages=pt-br%7Cpt%7Cen%7Cmul");
+    assert!(web.asked().iter().any(of_the_item), "{:?}", web.asked());
+    assert!(!web.asked().iter().any(|url| url.contains("pt-brwiki")));
+}
+
+#[test]
+fn what_is_for_adults_is_so_on_its_page_and_beside_another_too() {
+    let mut item = an_item();
+    item["entities"]["Q30"]["claims"]["P31"] = json!([points_to("Q599558")]);
+    let mut web = the_open_web();
+    web.answers.insert(0, ("ids=Q30&", item.to_string()));
+    let id = TitleId::parse("show:30").unwrap();
+    assert_eq!(details(&web, &ask(), id).unwrap().unwrap().title.min_age, Some(18));
+    assert!(details(&web, &Ask { policy: family(Some(16)), ..ask() }, id).unwrap().is_none());
+    // And among those like another.
+    let rated = |item: &str, name: &str, by: &str| {
+        row(item, name, &[("movie", &item[1..]), ("german", &format!("http://www.wikidata.org/entity/{by}"))])
+    };
+    let list = rows(vec![rated("Q7", "Leise", "Q20644795"), rated("Q8", "Laut", "Q20644798")]);
+    web.answers.insert(0, ("query.wikidata.org", list.to_string()));
+    let like = title(Kind::Show, "Die Laterne", 2016, Ids { wikidata: Some("Q30".into()), ..Ids::default() });
+    let names = |policy: Policy| {
+        let all = open::similar(&web, &Ask { policy, ..ask() }, &like).unwrap();
+        all.into_iter().map(|title| title.name).collect::<Vec<_>>()
+    };
+    assert_eq!(names(Policy::default()), ["Leise", "Laut"]);
+    assert_eq!(names(family(Some(12))), ["Leise"]);
 }
 
 fn claim(value: &str, rank: &str) -> Value {
@@ -669,7 +975,14 @@ fn with_a_key_the_services_are_those_of_the_country() {
     // known here, and is not in Germany.)
     assert_eq!(
         seen,
-        [("netflix", "Netflix"), ("prime-video", "Prime Video"), ("joyn", "Joyn"), ("youtube", "YouTube")]
+        [
+            ("netflix", "Netflix"),
+            ("prime-video", "Prime Video"),
+            ("joyn", "Joyn"),
+            ("youtube", "YouTube"),
+            ("wikimedia-commons", "Wikimedia Commons"),
+            ("blender-studio", "Blender Studio")
+        ]
     );
     assert!(all.is_sorted_by_key(|service| service.order));
     assert_eq!(all[2].plugin(), "watch:joyn");
@@ -783,6 +1096,171 @@ fn family_mode_goes_by_wikidatas_ratings_with_a_key() {
 }
 
 #[test]
+fn an_old_answer_is_told_as_one() {
+    let (web, ask) = (movie_of_the_night(), Ask { language: "en".into(), ..with_key() });
+    let prime = services(&web, &ask).remove(1);
+    let id = TitleId::parse("movie:11").unwrap();
+    let look = || {
+        let page = on(&web, &ask, &prime, Wanted::first(Kind::Movie)).unwrap();
+        (page, details(&web, &ask, id).unwrap().unwrap())
+    };
+    let (page, film) = look();
+    assert!(page.note.is_none() && film.note.is_none());
+    // Seven weeks later, and the month's questions are used up.
+    grow_older(&ask, 50);
+    web.fail("movieofthenight", 429);
+    let (page, film) = look();
+    assert_eq!(names(&page), ["The Lantern", "Seldom Seen"]);
+    for note in [page.note, film.note] {
+        assert!(note.unwrap().summary.contains("may have changed"));
+    }
+}
+
+#[test]
+fn what_has_left_a_service_is_not_offered_there() {
+    let gone = json!({ "streamingOptions": { "de": [
+        a_way(its_service("prime", "Prime Video"), "subscription", "https://www.amazon.de/a", json!({ "expiresOn": 1600000000 })),
+        a_way(its_service("prime", "Prime Video"), "rent", "https://www.amazon.de/a", a_price("3.99")),
+        a_way(its_service("mubi", "MUBI"), "subscription", "https://mubi.com/a", json!({ "expiresOn": 1600000000 })),
+    ] } });
+    let mut web = movie_of_the_night();
+    web.answers.insert(0, ("/v4/shows/movie/11", its_title("movie/11", "The Lantern", gone).to_string()));
+    let page = details(&web, &with_key(), TitleId::parse("movie:11").unwrap()).unwrap().unwrap();
+    assert_eq!(page.offers.len(), 1);
+    assert_eq!(page.offers[0].deals.iter().map(|deal| deal.how).collect::<Vec<_>>(), [How::Rent]);
+}
+
+#[test]
+fn a_later_page_is_not_another_lists() {
+    let (web, ask) = (movie_of_the_night(), Ask { language: "en".into(), ..with_key() });
+    let netflix = services(&web, &ask).remove(0);
+    on(&web, &ask, &netflix, Wanted::first(Kind::Movie)).unwrap();
+    web.fail("cursor=", 429);
+    let later = on(&web, &ask, &netflix, Wanted { page: 2, ..Wanted::first(Kind::Movie) });
+    assert!(later.unwrap_err().to_string().contains("reached its limit"));
+    assert!(!web.asked().iter().any(|url| url.contains("query.wikidata.org")));
+}
+
+#[test]
+fn a_list_that_began_without_the_key_goes_on_without_it() {
+    let film = |n: usize| row(&format!("Q{}", n + 1), &format!("Film {n}"), &[("movie", &(n + 1).to_string())]);
+    let (mut web, ask) = (movie_of_the_night(), with_key());
+    web.answers.insert(0, ("query.wikidata.org", rows((0..50).map(film).collect()).to_string()));
+    let netflix = services(&web, &ask).remove(0);
+    let theirs = on(&web, &ask, &netflix, Wanted::first(Kind::Movie)).unwrap();
+    assert_eq!(theirs.guide, Guide::Streaming);
+    let ask = Ask { cache: folder(), ..ask };
+    web.fail("api.movieofthenight.com", 429);
+    let first = on(&web, &ask, &netflix, Wanted::first(Kind::Movie)).unwrap();
+    assert!(first.guide == Guide::Open && first.more && first.note.is_some());
+    // (Also when the key helps again in between.)
+    for part in ["api.movieofthenight.com", "nothing"] {
+        web.fail(part, 429);
+        let wanted = Wanted { page: 2, guide: Some(first.guide), ..Wanted::first(Kind::Movie) };
+        assert_eq!(on(&web, &ask, &netflix, wanted).unwrap().titles.len(), 10);
+    }
+}
+
+#[test]
+fn a_title_whose_number_is_not_known_there_is_asked_for_by_its_id_at_imdb() {
+    let offers = |number: &str| {
+        let mut web = the_open_web();
+        let ways = json!({ "tmdbId": number, "streamingOptions": { "de": [
+            a_way(its_service("prime", "Prime Video"), "subscription", "https://www.amazon.de/x", json!({})) ] } });
+        web.answers.insert(0, ("/v4/shows/tt30?", its_title("tv/30", "The Lantern", ways).to_string()));
+        let page = details(&web, &with_key(), TitleId::parse("show:30").unwrap()).unwrap().unwrap();
+        page.offers.iter().any(|offer| offer.service == "prime-video")
+    };
+    assert!(offers("") && offers("tv/30"));
+    assert!(!offers("tv/99"), "that is another show");
+}
+
+#[test]
+fn an_item_with_two_numbers_is_the_one_it_was_opened_by() {
+    let mut item = an_item();
+    item["entities"]["Q30"]["claims"]["P4983"] = json!([claim("77", "normal"), claim("30", "normal")]);
+    let mut web = the_open_web();
+    web.answers.insert(0, ("ids=Q30&", item.to_string()));
+    web.answers.insert(0, ("/v4/shows/tv/30?", its_title("tv/30", "The Lantern", json!({})).to_string()));
+    let page = details(&web, &with_key(), TitleId::parse("show:30").unwrap()).unwrap().unwrap();
+    assert_eq!(page.title.id.to_string(), "show:30");
+    let asked = of_the_api(&web);
+    assert!(asked.iter().all(|url| !url.contains("tv/77")) && !asked.is_empty(), "{asked:?}");
+}
+
+#[test]
+fn an_answer_that_is_none_is_not_kept_with_a_key_either() {
+    let (mut web, ask) = (movie_of_the_night(), with_key());
+    let netflix = services(&web, &ask).remove(0);
+    let good = std::mem::take(&mut web.answers);
+    web.answers = vec![("/shows/search/filters", r#"{"error": "busy"}"#.to_string())];
+    assert!(on(&web, &ask, &netflix, Wanted::first(Kind::Movie)).is_err());
+    web.answers = good;
+    assert_eq!(on(&web, &ask, &netflix, Wanted::first(Kind::Movie)).unwrap().guide, Guide::Streaming);
+}
+
+#[test]
+fn a_search_with_a_key_says_what_did_not_answer() {
+    let (web, ask) = (movie_of_the_night(), with_key());
+    web.fail("api.movieofthenight.com", 429);
+    assert!(find(&web, &ask, "kerze").unwrap().note.is_some());
+    // The key's list did not answer and the others know nothing of the name.
+    let nothing = json!({ "query": { "search": [] } });
+    let web = Web::with(vec![("srsearch", nothing), ("search/shows", json!([]))]);
+    web.fail("api.movieofthenight.com", 429);
+    let ask = Ask { cache: folder(), ..ask };
+    assert!(find(&web, &ask, "kerze").is_err());
+    // Both answered, but TVmaze did not.
+    let web = movie_of_the_night();
+    web.fail("search/shows", 503);
+    let page = find(&web, &Ask { cache: folder(), ..ask }, "kerze").unwrap();
+    assert!(page.note.is_some() && !page.titles.is_empty());
+}
+
+#[test]
+fn family_mode_says_what_it_left_out_whether_tvmaze_answers_or_not() {
+    let hits = json!({ "query": { "search": [{ "title": "Q20" }] } });
+    let web = Web::with(vec![
+        ("srsearch", hits),
+        ("query.wikidata.org", rows(vec![row("Q20", "Lampe", &[("movie", "20")])])),
+    ]);
+    let page = find(&web, &Ask { policy: family(None), ..ask() }, "lampe").unwrap();
+    assert_eq!((page.titles.len(), page.left_out, page.note), (0, 1, None));
+}
+
+#[test]
+fn a_number_two_items_have_is_for_the_older_of_the_two() {
+    let two = rows(vec![
+        row("Q11", "Die Laterne", &[("movie", "11"), ("german", "http://www.wikidata.org/entity/Q20644794")]),
+        row("Q12", "Die Laterne (Schnitt)", &[("movie", "11"), ("german", "http://www.wikidata.org/entity/Q20644798")]),
+    ]);
+    let mut web = movie_of_the_night();
+    web.answers.insert(0, ("query.wikidata.org", two.to_string()));
+    let page = |policy: Policy| {
+        let ask = Ask { policy, ..with_key() };
+        let netflix = services(&web, &ask).remove(0);
+        on(&web, &ask, &netflix, Wanted::first(Kind::Movie)).unwrap()
+    };
+    assert_eq!(page(Policy::default()).titles[0].min_age, Some(18));
+    assert!(page(family(Some(6))).titles.is_empty());
+}
+
+#[test]
+fn a_title_is_asked_for_by_the_number_it_was_opened_by() {
+    // Its item has another film's id at IMDb.
+    let mut web = the_open_web();
+    let other = its_title(
+        "tv/99",
+        "Another",
+        json!({ "streamingOptions": { "de": [
+        a_way(its_service("prime", "Prime Video"), "subscription", "https://www.amazon.de/x", json!({})) ] } }),
+    );
+    web.answers.insert(0, ("/v4/shows/tt30?", other.to_string()));
+    let page = details(&web, &with_key(), TitleId::parse("show:30").unwrap()).unwrap().unwrap();
+    assert!(!page.offers.iter().any(|offer| offer.service == "prime-video"), "{:?}", page.offers);
+}
+
+#[test]
 fn a_search_with_a_key_has_the_names_of_both() {
     let web = movie_of_the_night();
     let page = find(&web, &with_key(), "kerze").unwrap();
@@ -838,7 +1316,7 @@ fn what_both_know_of_a_title_is_one_page() {
         json!({ "streamingOptions": { "de": [
         a_way(its_service("prime", "Prime Video"), "subscription", "https://www.amazon.de/gp/video/detail/B2", json!({})) ] } }),
     );
-    web.answers.insert(0, ("/v4/shows/tt30?", known.to_string()));
+    web.answers.insert(0, ("/v4/shows/tv/30?", known.to_string()));
     let page = details(&web, &with_key(), TitleId::parse("show:30").unwrap()).unwrap().unwrap();
     // The name and the words in the person's language; who has it, and the picture, theirs.
     assert_eq!((page.title.name.as_str(), page.title.about.as_str()), ("Die Laterne", "Die Laterne ist eine Serie."));
@@ -847,6 +1325,15 @@ fn what_both_know_of_a_title_is_one_page() {
     assert_eq!(page.offers.iter().map(|offer| offer.service.as_str()).collect::<Vec<_>>(), ["prime-video"]);
     assert!(page.here && page.offers_page.is_none());
     assert!(page.title.poster.unwrap().starts_with("https://cdn.movieofthenight.com/"));
+}
+
+#[test]
+fn a_movie_is_not_taken_for_the_show_with_its_id() {
+    let mut web = the_open_web();
+    web.answers.insert(0, ("/v4/shows/tv/30?", the_lantern().to_string()));
+    let page = details(&web, &with_key(), TitleId::parse("show:30").unwrap()).unwrap().unwrap();
+    assert_eq!(page.offers.iter().map(|offer| offer.service.as_str()).collect::<Vec<_>>()[0], "netflix");
+    assert!(!page.here && page.minutes == Some(90) && page.seasons.is_none());
 }
 
 #[test]
@@ -946,7 +1433,7 @@ fn a_title_opens_at_its_own_page_else_in_the_search_else_at_the_front() {
         url: url.map(str::to_string),
     };
     let way = |offer: Offer, page: &Details| {
-        let way = links::way(&offer, page);
+        let way = links::way(&offer, page).unwrap();
         (way.leads, way.url)
     };
     let theirs = "https://www.netflix.com/title/1";
@@ -958,6 +1445,9 @@ fn a_title_opens_at_its_own_page_else_in_the_search_else_at_the_front() {
     );
     assert_eq!(way(offer("hulu", None), &page), (Leads::Front, "https://www.hulu.com/".into()));
     assert!(!way(offer("youtube", None), &page).1.contains("sp="));
+    // A service nobody here knows, whose address was none to open.
+    let nowhere = Details { offers_page: None, ..page.clone() };
+    assert_eq!(links::way(&offer("joyn", None), &nowhere), None);
     // On YouTube a movie is looked for among its movies.
     page.title.id.kind = Kind::Movie;
     let (leads, url) = way(offer("youtube", None), &page);
@@ -1063,6 +1553,24 @@ fn a_large_library_is_read_to_its_end() {
     assert_eq!(web.0.lock().unwrap().len(), 3);
 }
 
+/// A server that has the same page for every question, however often it is asked.
+#[test]
+fn a_server_that_repeats_itself_is_not_read_for_ever() {
+    let film = |n: usize| json!({ "Name": "x", "Id": format!("i{n}"), "Type": "Movie" });
+    let web = Web::with(vec![("/Items?", json!({ "Items": (0..500).map(film).collect::<Vec<_>>() }))]);
+    assert_eq!(shelf::read(&web, &server(Software::Jellyfin)).unwrap().items.len(), 500);
+    assert_eq!(web.asked().len(), 2);
+    let film = |n: usize| json!({ "ratingKey": n.to_string(), "title": "x" });
+    let sections: Vec<Value> = (1..6).map(|n| json!({ "key": n.to_string(), "type": "movie" })).collect();
+    let web = Web::with(vec![
+        ("/all?", json!({ "MediaContainer": { "Metadata": (0..500).map(film).collect::<Vec<_>>() } })),
+        ("/library/sections?", json!({ "MediaContainer": { "Directory": sections } })),
+    ]);
+    assert_eq!(shelf::read(&web, &server(Software::Plex)).unwrap().items.len(), 500);
+    assert_eq!(web.asked().len(), 7, "a second page of the first section, and none of the others'");
+    assert!(web.asked()[2].contains("X-Plex-Container-Start=500&"));
+}
+
 #[test]
 fn a_plex_library_is_read_with_its_other_ids() {
     // [As Plex 1.43.6 answered on 2026-12-29, shortened; the names are others.]
@@ -1088,8 +1596,10 @@ fn a_plex_library_is_read_with_its_other_ids() {
     assert_eq!(shelf.items[2].episodes, Some(3));
     let link = "https://app.plex.tv/desktop/#!/server/abc123/details?key=%2Flibrary%2Fmetadata%2F3";
     assert_eq!(shelf.link(first), link);
-    // The key is in the address there, and stays out of what is told.
-    assert!(web.asked().iter().all(|url| url.contains("X-Plex-Token=s3cretT0ken")));
+    // The key is in a header, and stays out of addresses and of what is told.
+    assert!(!web.asked().iter().any(|url| url.contains("s3cretT0ken")));
+    let keys = web.keys.lock().unwrap().clone();
+    assert!(keys.len() == 3 && keys.iter().all(|(header, key)| header == "X-Plex-Token" && key == "s3cretT0ken"));
     for code in [401, 500, 404] {
         let e = shelf::read(&Web { refuses: Some(code), ..Web::default() }, &plex).unwrap_err();
         assert!(!format!("{e} {e:?} {:?}", e.told("")).contains("s3cretT0ken"), "{e:?}");
@@ -1117,4 +1627,194 @@ fn what_is_on_a_server_is_kept_for_its_account_until_signing_out() {
     Shelf::forget(&folder, &jellyfin).unwrap();
     assert!(!file.exists());
     Shelf::forget(&folder, &jellyfin).unwrap();
+}
+
+// ---- The front page, the watchlist and what is switched off
+
+fn item(name: &str, kind: Kind, ids: Ids, min_age: Option<u8>) -> shelf::Item {
+    let key = format!("k{name}");
+    shelf::Item { key, kind, name: name.into(), year: Some(2016), ids, episodes: None, min_age, poster: None }
+}
+
+fn theirs(items: Vec<shelf::Item>) -> front::Theirs {
+    let (software, server) = (Software::Jellyfin, server(Software::Jellyfin));
+    let shelf = Shelf {
+        software,
+        server: server.id,
+        user: server.user,
+        name: "Keller".into(),
+        address: server.address,
+        items,
+        read: 0,
+    };
+    front::Theirs { shelves: vec![shelf], ..front::Theirs::default() }
+}
+
+fn keys(rows: &[front::Row]) -> Vec<String> {
+    rows.iter().map(front::Row::key).collect()
+}
+
+#[test]
+fn the_front_page_begins_with_what_is_the_persons_own() {
+    let ask = ask();
+    let services = open::services("DE");
+    let rows = |theirs: &front::Theirs, only: Option<Kind>| keys(&front::rows(&ask, &services, theirs, only));
+    let nothing = rows(&front::Theirs::default(), None);
+    // (Shows first: without a key movies have no pictures.)
+    assert_eq!(nothing[..4], ["today", "netflix-show", "netflix-movie", "prime-video-show"]);
+    assert_eq!(nothing.last().unwrap(), "blender-studio-movie", "what is free has its row, however many come before");
+    assert_eq!(nothing.iter().filter(|key| key.ends_with("-show")).count(), 6);
+    let mut mine = theirs(vec![item("Laterne", Kind::Show, tmdb_id(30), None)]);
+    mine.watchlist = vec![front::Marked { title: title(Kind::Movie, "Kerze", 2020, tmdb_id(13)), since: 1 }];
+    assert_eq!(rows(&mine, None)[..3], ["marked", "own", "today"]);
+    // One kind alone: neither the other's rows, nor a row of the person's with nothing of it.
+    let movies = rows(&mine, Some(Kind::Movie));
+    assert!(movies[0] == "marked" && movies[1..].iter().all(|key| key.ends_with("-movie")), "{movies:?}");
+    // A service that is switched off makes room for the next.
+    mine.choices.off = vec!["watch:netflix".into(), "server:jellyfin".into()];
+    let rows = rows(&mine, None);
+    assert!(!rows.iter().any(|key| key.starts_with("netflix") || key == "own"), "{rows:?}");
+    assert_eq!(rows.iter().filter(|key| key.ends_with("-show")).count(), 6);
+    let keyed = front::rows(&with_key(), &services, &front::Theirs::default(), None);
+    assert_eq!(keys(&keyed)[1..3], ["netflix-movie", "netflix-show"]);
+}
+
+#[test]
+fn family_mode_leaves_the_persons_own_out_by_the_same_rule() {
+    let kids = Ask { policy: family(Some(12)), ..ask() };
+    let mut mine = theirs(vec![
+        item("Laterne", Kind::Movie, tmdb_id(1), Some(6)),
+        item("Kerze", Kind::Movie, tmdb_id(2), Some(16)),
+        item("Docht", Kind::Movie, tmdb_id(3), None),
+    ]);
+    mine.watchlist = vec![front::Marked { title: title(Kind::Movie, "Kerze", 2020, tmdb_id(2)), since: 1 }];
+    let web = Web::default();
+    let row = |ask: &Ask, row: front::Row| {
+        let cards = row.read(&web, ask, &mine, 0).unwrap().cards;
+        cards.into_iter().map(|card| card.name).collect::<Vec<_>>()
+    };
+    assert_eq!(row(&kids, front::Row::Own), ["Laterne"]);
+    assert!(row(&kids, front::Row::Marked).is_empty());
+    assert_eq!(row(&kids, front::Row::OwnFound("e".into())), ["Laterne"]);
+    assert_eq!(row(&ask(), front::Row::OwnFound("KÉRZE".into())), ["Kerze"]);
+    let rows = keys(&front::rows(&kids, &open::services("DE"), &mine, None));
+    assert_eq!(rows[..2], ["own", "netflix-show"], "neither a row with nothing in it, nor one nobody rated");
+}
+
+#[test]
+fn a_card_says_what_the_person_has_and_means_to_watch() {
+    let list = rows(vec![
+        row("Q30", "Die Laterne", &[("show", "30"), ("imdb", "tt30")]),
+        row("Q32", "Kerze", &[("show", "32")]),
+    ]);
+    let web = Web::with(vec![("query.wikidata.org", list)]);
+    let imdb = Ids { imdb: Some("tt30".into()), ..Ids::default() };
+    let mut mine = theirs(vec![item("The Lantern", Kind::Show, imdb, None)]);
+    mine.watchlist = vec![front::Marked { title: title(Kind::Show, "Kerze", 2020, tmdb_id(32)), since: 1 }];
+    let netflix = front::Row::On(Box::new(service(&ask(), "netflix")), Kind::Show);
+    let shown = netflix.read(&web, &ask(), &mine, 0).unwrap();
+    let said: Vec<_> = shown.cards.iter().map(|card| (card.name.as_str(), card.own, card.marked)).collect();
+    assert_eq!(said, [("Die Laterne", true, false), ("Kerze", false, true)]);
+    assert!(!shown.here && shown.cards[0].without_picture.is_some());
+    // What is on the server opens its page here, and at the server where nobody knows it.
+    let named = front::Theirs {
+        choices: mine.choices.clone(),
+        ..theirs(vec![
+            item("The Lantern", Kind::Show, tmdb_id(30), None),
+            item("Our holidays", Kind::Movie, Ids::default(), None),
+        ])
+    };
+    let own = front::Row::Own.read(&web, &ask(), &named, 0).unwrap().cards;
+    assert_eq!(own[0].opens, front::Opens::Page(TitleId::parse("show:30").unwrap()));
+    assert!(matches!(&own[1].opens, front::Opens::Own(at) if at.contains("/web/#/details?id=")), "{:?}", own[1].opens);
+    // Switched off, the server is not looked in.
+    mine.choices.off.push("server:jellyfin".into());
+    assert!(!netflix.read(&web, &ask(), &mine, 0).unwrap().cards[0].own);
+}
+
+#[test]
+fn a_titles_page_has_the_persons_own_first_and_no_service_that_is_switched_off() {
+    let web = the_open_web();
+    let id = TitleId::parse("show:30").unwrap();
+    let mut mine = theirs(vec![item("The Lantern", Kind::Show, tmdb_id(30), None)]);
+    let page = front::page(&web, &ask(), &mine, id).unwrap().unwrap();
+    assert_eq!((page.own.len(), page.own[0].server.as_str(), page.marked), (1, "Keller", false));
+    let on =
+        |page: &front::TitlePage| page.details.offers.iter().map(|offer| offer.service.clone()).collect::<Vec<_>>();
+    assert!(on(&page).contains(&"netflix".to_string()) && page.switched_off.is_empty());
+    mine.choices.off = vec!["watch:netflix".into(), "server:jellyfin".into()];
+    mine.watchlist = vec![front::Marked { title: page.details.title.clone(), since: 1 }];
+    let page = front::page(&web, &ask(), &mine, id).unwrap().unwrap();
+    assert!(page.own.is_empty() && page.marked && !on(&page).contains(&"netflix".to_string()));
+    assert_eq!(page.switched_off, ["Netflix"]);
+}
+
+/// The internet is away, and the films in the house are not.
+#[test]
+fn an_own_title_has_a_page_when_nobody_answers() {
+    let mine = theirs(vec![item("The Lantern", Kind::Show, tmdb_id(30), Some(12))]);
+    let page = front::at_once(&mine, TitleId::parse("show:30").unwrap()).unwrap();
+    assert_eq!((page.details.title.name.as_str(), page.own.len()), ("The Lantern", 1));
+    assert!(front::at_once(&mine, TitleId::parse("show:31").unwrap()).is_none());
+}
+
+#[test]
+fn what_is_marked_and_switched_off_is_kept_for_every_app() {
+    let folder = folder();
+    let files = front::Files::beside(&folder.join("demo-library.json"), &folder);
+    assert_eq!(files.watchlist, folder.join("demo-watchlist.json"), "a demonstration's is its own");
+    let files = front::Files::beside(&folder.join("library.json"), &folder);
+    let (laterne, kerze) =
+        (title(Kind::Show, "Laterne", 2016, tmdb_id(30)), title(Kind::Movie, "Kerze", 2020, tmdb_id(30)));
+    front::mark(&files.watchlist, &laterne, true).unwrap();
+    front::mark(&files.watchlist, &kerze, true).unwrap();
+    let all = front::mark(&files.watchlist, &laterne, true).unwrap();
+    let names = |all: &[front::Marked]| all.iter().map(|marked| marked.title.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&all), ["Kerze", "Laterne"], "the last first, and each once");
+    // The same show, as it is known once there is a key.
+    let known = Title { ids: Ids { imdb: Some("tt30".into()), ..tmdb_id(30) }, ..laterne.clone() };
+    front::mark(&files.watchlist, &known, false).unwrap();
+    assert_eq!(names(&front::watchlist(&files.watchlist).unwrap()), ["Kerze"]);
+    let of_tvmaze = Ids { tvmaze: Some(5), imdb: Some("tt30".into()), ..Ids::default() };
+    front::mark(&files.watchlist, &title(Kind::Show, "The Lantern", 2016, of_tvmaze), true).unwrap();
+    assert_eq!(names(&front::mark(&files.watchlist, &known, true).unwrap()), ["The Lantern", "Kerze"]);
+    front::mark(&files.watchlist, &known, false).unwrap();
+
+    front::Choices::switch(&files.choices, "watch:netflix", false).unwrap();
+    front::Choices::switch(&files.choices, "watch:netflix", false).unwrap();
+    let choices = front::Choices::switch(&files.choices, "watch:hulu", false).unwrap();
+    assert_eq!(choices.off, ["watch:netflix", "watch:hulu"]);
+    front::Choices::switch(&files.choices, "watch:netflix", true).unwrap();
+    let choices = front::Choices::open(&files.choices).unwrap();
+    assert!(choices.has("watch:netflix") && !choices.has("watch:hulu"));
+    // One that cannot be read is not written over.
+    std::fs::write(&files.watchlist, "[{").unwrap();
+    assert!(front::watchlist(&files.watchlist).is_err() && front::mark(&files.watchlist, &kerze, true).is_err());
+    assert_eq!(std::fs::read_to_string(&files.watchlist).unwrap(), "[{");
+}
+
+/// As two apps, or two presses in one, may do at the same moment.
+#[test]
+fn marks_set_at_once_are_all_kept() {
+    let file = folder().join("watchlist.json");
+    std::thread::scope(|scope| {
+        for number in 1..=12 {
+            let file = &file;
+            scope.spawn(move || front::mark(file, &title(Kind::Movie, "Kerze", 2020, tmdb_id(number)), true).unwrap());
+        }
+    });
+    assert_eq!(front::watchlist(&file).unwrap().len(), 12);
+}
+
+#[test]
+fn a_new_episode_is_on_a_service_that_is_switched_on() {
+    let aired = |id: u64, name: &str, on: &str| json!({ "name": "Glut", "season": 2, "number": 3, "_embedded": { "show": a_show(id, name, json!({ "webChannel": { "name": on } })) } });
+    let web = Web::with(vec![("schedule/web", json!([aired(5, "Laterne", "Netflix"), aired(6, "Kerze", "Hulu")]))]);
+    let mut mine = front::Theirs::default();
+    let cards = front::Row::Today.read(&web, &ask(), &mine, 0).unwrap().cards;
+    let fresh = cards[0].episode.as_ref().unwrap();
+    assert_eq!((cards.len(), fresh.season, fresh.number, fresh.on.as_str()), (2, 2, Some(3), "Netflix"));
+    mine.choices.off = vec!["watch:netflix".into()];
+    let cards = front::Row::Today.read(&web, &ask(), &mine, 0).unwrap().cards;
+    assert_eq!(cards.iter().map(|card| card.name.as_str()).collect::<Vec<_>>(), ["Kerze"]);
 }

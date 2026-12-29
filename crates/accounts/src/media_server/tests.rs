@@ -92,6 +92,10 @@ impl Http for Web {
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
         self.answer("GET signed", url, authorization, "")
     }
+    fn get_with_key(&self, url: &str, header: &str, key: &str) -> Result<String> {
+        assert_eq!(header, "X-Plex-Token");
+        self.answer("GET with a key", url, key, "")
+    }
     fn post_signed(&self, url: &str, authorization: &str, body: &str) -> Result<String> {
         self.answer("POST signed", url, authorization, body)
     }
@@ -193,6 +197,11 @@ fn server(software: Software, id: &str, token: &str) -> Server {
 /// [As Jellyfin 12.4.0 answers a sign-in, shortened.]
 fn let_in(token: &str) -> Says {
     says(json!({ "User": { "Name": "Ada", "Id": "u1" }, "AccessToken": token, "ServerId": "abc123" }))
+}
+
+/// What a server says of itself to anybody.
+fn public(id: &str) -> Says {
+    says(json!({ "Id": id, "ServerName": "Keller", "ProductName": "Jellyfin Server" }))
 }
 
 fn films(names: &[&str]) -> Says {
@@ -482,6 +491,7 @@ fn a_password_is_never_kept() {
     }
     // A server that repeats what it was sent.
     web.now(&at, says(json!({ "AccessToken": "t0ken1", "User": { "Id": "u1", "Name": "Ada", "Pw": "hunter2" } })));
+    web.now(&format!("{NAS}/System/Info/Public"), public("abc123"));
     web.now(&format!("{NAS}/Users/u1/Items"), films(&["Laterne"]));
     let server = sign_in().unwrap();
     refresh(&web, &keeper, &home.shelves(), &server).unwrap();
@@ -597,7 +607,10 @@ fn a_plex_code_is_waited_for_and_then_every_server_of_the_account_is_kept() {
             // Entries that cannot be read, or would not be safe in the name of a file.
             { "name": 7 }, "odd",
             { "name": "x", "clientIdentifier": "../m", "provides": "server", "connections": at("https://x.example") },
-            { "name": "Dach", "clientIdentifier": "m2", "provides": "client,server", "connections": at(OUTSIDE) },
+            { "name": "Dach", "clientIdentifier": "m2", "provides": "client,server", "owned": true,
+              "connections": at(OUTSIDE) },
+            // A friend's, without a key of its own: the account's is not for it.
+            { "name": "Bea", "clientIdentifier": "m3", "provides": "server", "owned": false, "connections": at(RELAY) },
         ])),
     );
     let Poll::Done(all) = poll(&web, &keeper, &code).unwrap() else { panic!("approved") };
@@ -638,6 +651,20 @@ fn a_plex_server_is_asked_at_home_first_then_from_outside_and_never_through_a_re
     let web = approved(one_server(json!([{ "uri": "http://192.168.1.20:32400", "local": true }])));
     web.now("http://192.168.1.20:32400/identity", identity("m1"));
     assert_eq!(plex_with(&web, &Home::new().keeper()).unwrap()[0].address, "http://192.168.1.20:32400");
+}
+
+/// (Plex writes an empty key for a server that has none of its own.)
+#[test]
+fn an_empty_key_is_none() {
+    let with = |owned: bool| {
+        let server = json!([{ "name": "Attic", "clientIdentifier": "m1", "provides": "server", "owned": owned,
+            "accessToken": "", "connections": [{ "uri": AT_HOME, "local": true }] }]);
+        let (web, home) = (approved(server), Home::new());
+        web.now(&format!("{AT_HOME}/identity"), identity("m1"));
+        plex_with(&web, &home.keeper()).map(|all| all[0].token.clone())
+    };
+    assert_eq!(with(true).unwrap(), "acc0unt", "the account's own server takes the account's key");
+    assert!(with(false).is_err(), "somebody else's is not shown it");
 }
 
 /// On another network the server's address at home may be somebody else's.
@@ -696,7 +723,10 @@ fn only_the_person_can_read_the_file_the_sign_ins_are_in() {
     let home = Home::new();
     let one = server(Software::Jellyfin, "abc123", "t0ken1");
     keep_all(&home.keeper(), &[&one]);
-    let web = Web::with(vec![(&format!("{NAS}/Users/u1/Items"), films(&["Laterne"]))]);
+    let web = Web::with(vec![
+        (&format!("{NAS}/System/Info/Public"), public("abc123")),
+        (&format!("{NAS}/Users/u1/Items"), films(&["Laterne"])),
+    ]);
     refresh(&web, &home.keeper(), &home.shelves(), &one).unwrap();
     let list = std::fs::read_dir(home.shelves()).unwrap().next().unwrap().unwrap().path();
     assert!(!std::fs::read_to_string(&list).unwrap().contains("t0ken1"), "the key is with the sign-ins alone");
@@ -731,6 +761,8 @@ fn two_read(home: &Home) -> (Web, Server, Server) {
         Server { address: "http://attic:8096".into(), ..server(Software::Jellyfin, "def456", "t0ken2") },
     );
     let web = Web::with(vec![
+        (&format!("{NAS}/System/Info/Public"), public("abc123")),
+        ("http://attic:8096/System/Info/Public", public("def456")),
         (&format!("{NAS}/Users/u1/Items"), films(&["Laterne"])),
         (&format!("{NAS}/Sessions/Logout"), Says::This(String::new())),
         ("http://attic:8096/Users/u1/Items", films(&["Kerze"])),
@@ -750,19 +782,20 @@ fn signing_out_tells_the_server_and_forgets_its_key_and_its_list() {
     assert_eq!(shelves(&home.keeper(), &home.shelves()).len(), 2);
     assert!(sign_out(&web, &home.keeper(), &home.shelves(), &cellar).unwrap());
     let asked = web.asked();
-    assert_eq!(asked.len(), 1);
-    assert_eq!((asked[0].how, asked[0].url.as_str()), ("POST signed", "http://192.168.1.10:8096/Sessions/Logout"));
-    assert!(asked[0].signed.contains("DeviceId=\"d1\"") && asked[0].signed.contains("Token=\"t0ken1\""), "{asked:?}");
+    // (First whether it is that server at all, without the key.)
+    assert!(asked.len() == 2 && asked[0].signed.is_empty(), "{asked:?}");
+    assert_eq!((asked[1].how, asked[1].url.as_str()), ("POST signed", "http://192.168.1.10:8096/Sessions/Logout"));
+    assert!(asked[1].signed.contains("DeviceId=\"d1\"") && asked[1].signed.contains("Token=\"t0ken1\""), "{asked:?}");
     let written = home.written();
     assert!(!written.contains("t0ken1") && !written.contains("Laterne"), "{written}");
     // The other one stays as it was.
     assert_eq!(servers(&home.keeper()), std::slice::from_ref(&attic));
     assert_eq!(shelves(&home.keeper(), &home.shelves())[0].items[0].name, "Kerze");
-    // The last one leaves nothing.
+    // The last one leaves nothing but that there is none.
     web.now("http://attic:8096/Sessions/Logout", Says::This(String::new()));
     assert!(sign_out(&web, &home.keeper(), &home.shelves(), &attic).unwrap());
-    assert_eq!(home.written(), "");
-    assert!(!home.secrets().exists());
+    assert!(!home.written().contains("t0ken") && !home.written().contains("Kerze"), "{}", home.written());
+    assert_eq!(std::fs::read_dir(home.shelves()).unwrap().count(), 0);
 }
 
 #[test]
@@ -770,12 +803,12 @@ fn signing_out_of_a_server_that_does_not_answer_forgets_it_here_and_says_so() {
     for answer in [Says::Off, Says::Code(401), Says::Code(500)] {
         let home = Home::new();
         let (web, cellar, attic) = two_read(&home);
-        web.now(NAS, answer);
+        web.now(&format!("{NAS}/Sessions"), answer);
         assert!(
             !sign_out(&web, &home.keeper(), &home.shelves(), &cellar).unwrap(),
             "the server still lists this device"
         );
-        assert_eq!(web.urls().len(), 1);
+        assert_eq!(web.urls().len(), 2);
         assert_eq!(servers(&home.keeper()), [attic]);
         let written = home.written();
         assert!(!written.contains("t0ken1") && !written.contains("Laterne"), "{written}");
@@ -785,7 +818,7 @@ fn signing_out_of_a_server_that_does_not_answer_forgets_it_here_and_says_so() {
     let plex = server(Software::Plex, "m1", "own1");
     keep_all(&home.keeper(), &[&plex]);
     assert!(!sign_out(&web, &home.keeper(), &home.shelves(), &plex).unwrap());
-    assert!(web.urls().is_empty() && !home.secrets().exists());
+    assert!(web.urls().is_empty() && !home.written().contains("own1"));
 }
 
 // ---- Reading the list again
@@ -797,22 +830,23 @@ fn a_list_that_cannot_be_read_again_is_kept_and_the_person_is_told_why() {
     let again = || refresh(&web, &home.keeper(), &home.shelves(), &cellar);
     let before = home.written();
     // Off, or with a problem of its own: that passes, and the sign-in is as good as before.
+    let list = format!("{NAS}/Users/u1/Items");
     for (answer, says) in [(Says::Off, "It may be off"), (Says::Code(503), "a problem of its own")] {
-        web.now(NAS, answer);
+        web.now(&list, answer);
         let e = refused(again());
         assert!(e.to_string().contains(says) && !e.to_string().contains("Sign in again"), "{e}");
         assert_eq!(home.written(), before);
     }
     // The person ended this device's sign-in there: only signing in again helps.
     for code in [401, 403] {
-        web.now(NAS, Says::Code(code));
+        web.now(&list, Says::Code(code));
         let e = refused(again());
         assert!(matches!(e, Error::Told(_)) && e.to_string().contains("Sign in again"), "{e:?}");
         assert_eq!(home.written(), before);
     }
     assert_eq!(shelves(&home.keeper(), &home.shelves()).len(), 2);
     // Back again, with something new on it.
-    web.now(NAS, films(&["Laterne", "Urlaub"]));
+    web.now(&list, films(&["Laterne", "Urlaub"]));
     assert_eq!(again().unwrap().items.len(), 2);
     assert_eq!(shelves(&home.keeper(), &home.shelves())[0].items.len(), 2);
 }
@@ -824,7 +858,8 @@ fn a_plex_server_that_moved_is_found_again_through_plex() {
     let plex = Server { address: AT_HOME.into(), ..server(Software::Plex, "m1", "own1") };
     keep_all(&keeper, &[&plex]);
     let web = approved(json!([
-        { "name": "Dach", "clientIdentifier": "m2", "provides": "server", "connections": [{ "uri": OUTSIDE }] },
+        { "name": "Dach", "clientIdentifier": "m2", "provides": "server", "accessToken": "own2",
+          "connections": [{ "uri": OUTSIDE }] },
         { "name": "Keller", "clientIdentifier": "m1", "provides": "server",
           "connections": [{ "uri": AT_HOME, "local": true }, { "uri": new, "local": true }] },
     ]));
@@ -845,8 +880,14 @@ fn a_plex_server_that_moved_is_found_again_through_plex() {
     // Where it refuses the key, it is where it was: Plex is not asked.
     web.asked();
     web.now(AT_HOME, Says::Code(401));
+    web.now(&format!("{AT_HOME}/identity"), identity("m1"));
     assert!(refused(refresh(&web, &keeper, &home.shelves(), &plex)).to_string().contains("Sign in again"));
     assert!(web.urls().iter().all(|url| url.starts_with(AT_HOME)));
+    // Another machine answers where it was: it is looked for as if it were off.
+    web.now(&format!("{AT_HOME}/identity"), identity("m9"));
+    assert_eq!(refresh(&web, &keeper, &home.shelves(), &plex).unwrap().address, new);
+    let to_it = |asked: &Asked| asked.url.starts_with(AT_HOME);
+    assert!(web.asked().iter().filter(|asked| to_it(asked)).all(|asked| !format!("{asked:?}").contains("own1")));
 }
 
 #[test]
@@ -862,6 +903,119 @@ fn a_list_that_comes_after_signing_out_is_not_kept() {
     assert!(!home.written().contains("Laterne"));
 }
 
+/// At home the address was the server's; here, on another network, it is somebody else's.
+#[test]
+fn another_machine_at_the_servers_address_never_sees_the_key() {
+    let home = Home::new();
+    let (web, cellar, _) = two_read(&home);
+    let before = home.written();
+    // It would take anything, or refuse it.
+    for answer in [public("somebody"), Says::Code(401), says(json!({ "Items": [] }))] {
+        web.now(NAS, answer);
+        let e = refused(refresh(&web, &home.keeper(), &home.shelves(), &cellar));
+        assert!(e.to_string().contains("could not be reached") && !e.to_string().contains("Sign in again"), "{e}");
+        assert_eq!(home.written(), before);
+    }
+    assert!(!sign_out(&web, &home.keeper(), &home.shelves(), &cellar).unwrap(), "nobody ended it there");
+    assert!(web.asked().iter().all(|asked| !format!("{asked:?}").contains("t0ken1")));
+}
+
+#[test]
+fn a_list_whose_file_stays_does_not_keep_the_sign_in_alive() {
+    let home = Home::new();
+    let (web, cellar, attic) = two_read(&home);
+    // (A folder in its place is what no system lets a file's removal take away.)
+    let file = std::fs::read_dir(home.shelves()).unwrap().flatten().map(|entry| entry.path());
+    let file = file.into_iter().find(|path| path.to_string_lossy().contains("abc123")).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(sign_out(&web, &home.keeper(), &home.shelves(), &cellar).is_err());
+    assert!(web.urls().iter().any(|url| url.ends_with("/Sessions/Logout")), "the server was asked to end it");
+    assert_eq!(servers(&home.keeper()), std::slice::from_ref(&attic));
+    // What stays behind goes the next time the lists are looked at, and nothing else does.
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, "Laterne").unwrap();
+    std::fs::write(home.shelves().join("notes.json"), "Laterne").unwrap();
+    assert_eq!(shelves(&home.keeper(), &home.shelves()).len(), 1);
+    assert!(!file.exists() && home.shelves().join("notes.json").exists());
+}
+
+#[test]
+fn a_key_that_could_not_be_kept_is_ended_at_the_server() {
+    let (keyring, web) = (Arc::new(Keyring::default()), Web::default());
+    web.now(&format!("{NAS}/Users/AuthenticateByName"), let_in("t0ken1"));
+    web.now(&format!("{NAS}/System/Info/Public"), public("abc123"));
+    web.now(&format!("{NAS}/Sessions/Logout"), Says::This(String::new()));
+    *keyring.locked.lock().unwrap() = true;
+    let signed = with_password(&web, &Keeper::new(keyring), &found(Software::Jellyfin), "Ada", "s3cret");
+    assert!(signed.is_err());
+    let last = web.asked().pop().unwrap();
+    assert!(last.url.ends_with("/Sessions/Logout") && last.signed.contains("t0ken1"), "{last:?}");
+}
+
+#[test]
+fn a_sign_in_this_version_cannot_read_stays_for_the_one_that_can() {
+    let (home, one) = (Home::new(), server(Software::Jellyfin, "abc123", "t0ken1"));
+    let keeper = home.keeper();
+    let newer = json!({ "software": "Tomorrow's", "id": "zzz", "token": "t0ken9" });
+    keeper.put(MEDIA_SERVERS, &json!([newer, one]).to_string()).unwrap();
+    assert_eq!(servers(&keeper), std::slice::from_ref(&one));
+    std::fs::write(home.shelves().join("jellyfin-zzz.json"), "{}").unwrap();
+    shelves(&keeper, &home.shelves());
+    assert!(home.shelves().join("jellyfin-zzz.json").exists(), "whose list it is, is not known here");
+    keep(&keeper, &server(Software::Emby, "def456", "t0ken2")).unwrap();
+    sign_out(&Web::default(), &keeper, &home.shelves(), &one).unwrap();
+    assert_eq!(servers(&keeper).len(), 1);
+    assert!(home.written().contains("t0ken9") && !home.written().contains("t0ken1"));
+}
+
+#[test]
+fn sign_ins_in_a_newer_versions_form_are_not_written_over() {
+    let home = Home::new();
+    let keeper = home.keeper();
+    keeper.put(MEDIA_SERVERS, r#"{"version": 2, "servers": [{"token": "t0ken9"}]}"#).unwrap();
+    std::fs::write(home.shelves().join("jellyfin-zzz.json"), "{}").unwrap();
+    assert!(servers(&keeper).is_empty() && shelves(&keeper, &home.shelves()).is_empty());
+    assert!(home.shelves().join("jellyfin-zzz.json").exists());
+    assert!(keep(&keeper, &server(Software::Emby, "def456", "t0ken2")).is_err());
+    assert!(home.written().contains("t0ken9"));
+    // What nobody can read is in nobody's way.
+    keeper.put(MEDIA_SERVERS, "[{").unwrap();
+    keep(&keeper, &server(Software::Emby, "def456", "t0ken2")).unwrap();
+    assert_eq!(servers(&keeper).len(), 1);
+}
+
+/// (Where no keyring answers as the app starts, a file stands in for it, with nothing in it.)
+#[test]
+fn a_list_is_only_dropped_where_it_is_known_that_its_server_was_signed_out_of() {
+    let home = Home::new();
+    let (_, cellar, attic) = two_read(&home);
+    let there = || std::fs::read_dir(home.shelves()).unwrap().count();
+    let empty = Keeper::new(Arc::new(Keyring::default()));
+    assert!(shelves(&empty, &home.shelves()).is_empty());
+    let locked = Keyring::default();
+    *locked.locked.lock().unwrap() = true;
+    assert!(shelves(&Keeper::new(Arc::new(locked)), &home.shelves()).is_empty());
+    assert_eq!(there(), 2);
+    // Signed out of both elsewhere, by another of the Crumpet apps.
+    change(&home.keeper(), |all| all.retain(|one| *one != cellar && *one != attic)).unwrap();
+    assert!(shelves(&home.keeper(), &home.shelves()).is_empty());
+    assert_eq!(there(), 0);
+}
+
+#[test]
+fn a_key_from_a_code_that_could_not_be_kept_is_ended_too() {
+    let (keyring, web) = (Arc::new(Keyring::default()), with_a_code());
+    let code = code(start(&web, &found(Software::Jellyfin)));
+    web.now(&format!("{NAS}/QuickConnect/Connect"), says(json!({ "Authenticated": true })));
+    web.now(&format!("{NAS}/System/Info/Public"), public("abc123"));
+    web.now(&format!("{NAS}/Sessions/Logout"), Says::This(String::new()));
+    *keyring.locked.lock().unwrap() = true;
+    assert!(poll(&web, &Keeper::new(keyring), &code).is_err());
+    let last = web.asked().pop().unwrap();
+    assert!(last.url.ends_with("/Sessions/Logout") && last.signed.contains("t0ken1"), "{last:?}");
+}
+
 /// The narrower case: signed out after the sign-in was seen to be there, and before the
 /// list is written. (A long list, which takes a while to write: whoever does not hold the
 /// two together loses to the sign-out then. Whoever does passes at any speed.)
@@ -873,7 +1027,7 @@ fn a_list_that_is_being_written_while_the_person_signs_out_does_not_stay() {
     keep_all(&keeper, &[&one]);
     let names: Vec<String> = (0..499).map(|n| format!("{n} {}", "Laterne ".repeat(4000))).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let web = Web::with(vec![(NAS, films(&names))]);
+    let web = Web::with(vec![(NAS, films(&names)), (&format!("{NAS}/System/Info/Public"), public("abc123"))]);
     let (started, handle) = std::sync::mpsc::channel();
     let (with, folder, server) = (keeper.clone(), home.shelves(), one.clone());
     *keyring.during_a_look.lock().unwrap() = Some(Box::new(move || {
