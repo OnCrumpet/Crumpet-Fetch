@@ -16,7 +16,7 @@ use super::Source;
 use crate::asset::{AssetInfo, Format, TargetArch, TargetOs};
 use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};
-use crate::model::{AppId, AppSummary, Asset, Rating, Release, SourceKind};
+use crate::model::{AddsTo, AppId, AppSummary, Asset, Rating, Release, SourceKind};
 use crate::platform::{Os, Platform};
 use crate::ratings::Review;
 use serde::Deserialize;
@@ -430,8 +430,9 @@ fn price_text(price: &str) -> Option<String> {
     Some(if nothing { "Free".to_string() } else { price.to_string() })
 }
 
-/// "1499 USD", as the prices service writes it, is $14.99. The country's own money
-/// comes first in its answer, so that is the one read.
+/// A product's number, what it costs, and the cut where it is on sale.
+type Priced = (String, Option<String>, Option<crate::model::Discount>);
+
 /// The price as shown, and the cut where it is on sale, from what GOG says it costs
 /// and usually costs ("999 USD" and "149 USD" are cents and the money they are in).
 fn price_and_cut(now: &str, usual: &str) -> (Option<String>, Option<crate::model::Discount>) {
@@ -446,6 +447,8 @@ fn price_and_cut(now: &str, usual: &str) -> (Option<String>, Option<crate::model
     (cents_text(now), cut)
 }
 
+/// "1499 USD", as the prices service writes it, is $14.99. The country's own money
+/// comes first in its answer, so that is the one read.
 fn cents_text(price: &str) -> Option<String> {
     let (amount, currency) = price.trim().split_once(' ')?;
     let cents: u64 = amount.parse().ok()?;
@@ -566,6 +569,12 @@ impl Product {
     /// The game in a line: the first thing its description says that is a sentence
     /// about it, not small print and not a heading.
     fn lead(&self) -> String {
+        self.opening(160)
+    }
+
+    /// The same, with as much of what follows as goes in so many letters, for a card
+    /// that has room for more than a line.
+    fn opening(&self, most: usize) -> String {
         let description = self.description.as_ref();
         let from =
             |html: Option<&str>| Self::lines(html.unwrap_or("")).into_iter().find(|line| line.chars().count() >= 30);
@@ -573,13 +582,13 @@ impl Product {
             .or_else(|| from(description.and_then(|d| d.full.as_deref())))
             .unwrap_or_default();
         let line = line.trim_start_matches(['•', ' ']);
-        if line.chars().count() <= 160 {
+        if line.chars().count() <= most {
             return line.to_string();
         }
         // (Cut at a word, and said to be cut: at a set length it read "dynamic and tac".)
         let mut cut = String::new();
         for word in line.split_whitespace() {
-            if cut.chars().count() + word.chars().count() + 1 > 158 {
+            if cut.chars().count() + word.chars().count() + 1 > most.saturating_sub(2) {
                 break;
             }
             if !cut.is_empty() {
@@ -735,6 +744,33 @@ impl Gog {
         let text = self.http.get(&format!("{}/products/{key}/averageRating", self.reviews)).ok()?;
         let average: Average = serde_json::from_str(&text).ok()?;
         stars(average.value, average.count)
+    }
+
+    /// The prices of these products by their own numbers, in as few requests as it takes.
+    fn prices_named(&self, keys: &[&String]) -> Vec<Priced> {
+        let mut found = Vec::new();
+        for some in keys.chunks(50) {
+            let numbers = some.iter().map(|key| key.as_str()).collect::<Vec<_>>().join(",");
+            let asked = format!("{}/products/prices?ids={numbers}&countryCode={}", self.api, self.country);
+            let Ok(answer) = self.http.get(&asked).map(|text| serde_json::from_str::<Value>(&text)) else { continue };
+            let Some(items) = answer.ok().and_then(|answer| answer.pointer("/_embedded/items").cloned()) else {
+                continue;
+            };
+            for item in items.as_array().into_iter().flatten() {
+                let Some(id) = item.pointer("/_embedded/product/id").and_then(Value::as_u64).map(|id| id.to_string())
+                else {
+                    continue;
+                };
+                if !some.iter().any(|key| **key == id) {
+                    continue;
+                }
+                let price = item.pointer("/_embedded/prices/0");
+                let said = |name: &str| price.and_then(|price| price.get(name)).and_then(Value::as_str).unwrap_or("");
+                let (shown, cut) = price_and_cut(said("finalPrice"), said("basePrice"));
+                found.push((id, shown, cut));
+            }
+        }
+        found
     }
 
     fn lookup(&self, key: &str) -> Result<Product> {
@@ -1041,31 +1077,10 @@ impl Source for Gog {
     /// Fifty at a time: GOG lists the prices of many games in one answer, each with
     /// its number, and leaves out a number it sells nothing under. [Run against
     /// api.gog.com on 2026-12-06 with three numbers, one unknown.]
-    fn prices(&self, keys: &[String]) -> Vec<(String, Option<String>, Option<crate::model::Discount>)> {
+    fn prices(&self, keys: &[String]) -> Vec<Priced> {
         let keys: Vec<&String> =
             keys.iter().filter(|key| !key.is_empty() && key.chars().all(|c| c.is_ascii_digit())).collect();
-        let mut found = Vec::new();
-        for some in keys.chunks(50) {
-            let numbers = some.iter().map(|key| key.as_str()).collect::<Vec<_>>().join(",");
-            let asked = format!("{}/products/prices?ids={numbers}&countryCode={}", self.api, self.country);
-            let Ok(answer) = self.http.get(&asked).map(|text| serde_json::from_str::<Value>(&text)) else { continue };
-            let Some(items) = answer.ok().and_then(|answer| answer.pointer("/_embedded/items").cloned()) else {
-                continue;
-            };
-            for item in items.as_array().into_iter().flatten() {
-                let Some(id) = item.pointer("/_embedded/product/id").and_then(Value::as_u64).map(|id| id.to_string())
-                else {
-                    continue;
-                };
-                if !some.iter().any(|key| **key == id) {
-                    continue;
-                }
-                let price = item.pointer("/_embedded/prices/0");
-                let said = |name: &str| price.and_then(|price| price.get(name)).and_then(Value::as_str).unwrap_or("");
-                let (shown, cut) = price_and_cut(said("finalPrice"), said("basePrice"));
-                found.push((id, shown, cut));
-            }
-        }
+        let mut found = self.prices_named(&keys);
         // A game GOG sells only as a pack has no price of its own ("PRICES_NOT_FOUND"):
         // Cyberpunk 2077's game is 1423049311, what is bought is the pack 2093619782.
         // Its price is the pack's, found in the catalogue by the address it is bought
@@ -1318,38 +1333,16 @@ impl Source for Gog {
     }
 
     /// [Run against api.gog.com for Cyberpunk 2077 (1423049311), which lists
-    /// Phantom Liberty among its add-ons.]
+    /// Phantom Liberty among its add-ons; what each is, in one answer for all, on
+    /// 2026-12-29.]
     fn add_ons(&self, key: &str) -> Vec<AppSummary> {
         #[derive(Deserialize)]
         struct WithAddOns {
             #[serde(default)]
-            expanded_dlcs: Vec<AddOn>,
-        }
-        #[derive(Deserialize)]
-        struct AddOn {
-            id: u64,
-            #[serde(default)]
-            title: String,
-            #[serde(default)]
-            slug: Option<String>,
-            #[serde(default)]
-            images: Option<Images>,
-        }
-        #[derive(Deserialize)]
-        struct Prices {
-            #[serde(rename = "_embedded")]
-            embedded: Embedded,
-        }
-        #[derive(Deserialize)]
-        struct Embedded {
-            #[serde(default)]
-            prices: Vec<Price>,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Price {
-            #[serde(default)]
-            final_price: String,
+            title: Option<String>,
+            // (Each by itself: an odd one must not lose the rest.)
+            #[serde(default, deserialize_with = "super::each")]
+            expanded_dlcs: Vec<Product>,
         }
         if !crate::model::valid_key(SourceKind::Gog, key) {
             return Vec::new();
@@ -1358,16 +1351,42 @@ impl Source for Gog {
         let Some(game) = asked.ok().and_then(|text| serde_json::from_str::<WithAddOns>(&text).ok()) else {
             return Vec::new();
         };
-        game.expanded_dlcs
+        let mut listed = game.expanded_dlcs;
+        listed.retain(|add_on| add_on.title.as_deref().is_some_and(|title| !title.trim().is_empty()));
+        listed.truncate(12);
+        if listed.is_empty() {
+            return Vec::new();
+        }
+        let keys: Vec<String> = listed.iter().map(|add_on| add_on.id.to_string()).collect();
+        // The game's own answer does not say what each is; the rest is kept elsewhere.
+        // An add-on that one of these says nothing of is still listed.
+        let (said, prices, ratings) = std::thread::scope(|scope| {
+            let said = scope.spawn(|| -> Vec<Product> {
+                let url = format!("{}/products?ids={}&expand=description", self.api, keys.join(","));
+                let answer = self.http.get(&url).unwrap_or_default();
+                super::each(&mut serde_json::Deserializer::from_str(&answer)).unwrap_or_default()
+            });
+            let prices = scope.spawn(|| self.prices_named(&keys.iter().collect::<Vec<_>>()));
+            let ratings: Vec<_> = keys.iter().map(|key| scope.spawn(|| self.average_of(key))).collect();
+            (
+                said.join().unwrap_or_default(),
+                prices.join().unwrap_or_default(),
+                ratings.into_iter().map(|rating| rating.join().ok().flatten()).collect::<Vec<_>>(),
+            )
+        });
+        let of = game.title.as_deref().map(str::trim).filter(|title| !title.is_empty());
+        let of = of.map(|name| AddsTo { id: AppId::new(SourceKind::Gog, key), name: name.to_string() });
+        let today = crate::model::date_from_unix(crate::library::now_unix() as i64);
+        listed
             .into_iter()
-            .filter(|add_on| !add_on.title.trim().is_empty())
-            .take(12)
-            .map(|add_on| {
-                let mut app = AppSummary::new(
-                    AppId::new(SourceKind::Gog, add_on.id.to_string()),
-                    add_on.title.trim().to_string(),
-                );
+            .zip(ratings)
+            .map(|(add_on, rating)| {
+                let id = add_on.id.to_string();
+                let title = add_on.title.as_deref().unwrap_or_default().trim().to_string();
+                let mut app = AppSummary::new(AppId::new(SourceKind::Gog, id.clone()), title);
                 app.categories = vec!["games"];
+                app.beside = Some(crate::model::Beside::AddOn);
+                app.adds_to.clone_from(&of);
                 app.homepage = add_on
                     .slug
                     .as_deref()
@@ -1378,14 +1397,16 @@ impl Source for Gog {
                 app.icon_url = images
                     .and_then(|i| i.logo2x.as_deref().and_then(own_picture))
                     .or_else(|| images.and_then(|i| i.icon.as_deref().and_then(own_picture)));
-                // Its price is kept elsewhere; an add-on without one is still listed.
-                let prices =
-                    self.http.get(&format!("{}/products/{}/prices?countryCode={}", self.api, add_on.id, self.country));
-                app.price = prices
-                    .ok()
-                    .and_then(|text| serde_json::from_str::<Prices>(&text).ok())
-                    .and_then(|prices| prices.embedded.prices.into_iter().next())
-                    .and_then(|price| cents_text(&price.final_price));
+                app.released = add_on.release_date.as_deref().and_then(|day| day.get(..10)).map(str::to_string);
+                app.to_come = app.released.as_ref().is_some_and(|day| *day > today);
+                app.rating = rating;
+                if let Some(said) = said.iter().find(|said| said.id == add_on.id) {
+                    app.summary = said.opening(300);
+                }
+                if let Some((_, price, cut)) = prices.iter().find(|(known, ..)| *known == id) {
+                    app.price.clone_from(price);
+                    app.discount.clone_from(cut);
+                }
                 app
             })
             .collect()
@@ -1803,6 +1824,59 @@ mod tests {
         assert_eq!(noted("5"), None);
         let logo = "https://images-4.gog-statics.com/ab12_glx_logo_2x.jpg";
         assert_eq!(gog.art(&keys), [("1423049311".to_string(), logo.to_string())]);
+    }
+
+    /// [As GOG answered for Cyberpunk 2077 on 2026-12-29, shortened.]
+    #[test]
+    fn a_games_add_ons_say_what_they_are_when_they_came_out_and_what_they_cost() {
+        struct Pages;
+        impl crate::http::Http for Pages {
+            fn get(&self, url: &str) -> Result<String> {
+                let said = [
+                    (
+                        "/products/1423049311?expand=expanded_dlcs",
+                        r#"{"id":1423049311,"title":"Cyberpunk 2077","expanded_dlcs":[
+                            {"id":1256837418,"title":"Phantom Liberty","slug":"cyberpunk_2077_phantom_liberty","release_date":"2023-09-26T00:50:00+0200","images":{"logo2x":"//images-2.gog-statics.com/ab12_glx_logo_2x.jpg"}},
+                            {"id":7,"title":"Odd","content_system_compatibility":{"windows":null}},
+                            {"id":5,"title":"Undated","release_date":null},
+                            {"id":6,"title":"Far off","release_date":"2099-01-02T00:00:00+0200"}]}"#,
+                    ),
+                    (
+                        "/products?ids=1256837418,5,6&expand=description",
+                        r#"[{"id":5,"content_system_compatibility":{"windows":null}},{"id":1256837418,"description":{"lead":"<p>Freedom always comes at a price, and this one is a spy-thriller expansion.</p>"}}]"#,
+                    ),
+                    (
+                        "/products/prices?ids=1256837418,5,6&",
+                        r#"{"_embedded":{"items":[{"_embedded":{"product":{"id":1256837418},"prices":[{"basePrice":"2999 USD","finalPrice":"1799 USD"}]}}]}}"#,
+                    ),
+                    ("/products/1256837418/averageRating", r#"{"value":4.1,"count":1868}"#),
+                ];
+                let found = said.iter().find(|(part, _)| url.contains(part));
+                found.map(|(_, text)| text.to_string()).ok_or(Error::NotFound(url.to_string()))
+            }
+            fn download(
+                &self,
+                url: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                Err(Error::NotFound(url.into()))
+            }
+        }
+        let gog = Gog::new(Arc::new(Pages), &Platform::preset("linux-x64-arch").unwrap());
+        let add_ons = gog.add_ons("1423049311");
+        let [liberty, undated, far_off] = add_ons.as_slice() else { panic!("{add_ons:?}") };
+        assert_eq!(liberty.summary, "Freedom always comes at a price, and this one is a spy-thriller expansion.");
+        assert_eq!((liberty.released.as_deref(), liberty.to_come), (Some("2023-09-26"), false));
+        // A sale says what it usually costs and how much is off.
+        assert_eq!(liberty.price.as_deref(), Some("$17.99"));
+        let cut = crate::model::Discount { percent: 40, was: "$29.99".into() };
+        assert_eq!(liberty.discount, Some(cut));
+        assert_eq!(liberty.rating.map(|rating| rating.count), Some(1868));
+        assert_eq!(liberty.adds_to.as_ref().map(|to| to.name.as_str()), Some("Cyberpunk 2077"));
+        // One that GOG says little of is still listed.
+        assert_eq!((undated.name.as_str(), undated.price.as_deref(), undated.to_come), ("Undated", None, false));
+        assert!(far_off.to_come);
     }
 
     /// GOG's words about itself (rewards for GOG GALAXY, "available on GOG.com!") are

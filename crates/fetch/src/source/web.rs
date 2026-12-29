@@ -277,6 +277,9 @@ pub fn summary_of(host: &str) -> AppSummary {
         cloud_saves: false,
         through_proton: false,
         beside: None,
+        released: None,
+        to_come: false,
+        adds_to: None,
     }
 }
 

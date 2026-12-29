@@ -76,6 +76,12 @@ pub enum SourceKind {
     /// itch.io, where makers put up their own games (see `source::itch`): the key is
     /// `<maker>/<game>`, as its page's address has them.
     Itch,
+    /// What other players made for a game, from the sites they publish it on (see
+    /// `source::addons`): `<site>/<game>/<whose>/<name>`. Each is shown as its site's.
+    AddOns,
+    /// What others made for an app, from the site that has them (see `source::extensions`):
+    /// `<site>/<whose>/<name>`. Each is shown as its site's.
+    Extensions,
 }
 
 /// What kind of place a source is, for listing the many there are in a few groups.
@@ -105,7 +111,7 @@ impl SourceGroup {
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 32] = {
+    pub const ALL: [SourceKind; 34] = {
         use SourceKind::*;
         [
             GitHub,
@@ -140,6 +146,8 @@ impl SourceKind {
             Launchers,
             XboxCloud,
             Itch,
+            AddOns,
+            Extensions,
         ]
     };
 
@@ -147,7 +155,9 @@ impl SourceKind {
     pub fn group(self) -> SourceGroup {
         match self {
             kind if kind.is_forge() => SourceGroup::OpenSource,
-            kind if kind.has_only_games() || kind == SourceKind::Retro => SourceGroup::Games,
+            kind if kind.has_only_games() || matches!(kind, SourceKind::Retro | SourceKind::AddOns) => {
+                SourceGroup::Games
+            }
             SourceKind::Own | SourceKind::FlatpakStore => SourceGroup::Added,
             _ => SourceGroup::Apps,
         }
@@ -205,6 +215,8 @@ impl SourceKind {
             SourceKind::Launchers => "Game launchers",
             SourceKind::XboxCloud => "Xbox Cloud Gaming",
             SourceKind::Itch => "itch.io",
+            SourceKind::AddOns => "Game add-ons",
+            SourceKind::Extensions => "App add-ons",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -246,6 +258,8 @@ impl SourceKind {
             }
             SourceKind::XboxCloud => "Games played in the browser, with an Xbox Game Pass membership",
             SourceKind::Itch => "Independent games, put up by the people who make them",
+            SourceKind::AddOns => "Made by other players, for World of Warcraft and a few other games",
+            SourceKind::Extensions => "Made by others, for VSCodium, Blender, Kodi and GNOME",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -282,6 +296,8 @@ impl SourceKind {
             SourceKind::Launchers => "launcher",
             SourceKind::XboxCloud => "xcloud",
             SourceKind::Itch => "itch",
+            SourceKind::AddOns => "addon",
+            SourceKind::Extensions => "ext",
         }
     }
 }
@@ -333,6 +349,8 @@ impl AppId {
             "launcher" => SourceKind::Launchers,
             "xcloud" => SourceKind::XboxCloud,
             "itch" => SourceKind::Itch,
+            "addon" => SourceKind::AddOns,
+            "ext" => SourceKind::Extensions,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -446,6 +464,12 @@ impl AppId {
             let name = query.split('&').find_map(|pair| pair.strip_prefix("id=")).unwrap_or("");
             return valid_key(SourceKind::GooglePlay, name).then(|| AppId::new(SourceKind::GooglePlay, name));
         }
+        if stripped.starts_with("thunderstore.io/") {
+            return crate::addons::games::from_page(stripped);
+        }
+        if let Some(id) = crate::addons::apps::from_page(stripped) {
+            return Some(id);
+        }
         if let Some(rest) = stripped.strip_prefix("f-droid.org/") {
             let name = last(rest);
             return valid_key(SourceKind::FDroid, &name).then(|| AppId::new(SourceKind::FDroid, name));
@@ -513,6 +537,8 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         SourceKind::GooglePlay => format!("https://play.google.com/store/apps/details?id={key}"),
         SourceKind::Web => format!("https://{key}/"),
         SourceKind::Itch => return crate::source::itch::page(key),
+        SourceKind::AddOns => crate::addons::games::page(key)?,
+        SourceKind::Extensions => crate::addons::apps::Key::read(key)?.page(),
         // A system package: the page of that name in the distribution's own list.
         SourceKind::Pacman => format!("https://archlinux.org/packages/?name={key}"),
         SourceKind::Apt if ["ubuntu", "mint", "pop", "zorin", "elementary"].iter().any(|d| distro.contains(d)) => {
@@ -646,6 +672,8 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         SourceKind::Amazon => crate::account::amazon_key_ok(key),
         SourceKind::Itch => crate::account::itch_key_ok(key),
         SourceKind::Launchers => crate::launchers::key_ok(key),
+        SourceKind::AddOns => crate::addons::games::Key::read(key).is_some(),
+        SourceKind::Extensions => crate::addons::apps::Key::read(key).is_some(),
         // A namespace of Epic's: 32 letters and digits, or a word for its oldest games.
         SourceKind::Epic => {
             (1..=64).contains(&key.len())
@@ -871,6 +899,9 @@ impl AppSummary {
             cloud_saves: false,
             through_proton: false,
             beside: None,
+            released: None,
+            to_come: false,
+            adds_to: None,
         }
     }
 }
@@ -1135,6 +1166,21 @@ pub struct AppSummary {
     /// finds a game's soundtrack and add-ons beside it. `None` for a game, and where
     /// nothing is said, which is every other store.
     pub beside: Option<Beside>,
+    /// The day it came out, or is to (see `to_come`), as `YYYY-MM-DD`, where its source
+    /// says one with what it lists.
+    pub released: Option<String>,
+    /// Its store lists it, and says that it is not out yet.
+    pub to_come: bool,
+    /// The game it is an add-on to, where its source says which with what it lists: a
+    /// list shows it under that game (see `addons::under_their_games`).
+    pub adds_to: Option<AddsTo>,
+}
+
+/// The game an add-on is for: its id, and what it is called there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddsTo {
+    pub id: AppId,
+    pub name: String,
 }
 
 /// A store's own artwork for the top of an app's page (see `Source::page_art`).
