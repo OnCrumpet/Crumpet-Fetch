@@ -1246,10 +1246,8 @@ pub fn install_in(
     let recipe = picked.map(|offer| offer.recipe.clone()).filter(|recipe| {
         let without = only_ours && !owed_by(recipe, accepted).is_empty();
         if without {
-            crate::install::journal::note(format!(
-                "Going on without the run recipe for {}: its licences were not accepted.",
-                recipe.name
-            )); // (not shown)
+            let note = format!("Left out {}'s run recipe: licences not accepted", recipe.name); // (not shown)
+            crate::install::journal::note(note);
         }
         !without
     });
