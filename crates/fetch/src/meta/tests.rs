@@ -24,6 +24,8 @@ struct Web {
     asked: Mutex<Vec<String>>,
     /// Addresses that fail as if offline.
     down: Vec<String>,
+    /// A file given in parts, at any address.
+    file: Vec<u8>,
 }
 
 impl Web {
@@ -49,6 +51,14 @@ impl Web {
 }
 
 impl Http for Web {
+    fn get_range(&self, url: &str, from: u64, length: u64) -> Result<Vec<u8>> {
+        self.asked.lock().unwrap().push(url.to_string());
+        if self.down.iter().any(|at| url.contains(at.as_str())) {
+            return Err(Error::Status { code: 503, url: url.to_string() });
+        }
+        let part = self.file.get(from as usize..(from + length) as usize);
+        part.map(<[u8]>::to_vec).ok_or_else(|| Error::Unsupported("only whole".into()))
+    }
     fn get(&self, url: &str) -> Result<String> {
         self.answer(url)
     }

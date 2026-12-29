@@ -71,23 +71,29 @@ fn read(text: &str) -> Option<Vec<Said>> {
     (!all.is_empty()).then_some(all)
 }
 
-/// The names the app's maker may be on the list by: as its source writes it, the first
-/// part of its winget id, whose code it is, and the name of its website.
+/// The names the app's maker may be on the list by: those its sources give, and the name
+/// of its website.
 fn makers(known: &Known) -> Vec<String> {
-    let site = known.website.as_deref().and_then(super::domain);
+    let site = known.website.as_deref().and_then(super::service::own_host);
     let site = site.as_deref().map(|host| super::service::whole_site(host).split('.').next().unwrap_or(host));
+    let mut all = makers_named(known);
+    all.extend(site.map(super::plain_name).filter(|name| name.chars().count() > 2));
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// The names its sources give the app's maker: as one writes it, the first part of its
+/// winget id, and whose code it is.
+pub(super) fn makers_named(known: &Known) -> Vec<String> {
     let winget = known.winget.as_deref().and_then(|id| id.split('.').next());
     let owner = known.repository.as_deref().and_then(|url| url.split('/').nth(3));
-    let mut all: Vec<String> = std::iter::once(known.developer.as_str())
-        .chain(site)
+    std::iter::once(known.developer.as_str())
         .chain(winget)
         .chain(owner)
         .map(super::plain_name)
         .filter(|name| name.chars().count() > 2)
-        .collect();
-    all.sort();
-    all.dedup();
-    all
+        .collect()
 }
 
 /// Is this flaw in a product of the app's name, by its maker? "Mozilla" makes it, and
@@ -128,7 +134,7 @@ pub fn fetch(http: &dyn Http, dir: &Path, now: u64, known: &Known, cves: &[Strin
         found.zip(year(&said.since)).is_some_and(|(found, since)| since - found <= 2)
     };
     let before = match here.is_empty() {
-        true => list.iter().take_while(lately).filter(recent).find(|said| is_of(said, &name, &makers)),
+        true => list.iter().filter(lately).filter(recent).find(|said| is_of(said, &name, &makers)),
         false => None,
     };
     let before = before.map(|said| flaw(said, Matched::NameAndDeveloper));

@@ -923,13 +923,13 @@ fn fetch(
             Some(apk) => rebuilt::fetch(http, apk)?,
             None => None,
         }),
-        Section::Trackers => Found::Trackers(
-            known
-                .apk
-                .as_ref()
-                .and_then(|apk| crate::apk::contents_at(http, &apk.url, apk.size))
-                .and_then(|contents| crate::trackers::in_parts(&contents)),
-        ),
+        Section::Trackers => Found::Trackers(match &known.apk {
+            Some(apk) => {
+                let contents = crate::apk::contents_at(http, &apk.url, apk.size)?;
+                contents.and_then(|contents| crate::trackers::in_parts(&contents))
+            }
+            None => None,
+        }),
     })
 }
 

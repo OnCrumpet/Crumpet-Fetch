@@ -5,6 +5,7 @@
 //! by an id it has at a store, or by its name and website together. That one is not on it
 //! says nothing: they pick a few of each kind.
 
+use super::service::own_host;
 use super::{domain, plain_name, Credit, Known, Matched, CC_BY_SA_4};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -33,18 +34,24 @@ fn ids_of(known: &Known) -> Vec<String> {
     let mut ids = vec![known.app.to_lowercase()];
     ids.extend(known.github().map(|project| format!("github:{project}").to_lowercase()));
     ids.extend(known.flathub.as_ref().map(|id| format!("flathub:{id}").to_lowercase()));
-    // An Android app has one name wherever it is from.
-    let android = known.fdroid.as_ref().or(known.apk.as_ref().and_then(|apk| apk.package.as_ref()));
+    // An Android app has one name at F-Droid and at Google Play.
     ids.extend(
-        android.into_iter().flat_map(|id| [format!("fdroid:{id}"), format!("play:{id}")]).map(|id| id.to_lowercase()),
+        known.fdroid.iter().flat_map(|id| [format!("fdroid:{id}"), format!("play:{id}")]).map(|id| id.to_lowercase()),
     );
     ids
 }
 
+/// Lists anyone may put anything on, under any name and with anyone's website: that an app
+/// there is the one Privacy Guides means is only its own word.
+const ANYONES: [&str; 4] = ["repo:", "own:", "recipe:", "aur:"];
+
 pub fn of(known: &Known) -> Option<Recommended> {
+    if ANYONES.iter().any(|list| known.app.starts_with(list)) {
+        return None;
+    }
     let (ids, name) = (ids_of(known), plain_name(&known.name));
     let by_id = |one: &&Listed| one.ids.iter().any(|id| ids.contains(&id.to_lowercase()));
-    let site = known.website.as_deref().and_then(domain);
+    let site = known.website.as_deref().and_then(own_host);
     let by_site = |one: &&Listed| site.is_some() && domain(&one.website) == site && plain_name(&one.name) == name;
     // (Two of them may share an id: GnuPG's box links to OpenKeychain too.)
     let same_name = |one: &&Listed| plain_name(&one.name) == name;

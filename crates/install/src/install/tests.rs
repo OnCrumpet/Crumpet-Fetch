@@ -1151,6 +1151,10 @@ mod planning_and_installing {
         let trackers = looked.trackers.unwrap();
         assert!(trackers.whole);
         assert_eq!(trackers.found.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["Adjust"]);
+        // The next one cannot be read: what was seen of the last is not said of it.
+        let _ = execute_for(Some(app), host, &made, &file, &Fake(b"no app"), &dirs, &open, &[], &mut |_, _| true);
+        let kept = crumpet_fetch::meta::kept(&crumpet_fetch::meta::folder(&dirs.cache), &known);
+        assert_eq!(kept.and_then(|meta| meta.looked), None);
         let _ = std::fs::remove_dir_all(&dirs.cache);
     }
 

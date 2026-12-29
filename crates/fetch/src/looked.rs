@@ -45,6 +45,11 @@ pub fn keep(cache: &Path, app: &str, looked: &Looked) {
     crate::meta::write_whole(&file_of(&crate::meta::folder(cache), app), looked);
 }
 
+/// What was seen of `app`'s last file is not true of the one that came now.
+pub fn forget(cache: &Path, app: &str) {
+    let _ = std::fs::remove_file(file_of(&crate::meta::folder(cache), app));
+}
+
 /// What was seen of `app`'s file, if it was ever fetched here.
 pub(crate) fn kept(meta: &Path, app: &str) -> Option<Looked> {
     serde_json::from_slice(&std::fs::read(file_of(meta, app)).ok()?).ok()

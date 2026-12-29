@@ -27,7 +27,7 @@ fn known(app: &str, name: &str, website: &str) -> Known {
 
 #[test]
 fn a_website_is_the_apps_only_where_it_is_not_somebodys_page() {
-    let of = |app: &str, website: &str| service::site_of(&known(app, "X", website), None).map(|(host, _)| host);
+    let of = |app: &str, website: &str| service::site_of(&known(app, "Spotify", website), None).map(|(host, _)| host);
     assert_eq!(of("flathub:com.spotify.Client", "https://www.spotify.com/download").as_deref(), Some("spotify.com"));
     // An app that is a website is that website, whatever else is said.
     assert_eq!(of("web:open.spotify.com", "https://example.org").as_deref(), Some("open.spotify.com"));
@@ -37,6 +37,26 @@ fn a_website_is_the_apps_only_where_it_is_not_somebodys_page() {
     for page in ["https://somebody.github.io/", "https://sites.google.com/view/me", "https://me.itch.io", ""] {
         assert_eq!(of("github:a/b", page), None, "{page}");
     }
+    // Somebody's own name at such a host is theirs, opened as an app too; the host itself
+    // and a part of a site that has no such names are not.
+    for (app, site) in [
+        ("web:someone.tumblr.com", None),
+        ("web:mygame.itch.io", None),
+        ("web:itch.io", Some("itch.io")),
+        ("web:www.tumblr.com", Some("tumblr.com")),
+        ("web:music.youtube.com", Some("music.youtube.com")),
+    ] {
+        assert_eq!(of(app, "").as_deref(), site, "{app}");
+    }
+    // A page about it, somewhere: the forum's leaks are not the app's.
+    assert_eq!(of("fdroid:org.example.app", "https://forum.example.org/t/some-app.123/"), None);
+    assert_eq!(of("fdroid:org.example.app", "https://forum.xda-developers.com/t/spotify.123/"), None);
+    assert_eq!(of("fdroid:org.example.app", "https://app.example.org/").as_deref(), Some("app.example.org"));
+    let word = Known {
+        developer: "Microsoft Corporation".into(),
+        ..known("winget:x", "Word", "https://www.microsoft.com/en/word")
+    };
+    assert_eq!(service::site_of(&word, None).map(|(host, _)| host).as_deref(), Some("microsoft.com"));
     assert_eq!(service::climb("open.spotify.com"), ["open.spotify.com", "spotify.com"]);
     assert_eq!(service::whole_site("open.spotify.com"), "spotify.com");
     assert_eq!(service::whole_site("www.bbc.co.uk"), "bbc.co.uk");
@@ -146,7 +166,25 @@ fn a_flaw_attackers_use_is_told_of_the_version_and_of_the_app() {
     assert_eq!(ask(&firefox, &[]), None);
     let reader = Known { developer: "Adobe Inc.".into(), ..known("winget:Adobe.Acrobat", "Reader", "") };
     assert_eq!(ask(&reader, &[]).unwrap().before.unwrap().id, "CVE-2026-34621");
-    let _ = std::fs::remove_dir_all(&dir);
+    // A page at Google's is not by Google, nor one at Adobe's portfolios by Adobe.
+    let theirs = known("web:x", "WinRAR", "https://sites.google.com/view/winrar");
+    let list = fixture!("cisa_kev.json").replace("RARLAB", "Google").replace("Rarlab", "Google");
+    let web = Web::with(&[("cisa.gov/sites", list.as_str())]);
+    let folder = temp("attacked-google");
+    assert_eq!(attacked::fetch(&web, &folder, NOW, &theirs, &[]).unwrap(), None);
+    // One entry with a day still to come does not hide the others.
+    let list = fixture!("cisa_kev.json").replacen(
+        "\"vulnerabilities\": [",
+        "\"vulnerabilities\": [{\"cveID\": \"CVE-2026-1\", \"dateAdded\": \"2031-01-01\"},",
+        1,
+    );
+    assert!(list.contains("2031"));
+    let web = Web::with(&[("cisa.gov/sites", list.as_str())]);
+    let folder = temp("attacked-later");
+    assert!(attacked::fetch(&web, &folder, NOW, &winrar, &[]).unwrap().is_some());
+    for dir in [&dir, &temp("attacked-google"), &temp("attacked-later")] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 const AURORA: &str = "8de3fee45516ceff15564606adc63e1032c9460c49521aa0c2fee9065d0424a1";
@@ -191,6 +229,39 @@ fn a_recommended_app_is_known_by_its_id_or_by_name_and_website() {
     // Aegis from F-Droid is the Aegis Privacy Guides links to at Google Play.
     let aegis = Known { fdroid: Some("com.beemdevelopment.aegis".into()), ..known("fdroid:x", "Aegis", "") };
     assert!(page(&aegis).is_some_and(|page| page.ends_with("/multi-factor-authentication/")));
+    // A repository may say what it likes of what it holds: nothing vouches for this one.
+    let posing = Known {
+        repository: Some("https://github.com/beemdevelopment/Aegis".into()),
+        apk: Some(Apk { package: Some("com.beemdevelopment.aegis".into()), ..Apk::default() }),
+        ..known("repo:somebody/com.beemdevelopment.aegis", "Aegis", "https://getaegis.app/")
+    };
+    assert_eq!(page(&posing), None);
+    assert!(page(&Known { app: "github:beemdevelopment/aegis".into(), ..posing }).is_some());
+}
+
+/// A server that was out of reach is asked again, and what it said before stays till then.
+#[test]
+fn trackers_are_not_taken_for_gone_when_the_server_does_not_answer() {
+    let dir = temp("trackers-later");
+    let file = dir.join("some.apk");
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::apk::tests::apk_naming(&file, "com.adjust.sdk.AdjustReferrerReceiver");
+    let mut web = Web { file: std::fs::read(&file).unwrap(), ..Web::default() };
+    let ask = Ask { language: "en".into(), choices: dir.join("choices.json"), ..Ask::default() };
+    let app = |url: &str| Known {
+        apk: Some(Apk { url: url.into(), size: web.file.len() as u64, ..Apk::default() }),
+        ..known("github:a/b", "B", "")
+    };
+    let (first, next) = (app("https://one.example/a.apk"), app("https://two.example/b.apk"));
+    let names = |meta: &Meta| meta.trackers.as_ref().map(|all| all.found[0].name.clone());
+    assert_eq!(names(&gather_at(&web, &dir, &first, &ask, NOW, &|_| {})).as_deref(), Some("Adjust"));
+    web.down = vec!["two.example".into()];
+    assert!(names(&gather_at(&web, &dir, &next, &ask, NOW + 60, &|_| {})).is_some(), "what was found stays");
+    web.down.clear();
+    let asked = web.asked("two.example");
+    assert!(names(&gather_at(&web, &dir, &next, &ask, NOW + 2 * 3600, &|_| {})).is_some());
+    assert!(web.asked("two.example") > asked, "asked again");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

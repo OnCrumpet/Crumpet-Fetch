@@ -5,20 +5,22 @@
 //! listing names it, or Wikidata's item does. What is then said names the website, so
 //! that it is true whatever the app is: "Accounts at adobe.com leaked".
 
-use super::{domain, Known, Matched};
+use super::{domain, plain_name, Known, Matched};
 
 /// Hosts where many people have pages of their own: what is known of the host is not
 /// known of a page there. (`sites.google.com/view/someone` is not Google.) Only an
 /// address that is the host's front page is the host's own service.
-const SHARED: [&str; 56] = [
+const SHARED: [&str; 55] = [
     "apps.apple.com",
     "apps.microsoft.com",
     "archive.org",
-    "bandcamp.com",
     "bitbucket.org",
-    "blogspot.com",
+    "bsky.app",
+    "buymeacoffee.com",
+    "chrome.google.com",
+    "chromewebstore.google.com",
+    "code.google.com",
     "codeberg.org",
-    "codeberg.page",
     "discord.com",
     "discord.gg",
     "docs.google.com",
@@ -26,54 +28,112 @@ const SHARED: [&str; 56] = [
     "f-droid.org",
     "facebook.com",
     "flathub.org",
-    "gitbook.io",
+    "framagit.org",
+    "gitee.com",
     "github.com",
-    "github.io",
     "gitlab.com",
-    "gitlab.io",
     "gog.com",
-    "gumroad.com",
-    "herokuapp.com",
+    "groups.google.com",
     "indiedb.com",
     "instagram.com",
-    "itch.io",
     "ko-fi.com",
     "launchpad.net",
+    "liberapay.com",
+    "linkedin.com",
     "linktr.ee",
-    "medium.com",
     "moddb.com",
-    "neocities.org",
-    "netlify.app",
-    "notion.site",
-    "pages.dev",
+    "notion.so",
+    "opencollective.com",
     "patreon.com",
+    "pinterest.com",
     "play.google.com",
-    "readthedocs.io",
     "reddit.com",
     "sites.google.com",
     "snapcraft.io",
-    "sourceforge.io",
     "sourceforge.net",
+    "sr.ht",
     "steamcommunity.com",
     "steampowered.com",
     "store.epicgames.com",
     "t.me",
-    "tumblr.com",
+    "telegram.me",
+    "threads.net",
+    "tiktok.com",
     "twitch.tv",
     "twitter.com",
+    "vk.com",
+    "x.com",
+    "xda-developers.com",
+    "xdaforums.com",
+    "youtube.com",
+];
+
+/// The same, where each has a name of their own under the host's: `someone.itch.io`.
+const NAMED: [&str; 35] = [
+    "appspot.com",
+    "azurewebsites.net",
+    "bandcamp.com",
+    "blogspot.com",
+    "carrd.co",
+    "codeberg.page",
+    "fandom.com",
+    "firebaseapp.com",
+    "fly.dev",
+    "gitbook.io",
+    "github.io",
+    "gitlab.io",
+    "gumroad.com",
+    "herokuapp.com",
+    "itch.io",
+    "livejournal.com",
+    "medium.com",
+    "neocities.org",
+    "netlify.app",
+    "notion.site",
+    "onrender.com",
+    "pages.dev",
+    "readthedocs.io",
+    "replit.app",
+    "sourceforge.io",
+    "squarespace.com",
+    "substack.com",
+    "tumblr.com",
     "vercel.app",
     "web.app",
+    "webflow.io",
+    "weebly.com",
     "wixsite.com",
     "wordpress.com",
-    "x.com",
-    "youtube.com",
+    "workers.dev",
 ];
 
 /// Is this address a page somebody has at a host where many people have them?
 fn someones_page(url: &str, host: &str) -> bool {
     let front =
         url.split_once("://").and_then(|(_, rest)| rest.split_once('/')).is_none_or(|(_, path)| path.is_empty());
-    SHARED.iter().any(|shared| under(host, shared) && !(host == *shared && front))
+    SHARED.iter().chain(&NAMED).any(|shared| under(host, shared) && !(host == *shared && front))
+}
+
+/// The host of an address that is its app's or maker's own, not a page they have at a
+/// host of many people's.
+pub(super) fn own_host(url: &str) -> Option<String> {
+    domain(url).filter(|host| !someones_page(url, host))
+}
+
+/// Is this page the front page of its site, or on a site with the app's or its maker's
+/// name? An app may name any page as its website: a thread in a forum about it, an
+/// article. What is known of that forum is not known of the app.
+fn is_theirs(url: &str, host: &str, known: &Known) -> bool {
+    let path = url.split_once("://").and_then(|(_, rest)| rest.split_once('/')).map_or("", |(_, path)| path);
+    let site = plain_name(whole_site(host).split('.').next().unwrap_or(host));
+    // (A Flathub id begins with its maker's website: `com.spotify.Client`.)
+    let flathub = known.flathub.as_deref().and_then(|id| id.split('.').nth(1)).map(plain_name);
+    let mut names = super::attacked::makers_named(known);
+    names.push(plain_name(&known.name));
+    names.extend(flathub);
+    let alike =
+        |name: &String| (site.len() > 3 && name.contains(&site)) || (name.len() > 3 && site.contains(name.as_str()));
+    path.is_empty() || names.iter().any(|name| *name == site || alike(name))
 }
 
 /// Is `host` this site, or a part of it (`open.spotify.com` of `spotify.com`)?
@@ -88,14 +148,19 @@ pub fn site_of(known: &Known, wikidata: Option<&super::wikidata::Identity>) -> O
     // An app that is a website: its id is the host it opens.
     if let Some(host) = known.app.strip_prefix("web:") {
         let host = host.split('/').next().unwrap_or(host).to_ascii_lowercase();
+        if NAMED
+            .iter()
+            .any(|shared| host != *shared && host.strip_prefix("www.") != Some(shared) && under(&host, shared))
+        {
+            return None;
+        }
         return Some((host.strip_prefix("www.").unwrap_or(&host).to_string(), Matched::Itself));
     }
-    let listed = known.website.as_deref().map(|url| (url, Matched::Website));
-    let theirs = wikidata.map(|identity| (identity.website.as_str(), Matched::Wikidata));
-    listed
-        .into_iter()
-        .chain(theirs)
-        .find_map(|(url, how)| Some((domain(url).filter(|host| !someones_page(url, host))?, how)))
+    let listed = known.website.as_deref().and_then(|url| {
+        let host = own_host(url).filter(|host| is_theirs(url, host, known))?;
+        Some((host, Matched::Website))
+    });
+    listed.or_else(|| Some((own_host(&wikidata?.website)?, Matched::Wikidata)))
 }
 
 /// The host and each site it is a part of, the nearest first: `music.apple.com`, then

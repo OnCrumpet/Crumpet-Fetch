@@ -53,8 +53,11 @@ struct Build {
 
 pub fn fetch(http: &dyn Http, apk: &Apk) -> Result<Option<Rebuilt>> {
     let Some(sha256) = &apk.sha256 else { return Ok(None) };
-    let named = || crate::apk::contents_at(http, &apk.url, apk.size).map(|contents| contents.package);
-    let Some(package) = apk.package.clone().or_else(named) else { return Ok(None) };
+    let package = match &apk.package {
+        Some(package) => Some(package.clone()),
+        None => crate::apk::contents_at(http, &apk.url, apk.size)?.map(|contents| contents.package),
+    };
+    let Some(package) = package else { return Ok(None) };
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_');
     if package.is_empty() || package.starts_with('.') || !package.chars().all(plain) {
         return Ok(None);
