@@ -67,7 +67,7 @@ pub struct Sound {
 
 impl std::fmt::Debug for Sound {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Sound {{ {:?} from {} of {:?} at {} }}", self.codec, self.from, self.whole, self.address)
+        write!(f, "Sound({:?}, {}/{:?}, {:?})", self.codec, self.from, self.whole, self.address)
     }
 }
 

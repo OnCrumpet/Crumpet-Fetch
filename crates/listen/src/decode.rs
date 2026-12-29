@@ -390,8 +390,7 @@ impl Read for Source {
                 if let Err(why) = self.open() {
                     // (What it was is kept: Symphonia has room for little of it.)
                     *self.lost.lock().unwrap() = Some(why);
-                    return Err(std::io::Error::other("it could not be asked for again"));
-                    // (not shown)
+                    return Err(std::io::Error::other("lost"));
                 }
             }
             let Some(body) = &mut self.body else { return Ok(0) };
