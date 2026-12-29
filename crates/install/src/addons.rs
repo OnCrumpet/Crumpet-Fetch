@@ -22,6 +22,9 @@
 //!   there since, those stay.
 //! - **Kerbal Space Program**, from Steam: mods go into `GameData` and `Ships`, by rules that
 //!   the list of mods has for each. They hold libraries, which the game loads by itself.
+//! - **Luanti**, from anywhere: games, mods and texture packs, each in a folder of its own
+//!   where Luanti keeps what is the person's. They are Lua, which Luanti
+//!   keeps from the rest of the device unless the person allows more.
 //!
 //! What holds for all:
 //!
@@ -92,7 +95,7 @@ pub struct Installed {
     /// [`GameFolder::mods`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outside: Option<PathBuf>,
-    /// The game's number at Steam; 0 for World of Warcraft.
+    /// The game's number at Steam; 0 for World of Warcraft and Luanti.
     pub steam: u64,
     /// The versions of World of Warcraft it is in, by their folders (`_retail_`).
     pub versions: Vec<String>,
@@ -122,7 +125,18 @@ impl Installed {
     /// What the person does to have the add-on in their game. World of Warcraft may be
     /// open while one is put in; it reads its add-ons again when told to.
     pub fn next_step(&self) -> &'static str {
+        let is_in = |folder: &str| self.files.first().is_some_and(|put| in_folder(&put.path, folder));
         match self.steam {
+            // (World of Warcraft has its add-ons in one of its versions.)
+            0 if self.versions.is_empty() && is_in("games") => {
+                "Start Luanti again if it is open. Then choose the game there, and make a world to play it in."
+            }
+            0 if self.versions.is_empty() && is_in("textures") => {
+                "Start Luanti again if it is open. Then turn the texture pack on in its list of content."
+            }
+            0 if self.versions.is_empty() => {
+                "Start Luanti again if it is open. Then choose a world there, and turn the mod on for it."
+            }
             0 => "If the game is open, type /reload in its chat. If the add-on isn't there then, close the game and start it again.",
             _ => "It is loaded the next time the game starts.",
         }
@@ -555,6 +569,10 @@ fn target(place: &Place, folder: &GameFolder) -> Result<Target> {
             }
             Ok(Target { root, versions: Vec::new(), build, managed: String::new() })
         }
+        // (Luanti reads them when a world is opened, and keeps none of the files open.)
+        (Place::Luanti { .. }, Game::Luanti) if root.is_dir() => {
+            Ok(Target { root, versions: Vec::new(), build: folder.build, managed: String::new() })
+        }
         (Place::Balatro { .. } | Place::Lovely, Game::Steam(BALATRO)) => {
             let os = if folder.build == Build::Proton { Os::Linux } else { Os::Windows };
             let (build, program) = games::program_in(&root, os, BALATRO).ok_or_else(gone)?;
@@ -748,6 +766,7 @@ fn put_in(
         Place::HollowKnight { folder } => unpack::for_hollow_knight(&entries, &format!("{managed}/Mods"), folder)?, // (not shown)
         Place::HollowKnightApi { .. } => unpack::for_the_modding_api(&entries, &managed)?,
         Place::Kerbal(install) => unpack::for_kerbal(&entries, &install.rules)?,
+        Place::Luanti { kind, folder } => unpack::for_luanti(&entries, *kind, folder)?,
     };
     for name in &sorted.left_out {
         journal::note(format!("Left out: {name}")); // (not shown)
@@ -847,7 +866,7 @@ fn put_in(
         outside: folder.mods.clone().filter(|_| matches!(package.place, Place::Balatro { .. })),
         steam: match folder.game {
             Game::Steam(number) => number,
-            Game::Warcraft(_) => 0,
+            Game::Warcraft(_) | Game::Luanti => 0,
         },
         versions,
         files: laid.files,
@@ -863,7 +882,7 @@ fn put_in(
         // (Which script there is to start it with is known once it is there.)
         result.needs_launch_option = match folder.game {
             Game::Steam(_) => launch_option(&package.place, &root, build),
-            Game::Warcraft(_) => None,
+            Game::Warcraft(_) | Game::Luanti => None,
         };
         result.folders = still_used(&root, &result.folders);
         kept.installed = others;
@@ -1241,6 +1260,7 @@ fn put_by_somebody(folder: &GameFolder, id: &AppId) -> bool {
             found.and_then(|(build, program)| Some(folder.path.join(games::managed(build, &program)?).join("Mods")))
         }
         Game::Steam(KERBAL) => Some(folder.path.join("GameData")), // (not shown)
+        Game::Luanti => Some(folder.path.join("mods")),            // (not shown)
         _ => folder.mods.as_ref().map(|mods| mods.join("Mods")),   // (not shown)
     };
     let name = id.key.rsplit('/').next().unwrap_or_default().to_lowercase();

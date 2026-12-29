@@ -20,6 +20,8 @@ pub enum Site {
     ModLinks,
     /// CKAN, Kerbal Space Program's (see `source::addons::kerbal`).
     Ckan,
+    /// ContentDB, Luanti's (see `source::addons::luanti`).
+    ContentDb,
 }
 
 impl Site {
@@ -31,6 +33,7 @@ impl Site {
             Site::BalatroIndex => "balatro-mod-index", // (not shown)
             Site::ModLinks => "modlinks",              // (not shown)
             Site::Ckan => "ckan",                      // (not shown)
+            Site::ContentDb => "contentdb",            // (not shown)
         }
     }
 
@@ -53,6 +56,9 @@ pub struct Game {
     /// Its name is an everyday word: "peak design" does not ask for the game.
     pub everyday: bool,
     pub site: Site,
+    /// Its ids in other stores, for one that is the same program from each and keeps its
+    /// add-ons in the same place.
+    also: &'static [(SourceKind, &'static str)],
 }
 
 const fn at_steam(
@@ -62,12 +68,12 @@ const fn at_steam(
     loader: (&'static str, &'static str),
 ) -> Game {
     let site = Site::Thunderstore { loader };
-    Game { source: SourceKind::Steam, key: number, name, word, short: &[], everyday: false, site }
+    Game { source: SourceKind::Steam, key: number, name, word, short: &[], everyday: false, site, also: &[] }
 }
 
 /// A game at Steam whose add-ons are all on one list.
 const fn on_a_list(number: &'static str, name: &'static str, word: &'static str, site: Site) -> Game {
-    Game { source: SourceKind::Steam, key: number, name, word, short: &[], everyday: false, site }
+    Game { source: SourceKind::Steam, key: number, name, word, short: &[], everyday: false, site, also: &[] }
 }
 
 const fn called(game: Game, short: &'static [&'static str]) -> Game {
@@ -95,6 +101,7 @@ pub const GAMES: &[Game] = &[
         short: &["wow"],
         everyday: false,
         site: Site::GitHub,
+        also: &[],
     },
     at_steam("892970", "Valheim", "valheim", ("denikson", "BepInExPack_Valheim")),
     at_steam("1966720", "Lethal Company", "lethal-company", SHARED),
@@ -122,6 +129,25 @@ pub const GAMES: &[Game] = &[
     // (After Silksong, whose name begins as this one's does.)
     on_a_list("367520", "Hollow Knight", "hollow-knight", Site::ModLinks),
     called(on_a_list("220200", "Kerbal Space Program", "kerbal-space-program", Site::Ckan), &["ksp", "kerbal"]),
+    // [Its names in the distributions as Repology has them, in `linuxphoneapps.json`.]
+    Game {
+        source: SourceKind::Flathub,
+        key: "org.luanti.luanti",
+        name: "Luanti",
+        word: "luanti",
+        short: &["minetest"],
+        everyday: false,
+        site: Site::ContentDb,
+        also: &[
+            (SourceKind::Flathub, "net.minetest.Minetest"),
+            (SourceKind::GitHub, "luanti-org/luanti"),
+            (SourceKind::Apk, "luanti"),
+            (SourceKind::Apt, "luanti"),
+            (SourceKind::Pacman, "luanti"),
+            (SourceKind::Zypper, "luanti"),
+            (SourceKind::Dnf, "minetest"),
+        ],
+    },
 ];
 
 impl Game {
@@ -140,9 +166,11 @@ impl Game {
 }
 
 /// The game of this id, if it has community add-ons here. (Not the same game from another
-/// store: an add-on is put into the copy that Steam or Battle.net keeps.)
+/// store, where that is another copy: an add-on is put into the one that Steam or Battle.net
+/// keeps.)
 pub fn game(id: &AppId) -> Option<&'static Game> {
-    GAMES.iter().find(|game| game.source == id.source && game.key == id.key)
+    let is = |(source, key): &(SourceKind, &str)| *source == id.source && *key == id.key;
+    GAMES.iter().find(|game| is(&(game.source, game.key)) || game.also.iter().any(is))
 }
 
 /// The game whose add-ons are the one list at `site`.
@@ -279,6 +307,10 @@ mod tests {
         for (at, game) in GAMES.iter().enumerate() {
             assert!(crate::model::valid_key(game.source, game.key), "{}", game.name);
             assert_eq!(super::game(&game.id()), Some(game));
+            for (source, key) in game.also {
+                assert!(crate::model::valid_key(*source, key), "{key}");
+                assert_eq!(super::game(&AppId::new(*source, *key)), Some(game));
+            }
             assert!(GAMES[..at].iter().all(|other| other.word != game.word && other.id() != game.id()));
             if let Site::Thunderstore { loader } = game.site {
                 let id = at_thunderstore(game, loader.0, loader.1);

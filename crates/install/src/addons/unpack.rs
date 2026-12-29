@@ -7,7 +7,7 @@
 
 use super::games::Build;
 use super::Told;
-use crumpet_fetch::addons::{kerbal, Warcraft};
+use crumpet_fetch::addons::{kerbal, Luanti, Warcraft};
 use crumpet_fetch::error::{Error, Result};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -434,6 +434,62 @@ pub(super) fn for_the_modding_api(all: &[Entry], managed: &str) -> Result<Sorted
         own: BTreeSet::new(),
         left_out: left.into_iter().map(Entry::whole).collect(),
     })
+}
+
+/// Where something for Luanti goes: into a folder of its own among the others of its kind. It
+/// is on top of the file or in the one folder there, and is known by the files that Luanti's
+/// own program knows it by (`pkgmgr.lua`, read on 2026-12-29).
+pub(super) fn for_luanti(all: &[Entry], kind: Luanti, folder: &str) -> Result<Sorted> {
+    if let Some(why) = wrong_with(folder) {
+        return Err(unsafe_file(folder, why));
+    }
+    let is_at = |top: &[String]| {
+        let has =
+            |name: &str| all.iter().any(|entry| matches!(entry.path.strip_prefix(top), Some([one]) if one == name));
+        // (The first that is there says what it is, whatever else is.)
+        let known = [
+            ("init.lua", Luanti::Mod),
+            ("modpack.conf", Luanti::Mod),
+            ("modpack.txt", Luanti::Mod),
+            ("game.conf", Luanti::Game),
+            ("texture_pack.conf", Luanti::Texture),
+        ]; // (not shown)
+        known.into_iter().find(|(name, _)| has(name)).map(|(_, kind)| kind)
+    };
+    let tops: BTreeSet<&[String]> = all.iter().map(|entry| &entry.path[..entry.path.len().min(2) - 1]).collect();
+    let around: &[String] = match tops.iter().collect::<Vec<_>>()[..] {
+        [one] if is_at(&[]).is_none() => one,
+        _ => &[],
+    };
+    // (Older texture packs have nothing that says what they are.)
+    if is_at(around) != Some(kind) && !(kind == Luanti::Texture && is_at(around).is_none()) {
+        return Err(holds_nothing());
+    }
+    let into = match kind {
+        Luanti::Game => "games",       // (not shown)
+        Luanti::Mod => "mods",         // (not shown)
+        Luanti::Texture => "textures", // (not shown)
+    };
+    let own = format!("{into}/{folder}");
+    // (A project's own tools and settings, of which Luanti has no use, are left out: also
+    // programs, which are never put anywhere.)
+    let known = |entry: &&Entry| {
+        let hidden = entry.path.iter().any(|part| part.starts_with('.'));
+        !hidden && !is_run(entry.name()) && !is_library(entry.name())
+    };
+    let (good, left): (Vec<&Entry>, Vec<&Entry>) = all.iter().partition(known);
+    let going = |entry: &&Entry| {
+        let to = format!("{own}/{}", entry.path[around.len()..].join("/"));
+        Going { entry: (*entry).clone(), to, settings: false }
+    };
+    match good.is_empty() {
+        true => Err(holds_nothing()),
+        false => Ok(Sorted {
+            files: good.iter().map(going).collect(),
+            left_out: left.into_iter().map(Entry::whole).collect(),
+            own: BTreeSet::from([own]),
+        }),
+    }
 }
 
 /// Where a mod for Kerbal Space Program goes, by the rules that came with it. What they don't

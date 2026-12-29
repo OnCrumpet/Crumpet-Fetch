@@ -82,6 +82,19 @@ pub enum Place {
     HollowKnightApi { made_for: String },
     /// Kerbal Space Program: into its folders for mods, by the rules that come with each.
     Kerbal(kerbal::Install),
+    /// Luanti: into a folder of this name among its games, mods or texture packs.
+    Luanti { kind: Luanti, folder: String },
+}
+
+/// What there is for Luanti, which has a folder for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Luanti {
+    /// Luanti alone has nothing to play: this is it, and is chosen when a world is made.
+    Game,
+    /// A mod, or several in one. It does nothing until it is turned on for a world.
+    Mod,
+    /// How everything looks. It is turned on for all of Luanti.
+    Texture,
 }
 
 /// Balatro's number at Steam.

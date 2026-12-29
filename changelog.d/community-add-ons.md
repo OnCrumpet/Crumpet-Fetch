@@ -10,6 +10,8 @@
 - Kerbal Space Program's mods are found, some 1,170, from the list of CKAN, the program its
   players use: those on GitHub that are for the game as it is now, with what they need. The
   list is fetched once a day at most, and only where that game or its mods are looked at.
+- Luanti (once Minetest) has its games, mods and texture packs, from its own site ContentDB,
+  whichever store its page is from.
 - `Catalog::community_add_ons` lists what players made for a game, the most used first. A
   search finds them by name and has their game before them. Family mode holds for both.
 - `Catalog::add_on_package` tells everything that is needed to put an add-on into its game:

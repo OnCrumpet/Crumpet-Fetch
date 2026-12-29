@@ -121,7 +121,7 @@ impl Device {
         write(path.join("_retail_/WTF/Config.wtf"), "SET mine");
         // Left by an uninstall: no program, so not the game.
         write(path.join("_classic_/WTF/Config.wtf"), "SET old");
-        let places = Places { os: Os::Windows, warcraft: vec![path], steam: vec![], roaming: None };
+        let places = Places { os: Os::Windows, warcraft: vec![path], steam: vec![], roaming: None, luanti: vec![] };
         find_in(&places, &[], &Place::Warcraft(vec![])).pop().unwrap()
     }
 
@@ -134,7 +134,7 @@ impl Device {
         );
         write(steam.join("common/Vikings Game/vikings.exe"), "MZ");
         write(steam.join("common/Vikings Game/vikings_Data/level0"), "a level");
-        let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam], roaming: None };
+        let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam], roaming: None, luanti: vec![] };
         find_in(&places, &[], &Place::BepInEx(892970)).pop().unwrap()
     }
 
@@ -805,7 +805,7 @@ fn games_are_found_where_launchers_put_them_and_only_with_their_program() {
     at.iter().for_each(|prefix| write(prefix.join(game), "MZ"));
     write(home.join("Games/other/drive_c/Program Files/World of Warcraft/_retail_/WTF/x"), "no game");
     let warcraft = in_prefixes(&prefixes(&own, &home, std::slice::from_ref(&steam)));
-    let places = Places { os: Os::Linux, warcraft, steam: vec![steam], roaming: None };
+    let places = Places { os: Os::Linux, warcraft, steam: vec![steam], roaming: None, luanti: vec![] };
     let mut found: Vec<PathBuf> = all_in(&places, &[]).into_iter().map(|game| game.path).collect();
     let mut wanted: Vec<PathBuf> =
         at.iter().map(|prefix| prefix.join("drive_c/Program Files (x86)/World of Warcraft")).collect();
@@ -829,7 +829,7 @@ fn a_manifest_that_leads_out_of_steams_folder_is_not_followed() {
     let device = device("manifest");
     let game = device.unity();
     let steam = device.root.join("steamapps");
-    let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam.clone()], roaming: None };
+    let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam.clone()], roaming: None, luanti: vec![] };
     assert_eq!(all_in(&places, &[]), [game]);
     write(device.root.join("steamapps/other/x.exe"), "MZ");
     write(device.root.join("steamapps/other/x_Data/a"), "x");
@@ -885,7 +885,7 @@ fn a_mod_for_balatro_goes_where_the_game_saves_and_its_loader_beside_the_game() 
         "\"AppState\"\n{\n\"name\" \"Balatro\"\n\"StateFlags\" \"4\"\n\"installdir\" \"Balatro\"\n}",
     );
     write(steam.join("common/Balatro/Balatro.exe"), "MZ");
-    let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam.clone()], roaming: None };
+    let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam.clone()], roaming: None, luanti: vec![] };
     let place = |folder: &str| Place::Balatro { folder: folder.to_string() };
     let game = find_in(&places, &[], &place("Fox")).pop().unwrap();
     assert_eq!(find_in(&places, &[], &Place::Lovely), std::slice::from_ref(&game));
@@ -994,7 +994,7 @@ impl Device {
         write(game.join("hollow_knight.x86_64"), "ELF");
         write(game.join(MANAGED).join("Assembly-CSharp.dll"), &code(API_FOR, "Team's"));
         write(game.join(MANAGED).join("mscorlib.dll"), "MZ game's");
-        let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam], roaming: None };
+        let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam], roaming: None, luanti: vec![] };
         find_in(&places, &[], &api("1").place).pop().unwrap()
     }
 }
@@ -1162,7 +1162,7 @@ impl Device {
         write(game.join("Launcher_Data/level0"), "a level");
         write(game.join("GameData/Squad/part.cfg"), "the game's");
         write(game.join("readme.txt"), "=====\r\nKERBAL\r\nVersion 1.12.5\r\n");
-        let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam], roaming: None };
+        let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam], roaming: None, luanti: vec![] };
         find_in(&places, &[], &kerbal("x", "[]", &[]).place).pop().unwrap()
     }
 }
@@ -1236,4 +1236,63 @@ fn a_mod_for_kerbal_is_not_put_in_beside_one_it_cannot_be_with_or_in_an_older_ga
     assert!(told.summary.contains("isn't made for the version") && told.detail.contains("1.11.2"), "{told:?}");
     std::fs::write(game.path.join("readme.txt"), "?").unwrap();
     assert!(said(device.put(&second, &game, file("Second"))).summary.contains("can't be told"));
+}
+
+#[test]
+fn what_is_for_luanti_goes_among_its_kind_and_says_what_to_do_next() {
+    use crumpet_fetch::addons::Luanti;
+    let device = device("luanti");
+    let home = device.root.join("home");
+    // One from a package and one from Flathub; the older Flatpak was never started.
+    write(home.join(".minetest/worlds/mine/world.mt"), "gameid = nodes");
+    write(home.join(".var/app/org.luanti.luanti/.minetest/minetest.conf"), "x");
+    let luanti = super::games::luanti_folders(Os::Linux, &home, None, None);
+    let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![], roaming: None, luanti };
+    let of = |kind, name: &str| package(&format!("c/l/ann/{name}"), "31", Place::Luanti { kind, folder: name.into() });
+    let found = find_in(&places, &[], &of(Luanti::Mod, "x").place);
+    assert_eq!((found.len(), all_in(&places, &[]).len()), (2, 2));
+    let before = all_of(&home);
+    let game = &found[1];
+
+    let files = [("nodes-1/game.conf", "title = Nodes"), ("nodes-1/mods/a/init.lua", "--")];
+    let nodes = device.put(&of(Luanti::Game, "nodes"), game, plain_zip(&files)).unwrap();
+    let paths = |done: &Installed| done.files.iter().map(|put| put.path.clone()).collect::<Vec<_>>();
+    assert_eq!(paths(&nodes), ["games/nodes/game.conf", "games/nodes/mods/a/init.lua"]);
+    assert!(nodes.game.ends_with("org.luanti.luanti/.minetest") && nodes.steam == 0);
+    let files = [("init.lua", "--"), ("tools/pack.sh", "rm"), (".luacheckrc", "x"), ("textures/a.png", "x")];
+    let mobs = device.put(&of(Luanti::Mod, "mobs"), game, plain_zip(&files)).unwrap();
+    assert_eq!(paths(&mobs), ["mods/mobs/init.lua", "mods/mobs/textures/a.png"]);
+    let paint = device.put(&of(Luanti::Texture, "paint"), game, plain_zip(&[("a.png", "x")])).unwrap();
+    assert_eq!(paths(&paint), ["textures/paint/a.png"]);
+    let steps = [&nodes, &mobs, &paint].map(|one| (one.needs_launch_option.is_none(), one.next_step()));
+    for ((no_option, step), word) in steps.into_iter().zip(["make a world", "turn the mod on", "texture pack on"]) {
+        assert!(no_option && step.contains(word), "{step}");
+    }
+    // What says that it is one kind and is another is not put in.
+    for (kind, files) in [
+        (Luanti::Mod, [("game.conf", "x"), ("mods/a/init.lua", "--")]),
+        (Luanti::Texture, [("init.lua", "--"), ("a.png", "x")]),
+        (Luanti::Game, [("a/game.conf", "x"), ("b/game.conf", "x")]),
+        (Luanti::Mod, [("a/readme.txt", "x"), ("a/b/init.lua", "--")]),
+    ] {
+        let told = said(device.put(&of(kind, "other"), game, plain_zip(&files)));
+        assert!(told.summary.contains("no add-on for this game"), "{told:?}");
+    }
+    // A mod that Luanti put there itself counts, and is not written over unasked.
+    let mut needs = of(Luanti::Mod, "wolves");
+    needs.needs = vec![(AppId::new(SourceKind::Own, "c/l/eve/sky"), String::new())];
+    assert_eq!(missing(&device.dirs, &needs, game).unwrap().len(), 1);
+    write(game.path.join("mods/sky/init.lua"), "theirs");
+    assert_eq!(missing(&device.dirs, &needs, game).unwrap(), []);
+    let sky = device.put(&of(Luanti::Mod, "sky"), game, plain_zip(&[("init.lua", "--")]));
+    assert!(matches!(said(sky).action, Action::TakeOver(_)));
+    std::fs::remove_dir_all(game.path.join("mods/sky")).unwrap();
+
+    for one in [&paint, &mobs, &nodes] {
+        remove(&device.dirs, one).unwrap();
+    }
+    assert_eq!(all_of(&home), before);
+    // A folder that was named to it is used in place of the usual one.
+    let named = super::games::luanti_folders(Os::Windows, &home, Some(&home), Some(home.join("mine")));
+    assert_eq!(named, [home.join("mine")]);
 }

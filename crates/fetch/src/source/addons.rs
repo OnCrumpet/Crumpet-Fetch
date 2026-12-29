@@ -2,9 +2,9 @@
 //! projects on GitHub, and mods for games on Steam, from Thunderstore and from lists that a
 //! game's players keep. Each has a page of its own here, and says which game it is for. (Which
 //! games there are is in [`crate::addons::games`]; the lists, each with what it allows, are in
-//! the modules below: [`balatro`], [`hollow_knight`], [`kerbal`].)
+//! the modules below: `balatro`, `hollow_knight`, `kerbal`, `luanti`.)
 //!
-//! **Thunderstore is switched off** (see [`AddOns::asking_thunderstore`]): it says nowhere
+//! **Thunderstore is switched off** (see `AddOns::asking_thunderstore`): it says nowhere
 //! whether an app that earns money may read its lists, and its `robots.txt` asks programs to
 //! keep out of `/api/` [read on 2026-12-29]. No request goes there until it has said yes.
 //!
@@ -26,6 +26,7 @@
 mod balatro;
 mod hollow_knight;
 mod kerbal;
+mod luanti;
 
 use super::github::{GitHub, Repo, SearchResponse};
 use super::Source;
@@ -407,6 +408,7 @@ impl AddOns {
                 (Site::BalatroIndex, Box::new(balatro::Balatro::new(http.clone()))),
                 (Site::ModLinks, Box::new(hollow_knight::HollowKnight::new(http.clone()))),
                 (Site::Ckan, Box::new(kerbal::Kerbal::new(http.clone(), None))),
+                (Site::ContentDb, Box::new(luanti::Luanti::new(http.clone()))),
             ],
             http,
             without: Mutex::default(),

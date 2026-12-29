@@ -10,6 +10,8 @@
   that it is made for, and what Steam put there since is left alone.
 - The same for Kerbal Space Program: each mod's files go where CKAN's list says, never among
   the game's own parts, and a mod is not put in beside one that it can't be with.
+- The same for Luanti: a game, a mod or a texture pack goes where Luanti keeps its own, also
+  where Luanti is a Flatpak. `Installed::next_step` says how it is turned on there.
 - `told::Action::TakeOver`: what an add-on would take the place of was not put there by
   Crumpet, and the person is asked first. A client that matches every `Action` needs a line
   for it.

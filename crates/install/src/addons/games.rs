@@ -16,6 +16,8 @@ pub enum Game {
     Warcraft(Vec<Warcraft>),
     /// A game from Steam, by its number there: one made with Unity, or Balatro.
     Steam(u64),
+    /// Luanti, from anywhere. The folder is the one it keeps what is the person's in.
+    Luanti,
 }
 
 /// Which system the game in a folder is built for, and how it runs here.
@@ -54,6 +56,8 @@ pub(super) struct Places {
     pub steam: Vec<PathBuf>,
     /// Where programs on Windows keep what is a person's: `%APPDATA%`.
     pub roaming: Option<PathBuf>,
+    /// Where Luanti may keep a person's games and mods, each a folder that may not be there.
+    pub luanti: Vec<PathBuf>,
 }
 
 impl Places {
@@ -80,8 +84,50 @@ impl Places {
             }
             _ => Vec::new(),
         };
-        Places { os: platform.os, warcraft, steam, roaming: var("APPDATA") } // (not shown)
+        let roaming = var("APPDATA"); // (not shown)
+        let said = ["LUANTI_USER_PATH", "MINETEST_USER_PATH"].iter().find_map(|name| var(name)); // (not shown)
+        let luanti = luanti_folders(platform.os, &var("HOME").unwrap_or_default(), roaming.as_deref(), said); // (not shown)
+        Places { os: platform.os, warcraft, steam, roaming, luanti }
     }
+}
+
+/// Where Luanti keeps what is the person's. `said`: the folder named to it, which it then
+/// uses in place of its usual one; each Flatpak has its own all the same.
+/// \[As its code has it (`src/porting.cpp`), and the two Flatpaks' own manifests, read on
+/// 2026-12-29. On Windows, one that was unpacked and not installed keeps it beside itself,
+/// and is not found.\]
+pub(super) fn luanti_folders(os: Os, home: &Path, roaming: Option<&Path>, said: Option<PathBuf>) -> Vec<PathBuf> {
+    let usual = match os {
+        Os::Windows => roaming.map(|roaming| roaming.join("Minetest")), // (not shown)
+        Os::MacOs => Some(home.join("Library/Application Support/minetest")), // (not shown)
+        _ => Some(home.join(".minetest")),                              // (not shown)
+    };
+    let mut found: Vec<PathBuf> = said.or(usual).into_iter().collect();
+    if os == Os::Linux {
+        let flatpaks = ["org.luanti.luanti", "net.minetest.Minetest"]; // (not shown)
+        found.extend(flatpaks.map(|id| home.join(".var/app").join(id).join(".minetest")));
+        // (not shown)
+    }
+    found
+}
+
+/// Luanti's folders that are here: Luanti makes one the first time it starts.
+fn luanti(places: &Places) -> Vec<GameFolder> {
+    let build = match places.os {
+        Os::Windows => Build::Windows,
+        Os::MacOs => Build::Mac,
+        _ => Build::Linux,
+    };
+    let here = places.luanti.iter().filter(|path| path.is_dir());
+    here.map(|path| GameFolder {
+        game: Game::Luanti,
+        name: "Luanti".to_string(), // (not shown)
+        path: path.clone(),
+        build,
+        mods: None,
+        chosen: false,
+    })
+    .collect()
 }
 
 /// The Windows folders ("prefixes") of programs on Linux: Crumpet's own, and where other
@@ -281,7 +327,8 @@ fn from_steam(places: &Places, number: u64) -> Option<GameFolder> {
 }
 
 /// Where the game that `place` names is on this device: none, one, or several (World of
-/// Warcraft in two launchers).
+/// Warcraft in two launchers, Luanti as a Flatpak and as a package). Balatro and Luanti have
+/// a folder for mods only once they have been started.
 pub fn find_game(dirs: &Dirs, platform: &Platform, place: &Place) -> Vec<GameFolder> {
     find_in(&Places::of(dirs, platform), &chosen(dirs), place)
 }
@@ -295,11 +342,12 @@ pub(super) fn find_in(places: &Places, chosen: &[PathBuf], place: &Place) -> Vec
             from_steam(places, HOLLOW_KNIGHT).into_iter().collect()
         }
         Place::Kerbal(_) => from_steam(places, KERBAL).into_iter().collect(),
+        Place::Luanti { .. } => luanti(places),
     }
 }
 
-/// Every game on this device that add-ons can go into: World of Warcraft, and Steam's games
-/// made with Unity and Balatro. (Whether anybody publishes add-ons for one is for finding to say.)
+/// Every game on this device that add-ons can go into: World of Warcraft, Luanti, and Steam's
+/// games made with Unity and Balatro. (Whether anybody publishes add-ons for one is for finding to say.)
 pub fn games_here(dirs: &Dirs, platform: &Platform) -> Vec<GameFolder> {
     all_in(&Places::of(dirs, platform), &chosen(dirs))
 }
@@ -307,7 +355,8 @@ pub fn games_here(dirs: &Dirs, platform: &Platform) -> Vec<GameFolder> {
 pub(super) fn all_in(places: &Places, chosen: &[PathBuf]) -> Vec<GameFolder> {
     let steams = steam::installed_games(&places.steam);
     let numbers = steams.iter().filter_map(|(id, _)| id.parse().ok());
-    warcraft(places, chosen).into_iter().chain(numbers.filter_map(|number| from_steam(places, number))).collect()
+    let others = warcraft(places, chosen).into_iter().chain(luanti(places));
+    others.chain(numbers.filter_map(|number| from_steam(places, number))).collect()
 }
 
 /// The folders the person chose. (With a list that cannot be read, the usual places are
