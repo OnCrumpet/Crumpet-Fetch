@@ -589,8 +589,14 @@ mod tests {
         ] {
             let Some(mut summary) = AppId::parse(id).map(|id| AppSummary::new(id, "Fern")) else { panic!("{id}") };
             summary.warning = Some(warning.to_string());
-            let details =
-                AppDetails { summary, release: None, unavailable_reason: None, versions: vec![], history: vec![] };
+            let details = AppDetails {
+                summary,
+                release: None,
+                unavailable_reason: None,
+                versions: vec![],
+                history: vec![],
+                marks: vec![],
+            };
             let cell = runs_here(&details, false, None);
             assert_eq!((cell.text.as_str(), cell.reads), ("Through Proton", Plain), "{id}");
         }

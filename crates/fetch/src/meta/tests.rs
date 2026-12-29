@@ -139,7 +139,7 @@ fn every_number_igdb_has_for_a_game_is_kept_once() {
     );
     let web = Web::with(&[("wbgetentities", &all)]);
     let lantern = Known { app: "own:lantern".into(), name: "Lantern".into(), ..Known::default() };
-    let found = wikidata::identify(&web, &lantern, "en", Some(&Choice::Item("Q2".into()))).unwrap();
+    let found = wikidata::identify(&web, &lantern, "en", Some(&Choice::Item("Q2".into())), true).unwrap();
     assert_eq!(found.identity.unwrap().ids.igdb, ["103329", "136604"]);
 }
 
@@ -164,7 +164,7 @@ fn a_channel_at_youtube_is_the_items_own_and_else_a_games_makers() {
     };
     let lantern = Known { app: "own:lantern".into(), name: "Lantern".into(), ..Known::default() };
     let read = |web: &Web| {
-        let found = wikidata::identify(web, &lantern, "en", Some(&Choice::Item("Q2".into()))).unwrap();
+        let found = wikidata::identify(web, &lantern, "en", Some(&Choice::Item("Q2".into())), true).unwrap();
         let channels = found.identity.unwrap().ids.youtube;
         channels.into_iter().map(|channel| (channel.id, channel.makers)).collect::<Vec<_>>()
     };
@@ -351,7 +351,7 @@ fn a_games_genres_how_it_is_played_and_its_score_are_read() {
             "Q3":{"labels":{}},"Q4":{"labels":{"en":{"value":"one too many"}}}}}"#;
         let web = Web::with(&[("ids=Q9&", &tern), ("props=labels", names)]);
         let choice = Choice::Item("Q9".to_string());
-        wikidata::identify(&web, &hades(), "en", Some(&choice)).unwrap().identity.unwrap()
+        wikidata::identify(&web, &hades(), "en", Some(&choice), true).unwrap().identity.unwrap()
     };
     let (opencritic, metacritic, kritikanstvo, windows) = ("Q21039459", "Q150248", "Q117190337", "Q1406");
     let warcraft = read("Q7889", &[score("90/100", kritikanstvo, Some(7), None)]);
@@ -425,7 +425,7 @@ fn a_games_engine_music_players_and_trailer_are_read() {
             "Q3":{"labels":{"mul":{"value":"Mike Morasky"}}}}}"#;
         let web = Web::with(&[("ids=Q9&", &tern), ("props=labels", names)]);
         let choice = Choice::Item("Q9".to_string());
-        let read = wikidata::identify(&web, &hades(), "en", Some(&choice)).unwrap().identity.unwrap();
+        let read = wikidata::identify(&web, &hades(), "en", Some(&choice), true).unwrap().identity.unwrap();
         assert!(web.asked("") <= 2, "all the names in one request");
         read
     };

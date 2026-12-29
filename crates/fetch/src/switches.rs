@@ -21,6 +21,8 @@ pub const FDROID: &str = "fdroid";
 pub const ENDOFLIFE: &str = "endoflife";
 pub const REPOLOGY: &str = "repology";
 pub const PROTONDB: &str = "protondb";
+/// How an app runs on Apple's chips.
+pub const DOESITARM: &str = "doesitarm";
 pub const STEAMGRIDDB: &str = "steamgriddb";
 pub const ISTHEREANYDEAL: &str = "isthereanydeal";
 /// The star ratings and reviews shared with the app stores of GNOME and KDE.
@@ -41,6 +43,7 @@ pub fn place_of(section: Section) -> &'static str {
         Section::Support => ENDOFLIFE,
         Section::Newest => REPOLOGY,
         Section::Proton => PROTONDB,
+        Section::AppleChips => DOESITARM,
         Section::Art => STEAMGRIDDB,
         Section::Prices => ISTHEREANYDEAL,
     }

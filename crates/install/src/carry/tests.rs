@@ -154,6 +154,7 @@ impl Carrier for Person {
             unavailable_reason: None,
             versions: Vec::new(),
             history: Vec::new(),
+            marks: Vec::new(),
         })
     }
     fn gog_key(&self) -> Result<Working> {
@@ -584,6 +585,7 @@ fn what_an_app_needs_is_lined_up_before_it() {
                 unavailable_reason: None,
                 versions: Vec::new(),
                 history: Vec::new(),
+                marks: Vec::new(),
             },
             option: one.option,
             version: "3".into(),
