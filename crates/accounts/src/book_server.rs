@@ -57,9 +57,10 @@ pub struct Found {
 /// (The key is left out, so that no log has it.)
 impl std::fmt::Debug for Found {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Found {{ {:?} {} signed: {} }}", self.software, self.address, self.signed)
-        // (not shown)
-        // (not shown)
+        f.debug_struct("Found")
+            .field("software", &self.software)
+            .field("address", &self.address)
+            .finish_non_exhaustive()
     }
 }
 
