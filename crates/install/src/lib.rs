@@ -14,6 +14,7 @@ pub mod needs;
 pub mod nile;
 pub mod openh264;
 pub mod os;
+pub mod protons;
 pub mod qbittorrent;
 pub mod running;
 pub mod said;
