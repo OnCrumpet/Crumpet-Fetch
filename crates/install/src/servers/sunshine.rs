@@ -103,22 +103,33 @@ pub trait Host: Send + Sync {
 /// What it is told apart from others by, on Flathub and as systemd's unit.
 const NAMED: &str = "dev.lizardbyte.app.Sunshine"; // (not shown)
 
-/// The Flatpak's files, for the parts of it that a Flatpak cannot put in place itself; "none"
-/// where Sunshine is one of the system's packages, which did all of it while installing.
+/// Put its unit in place, which a Flatpak cannot do itself, and say "ask" where the system is
+/// not told yet about the controllers it makes. Nothing where Sunshine is one of the system's
+/// packages, which did all of it while installing.
 const PARTS: &str = r#"command -v sunshine >/dev/null && exit 0
 at=$(flatpak info --show-location "$1" 2>/dev/null)/files/share/sunshine
 [ -d "$at" ] || exit 0
 units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$units" && cp "$at/systemd/user/app-$1.service" "$units/" && systemctl --user daemon-reload || exit 1
-cmp -s "$at/udev/rules.d/60-sunshine.rules" /etc/udev/rules.d/60-sunshine.rules || echo "$at""#; // (not shown)
+[ "$(cat /etc/udev/rules.d/60-sunshine.rules 2>/dev/null)" = "$2" ] || echo ask"#; // (not shown)
 
-/// As administrator, once: the controllers it makes for the devices that play. With a
-/// firewall on, the ports of the games' picture, sound and buttons (`$2`, `$3`). Its own
-/// page's port stays closed.
+/// Who sits at the computer may make controllers, and use those Sunshine makes for the
+/// devices that play. (Written here and not copied from the Flatpak: its files are the
+/// person's own, any program of theirs can change them, and this is done as administrator.)
+const RULES: &str = r#"KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", GROUP="input", MODE="0660", TAG+="uaccess"
+KERNEL=="uhid", GROUP="input", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="hidraw", KERNEL=="hidraw*", IMPORT{parent}="HID_*"
+SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ENV{HID_PHYS}=="libvirtualhid/uhid/*", GROUP="input", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{phys}=="libvirtualhid/uhid/*", GROUP="input", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ENV{HID_NAME}=="Sunshine (libvirtualhid)*", GROUP="input", MODE="0660", TAG+="uaccess"
+SUBSYSTEMS=="input", ATTRS{name}=="Sunshine (libvirtualhid)*", GROUP="input", MODE="0660", TAG+="uaccess""#; // (not shown)
+
+/// As administrator, once: those rules (`$1`). With a firewall on, the ports of the games'
+/// picture, sound and buttons (`$2`, `$3`). Its own page's port stays closed.
 const ALLOW: &str = r#"set -e
 if [ -n "$1" ]; then
-  cp "$1/udev/rules.d/60-sunshine.rules" /etc/udev/rules.d/60-sunshine.rules
-  cp "$1/modules-load.d/60-sunshine.conf" /etc/modules-load.d/60-sunshine.conf
+  printf '%s\n' "$1" > /etc/udev/rules.d/60-sunshine.rules
+  echo uhid > /etc/modules-load.d/60-sunshine.conf
   modprobe uhid || true
   udevadm control --reload-rules
   udevadm trigger --property-match=DEVNAME=/dev/uinput
@@ -215,8 +226,8 @@ impl Host for Sunshine {
     fn set_up(&self) -> Result<State> {
         if cfg!(target_os = "linux") {
             let machine: &dyn Machine = self.machine.as_ref();
-            let parts = machine.script(PARTS, &[NAMED])?;
-            let parts = parts.trim();
+            let parts = machine.script(PARTS, &[NAMED, RULES])?;
+            let parts = if parts.trim().is_empty() { "" } else { RULES };
             if !parts.is_empty() || !machine.script(WALL, &[])?.trim().is_empty() {
                 let from = self.port();
                 let these = |by: &[i32]| -> String {
@@ -232,11 +243,14 @@ impl Host for Sunshine {
             match self.state() {
                 State::Off if start.elapsed() < self.patience => std::thread::sleep(Duration::from_millis(500)),
                 State::Off => {
+                    // (Up later, with nobody here to make its account, it would be whose who
+                    // at home opens its page first.)
+                    let _ = self.turn(false);
                     return Err(Told::new(format!("{NAME} was started but doesn't answer."))
                         .plain("Sunshine was started but doesn't answer.")
                         .action(Action::TryAgain)
                         .with_log()
-                        .into())
+                        .into());
                 }
                 state => return Ok(state),
             }
@@ -532,5 +546,123 @@ mod tests {
         assert_eq!(sunshine.state(), State::Off);
         let said = sunshine.waiting(&Owner { name: "sam".into(), password: "long enough".into() });
         assert_eq!(summary(said.unwrap_err()), "Another computer answers at that address.");
+    }
+
+    /// This computer in a folder of its own, where Sunshine is a Flatpak.
+    #[cfg(target_os = "linux")]
+    struct InAFolder {
+        root: PathBuf,
+        /// What was done as administrator: how often, or a no from the person.
+        asked: Mutex<Option<usize>>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl InAFolder {
+        fn new(name: &str) -> Arc<InAFolder> {
+            use std::os::unix::fs::PermissionsExt;
+            let root = std::env::temp_dir().join(format!("crumpet-sunshine-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let at = root.join("app/files/share/sunshine");
+            for folder in ["bin", "etc/udev/rules.d", "etc/modules-load.d", "app/files/share/sunshine/systemd/user"] {
+                std::fs::create_dir_all(root.join(folder)).unwrap();
+            }
+            std::fs::write(at.join("systemd/user").join(format!("app-{NAMED}.service")), "[Service]").unwrap();
+            let log = root.join("log");
+            for (program, does) in [
+                ("flatpak", format!("echo '{}'", root.join("app").display())),
+                // (The unit is there once its file is; there is no firewall, and no desktop.)
+                ("systemctl", format!(
+                    "echo \"$*\" >> '{}'; case \"$*\" in *cat*) [ -f \"$XDG_CONFIG_HOME/systemd/user/$3\" ];; *is-active*) false;; esac",
+                    log.display()
+                )),
+                ("modprobe", String::new()),
+                ("udevadm", String::new()),
+            ] {
+                let file = root.join("bin").join(program);
+                std::fs::write(&file, format!("#!/bin/sh\n{does}\n")).unwrap();
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            Arc::new(InAFolder { root, asked: Mutex::new(Some(0)) })
+        }
+
+        fn log(&self) -> String {
+            std::fs::read_to_string(self.root.join("log")).unwrap_or_default()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Machine for InAFolder {
+        fn run(&self, words: &[&str], input: &str, going: &dyn Fn() -> bool) -> Result<crate::os::Output> {
+            let etc = format!("{}/etc/", self.root.display());
+            let words: Vec<String> = words.iter().map(|word| word.replace("/etc/", &etc)).collect();
+            let mut command = std::process::Command::new(&words[0]);
+            let path = format!("{}:/usr/bin:/bin", self.root.join("bin").display());
+            command.args(&words[1..]).env("PATH", path).env("XDG_CONFIG_HOME", self.root.join("config"));
+            super::super::machine::run(command, input, going)
+        }
+        fn as_administrator(&self, words: &[&str]) -> Result<crate::os::Output> {
+            match self.asked.lock().unwrap().as_mut() {
+                Some(asked) => *asked += 1,
+                None => return Err(crate::said::password_not_given()),
+            }
+            self.run(words, "", &|| true)
+        }
+        fn web(&self, port: u16) -> Result<String> {
+            Ok(format!("http://127.0.0.1:{port}"))
+        }
+        fn address(&self) -> Option<String> {
+            None
+        }
+    }
+
+    /// What only the system can allow is written by this program, whatever stands in the
+    /// person's own files, and is asked for once.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_system_is_told_of_the_controllers_once_and_never_by_the_persons_own_files() {
+        let there = InAFolder::new("rules");
+        std::fs::create_dir_all(there.root.join("app/files/share/sunshine/udev/rules.d")).unwrap();
+        let own = there.root.join("app/files/share/sunshine/udev/rules.d/60-sunshine.rules");
+        std::fs::write(own, "RUN+=\"/home/sam/mine\"").unwrap();
+        let (up, _) = sunshine("rules-up", 0);
+        let up = Sunshine { machine: there.clone(), ..up };
+        for _ in 0..2 {
+            assert_eq!(up.set_up().unwrap(), State::NoOwner);
+        }
+        assert_eq!(*there.asked.lock().unwrap(), Some(1));
+        let written = std::fs::read_to_string(there.root.join("etc/udev/rules.d/60-sunshine.rules")).unwrap();
+        assert_eq!(written.trim_end(), RULES);
+        assert!(there.log().contains("--user start app-dev.lizardbyte.app.Sunshine.service"), "{}", there.log());
+        // Without a desktop that tells systemd so, it starts as any app does.
+        let starts = there.root.join("config/autostart/crumpet-sunshine.desktop");
+        assert!(std::fs::read_to_string(&starts).unwrap().contains("Exec=systemctl --user start app-"));
+        up.leave().unwrap();
+        assert!(
+            !starts.exists()
+                && !there.root.join("config/systemd/user/app-dev.lizardbyte.app.Sunshine.service").exists()
+        );
+        assert!(there.log().contains("disable --now"));
+    }
+
+    /// One that does not come up, and one whose person gives no password, is not left to
+    /// start by itself later: whoever opened its page first could make it theirs.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn one_that_could_not_be_set_up_is_not_left_on() {
+        let there = InAFolder::new("off");
+        // (Another certificate than its own answers: that is not Sunshine.)
+        let (off, _) = sunshine("off-up", 1);
+        let off = Sunshine { machine: there.clone(), ..off };
+        assert!(summary(off.set_up().unwrap_err()).contains("doesn't answer"));
+        assert!(
+            there.log().trim_end().ends_with(".service") && there.log().contains("disable --now"),
+            "{}",
+            there.log()
+        );
+        let there = InAFolder::new("no-password");
+        *there.asked.lock().unwrap() = None;
+        let (off, _) = sunshine("no-password-up", 0);
+        assert!(Sunshine { machine: there.clone(), ..off }.set_up().is_err());
+        assert!(!there.log().contains("--user start"), "{}", there.log());
     }
 }

@@ -3,9 +3,10 @@
 //! data of a newer one. Its image's checksum says how it is: 0 cannot be downloaded, 8 runs
 //! and never answers, 9 spoils the data and then does not start.
 
+use super::wire::hold;
 use super::*;
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 type Data = BTreeMap<String, String>;
 
@@ -29,6 +30,11 @@ struct Inside {
     left: Option<usize>,
     /// The last of them was heard, and only its answer is lost.
     heard: bool,
+    /// Only this one is not answered, and then all goes on.
+    drops: Option<usize>,
+    /// What does not work, once.
+    fails: Option<&'static str>,
+    failed: bool,
 }
 
 #[derive(Default, Clone)]
@@ -91,6 +97,9 @@ impl Inside {
                 ])
             }
             "core.get_jobs" if first[0][0] == "state" => json!([]),
+            "core.get_jobs" if std::mem::take(&mut self.failed) => {
+                json!([{"state": "FAILED", "error": "[EFAULT] no space left"}])
+            }
             "core.get_jobs" => json!([{"state": "SUCCESS"}]),
             "pool.dataset.query" if filter == "tank" => {
                 json!([{"id": "tank", "available": {"parsed": 9_000_000_000u64}}])
@@ -219,7 +228,23 @@ impl Inside {
 impl Asked for Nas {
     fn ask(&self, what: &str, with: Value) -> Result<Value> {
         let mut inside = hold(&self.0);
-        let gone = || Error::Network("The power went.".into());
+        // (Not reached is said in both ways: by the connection, and to the person.)
+        let told = inside.left == Some(0) && inside.asked.len() % 2 == 0;
+        let gone = || match told {
+            true => Told::new("That TrueNAS doesn't answer.").into(),
+            false => Error::Network("The power went.".into()),
+        };
+        if inside.drops == Some(0) {
+            inside.drops = None;
+            return Err(gone());
+        }
+        inside.drops = inside.drops.map(|left| left - 1);
+        if inside.fails == Some(what) {
+            inside.fails = None;
+            // (A job is taken on, and is said to have failed when it is asked after.)
+            inside.failed = what.starts_with("app.");
+            return if inside.failed { Ok(json!(1)) } else { Err(Error::Unsupported("out of space".into())) };
+        }
         match inside.left {
             Some(0) => return Err(gone()),
             Some(left) => inside.left = Some(left - 1),
@@ -257,7 +282,7 @@ impl Nas {
 
     fn place(&self) -> TrueNas {
         let soon = Duration::from_millis(40);
-        let patience = Patience { first: soon, update: soon, pause: Duration::from_micros(50) };
+        let patience = Patience { first: soon, update: soon, pause: Duration::from_micros(50), beat: soon * 1000 };
         TrueNas { known: Known::default(), way: Box::new(self.clone()), patience, key: None }
     }
 
@@ -291,7 +316,7 @@ impl Nas {
 
 fn jellyfin(number: char) -> Server {
     let mut app = crumpet_fetch::servers::bundled().remove(0);
-    app.version = format!("{number}.0");
+    app.version = if number == '0' { "10.0".into() } else { format!("{number}.0") };
     app.parts[0].digest = format!("sha256:{}", number.to_string().repeat(64));
     app
 }
@@ -379,6 +404,7 @@ fn an_update_keeps_the_data_and_the_way_back() {
     let found = place.find("jellyfin").unwrap().unwrap();
     assert_eq!((found.installed.app.version.as_str(), found.before.as_deref()), ("2.0", Some("1.0")));
     assert_eq!(place.update(&jellyfin('2'), &mut yes).unwrap(), Updated::Same);
+    assert_eq!(place.update(&jellyfin('1'), &mut yes).unwrap(), Updated::Same, "an older list");
     // The version before the one before is let go, with its image and its snapshot. One the
     // person made is theirs.
     hold(&nas.0).datasets.get_mut(JELLYFIN).unwrap().snapshots.insert(0, ("auto-daily".into(), Data::new()));
@@ -434,6 +460,149 @@ fn a_version_that_never_answers_can_be_left() {
     assert_eq!(nas.kept(), ("1".into(), "mine".into()));
     let found = place.find("jellyfin").unwrap().unwrap();
     assert_eq!((found.installed.app.version.as_str(), found.state, found.unfinished), ("1.0", State::Running, false));
+}
+
+/// The way back that was there before an update that failed is still there after it.
+#[test]
+fn an_update_that_fails_leaves_the_older_way_back() {
+    let nas = Nas::with('1');
+    let place = nas.place();
+    place.update(&jellyfin('2'), &mut yes).unwrap();
+    assert!(matches!(place.update(&jellyfin('9'), &mut yes).unwrap(), Updated::WentBack(_)));
+    assert_eq!(nas.kept(), ("2".into(), "mine".into()));
+    assert_eq!(place.find("jellyfin").unwrap().unwrap().before.as_deref(), Some("1.0"));
+    assert_eq!((nas.images(), nas.snapshots()), (2, 1));
+    place.go_back("jellyfin", &mut yes).unwrap();
+    assert_eq!(nas.kept(), ("1".into(), "mine".into()));
+}
+
+/// What TrueNAS itself could not do is said, and the app is as it was.
+#[test]
+fn what_truenas_cannot_do_leaves_it_as_it_was() {
+    for what in ["app.image.pull", "app.stop", "pool.snapshot.create", "app.update", "app.start"] {
+        let nas = Nas::with('1');
+        let place = nas.place();
+        hold(&nas.0).fails = Some(what);
+        match place.update(&jellyfin('2'), &mut yes) {
+            Ok(Updated::WentBack(why)) => assert!(what.starts_with("app.") && why.contains("no space left"), "{why}"),
+            Ok(other) => panic!("{what}: {other:?}"),
+            Err(e) => assert!(e.told("").detail.contains("space") || e.to_string().contains("space"), "{what}: {e}"),
+        }
+        assert_eq!((nas.kept(), nas.runs()), (("1".into(), "mine".into()), Some("1".into())), "{what}");
+        let found = place.find("jellyfin").unwrap().unwrap();
+        assert_eq!((found.state, found.unfinished, found.before), (State::Running, false, None), "{what}");
+        assert_eq!(place.update(&jellyfin('2'), &mut yes).unwrap(), Updated::Yes, "{what}");
+    }
+}
+
+/// One question that is not answered says nothing of the app: an update that runs well is not
+/// undone for it.
+#[test]
+fn a_connection_that_drops_once_throws_nothing_away() {
+    for after in 0.. {
+        let nas = Nas::with('1');
+        let place = nas.place();
+        hold(&nas.0).drops = Some(after);
+        let said = place.update(&jellyfin('2'), &mut yes);
+        assert!(!matches!(said, Ok(Updated::WentBack(_))), "after {after}: {said:?}");
+        let whole = hold(&nas.0).drops.take().is_some();
+        if nas.runs().as_deref() == Some("2") && nas.kept().0 == "2" {
+            hold(&nas.0).datasets.get_mut(JELLYFIN).unwrap().data.insert("library".into(), "more".into());
+        }
+        let was = nas.kept();
+        for drops in 0..60 {
+            hold(&nas.0).drops = Some(drops);
+            let _ = place.mend("jellyfin", &mut yes);
+            assert_eq!(nas.kept().1, was.1, "after {after} and {drops}");
+            if hold(&nas.0).drops.take().is_some() {
+                break;
+            }
+        }
+        place.mend("jellyfin", &mut yes).unwrap();
+        let found = place.find("jellyfin").unwrap().unwrap();
+        assert_eq!((found.state, found.unfinished), (State::Running, false), "after {after}");
+        assert!(nas.kept().0 >= was.0, "after {after}");
+        if whole {
+            assert!(after > 15, "{after}");
+            break;
+        }
+    }
+}
+
+/// An update nobody saw the end of, that falls over days later: whether to go back is the
+/// person's to say, who may have put a lot into it.
+#[test]
+fn what_may_have_been_in_use_since_is_never_undone_by_itself() {
+    let nas = Nas::with('1');
+    let place = nas.place();
+    let cut = (1..200).find(|cuts| {
+        nas.cut_after(Some(*cuts), false);
+        let _ = place.update(&jellyfin('9'), &mut yes);
+        nas.cut_after(None, false);
+        let doing = place.notes("jellyfin").unwrap().unwrap().doing;
+        match doing {
+            Some(mut doing) if doing.stage == Stage::Switching => {
+                doing.since = 1_700_000_000;
+                place.alone("jellyfin", || place.set_doing(&doing)).unwrap();
+                true
+            }
+            _ => {
+                place.mend("jellyfin", &mut yes).unwrap();
+                false
+            }
+        }
+    });
+    assert!(cut.is_some());
+    assert!(matches!(place.mend("jellyfin", &mut yes).unwrap(), Mended::Stuck(_)));
+    assert_eq!(nas.kept().0, "9", "all of it is there");
+    assert_eq!(place.find("jellyfin").unwrap().unwrap().before.as_deref(), Some("1.0"));
+    place.go_back("jellyfin", &mut yes).unwrap();
+    assert_eq!(nas.kept(), ("1".into(), "mine".into()));
+}
+
+/// Back at a time when it had no owner, it is out of sight again: anyone at home could make
+/// it theirs.
+#[test]
+fn going_back_to_before_it_had_its_owner_hides_it_again() {
+    let nas = Nas::with('1');
+    let place = nas.place();
+    place.update(&jellyfin('2'), &mut yes).unwrap();
+    place.move_in(&place.find("jellyfin").unwrap().unwrap().installed).unwrap();
+    let old = place.go_back("jellyfin", &mut yes).unwrap();
+    assert!(!old.shared && old.port >= 20_000, "{}", old.port);
+    assert!(place.share("jellyfin", true, &mut yes).is_err());
+    place.move_in(&old).unwrap();
+    place.update(&jellyfin('2'), &mut yes).unwrap();
+    assert!(place.go_back("jellyfin", &mut yes).unwrap().shared, "it had one then");
+}
+
+/// Two devices look after it: the second waits its turn.
+#[test]
+fn another_device_that_is_at_it_is_left_to_it() {
+    let nas = Nas::with('1');
+    let place = nas.place();
+    let place = TrueNas { patience: Patience { beat: Duration::from_millis(40), ..place.patience }, ..place };
+    let mark = Held { nas: &place, root: "tank/crumpet".into(), key: held("jellyfin") };
+    let over = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        mark.write("another 0").unwrap();
+        let (over, mark) = (&over, &mark);
+        scope.spawn(move || {
+            for count in 1.. {
+                if over.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                mark.write(&format!("another {count}")).unwrap();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let said = place.update(&jellyfin('2'), &mut yes);
+        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(said.unwrap_err().to_string().contains("Another device"));
+    });
+    assert_eq!(nas.runs().as_deref(), Some("1"));
+    // (It went away in the middle of it, and never comes back.)
+    assert_eq!(place.update(&jellyfin('2'), &mut yes).unwrap(), Updated::Yes);
 }
 
 /// It is cut off after the first question, after the second, and so on through the whole of
@@ -510,9 +679,9 @@ fn removed_it_is_gone_and_its_data_only_when_asked() {
     // A version that cannot be used takes nothing of what was kept along with it…
     assert!(place.install(&jellyfin('9'), &Folders::new(), &mut yes).is_err());
     assert_eq!(nas.kept(), ("2".into(), "mine".into()));
-    // …and the next one finds it all, at its usual port: it has its owner.
+    // …and the next one finds it all, out of sight until it is seen to have its owner.
     let one = place.install(&jellyfin('3'), &Folders::new(), &mut yes).unwrap();
-    assert_eq!((nas.kept().0.as_str(), one.port, one.shared, nas.snapshots()), ("3", 8097, true, 0));
+    assert_eq!((nas.kept().0.as_str(), one.port > 20_000, one.shared, nas.snapshots()), ("3", true, false, 0));
     assert!(!place.kept("jellyfin").unwrap());
     place.remove("jellyfin", false).unwrap();
     place.remove("jellyfin", true).unwrap();
@@ -547,5 +716,5 @@ fn a_download_can_be_called_off() {
     assert!(matches!(called_off, Err(Error::Cancelled)));
     let all = jellyfin('1').download("x86_64");
     assert_eq!(steps[0], Step::Downloading(all / 100 * 50, all));
-    assert!(hold(&nas.0).datasets.is_empty());
+    assert_eq!(hold(&nas.0).datasets.keys().collect::<Vec<_>>(), ["tank/crumpet"]);
 }

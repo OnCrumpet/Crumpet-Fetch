@@ -21,6 +21,8 @@ pub struct Servers {
     /// Where the list that last worked is kept, for a start without a network.
     kept: Option<PathBuf>,
     processor: &'static str,
+    os: Os,
+    arch: Arch,
     /// The list as last put together, and when.
     last: Mutex<Option<(Instant, Vec<Server>)>>,
 }
@@ -42,7 +44,8 @@ impl Servers {
         // (Before the published list is in, what came with this version says which app
         // goes with which server.)
         servers::note_together(&servers::bundled());
-        Servers { http, bundled: true, kept: None, processor: processor(platform.arch), last: Mutex::new(None) }
+        let (os, arch) = (platform.os, platform.arch);
+        Servers { http, bundled: true, kept: None, processor: processor(arch), os, arch, last: Mutex::new(None) }
     }
 
     pub fn kept_in(mut self, file: PathBuf) -> Servers {
@@ -121,8 +124,9 @@ impl Source for Servers {
         SourceKind::Server
     }
 
-    fn available_on(&self, platform: &Platform) -> bool {
-        platform.os == Os::Linux && !processor(platform.arch).is_empty()
+    /// Everywhere: where this device cannot run one itself, another computer at home does.
+    fn available_on(&self, _: &Platform) -> bool {
+        true
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
@@ -163,7 +167,11 @@ impl Source for Servers {
         let server = self.find(key)?;
         // (Where it is not made for this processor, one it is made for is said, for the page
         // to give the reason.)
-        let arch = if server.runs_on(self.processor) && self.processor == processor(Arch::Aarch64) {
+        // (Windows, a Mac and a phone have another computer run it, whose processor that
+        // computer says itself.)
+        let arch = if self.os != Os::Linux {
+            self.arch
+        } else if server.runs_on(self.processor) && self.processor == processor(Arch::Aarch64) {
             Arch::Aarch64
         } else {
             Arch::X86_64
@@ -176,12 +184,12 @@ impl Source for Servers {
             notes: String::new(),
             assets: vec![Asset {
                 name: server.name.clone(),
-                size: server.download(processor(arch)),
+                size: server.download(if self.os == Os::Linux { processor(arch) } else { processor(Arch::X86_64) }),
                 url: servers::address(&server.id),
                 digest: None,
                 info: Some(AssetInfo {
                     format: Format::ServerApp,
-                    os: TargetOs::Known(Os::Linux),
+                    os: TargetOs::Known(self.os),
                     arch: TargetArch::One(arch),
                     libc: None,
                     tv: false,
@@ -232,7 +240,20 @@ mod tests {
         let release = source.releases("jellyfin").unwrap().remove(0);
         assert_eq!(servers::asked_in(&release.assets[0].url), Some("jellyfin"));
         assert!(release.assets[0].size > 100_000_000);
-        assert!(!source.available_on(&Platform::preset("android-arm64").unwrap()));
+    }
+
+    /// Set up from there on another computer at home.
+    #[test]
+    fn a_device_that_cannot_run_one_itself_has_them_too() {
+        for preset in ["windows-x64", "macos-arm64", "android-arm64", "android-arm32"] {
+            let platform = Platform::preset(preset).unwrap();
+            let source = on(preset, None);
+            assert!(source.available_on(&platform), "{preset}");
+            let asset = source.releases("jellyfin").unwrap().remove(0).assets.remove(0);
+            assert!(asset.size > 100_000_000, "{preset}");
+            let fits = crate::compat::evaluate(asset.info.as_ref().unwrap(), &platform);
+            assert!(fits.level != crate::compat::Level::Incompatible, "{preset}: {:?}", fits.note);
+        }
     }
 
     #[test]

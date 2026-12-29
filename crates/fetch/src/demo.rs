@@ -2245,6 +2245,7 @@ pub fn system_repos() -> Vec<crate::source::system::Backend> {
                     "noble-updates/main",
                     "amd64",
                 ),
+                package("podman", "4.9.3-1", "Runs containers without a daemon.", "noble/universe", "amd64"),
             ],
             installed: vec![("harbor".into(), "5.0.3+ds1-2ubuntu1".into())],
         },

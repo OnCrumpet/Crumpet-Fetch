@@ -250,26 +250,57 @@ if ! grep -qF "$2" "$list"; then
   sync "$list"
 fi"#; // (not shown)
 
-/// Take it off the list again.
+/// Take it off the list again. The others on it are how the person gets into that computer:
+/// the new list takes the old one's place only once it is whole. (`grep` says 1 where nothing
+/// is left, and more than that where it could not write.)
 const LET_OUT: &str = r#"set -e
 list="$HOME/.ssh/authorized_keys"
 [ -f "$list" ] || exit 0
-grep -vF "$1" "$list" > "$list.new" || true
-cat "$list.new" > "$list"
-rm -f "$list.new""#; // (not shown)
+list=$(readlink -f "$list")
+umask 077
+grep -vF "$1" "$list" > "$list.new" || [ $? = 1 ] || { rm -f "$list.new"; exit 1; }
+sync "$list.new"
+mv -f "$list.new" "$list""#; // (not shown)
 
 /// The part of a line in `authorized_keys` that is the key itself.
 fn bare(line: &str) -> &str {
     line.split_whitespace().find(|word| word.starts_with("AAAA")).unwrap_or(line)
 }
 
+/// The way to a computer: the connection, made again where it broke off.
+struct Way {
+    address: String,
+    user: String,
+    /// The key it showed when it was added.
+    shown: String,
+    key: Key,
+    session: Mutex<Option<Arc<Handle<Seen>>>>,
+}
+
+impl Way {
+    fn session(&self) -> Result<Arc<Handle<Seen>>> {
+        let mut session = hold(&self.session);
+        if let Some(there) = session.as_ref().filter(|there| !there.is_closed()) {
+            return Ok(there.clone());
+        }
+        let before = PublicKey::from_openssh(&self.shown).map_err(|e| Error::Parse(e.to_string()))?;
+        let handle = wait(async {
+            let (mut handle, _) = reach(&self.address, Some(before)).await?;
+            with_key(&mut handle, &self.user, &self.key).await?;
+            Ok::<_, Error>(handle)
+        })?;
+        let handle = Arc::new(handle);
+        *session = Some(handle.clone());
+        Ok(handle)
+    }
+}
+
 /// One of the person's other computers.
 pub struct Remote {
     known: Known,
-    key: Key,
+    way: Arc<Way>,
     /// Their password there, while the store runs.
     password: Mutex<Option<String>>,
-    session: Mutex<Option<Arc<Handle<Seen>>>>,
     /// The ports of that computer that can be opened from here, and where.
     ways: Mutex<BTreeMap<u16, u16>>,
 }
@@ -277,7 +308,9 @@ pub struct Remote {
 impl Remote {
     /// One that was added before. Nothing is asked of it yet.
     pub fn new(known: Known, key: Key) -> Remote {
-        Remote { known, key, password: Mutex::default(), session: Mutex::default(), ways: Mutex::default() }
+        let (address, user, shown) = (known.address.clone(), known.user.clone(), known.key.clone());
+        let way = Arc::new(Way { address, user, shown, key, session: Mutex::default() });
+        Remote { known, way, password: Mutex::default(), ways: Mutex::default() }
     }
 
     /// Add the computer at `address`: sign in once, and have this device's key let in there.
@@ -295,9 +328,10 @@ impl Remote {
         let known =
             Known { name: String::new(), address: address.into(), user: user.into(), key: shown, ..Known::default() };
         let mut remote = Remote::new(known, key);
-        *hold(&remote.session) = Some(Arc::new(handle));
+        *hold(&remote.way.session) = Some(Arc::new(handle));
         let machine: &dyn Machine = &remote;
-        let system = machine.script("uname -s; uname -n; command -v midclt || true", &[])?; // (not shown)
+        let system =
+            machine.script("uname -s; uname -n; command -v midclt >/dev/null && cat /etc/version || true", &[])?; // (not shown)
         let mut lines = system.lines();
         if lines.next() != Some("Linux") {
             return Err(Told::new("That computer can't run home server apps.")
@@ -306,15 +340,15 @@ impl Remote {
         }
         let name = lines.next().unwrap_or(address).split('.').next().unwrap_or(address).to_string();
         // (A TrueNAS that is new enough was found by its own interface before this.)
-        if lines.next().is_some() {
-            return Err(super::truenas::too_old());
+        if let Some(version) = lines.next() {
+            return Err(super::truenas::not_found(version));
         }
-        let line = remote.key.line()?;
+        let line = remote.way.key.line()?;
         machine.script(LET_IN, &[&line, bare(&line)])?;
         remote.known.name = name;
         // The key has to work before the password is let go.
-        *hold(&remote.session) = None;
-        remote.session()?;
+        *hold(&remote.way.session) = None;
+        remote.way.session()?;
         remote.remember(password);
         Ok(remote)
     }
@@ -323,27 +357,10 @@ impl Remote {
         &self.known
     }
 
-    /// The connection, made again where it broke off.
-    fn session(&self) -> Result<Arc<Handle<Seen>>> {
-        let mut session = hold(&self.session);
-        if let Some(there) = session.as_ref().filter(|there| !there.is_closed()) {
-            return Ok(there.clone());
-        }
-        let before = PublicKey::from_openssh(&self.known.key).map_err(|e| Error::Parse(e.to_string()))?;
-        let handle = wait(async {
-            let (mut handle, _) = reach(&self.known.address, Some(before)).await?;
-            with_key(&mut handle, &self.known.user, &self.key).await?;
-            Ok::<_, Error>(handle)
-        })?;
-        let handle = Arc::new(handle);
-        *session = Some(handle.clone());
-        Ok(handle)
-    }
-
     /// Run what `line` says there. The first thing said on its error output is its number,
     /// by which it can be stopped.
     fn line(&self, line: &str, input: &str, going: &dyn Fn() -> bool) -> Result<Output> {
-        let session = self.session()?;
+        let session = self.way.session()?;
         let mut number = String::new();
         let ended = wait(async {
             let channel = session.channel_open_session().await.map_err(broke_off)?;
@@ -484,20 +501,21 @@ impl Machine for Remote {
     /// A door on this device alone that leads to the port over there, open while the store
     /// runs. What goes through it is sealed on its way.
     fn web(&self, port: u16) -> Result<String> {
-        self.session()?;
+        self.way.session()?;
         let mut ways = hold(&self.ways);
         if let Some(here) = ways.get(&port) {
             return Ok(format!("http://127.0.0.1:{here}")); // (not shown)
         }
         let door = wait(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
         let here = door.local_addr()?.port();
-        let session = hold(&self.session).clone();
-        let Some(session) = session else { return Err(no_answer(String::new())) };
+        let way = self.way.clone();
         wait(async {
             tokio::spawn(async move {
                 while let Ok((mut from, _)) = door.accept().await {
-                    let session = session.clone();
+                    let way = way.clone();
                     tokio::spawn(async move {
+                        // (The connection there is now: the one from before may have broken off.)
+                        let Ok(Ok(session)) = tokio::task::spawn_blocking(move || way.session()).await else { return };
                         let way = session.channel_open_direct_tcpip("127.0.0.1", port.into(), "127.0.0.1", 0).await;
                         if let Ok(way) = way {
                             let _ = tokio::io::copy_bidirectional(&mut from, &mut way.into_stream()).await;
@@ -521,7 +539,7 @@ impl Machine for Remote {
 
     /// Leave no key there.
     fn let_go(&self) -> Result<()> {
-        let line = self.key.line()?;
+        let line = self.way.key.line()?;
         (self as &dyn Machine).script(LET_OUT, &[bare(&line)]).map(drop)
     }
 }
@@ -553,6 +571,25 @@ mod tests {
         home: PathBuf,
         address: String,
         door: tokio::task::JoinHandle<()>,
+        inside: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
+    }
+
+    impl Cellar {
+        /// Every connection breaks off, and it can be reached again.
+        fn breaks_off(&self) {
+            hold(&self.inside).drain(..).for_each(|one| one.abort());
+        }
+    }
+
+    /// Until it is so, with a limit.
+    fn until(what: &str, so: impl Fn() -> bool) {
+        for _ in 0..500 {
+            if so() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("never: {what}");
     }
 
     #[derive(Clone)]
@@ -709,25 +746,29 @@ mod tests {
         let door = wait(tokio::net::TcpListener::bind(at)).unwrap();
         let address = door.local_addr().unwrap().to_string();
         let guard = Guard { home: home.clone(), only_asks, given: Arc::default() };
+        let inside: Arc<Mutex<Vec<tokio::task::AbortHandle>>> = Arc::default();
+        let came = inside.clone();
         let door = wait(async move {
             tokio::spawn(async move {
                 while let Ok((from, _)) = door.accept().await {
                     let guard = Guard { given: Arc::default(), ..guard.clone() };
                     let config = config.clone();
-                    tokio::spawn(async move {
+                    let one = tokio::spawn(async move {
                         if let Ok(session) = server::run_stream(config, from, guard).await {
                             let _ = session.await;
                         }
                     });
+                    hold(&came).push(one.abort_handle());
                 }
             })
         });
-        Cellar { home, address, door }
+        Cellar { home, address, door, inside }
     }
 
     impl Drop for Cellar {
         fn drop(&mut self) {
             self.door.abort();
+            self.breaks_off();
             let _ = std::fs::remove_dir_all(&self.home);
         }
     }
@@ -778,7 +819,7 @@ mod tests {
         // The other one lets anybody in who has the key: it must not get as far as being told.
         let list = std::fs::read(there.home.join(".ssh/authorized_keys")).unwrap();
         drop(there);
-        std::thread::sleep(Duration::from_millis(200));
+        until("it is off", || std::net::TcpStream::connect(&address).is_err());
         let other = cellar("other", "127.0.0.1:0", 2, false);
         std::fs::create_dir_all(other.home.join(".ssh")).unwrap();
         std::fs::write(other.home.join(".ssh/authorized_keys"), list).unwrap();
@@ -787,7 +828,7 @@ mod tests {
         assert!(why.to_string().contains("Another computer answers"), "{why}");
         // And one that is not there at all says that.
         let why = Remote::new(Known { address, ..known }, key()).ask(&["true"]).err().unwrap();
-        assert!(why.to_string().contains("doesn't"), "{why}");
+        assert!(why.to_string().contains("doesn't take connections"), "{why}");
     }
 
     /// Words get there as they are, what is read and printed too, and how it ended.
@@ -811,10 +852,12 @@ mod tests {
         let started = std::time::Instant::now();
         let going = || started.elapsed() < Duration::from_millis(600);
         assert!(matches!(far.run(&["sh", "-c", &script], "", &going), Err(Error::Cancelled)));
-        std::thread::sleep(Duration::from_millis(300));
-        let last = std::fs::read(&file).unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(std::fs::read(&file).unwrap(), last, "it goes on");
+        // (It writes twenty times a second: the same for this long, and it is over.)
+        until("it stops", || {
+            let last = std::fs::read(&file).unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+            std::fs::read(&file).unwrap() == last
+        });
     }
 
     #[test]
@@ -832,12 +875,17 @@ mod tests {
         let at = far.web(port).unwrap();
         assert_eq!(far.web(port).unwrap(), at);
         assert_ne!(at, format!("http://127.0.0.1:{port}"));
-        for _ in 0..2 {
+        let open = || {
             let mut said = String::new();
             let mut way = std::net::TcpStream::connect(at.strip_prefix("http://").unwrap()).unwrap();
-            way.read_to_string(&mut said).unwrap();
-            assert_eq!(said, "the app");
-        }
+            let _ = way.read_to_string(&mut said);
+            said
+        };
+        assert_eq!((open().as_str(), open().as_str()), ("the app", "the app"));
+        // The computer was restarted, or the network was away for a moment: the same address
+        // goes on being good.
+        there.breaks_off();
+        until("it is reached again", || open() == "the app");
     }
 
     #[test]

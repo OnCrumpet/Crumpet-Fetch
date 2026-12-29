@@ -1,7 +1,7 @@
 //! What is written down about an app on its dataset, and how TrueNAS is told to run it.
 
 use super::super::quadlet::called;
-use super::super::Installed;
+use super::super::{now, Installed};
 use crumpet_fetch::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -34,11 +34,14 @@ pub(super) struct Doing {
     /// Removing: its data goes too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub data_too: bool,
+    /// When this began, in seconds, by the clock of whoever began it.
+    #[serde(default)]
+    pub since: u64,
 }
 
 impl Doing {
     pub fn new(stage: Stage, target: &Installed, snapshot: &str) -> Doing {
-        Doing { stage, target: slim(target), snapshot: snapshot.into(), data_too: false }
+        Doing { stage, target: slim(target), snapshot: snapshot.into(), data_too: false, since: now() }
     }
 }
 
@@ -69,9 +72,15 @@ pub(super) const DOING: &str = "org.crumpet:doing"; // (not shown)
 pub(super) const WORDS: &str = "org.crumpet:words"; // (not shown)
 pub(super) const KEPT: &str = "org.crumpet:kept"; // (not shown)
 
+/// Who changes the app `id`: on the dataset that all of them are in, since its own is made and
+/// taken away meanwhile.
+pub(super) fn held(id: &str) -> String {
+    format!("org.crumpet:held-{id}") // (not shown)
+}
+
 /// (Written in place of a note that is taken off: all the notes of one change are written
 /// together that way.)
-const NONE: &str = "none"; // (not shown)
+pub(super) const NONE: &str = "none"; // (not shown)
 
 /// TrueNAS takes a note of up to 1024 characters. A longer one is written in pieces, each
 /// under the name with its number behind it, and ends before the first that is [`NONE`].

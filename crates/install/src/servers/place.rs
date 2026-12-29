@@ -5,7 +5,7 @@
 use super::remote::{Key, Known, Remote};
 #[cfg(feature = "remote")]
 use super::truenas::TrueNas;
-use super::{account, Found, Installed, Machine, Podman, Ready, State, Step, Tell, Updated};
+use super::{account, Found, Installed, Machine, Mended, Podman, Ready, State, Step, Tell, Updated};
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::servers::Server;
@@ -23,7 +23,7 @@ pub trait Place: Send + Sync {
     fn install(&self, app: &Server, folders: &Folders, tell: Tell) -> Result<Installed>;
     fn update(&self, app: &Server, tell: Tell) -> Result<Updated>;
     fn go_back(&self, id: &str, tell: Tell) -> Result<Installed>;
-    fn mend(&self, id: &str, tell: Tell) -> Result<()>;
+    fn mend(&self, id: &str, tell: Tell) -> Result<Mended>;
     fn share(&self, id: &str, shared: bool, tell: Tell) -> Result<Installed>;
     fn give_folders(&self, id: &str, folders: &Folders, tell: Tell) -> Result<Installed>;
     fn turn(&self, id: &str, on: bool, tell: Tell) -> Result<Installed>;
@@ -109,7 +109,7 @@ impl Place for Computer {
     fn go_back(&self, id: &str, tell: Tell) -> Result<Installed> {
         self.podman()?.go_back(id, tell)
     }
-    fn mend(&self, id: &str, tell: Tell) -> Result<()> {
+    fn mend(&self, id: &str, tell: Tell) -> Result<Mended> {
         self.podman()?.mend(id, tell)
     }
     fn share(&self, id: &str, shared: bool, tell: Tell) -> Result<Installed> {
@@ -295,8 +295,8 @@ impl Place for Pretend {
             found.before = None;
         })
     }
-    fn mend(&self, _: &str, _: Tell) -> Result<()> {
-        Ok(())
+    fn mend(&self, _: &str, _: Tell) -> Result<Mended> {
+        Ok(Mended::Nothing)
     }
     fn share(&self, id: &str, shared: bool, _: Tell) -> Result<Installed> {
         self.change(id, |found| found.installed.shared = shared)

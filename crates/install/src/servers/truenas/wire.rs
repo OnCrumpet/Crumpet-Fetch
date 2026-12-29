@@ -3,7 +3,7 @@
 
 use super::super::pinned::{self, Line};
 use crumpet_fetch::error::{Error, Result};
-use crumpet_fetch::told::Told;
+use crumpet_fetch::told::{Action, Told};
 use rustls::{ClientConnection, StreamOwned};
 use serde_json::{json, Value};
 use std::net::TcpStream;
@@ -177,9 +177,23 @@ fn spoken(versions: &[String]) -> Option<&String> {
     later.min_by_key(|(number, _)| number.clone()).map(|(_, version)| version)
 }
 
-pub(in super::super) fn too_old() -> Error {
+fn too_old() -> Error {
     Told::new("This TrueNAS is too old for home server apps.")
         .detail("Update it to version 25.10 or later, on its own page under System.")
+        .into()
+}
+
+/// A TrueNAS that was reached over SSH, though not on its own page: too old, or the page is
+/// elsewhere. `version` is what it says of itself (`25.10.1`, `TrueNAS-SCALE-24.04.2`).
+pub(in super::super) fn not_found(version: &str) -> Error {
+    let from = version.find(|c: char| c.is_ascii_digit()).unwrap_or(version.len());
+    let mut numbers = version[from..].split('.').map(|part| part.trim().parse::<u32>().unwrap_or(0));
+    if (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0)) < (25, 10) {
+        return too_old();
+    }
+    Told::new("This TrueNAS doesn't answer on its own page.")
+        .detail("Type the address you open that page with, with its port if there is one, such as nas.local:8443.")
+        .action(Action::TryAgain)
         .into()
 }
 
@@ -237,7 +251,16 @@ impl Wire {
         Wire { host, port, certificate, user, key, talk: Mutex::default() }
     }
 
+    /// (What goes wrong on the way says nothing of the apps there: a TrueNAS that is still
+    /// starting answers with an error page.)
     fn connect(&self) -> Result<Talk> {
+        self.sign_in().map_err(|e| match e {
+            Error::Parse(why) | Error::Unsupported(why) => Error::Network(why),
+            e => e,
+        })
+    }
+
+    fn sign_in(&self) -> Result<Talk> {
         let reach = || pinned::reach(&self.host, self.port, Some(&self.certificate), ANSWER);
         let all = versions(reach()?, &self.host)?;
         let mut talk = Talk::open(reach()?, &self.host, spoken(&all).ok_or_else(too_old)?)?;
@@ -328,6 +351,15 @@ mod tests {
         // (Once those are given up, the first after them.)
         assert_eq!(of(&["v29.0.0", "v28.0.0"]).as_deref(), Some("v28.0.0"));
         assert_eq!(of(&["v25.04.0", "v25.04.2"]), None);
+    }
+
+    #[test]
+    fn a_new_one_whose_page_is_elsewhere_is_not_called_too_old() {
+        for (version, old) in
+            [("25.10.1", false), ("27.0.0-BETA.1", false), ("TrueNAS-SCALE-24.04.2", true), ("25.04", true), ("", true)]
+        {
+            assert_eq!(not_found(version).told("").summary.contains("too old"), old, "{version}");
+        }
     }
 
     #[test]

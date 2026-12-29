@@ -405,7 +405,7 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                     "It is kept apart from the rest of the computer it runs on, and needs no administrator rights"
                         .to_string(),
                     "It starts together with that computer".to_string(),
-                    "Only that computer can open it, until you share it with your home".to_string(),
+                    "You make your account in it first. Then your other devices can open it too".to_string(),
                 ],
                 command: None,
             };

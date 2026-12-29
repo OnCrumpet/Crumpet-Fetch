@@ -23,23 +23,25 @@
 mod notes;
 mod wire;
 
+use super::alone::{alone, still, Mark};
 use super::place::{Folders, Owner, Place};
-use super::podman::{sounds_wrong, Patience, PATIENCE};
+use super::podman::{not_running, sounds_wrong, Patience, PATIENCE};
 use super::remote::Known;
-use super::{account, Found, Installed, Ready, State, Step, Tell, Updated};
+use super::{account, away, long_ago, Found, Installed, Mended, Ready, State, Step, Tell, Updated};
 use crate::install::journal;
 use crumpet_fetch::error::{Error, Result};
-use crumpet_fetch::http::Http;
+use crumpet_fetch::http::{is_local, Http};
 use crumpet_fetch::model::human_size;
 use crumpet_fetch::servers::{key_ok, Server};
 use crumpet_fetch::told::{Action, Told, NAME};
-use notes::{compose, note, slim, Before, Doing, Notes, Stage, APP, BEFORE, DOING, KEPT, WORDS};
+use crumpet_fetch::version::is_newer;
+use notes::{compose, held, note, slim, Before, Doing, Notes, Stage, APP, BEFORE, DOING, KEPT, NONE, WORDS};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::net::ToSocketAddrs;
 use std::time::{Duration, Instant};
-pub(super) use wire::too_old;
-use wire::{hold, meet, reason, Asked, Wire};
+pub(super) use wire::not_found;
+use wire::{meet, reason, Asked, Wire};
 
 /// What stays free on the pool whatever is installed.
 const SPARE: u64 = 1_000_000_000;
@@ -50,9 +52,6 @@ const SNAPSHOT: &str = "crumpet-market-"; // (not shown)
 /// How often an app may be seen fallen over while it starts. (Some stop by themselves once,
 /// after setting themselves up.)
 const FALLS: u32 = 5;
-
-/// One change at a time.
-static CHANGING: Mutex<()> = Mutex::new(());
 
 /// The name of an app among TrueNAS's own.
 fn name_of(id: &str) -> String {
@@ -90,8 +89,35 @@ fn on(tell: Tell<'_>) -> impl FnMut(Step) -> bool + '_ {
     }
 }
 
+/// The one of these images that is pinned as `wanted`.
+fn image_of<'a>(images: &'a Value, wanted: &str) -> Option<&'a Value> {
+    let has =
+        |image: &&Value| image["repo_digests"].as_array().into_iter().flatten().any(|one| one.as_str() == Some(wanted));
+    images.as_array().into_iter().flatten().find(has)
+}
+
 fn not_there() -> Error {
     Error::NotFound("This app is not installed there.".into())
+}
+
+/// Where it is written who changes an app.
+struct Held<'a> {
+    nas: &'a TrueNas,
+    root: String,
+    key: String,
+}
+
+impl Mark for Held<'_> {
+    fn read(&self) -> Result<String> {
+        let said = self.nas.there(&self.root)?.unwrap_or_default();
+        let words = said["user_properties"][&self.key]["value"].as_str().unwrap_or(NONE);
+        Ok(if words == NONE { String::new() } else { words.into() })
+    }
+    fn write(&self, words: &str) -> Result<()> {
+        let words = if words.is_empty() { NONE } else { words };
+        let note = json!({"user_properties_update": [{"key": self.key, "value": words}]});
+        self.nas.ask("pool.dataset.update", json!([self.root, note])).map(drop)
+    }
 }
 
 /// A TrueNAS, as a place for server apps.
@@ -157,21 +183,19 @@ impl TrueNas {
     }
 
     fn wait_for(&self, job: u64, tell: &mut dyn FnMut(u64) -> bool) -> Result<()> {
-        let mut away: Option<Instant> = None;
+        let mut since: Option<Instant> = None;
         loop {
             let said = match self.ask("core.get_jobs", json!([[["id", "=", job]]])) {
                 Ok(said) => said,
                 // (It goes on over there whoever listens, so a network that drops out for a
                 // moment is no reason to give it up.)
-                Err(Error::Network(_))
-                    if away.get_or_insert_with(Instant::now).elapsed() < self.patience.pause * 60 =>
-                {
+                Err(e) if away(&e) && since.get_or_insert_with(Instant::now).elapsed() < self.patience.pause * 60 => {
                     std::thread::sleep(self.patience.pause);
                     continue;
                 }
                 Err(e) => return Err(e),
             };
-            away = None;
+            since = None;
             let one = &said[0];
             match one["state"].as_str() {
                 Some("SUCCESS") | None => return Ok(()),
@@ -201,8 +225,10 @@ impl TrueNas {
                 && job["arguments"].to_string().contains(&format!("\"{}\"", name_of(id)));
             if let (true, Some(job)) = (ours, job["id"].as_u64()) {
                 // (How it ended is found out from what is there.)
-                if let Err(e @ Error::Network(_)) = self.wait_for(job, &mut |_| true) {
-                    return Err(e);
+                if let Err(e) = self.wait_for(job, &mut |_| true) {
+                    if away(&e) {
+                        return Err(e);
+                    }
                 }
             }
         }
@@ -268,13 +294,34 @@ impl TrueNas {
         self.ask("pool.dataset.update", json!([self.dataset(id)?, {"user_properties_update": notes}])).map(drop)
     }
 
+    /// Do `work` while nobody else changes this app, from here or from another device.
+    fn alone<T>(&self, id: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        if !key_ok(id) {
+            return Err(not_there());
+        }
+        let root = self.root()?;
+        self.make(&root, Vec::new())?;
+        alone(
+            &format!("{}/{id}", self.known.address),
+            &Held { nas: self, root, key: held(id) },
+            self.patience.beat,
+            work,
+        )
+    }
+
+    fn still(&self, id: &str) -> Result<()> {
+        still(&Held { nas: self, root: self.root()?, key: held(id) })
+    }
+
     fn set_doing(&self, doing: &Doing) -> Result<()> {
+        self.still(&doing.target.app.id)?;
         self.write(&doing.target.app.id, note(DOING, Some(doing))?)
     }
 
     /// The change is over: this is how it is now. (That something is being done is the last
     /// of these notes.)
     fn done(&self, id: &str, app: Option<&Installed>, before: Option<&Before>) -> Result<()> {
+        self.still(id)?;
         // (Without the app, what is left there is its data.)
         let kept = note(KEPT, app.is_none().then_some(&true))?;
         self.write(id, [note(APP, app)?, note(BEFORE, before)?, kept, note::<Doing>(DOING, None)?].concat())?;
@@ -335,12 +382,11 @@ impl TrueNas {
             Some("STOPPED" | "STOPPING") | None if installed.off => State::Off,
             _ => State::Failed,
         };
-        Ok(Some(Found {
-            installed: installed.clone(),
-            state,
-            before: notes.before.as_ref().map(|before| before.installed.app.version.clone()),
-            unfinished: notes.doing.is_some(),
-        }))
+        // (In the middle of an update, that is the version it had.)
+        let switching = notes.doing.as_ref().is_some_and(|doing| doing.stage == Stage::Switching);
+        let before = if switching { notes.app.as_ref() } else { notes.before.as_ref().map(|before| &before.installed) };
+        let before = before.map(|before| before.app.version.clone());
+        Ok(Some(Found { installed: installed.clone(), state, before, unfinished: notes.doing.is_some() }))
     }
 
     fn stop(&self, id: &str) -> Result<()> {
@@ -422,8 +468,13 @@ impl TrueNas {
     fn download(&self, app: &Server, tell: Tell) -> Result<()> {
         let size = |sizes: &BTreeMap<String, u64>| sizes.get("x86_64").copied().unwrap_or(0);
         let (all, mut before) = (app.download("x86_64"), 0);
+        let there = self.ask("app.image.query", json!([]))?;
         for part in &app.parts {
             let its = size(&part.sizes);
+            if image_of(&there, &part.pinned()).is_some() {
+                before += its;
+                continue;
+            }
             self.have("app.image.pull", json!([{"image": part.pinned()}]), &mut |percent| {
                 tell(Step::Downloading(before + its / 100 * percent.min(100), all))
             })?;
@@ -437,10 +488,7 @@ impl TrueNas {
         let Ok(images) = self.ask("app.image.query", json!([])) else { return };
         let kept: Vec<String> = kept.iter().flat_map(|one| pinned(one)).collect();
         for wanted in pinned(gone).into_iter().filter(|one| !kept.contains(one)) {
-            let this = |image: &&Value| {
-                image["repo_digests"].as_array().into_iter().flatten().any(|one| one.as_str() == Some(&wanted))
-            };
-            if let Some(image) = images.as_array().into_iter().flatten().find(this) {
+            if let Some(image) = image_of(&images, &wanted) {
                 // (Turned down where something else runs it.)
                 let _ = self.ask("app.image.delete", json!([image["id"], {"force": false}]));
             }
@@ -574,20 +622,22 @@ impl TrueNas {
         self.delete(&self.again(id)?)?;
         self.make_again(&target.app)?;
         // (The way back is not called off: there would be nothing to go to.)
-        self.start(target, self.patience.update, &mut on(tell)).map_err(|why| match why {
-            Error::Network(_) => why,
-            why => Told::new(format!("{NAME} isn't running."))
-                .plain("The app isn't running.")
-                .detail(self.in_its_words(id, &why))
-                .action(Action::TryAgain)
-                .with_log()
-                .into(),
+        self.start(target, self.patience.update, &mut on(tell)).map_err(|why| match away(&why) {
+            true => why,
+            false => not_running(self.in_its_words(id, &why)),
         })?;
-        self.done(id, Some(target), None)
+        // (An update that failed leaves the older way back as it was. Its snapshot is an older
+        // one, which going back to a newer one does not touch.)
+        let notes = self.notes(id)?.ok_or_else(not_there)?;
+        let older = notes.before.filter(|before| before.snapshot != doing.snapshot);
+        self.done(id, Some(target), older.as_ref())
     }
 
     fn change(&self, id: &str, change: &dyn Fn(&mut Installed), tell: Tell) -> Result<Installed> {
-        let _one_at_a_time = hold(&CHANGING);
+        self.alone(id, || self.change_now(id, change, tell))
+    }
+
+    fn change_now(&self, id: &str, change: &dyn Fn(&mut Installed), tell: Tell) -> Result<Installed> {
         self.mended(id, tell)?;
         let (notes, old) = self.installed(id)?;
         let mut new = old.clone();
@@ -605,7 +655,7 @@ impl TrueNas {
         let (new, id) = (&doing.target, &doing.target.app.id);
         let why = match self.start(new, self.patience.first, tell) {
             Ok(()) => return self.done(id, Some(new), notes.before.as_ref()),
-            Err(e @ Error::Network(_)) => return Err(e),
+            Err(e) if away(&e) => return Err(e),
             Err(why) => why,
         };
         let Some(old) = &notes.app else { return Err(why) };
@@ -627,7 +677,7 @@ impl TrueNas {
     /// An update that was cut off after the new version was put in place. That one may be
     /// converting a large library since, which must not be disturbed: where it runs it is left
     /// to it, and asked again another time.
-    fn switch_again(&self, doing: &Doing, notes: &Notes, tell: Tell) -> Result<()> {
+    fn switch_again(&self, doing: &Doing, notes: &Notes, tell: Tell) -> Result<Mended> {
         let (target, id) = (&doing.target, &doing.target.app.id);
         let now = notes.app.as_ref().ok_or_else(not_there)?;
         let there = self.its_state(id)?.filter(|(state, containers)| {
@@ -645,13 +695,19 @@ impl TrueNas {
             }),
         };
         match up {
-            Ok(true) => self.switched(doing, notes, now),
-            Ok(false) => Ok(()),
+            Ok(true) => self.switched(doing, notes, now).map(|()| Mended::Finished),
+            Ok(false) => Ok(Mended::Starting),
             // (Not the app's doing.)
-            Err(e @ Error::Network(_)) => Err(e),
+            Err(e) if away(&e) => Err(e),
             Err(why) => {
-                journal::note(format!("It did not start: {}", self.in_its_words(id, &why))); // (not shown)
-                self.back_to(now, &doing.snapshot, target, tell)
+                let why = self.in_its_words(id, &why);
+                journal::note(format!("It did not start: {why}")); // (not shown)
+                                                                   // (It may have been in use since, with nobody here to see that it had come up.
+                                                                   // What was put into it then is not for anyone but the person to throw away.)
+                if long_ago(doing.since) {
+                    return Ok(Mended::Stuck(why));
+                }
+                self.back_to(now, &doing.snapshot, target, tell).map(|()| Mended::WentBack(why))
             }
         }
     }
@@ -671,34 +727,175 @@ impl TrueNas {
 
     /// Before something else is done with it.
     fn mended(&self, id: &str, tell: Tell) -> Result<()> {
-        self.mend_now(id, tell)?;
-        match self.notes(id)?.is_some_and(|notes| notes.doing.is_some()) {
-            false => Ok(()),
-            true => Err(Told::new(format!("{NAME} is still starting after its update."))
-                .plain("The app is still starting after its update.")
-                .detail("With a large library that can take a while. Try again when it is running.")
-                .action(Action::TryAgain)
-                .into()),
-        }
+        self.mend_now(id, tell)?.or_why()
     }
 
-    fn mend_now(&self, id: &str, tell: Tell) -> Result<()> {
-        let Some(notes) = self.notes(id)? else { return Ok(()) };
-        let Some(doing) = &notes.doing else { return Ok(()) };
+    fn mend_now(&self, id: &str, tell: Tell) -> Result<Mended> {
+        let Some(notes) = self.notes(id)? else { return Ok(Mended::Nothing) };
+        let Some(doing) = &notes.doing else { return Ok(Mended::Nothing) };
         self.settled(id)?;
         journal::note(format!("Finishing what was cut off: {:?}", doing.stage)); // (not shown)
-        match doing.stage {
+        let done = match doing.stage {
             Stage::Installing => match self.set_up(doing, tell) {
                 Ok(()) => self.done(id, Some(&doing.target), None),
-                Err(e @ Error::Network(_)) => Err(e),
-                Err(_) => self.take_back(doing),
+                Err(e) if away(&e) => return Err(e),
+                Err(why) => {
+                    let why = self.in_its_words(id, &why);
+                    // (As after an update: it may have been in use since.)
+                    if long_ago(doing.since) {
+                        return Ok(Mended::Stuck(why));
+                    }
+                    return self.take_back(doing).map(|()| Mended::TakenOff(why));
+                }
             },
             Stage::Copying => self.undo_copying(&notes, notes.app.as_ref().ok_or_else(not_there)?, tell),
             Stage::Changing => self.finish_changing(doing, &notes, tell),
-            Stage::Switching => self.switch_again(doing, &notes, tell),
+            Stage::Switching => return self.switch_again(doing, &notes, tell),
             Stage::GoingBack => self.finish_going_back(doing, tell),
             Stage::Removing => self.take_away(doing, &notes),
+        };
+        done.map(|()| Mended::Finished)
+    }
+
+    fn install_now(&self, app: &Server, folders: &Folders, tell: Tell) -> Result<Installed> {
+        let id = &app.id;
+        self.mended(id, tell)?;
+        let notes = self.notes(id)?.unwrap_or_default();
+        if let Some(there) = notes.app {
+            return Ok(there);
         }
+        // (An app that waits for its owner is not where one would look for it. Whether data
+        // that was kept has one is only known once the app runs: `has_owner` moves it then.)
+        let waits = account::known(app);
+        let mut installed = slim(&Installed::of(app.clone(), self.free_port((!waits).then_some(app.port))?));
+        installed.shared = !waits;
+        installed.folders = self.allowed(app, folders)?;
+        self.room_for(app)?;
+        self.download(app, tell)?;
+        journal::note(format!("Setting up {} {}", app.name, app.version)); // (not shown)
+        let snapshot = if notes.kept { fresh(SNAPSHOT)? } else { String::new() };
+        let doing = Doing::new(Stage::Installing, &installed, &snapshot);
+        match self.set_up(&doing, tell) {
+            Ok(()) => {
+                self.done(id, Some(&installed), None)?;
+                Ok(installed)
+            }
+            // (Out of reach: finished, or taken back, by `mend`.)
+            Err(e) if away(&e) => Err(e),
+            Err(Error::Cancelled) => self.take_back(&doing).and(Err(Error::Cancelled)),
+            Err(why) => {
+                let why = self.in_its_words(id, &why);
+                self.take_back(&doing)?;
+                Err(Told::new(format!("{NAME} didn't start, so it was taken off again."))
+                    .plain("The app didn't start, so it was taken off again.")
+                    .detail(why)
+                    .action(Action::TryAgain)
+                    .with_log()
+                    .into())
+            }
+        }
+    }
+
+    fn update_now(&self, app: &Server, tell: Tell) -> Result<Updated> {
+        let id = &app.id;
+        self.mended(id, tell)?;
+        let (notes, now) = self.installed(id)?;
+        if now.app.same_images(app) || is_newer(&now.app.version, &app.version) {
+            return Ok(Updated::Same);
+        }
+        let target = slim(&now.updated(app));
+        self.room_for(app)?;
+        self.download(app, tell)?;
+        journal::note(format!("Updating {} from {} to {}", app.name, now.app.version, app.version)); // (not shown)
+        let mut doing = Doing::new(Stage::Copying, &target, &fresh(SNAPSHOT)?);
+        self.set_doing(&doing)?;
+        tell(Step::Copying);
+        let copied = self.stop(id).and_then(|()| {
+            self.ask("pool.snapshot.create", json!([{"dataset": self.dataset(id)?, "name": doing.snapshot}]))
+        });
+        match copied {
+            Ok(_) => {}
+            Err(e) if away(&e) => return Err(e),
+            Err(e) => {
+                // Nothing of it has changed: as it was, and running again.
+                self.undo_copying(&notes, &now, tell)?;
+                return Err(Told::new(format!("{NAME} wasn't updated: its data couldn't be copied first."))
+                    .plain("The app wasn't updated: its data couldn't be copied first.")
+                    .detail(format!("It runs as before. The computer said: {e}"))
+                    .action(Action::TryAgain)
+                    .into());
+            }
+        }
+        doing.stage = Stage::Switching;
+        self.set_doing(&doing)?;
+        let why = match self.start(&doing.target, self.patience.update, tell) {
+            Ok(()) => return self.switched(&doing, &notes, &now).map(|()| Updated::Yes),
+            Err(e) if away(&e) => return Err(e),
+            Err(why) => why,
+        };
+        let said = self.in_its_words(id, &why);
+        journal::note(format!("It did not start: {said}")); // (not shown)
+        self.back_to(&now, &doing.snapshot, &doing.target, tell)?;
+        match why {
+            Error::Cancelled => Err(Error::Cancelled),
+            _ => Ok(Updated::WentBack(said)),
+        }
+    }
+
+    fn go_back_now(&self, id: &str, tell: Tell) -> Result<Installed> {
+        let notes = self.notes(id)?.ok_or_else(not_there)?;
+        // (Straight from an update that is not finished: it is what the person has enough of.)
+        if let (Some(doing), Some(now)) = (&notes.doing, &notes.app) {
+            if doing.stage == Stage::Switching {
+                self.settled(id)?;
+                self.back_to(now, &doing.snapshot, &doing.target, tell)?;
+                return Ok(now.clone());
+            }
+        }
+        self.mend_now(id, tell)?;
+        let (notes, now) = self.installed(id)?;
+        let before =
+            notes.before.ok_or_else(|| Error::NotFound("There is no earlier version to go back to.".into()))?;
+        self.download(&before.installed.app, tell)?;
+        // (What the person chose since stays: only the version and the data go back.)
+        let mut old = Installed { app: before.installed.app, ..now.clone() };
+        // (Its data is from before it had an owner, whom anyone at home could become now: to
+        // where it was then, until it has one again.)
+        if !before.installed.shared {
+            (old.port, old.shared) = (before.installed.port, false);
+        }
+        self.back_to(&old, &before.snapshot, &now, tell)?;
+        Ok(old)
+    }
+
+    fn remove_now(&self, id: &str, data_too: bool) -> Result<()> {
+        let Some(notes) = self.notes(id)? else { return Ok(()) };
+        self.settled(id)?;
+        let cut_off = notes.doing.as_ref().map(|doing| &doing.target);
+        let Some(target) = notes.app.as_ref().or(cut_off) else {
+            return if data_too && notes.kept { self.delete(&self.dataset(id)?) } else { Ok(()) };
+        };
+        if let Some(cut_off) = cut_off {
+            self.drop_images(cut_off, &[target]);
+        }
+        let mut doing = Doing::new(Stage::Removing, target, "");
+        doing.data_too = data_too;
+        self.set_doing(&doing)?;
+        self.take_away(&doing, &notes)
+    }
+
+    /// Where the store itself asks the app something, a password too: only ever at an address of
+    /// the home network. A name such as `nas.example.org` does not show that it is one, so it
+    /// is looked up.
+    fn near(&self, installed: &Installed) -> Result<String> {
+        let named = self.address(installed)?;
+        if is_local(&named) {
+            return Ok(named);
+        }
+        let host = self.way.host();
+        let found = (host.trim_matches(['[', ']']), installed.port).to_socket_addrs();
+        let mut found = found.into_iter().flatten().map(|at| format!("http://{at}")); // (not shown)
+        Ok(found.find(|at| is_local(at)).unwrap_or(named))
     }
 
     /// To its usual port, now that it has its owner.
@@ -736,7 +933,16 @@ impl Place for TrueNas {
         let how = json!({"extra": {"retrieve_children": false}, "select": ["id"]}); // (not shown)
         let said = self.ask("pool.dataset.query", json!([[["id", "^", root]], how]))?;
         let ids = said.as_array().into_iter().flatten().filter_map(|one| one["id"].as_str()?.strip_prefix(&root));
-        Ok(ids.filter(|id| key_ok(id)).filter_map(|id| self.find(id).ok().flatten()).collect())
+        let mut all = Vec::new();
+        for id in ids.filter(|id| key_ok(id)) {
+            match self.find(id) {
+                Ok(found) => all.extend(found),
+                // (What is written there makes no sense. The others are there all the same.)
+                Err(Error::Parse(why)) => journal::note(format!("{id} can't be read: {why}")), // (not shown)
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(all)
     }
 
     fn find(&self, id: &str) -> Result<Option<Found>> {
@@ -747,127 +953,39 @@ impl Place for TrueNas {
     }
 
     fn install(&self, app: &Server, folders: &Folders, tell: Tell) -> Result<Installed> {
-        let _one_at_a_time = hold(&CHANGING);
         if let Some(problem) = app.problem() {
             return Err(Error::Unsupported(problem));
         }
-        let id = &app.id;
-        self.mended(id, tell)?;
-        let notes = self.notes(id)?.unwrap_or_default();
-        if let Some(there) = notes.app {
-            return Ok(there);
-        }
-        // (An app that waits for its owner is not where one would look for it.)
-        let waits = account::known(app) && !notes.kept;
-        let mut installed = slim(&Installed::of(app.clone(), self.free_port((!waits).then_some(app.port))?));
-        installed.shared = !waits;
-        installed.folders = self.allowed(app, folders)?;
-        self.room_for(app)?;
-        self.download(app, tell)?;
-        journal::note(format!("Setting up {} {}", app.name, app.version)); // (not shown)
-        let snapshot = if notes.kept { fresh(SNAPSHOT)? } else { String::new() };
-        let doing = Doing::new(Stage::Installing, &installed, &snapshot);
-        match self.set_up(&doing, tell) {
-            Ok(()) => {
-                self.done(id, Some(&installed), None)?;
-                Ok(installed)
-            }
-            // (Out of reach: finished, or taken back, by `mend`.)
-            Err(e @ Error::Network(_)) => Err(e),
-            Err(Error::Cancelled) => self.take_back(&doing).and(Err(Error::Cancelled)),
-            Err(why) => {
-                let why = self.in_its_words(id, &why);
-                self.take_back(&doing)?;
-                Err(Told::new(format!("{NAME} didn't start, so it was taken off again."))
-                    .plain("The app didn't start, so it was taken off again.")
-                    .detail(why)
-                    .action(Action::TryAgain)
-                    .with_log()
-                    .into())
-            }
-        }
+        self.alone(&app.id, || self.install_now(app, folders, tell))
     }
 
     fn update(&self, app: &Server, tell: Tell) -> Result<Updated> {
-        let _one_at_a_time = hold(&CHANGING);
         if let Some(problem) = app.problem() {
             return Err(Error::Unsupported(problem));
         }
-        let id = &app.id;
-        self.mended(id, tell)?;
-        let (notes, now) = self.installed(id)?;
-        if now.app.same_images(app) {
-            return Ok(Updated::Same);
-        }
-        let mut target = slim(&Installed { app: app.clone(), ..now.clone() });
-        target.folders.retain(|key, _| app.folders.iter().any(|folder| folder.key == *key));
-        self.room_for(app)?;
-        self.download(app, tell)?;
-        journal::note(format!("Updating {} from {} to {}", app.name, now.app.version, app.version)); // (not shown)
-        let mut doing = Doing::new(Stage::Copying, &target, &fresh(SNAPSHOT)?);
-        self.set_doing(&doing)?;
-        tell(Step::Copying);
-        let copied = self.stop(id).and_then(|()| {
-            self.ask("pool.snapshot.create", json!([{"dataset": self.dataset(id)?, "name": doing.snapshot}]))
-        });
-        match copied {
-            Ok(_) => {}
-            Err(e @ Error::Network(_)) => return Err(e),
-            Err(e) => {
-                // Nothing of it has changed: as it was, and running again.
-                self.undo_copying(&notes, &now, tell)?;
-                return Err(Told::new(format!("{NAME} wasn't updated: its data couldn't be copied first."))
-                    .plain("The app wasn't updated: its data couldn't be copied first.")
-                    .detail(format!("It runs as before. The computer said: {e}"))
-                    .action(Action::TryAgain)
-                    .into());
-            }
-        }
-        doing.stage = Stage::Switching;
-        self.set_doing(&doing)?;
-        let why = match self.start(&doing.target, self.patience.update, tell) {
-            Ok(()) => return self.switched(&doing, &notes, &now).map(|()| Updated::Yes),
-            Err(e @ Error::Network(_)) => return Err(e),
-            Err(why) => why,
-        };
-        let said = self.in_its_words(id, &why);
-        journal::note(format!("It did not start: {said}")); // (not shown)
-        self.back_to(&now, &doing.snapshot, &doing.target, tell)?;
-        match why {
-            Error::Cancelled => Err(Error::Cancelled),
-            _ => Ok(Updated::WentBack(said)),
-        }
+        self.alone(&app.id, || self.update_now(app, tell))
     }
 
     fn go_back(&self, id: &str, tell: Tell) -> Result<Installed> {
-        let _one_at_a_time = hold(&CHANGING);
-        let notes = self.notes(id)?.ok_or_else(not_there)?;
-        // (Straight from an update that is not finished: it is what the person has enough of.)
-        if let (Some(doing), Some(now)) = (&notes.doing, &notes.app) {
-            if doing.stage == Stage::Switching {
-                self.settled(id)?;
-                self.back_to(now, &doing.snapshot, &doing.target, tell)?;
-                return Ok(now.clone());
-            }
+        self.alone(id, || self.go_back_now(id, tell))
+    }
+
+    fn mend(&self, id: &str, tell: Tell) -> Result<Mended> {
+        match self.notes(id)?.is_some_and(|notes| notes.doing.is_some()) {
+            true => self.alone(id, || self.mend_now(id, tell)),
+            false => Ok(Mended::Nothing),
         }
-        self.mend_now(id, tell)?;
-        let (notes, now) = self.installed(id)?;
-        let before =
-            notes.before.ok_or_else(|| Error::NotFound("There is no earlier version to go back to.".into()))?;
-        self.download(&before.installed.app, tell)?;
-        // (What the person chose since stays: only the version and the data go back.)
-        let old = Installed { app: before.installed.app, ..now.clone() };
-        self.back_to(&old, &before.snapshot, &now, tell)?;
-        Ok(old)
     }
 
-    fn mend(&self, id: &str, tell: Tell) -> Result<()> {
-        let _one_at_a_time = hold(&CHANGING);
-        self.mend_now(id, tell)
-    }
-
-    fn share(&self, id: &str, shared: bool, tell: Tell) -> Result<Installed> {
-        self.change(id, &|one| one.shared = shared, tell)
+    fn share(&self, id: &str, shared: bool, _: Tell) -> Result<Installed> {
+        let (_, now) = self.installed(id)?;
+        match now.shared == shared {
+            true => Ok(now),
+            false if shared => {
+                Err(Error::Unsupported("Make its owner's account first. The other devices can open it then.".into()))
+            }
+            false => Err(Error::Unsupported("On a TrueNAS, the other devices at home can always open an app.".into())),
+        }
     }
 
     fn always_shared(&self) -> bool {
@@ -884,22 +1002,11 @@ impl Place for TrueNas {
     }
 
     fn remove(&self, id: &str, data_too: bool) -> Result<()> {
-        let _one_at_a_time = hold(&CHANGING);
-        let Some(notes) = self.notes(id)? else { return Ok(()) };
-        self.settled(id)?;
-        let cut_off = notes.doing.as_ref().map(|doing| &doing.target);
-        let Some(target) = notes.app.as_ref().or(cut_off) else {
-            return if data_too && notes.kept { self.delete(&self.dataset(id)?) } else { Ok(()) };
-        };
-        if let Some(cut_off) = cut_off {
-            self.drop_images(cut_off, &[target]);
+        match self.notes(id)? {
+            Some(_) => self.alone(id, || self.remove_now(id, data_too)),
+            None => Ok(()),
         }
-        let mut doing = Doing::new(Stage::Removing, target, "");
-        doing.data_too = data_too;
-        self.set_doing(&doing)?;
-        self.take_away(&doing, &notes)
     }
-
     fn kept(&self, id: &str) -> Result<bool> {
         Ok(self.notes(id)?.is_some_and(|notes| notes.kept && notes.doing.is_none()))
     }
@@ -954,7 +1061,7 @@ impl Place for TrueNas {
     }
 
     fn has_owner(&self, http: &dyn Http, installed: &Installed) -> Result<bool> {
-        let made = account::is_made(http, &installed.app, &self.address(installed)?)?;
+        let made = account::is_made(http, &installed.app, &self.near(installed)?)?;
         if made && !installed.shared {
             // (Cut off right after the account was made.)
             self.move_in(installed)?;
@@ -963,8 +1070,7 @@ impl Place for TrueNas {
     }
 
     fn make_owner(&self, http: &dyn Http, installed: &Installed, who: &Owner) -> Result<()> {
-        let at = self.address(installed)?;
-        account::make(http, installed, &at, who)?;
+        account::make(http, installed, &self.near(installed)?, who)?;
         self.move_in(installed)
     }
 }

@@ -231,7 +231,8 @@ fn joined(mut body: &[u8]) -> Vec<u8> {
         let long = String::from_utf8_lossy(&body[..end]);
         let long = usize::from_str_radix(long.split(';').next().unwrap_or("").trim(), 16).unwrap_or(0);
         let from = end + 2;
-        if long == 0 || body.len() < from + long {
+        // (It says how long it is itself, and may say anything.)
+        if long == 0 || body.len() - from < long {
             break;
         }
         all.extend_from_slice(&body[from..from + long]);

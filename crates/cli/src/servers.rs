@@ -11,7 +11,9 @@ use crumpet_fetch::told::NAME;
 use crumpet_fetch::{Catalog, Error};
 use crumpet_fetch_install::install::{journal, Dirs};
 use crumpet_fetch_install::servers::remote::Key;
-use crumpet_fetch_install::servers::{AtHome, Computer, Here, Owner, Place, Reach, Ready, State, Step, Updated};
+use crumpet_fetch_install::servers::{
+    AtHome, Computer, Here, Mended, Owner, Place, Reach, Ready, State, Step, Updated,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -60,8 +62,8 @@ pub fn run(catalog: &Catalog, dirs: &Dirs, args: &[String]) -> Result<(), String
     let (known, far) = AtHome.add(address, user, &password, key).map_err(|e| said(e, "the app"))?;
     eprintln!("On {}, whose key is {}", known.name, known.key);
     let done = at(catalog, far.as_ref(), &words);
-    far.let_go().map_err(|e| said(e, "the app"))?;
-    done
+    let left = far.let_go().map_err(|e| said(e, "the app"));
+    done.and(left)
 }
 
 fn at(catalog: &Catalog, place: &dyn Place, words: &[&str]) -> Result<(), String> {
@@ -124,7 +126,21 @@ fn at(catalog: &Catalog, place: &dyn Place, words: &[&str]) -> Result<(), String
             let folders = folders.map(|one| one.map(|(key, path)| (key.to_string(), path.to_string())));
             let folders: BTreeMap<String, String> = folders.collect::<Result<_, _>>()?;
             let app = asked()?;
-            (journal::keep(|| place.install(app, &folders, &mut tell).map(drop)), "It is set up.")
+            let there = place.find(id).map_err(|e| said(e, &name))?.is_some_and(|found| !found.unfinished);
+            let done = journal::keep(|| match there && !folders.is_empty() {
+                true => place.give_folders(id, &folders, &mut tell),
+                false => place.install(app, &folders, &mut tell),
+            });
+            let what = match (there, folders.is_empty()) {
+                (false, _) => "It is set up.",
+                (true, false) => "It was set up already, and has these folders now.",
+                (true, true) => "It was set up already.",
+            };
+            // (On a TrueNAS it goes to its usual port once it is seen to have its owner.)
+            if let Ok(installed) = &done.0 {
+                let _ = place.has_owner(catalog.http().as_ref(), installed);
+            }
+            ((done.0.map(drop), done.1), what)
         }
         ["update", _] => {
             let app = asked()?;
@@ -165,7 +181,28 @@ fn at(catalog: &Catalog, place: &dyn Place, words: &[&str]) -> Result<(), String
         ["start", _] => (journal::keep(|| place.turn(id, true, &mut tell).map(drop)), "It runs."),
         ["stop", _] => (journal::keep(|| place.turn(id, false, &mut tell).map(drop)), "It is stopped."),
         ["back", _] => (journal::keep(|| place.go_back(id, &mut tell).map(drop)), "It is as it was before the update."),
-        ["mend", _] => (journal::keep(|| place.mend(id, &mut tell)), "Nothing is left unfinished."),
+        ["mend", _] => {
+            let mut what = "Nothing is left unfinished.";
+            let done = journal::keep(|| {
+                match place.mend(id, &mut tell)? {
+                Mended::Nothing | Mended::Finished => Ok(()),
+                Mended::Starting => {
+                    what = "The new version is still starting. It is left to it.";
+                    Ok(())
+                }
+                Mended::WentBack(why) => Err(Error::Unsupported(format!(
+                    "The new version did not work, so the old one runs again. {why}"
+                ))),
+                Mended::TakenOff(why) => {
+                    Err(Error::Unsupported(format!("It did not start, so it was taken off again. {why}")))
+                }
+                Mended::Stuck(why) => Err(Error::Unsupported(format!(
+                    "It does not run. \"server back {id}\" goes back to the version before, \"server remove {id}\" removes it and keeps its data. {why}"
+                ))),
+            }
+            });
+            (done, what)
+        }
         ["remove", _] => (journal::keep(|| place.remove(id, false)), "It is removed. Its data stays."),
         ["remove", _, "--data"] => (journal::keep(|| place.remove(id, true)), "It is removed, and its data."),
         _ => return Err("That is not a command. \"crumpet-fetch --help\" lists them.".into()),

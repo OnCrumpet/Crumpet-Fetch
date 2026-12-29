@@ -1,22 +1,20 @@
 //! Setting apps up in Podman, on a computer with systemd (see the module above for where
 //! everything is and why an update goes the way it does).
 
+use super::alone::{alone, still, Mark};
 use super::quadlet;
-use super::{Found, Installed, Machine, Ready, State, Step, Tell, Updated};
+use super::{away, long_ago, now, Found, Installed, Machine, Mended, Ready, State, Step, Tell, Updated};
 use crate::install::journal;
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::model::human_size;
 use crumpet_fetch::platform::{parse_os_release, LinuxFamily};
 use crumpet_fetch::servers::{key_ok, Server};
 use crumpet_fetch::told::{Action, Told, NAME};
+use crumpet_fetch::version::is_newer;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
-
-/// One change at a time: two would write the same files.
-static CHANGING: Mutex<()> = Mutex::new(());
 
 /// What stays free on the disk whatever is installed.
 const SPARE: u64 = 1_000_000_000;
@@ -29,12 +27,15 @@ pub struct Patience {
     pub update: Duration,
     /// Between two questions.
     pub pause: Duration,
+    /// How often who changes an app says that it is still at it (see `alone`).
+    pub beat: Duration,
 }
 
 pub(super) const PATIENCE: Patience = Patience {
     first: Duration::from_secs(5 * 60),
     update: Duration::from_secs(45 * 60),
     pause: Duration::from_secs(1),
+    beat: Duration::from_secs(15),
 };
 
 /// How often an app may be started again by systemd before it is said not to work. (Some
@@ -71,11 +72,14 @@ struct Doing {
     /// Removing: its data goes too.
     #[serde(default)]
     data_too: bool,
+    /// When this began, in seconds, by the clock of whoever began it.
+    #[serde(default)]
+    since: u64,
 }
 
 impl Doing {
     fn new(stage: Stage, target: &Installed, from: Option<&Installed>) -> Doing {
-        Doing { stage, target: target.clone(), from: from.cloned(), images: Vec::new(), data_too: false }
+        Doing { stage, target: target.clone(), from: from.cloned(), images: Vec::new(), data_too: false, since: now() }
     }
 
     /// The images of `gone` go once this is done, but for those `kept` has as well.
@@ -115,7 +119,9 @@ mv -f "$1.new" "$1"
 sync "$(dirname "$1")""#; // (not shown)
 
 /// Copy `data` in `$1` to `before`, taking the place of an older copy only once the new
-/// one is whole and on the disk. (`cp` shares what does not change where the disk can.)
+/// one is whole and on the disk. The older one waits in `before.old` until the update is
+/// through: if that fails, it is the way back again. (`cp` shares what does not change where
+/// the disk can.)
 const COPY: &str = r#"set -e
 cd "$1"
 if [ ! -d before ] && [ -d before.old ]; then mv before.old before; fi
@@ -126,13 +132,12 @@ cp app.json before.new/app.json
 sync -f before.new
 if [ -d before ]; then mv before before.old; fi
 mv before.new before
-sync -f before
-rm -rf before.old"#; // (not shown)
+sync -f before"#; // (not shown)
 
-/// What a copy that was cut off left in `$1`.
-const COPY_CUT: &str = r#"cd "$1" || exit 1
-if [ ! -d before ] && [ -d before.old ]; then mv before.old before; fi
-rm -rf before.new before.old"#; // (not shown)
+/// The older copy in `$1` is the way back again.
+const OLDER: &str = r#"cd "$1" || exit 1
+if [ -d before.old ]; then rm -rf before; mv before.old before; fi
+rm -rf before.new"#; // (not shown)
 
 /// Copy the data kept in `$1` from before the app was removed, where there is some and that
 /// is not done yet.
@@ -152,6 +157,8 @@ cd "$1"
 if [ -d before/data ]; then
   if [ -d data ]; then rm -rf data.failed; mv data data.failed; fi
   mv before/data data
+elif [ ! -d data ]; then
+  mv data.failed data
 fi
 rm -rf again
 sync -f data"#; // (not shown)
@@ -160,6 +167,9 @@ sync -f data"#; // (not shown)
 /// another time, or as it was before an install that failed.
 const TAKE_AWAY: &str = r#"set -e
 cd "$1"
+if [ ! -d data ]; then
+  for one in before/data data.failed; do if [ -d "$one" ]; then mv "$one" data; break; fi; done
+fi
 rm -rf again before before.new before.old data.failed data.kept.new folders app.json
 if [ "$2" = "restore" ] && [ -e kept ]; then
   if [ -d data.kept ]; then rm -rf data; mv data.kept data; fi
@@ -168,6 +178,36 @@ elif [ "$2" = kept ]; then
 else
   rm -rf data data.kept secrets kept
 fi"#; // (not shown)
+
+/// Where it is written who changes an app.
+struct Held<'a> {
+    machine: &'a dyn Machine,
+    file: String,
+}
+
+impl Mark for Held<'_> {
+    fn read(&self) -> Result<String> {
+        self.machine.script(r#"cat "$1" 2>/dev/null || true"#, &[&self.file]) // (not shown)
+    }
+    fn write(&self, words: &str) -> Result<()> {
+        let script = r#"if [ -z "$2" ]; then rm -f "$1"; exit; fi
+mkdir -p "$(dirname "$1")" && printf %s "$2" > "$1.${2%% *}" && mv -f "$1.${2%% *}" "$1""#; // (not shown)
+        self.machine.script(script, &[&self.file, words]).map(drop)
+    }
+}
+
+fn not_there() -> Error {
+    Error::NotFound("This app is not installed there.".into())
+}
+
+pub(super) fn not_running(why: String) -> Error {
+    Told::new(format!("{NAME} isn't running."))
+        .plain("The app isn't running.")
+        .detail(why)
+        .action(Action::TryAgain)
+        .with_log()
+        .into()
+}
 
 impl<'a> Podman<'a> {
     pub fn on(machine: &'a dyn Machine) -> Result<Podman<'a>> {
@@ -196,6 +236,19 @@ impl<'a> Podman<'a> {
 
     fn home(&self, id: &str) -> String {
         format!("{}/{id}", self.apps)
+    }
+
+    fn mark(&self, id: &str) -> Held<'_> {
+        Held { machine: self.machine, file: format!("{}/.held/{id}", self.apps) }
+        // (not shown)
+    }
+
+    /// Do `work` while nobody else changes this app, from here or from another device.
+    fn alone<T>(&self, id: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        if !key_ok(id) {
+            return Err(not_there());
+        }
+        alone(&self.home(id), &self.mark(id), self.patience.beat, work)
     }
 
     /// Run a script as the apps themselves see their files: some of a database's belong to
@@ -268,7 +321,16 @@ impl<'a> Podman<'a> {
 for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then echo "$one"; fi; done"#, // (not shown)
             &[&self.apps],
         )?;
-        Ok(ids.lines().filter(|id| key_ok(id)).filter_map(|id| self.find(id).ok().flatten()).collect())
+        let mut all = Vec::new();
+        for id in ids.lines().filter(|id| key_ok(id)) {
+            match self.find(id) {
+                Ok(found) => all.extend(found),
+                // (What is written there makes no sense. The others are there all the same.)
+                Err(Error::Parse(why)) => journal::note(format!("{id} can't be read: {why}")), // (not shown)
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(all)
     }
 
     /// One app, where it is set up here.
@@ -309,10 +371,13 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
 
     /// Set an app up, with the person's own folders it may see, by their keys.
     pub fn install(&self, app: &Server, folders: &BTreeMap<String, String>, tell: Tell) -> Result<Installed> {
-        let _one_at_a_time = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(problem) = app.problem() {
             return Err(Error::Unsupported(problem));
         }
+        self.alone(&app.id, || self.install_now(app, folders, tell))
+    }
+
+    fn install_now(&self, app: &Server, folders: &BTreeMap<String, String>, tell: Tell) -> Result<Installed> {
         self.mended(&app.id, tell)?;
         if let Some(there) = self.find(&app.id)? {
             return Ok(there.installed);
@@ -327,6 +392,10 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         let doing = Doing::new(Stage::Installing, &installed, None);
         self.set_doing(&doing)?;
         if let Err(why) = self.set_up(&installed, tell) {
+            // (Out of reach: finished, or taken off, by `mend`.)
+            if away(&why) {
+                return Err(why);
+            }
             let called_off = matches!(why, Error::Cancelled);
             let why = self.in_its_words(&installed, why);
             self.take_away(&doing)?;
@@ -340,8 +409,17 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
                 .with_log()
                 .into());
         }
-        self.done(&doing)?;
+        self.set_up_well(&doing)?;
         Ok(installed)
+    }
+
+    /// It runs. What was kept from an earlier time is let go, and only after nothing is left
+    /// that would put it back.
+    fn set_up_well(&self, doing: &Doing) -> Result<()> {
+        self.done(doing)?;
+        let home = self.home(&doing.target.app.id);
+        self.inside(r#"cd "$1" && rm -rf data.kept data.kept.new && rm -f kept"#, &[&home]).map(drop)
+        // (not shown)
     }
 
     /// The first start. Data kept from an earlier time is copied before this version may
@@ -350,23 +428,24 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         let home = self.home(&installed.app.id);
         self.inside(KEEP, &[&home])?;
         self.put(installed, None)?;
-        self.start(installed, self.patience.first, tell)?;
-        self.inside(r#"cd "$1" && rm -rf kept data.kept"#, &[&home]).map(drop) // (not shown)
+        self.start(installed, self.patience.first, tell)
     }
 
     /// Bring an app to the version of `app`, or leave it as it was.
     pub fn update(&self, app: &Server, tell: Tell) -> Result<Updated> {
-        let _one_at_a_time = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(problem) = app.problem() {
             return Err(Error::Unsupported(problem));
         }
+        self.alone(&app.id, || self.update_now(app, tell))
+    }
+
+    fn update_now(&self, app: &Server, tell: Tell) -> Result<Updated> {
         self.mended(&app.id, tell)?;
         let now = self.installed(&app.id)?;
-        if now.app.same_images(app) {
+        if now.app.same_images(app) || is_newer(&now.app.version, &app.version) {
             return Ok(Updated::Same);
         }
-        let mut target = Installed { app: app.clone(), ..now.clone() };
-        target.folders.retain(|key, _| app.folders.iter().any(|folder| folder.key == *key));
+        let target = now.updated(app);
         self.room_for(app, Some(&now))?;
         self.fetch(app, tell)?;
         journal::note(format!("Updating {} from {} to {}", app.name, now.app.version, app.version)); // (not shown)
@@ -375,6 +454,9 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         self.set_doing(&Doing::new(Stage::Copying, &target, None))?;
         tell(Step::Copying);
         if let Err(e) = self.stop(&now).and_then(|()| self.inside(COPY, &[&home])) {
+            if away(&e) {
+                return Err(e);
+            }
             // Nothing of it has changed: as it was, and running again.
             self.undo_copying(&now, tell)?;
             return Err(Told::new(format!("{NAME} wasn't updated: its data couldn't be copied first."))
@@ -400,9 +482,11 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         });
         match tried {
             Ok(()) => {
-                self.done(doing)?;
+                self.switched(doing)?;
                 Ok(Updated::Yes)
             }
+            // (Not the app's doing: finished, or undone, by `mend`.)
+            Err(why) if away(&why) => Err(why),
             Err(why) => {
                 let called_off = matches!(why, Error::Cancelled);
                 let why = self.in_its_words(target, why);
@@ -417,10 +501,16 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         }
     }
 
+    /// The new version runs, and the older way back is let go.
+    fn switched(&self, doing: &Doing) -> Result<()> {
+        self.inside(r#"rm -rf "$1/before.old""#, &[&self.home(&doing.target.app.id)])?; // (not shown)
+        self.done(doing)
+    }
+
     /// An update that was cut off after the new version was put in place. That one may be
     /// converting a large library since, which must not be disturbed: where it runs it is left
     /// to it, and asked again another time.
-    fn switch_again(&self, doing: &Doing, tell: Tell) -> Result<()> {
+    fn switch_again(&self, doing: &Doing, tell: Tell) -> Result<Mended> {
         let target = &doing.target;
         self.put(target, doing.from.as_ref())?;
         let up = if target.off {
@@ -431,11 +521,18 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
             self.comes_up(target, self.patience.first, tell)
         };
         match up {
-            Ok(true) => self.done(doing),
-            Ok(false) => Ok(()),
+            Ok(true) => self.switched(doing).map(|()| Mended::Finished),
+            Ok(false) => Ok(Mended::Starting),
+            Err(why) if away(&why) => Err(why),
             Err(why) => {
-                journal::note(format!("It did not start: {}", self.in_its_words(target, why))); // (not shown)
-                self.put_before_back(target, tell).map(drop)
+                let why = self.in_its_words(target, why);
+                journal::note(format!("It did not start: {why}")); // (not shown)
+                                                                   // (It may have been in use since, with nobody here to see that it had come up.
+                                                                   // What was put into it then is not for anyone but the person to throw away.)
+                if long_ago(doing.since) {
+                    return Ok(Mended::Stuck(why));
+                }
+                self.put_before_back(target, tell).map(|_| Mended::WentBack(why))
             }
         }
     }
@@ -455,15 +552,20 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
 
     /// Go back to the version before the last update, and its data as it was then.
     pub fn go_back(&self, id: &str, tell: Tell) -> Result<Installed> {
-        let _one_at_a_time = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+        self.alone(id, || self.go_back_now(id, tell))
+    }
+
+    fn go_back_now(&self, id: &str, tell: Tell) -> Result<Installed> {
         // (Straight from an update that is not finished: it is what the person has enough of.)
         if let Some(doing) = self.doing(id)?.filter(|doing| doing.stage == Stage::Switching) {
-            let old = self.put_before_back(&doing.target, tell)?;
-            // (And the images the update would have let go.)
-            self.done(&doing)?;
-            return Ok(old);
+            return self.put_before_back(&doing.target, tell);
         }
         self.mend_now(id, tell)?;
+        // (Where the power went right after the last time it went back.)
+        self.inside(
+            r#"cd "$1" && { [ -d before ] || [ ! -d before.old ] || mv before.old before; }"#,
+            &[&self.home(id)],
+        )?; // (not shown)
         let now = self.installed(id)?;
         let old = self.before(id)?;
         self.fetch(&old.app, tell)?;
@@ -472,11 +574,17 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
 
     fn put_before_back(&self, now: &Installed, tell: Tell) -> Result<Installed> {
         let old = self.before(&now.app.id)?;
-        // (What the person chose since stays: only the version and the data go back.)
-        let target = Installed { app: old.app, ..now.clone() };
+        // (What the person chose since stays: only the version and the data go back. But its
+        // data may be from before it had an owner, whom anyone at home could become then: only
+        // what was shared at that time is again.)
+        let target = Installed { app: old.app, shared: now.shared && old.shared, ..now.clone() };
         let doing = Doing::new(Stage::GoingBack, &target, Some(now)).letting_go(Some(now), &[&target]);
         self.set_doing(&doing)?;
         self.finish_going_back(&doing, tell)?;
+        if now.shared && !target.shared {
+            // (What stays open leads to nothing.)
+            let _ = self.open_wall(&target, false);
+        }
         Ok(target)
     }
 
@@ -493,49 +601,48 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         self.inside(PUT_BACK, &[&home])?;
         self.put(target, from)?;
         if !target.off {
-            self.start(target, self.patience.update, tell).map_err(|why| {
-                Error::from(
-                    Told::new(format!("{NAME} isn't running."))
-                        .plain("The app isn't running.")
-                        .detail(self.in_its_words(target, why))
-                        .action(Action::TryAgain)
-                        .with_log(),
-                )
+            self.start(target, self.patience.update, tell).map_err(|why| match away(&why) {
+                true => why,
+                false => not_running(self.in_its_words(target, why)),
             })?;
         }
         // Only now that it runs is what the newer version left let go.
         self.inside(r#"cd "$1" && rm -rf data.failed before"#, &[&home])?; // (not shown)
-        self.done(doing)
+        self.done(doing)?;
+        // (After that: done again with the older copy in its place, it would be put back too.)
+        self.inside(OLDER, &[&home]).map(drop)
     }
 
     /// Finish, or take back, what was cut off: the power went, the store was closed, the
     /// other computer went out of reach. To be asked whenever the store starts.
-    pub fn mend(&self, id: &str, tell: Tell) -> Result<()> {
-        let _one_at_a_time = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
-        self.mend_now(id, tell)
+    pub fn mend(&self, id: &str, tell: Tell) -> Result<Mended> {
+        match key_ok(id) && self.doing(id)?.is_some() {
+            true => self.alone(id, || self.mend_now(id, tell)),
+            false => Ok(Mended::Nothing),
+        }
     }
 
     /// Before something else is done with it.
     fn mended(&self, id: &str, tell: Tell) -> Result<()> {
-        self.mend_now(id, tell)?;
-        match self.doing(id)? {
-            None => Ok(()),
-            Some(_) => Err(Told::new(format!("{NAME} is still starting after its update."))
-                .plain("The app is still starting after its update.")
-                .detail("With a large library that can take a while. Try again when it is running.")
-                .action(Action::TryAgain)
-                .into()),
-        }
+        self.mend_now(id, tell)?.or_why()
     }
 
-    fn mend_now(&self, id: &str, tell: Tell) -> Result<()> {
-        let Some(doing) = self.doing(id)? else { return Ok(()) };
+    fn mend_now(&self, id: &str, tell: Tell) -> Result<Mended> {
+        let Some(doing) = self.doing(id)? else { return Ok(Mended::Nothing) };
         journal::note(format!("Finishing what was cut off: {:?}", doing.stage)); // (not shown)
         let target = &doing.target;
-        match doing.stage {
+        let done = match doing.stage {
             Stage::Installing => match self.set_up(target, tell) {
-                Ok(()) => self.done(&doing),
-                Err(_) => self.take_away(&doing),
+                Ok(()) => self.set_up_well(&doing),
+                Err(why) if away(&why) => return Err(why),
+                Err(why) => {
+                    let why = self.in_its_words(target, why);
+                    // (As after an update: it may have been in use since.)
+                    if long_ago(doing.since) {
+                        return Ok(Mended::Stuck(why));
+                    }
+                    return self.take_away(&doing).map(|()| Mended::TakenOff(why));
+                }
             },
             Stage::Copying => {
                 let now = self.installed(id)?;
@@ -544,14 +651,15 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
             Stage::Changing => self.finish_changing(&doing, tell),
             // (The new version may have been running for days, with nobody to say it had
             // come up: it is asked again, and kept if it does.)
-            Stage::Switching => self.switch_again(&doing, tell),
+            Stage::Switching => return self.switch_again(&doing, tell),
             Stage::GoingBack => self.finish_going_back(&doing, tell),
             Stage::Removing => self.take_away(&doing),
-        }
+        };
+        done.map(|()| Mended::Finished)
     }
 
     fn undo_copying(&self, now: &Installed, tell: Tell) -> Result<()> {
-        self.inside(COPY_CUT, &[&self.home(&now.app.id)])?;
+        self.inside(OLDER, &[&self.home(&now.app.id)])?;
         if !now.off {
             self.start(now, self.patience.first, &mut |step| {
                 tell(step);
@@ -567,10 +675,16 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
     pub fn share(&self, id: &str, shared: bool, tell: Tell) -> Result<Installed> {
         // (The firewall first where it is to be opened: with no password given for that,
         // nothing is shared.)
+        let was = self.installed(id)?;
         if shared {
-            self.open_wall(&self.installed(id)?, true)?;
+            self.open_wall(&was, true)?;
         }
-        let changed = self.change(id, &|one| one.shared = shared, tell)?;
+        let changed = self.change(id, &|one| one.shared = shared, tell).inspect_err(|e| {
+            // (It is as it was, and so is the firewall. Out of reach, `mend` may still share it.)
+            if shared && !was.shared && !away(e) {
+                let _ = self.open_wall(&was, false);
+            }
+        })?;
         if !shared {
             self.open_wall(&changed, false)?;
         }
@@ -589,7 +703,10 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
     }
 
     fn change(&self, id: &str, change: &dyn Fn(&mut Installed), tell: Tell) -> Result<Installed> {
-        let _one_at_a_time = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+        self.alone(id, || self.change_now(id, change, tell))
+    }
+
+    fn change_now(&self, id: &str, change: &dyn Fn(&mut Installed), tell: Tell) -> Result<Installed> {
         self.mended(id, tell)?;
         let old = self.installed(id)?;
         let mut new = old.clone();
@@ -615,6 +732,9 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
             }
         };
         let (Err(why), Some(old)) = (set(new, from, false), from) else { return self.done(doing) };
+        if away(&why) {
+            return Err(why);
+        }
         let why = self.in_its_words(new, why);
         set(old, Some(new), true)?;
         self.done(doing)?;
@@ -640,7 +760,10 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
     /// Take an app away. Its data stays for when it is installed again, unless it is to go;
     /// what stayed of one removed earlier can still be made to go.
     pub fn remove(&self, id: &str, data_too: bool) -> Result<()> {
-        let _one_at_a_time = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+        self.alone(id, || self.remove_now(id, data_too))
+    }
+
+    fn remove_now(&self, id: &str, data_too: bool) -> Result<()> {
         let Some(found) = self.find(id)? else {
             let home = if data_too && key_ok(id) { self.kept_at(id)? } else { String::new() };
             if !home.is_empty() {
@@ -705,7 +828,7 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
 
     fn installed(&self, id: &str) -> Result<Installed> {
         let there = if key_ok(id) { self.read_installed(&format!("{}/app.json", self.home(id)))? } else { None };
-        there.ok_or_else(|| Error::NotFound("This app is not installed there.".into()))
+        there.ok_or_else(not_there)
     }
 
     fn before(&self, id: &str) -> Result<Installed> {
@@ -737,11 +860,13 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
     }
 
     fn set_doing(&self, doing: &Doing) -> Result<()> {
+        still(&self.mark(&doing.target.app.id))?;
         let text = serde_json::to_string(doing).map_err(|e| Error::Parse(e.to_string()))?;
         self.write(&format!("{}/doing.json", self.home(&doing.target.app.id)), &text)
     }
 
     fn done(&self, doing: &Doing) -> Result<()> {
+        still(&self.mark(&doing.target.app.id))?;
         let home = self.home(&doing.target.app.id);
         self.machine.script(r#"rm -f "$1/doing.json" && sync "$1""#, &[&home])?; // (not shown)
 
@@ -791,6 +916,7 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         self.inside(
             r#"set -e
 cd "$1"; shift
+chmod 700 .
 mkdir -p data folders secrets
 for one; do mkdir -p "$one"; done"#, // (not shown)
             &words,
@@ -1033,7 +1159,7 @@ if [ -d "$1/data" ]; then du -sk "$1/data" | awk '{print "data", $1}'; else echo
     fn fetch(&self, app: &Server, tell: Tell) -> Result<()> {
         let processor = self.machine.script("uname -m", &[])?; // (not shown)
         let of: u64 = app.download(processor.trim());
-        let work = format!("{}/.fetching", self.apps); // (not shown)
+        let work = format!("{}/.fetching/{}", self.apps, app.id); // (not shown)
         let mut before = 0;
         for part in &app.parts {
             let image = part.pinned();
