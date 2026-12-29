@@ -3,6 +3,10 @@
 //! its own here, and says which game it is for. (Which games there are is in
 //! [`crate::addons::games`].)
 //!
+//! **Thunderstore is switched off** (see [`AddOns::asking_thunderstore`]): it says nowhere
+//! whether an app that earns money may read its lists, and its `robots.txt` asks programs to
+//! keep out of `/api/` [read on 2026-12-29]. No request goes there until it has said yes.
+//!
 //! Endpoints used, none of them asked with a sign-in of the person's to Thunderstore,
 //! which needs none [seen on 2026-12-29]:
 //! * `GET /search/repositories?q=...` at GitHub, and what [`super::github`] asks of a
@@ -127,6 +131,7 @@ pub struct AddOns {
     /// Projects that turned out to publish nothing to install here. (That something is not
     /// there is no answer that the cache keeps.)
     without: Mutex<HashSet<String>>,
+    thunderstore: bool,
 }
 
 /// `release.json`, as BigWigs' packager attaches it to a release.
@@ -370,7 +375,28 @@ impl AddOns {
             api: api.trim_end_matches('/').to_string(),
             http,
             without: Mutex::default(),
+            thunderstore: false,
         }
+    }
+
+    /// With Thunderstore too, which has to agree to it first (see above).
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn asking_thunderstore(mut self) -> AddOns {
+        self.thunderstore = true;
+        self
+    }
+
+    /// Is this game's site one that is asked?
+    fn asks_for(&self, game: &Game) -> bool {
+        game.site == Site::GitHub || self.thunderstore
+    }
+
+    /// The add-on a key is of, and its game.
+    fn read<'a>(&self, key: &'a str) -> Result<(Key<'a>, &'static Game)> {
+        let key_of = Key::read(key).and_then(|read| Some((read, read.game()?)));
+        key_of
+            .filter(|(_, game)| self.asks_for(game))
+            .ok_or_else(|| nothing_there(&AppId::new(SourceKind::AddOns, key)))
     }
 
     // World of Warcraft, on GitHub.
@@ -650,7 +676,7 @@ impl AddOns {
     /// fetched already. Nobody is asked: each game's list is a request of its own.
     fn known_at_thunderstore(&self, asked: &Asked) -> Vec<AppSummary> {
         let mut found: Vec<AppSummary> = Vec::new();
-        for game in GAMES.iter().filter(|game| game.site != Site::GitHub) {
+        for game in GAMES.iter().filter(|game| game.site != Site::GitHub && self.asks_for(game)) {
             for page in 1..=PAGES {
                 let Some(answer) = self.http.kept(&self.listing_at(game, "", page)) else { break };
                 let some = self.read_listing(game, &answer).map(|(some, _)| some).unwrap_or_default();
@@ -849,12 +875,6 @@ impl Listed {
     }
 }
 
-/// The add-on a key is of, and its game.
-fn read(key: &str) -> Result<(Key<'_>, &'static Game)> {
-    let key_of = Key::read(key).and_then(|read| Some((read, read.game()?)));
-    key_of.ok_or_else(|| nothing_there(&AppId::new(SourceKind::AddOns, key)))
-}
-
 impl Source for AddOns {
     fn kind(&self) -> SourceKind {
         SourceKind::AddOns
@@ -878,6 +898,7 @@ impl Source for AddOns {
         let asked = Asked::read(query);
         let letters = asked.words.iter().map(|word| word.chars().count()).sum::<usize>();
         let (mut found, heard) = match asked.game {
+            Some(game) if !self.asks_for(game) => (Vec::new(), true),
             Some(game) if game.site != Site::GitHub => {
                 let answer = self.http.get(&self.listing_at(game, &asked.words.join(" "), 1));
                 match answer.and_then(|answer| self.read_listing(game, &answer)) {
@@ -907,7 +928,7 @@ impl Source for AddOns {
     }
 
     fn summary(&self, key: &str) -> Result<AppSummary> {
-        match read(key)? {
+        match self.read(key)? {
             (Key::GitHub { project, .. }, _) => {
                 let app = self.github.summary(project)?;
                 let mut app = self.project(app).ok_or_else(|| nothing_there(&AppId::new(SourceKind::AddOns, key)))?;
@@ -927,7 +948,7 @@ impl Source for AddOns {
     }
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
-        let (namespace, name, game) = match read(key)? {
+        let (namespace, name, game) = match self.read(key)? {
             (Key::GitHub { project, .. }, _) => return self.project_releases(project),
             (Key::Thunderstore { namespace, name, .. }, game) => (namespace, name, game),
         };
@@ -968,7 +989,7 @@ impl Source for AddOns {
     /// A project's newest version is where its "latest" address leads: none of GitHub's
     /// sixty requests an hour are spent on a list of add-ons.
     fn versions(&self, keys: &[String]) -> Vec<(String, String)> {
-        let newest = |key: &String| match read(key).ok()? {
+        let newest = |key: &String| match self.read(key).ok()? {
             (Key::GitHub { project, .. }, _) => {
                 let there = self.http.lands_at(&format!("{GITHUB_SITE}/{project}/releases/latest")).ok()?;
                 let tag = there.split_once("/releases/tag/")?.1;
@@ -983,7 +1004,7 @@ impl Source for AddOns {
     }
 
     fn about(&self, key: &str) -> Result<Option<String>> {
-        match read(key)?.0 {
+        match self.read(key)?.0 {
             Key::GitHub { project, .. } => self.github.about(project),
             Key::Thunderstore { namespace, name, .. } => {
                 let url = format!("{THUNDERSTORE}/api/cyberstorm/package/{namespace}/{name}/latest/readme/");
@@ -998,28 +1019,28 @@ impl Source for AddOns {
     }
 
     fn file_address(&self, key: &str, path: &str) -> Option<String> {
-        match read(key).ok()?.0 {
+        match self.read(key).ok()?.0 {
             Key::GitHub { project, .. } => self.github.file_address(project, path),
             Key::Thunderstore { .. } => None,
         }
     }
 
     fn add_on_to(&self, key: &str) -> Option<AppSummary> {
-        let (_, game) = read(key).ok()?;
+        let (_, game) = self.read(key).ok()?;
         Some(AppSummary::new(game.id(), game.name))
     }
 
     fn community_add_ons(&self, game: &AppId, limit: usize) -> Result<Vec<AppSummary>> {
         match games::game(game) {
             Some(game) if game.site == Site::GitHub => self.for_warcraft(limit),
-            Some(game) => self.community(game, limit),
-            None => Ok(Vec::new()),
+            Some(game) if self.asks_for(game) => self.community(game, limit),
+            _ => Ok(Vec::new()),
         }
     }
 
     fn add_on_package(&self, key: &str, version: Option<&str>) -> Result<Package> {
         let id = AppId::new(SourceKind::AddOns, key);
-        match read(key)? {
+        match self.read(key)? {
             (Key::GitHub { project, .. }, _) => self.project_package(id, project, version),
             (Key::Thunderstore { namespace, name, .. }, game) => {
                 self.thunderstore_package(id, game, (namespace, name), version)
@@ -1123,8 +1144,22 @@ mod tests {
     }
 
     fn package(files: &[(&'static str, &str)], project: &str, version: Option<&str>) -> Result<Package> {
-        let source = AddOns::with_api(Arc::new(Web::with(files)), "https://api");
+        let source = AddOns::with_api(Arc::new(Web::with(files)), "https://api").asking_thunderstore();
         source.add_on_package(&format!("github/world-of-warcraft/{project}"), version)
+    }
+
+    /// Thunderstore has not said that it may be asked: nothing here does, by any way in.
+    #[test]
+    fn thunderstore_is_not_asked() {
+        let web = Arc::new(Web::with(&[("/listing/valheim/", VALHEIM)]));
+        let source = AddOns::new(web.clone());
+        assert_eq!(source.community_add_ons(&valheim(), 10).unwrap(), Vec::new());
+        assert_eq!(source.search("valheim inventory", 10).unwrap(), Vec::new());
+        let key = "thunderstore/valheim/RandyKnapp/EpicLoot";
+        assert!(source.summary(key).is_err() && source.releases(key).is_err() && source.about(key).is_err());
+        assert!(source.add_on_package(key, None).is_err());
+        assert!(source.versions(&[key.to_string()]).is_empty());
+        assert!(web.asked().is_empty(), "{:?}", web.asked());
     }
 
     fn valheim() -> AppId {
@@ -1164,7 +1199,7 @@ mod tests {
                 r#"{"releases":[{"version":"4.19.3","filename":"Bartender4-4.19.3.zip","nolib":false,"metadata":[{"flavor":"mainline","interface":120200}]}]}"#,
             ),
         ]));
-        let source = AddOns::with_api(web.clone(), "https://api");
+        let source = AddOns::with_api(web.clone(), "https://api").asking_thunderstore();
         let warcraft = AppId::parse("launcher:battle-net/world-of-warcraft").unwrap();
         let found = source.community_add_ons(&warcraft, 10).unwrap();
         let told: Vec<_> = found.iter().map(|app| (app.name.as_str(), app.version.as_deref())).collect();
@@ -1179,13 +1214,17 @@ mod tests {
         assert!(!web.asked().iter().any(|url| url.contains("Pawn") || url.contains("Bars-Old")));
         // GitHub not to be reached is said, and is no empty list.
         let offline = Web::with(&[("search/repositories", "offline")]);
-        assert!(AddOns::with_api(Arc::new(offline), "https://api").community_add_ons(&warcraft, 10).is_err());
+        assert!(AddOns::with_api(Arc::new(offline), "https://api")
+            .asking_thunderstore()
+            .community_add_ons(&warcraft, 10)
+            .is_err());
         assert!(source.community_add_ons(&AppId::new(SourceKind::Steam, "10"), 10).unwrap().is_empty());
     }
 
     #[test]
     fn a_games_mods_are_listed_without_the_old_ones_and_the_managers() {
-        let source = AddOns::with_api(Arc::new(Web::with(&[("/listing/valheim/", VALHEIM)])), "https://api");
+        let source = AddOns::with_api(Arc::new(Web::with(&[("/listing/valheim/", VALHEIM)])), "https://api")
+            .asking_thunderstore();
         let found = source.community_add_ons(&valheim(), 10).unwrap();
         let [slots] = found.as_slice() else { panic!("{found:?}") };
         assert_eq!(slots.id.to_string(), "addon:thunderstore/valheim/RandyKnapp/EquipmentAndQuickSlots");
@@ -1214,7 +1253,7 @@ mod tests {
         // Its page says the same version, and has that file.
         let mut files = files.to_vec();
         files.push(("repos/BigWigsMods/BigWigs", r#"{"id":2,"name":"BigWigs","full_name":"BigWigsMods/BigWigs","owner":{"login":"BigWigsMods"},"description":"Modular.","html_url":"https://github.com/BigWigsMods/BigWigs","stargazers_count":281,"license":null}"#));
-        let source = AddOns::with_api(Arc::new(Web::with(&files)), "https://api");
+        let source = AddOns::with_api(Arc::new(Web::with(&files)), "https://api").asking_thunderstore();
         let app = source.summary("github/world-of-warcraft/BigWigsMods/BigWigs").unwrap();
         assert_eq!(
             (app.version.as_deref(), app.downloads, app.author.as_str()),
@@ -1250,7 +1289,7 @@ mod tests {
         assert!(told.detail.contains("which versions of the game"), "{}", told.detail);
         // Nor is its page offered a file.
         let web = Web::with(&[("ann/Bars/releases?per_page", releases.as_str())]);
-        let source = AddOns::with_api(Arc::new(web), "https://api");
+        let source = AddOns::with_api(Arc::new(web), "https://api").asking_thunderstore();
         assert!(source.releases("github/world-of-warcraft/ann/Bars").unwrap()[0].assets.is_empty());
         // One that says it is for an expansion that is played nowhere now.
         let releases = format!("[{}]", release("ann/Bars", "v1", false, &["Bars-v1.zip", PACKED]));
@@ -1275,7 +1314,7 @@ mod tests {
                 r#"{"count":3,"next":null,"results":[{"name":"Jotunn","namespace":"ValheimModding","version_number":"2.27.0"}]}"#,
             ),
         ]));
-        let source = AddOns::with_api(web.clone(), "https://api");
+        let source = AddOns::with_api(web.clone(), "https://api").asking_thunderstore();
         let needs = |package: &Package| -> Vec<(String, String)> {
             package.needs.iter().map(|(id, version)| (id.key.clone(), version.clone())).collect()
         };
@@ -1320,7 +1359,7 @@ mod tests {
                 r#"{"html":"<h1>Epic Loot</h1>\n<p>Author: <a href=\"x\">RandyKnapp</a></p>"}"#,
             ),
         ]);
-        let source = AddOns::with_api(Arc::new(web), "https://api");
+        let source = AddOns::with_api(Arc::new(web), "https://api").asking_thunderstore();
         let key = "thunderstore/valheim/RandyKnapp/EpicLoot";
         let releases = source.releases(key).unwrap();
         let told: Vec<_> =
@@ -1350,7 +1389,7 @@ mod tests {
             ])
         };
         let answers = Arc::new(web());
-        let source = AddOns::with_api(answers.clone(), "https://api");
+        let source = AddOns::with_api(answers.clone(), "https://api").asking_thunderstore();
         assert_eq!(names(&source, "big wigs"), ["BigWigs"]);
         assert_eq!(answers.asked().len(), 1, "GitHub alone");
         assert_eq!(names(&source, "wow pawn"), ["Pawn"]);
@@ -1370,11 +1409,12 @@ mod tests {
         assert_eq!(Asked::read("peak mods").game.map(|game| game.name), Some("PEAK"));
         // What a game's page has listed is found without asking Thunderstore.
         let kept = Arc::new(Web { kept: vec!["/listing/valheim/"], ..web() });
-        let source = AddOns::with_api(kept.clone(), "https://api");
+        let source = AddOns::with_api(kept.clone(), "https://api").asking_thunderstore();
         assert_eq!(names(&source, "quick slots"), ["EquipmentAndQuickSlots"]);
         assert!(kept.asked().iter().all(|url| url.starts_with("https://api/")));
         // A site that does not answer is no word for the person, but it is not "nothing there".
-        let offline = AddOns::with_api(Arc::new(Web::with(&[("search/repositories", "offline")])), "https://api");
+        let offline = AddOns::with_api(Arc::new(Web::with(&[("search/repositories", "offline")])), "https://api")
+            .asking_thunderstore();
         assert_eq!(offline.search_in_full("bartender", 10).unwrap(), (Vec::new(), false));
     }
 
@@ -1421,8 +1461,10 @@ mod tests {
 
     fn catalog(for_adults: bool, answers: &[(&'static str, &str)]) -> crate::Catalog {
         let web: Arc<dyn Http> = Arc::new(Web::with(answers));
-        let sources: Vec<Arc<dyn Source>> =
-            vec![Arc::new(Store(for_adults)), Arc::new(AddOns::with_api(web.clone(), "https://api"))];
+        let sources: Vec<Arc<dyn Source>> = vec![
+            Arc::new(Store(for_adults)),
+            Arc::new(AddOns::with_api(web.clone(), "https://api").asking_thunderstore()),
+        ];
         crate::Catalog::with_sources(Platform::preset("linux-x64-arch").unwrap(), web, sources, Default::default())
     }
 
