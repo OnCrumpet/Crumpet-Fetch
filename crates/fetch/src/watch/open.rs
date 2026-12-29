@@ -11,7 +11,8 @@
 //!   - `/schedule/web?date=&country=`: a country's own services, or with none named the
 //!     ones that are in many
 //! * **Wikipedia** (CC BY-SA 4.0): the opening of a title's article.
-//! * **Wikimedia Commons**: the posters that are free to use, and movies' names as drawn.
+//! * **Wikimedia Commons**: the posters that are free to use, movies' names as drawn, and
+//!   films that are free themselves, whole.
 //!
 //! Wikidata's editors note that a title has a page at Netflix, not in which country, nor
 //! whether it still does. So a list from here is of what is known to be there or to have
@@ -28,10 +29,10 @@
 //! seconds, a search a second and a half. A list of who distributes what took the
 //! service's whole minute and was refused, so that is not asked.]
 
-use super::services::{called, known_by, Exact, Known, Service, KNOWN};
+use super::services::{called, known_by, Exact, Free, Known, Service, KNOWN, WHOLE_FILM};
 use super::{
-    boards, links, positive, Ask, Details, Ids, Kind, Offer, Page, Place, Rater, Score, Sort, Title, TitleId, Wanted,
-    HOUR,
+    boards, links, positive, Ask, Deal, Details, How, Ids, Kind, Offer, Page, Place, Rater, Score, Sort, Title,
+    TitleId, Wanted, HOUR,
 };
 use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};
@@ -70,7 +71,7 @@ pub fn services(country: &str) -> Vec<Service> {
         name: known.name.to_string(),
         logo: None,
         there: None,
-        movies: has(known, Kind::Movie),
+        movies: has(known, Kind::Movie) || known.free.is_some(),
         shows: has(known, Kind::Show) || known.item.is_some(),
         order: order as u32,
     };
@@ -100,6 +101,14 @@ fn which(known: &Known, kind: Kind, sort: Sort, block: u32) -> Option<String> {
     // (P449: the network or service it was made for.)
     let made_for = known.item.filter(|_| kind == Kind::Show).map(|item| format!("{{ ?i wdt:P449 wd:{item} }}"));
     at.extend(made_for);
+    let free = known.free.filter(|_| kind == Kind::Movie);
+    at.extend(free.map(|free| match free {
+        Free::Commons => format!("{{ ?i p:P10 ?whole . ?whole pq:P3831 wd:{WHOLE_FILM} }}"),
+        Free::These(films, _) => {
+            let items: Vec<String> = films.iter().map(|(item, _)| format!("wd:{item}")).collect();
+            format!("{{ VALUES ?i {{ {} }} }}", items.join(" "))
+        }
+    }));
     if at.is_empty() {
         return None;
     }
@@ -107,21 +116,36 @@ fn which(known: &Known, kind: Kind, sort: Sort, block: u32) -> Option<String> {
         Kind::Movie => ("P4947", "wdt:P577"),
         Kind::Show => ("P4983", "wdt:P580|wdt:P577"),
     };
+    // (A title without a number is most often not a movie at all but a clip, an episode or
+    // a talk. Those named here one by one are movies, and not all of them have one.)
+    let numbered = match known.free {
+        Some(Free::These(..)) => String::new(),
+        _ => format!("wdt:{number} []; "),
+    };
     let (at, skip) = (at.join(" UNION "), block * BLOCK);
     Some(match sort {
         Sort::Popular => format!(
-            "SELECT ?i (MAX(?links) AS ?n) WHERE {{ {at} ?i wdt:{number} []; wikibase:sitelinks ?links }} \
+            "SELECT ?i (MAX(?links) AS ?n) WHERE {{ {at} ?i {numbered}wikibase:sitelinks ?links }} \
              GROUP BY ?i ORDER BY DESC(?n) ?i LIMIT {BLOCK} OFFSET {skip}"
         ),
         Sort::Newest => format!(
-            "SELECT ?i (MIN(?d) AS ?n) WHERE {{ {at} ?i wdt:{number} []; {dated} ?d }} \
+            "SELECT ?i (MIN(?d) AS ?n) WHERE {{ {at} ?i {numbered}{dated} ?d }} \
              GROUP BY ?i HAVING(?n <= NOW()) ORDER BY DESC(?n) ?i LIMIT {BLOCK} OFFSET {skip}"
         ),
     })
 }
 
-/// What is asked of each title, whichever list it is on.
-fn list(ask: &Ask, which: &str) -> String {
+/// What is asked of each title, whichever list it is on. With `film`, the file of the whole
+/// film too: a frame of it is the picture of those without a poster, which is most of the
+/// free ones. (Asked for everywhere it would double the time a list takes.)
+fn list(ask: &Ask, which: &str, film: bool) -> String {
+    let (frame, file) = match film {
+        true => (
+            " (SAMPLE(?fi) AS ?film)",
+            format!(" OPTIONAL {{ ?i p:P10 ?all . ?all pq:P3831 wd:{WHOLE_FILM} ; ps:P10 ?fi }}"),
+        ),
+        false => ("", String::new()),
+    };
     // (Each is one property: P4947 and P4983 TMDB's numbers, P345 IMDb's, P4835 TheTVDB's,
     // P8600 TVmaze's, P1657 and P1981 the ratings of America and Germany, P3383 a poster
     // and P154 a logo at Commons.)
@@ -131,12 +155,12 @@ fn list(ask: &Ask, which: &str) -> String {
          (GROUP_CONCAT(DISTINCT ?us; separator=\" \") AS ?american) \
          (GROUP_CONCAT(DISTINCT ?de; separator=\" \") AS ?german) \
          (GROUP_CONCAT(DISTINCT ?ad; separator=\" \") AS ?adult) \
-         (SAMPLE(?po) AS ?poster) (SAMPLE(?lo) AS ?logo) WHERE {{ {which} \
+         (SAMPLE(?po) AS ?poster) (SAMPLE(?lo) AS ?logo){frame} WHERE {{ {which} \
          OPTIONAL {{ ?i wdt:P577|wdt:P580 ?d }} OPTIONAL {{ ?i wdt:P4947 ?m }} OPTIONAL {{ ?i wdt:P4983 ?s }} \
          OPTIONAL {{ ?i wdt:P345 ?im }} OPTIONAL {{ ?i wdt:P4835 ?tv }} OPTIONAL {{ ?i wdt:P8600 ?mz }} \
          OPTIONAL {{ ?i wdt:P1657 ?us }} OPTIONAL {{ ?i wdt:P1981 ?de }} \
          OPTIONAL {{ VALUES ?ad {{ wd:{PORNOGRAPHIC} wd:{EROTIC} }} ?i wdt:P136|wdt:P31 ?ad }} \
-         OPTIONAL {{ ?i wdt:P3383 ?po }} OPTIONAL {{ ?i wdt:P154 ?lo }} \
+         OPTIONAL {{ ?i wdt:P3383 ?po }} OPTIONAL {{ ?i wdt:P154 ?lo }}{file} \
          SERVICE wikibase:label {{ bd:serviceParam wikibase:language \"{}\". }} }} \
          GROUP BY ?i ?iLabel ?iDescription ?n ORDER BY DESC(?n) ?i",
         languages(ask)
@@ -150,8 +174,12 @@ struct Row {
 }
 
 fn listed(http: &dyn Http, ask: &Ask, which: &str) -> Result<Vec<Row>> {
+    listed_with(http, ask, which, false)
+}
+
+fn listed_with(http: &dyn Http, ask: &Ask, which: &str, film: bool) -> Result<Vec<Row>> {
     let kept = ask.keeping(http, 7 * 24 * HOUR);
-    let url = format!("{LISTS}?format=json&query={}", url_encode(&list(ask, which)));
+    let url = format!("{LISTS}?format=json&query={}", url_encode(&list(ask, which, film)));
     // (What is kept already is not waited for.)
     let _turn = (!kept.fresh(&url)).then(|| LISTING.lock().unwrap_or_else(|e| e.into_inner()));
     let answer: Value = serde_json::from_str(&kept.get(&url)?)?;
@@ -192,7 +220,7 @@ fn read(row: &Value, ask: &Ask) -> Option<Row> {
         about: text("iDescription").unwrap_or_default(),
         poster: text("poster").and_then(|at| picture_at_commons(&at, 330)),
         logo: text("logo").and_then(|at| picture_at_commons(&at, 500)),
-        backdrop: None,
+        backdrop: text("film").and_then(|at| picture_at_commons(&at, 500)),
         score: None,
         min_age,
         ids,
@@ -210,11 +238,17 @@ pub(super) fn year(day: &str) -> Option<u16> {
 }
 
 /// A picture at Commons so many pixels wide, over https. (Commons makes the widths it
-/// lists itself, 330 and 500 among them, and draws an SVG as a PNG.)
+/// lists itself, 330 and 500 among them, draws an SVG as a PNG, and of a film it gives a
+/// frame.)
 fn picture_at_commons(at: &str, wide: u32) -> Option<String> {
     let name = at.split_once("//commons.wikimedia.org/wiki/Special:FilePath/")?.1;
     let plain = !name.is_empty() && !name.contains(['/', '?', '#']);
     plain.then(|| format!("https://commons.wikimedia.org/wiki/Special:FilePath/{name}?width={wide}"))
+}
+
+/// A file's own page there: who made it, and under what licence it is.
+pub(super) fn page_at_commons(file: &str) -> String {
+    format!("https://commons.wikimedia.org/wiki/File:{}", url_encode(&file.replace(' ', "_")))
 }
 
 /// One page of what is known to be, or to have been, on a service.
@@ -222,17 +256,20 @@ pub fn on(http: &dyn Http, ask: &Ask, service: &Service, wanted: Wanted) -> Resu
     let Wanted { kind, sort, page, .. } = wanted;
     let each = BLOCK / PAGE;
     let (block, within) = ((page - 1) / each, (page - 1) % each);
+    let free = known_by(&service.id).and_then(|known| known.free);
+    // (What is free for everyone is there in every country.)
+    let nothing = Page { page, here: free.is_some(), ..Page::default() };
     let Some(which) = known_by(&service.id).and_then(|known| which(known, kind, sort, block)) else {
-        return Ok(Page { page, ..Page::default() });
+        return Ok(nothing);
     };
-    let rows = listed(http, ask, &format!("{{ {which} }}"))?;
+    let rows = listed_with(http, ask, &format!("{{ {which} }}"), free.is_some())?;
     let (full, start) = (rows.len() as u32 > BLOCK * 9 / 10, (within * PAGE) as usize);
     let more = rows.len() > start + PAGE as usize || full;
     let rows: Vec<Row> = rows.into_iter().skip(start).take(PAGE as usize).collect();
     let left_out = rows.iter().filter(|row| !row.shown).count() as u32;
     // (Of a list of shows, the one or two that are movies too are shows.)
     let titles = rows.into_iter().filter(|row| row.shown && row.title.id.kind == kind).map(|row| row.title).collect();
-    Ok(Page { titles, page, more, left_out, ..Page::default() })
+    Ok(Page { titles, more, left_out, ..nothing })
 }
 
 /// Movies and shows by name: Wikidata's, and TVmaze's shows, which come with a picture.
@@ -624,7 +661,8 @@ fn offer(known: &Known) -> Offer {
         name: known.name.to_string(),
         channel: None,
         logo: None,
-        deals: Vec::new(),
+        // (Of the others it is not known what they ask for it, nor whether they still have it.)
+        deals: known.free.iter().map(|_| Deal { how: How::Free, price: None, until: None }).collect(),
         url: None,
     }
 }
@@ -672,9 +710,12 @@ fn of_entity(http: &dyn Http, ask: &Ask, entity: &Value, id: TitleId, ids: &Ids)
         Kind::Show => wikidata::earliest(entity, "P580").or_else(|| wikidata::earliest(entity, "P577")), // (not shown)
     };
     let released = released.unwrap_or_default();
+    let drawn = |name: &str, wide: u32| {
+        let name = url_encode(&name.replace(' ', "_"));
+        format!("https://commons.wikimedia.org/wiki/Special:FilePath/{name}?width={wide}")
+    };
     let commons = |property: &str, wide: u32| {
-        let name = wikidata::strings(entity, property).into_iter().next()?.replace(' ', "_");
-        Some(format!("https://commons.wikimedia.org/wiki/Special:FilePath/{}?width={wide}", url_encode(&name)))
+        wikidata::strings(entity, property).into_iter().next().map(|name| drawn(&name, wide))
     };
     let articles: BTreeMap<String, String> = [language.as_str(), "en"]
         .iter()
@@ -689,11 +730,9 @@ fn of_entity(http: &dyn Http, ask: &Ask, entity: &Value, id: TitleId, ids: &Ids)
     from.extend(article.as_ref().map(|article| ("Wikipedia".into(), article.credit.link.clone())));
     let poster = commons("P3383", 500); // (not shown)
                                         // Whoever made a picture there is named on its own page.
-    let drawn = wikidata::strings(entity, "P3383").into_iter().next(); // (not shown)
-    from.extend(drawn.map(|name| {
-        let page = url_encode(&name.replace(' ', "_"));
-        ("Wikimedia Commons".into(), format!("https://commons.wikimedia.org/wiki/File:{page}"))
-    }));
+    let film = links::whole_film(entity);
+    let files = wikidata::strings(entity, "P3383").into_iter().take(1).chain(film.clone()); // (not shown)
+    from.extend(files.map(|name| ("Wikimedia Commons".into(), page_at_commons(&name))));
     let pages = links::read(entity, id.kind);
     let kind = if id.kind == Kind::Movie { "movie" } else { "tv" }; // (not shown)
     let country = crate::region::country(&ask.country).unwrap_or_else(|| "US".into());
@@ -708,7 +747,7 @@ fn of_entity(http: &dyn Http, ask: &Ask, entity: &Value, id: TitleId, ids: &Ids)
             .unwrap_or_default(),
         poster,
         logo: commons("P154", 500), // (not shown)
-        backdrop: None,
+        backdrop: film.map(|name| drawn(&name, 1280)),
         score: None,
         min_age: if adult { Some(18) } else { rated.map(|(_, age)| age) },
         ids: ids.clone(),
@@ -722,7 +761,14 @@ fn of_entity(http: &dyn Http, ask: &Ask, entity: &Value, id: TitleId, ids: &Ids)
         rating: rated.map(|(name, _)| name.to_string()),
         by: named(&by),
         cast: named(&cast),
-        offers: KNOWN.iter().filter(|known| pages.contains_key(known.id)).map(offer).collect(),
+        offers: {
+            let pages = &pages;
+            let has = |free: bool| {
+                KNOWN.iter().filter(move |known| known.free.is_some() == free && pages.contains_key(known.id))
+            };
+            // What is sure, and costs nothing, comes first.
+            has(true).chain(has(false)).map(offer).collect()
+        },
         offers_page: list,
         pages,
         from,

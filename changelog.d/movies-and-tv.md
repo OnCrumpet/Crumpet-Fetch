@@ -1,0 +1,13 @@
+- Movies and TV, in `watch`: what is on each streaming service (Netflix, Prime Video,
+  Disney+ and about twenty more, YouTube's movies among them), search, and a title's page
+  with where it can be seen. Each service is a plugin of its own (`watch:netflix`).
+  Without a key it is what Wikidata, TVmaze and Wikipedia know. With the person's own free
+  key for the Streaming Availability API it is what each service has in their country,
+  with prices to rent and buy.
+- Films that are free for everyone: about 3,100 at Wikimedia Commons, and those of
+  Blender Studio.
+- `watch::shelf` finds a title on the person's own Jellyfin, Emby or Plex, so that a client
+  can offer that first. `crumpet_fetch_accounts::media_server` signs in to them, with
+  Quick Connect or a code where the server has it.
+- `Http::get_with_key` sends a key in a header, never to another address and never kept.
+- `crumpet-fetch watch` shows all of it in a terminal.

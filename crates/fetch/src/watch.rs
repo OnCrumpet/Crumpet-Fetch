@@ -29,6 +29,7 @@
 //! | opening a title there | its page where Wikidata has it, else a search | its page |
 //! | pictures | of shows, and the few of movies that are free to use | nearly all |
 //! | search, a title's page, the person's own servers | yes | yes |
+//! | films that are free for everyone, at Wikimedia Commons and Blender Studio | yes | yes |
 //!
 //! Only places that let an app that earns money use them are asked. The Movie Database is
 //! not, with nobody's key: it is free for what earns nothing alone (its developers' FAQ,
@@ -512,7 +513,8 @@ pub struct Details {
     /// The services that have it.
     pub offers: Vec<Offer>,
     /// They have it in the person's country now. Else it is only known to be, or to have
-    /// been, on them somewhere, and a client says so.
+    /// been, on them somewhere, and a client says so: but for an offer that says how
+    /// ([`Offer::deals`]), of a film that is free for everyone.
     pub here: bool,
     /// The page that lists who has it in the person's country, for the browser.
     pub offers_page: Option<String>,
@@ -538,7 +540,8 @@ pub fn services(http: &dyn Http, ask: &Ask) -> Vec<Service> {
 /// What a service has.
 pub fn on(http: &dyn Http, ask: &Ask, service: &Service, wanted: Wanted) -> Result<Page> {
     let wanted = Wanted { page: wanted.page.max(1), ..wanted };
-    if ask.guide() == Guide::Open {
+    // (Nor is it asked about one it has no word for.)
+    if ask.guide() == Guide::Open || services::known_by(&service.id).is_some_and(|known| known.there.is_empty()) {
         return open::on(http, ask, service, wanted);
     }
     // (One remembered from before there was a key does not know what it is there.)
@@ -578,12 +581,12 @@ pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Result<Page> {
         (Err(e), Ok(known)) => return Ok(Page { note: Some(e.told("")), ..known }),
         (Err(e), Err(_)) => return Err(e),
     };
-    let mut left_out = theirs.left_out.max(known.left_out);
+    // (Each has left out already what Family mode does.)
+    let left_out = theirs.left_out.max(known.left_out);
     let mut titles = theirs.titles;
     for title in known.titles {
         match titles.iter_mut().find(|known| known.is(&title)) {
             Some(known) => known.min_age = known.min_age.or(title.min_age),
-            None if ask.leaves_out(title.min_age) => left_out += 1,
             None => titles.push(title),
         }
     }

@@ -324,6 +324,107 @@ fn a_list_without_a_key_is_read_and_says_that_it_is_not_of_this_country() {
 }
 
 #[test]
+fn films_that_are_free_for_everyone_are_listed_too() {
+    let list = rows(vec![
+        row(
+            "Q40",
+            "Nachtexpress",
+            &[
+                ("movie", "40"),
+                ("day", "1922-03-04T00:00:00Z"),
+                ("film", "http://commons.wikimedia.org/wiki/Special:FilePath/Nachtexpress%20%281922%29.webm"),
+            ],
+        ),
+        row("Q41", "Ohne Nummer", &[]),
+    ]);
+    let web = Web::with(vec![("query.wikidata.org", list)]);
+    // They need no key, and none is sent where there is one.
+    for ask in [ask(), with_key()] {
+        let web = Web { answers: web.answers.clone(), ..Web::default() };
+        let page = |id: &str, kind: Kind| on(&web, &ask, &service(&ask, id), Wanted::first(kind)).unwrap();
+        let films = page("wikimedia-commons", Kind::Movie);
+        assert_eq!((names(&films), films.here), (vec!["Nachtexpress", "Ohne Nummer"], true));
+        assert_eq!(films.titles[0].poster, None);
+        let frame = "https://commons.wikimedia.org/wiki/Special:FilePath/Nachtexpress%20%281922%29.webm?width=500";
+        assert_eq!(films.titles[0].backdrop.as_deref(), Some(frame));
+        assert!(page("blender-studio", Kind::Movie).here);
+        let asked = queries(&web);
+        let whole = "{ ?i p:P10 ?whole . ?whole pq:P3831 wd:Q89347362 }";
+        assert!(asked[0].contains(whole) && asked[0].contains("wdt:P4947 []"), "{}", asked[0]);
+        assert!(asked[0].contains("ps:P10 ?fi") && asked[0].contains("AS ?film"), "{}", asked[0]);
+        // Blender's are named one by one, and not each has a number.
+        assert!(asked[1].contains("VALUES ?i { wd:Q825197 wd:Q282456 "), "{}", asked[1]);
+        assert!(!asked[1].contains("wdt:P4947 []"), "{}", asked[1]);
+        // There are no shows among them, and nothing is asked for that.
+        assert!(page("wikimedia-commons", Kind::Show).titles.is_empty());
+        assert!(page("blender-studio", Kind::Show).titles.is_empty());
+        assert_eq!((web.asked().len(), web.keys.lock().unwrap().len()), (2, 0));
+        let free = service(&ask, "blender-studio");
+        assert!(free.movies && !free.shows && free.offers(Paid::Included) && !free.offers(Paid::RentOrBuy));
+    }
+    // (A list of another service is not asked for their files, which would take it twice as long.)
+    on(&web, &ask(), &service(&ask(), "netflix"), Wanted::first(Kind::Movie)).unwrap();
+    assert!(!queries(&web)[0].contains("P10 "), "{}", queries(&web)[0]);
+}
+
+/// Sintel's item, with its film: the files are all of it, a trailer, or not said to be either.
+fn a_free_film(files: &[(&str, Option<&str>)]) -> Web {
+    let files: Vec<Value> = files
+        .iter()
+        .map(|(name, role)| {
+            let mut file = claim(name, "normal");
+            if let Some(role) = role {
+                file["qualifiers"] = json!({ "P3831": [{ "datavalue": { "value": { "id": role } } }] });
+            }
+            file
+        })
+        .collect();
+    let item = json!({ "entities": { "Q925587": { "id": "Q925587", "labels": { "en": { "value": "Sintel" } },
+        "claims": { "P10": files, "P1874": [claim("80057281", "normal")], "P4947": [claim("45745", "normal")] } } } });
+    Web::with(vec![("ids=Q925587&", item), ("/v4/shows/movie/45745", the_lantern()), ("props=labels", json!({}))])
+}
+
+#[test]
+fn a_free_film_opens_where_it_can_be_seen_for_nothing() {
+    let (whole, trailer) = (Some("Q89347362"), Some("Q622550"));
+    let id = TitleId::parse("movie:Q925587").unwrap();
+    let web = a_free_film(&[("Trailer.webm", trailer), ("Clip.webm", None), ("Sintel (4K) & more.webm", whole)]);
+    let page = details(&web, &ask(), id).unwrap().unwrap();
+    let on: Vec<(&str, Vec<How>)> = page
+        .offers
+        .iter()
+        .map(|offer| (offer.service.as_str(), offer.deals.iter().map(|deal| deal.how).collect()))
+        .collect();
+    assert_eq!(on, [("wikimedia-commons", vec![How::Free]), ("blender-studio", vec![How::Free]), ("netflix", vec![])]);
+    let way = |service: usize| links::way(&page.offers[service], &page);
+    let file = "https://commons.wikimedia.org/wiki/File:Sintel_%284K%29_%26_more.webm";
+    assert_eq!(way(0), links::Way { url: file.into(), leads: links::Leads::Title });
+    assert_eq!(way(1).url, "https://studio.blender.org/projects/sintel/");
+    let frame = "https://commons.wikimedia.org/wiki/Special:FilePath/Sintel_%284K%29_%26_more.webm?width=1280";
+    assert_eq!(page.title.backdrop.as_deref(), Some(frame));
+    assert!(page.from.contains(&("Wikimedia Commons".into(), file.into())), "whoever made it is named there");
+    // A trailer is not the film.
+    let web = a_free_film(&[("Trailer.webm", trailer), ("Clip.webm", None)]);
+    let page = details(&web, &ask(), id).unwrap().unwrap();
+    assert!(!page.pages.contains_key("wikimedia-commons") && page.title.backdrop.is_none());
+    // With a key they stay, before what is to be paid for.
+    let web = a_free_film(&[("Sintel.webm", whole)]);
+    let page = details(&web, &with_key(), id).unwrap().unwrap();
+    let on: Vec<&str> = page.offers.iter().map(|offer| offer.service.as_str()).collect();
+    assert_eq!(on, ["prime-video", "joyn", "wikimedia-commons", "blender-studio", "prime-video", "apple-tv"]);
+    assert!(page.here);
+}
+
+#[test]
+fn a_number_that_two_items_have_is_neithers() {
+    let two = json!({ "query": { "search": [{ "title": "Q30" }, { "title": "Q31" }] } });
+    let mut web = the_open_web();
+    web.answers.insert(0, ("haswbstatement%3AP4983%3D30", two.to_string()));
+    let missing = details(&web, &ask(), TitleId::parse("show:30").unwrap()).unwrap_err();
+    assert!(matches!(missing, Error::NotFound(_)), "{missing:?}");
+}
+
+#[test]
 fn a_long_list_is_cut_into_pages() {
     let many = |count: usize| {
         let row = |n: usize| row(&format!("Q{}", n + 1), &format!("Film {n}"), &[("movie", &(n + 1).to_string())]);
@@ -669,7 +770,14 @@ fn with_a_key_the_services_are_those_of_the_country() {
     // known here, and is not in Germany.)
     assert_eq!(
         seen,
-        [("netflix", "Netflix"), ("prime-video", "Prime Video"), ("joyn", "Joyn"), ("youtube", "YouTube")]
+        [
+            ("netflix", "Netflix"),
+            ("prime-video", "Prime Video"),
+            ("joyn", "Joyn"),
+            ("youtube", "YouTube"),
+            ("wikimedia-commons", "Wikimedia Commons"),
+            ("blender-studio", "Blender Studio")
+        ]
     );
     assert!(all.is_sorted_by_key(|service| service.order));
     assert_eq!(all[2].plugin(), "watch:joyn");
@@ -847,6 +955,15 @@ fn what_both_know_of_a_title_is_one_page() {
     assert_eq!(page.offers.iter().map(|offer| offer.service.as_str()).collect::<Vec<_>>(), ["prime-video"]);
     assert!(page.here && page.offers_page.is_none());
     assert!(page.title.poster.unwrap().starts_with("https://cdn.movieofthenight.com/"));
+}
+
+#[test]
+fn a_movie_is_not_taken_for_the_show_with_its_id() {
+    let mut web = the_open_web();
+    web.answers.insert(0, ("/v4/shows/tt30?", the_lantern().to_string()));
+    let page = details(&web, &with_key(), TitleId::parse("show:30").unwrap()).unwrap().unwrap();
+    assert_eq!(page.offers.iter().map(|offer| offer.service.as_str()).collect::<Vec<_>>()[0], "netflix");
+    assert!(!page.here && page.minutes == Some(90) && page.seasons.is_none());
 }
 
 #[test]

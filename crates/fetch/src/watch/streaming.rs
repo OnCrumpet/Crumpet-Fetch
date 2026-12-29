@@ -461,7 +461,7 @@ pub(super) fn add(ask: &Ask, page: Option<Details>, show: Show) -> Option<Detail
     let mut page = page.unwrap_or_else(|| open::bare(title.clone()));
     let mine = &mut page.title;
     mine.poster = title.poster.or(mine.poster.take());
-    mine.backdrop = title.backdrop;
+    mine.backdrop = title.backdrop.or(mine.backdrop.take());
     mine.score = title.score.or(mine.score);
     mine.year = mine.year.or(title.year);
     mine.ids.tmdb = mine.ids.tmdb.or(title.ids.tmdb);
@@ -494,6 +494,8 @@ pub(super) fn add(ask: &Ask, page: Option<Details>, show: Show) -> Option<Detail
     // What it has no word for at all stays as it was known.
     let unheard = |offer: &Offer| KNOWN.iter().any(|known| known.id == offer.service && known.there.is_empty());
     offers.extend(std::mem::take(&mut page.offers).into_iter().filter(unheard));
+    // Those the person may pay nothing more for first, also of these.
+    offers.sort_by_key(|offer| offer.deals.first().map_or((true, None), |deal| (false, Some(deal.how))));
     page.offers = offers;
     page.here = true;
     page.offers_page = None;

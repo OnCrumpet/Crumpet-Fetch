@@ -6,11 +6,11 @@
 //! under CC0. [Counted on 2026-12-29. Prime Video had 3,800, Disney+ 2,900, Hulu 3,300 and
 //! HBO Max 730, so theirs are often searched for.]
 
-use super::services::{known_by, Known};
+use super::services::{known_by, Free, Known, WHOLE_FILM};
 use super::{Details, Ids, Kind, Offer};
 use crate::error::Result;
 use crate::http::{url_encode, Http};
-use crate::meta::wikidata::strings;
+use crate::meta::wikidata::{statements, strings, value_of};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -48,6 +48,9 @@ pub fn pages(http: &dyn Http, ids: &Ids, kind: Kind) -> Result<Pages> {
 /// The same from the item itself.
 pub(super) fn read(entity: &Value, kind: Kind) -> Pages {
     let page = |known: &Known| {
+        if let Some(free) = known.free {
+            return free_page(entity, kind, free);
+        }
         known.exact.iter().filter(|(_, only, _)| only.is_none_or(|only| only == kind)).find_map(|(property, _, at)| {
             // Where there are several and nothing says which, none: another country's or
             // another cut's page is not this title's.
@@ -57,6 +60,32 @@ pub(super) fn read(entity: &Value, kind: Kind) -> Pages {
         })
     };
     super::services::KNOWN.iter().filter_map(|known| Some((known.id.to_string(), page(known)?))).collect()
+}
+
+/// Where a film that is free for everyone can be seen.
+fn free_page(entity: &Value, kind: Kind, free: Free) -> Option<String> {
+    if kind != Kind::Movie {
+        return None;
+    }
+    match free {
+        // Its file's own page, which has a player, the licence and who made it.
+        Free::Commons => whole_film(entity).map(|file| super::open::page_at_commons(&file)),
+        Free::These(films, at) => {
+            let item = entity.get("id")?.as_str()?;
+            films.iter().find(|(known, _)| *known == item).map(|(_, name)| at.replace("{}", name))
+        }
+    }
+}
+
+/// The name of the file at Wikimedia Commons that is all of a film. (Where there are
+/// several, any is: they are cuts of the same.)
+pub(super) fn whole_film(entity: &Value) -> Option<String> {
+    let whole = |statement: &&Value| {
+        let said = statement.pointer("/qualifiers/P3831").and_then(Value::as_array);
+        said.into_iter().flatten().any(|role| role.pointer("/datavalue/value/id") == Some(&WHOLE_FILM.into()))
+    };
+    let file = value_of(statements(entity, "P10").into_iter().find(whole)?)?.as_str()?;
+    Some(file.to_string()).filter(|file| !file.is_empty())
 }
 
 /// Anyone can write in Wikidata, so an id is only ever a part of a path. HBO Max's old ones
