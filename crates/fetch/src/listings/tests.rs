@@ -59,7 +59,7 @@ fn a_listing_is_read_with_everything_its_shop_says() {
             price: cad(4499),
             usual: Some((cad(5999), 25)),
             shipping: Some(cad(599)),
-            used: true,
+            condition: Condition::Used,
             format: "Nintendo Switch",
             // (Untouched: it says which app sent the person.)
             link: "https://shop.example.com/4499?_gsid=Ab%2B1&utm_source=x".to_string(),
@@ -122,12 +122,31 @@ fn another_thing_of_the_same_name_is_left_out() {
         "Example Quest PS5 Controller Skin",
         "Example Quest Soundtrack Vinyl",
         "Example Quest scented candle",
+        "Example Quest - Nightfall - PS5",
+        "Example Quest - Nightfall (Nintendo Switch)",
+        "Beyond Example Quest PS5",
+        "Sons of Example Quest - PS5",
+        // (Made of it, on a console or with one's name.)
+        "Example Quest PS5 - Controller Skin",
+        "Example Quest (PS5) Case Only",
+        "Example Quest (PS5) Plush",
+        "Example Quest (Candle)",
         "Quest Example PS5",
         "Another Game PS5",
     ] {
         assert!(!kept(not, &wanted), "{not}");
     }
     assert!(kept("Example Quest 2 PS5", &game("Example Quest 2")));
+    for held in [
+        "PS5 Example Quest",
+        "New! The Example Quest (Sony PlayStation 5)",
+        "Example Games - Example Quest - PS5",
+        "Example Quest - Launch Edition - PS5",
+        "Example Quest (Multi-Language) - PS5",
+        "Example Quest [With Extras] - PS5",
+    ] {
+        assert!(kept(held, &wanted), "{held}");
+    }
     // (A year after the name, and a console's number, are no sequel.)
     assert!(kept("Example Night 1963 Blu-ray", &film("Example Night")));
     assert!(kept("Example Quest Switch 2 Edition", &wanted));
@@ -310,11 +329,19 @@ impl Http for Counting {
     fn get(&self, _: &str) -> Result<String> {
         panic!("the ordinary cache writes to the disk")
     }
-    fn get_private(&self, url: &str) -> Result<String> {
+    fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, max: u64) -> Result<Vec<u8>> {
+        assert!(fits(url) && max <= 4 << 20);
+        for elsewhere in
+            ["https://one.example.com.evil.example/v1/listings", "http://192.168.1.1/", "https://b.example"]
+        {
+            assert!(!fits(elsewhere), "{elsewhere}");
+        }
         self.asked.fetch_add(1, Ordering::SeqCst);
         *self.last.lock().unwrap() = url.to_string();
         match self.code {
-            200 => Ok(json!({"listings": [one("Counted Quest PS5", 4000)]}).to_string()),
+            200 => Ok(json!({"listings": [one("Counted Quest PS5", 4000)]}).to_string().into_bytes()),
+            // (A page to sign in to a network, say.)
+            0 => Ok(b"<html>".to_vec()),
             code => Err(Error::Status { code, url: url.to_string() }),
         }
     }
@@ -326,8 +353,12 @@ impl Http for Counting {
 #[test]
 fn going_back_to_a_page_asks_nothing_again() {
     let http = Counting { asked: AtomicUsize::new(0), code: 200, last: Mutex::default() };
-    for _ in 0..3 {
-        assert_eq!(find(&http, "https://one.example.com", &game("Counted Quest")).unwrap().len(), 1);
+    let now = Instant::now();
+    let at = |later: Duration| find_at(&http, "https://one.example.com", &game("Counted Quest"), now + later).unwrap();
+    for later in [Duration::ZERO, KEPT / 2, KEPT - Duration::from_secs(1)] {
+        let found = at(later);
+        assert_eq!(found.listings.len(), 1);
+        assert_eq!(found.until, now + KEPT, "from when the shops were asked, not from now");
     }
     assert_eq!(http.asked.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -336,6 +367,68 @@ fn going_back_to_a_page_asks_nothing_again() {
     );
     find(&http, "https://one.example.com", &Wanted { country: "de".to_string(), ..game("Counted Quest") }).unwrap();
     assert!(http.last.lock().unwrap().ends_with("&country=DE&currency=EUR"));
+    // And no longer than a price may be kept.
+    let asked = http.asked.load(Ordering::SeqCst);
+    assert_eq!(at(KEPT).until, now + KEPT + KEPT);
+    assert_eq!(http.asked.load(Ordering::SeqCst), asked + 1);
+}
+
+#[test]
+fn an_answer_that_is_none_is_not_remembered() {
+    let answering = |code| {
+        let http = Counting { asked: AtomicUsize::new(0), code, last: Mutex::default() };
+        find(&http, "https://one.example.com", &game("Counted Quest Garbled")).map(|_| ()).map_err(|e| e.told(""))
+    };
+    let told = answering(0).unwrap_err();
+    assert_eq!((told.summary.as_str(), told.action), ("This server gives no listings.", Action::TryAgain));
+    assert!(answering(200).is_ok());
+}
+
+/// Everything a picture's address may lead to is looked at before it is asked.
+#[test]
+fn a_picture_comes_from_a_website_and_nowhere_else() {
+    struct Pictures;
+    impl Http for Pictures {
+        fn get(&self, _: &str) -> Result<String> {
+            unreachable!()
+        }
+        fn get_only_now(&self, _: &str, fits: &dyn Fn(&str) -> bool, _: u64) -> Result<Vec<u8>> {
+            assert!(fits("https://cdn.example.com/a.png"));
+            for not in ["https://api.github.com/user", "https://192.168.1.1/a.png", "http://cdn.example.com/a.png"] {
+                assert!(!fits(not), "{not}");
+            }
+            Ok(vec![1])
+        }
+        fn download(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+            _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+        ) -> Result<String> {
+            unreachable!()
+        }
+    }
+    let listing = sorted(vec![one("Example Quest PS5", 4000)], &game("Example Quest")).remove(0);
+    assert_eq!(picture(&Pictures, &listing).unwrap(), [1]);
+}
+
+#[test]
+fn a_copy_is_new_only_where_its_shop_says_so() {
+    let state = |title: &str, said: &str| {
+        sorted(vec![with(one(title, 4000), "condition", json!(said))], &game("Example Quest"))[0].condition
+    };
+    assert_eq!(state("Example Quest PS5", "new"), Condition::New);
+    assert_eq!(state("Example Quest PS5", "used"), Condition::Used);
+    assert_eq!(state("Example Quest PS5", ""), Condition::Unsaid);
+    for title in [
+        "Example Quest PS5 Used",
+        "Example Quest PS5 (Pre-owned)",
+        "Example Quest PS5 - Refurbished",
+        "Example Quest PS5 [Second Hand]",
+    ] {
+        assert_eq!(state(title, ""), Condition::Used, "{title}");
+        assert_eq!(state(title, "new"), Condition::Used, "{title}");
+    }
 }
 
 #[test]
@@ -345,18 +438,19 @@ fn a_busy_server_is_said_to_be_busy() {
         let told = find(&http, "https://two.example.com", &game("Refused Quest")).unwrap_err().told("");
         (told.summary, told.action)
     };
-    assert_eq!(
-        said(429),
-        ("Many people are looking for copies right now. Try again in a minute.".to_string(), Action::TryAgain)
-    );
+    assert_eq!(said(429), ("The server is busy. Try again in a minute.".to_string(), Action::TryAgain));
     assert_eq!(said(503), ("The shops did not answer. Try again in a minute.".to_string(), Action::TryAgain));
     assert_eq!(said(404).0, "This server gives no listings.");
+    // Trying again would not help there.
+    let (told, action) = said(501);
+    assert_eq!(told, "This server has no key that works, so it cannot ask the shops.");
+    assert_ne!(action, Action::TryAgain);
 }
 
 #[test]
 fn the_demo_has_made_up_shops() {
     let found = |title: &str| find(&crate::demo::DemoHttp, "https://copies.example.com", &game(title));
-    let all = found("Hollow Peaks").unwrap();
+    let all = found("Hollow Peaks").unwrap().listings;
     let said: Vec<(&str, u64, &str)> =
         all.iter().map(|one| (one.format, one.price.hundredths, one.price.currency.as_str())).collect();
     assert_eq!(
@@ -370,6 +464,6 @@ fn the_demo_has_made_up_shops() {
             ("Nintendo Switch", 4499, "CAD"),
         ]
     );
-    assert!(found("Small Orchard").unwrap().is_empty());
+    assert!(found("Small Orchard").unwrap().listings.is_empty());
     assert!(found("Kiln and Kettle").is_err());
 }

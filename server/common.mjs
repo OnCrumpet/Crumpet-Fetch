@@ -58,9 +58,21 @@ export async function answered({ about, wanted, seconds, ctx }, make) {
 // without it there is one person's own network to serve.)
 export async function fairly(request, env) {
   const from = request.headers.get("cf-connecting-ip");
-  if (env.LIMITER && from && !(await env.LIMITER.limit({ key: from })).success) {
-    throw new Trouble(429, "Too many questions.", 60);
-  }
+  if (from) await within(env.LIMITER, household(from));
+}
+
+// All that is asked of one service in everybody's name, together: `within(env.TOGETHER, "x")`.
+export async function within(limiter, key) {
+  if (limiter && !(await limiter.limit({ key })).success) throw new Trouble(429, "Too many questions.", 60);
+}
+
+// Who counts as one: an address, and of the newer kind its first half, since every home has
+// the whole second half to itself and could ask from another one each time.
+function household(address) {
+  if (!address.includes(":")) return address;
+  const [front, back = []] = address.split("::").map((half) => half.split(":").filter(Boolean));
+  const parts = [...front, ...Array(Math.max(8 - front.length - back.length, 0)).fill("0"), ...back];
+  return parts.slice(0, 4).map((part) => parseInt(part, 16).toString(16)).join(":") + "::";
 }
 
 // ---- asking others ----

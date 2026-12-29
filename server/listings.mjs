@@ -1,27 +1,35 @@
 // Physical copies for sale (games, films, records), from Shopify's Global Catalog. What the
 // app does with the answer is in crates/fetch/src/listings.rs.
 
-import { answered, ask, fairly, forgetAlso, rest, Trouble } from "./common.mjs";
+import { answered, ask, fairly, forgetAlso, rest, Trouble, within } from "./common.mjs";
 
 const CATALOG = "https://catalog.shopify.com/api/ucp/mcp";
 const TOKENS = "https://api.shopify.com/auth/access_token";
 const VERSION = "2026-08-25";
 const EXAMPLE = `https://shopify.dev/ucp/agent-profiles/examples/${VERSION}/valid-with-capabilities.json`;
 
-// Shopify lets a price be kept ten minutes. The app keeps an answer five, so five are left.
-export const KEPT = 5 * 60;
+// Shopify lets a price be kept ten minutes. The app keeps and shows an answer seven, so three
+// are left.
+export const KEPT = 3 * 60;
 
+// (Searches that come at the same moment each ask for themselves: Cloudflare lets no
+// question wait for what another one has sent for.)
 let token = { value: "", until: 0 };
 let quiet = 0;
+let refused = 0;
 forgetAlso(() => {
   token = { value: "", until: 0 };
-  quiet = 0;
+  quiet = refused = 0;
 });
+
+// What an app is told apart from the shops not answering: trying again does not help.
+const NO_KEY = 501;
 
 // ---- Shopify's Global Catalog ----
 
 async function signedIn(env) {
   if (token.until > Date.now()) return token.value;
+  if (refused > Date.now()) throw new Trouble(NO_KEY, "The catalog did not take the key.");
   const response = await ask(TOKENS, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -31,9 +39,13 @@ async function signedIn(env) {
       grant_type: "client_credentials",
     }),
   }, "The catalog");
+  if (response.status === 429 || response.status >= 500) throw new Trouble(503, "The catalog did not answer.");
   const value = response.ok ? (await response.json().catch(() => ({}))).access_token : undefined;
   // (Nothing of what was said goes on to the app: it may name the key.)
-  if (typeof value !== "string" || !value) throw new Trouble(503, "The catalog did not take the key.");
+  if (typeof value !== "string" || !value) {
+    refused = Date.now() + 60 * 1000;
+    throw new Trouble(NO_KEY, "The catalog did not take the key.");
+  }
   // It lasts an hour.
   token = { value, until: Date.now() + 50 * 60 * 1000 };
   return value;
@@ -54,7 +66,10 @@ export function plain(product) {
     seller: String(offer.seller?.name ?? offer.seller?.domain ?? "").trim(),
     price: amount(offer.price),
     ...(offer.list_price ? { usual: amount(offer.list_price) } : {}),
-    condition: conditions.includes("secondhand") ? "used" : conditions.includes("new") ? "new" : "",
+    // (Often nobody says; then neither does this.)
+    condition: conditions.some((one) => ["secondhand", "refurbished", "used"].includes(one))
+      ? "used"
+      : conditions.includes("new") ? "new" : "",
     link: offer.url ?? product.url ?? "",
     picture: smaller(picture),
     from: "Shopify",
@@ -63,6 +78,15 @@ export function plain(product) {
       .slice(0, 8)
       .map((way) => ({ name: String(way.title ?? ""), ...amount(way.total) })),
   };
+}
+
+// (A product that is not what it should be takes none of the others with it.)
+function sorted(product) {
+  try {
+    return plain(product);
+  } catch {
+    return undefined;
+  }
 }
 
 // Shopify's picture server makes a picture as small as it is asked for.
@@ -75,8 +99,9 @@ function smaller(picture) {
 
 async function shopify({ q, country, currency }, env, origin) {
   const keyed = Boolean(env.SHOPIFY_CLIENT_ID && env.SHOPIFY_CLIENT_SECRET);
-  if (!keyed && env.TRY_WITHOUT_KEY !== "1") throw new Trouble(503, "This server has no key yet.");
+  if (!keyed && env.TRY_WITHOUT_KEY !== "1") throw new Trouble(NO_KEY, "This server has no key yet.");
   if (quiet > Date.now()) throw new Trouble(429, "Too many searches.", Math.ceil((quiet - Date.now()) / 1000));
+  await within(env.TOGETHER, "shopify");
   const body = JSON.stringify({
     jsonrpc: "2.0",
     id: 1,
@@ -112,7 +137,7 @@ async function shopify({ q, country, currency }, env, origin) {
     const answer = response.ok ? await response.json().catch(() => undefined) : undefined;
     const products = answer?.result?.structuredContent?.products;
     if (!Array.isArray(products)) throw new Trouble(503, "The catalog did not answer.");
-    return products.map(plain).filter(Boolean);
+    return products.map(sorted).filter(Boolean);
   }
 }
 

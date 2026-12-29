@@ -4,7 +4,7 @@
 //! code. None of these projects exist.
 
 use crate::error::{Error, Result};
-use crate::http::{hex, Changed, Http};
+use crate::http::{hex, Http};
 use crate::index::{Index, IndexEntry};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1905,32 +1905,25 @@ impl Http for DemoHttp {
         Err(Error::NotFound("that address".to_string()))
     }
 
-    fn get_if_changed(
-        &self,
-        url: &str,
-        _etag: Option<&str>,
-        _modified: Option<&str>,
-        _max_bytes: u64,
-    ) -> Result<Option<Changed>> {
-        let Some(seed) = url.strip_prefix(BOXES).and_then(|name| name.strip_suffix(".png")?.parse().ok()) else {
-            // (As where nothing is said of it: a repository looked for here goes on to ask
-            // for the older form of its list.)
-            return Err(Error::Unsupported(url.to_string()));
-        };
-        Ok(Some(Changed { bytes: mock_screenshot(seed, 0), etag: None, modified: None }))
-    }
-
-    fn get_private(&self, url: &str) -> Result<String> {
+    fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, max: u64) -> Result<Vec<u8>> {
+        if let Some(seed) = url.strip_prefix(BOXES).and_then(|name| name.strip_suffix(".png")?.parse().ok()) {
+            return Ok(mock_screenshot(seed, 0));
+        }
         // Copies of a game in made-up shops: Kiln and Kettle when the server is busy, none of
         // Small Orchard.
         if let Some((_, asked)) = url.split_once("/v1/listings?q=") {
             let currency = asked.split("&currency=").nth(1).unwrap_or("USD");
             return match asked.split("%20video%20game").next().unwrap_or("").replace("%20", " ").as_str() {
                 "Kiln and Kettle" => Err(Error::Status { code: 429, url: url.to_string() }),
-                "Small Orchard" => Ok(json!({ "listings": [] }).to_string()),
-                game => Ok(copies(game, currency).to_string()),
+                "Small Orchard" => Ok(json!({ "listings": [] }).to_string().into_bytes()),
+                game => Ok(copies(game, currency).to_string().into_bytes()),
             };
         }
+        let _ = max;
+        Ok(self.get_only(url, fits)?.0.into_bytes())
+    }
+
+    fn get_private(&self, url: &str) -> Result<String> {
         // Which of a game's achievements the fictional Steam account has, asked with its
         // own key, and which of them are hidden until earned.
         if url.starts_with(crate::achievements::STEAM_PLAYER_URL)

@@ -15,8 +15,9 @@
 //! the shops wrote, so it is sorted out here ([`read`]): another thing of the same name,
 //! a code to download, the sequel and a price in money far from the person's are left out.
 //!
-//! Shopify's terms let a price be kept ten minutes. The server keeps an answer five and so
-//! does this ([`KEPT`]), in memory only: nothing of it reaches the disk. The links go out as
+//! Shopify's terms let a price be kept ten minutes. The server keeps an answer three and this
+//! seven ([`KEPT`]), in memory only: nothing of it reaches the disk. A client takes the prices
+//! off its screen then too ([`Found::until`]). The links go out as
 //! they came, since they say which app sent the person.
 
 use crate::error::{Error, Result};
@@ -30,7 +31,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// How long an answer is kept, in memory.
-pub const KEPT: Duration = Duration::from_secs(5 * 60);
+pub const KEPT: Duration = Duration::from_secs(7 * 60);
+
+/// The largest answer that is read, and the largest picture.
+const LARGEST_ANSWER: u64 = 2 << 20;
+const LARGEST_PICTURE: u64 = 4 << 20;
 
 /// The most listings that are read of one answer.
 const MOST: usize = 60;
@@ -83,7 +88,7 @@ pub struct Listing {
     pub usual: Option<(Money, u8)>,
     /// The least its shop says sending it costs. None where it does not say.
     pub shipping: Option<Money>,
-    pub used: bool,
+    pub condition: Condition,
     /// What it is on or for: "PlayStation 5", "Blu-ray", "Vinyl". "" where nothing says.
     pub format: &'static str,
     /// The shop's page of it. To be opened exactly as it is.
@@ -92,6 +97,22 @@ pub struct Listing {
     pub picture: String,
     /// The catalog it came through: "Shopify".
     pub from: String,
+}
+
+/// What its shop says of a copy's state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Condition {
+    New,
+    Used,
+    /// Nothing, which many shops do. To be shown as nothing, and not as new.
+    Unsaid,
+}
+
+/// What was found, and until when its prices may be shown.
+#[derive(Debug, Clone)]
+pub struct Found {
+    pub listings: Vec<Listing>,
+    pub until: Instant,
 }
 
 /// The words a search is made of.
@@ -111,10 +132,14 @@ fn question(wanted: &Wanted) -> String {
 static ANSWERS: Mutex<Vec<(String, Instant, String)>> = Mutex::new(Vec::new());
 
 /// The copies for sale that can be sent to the person, the likeliest first.
-pub fn find(http: &dyn Http, server: &str, wanted: &Wanted) -> Result<Vec<Listing>> {
+pub fn find(http: &dyn Http, server: &str, wanted: &Wanted) -> Result<Found> {
+    find_at(http, server, wanted, Instant::now())
+}
+
+fn find_at(http: &dyn Http, server: &str, wanted: &Wanted, now: Instant) -> Result<Found> {
     let country = crate::region::country(&wanted.country).unwrap_or_else(|| "US".to_string());
     if words(&wanted.title).is_empty() {
-        return Ok(Vec::new());
+        return Ok(Found { listings: Vec::new(), until: now + KEPT });
     }
     let url = format!(
         "{server}/v1/listings?q={}&country={country}&currency={}",
@@ -123,37 +148,48 @@ pub fn find(http: &dyn Http, server: &str, wanted: &Wanted) -> Result<Vec<Listin
     );
     let kept = {
         let mut answers = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
-        answers.retain(|(_, when, _)| when.elapsed() < KEPT);
-        answers.iter().find(|(of, _, _)| *of == url).map(|(_, _, said)| said.clone())
+        answers.retain(|(_, when, _)| now.saturating_duration_since(*when) < KEPT);
+        answers.iter().find(|(of, _, _)| *of == url).map(|(_, when, said)| (*when, said.clone()))
     };
-    let said = match kept {
-        Some(said) => said,
-        None => {
-            // (Asked privately: the ordinary cache would keep it on the disk, for longer
-            // than a price may be kept.)
-            let said = http.get_private(&url).map_err(trouble)?;
-            let mut answers = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
-            answers.push((url, Instant::now(), said.clone()));
-            let extra = answers.len().saturating_sub(20);
-            answers.drain(..extra);
-            said
-        }
-    };
-    read(&said, wanted)
+    if let Some((when, said)) = kept {
+        return Ok(Found { listings: read(&said, wanted)?, until: when + KEPT });
+    }
+    // (Past the ordinary cache, which would keep it on the disk, for longer than a price may
+    // be kept; and from this server only, wherever it would send one on to.)
+    let own = format!("{server}/");
+    let said = http.get_only_now(&url, &|at| at.starts_with(&own), LARGEST_ANSWER).map_err(trouble)?;
+    let said = String::from_utf8_lossy(&said).into_owned();
+    // (Kept once it has been read: "Try again" is not to read the same nonsense again.)
+    let listings = read(&said, wanted)?;
+    let mut answers = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    answers.push((url, now, said));
+    let extra = answers.len().saturating_sub(20);
+    answers.drain(..extra);
+    Ok(Found { listings, until: now + KEPT })
+}
+
+/// The picture of a listing, for its row and in memory only: it is the shop's. Its address is
+/// what a stranger wrote, so only a website is asked, wherever it leads on to: nothing in the
+/// person's home, and nobody they are signed in to.
+pub fn picture(http: &dyn Http, listing: &Listing) -> Result<Vec<u8>> {
+    http.get_only_now(&listing.picture, &crate::recipe::on_a_website, LARGEST_PICTURE)
 }
 
 /// What to say when the server gave no listings.
 fn trouble(error: Error) -> Error {
     match error {
         Error::Status { code: 429, .. } | Error::RateLimited { .. } => {
-            Told::new("Many people are looking for copies right now. Try again in a minute.")
-                .action(Action::TryAgain)
-                .into()
+            Told::new("The server is busy. Try again in a minute.").action(Action::TryAgain).into()
+        }
+        // (Its own words for "not possible here": it has no key, or one that was refused.)
+        Error::Status { code: 501, .. } => {
+            Told::new("This server has no key that works, so it cannot ask the shops.").into()
         }
         Error::Status { code: 500..=599, .. } => {
             Told::new("The shops did not answer. Try again in a minute.").action(Action::TryAgain).into()
         }
-        Error::Status { .. } | Error::NotFound(_) => {
+        // (And one that would send us somewhere else.)
+        Error::Status { .. } | Error::NotFound(_) | Error::Told(_) => {
             Told::new("This server gives no listings.").detail(error.to_string()).into()
         }
         other => other,
@@ -197,9 +233,10 @@ struct Given {
 /// another edition, then the cheapest, with what sending it costs where that is known;
 /// and then all that is on one format together, those that name none last.
 pub fn read(answer: &str, wanted: &Wanted) -> Result<Vec<Listing>> {
-    let answer: Value = serde_json::from_str(answer)?;
+    let answer: Value = serde_json::from_str(answer).unwrap_or_default();
     let given = answer.get("listings").and_then(Value::as_array).ok_or_else(|| {
-        Error::from(Told::new("This server gives no listings.")) // (said above too)
+        Error::from(Told::new("This server gives no listings.").action(Action::TryAgain))
+        // (said above too)
     })?;
     let country = crate::region::country(&wanted.country).unwrap_or_else(|| "US".to_string());
     let own = money_of(&country);
@@ -273,12 +310,18 @@ fn look_at(given: Given, wanted: &Wanted, own: &str) -> Option<(bool, Listing)> 
             return None;
         }
     }
-    let follows = after_the_name(&title, &name);
+    let (before, follows, next) = around_the_name(&title, &name);
     // "Example Quest Nightfall" is the next game, "Example Quest Nightfall Edition" is not:
     // better a copy too few than another game's on this one's page. (Records have no next one.)
     let known = |word: &String| is_plain(word) || is_edition(word) || by.contains(word);
     let an_edition = |word: &String| ["edition", "version", "pressing"].contains(&word.as_str());
     if wanted.kind != Kind::Album && !follows.iter().all(known) && !follows.iter().any(an_edition) {
+        return None;
+    }
+    // "Beyond Example Quest" and "Example Quest - Nightfall - PS5" are other games as well.
+    // (A shop's or a maker's name there loses a listing: better that than the other.)
+    let strange = |some: &[String]| !some.is_empty() && !some.iter().any(|word| known(word) || an_edition(word));
+    if wanted.kind != Kind::Album && (!before.iter().all(known) || strange(&next)) {
         return None;
     }
     // ("Example Film: Part Two", wherever the title says so.)
@@ -289,8 +332,13 @@ fn look_at(given: Given, wanted: &Wanted, own: &str) -> Option<(bool, Listing)> 
     let plain =
         follows.iter().all(|word| is_plain(word)) && !(wanted.kind == Kind::Game && format.is_empty()) && at <= 4;
     let used = given.condition == "used"
-        || rest.iter().any(|word| ["used", "preowned", "secondhand"].contains(&word.as_str()))
+        || rest.iter().any(|word| ["used", "preowned", "secondhand", "refurbished"].contains(&word.as_str()))
         || rest.windows(2).any(|two| two == ["pre", "owned"] || two == ["second", "hand"]);
+    let condition = match given.condition.as_str() {
+        _ if used => Condition::Used,
+        "new" => Condition::New,
+        _ => Condition::Unsaid,
+    };
     let usual = given.usual.as_ref().and_then(money).and_then(|usual| {
         // (Some shops write nonsense there: a price a hundred times what it was.)
         let off = 100u64.checked_sub((price.hundredths.saturating_mul(100)).div_ceil(usual.hundredths.max(1)))?;
@@ -317,7 +365,7 @@ fn look_at(given: Given, wanted: &Wanted, own: &str) -> Option<(bool, Listing)> 
         price,
         usual,
         shipping,
-        used,
+        condition,
         format,
         link: given.link,
         picture,
@@ -697,6 +745,9 @@ fn is_plain(word: &str) -> bool {
         "owned",
         "order",
         "secondhand",
+        "second",
+        "hand",
+        "refurbished",
         "complete",
         "in",
         "original",
@@ -811,16 +862,29 @@ fn is_edition(word: &str) -> bool {
     EDITIONS.contains(&word) || ["st", "nd", "rd", "th"].iter().any(|end| word.strip_suffix(end).is_some_and(is_number))
 }
 
-/// What comes straight after its name in a listing's title, up to the next dash or bracket.
-fn after_the_name(title: &str, name: &[String]) -> Vec<String> {
-    let parts = title.split(['(', ')', '[', ']', '|', '–', '—', '-', '/', ',']).map(words);
+/// What stands around its name in a listing's title: straight before it and straight after,
+/// up to the next dash or bracket; and all of what comes after that dash, where it is one.
+fn around_the_name(title: &str, name: &[String]) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let mut parts: Vec<(char, Vec<String>)> = Vec::new();
+    let mut opened = ' ';
+    for part in title.split_inclusive(['(', ')', '[', ']', '|', '–', '—', '-', '/', ',']) {
+        parts.push((opened, words(part)));
+        opened = part.chars().last().unwrap_or(' ');
+    }
+    let found = parts.iter().enumerate().find_map(|(at, (_, part))| {
+        part.windows(name.len().max(1)).position(|some| some == name).map(|within| (at, within))
+    });
     // (A name with a dash in it is in no part whole: nothing is known, nothing is held
     // against it.)
-    let after = |part: Vec<String>| {
-        let at = part.windows(name.len().max(1)).position(|some| some == name)?;
-        Some(part[at + name.len()..].to_vec())
-    };
-    parts.filter_map(after).next().unwrap_or_default()
+    let Some((at, within)) = found else { return Default::default() };
+    let part = &parts[at].1;
+    // (In brackets a shop says what comes with it, or in which language.)
+    let next = parts.get(at + 1).filter(|(opened, _)| ['-', '–', '—'].contains(opened));
+    (
+        part[..within].to_vec(),
+        part[within + name.len()..].to_vec(),
+        next.map(|(_, words)| words.clone()).unwrap_or_default(),
+    )
 }
 
 /// A way to get it that is fetching it oneself, by what the shop calls it.
