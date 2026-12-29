@@ -1,0 +1,109 @@
+//! Add-ons: what is of no use without the game it is for, and where a list shows it.
+//!
+//! A search finds an add-on by its own name, and what somebody needs to know first is
+//! which game it is for. So a list has the game first and its add-ons straight under it,
+//! wherever each would have stood by itself.
+
+use crate::model::AppSummary;
+
+/// Is `game` what this add-on is for? Also where the list has the game from another
+/// store than the add-on's.
+fn is_for(add_on: &AppSummary, game: &AppSummary) -> bool {
+    add_on.adds_to.as_ref().is_some_and(|to| to.id == game.id || crate::merge::known_same(&to.id, &game.id))
+}
+
+/// Put each add-on straight under the game it is for, and say which are (`true`). The two
+/// stand where the first of them did, and a game's add-ons keep their order. One whose
+/// game is not in the list stays where it is. `of` is every listing that one entry stands
+/// for: one app from several stores is one entry.
+pub fn under_their_games<T>(all: Vec<T>, of: impl for<'a> Fn(&'a T) -> Vec<&'a AppSummary>) -> Vec<(T, bool)> {
+    // For each entry, the place of its game. (Never one that is itself under a game: an
+    // add-on's add-on stands beside it.)
+    let game_of = |at: usize| -> Option<usize> {
+        let mine = of(&all[at]);
+        (0..all.len()).filter(|other| *other != at).find(|other| {
+            let theirs = of(&all[*other]);
+            mine.iter().any(|add_on| theirs.iter().any(|game| is_for(add_on, game)))
+        })
+    };
+    let named: Vec<Option<usize>> = (0..all.len()).map(game_of).collect();
+    let games: Vec<Option<usize>> = named
+        .iter()
+        .map(|game| {
+            let mut game = (*game)?;
+            // (As far as the list goes, and no further than it is long.)
+            for _ in 0..named.len() {
+                match named[game] {
+                    Some(next) => game = next,
+                    None => return Some(game),
+                }
+            }
+            None
+        })
+        .collect();
+    // Where each game stands: its own place, or that of its first add-on.
+    let mut places: Vec<usize> = (0..all.len()).collect();
+    for (at, game) in games.iter().enumerate() {
+        if let Some(game) = game {
+            places[*game] = places[*game].min(at);
+        }
+    }
+    let mut placed: Vec<((usize, bool, usize), T)> = all
+        .into_iter()
+        .enumerate()
+        .map(|(at, one)| ((places[games[at].unwrap_or(at)], games[at].is_some(), at), one))
+        .collect();
+    placed.sort_by_key(|(place, _)| *place);
+    placed.into_iter().map(|((_, under, _), one)| (one, under)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{AddsTo, AppId};
+
+    fn app(id: &str, to: Option<&str>) -> AppSummary {
+        let mut app = AppSummary::new(AppId::parse(id).unwrap(), id);
+        app.adds_to = to.map(|to| AddsTo { id: AppId::parse(to).unwrap(), name: to.to_string() });
+        app
+    }
+
+    fn placed(all: Vec<AppSummary>) -> Vec<(String, bool)> {
+        let placed = under_their_games(all, |app| vec![app]);
+        placed.into_iter().map(|(app, under)| (app.id.to_string(), under)).collect()
+    }
+
+    fn said(list: &[(&str, bool)]) -> Vec<(String, bool)> {
+        list.iter().map(|(id, under)| (id.to_string(), *under)).collect()
+    }
+
+    #[test]
+    fn a_game_comes_first_and_its_add_ons_straight_under_it() {
+        // The add-on was found first: its game comes up to it, and what stood between
+        // them goes after both.
+        let found = vec![
+            app("steam:1", None),
+            app("steam:21", Some("steam:2")),
+            app("steam:3", None),
+            app("steam:2", None),
+            app("steam:22", Some("steam:2")),
+        ];
+        let wanted =
+            [("steam:1", false), ("steam:2", false), ("steam:21", true), ("steam:22", true), ("steam:3", false)];
+        assert_eq!(placed(found), said(&wanted));
+        // Its game is not in the list: it stays where it was, and is under nothing.
+        let alone = vec![app("steam:1", None), app("steam:21", Some("steam:2")), app("steam:3", None)];
+        assert_eq!(placed(alone), said(&[("steam:1", false), ("steam:21", false), ("steam:3", false)]));
+    }
+
+    #[test]
+    fn add_ons_that_name_each_other_are_listed_once_each() {
+        let round = vec![app("steam:1", Some("steam:2")), app("steam:2", Some("steam:1")), app("steam:3", None)];
+        assert_eq!(placed(round), said(&[("steam:1", false), ("steam:2", false), ("steam:3", false)]));
+        // An add-on's add-on is under the game as well, and so is one that names itself
+        // left where it is.
+        let chain = vec![app("steam:12", Some("steam:11")), app("steam:11", Some("steam:1")), app("steam:1", None)];
+        assert_eq!(placed(chain), said(&[("steam:1", false), ("steam:12", true), ("steam:11", true)]));
+        assert_eq!(placed(vec![app("steam:9", Some("steam:9"))]), said(&[("steam:9", false)]));
+    }
+}

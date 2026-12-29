@@ -855,6 +855,9 @@ impl AppSummary {
             cloud_saves: false,
             through_proton: false,
             beside: None,
+            released: None,
+            to_come: false,
+            adds_to: None,
         }
     }
 }
@@ -1119,6 +1122,21 @@ pub struct AppSummary {
     /// finds a game's soundtrack and add-ons beside it. `None` for a game, and where
     /// nothing is said, which is every other store.
     pub beside: Option<Beside>,
+    /// The day it came out, or is to (see `to_come`), as `YYYY-MM-DD`, where its source
+    /// says one with what it lists.
+    pub released: Option<String>,
+    /// Its store lists it, and says that it is not out yet.
+    pub to_come: bool,
+    /// The game it is an add-on to, where its source says which with what it lists: a
+    /// list shows it under that game (see `addons::under_their_games`).
+    pub adds_to: Option<AddsTo>,
+}
+
+/// The game an add-on is for: its id, and what it is called there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddsTo {
+    pub id: AppId,
+    pub name: String,
 }
 
 /// A store's own artwork for the top of an app's page (see `Source::page_art`).

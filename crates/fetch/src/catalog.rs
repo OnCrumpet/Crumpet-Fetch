@@ -3466,7 +3466,9 @@ impl Catalog {
         };
         // What does not run here comes after everything that does.
         apps.sort_by_key(|app| (app.install_label.as_deref() == Some(NOT_HERE), for_a_desk(app)));
-        outcome.apps = apps;
+        // And last of all an add-on goes straight under its game.
+        let placed = crate::addons::under_their_games(apps, |app| vec![app]);
+        outcome.apps = placed.into_iter().map(|(app, _)| app).collect();
         outcome
     }
 }

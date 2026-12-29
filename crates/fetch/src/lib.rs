@@ -10,6 +10,7 @@
 //! * [`fdroid`]   – F-Droid-format repositories: the signed list, read and kept
 //! * [`stores`]   – adding other people's stores: what a pasted address leads to
 //! * [`catalog`]  – glue: browse / search / details, filtered to this machine
+//! * [`addons`]   – what is added to a game, and where a list shows it
 //! * [`categories`] – the kinds of app there are: video, music, games, office, ...
 //! * [`icons`]    – app pictures, fetched from the source and cached
 //! * [`plan`]     – what installing a given file would mean on this machine
@@ -25,6 +26,7 @@
 pub mod absent;
 pub mod account;
 pub mod achievements;
+pub mod addons;
 pub mod advice;
 pub mod agreements;
 pub mod alike;
