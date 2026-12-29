@@ -120,13 +120,25 @@ struct SourceFile {
     version: Option<serde_json::Value>,
 }
 
+/// The number in what a font file says of its version: "Version 4.001;git-66647c0bb" is
+/// 4.001. As it stands where there is none.
+fn number_in(text: &str) -> String {
+    let text = text.trim();
+    let digit = |c: char| c.is_ascii_digit();
+    let number: String = text.chars().skip_while(|c| !digit(*c)).take_while(|c| digit(*c) || *c == '.').collect();
+    match number.trim_end_matches('.') {
+        "" => text.to_string(),
+        number => number.to_string(),
+    }
+}
+
 /// Read what the registry says of one font's files. Of a font that comes both as one
 /// file for every weight and as a file for each, the latter: every program can use it.
 /// Each file goes by the SHA-256 it must add up to, which is also where it is.
 pub fn files_in(answer: &str) -> Result<Files> {
     let said: Sources = serde_json::from_str(answer)?;
     let version = said.sources.iter().find_map(|file| match file.version.as_ref()? {
-        serde_json::Value::String(text) => Some(text.trim().to_string()),
+        serde_json::Value::String(text) => Some(number_in(text)),
         serde_json::Value::Number(number) => Some(number.to_string()),
         _ => None,
     });

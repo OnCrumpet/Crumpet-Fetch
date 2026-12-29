@@ -111,3 +111,19 @@ fn a_font_is_offered_as_one_download_put_among_the_persons_own() {
     let plan = crate::plan::plan(asset, asset.info.as_ref().unwrap(), &linux);
     assert_eq!(plan.action, crate::plan::Action::PlaceFont);
 }
+
+#[test]
+fn a_fonts_version_is_the_number_in_what_its_file_says() {
+    for (said, number) in [
+        ("Version 4.001;git-66647c0bb", "4.001"),
+        ("Version 2.137; ttfautohint (v1.8.3)", "2.137"),
+        ("1.20", "1.20"),
+        ("Version 3.", "3"),
+        ("beta", "beta"),
+    ] {
+        let sha256 = "ab".repeat(32);
+        let answer = serde_json::json!({ "family": "Harbor", "sources": [
+            { "sha256": sha256, "filename": "Harbor.ttf", "fontVersion": said }] });
+        assert_eq!(files_in(&answer.to_string()).unwrap().version, number);
+    }
+}
