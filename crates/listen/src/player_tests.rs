@@ -151,9 +151,9 @@ fn what_cannot_be_played_is_said_at_once() {
     room.play(&server, "missing.mp3", 0.0);
     let now = room.until(|now| now.is == Is::Failed);
     assert!(matches!(*now.why.unwrap(), Error::NotFound(_)));
-    // And the next one plays.
+    // And the next one plays, and says that it is the third.
     room.play(&server, "tones.ogg", 6.0);
-    room.until(|now| now.is == Is::Ended);
+    assert_eq!((now.of, room.until(|now| now.is == Is::Ended).of), (2, 3));
 }
 
 #[test]

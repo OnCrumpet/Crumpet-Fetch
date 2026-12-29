@@ -148,6 +148,20 @@ pub(crate) fn picture(url: &str) -> Option<String> {
     may_ask(&url).then_some(url)
 }
 
+/// How large a picture may be. (Some shows have one of several megabytes.)
+const PICTURE: u64 = 6 << 20;
+
+/// Fetch the picture of a station or a show, from wherever it is, and keep it. `None` where
+/// there is none.
+pub fn fetch_picture(http: &dyn Http, ask: &Ask, address: &str) -> Option<PathBuf> {
+    use sha2::Digest;
+    if !may_ask(address) {
+        return None;
+    }
+    let key: String = sha2::Sha256::digest(address).iter().take(16).map(|byte| format!("{byte:02x}")).collect();
+    crate::icons::fetch_picture(http, &ask.cache.join("pictures"), &key, address, PICTURE).ok().flatten()
+}
+
 /// Words from outside, in one line, and no more than so many letters.
 fn line(words: &str, most: usize) -> String {
     crate::stores::in_a_line(words, most)

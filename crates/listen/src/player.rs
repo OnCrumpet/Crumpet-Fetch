@@ -56,6 +56,9 @@ pub struct Now {
     pub playing: String,
     /// Why it failed.
     pub why: Option<Arc<Error>>,
+    /// Which [`Do::Play`] this is of, counted from 1: what was said of the one before may
+    /// come when the next has already been asked for.
+    pub of: u64,
 }
 
 /// How much is decoded ahead, in blocks: about five seconds, which a phone that changes
@@ -258,7 +261,7 @@ impl<Device: Listens, Tell: FnMut(Now), Open: FnMut() -> Option<Device>> Playing
             Do::Play(item) => {
                 self.hush(false);
                 self.names = Arc::default();
-                self.now = Now { is: Is::Coming, at: item.at, ..Now::default() };
+                self.now = Now { is: Is::Coming, at: item.at, of: self.now.of + 1, ..Now::default() };
                 // (The same again, after it failed, is told as well.)
                 self.told = Default::default();
                 (self.broke, self.heard) = (0, false);
@@ -298,7 +301,7 @@ impl<Device: Listens, Tell: FnMut(Now), Open: FnMut() -> Option<Device>> Playing
             }
             Do::Stop => {
                 self.hush(true);
-                (self.item, self.feed, self.now) = (None, None, Now::default());
+                (self.item, self.feed, self.now) = (None, None, Now { of: self.now.of, ..Now::default() });
                 self.names = Arc::default();
             }
             Do::Pause | Do::GoOn => {}

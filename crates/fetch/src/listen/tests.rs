@@ -610,6 +610,20 @@ fn what_is_kept_is_turned_on_and_off_and_comes_back_the_same() {
     assert_eq!(serde_json::from_str::<Kept>("{}").unwrap(), Kept::default());
 }
 
+/// The smallest PNG there is.
+const DOT: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\0\x05\0\x01\xff\x89\x99=\x1d\0\0\0\0IEND\xaeB`\x82";
+
+#[test]
+fn a_picture_is_fetched_once_and_never_from_the_persons_own_network() {
+    let folder = Folder::new();
+    let air = Air::default().with("https://a.example/i.png", "", DOT).with("https://192.168.1.1/i.png", "", DOT);
+    let file = fetch_picture(&air, &ask(&folder), "https://a.example/i.png").expect("a picture");
+    assert!(file.starts_with(folder.path()) && std::fs::read(&file).unwrap() == DOT);
+    assert_eq!(fetch_picture(&air, &ask(&folder), "https://a.example/i.png"), Some(file));
+    assert_eq!(fetch_picture(&air, &ask(&folder), "https://192.168.1.1/i.png"), None);
+    assert_eq!(air.asked(), ["https://a.example/i.png"]);
+}
+
 #[test]
 fn two_apps_keep_things_in_the_same_file() {
     use kept::Kept;
