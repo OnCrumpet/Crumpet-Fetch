@@ -12,7 +12,8 @@
 
 use super::shelf::{Item, Shelf, Software};
 use super::{
-    details, find, on, open, Ask, Details, Guide, Kind, Offer, Paid, Score, Service, Sort, Title, TitleId, Wanted,
+    details, find, on, open, Ask, Details, Guide, Ids, Kind, Offer, Paid, Place, Score, Service, Sort, Title, TitleId,
+    Wanted,
 };
 use crate::error::Result;
 use crate::http::Http;
@@ -208,7 +209,7 @@ pub struct Fresh {
 }
 
 impl Card {
-    fn of(title: Title, theirs: &Theirs) -> Card {
+    pub(super) fn of(title: Title, theirs: &Theirs) -> Card {
         Card {
             key: title.id.to_string(),
             name: title.name.clone(),
@@ -226,6 +227,29 @@ impl Card {
             // (Movies have none beyond what the list brought.)
             without_picture: (title.poster.is_none() && title.id.kind == Kind::Show).then(|| Box::new(title)),
         }
+    }
+
+    /// The title as this card has it, for its page to begin with ([`at_once`]). `None` for
+    /// one that only the person's own server knows.
+    pub fn title(&self) -> Option<Title> {
+        let Opens::Page(id) = self.opens else { return None };
+        Some(Title {
+            id,
+            name: self.name.clone(),
+            year: self.year,
+            about: String::new(),
+            poster: self.poster.clone(),
+            logo: self.logo.clone(),
+            backdrop: self.wide.clone(),
+            score: self.score,
+            min_age: self.min_age,
+            ids: Ids {
+                tmdb: (id.place == Place::Tmdb).then_some(id.number),
+                tvmaze: (id.place == Place::TvMaze).then_some(id.number),
+                wikidata: (id.place == Place::Wikidata).then(|| format!("Q{}", id.number)), // (not shown)
+                ..Ids::default()
+            },
+        })
     }
 
     fn own(shelf: &Shelf, item: &Item, theirs: &Theirs) -> Card {
@@ -474,8 +498,9 @@ pub fn own(theirs: &Theirs, title: &Title) -> Vec<OwnWay> {
     theirs.servers().filter_map(way).collect()
 }
 
-/// What an own title's page has before anybody was asked, and where nobody answers.
-pub fn at_once(theirs: &Theirs, id: TitleId) -> Option<TitlePage> {
+/// What a title's page has before anybody was asked, and where nobody answers: what the
+/// person's own list or server knows of it, or else the list it was opened from.
+pub fn at_once(theirs: &Theirs, id: TitleId, listed: Option<Title>) -> Option<TitlePage> {
     let by_id = |item: &Item| TitleId::of(item.kind, &item.ids) == Some(id);
     let item = theirs.servers().flat_map(|shelf| &shelf.items).find(|item| by_id(item));
     let of_item = |item: &Item| Title {
@@ -491,6 +516,6 @@ pub fn at_once(theirs: &Theirs, id: TitleId) -> Option<TitlePage> {
         ids: item.ids.clone(),
     };
     let marked = theirs.watchlist.iter().find(|marked| marked.title.id == id).map(|marked| marked.title.clone());
-    let title = marked.or_else(|| item.map(of_item))?;
+    let title = marked.or_else(|| item.map(of_item)).or(listed)?;
     Some(beside(theirs, open::bare(title)))
 }
