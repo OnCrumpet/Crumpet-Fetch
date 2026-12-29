@@ -11,9 +11,10 @@
 //!
 //! Its entries name no store and no number at one, so a game is never said to be the same
 //! as Steam's or Epic's of that name (see `merge::likeness`). Its own links to the makers
-//! (`/open/...`) are left out: some lead through another company's counting address, and
-//! nothing in the list says where they end.
-//! [Of the two opened, one led straight to the makers and one through such an address.]
+//! (`/open/...`) are left out: they can lead by way of another company's address, and nothing
+//! in the list says where they end.
+//! [Of the two tried on 2026-12-29, one led straight to the makers and one to a short link of
+//! another site's.]
 
 use super::Source;
 use crate::asset::{AssetInfo, Format, TargetArch, TargetOs};
