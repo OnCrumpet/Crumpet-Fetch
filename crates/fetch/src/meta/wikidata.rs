@@ -619,8 +619,10 @@ fn makers_channels(http: &dyn Http, makers: &[&String]) -> (Vec<Channel>, bool) 
     for maker in asked {
         let url = format!("{API}?action=wbgetclaims&entity={maker}&property={YOUTUBE}&format=json");
         let answer = super::get(http, &url).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
-        // (One of each: a large publisher has a channel for every country.)
-        match answer.filter(|answer| answer.get("claims").is_some()) {
+        // (One of each: a large publisher has a channel for every country. An item that is no
+        // longer there is an answer too, or it would be asked for again every hour.)
+        let gone = |answer: &Value| answer.pointer("/error/code").and_then(Value::as_str) == Some("no-such-entity");
+        match answer.filter(|answer| answer.get("claims").is_some() || gone(answer)) {
             Some(answer) => found.extend(channels(&answer, true).into_iter().take(1)),
             None => all = false,
         }

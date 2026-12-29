@@ -5,7 +5,10 @@ nothing in an app people download is secret. This small server has those keys an
 questions on. Apps built on Crumpet Fetch work without it: only what is listed here is missing.
 
 It makes no list of its own and writes nothing down. An answer stays in its memory for a few
-minutes (a quarter of an hour at most), and which game a number is for a day. It sees what any website sees of whoever asks: the question and their network address.
+minutes (a quarter of an hour at most), and which game a number is, or that a channel is gone,
+for a day. It sees what any website sees of whoever asks: the question and their network address.
+So that nobody uses up everybody's share, it counts questions by that address, in memory: for
+about an hour of who asked for videos, but not of which.
 
 | It is asked | For | File |
 |---|---|---|
@@ -55,7 +58,7 @@ make a project, switch **YouTube Data API v3** on for it, and under **Credential
 A key may ask 10,000 things a day, and two go into each channel. As an answer is kept a quarter
 of an hour, about 50 channels can be watched all day long, or 5,000 looked at once. (Fewer where
 people ask from all over the world: Cloudflare keeps the answers of each of its places apart.) One
-address can have 40 channels asked for in an hour.
+address can have 60 channels asked for in an hour.
 
 ## On Cloudflare
 

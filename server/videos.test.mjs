@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
-import { forget } from "./common.mjs";
+import { forget, MOST_ADDRESSES, remembered, sparingly, whose } from "./common.mjs";
 import { KEPT, seconds } from "./videos.mjs";
 import worker from "./worker.mjs";
 
@@ -120,15 +120,40 @@ test("one address can have so many channels asked for in an hour, and no more", 
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const channel = (n) => `https://server.example.com/v1/videos?channel=UC${String(n).padStart(22, "0")}`;
   const from = (n, address) => get(channel(n), KEY, { "cf-connecting-ip": address });
-  for (let n = 0; n < 40; n += 1) assert.equal((await from(n, "192.0.2.7")).status, 200);
-  const refused = await from(40, "192.0.2.7");
+  for (let n = 0; n < 60; n += 1) assert.equal((await from(n, "192.0.2.7")).status, 200);
+  const refused = await from(60, "192.0.2.7");
   assert.deepEqual([refused.status, refused.headers.get("retry-after")], [429, "3600"]);
-  assert.equal(sent.length, 80);
+  assert.equal(sent.length, 120);
   // What is in memory is still given, and others are still answered.
   assert.equal((await from(3, "192.0.2.7")).status, 200);
-  assert.equal((await from(40, "192.0.2.8")).status, 200);
+  assert.equal((await from(60, "192.0.2.8")).status, 200);
   t.mock.timers.tick(60 * 60 * 1000);
-  assert.equal((await from(41, "192.0.2.7")).status, 200);
+  assert.equal((await from(61, "192.0.2.7")).status, 200);
+});
+
+test("a line of the newer kind has all its addresses counted together, and they are forgotten", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const by = (address) => whose(new Request("https://server.example.com", { headers: { "cf-connecting-ip": address } }));
+  assert.equal(by("2001:db8:0:7::1"), "2001:db8:0:7::/64");
+  assert.equal(by("2001:DB8:0000:0007:a:b:c:d"), "2001:db8:0:7::/64");
+  assert.equal(by("2001:db8::7:1"), "2001:db8:0:0::/64");
+  assert.equal(by("::1"), "0:0:0:0::/64");
+  assert.equal(by("192.0.2.7"), "192.0.2.7");
+  assert.equal(whose(new Request("https://server.example.com")), "");
+
+  const ask = (request) => sparingly("videos", request, 60);
+  const from = (address) => new Request("https://server.example.com", { headers: { "cf-connecting-ip": address } });
+  for (let n = 0; n < 60; n += 1) ask(from(`2001:db8:0:7::${n.toString(16)}`));
+  assert.throws(() => ask(from("2001:db8:0:7:ffff::1")), { status: 429 });
+  ask(from("2001:db8:0:8::1"));
+  assert.equal(remembered(), 2);
+  // Whatever is asked for next, once the hour is over.
+  t.mock.timers.tick(60 * 60 * 1000);
+  await get(PAGE.replace(/channel=.*/, "channel=UC0000000000000000000009"));
+  assert.equal(remembered(), 0);
+  // And never more than so many at once.
+  for (let n = 0; n < MOST_ADDRESSES + 5; n += 1) ask(from(`10.${n >> 16}.${(n >> 8) & 255}.${n & 255}`));
+  assert.equal(remembered(), MOST_ADDRESSES);
 });
 
 test("told that it asked too much, in whatever words, it leaves YouTube alone for an hour", async (t) => {

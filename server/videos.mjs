@@ -20,7 +20,7 @@ const MOST = 50;
 const HOUR = 60 * 60 * 1000;
 // How many channels one address may have YouTube asked for in an hour. (One that is in
 // memory already counts for nothing.) The day's 10,000 questions are everybody's together.
-const AN_HOUR = 40;
+const AN_HOUR = 60;
 // Channels that are not there: a day, and no question of the day's share, as long as it is known.
 const MOST_GONE = 5000;
 const gone = new Map();

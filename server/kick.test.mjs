@@ -45,7 +45,7 @@ beforeEach(() => {
       return Array.isArray(said) ? Response.json({ data: said, message: "OK", pagination: { next_cursor: "" } }) : said;
     }
     const data = {
-      "/helix/games": () => [{ id: "g1", name, igdb_id: "113112" }],
+      "/helix/games": () => [{ id: "g1", name, igdb_id: url.searchParams.get("igdb_id") }],
       "/helix/streams": () =>
         url.searchParams.get("language")
           ? []
@@ -134,6 +134,28 @@ test("what is not for everybody, or not said to be, is left out and takes no oth
   const all = await streams();
   assert.equal(all.filter((one) => one.service === "twitch").length, 1);
   assert.deepEqual([all.length, all[0].channel, all[0].labels], [21, "many59", []]);
+});
+
+test("a clean stream in another language is found where the near ones are not for everybody", async () => {
+  kick.livestreams = (query) =>
+    query.get("language_code")
+      ? Array.from({ length: 12 }, (_, n) => stream(`adults${n}`, 9, "de", { has_mature_content: true }))
+      : [stream("clean", 4)];
+  assert.deepEqual((await streams()).map((one) => one.channel), ["tw", "clean"]);
+});
+
+test("a name Kick will not have leaves other games their streams, and is not asked again soon", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const well = kick.categories;
+  kick.categories = () => new Response("", { status: 400 });
+  assert.deepEqual((await streams()).map((one) => one.service), ["twitch"]);
+  kick.categories = well;
+  t.mock.timers.tick(61 * 1000);
+  await get();
+  assert.equal(asked("categories").length, 1);
+  name = "Example Quest II";
+  const other = "https://server.example.com/v1/live?igdb=113113&language=de";
+  assert.ok((await streams(other)).some((one) => one.service === "kick"));
 });
 
 test("Kick's token that has run out is replaced, once", async () => {

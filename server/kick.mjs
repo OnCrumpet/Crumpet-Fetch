@@ -68,6 +68,8 @@ async function kick(what, query, env) {
       quiet = Date.now() + wait * 1000;
       throw new Trouble(429, "Too many questions.", wait);
     }
+    // (It will not have this question, whoever asks it, and is not in trouble.)
+    if ([400, 404, 422].includes(response.status)) return [];
     const answer = response.ok ? await response.json().catch(() => undefined) : undefined;
     if (!Array.isArray(answer?.data)) throw new Trouble(503, "Kick did not answer.");
     return answer.data;
@@ -120,14 +122,16 @@ async function streaming(names, language, env) {
   const games = [...new Set(ids.filter(Boolean))].map((id) => ["category_id", String(id)]);
   if (!games.length) return [];
   const asked = [...games, ["limit", String(READ)]];
-  const near = await kick("livestreams", [...asked, ["language_code", language]], env);
-  const all = near.length >= ENOUGH ? near : [...near, ...(await kick("livestreams", asked, env))];
-  const live = new Map();
-  for (const one of all) if (one?.channel?.slug && !live.has(one.channel.slug)) live.set(one.channel.slug, one);
   // Kick has one word for all that is not for everybody. Those are left out here already, and
   // so are those it does not say it of: the app shows none, and they would take the places
   // of others.
-  return [...live.values()].filter((one) => one.has_mature_content === false).map((one) => ({
+  const listed = async (query) =>
+    (await kick("livestreams", query, env)).filter((one) => one?.channel?.slug && one.has_mature_content === false);
+  const near = await listed([...asked, ["language_code", language]]);
+  const all = near.length >= ENOUGH ? near : [...near, ...(await listed(asked))];
+  const live = new Map();
+  for (const one of all) if (!live.has(one.channel.slug)) live.set(one.channel.slug, one);
+  return [...live.values()].map((one) => ({
     service: "kick",
     channel: String(one.channel.slug),
     name: String(one.broadcaster_user?.username ?? ""),

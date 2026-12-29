@@ -54,31 +54,48 @@ export async function answered({ about, wanted, seconds, ctx }, make) {
   });
 }
 
+// Whose question it is, as far as it is counted: the address, and of a newer one (IPv6) its
+// first half, as each line has all of the other half to itself.
+export function whose(request) {
+  const from = request.headers.get("cf-connecting-ip") ?? "";
+  if (!from.includes(":") || from.includes(".")) return from;
+  const [before, after] = from.toLowerCase().split("::").map((part) => part.split(":").filter(Boolean));
+  const between = after ? Array(Math.max(0, 8 - before.length - after.length)).fill("0") : [];
+  const whole = [...before, ...between, ...(after ?? [])];
+  return `${whole.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
+
 // Nobody may use up everybody's share. (Cloudflare counts, in its memory, by address;
 // without it there is one person's own network to serve.)
 export async function fairly(request, env) {
-  const from = request.headers.get("cf-connecting-ip");
+  forgetOld();
+  const from = whose(request);
   if (env.LIMITER && from && !(await env.LIMITER.limit({ key: from })).success) {
     throw new Trouble(429, "Too many questions.", 60);
   }
 }
 
 // The same for what is asked of somebody who counts by the day: at most `most` times an hour
-// from one address. (Counted in the memory of whichever copy of this server answers, and
-// gone from it after that hour, so it is a brake and not a wall.)
+// from one address. (Counted in the memory of whichever copy of this server answers, so it
+// is a brake and not a wall. It is gone from there with the first question after that hour.)
 const HOUR = 60 * 60 * 1000;
-const MOST_ADDRESSES = 20_000;
+export const MOST_ADDRESSES = 20_000;
 const counted = new Map();
 
+// (The oldest come first. Where there are too many, those go before their hour is over.)
+function forgetOld() {
+  for (const [old, { until }] of counted) {
+    if (until > Date.now() && counted.size < MOST_ADDRESSES) break;
+    counted.delete(old);
+  }
+}
+
 export function sparingly(about, request, most) {
-  const from = request.headers.get("cf-connecting-ip");
+  const from = whose(request);
   if (!from) return;
   const key = `${about} ${from}`;
   const now = Date.now();
-  for (const [old, { until }] of counted) {
-    if (until > now && counted.size < MOST_ADDRESSES) break;
-    counted.delete(old);
-  }
+  forgetOld();
   const here = counted.get(key) ?? { times: 0, until: now + HOUR };
   if (here.times >= most) throw new Trouble(429, "Too many questions.", Math.ceil((here.until - now) / 1000));
   here.times += 1;
@@ -103,6 +120,7 @@ export async function ask(url, options, who) {
 
 // ---- for the tests: as though the server had just started ----
 
+export const remembered = () => counted.size;
 const afresh = [() => answers.clear(), () => counted.clear()];
 export const forgetAlso = (what) => afresh.push(what);
 export const forget = () => afresh.forEach((what) => what());

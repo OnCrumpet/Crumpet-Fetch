@@ -220,6 +220,13 @@ fn a_makers_channel_that_did_not_come_is_asked_for_again_soon() {
     let later = well();
     assert_eq!((channels(&later, now + 3 * 3600), later.asked("wbget")), (1, 0));
     assert_eq!(channels(&ill(), now + 30 * DAY), 1);
+
+    // A maker that Wikidata no longer has: that is an answer, and it has no channel.
+    let none = r#"{"error":{"code":"no-such-entity","info":"Could not find an entity with the ID"}}"#;
+    let without = || Web::with(&[("wbgetentities", game), ("entity=Q31&", none)]);
+    assert_eq!(channels(&without(), now + 60 * DAY), 0);
+    let later = without();
+    assert_eq!((channels(&later, now + 60 * DAY + 2 * 3600), later.asked("wbget")), (0, 0));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -110,7 +110,7 @@ async function streaming({ igdb, language }, env) {
   if (!kicks.length) return twitchs;
   // One list of both, in the order each has: the person's language first, then the most
   // watched. (The app shows a dozen, and Twitch's are few enough already. Kick's are cut
-  // before they are joined, so that no number of them takes the place of Twitch's.)
+  // before they are joined, so that however many they are, Twitch's are all in the answer.)
   const near = (one) => (one.language.slice(0, 2).toLowerCase() === language ? 0 : 1);
   const order = (a, b) => near(a) - near(b) || b.viewers - a.viewers;
   return [...twitchs, ...kicks.sort(order).slice(0, MOST)].sort(order);
