@@ -334,6 +334,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         // Said of each repository by name on an app's page (see `fdroid::who_built`).
         S::Repo => (Note, "Whoever runs a repository decides what is in it."),
         S::FlatpakStore => (Note, "Whoever runs the store decides what is in it."),
+        S::AddOns => (Risk, "Other players make add-ons, and anyone can publish one. Nobody has to review it first."),
         S::Torrent => (Risk, "Nobody reviews a torrent. Anyone can make one and name it anything."),
     };
     let builds = match kind {
@@ -350,6 +351,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::FlatpakStore => (Note, "Whoever runs the store builds it, or passes on the developer's own build."),
         S::Torrent => (Risk, "Whoever made the torrent put the files in it. That may not be the developer."),
         S::GitHub | S::GitLab | S::Codeberg => (Note, unbuilt.as_str()),
+        S::AddOns => (Note, "Whoever made the add-on builds it, not the maker of the game."),
         _ => (Note, "The developer builds it."),
     };
     let download = match kind {
@@ -366,6 +368,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::GitHub | S::GitLab | S::Codeberg | S::Own | S::Recipe => {
             (Note, "Crumpet Market verifies the download when the developer publishes a checksum.")
         }
+        S::AddOns => (Note, "Crumpet Market verifies the download when the site publishes a checksum."),
         S::Aur => (Note, "Downloads are checked only when the build script includes checksums."),
         S::Torrent => (
             Note,
@@ -395,6 +398,12 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
             (Good, "Sandboxed by Android. It can only access what you allow.")
         }
         S::GitHub | S::GitLab | S::Codeberg | S::Own | S::Recipe | S::Torrent | S::Retro => (Risk, LOOSE),
+        // [World of Warcraft lets an add-on do only what the game allows; a plugin of
+        // BepInEx is a program that runs as part of the game.]
+        S::AddOns => (
+            Risk,
+            "Most add-ons run as part of their game and can access your files like any other program. World of Warcraft limits its add-ons to the game.",
+        ),
         S::Aur => (Risk, "Not sandboxed. The build script can change the whole system while it installs."),
     };
     let updates = match kind {
@@ -831,10 +840,12 @@ pub fn before_first_install(kind: SourceKind, system: &str) -> Option<(String, S
         SourceKind::Torrent => "Nobody reviews a torrent, and anyone can make one and name it anything. The download is checked against the torrent, which does not prove the files are what their names say. Programs from torrents are a common way for malware to spread. Open only what you trust.".to_string(),
         SourceKind::Own => "This app is on a list you added yourself. Nobody but the list's keeper vouches for it, and it runs without a sandbox, so it can do whatever you can. Install only what you trust.".to_string(),
         SourceKind::Recipe => "Crumpet Market fetches this app from its maker's website by following a shared recipe. Nobody checks the app itself, and it runs without a sandbox, so it can do whatever you can. Install only what you trust.".to_string(),
+        SourceKind::AddOns => "Other players make add-ons, and nobody has to review one before it appears. Most run as part of their game, without a sandbox, so they can do whatever you can. Install only what you trust.".to_string(),
         _ => return None,
     };
     let title = match kind {
         SourceKind::Torrent => "Your first torrent".to_string(),
+        SourceKind::AddOns => "Your first game add-on".to_string(),
         _ => format!("Your first install from {}", kind.label()),
     };
     Some((title, text))

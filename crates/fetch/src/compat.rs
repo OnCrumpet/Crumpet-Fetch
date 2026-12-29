@@ -186,6 +186,11 @@ pub fn android_refuses(needs: &crate::asset::AndroidNeeds, device: &crate::platf
 }
 
 pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
+    // An add-on runs in its game, whichever system that is played on: Proton's copy of a
+    // Windows game takes the same files.
+    if info.format == Format::AddOn {
+        return Verdict { level: Level::Native, note: None, score: 1 };
+    }
     // A torrent can be downloaded on any system. Whether what is in it runs here is
     // not something its link says.
     if info.format == Format::Torrent {
@@ -307,7 +312,8 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
                     | Format::GogGame
                     | Format::EpicGame
                     | Format::AmazonGame
-                    | Format::LauncherGame,
+                    | Format::LauncherGame
+                    | Format::AddOn,
                 ) => None,
                 // macOS downloads without an arch are universal or Intel; both run.
                 (Os::MacOs, _) if p.can_run(Arch::X86_64) => None,

@@ -89,6 +89,7 @@ fn names_a_publisher(kind: SourceKind) -> bool {
             | S::OpenStore
             | S::MicrosoftStore
             | S::GooglePlay
+            | S::AddOns
     )
 }
 

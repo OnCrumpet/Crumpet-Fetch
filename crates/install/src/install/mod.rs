@@ -345,6 +345,10 @@ fn execute_step(
     if plan.action == Action::EpicGame {
         return epic::carry_out(http, dirs, asset, progress);
     }
+    // (It takes the game's folder and the add-ons it needs, which no asset says.)
+    if plan.action == Action::AddOn {
+        return Err(Error::Unsupported("An add-on is installed from its page, into the game it is for.".to_string()));
+    }
     if plan.action == Action::OpenLauncher {
         return launcher::carry_out(dirs, asset);
     }
@@ -800,6 +804,7 @@ fn execute_step(
         | Action::EpicGame
         | Action::AmazonGame
         | Action::OpenLauncher
+        | Action::AddOn
         | Action::OpenStore => unreachable!("handled above"), // (not shown)
     }
 }

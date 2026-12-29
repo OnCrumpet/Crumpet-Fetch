@@ -53,18 +53,18 @@ impl GitHub {
 }
 
 #[derive(Deserialize)]
-struct SearchResponse {
+pub(super) struct SearchResponse {
     #[serde(deserialize_with = "super::each")]
-    items: Vec<Repo>,
+    pub(super) items: Vec<Repo>,
 }
 
 #[derive(Deserialize)]
-struct Repo {
+pub(super) struct Repo {
     id: Option<u64>,
     name: String,
-    full_name: String,
+    pub(super) full_name: String,
     owner: Owner,
-    description: Option<String>,
+    pub(super) description: Option<String>,
     html_url: String,
     #[serde(default)]
     stargazers_count: u64,
@@ -74,7 +74,7 @@ struct Repo {
     archived: bool,
     /// What the owner files it under: "terminal", "syntax-highlighting".
     #[serde(default)]
-    topics: Vec<String>,
+    pub(super) topics: Vec<String>,
     /// The project's own website, where its owner names one
     /// (`https://heroicgameslauncher.com`).
     #[serde(default)]

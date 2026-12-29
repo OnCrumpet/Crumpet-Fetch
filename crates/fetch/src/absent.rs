@@ -227,12 +227,13 @@ pub(crate) struct Here<'a> {
 impl Here<'_> {
     /// Has every catalog this device can use had its say? What is said to be nowhere here
     /// may be just in the one that was not heard, the stores the person added among them.
-    /// Not counting websites and torrents, which are no place an app is "offered" at; nor,
+    /// Not counting websites, torrents and games' add-ons, which are no place an app is "offered" at; nor,
     /// for what is known to be no game, the stores that have only `games`.
     fn catalogs_heard(&self, games: bool) -> bool {
-        use SourceKind::{Torrent, Web};
-        let of_no_matter =
-            |kind: &SourceKind| kind.is_forge() || matches!(kind, Torrent | Web) || (!games && kind.has_only_games());
+        use SourceKind::{AddOns, Torrent, Web};
+        let of_no_matter = |kind: &SourceKind| {
+            kind.is_forge() || matches!(kind, Torrent | Web | AddOns) || (!games && kind.has_only_games())
+        };
         self.unheard.iter().all(of_no_matter)
     }
 

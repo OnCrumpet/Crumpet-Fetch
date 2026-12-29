@@ -4,6 +4,8 @@
 //! which game it is for. So a list has the game first and its add-ons straight under it,
 //! wherever each would have stood by itself.
 
+pub mod games;
+
 use crate::model::{AppId, AppSummary};
 
 /// One version of a community add-on, as its site offers it for one game: what finding

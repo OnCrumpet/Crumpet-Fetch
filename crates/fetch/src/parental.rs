@@ -364,14 +364,16 @@ impl Policy {
     }
 
     /// With an age chosen in Family mode: does this come from where anyone can put anything
-    /// and nobody says for whom it is (GitHub, GitLab, Codeberg)? What people chose for the
+    /// and nobody says for whom it is (GitHub, GitLab, Codeberg, add-ons for games)? What people chose for the
     /// store's own list is vouched for, and so is what the store's makers publish. To be
     /// asked beside [`Policy::too_old`] of what is offered, never of what is installed
     /// already: that has to be updated and removed as before. An age there is a project's
     /// own word (its `crumpet.json`), which can make it older and vouches for nothing.
     pub fn nobody_vouches(&self, app: &crate::model::AppSummary) -> bool {
         let by_age = self.family_mode && self.up_to_age.is_some();
-        by_age && app.id.source.is_forge() && !crate::index::chosen_by_people(&app.id)
+        // (An add-on for a game is anyone's too, whatever age the game is for.)
+        let anyones = app.id.source.is_forge() || app.id.source == crate::model::SourceKind::AddOns;
+        by_age && anyones && !crate::index::chosen_by_people(&app.id)
     }
 }
 

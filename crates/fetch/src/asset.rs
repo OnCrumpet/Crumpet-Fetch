@@ -60,6 +60,9 @@ pub enum Format {
     /// A game its maker's own launcher installs and runs: the launcher is opened on it
     /// (see `launchers`).
     LauncherGame,
+    /// A community add-on for a game, put into the game itself (see `addons::Package`,
+    /// which says where it goes and what else it needs).
+    AddOn,
 }
 
 impl Format {
@@ -94,6 +97,7 @@ impl Format {
             Format::EpicGame => "Epic download",
             Format::AmazonGame => "Amazon download",
             Format::LauncherGame => "Opens in its launcher",
+            Format::AddOn => "Game add-on",
         }
     }
 
@@ -123,7 +127,8 @@ impl Format {
             | Format::GogGame
             | Format::EpicGame
             | Format::AmazonGame
-            | Format::LauncherGame => return None,
+            | Format::LauncherGame
+            | Format::AddOn => return None,
         })
     }
 }

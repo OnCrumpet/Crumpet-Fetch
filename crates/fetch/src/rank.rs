@@ -264,7 +264,8 @@ pub(crate) fn can_be_taken_at_its_name(app: &AppSummary) -> bool {
         // [A guess at what enough is: its well-known apps have tens of thousands.]
         SourceKind::OpenStore => app.downloads.is_some_and(|count| count >= 1_000),
         SourceKind::Torrent => app.verified,
-        SourceKind::Own | SourceKind::Retro => false,
+        // (Many an add-on is called by an everyday word: Cell, Details, Quartz.)
+        SourceKind::Own | SourceKind::Retro | SourceKind::AddOns => false,
         // A test version is not the app someone typed the name of.
         SourceKind::Winget => crate::cautions::finished_of(&app.id).is_none(),
         _ => true,
@@ -449,6 +450,9 @@ fn liked(app: &AppSummary) -> f32 {
         // Installs in the last month.
         SourceKind::Flathub => 100_000.0,
         SourceKind::Aur => 1_500.0,
+        // Stars on GitHub, likes on Thunderstore. [The most of either is about 1,500, of
+        // 2026-12-29.]
+        SourceKind::AddOns => 1_500.0,
         // People who have the whole of a torrent.
         SourceKind::Torrent => 2_000.0,
         // Epic, Amazon, makers' launchers and distribution repositories publish no such number.

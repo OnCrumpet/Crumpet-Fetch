@@ -1,6 +1,7 @@
 //! Where apps come from. Adding a store (GitLab, Codeberg/Forgejo, F-Droid, Flathub,
 //! winget, ...) means implementing [`Source`]; nothing else in the app changes.
 
+pub mod addons;
 pub mod amazon;
 pub mod appstore;
 pub mod apt_pin;
@@ -391,6 +392,20 @@ pub trait Source: Send + Sync {
     /// without it.
     fn add_on_to(&self, _key: &str) -> Option<AppSummary> {
         None
+    }
+
+    /// What other players made for this game and published here, most used first: each an
+    /// add-on of its own, with a page. (What the game's own makers add is
+    /// [`Source::add_ons`].)
+    fn community_add_ons(&self, _game: &crate::model::AppId, _limit: usize) -> Result<Vec<AppSummary>> {
+        Ok(Vec::new())
+    }
+
+    /// The file of one of those to install, of this version or the newest, and where in
+    /// the game it goes.
+    fn add_on_package(&self, _key: &str, _version: Option<&str>) -> Result<crate::addons::Package> {
+        Err(crate::error::Error::Unsupported(format!("{} has no add-ons for games", self.kind().label())))
+        // (not shown)
     }
 
     /// Videos the source publishes for the app (Steam's trailers).

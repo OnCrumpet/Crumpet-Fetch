@@ -604,6 +604,8 @@ impl Catalog {
         catalog.sources.push(Arc::new(
             crate::source::amazon::Amazon::new(catalog.amazon_owned.clone(), &platform).in_country(country),
         ));
+        // (After the stores that have the games: see `with_their_games`.)
+        catalog.sources.push(Arc::new(crate::source::addons::AddOns::new(shared.clone())));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared).in_country(country)));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
@@ -758,9 +760,10 @@ impl Catalog {
     /// those. Each source is asked once for an app in a run, whatever it answers;
     /// nothing for a website, a torrent or a list of the person's own.
     pub fn elsewhere(&self, app: &AppSummary) -> Vec<AppSummary> {
-        use SourceKind::{FlatpakStore, Gog, Own, Steam, Torrent, Web};
+        use SourceKind::{AddOns, FlatpakStore, Gog, Own, Steam, Torrent, Web};
         static ASKED: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
-        let apart = [Web, Torrent, Own, FlatpakStore];
+        // (An add-on is on one site, and an app of its name is something else.)
+        let apart = [Web, Torrent, Own, FlatpakStore, AddOns];
         if apart.contains(&app.id.source) || app.name.trim().chars().count() < 2 {
             return Vec::new();
         }
@@ -2081,6 +2084,7 @@ impl Catalog {
             | SourceKind::Amazon
             | SourceKind::Launchers
             | SourceKind::XboxCloud
+            | SourceKind::AddOns
             | SourceKind::GooglePlay
             | SourceKind::Own
             | SourceKind::Repo
@@ -2284,6 +2288,81 @@ impl Catalog {
         found
     }
 
+    /// What other players made for this game and published on the sites that are known here
+    /// (see `source::addons`), most used first: the page of each is opened by its id, as any
+    /// other. Empty for a game that has none here, or where that source is switched off.
+    pub fn community_add_ons(&self, game: &AppId) -> Vec<AppSummary> {
+        /// Of the thousands some games have: enough to look through.
+        const MOST: usize = 48;
+        let source =
+            self.sources.iter().find(|source| source.kind() == SourceKind::AddOns && self.uses(source.as_ref()));
+        let found = source.map(|source| source.community_add_ons(game, MOST));
+        let mut found = found.and_then(Result::ok).unwrap_or_default();
+        found.retain(|app| !crate::declined::declined(app) && !self.left_out(app));
+        found
+    }
+
+    /// The file of a community add-on to install, of this version or the newest, where in
+    /// its game it goes, and what else it needs. An error where it cannot be installed from
+    /// here, which says why.
+    pub fn add_on_package(&self, id: &AppId, version: Option<&str>) -> Result<crate::addons::Package> {
+        let source = self.source(id.source)?;
+        // (Family mode holds on this way in too. One that is there already is still brought
+        // up to date where only nobody says for whom it is.)
+        if self.parental.family_mode {
+            self.for_this_family(&source.summary(&id.key)?, true)?;
+        }
+        source.add_on_package(&id.key, version)
+    }
+
+    /// A search's add-ons with the game of each among them, just before the first of its
+    /// own, as Steam's own search does it (see `source::steam`): someone who finds
+    /// "Bartender" is to see first that it is for World of Warcraft. The game is as its own
+    /// store has it, and not asked for where that store is switched off. Where Family mode
+    /// leaves the game out, so it does what is for it.
+    fn with_their_games(&self, kind: SourceKind, hits: Vec<AppSummary>) -> Vec<AppSummary> {
+        /// Each is a request to its store, in a search that has already asked it once.
+        const MOST: usize = 3;
+        let mut games: Vec<AppId> = Vec::new();
+        for game in hits.iter().filter_map(|app| Some(&app.adds_to.as_ref()?.id)) {
+            let its_own = |source: &Arc<dyn Source>| source.kind() == game.source && self.uses(source.as_ref());
+            let here = game.source != kind && self.sources.iter().any(its_own);
+            if here && games.len() < MOST && !games.contains(game) && !hits.iter().any(|app| app.id == *game) {
+                games.push(game.clone());
+            }
+        }
+        let mut asked: Vec<AppSummary> = std::thread::scope(|scope| {
+            let asked: Vec<_> = games
+                .iter()
+                .map(|game| {
+                    scope.spawn(move || {
+                        let source = self.source(game.source).ok()?;
+                        let (mut app, _) = source.glance(&game.key).ok()?;
+                        app.install_label = source.search_hits_are_final().map(str::to_string);
+                        Some(app)
+                    })
+                })
+                .collect();
+            asked.into_iter().filter_map(|one| one.join().ok().flatten()).collect()
+        });
+        self.look_up_ages(&mut asked);
+        let mut all = Vec::with_capacity(hits.len() + asked.len());
+        let mut placed: Vec<AppId> = Vec::new();
+        for app in hits {
+            if let Some(game) = asked.iter().find(|game| app.adds_to.as_ref().is_some_and(|to| to.id == game.id)) {
+                if self.left_out(game) {
+                    continue;
+                }
+                if !placed.contains(&game.id) {
+                    placed.push(game.id.clone());
+                    all.push(game.clone());
+                }
+            }
+            all.push(app);
+        }
+        all
+    }
+
     /// The game or app an add-on is for.
     pub fn add_on_to(&self, id: &AppId) -> Option<AppSummary> {
         let mut app = self.source(id.source).ok()?.add_on_to(&id.key)?;
@@ -2402,7 +2481,7 @@ impl Catalog {
     /// already is still found where nobody says for whom it is, or only its own words were
     /// read as being for adults (which can be a mistake): it would get no more updates.
     fn for_this_family(&self, app: &AppSummary, installed: bool) -> Result<()> {
-        let by_its_words = app.id.source.is_forge() || app.id.source == SourceKind::Aur;
+        let by_its_words = app.id.source.is_forge() || matches!(app.id.source, SourceKind::Aur | SourceKind::AddOns);
         let marked = app.adult || (app.restricted && !by_its_words) || self.parental.too_old(app);
         // (The AUR's packages are installed as any other of pacman's, by whichever program.)
         let here = || {
@@ -2602,6 +2681,11 @@ impl Catalog {
                 summary = page.of(&summary);
             }
         }
+        // (The reason is not that its files are for another system.)
+        let unavailable_reason = match id.source {
+            SourceKind::AddOns => unavailable_reason.map(|_| crate::source::addons::NOT_FROM_HERE.to_string()),
+            _ => unavailable_reason,
+        };
         if let Some(r) = &release {
             summary.version = Some(r.version.clone());
             summary.install_label = r.options.first().map(|o| o.label());
@@ -3155,7 +3239,7 @@ impl Catalog {
         // Where anyone can publish, what says of itself that it gets round a licence
         // or a check of ownership is not listed (see `declined`), and not counted.
         // (A repository in F-Droid's format holds whatever its keeper puts in it.)
-        let open_to_all = kind.is_forge() || matches!(kind, SourceKind::Aur | SourceKind::Repo);
+        let open_to_all = kind.is_forge() || matches!(kind, SourceKind::Aur | SourceKind::Repo | SourceKind::AddOns);
         let hits: Vec<AppSummary> =
             hits.into_iter().filter(|app| !(open_to_all && crate::declined::declined(app))).collect();
         // winget lists a build for ARM processors beside the usual one, and says so only
@@ -3169,8 +3253,15 @@ impl Catalog {
         let here = source.available_on(&self.platform);
         if let Some(label) = source.search_hits_are_final().or((!here).then_some(NOT_HERE)) {
             let label = if here { label } else { NOT_HERE };
-            let finished = hits.into_iter().take(self.check_limit).map(|mut app| {
-                app.install_label = Some(label.to_string());
+            let mut hits: Vec<AppSummary> = hits.into_iter().take(self.check_limit).collect();
+            if kind == SourceKind::AddOns {
+                hits = self.with_their_games(kind, hits);
+            }
+            let finished = hits.into_iter().map(|mut app| {
+                // (A game that an add-on is for says how it is had at its own store.)
+                if app.id.source == kind || app.install_label.is_none() {
+                    app.install_label = Some(label.to_string());
+                }
                 app
             });
             let mut hits = self.with_cautions(finished.collect());
@@ -3252,6 +3343,10 @@ impl Catalog {
         for list in per_source {
             let of = list.len();
             for (position, mut app) in list.into_iter().enumerate() {
+                // (A game its own store found, and that an add-on brought along too.)
+                if hits.iter().any(|(known, _): &(AppSummary, _)| known.id == app.id) {
+                    continue;
+                }
                 app.rating = app.rating.or_else(|| self.rating_for(&app.id));
                 self.name_as_listed(&mut app);
                 self.for_anybody(&mut app);
