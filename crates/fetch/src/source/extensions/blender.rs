@@ -18,6 +18,14 @@ const HOST: &str = "https://extensions.blender.org/"; // (not shown)
 struct List {
     #[serde(deserialize_with = "crate::source::each")]
     data: Vec<One>,
+    /// What Blender itself no longer installs. (Empty when it was seen.)
+    #[serde(default)]
+    blocklist: Vec<Blocked>,
+}
+
+#[derive(Deserialize)]
+struct Blocked {
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +102,8 @@ pub(super) fn list(http: &dyn Http, platform: &Platform) -> Result<Vec<Entry>> {
     let list: List = serde_json::from_str(&http.get(LIST)?)?;
     let device = name_of(platform);
     let mut seen = std::collections::HashSet::new();
-    let all = list.data.into_iter().filter_map(|one| one.entry(device)).filter(|entry| entry.version.is_some());
+    let blocked = |one: &One| list.blocklist.iter().any(|gone| gone.id == one.id);
+    let data = list.data.into_iter().filter(|one| !blocked(one));
+    let all = data.filter_map(|one| one.entry(device)).filter(|entry| entry.version.is_some());
     Ok(all.filter(|entry| seen.insert(entry.app.id.clone())).collect())
 }

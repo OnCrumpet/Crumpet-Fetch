@@ -226,6 +226,10 @@ fn blender_is_given_the_file_for_this_system_and_which_blenders_it_is_for() {
     let windows = source(web, "blender-windows", "windows-x64", None);
     assert_eq!(names(&windows.community_add_ons(&blender, 48).unwrap()), ["DirectDim"]);
     assert!(windows.extension("blender/add-ons/fdmfier", None).is_err());
+    // What Blender takes back is gone here too.
+    let less = BLENDER.replace(r#""blocklist":[]"#, r#""blocklist":[{"id":"direct_dim","reason":"harmful"}]"#);
+    let less = source(Web::with(&[("/api/v1/extensions/", &less)]), "blender-blocked", LINUX, None);
+    assert_eq!(names(&less.community_add_ons(&blender, 48).unwrap()), ["FDMfier"]);
 }
 
 #[test]

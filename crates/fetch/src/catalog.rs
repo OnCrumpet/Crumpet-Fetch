@@ -2292,8 +2292,9 @@ impl Catalog {
     }
 
     /// What others made for this game or app and published on the sites that are known here
-    /// (see `source::addons` and `source::extensions`), most used first where the site says: the page of each is opened by its id, as any
-    /// other. Empty for a game that has none here, or where that source is switched off.
+    /// (see `source::addons` and `source::extensions`), most used first where the site says:
+    /// the page of each is opened by its id, as any other. Empty for one that has none here,
+    /// or where that source is switched off.
     pub fn community_add_ons(&self, game: &AppId) -> Vec<AppSummary> {
         /// Of the thousands some games have: enough to look through.
         const MOST: usize = 48;
