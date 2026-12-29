@@ -9,6 +9,9 @@
 //!   (`music:spotify`), and how an artist or album is opened there
 //! * [`about`]    – an artist's picture and a few lines, from Wikidata, Wikipedia and
 //!   Wikimedia Commons
+//! * [`shelf`]    – what the person has on their own server (Jellyfin, Emby, Plex, and those
+//!   that speak OpenSubsonic, such as Navidrome)
+//! * [`subsonic`] – how the last kind is asked
 //!
 //! # Where it comes from, and why not from the services
 //!
@@ -41,7 +44,8 @@
 //!    leaves the device.
 //! 3. [`about::portraits`] for the artists that come into view, [`about::artist`] and
 //!    [`about::album`] for a page, [`songs`] for an album's songs.
-//! 4. On a page, what the person has on their own server comes first, then every service
+//! 4. On a page, what the person has on their own server comes first
+//!    ([`shelf::Shelf::album`], [`shelf::Shelf::artist`]), then every service
 //!    that is switched on, opened with [`services::way`]: a button says whether that is the
 //!    album itself or a search for it.
 //! 5. The words in [`CREDITS`] are shown with their links, and each picture's own
@@ -50,6 +54,8 @@
 pub mod about;
 pub mod list;
 pub mod services;
+pub mod shelf;
+pub mod subsonic;
 
 use crate::error::{Error, Result};
 use crate::http::Http;

@@ -1082,3 +1082,6 @@ fn no_key_is_in_what_is_printed_or_told() {
     }
     assert!(told_of > 40, "{told_of}");
 }
+
+/// Servers for music alone.
+mod music;

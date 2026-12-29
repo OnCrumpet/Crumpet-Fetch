@@ -1,25 +1,30 @@
-//! Signing in to a server of the person's own (Jellyfin, Emby, Plex), so that a title's
-//! page can say first that they have it already (`crumpet_fetch::watch::shelf`).
+//! Signing in to a server of the person's own (Jellyfin, Emby, Plex, Navidrome and others
+//! like it), so that a title's page can say first that they have it already
+//! (`crumpet_fetch::watch::shelf`, and for music `crumpet_fetch::music::shelf`).
 //!
 //! | | by a code, on any device | by name and password |
 //! |---|---|---|
 //! | Jellyfin | Quick Connect: the code is typed on the server's own page | yes |
 //! | Emby | – | yes |
 //! | Plex | on plex.tv/link | – |
+//! | OpenSubsonic (Navidrome, Gonic …) | – | yes, or a key made on the server's page |
 //!
 //! No password is kept: it goes to the server once, which answers with a key for this
 //! device alone. The key is kept with the other sign-ins (`secrets::MEDIA_SERVERS`), and
-//! the person can see and end it in the server's own list of devices.
+//! the person can see and end it in the server's own list of devices. An OpenSubsonic
+//! server has no such keys, and is not sent the password at all: what stands for it is a
+//! salted sum made here (`crumpet_fetch::music::subsonic`).
 //!
 //! What the key can do there is what the person can: neither Jellyfin nor Emby gives out
-//! smaller ones, and Plex's is one for all their servers. Crumpet reads what movies and
-//! shows there are, and nothing else.
+//! smaller ones, and Plex's is one for all their servers. Crumpet reads what movies, shows
+//! and music there are, and nothing else.
 //!
 //! * Jellyfin: `POST /QuickConnect/Initiate`, `GET /QuickConnect/Connect?secret=`,
 //!   `POST /Users/AuthenticateWithQuickConnect`; Emby too: `POST /Users/AuthenticateByName`,
 //!   and `POST /Sessions/Logout` to end it.
 //! * Plex: `POST https://plex.tv/api/v2/pins`, `GET …/pins/{id}`, then
 //!   `GET …/resources` for the servers and where each is.
+//! * OpenSubsonic: `ping`, `getOpenSubsonicExtensions`, and `tokenInfo` for a key.
 //!
 //! [Run against Jellyfin 12.4.0 and Emby 4.10.3 in containers on 2026-12-29: both ways in,
 //! the list, and signing out. At Plex a code was asked for; nobody signed in with it, so
@@ -30,6 +35,8 @@ use crate::secrets::{Keeper, MEDIA_SERVERS};
 use crate::sync::new_device_id;
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::{is_local, url_encode, Http};
+use crumpet_fetch::music::shelf as songs;
+use crumpet_fetch::music::subsonic::{self, refusal, Said};
 use crumpet_fetch::told::Told;
 use crumpet_fetch::watch::shelf::{self, ask_plex, authorization, plex_address, Server, Shelf, Software};
 use serde::Deserialize;
@@ -50,6 +57,8 @@ pub struct Found {
     pub address: String,
     /// It hands out a code to type on another device.
     pub by_code: bool,
+    /// It takes a key made on its own page ([`with_key`]), which is better than a password.
+    pub by_key: bool,
 }
 
 /// What to show, and what to ask with.
@@ -86,8 +95,9 @@ pub enum Poll {
 
 /// The addresses to try for what the person typed: "192.168.1.10", "nas:8096",
 /// "films.example.org/jellyfin". In the home, servers answer over http; elsewhere
-/// only https is tried, whatever was typed.
-fn addresses(typed: &str) -> Vec<String> {
+/// only https is tried, whatever was typed. `ports` are where such a server is unless it is
+/// told otherwise, in the home and by https.
+fn addresses(typed: &str, ports: (u16, Option<u16>)) -> Vec<String> {
     let typed = typed.trim();
     // (As a browser shows it, with the page that is open.)
     let typed = typed.split(['#', '?']).next().unwrap_or_default().trim_end_matches('/');
@@ -106,13 +116,19 @@ fn addresses(typed: &str) -> Vec<String> {
     let at_home = is_local(&format!("http://{typed}")) || !host.split(':').next().unwrap_or_default().contains('.');
     match (at_home, ported || typed.contains('/')) {
         (true, true) => vec![format!("http://{typed}"), format!("https://{typed}")],
-        (true, false) => vec![format!("http://{typed}:8096"), format!("http://{typed}"), format!("https://{typed}")],
+        (true, false) => {
+            vec![format!("http://{typed}:{}", ports.0), format!("http://{typed}"), format!("https://{typed}")]
+        }
         (false, true) => vec![format!("https://{typed}")],
-        (false, false) => vec![format!("https://{typed}"), format!("https://{typed}:8920")],
+        (false, false) => {
+            let other = ports.1.map(|port| format!("https://{typed}:{port}"));
+            std::iter::once(format!("https://{typed}")).chain(other).collect()
+        }
     }
 }
 
-/// What is at this address? For Jellyfin and Emby; Plex's servers are known to Plex.
+/// What is at this address? For Jellyfin and Emby; Plex's servers are known to Plex, and
+/// one for music alone is found by [`look_subsonic`].
 pub fn look(http: &dyn Http, typed: &str) -> Result<Found> {
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
@@ -124,7 +140,7 @@ pub fn look(http: &dyn Http, typed: &str) -> Result<Found> {
         #[serde(default)]
         product_name: String,
     }
-    let tried = addresses(typed);
+    let tried = addresses(typed, (8096, Some(8920)));
     let mut plain = None;
     for address in &tried {
         let text = match http.get_private(&format!("{address}/System/Info/Public")) {
@@ -151,6 +167,7 @@ pub fn look(http: &dyn Http, typed: &str) -> Result<Found> {
             name: if name.is_empty() { software.name().to_string() } else { name },
             address: address.clone(),
             by_code: jellyfin && quick(),
+            by_key: false,
         });
     }
     if let Some(e) = plain {
@@ -159,6 +176,114 @@ pub fn look(http: &dyn Http, typed: &str) -> Result<Found> {
     Err(Told::new("No Jellyfin or Emby server answered there.")
         .detail("Type the address you open it with in a browser, such as 192.168.1.10:8096. This device has to be on the same network, unless your server can be reached from outside.")
         .into())
+}
+
+/// What a server that speaks OpenSubsonic says it is: `navidrome`, `gonic`. The first ones
+/// do not say.
+fn kind_of(said: &Said) -> String {
+    let (Said::Yes(inside) | Said::No(inside, _)) = said;
+    let kind = inside.get("type").and_then(|kind| kind.as_str()).unwrap_or_default().trim().to_lowercase();
+    let fits = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    if kind.is_empty() || kind.len() > 30 || !kind.chars().all(fits) {
+        return "subsonic".into();
+    }
+    kind
+}
+
+/// Is there a server that speaks OpenSubsonic at this address? As it is typed for a music
+/// app: "nas:4533", "https://cloud.example.org/index.php/apps/music/subsonic".
+pub fn look_subsonic(http: &dyn Http, typed: &str) -> Result<Found> {
+    // (As Navidrome's own page shows it, or with the part every app adds itself.)
+    let typed = typed.trim().split(['#', '?']).next().unwrap_or_default().trim_end_matches('/');
+    let typed = typed.strip_suffix("/app").or(typed.strip_suffix("/rest")).unwrap_or(typed);
+    let mut plain = None;
+    for address in addresses(typed, (4533, None)) {
+        // Asked without a sign-in it refuses, in words of its own that give it away.
+        let text = match http.get_private(&subsonic::address(&address, "ping", "", "")) {
+            Ok(text) => text,
+            Err(e @ Error::PlainHttp { .. }) => {
+                plain = Some(e);
+                continue;
+            }
+            Err(_) => continue,
+        };
+        let Some(said) = subsonic::said(&text) else { continue };
+        let kind = kind_of(&said);
+        let (Said::Yes(inside) | Said::No(inside, _)) = said;
+        let open = inside.get("openSubsonic").and_then(|open| open.as_bool()) == Some(true);
+        let mut name = kind.clone();
+        name[..1].make_ascii_uppercase();
+        return Ok(Found {
+            software: Software::Subsonic,
+            id: format!("{kind}-{}", number_of(&address)),
+            name,
+            by_code: false,
+            by_key: open && takes_keys(http, &address),
+            address,
+        });
+    }
+    if let Some(e) = plain {
+        return Err(e);
+    }
+    Err(Told::new("No music server answered there.")
+        .detail("Type the address your music app uses, such as 192.168.1.10:4533. This device has to be on the same network, unless your server can be reached from outside.")
+        .into())
+}
+
+/// A number for a server that has none of its own: another address is another server.
+fn number_of(address: &str) -> String {
+    use sha2::{Digest, Sha256};
+    crumpet_fetch::http::hex(&Sha256::digest(address.as_bytes())[..12])
+}
+
+fn takes_keys(http: &dyn Http, address: &str) -> bool {
+    let text = http.get_private(&subsonic::address(address, "getOpenSubsonicExtensions", "", "")); // (not shown)
+    let Some(Said::Yes(inside)) = text.ok().and_then(|text| subsonic::said(&text)) else { return false };
+    let all = inside.get("openSubsonicExtensions").and_then(|all| all.as_array()).cloned().unwrap_or_default();
+    all.iter().any(|one| one.get("name").and_then(|name| name.as_str()) == Some("apiKeyAuthentication"))
+}
+
+/// Ask an OpenSubsonic server something with a sign-in that is not kept yet.
+fn try_subsonic(http: &dyn Http, server: &Found, question: &str, proof: &str) -> Result<serde_json::Value> {
+    let text = http.get_private(&subsonic::address(&server.address, question, "", proof));
+    match subsonic::said(&text.map_err(|e| unreachable(&server.name, e))?) {
+        Some(Said::Yes(inside)) => Ok(inside),
+        Some(Said::No(_, refusal::WRONG_PASSWORD)) => {
+            Err(Told::new(format!("{} doesn't know this name and password.", server.name)).into())
+        }
+        Some(Said::No(_, refusal::WRONG_KEY)) => {
+            Err(Told::new(format!("{} doesn't know this key.", server.name)).into())
+        }
+        Some(Said::No(_, refusal::NO_SUMS_HERE | refusal::NO_SUCH_WAY)) => {
+            Err(Told::new(format!("{} can't be signed in to this way.", server.name))
+                .detail("It wants the password itself with every question, and Crumpet doesn't keep passwords. If its settings offer an API key, use that instead.")
+                .into())
+        }
+        _ => Err(odd(&server.name)),
+    }
+}
+
+fn subsonic_server(server: &Found, who: &str, token: String) -> Server {
+    Server {
+        software: server.software,
+        id: server.id.clone(),
+        name: server.name.clone(),
+        address: server.address.clone(),
+        user: who.to_string(),
+        who: who.to_string(),
+        token,
+        device: new_device_id(),
+    }
+}
+
+/// Sign in with a key the person made on the server's own page ([`Found::by_key`]).
+pub fn with_key(http: &dyn Http, keeper: &Keeper, server: &Found, key: &str) -> Result<Server> {
+    let proof = subsonic::key_proof(key.trim());
+    let said = try_subsonic(http, server, "tokenInfo", &proof)?;
+    let who = said.pointer("/tokenInfo/username").and_then(|who| who.as_str()).ok_or_else(|| odd(&server.name))?;
+    let server = subsonic_server(server, who, proof);
+    keep(keeper, &server)?;
+    Ok(server)
 }
 
 #[derive(Deserialize)]
@@ -294,8 +419,17 @@ fn poll_jellyfin(http: &dyn Http, server: &Found, secret: &str, device: &str) ->
     Ok(Some(vec![signed_in(server, &text, device)?]))
 }
 
-/// Sign in with a name and a password (Jellyfin, Emby). The password is not kept.
+/// Sign in with a name and a password (Jellyfin, Emby, OpenSubsonic). The password is not
+/// kept. (An OpenSubsonic server is not even sent it.)
 pub fn with_password(http: &dyn Http, keeper: &Keeper, server: &Found, name: &str, password: &str) -> Result<Server> {
+    if server.software == Software::Subsonic {
+        let name = name.trim();
+        let proof = subsonic::proof(name, password, &format!("{}{}", new_device_id(), new_device_id()));
+        try_subsonic(http, server, "ping", &proof)?;
+        let server = subsonic_server(server, name, proof);
+        keep(keeper, &server)?;
+        return Ok(server);
+    }
     let device = new_device_id();
     let signed = authorization(server.software, &device, "");
     let body = serde_json::json!({ "Username": name.trim(), "Pw": password }).to_string();
@@ -441,6 +575,12 @@ impl Resource {
 /// Does this server answer at this address? Asked without the key: on another network, or
 /// another day, it may be another machine's address, which is not to be shown it.
 fn is_at(http: &dyn Http, software: Software, id: &str, address: &str) -> bool {
+    if software == Software::Subsonic {
+        // (It has no number, only what it is.)
+        let said = http.get_private(&subsonic::address(address, "ping", "", "")).ok();
+        let said = said.and_then(|text| subsonic::said(&text));
+        return said.is_some_and(|said| id == format!("{}-{}", kind_of(&said), number_of(address)));
+    }
     let (said, at) = match software {
         Software::Plex => {
             (http.get_signed(&format!("{address}/identity"), "Crumpet"), "/MediaContainer/machineIdentifier")
@@ -516,9 +656,11 @@ fn keep_or_end(http: &dyn Http, keeper: &Keeper, server: &Server) -> Result<()> 
     })
 }
 
-/// Ask a server to end a sign-in. Says whether it did. (Plex has no such question.)
+/// Ask a server to end a sign-in. Says whether it did. (Plex and OpenSubsonic have no such question.)
 fn end(http: &dyn Http, server: &Server) -> bool {
-    if server.software == Software::Plex || !is_at(http, server.software, &server.id, &server.address) {
+    if matches!(server.software, Software::Plex | Software::Subsonic)
+        || !is_at(http, server.software, &server.id, &server.address)
+    {
         return false;
     }
     let signed = authorization(server.software, &server.device, &server.token);
@@ -536,19 +678,36 @@ fn keep(keeper: &Keeper, server: &Server) -> Result<()> {
 
 /// Sign out: the sign-in and what was read there are forgotten on this device, and the
 /// server is asked to end it. Says whether it did: one that is off, and Plex, still have
-/// this device in their list, where the person can take it out.
+/// this device in their list, where the person can take it out. (An OpenSubsonic server
+/// has no such list. What it was asked with is gone from here, and a key can be taken back
+/// on its page.)
 pub fn sign_out(http: &dyn Http, keeper: &Keeper, shelves: &Path, server: &Server) -> Result<bool> {
     change(keeper, |all| all.retain(|other| (other.software, &other.id) != (server.software, &server.id)))?;
-    // (Both are done whatever comes of the other: the sign-in is gone from here, and there is
+    // (All are done whatever comes of the others: the sign-in is gone from here, and there is
     // nothing left to press again.)
-    let forgotten = Shelf::forget(shelves, server);
+    let (movies, music) = (Shelf::forget(shelves, server), songs::Shelf::forget(shelves, server));
     let ended = end(http, server);
-    forgotten.map(|_| ended)
+    movies.and(music).map(|_| ended)
 }
 
-/// Read what is on a server again and keep it. Of a Plex server that does not answer where
-/// it was, Plex is asked where it is now.
+/// Read what movies and shows are on a server again and keep them. Of a Plex server that
+/// does not answer where it was, Plex is asked where it is now.
 pub fn refresh(http: &dyn Http, keeper: &Keeper, shelves: &Path, server: &Server) -> Result<Shelf> {
+    again(http, keeper, server, shelf::read, |shelf: &Shelf| shelf.keep(shelves))
+}
+
+/// The same for the music there.
+pub fn refresh_music(http: &dyn Http, keeper: &Keeper, shelves: &Path, server: &Server) -> Result<songs::Shelf> {
+    again(http, keeper, server, songs::read, |shelf: &songs::Shelf| shelf.keep(shelves))
+}
+
+fn again<S>(
+    http: &dyn Http,
+    keeper: &Keeper,
+    server: &Server,
+    read: impl Fn(&dyn Http, &Server) -> Result<S>,
+    keep: impl Fn(&S) -> Result<()>,
+) -> Result<S> {
     let mut server = server.clone();
     if !is_at(http, server.software, &server.id, &server.address) {
         let moved = match server.software {
@@ -561,14 +720,14 @@ pub fn refresh(http: &dyn Http, keeper: &Keeper, shelves: &Path, server: &Server
         let gone = || format!("{} could not be reached. It may be off, or on another network.", server.name);
         server.address = moved.ok_or_else(|| Error::Network(gone()))?;
     }
-    let shelf = shelf::read(http, &server)?;
+    let shelf = read(http, &server)?;
     // Only for a sign-in that is still there: the person may have signed out meanwhile. (The
     // list is written before anybody else has a turn, or signing out just then would leave it.)
     let mut written = Ok(());
     change(keeper, |all| {
         if let Some(kept) = all.iter_mut().find(|kept| kept.token == server.token && kept.id == server.id) {
             kept.address = server.address.clone();
-            written = shelf.keep(shelves);
+            written = keep(&shelf);
         }
     })?;
     written?;
@@ -584,6 +743,15 @@ pub fn shelves(keeper: &Keeper, folder: &Path) -> Vec<Shelf> {
         Shelf::only(folder, &kept.servers);
     }
     kept.servers.iter().filter_map(|server| Shelf::kept(folder, server)).collect()
+}
+
+/// The same for music.
+pub fn music_shelves(keeper: &Keeper, folder: &Path) -> Vec<songs::Shelf> {
+    let kept = read(keeper).unwrap_or_default();
+    if kept.whole {
+        songs::Shelf::only(folder, &kept.servers);
+    }
+    kept.servers.iter().filter_map(|server| songs::Shelf::kept(folder, server)).collect()
 }
 
 #[cfg(test)]
