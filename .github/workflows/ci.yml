@@ -110,3 +110,107 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+
+  # Only on the trial branch: real installs on throwaway machines.
+  trial-windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build -p crumpet-fetch-cli
+      - run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $c = "$pwd\target\debug\crumpet-fetch.exe"
+          function Say($what) { Write-Host "=== $what" -ForegroundColor Cyan }
+          Say 'no scoop yet'; Test-Path $env:USERPROFILE\scoop
+          Say 'search'; & $c search vlc
+          Say 'show'; & $c show scoop:main/jq
+          Say 'install jq'; & $c install scoop:main/jq; "exit $LASTEXITCODE"
+          Say 'does it run'; & $env:USERPROFILE\scoop\shims\jq.exe --version
+          Say 'install one with a window'; & $c install scoop:extras/notepadplusplus; "exit $LASTEXITCODE"
+          Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Scoop Apps"
+          Say 'library'; & $c library
+          Say 'same name, other list'; & $c install scoop:versions/notepadplusplus; "exit $LASTEXITCODE"
+          Say 'an older one, then updates'
+          & $env:USERPROFILE\scoop\shims\scoop.ps1 uninstall jq
+          & $env:USERPROFILE\scoop\shims\scoop.ps1 install jq@1.7.1
+          & $c show scoop:main/jq
+          & $c install scoop:main/jq; "exit $LASTEXITCODE"
+          & $env:USERPROFILE\scoop\shims\jq.exe --version
+          Say 'remove'; & $c remove scoop:main/jq; "exit $LASTEXITCODE"
+          & $c remove scoop:extras/notepadplusplus; "exit $LASTEXITCODE"
+          Get-ChildItem $env:USERPROFILE\scoop\apps
+          Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Scoop Apps"
+          Say 'font'; & $c search 'inter font'
+          & $c install font:inter; "exit $LASTEXITCODE"
+          Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Windows\Fonts" -Recurse | Select-Object FullName,Length
+          reg query 'HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
+          Add-Type -AssemblyName System.Drawing
+          (New-Object System.Drawing.Text.InstalledFontCollection).Families.Name | Select-String Inter
+          Say 'font again'; & $c install font:inter; "exit $LASTEXITCODE"
+          Say 'remove font'; & $c remove font:inter; "exit $LASTEXITCODE"
+          Get-ChildItem "$env:LOCALAPPDATA\Microsoft\Windows\Fonts" -Recurse | Select-Object FullName
+          reg query 'HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
+          Say 'log'; Get-ChildItem -Recurse "$env:LOCALAPPDATA\crumpet","$env:APPDATA\crumpet" -Filter *.log | ForEach-Object { Get-Content $_ -Tail 150 }
+          exit 0
+
+  trial-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES fontconfig
+      - run: cargo build -p crumpet-fetch-cli
+      - run: |
+          set +e
+          sudo rm -rf /home/linuxbrew
+          # The password prompt, given by nobody: this machine's sudo asks for none.
+          printf '#!/bin/sh\nexec sudo -- "$@"\n' | sudo tee /usr/local/bin/pkexec >/dev/null; sudo chmod +x /usr/local/bin/pkexec
+          export PATH=/usr/local/bin:$PATH CRUMPET_NO_OPEN=1; c=$PWD/target/debug/crumpet-fetch
+          say() { echo "=== $*"; }
+          say device; $c device
+          say brew; $c search ripgrep; $c show brew:formula/ripgrep; $c install brew:formula/ripgrep; echo "exit $?"
+          ls -ld /home/linuxbrew; /home/linuxbrew/.linuxbrew/bin/rg --version; cat ~/.config/environment.d/60-homebrew.conf
+          say again; $c install brew:formula/ripgrep; echo "exit $?"; $c library
+          say remove; $c remove brew:formula/ripgrep; echo "exit $?"; ls /home/linuxbrew/.linuxbrew/Cellar
+          say font; $c search 'inter font'; $c install font:inter; echo "exit $?"; fc-list | grep -i inter | head -4; ls -la ~/.local/share/fonts/crumpet/inter | head
+          $c remove font:inter; echo "exit $?"; fc-list | grep -ci '/inter/'; ls -la ~/.local/share/fonts/crumpet
+          say deb-get; $c search vscodium; $c show debget:codium; $c show debget:1password; $c install debget:1password; echo "exit $?"; dpkg -l 1password | tail -1
+          $c show debget:bk; $c install debget:bk; echo "exit $?"; dpkg -l | grep -i -E ' (bk|buildkite)'
+          say appimagehub; $c search "TFStudio"; $c show appimage:TFStudio; $c install appimage:TFStudio; echo "exit $?"
+          say archive; $c show github:helix-editor/helix; $c install github:helix-editor/helix; echo "exit $?"
+          $c library; ls -R ~/Applications | head -30; ls ~/.local/share/applications
+          say lists; ls -la ~/.cache/crumpet/lists
+          say log; find ~/.cache/crumpet ~/.config/crumpet -name '*.log' -exec tail -n 120 {} +
+          exit 0
+
+  trial-mac:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build -p crumpet-fetch-cli
+      - run: |
+          set +e
+          c=$PWD/target/debug/crumpet-fetch; say() { echo "=== $*"; }
+          say 'an older Rectangle, from its maker'
+          curl -fsSL -o r.dmg https://github.com/rxhanson/Rectangle/releases/download/v0.80/Rectangle0.80.dmg
+          hdiutil attach -nobrowse -mountpoint /tmp/r r.dmg; ditto /tmp/r/Rectangle.app /Applications/Rectangle.app; hdiutil detach /tmp/r
+          for app in /Applications/*.app; do plutil -extract SUFeedURL raw "$app/Contents/Info.plist" 2>/dev/null && echo "  $app"; done
+          v() { plutil -extract CFBundleShortVersionString raw /Applications/Rectangle.app/Contents/Info.plist; }
+          v; $c show sparkle:com.knollsoft.Rectangle
+          say open; /Applications/Rectangle.app/Contents/MacOS/Rectangle & sleep 3
+          $c install sparkle:com.knollsoft.Rectangle; echo "exit $?"; v; kill %1; sleep 1
+          say closed; $c install sparkle:com.knollsoft.Rectangle; echo "exit $?"; v
+          codesign --verify --deep --strict -v /Applications/Rectangle.app; ls -a /Applications | grep -i rect
+          say again; $c show sparkle:com.knollsoft.Rectangle
+          say font; $c install font:inter; echo "exit $?"; ls ~/Library/Fonts/crumpet/inter | head
+          swift -e 'import AppKit; print(NSFontManager.shared.availableFontFamilies.filter { $0.contains("Inter") })'
+          $c remove font:inter; echo "exit $?"; ls -a ~/Library/Fonts/crumpet
+          say log; find ~/Library/Caches/crumpet ~/Library/Application\ Support/crumpet -name '*.log' -exec tail -n 80 {} +
+          exit 0
