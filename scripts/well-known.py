@@ -42,11 +42,13 @@ AT_ONCE = 200
 USED_AT = {
     "sheets.google.com": "docs.google.com",
     "slides.google.com": "docs.google.com",
+    "copilot.microsoft.com": "copilot.com",  # it leads there
+    "maps.google.com": "google.com",  # google.com/maps: the report has no addresses within a site
     "xbox.com": "play.xbox.com",  # all of Xbox: the cloud gaming has an address of its own
 }
-# Those the report cannot tell: Google Maps is at google.com/maps, and of Canva it has only
-# an address that counts the opening of its letters.
-NOT_TOLD = {"maps.google.com", "canva.com"}
+# Those the report cannot tell: of Canva it has only an address that counts the opening of
+# its letters.
+NOT_TOLD = {"canva.com"}
 # The English article of what has another name there, or shares its name with other things.
 ARTICLE = {
     "AP News": "Associated Press",
@@ -59,9 +61,7 @@ ARTICLE = {
     "foobar2000": "Foobar2000",
     "Adobe Acrobat Reader": "Adobe Acrobat",
     "Notion": "Notion (productivity software)",
-    "PowerToys": "Microsoft PowerToys",
     "Rufus": "Rufus (software)",
-    "Stremio": "Stremio",
 }
 # An address that so few languages give is not the one the service goes by there.
 FEW = 10
@@ -155,7 +155,8 @@ def languages(wanted):
         most[line] = max(number, most.get(line, 0))
 
     # (WhatsApp's own website is not the one it is used at, web.whatsapp.com.)
-    home = {host.removeprefix("web."): f"web:{host}" for host in wanted}
+    # (Nor is an address that is not where it is used: all of Xbox. Its name finds it.)
+    home = {host.removeprefix("web."): f"web:{host}" for host in wanted if host not in USED_AT}
     urls = [f"<{way}://{www}{host}{end}>" for host in home for way in ("https", "http") for www in ("", "www.") for end in ("", "/")]
     for url, number in ask_wikidata(urls, "?it wdt:P856 ?v."):
         host = urllib.parse.urlsplit(url).netloc

@@ -182,25 +182,13 @@ fn well_known() -> &'static HashMap<String, WellKnown> {
 /// of it.
 ///
 fn well_known_line(line: &str) -> Option<(String, WellKnown)> {
-    /// Known all over the world: YouTube and Facebook are, by this.
-    const EVERYWHERE: u64 = 250;
+    /// Known all over the world, as YouTube and Facebook are.
+    const EVERYWHERE: u64 = 200;
     let mut parts = line.split(' ');
     let (id, among, languages) = (parts.next()?, parts.next()?, parts.next()?);
     let (among, languages): (u32, u64) = (among.parse().ok()?, languages.parse().ok()?);
     let visited = if among == 0 { 0.0 } else { (1.0 - (among as f32 / 1_000.0).log10() / 5.0).clamp(0.0, 1.0) };
     Some((id.to_ascii_lowercase(), (visited, mark(languages, EVERYWHERE))))
-}
-
-/// What being widely known adds. Most well-known services are in the first thousand by
-/// visits, so that alone would leave them all level, and this tells them apart. It is no
-/// more than half a mark beside any other number: Wikipedia tells of Formula 1 in more
-/// languages than of WhatsApp, and what two stores say people install (VLC) goes before
-/// what is only much visited and much told of (the BBC). Where nobody has another number
-/// (Google Maps is a part of google.com, or no store has been asked yet), it is all there
-/// is, and counts in full.
-fn known_mark(known: f32, others: [f32; 3]) -> f32 {
-    let alone = others.iter().all(|mark| *mark == 0.0);
-    known * if alone { 1.0 } else { 0.5 }
 }
 
 /// The place of a known app, and of a service, in their lists.
@@ -343,9 +331,14 @@ impl Charts {
         let well_known = own.iter().filter_map(|id| well_known().get(id)).copied();
         let (visited, known) = well_known.fold((0.0, 0.0), |a: WellKnown, b| (a.0.max(b.0), a.1.max(b.1)));
         let through_others = others.iter().filter_map(|id| self.flathub.get(id.strip_prefix("flathub:")?)).sum();
-        let known = known_mark(known, [flathub, homebrew, visited]);
-        let marks = [flathub, homebrew, visited, known, mark(through_others, self.full_flathub)];
-        Standing { score: score(&marks) }
+        // Most well-known services are in the first thousand by visits, which alone would
+        // leave them all level: how widely they are known tells them apart. It is no more
+        // than half a mark beside other numbers, as Wikipedia tells of Formula 1 in nearly as
+        // many languages as of WhatsApp, and what two stores say people install (VLC) goes
+        // before what is only much visited and much told of (the BBC). By itself it counts
+        // in full, so that a small number is never worse than none.
+        let marks = [flathub, homebrew, visited, known / 2.0, mark(through_others, self.full_flathub)];
+        Standing { score: score(&marks).max(score(&[known])) }
     }
 
     /// How widely a website is used, or the service it is of.

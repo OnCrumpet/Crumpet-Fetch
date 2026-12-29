@@ -162,13 +162,12 @@ fn a_service_with_no_store_to_count_it_stands_by_its_website() {
     // Being known is no more than a help, and what two stores count goes first.
     assert!(told().of(&AppId::parse("flathub:org.videolan.VLC").unwrap()).score > score("web:bbc.com"));
     let read = |line| well_known_line(line).unwrap();
-    assert_eq!(read("web:much.example 1000 250"), ("web:much.example".to_string(), (1.0, 1.0)));
-    assert_eq!(read("flathub:org.Example 0 250"), ("flathub:org.example".to_string(), (0.0, 1.0)));
+    assert_eq!(read("web:much.example 1000 200"), ("web:much.example".to_string(), (1.0, 1.0)));
+    assert_eq!(read("flathub:org.Example 0 200"), ("flathub:org.example".to_string(), (0.0, 1.0)));
     assert_eq!(read("web:unknown.example 1000 0").1, (1.0, 0.0));
     let least = read("web:last.example 1000000 0").1 .0;
     assert!((least - 0.4).abs() < 0.001, "{least}");
     assert_eq!(well_known_line("no numbers"), None);
-    assert_eq!((known_mark(0.8, [0.0; 3]), known_mark(0.8, [0.0, 0.0, 0.6])), (0.8, 0.4));
     assert_eq!(well_known_line("web:no.example many 3"), None);
 }
 
@@ -191,6 +190,18 @@ fn all_that_the_lists_name_has_been_looked_up() {
     let sites = crate::source::web::sites().iter().filter(|site| !looked_up(&format!("web:{}", site.host)));
     let without: Vec<&str> = apps.map(|app| app.name.as_str()).chain(sites.map(|site| site.name.as_str())).collect();
     assert!(without.is_empty(), "{without:?}");
+}
+
+/// Few Mac users install Steam: that is no reason to put it lower than before Homebrew was
+/// asked.
+#[test]
+fn a_small_number_is_never_worse_than_none() {
+    let few = Cask { name: "steam".to_string(), month: 1, quarter: 3 };
+    let many = (0..20).map(|n| Cask { name: format!("other-{n}"), month: 90_000, quarter: 270_000 });
+    let homebrew: Vec<Cask> = many.chain([few]).collect();
+    let steam = |charts: Charts| charts.of(&AppId::parse("brew:steam").unwrap()).score;
+    let asked = steam(Charts::from_kept(Kept { homebrew, ..Kept::default() }));
+    assert!(asked > 0.5 && asked >= steam(Charts::bundled()), "{asked}");
 }
 
 /// The service is one, whichever of the two lists it is asked of.

@@ -102,7 +102,7 @@ web:chatgpt.com 1000 138
 web:chaturbate.com 1000 0
 web:chess.com 1000 40
 web:claude.ai 1000 65
-web:copilot.microsoft.com 500000 55
+web:copilot.microsoft.com 50000 55
 web:coursera.org 5000 65
 web:crazygames.com 1000 8
 web:crunchyroll.com 5000 40
@@ -150,7 +150,7 @@ web:luna.amazon.com 50000 21
 web:lyft.com 50000 25
 web:m365.cloud.microsoft 10000 39
 web:mail.google.com 1000 102
-web:maps.google.com 0 104
+web:maps.google.com 1000 104
 web:mastodon.social 100000 59
 web:meet.google.com 1000 44
 web:messages.google.com 5000 27
@@ -228,7 +228,7 @@ web:wikipedia.org 1000 323
 web:wise.com 1000 24
 web:wolframalpha.com 100000 39
 web:x.com 1000 174
-web:xbox.com 5000 82
+web:xbox.com 5000 21
 web:xhamster.com 1000 46
 web:xnxx.com 1000 35
 web:xvideos.com 1000 0
