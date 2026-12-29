@@ -1,7 +1,7 @@
 //! Watching the person's favourites for a price cut.
 //!
 //! A favourite is something the person marked to come back to: for a game sold on
-//! Steam or GOG, that is a wish to buy it. Its store is asked its price now and
+//! Steam, GOG, Epic or itch.io, that is a wish to buy it. Its store is asked its price now and
 //! then (as its page would ask, with no sign-in), and the person is told when it
 //! goes on sale, once for each cut: again only when the cut is deeper, or after it
 //! ended and came back.
@@ -15,6 +15,9 @@ use std::path::Path;
 /// The most favourites of each store asked about each time: more than a long
 /// wishlist brought in (see `wishlist`), asked fifty at a time.
 const MOST: usize = 1000;
+
+/// The same at itch.io, which is asked about one game at a time.
+const MOST_ONE_BY_ONE: usize = 40;
 
 /// What a favourite costs now, by its store's word.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,18 +36,18 @@ impl Price {
     }
 }
 
-/// Of these favourites, those sold on Steam, GOG or Epic: what each costs now, asked of
+/// Of these favourites, those sold on Steam, GOG, Epic or itch.io: what each costs now, asked of
 /// each store only for prices, many at once. One its store did not answer for is
 /// left out, which is not the same as "not on sale" (see [`newly_on_sale`]).
 pub fn prices(catalog: &Catalog, favourites: &[&Favourite]) -> Vec<Price> {
     let mut found = Vec::new();
-    for kind in [SourceKind::Steam, SourceKind::Gog, SourceKind::Epic] {
+    for kind in [SourceKind::Steam, SourceKind::Gog, SourceKind::Epic, SourceKind::Itch] {
         let of_kind: Vec<(&Favourite, AppId)> = favourites
             .iter()
             .filter_map(|favourite| {
                 AppId::parse(&favourite.id).filter(|id| id.source == kind).map(|id| (*favourite, id))
             })
-            .take(MOST)
+            .take(if kind == SourceKind::Itch { MOST_ONE_BY_ONE } else { MOST })
             .collect();
         if of_kind.is_empty() {
             continue;
