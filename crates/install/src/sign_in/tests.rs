@@ -5,13 +5,14 @@ use crate::legendary::tests as epics;
 use crumpet_fetch_accounts::secrets::{Place, Vault};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::Mutex;
 
 const CODE: &str = "0123456789abcdef0123456789abcdef";
 
+/// `true` for a keyring that is locked: it says what it has, and forgets nothing.
 #[derive(Default)]
-struct Memory(Mutex<BTreeMap<String, String>>);
+struct Memory(Mutex<BTreeMap<String, String>>, AtomicBool);
 impl Vault for Memory {
     fn place(&self) -> Place {
         Place::Keyring
@@ -24,6 +25,9 @@ impl Vault for Memory {
         Ok(())
     }
     fn forget(&self, name: &str) -> Result<()> {
+        if self.1.load(SeqCst) {
+            return Err(Error::Unsupported("The keyring is locked.".into()));
+        }
         self.0.lock().unwrap().remove(name);
         Ok(())
     }
@@ -60,6 +64,7 @@ struct App {
     window: Option<&'static str>,
     browser: Option<&'static str>,
     going: AtomicBool,
+    patience: Duration,
     steps: Mutex<Vec<Step>>,
     opened: Mutex<Vec<String>>,
 }
@@ -72,6 +77,7 @@ impl App {
             window: None,
             browser: None,
             going: AtomicBool::new(true),
+            patience: Waits::default().answers_within,
             steps: Mutex::default(),
             opened: Mutex::default(),
         }
@@ -98,7 +104,7 @@ impl Asks for App {
         self.going.load(SeqCst)
     }
     fn waits(&self) -> Waits {
-        Waits { starts_within: Duration::from_millis(300), ..Waits::default() }
+        Waits { starts_within: Duration::from_millis(300), answers_within: self.patience }
     }
     fn step(&self, step: Step) {
         self.steps.lock().unwrap().push(step);
@@ -312,6 +318,39 @@ fn steams_key_is_never_used_for_another_account_and_the_hours_are_the_new_ones()
     assert!(!window::session_kept(&session));
 }
 
+/// Steam's key is owed a second try as the sign-ins are, whichever way the account goes; and a
+/// sign-out that did not happen leaves it.
+#[test]
+fn steams_key_that_a_locked_keyring_keeps_is_forgotten_at_the_next_start() {
+    let Some(dirs) = epics::device("one-locked") else { return };
+    let account = |steamid: &str| SteamAccount { steamid: steamid.into(), owned: vec![440], ..Default::default() };
+    let there = |locked: bool, writes: bool| {
+        let memory = Arc::new(Memory::default());
+        memory.set(secrets::STEAM_KEY, "its key").unwrap();
+        memory.1.store(locked, SeqCst);
+        steam_key::keep(&dirs.config, "1", false).unwrap();
+        let library = Library { steam: Some(account("1")), ..Default::default() };
+        (Keeper::new(memory), Shelf(library.into(), writes))
+    };
+    let owed = |shelf: &Shelf| shelf.0.borrow().sign_ins.signed_out.clone();
+
+    let (keeper, shelf) = there(true, true);
+    sign_out(Shop::Steam, &dirs, &keeper, &SignInWindow::new(), &|change| shelf.save(change)).unwrap();
+    assert_eq!(owed(&shelf), [secrets::STEAM_KEY]);
+    let (keeper, shelf) = there(true, true);
+    keep(account("2").into(), &dirs, &keeper, &|change| shelf.save(change)).unwrap();
+    assert_eq!(owed(&shelf), [secrets::STEAM_KEY]);
+    // A keyring that does as it is told: nothing is owed.
+    let (keeper, shelf) = there(false, true);
+    sign_out(Shop::Steam, &dirs, &keeper, &SignInWindow::new(), &|change| shelf.save(change)).unwrap();
+    assert!(owed(&shelf).is_empty() && keeper.take(secrets::STEAM_KEY).is_none());
+    // Not written down: the account and its key are there still.
+    let (keeper, shelf) = there(false, false);
+    sign_out(Shop::Steam, &dirs, &keeper, &SignInWindow::new(), &|change| shelf.save(change)).unwrap_err();
+    assert!(shelf.0.borrow().steam.is_some() && keeper.take(secrets::STEAM_KEY).is_some());
+    assert!(steam_key::kept(&dirs.config).is_some());
+}
+
 #[test]
 fn a_game_claimed_since_is_news_and_a_sign_out_meanwhile_is_not_undone() {
     let Some(dirs) = epics::device("one-again") else { return };
@@ -335,18 +374,101 @@ fn what_a_stopped_sign_in_left_goes_unless_another_app_signed_in() {
     if cfg!(target_os = "macos") {
         return;
     }
-    let session = Shop::Epic.session(&dirs);
-    let left = || {
+    let file = dirs.config.join("library.json");
+    let left = |shop: Shop| {
+        let session = shop.session(&dirs);
         std::fs::create_dir_all(&session).unwrap();
         std::fs::write(session.join("cookies"), "half a sign-in").unwrap();
+        session
     };
-    left();
-    let file = dirs.config.join("library.json");
-    let theirs = Library { epic: Some(EpicAccount::default()), ..Default::default() };
-    theirs.save(&file).unwrap();
-    came_to_nothing(Shop::Epic, &dirs, &file, &SignInWindow::new()).unwrap();
-    assert!(session.exists(), "it is that sign-in's");
-    Library::default().save(&file).unwrap();
-    came_to_nothing(Shop::Epic, &dirs, &file, &SignInWindow::new()).unwrap();
-    assert!(!session.exists());
+    let theirs = Library {
+        steam: Some(SteamAccount::default()),
+        gog: Some(GogAccount::default()),
+        epic: Some(EpicAccount::default()),
+        ..Default::default()
+    };
+    for shop in Shop::ALL {
+        let session = left(shop);
+        theirs.save(&file).unwrap();
+        came_to_nothing(shop, &dirs, &file, &SignInWindow::new()).unwrap();
+        assert!(session.exists(), "{shop:?}: it is that sign-in's");
+        Library::default().save(&file).unwrap();
+        came_to_nothing(shop, &dirs, &file, &SignInWindow::new()).unwrap();
+        assert!(!session.exists(), "{shop:?}");
+    }
+    // Closed while signing out of Steam: the key is taken away there first, as that account.
+    steam_key::keep(&dirs.config, "1", true).unwrap();
+    assert!(steam_key::forget(&dirs.config));
+    let session = left(Shop::Steam);
+    came_to_nothing(Shop::Steam, &dirs, &file, &SignInWindow::new()).unwrap();
+    assert!(session.exists());
+}
+
+/// Steam, whose code changes once, is scanned, and is approved.
+#[derive(Default)]
+struct Steam(AtomicUsize);
+impl Http for Steam {
+    fn get(&self, url: &str) -> Result<String> {
+        Err(Error::NotFound(url.to_string()))
+    }
+    fn post_form(&self, url: &str, _: &str) -> Result<String> {
+        if url.contains("BeginAuthSession") {
+            return Ok(
+                r#"{"response":{"client_id":"1","request_id":"r","challenge_url":"https://s.team/q/1/1"}}"#.into()
+            );
+        }
+        Ok(match self.0.fetch_add(1, SeqCst) {
+            0 => r#"{"response":{"had_remote_interaction":false,"new_client_id":"2","new_challenge_url":"https://s.team/q/1/2"}}"#,
+            1 | 2 => r#"{"response":{"had_remote_interaction":true}}"#,
+            _ => r#"{"response":{"access_token":"aaa.eyJzdWIiOiI3NjU2MTE5ODAwMDAwMDAwMSJ9.signature"}}"#,
+        }
+        .into())
+    }
+    fn get_private(&self, url: &str) -> Result<String> {
+        match url.contains("GetOwnedGames") {
+            true => Ok(r#"{"response":{"games":[{"appid":570}]}}"#.into()),
+            false => Err(Error::NotFound(url.to_string())),
+        }
+    }
+    fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        panic!("{url} is not fetched")
+    }
+}
+
+#[test]
+fn with_the_steam_app_every_new_code_is_shown_and_stopping_is_heard() {
+    let Some(dirs) = epics::device("one-steam-app") else { return };
+    let app = App::new(dirs, Arc::new(Steam::default()));
+    let new = signed_in(ask(Shop::Steam, Way::Elsewhere, &app));
+    let Account::Steam(account) = &new.account else { panic!("{new:?}") };
+    assert_eq!((account.steamid.as_str(), &account.owned[..]), ("76561198000000001", &[570][..]));
+    let code = |address: &str| Step::Codes { address: address.into(), letters: phone::steams_code(address) };
+    let steps = [code("https://s.team/q/1/1"), code("https://s.team/q/1/2"), Step::Scanned(true)];
+    assert_eq!(app.steps(), steps, "each said once");
+    app.going.store(false, SeqCst);
+    assert_eq!(ask(Shop::Steam, Way::Elsewhere, &app).answer.unwrap(), None);
+    assert_eq!(app.steps(), []);
+}
+
+/// (Whether there is a network another device could answer over depends on where this runs.)
+#[test]
+fn with_another_device_the_code_or_that_there_is_none_is_said_before_anything_is_waited_for() {
+    let Some(dirs) = epics::device("one-phone") else { return };
+    let mut app = App::new(dirs, Arc::new(Gog));
+    app.patience = Duration::from_millis(20);
+    for shop in [Shop::Gog, Shop::Epic] {
+        let why = ask(shop, Way::Elsewhere, &app).answer.unwrap_err().to_string();
+        assert!(why.contains("Nothing came from your phone"), "{why}");
+        let steps = app.steps();
+        assert!(matches!(steps[..], [Step::Codes { .. } | Step::NoOtherDevice]), "{steps:?}");
+    }
+    app.going.store(false, SeqCst);
+    assert_eq!(ask(Shop::Gog, Way::Elsewhere, &app).answer.unwrap(), None);
+}
+
+#[test]
+fn a_key_is_never_printed_and_epics_word_that_it_ended_is_known() {
+    let new = SignedIn { account: Account::Gog(GogAccount::default()), key: Some("lasting".into()) };
+    assert!(!format!("{new:?}").contains("lasting"));
+    assert!(sign_in_again(&said::sign_in_to_epic_again()));
 }
