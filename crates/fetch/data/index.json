@@ -1,4 +1,5 @@
 {
+  "tv_row_only": true,
   "apps": [
     {"id": "github:OnCrumpet/Crumpet-Browser", "name": "Crumpet Browser", "author": "Crumpet", "summary": "A web browser for the TV, driven with a remote. Websites added from this store open in it.", "category": "Utilities", "os": ["linux"], "tv": true},
     {"id": "flathub:com.valvesoftware.Steam", "name": "Steam", "author": "Valve", "summary": "Your games, with Big Picture mode made for a TV and a controller.", "category": "Games", "os": ["linux"], "tv": true},

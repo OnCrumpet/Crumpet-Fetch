@@ -691,7 +691,7 @@ impl AppSummary {
     pub fn suits_tv(&self) -> bool {
         self.controls.remote
             || self.controls.gamepad
-            || self.categories.iter().any(|kind| matches!(*kind, "video" | "music" | "games"))
+            || self.categories.iter().any(|kind| matches!(*kind, "video" | "music" | "games" | "scores"))
             || matches!(
                 self.id.source,
                 SourceKind::Steam
@@ -1420,6 +1420,9 @@ mod tests {
         let mut player = app("flathub:org.example.Player");
         player.categories = vec!["video"];
         assert!(player.suits_tv());
+        let mut match_day = app("web:nhl.com");
+        match_day.categories = vec!["scores"];
+        assert!(match_day.suits_tv());
         assert!(app("steam:620").suits_tv());
         assert_eq!(app("play:com.example.notes").made_for_other_than_tv(), Some("For phones"));
         // A website opens in a TV's browser as well as anywhere.

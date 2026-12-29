@@ -44,6 +44,11 @@ pub struct IndexEntry {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Index {
     pub apps: Vec<IndexEntry>,
+    /// Only the TV's own row is made of this list, as the bundled one says: that an app was
+    /// made for a TV is a fact, and which apps are worth having is left to how many use
+    /// them (`charts`). The rest of the list gives names and says what people chose.
+    #[serde(default)]
+    pub tv_row_only: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -175,6 +180,9 @@ impl Index {
                     push(own_row(p.handheld), app.clone());
                 }
             }
+        }
+        if self.tv_row_only {
+            return sections;
         }
         for (e, app) in visible {
             // Already in the TV row; a ten-foot UI has no room for repeats.

@@ -1528,7 +1528,14 @@ impl Http for DemoHttp {
             }
             if rest.starts_with("category/") {
                 let tool = FLATPAKS.iter().min_by_key(|a| a.installs).filter(|_| rest.starts_with("category/Utility"));
-                let hits: Vec<Value> = tool.into_iter().map(flatpak_hit).collect();
+                // (Filed there, as all that Flathub lists under a kind is.)
+                let as_a_tool = |app: &DemoFlatpak| {
+                    let mut hit = flatpak_hit(app);
+                    hit["main_categories"] = json!("utility");
+                    hit["sub_categories"] = json!([]);
+                    hit
+                };
+                let hits: Vec<Value> = tool.into_iter().map(as_a_tool).collect();
                 return Ok(json!({ "hits": hits, "totalHits": hits.len() }).to_string());
             }
             // Popular: most installed first. The other lists: the same apps, turned round.
@@ -2282,7 +2289,7 @@ pub fn index() -> Index {
         tv_only: false,
         files: vec![],
     }));
-    Index { apps }
+    Index { apps, tv_row_only: false }
 }
 
 /// Arch's news feed in the demo (see `news`).
