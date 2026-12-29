@@ -557,8 +557,9 @@ fn gather_at(
     }
     let choice = chosen(&ask.choices, &known.app);
     let inputs = wikidata::inputs(known, &ask.language, choice.as_ref());
+    let ask_repology = !ask.leave_out.contains(&Section::Newest);
     if !ask.leave_out.contains(&Section::Identity) && record.due(Section::Identity, &inputs, now) {
-        match wikidata::identify(http, known, &ask.language, choice.as_ref()) {
+        match wikidata::identify(http, known, &ask.language, choice.as_ref(), ask_repology) {
             Ok(found) => {
                 record.meta.identity = found.identity;
                 record.meta.candidates = found.candidates;

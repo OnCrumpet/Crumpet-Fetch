@@ -96,7 +96,7 @@ const HADES_PAGES: [(&str, &str); 4] = [
 #[test]
 fn a_game_is_found_by_its_steam_id_and_read_through() {
     let web = Web::with(&HADES_PAGES);
-    let found = wikidata::identify(&web, &hades(), "en", None).unwrap();
+    let found = wikidata::identify(&web, &hades(), "en", None, true).unwrap();
     let identity = found.identity.unwrap();
     assert!(found.candidates.is_empty());
     assert_eq!(identity.item, "Q59756366");
@@ -186,16 +186,16 @@ fn by_name_two_facts_must_agree_and_never_with_downloadable_content() {
         ..Known::default()
     };
 
-    let found = wikidata::identify(&web, &lantern("Bright Games", None), "en", None).unwrap();
+    let found = wikidata::identify(&web, &lantern("Bright Games", None), "en", None, true).unwrap();
     let identity = found.identity.unwrap();
     assert_eq!((identity.item.as_str(), identity.credit.matched), ("Q2", Matched::NameAndDeveloper));
 
-    let found = wikidata::identify(&web, &lantern("", Some(2019)), "en", None).unwrap();
+    let found = wikidata::identify(&web, &lantern("", Some(2019)), "en", None, true).unwrap();
     assert_eq!(found.identity.unwrap().credit.matched, Matched::NameAndYear);
 
     // The name alone: nothing attached, and the person is offered what it may be,
     // never the downloadable content or the word.
-    let found = wikidata::identify(&web, &lantern("Someone Else", None), "en", None).unwrap();
+    let found = wikidata::identify(&web, &lantern("Someone Else", None), "en", None, true).unwrap();
     assert!(found.identity.is_none());
     let offered: Vec<&str> = found.candidates.iter().map(|candidate| candidate.item.as_str()).collect();
     assert_eq!(offered, ["Q1", "Q2"]);
@@ -203,7 +203,7 @@ fn by_name_two_facts_must_agree_and_never_with_downloadable_content() {
     assert_eq!(found.candidates[0].link, "https://www.wikidata.org/wiki/Q1");
 
     // The downloadable content of the same year does not make it two.
-    let found = wikidata::identify(&web, &lantern("", Some(2021)), "en", None).unwrap();
+    let found = wikidata::identify(&web, &lantern("", Some(2021)), "en", None, true).unwrap();
     assert_eq!(found.identity.unwrap().item, "Q2");
 }
 
@@ -223,10 +223,10 @@ fn the_persons_choice_is_kept_and_goes_first() {
     let all = entities(&[item("Q2", "Lantern", &["Q7889"], None, Some("2021"), None)]);
     let web = Web::with(&[("wbgetentities", &all)]);
     let lantern = Known { app: "own:lantern".into(), name: "Lantern".into(), ..Known::default() };
-    let found = wikidata::identify(&web, &lantern, "en", Some(&Choice::Item("Q2".into()))).unwrap();
+    let found = wikidata::identify(&web, &lantern, "en", Some(&Choice::Item("Q2".into())), true).unwrap();
     assert_eq!(found.identity.unwrap().credit.matched, Matched::Chosen);
     // "None of these": nothing is asked at all.
-    let found = wikidata::identify(&web, &lantern, "en", Some(&Choice::None)).unwrap();
+    let found = wikidata::identify(&web, &lantern, "en", Some(&Choice::None), true).unwrap();
     assert_eq!(found, wikidata::Found::default());
     assert_eq!(web.asked("wbgetentities"), 1);
     let _ = std::fs::remove_dir_all(&dir);
@@ -246,7 +246,7 @@ fn a_website_shared_by_its_makers_matches_only_with_the_name() {
         website: Some("https://www.bright.example".into()),
         ..Known::default()
     };
-    let found = wikidata::identify(&web, &known, "en", None).unwrap();
+    let found = wikidata::identify(&web, &known, "en", None, true).unwrap();
     let identity = found.identity.unwrap();
     assert_eq!((identity.item.as_str(), identity.credit.matched), ("Q11", Matched::NameAndWebsite));
 }
@@ -401,6 +401,19 @@ fn support_does_not_ask_repology_where_that_is_left_out() {
     assert!(eol::support(&web, &known, &Ids::default(), true).unwrap().is_some());
     assert_eq!(web.asked("repology.org"), 1);
     assert_eq!(eol::support(&web, &known, &Ids::default(), false).unwrap(), None);
+    assert_eq!(web.asked("repology.org"), 1, "not asked");
+}
+
+/// With no id of its own an app is looked up by its package, through Repology: not where
+/// that is left out.
+#[test]
+fn an_app_is_not_looked_up_by_its_package_where_repology_is_left_out() {
+    let web = Web::with(&[("repology.org/tools/project-by", "https://repology.org/api/v1/project/firefox")]);
+    let packages = vec![("arch".to_string(), "firefox".to_string())];
+    let known = Known { app: "pacman:firefox".into(), name: "Firefox".into(), packages, ..Known::default() };
+    let _ = wikidata::identify(&web, &known, "en", None, true);
+    assert_eq!(web.asked("repology.org"), 1);
+    let _ = wikidata::identify(&web, &known, "en", None, false);
     assert_eq!(web.asked("repology.org"), 1, "not asked");
 }
 
