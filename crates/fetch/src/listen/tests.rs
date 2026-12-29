@@ -8,6 +8,7 @@ use super::*;
 use crate::error::Error;
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Write};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// A made-up internet: what each address answers with, and what was asked.
@@ -607,6 +608,41 @@ fn what_is_kept_is_turned_on_and_off_and_comes_back_the_same() {
     assert_eq!(serde_json::from_str::<Kept>(&text).unwrap(), kept);
     // (An older one, that knew less.)
     assert_eq!(serde_json::from_str::<Kept>("{}").unwrap(), Kept::default());
+}
+
+#[test]
+fn two_apps_keep_things_in_the_same_file() {
+    use kept::Kept;
+    let folder = Folder::new();
+    let file = Kept::file(&folder.path().join("new/library.json"));
+    assert!(file.ends_with("new/listening.json"));
+    assert!(Kept::file(Path::new("x/demo-library.json")).ends_with("demo-listening.json"));
+    assert_eq!(Kept::read(&file), Kept::default());
+    let station = |id: &str| Station { id: id.into(), ..Station::default() };
+    // One after the other, neither knowing of the other's.
+    let one = Kept::change(&file, |kept| _ = kept.turn_station(&station("a"))).unwrap();
+    assert!(one.is_on(RADIO));
+    let other = Kept::change(&file, |kept| kept.switch(RADIO, false)).unwrap();
+    assert!(other.has_station("a") && !other.is_on(RADIO) && other.is_on(PODCASTS));
+    assert_eq!(Kept::read(&file), other);
+    assert!(Kept::change(&file, |kept| kept.switch(RADIO, true)).unwrap().off.is_empty());
+    // A newer app has more in it.
+    std::fs::write(&file, r#"{"songs":[1],"stations":[]}"#).unwrap();
+    Kept::change(&file, |kept| _ = kept.turn_station(&station("b"))).unwrap();
+    assert!(std::fs::read_to_string(&file).unwrap().contains(r#""songs":[1]"#));
+    // One that is broken is set aside, and one that cannot be read is let be.
+    std::fs::write(&file, "{").unwrap();
+    assert!(Kept::change(&file, |kept| _ = kept.turn_station(&station("c"))).unwrap().has_station("c"));
+    let kept = |name: &str| {
+        std::fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .any(|one| one.file_name().to_string_lossy().contains(name))
+    };
+    assert!(kept(".corrupt-"));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(Kept::change(&file, |_| ()).is_err() && file.is_dir());
 }
 
 #[test]

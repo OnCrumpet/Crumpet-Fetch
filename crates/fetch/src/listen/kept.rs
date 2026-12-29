@@ -1,14 +1,18 @@
-//! What the person keeps: stations, the shows they follow, and how far they are in an
-//! episode.
+//! What the person keeps: stations, the shows they follow, how far they are in an episode,
+//! and which of the two they have switched off.
 //!
-//! The same form in every client, so that one can hand it to another. A client writes it
-//! where it writes its own settings; nothing here touches the disk or the network.
+//! In one file for every Crumpet app on the device, beside the library they share: what is
+//! begun in one goes on in another.
 
 use super::feed::Episode;
 use super::podcasts::Show;
 use super::radio::Station;
 use super::{left_out, podcasts, Ask};
+use crate::error::{Error, Result};
+use crate::library::{self, Opened};
+use crate::turn::Turn;
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 /// Of episodes, so many are remembered: the ones listened to last.
 const EPISODES: usize = 500;
@@ -30,6 +34,11 @@ pub struct Kept {
     /// The stations that may be played over a connection that is not encrypted, because the
     /// person said so. By address.
     pub plain: Vec<String>,
+    /// What is switched off, by its plugin's id ([`super::RADIO`], [`super::PODCASTS`]).
+    pub off: Vec<String>,
+    /// What a newer app wrote here, which this one does not know: kept as it is.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 /// An episode that somebody began to listen to.
@@ -47,6 +56,47 @@ pub struct Begun {
 }
 
 impl Kept {
+    /// Where it is kept, for a library kept at `library`.
+    pub fn file(library: &Path) -> PathBuf {
+        // (A demonstration's is its own, as its library is: `demo-library.json`.)
+        let name = library.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        library.with_file_name(name.strip_suffix("library.json").unwrap_or_default().to_string() + "listening.json")
+    }
+
+    /// What is in the file. Nothing, where there is none or it cannot be read.
+    pub fn read(file: &Path) -> Kept {
+        library::read(file).ok().flatten().unwrap_or_default()
+    }
+
+    /// Change what is in the file, and give what it says then. It is read anew each time:
+    /// another app may have written there since. One that is there and cannot be read is
+    /// not written over.
+    pub fn change(file: &Path, change: impl FnOnce(&mut Kept)) -> Result<Kept> {
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let _turn = Turn::wait(file);
+        let mut kept = match library::read::<Kept>(file) {
+            Ok(kept) => kept.unwrap_or_default(),
+            Err(Opened::Unreadable(why)) => return Err(Error::Unsupported(why)),
+            Err(_) => Kept::default(),
+        };
+        change(&mut kept);
+        library::write_private(file, serde_json::to_string(&kept)?.as_bytes())?;
+        Ok(kept)
+    }
+
+    pub fn is_on(&self, plugin: &str) -> bool {
+        !self.off.iter().any(|off| off == plugin)
+    }
+
+    pub fn switch(&mut self, plugin: &str, on: bool) {
+        self.off.retain(|off| off != plugin);
+        if !on {
+            self.off.push(plugin.to_string());
+        }
+    }
+
     pub fn has_station(&self, id: &str) -> bool {
         self.stations.iter().any(|station| station.id == id)
     }
