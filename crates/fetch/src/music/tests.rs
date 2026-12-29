@@ -436,3 +436,88 @@ fn family_mode_leaves_out_what_says_it_is_for_adults() {
     assert_eq!(names(&ros.albums), Vec::<&str>::new());
     assert_eq!(front::album(&list, &family, &ask(), id(TAKK)), None);
 }
+
+/// Wikidata, Commons and Wikipedia, with what was asked.
+struct Wikis(Mutex<Vec<String>>);
+
+impl Http for Wikis {
+    fn get(&self, url: &str) -> Result<String> {
+        self.0.lock().unwrap().push(url.into());
+        let photo = |name: &str| serde_json::json!([{ "mainsnak": { "snaktype": "value", "datavalue": { "type": "string", "value": name } }, "rank": "normal" }]);
+        let genre = |id: &str| serde_json::json!([{ "mainsnak": { "snaktype": "value", "datavalue": { "type": "wikibase-entityid", "value": { "id": id } } }, "rank": "normal" }]);
+        let picture = |title: &str, url: &str, licence: &str| {
+            serde_json::json!({ "title": title, "imageinfo": [{
+                "thumburl": url,
+                "descriptionurl": "https://commons.wikimedia.org/wiki/File:x",
+                "extmetadata": {
+                    "Artist": { "value": "<a href=\"//x\">Jane  Doe</a>" },
+                    "LicenseShortName": { "value": licence },
+                    "LicenseUrl": { "value": "https://creativecommons.org/licenses/by-sa/4.0" },
+                },
+            }] })
+        };
+        let answer = if url.contains("props=labels&") {
+            serde_json::json!({ "entities": { "Q20502": { "id": "Q20502", "labels": { "de": { "language": "de", "value": "House" } } } } })
+        } else if url.contains("wbgetentities") {
+            serde_json::json!({ "entities": {
+                "Q1": { "id": "Q1", "claims": { "P18": photo("Punk.jpg"), "P136": genre("Q20502") },
+                    "sitelinks": { "dewiki": { "site": "dewiki", "title": "Daft Punk" } } },
+                "Q2": { "id": "Q2", "claims": { "P18": photo("Unknown.jpg") } },
+                "Q3": { "id": "Q3", "claims": { "P18": photo("Elsewhere.jpg") } },
+                "Q4": { "id": "Q4", "claims": {} },
+            } })
+        } else if url.contains("commons.wikimedia.org") {
+            let at = "https://upload.wikimedia.org/thumb/x.jpg";
+            serde_json::json!({ "query": { "pages": [
+                picture("File:Punk.jpg", at, "CC BY-SA 4.0"),
+                picture("File:Unknown.jpg", at, ""),
+                picture("File:Elsewhere.jpg", "https://example.org/x.jpg", "CC0"),
+            ] } })
+        } else if url.contains("de.wikipedia.org/api") {
+            serde_json::json!({ "type": "standard", "title": "Daft Punk", "extract": "Ein Duo aus Paris." })
+        } else {
+            return Err(Error::NotFound(url.into()));
+        };
+        Ok(answer.to_string())
+    }
+    fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        unreachable!()
+    }
+}
+
+/// A picture is shown only with who made it and what it may be used under.
+#[test]
+fn a_photo_comes_with_its_licence_or_not_at_all() {
+    let folder = Folder::new("photos");
+    let wikis = Wikis(Mutex::default());
+    let items: Vec<String> = ["Q1", "Q2", "Q3", "Q4"].map(String::from).to_vec();
+    let found = about::portraits(&wikis, &folder.ask(), &items).unwrap();
+    assert_eq!(found.keys().collect::<Vec<_>>(), ["Q1"]);
+    assert_eq!(found["Q1"].credit(), "Jane Doe, CC BY-SA 4.0");
+    assert_eq!(found["Q1"].licence_url, "https://creativecommons.org/licenses/by-sa/4.0");
+    // Asked again, the answers are still here.
+    let asked = std::mem::take(&mut *wikis.0.lock().unwrap());
+    assert_eq!(asked.len(), 2);
+    assert_eq!(about::portraits(&wikis, &folder.ask(), &items).unwrap(), found);
+    assert_eq!(*wikis.0.lock().unwrap(), Vec::<String>::new());
+}
+
+#[test]
+fn a_page_has_a_photo_genres_and_words() {
+    let folder = Folder::new("about");
+    let wikis = Wikis(Mutex::default());
+    let of = |item: &str| {
+        let list = text().replace("w185828", item);
+        List::read(&list).unwrap().artist_by_id(id(PUNK)).unwrap().pages
+    };
+    let more = about::artist(&wikis, &folder.ask(), &of("w1")).unwrap();
+    assert_eq!(more.genres, ["House"]);
+    assert_eq!(more.about.unwrap().text, "Ein Duo aus Paris.");
+    assert!(more.portrait.is_some());
+    // An album's has no picture: it would be of the cover.
+    assert_eq!(about::album(&wikis, &folder.ask(), &of("w1")).unwrap().portrait, None);
+    // Of one Wikidata does not have nobody is asked.
+    wikis.0.lock().unwrap().clear();
+    assert_eq!(about::artist(&wikis, &folder.ask(), &of("x1")).unwrap(), about::More::default());
+    assert_eq!(*wikis.0.lock().unwrap(), Vec::<String>::new());
+}
