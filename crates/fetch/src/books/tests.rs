@@ -280,6 +280,12 @@ fn a_page_leads_only_to_official_places_and_the_persons_language_first() {
     let ways: Vec<(&str, &str)> = found.ways.iter().map(|way| (way.name.as_str(), way.language.as_str())).collect();
     assert_eq!(ways, [("WEBTOON", "de"), ("WEBTOON", "en"), ("Naver Webtoon", "ko")]);
     assert!(found.ways.iter().all(|way| way.url.starts_with("https://")));
+    // Those the person can read are said apart. Where there is none, all of them are theirs.
+    let mut page = front::page(&tower(), &ask, &[], &[], found.title.id).unwrap().unwrap();
+    assert_eq!((page.near(&ask), page.ways().len()), (2, 3));
+    assert!(!page.nowhere);
+    page.details.ways.drain(..2);
+    assert_eq!(page.near(&ask), 1);
     assert_eq!(found.feed.as_deref(), Some("https://www.webtoons.com/de/fantasy/tower-of-god/rss?title_no=2222"));
     assert_eq!(found.title.about, "What do you desire? Money and wealth?");
     assert_eq!((found.title.by, found.status), (vec!["SIU".to_string()], "652 Chapters (Ongoing)".to_string()));
@@ -714,6 +720,17 @@ fn a_catalogue_whose_pages_never_end_is_not_read_for_ever() {
     assert!(empty.asked.into_inner() < 3, "a page with nothing in it is the last");
     let same = Endless { asked: AtomicU32::new(0), with: book(1, "Emma") };
     assert_eq!(shelf::read(&same, &there, "").unwrap().items.len(), 1);
+}
+
+#[test]
+fn a_series_nobody_is_known_to_have_leads_to_what_is_said_of_it() {
+    let url = "https://www.mangaupdates.com/series/2n/unread";
+    let answer = format!(r#"{{"series_id":95,"title":"Unread","url":"{url}","description":"No links."}}"#);
+    let web = Web::with(vec![("https://api.mangaupdates.com/v1/series/95", answer)]);
+    let page = front::page(&web, &Asks::new(), &[], &[], id("comic:mu-95")).unwrap().unwrap();
+    assert!(page.nowhere);
+    let way = &page.ways()[0];
+    assert_eq!((way.name.as_str(), way.url.as_str(), page.ways().len()), ("MangaUpdates", url, 1));
 }
 
 #[test]

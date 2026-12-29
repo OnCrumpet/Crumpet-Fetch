@@ -467,12 +467,25 @@ pub struct TitlePage {
     /// The feed the person follows it by. It may be another than [`Details::feed`], which
     /// goes by the language, and be there where that is not.
     pub followed: Option<String>,
+    /// No place that has it is known: its only way leads to what is said of it.
+    pub nowhere: bool,
 }
 
 impl TitlePage {
     /// The other places, without those switched off.
     pub fn ways(&self) -> &[Way] {
         &self.details.ways
+    }
+
+    /// How many of those are for this person: in their language, in English, or in one that is
+    /// not said. They come first. A series that many publishers translate has more places than
+    /// fit a page, and most say nothing to them. Where there are only such, all are.
+    pub fn near(&self, ask: &Ask) -> usize {
+        let near = |way: &&Way| super::official::nearness(&way.language, &ask.language) < 2;
+        match self.ways().iter().take_while(near).count() {
+            0 => self.ways().len(),
+            near => near,
+        }
     }
 
     /// Following it is offered: WEBTOON has a feed of it. Stopping always is.
@@ -505,7 +518,8 @@ pub fn page(
     followed: &[Followed],
     id: BookId,
 ) -> Result<Option<TitlePage>> {
-    let Some(details) = details(http, ask, id)? else { return Ok(None) };
+    let Some(mut details) = details(http, ask, id)? else { return Ok(None) };
+    details.ways.sort_by_key(|way| super::official::nearness(&way.language, &ask.language));
     let own = shelves.iter().flat_map(|shelf| {
         let there = shelf.find(&details.title, &details.also);
         there.into_iter().filter(|item| !ask.leaves_out(item.min_age)).map(|item| OwnWay {
@@ -518,5 +532,10 @@ pub fn page(
     let own = own.collect();
     let same = |known: &&Followed| known.id == Some(id) || Some(&known.feed) == details.feed.as_ref();
     let followed = followed.iter().find(same).map(|known| known.feed.clone());
-    Ok(Some(TitlePage { details, own, followed }))
+    let nowhere = details.ways.is_empty() && details.page.starts_with("https://");
+    if nowhere {
+        let (name, url) = (id.place.label().to_string(), details.page.clone());
+        details.ways.push(Way { name, url, language: String::new() });
+    }
+    Ok(Some(TitlePage { details, own, followed, nowhere }))
 }

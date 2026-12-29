@@ -135,8 +135,8 @@ pub fn ways(description: &str, language: &str) -> Vec<Way> {
     ways
 }
 
-/// 0 for the person's own language, 1 for English, 2 for any other.
-fn nearness(there: &str, wanted: &str) -> u8 {
+/// 0 for the person's own language, 1 for English or where nobody says, 2 for any other.
+pub(super) fn nearness(there: &str, wanted: &str) -> u8 {
     let full = wanted.to_lowercase().replace('_', "-");
     // Chinese is written in two ways, and who reads one may not read the other.
     let wanted = match full.as_str() {
@@ -147,7 +147,7 @@ fn nearness(there: &str, wanted: &str) -> u8 {
     };
     match there {
         there if there == wanted => 0,
-        "en" => 1,
+        "en" | "" => 1,
         _ => 2,
     }
 }
