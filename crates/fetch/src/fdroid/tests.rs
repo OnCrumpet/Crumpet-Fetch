@@ -861,6 +861,38 @@ fn f_droid_installs_from_its_signed_index_and_searches_its_search_service() {
     assert!(matches!(source.releases("org.example.elsewhere"), Err(Error::NotFound(_))));
 }
 
+/// Its website and its repository are two things: a category is still filled where only
+/// the website does not answer.
+#[test]
+fn f_droids_categories_come_from_its_index_while_its_website_is_down() {
+    use crate::source::fdroid::FDroid;
+    use crate::source::Source;
+    let (server, cache) = (Server::at(1), folder("website-down"));
+    let source = FDroid::with_api(server.clone(), "https://search.example", "https://f-droid.example").with_index_at(
+        ADDRESS,
+        &key(),
+        &cache,
+        speaking("en"),
+    );
+    let names = |key: &str| -> Option<(String, Vec<String>)> {
+        let browsed = source.browse(key, None, 9)?;
+        Some((browsed.order, browsed.apps.into_iter().map(|app| app.id.to_string()).collect()))
+    };
+    assert_eq!(names("video"), None, "nothing is kept yet, and a category does not wait for the whole index");
+    assert!(server.asked().iter().all(|asked| asked.starts_with("https://f-droid.example/en/categories/")));
+    source.index().unwrap().refresh(false).unwrap();
+    let kept = |id: &str| Some(("Recently updated on F-Droid".to_string(), vec![id.to_string()]));
+    assert_eq!(names("video"), kept("fdroid:org.example.radio"));
+    assert_eq!(names("finance"), None);
+    // The website's own list, once it answers again.
+    let page =
+        r#"<a class="package-header" href="/en/packages/org.example.film/"><h4 class="package-name">Film</h4></a>"#;
+    let address = "https://f-droid.example/en/categories/multimedia/";
+    server.files.lock().unwrap().insert(address.to_string(), page.as_bytes().to_vec());
+    let listed = vec!["fdroid:org.example.film".to_string()];
+    assert_eq!(names("video"), Some(("As F-Droid's website lists them".to_string(), listed)));
+}
+
 /// A repository that does not answer is asked once, not by every hit and every page.
 #[test]
 fn one_that_does_not_answer_is_left_alone_for_a_while() {

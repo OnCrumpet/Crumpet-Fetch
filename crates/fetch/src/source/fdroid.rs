@@ -176,6 +176,19 @@ impl FDroid {
         Some((repo, row, repo.app(key)?))
     }
 
+    /// The apps in any of these categories of F-Droid's, by what is kept of the index: the
+    /// one that changed last comes first. None where the index is not here.
+    fn kept_under(&self, names: &[&str]) -> Vec<AppSummary> {
+        let Some(repo) = self.index.as_ref().filter(|repo| repo.kept()) else { return Vec::new() };
+        let listing = repo.listing();
+        let within = |said: &String| names.iter().any(|name| name.eq_ignore_ascii_case(said));
+        let mut rows: Vec<_> = listing.rows.iter().filter(|row| row.categories.iter().any(within)).collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.updated));
+        rows.into_iter()
+            .map(|row| crate::fdroid::summary_of_row(repo, AppId::new(SourceKind::FDroid, row.id.as_str()), row, None))
+            .collect()
+    }
+
     /// Every game on its website, from the lists of its game categories: about 35 pages
     /// of 7 KB, where the index is 25 MB packed. Neither its search nor an app's own page
     /// says what kind of app it is.
@@ -544,9 +557,16 @@ impl Source for FDroid {
                 apps.push(app);
             }
         }
+        let mut order = "As F-Droid's website lists them";
+        if apps.is_empty() {
+            // Its website is down now and then (on 2026-12-29 every one of these pages
+            // answered 502 while its repository was well): what is kept of the index will do.
+            order = "Recently updated on F-Droid";
+            apps = self.kept_under(&names);
+        }
         let mut apps = self.listed(apps);
         apps.truncate(limit);
-        (!apps.is_empty()).then(|| super::Browsed { order: "As F-Droid's website lists them".to_string(), apps })
+        (!apps.is_empty()).then(|| super::Browsed { order: order.to_string(), apps })
     }
 
     /// What it added lately: five or six megabytes to learn, so only when the person
