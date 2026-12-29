@@ -26,6 +26,9 @@ use serde_json::Value;
 /// The lowest version that knows salted sums: a server refuses one above its own.
 const VERSION: &str = "1.13.0";
 
+/// More than the artists of any library ever are.
+const MOST: u64 = 100 << 20;
+
 /// What a server said to a request.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Said {
@@ -80,19 +83,19 @@ pub fn said(text: &str) -> Option<Said> {
 /// Ask a server the person is signed in to. (`Http::get_private`: what it answers is not
 /// kept, nor is the address.)
 pub(super) fn ask(http: &dyn Http, server: &Server, question: &str, more: &str) -> Result<Value> {
-    let text = http.get_private(&address(&server.address, question, more, &server.token));
+    // (All artists come in one answer.)
+    let text = http.get_private_up_to(&address(&server.address, question, more, &server.token), MOST);
     let odd = |what: String| told(Error::Parse(what), server);
     match said(&text.map_err(|e| told(e, server))?) {
         Some(Said::Yes(inside)) => Ok(inside),
         // (Refused with "OK" as its status: told like any other sign-in that has ended.)
         Some(Said::No(
             _,
-            refusal::WRONG_PASSWORD
-            | refusal::NO_SUMS_HERE
-            | refusal::NO_SUCH_WAY
-            | refusal::WRONG_KEY
-            | refusal::NOT_ALLOWED,
+            refusal::WRONG_PASSWORD | refusal::NO_SUMS_HERE | refusal::NO_SUCH_WAY | refusal::WRONG_KEY,
         )) => Err(told(Error::Status { code: 401, url: String::new() }, server)),
+        Some(Said::No(_, refusal::NOT_ALLOWED)) => {
+            Err(crate::told::Told::new(format!("{} doesn't let your account do this.", server.name)).into())
+        }
         Some(Said::No(_, number)) => Err(odd(format!("refused with {number}"))), // (not shown)
         None => Err(odd("no answer of its kind".into())),                        // (not shown)
     }

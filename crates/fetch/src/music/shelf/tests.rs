@@ -523,3 +523,132 @@ fn the_list_is_kept_beside_the_movies_and_forgotten_alone() {
     Shelf::forget(&folder, &server).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+/// Each kind of server, asked once, with these albums as its answer.
+struct Says(serde_json::Value);
+
+impl Http for Says {
+    fn get(&self, _: &str) -> Result<String> {
+        unreachable!()
+    }
+    fn get_private(&self, url: &str) -> Result<String> {
+        let first = url.contains("getArtists") || url.contains("offset=0");
+        let empty = serde_json::json!({ "subsonic-response": { "status": "ok", "albumList2": {} } });
+        Ok(if first { &self.0 } else { &empty }.to_string())
+    }
+    fn get_signed(&self, _: &str, _: &str) -> Result<String> {
+        Ok(self.0.to_string())
+    }
+    fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        unreachable!()
+    }
+}
+
+/// What was read before is not replaced by "there is nothing" where nothing was understood.
+#[test]
+fn an_answer_that_cannot_be_read_is_not_an_empty_library() {
+    use serde_json::json;
+    let ok = |mut inside: serde_json::Value| {
+        inside["status"] = "ok".into();
+        Says(json!({ "subsonic-response": inside }))
+    };
+    let subsonic = |says: &Says| read(says, &server(Software::Subsonic));
+    let none = json!({ "artists": {}, "albumList2": {} });
+    assert_eq!(subsonic(&ok(none)).unwrap().albums, []);
+    for odd in [
+        json!({}),
+        json!({ "artists": {} }),
+        json!({ "artists": {}, "albumList2": { "album": [{ "title": "?" }] } }),
+        json!({ "artists": { "index": [{ "artist": [{ "title": "?" }] }] }, "albumList2": {} }),
+    ] {
+        let e = subsonic(&ok(odd.clone())).unwrap_err().to_string();
+        assert!(e.contains("did not answer as it should"), "{odd} gave {e}");
+    }
+    let e = read(&Says(json!({ "Items": [{ "Title": "?" }] })), &server(Software::Jellyfin)).unwrap_err();
+    assert!(e.to_string().contains("did not answer as it should"), "{e}");
+    // Numbers as keys, and one instead of a list of one, are how some write it.
+    let one = json!({
+        "artists": { "index": { "name": "A", "artist": { "id": 7, "name": "Ada Fern" } } },
+        "albumList2": { "album": { "id": 12, "name": "Loose Tape", "artist": "Ada Fern", "year": 2003, "songCount": 4 } },
+    });
+    let found = subsonic(&ok(one)).unwrap();
+    assert_eq!((found.artists[0].key.as_str(), found.albums[0].key.as_str()), ("7", "12"));
+}
+
+#[test]
+fn a_number_that_makes_no_sense_does_not_lose_the_album() {
+    use serde_json::json;
+    for (year, songs) in [(json!(20010226), json!(-1)), (json!(-1), json!("many")), (json!(null), json!(4.5))] {
+        let album = json!({ "id": "a", "name": "Loose Tape", "year": year, "songCount": songs });
+        let says =
+            json!({ "subsonic-response": { "status": "ok", "artists": {}, "albumList2": { "album": [album] } } });
+        let found = read(&Says(says), &server(Software::Subsonic)).unwrap().albums;
+        assert_eq!((found.len(), found[0].year, found[0].songs), (1, None, None));
+        let album = json!({ "Id": "a", "Name": "Loose Tape", "ProductionYear": year, "ChildCount": songs });
+        let found = read(&Says(json!({ "Items": [album] })), &server(Software::Emby)).unwrap().albums;
+        assert_eq!((found.len(), found[0].year, found[0].songs), (1, None, None));
+    }
+}
+
+/// A Plex server with 1,200 albums, of which the second page is of a kind nobody knows.
+struct Plex {
+    odd: bool,
+}
+
+impl Http for Plex {
+    fn get(&self, _: &str) -> Result<String> {
+        unreachable!()
+    }
+    fn get_signed(&self, url: &str, _: &str) -> Result<String> {
+        if url.contains("/library/sections?") {
+            return Ok(r#"{"MediaContainer":{"Directory":[{"key":"2","type":"artist"}]}}"#.into());
+        }
+        let many = if url.contains("type=9&") { 1200 } else { 0 };
+        let start = number(url, "X-Plex-Container-Start=");
+        let key = |at: usize| if self.odd && at / 500 == 1 { "number" } else { "ratingKey" };
+        let one = |at: usize| serde_json::json!({ key(at): at.to_string(), "title": format!("Row {at}") });
+        let all: Vec<_> = (start..many.min(start + 500)).map(one).collect();
+        Ok(serde_json::json!({ "MediaContainer": { "totalSize": many, "Metadata": all } }).to_string())
+    }
+    fn get_with_key(&self, url: &str, _: &str, _: &str) -> Result<String> {
+        self.get_signed(url, "")
+    }
+    fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn a_plex_library_comes_whole_too_and_past_a_page_that_cannot_be_read() {
+    let many = |odd| read(&Plex { odd }, &server(Software::Plex)).unwrap().albums.len();
+    assert_eq!((many(false), many(true)), (1200, 700));
+}
+
+#[test]
+fn each_servers_own_page_is_opened() {
+    let item = theirs("a", "b", 2001);
+    let at = |software| Shelf { software, ..shelf(vec![]) }.link(&item);
+    assert_eq!(at(Software::Emby), "http://nas:8096/web/index.html#!/item?id=a2001&serverId=abc");
+    assert!(at(Software::Plex).ends_with("/server/abc/details?key=%2Flibrary%2Fmetadata%2Fa2001"));
+}
+
+#[test]
+fn of_two_editions_with_the_albums_id_the_fuller_one_is_offered() {
+    let one = |key: &str, songs| {
+        let ids = Ids { group: Some(id(GROUP)), ..Ids::default() };
+        Item { key: key.into(), songs: Some(songs), ids, ..theirs("a", "b", 2001) }
+    };
+    let shelf = shelf(vec![one("all", 12), one("few", 2)]);
+    assert_eq!(shelf.album(&ours("a", "b", 2001)).unwrap().key, "all");
+}
+
+#[test]
+fn names_are_the_same_whichever_way_their_marks_are_written() {
+    for (one, other) in [("がらくた", "か\u{3099}らくた"), ("Élan", "E\u{301}lan"), ("ÁÐUR", "a\u{301}ður")]
+    {
+        assert!(same(ours(one, "Ada Fern", 2001), theirs(other, "Ada Fern", 2001)), "{one}");
+    }
+    // The last year there is.
+    assert!(!same(ours("a", "Ada Fern", 65535), theirs("a", "Ada Fern", 2001)));
+    assert!(same(ours("a", "Ada Fern", 65535), theirs("a", "Ada Fern", 65535)));
+}

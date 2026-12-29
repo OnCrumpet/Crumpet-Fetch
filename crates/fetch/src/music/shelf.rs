@@ -28,7 +28,7 @@
 
 use super::list::folded;
 use super::{subsonic, Album, Artist, Id, Kind};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};
 use crate::watch::shelf::{ask_plex, authorization, plain, told, Server, Software};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -38,6 +38,9 @@ use std::path::{Path, PathBuf};
 /// How many are asked for at once, and how many at most: somebody's whole archive.
 const AT_ONCE: usize = 500;
 const MOST: usize = 200_000;
+
+/// A server that sends a few at a time is not asked for ever.
+const MOST_PAGES: usize = 2_000;
 
 /// What a Navidrome server's number begins with: such servers have none of their own, and
 /// the sign-in makes one of what the server is and where.
@@ -69,6 +72,7 @@ impl<'de> Deserialize<'de> for Id {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Id, D::Error> {
         let text = String::deserialize(deserializer)?;
         Id::parse(&text).ok_or_else(|| serde::de::Error::custom("not an id of MusicBrainz's"))
+        // (not shown)
     }
 }
 
@@ -148,11 +152,11 @@ fn whole(page: impl Fn(usize) -> Result<Page>) -> Result<Vec<Item>> {
     let mut items: Vec<Item> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut start = 0;
-    while start < MOST {
+    for _ in 0..MOST_PAGES {
         let page = page(start)?;
         start += page.sent;
         // (Something added meanwhile moves the rest along, and one comes twice.)
-        let before = items.len();
+        let (before, readable) = (items.len(), page.items.len());
         items.extend(page.items.into_iter().filter(|item| seen.insert(item.key.clone())));
         // (A server may send fewer at once than it was asked for, so a short page is the
         // last one only where that is what it counted. One that says fewer than it sent has
@@ -162,9 +166,13 @@ fn whole(page: impl Fn(usize) -> Result<Page>) -> Result<Vec<Item>> {
             _ => page.sent < AT_ONCE,
         };
         // (Nothing new: it sends the same page whatever is asked.)
-        if page.sent == 0 || last || items.len() == before {
+        if page.sent == 0 || last || (readable > 0 && items.len() == before) || start >= MOST {
             break;
         }
+    }
+    if items.is_empty() && start > 0 {
+        // Not "there is nothing": it would take the place of what was read before.
+        return Err(Error::Parse("a list in which nothing can be read".into())); // (not shown)
     }
     Ok(items)
 }
@@ -172,6 +180,23 @@ fn whole(page: impl Fn(usize) -> Result<Page>) -> Result<Vec<Item>> {
 /// Each on its own: one that cannot be read does not lose the rest.
 fn each<T: for<'de> Deserialize<'de>>(all: Vec<serde_json::Value>) -> impl Iterator<Item = T> {
     all.into_iter().filter_map(|one| serde_json::from_value(one).ok())
+}
+
+/// A number that is there to be shown or compared: one that makes no sense ("20010226" as a
+/// year, -1 songs) is not known, and does not lose the album.
+fn number<'de, D: Deserializer<'de>, N: TryFrom<u64>>(deserializer: D) -> std::result::Result<Option<N>, D::Error> {
+    let said = serde_json::Value::deserialize(deserializer)?;
+    let said = said.as_u64().or_else(|| said.as_str()?.trim().parse().ok());
+    Ok(said.and_then(|number| N::try_from(number).ok()))
+}
+
+/// A key, which some servers write as a number.
+fn key<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(key) => Ok(key),
+        serde_json::Value::Number(key) => Ok(key.to_string()),
+        _ => Err(serde::de::Error::custom("no key")), // (not shown)
+    }
 }
 
 fn of_jellyfin(http: &dyn Http, server: &Server) -> Result<(Vec<Item>, Vec<Item>)> {
@@ -187,9 +212,11 @@ fn of_jellyfin(http: &dyn Http, server: &Server) -> Result<(Vec<Item>, Vec<Item>
     struct Entry {
         id: String,
         name: String,
+        #[serde(default, deserialize_with = "number")]
         production_year: Option<u16>,
         album_artist: Option<String>,
         album_artists: Option<Vec<Named>>,
+        #[serde(default, deserialize_with = "number")]
         child_count: Option<u32>,
         provider_ids: Option<BTreeMap<String, Option<String>>>,
         image_tags: Option<BTreeMap<String, serde_json::Value>>,
@@ -278,7 +305,9 @@ fn of_plex(http: &dyn Http, server: &Server) -> Result<(Vec<Item>, Vec<Item>)> {
         rating_key: String,
         title: String,
         parent_title: Option<String>,
+        #[serde(default, deserialize_with = "number")]
         year: Option<u16>,
+        #[serde(default, deserialize_with = "number")]
         leaf_count: Option<u32>,
         #[serde(rename = "Guid", default)]
         ids: Vec<Guid>,
@@ -331,28 +360,36 @@ fn of_plex(http: &dyn Http, server: &Server) -> Result<(Vec<Item>, Vec<Item>)> {
     Ok((artists, albums))
 }
 
+fn odd(server: &Server) -> Error {
+    told(Error::Parse(String::new()), server)
+}
+
 fn of_subsonic(http: &dyn Http, server: &Server) -> Result<(Vec<Item>, Vec<Item>)> {
     #[derive(Deserialize)]
     struct Index {
         #[serde(default)]
-        artist: Vec<serde_json::Value>,
+        artist: serde_json::Value,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Entry {
+        #[serde(deserialize_with = "key")]
         id: String,
         name: String,
         artist: Option<String>,
         /// All of them, where there are several.
         display_artist: Option<String>,
+        #[serde(default, deserialize_with = "number")]
         year: Option<u16>,
         /// When the album first came out, where `year` is the edition's.
         original_release_date: Option<Date>,
+        #[serde(default, deserialize_with = "number")]
         song_count: Option<u32>,
         music_brainz_id: Option<String>,
     }
     #[derive(Deserialize)]
     struct Date {
+        #[serde(default, deserialize_with = "number")]
         year: Option<u16>,
     }
     let item = |entry: Entry, album: bool| {
@@ -380,22 +417,34 @@ fn of_subsonic(http: &dyn Http, server: &Server) -> Result<(Vec<Item>, Vec<Item>
     // (Its key only ever goes into the address of a page, and each kind of server writes
     // them in its own way.)
     let good = |entry: &Entry| !entry.id.is_empty() && entry.id.len() <= 200 && !entry.name.is_empty();
-    let list = |mut answer: serde_json::Value, at: &str| match answer.pointer_mut(at).map(serde_json::Value::take) {
+    // (The first servers were written in XML, and say a list of one as the one itself.)
+    let list = |all: Option<serde_json::Value>| match all {
         Some(serde_json::Value::Array(all)) => all,
+        Some(one @ serde_json::Value::Object(_)) => vec![one],
         _ => Vec::new(),
     };
-    let artists = list(subsonic::ask(http, server, "getArtists", "")?, "/artists/index"); // (not shown)
-    let artists = each::<Index>(artists).flat_map(|index| each::<Entry>(index.artist)).filter(good);
-    let artists: Vec<Item> = artists.map(|entry| item(entry, false)).collect();
+    // Without the part that was asked for it is no answer: not "there is nothing".
+    let part = |mut answer: serde_json::Value, name: &str, of: &str| {
+        let part = answer.get_mut(name).ok_or_else(|| odd(server))?;
+        Ok::<_, Error>(list(part.get_mut(of).map(serde_json::Value::take)))
+    };
+    let all: Vec<serde_json::Value> = part(subsonic::ask(http, server, "getArtists", "")?, "artists", "index")?; // (not shown)
+    let all: Vec<_> = each::<Index>(all).flat_map(|index| list(Some(index.artist))).collect();
+    let sent = all.len();
+    let artists: Vec<Item> = each::<Entry>(all).filter(good).map(|entry| item(entry, false)).collect();
+    if artists.is_empty() && sent > 0 {
+        return Err(odd(server));
+    }
     let albums = whole(|start| {
         let more = format!("type=alphabeticalByName&size={AT_ONCE}&offset={start}");
-        let all = list(subsonic::ask(http, server, "getAlbumList2", &more)?, "/albumList2/album"); // (not shown)
+        let all = part(subsonic::ask(http, server, "getAlbumList2", &more)?, "albumList2", "album")?; // (not shown)
         let sent = all.len();
         let items = each::<Entry>(all).filter(good).map(|entry| item(entry, true)).collect();
         // (It never says how many there are, and may send fewer at once than it was asked
         // for: the end is where nothing more comes.)
         Ok(Page { items, sent, all: Some(usize::MAX) })
-    })?;
+    });
+    let albums = albums.map_err(|e| if matches!(e, Error::Parse(_)) { odd(server) } else { e })?;
     Ok((artists, albums))
 }
 
@@ -430,7 +479,7 @@ impl Shelf {
                 // (Told apart by this alone, most of a hundred thousand cost next to nothing.)
                 && (starts.is_none() || first(&item.name) == starts)
                 && match (album.year(), item.year) {
-                    (Some(ours), Some(theirs)) => theirs + 1 >= ours && (theirs <= ours + 1 || !again),
+                    (Some(ours), Some(theirs)) => theirs.saturating_add(1) >= ours && (theirs <= ours.saturating_add(1) || !again),
                     _ => !again,
                 }
                 && match (album.kind, item.songs) {
@@ -524,7 +573,7 @@ impl Shelf {
     }
 }
 
-const VARIOUS: &str = " various artists ";
+const VARIOUS: &str = " various artists "; // (not shown)
 
 /// A name as it is compared. One without a letter in it ("( )", "÷", "!!!") is its marks.
 fn said(name: &str) -> String {
@@ -536,11 +585,12 @@ fn said(name: &str) -> String {
 
 /// The first letter of a name, as [`said`] has it.
 fn first(name: &str) -> Option<char> {
-    let letter = name.chars().find(|c| c.is_alphanumeric() || *c == '&')?;
+    let (at, letter) = name.char_indices().find(|(_, c)| c.is_alphanumeric() || *c == '&')?;
     if letter.is_ascii_alphanumeric() {
         return Some(letter.to_ascii_lowercase());
     }
-    folded(letter.encode_utf8(&mut [0; 4])).trim_start().chars().next()
+    // (With what follows: the letter's marks may be written behind it.)
+    folded(&name[at..]).trim_start().chars().next()
 }
 
 /// An artist's name, as different people write it: "The Beatles" and "Beatles", "Simon &

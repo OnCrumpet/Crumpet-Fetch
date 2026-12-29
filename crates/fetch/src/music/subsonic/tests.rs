@@ -47,8 +47,16 @@ fn a_refusal_that_comes_as_an_answer_is_one() {
         Ok(r#"{"subsonic-response":{"status":"failed","error":{"code":40,"message":"Wrong username or password"}}}"#
             .to_string())
     };
-    let e = ask(&Fixed(gone), &server(), "ping", "").unwrap_err().to_string();
-    assert!(e.starts_with("Navidrome no longer accepts your sign-in."), "{e}");
+    // (A key that was taken back on the server's page.)
+    let taken = |_: &str| Ok(r#"{"subsonic-response":{"status":"failed","error":{"code":44}}}"#.to_string());
+    for gone in [gone, taken] {
+        let e = ask(&Fixed(gone), &server(), "ping", "").unwrap_err().to_string();
+        assert!(e.starts_with("Navidrome no longer accepts your sign-in."), "{e}");
+    }
+    // (Signing in again would not help.)
+    let barred = |_: &str| Ok(r#"{"subsonic-response":{"status":"failed","error":{"code":50}}}"#.to_string());
+    let e = ask(&Fixed(barred), &server(), "ping", "").unwrap_err().to_string();
+    assert!(e.starts_with("Navidrome doesn't let your account do this."), "{e}");
     let busy = |_: &str| Ok(r#"{"subsonic-response":{"status":"failed","error":{"code":0}}}"#.to_string());
     let page = |_: &str| Ok("<html>Welcome</html>".to_string());
     for odd in [busy, page] {

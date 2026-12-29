@@ -4,7 +4,7 @@
 //!
 //! All of it is read from this device: the list ([`super::load`]) and what was read on the
 //! person's servers. Only pictures, words and an album's songs are asked for, by the pages
-//! ([`super::about`], [`super::songs`]).
+//! ([`super::about`], [`songs`]).
 //!
 //! What is switched off and what was read on their servers is kept where movies and TV keep
 //! theirs ([`Files`]): a server switched off there is off here too.
@@ -12,7 +12,9 @@
 use super::list::{Album, Artist, Id, Kind, List, Song};
 use super::services::{self, way, Leads, Service, Way, What};
 use super::shelf::{Item, Shelf};
-use super::Ask;
+use super::{Ask, Track};
+use crate::error::Result;
+use crate::http::Http;
 use crate::parental::{speaks_of_adult_things, Policy};
 use crate::watch::shelf::Software;
 use std::collections::HashSet;
@@ -37,6 +39,33 @@ impl Theirs {
     /// has its own mark for explicit songs, and its own switch.)
     fn leaves_out(&self, words: &[&str]) -> bool {
         self.policy.family_mode && speaks_of_adult_things(words.iter().copied())
+    }
+
+    fn leaves_out_artist(&self, artist: &Artist) -> bool {
+        self.leaves_out(&[&artist.name])
+    }
+
+    /// (By its artists too: it may be credited to them in other words.)
+    fn leaves_out_album(&self, list: &List, album: &Album) -> bool {
+        self.leaves_out(&[&album.name, &album.by])
+            || self.policy.family_mode
+                && album.artists.iter().filter_map(|at| list.artist(*at)).any(|artist| self.leaves_out_artist(&artist))
+    }
+
+    /// (A song leads to its album, so one on an album that is left out is too.)
+    fn leaves_out_song(&self, list: &List, song: &Song) -> bool {
+        self.leaves_out(&[&song.name, &song.by])
+            || self.policy.family_mode && list.album(song.album).is_none_or(|album| self.leaves_out_album(list, &album))
+    }
+
+    /// The artist on a server. Where that knows them only by a name others have too, one of
+    /// their albums has to be there as well.
+    fn artist_on<'a>(&self, shelf: &'a Shelf, list: &List, artist: &Artist) -> Option<&'a Item> {
+        let item = shelf.artist(artist)?;
+        let sure = item.ids.artists.contains(&artist.id)
+            || !list.has_namesakes(artist)
+            || list.albums_of(artist).iter().any(|album| shelf.album(album).is_some());
+        sure.then_some(item)
     }
 }
 
@@ -74,7 +103,7 @@ pub struct Card {
 }
 
 impl Card {
-    fn artist(artist: &Artist, theirs: &Theirs) -> Card {
+    fn artist(artist: &Artist, list: &List, theirs: &Theirs) -> Card {
         Card {
             key: artist.id.to_string(),
             name: artist.name.clone(),
@@ -83,7 +112,7 @@ impl Card {
             kind: None,
             picture: None,
             item: artist.pages.wikidata(),
-            own: theirs.servers().any(|shelf| shelf.artist(artist).is_some()),
+            own: theirs.servers().any(|shelf| theirs.artist_on(shelf, list, artist).is_some()),
             opens: Opens::Artist(artist.id),
         }
     }
@@ -210,11 +239,11 @@ impl Row {
         // (A few more are looked for than are wanted, as Family mode may leave some out.)
         let found = |words: &str| list.find(words, most.saturating_mul(2));
         let artists = |all: &mut dyn Iterator<Item = Artist>| -> Vec<Card> {
-            let all = all.filter(|artist| !theirs.leaves_out(&[&artist.name]));
-            all.take(most).map(|artist| Card::artist(&artist, theirs)).collect()
+            let all = all.filter(|artist| !theirs.leaves_out_artist(artist));
+            all.take(most).map(|artist| Card::artist(&artist, list, theirs)).collect()
         };
         let albums = |all: &mut dyn Iterator<Item = Album>| -> Vec<Card> {
-            let all = all.filter(|album| !theirs.leaves_out(&[&album.name, &album.by]));
+            let all = all.filter(|album| !theirs.leaves_out_album(list, album));
             all.take(most).map(|album| Card::album(&album, theirs)).collect()
         };
         match self {
@@ -224,8 +253,7 @@ impl Row {
             Row::Artists => artists(&mut list.artists()),
             Row::Best => albums(&mut list.albums()),
             Row::OwnFound(words) => {
-                let said = super::list::folded(words);
-                let said: Vec<String> = said.split_whitespace().map(|word| format!(" {word}")).collect();
+                let said = super::list::starts(&super::list::folded(words));
                 own_cards(list, theirs, most, |item| {
                     let name = super::list::folded(&format!("{} {}", item.name, item.by));
                     said.iter().all(|word| name.contains(word.as_str()))
@@ -234,7 +262,7 @@ impl Row {
             Row::ArtistsFound(words) => artists(&mut found(words).artists.into_iter()),
             Row::AlbumsFound(words) => albums(&mut found(words).albums.into_iter()),
             Row::SongsFound(words) => {
-                let songs = found(words).songs.into_iter().filter(|song| !theirs.leaves_out(&[&song.name, &song.by]));
+                let songs = found(words).songs.into_iter().filter(|song| !theirs.leaves_out_song(list, song));
                 songs.take(most).filter_map(|song| Card::song(&song, list)).collect()
             }
         }
@@ -311,10 +339,11 @@ pub struct ArtistPage {
 
 /// `None` where the list does not have the artist, or Family mode leaves them out.
 pub fn artist(list: &List, theirs: &Theirs, ask: &Ask, id: Id) -> Option<ArtistPage> {
-    let artist = list.artist_by_id(id).filter(|artist| !theirs.leaves_out(&[&artist.name]))?;
-    let own = theirs.servers().filter_map(|shelf| Some(own_way(shelf, shelf.artist(&artist)?))).collect();
-    let albums = list.albums_of(&artist).into_iter().filter(|album| !theirs.leaves_out(&[&album.name, &album.by]));
-    let songs = list.songs_of(&artist, 10).into_iter().filter(|song| !theirs.leaves_out(&[&song.name, &song.by]));
+    let artist = list.artist_by_id(id).filter(|artist| !theirs.leaves_out_artist(artist))?;
+    let own = |shelf| Some(own_way(shelf, theirs.artist_on(shelf, list, &artist)?));
+    let own = theirs.servers().filter_map(own).collect();
+    let albums = list.albums_of(&artist).into_iter().filter(|album| !theirs.leaves_out_album(list, album));
+    let songs = list.songs_of(&artist, 20).into_iter().filter(|song| !theirs.leaves_out_song(list, song)).take(10);
     Some(ArtistPage {
         own,
         at: at(theirs, What::Artist(&artist), ask),
@@ -338,7 +367,7 @@ pub struct AlbumPage {
 
 /// `None` where the list does not have the album, or Family mode leaves it out.
 pub fn album(list: &List, theirs: &Theirs, ask: &Ask, id: Id) -> Option<AlbumPage> {
-    let album = list.album_by_id(id).filter(|album| !theirs.leaves_out(&[&album.name, &album.by]))?;
+    let album = list.album_by_id(id).filter(|album| !theirs.leaves_out_album(list, album))?;
     let on: Vec<(&Shelf, &Item)> = theirs.servers().filter_map(|shelf| Some((shelf, shelf.album(&album)?))).collect();
     Some(AlbumPage {
         artists: album.artists.iter().filter_map(|place| list.artist(*place)).collect(),
@@ -347,6 +376,14 @@ pub fn album(list: &List, theirs: &Theirs, ask: &Ask, id: Id) -> Option<AlbumPag
         picture: on.iter().find_map(|(shelf, item)| shelf.cover(item)),
         album,
     })
+}
+
+/// The songs of an album that is shown ([`album`]), asked for as its page opens. Those
+/// Family mode leaves out are not among them.
+pub fn songs(http: &dyn Http, theirs: &Theirs, ask: &Ask, album: Id) -> Result<Vec<Track>> {
+    let mut songs = super::songs(http, ask, album)?;
+    songs.retain(|song| !theirs.leaves_out(&[&song.name, &song.by]));
+    Ok(songs)
 }
 
 fn own_way(shelf: &Shelf, item: &Item) -> OwnWay {

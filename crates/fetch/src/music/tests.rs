@@ -74,6 +74,9 @@ fn an_id_is_the_same_in_both_its_forms() {
 fn the_list_is_read() {
     let list = list();
     assert_eq!(list.day, "2026-12-29");
+    for one in [PUNK, ROS, RADIO] {
+        assert_eq!(list.artist_by_id(id(one)).unwrap().id, id(one));
+    }
     let punk = list.artist_by_id(id(PUNK)).unwrap();
     assert_eq!((punk.place, punk.name.as_str(), punk.group, punk.since), (1, "Daft Punk", true, Some(1993)));
     assert_eq!(punk.pages.wikidata().as_deref(), Some("Q185828"));
@@ -142,6 +145,28 @@ fn a_search_finds_it_as_people_type() {
     // By who it is by, but not everything they made for their name alone.
     assert_eq!(found("discovery daft punk").1, ["Discovery"]);
     assert_eq!(found("daft punk").1, Vec::<String>::new());
+    // However a mark is written, and in letters that have no marks here.
+    for (name, typed) in [
+        ("Những Kẻ Mộng Mơ\t", "nhung ke mong mo"),
+        ("Những Kẻ Mộng Mơ\t", "Nhu\u{31b}\u{303}ng Ke\u{309} Mo\u{323}\u{302}ng Mo\u{31b}"),
+        ("Phở\t", "pho"),
+        ("Ёлка\tYolka", "елка"),
+        ("Έλενα\t", "Ελενα"),
+        ("ＴＲＦ\t", "trf"),
+        ("ﾌﾟﾙ\t", "プル"),
+        ("İbrahim\t", "ibrahim"),
+        ("방탄소년단\tBTS", "방탄"),
+        // Names without spaces are found from anywhere within.
+        ("朝の湯気\t", "湯気"),
+        ("城里的月光\t", "月光"),
+    ] {
+        let list = List::read(&text().replace("Sigur Rós\tSigur Ros", name)).unwrap();
+        assert!(list.find(typed, 10).artists.iter().any(|one| one.id == id(ROS)), "{typed} for {name}");
+    }
+    // One who is called just this is before those who begin with it, also in Latin letters.
+    let kino = text().replace("Radiohead\t\t", "Kinobe\t\t").replace("Sigur Rós\tSigur Ros", "Кино\tKino");
+    let kino = List::read(&kino).unwrap().find("kino", 10).artists;
+    assert_eq!(kino.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["Кино", "Kinobe"]);
     // The middle of a word is no hit.
     assert_eq!(found("unk"), Default::default());
     for nothing in ["", "   ", "!?"] {
@@ -173,6 +198,17 @@ fn every_service_opens_it_or_a_search_for_it() {
     );
     // One without a search known has its front page, and says so.
     assert_eq!(at("qobuz", What::Album(&takk)).1, Leads::Front);
+    // A page of the right kind, in the person's country.
+    let own = text()
+        .replace("s2noRn2Aes5aoNVsU6iWThc bdaft", "a697194953 t1550545 bdaft")
+        .replace("w185828", "a5468295 t8847");
+    let own = List::read(&own).unwrap();
+    let page = |service: &str, what: What| way(services::by_id(service).unwrap(), what, &ask()).url;
+    let (album, artist) = (own.album(0).unwrap(), own.artist(1).unwrap());
+    assert_eq!(page("apple-music", What::Album(&album)), "https://music.apple.com/at/album/697194953");
+    assert_eq!(page("apple-music", What::Artist(&artist)), "https://music.apple.com/at/artist/5468295");
+    assert_eq!(page("tidal", What::Album(&album)), "https://tidal.com/album/1550545");
+    assert_eq!(page("tidal", What::Artist(&artist)), "https://tidal.com/artist/8847");
     // Everything leads to a page of that service's own.
     for service in services::ALL {
         let site = service.front.trim_start_matches("https://").trim_start_matches("www.").trim_end_matches('/');
@@ -198,6 +234,10 @@ fn an_id_that_is_not_the_services_own_is_searched_for() {
         ("deezer", "d12a"),
         ("youtube-music", "yOLAK?x=1"),
         ("tidal", "t"),
+        ("amazon-music", "z"),
+        // (An artist's name there, which as an address would be a machine at home.)
+        ("bandcamp", "brouter"),
+        ("soundcloud", "cartist"),
     ] {
         let list = text().replace("s2noRn2Aes5aoNVsU6iWThc bdaftpunk.bandcamp.com/album/discovery", wrong);
         let album = List::read(&list).unwrap().album(0).unwrap();
@@ -219,7 +259,8 @@ impl Http for Place {
     fn get(&self, url: &str) -> Result<String> {
         Err(Error::NotFound(url.into()))
     }
-    fn get_if_changed(&self, url: &str, etag: Option<&str>, _: Option<&str>, _: u64) -> Result<Option<Changed>> {
+    fn get_if_changed(&self, url: &str, etag: Option<&str>, _: Option<&str>, most: u64) -> Result<Option<Changed>> {
+        assert!(most <= 64 << 20, "a file of any size would be taken");
         self.asked.lock().unwrap().push((url.into(), etag.map(str::to_string)));
         let files = self.files.lock().unwrap();
         let found = files.iter().find(|(file, ..)| url.ends_with(file));
@@ -253,9 +294,12 @@ impl Folder {
     }
     /// As if it had last been looked for so many days ago.
     fn aged(&self, days: u64) {
+        self.looked(|looked| looked - days * 24 * 60 * 60);
+    }
+    fn looked(&self, at: impl Fn(u64) -> u64) {
         let file = self.0.join("music-v1.txt.zst.json");
         let mut stamp: Stamp = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        stamp.looked -= days * 24 * 60 * 60;
+        stamp.looked = at(stamp.looked);
         std::fs::write(file, serde_json::to_vec(&stamp).unwrap()).unwrap();
     }
 }
@@ -295,12 +339,22 @@ fn the_list_is_fetched_once_a_week_and_only_if_it_changed() {
     for (tag, bytes) in [("three", packed(&newer[..300])), ("four", b"<html>".to_vec())] {
         *place.files.lock().unwrap() = vec![("/music-v1.txt.zst", bytes, tag)];
         folder.aged(8);
+        asked();
         assert_eq!(day(&ask), "2027-01-29", "{tag}");
+        // It is not fetched again for each page, but it is within the day.
+        assert_eq!((day(&ask).as_str(), asked().len()), ("2027-01-29", 1));
+        folder.looked(|looked| looked - 2 * 60 * 60);
+        assert_eq!((day(&ask).as_str(), asked().len()), ("2027-01-29", 1));
     }
     // Without a connection too.
     *place.files.lock().unwrap() = Vec::new();
     folder.aged(8);
     assert_eq!(day(&ask), "2027-01-29");
+    // A clock that was put back since does not keep it from being looked for.
+    folder.looked(|looked| looked + 400 * 24 * 60 * 60);
+    asked();
+    day(&ask);
+    assert_eq!(asked().len(), 1);
     // Another place's list is another one.
     let elsewhere = Ask { from: "https://example.org/lists/".into(), ..folder.ask() };
     asked();
@@ -444,8 +498,125 @@ fn family_mode_leaves_out_what_says_it_is_for_adults() {
     assert_eq!(front::album(&list, &family, &ask(), id(TAKK)), None);
 }
 
+/// There is another way to the same thing: a search, its artist, a song on it, their server.
+#[test]
+fn family_mode_holds_on_every_way_there() {
+    let list = text().replace("Hoppípolla", "Hentai Song").replace("Radiohead\t", "Hentai Band\t");
+    let list = List::read(&list.replace("One More Time", "Hentai Time")).unwrap();
+    let mut tape = demo();
+    tape.name = "Hentai Tape".into();
+    let policy = Policy { family_mode: true, ..Policy::default() };
+    let family =
+        Theirs { policy, shelves: vec![shelf(Software::Jellyfin, vec![discovery(), tape])], ..Theirs::default() };
+    assert_eq!(names(&Row::Own.read(&list, &family).cards), ["Discovery"]);
+    assert_eq!(Row::SongsFound("hentai".into()).read(&list, &family).cards, []);
+    assert_eq!(Row::ArtistsFound("hentai".into()).read(&list, &family).cards, []);
+    assert_eq!(names(&Row::Artists.read(&list, &family).cards), ["Daft Punk", "Sigur Rós"]);
+    assert_eq!(front::artist(&list, &family, &ask(), id(RADIO)), None);
+    // (Nor "Get Lucky", which is theirs too by its artists, whatever it says of itself.)
+    let page = front::artist(&list, &family, &ask(), id(PUNK)).unwrap();
+    assert_eq!((names(&page.songs), names(&page.albums)), (vec![], vec!["Alive 2007", "Discovery"]));
+    assert_eq!(front::album(&list, &family, &ask(), id(LUCKY)), None);
+    // A song is left out with the album it leads to.
+    let list = List::read(&text().replace("Discovery", "Hentai Hits")).unwrap();
+    assert_eq!(
+        names(&Row::SongsFound("one more time".into()).read(&list, &Theirs::default()).cards),
+        ["One More Time"]
+    );
+    assert_eq!(Row::SongsFound("one more time".into()).read(&list, &family).cards, []);
+    assert!(!names(&front::artist(&list, &family, &ask(), id(PUNK)).unwrap().songs).contains(&"One More Time"));
+    // And from the songs of one that is shown.
+    let folder = Folder::new("family");
+    let songs = format!("crumpet-songs\t1\t48\n{DISCOVERY}\t2\n1\t1\tHentai Time\t9\t\n1\t2\tAerodynamic\t9\t\n");
+    let place =
+        Place { files: Mutex::new(vec![("/songs-v1/48.txt.zst", packed(&songs), "one")]), asked: Mutex::default() };
+    let shown = |theirs: &Theirs| front::songs(&place, theirs, &folder.ask(), id(DISCOVERY)).unwrap().len();
+    assert_eq!((shown(&Theirs::default()), shown(&family)), (2, 1));
+}
+
+#[test]
+fn an_album_the_list_does_not_have_is_opened_on_the_server() {
+    let mut item = discovery();
+    item.ids.group = Some(id(PUNK));
+    let theirs = Theirs { shelves: vec![shelf(Software::Jellyfin, vec![item])], ..Theirs::default() };
+    assert!(matches!(Row::Own.read(&list(), &theirs).cards[0].opens, Opens::Own(_)));
+}
+
+/// There is more than one Nirvana: which one a server means that knows no ids is told by
+/// their albums.
+#[test]
+fn two_artists_of_one_name_are_not_both_on_the_server() {
+    let list = List::read(&text().replace("Radiohead\t\t", "Daft Punk\t\t")).unwrap();
+    let mut album = discovery();
+    album.ids = Ids::default();
+    let own = |albums: Vec<Item>| {
+        let theirs = Theirs { shelves: vec![shelf(Software::Plex, albums)], ..Theirs::default() };
+        let cards = Row::Artists.read(&list, &theirs).cards;
+        let pages = [RADIO, PUNK].map(|one| front::artist(&list, &theirs, &ask(), id(one)).unwrap().own.len());
+        (cards[0].own, cards[1].own, pages)
+    };
+    assert_eq!(own(vec![album]), (false, true, [0, 1]));
+    assert_eq!(own(vec![demo()]), (false, false, [0, 0]));
+}
+
+#[test]
+fn many_pages_may_ask_for_one_file_at_once() {
+    for round in 0..20 {
+        let folder = Folder::new(&format!("together-{round}"));
+        let place =
+            Place { files: Mutex::new(vec![("/music-v1.txt.zst", packed(&text()), "one")]), asked: Mutex::default() };
+        std::thread::scope(|scope| {
+            let all: Vec<_> =
+                (0..4).map(|_| scope.spawn(|| load(&place, &folder.ask()).map(|list| list.day))).collect();
+            for one in all {
+                assert_eq!(one.join().unwrap().unwrap(), "2026-12-29");
+            }
+        });
+    }
+}
+
+#[test]
+fn a_list_that_cannot_be_kept_is_shown_all_the_same() {
+    let folder = Folder::new("full");
+    let file = folder.0.join("no-folder");
+    std::fs::write(&file, "").unwrap();
+    let place =
+        Place { files: Mutex::new(vec![("/music-v1.txt.zst", packed(&text()), "one")]), asked: Mutex::default() };
+    assert_eq!(load(&place, &Ask { cache: file, ..ask() }).unwrap().day, "2026-12-29");
+}
+
+#[test]
+fn a_file_that_unpacks_to_more_than_any_list_is_not_one() {
+    let small = packed(&"a".repeat(1 << 20));
+    assert!(small.len() < 1 << 10);
+    assert_eq!(unpack(&small, 5000).unwrap().len(), 5000);
+}
+
+#[test]
+fn songs_nobody_looked_at_in_months_are_dropped() {
+    let folder = Folder::new("forgotten");
+    let songs_text = "crumpet-songs\t1\t48\n";
+    let place = Place {
+        files: Mutex::new(vec![
+            ("/songs-v1/48.txt.zst", packed(songs_text), "one"),
+            ("/music-v1.txt.zst", packed(&text()), "one"),
+        ]),
+        asked: Mutex::default(),
+    };
+    songs(&place, &folder.ask(), id(DISCOVERY)).unwrap();
+    load(&place, &folder.ask()).unwrap();
+    let there = || std::fs::read_dir(&folder.0).unwrap().count();
+    assert_eq!(there(), 4);
+    for file in std::fs::read_dir(&folder.0).unwrap() {
+        let file = std::fs::File::options().write(true).open(file.unwrap().path()).unwrap();
+        file.set_modified(std::time::SystemTime::now() - 2 * FORGOTTEN).unwrap();
+    }
+    load(&place, &folder.ask()).unwrap();
+    assert_eq!(there(), 2);
+}
+
 /// Wikidata, Commons and Wikipedia, with what was asked.
-struct Wikis(Mutex<Vec<String>>);
+struct Wikis(Mutex<Vec<String>>, Option<&'static str>);
 
 impl Http for Wikis {
     fn get(&self, url: &str) -> Result<String> {
@@ -485,6 +656,9 @@ impl Http for Wikis {
         } else {
             return Err(Error::NotFound(url.into()));
         };
+        if let Some(down) = self.1.filter(|down| url.contains(down)) {
+            return Err(Error::Network(format!("no answer from {down}")));
+        }
         Ok(answer.to_string())
     }
     fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
@@ -496,7 +670,7 @@ impl Http for Wikis {
 #[test]
 fn a_photo_comes_with_its_licence_or_not_at_all() {
     let folder = Folder::new("photos");
-    let wikis = Wikis(Mutex::default());
+    let wikis = Wikis(Mutex::default(), None);
     let items: Vec<String> = ["Q1", "Q2", "Q3", "Q4"].map(String::from).to_vec();
     let found = about::portraits(&wikis, &folder.ask(), &items).unwrap();
     assert_eq!(found.keys().collect::<Vec<_>>(), ["Q1"]);
@@ -512,7 +686,7 @@ fn a_photo_comes_with_its_licence_or_not_at_all() {
 #[test]
 fn a_page_has_a_photo_genres_and_words() {
     let folder = Folder::new("about");
-    let wikis = Wikis(Mutex::default());
+    let wikis = Wikis(Mutex::default(), None);
     let of = |item: &str| {
         let list = text().replace("w185828", item);
         List::read(&list).unwrap().artist_by_id(id(PUNK)).unwrap().pages
@@ -521,10 +695,31 @@ fn a_page_has_a_photo_genres_and_words() {
     assert_eq!(more.genres, ["House"]);
     assert_eq!(more.about.unwrap().text, "Ein Duo aus Paris.");
     assert!(more.portrait.is_some());
+    // One place that does not answer does not lose the rest.
+    for down in ["commons.wikimedia.org", "props=labels&", "de.wikipedia.org"] {
+        let folder = Folder::new(&format!("about-{}", down.len()));
+        let more = about::artist(&Wikis(Mutex::default(), Some(down)), &folder.ask(), &of("w1")).unwrap();
+        let there = (more.portrait.is_some(), !more.genres.is_empty(), more.about.is_some());
+        let wanted = ["commons.wikimedia.org", "props=labels&", "de.wikipedia.org"].map(|place| place != down);
+        assert_eq!([there.0, there.1, there.2], wanted, "{down}");
+    }
     // An album's has no picture: it would be of the cover.
     assert_eq!(about::album(&wikis, &folder.ask(), &of("w1")).unwrap().portrait, None);
     // Of one Wikidata does not have nobody is asked.
     wikis.0.lock().unwrap().clear();
     assert_eq!(about::artist(&wikis, &folder.ask(), &of("x1")).unwrap(), about::More::default());
     assert_eq!(*wikis.0.lock().unwrap(), Vec::<String>::new());
+}
+
+/// Neither Wikidata nor Commons takes more than fifty in one question.
+#[test]
+fn many_photos_are_asked_for_fifty_at_a_time() {
+    let folder = Folder::new("many");
+    let wikis = Wikis(Mutex::default(), None);
+    let items: Vec<String> = (1..=120).map(|number| format!("Q{number}")).collect();
+    about::portraits(&wikis, &folder.ask(), &items).unwrap();
+    let asked = wikis.0.lock().unwrap();
+    let many = |url: &&String| url.split("ids=").nth(1).unwrap().split('&').next().unwrap().split("%7C").count();
+    let many: Vec<usize> = asked.iter().filter(|url| url.contains("wbgetentities")).map(|url| many(&url)).collect();
+    assert_eq!(many, [50, 50, 20]);
 }

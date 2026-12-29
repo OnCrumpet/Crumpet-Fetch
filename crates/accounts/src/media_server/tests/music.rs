@@ -37,13 +37,15 @@ impl Music {
                 r#","openSubsonicExtensions":[{"name":"formPost","versions":[1]},{"name":"apiKeyAuthentication","versions":[1]}]"#,
             );
         }
+        // (A server without music.)
+        let empty = r#","artists":{},"albumList2":{}"#;
         match (part(url, "u"), part(url, "t"), part(url, "s"), part(url, "apiKey")) {
             (_, _, _, Some(KEY)) => ok(r#","tokenInfo":{"username":"me"}"#),
             (_, _, _, Some(_)) => no(44),
             (Some("me"), Some(sum), Some(salt), _)
                 if sum == crumpet_fetch::gog_titles::md5_hex(format!("{PASSWORD}{salt}").as_bytes()) =>
             {
-                ok("")
+                ok(empty)
             }
             (Some(_), ..) => no(40),
             _ => no(10),
@@ -55,12 +57,19 @@ impl Http for Music {
     fn get(&self, _: &str) -> Result<String> {
         unreachable!()
     }
+    /// "nas" is the server itself, "attic" another, and "gate" sends everybody on to "nas".
+    fn get_landed(&self, url: &str) -> Result<(String, String)> {
+        let landed = url.replace("http://gate:4533/", "http://nas:4533/");
+        Ok((self.get_private(&landed)?, landed))
+    }
     fn get_private(&self, url: &str) -> Result<String> {
         self.asked.lock().unwrap().push(url.to_string());
         let signed = part(url, "u").is_some() || part(url, "apiKey").is_some();
         match self.fails.filter(|_| signed) {
             Some(fails) => Err(fails(url)),
-            None if url.starts_with("http://nas:4533/rest/") => Ok(self.answer(url)),
+            None if url.starts_with("http://nas:4533/rest/") || url.starts_with("http://attic:4533/rest/") => {
+                Ok(self.answer(url))
+            }
             None => Err(Error::Network("nobody there".into())),
         }
     }
@@ -105,6 +114,8 @@ fn a_music_server_is_found_as_it_is_typed_and_named_after_what_it_is() {
     // What it says it is becomes part of a file's name.
     let odd = look_subsonic(&music(r#""type":"../../é\"""#), "nas").unwrap();
     assert!(odd.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && odd.name == "Subsonic", "{odd:?}");
+    // One that sends us on is asked where it sent us: the first may be without https.
+    assert_eq!(look_subsonic(&music(NAVIDROME), "gate:4533").unwrap().address, "http://nas:4533");
     let nobody = look_subsonic(&music(NAVIDROME), "other").unwrap_err();
     assert!(nobody.to_string().starts_with("No music server answered there."), "{nobody}");
 }
@@ -200,7 +211,7 @@ fn signing_out_forgets_the_music_as_well_as_the_movies() {
 }
 
 #[test]
-fn another_server_at_the_same_address_is_not_shown_the_sign_in() {
+fn a_server_of_another_kind_at_the_same_address_is_not_shown_the_sign_in() {
     let folder = folder("another");
     let shelves = folder.join("shelves");
     let (http, keeper) = (music(NAVIDROME), keeper(&folder));
@@ -226,5 +237,41 @@ fn music_of_a_server_nobody_is_signed_in_to_goes_and_other_files_stay() {
     assert_eq!(music_shelves(&keeper, &shelves).len(), 1);
     let there = |name: &str| shelves.join(name).exists();
     assert!(!there("music-plex-1234.json") && there("watch.json") && there("music-notes.txt"));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_server_that_says_what_it_is_since_an_update_is_still_the_same() {
+    let folder = folder("updated");
+    let shelves = folder.join("shelves");
+    let (old, keeper) = (music(r#""version":"1.16.1""#), keeper(&folder));
+    let server = with_password(&old, &keeper, &look_subsonic(&old, "nas").unwrap(), "me", PASSWORD).unwrap();
+    assert!(server.id.starts_with("subsonic-"), "{}", server.id);
+    refresh_music(&music(NAVIDROME), &keeper, &shelves, &server).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn two_servers_of_one_kind_are_two() {
+    let folder = folder("two");
+    let (http, keeper) = (music(NAVIDROME), keeper(&folder));
+    for typed in ["nas", "attic"] {
+        with_password(&http, &keeper, &look_subsonic(&http, typed).unwrap(), "me", PASSWORD).unwrap();
+    }
+    assert_eq!(servers(&keeper).len(), 2);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A keyring that does not answer is not one with nothing in it.
+#[test]
+fn the_music_stays_while_the_sign_ins_cannot_be_read() {
+    let folder = folder("unread");
+    let shelves = folder.join("shelves");
+    let (http, keeper) = (music(NAVIDROME), keeper(&folder));
+    let server = with_password(&http, &keeper, &look_subsonic(&http, "nas").unwrap(), "me", PASSWORD).unwrap();
+    refresh_music(&http, &keeper, &shelves, &server).unwrap();
+    std::fs::write(folder.join("sign-ins.json"), "{ broken").unwrap();
+    music_shelves(&self::keeper(&folder), &shelves);
+    assert_eq!(std::fs::read_dir(&shelves).unwrap().count(), 1);
     std::fs::remove_dir_all(&folder).unwrap();
 }

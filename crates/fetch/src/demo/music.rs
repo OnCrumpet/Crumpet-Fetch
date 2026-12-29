@@ -318,7 +318,7 @@ mod tests {
     use super::*;
     use crate::http::Http;
     use crate::music::front::{self, Row, Theirs};
-    use crate::music::{about, load, shelf, songs, Ask};
+    use crate::music::{about, load, shelf, Ask};
     use crate::watch::shelf::{Server, Software};
 
     #[test]
@@ -347,7 +347,7 @@ mod tests {
         }
         let page = front::album(&list, &theirs, &ask, album_id(0)).unwrap();
         assert_eq!((page.own.len(), page.at[0].service.id), (1, "spotify"));
-        assert_eq!(songs(&http, &ask, album_id(0)).unwrap().len(), 10);
+        assert_eq!(front::songs(&http, &theirs, &ask, album_id(0)).unwrap().len(), 10);
         let more = about::artist(&http, &ask, &page.artists[0].pages).unwrap();
         assert_eq!(more.genres, ["Folk"]);
         assert!(more.about.is_some());

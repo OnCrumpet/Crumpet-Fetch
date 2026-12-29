@@ -93,12 +93,16 @@ impl fmt::Debug for Id {
 
 /// The ids something has at the services, and at Wikidata.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Pages(String);
+pub struct Pages {
+    ids: String,
+    /// These are an album's: a service writes them in another way than an artist's.
+    album: bool,
+}
 
 impl Pages {
     pub(super) fn at(&self, letter: u8) -> Option<&str> {
-        let ids = self.0.split(' ').filter(|page| page.as_bytes().first() == Some(&letter));
-        ids.map(|page| &page[1..]).find(|id| services::fits(letter, id))
+        let ids = self.ids.split(' ').filter(|page| page.as_bytes().first() == Some(&letter));
+        ids.map(|page| &page[1..]).find(|id| services::fits(letter, id, self.album))
     }
 
     /// Its Wikidata item (`Q185828`).
@@ -261,6 +265,7 @@ impl fmt::Debug for List {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (artists, albums, songs) = (self.artists.len(), self.albums.len(), self.songs.len());
         write!(f, "List {{ {}, {artists} artists, {albums} albums, {songs} songs }}", self.day)
+        // (not shown)
     }
 }
 
@@ -306,7 +311,8 @@ impl List {
         let names = |of: &Part, field: usize, also: Option<usize>| {
             let mut names = Part::new();
             for at in 0..of.len() {
-                let other = also.map(|also| folded(of.field(at, also))).unwrap_or_default();
+                let other = also.map(|also| folded(of.field(at, also))).filter(|other| !other.is_empty());
+                let other = other.map(|other| format!("{ALSO}{other}")).unwrap_or_default();
                 names.push(&(folded(of.field(at, field)) + &other));
             }
             names
@@ -336,7 +342,7 @@ impl List {
             group: kind == "g",
             since: since.parse().ok().filter(|_| kind == "g"),
             listeners: listeners.parse().unwrap_or_default(),
-            pages: Pages(pages.to_string()),
+            pages: Pages { ids: pages.to_string(), album: false },
         })
     }
 
@@ -356,7 +362,7 @@ impl List {
             released: released.to_string(),
             kind: Kind::read(kind),
             listeners: listeners.parse().unwrap_or_default(),
-            pages: Pages(pages.to_string()),
+            pages: Pages { ids: pages.to_string(), album: true },
         })
     }
 
@@ -438,6 +444,12 @@ impl List {
         albums
     }
 
+    /// Are there others of this name? Then the name alone does not say who is meant.
+    pub(super) fn has_namesakes(&self, artist: &Artist) -> bool {
+        let name = self.artist_names.line(artist.place);
+        !name.is_empty() && (0..self.artists.len()).any(|at| at != artist.place && self.artist_names.line(at) == name)
+    }
+
     /// An artist's songs the most people listen to.
     pub fn songs_of(&self, artist: &Artist, most: usize) -> Vec<Song> {
         // (With guests too: "Daft Punk feat. Pharrell Williams". On an album of several
@@ -455,7 +467,7 @@ impl List {
     /// ("discovery daft punk").
     pub fn find(&self, words: &str, most: usize) -> Found {
         let said = folded(words);
-        let words: Vec<String> = said.split_whitespace().map(|word| format!(" {word}")).collect();
+        let words = starts(&said);
         if words.is_empty() {
             return Found::default();
         }
@@ -480,9 +492,18 @@ impl List {
     }
 }
 
+/// What each word of a folded search has to be in a folded name: the start of a word.
+pub(super) fn starts(said: &str) -> Vec<String> {
+    let anywhere = |word: &str| word.chars().next().is_some_and(without_spaces);
+    said.split_whitespace().map(|word| if anywhere(word) { word.into() } else { format!(" {word}") }).collect()
+}
+
 fn places(field: &str) -> impl Iterator<Item = usize> + '_ {
     field.split(' ').filter_map(|place| place.parse().ok())
 }
+
+/// Between an artist's name and the same in Latin letters, where a search looks for them.
+const ALSO: char = '\n';
 
 struct Search {
     said: String,
@@ -494,12 +515,14 @@ struct Search {
 impl Search {
     /// How well a name fits, 0 the best. `None` where it does not.
     fn rate(&self, name: &str, by: impl Fn() -> String) -> Option<u8> {
-        if name == self.said {
+        // (An artist may have two: as they write it, and in Latin letters.)
+        if name.split(ALSO).any(|name| name == self.said) {
             return Some(0);
         }
         let missing = self.words.iter().filter(|word| !name.contains(word.as_str())).count();
         if missing == 0 {
-            return Some(if name.starts_with(self.said.trim_end()) { 1 } else { 2 });
+            let begins = name.split(ALSO).any(|name| name.starts_with(self.said.trim_end()));
+            return Some(if begins { 1 } else { 2 });
         }
         if self.whole.len() >= 3 && self.is_whole(name) {
             return Some(1);
@@ -515,31 +538,34 @@ impl Search {
 
     /// The same letters without looking at where words end.
     fn is_whole(&self, name: &str) -> bool {
-        name.bytes().filter(|b| *b != b' ').eq(self.whole.bytes())
+        name.split(ALSO).any(|name| name.bytes().filter(|b| *b != b' ').eq(self.whole.bytes()))
     }
 }
 
 /// A name as a search compares it: small letters without their marks, one space before
 /// each word and one at the end (" sigur ros ").
 pub(super) fn folded(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
     let mut out = String::with_capacity(name.len() + 2);
-    for c in name.chars().flat_map(char::to_lowercase) {
+    let letter = |out: &mut String, letters: &str| {
+        if out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(letters);
+    };
+    // (Taken apart into letters and marks, so that each mark can be left out; and put
+    // together again, as Korean syllables come apart too.)
+    let apart = name.chars().flat_map(char::to_lowercase).nfkd().filter(|c| !matches!(c, '\u{300}'..='\u{36f}'));
+    for c in apart.nfc() {
         match plain(c) {
-            Some(letters) => {
-                if out.is_empty() {
-                    out.push(' ');
-                }
-                out.push_str(letters);
-            }
+            Some(letters) => letter(&mut out, letters),
             // (An apostrophe is no gap: "Don't" is one word, also typed without it. Nor is
-            // a mark that stands on the letter before it.)
-            None if matches!(c, '\'' | '’' | '‘' | '`' | '\u{300}'..='\u{36f}') => {}
-            None if c.is_alphanumeric() => {
-                if out.is_empty() {
-                    out.push(' ');
-                }
-                out.push(c);
-            }
+            // the dot in the Catalan "col·lecció".)
+            None if matches!(c, '\'' | '’' | '‘' | 'ʼ' | '`' | '·') => {}
+            None if c.is_alphanumeric() => letter(&mut out, c.encode_utf8(&mut [0; 4])),
+            // (A voiced kana that has no letter of its own, and the vowels Indian scripts
+            // write as marks: part of the word.)
+            None if unicode_normalization::char::is_combining_mark(c) => letter(&mut out, c.encode_utf8(&mut [0; 4])),
             None if c == '&' => out.push_str(if out.ends_with(' ') { "and " } else { " and " }),
             None if !out.is_empty() && !out.ends_with(' ') => out.push(' '),
             None => {}
@@ -551,39 +577,28 @@ pub(super) fn folded(name: &str) -> String {
     out
 }
 
-/// A Latin letter without its marks, as people type it.
+/// Letters that are more than one with a mark, as people type them.
 fn plain(c: char) -> Option<&'static str> {
     Some(match c {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'ǎ' | 'ạ' | 'ả' | 'ấ' | 'ầ' | 'ậ' | 'ắ' | 'ằ' | 'ặ' => {
-            "a"
-        }
         'æ' => "ae",
-        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
-        'ď' | 'đ' | 'ð' => "d",
-        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'ẹ' | 'ẻ' | 'ẽ' | 'ế' | 'ề' | 'ể' | 'ễ' | 'ệ' => {
-            "e"
-        }
-        'ĝ' | 'ğ' | 'ġ' | 'ģ' => "g",
-        'ĥ' | 'ħ' => "h",
-        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' | 'ỉ' | 'ị' => "i",
-        'ĵ' => "j",
-        'ķ' => "k",
-        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => "l",
-        'ñ' | 'ń' | 'ņ' | 'ň' | 'ŋ' => "n",
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ơ' | 'ọ' | 'ỏ' | 'ố' | 'ồ' | 'ổ' | 'ỗ' | 'ộ' | 'ớ'
-        | 'ờ' | 'ợ' => "o",
+        'đ' | 'ð' => "d",
+        'ħ' => "h",
+        'ı' => "i",
+        'ł' => "l",
+        'ŋ' => "n",
+        'ø' => "o",
         'œ' => "oe",
-        'ŕ' | 'ŗ' | 'ř' => "r",
-        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => "s",
         'ß' => "ss",
-        'ţ' | 'ť' | 'ŧ' | 'ț' => "t",
         'þ' => "th",
-        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' | 'ư' | 'ụ' | 'ủ' | 'ứ' | 'ừ' | 'ự' => {
-            "u"
-        }
-        'ŵ' => "w",
-        'ý' | 'ÿ' | 'ŷ' | 'ỳ' | 'ỹ' => "y",
-        'ź' | 'ż' | 'ž' => "z",
+        'ŧ' => "t",
+        'ς' => "σ",
         _ => return None,
     })
+}
+
+/// Is this a letter of a script that has no spaces between words? A name in it is found
+/// from anywhere within: "月光" is in "城里的月光".
+fn without_spaces(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'
+        | '\u{0e00}'..='\u{0eff}' | '\u{1780}'..='\u{17ff}' | '\u{20000}'..='\u{3ffff}')
 }

@@ -119,24 +119,22 @@ pub fn way(service: &Service, what: What, ask: &Ask) -> Way {
 
 /// Is an id of the list written as this service writes them? The list is made from what
 /// anyone can write at MusicBrainz, and an id becomes part of an address.
-pub(super) fn fits(letter: u8, id: &str) -> bool {
+pub(super) fn fits(letter: u8, id: &str, album: bool) -> bool {
     let digits = |id: &str| !id.is_empty() && id.len() <= 12 && id.bytes().all(|b| b.is_ascii_digit());
     let plain = |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
     match letter {
         b's' => id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric()),
         b'a' | b'd' | b't' | b'w' => digits(id),
         b'y' => id.len() <= 60 && plain(id),
-        b'z' | b'q' => id.len() <= 20 && id.bytes().all(|b| b.is_ascii_alphanumeric()),
+        b'z' | b'q' => !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_alphanumeric()),
         // (An artist's name there, or `artist/sets/album`.)
-        b'c' => match id.split_once('/') {
-            Some((artist, album)) => plain(artist) && album.strip_prefix("sets/").is_some_and(plain),
-            None => plain(id),
-        },
+        b'c' if album => id.split_once("/sets/").is_some_and(|(artist, album)| plain(artist) && plain(album)),
+        b'c' => plain(id),
         // (`artist`, or `artist.bandcamp.com/album/name`: a host is only ever theirs.)
-        b'b' => match id.split_once(".bandcamp.com/album/") {
-            Some((artist, album)) => host(artist) && plain(album),
-            None => host(id),
-        },
+        b'b' if album => {
+            id.split_once(".bandcamp.com/album/").is_some_and(|(artist, album)| host(artist) && plain(album))
+        }
+        b'b' => host(id),
         _ => false,
     }
 }

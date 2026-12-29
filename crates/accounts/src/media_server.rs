@@ -189,10 +189,13 @@ fn kind_of(said: &Said) -> String {
     let kind = inside.get("type").and_then(|kind| kind.as_str()).unwrap_or_default().trim().to_lowercase();
     let fits = |c: char| c.is_ascii_alphanumeric() || c == '-';
     if kind.is_empty() || kind.len() > 30 || !kind.chars().all(fits) {
-        return "subsonic".into();
+        return UNTOLD.into();
     }
     kind
 }
+
+/// What a server is called that does not say what it is.
+const UNTOLD: &str = "subsonic"; // (not shown)
 
 /// Is there a server that speaks OpenSubsonic at this address? As it is typed for a music
 /// app: "nas:4533", "https://cloud.example.org/index.php/apps/music/subsonic".
@@ -203,8 +206,8 @@ pub fn look_subsonic(http: &dyn Http, typed: &str) -> Result<Found> {
     let mut plain = None;
     for address in addresses(typed, (4533, None)) {
         // Asked without a sign-in it refuses, in words of its own that give it away.
-        let text = match http.get_private(&subsonic::address(&address, "ping", "", "")) {
-            Ok(text) => text,
+        let (text, landed) = match http.get_landed(&subsonic::address(&address, "ping", "", "")) {
+            Ok(answer) => answer,
             Err(e @ Error::PlainHttp { .. }) => {
                 plain = Some(e);
                 continue;
@@ -212,6 +215,9 @@ pub fn look_subsonic(http: &dyn Http, typed: &str) -> Result<Found> {
             Err(_) => continue,
         };
         let Some(said) = subsonic::said(&text) else { continue };
+        // (Where it sent us on to, `https` for one: else each question would show the
+        // sign-in at the first address too.)
+        let address = landed.split_once("/rest/ping").map_or(address, |(at, _)| at.to_string());
         let kind = kind_of(&said);
         let (Said::Yes(inside) | Said::No(inside, _)) = said;
         let open = inside.get("openSubsonic").and_then(|open| open.as_bool()) == Some(true);
@@ -578,12 +584,18 @@ impl Resource {
 
 /// Does this server answer at this address? Asked without the key: on another network, or
 /// another day, it may be another machine's address, which is not to be shown it.
+///
+/// A server that speaks OpenSubsonic has no number of its own. Of one it is only known that
+/// one of the same kind is there: another Navidrome at the same address would be asked with
+/// what stands for the password.
 fn is_at(http: &dyn Http, software: Software, id: &str, address: &str) -> bool {
     if software == Software::Subsonic {
-        // (It has no number, only what it is.)
         let said = http.get_private(&subsonic::address(address, "ping", "", "")).ok();
         let said = said.and_then(|text| subsonic::said(&text));
-        return said.is_some_and(|said| id == format!("{}-{}", kind_of(&said), number_of(address)));
+        let number = number_of(address);
+        // (One that did not say what it is may do so since it was updated.)
+        return said
+            .is_some_and(|said| [kind_of(&said).as_str(), UNTOLD].iter().any(|kind| id == format!("{kind}-{number}")));
     }
     let (said, at) = match software {
         Software::Plex => {

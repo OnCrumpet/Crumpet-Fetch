@@ -100,6 +100,8 @@ impl Ask {
 const HOUR: Duration = Duration::from_secs(60 * 60);
 /// How long the list is used before it is looked for again. (It is made anew each month.)
 const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// After it could not be had, though a copy from before is there.
+const AGAIN: Duration = HOUR;
 /// What nobody has looked at for this long is dropped.
 const FORGOTTEN: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 /// More than the list ever is, packed and unpacked: a file that says it is larger is not
@@ -126,7 +128,7 @@ fn published<T>(http: &dyn Http, ask: &Ask, file: &str, read: impl Fn(&str) -> R
     let name = file.replace('/', "-");
     let (packed, stamped) = (ask.cache.join(&name), ask.cache.join(format!("{name}.json")));
     let url = format!("{}/{file}", ask.from.trim_end_matches('/'));
-    let read = |bytes: &[u8]| read(&unpack(bytes)?);
+    let read = |bytes: &[u8]| read(&unpack(bytes, MOST)?);
     let stamp: Option<Stamp> = std::fs::read(&stamped).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let stamp = stamp.filter(|stamp| stamp.from == url);
     let had = stamp.as_ref().and_then(|_| read(&std::fs::read(&packed).ok()?).ok());
@@ -140,7 +142,13 @@ fn published<T>(http: &dyn Http, ask: &Ask, file: &str, read: impl Fn(&str) -> R
     let known = stamp.filter(|_| had.is_some()).unwrap_or_default();
     match (fetch(http, &url, &known, &packed, &stamped, read), had) {
         (Ok(Some(newer)), _) => Ok(newer),
-        (_, Some(had)) => Ok(had),
+        (Ok(None), Some(had)) => Ok(had),
+        (Err(_), Some(had)) => {
+            // (Not at every page: what is there now may be broken, and as large as the list.)
+            let looked = (now + AGAIN.as_secs()).saturating_sub(WEEK.as_secs());
+            keep(&stamped, &Stamp { from: url, looked, ..known }, None);
+            Ok(had)
+        }
         (Ok(None), None) => Err(Error::Parse(format!("{url} gave nothing"))), // (not shown)
         (Err(e), None) => Err(e),
     }
@@ -161,21 +169,36 @@ fn fetch<T>(
         None => (known.etag.clone(), known.modified.clone(), None),
         Some(changed) => {
             let found = read(&changed.bytes)?;
-            crate::library::write_private(packed, &changed.bytes)?;
-            (changed.etag, changed.modified, Some(found))
+            (changed.etag, changed.modified, Some((found, changed.bytes)))
         }
     };
     let stamp = Stamp { from: url.to_string(), etag, modified, looked };
-    crate::library::write_private(stamped, &serde_json::to_vec(&stamp)?)?;
-    Ok(found)
+    let bytes = found.as_ref().map(|(_, bytes)| (packed, bytes.as_slice()));
+    keep(stamped, &stamp, bytes);
+    Ok(found.map(|(found, _)| found))
 }
 
-fn unpack(bytes: &[u8]) -> Result<String> {
+/// Keep a file and what is known of it for the next time. On a full disk there is none: what
+/// was read is shown all the same.
+fn keep(stamped: &Path, stamp: &Stamp, file: Option<(&Path, &[u8])>) {
+    // (One at a time: two pages may ask for one file, and what they write on the way to it
+    // has one name.)
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let stamp = serde_json::to_vec(stamp).unwrap_or_default();
+    let kept = file.is_none_or(|(packed, bytes)| crate::library::write_private(packed, bytes).is_ok());
+    if kept {
+        let _ = crate::library::write_private(stamped, &stamp);
+    }
+}
+
+/// At most so many letters: what is longer is cut off there, and so no list.
+fn unpack(bytes: &[u8], most: u64) -> Result<String> {
     use std::io::Read;
     let wrong = |e: String| Error::Parse(format!("a music list that cannot be unpacked: {e}")); // (not shown)
     let unpacked = ruzstd::decoding::StreamingDecoder::new(bytes).map_err(|e| wrong(e.to_string()))?;
     let mut text = String::new();
-    unpacked.take(MOST).read_to_string(&mut text).map_err(|e| wrong(e.to_string()))?;
+    unpacked.take(most).read_to_string(&mut text).map_err(|e| wrong(e.to_string()))?;
     Ok(text)
 }
 
@@ -183,7 +206,25 @@ fn unpack(bytes: &[u8]) -> Result<String> {
 /// needs for it.
 pub fn load(http: &dyn Http, ask: &Ask) -> Result<List> {
     crate::http::forget_older_than(&ask.cache, FORGOTTEN);
+    forget_songs(&ask.cache);
     published(http, ask, "music-v1.txt.zst", List::read) // (not shown)
+}
+
+/// Drop the files of songs nobody has asked for in a long time: they are looked for anew
+/// each week they are used, and what says so is written then.
+fn forget_songs(cache: &Path) {
+    let old = |stamp: &Path| {
+        let changed = stamp.metadata().and_then(|meta| meta.modified()).ok();
+        changed.and_then(|at| at.elapsed().ok()).is_some_and(|age| age > FORGOTTEN)
+    };
+    for entry in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+        let (stamp, name) = (entry.path(), entry.file_name());
+        let Some(file) = name.to_str().filter(|name| name.starts_with("songs-v1-")) else { continue };
+        if let Some(file) = file.strip_suffix(".json").filter(|_| old(&stamp)) {
+            let _ = std::fs::remove_file(cache.join(file));
+            let _ = std::fs::remove_file(stamp);
+        }
+    }
 }
 
 /// One song of an album, in its order.
@@ -198,11 +239,12 @@ pub struct Track {
     pub by: String,
 }
 
-/// An album's songs. Empty where nothing is known of them.
+/// An album's songs. Empty where nothing is known of them. (Pages ask [`front::songs`],
+/// which goes by Family mode.)
 ///
 /// They come in files of some hundred albums each, by the first two letters of the album's
 /// id, so whoever has the files does not learn which album was looked at.
-pub fn songs(http: &dyn Http, ask: &Ask, album: Id) -> Result<Vec<Track>> {
+fn songs(http: &dyn Http, ask: &Ask, album: Id) -> Result<Vec<Track>> {
     let id = album.to_string();
     let shelf = &id[..2];
     published(http, ask, &format!("songs-v1/{shelf}.txt.zst"), |text| tracks(text, shelf, &id))

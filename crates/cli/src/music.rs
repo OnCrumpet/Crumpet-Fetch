@@ -84,7 +84,7 @@ fn page(http: &dyn Http, list: &List, theirs: &Theirs, ask: &Ask, id: Id) -> Res
     println!("{}, {}\n{}, {}\n", page.album.name, page.album.by, page.album.kind.label(), page.album.released);
     more(about::album(http, ask, &page.album.pages));
     at(&page.at);
-    match music::songs(http, ask, id) {
+    match front::songs(http, theirs, ask, id) {
         Ok(songs) => {
             for song in songs {
                 let seconds = song.seconds.map(|all| format!("{}:{:02}", all / 60, all % 60)).unwrap_or_default();
