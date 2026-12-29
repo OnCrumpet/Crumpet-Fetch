@@ -69,6 +69,7 @@ pub mod model;
 pub mod moved;
 pub mod news;
 pub mod official;
+pub mod open_engines;
 pub(crate) mod owned_names;
 pub mod parental;
 pub mod phoneapps;
