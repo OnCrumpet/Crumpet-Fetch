@@ -267,13 +267,14 @@ fn fetches_videos(app: &AppSummary) -> bool {
 
 /// Is it worth the top of a TV's screen? Flathub files a ripper of CDs and the settings of a
 /// racing wheel under "audio and video" and "game", as it does what is watched and played.
-/// So there: what is told to work with a remote or a controller, what the lists know, and
-/// games of some kind.
+/// So there: what is told to work with a remote, things to play, watch or hear with a
+/// controller (a launcher of menus on a desk takes one too), what the lists know, and games
+/// of some kind.
 fn good_on_tv(app: &AppSummary) -> bool {
     let id = app.id.to_string();
     app.id.source != SourceKind::Flathub
         || app.controls.remote
-        || app.controls.gamepad
+        || app.controls.gamepad && app.categories.iter().any(|kind| ["games", "video", "music"].contains(kind))
         || app.game_kind.is_some_and(|kind| kind != "launchers")
         || crate::essentials::all().iter().any(|known| known.goes_by(&app.id))
         || crate::related::family_of(crate::related::families(), &id).is_some()

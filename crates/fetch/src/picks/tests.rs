@@ -216,6 +216,13 @@ fn nothing_is_picked_that_does_not_suit_the_device_or_whoever_uses_it() {
     assert!(!filed("flathub:io.github.wivrn.wivrn", &["game", "network"]));
     assert!(filed("flathub:com.github.k4zmu2a.spacecadetpinball", &["game", "arcadegame"]));
     assert!(filed("flathub:org.videolan.VLC", &["audiovideo", "player", "recorder"]));
+    // (Kando, a menu to start things from at a desk, says that it takes a controller.)
+    for (kind, fit) in [("utilities", false), ("games", true)] {
+        let mut app = app("flathub:org.example.Pad", "Pad", kind, "Takes a controller.");
+        app.controls.gamepad = true;
+        assert!(app.suits_tv());
+        assert_eq!(tv.may_be_picked(&app), fit, "{kind}");
+    }
     // Family mode goes for what was already picked today, too.
     tv.set_parental(crate::parental::Policy { family_mode: true, up_to_age: Some(12), ..Default::default() });
     assert!(!tv.picks_of_the_day(Some(&dir.0), from(1)).iter().any(|pick| pick.app.name == "Eighteen"));

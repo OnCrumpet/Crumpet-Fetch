@@ -1,7 +1,7 @@
 {
   "_comment": "Well-known websites offered as web apps where a browser for remotes can open them. Written by hand; every address was checked to answer on 2026-11-21, those added since on 2026-12-24 (Game Jolt and Humble Bundle were not: they are only linked to, since their terms allow no more, and Humble's library page is as a script made for it names it). 'kind' groups them (watch, listen, play, read, social, shop, tools, adult). 'adult' marks a site for people of 18 or over: it is hidden unless the person has switched that on. The order means nothing: how many use each site or its app decides (charts.rs).",
   "sites": [
-    {"host": "youtube.com", "name": "YouTube", "summary": "Videos from everyone, on every subject.", "kind": "watch"},
+    {"host": "youtube.com", "name": "YouTube", "summary": "Videos from everyone, on every subject.", "kind": "watch", "icon": "https://www.gstatic.com/youtube/img/branding/favicon/favicon_192x192_v2.png"},
     {"host": "netflix.com", "name": "Netflix", "summary": "Films and series by subscription.", "kind": "watch"},
     {"host": "twitch.tv", "name": "Twitch", "summary": "Live streams of games, music and talk.", "kind": "watch"},
     {"host": "primevideo.com", "name": "Prime Video", "summary": "Amazon's films and series.", "kind": "watch"},
