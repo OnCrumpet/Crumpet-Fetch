@@ -98,13 +98,12 @@ pub struct Found {
 /// The first of `first`'s apps that a source here has a file of for this device. `pieces`
 /// says what the run recipe of a Windows program puts in with it, by the installer's name
 /// and address: their licences are owed too.
-#[allow(clippy::result_large_err)] // asked once, on a press
 pub fn look_up(
     first: &First,
     catalog: &Catalog,
     accepted: &[Accepted],
     pieces: &dyn Fn(&str, &str) -> Vec<String>,
-) -> Result<Found, Told> {
+) -> Result<Found, Box<Told>> {
     let mut why = None;
     for id in &first.any {
         let details = match catalog.details(id) {
@@ -127,7 +126,7 @@ pub fn look_up(
         "" => "What it needs isn't in this device's sources.".to_string(),
         name => format!("{name} isn't in this device's sources."),
     };
-    Err(why.unwrap_or_else(|| Told::new(nowhere)))
+    Err(Box::new(why.unwrap_or_else(|| Told::new(nowhere))))
 }
 
 fn licences(
@@ -256,9 +255,31 @@ impl<T> Line<T> {
         gone
     }
 
-    /// Everything a page waits for, to be let go of.
+    /// Everything a page waits for, to be let go of. What another page needs as well stays,
+    /// and is that page's from now on.
     pub fn let_go_of_page(&mut self, page: &str) -> Vec<After<T>> {
-        self.waiting.extract_if(.., |after| same(&after.page, page)).collect()
+        let mut gone: Vec<After<T>> = self.waiting.extract_if(.., |after| same(&after.page, page)).collect();
+        loop {
+            let shared = gone.iter().enumerate().find_map(|(at, after)| {
+                let app = after.app.as_deref()?;
+                let other = self.waiting.iter().find(|other| same(&other.id, app))?;
+                Some((at, other.page.clone()))
+            });
+            let Some((at, page)) = shared else { return gone };
+            let mut kept = gone.remove(at);
+            kept.page = page;
+            self.waiting.push(kept);
+        }
+    }
+
+    /// Everything that waits for this app.
+    pub fn waiting_for<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a After<T>> {
+        self.waiting.iter().filter(move |after| same(&after.id, id))
+    }
+
+    /// What people call this app, where something waits for it.
+    pub fn name_of(&self, id: &str) -> Option<&str> {
+        self.waiting.iter().find(|after| same(&after.id, id)).map(|after| after.name.as_str())
     }
 }
 
@@ -313,5 +334,21 @@ mod tests {
         let steam = crate::said::needs("x", "y", Helper::Steam);
         assert_eq!(missing_after_all(&steam, &arch, &sources).unwrap().any[0].to_string(), "pacman:steam");
         assert!(missing_after_all(&Error::Cancelled, &arch, &sources).is_none());
+    }
+
+    /// Two pages need Battle.net, which itself waits for Python. Cancelled on one of them,
+    /// both go on for the other.
+    #[test]
+    fn what_another_page_needs_too_is_not_let_go_of() {
+        let mut line = line();
+        let other = "launcher:battle-net/hearthstone";
+        let key = line.wait("Battle.net", other, Some(other.to_string()), "the other game");
+        assert!(line.found(key, "winget:Blizzard.BattleNet", "Battle.net"));
+        let gone = line.let_go_of_page("launcher:battle-net/wow");
+        assert_eq!(gone.iter().map(|after| after.then).collect::<Vec<_>>(), ["the game"]);
+        assert_eq!(line.of_page(other).unwrap().name, "Python");
+        let python = line.of_page(other).unwrap().id.clone();
+        assert_eq!(line.done(&python).len(), 1);
+        assert_eq!(line.done("winget:Blizzard.BattleNet")[0].then, "the other game");
     }
 }

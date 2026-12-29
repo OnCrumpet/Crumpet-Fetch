@@ -189,10 +189,46 @@ fn on_path(program: &str) -> Option<PathBuf> {
 
 /// Python, where the device has it.
 pub fn python() -> Option<PathBuf> {
-    on_path("python3")
+    let found = on_path("python3")
         .or_else(|| on_path("python"))
         .or_else(|| on_path("python3.exe"))
-        .or_else(|| on_path("python.exe")) // (not shown)
+        .or_else(|| on_path("python.exe")); // (not shown)
+                                            // Windows itself puts a "python.exe" on the path that only opens the Microsoft Store;
+                                            // and one installed since this program started is not on the path it was given.
+    #[cfg(windows)]
+    let found = found.filter(|path| !is_only_an_offer(path)).or_else(put_in_since);
+    found
+}
+
+/// Is this the stand-in Windows has where there is no Python? It fails at anything asked.
+#[cfg(windows)]
+fn is_only_an_offer(program: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    if !program.components().any(|part| part.as_os_str().eq_ignore_ascii_case("WindowsApps")) {
+        return false;
+    }
+    let mut asked = std::process::Command::new(program);
+    asked.arg("--version").creation_flags(NO_WINDOW).stdin(std::process::Stdio::null());
+    !asked.output().is_ok_and(|answer| answer.status.success())
+}
+
+/// Where Python's own installer puts it, for one person or for all; the newest.
+#[cfg(windows)]
+fn put_in_since() -> Option<PathBuf> {
+    let own = std::env::var_os("LOCALAPPDATA").map(|folder| PathBuf::from(folder).join("Programs").join("Python"));
+    let all = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    let mut found: Vec<PathBuf> = own
+        .into_iter()
+        .chain(all)
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("Python3"))
+        .map(|entry| entry.path().join("python.exe"))
+        .filter(|program| program.is_file())
+        .collect();
+    found.sort();
+    found.pop()
 }
 
 /// Can programs be shut in on this system? Asked once: bubblewrap is tried on

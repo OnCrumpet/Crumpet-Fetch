@@ -169,6 +169,10 @@ pub fn to_install(platform: &Platform, helper: Helper) -> Vec<AppId> {
                 _ => Vec::new(),
             }
         }
+        // (A Mac comes with one, which its own tools bring in when it is first asked for.)
+        Helper::Python if platform.os == Os::Windows => {
+            vec![AppId::new(SourceKind::Winget, "Python.Python.3.14")]
+        }
         Helper::Python => own(&|source| match source {
             SourceKind::Pacman => "python",
             _ => "python3",
@@ -191,7 +195,7 @@ pub fn to_install(platform: &Platform, helper: Helper) -> Vec<AppId> {
                 apps
             }
             Os::Windows => vec![AppId::new(SourceKind::Winget, "qBittorrent.qBittorrent")],
-            Os::MacOs => vec![AppId::new(SourceKind::Homebrew, "cask/qbittorrent")],
+            Os::MacOs => vec![AppId::new(SourceKind::Homebrew, "qbittorrent")],
             _ => Vec::new(),
         },
         Helper::Steam | Helper::Browser | Helper::PasswordPrompt => Vec::new(),
@@ -356,7 +360,16 @@ mod tests {
         assert_eq!(on("linux-x64-arch", Helper::MangoHud), "pacman:mangohud");
         assert_eq!(on("linux-x64-debian", Helper::TorrentApp), "apt:qbittorrent");
         assert_eq!(on("windows-x64", Helper::TorrentApp), "winget:qBittorrent.qBittorrent");
-        assert_eq!(on("windows-x64", Helper::Python), "");
+        assert_eq!(on("windows-x64", Helper::Python), "winget:Python.Python.3.14");
+        assert_eq!(on("macos-arm64", Helper::TorrentApp), "brew:qbittorrent");
+        // Each is an id its own source takes.
+        for preset in ["linux-x64-debian", "linux-x64-arch", "windows-x64", "macos-arm64"] {
+            for helper in [Helper::Python, Helper::TorrentApp, Helper::GameMode, Helper::MangoHud, Helper::Flatpak] {
+                for id in to_install(&Platform::preset(preset).unwrap(), helper) {
+                    assert!(crumpet_fetch::model::valid_key(id.source, &id.key), "{id}");
+                }
+            }
+        }
         let with_flatpak = Platform::preset("linux-x64-debian").unwrap();
         assert_eq!(to_install(&with_flatpak, Helper::TorrentApp)[0].to_string(), "flathub:org.qbittorrent.qBittorrent");
         // Linux Mint keeps snapd out: nothing is put in against its word.
