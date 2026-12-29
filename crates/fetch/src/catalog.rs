@@ -335,6 +335,10 @@ pub enum Vouched {
     NotKnown,
 }
 
+/// Of an app that a source only has updates for (`SourceKind::only_updates`), where there is
+/// no newer one: no fault, and not that "this project has not published any releases".
+pub const NEWEST_HERE: &str = "You have the newest version.";
+
 /// Of an app whose project publishes several, where none of the releases looked at is
 /// known to be of it.
 const NOT_AMONG_THEM: &str = "None of this project's newest releases is of the app you have.";
@@ -2910,6 +2914,11 @@ impl Catalog {
                 }
                 (None, Some(NOT_AMONG_THEM.to_string()))
             }
+        };
+        // Of a source with nothing but updates, none is good news.
+        let picked = match releases.is_empty() && id.source.only_updates() {
+            true => (None, Some(NEWEST_HERE.to_string())),
+            false => picked,
         };
         Ok((releases, picked))
     }
