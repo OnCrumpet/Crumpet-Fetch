@@ -125,9 +125,10 @@ fn cell_with(reads: Reads, text: &str, note: &str) -> Cell {
     Cell { note: note.to_string(), ..cell(reads, text) }
 }
 
-/// Every row there is to say something in. `app` is the name of the app that asks (it is
-/// what brings new versions of much), `system` that of this device's.
-pub fn rows(sides: &[Side], app: &str, system: &str, now: u64) -> Vec<Row> {
+/// Every row there is to say something in. `by_us` is what is said where the app that asks
+/// brings the new versions itself ("By Crumpet Market": whole, for a gap after one word is
+/// no text a translation is found by), `system` the name of this device's.
+pub fn rows(sides: &[Side], by_us: &str, system: &str, now: u64) -> Vec<Row> {
     let row = |name: &'static str, cells: Vec<Cell>| Row { name, price: false, cells };
     // Known of a source without asking it.
     let of_each = |fill: &dyn Fn(&Side) -> Cell| sides.iter().map(fill).collect::<Vec<Cell>>();
@@ -159,7 +160,7 @@ pub fn rows(sides: &[Side], app: &str, system: &str, now: u64) -> Vec<Row> {
         row("Checked", of_each(&|side| reviewed(side.summary(), side.option(), side.own(), system))),
         row("Sandbox", of_each(&|side| sandbox(side.summary(), side.option(), side.own(), system))),
         row("Published by", answered(&|side, _| publisher(side.summary(), system))),
-        row("Updates", of_each(&|side| updates(side.summary().id.source, side.option(), app))),
+        row("Updates", of_each(&|side| updates(side.summary().id.source, side.option(), by_us))),
         row("Copy protection", of_each(&|side| copy_protection(side.summary().id.source))),
         row(
             "Also needs",
@@ -328,7 +329,7 @@ fn sandbox(summary: &AppSummary, option: Option<&InstallOption>, own: &[Fact], s
 }
 
 /// Who brings its new versions: of the file it would install, where that is known.
-fn updates(kind: SourceKind, option: Option<&InstallOption>, app: &str) -> Cell {
+fn updates(kind: SourceKind, option: Option<&InstallOption>, by_us: &str) -> Cell {
     use SourceKind as S;
     match option.map(|option| (&option.plan.action, option.asset.adds_source.is_some())) {
         // (Only fetched: the next one is fetched and unpacked the same way.)
@@ -343,7 +344,7 @@ fn updates(kind: SourceKind, option: Option<&InstallOption>, app: &str) -> Cell 
         S::Web | S::XboxCloud => cell(Plain, "Always current"),
         S::Gog | S::Amazon => cell(Mind, "You do it yourself"),
         S::Torrent | S::Retro => Cell::default(),
-        _ => cell(Plain, &format!("By {app}")),
+        _ => cell(Plain, by_us),
     }
 }
 
@@ -617,6 +618,49 @@ mod tests {
         );
     }
 
+    /// Each row says what its name says of each source, in the sources' order, and the better
+    /// price and version are marked.
+    #[test]
+    fn what_each_source_answered_stands_in_its_own_row() {
+        let platform = crate::Platform::preset("linux-x64-arch").unwrap();
+        let catalog = crate::Catalog::new(platform, std::sync::Arc::new(crate::demo::DemoHttp), crate::demo::index());
+        let known = catalog.details(&AppId::parse("github:relay-app/relay").unwrap()).unwrap();
+        let of = |id: &str, version: &str, bytes: u64| {
+            let mut details = known.clone();
+            details.summary.id = AppId::parse(id).unwrap();
+            details.summary.installed_size = Some(bytes * 3);
+            let release = details.release.as_mut().unwrap();
+            release.version = version.to_string();
+            release.options[0].asset.size = bytes;
+            details
+        };
+        let (new, old) = (of("github:openfern/fern", "2.1.0", 5_000_000), of("aur:fern", "1.9-1", 7_000_000));
+        let side = |details, price: &str, says: [&str; 3]| Side {
+            price: cell(Plain, price),
+            rating: says[0].into(),
+            used: says[1].into(),
+            licence: says[2].into(),
+            ..Side::new(known.summary.clone(), Answer::Has(details, &[]))
+        };
+        let sides =
+            [side(&new, "$59.99", ["4.5", "900 people", "MIT"]), side(&old, "$17.99", ["3.0", "20 people", "GPL"])];
+        let rows = rows(&sides, "By Crumpet Test", "Arch Linux", 0);
+        let said = |name: &str| {
+            let cells = &rows.iter().find(|row| row.name == name).unwrap().cells;
+            [0, 1].map(|at| (cells[at].text.clone(), cells[at].reads))
+        };
+        let plain = |one: &str, other: &str| [(one.to_string(), Plain), (other.to_string(), Plain)];
+        assert_eq!(said("Price"), [("$59.99".into(), Plain), ("$17.99".into(), Better)]);
+        assert_eq!(said("Version"), [("2.1.0".into(), Better), ("1.9-1".into(), Mind)]);
+        assert_eq!(said("Download size"), plain(&human_size(5_000_000), &human_size(7_000_000)));
+        assert_eq!(said("Takes up"), plain(&human_size(15_000_000), &human_size(21_000_000)));
+        assert_eq!(said("Rating"), plain("4.5", "3.0"));
+        assert_eq!(said("Used by"), plain("900 people", "20 people"));
+        assert_eq!(said("Licence"), plain("MIT", "GPL"));
+        assert_eq!(said("Updates")[0].0, "By Crumpet Test");
+        assert!(rows.iter().filter(|row| row.price).map(|row| row.name).eq(["Price"]));
+    }
+
     /// A source that has not answered is said to be asked still, and one that could not be
     /// has nothing said of it that only it knows; what kind of place it is stands there at
     /// once.
@@ -625,7 +669,7 @@ mod tests {
         let listed = |id: &str| AppSummary::new(AppId::parse(id).unwrap(), "Fern");
         let waits = Side { version: "2.0".into(), ..Side::new(listed("github:openfern/fern"), Answer::Waiting) };
         let silent = Side::new(listed("gog:7"), Answer::Silent);
-        let rows = rows(&[waits, silent], "Crumpet Test", "Arch Linux", 0);
+        let rows = rows(&[waits, silent], "By Crumpet Test", "Arch Linux", 0);
         let of = |name: &str| rows.iter().find(|row| row.name == name).unwrap().cells.clone();
         assert!(of("Runs here")[0].asking && of("Runs here")[1] == Cell::default());
         assert_eq!((of("Version")[0].text.as_str(), of("Version")[0].asking), ("2.0", false));
