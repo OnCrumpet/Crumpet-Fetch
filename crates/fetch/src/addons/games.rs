@@ -96,7 +96,7 @@ pub const GAMES: &[Game] = &[
     Game {
         source: SourceKind::Launchers,
         key: "battle-net/world-of-warcraft",
-        name: "World of Warcraft",
+        name: "World of Warcraft", // (not shown)
         word: "world-of-warcraft",
         short: &["wow"],
         everyday: false,
@@ -104,31 +104,31 @@ pub const GAMES: &[Game] = &[
         also: &[],
     },
     at_steam("892970", "Valheim", "valheim", ("denikson", "BepInExPack_Valheim")),
-    at_steam("1966720", "Lethal Company", "lethal-company", SHARED),
-    called(at_steam("632360", "Risk of Rain 2", "riskofrain2", ("bbepis", "BepInExPack")), &["ror2"]),
+    at_steam("1966720", "Lethal Company", "lethal-company", SHARED), // (not shown)
+    called(at_steam("632360", "Risk of Rain 2", "riskofrain2", ("bbepis", "BepInExPack")), &["ror2"]), // (not shown)
     everyday(at_steam("3241660", "R.E.P.O.", "repo", SHARED)),
-    at_steam("2881650", "Content Warning", "content-warning", SHARED),
+    at_steam("2881650", "Content Warning", "content-warning", SHARED), // (not shown)
     everyday(at_steam("3527290", "PEAK", "peak", ("BepInEx", "BepInExPack_PEAK"))),
     at_steam("1229490", "ULTRAKILL", "ultrakill", SHARED),
     at_steam("493520", "GTFO", "gtfo", ("BepInEx", "BepInExPack_GTFO")),
     everyday(at_steam("1557740", "ROUNDS", "rounds", ("BepInEx", "BepInExPack_ROUNDS"))),
-    at_steam("1366540", "Dyson Sphere Program", "dyson-sphere-program", ("xiaoye97", "BepInEx")),
+    at_steam("1366540", "Dyson Sphere Program", "dyson-sphere-program", ("xiaoye97", "BepInEx")), // (not shown)
     at_steam("1092790", "Inscryption", "inscryption", ("BepInEx", "BepInExPack_Inscryption")),
-    at_steam("1353230", "Bomb Rush Cyberfunk", "bomb-rush-cyberfunk", SHARED),
+    at_steam("1353230", "Bomb Rush Cyberfunk", "bomb-rush-cyberfunk", SHARED), // (not shown)
     called(
         at_steam(
             "1030300",
-            "Hollow Knight: Silksong",
+            "Hollow Knight: Silksong", // (not shown)
             "hollow-knight-silksong",
             ("silksong_modding", "BepInExPack_Silksong"),
         ),
         &["silksong"],
     ),
-    at_steam("1385380", "Across the Obelisk", "across-the-obelisk", ("BepInEx", "BepInExPack_AcrossTheObelisk")),
+    at_steam("1385380", "Across the Obelisk", "across-the-obelisk", ("BepInEx", "BepInExPack_AcrossTheObelisk")), // (not shown)
     on_a_list("2379780", "Balatro", "balatro", Site::BalatroIndex),
     // (After Silksong, whose name begins as this one's does.)
-    on_a_list("367520", "Hollow Knight", "hollow-knight", Site::ModLinks),
-    called(on_a_list("220200", "Kerbal Space Program", "kerbal-space-program", Site::Ckan), &["ksp", "kerbal"]),
+    on_a_list("367520", "Hollow Knight", "hollow-knight", Site::ModLinks), // (not shown)
+    called(on_a_list("220200", "Kerbal Space Program", "kerbal-space-program", Site::Ckan), &["ksp", "kerbal"]), // (not shown)
     // [Its names in the distributions as Repology has them, in `linuxphoneapps.json`.]
     Game {
         source: SourceKind::Flathub,

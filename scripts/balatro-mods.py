@@ -13,7 +13,9 @@ while the app runs would not be a newer one.
 Kept: the mods whose file is a zip on GitHub. Left out, and said when this is run: the
 ones that are elsewhere or in another shape, and entries that cannot be read. Added by
 hand: the mod loader Lovely and the library Talisman, which the index's mods need and
-which it does not list.
+which it does not list. Of the pictures only the name of their folder is kept: Crumpet Fetch
+asks GitHub for the ones that are looked at, as they were at the change that `PICTURES` in
+`source/addons/balatro.rs` names. Name the new one there when this is run again.
 """
 import datetime
 import json
@@ -21,6 +23,7 @@ import os
 import re
 import sys
 import unicodedata
+import urllib.parse
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "crates", "fetch", "data", "balatro-mods.json")
 
@@ -105,6 +108,8 @@ def main():
         one["steamodded"] = bool(meta["requires-steamodded"])
         one["talisman"] = bool(meta["requires-talisman"])
         one["about"] = first_words(os.path.join(index, folder))
+        if os.path.exists(os.path.join(index, folder, "thumbnail.jpg")):
+            one["picture"] = urllib.parse.quote(folder)
         mods.append({key: value for key, value in one.items() if value})
     with open(OUT, "w", encoding="utf-8") as file:
         file.write("[\n" + ",\n".join(json.dumps(one, ensure_ascii=False) for one in mods) + "\n]\n")

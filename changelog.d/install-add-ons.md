@@ -16,3 +16,8 @@
   Crumpet, and the person is asked first. A client that matches every `Action` needs a line
   for it.
 - `source::steam::installed_folder` says where Steam put a game.
+- `crumpet_fetch_install::community` does all of it in one call, for an add-on of a game or
+  an app: `add` finds what it is for on this device, puts in what the add-on needs and then
+  the add-on, and says what is left to do; `remove` takes it out again, with what only came
+  along for it. Where a game is not found, `told::Action::FindGame` asks for its folder, and
+  `addons::remember_folder` keeps the answer.

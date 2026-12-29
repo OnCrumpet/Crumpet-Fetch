@@ -190,7 +190,7 @@ fn not_here(id: &AppId, platform: &Platform) -> Error {
             (game.map(|game| game.name), game.map(|game| game.id()))
         }
     };
-    let name = name.unwrap_or("What it is for");
+    let Some(name) = name else { return Told::new("This add-on can't be installed from here.").into() };
     let action = match page {
         Some(page) if page.source == SourceKind::Launchers => Action::FindGame,
         Some(page) => Action::OpenPage(page),

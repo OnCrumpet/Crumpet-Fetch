@@ -181,7 +181,7 @@ impl HollowKnight {
 
     /// The Modding API, which has a page of its own as the mods have.
     fn api_shown() -> AppSummary {
-        let app = AppSummary::new(HollowKnight::api_id(), "Modding API");
+        let app = AppSummary::new(HollowKnight::api_id(), "Modding API"); // (not shown)
         let mut app = super::made_for(app, games::with(games::Site::ModLinks), "ModLinks");
         app.author = "HK Modding".to_string(); // (not shown)
         app.summary = "What loads mods in Hollow Knight. Every mod needs it.".to_string();
@@ -206,7 +206,7 @@ impl HollowKnight {
         let made_for = file.url.split('/').find_map(of_game).ok_or_else(cannot)?;
         Ok(Package {
             id: HollowKnight::api_id(),
-            name: "Modding API".to_string(),
+            name: "Modding API".to_string(), // (not shown)
             version,
             file_name: file_name(&file.url),
             url: file.url,
@@ -349,7 +349,7 @@ mod tests {
                 ("The Pale Court", Some("1.1.1.7")),
                 ("Isma's Embrace", Some("1.1.0.0")),
                 ("Satchel", Some("0.9.2.0")),
-                ("Modding API", None)
+                ("Modding API", None) // (not shown)
             ]
         );
         let isma = &all[1];

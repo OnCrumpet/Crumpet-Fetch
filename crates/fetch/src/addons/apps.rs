@@ -35,10 +35,10 @@ impl Site {
 
     pub fn label(self) -> &'static str {
         match self {
-            OpenVsx => "Open VSX",
-            Blender => "Blender Extensions",
+            OpenVsx => "Open VSX",           // (not shown)
+            Blender => "Blender Extensions", // (not shown)
             Kodi => "Kodi's add-ons",
-            Gnome => "GNOME Extensions",
+            Gnome => "GNOME Extensions", // (not shown)
         }
     }
 }
@@ -90,7 +90,7 @@ pub const APPS: &[App] = &[
         site: OpenVsx,
         name: "Code - OSS",
         ids: &[(SourceKind::Pacman, "code")],
-        words: &["code oss"],
+        words: &["code oss"], // (not shown)
         everyday: false,
         programs: &["code-oss"],
         flatpak: None,
@@ -131,7 +131,7 @@ pub const APPS: &[App] = &[
     },
     App {
         site: Gnome,
-        name: "GNOME Shell",
+        name: "GNOME Shell", // (not shown)
         ids: &[
             (SourceKind::Pacman, "gnome-shell"),
             (SourceKind::Apt, "gnome-shell"),
@@ -142,7 +142,7 @@ pub const APPS: &[App] = &[
             // store of this device.
             (SourceKind::Flathub, "org.gnome.Extensions"),
         ],
-        words: &["gnome shell", "gnome"],
+        words: &["gnome shell", "gnome"], // (not shown)
         everyday: true,
         programs: &["gnome-shell"],
         flatpak: None,
@@ -248,7 +248,7 @@ impl App {
             }
             Blender => {
                 // One folder for each version: the newest first.
-                let Some(home) = programs.map(|at| at.join("Blender Foundation")) else { return Vec::new() };
+                let Some(home) = programs.map(|at| at.join("Blender Foundation")) else { return Vec::new() }; // (not shown)
                 let mut versions: Vec<PathBuf> =
                     std::fs::read_dir(home).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
                 let name = |path: &PathBuf| path.file_name().unwrap_or_default().to_string_lossy().to_string();

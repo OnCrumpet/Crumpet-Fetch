@@ -53,7 +53,7 @@ const WELL_KNOWN: &[(&str, &str)] = &[
     // (not shown)
     ("BigWigsMods/BigWigs", ""),
     ("BigWigsMods/LittleWigs", ""),
-    ("DeadlyBossMods/DeadlyBossMods", "Deadly Boss Mods"),
+    ("DeadlyBossMods/DeadlyBossMods", "Deadly Boss Mods"), // (not shown)
     ("WeakAuras/WeakAuras2", "WeakAuras"),
     ("Tercioo/Plater-Nameplates", ""),
     ("Nevcairiel/Bartender4", ""),
@@ -61,24 +61,24 @@ const WELL_KNOWN: &[(&str, &str)] = &[
     ("Nevcairiel/Mapster", ""),
     ("Nevcairiel/GatherMate2", ""),
     ("Nevcairiel/HandyNotes", ""),
-    ("Nnoggie/MythicDungeonTools", "Mythic Dungeon Tools"),
+    ("Nnoggie/MythicDungeonTools", "Mythic Dungeon Tools"), // (not shown)
     ("RaiderIO/raiderio-addon", "Raider.IO"),
     ("simulationcraft/simc-addon", "SimulationCraft"),
-    ("ATTWoWAddon/AllTheThings", "All The Things"),
+    ("ATTWoWAddon/AllTheThings", "All The Things"), // (not shown)
     ("Total-RP/Total-RP-3", ""),
     ("kemayo/wow-silverdragon", "SilverDragon"),
     ("funkydude/BugSack", ""),
     ("Xruptor/BagSync", ""),
-    ("teelolws/EditModeExpanded", "Edit Mode Expanded"),
-    ("NumyAddon/TalentTreeTweaks", "Talent Tree Tweaks"),
+    ("teelolws/EditModeExpanded", "Edit Mode Expanded"), // (not shown)
+    ("NumyAddon/TalentTreeTweaks", "Talent Tree Tweaks"), // (not shown)
     ("p3lim-wow/QuickQuest", ""),
-    ("p3lim-wow/ExtraQuestButton", "Extra Quest Button"),
+    ("p3lim-wow/ExtraQuestButton", "Extra Quest Button"), // (not shown)
     ("tullamods/OmniCC", ""),
     ("tullamods/Dominos", ""),
     ("Questie/Questie", ""),
     ("enderneko/Cell", ""),
     ("michaelnpsp/Grid2", ""),
-    ("kesava-wow/kuinameplates2", "Kui Nameplates"),
+    ("kesava-wow/kuinameplates2", "Kui Nameplates"), // (not shown)
     ("ascott18/TellMeWhen", ""),
     ("SavedInstances/SavedInstances", ""),
     ("SFX-WoW/Masque", ""),

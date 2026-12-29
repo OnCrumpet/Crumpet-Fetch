@@ -188,7 +188,7 @@ impl Luanti {
     }
 
     fn newest(&self, entry: &Entry) -> Result<Option<Release>> {
-        let all: Vec<Release> = serde_json::from_str(&self.http.get(&format!("{}releases/", entry.at("/api")))?)?;
+        let all: Vec<Release> = serde_json::from_str(&self.http.get(&format!("{}releases/", entry.at("/api")))?)?; // (not shown)
         Ok(all.into_iter().find(|release| Some(release.id) == entry.release))
     }
 
@@ -253,7 +253,7 @@ impl OneList for Luanti {
         Ok(Package {
             id,
             name: entry.title.clone(),
-            url: format!("{}releases/{version}/download/", entry.at("")),
+            url: format!("{}releases/{version}/download/", entry.at("")), // (not shown)
             version,
             file_name: format!("{}.zip", entry.name),
             size: Some(release.size).filter(|size| *size > 0),

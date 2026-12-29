@@ -11,7 +11,7 @@
 //! mods come to it, and none is taken off it. Its list comes with Crumpet Fetch
 //! (`data/balatro-mods.json`, made by `scripts/balatro-mods.py`): to fetch it is some 140 MB,
 //! nearly all pictures, for a list that changes no more. Nobody is asked anything for a list
-//! or a search. A mod's page asks GitHub for its newest version, outside the API whose sixty
+//! or a search, but GitHub for the pictures of the mods that are shown. A mod's page asks GitHub for its newest version, outside the API whose sixty
 //! requests an hour are few:
 //! * `GET github.com/<project>/releases/latest`, for where it leads: the newest release.
 //! * `GET github.com/<project>/commits/<branch>.atom`, for a mod whose file is a branch as it
@@ -33,6 +33,10 @@ const LOVELY: (&str, &str) = ("ethangreen-dev", "lovely-injector"); // (not show
 const STEAMODDED: (&str, &str) = ("Steamodded", "smods"); // (not shown)
 const TALISMAN: (&str, &str) = ("SpectralPack", "Talisman"); // (not shown)
 
+/// Where the index's pictures are, as it was when the list was made of it.
+const PICTURES: &str =
+    "https://raw.githubusercontent.com/skyline69/balatro-mod-index/107c6be43a8fa52cde8e674e67e209b570aec445/mods";
+
 /// A mod as the list has it.
 #[derive(Deserialize)]
 struct Mod {
@@ -53,6 +57,9 @@ struct Mod {
     talisman: bool,
     #[serde(default)]
     about: String,
+    /// Its folder in the index as an address has it, for one with a picture.
+    #[serde(default)]
+    picture: String,
 }
 
 /// What a mod's address leads to.
@@ -102,9 +109,10 @@ impl Mod {
     fn shown(&self) -> AppSummary {
         let game = games::with(games::Site::BalatroIndex);
         let id = games::on_the_list(game, &self.whose, &self.key);
-        let mut app = super::made_for(AppSummary::new(id, &self.name), game, "Balatro Mod Index");
+        let mut app = super::made_for(AppSummary::new(id, &self.name), game, "Balatro Mod Index"); // (not shown)
         app.author = self.author.clone();
         app.summary = self.about.clone();
+        app.icon_url = Some(format!("{PICTURES}/{}/thumbnail.jpg", self.picture)).filter(|_| !self.picture.is_empty());
         app.homepage = self.file().map(|(project, _)| format!("https://github.com/{project}")).unwrap_or_default();
         app.version = Some(self.listed()).filter(|version| !version.is_empty());
         app.restricted = crate::parental::speaks_of_adult_things([self.name.as_str(), self.about.as_str()]);
@@ -269,6 +277,10 @@ mod tests {
             let (project, _) = one.file().unwrap_or_else(|| panic!("{}", one.url));
             assert_eq!(project.split('/').count(), 2, "{}", one.url);
             assert!(!one.folder.is_empty() || one.is(LOVELY), "{}", one.name);
+            // Its folder in the index, one part of an address however it is spelt.
+            let folder = &one.picture;
+            assert!(folder.is_ascii() && !folder.contains(['/', '?', '#', ' ', '"']), "{folder}");
+            assert_eq!(app.icon_url.is_some(), !folder.is_empty(), "{}", one.name);
         }
         let mut ids: Vec<_> = all.iter().map(|app| &app.id.key).collect();
         ids.sort();
