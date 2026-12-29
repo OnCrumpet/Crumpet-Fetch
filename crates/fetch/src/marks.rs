@@ -76,7 +76,7 @@ const ALL: [(Mark, &[u32], Group, &str); 27] = [
     (Mark::Contrast, &[82], Group::Accessibility, "Contrast can be changed"),
     (Mark::CameraComfort, &[67], Group::Accessibility, "Camera shake and motion can be reduced"),
     (Mark::Difficulty, &[78], Group::Accessibility, "Difficulty can be changed"),
-    (Mark::NoTimedInput, &[74], Group::Accessibility, "No quick reactions needed"),
+    (Mark::NoTimedInput, &[74], Group::Accessibility, "Can be played without timed button presses"),
     (Mark::OwnPace, &[80], Group::Accessibility, "Play at your own pace"),
     (Mark::SaveAnytime, &[79], Group::Accessibility, "Save at any time"),
     (Mark::WithoutSight, &[81], Group::Accessibility, "Can be played without sight"),

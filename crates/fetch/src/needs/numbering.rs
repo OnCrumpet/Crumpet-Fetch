@@ -19,6 +19,9 @@ pub struct Card {
     pub memory: Option<u64>,
     /// GeForce GT and the like, whose numbers were often given to older chips.
     loose: bool,
+    /// Of an AMD card from before the RX 5000, whose tiers above hold several cards each:
+    /// which way of numbering it is of, and its number there (870 of an HD 5870).
+    old: Option<(char, u32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,7 +219,14 @@ pub fn cards(text: &str) -> Vec<Card> {
                 open = read.is_some();
                 near = open;
                 if let Some((maker, (generation, tier), loose)) = read {
-                    found.push(Card { maker, generation, tier: (tier, 0), laptop: false, memory: None, loose });
+                    let of = number.parse::<u32>().unwrap_or_default();
+                    let old = match line {
+                        Some(Line::Hd) => Some(('h', of % 1000)),
+                        Some(Line::R9) => Some(('r', of % 100)),
+                        Some(Line::Rx) if of < 1000 => Some(('x', of % 100)),
+                        _ => None,
+                    };
+                    found.push(Card { maker, generation, tier: (tier, 0), laptop: false, memory: None, loose, old });
                 } else {
                     line = None;
                 }
@@ -306,13 +316,18 @@ impl Card {
     }
 }
 
+/// The same model, whatever memory either has.
+fn same_card(a: &Card, b: &Card) -> bool {
+    a.generation == b.generation && a.tier == b.tier && a.old == b.old
+}
+
 /// Is `a` certainly at least as fast as `b`? (Two of one maker; memory is not looked at.)
 fn card_at_least(a: &Card, b: &Card) -> bool {
     if a.maker != b.maker {
         return false;
     }
     let newer = a.generation - b.generation;
-    let same = newer == 0 && a.tier == b.tier;
+    let same = same_card(a, b);
     // A laptop's can be a good deal slower than its number: two generations make up for it.
     // Against another laptop's, or a desktop's below it, it stands as the desktop's does
     // only where both are the same.
@@ -324,6 +339,14 @@ fn card_at_least(a: &Card, b: &Card) -> bool {
     }
     if a.loose || b.loose {
         return b.loose && !a.loose && newer >= 1 && a.tier >= b.tier;
+    }
+    // Two old Radeons of one tier can be far apart: an HD 5450 and an HD 5670. Their own
+    // numbers tell, where both are of the same way of numbering.
+    if a.tier == b.tier && (a.old.is_some() || b.old.is_some()) {
+        return match (a.old, b.old) {
+            (Some((way, number)), Some((other, least))) => way == other && newer >= 0 && number >= least,
+            _ => false,
+        };
     }
     // Six generations are more than ten years: any of today's from the 50 up is faster
     // than the best of then.
@@ -338,8 +361,15 @@ pub fn card_does(here: &Card, asked: &Card) -> Option<bool> {
     }
     // (What is asked is the slower of the two in a laptop: then nothing is certain. Nor
     // where only the laptop's name sets them apart.)
-    let same = here.generation == asked.generation && here.tier == asked.tier;
-    (!asked.laptop && !same && card_at_least(asked, here)).then_some(false)
+    // Nor is a card "not enough" for being a little behind: an RX 480 beside the RX 580 it
+    // became, a 1660 SUPER beside a 1660 Ti. It takes two generations, or a real step down.
+    let step = match asked.maker {
+        Maker::Apple => asked.tier.1 > here.tier.1,
+        _ => asked.tier.0 >= here.tier.0 + 10,
+    };
+    let newer = asked.generation - here.generation;
+    let behind = newer >= 2 || step || (newer == 1 && asked.old.is_none() && asked.tier > here.tier);
+    (!asked.laptop && behind && !same_card(here, asked) && card_at_least(asked, here)).then_some(false)
 }
 
 /// A processor, read from a name.
@@ -408,6 +438,8 @@ pub fn processors(text: &str) -> Vec<Processor> {
                     _ => Build::Desktop,
                 };
                 let (generation, number) = (model as i32 / 1000, model % 1000);
+                // (The desktop's 8000s are laptop chips, with half the cache.)
+                let build = if generation == 8 && build == Build::Desktop { Build::Less } else { build };
                 let fast = after.starts_with('x');
                 found.push(Processor { maker: Maker::Amd, generation, tier, number, build, cache, fast });
             }
@@ -495,9 +527,17 @@ pub fn processor_does(here: &Processor, asked: &Processor) -> Option<bool> {
     if processor_at_least(here, asked) {
         return Some(true);
     }
-    // (A 5600 beside a 5600X is a few in a hundred slower: too close to call too weak.)
-    let near = here.generation == asked.generation && here.tier == asked.tier && here.number == asked.number;
-    (!near && asked.build == Build::Desktop && processor_at_least(asked, here)).then_some(false)
+    // (A 5600 beside a 5600X is a few in a hundred slower, and an i7-6700K is no slower than
+    // an i7-7700: too close to call too weak. It takes generations, or a tier less as well.)
+    let newer = asked.generation - here.generation;
+    let behind = match (asked.maker, asked.tier.saturating_sub(here.tier)) {
+        (Maker::Apple, _) => newer >= 2,
+        (Maker::Intel, 0) => newer >= 3,
+        (_, 0) => newer >= 2,
+        (_, 1..=3) => newer >= 1,
+        _ => true,
+    };
+    (behind && asked.build == Build::Desktop && processor_at_least(asked, here)).then_some(false)
 }
 
 #[cfg(test)]
@@ -521,7 +561,6 @@ mod tests {
         assert_eq!(card("NVIDIA GeForce RTX 3060", "GeForce GTX 1060 6GB"), Some(true));
         assert_eq!(card("NVIDIA GeForce GTX 1060 6GB", "GeForce RTX 2060 SUPER"), Some(false));
         assert_eq!(card("NVIDIA GeForce GTX 1050", "GTX 1060"), Some(false));
-        assert_eq!(card("NVIDIA GeForce RTX 2060", "Nvidia 2060 Super"), Some(false));
         assert_eq!(card("NVIDIA GeForce RTX 2070 SUPER", "Nvidia 2070"), Some(true));
         assert_eq!(card("NVIDIA GeForce RTX 4070 Ti SUPER", "RTX 4070 Ti"), Some(true));
         assert_eq!(card("AMD Radeon RX 6600 XT", "Radeon RX 580 8GB"), Some(true));
@@ -548,6 +587,47 @@ mod tests {
         assert_eq!(card("NVIDIA GeForce RTX 3060 Laptop GPU", "GTX 1060"), Some(true));
         assert_eq!(card("NVIDIA GeForce GTX 1050 Ti with Max-Q Design", "GTX 1060"), Some(false));
         assert_eq!(card("NVIDIA GeForce GTX 1060", "GTX 1070M"), None);
+    }
+
+    /// Seen as "strong enough" once: old Radeons whose numbers say little until all of each
+    /// is read. And as "too weak": cards and processors a few in a hundred apart, or the
+    /// same chip under its next name.
+    #[test]
+    fn neighbours_are_not_told_apart_by_more_than_their_numbers_say() {
+        for (here, asked) in [
+            ("ATI Radeon HD 5450", "HD 4870"),
+            ("ATI Radeon HD 5450", "HD 5670"),
+            ("AMD Radeon HD 6450", "HD 5770"),
+            ("AMD Radeon HD 6310", "HD 5770"),
+            ("AMD Radeon R7 250", "HD 7770"),
+            ("AMD Radeon HD 7750", "HD 7790"),
+            ("AMD Radeon RX 550", "RX 560"),
+            ("AMD Radeon HD 7850", "HD 7870"),
+            ("AMD Radeon HD 6850", "HD 5870"),
+        ] {
+            assert_ne!(card(here, asked), Some(true), "{here} for {asked}");
+        }
+        for (here, asked) in [
+            ("AMD Radeon HD 7970", "R9 280 3GB"),
+            ("AMD Radeon RX 480", "RX 580 8GB"),
+            ("ATI Radeon HD 5770", "HD 6450"),
+            ("NVIDIA GeForce GTX 1660 SUPER", "GTX 1660 Ti"),
+            ("NVIDIA GeForce RTX 2060", "Nvidia 2060 Super"),
+        ] {
+            assert_eq!(card(here, asked), None, "{here} for {asked}");
+        }
+        assert_eq!(card("AMD Radeon RX 580", "Radeon RX 480"), Some(true));
+        assert_eq!(card("AMD Radeon RX 480", "Radeon RX 480"), Some(true));
+        assert_eq!(card("AMD Radeon HD 5870", "HD 4850"), Some(true));
+        for (here, asked) in [
+            ("Intel(R) Core(TM) i7-6700K CPU @ 4.00GHz", "i7-7700"),
+            ("Intel(R) Core(TM) i5-8400 CPU @ 2.80GHz", "i5-9400F"),
+            ("Intel(R) Core(TM) i7-4770 CPU @ 3.40GHz", "i7-4790"),
+            ("Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz", "i7-9700"),
+            ("AMD Ryzen 7 8700F 8-Core Processor", "Ryzen 7 7700X"),
+        ] {
+            assert_eq!(processor(here, asked), None, "{here} for {asked}");
+        }
     }
 
     #[test]

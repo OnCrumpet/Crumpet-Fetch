@@ -140,11 +140,11 @@ pub enum Overall {
 impl Overall {
     pub fn label(&self) -> &'static str {
         match self {
-            Overall::RunsWell => "Runs well on this computer",
-            Overall::ShouldRun => "Should run on this computer",
+            Overall::RunsWell => "Strong enough to run it well",
+            Overall::ShouldRun => "Strong enough to run it",
             Overall::TooWeak(_) => "This computer is not enough for it",
             Overall::NoRoom => "Not enough free disk space for it",
-            Overall::CannotTell(_) => "Cannot tell whether it runs on this computer",
+            Overall::CannotTell(_) => "Cannot tell if this computer is strong enough",
         }
     }
 
@@ -381,15 +381,31 @@ impl Needs {
         }
         line(Part::Processor, asked.processor.clone(), here.processor.clone(), processor(asked, here), true);
         let verdict = match (asked.memory, here.memory) {
-            (Some(asked), Some(here)) => memory(asked, here),
+            (Some(asked), Some(has)) => {
+                // What is set aside for a processor's own graphics is not missing: a handheld
+                // with 16 GB may say that it has 12.
+                let kept: u64 = if discrete(here).is_empty() {
+                    here.graphics.iter().filter_map(|one| one.memory).fold(0, u64::saturating_add)
+                } else {
+                    0
+                };
+                match memory(asked, has) {
+                    Verdict::NotEnough if memory(asked, has.saturating_add(kept)) != Verdict::NotEnough => {
+                        Verdict::CannotTell
+                    }
+                    verdict => verdict,
+                }
+            }
             _ => Verdict::CannotTell,
         };
         let sized = |bytes: Option<u64>, gb| bytes.map(|bytes| in_words(bytes, gb)).unwrap_or_default();
         line(Part::Memory, sized(asked.memory, GIB), sized(here.memory, GIB), verdict, true);
         // A Mac's graphics are part of its processor, and pages may leave them out.
+        let mut card = Verdict::CannotTell;
         let in_processor = asked.graphics.is_empty() && !processors_of(&asked.processor, Maker::Apple).is_empty();
         if !in_processor {
             let (verdict, name) = graphics(asked, here);
+            card = verdict;
             line(Part::Graphics, asked.graphics.clone(), name, verdict, true);
         }
         if let Some(wanted) = asked.graphics_memory {
@@ -397,7 +413,12 @@ impl Needs {
             // of the computer's, as much as they need.
             let has = discrete(here).into_iter().filter_map(|(at, _)| here.graphics[at].memory).max();
             let verdict = has.map_or(Verdict::CannotTell, |has| Verdict::of(has as f64 >= wanted as f64 * 0.9));
-            line(Part::GraphicsMemory, in_words(wanted, GIB), sized(has, GIB), verdict, true);
+            // ("GTX 1060 6GB or RX 580 with 8GB VRAM": it may be the size of the other card alone.)
+            let others = verdict == Verdict::NotEnough && cards(&asked.graphics).len() > 1;
+            let verdict = if others { Verdict::CannotTell } else { verdict };
+            if !(others && card == Verdict::Enough) {
+                line(Part::GraphicsMemory, in_words(wanted, GIB), sized(has, GIB), verdict, true);
+            }
         }
         if own && here.os == Os::Windows && !asked.directx.is_empty() {
             // What Windows itself brings. Whether the graphics card keeps up is the card's line.
@@ -584,7 +605,7 @@ fn speed(text: &str, here: &Computer) -> Verdict {
         return Verdict::CannotTell;
     }
     let mut mhz: Option<u32> = None;
-    let mut cores = 1;
+    let mut cores: u32 = 1;
     for (n, word) in words.iter().enumerate() {
         let next = words.get(n + 1).copied().unwrap_or("");
         let number = word.strip_suffix("ghz").or((next == "ghz").then_some(*word)); // (not shown)
@@ -592,14 +613,21 @@ fn speed(text: &str, here: &Computer) -> Verdict {
         {
             mhz = mhz.max(Some((ghz * 1000.0) as u32));
         }
-        let many = match *word {
-            "dual" | "2" => 2,
-            "quad" | "4" => 4,
-            "hexa" | "six" | "6" => 6,
-            "octa" | "eight" | "8" => 8,
-            _ => 1,
-        };
-        if next.starts_with("core") {
+        // (In "Intel Core 2 Duo" it is a name.)
+        let named = matches!(words.get(n + 2), Some(&("2" | "duo" | "solo" | "quad" | "extreme")));
+        if next.starts_with("core") && !(next == "core" && named) {
+            let many = match *word {
+                "single" | "one" => 1,
+                "dual" | "two" => 2,
+                "quad" | "four" => 4,
+                "hexa" | "six" => 6,
+                "octa" | "eight" => 8,
+                number => match number.parse() {
+                    Ok(many) => many,
+                    // ("4 physical cores": how many is not known, and never taken for one.)
+                    Err(_) => return Verdict::CannotTell,
+                },
+            };
             cores = cores.max(many);
         }
     }

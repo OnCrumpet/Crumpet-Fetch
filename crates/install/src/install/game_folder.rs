@@ -21,12 +21,12 @@ pub fn game_folder(dirs: &Dirs, libraries: &[PathBuf], id: &AppId, program: Opti
                 None => gog::folder_of(dirs, program)?,
             }
         }
-        // (On Linux, Legendary puts the game in a folder of its own beside the prefix.)
-        SourceKind::Epic => match set_up(program?) {
-            Some(windows) => windows.join("game"),
-            None => epic::folder_of(dirs, program?)?,
+        // (On Linux, Legendary and Nile put the game in a folder of its own beside the prefix.)
+        SourceKind::Epic | SourceKind::Amazon => match (set_up(program?), id.source) {
+            (Some(windows), _) => windows.join("game"),
+            (None, SourceKind::Epic) => epic::folder_of(dirs, program?)?,
+            (None, _) => amazon::folder_of(dirs, program?)?,
         },
-        SourceKind::Amazon => amazon::folder_of(dirs, program?)?,
         _ => return None,
     };
     folder.is_dir().then_some(folder)
@@ -84,7 +84,8 @@ mod tests {
         // Epic's, beside its prefix or in a folder of its own; Amazon's.
         assert_eq!(of("epic:tidewave", Some(&run), &[]), None);
         let game = made(windows.join("game"));
-        assert_eq!(of("epic:tidewave", Some(&run), &[]), Some(game));
+        assert_eq!(of("epic:tidewave", Some(&run), &[]), Some(game.clone()));
+        assert_eq!(of("amazon:tidewave", Some(&run), &[]), Some(game));
         let own = made(dirs.applications.join("Epic/Tidewave"));
         assert_eq!(of("epic:tidewave", Some(&own.join("bin/tidewave.exe")), &[]), Some(own));
         let own = made(dirs.applications.join("Amazon/Tidewave"));

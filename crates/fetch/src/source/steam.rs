@@ -622,7 +622,9 @@ impl Steam {
         if !crate::model::valid_key(SourceKind::Steam, key) {
             return Err(Error::NotFound(format!("\"{key}\" is not a Steam app number")));
         }
-        self.details_in(key, *LANGUAGE.read().unwrap())
+        // (Let go of before the request: a change of language would wait for all of it.)
+        let language = *LANGUAGE.read().unwrap();
+        self.details_in(key, language)
     }
 
     /// The same in one language, by Steam's name for it.

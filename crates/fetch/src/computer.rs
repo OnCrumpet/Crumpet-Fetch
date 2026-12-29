@@ -273,6 +273,26 @@ mod system {
         }
     }
 
+    /// What a program says, if it is done in time: with a driver that hangs, one that asks
+    /// it never is. (For a few lines: more than a pipe holds would keep it waiting.)
+    fn said_within(program: &mut std::process::Command, most: std::time::Duration) -> Option<String> {
+        use std::io::Read;
+        use std::process::Stdio;
+        let started = std::time::Instant::now();
+        let mut running = program.stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
+        while running.try_wait().ok()?.is_none() {
+            if started.elapsed() > most {
+                // (Not waited for: one stuck in the driver does not end when told to.)
+                let _ = running.kill();
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let mut said = Vec::new();
+        running.stdout.take()?.read_to_end(&mut said).ok()?;
+        Some(String::from_utf8_lossy(&said).into_owned())
+    }
+
     /// A battery of its own (not a mouse's, which says that it is a device's).
     fn on_battery() -> bool {
         let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap_or_default();
@@ -286,12 +306,9 @@ mod system {
         // NVIDIA's own driver tells a card's name and memory only to its own program.
         let mut found = Vec::new();
         if Path::new("/proc/driver/nvidia/version").exists() {
-            let asked = std::process::Command::new("nvidia-smi")
-                .args(["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"])
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .output();
-            if let Ok(answer) = asked.as_ref().map(|out| String::from_utf8_lossy(&out.stdout)) {
+            let mut asked = std::process::Command::new("nvidia-smi");
+            asked.args(["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"]);
+            if let Some(answer) = said_within(&mut asked, std::time::Duration::from_secs(5)) {
                 found = nvidia_cards(&answer);
             }
         }
