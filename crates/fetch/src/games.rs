@@ -333,4 +333,30 @@ mod tests {
         assert_eq!(names(Wanted { source: Some(SourceKind::Gog), ..Wanted::default() }, Order::Name), ["Ember Row"]);
         assert_eq!(names(Wanted { words: "row em".into(), ..Wanted::default() }, Order::Name), ["Ember Row"]);
     }
+
+    #[test]
+    fn a_copy_another_program_keeps_is_started_by_whoever_has_it() {
+        use crate::elsewhere::{Ask, Launcher, Through};
+        let through = |launcher| Some(Through::new(launcher, Ask::Words(Vec::new())));
+        let owned = at(SourceKind::Gog, "9", "Glasswing");
+        let heroics = Copy { installed: true, through: through(Launcher::Heroic), ..owned.clone() };
+        let here = Copy { installed: true, ..owned.clone() };
+        let whose = |copies: Vec<Copy>| {
+            let games = joined(copies);
+            assert_eq!((games.len(), games[0].copies.len()), (1, 1));
+            games[0].first().through.as_ref().map(|through| through.launcher)
+        };
+        assert_eq!(whose(vec![owned.clone(), heroics.clone()]), Some(Launcher::Heroic));
+        assert_eq!(whose(vec![heroics.clone(), owned]), Some(Launcher::Heroic));
+        // Installed twice: the one Crumpet or the store itself keeps.
+        assert_eq!(whose(vec![heroics.clone(), here.clone()]), None);
+        assert_eq!(whose(vec![here, heroics]), None);
+    }
+
+    #[test]
+    fn two_programs_games_of_one_name_are_one_and_two_of_one_programs_are_two() {
+        let other = |key: &str| at(SourceKind::Elsewhere, key, "Tidewater");
+        assert_eq!(joined([other("lutris/1"), other("steam/7"), at(SourceKind::Epic, "0a", "Tidewater")]).len(), 1);
+        assert_eq!(joined([other("lutris/1"), other("lutris/2")]).len(), 2);
+    }
 }

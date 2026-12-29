@@ -32,7 +32,9 @@ fn within(finder: &mut Finder, home: &Path, flatpak: bool) {
             folder,
             ..Through::new(HEROIC, Ask::Address(format!("heroic://launch/{runner}/{app}")))
         }; // (not shown)
-        let time = times.get(app).cloned().unwrap_or_default();
+           // (Heroic's store takes a dot in a name for one thing within another, and every id of
+           // Amazon's has some.)
+        let time = app.split('.').try_fold(&times, |within, part| within.get(part)).cloned().unwrap_or_default();
         if !plain_word(app) {
             return None;
         }

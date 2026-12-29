@@ -207,4 +207,19 @@ mod tests {
         }
         assert!(sections("\"a\"=\"b\"\r\n[x\r\n\"").is_empty());
     }
+
+    /// Of a real Windows: a key every one has, with its values.
+    #[cfg(windows)]
+    #[test]
+    fn windows_own_registry_is_read() {
+        let scratch = std::env::temp_dir().join(format!("crumpet-registry-{}", std::process::id()));
+        let registry = Registry::here(&scratch);
+        let key = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+        let found = registry.under(key);
+        let itself = found.iter().find(|section| section.key.eq_ignore_ascii_case(key)).expect("the key itself");
+        assert!(itself.get("ProductName").contains("Windows"), "{itself:?}");
+        assert!(registry.has("HKEY_CLASSES_ROOT\\http") && !registry.has("HKEY_CLASSES_ROOT\\crumpet-no-such-thing"));
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0, "the file is removed again");
+        let _ = std::fs::remove_dir_all(scratch);
+    }
 }

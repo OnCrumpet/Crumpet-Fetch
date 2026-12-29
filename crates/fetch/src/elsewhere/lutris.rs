@@ -9,6 +9,18 @@ use std::collections::HashSet;
 
 const LUTRIS: Launcher = Launcher::Lutris;
 
+/// What Lutris calls the launchers it installs, which are no games. (From its services'
+/// `client_installer`, and the pages of its site.)
+const LAUNCHERS: [&str; 7] = [
+    "epic-games-store",
+    "battlenet",
+    "ea-app",
+    "ubisoft-connect",
+    "steam-wine",
+    "gog-galaxy",
+    "rockstar-games-launcher",
+];
+
 pub(super) fn find(finder: &mut Finder) {
     let places = finder.places;
     if places.os == Os::Linux {
@@ -32,6 +44,10 @@ fn within(finder: &mut Finder, data: &Path, cache: &Path, flatpak: bool) {
         let number = |column: &str| games.get(row, column).number();
         let id = number("id") as i64;
         if number("installed") != 1.0 || number("hidden") == 1.0 || id < 1 || hidden.contains(&id) {
+            continue;
+        }
+        // Another launcher, put there by Lutris so that its games can be.
+        if LAUNCHERS.contains(&text("slug")) {
             continue;
         }
         let through = Through {

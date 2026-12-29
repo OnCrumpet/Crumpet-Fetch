@@ -150,10 +150,10 @@ fn text(message: &[u8], number: u64) -> String {
 /// What stands in the first `<name …>…</name>` of an XML file, with the few signs it writes
 /// in another way put back. (The two files read here are small and plain.)
 fn in_tag(xml: &str, name: &str) -> Option<String> {
-    let (_, rest) = xml.split_once(&format!("<{name}"))?;
-    let (_, rest) = rest.strip_prefix([' ', '>', '\t', '\r', '\n']).map(|_| rest)?.split_once('>')?;
-    let said = rest.split_once('<')?.0;
-    Some(unmarked(said.trim()))
+    // (`<contentIDs>` begins as `<contentID>` does.)
+    let mut marks = xml.split('<').filter_map(|mark| mark.strip_prefix(name));
+    let mark = marks.find(|mark| mark.starts_with(['>', ' ', '\t', '\r', '\n']))?;
+    Some(unmarked(mark.split_once('>')?.1.trim()))
 }
 
 /// The value of an attribute of the first `<name …>`.

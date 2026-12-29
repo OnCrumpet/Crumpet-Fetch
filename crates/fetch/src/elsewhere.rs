@@ -257,7 +257,7 @@ pub struct Through {
 }
 
 impl Through {
-    fn new(launcher: Launcher, ask: Ask) -> Through {
+    pub(crate) fn new(launcher: Launcher, ask: Ask) -> Through {
         Through { launcher, flatpak: false, ask, program: None, folder: None, own_name: false }
     }
 
@@ -341,7 +341,11 @@ impl Places {
             },
             windows: var("SystemRoot").unwrap_or_default(), // (not shown)
             applications,
-            programs: dirs.programs.clone(),
+            programs: match os {
+                // (Where Debian and Ubuntu put Lutris, and which is not on every PATH there.)
+                Os::Linux => dirs.programs.iter().cloned().chain(["/usr/games".into()]).collect(), // (not shown)
+                _ => dirs.programs.clone(),
+            },
             flatpak: dirs.flatpak.clone(),
             flatpak_roots: dirs.flatpak_roots.clone(),
             steam_roots: crate::source::steam::roots(os),
