@@ -15,9 +15,9 @@ pub struct System {
     /// What folders of its games are called, besides the names above (small letters and
     /// digits only): what RetroPie, ES-DE and EmuDeck call them, and common short forms.
     pub folders: &'static [&'static str],
-    /// RetroArch's cores for it, the one to prefer first. (The order was chosen
-    /// here, for running well on most computers. Any other core for the system that is
-    /// installed does as well.)
+    /// RetroArch's cores for it, the one to prefer first of those that are here. (The
+    /// order was chosen here, for running well on most computers. Any other core for the
+    /// system that is installed does as well.) Which one to get is [`System::core_to_get`]'s.
     pub cores: &'static [&'static str],
 }
 
@@ -26,16 +26,23 @@ impl System {
     pub fn takes(&self, ending: &str) -> bool {
         self.endings.contains(&ending) || self.shared.contains(&ending)
     }
+
+    /// The core to get for it where none is here: one under a free licence. `None` where
+    /// there is no such core, and another program has to do.
+    pub fn core_to_get(&self) -> Option<&'static str> {
+        self.cores.iter().copied().find(|core| !NOT_FREE.contains(core))
+    }
 }
 
+/// Cores that may not be used in anything that earns money, as their notes say
+/// (`license`, read in `libretro-core-info` on 2026-12-29). One that is here is the
+/// person's own choice and is used; none of them is ever got for somebody.
+const NOT_FREE: [&str; 4] = ["snes9x", "genesis_plus_gx", "picodrive", "fmsx"];
+
 macro_rules! systems {
-    ($($key:literal, $name:literal, $database:literal, [$($ending:literal)*], [$($shared:literal)*], [$($folder:literal)*], [$($core:literal)*];)*) => {
-        /// All of them. Endings and databases are as RetroArch's own notes on its cores
-        /// have them (`dist/info` in libretro's `libretro-super`, read 2026-12-23).
-        ///
-        /// Arcade games are not here: their files have short codes for names, and which
-        /// file works depends on the version of the core. [To be done.]
-        pub const SYSTEMS: &[System] = &[$(System {
+    ($(#[$about:meta])* $list:ident: $($key:literal, $name:literal, $database:literal, [$($ending:literal)*], [$($shared:literal)*], [$($folder:literal)*], [$($core:literal)*];)*) => {
+        $(#[$about])*
+        pub const $list: &[System] = &[$(System {
             key: $key,
             name: $name,
             database: $database,
@@ -49,6 +56,10 @@ macro_rules! systems {
 
 // (not shown) Every name here is a product's own, the same in every language.
 systems! {
+    /// Those [`super::look`] finds games of. Endings and databases are as RetroArch's own
+    /// notes on its cores have them (`dist/info` in libretro's `libretro-super`, read
+    /// 2026-12-23).
+    SYSTEMS:
     "nes", "Nintendo Entertainment System", "Nintendo - Nintendo Entertainment System", ["nes" "unf" "unif"], [], ["nes" "famicom" "nintendo" "nesfamicom"], ["mesen" "fceumm" "nestopia"];
     "fds", "Famicom Disk System", "Nintendo - Family Computer Disk System", ["fds"], [], ["fds" "famicomdisk"], ["mesen" "fceumm" "nestopia"];
     "snes", "Super Nintendo", "Nintendo - Super Nintendo Entertainment System", ["sfc" "smc" "swc" "fig"], [], ["snes" "sfc" "superfamicom" "snesna" "supernes" "supernintendoentertainmentsystem"], ["snes9x" "bsnes" "mesen-s"];
@@ -86,4 +97,21 @@ systems! {
     "c64", "Commodore 64", "Commodore - 64", ["d64" "t64" "g64" "crt" "d81"], ["prg" "tap" "m3u"], ["c64" "commodore64"], ["vice_x64" "vice_x64sc"];
     "amiga", "Amiga", "Commodore - Amiga", ["adf" "adz" "ipf" "lha"], ["dms" "hdf" "m3u"], ["amiga" "amiga500" "amiga1200" "amiga600" "commodoreamiga"], ["puae" "puae2021"];
     "zxspectrum", "ZX Spectrum", "Sinclair - ZX Spectrum", ["tzx" "z80"], ["tap" "sna" "dsk" "trd" "scl"], ["zxspectrum" "spectrum" "zx"], ["fuse"];
+}
+
+systems! {
+    /// Further ones, whose games are for programs of their own ([`super::emulators`]) more
+    /// than for RetroArch: [`super::look_at_all`] finds these too. A game of the
+    /// PlayStation 3, of MS-DOS or of ScummVM is a folder as often as a file, which
+    /// [`super::folders`] tells.
+    MORE:
+    "ps2", "PlayStation 2", "Sony - PlayStation 2", [], ["iso" "chd" "cso" "zso" "cue" "bin" "img" "mdf" "nrg" "gz" "m3u"], ["ps2" "sonyplaystation2"], ["pcsx2"];
+    "ps3", "PlayStation 3", "Sony - PlayStation 3", [], ["iso"], ["ps3" "sonyplaystation3"], [];
+    "wiiu", "Wii U", "Nintendo - Wii U", ["wua" "wud" "wux"], ["rpx"], ["wiiu" "nintendowiiu"], [];
+    "3ds", "Nintendo 3DS", "Nintendo - Nintendo 3DS", ["3ds" "3dsx" "cci" "cxi" "zcci" "zcxi" "z3dsx"], [], ["3ds" "n3ds"], ["azahar" "citra"];
+    "xbox", "Xbox", "Microsoft - Xbox", ["xiso"], ["iso"], ["xbox" "microsoftxbox"], [];
+    "supergrafx", "SuperGrafx", "NEC - PC Engine SuperGrafx", ["sgx"], ["pce"], ["supergrafx" "sgfx" "pcenginesupergrafx"], ["mednafen_supergrafx" "mednafen_pce" "geargrafx"];
+    "dos", "MS-DOS", "DOS", ["dosz"], ["exe" "com" "bat"], ["dos" "msdos" "pc" "dosbox"], ["dosbox_pure" "dosbox_core"];
+    "scummvm", "ScummVM", "ScummVM", ["scummvm"], ["svm"], ["scummvm" "scumm"], ["scummvm"];
+    "arcade", "Arcade", "MAME", [], [], ["arcade" "mame" "fbneo" "finalburnneo" "fba" "neogeo" "cps1" "cps2" "cps3"], ["mame"];
 }

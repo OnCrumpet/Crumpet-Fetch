@@ -23,8 +23,9 @@
 | `anticheat.json` | Games whose anti-cheat keeps them from running through Proton, by players' reports: those marked "Denied" (turned away by their makers) or "Broken", without a version made for Linux. Name, status, anti-cheat, Steam number and a link only | [AreWeAntiCheatYet](https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet)'s `games.json`, fetched 2026-12-24 and cut down. Crumpet Market fetches the whole list again once a day (`anticheat::load`) | MIT |
 | `tested.json` | Which apps Crumpet's own testers tried, on what, and how it went. | [Crumpet-Fetch-Recipes](https://github.com/OnCrumpet/Crumpet-Fetch-Recipes)' `tests`, written by the testers. Crumpet Market fetches the list again once a day (`tested::load`) | CC0-1.0 |
 | `linuxphoneapps.json` | Apps that testers found to work well on a phone (rated 4 or 5 of 5): AppStream id, that rating and package names only | [LinuxPhoneApps.org](https://linuxphoneapps.org)'s `api/apps.json`, fetched 2026-12-21 and cut down by `scripts/linuxphoneapps.py`, with the packages' names from [Repology](https://repology.org). Not fetched again: its maintainer said work on it stops in 2026 | CC BY-SA 4.0; the file made from it is under the same licence |
+| `game-facts.bin` | Games for older consoles and computers: kind, maker, year and players, by system and name; the full names of arcade and ScummVM games by the short words their files go by. Nothing else of the database: no checksums, no descriptions | [libretro-database](https://github.com/libretro/libretro-database) at commit `ebd05369` of 2026-12-28, distilled by `scripts/game_facts.py`, which says how to make it anew | CC BY-SA 4.0, and so is this file |
 
-All fetched 2026-11-21. `web-top.txt` and `adult-hosts.txt.gz` go stale and want
+All fetched 2026-11-21 where no other day is named. `web-top.txt` and `adult-hosts.txt.gz` go stale and want
 refreshing now and then; nothing in Crumpet Market fetches them at run time.
 `web-top.txt` was gone through by hand on 2026-12-27 (its first line says what was
 left out). A list fetched anew brings those sites back: compare it with the one here, and

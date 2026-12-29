@@ -9,10 +9,11 @@
 //!
 //! Which program starts them, and with what, is [`retroarch`]'s.
 
+pub mod facts;
 pub mod retroarch;
 mod systems;
 
-pub use systems::{System, SYSTEMS};
+pub use systems::{System, MORE, SYSTEMS};
 
 use crate::games::Copy;
 use crate::model::SourceKind;
@@ -401,6 +402,11 @@ pub fn places(home: &Path) -> Vec<PathBuf> {
     // (Where desktops put drives, by the system: a folder for each person, or none.)
     let drives = [Path::new("/run/media").join(&user), Path::new("/media").join(&user), "/mnt".into()];
     std::iter::once(home.to_path_buf()).chain(drives.iter().flat_map(|place| folders_in(place))).collect()
+}
+
+/// The system of this key, of all that are known.
+pub fn system(key: &str) -> Option<&'static System> {
+    SYSTEMS.iter().chain(MORE).find(|system| system.key == key)
 }
 
 #[cfg(test)]
