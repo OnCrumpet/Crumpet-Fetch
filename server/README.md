@@ -5,7 +5,7 @@ nothing in an app people download is secret. This small server has those keys an
 questions on. Apps built on Crumpet Fetch work without it: only what is listed here is missing.
 
 It makes no list of its own and writes nothing down. An answer stays in its memory for a few
-minutes. It sees what any website sees of whoever asks: the question and their network address.
+minutes, and which game a number is for a day. It sees what any website sees of whoever asks: the question and their network address.
 
 | It is asked | For | File |
 |---|---|---|

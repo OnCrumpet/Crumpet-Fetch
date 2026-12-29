@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import { forget } from "./common.mjs";
+import { MOST_GAMES } from "./live.mjs";
 import worker from "./worker.mjs";
 
 const KEY = { TWITCH_CLIENT_ID: "id", TWITCH_CLIENT_SECRET: "hidden" };
@@ -111,6 +112,30 @@ test("a game Twitch does not have is looked for again after an hour", async (t) 
   t.mock.timers.tick(60 * 1000);
   twitch.games = games;
   assert.equal((await (await get()).json()).streams.length, 4);
+});
+
+test("a full memory forgets the oldest game, never one it is being asked for", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  twitch.games = (query) => query.getAll("igdb_id").filter((number) => number !== "9").map((number) => ({ id: `g${number}`, igdb_id: number }));
+  const two = "https://server.example.com/v1/live?igdb=9&igdb=113112&language=de";
+  assert.notEqual((await (await get(two)).json()).streams.length, 0);
+  for (let at = 0; at < MOST_GAMES - 2; at += 5) {
+    const five = Array.from({ length: Math.min(5, MOST_GAMES - 2 - at) }, (_, n) => `igdb=${1_000_000 + at + n}`);
+    await get(`https://server.example.com/v1/live?${five.join("&")}&language=de`);
+  }
+  // Now 113112 is among the oldest, and 9 has to be looked for again.
+  t.mock.timers.tick(61 * 60 * 1000);
+  sent = [];
+  assert.notEqual((await (await get(two)).json()).streams.length, 0);
+  assert.deepEqual(asked("games").map((one) => one.url.searchParams.getAll("igdb_id")), [["9"]]);
+  // One more than it holds makes the oldest go, which that same question is about too.
+  const more = await get("https://server.example.com/v1/live?igdb=9&igdb=113112&igdb=8&language=de");
+  assert.notEqual((await more.json()).streams.length, 0);
+  assert.deepEqual(asked("streams").at(-1).url.searchParams.getAll("game_id"), ["g113112", "g8"]);
+  sent = [];
+  await get("https://server.example.com/v1/live?igdb=113112&language=de");
+  await get("https://server.example.com/v1/live?igdb=1000400&language=de");
+  assert.deepEqual(asked("games").map((one) => one.url.searchParams.getAll("igdb_id")), [["113112"]]);
 });
 
 test("nobody streaming it is an answer", async () => {

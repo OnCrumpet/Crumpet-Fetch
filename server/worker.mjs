@@ -3,7 +3,7 @@
 //
 // It is a Cloudflare Worker, and with server.mjs an ordinary Node program: nothing in it
 // needs Cloudflare. It writes nothing down: no questions, no addresses, no answers beyond
-// the few minutes each may be kept in memory.
+// the few minutes each may be kept in memory (which game a number is, a day).
 
 import { said, Trouble } from "./common.mjs";
 import { listings, profile } from "./listings.mjs";

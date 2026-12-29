@@ -66,9 +66,10 @@ pub fn allowed(family_mode: bool) -> bool {
     !family_mode
 }
 
-/// A number of IGDB's: digits, and no more than such a number has.
+/// A number of IGDB's as the server takes it, which refuses the whole question for a wrong
+/// one: digits, not beginning with a nought, and no more than such a number has.
 pub(crate) fn is_number(text: &str) -> bool {
-    (1..=12).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit())
+    (1..=12).contains(&text.len()) && !text.starts_with('0') && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The numbers to ask by, of the item an app was matched to. None where only its name and
@@ -193,7 +194,7 @@ pub fn picture_of(http: &dyn Http, stream: &Stream) -> Option<Vec<u8>> {
 /// Somebody's words as one line of at most `most` letters, without the marks that turn
 /// the writing around or hide in it: they would reach into the text beside it.
 fn line(text: &str, most: usize) -> String {
-    let hidden = |c: char| matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let hidden = |c: char| matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
     let plain: String = text.chars().filter(|c| !hidden(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
     let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     if plain.chars().count() <= most {
@@ -224,7 +225,7 @@ mod tests {
             }
         }
         fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, max: u64) -> Result<Vec<u8>> {
-            assert!(fits(url) && !fits("https://192.168.1.1/a.jpg") && max < 5_000_000);
+            assert!(fits(url) && !fits("https://static-cdn.jtvnw.net.evil.example/a.jpg") && max < 5_000_000);
             Ok(b"a picture".to_vec())
         }
         fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
@@ -275,7 +276,9 @@ mod tests {
         let web = server(TWO);
         assert!(streams(&web, "", &numbers(&["1"]), "en").unwrap().is_empty());
         assert!(streams(&web, "https://server.example", &[], "en").unwrap().is_empty());
-        assert!(streams(&web, "https://server.example", &numbers(&["", "1&x=2", "hades"]), "en").unwrap().is_empty());
+        assert!(streams(&web, "https://server.example", &numbers(&["", "0", "007", "1&x=2", "hades"]), "en")
+            .unwrap()
+            .is_empty());
         assert!(web.1.lock().unwrap().is_empty());
         assert!(!allowed(true) && allowed(false), "Family mode asks for none");
     }
@@ -299,7 +302,7 @@ mod tests {
             {"channel":"no_viewers","labels":[]},
             {"channel":"negative","viewers":-1,"labels":[]},
             "not a stream",
-            {"channel":"plain","title":"a\u202eb\n\u0007 c","viewers":2,"picture":"https://evil.example/static-cdn.jtvnw.net/a.jpg","labels":[]},
+            {"channel":"plain","title":"a\u202e\u061cb\n\u0007 c","viewers":2,"picture":"https://static-cdn.jtvnw.net.evil.example/a.jpg","labels":[]},
             {"channel":"PLAIN","viewers":2,"labels":[]}]}"#,
         )
         .unwrap();

@@ -17,6 +17,8 @@ const HOUR = 60 * 60 * 1000;
 // The most streams asked for at a time, and so many are enough in the person's language.
 const MOST = 20;
 const ENOUGH = 12;
+// The most games remembered.
+export const MOST_GAMES = 5000;
 
 let token = { value: "", until: 0 };
 let quiet = 0;
@@ -78,16 +80,22 @@ async function twitch(what, query, env) {
 
 // Twitch's own numbers for the games with these numbers at IGDB.
 async function known(igdb, env) {
-  const unknown = igdb.filter((number) => !(games.get(number)?.until > Date.now()));
+  // (What this question needs is held here too: what is forgotten below to make room may be
+  // part of it.)
+  const ids = new Map(igdb.map((number) => [number, games.get(number)]));
+  const unknown = igdb.filter((number) => !(ids.get(number)?.until > Date.now()));
   if (unknown.length) {
     const found = await twitch("games", unknown.map((number) => ["igdb_id", number]), env);
     for (const number of unknown) {
       const id = found.find((game) => String(game?.igdb_id) === number)?.id;
-      if (games.size >= 5000) games.delete(games.keys().next().value);
-      games.set(number, { id, until: Date.now() + (id ? DAY : HOUR) });
+      const game = { id, until: Date.now() + (id ? DAY : HOUR) };
+      ids.set(number, game);
+      games.delete(number);
+      if (games.size >= MOST_GAMES) games.delete(games.keys().next().value);
+      games.set(number, game);
     }
   }
-  return igdb.map((number) => games.get(number)?.id).filter(Boolean);
+  return igdb.map((number) => ids.get(number)?.id).filter(Boolean);
 }
 
 async function streaming({ igdb, language }, env) {
