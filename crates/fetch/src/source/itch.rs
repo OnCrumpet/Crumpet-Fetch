@@ -398,6 +398,8 @@ impl Itch {
             _ => "",
         };
         // (Its own order of the parts: a sorting first, then the system, then a kind.)
+        // [For a Mac it has the last two the other way round, and leads there from here: seen
+        // on 2026-12-29.]
         let first = [TOP, NEW, SALE, FREE].contains(&list);
         let parts = if first { [list, system] } else { [system, list] };
         let path = parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("/");
