@@ -249,8 +249,10 @@ pub fn installed_at(root: &Path, name: &str) -> Option<(String, Option<String>)>
         return None;
     }
     let here = root.join("apps").join(name).join("current"); // (not shown)
+                                                             // (Named "scoop-…" since version 0.6; what an older Scoop installed keeps its names.)
     let read = |file: &str| -> Option<serde_json::Value> {
-        let text = std::fs::read_to_string(here.join(file)).ok()?;
+        let names = [format!("scoop-{file}"), file.to_string()];
+        let text = names.iter().find_map(|name| std::fs::read_to_string(here.join(name)).ok())?;
         serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
     };
     let version = read("manifest.json")?.get("version")?.as_str()?.to_string(); // (not shown)

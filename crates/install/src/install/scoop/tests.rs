@@ -42,8 +42,8 @@ impl Windows {
     fn put(&self, name: &str, list: &str, version: &str) {
         let here = self.root().join("apps").join(name).join("current");
         std::fs::create_dir_all(&here).unwrap();
-        std::fs::write(here.join("manifest.json"), format!("{{\"version\": \"{version}\"}}")).unwrap();
-        std::fs::write(here.join("install.json"), format!("{{\"bucket\": \"{list}\"}}")).unwrap();
+        std::fs::write(here.join("scoop-manifest.json"), format!("{{\"version\": \"{version}\"}}")).unwrap();
+        std::fs::write(here.join("scoop-install.json"), format!("{{\"bucket\": \"{list}\"}}")).unwrap();
     }
 
     fn list(&self, list: &str) {
