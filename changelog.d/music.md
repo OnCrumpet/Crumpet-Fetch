@@ -5,4 +5,4 @@
   Nothing is played, and no key is needed.
 - `music::front` has what every app's page of music shows and in what order.
 - `music::about` has artists' photos and descriptions from Wikimedia Commons and Wikipedia.
-- `crumpet-fetch music` shows all of it in a terminal.
+- `crumpet-fetch music` shows them in a terminal (not what is on a server of your own).
