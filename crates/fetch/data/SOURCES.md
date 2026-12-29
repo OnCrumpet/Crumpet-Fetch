@@ -3,7 +3,7 @@
 | File | What it is | From | Licence |
 |---|---|---|---|
 | `index.json` | Apps made for a TV, for the TV's own row, and names for some others | Written for Crumpet Market | CC0-1.0 |
-| `essentials.json` | The apps and websites people look for by name, with the ids each goes by at every source and the devices it suits. Not how high any stands: that is worked out from the stores' numbers (`charts.rs`) | Written for Crumpet Market; every id checked to exist | CC0-1.0 |
+| `essentials.json` | The apps and websites people look for by name, with the ids each goes by at every source and the devices it suits. Not how high any stands: that is worked out from public numbers (`charts.rs`) | Written for Crumpet Market; every id checked to exist | CC0-1.0 |
 | `related.json` | Apps that are different ways to use one service | Written for Crumpet Market; every id checked to exist | CC0-1.0 |
 | `web.json` | About a hundred and fifty well-known websites, with names and what each is for | Written for Crumpet Market; every address checked to answer | CC0-1.0 |
 | `web-top.txt` | Hosts among the 1,000 most visited by Chrome's users | The Chrome UX Report, through [zakird/crux-top-lists](https://github.com/zakird/crux-top-lists); tidied (see the file's first line) | CC BY 4.0: "CrUX datasets by Google are licensed under a Creative Commons Attribution 4.0 International License" ([Google](https://developer.chrome.com/docs/crux/methodology), read 2026-12-02) |
@@ -11,7 +11,7 @@
 | `gambling-hosts.txt.gz` | Addresses of gambling sites | The "gambling" extension of [StevenBlack/hosts](https://github.com/StevenBlack/hosts), from lists by BigDargon and Sinfonietta | MIT |
 | `piracy-hosts.txt.gz` | Addresses of sites known for piracy | [The Block List Project](https://github.com/blocklistproject/Lists)'s piracy list. Short: it misses a good deal | MIT by the list's own header (the repository is marked Unlicense) |
 | `play.txt` | Well-known apps on Google Play, by package name | Written for Crumpet Market; every page opened on 2026-12-24 | CC0-1.0 |
-| `play-installs.txt` | How many have installed each app of Google Play's that the other lists name, at least: the round figure on its page | Each app's own page on [Google Play](https://play.google.com), which its `robots.txt` leaves open to programs, read by `scripts/play-installs.py` on 2026-12-28 | Facts, one number for each app; nothing else is taken from the pages |
+| `well-known.txt` | How much each website that the other lists name is visited, and in how many languages Wikipedia tells of each website and app | The Chrome UX Report, through [zakird/crux-top-lists](https://github.com/zakird/crux-top-lists), and [Wikidata](https://www.wikidata.org), both read by `scripts/well-known.py` on 2026-12-29 | CC BY 4.0, as `web-top.txt` (the report); [CC0-1.0](https://www.wikidata.org/wiki/Wikidata:Licensing) (Wikidata) |
 | `tlds.txt` | The endings an internet address can have | [IANA's list of top-level domains](https://data.iana.org/TLD/tlds-alpha-by-domain.txt), fetched 2026-12-24 | A list of facts, published for anyone to use |
 | `alike.json` | Apps of one kind that someone looking for one would want to be shown the others of | Written for Crumpet Market | CC0-1.0 |
 | `cautions.json` | Programs a source still offers that have closed, are replaced or are very old, and programs for Windows that can't do their job on Linux, each with where that is said | Written for Crumpet Market | CC0-1.0 |
@@ -29,8 +29,8 @@
 
 All fetched 2026-11-21. `web-top.txt` and `adult-hosts.txt.gz` go stale and want
 refreshing now and then; nothing in Crumpet Market fetches them at run time.
-`play-installs.txt` is made again before a release and after an app of Google Play's is
-added to a list.
+`well-known.txt` is made again before a release and after a website or an app is added to
+a list.
 `web-top.txt` was gone through by hand on 2026-12-27 (its first line says what was
 left out). A list fetched anew brings those sites back: compare it with the one here, and
 go through what is new in the same way.
