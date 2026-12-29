@@ -72,3 +72,68 @@ jobs:
           Say 'log'; Get-ChildItem -Recurse "$env:LOCALAPPDATA\crumpet","$env:APPDATA\crumpet" -Filter *.log | ForEach-Object { Get-Content $_ -Tail 150 }
           exit 0
 
+  mended-mac:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --workspace
+      - shell: python
+        run: |
+          def change(file, before, after):
+              file = 'crates/install/src/install/' + file
+              text = open(file, encoding='utf-8').read()
+              assert before in text, before
+              open(file, 'w', encoding='utf-8', newline='').write(text.replace(before, after, 1))
+          change('sparkle.rs', 'let _ = std::fs::remove_dir_all(&old);', 'let _ = &old;')
+          change('sparkle.rs', 'if new.build != build {', 'if new.build.is_empty() {')
+          change('sparkle.rs', 'starts_with(&inside)', 'starts_with("/no/such/place")')
+          change('sparkle.rs', 'wanted.contains("anchor apple")', 'wanted.contains("no such words")')
+      - run: cargo test -p crumpet-fetch-install --lib -- install::sparkle || echo "faults put in, as above"
+        shell: bash
+
+  mended-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --workspace
+      - shell: python
+        run: |
+          def change(file, before, after):
+              file = 'crates/install/src/install/' + file
+              text = open(file, encoding='utf-8').read()
+              assert before in text, before
+              open(file, 'w', encoding='utf-8', newline='').write(text.replace(before, after, 1))
+          change('fonts.rs', 'let gone = std::fs::remove_file(folder.join(LICENCE)).is_ok();', 'let gone = false;')
+      - run: cargo test -p crumpet-fetch-install --lib -- install::fonts || echo "faults put in, as above"
+        shell: bash
+
+  trial-mac:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build -p crumpet-fetch-cli
+      - run: |
+          set +e
+          c=$PWD/target/debug/crumpet-fetch; say() { echo "=== $*"; }
+          say 'an older Rectangle, from its maker'
+          curl -fsSL -o r.dmg https://github.com/rxhanson/Rectangle/releases/download/v0.80/Rectangle0.80.dmg
+          hdiutil attach -nobrowse -mountpoint /tmp/r r.dmg; ditto /tmp/r/Rectangle.app /Applications/Rectangle.app; hdiutil detach /tmp/r
+          for app in /Applications/*.app; do plutil -extract SUFeedURL raw "$app/Contents/Info.plist" 2>/dev/null && echo "  $app"; done
+          v() { plutil -extract CFBundleShortVersionString raw /Applications/Rectangle.app/Contents/Info.plist; }
+          v; $c show sparkle:com.knollsoft.Rectangle
+          say open; /Applications/Rectangle.app/Contents/MacOS/Rectangle & sleep 3
+          $c install sparkle:com.knollsoft.Rectangle; echo "exit $?"; v; kill %1; sleep 1
+          say closed; $c install sparkle:com.knollsoft.Rectangle; echo "exit $?"; v
+          codesign --verify --deep --strict -v /Applications/Rectangle.app; ls -a /Applications | grep -i rect
+          say again; $c show sparkle:com.knollsoft.Rectangle
+          say font; $c install font:inter; echo "exit $?"; ls ~/Library/Fonts/crumpet/inter | head
+          swift -e 'import AppKit; print(NSFontManager.shared.availableFontFamilies.filter { $0.contains("Inter") })'
+          $c remove font:inter; echo "exit $?"; ls -a ~/Library/Fonts/crumpet
+          say log; find ~/Library/Caches/crumpet ~/Library/Application\ Support/crumpet -name '*.log' -exec tail -n 80 {} +
+          exit 0
