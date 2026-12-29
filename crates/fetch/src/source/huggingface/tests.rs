@@ -280,11 +280,11 @@ fn an_older_jan_is_offered_only_what_it_opens() {
         device.jan = Some(crate::jan::Jan { own: "/jan".into(), start, made: made.map(str::to_string) });
         let source = HuggingFace::new(site.clone(), &device);
         let files = source.releases("ggml-org/Heron-1B-GGUF").unwrap().remove(0).assets;
-        files.iter().any(|file| crate::compat::model(file, &device).usable())
+        files.iter().filter(|file| crate::compat::model(file, &device).usable()).count()
     };
-    assert!(!usable(Some("2026-09-01")));
-    assert!(usable(Some("2026-12-24")), "put here lately, it is no newer than the newest");
-    assert!(usable(None));
+    assert_eq!(usable(Some("2026-09-01")), 0);
+    assert_eq!(usable(Some("2026-12-24")), 1, "put here lately, it is no newer than the newest");
+    assert_eq!(usable(None), 1);
 }
 
 /// Anyone may write "made from Google's" under what they publish.
@@ -309,7 +309,7 @@ fn a_list_that_could_not_be_had_says_why() {
     struct Nobody;
     impl Http for Nobody {
         fn get(&self, _: &str) -> Result<String> {
-            Err(Error::Network("no answer".to_string()))
+            Err(Error::Network("it took too long to answer".to_string()))
         }
         fn download(
             &self,
@@ -328,7 +328,7 @@ fn a_list_that_could_not_be_had_says_why() {
             .browse_or_why(SourceKind::HuggingFace, 9)
     };
     let said = ask(Arc::new(Nobody));
-    assert!(matches!(said, Err(Error::Network(_))), "{said:?}");
+    assert_eq!(said.unwrap_err(), "Hugging Face took too long to answer. Try again.");
     assert!(!ask(site).unwrap().is_empty());
 }
 

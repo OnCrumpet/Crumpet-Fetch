@@ -468,7 +468,7 @@ mod tests {
         let terms = Agreement { key: "heron".into(), name: "Heron's terms".into(), url: "https://example.com".into() };
         app.agreements = vec![terms.clone()];
         let plan = InstallPlan { action: Action::AiModel, verb: "Install".into(), steps: Vec::new(), command: None };
-        assert_eq!(owed_by_plan(&app, &plan, &[]), [terms.clone()]);
+        assert_eq!(owed_by_plan(&app, &plan, &[]), std::slice::from_ref(&terms));
         let accepted = Accepted { agreement: terms, on: "2026-12-29".into() };
         assert_eq!(owed_by_plan(&app, &plan, &[accepted]), []);
     }

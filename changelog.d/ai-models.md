@@ -9,3 +9,5 @@
 - A model's file that is newer than the app that runs it is hidden with that as its reason
   (`Format::NewerAiModel`): its engine may not know it yet.
 - `memory::fit` says what a model takes of the device's memory and whether it is quick there.
+- `Platform::jan` says whether Jan is here and when it was made (`jan`); `Catalog::browse_or_why`
+  says why a source's list could not be had.

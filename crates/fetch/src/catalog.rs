@@ -2252,16 +2252,16 @@ impl Catalog {
         self.browse_or_why(kind, limit).unwrap_or_default()
     }
 
-    /// The same, or why there is nothing: a source that did not answer is not one that has
-    /// no lists. [Only Hugging Face's says so yet.]
-    pub fn browse_or_why(&self, kind: SourceKind, limit: usize) -> Result<Vec<AppSummary>> {
+    /// The same, or why there is nothing, in the words a search says it in: a source that did
+    /// not answer is not one that has no lists. [Only Hugging Face's says so yet.]
+    pub fn browse_or_why(&self, kind: SourceKind, limit: usize) -> std::result::Result<Vec<AppSummary>, String> {
         let Some(source) = self.sources.iter().find(|source| source.kind() == kind && self.uses(source.as_ref()))
         else {
             return Ok(Vec::new());
         };
         // (Hugging Face's list is not for the home page: only for who goes there.)
         let models = match kind {
-            SourceKind::HuggingFace => source.search("ai", limit)?, // (not shown)
+            SourceKind::HuggingFace => source.search("ai", limit).map_err(|e| reported(&[(kind, &e)]).join("\n"))?, // (not shown)
             _ => Vec::new(),
         };
         let mut seen = std::collections::HashSet::new();
