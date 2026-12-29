@@ -19,6 +19,11 @@ publishes for Crumpet Fetch to read:
 
 The way they are read is in `crates/fetch/src/published.rs`.
 
+The list of podcasts (`crate::listen::podcasts`) is made by a program from somebody else's
+index, once a week, and holds nothing that is for one version and not another. Of the below
+only 2 and 4 are for it: its form is in its name (`podcasts-1.gz`) and on its first line, and
+a field added at the end of a line is passed by.
+
 ## The promise
 
 **Nothing a supported release reads is refused by it.** Every change to a list is

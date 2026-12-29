@@ -850,6 +850,7 @@ dependencies = [
  "libc",
  "lz4_flex",
  "md-5",
+ "quick-xml",
  "regex",
  "ruzstd",
  "serde",

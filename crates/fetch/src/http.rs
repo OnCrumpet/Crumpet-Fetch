@@ -78,6 +78,20 @@ pub trait Http: Send + Sync {
         Ok(self.get_only(url, fits)?.0.into_bytes())
     }
 
+    /// GET something to be read as it comes, for as long as that takes: a radio station, which
+    /// has no end, or an episode, from byte `from` on where the server gives parts. For an
+    /// address a stranger wrote down: each on the way is shown to `fits` first, as in
+    /// [`Http::get_only`]. `plain`: the person has agreed to plain http for this.
+    fn listen(
+        &self,
+        url: &str,
+        _fits: &dyn Fn(&str) -> bool,
+        _from: u64,
+        _plain: bool,
+    ) -> Result<crate::listen::stream::Heard> {
+        Err(Error::Unsupported(format!("cannot listen to {url}"))) // (not shown)
+    }
+
     /// Stream a file to `dest`, reporting `(bytes so far, total if known)`. The callback
     /// returns `false` to cancel; the partial file is removed and `Error::Cancelled` returned.
     /// Returns the SHA-256 of what was written, as lowercase hex.
@@ -241,7 +255,7 @@ pub trait Http: Send + Sync {
 }
 
 /// An address that is asked only if it fits (see [`Http::get_only`]).
-fn fitting(url: &str, fits: &dyn Fn(&str) -> bool) -> Result<()> {
+pub(crate) fn fitting(url: &str, fits: &dyn Fn(&str) -> bool) -> Result<()> {
     match fits(url) {
         true => Ok(()),
         false => {
@@ -674,6 +688,70 @@ impl NetHttp {
         Err(Error::Network(format!("{url} redirects too many times"))) // (not shown)
     }
 
+    /// The way to something to listen to: like [`NetHttp::follow`], but with no limit on how
+    /// long the answer may take to be read, and over plain http where the person agreed.
+    fn reach(&self, url: &str, fits: &dyn Fn(&str) -> bool, from: u64, plain: bool) -> Result<(Answer, String)> {
+        let mut here = url.to_string();
+        // Where the last one led on to plain http: over https it is asked first, and where
+        // that comes to nothing, the person is.
+        let mut only_plain: Option<String> = None;
+        for _ in 0..8 {
+            fitting(&here, fits)?;
+            let agent = match plain && !bypasses_proxy(&self.no_proxy, &here) {
+                true => &self.plain_stopping,
+                false if plain => &self.local_stopping,
+                false => self.stopping_for(&here),
+            };
+            let ask = || {
+                // (Only the way there is timed; each read has the agent's own limit.)
+                let mut request = agent
+                    .get(&here)
+                    .config()
+                    .timeout_recv_response(Some(Duration::from_secs(15)))
+                    .build()
+                    .header("Accept-Encoding", "identity")
+                    // A station says what it is playing only to those who ask.
+                    .header("Icy-MetaData", "1");
+                if from > 0 {
+                    request = request.header("Range", &format!("bytes={from}-"));
+                }
+                request.call()
+            };
+            let asked = match ask() {
+                Err(ureq::Error::Io(lost)) if hung_up(&lost) => ask(),
+                other => other,
+            };
+            let ask_first = |url: String| {
+                let host = host_of(&url);
+                Error::PlainHttp { url, host }
+            };
+            let answer = match asked {
+                Ok(answer) if answer.status().as_u16() < 400 => answer,
+                _ if only_plain.is_some() => return Err(ask_first(only_plain.unwrap_or_default())),
+                Ok(answer) => answer,
+                Err(e) => return Err(Error::Network(describe_transport_error(&here, &e))),
+            };
+            let code = answer.status().as_u16();
+            if code == 404 {
+                return Err(Error::NotFound(format!("Nothing was found at {here}")));
+            }
+            if code >= 400 {
+                return Err(Error::Status { code, url: here });
+            }
+            match header(&answer, "location") {
+                Some(next) if answer.status().is_redirection() => {
+                    here = address_from(&here, next)
+                        .ok_or_else(|| Error::Parse(format!("{here} redirects to something that is not an address")))?;
+                    // (not shown)
+                    let secure = crate::listen::over_https(&here);
+                    only_plain = (!plain && secure != here).then(|| std::mem::replace(&mut here, secure));
+                }
+                _ => return Ok((answer, here)),
+            }
+        }
+        Err(Error::Network(format!("{url} redirects too many times"))) // (not shown)
+    }
+
     fn leaves_a_third(&self) -> bool {
         self.leaves_a_third.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -977,6 +1055,31 @@ impl Http for NetHttp {
         let bytes =
             answer.body_mut().with_config().limit(max).read_to_vec().map_err(|e| Error::Network(e.to_string()))?;
         Ok(Some(Changed { bytes, etag, modified }))
+    }
+
+    fn listen(
+        &self,
+        url: &str,
+        fits: &dyn Fn(&str) -> bool,
+        from: u64,
+        plain: bool,
+    ) -> Result<crate::listen::stream::Heard> {
+        let (answer, landed) = self.reach(url, fits, from, plain)?;
+        let number = |name: &str| header(&answer, name).and_then(|said| said.trim().parse::<u64>().ok());
+        // (Asked for a part, some servers send the whole.)
+        let begins = format!("bytes {from}-"); // (not shown)
+        let in_parts = answer.status().as_u16() == 206
+            && header(&answer, "content-range").is_some_and(|said| said.starts_with(&begins));
+        let kind = header(&answer, "content-type").unwrap_or_default().split(';').next().unwrap_or_default();
+        Ok(crate::listen::stream::Heard {
+            landed,
+            content_type: kind.trim().to_ascii_lowercase(),
+            // (Some stations give a length of nought, or of a day.)
+            length: number("content-length").filter(|length| *length > 0 && header(&answer, "icy-metaint").is_none()),
+            from: if in_parts { from } else { 0 },
+            names_every: number("icy-metaint").and_then(|every| usize::try_from(every).ok()).filter(|every| *every > 0),
+            body: Box::new(answer.into_body().into_reader()),
+        })
     }
 
     fn get_range(&self, url: &str, from: u64, length: u64) -> Result<Vec<u8>> {
@@ -1308,8 +1411,7 @@ pub fn being_fetched(dest: &Path) -> bool {
 
 /// The address `next`, given by a redirect from `here`, stands for: a whole one, or one
 /// written relative to `here`. `None` where it is no address of a page or file.
-#[cfg(feature = "net")]
-fn address_from(here: &str, next: &str) -> Option<String> {
+pub(crate) fn address_from(here: &str, next: &str) -> Option<String> {
     let next = next.trim();
     let whole = |scheme: &str| next.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme));
     if whole("https://") || whole("http://") {
@@ -1709,6 +1811,16 @@ impl<H: Http> Http for CachedHttp<H> {
         self.inner.get_range(url, from, length)
     }
 
+    fn listen(
+        &self,
+        url: &str,
+        fits: &dyn Fn(&str) -> bool,
+        from: u64,
+        plain: bool,
+    ) -> Result<crate::listen::stream::Heard> {
+        self.inner.listen(url, fits, from, plain)
+    }
+
     fn get(&self, url: &str) -> Result<String> {
         self.cached(url, || self.inner.get(url))
     }
@@ -1862,6 +1974,16 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
     ) -> Result<String> {
         (**self).download_for_cache(url, dest, progress)
     }
+    fn listen(
+        &self,
+        url: &str,
+        fits: &dyn Fn(&str) -> bool,
+        from: u64,
+        plain: bool,
+    ) -> Result<crate::listen::stream::Heard> {
+        (**self).listen(url, fits, from, plain)
+    }
+
     fn get_range(&self, url: &str, from: u64, length: u64) -> Result<Vec<u8>> {
         (**self).get_range(url, from, length)
     }

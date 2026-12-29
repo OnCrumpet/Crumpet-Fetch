@@ -19,6 +19,7 @@
 //! * [`library`]  – what the person has and has marked, shared by every client
 //! * [`makers`]   – `crumpet.json`, what an app's makers say of it in their project
 //! * [`meta`]     – what other places know of an app (Wikidata, Wikipedia, OSV.dev, ...)
+//! * [`listen`]   – radio stations and podcasts
 //! * [`version`]  – is this release newer than the installed one?
 //! * [`demo`]     – fictional offline catalog for demos and tests
 
@@ -60,6 +61,7 @@ pub mod index;
 pub mod indexers;
 pub mod launchers;
 pub mod library;
+pub mod listen;
 pub mod makers;
 pub mod merge;
 pub mod meta;
