@@ -350,7 +350,7 @@ fn a_search_and_an_apps_page_show_its_add_ons() {
 
 /// The whole of what the sites answered, where somebody has put it into this folder.
 #[test]
-#[ignore = "needs CRUMPET_REAL_ANSWERS, a folder with bl.json and k-omega.gz"]
+#[ignore = "needs CRUMPET_REAL_ANSWERS, a folder with the answers named below"]
 fn the_real_lists_are_read() {
     let folder = std::path::PathBuf::from(std::env::var_os("CRUMPET_REAL_ANSWERS").unwrap());
     let list = std::fs::read_to_string(folder.join("bl.json")).unwrap();
@@ -366,4 +366,23 @@ fn the_real_lists_are_read() {
         }
         assert!(blender.len() > 1000 && kodi.len() > 300);
     }
+    // One answer each of the two sites that are asked for a few at a time.
+    let answer = |file: &str| std::fs::read_to_string(folder.join(file)).unwrap();
+    let web = Web::with(&[
+        ("/-/search", &answer("ovsx-search.json")),
+        ("/api/redhat/java", &answer("ovsx-java.json")),
+        ("/extension-query/", &answer("g-q.json")),
+        ("/extension-info/", &answer("g-i.json")),
+    ]);
+    let editors = openvsx::most_used(web.as_ref(), 20).unwrap();
+    let java = Key::read("open-vsx/redhat/java").unwrap();
+    let java = openvsx::one(web.as_ref(), &java, None, &Platform::preset(LINUX).unwrap()).unwrap();
+    let shell = gnome::search(web.as_ref(), "dash", Some("48")).unwrap();
+    let dock = Key::read("gnome/307/dash-to-dock@micxgx.gmail.com").unwrap();
+    let dock = gnome::one(web.as_ref(), &dock, Some("48")).unwrap();
+    println!("{} at Open VSX, {} at GNOME's site", editors.len(), shell.len());
+    for one in editors.iter().chain([&java]).chain(&shell).chain([&dock]) {
+        println!("  {} {:?} {:?} {:?}", one.app.id, one.app.name, one.version, one.file);
+    }
+    assert!(!editors.is_empty() && !shell.is_empty() && java.file.is_some() && dock.version.is_some());
 }

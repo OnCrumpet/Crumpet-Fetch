@@ -505,5 +505,6 @@ fn in_blender(all: &[Repository], word: &str) -> Option<(String, String)> {
     })
 }
 
-#[cfg(test)]
+// (With scripts in place of the apps.)
+#[cfg(all(test, unix))]
 mod tests;

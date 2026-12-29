@@ -141,7 +141,6 @@ fn direct_dim(file: &str) -> Extension {
     )
 }
 
-#[cfg(unix)]
 #[test]
 fn an_editor_is_handed_the_file_and_asked_what_it_has() {
     let device = device("editor");
@@ -162,7 +161,6 @@ fn an_editor_is_handed_the_file_and_asked_what_it_has() {
     remove(&device.dirs, Os::Linux, &done, &mut || true).unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn what_the_editor_did_not_take_is_told_with_its_reason() {
     let device = device("refused");
@@ -175,7 +173,6 @@ fn what_the_editor_did_not_take_is_told_with_its_reason() {
     assert_eq!(installed(&device.dirs).unwrap(), []);
 }
 
-#[cfg(unix)]
 #[test]
 fn only_the_sites_own_file_with_its_own_checksum_reaches_the_app() {
     let device = device("checked");
@@ -194,7 +191,6 @@ fn only_the_sites_own_file_with_its_own_checksum_reaches_the_app() {
     assert_eq!(device.told(), "");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_flatpak_is_shown_the_file_and_nothing_more() {
     let device = device("flatpak");
@@ -214,7 +210,6 @@ fn a_flatpak_is_shown_the_file_and_nothing_more() {
     assert_eq!(told.next(), Some("run com.vscodium.codium --list-extensions --show-versions"));
 }
 
-#[cfg(unix)]
 #[test]
 fn blender_keeps_it_with_its_sites_own_and_is_not_believed_unseen() {
     let device = device("blender");
@@ -235,7 +230,6 @@ fn blender_keeps_it_with_its_sites_own_and_is_not_believed_unseen() {
     assert_eq!(done.next_step(), Some("Choose it in Blender's preferences, under Themes."));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_blender_that_is_too_old_or_too_new_is_told_before_anything_is_fetched() {
     let device = device("versions");
