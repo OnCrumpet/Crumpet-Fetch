@@ -1753,9 +1753,16 @@ fn a_titles_page_has_the_persons_own_first_and_no_service_that_is_switched_off()
 #[test]
 fn an_own_title_has_a_page_when_nobody_answers() {
     let mine = theirs(vec![item("The Lantern", Kind::Show, tmdb_id(30), Some(12))]);
-    let page = front::at_once(&mine, TitleId::parse("show:30").unwrap()).unwrap();
+    let page = front::at_once(&mine, TitleId::parse("show:30").unwrap(), None).unwrap();
     assert_eq!((page.details.title.name.as_str(), page.own.len()), ("The Lantern", 1));
-    assert!(front::at_once(&mine, TitleId::parse("show:31").unwrap()).is_none());
+    // One only a list told of begins with what its card has, and with where to look for it.
+    let other = TitleId::parse("show:31").unwrap();
+    assert!(front::at_once(&mine, other, None).is_none());
+    let card =
+        front::Card { min_age: Some(12), ..front::Card::of(title(Kind::Show, "Kerze", 2020, tmdb_id(31)), &mine) };
+    let page = front::at_once(&mine, other, card.title()).unwrap();
+    assert_eq!((page.details.title.name.as_str(), page.details.title.min_age), ("Kerze", Some(12)));
+    assert_eq!(page.details.title.ids, tmdb_id(31));
 }
 
 #[test]
