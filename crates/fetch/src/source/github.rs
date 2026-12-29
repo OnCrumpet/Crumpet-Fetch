@@ -224,16 +224,16 @@ fn parts(key: &str) -> (&str, Option<&str>) {
 const SHELVES: [(&str, &str); 13] = [
     ("video/video-player", "Popular on GitHub: Video players"),
     ("music/music-player", "Popular on GitHub: Music players"),
-    ("utilities/password-manager", "Popular on GitHub: Password managers"),
+    ("privacy/password-manager", "Popular on GitHub: Password managers"),
     ("develop/terminal-emulator", "Popular on GitHub: Terminals"),
     ("graphics/image-editor", "Popular on GitHub: Image editors"),
     ("games/game", "Popular on GitHub: Games"),
     ("develop/code-editor", "Popular on GitHub: Code editors"),
     ("chat/messenger", "Popular on GitHub: Messengers"),
-    ("office/note-taking", "Popular on GitHub: Note-taking apps"),
-    ("utilities/file-manager", "Popular on GitHub: File managers"),
+    ("planning/note-taking", "Popular on GitHub: Note-taking apps"),
+    ("files/file-manager", "Popular on GitHub: File managers"),
     ("browsers/browser", "Popular on GitHub: Web browsers"),
-    ("reading/rss-reader", "Popular on GitHub: Feed readers"),
+    ("news/rss-reader", "Popular on GitHub: Feed readers"),
     ("develop/game-engine", "Popular on GitHub: Game engines"),
 ];
 
