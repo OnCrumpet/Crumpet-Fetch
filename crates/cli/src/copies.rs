@@ -1,7 +1,7 @@
 //! `crumpet-fetch copies <game|film|album> <name>`: physical copies for sale, as a game's
 //! page in Crumpet Market lists them.
 
-use crumpet_fetch::listings::{self, Kind, Wanted};
+use crumpet_fetch::listings::{self, Condition, Kind, Wanted};
 use crumpet_fetch::{server, Catalog};
 
 pub fn run(catalog: &Catalog, library: &std::path::Path, country: &str, args: &[String]) -> Result<(), String> {
@@ -24,7 +24,7 @@ pub fn run(catalog: &Catalog, library: &std::path::Path, country: &str, args: &[
         _ => (args[1..].join(" "), String::new()),
     };
     let wanted = Wanted { kind, title, by, year: None, country: country.to_string() };
-    let found = listings::find(catalog.http().as_ref(), &server, &wanted).map_err(|e| e.to_string())?;
+    let found = listings::find(catalog.http().as_ref(), &server, &wanted).map_err(|e| e.to_string())?.listings;
     for one in &found {
         let price = |of: &crumpet_fetch::meta::prices::Money| listings::price(of, country);
         let usual = one.usual.as_ref().map(|(usual, off)| format!(" (usually {}, -{off}%)", price(usual)));
@@ -32,7 +32,11 @@ pub fn run(catalog: &Catalog, library: &std::path::Path, country: &str, args: &[
         println!(
             "{:<18} {:<5} {}{}{}  {}  [{}, through {}]\n     {}",
             one.format,
-            if one.used { "used" } else { "new" },
+            match one.condition {
+                Condition::New => "new",
+                Condition::Used => "used",
+                Condition::Unsaid => "",
+            },
             price(&one.price),
             usual.unwrap_or_default(),
             sent.unwrap_or_default(),

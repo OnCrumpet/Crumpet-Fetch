@@ -4,7 +4,7 @@
 //! code. None of these projects exist.
 
 use crate::error::{Error, Result};
-use crate::http::{hex, Changed, Http};
+use crate::http::{hex, Http};
 use crate::index::{Index, IndexEntry};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -2095,25 +2095,23 @@ impl Http for DemoHttp {
     }
 
     fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, _: u64) -> Result<Vec<u8>> {
-        match drawn(url).filter(|_| fits(url)) {
-            Some(picture) => Ok(picture),
-            None => Ok(self.get_only(url, fits)?.0.into_bytes()),
+        if let Some(picture) = drawn(url).filter(|_| fits(url)) {
+            return Ok(picture);
         }
-    }
-
-    fn get_if_changed(
-        &self,
-        url: &str,
-        _etag: Option<&str>,
-        _modified: Option<&str>,
-        _max_bytes: u64,
-    ) -> Result<Option<Changed>> {
-        let Some(seed) = url.strip_prefix(BOXES).and_then(|name| name.strip_suffix(".png")?.parse().ok()) else {
-            // (As where nothing is said of it: a repository looked for here goes on to ask
-            // for the older form of its list.)
-            return Err(Error::Unsupported(url.to_string()));
-        };
-        Ok(Some(Changed { bytes: mock_screenshot(seed, 0), etag: None, modified: None }))
+        if let Some(seed) = url.strip_prefix(BOXES).and_then(|name| name.strip_suffix(".png")?.parse().ok()) {
+            return Ok(mock_screenshot(seed, 0));
+        }
+        // Copies of a game in made-up shops: Kiln and Kettle when the server is busy, none of
+        // Small Orchard.
+        if let Some((_, asked)) = url.split_once("/v1/listings?q=") {
+            let currency = asked.split("&currency=").nth(1).unwrap_or("USD");
+            return match asked.split("%20video%20game").next().unwrap_or("").replace("%20", " ").as_str() {
+                "Kiln and Kettle" => Err(Error::Status { code: 429, url: url.to_string() }),
+                "Small Orchard" => Ok(json!({ "listings": [] }).to_string().into_bytes()),
+                game => Ok(copies(game, currency).to_string().into_bytes()),
+            };
+        }
+        Ok(self.get_only(url, fits)?.0.into_bytes())
     }
 
     fn get_private(&self, url: &str) -> Result<String> {
@@ -2128,16 +2126,6 @@ impl Http for DemoHttp {
             return videos(channel)
                 .map(|answer| answer.to_string())
                 .ok_or_else(|| Error::Status { code: 503, url: url.to_string() });
-        }
-        // Copies of a game in made-up shops: Kiln and Kettle when the server is busy, none of
-        // Small Orchard.
-        if let Some((_, asked)) = url.split_once("/v1/listings?q=") {
-            let currency = asked.split("&currency=").nth(1).unwrap_or("USD");
-            return match asked.split("%20video%20game").next().unwrap_or("").replace("%20", " ").as_str() {
-                "Kiln and Kettle" => Err(Error::Status { code: 429, url: url.to_string() }),
-                "Small Orchard" => Ok(json!({ "listings": [] }).to_string()),
-                game => Ok(copies(game, currency).to_string()),
-            };
         }
         // Which of a game's achievements the fictional Steam account has, asked with its
         // own key, and which of them are hidden until earned.

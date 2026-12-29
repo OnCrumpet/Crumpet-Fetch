@@ -22,13 +22,15 @@ about an hour of who asked for videos, but not of which.
 | 200 | what was asked for, as JSON |
 | 400 | the question is not whole; `error` says what is missing |
 | 429 | too many questions; `Retry-After` says how many seconds to wait |
-| 503 | those it asks did not answer, or it has no key for them yet |
+| 501 | it has no key for those it would ask, or they did not take it; `error` says which |
+| 503 | those it asks did not answer |
 
 ## Adding something to ask
 
 A file of its own beside `listings.mjs`, with a function `(request, url, env, ctx) => Response`,
 and a line for its address in `ASKED` in [`worker.mjs`](worker.mjs). [`common.mjs`](common.mjs)
-has what they share: `fairly` (nobody uses up everybody's share), `answered` (the memory, with
+has what they share: `fairly` (nobody uses up everybody's share), `within` (everybody together
+stays under what a service allows), `answered` (the memory, with
 how many seconds an answer may be kept), `ask` and `Trouble`. Then a test file, `*.test.mjs`.
 
 ## The keys
@@ -77,7 +79,7 @@ npx wrangler deploy
 ```
 
 The last one prints the server's address. `wrangler.toml` limits each network address to 30
-questions a minute and switches Cloudflare's logs off.
+questions a minute, all searches together to 240 at each of Cloudflare's places, and switches Cloudflare's logs off.
 
 ## On a machine of your own
 
@@ -106,7 +108,8 @@ From its [API terms](https://www.shopify.com/legal/api-terms) and the
 [catalog's documentation](https://shopify.dev/docs/agents/catalog), as they were in December
 2026. Whoever changes this server keeps to them:
 
-- A price is kept ten minutes at most: five here and five in the app.
+- A price is kept ten minutes at most: three here, and seven in the app, which then takes it off
+  the screen too.
 - Titles and pictures are kept a day at most, and a picture is shown only with its own listing.
 - Links are opened exactly as they came, with everything at their end.
 - No list of one's own is made from the answers, and they are not sold or used to train a model.
