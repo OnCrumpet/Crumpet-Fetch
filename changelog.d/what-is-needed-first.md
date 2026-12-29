@@ -9,3 +9,8 @@
 - `first` (in the install crate) carries an install on once what it needed is in: it finds
   the missing thing in the catalog, says what to ask before it goes in, and keeps what waits
   for it in line. Clients that install games can share it instead of each writing their own.
+- The run recipe of a game launcher that came with this version is followed without being
+  chosen, unless enough people on that kind of system say it fails: Battle.net then installs
+  without questions, with what its sign-in window needs.
+- A piece that a run recipe names and that cannot be fetched is left out and written in the
+  log, and the others still go in. It kept the whole program from being installed.

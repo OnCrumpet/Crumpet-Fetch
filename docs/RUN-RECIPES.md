@@ -27,7 +27,10 @@ Several can fit. Which one is followed:
 2. else a recipe of their own;
 3. else the one that enough people on the same kind of system say works
    (`runrecipe::Record::enough`: at least three, and three for every one against);
-4. else none. A recipe without that weight is offered and never used unasked.
+4. else, for a game launcher that Crumpet Market knows (`launchers::PROGRAMS`) and came
+   with a recipe for, that recipe, unless enough people on the same kind of system say it
+   fails. A game brings its launcher in by itself, so nobody is there to choose;
+5. else none. Any other recipe without that weight is offered and never used unasked.
 
 The weight is people's word. On the page of a program installed with a shared
 recipe, Crumpet Market asks once "Did it work?", and files the answer for the person under
@@ -43,7 +46,8 @@ With a recipe, in this order:
   the program's launcher reads each time it starts, **before** the person's own
   choices: what they chose in Settings always wins;
 - its files are written inside the program's Windows;
-- its `winetricks` pieces are put in (`umu-run winetricks …`);
+- its `winetricks` pieces are put in (`umu-run winetricks …`). One that cannot be fetched
+  is left out and written in the log, unless it is `webview2`, or none can be;
 - the installer is run, told what the recipe says to tell it;
 - the program the recipe names is what the launcher starts, where it is there.
 
