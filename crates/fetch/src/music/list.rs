@@ -47,7 +47,7 @@ impl Id {
     }
 
     /// As the list writes it, in 22 letters.
-    fn short(self) -> String {
+    pub(super) fn short(self) -> String {
         const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         let number = u128::from_be_bytes(self.0);
         // (128 bits in sixes: 21 whole ones, and the last two bits with four noughts.)
@@ -269,7 +269,8 @@ impl List {
         let wrong = |line: &str| Error::Parse(format!("a music list has \"{line}\"")); // (not shown)
         let mut lines = text.lines();
         let head = lines.next().unwrap_or_default();
-        let day = head.strip_prefix("crumpet-music\t1\t").ok_or_else(|| wrong(head))?;
+        let date = |day: &&str| day.len() == 10 && day.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+        let day = head.strip_prefix("crumpet-music\t1\t").filter(date).ok_or_else(|| wrong(head))?;
         let mut part = |name: &str, fields: usize| -> Result<Part> {
             let line = lines.next().unwrap_or_default();
             let many = line.split_once('\t').filter(|(said, _)| *said == name).and_then(|(_, many)| many.parse().ok());
@@ -419,6 +420,15 @@ impl List {
         self.album(self.albums.holding(id)?)
     }
 
+    /// Which of these albums are in the list.
+    pub(super) fn known(&self, ids: &std::collections::HashSet<Id>) -> std::collections::HashSet<Id> {
+        if ids.is_empty() {
+            return Default::default();
+        }
+        let all = (0..self.albums.len()).filter_map(|at| Id::of_short(self.albums.field(at, 0)));
+        all.filter(|id| ids.contains(id)).collect()
+    }
+
     /// Everything of an artist's, the newest first.
     pub fn albums_of(&self, artist: &Artist) -> Vec<Album> {
         let theirs = |at: &usize| places(self.albums.field(*at, 2)).any(|place| place == artist.place);
@@ -430,9 +440,12 @@ impl List {
 
     /// An artist's songs the most people listen to.
     pub fn songs_of(&self, artist: &Artist, most: usize) -> Vec<Song> {
+        // (With guests too: "Daft Punk feat. Pharrell Williams". On an album of several
+        // artists not those of the others.)
+        let name = folded(&artist.name);
         let theirs = |song: &Song| {
             places(self.albums.field(song.album, 2)).any(|place| place == artist.place)
-                && (song.by == artist.name || self.songs.field(song.place, 2).is_empty())
+                && (self.songs.field(song.place, 2).is_empty() || folded(&song.by).contains(&name))
         };
         self.songs().filter(theirs).take(most).collect()
     }

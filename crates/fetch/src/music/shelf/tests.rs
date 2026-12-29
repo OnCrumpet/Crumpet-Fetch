@@ -325,6 +325,9 @@ impl Http for Said {
     fn get_private(&self, url: &str) -> Result<String> {
         self.get_signed(url, "")
     }
+    fn get_with_key(&self, url: &str, _: &str, _: &str) -> Result<String> {
+        self.get_signed(url, "")
+    }
     fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
         unreachable!()
     }

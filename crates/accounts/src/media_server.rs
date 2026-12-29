@@ -94,6 +94,9 @@ pub enum Poll {
     Expired,
 }
 
+/// Where Jellyfin and Emby are unless they are told otherwise: in the home, and by https.
+const PORTS: (u16, Option<u16>) = (8096, Some(8920));
+
 /// The addresses to try for what the person typed: "192.168.1.10", "nas:8096",
 /// "films.example.org/jellyfin". In the home, servers answer over http; elsewhere
 /// only https is tried, whatever was typed. `ports` are where such a server is unless it is
@@ -141,7 +144,7 @@ pub fn look(http: &dyn Http, typed: &str) -> Result<Found> {
         #[serde(default)]
         product_name: String,
     }
-    let tried = addresses(typed, (8096, Some(8920)));
+    let tried = addresses(typed, PORTS);
     let mut plain = None;
     for address in &tried {
         let text = match http.get_private(&format!("{address}/System/Info/Public")) {

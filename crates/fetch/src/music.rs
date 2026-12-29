@@ -4,6 +4,7 @@
 //! Nothing is played or downloaded here. An album is opened where it is: in the service's
 //! own app or website, or on the person's own server.
 //!
+//! * [`front`]    – which rows an app shows and what its pages lead to, the same in each
 //! * [`list`]     – what there is, in one file that is searched on the device
 //! * [`services`] – the music services, each a plugin of its own that can be switched off
 //!   (`music:spotify`), and how an artist or album is opened there
@@ -39,19 +40,18 @@
 //!
 //! 1. [`load`] when the person opens Music, away from the screen's thread. The first time
 //!    it fetches the list; after that it is there at once, and looked for again after a week.
-//! 2. [`List::now`], [`List::new_albums`], [`List::artists`] and [`List::albums`] (both the
-//!    best known first) for its rows, and [`List::find`] to search. What is typed never
+//! 2. [`front::rows`] for its rows, and [`front::found`] to search. What is typed never
 //!    leaves the device.
-//! 3. [`about::portraits`] for the artists that come into view, [`about::artist`] and
-//!    [`about::album`] for a page, [`songs`] for an album's songs.
-//! 4. On a page, what the person has on their own server comes first
-//!    ([`shelf::Shelf::album`], [`shelf::Shelf::artist`]), then every service
-//!    that is switched on, opened with [`services::way`]: a button says whether that is the
-//!    album itself or a search for it.
+//! 3. [`about::portraits`] for the artists that come into view.
+//! 4. [`front::artist`] and [`front::album`] for a page: what the person has on their own
+//!    server comes first, then every service that is switched on, where a button says
+//!    whether it leads to the album itself or a search for it. [`about::artist`],
+//!    [`about::album`] and [`songs`] fill it in.
 //! 5. The words in [`CREDITS`] are shown with their links, and each picture's own
 //!    [`about::Portrait::credit`] on the artist's page.
 
 pub mod about;
+pub mod front;
 pub mod list;
 pub mod services;
 pub mod shelf;
@@ -68,7 +68,7 @@ pub use services::Service;
 
 /// Where the list is published: a folder with `music-v1.txt.zst`, and the songs of the
 /// albums in `songs-v1/00.txt.zst` to `ff.txt.zst`.
-pub const PUBLISHED: &str = "https://raw.githubusercontent.com/OnCrumpet/Crumpet-Fetch-Music/published"; // (not shown)
+pub const PUBLISHED: &str = "https://raw.githubusercontent.com/OnCrumpet/Crumpet-Lists/published-music"; // (not shown)
 
 /// What a client has to show with music: the words, and where they lead.
 pub const CREDITS: &[(&str, &str)] = &[
