@@ -170,6 +170,9 @@ pub struct Platform {
     /// The device's memory and its graphics card's, for what needs a certain amount of it
     /// (an AI model). `None` where the system does not say, and on a made-up device.
     pub memory: Option<crate::memory::Memory>,
+    /// Jan, which runs AI models, where it is on the device as this is read. Always `None`
+    /// on a made-up device.
+    pub jan: Option<crate::jan::Jan>,
 }
 
 /// What an Android device is, as far as an app's own requirements go (see
@@ -466,6 +469,7 @@ impl Platform {
             // A made-up Windows is a desktop one, with the Store, but for the server's.
             windows_store: os == Os::Windows && !os_name.contains("Server"),
             memory: None,
+            jan: None,
         };
         use Arch::*;
         use FormFactor::*;
@@ -591,6 +595,7 @@ impl Platform {
             android,
             windows_store,
             memory: crate::memory::Memory::here(os),
+            jan: crate::jan::Jan::here(&crate::dirs::Dirs::for_current_user()),
         }
     }
 }

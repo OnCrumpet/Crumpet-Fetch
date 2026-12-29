@@ -16,7 +16,7 @@ fn a_model_that_fits_the_graphics_card_is_quick_and_one_that_does_not_is_slow() 
     assert_eq!(verdict(10 * GB, "a-Q4_K_M.gguf", &pc).level, Level::Native);
     let slow = verdict(11 * GB, "a-Q4_K_M.gguf", &pc);
     assert_eq!(slow.level, Level::Compatible, "{slow:?}");
-    assert!(slow.note.unwrap().contains("too large for the graphics card"));
+    assert!(slow.note.unwrap().contains("cannot hold all of it"));
     let none = device("linux-x64-arch", 32, Graphics::Unknown);
     assert!(verdict(11 * GB, "a", &none).note.unwrap().contains("on the processor"));
     assert_eq!(verdict(GB, "a", &none).note, None);
@@ -29,6 +29,11 @@ fn a_model_too_large_for_the_device_is_not_offered_and_says_what_it_needs() {
     let no = verdict(40 * GB, "a-Q4_K_M.gguf", &laptop);
     assert!(!no.usable());
     assert_eq!(no.note.as_deref(), Some("Needs about 45 GB of memory free. This device has 16 GB in all."));
+    let pc = device("linux-x64-arch", 32, Graphics::Own(12 * GB));
+    let said = "Needs about 45 GB of memory free. This device has 32 GB, and 12 GB on its graphics card.";
+    assert_eq!(verdict(40 * GB, "a", &pc).note.as_deref(), Some(said));
+    let mac = device("macos-arm64", 16, Graphics::Shared);
+    assert!(verdict(40 * GB, "a", &mac).note.unwrap().ends_with("This device has 16 GB in all."));
     // A quarter is left for everything else: 12 of the 16 may be used.
     assert!(verdict(10 * GB, "a", &laptop).usable());
     assert!(!verdict(10 * GB + GB / 2, "a", &laptop).usable());
@@ -105,9 +110,11 @@ fn memory_is_read_as_each_system_gives_it() {
     // Two cards: the larger. A driver that is not running prints words.
     assert_eq!(nvidia("8192\n24576\n"), Some(24 * GB));
     assert_eq!(nvidia("[N/A]\n"), None);
-    let said = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\0000\r\n    HardwareInformation.qwMemorySize    REG_QWORD    0x2c0000000\r\n\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\0001\r\n    HardwareInformation.qwMemorySize    REG_QWORD    0x40000000\r\n\r\nEnd of search: 2 match(es) found.\r\n";
-    assert_eq!(registry(said), Some(11 * GB));
+    let answer = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\0000\r\n    HardwareInformation.qwMemorySize    REG_QWORD    0x2c0000000\r\n\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\0001\r\n    HardwareInformation.qwMemorySize    REG_QWORD    0x40000000\r\n\r\nEnd of search: 2 match(es) found.\r\n";
+    assert_eq!(registry(answer), Some(11 * GB));
     assert_eq!(registry("ERROR: no"), None);
+    #[cfg(unix)]
+    assert_eq!(said("sh", &["-c", "echo 7; exit 1"]).as_deref(), Some("7\n"), "what it could read counts");
 }
 
 #[test]

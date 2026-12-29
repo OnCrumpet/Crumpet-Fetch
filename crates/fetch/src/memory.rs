@@ -106,7 +106,9 @@ pub fn verdict(file: u64, name: &str, platform: &Platform) -> Verdict {
     };
     let needs = needed(file);
     if needs > memory.most(platform.os) {
-        return Verdict::not_enough_memory(needs, memory.ram);
+        // (What the card has counts too, where it has its own.)
+        let card = if memory.graphics == Graphics::Shared { 0 } else { memory.quick() };
+        return Verdict::not_enough_memory(needs, memory.ram, card);
     }
     if needs <= memory.quick() {
         return Verdict { level: Level::Native, note: None, score: 200 + liked(file, name) };
@@ -115,7 +117,7 @@ pub fn verdict(file: u64, name: &str, platform: &Platform) -> Verdict {
         // (A small one is quick enough on any processor.)
         _ if file < SMALL => None,
         Os::Android => None,
-        _ if memory.quick() > 0 => Some("It is too large for the graphics card alone, so it answers slowly here."),
+        _ if memory.quick() > 0 => Some("The graphics here cannot hold all of it, so it answers slowly."),
         _ => Some("It runs on the processor here, so it answers slowly."),
     };
     let note = note.map(str::to_string);
@@ -194,12 +196,14 @@ fn amd(cards: &Path) -> Option<u64> {
     found.max().filter(|bytes| *bytes > 0)
 }
 
-/// What a program of the system's prints, or nothing where it is not there or fails.
+/// What a program of the system's prints, or nothing where it is not there. (Also where it
+/// says that it failed: Windows' `reg` does over one key it may not read, after all the
+/// others. What it printed is read for numbers, and words are none.)
 fn said(program: &str, args: &[&str]) -> Option<String> {
     let mut command = std::process::Command::new(program);
     command.args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let out = crate::platform::no_window(&mut command).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// The graphics card's memory where only a program knows it.

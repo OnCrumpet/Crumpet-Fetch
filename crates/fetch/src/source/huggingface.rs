@@ -164,22 +164,49 @@ impl HuggingFace {
         }
     }
 
-    /// The files of a model as it is now, all from the one state of it.
-    fn files(&self, model: &Model) -> Result<Vec<File>> {
+    /// The files of a model as it is now, all from the one state of it. Those that may have
+    /// been made after `until` say when they were.
+    fn files(&self, model: &Model, until: &str) -> Result<Vec<File>> {
         let state = model.state()?;
-        let url = format!("{}/api/models/{}/tree/{state}?recursive=true&expand=true", self.site, model.id);
+        // (With each file's day it gives fifty at a time, without it a thousand. Seen on
+        // 2026-12-29: a model in 131 files.)
+        let url = format!("{}/api/models/{}/tree/{state}?recursive=true", self.site, model.id);
         let files: Files = serde_json::from_str(&self.http.get(&url)?)?;
-        Ok(files.0)
+        let mut files = files.0;
+        // Nothing there has changed since: no file of it is newer.
+        if !model.may_be_after(until) {
+            return Ok(files);
+        }
+        let url = format!("{}/api/models/{}/paths-info/{state}", self.site, model.id);
+        let models: Vec<&str> = files.iter().map(|file| file.path.as_str()).filter(|path| is_a_model(path)).collect();
+        let mut dated: Vec<File> = Vec::new();
+        for some in models.chunks(100) {
+            let asked = serde_json::json!({ "paths": some, "expand": true }).to_string();
+            let said: Files = serde_json::from_str(&self.http.post_json(&url, &asked)?)?;
+            dated.extend(said.0);
+        }
+        for file in &mut files {
+            file.put = dated.iter().find(|said| said.path == file.path).and_then(|said| said.put.clone());
+        }
+        Ok(files)
     }
 
     /// The day up to which a model's file must have been made for the app here to open it.
     /// The format changes: Jan 0.8.8 (28 October 2026) lists a file of 26 November and
     /// then cannot start it, "tensor not found". An older file is always read. So this goes
-    /// by when that app's newest version came out, which Market keeps it at.
+    /// by when the Jan that is here was made, or where none is, the newest, which is what
+    /// is put here.
+    /// [Of PocketPal AI the newest: which one is on the phone is not known.]
     fn read_until(&self) -> String {
         let out = match runner(&self.platform) {
             Some(Runner::PocketPal) => self.pocketpal_out().unwrap_or_else(|| POCKETPAL_OUT.to_string()),
-            _ => self.jan_out().unwrap_or_else(|| JAN_OUT.to_string()),
+            _ => {
+                let newest = self.jan_out().unwrap_or_else(|| JAN_OUT.to_string());
+                match self.platform.jan.as_ref().and_then(|jan| jan.made.clone()) {
+                    Some(made) => made.min(newest),
+                    None => newest,
+                }
+            }
         };
         let day = crate::model::days_from_date(&out).unwrap_or(0);
         crate::model::date_from_unix((day - SETTLED) * 86_400)
@@ -219,7 +246,7 @@ impl HuggingFace {
 
     fn summary_of(&self, model: &Model) -> AppSummary {
         let mut app = AppSummary::new(AppId::new(SourceKind::HuggingFace, &model.id), model.called());
-        let maker = maker_of(model.base().unwrap_or(&model.id));
+        let maker = model.maker();
         app.author = maker.clone();
         app.summary = match (known_maker(&maker), model.numbers()) {
             (_, None) => "An AI model to talk with, on your own device".to_string(),
@@ -294,7 +321,7 @@ impl HuggingFace {
             !model.has_no_manners() && !model.is_for_adults() && !model.is_after(&until) && self.fits(model)
         });
         // (These prepare models by others too: those of the makers people know.)
-        found.retain(|model| known_maker(&maker_of(model.base().unwrap_or(&model.id))));
+        found.retain(|model| known_maker(&model.maker()));
         // The ones that answer quickly here first: a larger one is cleverer, and no use to
         // somebody who waits a minute for each sentence.
         let slow = |app: &AppSummary| {
@@ -457,6 +484,12 @@ impl Model {
         self.tags.iter().find_map(|tag| tag.strip_prefix("base_model:quantized:")).filter(|base| base.contains('/'))
     }
 
+    /// Who made it, as far as somebody known says so. What it is a copy of is the word of
+    /// whoever published it: from a stranger, "Google" would be a name anyone can take.
+    fn maker(&self) -> String {
+        maker_of(self.base().filter(|_| self.is_known()).unwrap_or(&self.id))
+    }
+
     fn state(&self) -> Result<&str> {
         let state = self.sha.as_deref().unwrap_or_default();
         match state.len() == 40 && state.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -551,6 +584,11 @@ impl Model {
 
     fn may_be_after(&self, day: &str) -> bool {
         self.is_after(day) || self.changed.as_deref().is_some_and(|when| later(when, day))
+    }
+
+    /// The last day anything in it can have changed, as far as it says.
+    fn last_change(&self) -> Option<&String> {
+        self.changed.as_ref().max(self.created.as_ref())
     }
 
     /// Its licence, by the name people know. `None` where it does not say.
@@ -679,8 +717,32 @@ fn allows(licence: &str) -> Allows {
     if small.contains("-nc") || small.contains("noncommercial") || small.contains("non-commercial") {
         return Allows::NotForMoney;
     }
-    let open = ["apache-", "mit", "bsd-", "gpl-", "agpl-", "lgpl-", "cc-by-4", "cc-by-sa-", "cc0", "unlicense", "isc"]; // (not shown)
-    match open.iter().any(|name| small.starts_with(name)) {
+    // (By the whole name: "apache-2.0-modified" is somebody's own.)
+    const OPEN: [&str; 22] = [
+        "apache-2.0",
+        "mit",
+        "bsd",
+        "bsd-2-clause",
+        "bsd-3-clause",
+        "bsd-3-clause-clear",
+        "gpl",
+        "gpl-2.0",
+        "gpl-3.0",
+        "agpl-3.0",
+        "lgpl",
+        "lgpl-2.1",
+        "lgpl-3.0",
+        "cc-by-2.0",
+        "cc-by-3.0",
+        "cc-by-4.0",
+        "cc-by-sa-3.0",
+        "cc-by-sa-4.0",
+        "cc0-1.0",
+        "unlicense",
+        "isc",
+        "mpl-2.0",
+    ]; // (not shown)
+    match OPEN.contains(&small.as_str()) {
         true => Allows::Anything,
         false => Allows::ItsOwn,
     }
@@ -807,10 +869,10 @@ impl Source for HuggingFace {
             return Ok(Vec::new());
         }
         let state = model.state()?.to_string();
-        let files = self.files(&model)?;
+        let until = self.read_until();
+        let files = self.files(&model, &until)?;
         let flagged: Vec<&str> =
             model.looked_at.iter().flat_map(|looked| &looked.found).map(|found| found.path.as_str()).collect();
-        let until = self.read_until();
         let mut assets: Vec<Asset> = Vec::new();
         for file in files.iter().filter(|file| is_a_model(&file.path)) {
             // Nothing Hugging Face's own scanners warn of, and nothing it gives no checksum for.
@@ -844,7 +906,8 @@ impl Source for HuggingFace {
                 // (Nothing is checked here of what PocketPal AI fetches.)
                 digest: (runner(&self.platform) != Some(Runner::PocketPal)).then(|| format!("sha256:{sum}")), // (not shown)
                 info: Some(AssetInfo {
-                    format: match file.put.as_ref().map(|put| &put.date).or(model.created.as_ref()) {
+                    // (One that may have changed since, and does not say when, is taken to be new.)
+                    format: match file.put.as_ref().map(|put| &put.date).or(model.last_change()) {
                         Some(when) if later(when, &until) => Format::NewerAiModel,
                         _ => Format::AiModel,
                     },
@@ -873,15 +936,16 @@ impl Source for HuggingFace {
         }])
     }
 
-    /// The model's own description where this is another's copy of it: that of a copy is
-    /// often only how it was made.
+    /// The model's own description where somebody known made this copy of it: that of a copy
+    /// is often only how it was made. (A stranger's is shown with their own words.)
     fn about(&self, key: &str) -> Result<Option<String>> {
         let model = self.model(key)?;
         let read = |id: &str| {
             let text = self.http.get(&format!("{}/{id}/raw/main/README.md", self.site)).ok()?;
             Some(described(&text).to_string()).filter(|text| !text.is_empty())
         };
-        let base = model.base().filter(|base| valid_key(SourceKind::HuggingFace, base)).and_then(read);
+        let base = model.base().filter(|base| model.is_known() && valid_key(SourceKind::HuggingFace, base));
+        let base = base.and_then(read);
         Ok(base.or_else(|| read(&model.id)))
     }
 

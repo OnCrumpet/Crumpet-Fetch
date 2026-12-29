@@ -402,6 +402,13 @@ pub fn needs(summary: &str, detail: &str, helper: crumpet_fetch::told::Helper) -
     Told::new(summary).detail(detail).action(Action::Install(helper)).into()
 }
 
+/// An AI model that would not be removed: Windows keeps a file that a program has open.
+pub fn model_stays(name: &str) -> Told {
+    Told::new(format!("{name} could not be removed. It is still here."))
+        .detail("Jan may be using it. Close Jan and try again.")
+        .action(Action::TryAgain)
+}
+
 /// The app that runs AI models is not on the device.
 pub fn no_jan() -> Error {
     let os = match std::env::consts::OS {

@@ -237,7 +237,7 @@ pub fn first(platform: &Platform, dirs: &Dirs, option: &InstallOption) -> Option
 /// Jan, the app that runs AI models on a computer, and what it can be had as here.
 pub fn jan(os: Os) -> First {
     let any = match os {
-        Os::Linux => vec![AppId::new(SourceKind::Flathub, crate::ai_models::JAN)],
+        Os::Linux => vec![AppId::new(SourceKind::Flathub, crumpet_fetch::jan::FLATPAK)],
         Os::Windows => vec![AppId::new(SourceKind::Winget, "Jan.Jan")], // (not shown)
         Os::MacOs => vec![AppId::new(SourceKind::Homebrew, "jan")],     // (not shown)
         _ => Vec::new(),

@@ -2249,9 +2249,20 @@ impl Catalog {
     /// it gives for the home page), as one list, for browsing that source alone.
     /// Empty for a source that has no such lists: it can only be searched.
     pub fn browse(&self, kind: SourceKind, limit: usize) -> Vec<AppSummary> {
+        self.browse_or_why(kind, limit).unwrap_or_default()
+    }
+
+    /// The same, or why there is nothing: a source that did not answer is not one that has
+    /// no lists. [Only Hugging Face's says so yet.]
+    pub fn browse_or_why(&self, kind: SourceKind, limit: usize) -> Result<Vec<AppSummary>> {
         let Some(source) = self.sources.iter().find(|source| source.kind() == kind && self.uses(source.as_ref()))
         else {
-            return Vec::new();
+            return Ok(Vec::new());
+        };
+        // (Hugging Face's list is not for the home page: only for who goes there.)
+        let models = match kind {
+            SourceKind::HuggingFace => source.search("ai", limit)?, // (not shown)
+            _ => Vec::new(),
         };
         let mut seen = std::collections::HashSet::new();
         let mut listed: Vec<AppSummary> = source
@@ -2267,14 +2278,7 @@ impl Catalog {
                     .into_iter()
                     .flat_map(|b| b.apps),
             )
-            // (Hugging Face's list is not for the home page: only for who goes there.)
-            .chain(
-                (kind == SourceKind::HuggingFace)
-                    .then(|| source.browse("ai", None, limit))
-                    .flatten()
-                    .into_iter()
-                    .flat_map(|b| b.apps),
-            )
+            .chain(models)
             .filter(|app| seen.insert(app.id.clone()))
             .collect();
         self.look_up_ages(&mut listed);
@@ -2292,7 +2296,7 @@ impl Catalog {
         for app in &mut apps {
             app.rating = app.rating.or_else(|| self.rating_for(&app.id));
         }
-        apps
+        Ok(apps)
     }
 
     /// What there is to add to a game or an app, at the store its page is from. (Family

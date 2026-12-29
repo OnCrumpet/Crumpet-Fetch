@@ -207,15 +207,28 @@ mod tests {
         // Another project's archive of that same name, saved beside it.
         let mut moraine = installed("github:moraine/glacier", "glacier.tar.gz");
         moraine.path = Some(dirs.downloads.join("glacier (2).tar.gz").display().to_string());
-        let library = [harbor, glacier, tidewave, moraine];
+        // An AI model: what the library has of it is a line beside the model itself.
+        let model = root.join("Jan/llamacpp/models/heronmark/Heron");
+        std::fs::create_dir_all(&model).unwrap();
+        write(model.join("model.yml"), 90);
+        write(model.join("model.gguf"), 50_000);
+        let mut heron = installed("hf:heronmark/Heron", "Heron-Q8_0.gguf");
+        heron.path = Some(model.join("model.yml").display().to_string());
+        heron.store_managed = true;
+        let library = [harbor, glacier, tidewave, moraine, heron];
 
         let report = measure(&dirs, &dirs.downloads, &library);
         let rooms: Vec<(&str, u64)> = report.rooms.iter().map(|room| (room.what, room.bytes)).collect();
         assert_eq!(
             rooms,
-            [("Apps that run as one file", 9_000), ("Downloads", 8_700), ("Crumpet Market's cache", 400)]
+            [
+                ("AI models", 50_000),
+                ("Apps that run as one file", 9_000),
+                ("Downloads", 8_700),
+                ("Crumpet Market's cache", 400)
+            ]
         );
-        assert_eq!(report.largest, [("tidewave".to_string(), 9_000)]);
+        assert_eq!(report.largest, [("Heron".to_string(), 50_000), ("tidewave".to_string(), 9_000)]);
         assert_eq!(report.leftovers, [(dirs.downloads.join("harbor_2.1_amd64.deb"), 5_000)]);
 
         // Removing them takes those files and nothing else.

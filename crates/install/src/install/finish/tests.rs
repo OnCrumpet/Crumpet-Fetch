@@ -43,6 +43,19 @@ fn who_keeps_what_an_install_puts_on_the_device() {
     assert_eq!(keeper(&Action::PlaceAppImage), Keeper::Library);
 }
 
+/// It is Jan's own entry that opens it, and there is nothing of the model in the menu.
+#[test]
+fn an_ai_model_gets_no_menu_entry_and_takes_the_place_of_the_one_before() {
+    let at = |file: &str| format!("/home/a/Jan/data/llamacpp/models/heronmark/{file}/model.yml");
+    let (summary, outcome) = (summary(), placed(&at("Heron-Q8_0")));
+    let mut before = InstalledApp::new(&summary, "2026-06-14", "AI model", "Heron-Q4_K_M.gguf", 1);
+    before.store_managed = true;
+    before.path = Some(at("Heron-Q4_K_M"));
+    let finished = finish(Done { before: Some(&before), ..done(&summary, &outcome) });
+    assert_eq!(finished.message, None, "the install's own message says where it is");
+    assert_eq!(finished.steps, [Step::RemoveOld(at("Heron-Q4_K_M").into())]);
+}
+
 #[test]
 fn a_placed_app_goes_in_the_menu_and_its_old_file_goes() {
     let (summary, outcome) = (summary(), placed("/apps/Kestrel-2.1.0.AppImage"));

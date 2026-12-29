@@ -62,10 +62,16 @@ impl Verdict {
     }
 
     /// An AI model larger than the device can hold while it runs.
-    pub fn not_enough_memory(needs: u64, has: u64) -> Verdict {
+    pub fn not_enough_memory(needs: u64, has: u64, card: u64) -> Verdict {
         // (Rounded up: "needs about 8 GB, this device has 8 GB" would read as a mistake.)
         let gb = |bytes: u64| bytes.div_ceil(crate::memory::GB);
-        Verdict::no(format!("Needs about {} GB of memory free. This device has {} GB in all.", gb(needs), gb(has)))
+        let (needs, has, card) = (gb(needs), gb(has), gb(card));
+        Verdict::no(match card {
+            0 => format!("Needs about {needs} GB of memory free. This device has {has} GB in all."),
+            _ => format!(
+                "Needs about {needs} GB of memory free. This device has {has} GB, and {card} GB on its graphics card."
+            ),
+        })
     }
 
     pub fn from_fedora() -> Verdict {
@@ -95,7 +101,7 @@ pub fn model(asset: &crate::model::Asset, p: &Platform) -> Verdict {
     }
     let verdict = crate::memory::verdict(asset.size, &asset.name, p);
     // (Last: setting Flatpak up is no way out for what would not fit with it either.)
-    if verdict.usable() && p.linux.as_ref().is_some_and(|linux| !linux.flatpak) {
+    if verdict.usable() && p.jan.is_none() && p.linux.as_ref().is_some_and(|linux| !linux.flatpak) {
         return Verdict::no(NO_FLATPAK);
     }
     verdict

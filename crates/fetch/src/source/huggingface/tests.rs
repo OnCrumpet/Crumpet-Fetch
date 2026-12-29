@@ -20,7 +20,29 @@ fn listed(id: &str, downloads: u64, numbers: u64, rest: &str) -> String {
     )
 }
 
+fn heron(name: &str, rest: &str) -> String {
+    let sum = "6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83";
+    format!(r#"{{"path": "Heron-1B-{name}.gguf", "size": 600000000, "lfs": {{"oid": "{sum}"}}{rest}}}"#)
+}
+
 impl Http for Site {
+    /// The days of the files it is asked about.
+    fn post_json(&self, url: &str, body: &str) -> Result<String> {
+        self.asked.lock().unwrap().push(url.to_string());
+        assert_eq!(url, format!("{SITE}/api/models/ggml-org/Heron-1B-GGUF/paths-info/{STATE}"));
+        let asked: serde_json::Value = serde_json::from_str(body)?;
+        let paths = asked["paths"].as_array().unwrap();
+        assert!(asked["expand"] == true && paths.len() <= 100);
+        let on = |day: &str| format!(r#", "lastCommit": {{"date": "{day}T09:22:37.000Z"}}"#);
+        let said = paths.iter().filter_map(|path| match path.as_str()? {
+            "Heron-1B-Q4_K_M.gguf" => Some(heron("Q4_K_M", &on("2026-10-07"))),
+            "Heron-1B-Q8_0.gguf" => Some(heron("Q8_0", &on("2026-10-08"))),
+            // (Of Q6_K it says nothing.)
+            _ => None,
+        });
+        Ok(format!("[{}]", said.collect::<Vec<_>>().join(",")))
+    }
+
     fn get(&self, url: &str) -> Result<String> {
         self.asked.lock().unwrap().push(url.to_string());
         // Jan's newest version came out on 28 October 2026: files up to 7 October are read.
@@ -67,13 +89,10 @@ impl Http for Site {
             ));
         }
         if path.starts_with("/api/models/ggml-org/Heron-1B-GGUF/tree/") {
-            let sum = "6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83";
-            let file = |name: &str, day: &str| {
-                format!(
-                    r#"{{"path": "Heron-1B-{name}.gguf", "size": 600000000, "lfs": {{"oid": "{sum}"}}, "lastCommit": {{"date": "{day}T09:22:37.000Z"}}}}"#
-                )
-            };
-            return Ok(format!("[{},{}]", file("Q4_K_M", "2026-10-07"), file("Q8_0", "2026-10-08")));
+            // (A hundred and ten more: more than are asked about at once.)
+            let more = (0..110).map(|n| format!("other-{n}-Q2_K"));
+            let names = more.chain(["Q4_K_M", "Q8_0", "Q6_K"].map(str::to_string));
+            return Ok(format!("[{}]", names.map(|name| heron(&name, "")).collect::<Vec<_>>().join(",")));
         }
         if path.starts_with("/api/models/ggml-org/Heron-1B-GGUF?") {
             let state = format!(r#", "sha": "{STATE}"{}"#, changed("2026-11-26"));
@@ -106,12 +125,23 @@ impl Http for Site {
                 "cardData": {{"license": "llama3.2"}},
                 "securityRepoStatus": {{"scansDone": true, "filesWithIssues": [{{"path": "Llama-3.2-1B-Instruct-Q6_K.gguf", "level": "unsafe"}}]}}}}"#
             )),
+            "/api/models/somebody/Claims-4B-GGUF?securityStatus=true" => Ok(listed(
+                "somebody/Claims-4B-GGUF",
+                1,
+                4_000_000_000,
+                r#", "tags": ["conversational", "base_model:quantized:google/gemma-4b"]"#,
+            )),
+            "/api/models/somebody/Claims-4B-Uncensored-GGUF?securityStatus=true" => {
+                Ok(listed("somebody/Claims-4B-Uncensored-GGUF", 1, 4_000_000_000, ""))
+            }
+            "/google/gemma-4b/raw/main/README.md" => Ok("Google's words.".to_string()),
+            "/somebody/Claims-4B-GGUF/raw/main/README.md" => Ok("My own words.".to_string()),
             "/meta-llama/Llama-3.2-1B-Instruct/raw/main/README.md" => Err(Error::NotFound("gated".to_string())),
             "/bartowski/Llama-3.2-1B-Instruct-GGUF/raw/main/README.md" => {
                 Ok("---\nlicense: llama3.2\ntags:\n- a\n---\n\n# Llama\n\nWords.\n".to_string())
             }
             path if path.starts_with("/api/models/bartowski/Llama-3.2-1B-Instruct-GGUF/tree/") => {
-                assert!(path.ends_with(&format!("/tree/{STATE}?recursive=true&expand=true")), "{path}");
+                assert!(path.ends_with(&format!("/tree/{STATE}?recursive=true")), "{path}");
                 let file = |path: &str, size: u64| {
                     let sum = "6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83";
                     format!(
@@ -189,13 +219,122 @@ fn a_model_too_large_for_the_device_is_found_only_where_nothing_else_is() {
 /// and then cannot start it.
 #[test]
 fn a_file_newer_than_the_app_that_would_open_it_is_not_offered() {
-    let (_, source, device) = on("linux-x64-debian", 16);
+    let (site, source, device) = on("linux-x64-debian", 16);
     assert_eq!(names(&source.search("heron", 10).unwrap()), ["bartowski/Heron-1B-GGUF"]);
     let files = &source.releases("ggml-org/Heron-1B-GGUF").unwrap()[0].assets;
-    let on_device = |at: usize| crate::compat::model(&files[at], &device);
-    assert!(on_device(0).usable(), "made three weeks before Jan came out");
-    assert!(!on_device(1).usable());
-    assert!(on_device(1).note.unwrap().contains("newer than Jan"));
+    let on_device = |name: &str| {
+        let file = files.iter().find(|file| file.name == format!("Heron-1B-{name}.gguf")).unwrap();
+        crate::compat::model(file, &device)
+    };
+    assert_eq!(files.len(), 113, "every file, and not the first fifty");
+    assert!(on_device("Q4_K_M").usable(), "made three weeks before Jan came out");
+    assert!(!on_device("Q8_0").usable());
+    assert!(on_device("Q8_0").note.unwrap().contains("newer than Jan"));
+    assert!(!on_device("Q6_K").usable(), "nobody says when it was made, and it may be new");
+
+    // Of a model nothing has changed in since, no file is asked about.
+    site.asked.lock().unwrap().clear();
+    source.releases(LLAMA).unwrap();
+    assert!(!site.asked.lock().unwrap().iter().any(|url| url.contains("paths-info")));
+}
+
+/// Where nobody can say when the app that runs models came out, the day known here counts;
+/// of PocketPal AI GitHub says it.
+#[test]
+fn when_the_app_came_out_is_asked_and_else_known() {
+    struct Says(Option<&'static str>);
+    impl Http for Says {
+        fn get(&self, url: &str) -> Result<String> {
+            self.0.map(str::to_string).ok_or_else(|| Error::NotFound(url.to_string()))
+        }
+        fn download(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+            _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+        ) -> Result<String> {
+            unreachable!()
+        }
+    }
+    let until =
+        |device: &str, said| HuggingFace::new(Arc::new(Says(said)), &Platform::preset(device).unwrap()).read_until();
+    assert_eq!(until("windows-x64", None), "2026-10-07");
+    assert_eq!(until("android-arm64", None), "2026-11-11");
+    assert_eq!(until("android-arm64", Some(r#"{"published_at": "2026-12-22T10:00:00Z"}"#)), "2026-12-01");
+    assert_eq!(until("android-arm64", Some(r#"{"published_at": "soon"}"#)), "2026-11-11");
+}
+
+#[test]
+fn a_model_with_its_manners_taken_out_says_so() {
+    let (_, source, _) = on("linux-x64-arch", 16);
+    let warned = |id: &str| source.safety(id).iter().any(|fact| fact.mark == Mark::Risk);
+    assert!(warned("somebody/Claims-4B-Uncensored-GGUF") && !warned(LLAMA));
+}
+
+/// What counts is the Jan that is here, and not the newest one.
+#[test]
+fn an_older_jan_is_offered_only_what_it_opens() {
+    let (site, _, mut device) = on("linux-x64-debian", 16);
+    let mut usable = |made: Option<&str>| {
+        let start = ("jan".into(), Vec::new());
+        device.jan = Some(crate::jan::Jan { own: "/jan".into(), start, made: made.map(str::to_string) });
+        let source = HuggingFace::new(site.clone(), &device);
+        let files = source.releases("ggml-org/Heron-1B-GGUF").unwrap().remove(0).assets;
+        files.iter().any(|file| crate::compat::model(file, &device).usable())
+    };
+    assert!(!usable(Some("2026-09-01")));
+    assert!(usable(Some("2026-12-24")), "put here lately, it is no newer than the newest");
+    assert!(usable(None));
+}
+
+/// Anyone may write "made from Google's" under what they publish.
+#[test]
+fn a_strangers_model_is_shown_as_theirs() {
+    let claims = r#", "tags": ["conversational", "base_model:quantized:google/gemma-4b", "license:apache-2.0"]"#;
+    let (_, source, _) = on("linux-x64-arch", 16);
+    let by = |id: &str| {
+        let model: Model = serde_json::from_str(&listed(id, 1, 4_000_000_000, claims)).unwrap();
+        source.summary_of(&model)
+    };
+    assert_eq!(by("bartowski/gemma-4b-GGUF").author, "Google");
+    let theirs = by("somebody/gemma-4b-GGUF");
+    assert_eq!(theirs.author, "somebody");
+    assert!(!theirs.summary.contains("Google"), "{}", theirs.summary);
+    assert_eq!(source.about("somebody/Claims-4B-GGUF").unwrap().as_deref(), Some("My own words."));
+}
+
+/// Hugging Face not answering is not a Hugging Face with nothing on it.
+#[test]
+fn a_list_that_could_not_be_had_says_why() {
+    struct Nobody;
+    impl Http for Nobody {
+        fn get(&self, _: &str) -> Result<String> {
+            Err(Error::Network("no answer".to_string()))
+        }
+        fn download(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+            _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+        ) -> Result<String> {
+            unreachable!()
+        }
+    }
+    let (site, _, device) = on("linux-x64-arch", 16);
+    let ask = |http: Arc<dyn Http>| {
+        let source: Arc<dyn Source> = Arc::new(HuggingFace::new(http.clone(), &device));
+        let index = crate::index::Index::default();
+        crate::Catalog::with_sources(device.clone(), http, vec![source], index)
+            .browse_or_why(SourceKind::HuggingFace, 9)
+    };
+    let said = ask(Arc::new(Nobody));
+    assert!(matches!(said, Err(Error::Network(_))), "{said:?}");
+    assert!(!ask(site).unwrap().is_empty());
+}
+
+#[test]
+fn a_model_put_in_anothers_place_is_no_update_of_it() {
+    assert!(!crate::version::offers_newer(SourceKind::HuggingFace, "2026-12-01", "2026-06-14"));
 }
 
 #[test]
@@ -305,10 +444,16 @@ fn a_device_no_app_for_models_can_be_set_up_on_has_none() {
 fn without_flatpak_a_model_that_would_fit_waits_for_it() {
     let (site, source, mut device) = on("linux-x64-arch", 16);
     device.linux.as_mut().unwrap().flatpak = false;
-    let catalog = crate::Catalog::new(device, site, crate::index::Index::default());
+    let catalog = crate::Catalog::new(device.clone(), site, crate::index::Index::default());
     let release = catalog.resolve_release(&source.releases(LLAMA).unwrap()[0]);
     assert!(release.options.is_empty());
     assert!(release.hidden.iter().any(|file| file.reason == crate::compat::NO_FLATPAK));
+    // Jan's own package is here already: nothing of Flatpak's is needed.
+    let start = ("jan".into(), Vec::new());
+    device.jan = Some(crate::jan::Jan { own: "/jan".into(), start, made: None });
+    let (site, source, _) = on("linux-x64-arch", 16);
+    let catalog = crate::Catalog::new(device, site, crate::index::Index::default());
+    assert!(!catalog.resolve_release(&source.releases(LLAMA).unwrap()[0]).options.is_empty());
 }
 
 #[test]
@@ -329,6 +474,8 @@ fn a_models_own_terms_are_agreed_to_and_an_open_licence_is_not_asked_about() {
     assert_eq!(allows("CC-BY-NC-4.0"), Allows::NotForMoney);
     assert_eq!(allows("Gemma Terms of Use"), Allows::ItsOwn);
     assert_eq!(allows(""), Allows::ItsOwn);
+    assert_eq!(allows("apache-2.0-modified"), Allows::ItsOwn);
+    assert_eq!(allows("mitigated"), Allows::ItsOwn);
 }
 
 #[test]
