@@ -5,9 +5,9 @@
 //! * `GET /extension-query/?search=...&sort=...&n_per_page=...&shell_version=...`, 25 at most.
 //! * `GET /extension-info/?uuid=...`: one, with its version for each version of the shell.
 
-use super::{some, Entry};
+use super::{some, Entry, Listed};
 use crate::addons::apps::{Key, Site};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -17,8 +17,7 @@ const MOST: usize = 25;
 
 #[derive(Deserialize)]
 struct Found {
-    #[serde(deserialize_with = "crate::source::each")]
-    extensions: Vec<One>,
+    extensions: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -62,29 +61,41 @@ impl One {
     }
 }
 
-fn ask(http: &dyn Http, what: &str, shell: Option<&str>) -> Result<Vec<Entry>> {
+/// What is found, and whether the page was full: then another may follow.
+fn ask(http: &dyn Http, what: &str, shell: Option<&str>) -> Result<(Vec<Entry>, bool)> {
     let shell_too = shell.map(|shell| format!("&shell_version={shell}")).unwrap_or_default();
     let found: Found = serde_json::from_str(&http.get(&format!("{SITE}/extension-query/?{what}{shell_too}"))?)?;
-    Ok(found.extensions.into_iter().filter_map(|one| one.entry(shell)).collect())
+    let full = found.extensions.len() >= MOST;
+    let read = found.extensions.into_iter().filter_map(|one| serde_json::from_value::<One>(one).ok()?.entry(shell));
+    Ok((read.collect(), full))
 }
 
-pub(super) fn most_used(http: &dyn Http, shell: Option<&str>, limit: usize) -> Result<Vec<Entry>> {
+pub(super) fn most_used(http: &dyn Http, shell: Option<&str>, limit: usize) -> Result<Listed> {
     let mut all = Vec::new();
+    let (mut whole, mut more) = (true, false);
     for page in 1..=limit.div_ceil(MOST) {
         match ask(http, &format!("sort=downloads&n_per_page={MOST}&page={page}"), shell) {
-            Ok(some) => all.extend(some),
-            // (What was found so far is better than nothing. The page after the last is a 404.)
-            Err(_) if page > 1 => break,
+            Ok((some, full)) => {
+                all.extend(some);
+                more = full;
+            }
+            // (The page after the last is a 404.)
+            Err(Error::NotFound(_)) if page > 1 => more = false,
+            // (What was found so far is better than nothing.)
+            Err(_) if page > 1 => (whole, more) = (false, false),
             Err(e) => return Err(e),
+        }
+        if !more {
+            break;
         }
     }
     let mut seen = std::collections::HashSet::new();
     all.retain(|entry: &Entry| seen.insert(entry.app.id.clone()));
-    Ok(all)
+    Ok(Listed { all, whole, more })
 }
 
 pub(super) fn search(http: &dyn Http, typed: &str, shell: Option<&str>) -> Result<Vec<Entry>> {
-    ask(http, &format!("search={}&n_per_page={MOST}", url_encode(typed)), shell)
+    ask(http, &format!("search={}&n_per_page={MOST}", url_encode(typed)), shell).map(|(all, _)| all)
 }
 
 pub(super) fn one(http: &dyn Http, key: &Key, shell: Option<&str>) -> Result<Entry> {

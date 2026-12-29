@@ -7,7 +7,7 @@ pub mod apps;
 pub mod games;
 pub mod kerbal;
 
-use crate::model::{AppId, AppSummary};
+use crate::model::{AppId, AppSummary, SourceKind};
 use crate::platform::Os;
 
 /// What others made for a game or an app (see `Catalog::community_add_ons`).
@@ -19,6 +19,15 @@ pub struct Community {
     pub whole: bool,
     /// A site has more of them than are listed here. A search by name finds those.
     pub more: bool,
+}
+
+impl Community {
+    /// The first of a list that was had whole.
+    pub(crate) fn first_of(mut apps: Vec<AppSummary>, limit: usize) -> Community {
+        let more = apps.len() > limit;
+        apps.truncate(limit);
+        Community { apps, whole: true, more }
+    }
 }
 
 /// One version of a community add-on, as its site offers it for one game: what finding
@@ -147,7 +156,7 @@ fn is_for(add_on: &AppSummary, game: &AppSummary) -> bool {
 }
 
 /// From how many letters on the first words of a name are enough to mean it.
-const TELLING: usize = 6;
+pub(crate) const TELLING: usize = 6;
 
 /// A name, or what was typed for one, in small letters and apart at everything that is no
 /// letter, and where a number begins or ends ("Bartender4" is two).
@@ -207,25 +216,60 @@ fn is_strong(typed: &[String], add_on: &AppSummary, game: &AppSummary) -> bool {
     begins_with(&rest(typed).concat(), &rest(&parts(&add_on.name)))
 }
 
+/// Balatro's mods come with Crumpet Fetch, and many are called by an everyday word
+/// ("Blueprint"). One that was found by its name, by somebody who did not name the game and
+/// doesn't have it, makes way for an app of that very name from anywhere else, and the game
+/// that came along with it goes too. (Not for a project on a code host: anybody can call one
+/// anything.)
+pub(crate) fn make_way_for_apps(typed: &str, answers: &mut [Vec<AppSummary>]) {
+    let game = games::with(games::Site::BalatroIndex);
+    let is_it = |app: &AppSummary| app.id == game.id();
+    let is_mod = |app: &AppSummary| {
+        app.id.source == SourceKind::AddOns && app.adds_to.as_ref().is_some_and(|to| to.id == game.id())
+    };
+    let is_the_app = |app: &AppSummary| {
+        !is_from_others(app)
+            && !app.id.source.is_forge()
+            && is_whole(typed, &app.name)
+            && crate::rank::can_be_taken_at_its_name(app)
+    };
+    let all = || answers.iter().flatten();
+    let here = all().any(|app| is_it(app) && app.installed_version.is_some());
+    let named = parts(typed).iter().any(|part| *part == game.word);
+    if here || named || !all().any(is_the_app) {
+        return;
+    }
+    for answer in answers.iter_mut().filter(|answer| answer.iter().any(is_mod)) {
+        answer.retain(|app| !is_mod(app) && !is_it(app));
+    }
+}
+
+/// Is this what other people made, from a site for that, and not what a store sells?
+fn is_from_others(app: &AppSummary) -> bool {
+    matches!(app.id.source, SourceKind::AddOns | SourceKind::Extensions)
+}
+
 /// What an add-on is to its game in a search.
 #[derive(Clone, Copy)]
 struct Under {
     /// The place of the game in the list.
     game: usize,
-    /// The game was named, so all that is for it is wanted.
-    named: bool,
+    /// There may be no end of them, and nobody named the game: only the first few are shown.
+    a_few: bool,
     /// It brings its game up to where it stands itself.
     lifts: bool,
 }
 
-/// How many add-ons a search shows under a game or app that was not named in it.
+/// How many add-ons that others made a search shows under a game or app that was not named
+/// in it.
 const UNDER_ONE: usize = 3;
 
 /// Put each add-on straight under the game or app it is for, and say which are (`true`).
 /// Where what was `typed` names the game, the two stand where the first of them did, with
-/// all its add-ons in their order. Where it does not, no more than the first three are kept,
-/// and they go down to where the game stands: it comes up to an add-on only where that is
-/// itself what was typed ("blood and wine"). An add-on whose game is not in the list stays
+/// all its add-ons in their order. Where it does not, they go down to where the game stands: it
+/// comes up to an add-on only where that is itself what was typed ("blood and wine"). And of
+/// those that others made no more than the first three are kept; what a store itself found
+/// for the search is all kept. An add-on whose game is not in the list stays
 /// where it is. `of` is every listing that one entry stands for: one app from several stores
 /// is one entry.
 pub fn under_their_games<T>(
@@ -243,7 +287,8 @@ pub fn under_their_games<T>(
             let (add_on, game) =
                 mine.iter().find_map(|add_on| Some((add_on, theirs.iter().find(|game| is_for(add_on, game))?)))?;
             let named = is_named(&typed, add_on, game);
-            Some(Under { game: other, named, lifts: named || is_strong(&typed, add_on, game) })
+            let lifts = named || is_strong(&typed, add_on, game);
+            Some(Under { game: other, a_few: !named && is_from_others(add_on), lifts })
         })
     };
     let first: Vec<Option<Under>> = (0..all.len()).map(game_of).collect();
@@ -275,8 +320,8 @@ pub fn under_their_games<T>(
             placed.push(((places[at], false, at), one));
             continue;
         };
-        kept[under.game] += 1;
-        if under.named || kept[under.game] <= UNDER_ONE {
+        kept[under.game] += usize::from(under.a_few);
+        if !under.a_few || kept[under.game] <= UNDER_ONE {
             placed.push(((places[under.game], true, at), one));
         }
     }
@@ -367,6 +412,16 @@ mod tests {
         assert_eq!(found("Tools for Docker"), [apps.clone(), block.clone()].concat());
         // One that is what was typed brings it up, and no more of the others with it.
         assert_eq!(found("Docker"), [block, apps].concat());
+        // What a store found itself is all there, before and after those.
+        let sold = |at: usize| called(&format!("steam:{at}"), "Tools for Docker", codium);
+        let mut all: Vec<AppSummary> = (1..=5).map(sold).collect();
+        all.extend((1..=5).map(|at| add_on(at, "Tools for Docker")));
+        all.push(called("flathub:com.vscodium.codium", "VSCodium", None));
+        all.extend((6..=9).map(sold));
+        let of = |from: &str| {
+            placed("docker", all.clone()).into_iter().filter(|(id, under)| *under && id.starts_with(from)).count()
+        };
+        assert_eq!((of("steam:"), of("ext:")), (9, 3));
         // Its name without its game's is what counts.
         let witcher = "The Witcher 3: Wild Hunt";
         let wine = called("steam:378648", &format!("{witcher} - Blood and Wine"), Some(("steam:292030", witcher)));
@@ -377,6 +432,27 @@ mod tests {
         assert_eq!(all("blood and wine"), "steam:292030");
         assert_eq!(all("witcher blood and wine"), "steam:292030");
         assert_eq!(all("blood"), "steam:5");
+    }
+
+    #[test]
+    fn a_mod_makes_way_for_an_app_and_not_for_a_project_anybody_called_so() {
+        let of_balatro = Some(("steam:2379780", "Balatro"));
+        let left = |typed: &str, other: &str, name: &str| {
+            let made = vec![
+                called("steam:2379780", "Balatro", None),
+                called("addon:balatro-mod-index/balatro/a/Talisman", "Talisman", of_balatro),
+                called("addon:modlinks/hollow-knight/a/Talisman", "Talisman", Some(("steam:367520", "Hollow Knight"))),
+            ];
+            let mut answers = [vec![called(other, name, None)], made];
+            answers[0][0].popularity = Some(9_000);
+            make_way_for_apps(typed, &mut answers);
+            (answers[0].len(), answers[1].len())
+        };
+        assert_eq!(left("talisman", "flathub:org.example.Talisman", "Talisman"), (1, 1));
+        assert_eq!(left("talisman", "github:someone/talisman", "talisman"), (1, 3));
+        assert_eq!(left("talisman", "flathub:org.example.Talisman", "Talisman Studio"), (1, 3));
+        let named = "balatro talisman";
+        assert_eq!(left(named, "flathub:org.example.Talisman", "Balatro Talisman"), (1, 3), "the game is named");
     }
 
     #[test]

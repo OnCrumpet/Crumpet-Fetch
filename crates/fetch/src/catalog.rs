@@ -2304,18 +2304,19 @@ impl Catalog {
                 && self.uses(source.as_ref())
                 && !source.made_at(game).is_some_and(|at| self.disabled.contains(&at))
         });
-        let (mut apps, mut whole, mut more) = (Vec::new(), true, false);
+        let mut all = crate::addons::Community { apps: Vec::new(), whole: true, more: false };
         for source in having {
             match source.community_add_ons(game, MOST) {
                 Ok(some) => {
-                    more |= some.len() >= MOST;
-                    apps.extend(some);
+                    all.apps.extend(some.apps);
+                    all.whole &= some.whole;
+                    all.more |= some.more;
                 }
-                Err(_) => whole = false,
+                Err(_) => all.whole = false,
             }
         }
-        apps.retain(|app| !crate::declined::declined(app) && !self.left_out(app));
-        crate::addons::Community { apps, whole, more }
+        all.apps.retain(|app| !crate::declined::declined(app) && !self.left_out(app));
+        all
     }
 
     /// The file of a community add-on to install, of this version or the newest, where in
@@ -3368,6 +3369,8 @@ impl Catalog {
             outcome.hidden += answer.hidden;
             per_source.push(answer.hits.clone());
         }
+        per_source.iter_mut().flatten().for_each(|app| self.for_anybody(app));
+        crate::addons::make_way_for_apps(query, &mut per_source);
         // One list, best match first: how close the name is, how many people use it,
         // and what else is known. See `rank`.
         let featured: Vec<AppId> = self.picks(true).into_iter().flat_map(|s| s.apps).map(|a| a.id).collect();
@@ -3385,7 +3388,6 @@ impl Catalog {
                 }
                 app.rating = app.rating.or_else(|| self.rating_for(&app.id));
                 self.name_as_listed(&mut app);
-                self.for_anybody(&mut app);
                 let related =
                     family.is_some_and(|f| f.members.iter().any(|m| m.id.eq_ignore_ascii_case(&app.id.to_string())));
                 let essential = self.essentials && crate::essentials::is_essential(&app.id, &self.platform);
@@ -3998,9 +4000,14 @@ mod tests {
 
     #[test]
     fn a_long_list_of_add_ons_says_that_there_are_more() {
-        let balatro = demo("linux-x64-arch").community_add_ons(&AppId::parse("steam:2379780").unwrap());
+        // (Balatro's list comes with Crumpet Fetch. The demo has none: it is made up.)
+        let http: Arc<dyn Http> = Arc::new(crate::demo::DemoHttp);
+        let sources: Vec<Arc<dyn Source>> = vec![Arc::new(crate::source::addons::AddOns::new(http.clone()))];
+        let linux = Platform::preset("linux-x64-arch").unwrap();
+        let catalog = Catalog::with_sources(linux, http, sources, Default::default());
+        let balatro = catalog.community_add_ons(&AppId::parse("steam:2379780").unwrap());
         assert!(balatro.more && balatro.whole && balatro.apps.len() > 40, "{}", balatro.apps.len());
-        let other = demo("linux-x64-arch").community_add_ons(&AppId::parse("steam:4100010").unwrap());
+        let other = catalog.community_add_ons(&AppId::parse("steam:4100010").unwrap());
         assert_eq!(other, crate::addons::Community { apps: Vec::new(), whole: true, more: false });
     }
 

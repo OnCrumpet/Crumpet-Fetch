@@ -13,11 +13,13 @@
 - Luanti (once Minetest) has its games, mods and texture packs, from its own site ContentDB,
   whichever store its page is from.
 - `Catalog::community_add_ons` lists what players made for a game, the most used first. Its
-  answer is an `addons::Community`: the `apps`, and whether every site in use that has some
-  answered (`whole`). With no apps and `whole` false, "no add-ons" would be untrue.
+  answer is an `addons::Community`: the `apps`, whether every site in use that has some
+  answered in full (`whole`), and whether a site has more than are listed (`more`). With no
+  apps and `whole` false, "no add-ons" would be untrue. A source of your own answers
+  `Source::community_add_ons` with the same.
 - A search that names the game finds its add-ons by any word of their names ("balatro
   clock"). One that names none finds only what it plainly means ("steamodded", "ferram") and
-  asks nobody for it. The game stands before its add-ons. Family mode holds for all of it.
+  asks nobody for it. A mod of Balatro makes way there for an app of the same name. The game stands before its add-ons. Family mode holds for all of it.
 - World of Warcraft's add-ons are not asked for where GitHub is switched off.
 - `Catalog::add_on_package` tells everything that is needed to put an add-on into its game:
   each file, its checksum where the site publishes one, which edition of World of Warcraft
