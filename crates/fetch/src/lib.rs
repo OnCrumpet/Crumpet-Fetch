@@ -66,6 +66,7 @@ pub mod merge;
 pub mod meta;
 pub mod model;
 pub mod moved;
+pub mod music;
 pub mod news;
 pub mod official;
 pub(crate) mod owned_names;
