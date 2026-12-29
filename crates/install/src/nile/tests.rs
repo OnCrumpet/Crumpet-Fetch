@@ -195,12 +195,12 @@ fn a_sign_in_nobody_can_tell_amazon_of_is_not_kept() {
     let Some(device) = device("dead") else { return };
     *device.keyring.kept.lock().unwrap() = Some(KEPT.replace("Atnr|made-up", "old"));
     assert_eq!(device.at(1000), Some(Forgotten::TakenOff));
-    assert!(device.all_gone());
+    assert!(device.all_gone() && device.keyring.kept.lock().unwrap().is_none());
     // Nile is gone, and is not fetched for this.
     let Some(device) = self::device("no-nile") else { return };
     std::fs::remove_file(program(&device.dirs)).unwrap();
     assert_eq!(device.at(1000), Some(Forgotten::NotTold));
-    assert!(device.all_gone());
+    assert!(device.all_gone() && device.keyring.kept.lock().unwrap().is_none());
     // No key, only what lay around it: nobody is told of anything.
     let Some(device) = self::device("no-key") else { return };
     *device.keyring.kept.lock().unwrap() = None;
