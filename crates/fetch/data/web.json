@@ -39,7 +39,7 @@
     {"host": "tunein.com", "name": "TuneIn", "summary": "Radio stations from around the world.", "kind": "listen"},
     {"host": "somafm.com", "name": "SomaFM", "summary": "Listener-supported internet radio, with no adverts.", "kind": "listen"},
     {"host": "pandora.com", "name": "Pandora", "summary": "Music stations that follow your taste, in the United States.", "kind": "listen"},
-    {"host": "xbox.com", "name": "Xbox Cloud Gaming", "summary": "Play Xbox games streamed from the cloud.", "kind": "play", "featured": true},
+    {"host": "xbox.com", "name": "Xbox Cloud Gaming", "summary": "Play Xbox games streamed from the cloud.", "kind": "play", "featured": true, "start": "/play"},
     {"host": "play.geforcenow.com", "name": "GeForce NOW", "summary": "Play your PC games streamed from the cloud.", "kind": "play", "featured": true},
     {"host": "luna.amazon.com", "name": "Amazon Luna", "summary": "Play games streamed from the cloud.", "kind": "play"},
     {"host": "lichess.org", "name": "Lichess", "summary": "Free, open-source chess.", "kind": "play", "featured": true},

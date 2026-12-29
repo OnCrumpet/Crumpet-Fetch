@@ -80,6 +80,9 @@ fn entry(package: &str, name: &str, summary: &str) -> AppSummary {
     let mut app = AppSummary::new(AppId::new(SourceKind::GooglePlay, package), name);
     app.summary = summary.to_string();
     app.homepage = store_page(package);
+    if let Some(known) = crate::essentials::all().iter().find(|known| known.goes_by(&app.id)) {
+        app.categories.extend(crate::categories::by_key(known.shelf()).map(|category| category.key));
+    }
     app
 }
 
@@ -116,11 +119,7 @@ impl Source for GooglePlay {
             return Err(Error::NotFound(format!("\"{key}\" is not an Android app's name")));
         }
         let (name, summary) = listed(key).unwrap_or((key, ""));
-        let mut app = entry(key, name, summary);
-        if let Some(known) = crate::essentials::all().iter().find(|known| known.goes_by(&app.id)) {
-            app.categories.extend(crate::categories::by_key(known.shelf()).map(|category| category.key));
-        }
-        Ok(app)
+        Ok(entry(key, name, summary))
     }
 
     fn about(&self, _: &str) -> Result<Option<String>> {

@@ -98,7 +98,7 @@ pub fn forget_amazon(
     keeper: &Arc<Keeper>,
     came_to: impl FnOnce(Forgotten) + Send + 'static,
 ) {
-    if library.amazon.is_none() && !something_left(dirs) {
+    if !signed_in_once(dirs, library) {
         return;
     }
     let (dirs, file, keeper) = (dirs.clone(), file.to_path_buf(), keeper.clone());
@@ -109,6 +109,10 @@ pub fn forget_amazon(
     };
     let _ = std::thread::Builder::new().name("forget-amazon".into()).spawn(work);
     // (not shown)
+}
+
+fn signed_in_once(dirs: &Dirs, library: &Library) -> bool {
+    library.amazon.is_some() || something_left(dirs)
 }
 
 /// Is anything of a sign-in on the disk? (The key itself is in the keyring, which is not

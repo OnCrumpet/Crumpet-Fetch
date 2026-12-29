@@ -4,7 +4,7 @@
 use super::*;
 use crate::test_program::a_program;
 use crumpet_fetch::error::Error;
-use crumpet_fetch_accounts::secrets::{FileVault, Place, Vault};
+use crumpet_fetch_accounts::secrets::{Place, Vault};
 use std::sync::Mutex;
 
 const KEPT: &str = r#"{"key":"Atnr|made-up","name":"Ada","serial":"0A1B","user":"amzn1.account.MADEUP"}"#;
@@ -216,10 +216,20 @@ fn a_sign_in_nobody_can_tell_amazon_of_is_not_kept() {
 
 #[test]
 fn somebody_who_never_signed_in_is_asked_nothing() {
-    let Some(dirs) = crate::legendary::tests::device("no-amazon") else { return };
-    let keeper = Arc::new(Keeper::new(Arc::new(FileVault::new(dirs.config.join("secrets.json")))));
-    forget_amazon(&dirs, &dirs.config.join("library.json"), &Library::default(), &keeper, |_| panic!("nothing to say"));
-    assert!(!home(&dirs).exists() && !dirs.config.exists(), "and nothing is written");
+    let Some(device) = device("no-amazon") else { return };
+    let nobody = Library::default();
+    // What each of them says by itself.
+    assert!(signed_in_once(&device.dirs, &nobody));
+    std::fs::remove_dir_all(home(&device.dirs)).unwrap();
+    assert!(signed_in_once(&device.dirs, &nobody), "the window's folder");
+    std::fs::remove_dir_all(device.dirs.config.join(WINDOW)).unwrap();
+    assert!(signed_in_once(&device.dirs, &device.library()), "the account in the library");
+    assert!(!signed_in_once(&device.dirs, &nobody));
+    // Another app was through with it since the library was read.
+    nobody.save(&device.file).unwrap();
+    assert_eq!(device.at(1000), None);
+    assert!(device.keyring.kept.lock().unwrap().is_some(), "the keyring was not asked");
+    assert!(!home(&device.dirs).exists());
 }
 
 #[test]
