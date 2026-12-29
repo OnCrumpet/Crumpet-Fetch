@@ -39,20 +39,22 @@ pub fn feeds(platform: &Platform) -> Vec<(&'static str, &'static str)> {
     feeds
 }
 
+/// What stands in the first `<name>` of a piece of a feed. (Not unescaped.)
+pub(crate) fn element(name: &str, inside: &str) -> String {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    inside
+        .find(&open)
+        .and_then(|at| {
+            let rest = &inside[at + open.len()..];
+            rest.find(&close).map(|end| &rest[..end])
+        })
+        .map(|text| text.trim().trim_start_matches("<![CDATA[").trim_end_matches("]]>").to_string())
+        .unwrap_or_default()
+}
+
 /// The items of an RSS feed: title, link, description as plain text, published.
-fn items(feed: &str) -> Vec<(String, String, String, i64)> {
-    let element = |name: &str, inside: &str| -> String {
-        let open = format!("<{name}>");
-        let close = format!("</{name}>");
-        inside
-            .find(&open)
-            .and_then(|at| {
-                let rest = &inside[at + open.len()..];
-                rest.find(&close).map(|end| &rest[..end])
-            })
-            .map(|text| text.trim().trim_start_matches("<![CDATA[").trim_end_matches("]]>").to_string())
-            .unwrap_or_default()
-    };
+pub(crate) fn items(feed: &str) -> Vec<(String, String, String, i64)> {
     feed.split("<item>")
         .skip(1)
         .map(|item| item.split("</item>").next().unwrap_or(item))
@@ -67,7 +69,7 @@ fn items(feed: &str) -> Vec<(String, String, String, i64)> {
         .collect()
 }
 
-fn unescape(text: &str) -> String {
+pub(crate) fn unescape(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")

@@ -37,6 +37,7 @@ pub mod archive;
 pub mod asset;
 pub mod b64;
 pub mod bbcode;
+pub mod books;
 pub mod browser_profiles;
 mod built_in;
 pub mod catalog;

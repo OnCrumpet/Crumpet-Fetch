@@ -1322,8 +1322,7 @@ pub fn being_fetched(dest: &Path) -> bool {
 
 /// The address `next`, given by a redirect from `here`, stands for: a whole one, or one
 /// written relative to `here`. `None` where it is no address of a page or file.
-#[cfg(feature = "net")]
-fn address_from(here: &str, next: &str) -> Option<String> {
+pub(crate) fn address_from(here: &str, next: &str) -> Option<String> {
     let next = next.trim();
     let whole = |scheme: &str| next.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme));
     if whole("https://") || whole("http://") {
