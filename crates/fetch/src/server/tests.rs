@@ -53,6 +53,11 @@ fn nobody_is_asked_until_there_is_somebody_and_never_once_switched_off() {
     assert_eq!(Choice::read(&library).own, "nas:8787", "it is there again when switched on");
     Choice::change(&library, |choice| (choice.off, choice.own) = (false, "ftp://nas".into())).unwrap();
     assert_eq!(to_ask(&library), None, "an address that is none is not Crumpet's either");
+    let own = |own: &str| Choice { own: own.into(), ..Choice::default() };
+    assert_eq!(own("ftp://nas").address_or("https://crumpets.example"), None);
+    assert_eq!(own("nas").address_or("https://crumpets.example").as_deref(), Some("http://nas"));
+    assert_eq!(own(" ").address_or("https://crumpets.example").as_deref(), Some("https://crumpets.example"));
+    assert_eq!(own(" ").address_or(""), None);
 }
 
 #[test]
@@ -62,8 +67,24 @@ fn a_choice_that_cannot_be_read_counts_as_off() {
     std::fs::write(Choice::file(&library), "{\"off\": tr").unwrap();
     assert!(Choice::read(&library).off);
     assert_eq!(to_ask(&library), None);
+    Choice::change(&library, |choice| choice.off = true).unwrap();
     Choice::change(&library, |choice| (choice.off, choice.own) = (false, "nas".into())).unwrap();
     assert_eq!(to_ask(&library).as_deref(), Some("http://nas"));
+    // What it said is not written over: it is beside it, under another name.
+    let aside =
+        std::fs::read_dir(&folder.0).unwrap().filter_map(|file| std::fs::read_to_string(file.ok()?.path()).ok());
+    assert_eq!(aside.filter(|text| text == "{\"off\": tr").count(), 1);
+}
+
+/// A file that is there and cannot be opened (a folder stands in for one) is left as it is.
+#[test]
+fn a_choice_that_cannot_be_opened_is_not_written_over() {
+    let folder = Folder::new("closed");
+    let library = folder.library();
+    std::fs::create_dir(Choice::file(&library)).unwrap();
+    assert_eq!(to_ask(&library), None);
+    assert!(Choice::change(&library, |choice| choice.own = "nas".into()).is_err());
+    assert!(Choice::file(&library).is_dir());
 }
 
 #[test]

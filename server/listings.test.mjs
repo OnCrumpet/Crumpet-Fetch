@@ -32,15 +32,18 @@ const found = (products) => Response.json({ jsonrpc: "2.0", id: 1, result: { str
 
 let sent;
 let catalog;
+let signIn;
 const outside = globalThis.fetch;
 beforeEach(() => {
   forget();
   sent = [];
   catalog = () => found([product()]);
+  signIn = () => Response.json({ access_token: `token${sent.length}` });
   globalThis.fetch = async (url, options) => {
     if (String(url).startsWith("http://127.0.0.1")) return outside(url, options);
     sent.push({ url: String(url), headers: options.headers, body: JSON.parse(options.body) });
-    if (String(url).includes("access_token")) return Response.json({ access_token: `token${sent.length}` });
+    sent.at(-1).signal = options.signal;
+    if (String(url).includes("access_token")) return signIn();
     return catalog();
   };
 });
@@ -76,6 +79,51 @@ test("what cannot be sent or bought is left out, and odd products do no harm", (
   assert.equal(plain(product({ media: undefined }, { fulfillment: undefined })).picture, "");
 });
 
+test("a product that makes no sense takes none of the others with it", async () => {
+  catalog = () => found([product({ media: { a: 1 } }), product({}, { fulfillment: { methods: "none" } }), product()]);
+  assert.equal((await (await get()).json()).listings.length, 1);
+});
+
+test("a copy is called new or used only where the shop says so", () => {
+  const condition = (said) => plain(product({}, { condition: said })).condition;
+  assert.deepEqual([["new"], "new", ["secondhand"], ["refurbished"]].map(condition), ["new", "new", "used", "used"]);
+  assert.deepEqual([undefined, [], ["other"]].map(condition), ["", "", ""]);
+});
+
+test("Shopify is asked exactly what the app asked", async () => {
+  await get();
+  const [signingIn, search] = sent;
+  assert.equal(signingIn.url, "https://api.shopify.com/auth/access_token");
+  assert.deepEqual(signingIn.body, { client_id: "id", client_secret: "hidden", grant_type: "client_credentials" });
+  assert.equal(search.url, "https://catalog.shopify.com/api/ucp/mcp");
+  assert.equal(search.body.params.name, "search_catalog");
+  assert.deepEqual(search.body.params.arguments.catalog, {
+    query: "Example Quest",
+    view: "compact",
+    filters: { ships_to: { country: "CA" }, available: true },
+    context: { address_country: "CA", currency: "CAD" },
+    pagination: { limit: 40 },
+  });
+  for (const one of sent) assert.ok(one.signal instanceof AbortSignal, "nobody is waited for without an end");
+});
+
+test("a key that is refused is said to be, without a word of it, and not tried again at once", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  signIn = () => Response.json({ error: "the secret hidden is wrong" }, { status: 401 });
+  const answer = await get();
+  assert.equal(answer.status, 501);
+  assert.deepEqual(await answer.json(), { error: "The catalog did not take the key." });
+  assert.equal((await get()).status, 501);
+  assert.equal(sent.length, 1);
+  t.mock.timers.tick(60_000);
+  for (const status of [500, 429, 408, 200]) {
+    signIn = () => new Response("<html>", { status });
+    assert.equal((await get()).status, 503, `${status} says nothing of the key`);
+  }
+  signIn = () => Response.json({ access_token: "token" });
+  assert.equal((await get()).status, 200);
+});
+
 test("the key is asked for once, sent to Shopify alone, and never to the app", async () => {
   const first = await (await get()).text();
   await get(PAGE.replace("Quest", "Other"));
@@ -94,18 +142,37 @@ test("a token that has run out is replaced, once", async () => {
   forget();
   sent = [];
   catalog = () => new Response("", { status: 401 });
-  assert.equal((await get()).status, 503);
+  assert.equal((await get()).status, 501);
   assert.equal(sent.length, 4);
+  assert.equal((await get()).status, 501);
+  assert.equal(sent.length, 4, "it is left alone for a while");
+  forget();
+  catalog = () => new Response("", { status: 403 });
+  assert.equal((await get()).status, 501);
 });
 
-test("the same search is answered from memory for five minutes, and no longer", async (t) => {
+test("a key that is allowed to search after all is taken a minute later", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const allowed = catalog;
+  catalog = () => new Response("", { status: 403 });
+  assert.equal((await get()).status, 501);
+  catalog = allowed;
+  t.mock.timers.tick(60 * 1000);
+  assert.equal((await get()).status, 200);
+  assert.equal(sent.length, 4, "it signed in again");
+});
+
+test("the same search is answered from memory for three minutes, and no longer", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   await get();
   await get(PAGE.replace("Quest", "QUEST"));
   assert.equal(sent.length, 2);
   await get(PAGE.replace("CA&", "US&"));
   assert.equal(sent.length, 3);
-  t.mock.timers.tick(5 * 60 * 1000);
+  t.mock.timers.tick(3 * 60 * 1000 - 1);
+  await get();
+  assert.equal(sent.length, 3);
+  t.mock.timers.tick(1);
   await get();
   assert.equal(sent.length, 4);
 });
@@ -122,6 +189,14 @@ test("told to wait, it waits and says how long", async (t) => {
   t.mock.timers.tick(20_000);
   catalog = () => found([]);
   assert.equal((await get()).status, 200);
+});
+
+test("how long to wait is within reason, whatever is said", async () => {
+  for (const [said, wait] of [[undefined, "30"], ["soon", "30"], ["99999", "600"]]) {
+    forget();
+    catalog = () => new Response("", { status: 429, headers: said ? { "retry-after": said } : {} });
+    assert.equal((await get()).headers.get("retry-after"), wait);
+  }
 });
 
 test("a catalog in trouble is said to be, and is not remembered", async () => {
@@ -141,7 +216,7 @@ test("a catalog in trouble is said to be, and is not remembered", async () => {
 });
 
 test("without a key nothing is asked, unless it is only being tried", async () => {
-  assert.equal((await get(PAGE, {})).status, 503);
+  assert.equal((await get(PAGE, {})).status, 501);
   assert.equal(sent.length, 0);
   assert.equal((await get(PAGE, { TRY_WITHOUT_KEY: "1" })).status, 200);
   assert.equal(sent[0].headers.authorization, undefined);
@@ -173,6 +248,26 @@ test("one address cannot use up everybody's share", async () => {
   assert.deepEqual(keys, ["192.0.2.7", "192.0.2.7"]);
 });
 
+test("a home is one, whichever of its many addresses it asks from", async () => {
+  const keys = [];
+  const LIMITER = { limit: async ({ key }) => ({ success: Boolean(keys.push(key)) }) };
+  for (const from of ["2001:db8:1:2:aaaa::1", "2001:0db8:0001:00ff:b:c:d:e", "2001:db8:1:103::1", "2001:db8::1", "2001:0:1:2:3:4:5::"]) {
+    await get(PAGE, { ...KEY, LIMITER }, { "cf-connecting-ip": from });
+  }
+  assert.deepEqual(keys, ["2001:db8:1:0::", "2001:db8:1:0::", "2001:db8:1:100::", "2001:db8:0:0::", "2001:0:1:0::"]);
+});
+
+test("all together stay under what the key allows; an answer from memory costs nothing", async () => {
+  let left = 1;
+  const TOGETHER = { limit: async () => ({ success: left-- > 0 }) };
+  assert.equal((await get(PAGE, { ...KEY, TOGETHER })).status, 200);
+  assert.equal((await get(PAGE, { ...KEY, TOGETHER })).status, 200);
+  const other = await get(PAGE.replace("Quest", "Other"), { ...KEY, TOGETHER });
+  assert.equal(other.status, 429);
+  assert.equal(other.headers.get("retry-after"), "60");
+  assert.equal(sent.length, 2);
+});
+
 test("Cloudflare's cache is used where there is one, for no longer", async () => {
   const stored = new Map();
   globalThis.caches = {
@@ -183,7 +278,7 @@ test("Cloudflare's cache is used where there is one, for no longer", async () =>
     const ctx = { waitUntil: (promise) => waiting.push(promise) };
     await worker.fetch(new Request(PAGE), KEY, ctx);
     await Promise.all(waiting);
-    assert.equal([...stored.values()][0].headers.get("cache-control"), "max-age=300");
+    assert.equal([...stored.values()][0].headers.get("cache-control"), "max-age=180");
     forget();
     assert.equal((await (await get()).json()).listings.length, 1);
     assert.equal(sent.length, 2);

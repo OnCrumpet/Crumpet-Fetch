@@ -15,3 +15,13 @@ namespace_id = "1001"
   [ratelimits.simple]
   limit = 30
   period = 60
+
+# And what is asked of Shopify at each of those places, by everybody together: a key may
+# search five times a second. (YouTube is counted apart, by the same number.)
+[[ratelimits]]
+name = "TOGETHER"
+namespace_id = "1002"
+
+  [ratelimits.simple]
+  limit = 240
+  period = 60

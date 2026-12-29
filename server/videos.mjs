@@ -8,7 +8,7 @@
 // on 2026-12-29. It was never run against YouTube itself: that takes a key. That a channel's
 // list of uploads holds what it has live now is what others report, not what that page says.]
 
-import { answered, ask, fairly, forgetAlso, sparingly, Trouble } from "./common.mjs";
+import { answered, ask, fairly, forgetAlso, NO_KEY, sparingly, Trouble, within } from "./common.mjs";
 
 const API = "https://www.googleapis.com/youtube/v3";
 
@@ -61,7 +61,7 @@ export function seconds(duration) {
 }
 
 async function newest(channel, env) {
-  if (!env.YOUTUBE_KEY) throw new Trouble(503, "This server has no key yet.");
+  if (!env.YOUTUBE_KEY) throw new Trouble(NO_KEY, "This server has no key yet.");
   // (What a channel has uploaded is a list of its own, named as the channel is but for the
   // second letter.)
   const listed = await youtube("playlistItems", {
@@ -114,6 +114,7 @@ export async function videos(request, url, env, ctx) {
   return answered({ about: "videos", wanted: { channel }, seconds: KEPT, ctx }, async () => {
     if (gone.get(channel) > Date.now()) return { videos: [] };
     sparingly("videos", request, AN_HOUR);
+    await within(env.TOGETHER, "youtube");
     return { videos: await newest(channel, env) };
   });
 }

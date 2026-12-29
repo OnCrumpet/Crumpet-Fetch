@@ -134,10 +134,12 @@ test("one address can have so many channels asked for in an hour, and no more", 
 test("a line of the newer kind has all its addresses counted together, and they are forgotten", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const by = (address) => whose(new Request("https://server.example.com", { headers: { "cf-connecting-ip": address } }));
-  assert.equal(by("2001:db8:0:7::1"), "2001:db8:0:7::/64");
-  assert.equal(by("2001:DB8:0000:0007:a:b:c:d"), "2001:db8:0:7::/64");
-  assert.equal(by("2001:db8::7:1"), "2001:db8:0:0::/64");
-  assert.equal(by("::1"), "0:0:0:0::/64");
+  assert.equal(by("2001:db8:0:7::1"), "2001:db8:0:0::");
+  assert.equal(by("2001:DB8:0000:0007:a:b:c:d"), "2001:db8:0:0::");
+  assert.equal(by("2001:db8::7:1"), "2001:db8:0:0::");
+  assert.equal(by("::1"), "0:0:0:0::");
+  assert.equal(by("2001:db8:0:1207::1"), "2001:db8:0:1200::");
+  assert.equal(by("::ffff:192.0.2.7"), "::ffff:192.0.2.7");
   assert.equal(by("192.0.2.7"), "192.0.2.7");
   assert.equal(whose(new Request("https://server.example.com")), "");
 
@@ -145,7 +147,7 @@ test("a line of the newer kind has all its addresses counted together, and they 
   const from = (address) => new Request("https://server.example.com", { headers: { "cf-connecting-ip": address } });
   for (let n = 0; n < 60; n += 1) ask(from(`2001:db8:0:7::${n.toString(16)}`));
   assert.throws(() => ask(from("2001:db8:0:7:ffff::1")), { status: 429 });
-  ask(from("2001:db8:0:8::1"));
+  ask(from("2001:db8:0:108::1"));
   assert.equal(remembered(), 2);
   // Whatever is asked for next, once the hour is over.
   t.mock.timers.tick(60 * 60 * 1000);
@@ -216,10 +218,12 @@ test("YouTube in trouble is said to be, and is not remembered", async () => {
 });
 
 test("without a key, for no channel, or for somebody who asks too much, nothing is asked", async () => {
-  assert.equal((await get(PAGE, {})).status, 503);
+  assert.equal((await get(PAGE, {})).status, 501);
   for (const channel of ["", "UC", "@example", `${CHANNEL}toolong`, "UUexample-channel_000001", "UCexample%26id=1_000001"]) {
     assert.equal((await get(`https://server.example.com/v1/videos?channel=${channel}`)).status, 400, channel);
   }
+  const TOGETHER = { limit: async ({ key }) => ({ success: key !== "youtube" }) };
+  assert.equal((await get(PAGE, { ...KEY, TOGETHER })).status, 429);
   const LIMITER = { limit: async () => ({ success: false }) };
   assert.equal((await get(PAGE, { ...KEY, LIMITER }, { "cf-connecting-ip": "192.0.2.7" })).status, 429);
   assert.equal(sent.length, 0);

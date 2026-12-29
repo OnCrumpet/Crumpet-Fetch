@@ -225,13 +225,13 @@ test("Twitch in trouble is said to be, and is not remembered", async () => {
   forget();
   tokens = () => Response.json({ message: "secret detail" }, { status: 403 });
   const answer = await get();
-  assert.equal(answer.status, 503);
+  assert.equal(answer.status, 501);
   assert.ok(!(await answer.text()).includes("secret"));
 });
 
 test("without a key nothing is asked", async () => {
-  assert.equal((await get(PAGE, {})).status, 503);
-  assert.equal((await get(PAGE, { TWITCH_CLIENT_ID: "id" })).status, 503);
+  assert.equal((await get(PAGE, {})).status, 501);
+  assert.equal((await get(PAGE, { TWITCH_CLIENT_ID: "id" })).status, 501);
   assert.equal(sent.length, 0);
 });
 

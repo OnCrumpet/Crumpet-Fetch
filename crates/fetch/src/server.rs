@@ -56,10 +56,20 @@ impl Choice {
         }
     }
 
-    /// Change it, with what another app wrote a moment ago kept.
+    /// Change it, with what another app wrote a moment ago kept. A damaged file is kept beside
+    /// it under another name; one that cannot be read just now is left alone, and nothing is
+    /// changed.
     pub fn change(library: &Path, change: impl FnOnce(&mut Choice)) -> Result<()> {
         let file = Choice::file(library);
         let _turn = crate::turn::Turn::wait(&file);
+        match std::fs::read(&file) {
+            Ok(text) if serde_json::from_slice::<Choice>(&text).is_err() => {
+                // (Copied, not moved: until the new one is written, this one says "off".)
+                std::fs::copy(&file, crate::library::corrupt_path(&file, crate::library::now_unix()))?;
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
         let mut choice = Choice::read(library);
         change(&mut choice);
         crate::library::write_private(&file, serde_json::to_string_pretty(&choice)?.as_bytes())
@@ -68,8 +78,12 @@ impl Choice {
     /// The person's own server if they gave one that can be used, else Crumpet's; None where
     /// there is neither. (Whether it may be asked is [`to_ask`]'s to say.)
     pub fn address(&self) -> Option<String> {
+        self.address_or(ADDRESS)
+    }
+
+    fn address_or(&self, crumpets: &str) -> Option<String> {
         if self.own.trim().is_empty() {
-            return (!ADDRESS.is_empty()).then(|| ADDRESS.to_string());
+            return (!crumpets.is_empty()).then(|| crumpets.to_string());
         }
         address(&self.own)
     }
