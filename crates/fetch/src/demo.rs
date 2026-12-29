@@ -1270,6 +1270,57 @@ fn copies(game: &str, currency: &str) -> Value {
     ] })
 }
 
+/// A made-up Wikidata, which knows Steam's made-up games and one thing of each: its
+/// number at IGDB, here the same as Steam's.
+fn wikidata(url: &str) -> Option<Value> {
+    let asked = url.strip_prefix(crate::meta::wikidata::API)?;
+    let game = |id: &str| STEAM_GAMES.iter().find(|game| game.0.to_string() == id);
+    if let Some((_, id)) = asked.split_once("haswbstatement%3AP1733%3D") {
+        let game = game(id.split('&').next()?)?;
+        return Some(json!({ "query": { "search": [{ "title": format!("Q{}", game.0) }] } }));
+    }
+    let item = asked.strip_prefix("?action=wbgetentities&ids=")?.split('&').next()?;
+    let game = game(item.strip_prefix('Q')?)?;
+    let text = |property: &str, value: &str| json!({ "snaktype": "value", "property": property, "datavalue": { "value": value, "type": "string" } });
+    let mut number = json!({ "mainsnak": text("P5794", "example"), "type": "statement", "rank": "normal" });
+    number["qualifiers"]["P9043"] = json!([text("P9043", &game.0.to_string())]);
+    Some(json!({ "entities": { item: { "type": "item", "id": item,
+        "labels": { "en": { "language": "en", "value": game.1 } }, "claims": { "P5794": [number] } } } }))
+}
+
+/// Who streams a made-up game, as Crumpet's server answers. Nobody streams Copper Road,
+/// and the server does not answer for Tidewright. (Fictional channels.)
+fn live(igdb: &str, language: &str) -> Option<Value> {
+    if igdb == "4100030" {
+        return None;
+    }
+    let one = |n: usize, name: &str, title: &str, viewers: u64, language: &str, labels: &[&str]| {
+        json!({ "channel": name.replace(' ', "").to_lowercase(), "name": name, "title": title, "viewers": viewers,
+            "language": language, "labels": labels,
+            "picture": format!("https://static-cdn.jtvnw.net/{name}/docs/screenshot-{n}.png").replace(' ', "") })
+    };
+    let all = if igdb == "4100020" {
+        Vec::new()
+    } else {
+        vec![
+            one(1, "Lantern Lena", "First time playing, no hints please!", 1_204, language, &[]),
+            one(
+                2,
+                "Trailmix",
+                "Every achievement, day 12 of a very long way round to the last one",
+                312,
+                language,
+                &["MatureGame"],
+            ),
+            one(3, "Slow Sunday", "Quiet morning run", 48, "en", &[]),
+            // (Left out by whoever reads the answer.)
+            one(1, "Dice Den", "Spin the wheel", 9_000, "en", &["Gambling"]),
+            one(2, "Nadia Plays", "", 7, "fr", &["ProfanityVulgarity"]),
+        ]
+    };
+    Some(json!({ "streams": all }))
+}
+
 impl Http for DemoHttp {
     fn get(&self, url: &str) -> Result<String> {
         // Harbor Linux's folder of torrents, and its checksum list of them.
@@ -1688,6 +1739,9 @@ impl Http for DemoHttp {
             }] } })
             .to_string());
         }
+        if let Some(answer) = wikidata(url) {
+            return Ok(answer.to_string());
+        }
         // A made-up ProtonDB, for the made-up games made for Windows only: what
         // players report of each on Linux. (Fictional reports.)
         if let Some(rest) = url.strip_prefix(&format!("{}/reports/summaries/", crate::meta::protondb::API)) {
@@ -1902,6 +1956,12 @@ impl Http for DemoHttp {
     }
 
     fn get_private(&self, url: &str) -> Result<String> {
+        if let Some((_, asked)) = url.split_once("/v1/live?igdb=") {
+            let language = asked.split("&language=").nth(1).unwrap_or("en");
+            return live(asked.split('&').next().unwrap_or(""), language)
+                .map(|answer| answer.to_string())
+                .ok_or_else(|| Error::Status { code: 503, url: url.to_string() });
+        }
         // Copies of a game in made-up shops: Lanternlight when the server is busy, none of
         // Starfall Tactics.
         if let Some((_, asked)) = url.split_once("/v1/listings?q=") {

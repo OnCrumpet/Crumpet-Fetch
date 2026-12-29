@@ -305,4 +305,18 @@ mod tests {
         assert_eq!((found[0].title.chars().count(), found[0].name.chars().count()), (LONGEST_TITLE, LONGEST_NAME));
         assert!(found[0].title.ends_with('…'));
     }
+
+    #[test]
+    fn the_demo_has_a_game_that_is_streamed_one_that_is_not_and_one_not_answered_for() {
+        let numbers = |steam: &str| {
+            let known = crate::meta::Known { steam: Some(steam.into()), ..Default::default() };
+            let found = crate::meta::wikidata::identify(&crate::demo::DemoHttp, &known, "de", None).unwrap();
+            found.identity.unwrap().ids.igdb
+        };
+        let ask = |steam: &str| streams(&crate::demo::DemoHttp, "https://demo.example", &numbers(steam), "de");
+        let names: Vec<String> = ask("4100010").unwrap().into_iter().map(|stream| stream.name).collect();
+        assert_eq!(names, ["Lantern Lena", "Trailmix", "Slow Sunday", "Nadia Plays"]);
+        assert!(ask("4100020").unwrap().is_empty());
+        assert!(ask("4100030").is_err());
+    }
 }
