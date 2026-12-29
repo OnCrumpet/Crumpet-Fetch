@@ -113,6 +113,11 @@ pub enum Action {
         id: String,
         there: String,
     },
+    /// Something by this name, which Crumpet did not put there, is where an add-on for a
+    /// game goes: the person is asked, and the install goes ahead with their yes
+    /// (`addons::install` with `take_over`). What was there is kept in a folder of
+    /// Crumpet's.
+    TakeOver(String),
     /// Turn on a source that is set up here but off.
     TurnOn(Switched),
     /// Switch off the system's software sources that could not be read and stop

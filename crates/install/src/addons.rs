@@ -1,0 +1,1063 @@
+//! Putting community add-ons into a game, and taking them out again.
+//!
+//! Finding hands over a [`Package`]: a zip file from a site where anybody can publish one,
+//! and which game it is for. Here that game is found on the device ([`find_game`]), the
+//! file is fetched and checked ([`install`]), and what was put there is written down, so
+//! that it can be replaced by a newer version or taken away ([`remove`]), and nothing else
+//! with it.
+//!
+//! - **World of Warcraft:** the file's folders go into `Interface/AddOns` of each version of
+//!   the game that the package is for and that is here. They hold Lua, words, pictures and
+//!   sounds, which only the game reads; a file with a program in it is refused.
+//! - **Games made with Unity**, from Steam: through the loader BepInEx, which goes into the
+//!   game's folder, and plug-ins for it, which go below `BepInEx`. Those are programs, run
+//!   by the game with all that it may do. Nothing here can tell a good one from a bad one:
+//!   that is for whoever offers them to say.
+//!
+//! What holds for both:
+//!
+//! - All of the file is checked before the game is touched (see `unpack`). It is unpacked
+//!   beside the game's own folders, on the same disk, and moved into place file by file.
+//!   What is to be moved is written down first. If a move fails, all of them are taken back;
+//!   if the power goes, the next use of this module takes them back.
+//! - Nothing the person or another program put there is written over. Where an add-on that
+//!   is not in the record stands in the way, the install stops and says so
+//!   (`told::Action::TakeOver`); told to go on, it moves the old one into a folder of
+//!   Crumpet's. Settings (`BepInEx/config`) are only put where there are none, and World of
+//!   Warcraft's (`WTF`) are never touched.
+//! - Links are not followed: a folder of the game's that is a link to somewhere else is
+//!   left alone, and said.
+//! - Nothing from an add-on is run.
+//!
+//! ```text
+//! <settings>/addons.json                 what was put where, and the folders the person chose
+//! <settings>/addons-replaced/<day>-<…>/  what an add-on took the place of
+//! <game>/.crumpet-addon-<…>/             while one is being put in, and no longer
+//! ```
+//!
+//! \[Tried only with made-up games and files, on Linux. Not with World of Warcraft or a game
+//! that loads BepInEx, nor on Windows or a Mac.\]
+
+mod games;
+mod unpack;
+
+pub use games::{find_game, games_here, Build, Game, GameFolder};
+
+use crate::install::{journal, sha256_of, Dirs};
+use crumpet_fetch::addons::{Package, Place, Warcraft};
+use crumpet_fetch::error::{Error, Result};
+use crumpet_fetch::http::Http;
+use crumpet_fetch::library::{now_unix, write_private};
+use crumpet_fetch::model::AppId;
+use crumpet_fetch::platform::Os;
+use crumpet_fetch::told::{Action, Told};
+use crumpet_fetch::turn::Turn;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+
+/// One file that was put into a game.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Put {
+    /// From the game's folder, with `/` between folders.
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+    /// Settings: the game and the person change them, and they are left as they are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settings: bool,
+}
+
+/// An add-on that Crumpet put into a game.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Installed {
+    /// The add-on's id, as `AppId` writes it.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// The game's folder.
+    pub game: PathBuf,
+    /// The game's number at Steam; 0 for World of Warcraft.
+    pub steam: u64,
+    /// The versions of World of Warcraft it is in, by their folders (`_retail_`).
+    pub versions: Vec<String>,
+    pub files: Vec<Put>,
+    /// The folders that were made for it, from the game's folder.
+    pub folders: Vec<String>,
+    pub installed_at: u64,
+    /// What to set as the game's launch options in Steam, without which its add-ons are
+    /// not loaded. For the person to do: Steam's settings are not changed from here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs_launch_option: Option<String>,
+    /// Where what it took the place of is kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<PathBuf>,
+}
+
+impl Installed {
+    /// What the person does to have the add-on in their game. World of Warcraft may be
+    /// open while one is put in; it reads its add-ons again when told to.
+    pub fn next_step(&self) -> &'static str {
+        match self.steam {
+            0 => "If the game is open, type /reload in its chat. If the add-on isn't there then, close the game and start it again.",
+            _ => "It is loaded the next time the game starts.",
+        }
+    }
+}
+
+/// What [`remove`] left.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Removed {
+    /// Settings that were changed since, which stay for another time.
+    pub left: Vec<PathBuf>,
+    /// Where the add-on's files that were changed since are kept.
+    pub kept: Option<PathBuf>,
+}
+
+/// One change to a game's folder that is under way: what is moved, from and to, both from
+/// the game's folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Doing {
+    game: PathBuf,
+    /// The folder it is done in, in the game's.
+    staging: String,
+    moves: Vec<(String, String)>,
+    /// The folders it makes in the game's.
+    folders: Vec<String>,
+}
+
+impl Doing {
+    /// Take back every move that was made, the last one first. False where something could
+    /// not be put back: what was there is then still in the staging folder, which stays.
+    fn undo(&self) -> bool {
+        let there = |path: &Path| std::fs::symlink_metadata(path).is_ok();
+        let mut whole = true;
+        for (from, to) in self.moves.iter().rev() {
+            let old = to.starts_with(&self.staging);
+            let (from, to) = (self.game.join(from), self.game.join(to));
+            match (there(&from), there(&to)) {
+                (false, true) => {
+                    let made = from.parent().map_or(Ok(()), std::fs::create_dir_all);
+                    if made.and_then(|()| std::fs::rename(&to, &from)).is_err() {
+                        whole = false;
+                    }
+                }
+                // Somebody put another there since: neither is thrown away.
+                (true, true) if old => whole = false,
+                _ => {}
+            }
+        }
+        still_used(&self.game, &self.folders);
+        whole
+    }
+}
+
+/// What is kept, in one file, so that one writing of it is what makes a change count.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept {
+    installed: Vec<Installed>,
+    /// Where the person said World of Warcraft is.
+    folders: Vec<PathBuf>,
+    /// Changes that were begun and have not ended.
+    doing: Vec<Doing>,
+    /// Staging folders whose work is done, or never began: to be deleted.
+    spent: Vec<PathBuf>,
+}
+
+const STAGING: &str = ".crumpet-addon-"; // (not shown)
+
+impl Kept {
+    fn file(dirs: &Dirs) -> PathBuf {
+        dirs.config.join("addons.json")
+    }
+
+    /// As it was last written. One that cannot be read is an error, never an empty list:
+    /// saved over, nobody would know any more what in the games is Crumpet's.
+    fn open(dirs: &Dirs) -> Result<Kept> {
+        let text = match std::fs::read(Kept::file(dirs)) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Kept::default()),
+            Err(e) => return Err(e.into()),
+        };
+        serde_json::from_slice(&text).map_err(|e| {
+            let file = Kept::file(dirs);
+            Told::new("The list of your add-ons can't be read, so nothing was changed.")
+                .detail(format!("The file {} is damaged ({e}).", file.display()))
+                .into()
+        })
+    }
+
+    fn save(&self, dirs: &Dirs) -> Result<()> {
+        write_private(&Kept::file(dirs), &serde_json::to_vec(self)?)
+    }
+
+    /// Put right what was cut off half way, by the power or by the app being closed. What is
+    /// on a disk that is not here now waits for it.
+    fn mend(&mut self, dirs: &Dirs) -> Result<()> {
+        if self.doing.is_empty() && self.spent.is_empty() {
+            return Ok(());
+        }
+        let before = self.clone();
+        for doing in std::mem::take(&mut self.doing) {
+            let named = doing.staging.starts_with(STAGING) && !doing.staging.contains(['/', '\\']);
+            if doing.game.is_dir() && named && doing.undo() {
+                self.spent.push(doing.game.join(&doing.staging));
+            } else {
+                self.doing.push(doing);
+            }
+        }
+        // (Still needed by a change that could not be taken back.)
+        let needed: Vec<PathBuf> = self.doing.iter().map(|doing| doing.game.join(&doing.staging)).collect();
+        self.spent.retain(|folder| !needed.contains(folder) && !sweep(folder));
+        match *self == before {
+            true => Ok(()),
+            false => self.save(dirs),
+        }
+    }
+}
+
+/// Delete a staging folder. True once it is gone; false also where its disk is.
+fn sweep(folder: &Path) -> bool {
+    let ours = folder.file_name().is_some_and(|name| name.to_string_lossy().starts_with(STAGING));
+    if !ours || !folder.parent().is_some_and(Path::is_dir) {
+        return !ours;
+    }
+    let _ = std::fs::remove_dir_all(folder);
+    std::fs::symlink_metadata(folder).is_err()
+}
+
+fn new_name() -> String {
+    let mut random = [0u8; 8];
+    // (Where the system has none to give, the clock and the process tell two apart.)
+    if getrandom::fill(&mut random).is_err() {
+        random = (now_unix() << 24 ^ u64::from(std::process::id())).to_le_bytes();
+    }
+    crumpet_fetch::http::hex(&random)
+}
+
+/// The versions of the game, by the names of their folders.
+fn folders_of(versions: &[Warcraft]) -> Vec<String> {
+    versions.iter().map(|version| version.folder().to_string()).collect()
+}
+
+/// Are these the same folder, however each is written?
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// The way to `path` in the game's folder, spelled as it is on the disk: Windows and macOS
+/// do not tell capitals apart, and in a game's folder on Linux that Wine runs, `addons`
+/// beside `AddOns` would be another folder that the game may or may not read.
+fn as_spelled(game: &Path, path: &str) -> String {
+    let mut folder = game.to_path_buf();
+    let mut spelled: Vec<String> = Vec::new();
+    for part in path.split('/') {
+        let name = match std::fs::symlink_metadata(folder.join(part)) {
+            Ok(_) if cfg!(target_os = "linux") => part.to_string(),
+            _ => {
+                let names = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+                let mut names = names.filter_map(|entry| entry.file_name().into_string().ok());
+                names.find(|name| name.to_lowercase() == part.to_lowercase()).unwrap_or(part.to_string())
+            }
+        };
+        folder.push(&name);
+        spelled.push(name);
+    }
+    spelled.join("/")
+}
+
+/// Is every folder on the way to `path` one of the game's own, or not there yet? A link
+/// (on Windows also a junction) leads somewhere that is not the game's.
+fn stays_in(game: &Path, path: &str) -> bool {
+    let mut folder = game.to_path_buf();
+    let folders = path.rsplit_once('/').map_or("", |(folders, _)| folders);
+    folders.split('/').filter(|part| !part.is_empty()).all(|part| {
+        folder.push(part);
+        match std::fs::symlink_metadata(&folder) {
+            Ok(there) => there.is_dir(),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        }
+    })
+}
+
+fn led_away(path: &Path) -> Error {
+    Told::new("A folder of the game leads somewhere else, so nothing was changed.")
+        .detail(format!(
+            "Something on the way to {} is a link. Add-ons are only put into the game's own folder.",
+            path.display()
+        ))
+        .into()
+}
+
+/// How a file that was put there is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Now {
+    AsPut,
+    Changed,
+    /// Gone, or something else stands there (a folder, a link): none of Crumpet's.
+    Gone,
+}
+
+fn now(game: &Path, put: &Put) -> Result<Now> {
+    let path = game.join(&put.path);
+    if !plain(&put.path) || !stays_in(game, &put.path) {
+        return Ok(Now::Gone);
+    }
+    match std::fs::symlink_metadata(&path) {
+        Ok(there) if there.is_file() => {
+            let same = there.len() == put.size && sha256_of(&path)? == put.sha256;
+            Ok(if same { Now::AsPut } else { Now::Changed })
+        }
+        _ => Ok(Now::Gone),
+    }
+}
+
+/// Is this a path of plain names? What the record says is checked as an add-on's names are:
+/// a file on the disk can be changed by others.
+fn plain(path: &str) -> bool {
+    path.split('/').all(|part| unpack::wrong_with(part).is_none())
+}
+
+/// Copy a file or a folder with all in it to where Crumpet keeps what was replaced. A link
+/// in it is refused: what it leads to is not here to be kept.
+fn copy_aside(from: &Path, to: &Path) -> Result<()> {
+    let what = std::fs::symlink_metadata(from)?;
+    if what.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_aside(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    if !what.is_file() {
+        return Err(led_away(from));
+    }
+    if let Some(folder) = to.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::copy(from, to)?;
+    // It is the only one there is once the add-on is in: on the disk before that.
+    std::fs::OpenOptions::new().append(true).open(to).and_then(|file| file.sync_all()).or_else(|e| {
+        // (One that may not be written to was copied so, and is there all the same.)
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            Ok(())
+        } else {
+            Err(e)
+        }
+    })?;
+    Ok(())
+}
+
+/// Carry out what `doing` says, or nothing of it. `after` is what is kept once it is done.
+fn carry_out(dirs: &Dirs, kept: &mut Kept, doing: Doing, after: impl FnOnce(&mut Kept)) -> Result<()> {
+    let staging = doing.game.join(&doing.staging);
+    kept.spent.retain(|folder| *folder != staging);
+    kept.doing.push(doing.clone());
+    kept.save(dirs)?;
+    let moved = (|| -> Result<()> {
+        for (from, to) in &doing.moves {
+            let (source, dest) = (doing.game.join(from), doing.game.join(to));
+            if !stays_in(&doing.game, from) || !stays_in(&doing.game, to) {
+                return Err(led_away(&dest));
+            }
+            if let Some(folder) = dest.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
+            // (A move would write over what is there without a word on Linux and macOS.)
+            if std::fs::symlink_metadata(&dest).is_ok() {
+                return Err(changed_meanwhile());
+            }
+            std::fs::rename(&source, &dest)?;
+        }
+        Ok(())
+    })();
+    let done = moved.and_then(|()| {
+        let mut new = kept.clone();
+        new.doing.retain(|one| *one != doing);
+        new.spent.push(staging.clone());
+        after(&mut new);
+        new.save(dirs)?;
+        *kept = new;
+        Ok(())
+    });
+    if let Err(e) = done {
+        let whole = doing.undo();
+        if whole {
+            kept.doing.retain(|one| *one != doing);
+            kept.spent.push(staging.clone());
+            let _ = kept.save(dirs);
+            let _ = kept.mend(dirs);
+        }
+        return Err(match (whole, e) {
+            (false, _) => {
+                Told::new("The add-on could not be put in, and the game's folder could not be put back as it was.")
+                    .detail(format!(
+                        "What is missing is kept in {}. Close the game, then try again.",
+                        staging.display()
+                    ))
+                    .action(Action::OpenFolder(staging))
+                    .into()
+            }
+            (true, Error::Io(e)) => could_not(e),
+            (true, e) => e,
+        });
+    }
+    // The change stands. (What of this fails is done the next time.)
+    let _ = kept.mend(dirs);
+    Ok(())
+}
+
+fn could_not(e: std::io::Error) -> Error {
+    if e.kind() == std::io::ErrorKind::StorageFull {
+        return crate::said::no_room_for_game();
+    }
+    Told::new("The game's folder could not be changed, so everything is as it was.")
+        .detail(format!("The game may be open, or its folder may not be yours to change. The system said: {e}"))
+        .action(Action::TryAgain)
+        .into()
+}
+
+fn changed_meanwhile() -> Error {
+    Told::new("The game's folder changed meanwhile, so nothing was installed.").action(Action::TryAgain).into()
+}
+
+fn in_the_way(name: &str, path: &Path) -> Error {
+    Told::new(format!("{name} is already in the game, and Crumpet Market didn't put it there."))
+        .detail(format!(
+            "It is in {}. It can be replaced: the one there now is then moved to a folder of Crumpet's, not deleted.",
+            path.display()
+        ))
+        .action(Action::TakeOver(name.to_string()))
+        .into()
+}
+
+fn game_is_open() -> Error {
+    Told::new("Close the game first.")
+        .detail("Its files can't be changed while it is open.")
+        .action(Action::TryAgain)
+        .into()
+}
+
+/// Is a game made with Unity open? Asked on Windows alone, where files that are in use
+/// cannot be replaced: Windows opens no program for writing while it runs. (Nothing is
+/// written.) \[Not yet tried on a real Windows.\]
+fn is_open(program: &Path) -> bool {
+    const IN_USE: i32 = 32; // ERROR_SHARING_VIOLATION
+    cfg!(windows)
+        && std::fs::OpenOptions::new().write(true).open(program).is_err_and(|e| e.raw_os_error() == Some(IN_USE))
+}
+
+/// The game's folder as it really is, with what is there now: the page that offered it may
+/// have been open for days.
+struct Target {
+    root: PathBuf,
+    versions: Vec<Warcraft>,
+    build: Build,
+}
+
+fn target(place: &Place, folder: &GameFolder) -> Result<Target> {
+    let gone = || -> Error {
+        Told::new("The game isn't in that folder any more.").detail(folder.path.display().to_string()).into()
+    };
+    let not_for_it = || Error::from(Told::new("This add-on is for another game."));
+    let root = std::fs::canonicalize(&folder.path).map_err(|_| gone())?;
+    match (place, &folder.game) {
+        (Place::Warcraft(wanted), Game::Warcraft(_)) => {
+            let here = games::warcraft_in(&root);
+            if here.is_empty() {
+                return Err(gone());
+            }
+            let versions: Vec<Warcraft> = here.into_iter().filter(|version| wanted.contains(version)).collect();
+            if versions.is_empty() {
+                return Err(
+                    Told::new("This add-on is for a version of World of Warcraft that isn't on this device.").into()
+                );
+            }
+            Ok(Target { root, versions, build: folder.build })
+        }
+        (Place::BepInEx(number) | Place::BepInExItself(number), Game::Steam(game)) if number == game => {
+            let os = if folder.build == Build::Proton { Os::Linux } else { Os::Windows };
+            let (build, program) = games::unity_in(&root, os).ok_or_else(gone)?;
+            if is_open(&program) {
+                return Err(game_is_open());
+            }
+            Ok(Target { root, versions: Vec::new(), build })
+        }
+        _ => Err(not_for_it()),
+    }
+}
+
+/// An add-on's name with its maker's before it, as Thunderstore writes it and names its
+/// folder: from its id, which stays the same from one version to the next.
+fn full_name(id: &AppId) -> Result<String> {
+    let mut parts = id.key.rsplit('/');
+    let last = parts.next().unwrap_or_default();
+    let name = match parts.next() {
+        Some(maker) if !last.contains('-') => format!("{maker}-{last}"),
+        _ => last.to_string(),
+    };
+    let fits = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    match name.chars().all(fits) && !name.starts_with('.') && unpack::wrong_with(&name).is_none() {
+        true => Ok(name),
+        false => Err(Error::Unsupported("This add-on has no name that a folder can have.".to_string())),
+    }
+}
+
+/// The launch option without which Steam starts the game with no add-ons, where it needs
+/// one. On Linux, Proton uses its own `winhttp.dll` unless told to take the game's; a game
+/// built for Linux or a Mac is started through BepInEx's script.
+fn launch_option(root: &Path, build: Build) -> Option<String> {
+    match build {
+        Build::Windows => None,
+        Build::Proton => Some("WINEDLLOVERRIDES=\"winhttp=n,b\" %command%".to_string()), // (not shown)
+        Build::Linux | Build::Mac => {
+            let script = unpack::START.iter().find(|name| root.join(name).is_file())?;
+            Some(format!("./{script} %command%")) // (not shown)
+        }
+    }
+}
+
+/// Fetch an add-on, check it, and put it into the game in `folder`. A version of it that is
+/// there already is replaced by this one: updating is this too.
+///
+/// `take_over`: the person said that what Crumpet did not put there may be replaced (see
+/// `told::Action::TakeOver`). `progress` is given how much has come, of how much, and stops
+/// it by answering false. To have it in some versions of World of Warcraft only, name only
+/// those in the package's `place`. What it needs is not looked at: see [`missing`].
+pub fn install(
+    http: &dyn Http,
+    dirs: &Dirs,
+    package: &Package,
+    folder: &GameFolder,
+    take_over: bool,
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<Installed> {
+    // Said before anything is fetched, where it can be known.
+    target(&package.place, folder)?;
+    let secure = "https://"; // (not shown)
+    if !package.url.starts_with(secure) {
+        return Err(Error::Unsupported("This add-on's file has no secure address, so it was not fetched.".to_string()));
+    }
+    journal::note(format!("Fetching {}", package.url)); // (not shown)
+    let file = dirs.cache.join("addons").join(format!("{}.zip", new_name()));
+    let done =
+        fetch(http, package, &file, progress).and_then(|()| put_in(dirs, package, folder, take_over, &file, progress));
+    let _ = std::fs::remove_file(&file);
+    match &done {
+        Ok(_) => journal::note(format!("{} {} is in the game", package.name, package.version)), // (not shown)
+        Err(e) => journal::note(format!("Failed: {e}")),                                        // (not shown)
+    }
+    done
+}
+
+fn fetch(
+    http: &dyn Http,
+    package: &Package,
+    file: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<()> {
+    // More than it was said to be is not what was offered, and is not waited for.
+    if package.size.is_some_and(|size| size > unpack::MOST_FETCHED) {
+        return Err(unpack::too_large());
+    }
+    let most = package.size.unwrap_or(unpack::MOST_FETCHED);
+    let mut over = false;
+    let sum = http.download(&package.url, file, &mut |done, total| {
+        over |= done > most;
+        !over && progress(done, total.or(package.size))
+    });
+    let sum = match sum {
+        Err(Error::Cancelled) if over => return Err(unpack::too_large()),
+        sum => sum?,
+    };
+    let size = std::fs::metadata(file)?.len();
+    if let Some(expected) = package.sha256.as_ref().filter(|expected| !expected.eq_ignore_ascii_case(&sum)) {
+        return Err(Error::DigestMismatch { expected: expected.clone(), actual: sum });
+    }
+    if package.size.is_some_and(|expected| expected != size) || size > most {
+        return Err(Told::new("The download isn't the size its site says, so nothing was installed.")
+            .action(Action::TryAgain)
+            .into());
+    }
+    Ok(())
+}
+
+/// The add-on's files as they lie unpacked, and what is to be moved for them.
+struct Laid {
+    files: Vec<Put>,
+    /// The folders that are not there yet for them.
+    folders: BTreeSet<String>,
+    moves: Vec<(String, String)>,
+}
+
+fn put_in(
+    dirs: &Dirs,
+    package: &Package,
+    folder: &GameFolder,
+    take_over: bool,
+    file: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<Installed> {
+    let size = std::fs::metadata(file)?.len();
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(file)?).map_err(|_| unpack::unreadable())?;
+    let entries = unpack::look(&mut zip, size)?;
+
+    // One at a time from here on, also where two of Crumpet's apps are open.
+    std::fs::create_dir_all(&dirs.config)?;
+    let _turn = Turn::wait(&Kept::file(dirs));
+    let mut kept = Kept::open(dirs)?;
+    kept.mend(dirs)?;
+    let Target { root, versions, build } = target(&package.place, folder)?;
+    if kept.doing.iter().any(|doing| same_folder(&doing.game, &root)) {
+        return Err(not_mended());
+    }
+    let mut sorted = match &package.place {
+        Place::Warcraft(_) => unpack::for_warcraft(&entries, &versions)?,
+        Place::BepInEx(_) => unpack::for_bepinex(&entries, &full_name(&package.id)?)?,
+        Place::BepInExItself(_) => unpack::for_the_loader(&entries, build)?,
+    };
+    for name in &sorted.left_out {
+        journal::note(format!("Left out: {name}")); // (not shown)
+    }
+    // Each where its folder is on this disk, as that is spelled there.
+    let own: Vec<(String, String)> = sorted.own.iter().map(|own| (own.clone(), as_spelled(&root, own))).collect();
+    for going in &mut sorted.files {
+        let inside = own.iter().find_map(|(own, spelled)| {
+            let rest = going.to.strip_prefix(own.as_str())?.strip_prefix('/')?;
+            Some(format!("{spelled}/{rest}"))
+        });
+        going.to = inside.unwrap_or_else(|| as_spelled(&root, &going.to));
+        if !stays_in(&root, &going.to) {
+            return Err(led_away(&root.join(&going.to)));
+        }
+    }
+    let own: Vec<String> = own.into_iter().map(|(_, spelled)| spelled).collect();
+
+    let versions = folders_of(&versions);
+    let (before, others) = parted(&kept.installed, &package.id, &root, &versions);
+    let staging = format!("{STAGING}{}", new_name());
+    let aside = Aside::new(dirs, &package.name);
+    let work = root.join(&staging);
+    kept.spent.push(work.clone());
+    kept.save(dirs)?;
+    let laid = (|| -> Result<Laid> {
+        let mut moves = leaving(&root, &before, &staging, &aside)?;
+        let mut away: HashSet<String> = moves.iter().map(|(from, _)| from.to_lowercase()).collect();
+        let in_way = standing_there(&root, &own, &sorted.files, &before, &others, &away)?;
+        for path in &in_way {
+            if !take_over {
+                return Err(in_the_way(path.rsplit('/').next().unwrap_or(path), &root.join(path)));
+            }
+            copy_aside(&root.join(path), &aside.folder.join(path))?;
+            moves.push((path.clone(), format!("{staging}/old/{path}"))); // (not shown)
+            away.insert(path.to_lowercase());
+        }
+        // Settings of its own that are there from before stay its own.
+        let was = before.iter().flat_map(|one| &one.files).filter(|put| put.settings);
+        let mut files: Vec<Put> = was.filter(|put| root.join(&put.path).is_file()).cloned().collect();
+        for going in &sorted.files {
+            if going.settings && std::fs::symlink_metadata(root.join(&going.to)).is_ok() {
+                continue;
+            }
+            let at = format!("{staging}/new/{}", going.to); // (not shown)
+            let sha256 = unpack::write(&mut zip, &going.entry, &root.join(&at), &mut || progress(size, Some(size)))?;
+            files.push(Put { path: going.to.clone(), size: going.entry.size, sha256, settings: going.settings });
+            moves.push((at, going.to.clone()));
+        }
+        // The scripts that start a game are of no use unless they may be run (by Steam,
+        // once the person has said so there).
+        #[cfg(unix)]
+        for name in unpack::START {
+            use std::os::unix::fs::PermissionsExt;
+            let script = work.join("new").join(name);
+            if script.is_file() {
+                std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+            }
+        }
+        reach_the_disk(&work);
+        let folders = missing_folders(&root, files.iter().map(|put| put.path.as_str()), &in_way);
+        Ok(Laid { files, folders, moves })
+    })();
+    let laid = match laid {
+        Ok(laid) => laid,
+        Err(e) => {
+            aside.forget();
+            let _ = kept.mend(dirs);
+            return Err(match e {
+                Error::Io(e) => could_not(e),
+                e => e,
+            });
+        }
+    };
+
+    let mut folders = laid.folders.clone();
+    folders.extend(before.iter().flat_map(|one| one.folders.iter().cloned()));
+    let done = Installed {
+        id: package.id.to_string(),
+        name: package.name.clone(),
+        version: package.version.clone(),
+        game: folder.path.clone(),
+        steam: match folder.game {
+            Game::Steam(number) => number,
+            Game::Warcraft(_) => 0,
+        },
+        versions,
+        files: laid.files,
+        folders: folders.into_iter().collect(),
+        installed_at: now_unix(),
+        needs_launch_option: None,
+        replaced: aside.folder.is_dir().then(|| aside.folder.clone()),
+    };
+    let mut result = done.clone();
+    let doing = Doing { game: root.clone(), staging, moves: laid.moves, folders: laid.folders.into_iter().collect() };
+    let carried = carry_out(dirs, &mut kept, doing, |kept| {
+        // (Which script there is to start it with is known once it is there.)
+        result.needs_launch_option = match folder.game {
+            Game::Steam(_) => launch_option(&root, build),
+            Game::Warcraft(_) => None,
+        };
+        result.folders = still_used(&root, &result.folders);
+        kept.installed = others;
+        kept.installed.push(result.clone());
+    });
+    if let Err(e) = carried {
+        aside.forget();
+        return Err(e);
+    }
+    Ok(result)
+}
+
+/// See what was unpacked onto the disk before it takes the place of what was there: all at
+/// once, since an add-on can have thousands of files, and asking for each takes minutes on
+/// a slow disk. Only Linux can be asked so. Elsewhere the power going within seconds of an
+/// install may leave a file empty, which installing the add-on again puts right.
+fn reach_the_disk(folder: &Path) {
+    #[cfg(target_os = "linux")]
+    if let Ok(folder) = std::fs::File::open(folder) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the file is open for as long as the call takes, and nothing is changed.
+        unsafe { libc::syncfs(folder.as_raw_fd()) };
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = folder;
+}
+
+fn not_mended() -> Error {
+    Told::new("An earlier change to this game's add-ons did not finish, and can't be taken back yet.")
+        .detail("Close the game, then try again.")
+        .action(Action::TryAgain)
+        .into()
+}
+
+/// A folder in Crumpet's own for what an add-on takes the place of. Made once something
+/// goes into it.
+struct Aside {
+    folder: PathBuf,
+}
+
+impl Aside {
+    fn new(dirs: &Dirs, name: &str) -> Aside {
+        let name: String = name.chars().filter(char::is_ascii_alphanumeric).take(40).collect();
+        let folder = format!("{}-{name}-{}", now_unix(), &new_name()[..6]);
+        Aside { folder: dirs.config.join("addons-replaced").join(folder) } // (not shown)
+    }
+
+    /// Nothing came of it: what was copied is still where it was.
+    fn forget(&self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// What is kept of add-on `id` in this game and these versions of it, and all the rest. An
+/// add-on in two versions of World of Warcraft can be updated in one of them: what is kept
+/// of it is then parted.
+fn parted(all: &[Installed], id: &AppId, root: &Path, versions: &[String]) -> (Vec<Installed>, Vec<Installed>) {
+    let id = id.to_string();
+    let (mut its, mut others) = (Vec::new(), Vec::new());
+    for one in all {
+        if one.id != id || !same_folder(&one.game, root) {
+            others.push(one.clone());
+            continue;
+        }
+        let stays: Vec<String> = one.versions.iter().filter(|version| !versions.contains(version)).cloned().collect();
+        if stays.is_empty() {
+            its.push(one.clone());
+            continue;
+        }
+        let of = |path: &str, versions: &[String]| {
+            versions.iter().any(|version| path.split('/').next().is_some_and(|top| top.eq_ignore_ascii_case(version)))
+        };
+        let part = |versions: &[String]| Installed {
+            versions: one.versions.iter().filter(|version| versions.contains(version)).cloned().collect(),
+            files: one.files.iter().filter(|put| of(&put.path, versions)).cloned().collect(),
+            folders: one.folders.iter().filter(|path| of(path, versions)).cloned().collect(),
+            ..one.clone()
+        };
+        others.push(part(&stays));
+        if one.versions.iter().any(|version| versions.contains(version)) {
+            its.push(part(versions));
+        }
+    }
+    (its, others)
+}
+
+/// The moves that take an add-on's files out, except its settings. One that was changed
+/// since it was put there is copied aside first: somebody's work may be in it.
+fn leaving(root: &Path, its: &[Installed], staging: &str, aside: &Aside) -> Result<Vec<(String, String)>> {
+    let mut moves = Vec::new();
+    for put in its.iter().flat_map(|one| &one.files).filter(|put| !put.settings) {
+        let now = now(root, put)?;
+        if now == Now::Changed {
+            copy_aside(&root.join(&put.path), &aside.folder.join(&put.path))?;
+        }
+        if now != Now::Gone {
+            moves.push((put.path.clone(), format!("{staging}/old/{}", put.path)));
+            // (not shown)
+        }
+    }
+    Ok(moves)
+}
+
+/// Is `path` this folder, or in it?
+fn in_folder(path: &str, folder: &str) -> bool {
+    let (path, folder) = (path.to_lowercase(), folder.to_lowercase());
+    path.strip_prefix(&folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// What stands where the add-on goes and is not Crumpet's: each folder of the add-on's own
+/// that is there already, or the single files in the way. What another of Crumpet's add-ons
+/// has put there is never replaced: that one has to go first.
+fn standing_there(
+    root: &Path,
+    own: &[String],
+    files: &[unpack::Going],
+    before: &[Installed],
+    others: &[Installed],
+    away: &HashSet<String>,
+) -> Result<Vec<String>> {
+    let others: Vec<&Installed> = others.iter().filter(|one| same_folder(&one.game, root)).collect();
+    let taken_by = |folder: &str| others.iter().find(|one| one.files.iter().any(|put| in_folder(&put.path, folder)));
+    let another = |one: &Installed| -> Error {
+        Told::new(format!("Remove {} first: it has files in the same place.", one.name)).into()
+    };
+    let mut found: Vec<String> = Vec::new();
+    for folder in own {
+        if let Some(one) = taken_by(folder) {
+            return Err(another(one));
+        }
+        let path = root.join(folder);
+        let ours = before.iter().flat_map(|one| &one.files).any(|put| in_folder(&put.path, folder));
+        match std::fs::symlink_metadata(&path) {
+            // (Also a link: whoever makes add-ons has theirs so. It is in the way, and is
+            // not taken over, since what it leads to is not copied.)
+            Ok(there) if !there.is_dir() => found.push(folder.clone()),
+            Ok(_) if !ours && std::fs::read_dir(&path)?.next().is_some() => found.push(folder.clone()),
+            _ => {}
+        }
+    }
+    for going in files.iter().filter(|going| !going.settings) {
+        if found.iter().any(|folder| in_folder(&going.to, folder)) || away.contains(&going.to.to_lowercase()) {
+            continue;
+        }
+        if std::fs::symlink_metadata(root.join(&going.to)).is_ok() {
+            if let Some(one) = taken_by(&going.to) {
+                return Err(another(one));
+            }
+            found.push(going.to.clone());
+        }
+    }
+    Ok(found)
+}
+
+/// The folders on the way to these files that are not there yet, or are in one that is
+/// about to go.
+fn missing_folders<'a>(root: &Path, files: impl Iterator<Item = &'a str>, going: &[String]) -> BTreeSet<String> {
+    let mut folders = BTreeSet::new();
+    let is_there = |folder: &str| root.join(folder).is_dir() && !going.iter().any(|one| in_folder(folder, one));
+    for file in files {
+        let mut rest = file;
+        while let Some((folder, _)) = rest.rsplit_once('/') {
+            if folders.contains(folder) || is_there(folder) {
+                break;
+            }
+            folders.insert(folder.to_string());
+            rest = folder;
+        }
+    }
+    folders
+}
+
+/// Take away those of the folders that were made for an add-on and are empty now, and say
+/// which are still there.
+fn still_used(root: &Path, folders: &[String]) -> Vec<String> {
+    let mut deepest: Vec<&String> = folders.iter().filter(|folder| plain(folder)).collect();
+    deepest.sort_by_key(|folder| std::cmp::Reverse(folder.split('/').count()));
+    for folder in deepest {
+        let path = root.join(folder);
+        // (Removing a link to a folder removes the link, on Windows: it is not ours.)
+        if stays_in(root, folder) && std::fs::symlink_metadata(&path).is_ok_and(|there| there.is_dir()) {
+            // (One with anything in it is not removed by this.)
+            let _ = std::fs::remove_dir(&path);
+        }
+    }
+    folders.iter().filter(|folder| root.join(folder).is_dir()).cloned().collect()
+}
+
+/// Every add-on Crumpet put into a game on this device.
+pub fn installed(dirs: &Dirs) -> Result<Vec<Installed>> {
+    Ok(Kept::open(dirs)?.installed)
+}
+
+/// Take an add-on out of its game: the files that were put there for it and the folders
+/// made for it, where nothing else is in them. Files of it that were changed since are
+/// copied into a folder of Crumpet's first, and settings that were changed stay.
+pub fn remove(dirs: &Dirs, add_on: &Installed) -> Result<Removed> {
+    std::fs::create_dir_all(&dirs.config)?;
+    let _turn = Turn::wait(&Kept::file(dirs));
+    let mut kept = Kept::open(dirs)?;
+    kept.mend(dirs)?;
+    let its = |one: &Installed| one.id == add_on.id && one.game == add_on.game && one.versions == add_on.versions;
+    let Some(one) = kept.installed.iter().find(|one| its(one)).cloned() else {
+        return Err(Error::NotFound("This add-on isn't installed any more.".to_string()));
+    };
+    let Ok(root) = std::fs::canonicalize(&one.game) else {
+        // The game may be gone, or on a disk that is not here now. Which of them it is
+        // shows by the folder it is in: with that gone too, nothing is forgotten.
+        if !one.game.parent().is_some_and(Path::is_dir) {
+            return Err(Told::new("The disk this game is on isn't here.")
+                .detail(one.game.display().to_string())
+                .action(Action::TryAgain)
+                .into());
+        }
+        kept.installed.retain(|one| !its(one));
+        kept.save(dirs)?;
+        return Ok(Removed::default());
+    };
+    if kept.doing.iter().any(|doing| same_folder(&doing.game, &root)) {
+        return Err(not_mended());
+    }
+    if one.steam != 0 && games::unity_in(&root, Os::Windows).is_some_and(|(_, program)| is_open(&program)) {
+        return Err(game_is_open());
+    }
+    let staging = format!("{STAGING}{}", new_name());
+    let aside = Aside::new(dirs, &one.name);
+    let mut removed = Removed::default();
+    let moves = (|| -> Result<Vec<(String, String)>> {
+        let mut moves = leaving(&root, std::slice::from_ref(&one), &staging, &aside)?;
+        for put in one.files.iter().filter(|put| put.settings) {
+            match now(&root, put)? {
+                Now::AsPut => moves.push((put.path.clone(), format!("{staging}/old/{}", put.path))), // (not shown)
+                Now::Changed => removed.left.push(root.join(&put.path)),
+                Now::Gone => {}
+            }
+        }
+        Ok(moves)
+    })();
+    let done = moves.and_then(|moves| {
+        carry_out(dirs, &mut kept, Doing { game: root.clone(), staging, moves, folders: Vec::new() }, |kept| {
+            kept.installed.retain(|one| !its(one));
+            still_used(&root, &one.folders);
+        })
+    });
+    if let Err(e) = done {
+        aside.forget();
+        return Err(match e {
+            Error::Io(e) => could_not(e),
+            e => e,
+        });
+    }
+    removed.kept = aside.folder.is_dir().then_some(aside.folder);
+    Ok(removed)
+}
+
+/// Remember where the person has World of Warcraft, if it really is there. They may choose
+/// the folder it is in, or one inside it.
+pub fn remember_folder(dirs: &Dirs, platform: &crumpet_fetch::platform::Platform, path: &Path) -> Result<GameFolder> {
+    let path = games::meant_by(path)?;
+    std::fs::create_dir_all(&dirs.config)?;
+    let _turn = Turn::wait(&Kept::file(dirs));
+    let mut kept = Kept::open(dirs)?;
+    if !kept.folders.iter().any(|known| same_folder(known, &path)) {
+        kept.folders.push(path.clone());
+        kept.save(dirs)?;
+    }
+    let all = find_game(dirs, platform, &Place::Warcraft(Warcraft::ALL.to_vec()));
+    all.into_iter().find(|folder| same_folder(&folder.path, &path)).ok_or_else(changed_meanwhile)
+}
+
+/// Is BepInEx in this game, whoever put it there?
+pub fn loader_is_here(folder: &GameFolder) -> bool {
+    let core = folder.path.join("BepInEx").join("core"); // (not shown)
+    let names = std::fs::read_dir(core).into_iter().flatten().flatten();
+    names.filter_map(|entry| entry.file_name().into_string().ok()).any(|name| {
+        let low = name.to_lowercase();
+        low.starts_with("bepinex") && low.ends_with(".dll") // (not shown)
+    })
+}
+
+/// Which add-ons this one needs that Crumpet has not put into the game in `folder`, or only
+/// in an older version than it names. Install them first, in the order [`plan`] gives.
+///
+/// BepInEx that somebody else put there counts as there, whatever its version: it is the
+/// person's, and asking for it would stop at theirs every time.
+pub fn missing(dirs: &Dirs, package: &Package, folder: &GameFolder) -> Result<Vec<(AppId, String)>> {
+    let kept = Kept::open(dirs)?;
+    let into: Vec<String> = match (&package.place, &folder.game) {
+        (Place::Warcraft(wanted), Game::Warcraft(here)) => {
+            folders_of(&here.iter().copied().filter(|version| wanted.contains(version)).collect::<Vec<_>>())
+        }
+        _ => Vec::new(),
+    };
+    let here: Vec<&Installed> = kept.installed.iter().filter(|one| same_folder(&one.game, &folder.path)).collect();
+    let is_there = |(id, version): &&(AppId, String)| {
+        let id_text = id.to_string();
+        let new_enough: Vec<&&Installed> = here
+            .iter()
+            .filter(|one| one.id == id_text && !crumpet_fetch::version::is_newer(version, &one.version))
+            .collect();
+        let known = here.iter().any(|one| one.id == id_text);
+        let is_loader = id.key.to_lowercase().contains("bepinexpack"); // (not shown)
+        match into.is_empty() {
+            true => !new_enough.is_empty() || (!known && is_loader && loader_is_here(folder)),
+            false => into.iter().all(|version| new_enough.iter().any(|one| one.versions.contains(version))),
+        }
+    };
+    Ok(package.needs.iter().filter(|need| !is_there(need)).cloned().collect())
+}
+
+/// The order to install these in: each after what it needs, as far as that is among them.
+/// Two that need each other are each there once, in the order they came up. Of one add-on
+/// in two versions, the newer.
+pub fn plan(packages: &[Package]) -> Vec<&Package> {
+    let mut newest: Vec<&Package> = Vec::new();
+    for package in packages {
+        match newest.iter_mut().find(|one| one.id == package.id) {
+            Some(one) if crumpet_fetch::version::is_newer(&package.version, &one.version) => *one = package,
+            Some(_) => {}
+            None => newest.push(package),
+        }
+    }
+    let at = |id: &AppId| newest.iter().position(|one| one.id == *id);
+    let mut begun = vec![false; newest.len()];
+    let mut order = Vec::new();
+    for first in 0..newest.len() {
+        // (Its own list of what waits, not calls within calls: a long chain of needs, as
+        // somebody could write one, would be too deep for those.)
+        let mut waiting = vec![(first, false)];
+        while let Some((this, needs_are_in)) = waiting.pop() {
+            if needs_are_in {
+                order.push(newest[this]);
+            } else if !std::mem::replace(&mut begun[this], true) {
+                waiting.push((this, true));
+                waiting.extend(newest[this].needs.iter().rev().filter_map(|(id, _)| Some((at(id)?, false))));
+            }
+        }
+    }
+    order
+}
+
+#[cfg(test)]
+mod tests;
