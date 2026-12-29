@@ -778,7 +778,7 @@ fn something_said(_: &std::process::ChildStderr) -> bool {
 pub fn closed(said: &str) -> Error {
     if said.to_lowercase().contains("fuse") {
         return crate::said::needs(
-            &format!("Install FUSE to run {}.", crumpet_fetch::told::NAME),
+            &format!("{} needs FUSE to run.", crumpet_fetch::told::NAME),
             "It is an AppImage, which needs FUSE, and this system does not have it. The package is libfuse2 (libfuse2t64 on newer systems, fuse2 on Arch).",
             crumpet_fetch::told::Helper::Fuse,
         );

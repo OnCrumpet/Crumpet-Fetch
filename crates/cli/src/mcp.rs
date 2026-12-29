@@ -499,7 +499,7 @@ fn listed(catalog: &Catalog, app: &AppSummary) -> Value {
     say("price", app.price.as_deref(), 40);
     say("licence", app.license.as_deref(), 120);
     say("warning", app.warning.as_deref(), 500);
-    let blocked = anticheat::of(&app.id, &app.name, &catalog.platform);
+    let blocked = catalog.anticheat.then(|| anticheat::of(&app.id, &app.name, &catalog.platform)).flatten();
     say("will_not_work_here", blocked.as_ref().map(|blocked| blocked.sentences().join(" ")).as_deref(), 500);
     // Asked by an assistant, "it runs here" alone would leave out how.
     if catalog.platform.os == Os::Linux && for_windows(app) {

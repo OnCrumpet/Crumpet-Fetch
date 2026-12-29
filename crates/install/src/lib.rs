@@ -4,6 +4,7 @@
 //! the torrent client. Uses the person's sign-ins (`crumpet-fetch-accounts`) where
 //! a store asks for one.
 
+pub mod first;
 pub mod galaxy;
 pub mod gog_play;
 pub mod gog_saves;
@@ -13,6 +14,7 @@ pub mod needs;
 pub mod nile;
 pub mod openh264;
 pub mod os;
+pub mod protons;
 pub mod qbittorrent;
 pub mod running;
 pub mod said;

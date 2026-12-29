@@ -432,7 +432,7 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
         Format::LauncherGame => {
             let launcher = &asset.name;
             let mut steps = vec![
-                format!("Crumpet Market opens {launcher}, which has to be installed first"),
+                format!("{launcher} is opened, and is installed first where it isn't here"),
                 "There you sign in, and the game is installed and started".to_string(),
                 "Crumpet Market downloads nothing itself".to_string(),
             ];

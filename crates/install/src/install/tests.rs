@@ -1760,9 +1760,9 @@ mod launch_tests {
 
     #[test]
     fn a_program_that_closes_at_once_gives_its_reason() {
-        // Without FUSE: one line saying what to install, with the button to do it.
+        // Without FUSE: one line saying what is missing, for a client to put in.
         let fuse = closed("dlopen(): error loading libfuse.so.2\nAppImages require FUSE to run.").told("Pixel Tool");
-        assert_eq!(fuse.summary, "Install FUSE to run Pixel Tool.");
+        assert_eq!(fuse.summary, "Pixel Tool needs FUSE to run.");
         assert!(fuse.detail.contains("libfuse2"), "{fuse:?}");
         assert_eq!(fuse.action, crumpet_fetch::told::Action::Install(crumpet_fetch::told::Helper::Fuse));
         assert!(why_it_closed("FATAL:setuid_sandbox_host.cc(163)] The SUID sandbox helper binary was found, but is not configured correctly.").contains("sandbox"));
@@ -2511,7 +2511,7 @@ mod gog_games {
             extra.url = gog::name_of_add_on(9, os, 8);
             let refused =
                 gog::carry_out(&gog, &dirs, &extra, &opened, &[], false, &mut |_, _| true).unwrap_err().to_string();
-            assert!(refused.contains("Install the game first"), "{os}: {refused}");
+            assert!(refused.contains("needs its game"), "{os}: {refused}");
         }
         assert!(gog.asked.lock().unwrap().is_empty());
         let outcome = gog::carry_out(&gog, &dirs, &asset, &opened, &[], false, &mut |_, _| true);
