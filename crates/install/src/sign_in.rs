@@ -185,9 +185,35 @@ pub trait Asks: Sync {
     fn start(&self, program: &Path, args: &[String]) -> Result<()> {
         install::launch_with(program, args)
     }
+    /// The page of Crumpet's that another device opens, where it could reach this one. For
+    /// an app's own tests, where there is no other device.
+    fn other_device(&self, what: What, look: &str, done: &str) -> Option<Box<dyn OtherDevice>> {
+        let waiting = FromPhone::start(what, &self.language(), look, done).ok()?;
+        Some(Box::new(waiting))
+    }
     /// How long is waited for whom. For an app's own tests, where nobody answers.
     fn waits(&self) -> Waits {
         Waits::default()
+    }
+}
+
+/// What waits for another device's answer.
+pub trait OtherDevice {
+    fn address(&self) -> String;
+    /// The letters to type instead of scanning the address.
+    fn letters(&self) -> Option<String>;
+    fn take(&self) -> Option<Sent>;
+}
+
+impl OtherDevice for FromPhone {
+    fn address(&self) -> String {
+        FromPhone::address(self).to_string()
+    }
+    fn letters(&self) -> Option<String> {
+        self.code().map(str::to_string)
+    }
+    fn take(&self) -> Option<Sent> {
+        FromPhone::take(self)
     }
 }
 
@@ -342,7 +368,15 @@ fn in_window(shop: Shop, with: &dyn Asks) -> Result<Option<String>> {
     if !with.going() {
         return Ok(None);
     }
-    let Some(line) = with.window(shop.site(), &shop.session(with.dirs()))? else { return Ok(None) };
+    let (session, config) = (shop.session(with.dirs()), &with.dirs().config);
+    // Whoever signed out left their session for the key Steam made to be taken away with. This
+    // may be somebody else, who is not to come in as them, nor to lose a key of their own.
+    if shop == Shop::Steam && steam_key::owed(config, None, window::session_kept(&session)) == steam_key::Owed::Ask {
+        window::must_go(&session)?;
+        steam_key::no_session_for_it(config);
+    }
+    window::begin(&session)?;
+    let Some(line) = with.window(shop.site(), &session)? else { return Ok(None) };
     if shop != Shop::Gog {
         return Ok(Some(line));
     }
@@ -416,17 +450,16 @@ pub fn forget_hand_back(dirs: &Dirs, shop: Shop) {
 fn elsewhere(what: What, with: &dyn Asks) -> Result<Option<String>> {
     let look = with.translated("Scan the code on your TV to sign in.");
     let done = with.translated("Sent. Look at your TV.");
-    let waiting = FromPhone::start(what, &with.language(), &look, &done).ok();
+    let waiting = with.other_device(what, &look, &done);
     if !with.going() {
         return Ok(None);
     }
     with.step(match &waiting {
-        Some(waiting) => {
-            Step::Codes { address: waiting.address().to_string(), letters: waiting.code().map(str::to_string) }
-        }
+        Some(waiting) => Step::Codes { address: waiting.address(), letters: waiting.letters() },
         None => Step::NoOtherDevice,
     });
-    let answer = sent(&|| waiting.as_ref().and_then(FromPhone::take), &|| with.going(), with.waits().answers_within)?;
+    let answer =
+        sent(&|| waiting.as_ref().and_then(|waiting| waiting.take()), &|| with.going(), with.waits().answers_within)?;
     if answer.is_some() {
         with.step(Step::Answered);
     }
@@ -565,6 +598,7 @@ pub fn keep(signed_in: SignedIn, dirs: &Dirs, keeper: &Keeper, save: Save) -> Re
         });
         return Err(why);
     }
+    window::ended(&shop.session(dirs));
     if let Some((steamid, played)) = steam {
         let before = match &before {
             Some(Account::Steam(before)) => Some(before.steamid.as_str()),
@@ -658,6 +692,7 @@ pub fn sign_out(shop: Shop, dirs: &Dirs, keeper: &Keeper, window: &SignInWindow,
         });
         return Err(why);
     }
+    window::ended(&shop.session(dirs));
     let mut revoke = false;
     if shop == Shop::Steam {
         let _ = std::fs::remove_file(steams_hours(dirs));
@@ -687,16 +722,13 @@ pub fn after_sign_out(signed_out: SignedOut, dirs: &Dirs, window: &SignInWindow)
 /// in the middle of: with nobody signed in, neither the window's session nor what the store's
 /// helper program noted of the account stays, or the next person to press "Sign in" would come
 /// in as the one before. `library` is the file every Crumpet app shares: another may have
-/// signed in meanwhile.
+/// signed in meanwhile. (Only what a sign-in left: the session a review was posted with, and
+/// one that a key is still to be taken away with, are none of its business.)
 pub fn came_to_nothing(shop: Shop, dirs: &Dirs, library: &Path, window: &SignInWindow) -> Result<()> {
     let session = shop.session(dirs);
-    let kept = window::session_kept(&session);
-    if !kept && (shop != Shop::Epic || !legendary::home(dirs).exists()) {
-        return Ok(());
-    }
-    // A key that is still to be taken away on Steam is taken away with this session, which goes
-    // after it (see [`SignedOut::revoke`]).
-    if shop == Shop::Steam && steam_key::owed(&dirs.config, None, kept) == steam_key::Owed::Ask {
+    // (Epic's is opened for nothing else.)
+    let left = window::session_kept(&session) && (shop == Shop::Epic || window::was_begun(&session));
+    if !left && (shop != Shop::Epic || !legendary::home(dirs).exists()) {
         return Ok(());
     }
     let nobody = || match Library::open(library) {
@@ -704,6 +736,7 @@ pub fn came_to_nothing(shop: Shop, dirs: &Dirs, library: &Path, window: &SignInW
         _ => false,
     };
     window.came_to_nothing(shop.site(), &session, nobody, || {
+        window::ended(&session);
         forget_hand_back(dirs, shop);
         if shop == Shop::Epic {
             legendary::signed_out(dirs);
