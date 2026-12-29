@@ -95,6 +95,22 @@ impl FDroid {
         apps
     }
 
+    /// The app of this package, where F-Droid has one.
+    fn found_by_package(&self, key: &str) -> Option<AppSummary> {
+        // From the index where it is here already: no request at all.
+        if let Some((repo, row, app)) = self.kept(key) {
+            let id = AppId::new(SourceKind::FDroid, key);
+            let mut summary = crate::fdroid::summary_of(repo, id, &row, &app, None);
+            if summary.homepage.is_empty() {
+                summary.homepage = format!("https://f-droid.org/packages/{key}");
+            }
+            return Some(summary);
+        }
+        // There is no "one app" address that answers with its name; searching for the
+        // id finds it.
+        self.find(key).ok()?.into_iter().find(|app| app.id.key == key)
+    }
+
     /// Has this app a file that Teacake can run on this device? By the index; until that is
     /// here nobody can say, and a TV, where most cannot be played, is then shown none.
     fn has_one_for(&self, here: &Platform, key: &str) -> bool {
@@ -457,7 +473,8 @@ impl Source for FDroid {
         let known = crate::source::play::package_of(query)
             .filter(|key| !found.iter().any(|app| app.id.key == *key))
             .filter(|_| !found.is_empty());
-        if let Some(app) = known.and_then(|key| self.summary(key).ok()) {
+        // (Only if it has it: Netflix is known by its package too, and is not at F-Droid.)
+        if let Some(app) = known.and_then(|key| self.found_by_package(key)) {
             found.insert(0, app);
         }
         let mut found = self.listed(found);
@@ -587,19 +604,8 @@ impl Source for FDroid {
 
     fn summary(&self, key: &str) -> Result<AppSummary> {
         check(key)?;
-        // From the index where it is here already: no request at all.
-        if let Some((repo, row, app)) = self.kept(key) {
-            let id = AppId::new(SourceKind::FDroid, key);
-            let mut summary = crate::fdroid::summary_of(repo, id, &row, &app, None);
-            if summary.homepage.is_empty() {
-                summary.homepage = format!("https://f-droid.org/packages/{key}");
-            }
-            return Ok(summary);
-        }
-        // There is no "one app" address that answers with its name; searching for the
-        // id finds it. If it does not, the id itself has to do.
-        let found = self.find(key).unwrap_or_default().into_iter().find(|app| app.id.key == key);
-        Ok(found.unwrap_or_else(|| {
+        // If nothing finds it, the id itself has to do.
+        Ok(self.found_by_package(key).unwrap_or_else(|| {
             let mut app = AppSummary::new(AppId::new(SourceKind::FDroid, key), key.rsplit('.').next().unwrap_or(key));
             app.homepage = format!("https://f-droid.org/packages/{key}");
             app

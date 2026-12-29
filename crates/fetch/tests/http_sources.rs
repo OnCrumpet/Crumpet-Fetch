@@ -1088,6 +1088,29 @@ fn f_droid_apps_are_found_and_each_version_is_one_apk() {
     assert_eq!(releases.len(), 2, "the same version listed twice is offered once");
 }
 
+/// A well-known app is looked for by its package where F-Droid's search leaves it out
+/// (Termux), and stays unlisted where F-Droid does not have it: Netflix's page had an
+/// F-Droid tab, "best here", that led nowhere.
+#[test]
+fn a_well_known_app_f_droid_does_not_have_is_not_said_to_be_there() {
+    use crumpet_fetch::source::fdroid::FDroid;
+    let app = |name: &str, key: &str| {
+        format!(
+            r#"{{"apps":[{{"name":"{name}","summary":"","icon":"","url":"https://f-droid.org/en/packages/{key}"}}]}}"#
+        )
+    };
+    let server = Server::start(vec![
+        ("/fs/search_apps?q=netflix", Reply::json(&app("Lantern Remote", "org.lantern.remote"))),
+        ("/fs/search_apps?q=com.netflix.mediaclient", Reply::json(r#"{"apps":[]}"#)),
+        ("/fs/search_apps?q=termux", Reply::json(&app("Termux:Styling", "com.termux.styling"))),
+        ("/fs/search_apps?q=com.termux", Reply::json(&app("Termux", "com.termux"))),
+    ]);
+    let source = FDroid::with_api(Arc::new(client(&server, None)), &server.url("/fs"), &server.url("/fd"));
+    let keys = |query: &str| source.search(query, 5).unwrap().into_iter().map(|app| app.id.key).collect::<Vec<_>>();
+    assert_eq!(keys("netflix"), ["org.lantern.remote"]);
+    assert_eq!(keys("termux"), ["com.termux", "com.termux.styling"]);
+}
+
 // ---- other stores, handed over to ----
 
 #[test]

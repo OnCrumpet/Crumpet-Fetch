@@ -21,3 +21,5 @@
     Xbox's cloud that are in it their pages.
   - `SourceKind::lists_nothing` says of which kinds that is so. They are not among
     `Catalog::available_sources`.
+- A search at F-Droid no longer lists a well-known app that F-Droid does not have: Netflix's
+  page offered it there, and nothing was behind it.
