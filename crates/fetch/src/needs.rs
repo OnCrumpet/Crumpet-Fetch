@@ -674,8 +674,8 @@ fn discrete(here: &Computer) -> Vec<(usize, Vec<Card>)> {
 /// A card with its own memory that is not known by its number here: a workstation's.
 fn workstation(name: &str) -> bool {
     let name = name.to_lowercase();
-    ["nvidia", "quadro", "tesla", "firepro", "radeon pro"].iter().any(|said| name.contains(said))
-    // (not shown)
+    let marks = ["nvidia", "quadro", "tesla", "firepro", "radeon pro"]; // (not shown)
+    marks.iter().any(|said| name.contains(said))
 }
 
 /// The graphics cards, and the name of the one that the answer is about.
