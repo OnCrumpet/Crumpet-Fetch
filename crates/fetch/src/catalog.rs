@@ -2441,7 +2441,8 @@ impl Catalog {
     /// already is still found where nobody says for whom it is, or only its own words were
     /// read as being for adults (which can be a mistake): it would get no more updates.
     fn for_this_family(&self, app: &AppSummary, installed: bool) -> Result<()> {
-        let by_its_words = app.id.source.is_forge() || app.id.source == SourceKind::Aur;
+        let by_its_words =
+            app.id.source.is_forge() || app.id.source.is_a_kept_list() || app.id.source == SourceKind::Aur;
         let marked = app.adult || (app.restricted && !by_its_words) || self.parental.too_old(app);
         // (The AUR's packages are installed as any other of pacman's, by whichever program.)
         let here = || {
@@ -2926,14 +2927,8 @@ impl Catalog {
     /// something (see `several`), the one it would offer as a single app first.
     fn check(&self, source: &dyn Source, app: AppSummary) -> Result<Vec<AppSummary>> {
         if (app.id.source.is_forge()
-            || matches!(
-                app.id.source,
-                SourceKind::Aur
-                    | SourceKind::Repo
-                    | SourceKind::AppImageHub
-                    | SourceKind::Scoop
-                    | SourceKind::Obtainium
-            ))
+            || app.id.source.is_a_kept_list()
+            || matches!(app.id.source, SourceKind::Aur | SourceKind::Repo))
             && crate::declined::declined(&app)
         {
             return Ok(Vec::new());
@@ -3202,15 +3197,8 @@ impl Catalog {
         // Where anyone can publish, what says of itself that it gets round a licence
         // or a check of ownership is not listed (see `declined`), and not counted.
         // (A repository in F-Droid's format holds whatever its keeper puts in it.)
-        let open_to_all = kind.is_forge()
-            || matches!(
-                kind,
-                SourceKind::Aur
-                    | SourceKind::Repo
-                    | SourceKind::AppImageHub
-                    | SourceKind::Scoop
-                    | SourceKind::Obtainium
-            );
+        let open_to_all =
+            kind.is_forge() || kind.is_a_kept_list() || matches!(kind, SourceKind::Aur | SourceKind::Repo);
         let hits: Vec<AppSummary> =
             hits.into_iter().filter(|app| !(open_to_all && crate::declined::declined(app))).collect();
         // winget lists a build for ARM processors beside the usual one, and says so only
@@ -5100,6 +5088,9 @@ mod tests {
         let vouched = |id: &str| !catalog.left_out(&AppSummary::new(AppId::parse(id).unwrap(), "An app"));
         assert!(vouched("github:localsend/localsend") && vouched("github:OnCrumpet/Crumpet-Browser"));
         assert!(vouched("flathub:org.x.Aged") && !vouched("gitlab:ann/lamps") && !vouched("codeberg:ann/lamps"));
+        for list in ["appimage:Lamps", "obtainium:org.example.lamps", "debget:lamps", "scoop:extras/lamps"] {
+            assert!(!vouched(list), "{list}");
+        }
         assert!(vouched("github:LocalSend/LocalSend"), "whatever capitals");
         assert!(vouched("github:oncrumpet/not-on-the-list") && !vouched("github:oncrumpet-fake/crumpet"));
         // A project's own word on its age vouches for nothing, and can make it older.
@@ -5110,6 +5101,25 @@ mod tests {
         assert!(found(&catalog) && catalog.details(&id).is_ok());
     }
 
+    /// Lists that anybody's app can get on are gone through for what says it gets round a
+    /// licence, in a search and one by one.
+    #[test]
+    fn a_kept_lists_entry_that_says_it_gets_round_a_licence_is_not_listed() {
+        for id in ["appimage:Harbor", "obtainium:org.example.harbor", "debget:harbor", "scoop:extras/harbor"] {
+            let plain = AppSummary::new(AppId::parse(id).unwrap(), "Harbor");
+            let round = AppSummary { summary: "Harbor with premium features unlocked".into(), ..plain.clone() };
+            for (app, there) in [(plain, true), (round, false)] {
+                let list = Told::new(app.id.source, 0, vec![("Harbor", app.clone())]);
+                let source = list.clone();
+                let catalog = listed_by(&[list]);
+                let answer = catalog.answer_of(source.as_ref(), "Harbor");
+                assert_eq!(!answer.hits.is_empty() || answer.hidden > 0 || answer.error.is_some(), there, "{id}");
+                // (Asked for its files, this source has none to tell of.)
+                assert_eq!(catalog.check(source.as_ref(), app).is_err(), there, "{id}");
+            }
+        }
+    }
+
     /// What is installed goes on getting its updates though its words were read as being for
     /// adults. What a store marks so, or is rated too old, is refused as ever.
     #[test]
@@ -5118,7 +5128,17 @@ mod tests {
         catalog.parental.family_mode = true;
         catalog.parental.up_to_age = Some(12);
         let app = |id: &str| AppSummary::new(AppId::parse(id).unwrap(), "An app");
-        for by_words in ["github:ann/harbor", "gitlab:ann/harbor", "codeberg:ann/harbor", "aur:quayside"] {
+        let own_words = [
+            "github:ann/harbor",
+            "gitlab:ann/harbor",
+            "codeberg:ann/harbor",
+            "aur:quayside",
+            "appimage:Harbor",
+            "obtainium:org.example.harbor",
+            "debget:harbor",
+            "scoop:extras/harbor",
+        ];
+        for by_words in own_words {
             let speaks = AppSummary { restricted: true, ..app(by_words) };
             assert!(catalog.for_this_family(&speaks, true).is_ok(), "{by_words}");
             assert!(catalog.for_this_family(&speaks, false).is_err(), "{by_words}");

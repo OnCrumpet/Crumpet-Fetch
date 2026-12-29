@@ -155,7 +155,14 @@ pub fn unattended(plan: &InstallPlan) -> bool {
         | Action::WebApp
         | Action::RunSilently => true,
         Action::RunCommand => {
-            plan.command.as_deref().is_some_and(|command| command.split_whitespace().next() != Some("sudo"))
+            // (Homebrew and Scoop are set up first where they are missing, as after a move to
+            // another computer: Homebrew asks for the password then.)
+            plan.command.as_deref().is_some_and(|command| match command.split_whitespace().next() {
+                Some("sudo") => false,
+                Some("brew") => brew::is_set_up(),   // (not shown)
+                Some("scoop") => scoop::is_set_up(), // (not shown)
+                _ => true,
+            })
         }
         _ => false,
     }
@@ -290,7 +297,16 @@ fn execute_step(
         let command = plan.command.clone().unwrap_or_default();
         // (Scoop and Homebrew are set up where they are not there yet, and asked again
         // about a program they have: more than one command.)
-        let own = match command.split_whitespace().collect::<Vec<_>>()[..] {
+        // (A made-up computer has neither, and is asked as it is for the rest.)
+        let words: Vec<&str> = command.split_whitespace().collect();
+        let own = match words[..] {
+            ["scoop" | "brew", "install", _] if !host.is_this_computer() => {
+                let ended = host.stream(words[0], &words[1..], &mut |line| journal::note_said(words[0], line));
+                Some(ended.and_then(|code| match code {
+                    0 => Ok(()),
+                    code => Err(crate::said::not_installed(words[0], &code.to_string())),
+                }))
+            }
             ["scoop", "install", key] => Some(scoop::install(http, dirs, key, progress)), // (not shown)
             ["brew", "install", name] => Some(brew::install(http, dirs, name, progress)), // (not shown)
             _ => None,
@@ -350,7 +366,7 @@ fn execute_step(
             source: None,
         });
     }
-    if plan.action == Action::UpdateMacApp {
+    if matches!(plan.action, Action::UpdateMacApp | Action::UpgradeMacApp) {
         let id = app.and_then(|app| crumpet_fetch::model::AppId::parse(app.id));
         let id = id.filter(|id| id.source == crumpet_fetch::model::SourceKind::Sparkle);
         let id = id.ok_or_else(|| Error::Unsupported("It was not said which app to update.".to_string()))?; // (not shown)
@@ -880,6 +896,7 @@ fn execute_step(
         | Action::RunCommand
         | Action::PlaceFont
         | Action::UpdateMacApp
+        | Action::UpgradeMacApp
         | Action::BuildFromAur
         | Action::WebApp
         | Action::Flatpak

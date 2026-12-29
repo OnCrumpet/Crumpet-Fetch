@@ -36,7 +36,8 @@ pub struct Installed {
     /// The version people read, and the one its maker counts by, which decides.
     pub version: String,
     pub build: String,
-    feed: String,
+    /// Where its maker's list of versions is.
+    pub feed: String,
     /// The key its updates are signed with, in Base64.
     pub key: String,
 }
@@ -50,6 +51,9 @@ pub struct Offer {
     pub size: u64,
     /// Over the whole file, in Base64.
     pub signature: String,
+    /// The maker has the person choose it when they come from as old a version as is here: a
+    /// step up that may need a new licence, most often.
+    pub asks: bool,
     published: String,
     notes: String,
 }
@@ -241,6 +245,14 @@ fn newest_in(feed: &str, here: &Installed, mac: Mac) -> Option<Offer> {
         let files = item.split("<enclosure").skip(1).filter_map(|rest| rest.split('>').next());
         let mut files = files.filter(|file| attribute(file, "sparkle:os").is_none_or(|os| os == "macos")); // (not shown)
         let Some(file) = files.next() else { continue };
+        // (An installer for the whole Mac is the app's own to open: it asks for the password.)
+        let packed = attribute(file, "url").unwrap_or_default(); // (not shown)
+        let packed = packed.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+        let is_installer = packed.ends_with(".pkg") || packed.ends_with(".mpkg"); // (not shown)
+        if is_installer || attribute(file, "sparkle:installationType").is_some_and(|kind| kind != "application") {
+            // (not shown)
+            continue;
+        }
         let offer = (|| {
             // (Older feeds say the version with the file.)
             let build = say("sparkle:version").or_else(|| attribute(file, "sparkle:version"))?; // (not shown)
@@ -252,6 +264,8 @@ fn newest_in(feed: &str, here: &Installed, mac: Mac) -> Option<Offer> {
                 size: attribute(file, "length").and_then(|size| size.trim().parse().ok()).unwrap_or(0), // (not shown)
                 published: say("pubDate").and_then(|date| day(&date)).unwrap_or_default(),
                 notes: say("description").map(|notes| crate::news::without_tags(&notes)).unwrap_or_default(),
+                asks: say("sparkle:minimumAutoupdateVersion") // (not shown)
+                    .is_some_and(|least| order(&here.build, &least) == Ordering::Less),
                 build,
             })
         })();
@@ -276,7 +290,7 @@ pub fn offered(http: &dyn Http, here: &Installed, mac: Mac) -> Result<Option<Off
 }
 
 /// Where a Mac keeps apps: everybody's, and the person's own.
-fn folders() -> Vec<PathBuf> {
+pub fn folders() -> Vec<PathBuf> {
     let own = std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Applications")); // (not shown)
     [PathBuf::from("/Applications")].into_iter().chain(own).collect() // (not shown)
 }
@@ -417,7 +431,7 @@ impl Source for Sparkle {
                 url: offer.url,
                 digest: None,
                 info: Some(AssetInfo {
-                    format: Format::MacUpdate,
+                    format: if offer.asks { Format::MacUpgrade } else { Format::MacUpdate },
                     os: TargetOs::Known(Os::MacOs),
                     arch: TargetArch::Any,
                     libc: None,

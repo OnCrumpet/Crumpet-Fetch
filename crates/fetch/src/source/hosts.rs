@@ -50,6 +50,17 @@ impl Hosts {
         self.of(project)?.releases(&project.key)
     }
 
+    /// What the project calls each of `releases`, in their order. Its tag for one that has
+    /// no name.
+    pub(crate) fn titles(&self, project: &AppId, releases: &[Release]) -> Result<Vec<String>> {
+        let named = self.of(project)?.release_titles(&project.key, releases.len())?;
+        let title = |release: &Release| {
+            let found = named.iter().find(|(version, _)| *version == release.version).map(|(_, title)| title.trim());
+            found.filter(|title| !title.is_empty()).unwrap_or(&release.version).to_string()
+        };
+        Ok(releases.iter().map(title).collect())
+    }
+
     pub(crate) fn about(&self, project: &AppId) -> Result<Option<String>> {
         self.of(project)?.about(&project.key)
     }
@@ -77,8 +88,90 @@ pub(crate) fn newest(releases: &[Release]) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::model::{AppSummary, Asset};
+    use crate::platform::Platform;
+
+    /// A code host with one project, "ann/lamps": what it calls its releases, and their files.
+    pub(crate) struct Lamps(pub &'static [(&'static str, &'static str, &'static [&'static str])]);
+    impl Lamps {
+        pub(crate) fn host(releases: &'static [(&'static str, &'static str, &'static [&'static str])]) -> Hosts {
+            Hosts::among(&[Arc::new(Lamps(releases)) as Arc<dyn Source>])
+        }
+    }
+    impl Source for Lamps {
+        fn kind(&self) -> SourceKind {
+            SourceKind::GitHub
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            true
+        }
+        fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+            Ok(Vec::new())
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            Err(Error::NotFound(key.to_string()))
+        }
+        fn releases(&self, key: &str) -> Result<Vec<Release>> {
+            assert_eq!(key, "ann/lamps");
+            let asset = |name: &&str| Asset {
+                name: name.to_string(),
+                size: 1,
+                url: format!("https://github.com/ann/lamps/releases/download/v/{name}"),
+                digest: None,
+                info: None,
+                adds_source: None,
+                classic: false,
+            };
+            let release = |(version, _, files): &(&str, &str, &[&str])| Release {
+                version: version.to_string(),
+                published: String::new(),
+                prerelease: version.contains("beta"),
+                downloads: None,
+                notes: String::new(),
+                assets: files.iter().map(asset).collect(),
+            };
+            Ok(self.0.iter().map(release).collect())
+        }
+        fn release_titles(&self, _: &str, _: usize) -> Result<Vec<(String, String)>> {
+            Ok(self.0.iter().map(|(version, title, _)| (version.to_string(), title.to_string())).collect())
+        }
+    }
+
+    /// Each host tells the names its releases have, and a release without one goes by its tag.
+    #[test]
+    fn a_release_is_known_by_the_name_its_project_gave_it() {
+        struct Answers;
+        impl crate::http::Http for Answers {
+            fn get(&self, _: &str) -> Result<String> {
+                Ok(r#"[{"tag_name": "v2", "name": " Lamps 2 ", "published_at": "2026-12-02T00:00:00Z"},
+                       {"tag_name": "v1", "name": "", "published_at": "2026-12-01T00:00:00Z"},
+                       {"tag_name": "v0", "name": null, "published_at": "2026-11-01T00:00:00Z"}]"#
+                    .to_string())
+            }
+            fn download(
+                &self,
+                _: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let http: Arc<dyn crate::http::Http> = Arc::new(Answers);
+        let sources: [Arc<dyn Source>; 3] = [
+            Arc::new(crate::source::github::GitHub::new(http.clone())),
+            Arc::new(crate::source::gitlab::GitLab::new(http.clone())),
+            Arc::new(crate::source::forgejo::Forgejo::codeberg(http)),
+        ];
+        let hosts = Hosts::among(&sources);
+        for url in ["https://github.com/ann/lamps", "https://gitlab.com/ann/lamps", "https://codeberg.org/ann/lamps"] {
+            let project = project_at(url).unwrap();
+            let releases = hosts.releases(&project).unwrap();
+            assert_eq!(hosts.titles(&project, &releases).unwrap(), ["Lamps 2", "v1", "v0"], "{url}");
+        }
+    }
 
     #[test]
     fn an_address_leads_to_the_project_it_is_in() {

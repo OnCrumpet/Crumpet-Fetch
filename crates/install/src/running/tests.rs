@@ -230,3 +230,20 @@ fn a_real_program_replaced_as_it_runs_is_found_and_closes() {
     let _ = std::fs::remove_dir_all(&folder);
     assert_eq!(closed, Some(true), "{found:?}");
 }
+
+/// One unpacked from an archive runs from its folder, whichever of its programs it is.
+#[cfg(unix)]
+#[test]
+fn a_program_out_of_an_archive_is_old_while_it_runs_from_its_folder() {
+    let folder = "/home/me/Applications/Unpacked/lumen";
+    let run = format!("{folder}/run");
+    assert!(crate::install::unpacked::is_launcher(Path::new(&run)));
+    let host = machine().running(400, 1, 5, &format!("{folder}/bin/lumen")).running(
+        401,
+        1,
+        5,
+        "/home/me/Applications/Unpacked/lumen-two/bin/lumen",
+    );
+    let known = || Known::File { before: run.clone().into(), now: run.clone().into() };
+    assert_eq!(asked(&host, known()), [400]);
+}

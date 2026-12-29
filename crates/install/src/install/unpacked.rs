@@ -28,6 +28,8 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+mod streams;
+
 pub(super) const FOLDER: &str = "Unpacked"; // (not shown)
 pub(super) const RUN: &str = "run"; // (not shown)
 const CAME_WITH: &str = "came-with.json"; // (not shown)
@@ -258,24 +260,30 @@ fn put_back(folder: &Path) -> Result<()> {
 /// Says whether all of it was moved.
 fn carry_over(old: &Path, new: &Path, before: &CameWith, now: &CameWith) -> bool {
     let mut all = true;
-    let mut waiting = vec![PathBuf::new()];
-    while let Some(inside) = waiting.pop() {
+    // Folders still to look in: where each was, and where what is in it goes.
+    let mut waiting = vec![(PathBuf::new(), PathBuf::new())];
+    while let Some((inside, to_inside)) = waiting.pop() {
         let Ok(entries) = std::fs::read_dir(old.join(&inside)) else {
             all = false;
             continue;
         };
-        for entry in entries.flatten() {
-            let place = inside.join(entry.file_name());
-            let (from, to) = (old.join(&place), new.join(&place));
-            let Ok(kind) = entry.file_type() else { continue };
+        for entry in entries {
+            let Ok((entry, kind)) = entry.and_then(|entry| entry.file_type().map(|kind| (entry, kind))) else {
+                all = false;
+                continue;
+            };
+            let (place, to_place) = (inside.join(entry.file_name()), to_inside.join(entry.file_name()));
+            let (from, to) = (old.join(&place), new.join(&to_place));
             let there = std::fs::symlink_metadata(&to).ok();
             if kind.is_dir() {
-                // (Where the new version has a file by a folder's name, the folder and
-                // what is in it have nowhere to go: rare, and the old one is kept.)
-                match &there {
-                    Some(there) if !there.is_dir() => all = false,
-                    _ => waiting.push(place),
-                }
+                // Where the new version has a file or a link by a folder's name, what is the
+                // person's in there goes into a folder beside it. (Most often nothing is:
+                // `lib64` is a folder in one version and a link to `lib` in the next.)
+                let to = match &there {
+                    Some(there) if !there.is_dir() => to_inside.join(beside(old, &inside, new, &to)),
+                    _ => to_place,
+                };
+                waiting.push((place, to));
                 continue;
             }
             let key = place.to_string_lossy().replace('\\', "/");
@@ -283,9 +291,16 @@ fn carry_over(old: &Path, new: &Path, before: &CameWith, now: &CameWith) -> bool
             // A link of the person's own (to a folder on another disk, say) is moved as
             // it is, never followed.
             if kind.is_symlink() {
-                if there.is_none() && !before.links.contains(&key) {
-                    all &= move_to(&from, &to);
+                if before.links.contains(&key) {
+                    continue;
                 }
+                all &= match there {
+                    None => move_to(&from, &to),
+                    // They moved something of the maker's elsewhere and left the link: it
+                    // leads there still, where the maker has nothing new in its place.
+                    Some(_) if is_as_before(&key, before, now) => take_away(&to) && move_to(&from, &to),
+                    Some(_) => move_to(&from, &to.with_file_name(beside(old, &inside, new, &to))),
+                };
                 continue;
             }
             if came.is_some_and(|came| unchanged(&from, came)) {
@@ -300,14 +315,41 @@ fn carry_over(old: &Path, new: &Path, before: &CameWith, now: &CameWith) -> bool
                 // A program that updated itself changed its own files: those are not the
                 // person's, and the new version's are used.
                 (Some(_), _) if is_program(&from) => true,
-                (Some(_), _) => {
-                    let name = to.file_name().unwrap_or_default().to_string_lossy();
-                    move_to(&from, &to.with_file_name(format!("{name}.yours")))
-                }
+                (Some(_), _) => move_to(&from, &to.with_file_name(beside(old, &inside, new, &to))),
             };
         }
     }
     all
+}
+
+/// A name beside `to` for what is the person's: `settings.ini.yours`, or the next number
+/// where an earlier update left one by that name (which may still be waiting in `old`).
+fn beside(old: &Path, inside: &Path, new: &Path, to: &Path) -> String {
+    let name = to.file_name().unwrap_or_default().to_string_lossy();
+    let folder = to.parent().unwrap_or(new);
+    let is_free = |name: &String| {
+        [&old.join(inside), folder].iter().all(|folder| std::fs::symlink_metadata(folder.join(name)).is_err())
+    };
+    let names = (1..).map(|n| if n == 1 { format!("{name}.yours") } else { format!("{name}.yours-{n}") });
+    names.into_iter().find(is_free).unwrap_or_default()
+}
+
+/// Is everything the new version brought at this place, a file or a folder of them, what
+/// the version before brought there too?
+fn is_as_before(key: &str, before: &CameWith, now: &CameWith) -> bool {
+    let folder = format!("{key}/");
+    let brought = now.files.iter().filter(|(file, _)| *file == key || file.starts_with(&folder));
+    let same = |(file, new): (&String, &Known)| {
+        before.files.get(file).is_some_and(|came| (came.bytes, came.sum) == (new.bytes, new.sum))
+    };
+    brought.into_iter().all(same) && !now.links.iter().any(|link| link == key || link.starts_with(&folder))
+}
+
+fn take_away(place: &Path) -> bool {
+    match std::fs::symlink_metadata(place) {
+        Ok(there) if there.is_dir() => std::fs::remove_dir_all(place).is_ok(),
+        _ => std::fs::remove_file(place).is_ok(),
+    }
 }
 
 fn move_to(from: &Path, to: &Path) -> bool {
@@ -447,10 +489,9 @@ fn take_out(archive: &Path, alone: &str, into: &mut Into) -> Result<()> {
     let unpacked: Box<dyn Read> = match start {
         [0x1f, 0x8b, ..] => Box::new(flate2::read::MultiGzDecoder::new(open()?)),
         [0xfd, b'7', b'z', b'X', b'Z', 0] => Box::new(lzma_rust2::XzReader::new(open()?, true)),
-        [b'B', b'Z', b'h', ..] => Box::new(bzip2_rs::DecoderReader::new(open()?)),
-        [0x28, 0xb5, 0x2f, 0xfd, ..] => {
-            Box::new(ruzstd::decoding::StreamingDecoder::new(open()?).map_err(|e| not_one(&e.to_string()))?)
-        }
+        [b'B', b'Z', b'h', ..] => Box::new(streams::Bz2::new(open()?)),
+        // (Or a frame to be passed over first, as `pzstd` writes.)
+        [0x28, 0xb5, 0x2f, 0xfd, ..] | [0x50..=0x5f, 0x2a, 0x4d, 0x18, ..] => Box::new(streams::Zst::new(open()?)),
         [b'7', b'z', 0xbc, 0xaf, ..] => return Err(not_one("it is a 7z archive")),
         _ => Box::new(open()?),
     };
@@ -542,6 +583,8 @@ enum Kind {
     AppImage,
     /// A program for this computer's processor.
     Program,
+    /// One of 32 bits on a computer of 64: it may start there, or lack all it needs.
+    Narrow,
     Script,
 }
 
@@ -572,7 +615,11 @@ fn kind_of(file: &Path) -> Option<Kind> {
     if !ours || !matches!(sort, 2 | 3) {
         return None;
     }
-    Some(if start.get(8..11) == Some(b"AI\x02") { Kind::AppImage } else { Kind::Program })
+    Some(match start.get(8..11) {
+        Some(b"AI\x02") => Kind::AppImage,
+        _ if processor == 3 && std::env::consts::ARCH == "x86_64" => Kind::Narrow,
+        _ => Kind::Program,
+    })
 }
 
 fn is_program(file: &Path) -> bool {
@@ -692,6 +739,8 @@ fn choose<'a>(top: &Path, files: impl Iterator<Item = &'a String> + Clone, names
         let mut score = match kind {
             Kind::AppImage => 60,
             Kind::Program => 10,
+            // (Never before one of 64 bits that is called the same: many games bring both.)
+            Kind::Narrow => 0,
             Kind::Script => 0,
         };
         score += if started { 100 } else { 0 };
@@ -707,9 +756,10 @@ fn choose<'a>(top: &Path, files: impl Iterator<Item = &'a String> + Clone, names
         found.push((score, folders.len(), file, kind));
     }
     // The only program there is.
-    let programs = found.iter().filter(|(score, _, _, kind)| *kind == Kind::Program && *score > -20).count();
+    let is_one = |kind: &Kind| matches!(kind, Kind::Program | Kind::Narrow);
+    let programs = found.iter().filter(|(score, _, _, kind)| is_one(kind) && *score > -20).count();
     for (score, _, _, kind) in &mut found {
-        if programs == 1 && *kind == Kind::Program {
+        if programs == 1 && is_one(kind) {
             *score += 25;
         }
     }
@@ -724,7 +774,7 @@ fn choose<'a>(top: &Path, files: impl Iterator<Item = &'a String> + Clone, names
         // A script says nothing of itself: the programs beside it do.
         None if kind == Kind::Script => {
             let mut beside = files.clone().filter(|file| file.split('/').count() < 4).map(|file| top.join(file));
-            !beside.any(|file| kind_of(&file) == Some(Kind::Program) && self::has_window(&file))
+            !beside.any(|file| kind_of(&file).as_ref().is_some_and(is_one) && self::has_window(&file))
         }
         None => !has_window(),
     };
@@ -908,6 +958,23 @@ fn commands(dirs: &Dirs) -> Option<PathBuf> {
     // (not shown)
 }
 
+/// What a program is typed as: its name up to the word that says its version, system or
+/// processor. A whole word, so that `kube-vip` stays that.
+fn typed(name: &str) -> &str {
+    const SYSTEMS: [&str; 16] = [
+        "linux", "linux64", "linux32", "x86", "x64", "x32", "amd64", "i386", "i686", "aarch64", "arm64", "arm",
+        "armv7", "armhf", "musl", "unknown",
+    ]; // (not shown)
+    let says = |word: &str| {
+        let word = word.to_ascii_lowercase();
+        let number = word.strip_prefix('v').unwrap_or(&word);
+        SYSTEMS.contains(&word.as_str()) || number.starts_with(|c: char| c.is_ascii_digit())
+    };
+    let words = name.match_indices(['-', '_', '.']).filter(|(at, _)| *at > 0);
+    let end = words.map(|(at, _)| at).find(|at| says(name[at + 1..].split(['-', '_', '.']).next().unwrap_or_default()));
+    &name[..end.unwrap_or(name.len())]
+}
+
 /// Is this file a command the store wrote for the program in `folder`?
 fn is_command_of(file: &Path, folder: &Path) -> bool {
     std::fs::read_to_string(file)
@@ -923,12 +990,7 @@ fn give_command(dirs: &Dirs, folder: &Path, mut came: CameWith) {
         let program = Path::new(&came.program);
         // (`kubectl-linux-amd64` is typed `kubectl`.)
         let whole = program.file_name()?.to_string_lossy().to_string();
-        let end = ["-linux", "_linux", "-v", "_v", "-x86", "_x86", "-amd64", "_amd64", ".x86"] // (not shown)
-            .iter()
-            .filter_map(|word| whole.to_ascii_lowercase().find(word))
-            .filter(|at| *at > 0)
-            .min();
-        let name = &whole[..end.unwrap_or(whole.len())];
+        let name = typed(&whole);
         let safe =
             !name.starts_with(['-', '.']) && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c));
         let file = bin.join(name);

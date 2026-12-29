@@ -119,6 +119,36 @@ pub fn installed_at(prefix: &Path, name: &str) -> Option<String> {
         .max_by(|a, b| crate::version::compare_deb(a, b))
 }
 
+/// Is the Homebrew at `prefix` this person's own? There is one place for it on a computer,
+/// and its programs are whatever the account that has it puts there: another account's is
+/// not run, and what it installed is not said to be this person's. (The folder it is in may
+/// be the system's.)
+pub fn is_the_persons(prefix: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(me) = std::fs::metadata("/proc/self") else { return false };
+        let is_safe = |place: &Path, systems: bool| {
+            let Ok(there) = std::fs::metadata(place) else { return !place.exists() };
+            let owner = there.uid() == me.uid() || (systems && there.uid() == 0);
+            // (Its own installer lets the person's group write there, which on most systems is
+            // the person alone. In a folder with the sticky bit, as `/tmp`, everybody may
+            // write, and nobody may touch what is another's.)
+            let others = there.mode() & 0o1002 == 0o002 || (there.mode() & 0o020 != 0 && there.gid() != me.gid());
+            owner && !others
+        };
+        let bin = prefix.join("bin"); // (not shown)
+        let brew = bin.join("brew"); // (not shown)
+        prefix.parent().is_none_or(|room| is_safe(room, true))
+            && [prefix, &bin, &brew].iter().all(|place| is_safe(place, false))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = prefix;
+        true
+    }
+}
+
 impl LinuxBrew {
     pub fn new(http: Arc<dyn Http>, platform: &Platform) -> LinuxBrew {
         LinuxBrew {
@@ -143,8 +173,13 @@ impl LinuxBrew {
 
     fn found(&self, formula: &Formula) -> AppSummary {
         let mut app = formula.summary();
-        app.installed_version = installed_at(&self.prefix, &formula.name);
+        app.installed_version = self.has(&formula.name);
         app
+    }
+
+    /// The version of `name` the person has.
+    fn has(&self, name: &str) -> Option<String> {
+        installed_at(&self.prefix, name).filter(|_| is_the_persons(&self.prefix))
     }
 
     /// The names of the formulae, the most asked for first. (Of installs somebody asked
@@ -192,7 +227,7 @@ impl Source for LinuxBrew {
         let mut names: Vec<String> = folders
             .filter_map(|folder| {
                 let name = folder.file_name().into_string().ok()?;
-                let version = installed_at(&self.prefix, &name)?;
+                let version = self.has(&name)?;
                 let receipt = std::fs::read_to_string(folder.path().join(version).join("INSTALL_RECEIPT.json")).ok()?; // (not shown)
                 let receipt: serde_json::Value = serde_json::from_str(&receipt).ok()?;
                 let asked = receipt.get("installed_on_request").and_then(|asked| asked.as_bool()) == Some(true); // (not shown)
@@ -204,7 +239,7 @@ impl Source for LinuxBrew {
     }
 
     fn on_device(&self, key: &str) -> Option<(String, Option<PathBuf>)> {
-        Some((installed_at(&self.prefix, name_of(key)?)?, None))
+        Some((self.has(name_of(key)?)?, None))
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {

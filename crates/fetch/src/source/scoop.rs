@@ -100,6 +100,26 @@ fn wants_administrator(manifest: &Manifest) -> bool {
         || manifest.architecture.values().any(|of| steps.iter().filter_map(|step| of.get(*step)).any(asks))
 }
 
+/// Does Scoop check every file of it against the sum its entry gives? It does not where
+/// the entry gives none, nor for a version called "nightly", whose sums it passes over:
+/// those are not listed, since every program from Scoop is said to be checked.
+/// <https://github.com/ScoopInstaller/Scoop/wiki/App-Manifests>
+fn is_checked(manifest: &Manifest) -> bool {
+    let whole = |url: &serde_json::Value, hash: &serde_json::Value| {
+        let sums = texts(hash);
+        let given = sums.iter().filter(|sum| !sum.trim().is_empty()).count();
+        given == sums.len() && texts(url).len() <= given
+    };
+    let nothing = serde_json::Value::Null;
+    let hash = manifest.rest.get("hash").unwrap_or(&nothing); // (not shown)
+    manifest.version != "nightly" // (not shown)
+        && whole(&manifest.url, hash)
+        // (What a processor's own part does not say, the entry says for all.)
+        && manifest.architecture.values().all(|of| {
+            whole(of.get("url").unwrap_or(&manifest.url), of.get("hash").unwrap_or(hash))
+        })
+}
+
 /// The names its entries in the Start menu get: each shortcut is a program, a name, and
 /// sometimes what it is started with and its picture.
 fn shortcuts(value: &serde_json::Value) -> Vec<String> {
@@ -140,7 +160,7 @@ fn projects(manifest: &Manifest) -> Vec<String> {
 fn entry(list: &str, name: &str, text: &str) -> Option<Entry> {
     let manifest: Manifest = serde_json::from_str(text).ok()?;
     let key = format!("{list}/{name}");
-    if !crate::model::valid_key(SourceKind::Scoop, &key) || wants_administrator(&manifest) {
+    if !crate::model::valid_key(SourceKind::Scoop, &key) || wants_administrator(&manifest) || !is_checked(&manifest) {
         return None;
     }
     let license = match &manifest.license {
@@ -216,6 +236,7 @@ impl Entry {
             true => crate::model::source_page(&app.id, "").unwrap_or_default(),
             false => self.homepage.clone(),
         };
+        app.restricted = crate::parental::speaks_of_adult_things([self.name.as_str(), &self.title, &self.about]);
         app.license = Some(self.license.clone()).filter(|l| !l.is_empty() && l != "Unknown");
         app.version = Some(self.version.clone());
         app.origin = Some(self.list.clone());

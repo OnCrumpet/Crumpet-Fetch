@@ -1,6 +1,4 @@
-#![cfg(target_os = "macos")]
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 
 fn folder(test: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("crumpet-mac-update-{test}-{}", std::process::id()));
@@ -9,12 +7,77 @@ fn folder(test: &str) -> PathBuf {
     dir
 }
 
+/// The app itself is left alone by a file that is not its maker's, whatever is in it.
+#[test]
+fn a_file_its_maker_did_not_sign_is_not_opened() {
+    let dir = folder("signed");
+    let path = dir.join("Harbor.app");
+    std::fs::create_dir_all(path.join("Contents")).unwrap();
+    let file = dir.join("new.zip");
+    std::fs::write(&file, "PK\x03\x04 and more").unwrap();
+    let text = |what: &str| what.to_string();
+    let here = Installed {
+        bundle: text("com.example.Harbor"),
+        name: text("Harbor"),
+        version: text("1"),
+        build: text("1"),
+        feed: text("https://harbor.example/feed.xml"),
+        key: text("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="),
+        path: path.clone(),
+    };
+    let why = take(&file, &here, "c2ln", "2").unwrap_err().told("Harbor");
+    assert_eq!(why.summary, "The new version of Harbor is not signed by its maker, so it was not installed.");
+    assert_eq!(names(&dir), ["Harbor.app", "new.zip"], "and nothing of it was unpacked");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The power went between the two moves: the app is given its name again, and one that is
+/// there is not taken away for the old one.
+#[test]
+fn an_app_that_was_cut_off_is_put_back() {
+    let dir = folder("cut");
+    for place in
+        ["Mine.app/new", ".Mine.app.crumpet-old/old", ".Gone.app.crumpet-old/old", "Maker/.In.app.crumpet-old/old"]
+    {
+        std::fs::create_dir_all(dir.join(place)).unwrap();
+    }
+    std::fs::create_dir_all(dir.join(".Other.crumpet-old")).unwrap();
+    put_back_what_was_cut_off(std::slice::from_ref(&dir));
+    assert_eq!(names(&dir), [".Mine.app.crumpet-old", ".Other.crumpet-old", "Gone.app", "Maker", "Mine.app"]);
+    assert!(dir.join("Mine.app/new").is_dir() && dir.join("Gone.app/old").is_dir());
+    assert_eq!(names(&dir.join("Maker")), ["In.app"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What a download is, is told by what is in it and not by its address.
+#[test]
+fn what_a_download_is_packed_as_is_told_from_the_file() {
+    let dir = folder("kinds");
+    let is = |bytes: &[u8]| {
+        std::fs::write(dir.join("download"), bytes).unwrap();
+        packed_as(&dir.join("download")).unwrap()
+    };
+    let mut disk = vec![0u8; 2000];
+    disk[2000 - 512..2000 - 508].copy_from_slice(b"koly");
+    assert_eq!(is(&disk), Some(Packed::Disk));
+    assert_eq!(is(b"PK\x03\x04"), Some(Packed::Zip));
+    for tar in [&b"\x1f\x8b\x08"[..], b"BZh9", b"\xfd7zXZ\0"] {
+        assert_eq!(is(tar), Some(Packed::Tar));
+    }
+    for other in [&b"xar!"[..], b"", b"<html>"] {
+        assert_eq!(is(other), None);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A small app that does nothing, at this version.
+#[cfg(target_os = "macos")]
 fn app(at: &Path, bundle: &str, build: &str) -> PathBuf {
     let path = at.join("Harbor.app");
     std::fs::create_dir_all(path.join("Contents/MacOS")).unwrap();
     let program = path.join("Contents/MacOS/Harbor");
     std::fs::copy("/bin/sleep", &program).unwrap();
+    use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     let text = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{bundle}</string>\
@@ -29,6 +92,7 @@ fn app(at: &Path, bundle: &str, build: &str) -> PathBuf {
     path
 }
 
+#[cfg(target_os = "macos")]
 fn run(program: &str, words: &[&str]) {
     let out = Command::new(program).args(words).output().unwrap();
     assert!(out.status.success(), "{program} {words:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -42,6 +106,7 @@ fn names(folder: &Path) -> Vec<String> {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn a_newer_version_takes_the_apps_place_however_it_is_packed() {
     let dir = folder("packed");
     let (new, home) = (dir.join("new"), dir.join("Applications"));
@@ -66,6 +131,7 @@ fn a_newer_version_takes_the_apps_place_however_it_is_packed() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn an_app_stays_as_it_is_where_the_download_is_not_what_was_said() {
     let dir = folder("wrong");
     let (new, home) = (dir.join("new"), dir.join("Applications"));
@@ -85,28 +151,37 @@ fn an_app_stays_as_it_is_where_the_download_is_not_what_was_said() {
     assert!(put_in_place(&zip, &here, "2").is_err());
     std::fs::write(&zip, "no archive").unwrap();
     assert!(put_in_place(&zip, &here, "2").is_err());
-    assert!(put_in_place(&dir.join("h.pkg"), &here, "2").is_err());
     assert_eq!(installed_at(&here.path).unwrap().build, "1");
     assert_eq!(names(&home), ["Harbor.app"], "nothing is left beside it");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn an_app_that_is_open_is_not_replaced() {
     let dir = folder("open");
     let here = installed_at(&app(&dir, "com.example.Harbor", "1")).unwrap();
     can_be_replaced(&here).unwrap();
     let mut open = Command::new(here.path.join("Contents/MacOS/Harbor")).arg("60").spawn().unwrap();
     let said = can_be_replaced(&here);
+    // Nor where it was opened while the new one was being fetched.
+    let (new, zip) = (dir.join("new"), dir.join("download"));
+    std::fs::create_dir_all(&new).unwrap();
+    let newer = app(&new, "com.example.Harbor", "2");
+    run("/usr/bin/ditto", &["-c", "-k", "--keepParent", newer.to_str().unwrap(), zip.to_str().unwrap()]);
+    let late = put_in_place(&zip, &here, "2");
     open.kill().unwrap();
     open.wait().unwrap();
     assert_eq!(said.unwrap_err().told("Harbor").summary, "Close Harbor to update it.");
-    assert_eq!(names(&dir), ["Harbor.app"]);
+    assert_eq!(late.unwrap_err().told("Harbor").summary, "Close Harbor to update it.");
+    assert_eq!(names(&dir), ["Harbor.app", "download", "new"]);
+    assert_eq!(installed_at(&here.path).unwrap().build, "1");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// An app Apple signed: what is not Apple's is not taken for a newer version of it.
 #[test]
+#[cfg(target_os = "macos")]
 fn an_app_of_a_known_maker_stays_that_makers() {
     let dir = folder("maker");
     let new = app(&dir, "com.example.Harbor", "2");

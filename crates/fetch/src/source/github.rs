@@ -265,7 +265,7 @@ impl ApiRelease {
 
 impl GitHub {
     /// The newest releases of a project, however many programs they are of.
-    fn newest(&self, project: &str, count: usize) -> Result<Vec<Release>> {
+    fn answered(&self, project: &str, count: usize) -> Result<Vec<ApiRelease>> {
         let url = format!("{}/repos/{project}/releases?per_page={count}", self.api);
         let mut releases: Vec<ApiRelease> = serde_json::from_str(&self.http.get(&url)?)?;
         // The one GitHub calls the latest is asked for by itself where the list may not
@@ -283,9 +283,14 @@ impl GitHub {
                 releases.insert(0, latest);
             }
         }
-        Ok(releases
+        releases.retain(|release| !release.draft);
+        Ok(releases)
+    }
+
+    fn newest(&self, project: &str, count: usize) -> Result<Vec<Release>> {
+        Ok(self
+            .answered(project, count)?
             .into_iter()
-            .filter(|r| !r.draft)
             .map(|r| Release {
                 prerelease: r.is_test(),
                 version: r.version(),
@@ -433,6 +438,15 @@ impl Source for GitHub {
             None => crate::several::of_word(project, program, self.newest(project, RELEASES_AT_MOST)?)
                 .ok_or_else(|| Error::NotFound(format!("{project} has no app called “{program}”."))),
         }
+    }
+
+    fn release_titles(&self, key: &str, among: usize) -> Result<Vec<(String, String)>> {
+        if !valid_key(key) {
+            return Ok(Vec::new());
+        }
+        let count = if among > RELEASES_PER_APP { RELEASES_OF_SEVERAL } else { RELEASES_PER_APP };
+        let releases = self.answered(parts(key).0, count)?;
+        Ok(releases.into_iter().map(|r| (r.version(), r.name.unwrap_or_default())).collect())
     }
 
     fn file_address(&self, key: &str, path: &str) -> Option<String> {

@@ -11,7 +11,7 @@ use crumpet_fetch::dirs::Dirs;
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::model::{valid_key, SourceKind};
-use crumpet_fetch::source::linuxbrew::{installed_at, FORMULA, PREFIX};
+use crumpet_fetch::source::linuxbrew::{installed_at, is_the_persons, FORMULA, PREFIX};
 use crumpet_fetch::told::{Action, Told, NAME};
 use std::path::{Path, PathBuf};
 
@@ -37,7 +37,20 @@ struct Brew<'a> {
     elevate: PathBuf,
     /// The system's programs, by name: is this one here?
     has: &'a dyn Fn(&str) -> bool,
+    /// On Arch: are other updates waiting (see `os::lists_ahead`)?
+    ahead: &'a dyn Fn() -> bool,
     run: &'a Run<'a>,
+}
+
+/// Is there a Homebrew of this person's, so that installing with it asks for nothing?
+pub(super) fn is_set_up() -> bool {
+    let prefix = Path::new(PREFIX);
+    cfg!(target_os = "linux") && prefix.join("bin").join("brew").is_file() && is_the_persons(prefix)
+    // (not shown)
+}
+
+fn lists_ahead() -> bool {
+    crate::os::lists_ahead(&crate::os::RealHost)
 }
 
 fn run(program: &Path, words: &[&str], progress: &mut Progress) -> Result<()> {
@@ -66,7 +79,8 @@ pub fn install(http: &dyn Http, dirs: &Dirs, name: &str, progress: &mut Progress
     };
     // (Beside Crumpet's own settings: the folder that holds every program's.)
     let config = dirs.config.parent().unwrap_or(&dirs.config).to_path_buf();
-    let brew = Brew { prefix: PathBuf::from(PREFIX), config, elevate: dirs.elevate.clone(), has: &has, run: &run };
+    let (prefix, elevate) = (PathBuf::from(PREFIX), dirs.elevate.clone());
+    let brew = Brew { prefix, config, elevate, has: &has, ahead: &lists_ahead, run: &run };
     brew.install(http, &dirs.cache, name, progress)
 }
 
@@ -74,7 +88,8 @@ pub fn install(http: &dyn Http, dirs: &Dirs, name: &str, progress: &mut Progress
 pub fn uninstall(name: &str) -> Result<()> {
     only_linux()?;
     let nothing = PathBuf::new;
-    let brew = Brew { prefix: PathBuf::from(PREFIX), config: nothing(), elevate: nothing(), has: &|_| true, run: &run };
+    let (prefix, has) = (PathBuf::from(PREFIX), |_: &str| true);
+    let brew = Brew { prefix, config: nothing(), elevate: nothing(), has: &has, ahead: &lists_ahead, run: &run };
     brew.uninstall(name, &mut |_, _| true)
 }
 
@@ -113,7 +128,7 @@ impl Brew<'_> {
 
     fn set_up(&self, http: &dyn Http, cache: &Path, who: Option<String>, progress: &mut Progress) -> Result<()> {
         if self.program().is_file() {
-            return Ok(());
+            return self.is_not_anothers();
         }
         journal::note("Setting up Homebrew"); // (not shown)
         let room = self.prefix.parent().unwrap_or(&self.prefix);
@@ -122,12 +137,12 @@ impl Brew<'_> {
         })?;
         let ours = is_ours(room);
         if !ours && std::fs::read_dir(room).is_ok_and(|mut inside| inside.next().is_some()) {
-            return Err(could_not("Its folder, /home/linuxbrew, belongs to another account on this computer."));
+            return Err(anothers());
         }
         if !missing.is_empty() || !ours {
             // On Arch, one package brought in while the rest wait is how a system is
             // broken (see `os::lists_ahead`): the system is updated first.
-            if missing.first() == Some(&"pacman") && crate::os::lists_ahead(&crate::os::RealHost) {
+            if missing.first() == Some(&"pacman") && (self.ahead)() {
                 return Err(crate::said::update_first());
             }
             let who = match ours {
@@ -152,6 +167,14 @@ impl Brew<'_> {
         }
         self.name_its_folder();
         Ok(())
+    }
+
+    /// Nothing of another account's Homebrew is run: it could be anything.
+    fn is_not_anothers(&self) -> Result<()> {
+        match is_the_persons(&self.prefix) {
+            true => Ok(()),
+            false => Err(anothers()),
+        }
     }
 
     /// A terminal finds what Homebrew installs only where its folder is among those that
@@ -181,13 +204,24 @@ impl Brew<'_> {
         }
         self.set_up(http, cache, who(), progress)?;
         // (`--formula`: a Mac app can have the same name.)
-        match installed_at(&self.prefix, name) {
+        let before = installed_at(&self.prefix, name);
+        match before {
             None => self.brew(&["install", "--formula", name], progress)?,
             Some(_) => self.brew(&["upgrade", "--formula", name], progress)?, // (not shown)
         }
         match installed_at(&self.prefix, name) {
-            Some(_) => Ok(()),
             None => Err(crate::said::not_installed("Homebrew", "nothing was installed")),
+            // It ends well too having left one as it was: one that somebody told it to keep
+            // ("pinned"). Asked whether it is outdated, it ends badly where it is.
+            Some(now) if before.as_ref() == Some(&now) => match self.brew(&["outdated", "--formula", name], progress) {
+                Err(Error::Cancelled) => Err(Error::Cancelled),
+                Err(_) => {
+                    let why = format!("it kept version {now}. It may have been told to keep it.");
+                    Err(crate::said::not_installed("Homebrew", &why))
+                }
+                Ok(()) => Ok(()),
+            },
+            Some(_) => Ok(()),
         }
     }
 
@@ -195,6 +229,7 @@ impl Brew<'_> {
         if installed_at(&self.prefix, name).is_none() {
             return Ok(());
         }
+        self.is_not_anothers().map_err(crate::said::for_removal)?;
         self.brew(&["uninstall", "--formula", name], progress).map_err(crate::said::for_removal)?;
         match installed_at(&self.prefix, name) {
             None => Ok(()),
@@ -214,6 +249,10 @@ fn is_ours(folder: &Path) -> bool {
     }
     #[cfg(not(unix))]
     folder.is_dir()
+}
+
+fn anothers() -> Error {
+    could_not("Its folder, /home/linuxbrew, belongs to another account on this computer.")
 }
 
 fn could_not(why: &str) -> Error {

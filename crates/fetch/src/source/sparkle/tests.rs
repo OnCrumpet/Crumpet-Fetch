@@ -93,7 +93,6 @@ fn the_newest_version_for_this_mac_is_offered() {
     let only = |needs: &str| format!("<sparkle:{needs}");
     let items = [
         item("160", "1.6", ""),
-        item("170", "1.7", ""),
         item("150", "1.5", ""),
         item("210", "2.1", &only("channel>beta</sparkle:channel>")),
         item("220", "2.2", &only("minimumSystemVersion>99.0</sparkle:minimumSystemVersion>")),
@@ -103,9 +102,14 @@ fn the_newest_version_for_this_mac_is_offered() {
         item("260", "2.6", "").replace("sparkle:edSignature", "sparkle:dsaSignature"),
         item("270", "2.7", "").replace("https://", "http://"),
         format!("<!-- {} -->", item("280", "2.8", "")),
+        // An installer for the whole Mac; a file for another system.
+        item("290", "2.9", "").replace(".zip?", ".pkg?"),
+        item("300", "3.0", "").replace("<enclosure", "<enclosure sparkle:installationType=\"package\""),
+        item("310", "3.1", "").replace("<enclosure", "<enclosure sparkle:os=\"windows\""),
+        // (The one that is offered has the changes from the version before beside it.)
         item(
-            "165",
-            "1.6.5",
+            "170",
+            "1.7",
             "<sparkle:deltas><enclosure url=\"https://harbor.example/d\" sparkle:edSignature=\"x\"/></sparkle:deltas>",
         ),
     ];
@@ -120,6 +124,20 @@ fn the_newest_version_for_this_mac_is_offered() {
     let here = Platform::preset("macos-arm64").unwrap();
     let plan = crate::plan::plan(asset, asset.info.as_ref().unwrap(), &here);
     assert_eq!((plan.action, plan.verb.as_str()), (crate::plan::Action::UpdateMacApp, "Update"));
+}
+
+/// A step up that the maker has people choose (it may need a new licence) is offered, and
+/// never made with nobody there.
+#[test]
+fn a_version_its_maker_asks_about_is_the_persons_to_choose() {
+    let asks = "<sparkle:minimumAutoupdateVersion>300</sparkle:minimumAutoupdateVersion>";
+    for (build, action) in [("280", crate::plan::Action::UpgradeMacApp), ("300", crate::plan::Action::UpdateMacApp)] {
+        let (sparkle, dir) = mac("asks", &feed(&[item("310", "3.1", asks)]));
+        put(&dir, "Harbor", &plist("com.example.Harbor", "2.8", build, FEED));
+        let asset = sparkle.releases("com.example.Harbor").unwrap().remove(0).assets.remove(0);
+        let here = Platform::preset("macos-arm64").unwrap();
+        assert_eq!(crate::plan::plan(&asset, asset.info.as_ref().unwrap(), &here).action, action);
+    }
 }
 
 #[test]
