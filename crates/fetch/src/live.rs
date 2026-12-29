@@ -5,8 +5,8 @@
 //!   up. Wikidata holds the number (see [`crate::meta::wikidata::OtherIds::igdb`]).
 //! * Twitch answers nobody without a key, and a key cannot be kept in a program whose
 //!   code everybody can read. So the question goes to a small server of Crumpet's that
-//!   has the key and hands Twitch's answer on (`server/`):
-//!   `GET {server}/live?igdb=113112&language=de`. Without a server's address nothing is
+//!   has the key and hands Twitch's answer on ([`crate::server`]):
+//!   `GET {server}/v1/live?igdb=113112&language=de`. Without a server's address nothing is
 //!   asked, and everything else works as it did.
 //!
 //! What Twitch's terms (read on 2026-12-29,
@@ -80,7 +80,7 @@ pub fn streams(http: &dyn Http, server: &str, igdb: &[String], language: &str) -
     if server.is_empty() || numbers.is_empty() {
         return Ok(Vec::new());
     }
-    let mut url = format!("{server}/live?");
+    let mut url = format!("{server}/v1/live?");
     for number in numbers {
         url.push_str(&format!("igdb={number}&"));
     }
@@ -224,7 +224,7 @@ mod tests {
     fn a_games_streams_are_asked_for_by_its_numbers_and_read() {
         let web = server(TWO);
         let found = streams(&web, "https://server.example/", &numbers(&["113112", "7"]), "de-AT").unwrap();
-        assert_eq!(*web.1.lock().unwrap(), ["https://server.example/live?igdb=113112&igdb=7&language=de"]);
+        assert_eq!(*web.1.lock().unwrap(), ["https://server.example/v1/live?igdb=113112&igdb=7&language=de"]);
         assert_eq!(
             found[0],
             Stream {
