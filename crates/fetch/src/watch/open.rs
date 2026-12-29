@@ -885,6 +885,7 @@ pub fn similar(http: &dyn Http, ask: &Ask, title: &Title) -> Result<Vec<Title>> 
             let shared = format!("VALUES ?x {{ {} }}", all.join(" ")); // (not shown)
             at.push(format!("{{ {shared} ?i wdt:{property} ?x . BIND({first} AS ?same) }}"));
             // (not shown)
+            // (not shown)
         }
     }
     let Some(own) = entity.get("id").and_then(Value::as_str).filter(|item| is_item(item) && !at.is_empty()) else {
