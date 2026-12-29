@@ -25,7 +25,7 @@ impl Group {
         match self {
             Group::Accessibility => "Accessibility",
             Group::Sound => "Sound",
-            Group::Play => "Ways to play",
+            Group::Play => "Sharing",
             Group::Controllers => "Controllers",
             Group::Picture => "Picture",
         }
