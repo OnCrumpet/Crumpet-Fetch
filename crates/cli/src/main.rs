@@ -131,7 +131,7 @@ ENVIRONMENT:
     GITHUB_TOKEN           Raises GitHub's API limit from 60 to 5,000 requests per hour
     STEAMGRIDDB_KEY        Your own SteamGridDB key, for `meta` to ask it for pictures
     ITAD_KEY               Your own IsThereAnyDeal key, for `meta` to ask it for prices
-    TMDB_KEY               Your own key for The Movie Database (themoviedb.org), for `watch`
+    STREAMING_KEY          Your own key for the Streaming Availability API, for `watch` (developers.movieofthenight.com)
 ";
 
 /// The command's own settings (`fetch/settings.json` in Crumpet's settings folder):

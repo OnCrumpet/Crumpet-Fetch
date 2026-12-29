@@ -1,12 +1,13 @@
 //! Opening a title at a service: its own page there where Wikidata has the id for it, else
 //! the service's search for its name, else the service's front page.
 //!
-//! The Movie Database says who has a title, not where on their site it is. Wikidata has
-//! that for many (33,000 of Netflix's titles, 53,000 of Apple's movies), under CC0. [Counted on 2026-12-29. Prime Video
-//! had 3,800, Disney+ 2,900, Hulu 3,300 and HBO Max 730, so theirs are often searched for.]
+//! The Streaming Availability API has the address with each offer ([`Offer::url`]). Without
+//! a key Wikidata has it for many (33,000 of Netflix's titles, 53,000 of Apple's movies),
+//! under CC0. [Counted on 2026-12-29. Prime Video had 3,800, Disney+ 2,900, Hulu 3,300 and
+//! HBO Max 730, so theirs are often searched for.]
 
 use super::services::{known_by, Known};
-use super::{Details, Ids, Kind};
+use super::{Details, Ids, Kind, Offer};
 use crate::error::Result;
 use crate::http::{url_encode, Http};
 use crate::meta::wikidata::strings;
@@ -76,7 +77,11 @@ fn fits(service: &str, id: &str) -> bool {
 }
 
 /// How to open a title at one of the services that have it.
-pub fn way(service: &str, details: &Details) -> Way {
+pub fn way(offer: &Offer, details: &Details) -> Way {
+    if let Some(url) = &offer.url {
+        return Way { url: url.clone(), leads: Leads::Title };
+    }
+    let service = offer.service.as_str();
     if let Some(url) = details.pages.get(service) {
         return Way { url: url.clone(), leads: Leads::Title };
     }
@@ -91,11 +96,7 @@ pub fn way(service: &str, details: &Details) -> Way {
             Way { url, leads: Leads::Search }
         }
         Some(known) => Way { url: format!("https://{}/", known.front), leads: Leads::Front },
-        // (Only The Movie Database names one that is not known here, and its page of them
-        // is in the details then.)
-        None => {
-            let list = details.offers_page.clone().unwrap_or_else(|| "https://www.justwatch.com/".into());
-            Way { url: list, leads: Leads::List }
-        }
+        // (Only one with an address of its own is not known here.)
+        None => Way { url: details.offers_page.clone().unwrap_or_default(), leads: Leads::List },
     }
 }

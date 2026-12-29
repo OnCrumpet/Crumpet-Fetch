@@ -7,8 +7,8 @@
 //! * [`services`] – the streaming services, each a plugin of its own that can be switched
 //!   off (`watch:netflix`)
 //! * [`open`]     – what is known of them without a key: Wikidata, TVmaze and Wikipedia
-//! * [`tmdb`]     – with the person's own key: The Movie Database, whose list of who shows
-//!   what in which country is JustWatch's
+//! * [`streaming`] – with the person's own key: the Streaming Availability API by Movie of
+//!   the Night, which has who shows what in which country, at which address and price
 //! * [`links`]    – a title's own page at a service, by the ids Wikidata has
 //! * [`shelf`]    – what the person has on their own Jellyfin, Emby or Plex
 //! * [`boards`]   – the youngest age a rating means, for Family mode
@@ -19,14 +19,21 @@
 //!
 //! # With a key, and without
 //!
-//! Everyone brings a key of their own for The Movie Database, or none ([`Ask::key`]): no
-//! Crumpet app comes with one. [`Guide`] says which of the two answers.
+//! Everyone brings a key of their own for the Streaming Availability API, which is free, or
+//! none ([`Ask::key`]): no Crumpet app comes with one. [`Guide`] says which of the two
+//! answers.
 //!
 //! | | without a key | with one |
 //! |---|---|---|
-//! | what a service has | what Wikidata's editors noted, for any country, now or once | what it has in the person's country now |
+//! | what a service has | what Wikidata's editors noted, for any country, now or once | what it has in the person's country now, and what it rents and sells |
+//! | opening a title there | its page where Wikidata has it, else a search | its page |
 //! | pictures | of shows, and the few of movies that are free to use | nearly all |
 //! | search, a title's page, the person's own servers | yes | yes |
+//!
+//! Only places that let an app that earns money use them are asked. The Movie Database is
+//! not, with nobody's key: it is free for what earns nothing alone (its developers' FAQ,
+//! read on 2026-12-29). Its *numbers* are used, which Wikidata has under CC0 and the others
+//! know titles by.
 //!
 //! So a client says of a list without a key that a title may not be on the service in the
 //! person's country ([`Details::here`], [`Page::here`]), and never that it is.
@@ -40,18 +47,21 @@
 //!    ([`open::picture`]).
 //! 3. On a title's page [`shelf::Shelf::find`] comes first: what the person has is offered
 //!    before any service. Then [`Details::offers`], each opened with [`links::way`].
-//! 4. The words in [`credits`] are shown wherever any of this is, with their links. Every
-//!    one of these places asks for it, and The Movie Database wants its own in the app's
-//!    "About" too.
+//!    [`open::similar`] comes last, once the page is there.
+//! 4. The words in [`credits`] are shown wherever any of this is, with their links: every
+//!    one of these places asks for it.
+//! 5. Where a key stops being taken, or its questions for the month are used up, what is
+//!    known without one is given instead, with the reason in [`Page::note`] and
+//!    [`Details::note`] to show beside it.
 
 pub mod boards;
 pub mod links;
 pub mod open;
 pub mod services;
 pub mod shelf;
-pub mod tmdb;
+pub mod streaming;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::http::{CachedHttp, Http};
 use crate::parental::Policy;
 use serde::{Deserialize, Serialize};
@@ -66,25 +76,30 @@ pub use services::Service;
 pub enum Guide {
     /// Wikidata, TVmaze and Wikipedia, which ask for no key.
     Open,
-    /// The Movie Database, with the person's own key.
-    Tmdb,
+    /// The Streaming Availability API, with the person's own key, and those too.
+    Streaming,
 }
+
+const OPEN: [(&str, &str); 3] = [
+    ("Titles and services come from Wikidata.", "https://www.wikidata.org/"),
+    ("Shows and their pictures come from TVmaze (CC BY-SA 4.0).", "https://www.tvmaze.com/"),
+    ("Descriptions come from Wikipedia (CC BY-SA 4.0).", "https://www.wikipedia.org/"),
+];
 
 /// What a client has to show with anything from a guide: the words, and where they lead.
 pub fn credits(guide: Guide) -> &'static [(&'static str, &'static str)] {
     match guide {
-        Guide::Tmdb => &[
+        // (The first in the words its terms give.)
+        Guide::Streaming => &[
             (
-                "This product uses the TMDB API but is not endorsed or certified by TMDB.",
-                "https://www.themoviedb.org/", // (not shown)
+                "Streaming availability metadata and images are provided by Streaming Availability API by Movie of the Night.",
+                "https://www.movieofthenight.com/about/api", // (not shown)
             ),
-            ("What is on which service comes from JustWatch.", "https://www.justwatch.com/"),
+            OPEN[0],
+            OPEN[1],
+            OPEN[2],
         ],
-        Guide::Open => &[
-            ("Titles and services come from Wikidata.", "https://www.wikidata.org/"),
-            ("Shows and their pictures come from TVmaze (CC BY-SA 4.0).", "https://www.tvmaze.com/"),
-            ("Descriptions come from Wikipedia (CC BY-SA 4.0).", "https://www.wikipedia.org/"),
-        ],
+        Guide::Open => &OPEN,
     }
 }
 
@@ -117,8 +132,8 @@ impl Kind {
 /// Whose number a title is known by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Place {
-    /// The Movie Database's, which most titles have at Wikidata too: the one used wherever
-    /// it is known, so that a title marked before the person had a key is the same after.
+    /// Its number at The Movie Database, which most titles have at Wikidata and everywhere
+    /// else: the one used wherever it is known, so that a title marked before the person had a key is the same after.
     Tmdb,
     Wikidata,
     TvMaze,
@@ -187,8 +202,8 @@ fn positive(text: &str) -> Option<u64> {
 /// What the person's device and choices add to a question.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Ask {
-    /// The person's own key for The Movie Database: its "API Read Access Token" or its
-    /// shorter "API Key". Empty for none, and it is never asked then.
+    /// The person's own key for the Streaming Availability API. Empty for none, and it is
+    /// never asked then.
     pub key: String,
     /// The language names and descriptions are wanted in (`de`, `pt-BR`).
     pub language: String,
@@ -205,7 +220,7 @@ impl Ask {
         if self.key.trim().is_empty() {
             Guide::Open
         } else {
-            Guide::Tmdb
+            Guide::Streaming
         }
     }
 
@@ -266,13 +281,29 @@ pub struct Ids {
     pub wikidata: Option<String>,
 }
 
+/// Whose score a title has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Rater {
+    TvMaze,
+    MovieOfTheNight,
+}
+
+impl Rater {
+    pub fn label(self) -> &'static str {
+        match self {
+            Rater::TvMaze => "TVmaze",                      // (not shown)
+            Rater::MovieOfTheNight => "Movie of the Night", // (not shown)
+        }
+    }
+}
+
 /// What people make of a title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Score {
     /// Out of a hundred.
     pub of_100: u8,
     /// Whose people. To be said beside it.
-    pub from: Place,
+    pub from: Rater,
 }
 
 /// A movie or show as a list shows it.
@@ -339,7 +370,7 @@ impl Sort {
 
 /// What is paid for a title on a service: nothing more than the service itself, or the
 /// title. Some have both (Prime Video, Apple TV, YouTube), and a client offers the two
-/// apart. Only The Movie Database knows; without a key it makes no difference.
+/// apart ([`Service::offers`]). Without a key it makes no difference.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Paid {
     /// With a subscription, free or with ads.
@@ -382,12 +413,12 @@ pub struct Page {
     /// From 1.
     pub page: u32,
     pub more: bool,
-    /// How many titles there are in all, where the guide says; before Family mode.
-    pub total: Option<u32>,
     /// How many of this page Family mode left out.
     pub left_out: u32,
     /// The service has them in the person's country now, not just somewhere or once.
     pub here: bool,
+    /// Why this is only what is known without a key, though there is one: to be shown.
+    pub note: Option<String>,
 }
 
 /// How a service offers a title.
@@ -395,9 +426,10 @@ pub struct Page {
 pub enum How {
     /// Part of a subscription.
     Subscription,
+    /// Without paying, with advertising most often.
     Free,
-    /// Free, with advertising.
-    WithAds,
+    /// Part of a channel that is paid for apart, inside the service.
+    Channel,
     Rent,
     Buy,
 }
@@ -407,11 +439,37 @@ impl How {
         match self {
             How::Subscription => "With a subscription",
             How::Free => "Free",
-            How::WithAds => "Free with ads",
+            How::Channel => "With a channel",
             How::Rent => "Rent",
             How::Buy => "Buy",
         }
     }
+
+    /// Is the title paid for, or the service? (A channel is one more service.)
+    pub fn paid(self) -> Paid {
+        match self {
+            How::Subscription | How::Free | How::Channel => Paid::Included,
+            How::Rent | How::Buy => Paid::RentOrBuy,
+        }
+    }
+}
+
+/// One way a service has a title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deal {
+    pub how: How,
+    /// What it costs, as an amount ("3.99") and its currency ("EUR"), where the whole title
+    /// can be had for one.
+    pub price: Option<(String, String)>,
+    /// The last day it is there, in seconds since 1970, where that is known.
+    pub until: Option<i64>,
+}
+
+/// A service's name as it draws it: for a light ground and for a dark one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Logo {
+    pub on_light: String,
+    pub on_dark: String,
 }
 
 /// One service that has a title.
@@ -421,10 +479,15 @@ pub struct Offer {
     /// [`links::way`] opens.
     pub service: String,
     pub name: String,
-    pub logo: Option<String>,
+    /// The channel inside the service that has it ("Paramount+" in Prime Video), where it
+    /// is not the service itself.
+    pub channel: Option<String>,
+    pub logo: Option<Logo>,
     /// Every way it has it, the cheapest to the person first. Empty where that is not
     /// known, without a key.
-    pub how: Vec<How>,
+    pub deals: Vec<Deal>,
+    /// The title's own page there, for this country.
+    pub url: Option<String>,
 }
 
 /// What a title's page shows.
@@ -455,26 +518,46 @@ pub struct Details {
     pub offers_page: Option<String>,
     /// Its own pages at the services.
     pub pages: links::Pages,
-    pub similar: Vec<Title>,
     /// Where this title's own words and picture are from, by name and page.
     pub from: Vec<(String, String)>,
+    /// Why this is only what is known without a key, though there is one: to be shown.
+    pub note: Option<String>,
 }
 
-/// The streaming services there are for the person, the big ones first.
-pub fn services(http: &dyn Http, ask: &Ask) -> Result<Vec<Service>> {
+/// The streaming services there are for the person, the big ones first. Where the key does
+/// not help just now, those that are known without.
+pub fn services(http: &dyn Http, ask: &Ask) -> Vec<Service> {
     crate::http::forget_older_than(&ask.cache, FORGOTTEN);
-    match ask.guide() {
-        Guide::Open => Ok(open::services(&ask.country)),
-        Guide::Tmdb => tmdb::services(http, ask),
-    }
+    let here = match ask.guide() {
+        Guide::Open => None,
+        Guide::Streaming => streaming::services(http, ask).ok(),
+    };
+    here.unwrap_or_else(|| open::services(&ask.country))
 }
 
 /// What a service has.
 pub fn on(http: &dyn Http, ask: &Ask, service: &Service, wanted: Wanted) -> Result<Page> {
     let wanted = Wanted { page: wanted.page.max(1), ..wanted };
-    match ask.guide() {
-        Guide::Open => open::on(http, ask, service, wanted),
-        Guide::Tmdb => tmdb::on(http, ask, service, wanted),
+    if ask.guide() == Guide::Open {
+        return open::on(http, ask, service, wanted);
+    }
+    // (One remembered from before there was a key does not know what it is there.)
+    let there = match &service.there {
+        Some(there) => Ok(Some(there.clone())),
+        None => streaming::services(http, ask)
+            .map(|all| all.into_iter().find(|known| known.id == service.id).and_then(|known| known.there)),
+    };
+    let e = match there {
+        Ok(None) => return open::on(http, ask, service, wanted),
+        Ok(Some(there)) => match streaming::on(http, ask, &there, wanted) {
+            Ok(page) => return Ok(page),
+            Err(e) => e,
+        },
+        Err(e) => e,
+    };
+    match open::on(http, ask, service, wanted) {
+        Ok(page) if !page.titles.is_empty() => Ok(Page { note: Some(e.to_string()), ..page }),
+        _ => Err(e),
     }
 }
 
@@ -484,20 +567,48 @@ pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Result<Page> {
     if words.is_empty() {
         return Ok(Page { page: 1, ..Page::default() });
     }
-    match ask.guide() {
-        Guide::Open => open::find(http, ask, &words),
-        Guide::Tmdb => tmdb::find(http, ask, &words),
+    if ask.guide() == Guide::Open {
+        return open::find(http, ask, &words);
     }
+    // Both: the one has the pictures, the other the names in every language.
+    let (theirs, known) = (streaming::find(http, ask, &words), open::find(http, ask, &words));
+    let (theirs, known) = match (theirs, known) {
+        (Ok(theirs), Ok(known)) => (theirs, known),
+        (Ok(theirs), Err(_)) => return Ok(theirs),
+        (Err(e), Ok(known)) => return Ok(Page { note: Some(e.to_string()), ..known }),
+        (Err(e), Err(_)) => return Err(e),
+    };
+    let mut left_out = theirs.left_out.max(known.left_out);
+    let mut titles = theirs.titles;
+    for title in known.titles {
+        match titles.iter_mut().find(|known| known.is(&title)) {
+            Some(known) => known.min_age = known.min_age.or(title.min_age),
+            None if ask.leaves_out(title.min_age) => left_out += 1,
+            None => titles.push(title),
+        }
+    }
+    let said = crate::meta::plain_name(&words);
+    titles.sort_by_key(|title| crate::meta::plain_name(&title.name) != said);
+    Ok(Page { titles, page: 1, left_out, ..Page::default() })
 }
 
 /// A title's page. `None` where Family mode leaves it out.
 pub fn details(http: &dyn Http, ask: &Ask, id: TitleId) -> Result<Option<Details>> {
-    let found = match ask.guide() {
-        Guide::Open => open::details(http, ask, id)?,
-        Guide::Tmdb => match open::number_at_tmdb(http, ask, id)? {
-            Some(number) => tmdb::details(http, ask, id.kind, number)?,
-            None => open::details(http, ask, id)?,
-        },
+    let known = open::details(http, ask, id);
+    let found = match (ask.guide(), known) {
+        (Guide::Open, known) => known?,
+        // (Who it is for is not known then.)
+        (Guide::Streaming, Err(e)) if ask.policy.family_mode => return Err(e),
+        (Guide::Streaming, known) => {
+            let ids = known.as_ref().map_or_else(|_| open::ids_of(id), |page| page.title.ids.clone());
+            match (streaming::show(http, ask, id.kind, &ids), known) {
+                (Ok(Some(show)), known) => streaming::add(ask, known.ok(), show)
+                    .ok_or_else(|| Error::NotFound("This title could not be found.".into()))?,
+                (Ok(None), known) => known?,
+                (Err(e), Ok(page)) => Details { note: Some(e.to_string()), ..page },
+                (Err(e), Err(_)) => return Err(e),
+            }
+        }
     };
     Ok(Some(found).filter(|found| !ask.leaves_out(found.title.min_age)))
 }

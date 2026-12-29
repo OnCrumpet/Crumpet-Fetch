@@ -167,6 +167,13 @@ pub trait Http: Send + Sync {
         Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
     }
 
+    /// GET with a key of the person's own in a header of this name, for a service that
+    /// takes it there. Neither is kept here: what may be is behind a cache of the caller's,
+    /// which goes by the address and never sees the key.
+    fn get_with_key(&self, url: &str, _header: &str, _key: &str) -> Result<String> {
+        Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
+    }
+
     /// Speak to a program the person runs themselves and signs in to (their torrent
     /// client): send a form, with the session's cookie once there is one. Answers
     /// with what it said, and the cookie it handed out, if it did. Never cached,
@@ -1063,6 +1070,13 @@ impl Http for NetHttp {
         read_text(&mut self.call_trying(url, Some(ANSWER_DEADLINE), 0, None, false, false)?)
     }
 
+    fn get_with_key(&self, url: &str, header: &str, key: &str) -> Result<String> {
+        // (Stopping at a redirect: a header of any name would go along to wherever it leads.)
+        let request = self.stopping_for(url).get(url).header(header, key).header("Accept", "application/json");
+        let request = request.config().timeout_global(Some(ANSWER_DEADLINE)).build();
+        text_of(url, request.call())
+    }
+
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
         let request =
             self.agent_for(url).get(url).header("Authorization", authorization).header("Accept", "application/json");
@@ -1758,6 +1772,10 @@ impl<H: Http> Http for CachedHttp<H> {
         self.inner.talk(url, form, cookie)
     }
 
+    fn get_with_key(&self, url: &str, header: &str, key: &str) -> Result<String> {
+        self.inner.get_with_key(url, header, key)
+    }
+
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
         self.inner.get_signed(url, authorization)
     }
@@ -1926,6 +1944,10 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
 
     fn get_private(&self, url: &str) -> Result<String> {
         (**self).get_private(url)
+    }
+
+    fn get_with_key(&self, url: &str, header: &str, key: &str) -> Result<String> {
+        (**self).get_with_key(url, header, key)
     }
 
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {

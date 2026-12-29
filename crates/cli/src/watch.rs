@@ -1,10 +1,12 @@
 //! `crumpet-fetch watch`: movies and TV, as a client's pages of them would show them.
-//! With a key of the person's own (`TMDB_KEY`) it is what each service has in their
+//! With a key of the person's own (`STREAMING_KEY`) it is what each service has in their
 //! country; without one, what is known without.
 
 use crumpet_fetch::http::Http;
 use crumpet_fetch::parental::Policy;
-use crumpet_fetch::watch::{self, links, open, Ask, Details, Guide, Kind, Page, Paid, Sort, Title, TitleId, Wanted};
+use crumpet_fetch::watch::{
+    self, links, open, Ask, Deal, Details, Guide, Kind, Page, Paid, Sort, Title, TitleId, Wanted,
+};
 use std::path::Path;
 
 pub fn run(
@@ -16,7 +18,7 @@ pub fn run(
     args: &[String],
 ) -> Result<(), String> {
     let ask = Ask {
-        key: std::env::var("TMDB_KEY").unwrap_or_default(),
+        key: std::env::var("STREAMING_KEY").unwrap_or_default(),
         language: language.to_string(),
         country: country.to_string(),
         policy,
@@ -53,19 +55,19 @@ pub fn run(
 }
 
 fn services(http: &dyn Http, ask: &Ask) -> Result<(), String> {
-    for service in watch::services(http, ask).map_err(|e| e.to_string())? {
+    for service in watch::services(http, ask) {
         let has: Vec<&str> =
             Kind::BOTH.into_iter().filter(|kind| service.has(*kind)).map(|kind| kind.label()).collect();
         println!("{:<20} {:<28} {}", service.id, service.name, has.join(", "));
     }
     if ask.guide() == Guide::Open {
-        println!("\nWithout a key (TMDB_KEY) these are the services something is known of anyway.");
+        println!("\nWithout a key (STREAMING_KEY) these are the services something is known of anyway.");
     }
     Ok(())
 }
 
 fn on(http: &dyn Http, ask: &Ask, service: &str, rest: &[&str]) -> Result<(), String> {
-    let services = watch::services(http, ask).map_err(|e| e.to_string())?;
+    let services = watch::services(http, ask);
     let service = services.iter().find(|known| known.id == service || known.plugin() == service);
     let service = service.ok_or("there is no such service here: `watch` lists them")?;
     let kind = if rest.contains(&"shows") { Kind::Show } else { Kind::Movie };
@@ -74,6 +76,9 @@ fn on(http: &dyn Http, ask: &Ask, service: &str, rest: &[&str]) -> Result<(), St
     let page = rest.iter().find_map(|word| word.parse().ok()).unwrap_or(1);
     let page = watch::on(http, ask, service, Wanted { kind, sort, paid, page }).map_err(|e| e.to_string())?;
     print(&page);
+    if let Some(note) = &page.note {
+        println!("\n{note}");
+    }
     if !page.here {
         println!("\nKnown to be on {}, or to have been. It may not have them in your country.", service.name);
     }
@@ -95,11 +100,10 @@ fn print(page: &Page) {
     for title in &page.titles {
         println!("{}", line(title));
     }
-    let total = page.total.map(|total| format!(", {total} in all")).unwrap_or_default();
     let left_out =
         if page.left_out > 0 { format!(", {} left out by Family mode", page.left_out) } else { String::new() };
     println!(
-        "\n{} titles on page {}{total}{left_out}{}",
+        "\n{} titles on page {}{left_out}{}",
         page.titles.len(),
         page.page,
         if page.more { ", and more" } else { "" }
@@ -133,15 +137,18 @@ fn page(http: &dyn Http, ask: &Ask, details: &Details) {
         if details.here { "In your country:" } else { "Known to be on these, or to have been, somewhere:" }
     );
     for offer in &details.offers {
-        let how: Vec<&str> = offer.how.iter().map(|how| how.label()).collect();
-        let way = links::way(&offer.service, details);
-        println!("  {:<20} {} {:?} {}", offer.name, how.join(", "), way.leads, way.url);
+        let deal = |deal: &Deal| match &deal.price {
+            Some((amount, currency)) => format!("{} {amount} {currency}", deal.how.label()),
+            None => deal.how.label().to_string(),
+        };
+        let deals: Vec<String> = offer.deals.iter().map(deal).collect();
+        let channel = offer.channel.as_ref().map(|channel| format!(" ({channel})")).unwrap_or_default();
+        let way = links::way(offer, details);
+        println!("  {:<20} {} {:?} {}", format!("{}{channel}", offer.name), deals.join(", "), way.leads, way.url);
     }
+    list("But", details.note.as_deref().unwrap_or_default());
     list("Who has it", details.offers_page.as_deref().unwrap_or_default());
-    let similar = match details.similar.is_empty() && ask.guide() == Guide::Open {
-        true => open::similar(http, ask, &details.title).unwrap_or_default(),
-        false => details.similar.clone(),
-    };
+    let similar = open::similar(http, ask, &details.title).unwrap_or_default();
     let similar: Vec<String> = similar.iter().take(8).map(|title| title.name.clone()).collect();
     list("Similar", &similar.join(", "));
     for (name, link) in &details.from {

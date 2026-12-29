@@ -28,9 +28,10 @@
 //! seconds, a search a second and a half. A list of who distributes what took the
 //! service's whole minute and was refused, so that is not asked.]
 
-use super::services::{known_by, Exact, Known, Service, KNOWN};
+use super::services::{called, known_by, Exact, Known, Service, KNOWN};
 use super::{
-    boards, links, positive, Ask, Details, Ids, Kind, Offer, Page, Place, Score, Sort, Title, TitleId, Wanted, HOUR,
+    boards, links, positive, Ask, Details, Ids, Kind, Offer, Page, Place, Rater, Score, Sort, Title, TitleId, Wanted,
+    HOUR,
 };
 use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};
@@ -68,7 +69,7 @@ pub fn services(country: &str) -> Vec<Service> {
         id: known.id.to_string(),
         name: known.name.to_string(),
         logo: None,
-        numbers: Vec::new(),
+        there: None,
         movies: has(known, Kind::Movie),
         shows: has(known, Kind::Show) || known.item.is_some(),
         order: order as u32,
@@ -231,7 +232,7 @@ pub fn on(http: &dyn Http, ask: &Ask, service: &Service, wanted: Wanted) -> Resu
     let left_out = rows.iter().filter(|row| !row.shown).count() as u32;
     // (Of a list of shows, the one or two that are movies too are shows.)
     let titles = rows.into_iter().filter(|row| row.shown && row.title.id.kind == kind).map(|row| row.title).collect();
-    Ok(Page { titles, page, more, total: None, left_out, here: false })
+    Ok(Page { titles, page, more, left_out, ..Page::default() })
 }
 
 /// Movies and shows by name: Wikidata's, and TVmaze's shows, which come with a picture.
@@ -263,7 +264,7 @@ pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Result<Page> {
     // The ones called exactly that first; the order is kept otherwise.
     let said = crate::meta::plain_name(words);
     titles.sort_by_key(|title| crate::meta::plain_name(&title.name) != said);
-    Ok(Page { titles, page: 1, more: false, total: None, left_out, here: false })
+    Ok(Page { titles, page: 1, left_out, ..Page::default() })
 }
 
 fn find_known(http: &dyn Http, ask: &Ask, words: &str) -> Result<Vec<Row>> {
@@ -292,6 +293,27 @@ fn find_known(http: &dyn Http, ask: &Ask, words: &str) -> Result<Vec<Row>> {
 fn of_these(http: &dyn Http, ask: &Ask, items: &[&str]) -> Result<Vec<Row>> {
     let items: Vec<String> = items.iter().map(|item| format!("wd:{item}")).collect();
     listed(http, ask, &format!("VALUES ?i {{ {} }} ?i wikibase:sitelinks ?n .", items.join(" ")))
+}
+
+/// What is known here of titles another place listed, by their numbers: each with whether
+/// it is to be shown at all.
+pub(super) fn by_number(http: &dyn Http, ask: &Ask, titles: &[Title]) -> Result<Vec<(Title, bool)>> {
+    let mut at = Vec::new();
+    for (kind, property) in [(Kind::Movie, "P4947"), (Kind::Show, "P4983")] {
+        let of_kind = titles.iter().filter(|title| title.id.kind == kind);
+        let mut numbers: Vec<u64> = of_kind.filter_map(|title| title.ids.tmdb).collect();
+        // (In one order, so that the same titles are the same question.)
+        numbers.sort_unstable();
+        if !numbers.is_empty() {
+            let numbers: Vec<String> = numbers.iter().map(|number| format!("\"{number}\"")).collect();
+            at.push(format!("{{ VALUES ?number {{ {} }} ?i wdt:{property} ?number }}", numbers.join(" ")));
+        }
+    }
+    if at.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = listed(http, ask, &format!("{} ?i wikibase:sitelinks ?n .", at.join(" UNION ")))?;
+    Ok(rows.into_iter().map(|row| (row.title, row.shown)).collect())
 }
 
 /// A show as TVmaze has it.
@@ -360,7 +382,7 @@ impl Show {
             poster: self.picture(false),
             logo: None,
             backdrop: None,
-            score: average.map(|of_ten| Score { of_100: (of_ten * 10.0).round() as u8, from: Place::TvMaze }),
+            score: average.map(|of_ten| Score { of_100: (of_ten * 10.0).round() as u8, from: Rater::TvMaze }),
             min_age: None,
             ids,
         })
@@ -374,7 +396,7 @@ impl Show {
 
     /// The service it is made for, as [`KNOWN`] has it.
     fn service(&self) -> Option<&'static Known> {
-        known_by(&super::services::entry(0, &self.web_channel.as_ref()?.name).id)
+        called(&self.web_channel.as_ref()?.name)
     }
 }
 
@@ -517,17 +539,7 @@ pub(super) fn entity(http: &dyn Http, ids: &Ids, kind: Kind, language: &str) -> 
     Ok(wikidata::entities(http, &[item], &language)?.into_iter().next())
 }
 
-/// A title's number at The Movie Database, for one that was marked by another.
-pub(super) fn number_at_tmdb(http: &dyn Http, ask: &Ask, id: TitleId) -> Result<Option<u64>> {
-    if id.place == Place::Tmdb {
-        return Ok(Some(id.number));
-    }
-    let kept = ask.keeping(http, 7 * 24 * HOUR);
-    let entity = entity(&kept, &ids_of(id), id.kind, &ask.language)?;
-    Ok(entity.and_then(|entity| ids(&entity, id.kind).tmdb))
-}
-
-fn ids_of(id: TitleId) -> Ids {
+pub(super) fn ids_of(id: TitleId) -> Ids {
     let mut ids = Ids::default();
     match id.place {
         Place::Tmdb => ids.tmdb = Some(id.number),
@@ -607,10 +619,17 @@ pub fn details(http: &dyn Http, ask: &Ask, id: TitleId) -> Result<Details> {
 }
 
 fn offer(known: &Known) -> Offer {
-    Offer { service: known.id.to_string(), name: known.name.to_string(), logo: None, how: Vec::new() }
+    Offer {
+        service: known.id.to_string(),
+        name: known.name.to_string(),
+        channel: None,
+        logo: None,
+        deals: Vec::new(),
+        url: None,
+    }
 }
 
-fn bare(title: Title) -> Details {
+pub(super) fn bare(title: Title) -> Details {
     Details {
         title,
         original: None,
@@ -626,8 +645,8 @@ fn bare(title: Title) -> Details {
         here: false,
         offers_page: None,
         pages: links::Pages::new(),
-        similar: Vec::new(),
         from: Vec::new(),
+        note: None,
     }
 }
 
@@ -711,7 +730,8 @@ fn of_entity(http: &dyn Http, ask: &Ask, entity: &Value, id: TitleId, ids: &Ids)
     })
 }
 
-/// Others of its series, and by the same people: for a page without The Movie Database's.
+/// Others of its series, and by the same people. (It takes a few seconds: to be asked once
+/// the page is there.)
 pub fn similar(http: &dyn Http, ask: &Ask, title: &Title) -> Result<Vec<Title>> {
     let kept = ask.keeping(http, 3 * 24 * HOUR);
     let Some(entity) = entity(&kept, &title.ids, title.id.kind, &ask.language)? else { return Ok(Vec::new()) };
