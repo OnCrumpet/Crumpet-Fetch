@@ -779,7 +779,7 @@ fn install_cmd(
         eprintln!("Changed since you installed it: {change}");
     }
     let outcome = stores::with_sign_in(catalog, keeper, &option.asset.url, || {
-        install::execute_for(
+        install::journal::keep_telling(|line| eprintln!("  | {line}"), || install::execute_for(
             Some(install::ForApp { id: &own, here }),
             &crumpet_fetch_install::os::RealHost,
             &option.plan,
@@ -802,7 +802,7 @@ fn install_cmd(
                 }
                 true
             },
-        )
+        )).0
     })
     .map_err(|e| why_not(&e, &details.summary.name))?;
     println!("{}", outcome.message);
