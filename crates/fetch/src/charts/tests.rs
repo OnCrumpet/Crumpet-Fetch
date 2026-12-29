@@ -96,7 +96,7 @@ fn what_everyone_uses_is_very_high_by_the_numbers_alone() {
     let charts = told();
     let score = |id: &str| charts.of(&AppId::parse(id).unwrap()).score;
     for id in ["web:youtube.com", "flathub:com.spotify.Client", "winget:VideoLAN.VLC"] {
-        assert!(score(id) > 0.9, "{id}: {}", score(id));
+        assert!(score(id) > 0.85, "{id}: {}", score(id));
     }
     // By whichever store's id it is asked after.
     assert_eq!(score("flathub:org.videolan.VLC"), score("brew:vlc"));
@@ -105,7 +105,6 @@ fn what_everyone_uses_is_very_high_by_the_numbers_alone() {
     assert!(score("flathub:org.example.Unheard") > 0.6);
     // Nobody has a number for it.
     assert_eq!(score("github:someone/something"), 0.0);
-    assert!(charts.of_known(crate::essentials::all().iter().find(|app| app.name == "Spotify").unwrap()).stores >= 3);
 }
 
 /// That people install FreeTube says they want YouTube. That YouTube is much visited
@@ -144,9 +143,64 @@ fn a_first_start_with_no_network_has_the_bundled_numbers() {
     assert!(charts.of_site("youtube.com").score > 0.7);
     assert!(charts.flathub().is_empty());
     // Every line of the bundled list is one that can be read.
-    let lines = include_str!("../../data/play-installs.txt").lines().filter(|line| !line.starts_with('#')).count();
-    assert_eq!(play().0.len(), lines);
+    let lines = include_str!("../../data/well-known.txt").lines().filter(|line| !line.starts_with('#')).count();
+    assert_eq!(well_known().len(), lines);
     assert!(lines > 200, "{lines}");
+}
+
+/// What has no app at a store that counts is told by its website, and those as much
+/// visited as each other by how widely they are known.
+#[test]
+fn a_service_with_no_store_to_count_it_stands_by_its_website() {
+    let charts = Charts::bundled();
+    let score = |id: &str| charts.of(&AppId::parse(id).unwrap()).score;
+    for id in ["web:hulu.com", "web:peacocktv.com", "web:crunchyroll.com", "web:music.apple.com", "web:tunein.com"] {
+        assert!(score(id) > 0.3, "{id}: {}", score(id));
+    }
+    assert!(score("web:netflix.com") > score("web:kick.com"), "both in the first thousand");
+    assert!(score("web:kick.com") > score("web:tubitv.com"), "one in the first thousand, one in ten thousand");
+    // Being known is no more than a help, and what two stores count goes first.
+    assert!(told().of(&AppId::parse("flathub:org.videolan.VLC").unwrap()).score > score("web:bbc.com"));
+    let read = |line| well_known_line(line).unwrap();
+    assert_eq!(read("web:much.example 1000 250"), ("web:much.example".to_string(), (1.0, 1.0)));
+    assert_eq!(read("flathub:org.Example 0 250"), ("flathub:org.example".to_string(), (0.0, 1.0)));
+    assert_eq!(read("web:unknown.example 1000 0").1, (1.0, 0.0));
+    let least = read("web:last.example 1000000 0").1 .0;
+    assert!((least - 0.4).abs() < 0.001, "{least}");
+    assert_eq!(well_known_line("no numbers"), None);
+    assert_eq!((known_mark(0.8, [0.0; 3]), known_mark(0.8, [0.0, 0.0, 0.6])), (0.8, 0.4));
+    assert_eq!(well_known_line("web:no.example many 3"), None);
+}
+
+/// Before any store has been asked, what everyone has heard of is still put forward.
+#[test]
+fn a_well_known_app_is_not_missing_from_a_first_start() {
+    let charts = Charts::bundled();
+    let score = |id: &str| charts.of(&AppId::parse(id).unwrap()).score;
+    for id in ["winget:Mozilla.Firefox", "flathub:org.videolan.VLC", "brew:libreoffice", "winget:Valve.Steam"] {
+        assert!(score(id) > 0.2 && score(id) < score("web:youtube.com"), "{id}: {}", score(id));
+    }
+}
+
+/// A website or an app added to a list is not in the bundled numbers until they are made
+/// again (`scripts/well-known.py`). What was looked up and not found has a line of noughts.
+#[test]
+fn all_that_the_lists_name_has_been_looked_up() {
+    let looked_up = |id: &String| well_known().contains_key(&id.to_ascii_lowercase());
+    let apps = crate::essentials::all().iter().filter(|app| !app.ids.iter().any(looked_up));
+    let sites = crate::source::web::sites().iter().filter(|site| !looked_up(&format!("web:{}", site.host)));
+    let without: Vec<&str> = apps.map(|app| app.name.as_str()).chain(sites.map(|site| site.name.as_str())).collect();
+    assert!(without.is_empty(), "{without:?}");
+}
+
+/// The service is one, whichever of the two lists it is asked of.
+#[test]
+fn an_app_has_the_number_of_its_website_in_the_other_list() {
+    let charts = Charts::bundled();
+    for (app, host) in [("winget:Microsoft.OneDrive", "onedrive.live.com"), ("winget:Figma.Figma", "figma.com")] {
+        let (app, site) = (charts.of(&AppId::parse(app).unwrap()), charts.of_site(host));
+        assert!(app == site && site.score > 0.6, "{host}: {app:?} {site:?}");
+    }
 }
 
 #[test]

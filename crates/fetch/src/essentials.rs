@@ -3,7 +3,7 @@
 //! Which id is Firefox at winget, at Homebrew and on Google Play, what kind of app it is
 //! and which devices it suits are facts no source says of the others, so they are kept by
 //! hand in `data/essentials.json`. How high any of them stands is not in it: that is
-//! worked out from the stores' own numbers (`charts`), and the order of the file means
+//! worked out from public numbers (`charts`), and the order of the file means
 //! nothing.
 //!
 //! The store uses the list in two ways: rows on the home page showing what is most used,
@@ -548,10 +548,10 @@ mod tests {
                 rows.iter().any(|(row, apps)| row == title && apps.iter().any(|app| app.id.to_string() == id))
             };
             // A site the list of apps does not name is in the row of its kind.
-            assert!(has("Music and video", "web:dailymotion.com"));
+            assert!(has("Music and video", "web:vimeo.com"));
             assert!(has("Utilities", "web:duckduckgo.com"));
             // What nobody has a number for is not put forward.
-            assert!(!has("Music and video", "web:vimeo.com"));
+            assert!(!rows.iter().flat_map(|(_, apps)| apps).any(|app| app.name == "ProtonUp-Qt"));
         }
         // Without the websites source there are none.
         let without = rows(&[SourceKind::Flathub], &device("linux-x64-debian"));
@@ -621,7 +621,7 @@ mod tests {
 
         // A touch screen leads with what people use on phones.
         let touch_rows = names(&touch());
-        assert!(has(&touch_rows[0].1, "WhatsApp") && has(&touch_rows[0].1, "YouTube"), "{:?}", touch_rows[0].1);
+        assert!(has(&touch_rows[0].1, "Facebook") && has(&touch_rows[0].1, "YouTube"), "{:?}", touch_rows[0].1);
         assert_eq!(touch_rows[1].0, "Chat and social");
         assert!(!touch_rows.iter().flat_map(|(_, row)| row).any(|n| n == "Mission Center"), "made for a mouse");
 

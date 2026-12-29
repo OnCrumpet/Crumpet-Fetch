@@ -71,11 +71,13 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   header says MIT; the repository it is in is marked with the Unlicense, which asks
   for nothing. The credit is given either way.
 
-- **The most visited websites** (`web-top.txt`): from the Chrome UX Report, by
+- **The most visited websites** (`web-top.txt`, `well-known.txt`): from the Chrome UX Report, by
   Google, licensed under Creative Commons Attribution 4.0
   (https://creativecommons.org/licenses/by/4.0/), through
   [zakird/crux-top-lists](https://github.com/zakird/crux-top-lists). Changed: cut to
-  the hosts among the 1,000 most visited, and tidied.
+  the hosts among the 1,000 most visited, and tidied; and cut to the websites that
+  Crumpet Fetch's own lists name, each with its band, beside a count from
+  [Wikidata](https://www.wikidata.org) (CC0).
 
 - **Apps that work well on a phone** (`linuxphoneapps.json`): from
   [LinuxPhoneApps.org](https://linuxphoneapps.org), by its contributors, under

@@ -134,7 +134,7 @@ pub struct Catalog {
     /// Star ratings, once loaded, and the catalog that links packages to rated ids.
     /// Shared, so a rebuilt catalog keeps what an earlier one fetched.
     ratings: Arc<std::sync::RwLock<Option<Rated>>>,
-    /// How widely each app is used, by the stores' own numbers (see `charts`): the bundled
+    /// How widely each app is used, by the public numbers (see `charts`): the bundled
     /// ones until [`Catalog::load_charts`]. Shared like the ratings.
     charts: Arc<std::sync::RwLock<Arc<Charts>>>,
     /// The last days' picks, once read from their file (see `picks`).
