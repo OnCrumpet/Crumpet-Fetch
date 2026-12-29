@@ -41,6 +41,7 @@ mod built_in;
 pub mod catalog;
 pub mod categories;
 pub mod cautions;
+pub mod compare;
 pub mod compat;
 pub mod declined;
 pub mod demo;
