@@ -67,6 +67,22 @@ struct App {
     patience: Duration,
     steps: Mutex<Vec<Step>>,
     opened: Mutex<Vec<String>>,
+    /// What another device sends, after an answer that somebody made up.
+    phone: Option<&'static str>,
+}
+
+/// Another device, on the page of one store.
+struct Phone(&'static str, Mutex<Vec<Sent>>);
+impl OtherDevice for Phone {
+    fn address(&self) -> String {
+        format!("https://example.invalid/{}", self.0)
+    }
+    fn letters(&self) -> Option<String> {
+        Some("ABCD".into())
+    }
+    fn take(&self) -> Option<Sent> {
+        self.1.lock().unwrap().pop()
+    }
 }
 
 impl App {
@@ -80,6 +96,7 @@ impl App {
             patience: Waits::default().answers_within,
             steps: Mutex::default(),
             opened: Mutex::default(),
+            phone: None,
         }
     }
     fn opened(&self) -> Vec<String> {
@@ -119,6 +136,16 @@ impl Asks for App {
         assert!(window::signing_in(folder).is_none(), "another app would clear this one's session");
         self.opened.lock().unwrap().push(format!("window {site}"));
         Ok(self.window.map(str::to_string))
+    }
+    fn other_device(&self, what: What, look: &str, done: &str) -> Option<Box<dyn OtherDevice>> {
+        assert!(look.contains("Scan") && done.contains("Sent"));
+        let name = match what {
+            What::Gog => "gog",
+            What::Epic => "epic",
+            _ => panic!("nobody signs in to that one here"),
+        };
+        let sent = vec![Sent::Answer(self.phone?.to_string()), Sent::MadeUp];
+        Some(Box::new(Phone(name, sent.into())))
     }
     fn browser(&self) -> std::result::Result<TvBrowser, String> {
         Ok(TvBrowser { program: "crumpet-browser".into(), before: vec![] })
@@ -377,6 +404,7 @@ fn what_a_stopped_sign_in_left_goes_unless_another_app_signed_in() {
     let file = dirs.config.join("library.json");
     let left = |shop: Shop| {
         let session = shop.session(&dirs);
+        window::begin(&session).unwrap();
         std::fs::create_dir_all(&session).unwrap();
         std::fs::write(session.join("cookies"), "half a sign-in").unwrap();
         session
@@ -394,14 +422,61 @@ fn what_a_stopped_sign_in_left_goes_unless_another_app_signed_in() {
         assert!(session.exists(), "{shop:?}: it is that sign-in's");
         Library::default().save(&file).unwrap();
         came_to_nothing(shop, &dirs, &file, &SignInWindow::new()).unwrap();
-        assert!(!session.exists(), "{shop:?}");
+        assert!(!session.exists() && !window::was_begun(&session), "{shop:?}");
     }
-    // Closed while signing out of Steam: the key is taken away there first, as that account.
+}
+
+/// A review is posted on the store's own page, with nobody signed in under Settings: the
+/// person goes on using that session, whatever else happens.
+#[test]
+fn the_session_a_review_was_posted_with_is_no_sign_ins() {
+    let Some(dirs) = epics::device("one-review") else { return };
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let file = dirs.config.join("library.json");
+    Library::default().save(&file).unwrap();
+    for shop in [Shop::Steam, Shop::Gog] {
+        let session = shop.session(&dirs);
+        std::fs::create_dir_all(&session).unwrap();
+        std::fs::write(session.join("cookies"), "the reviewer's").unwrap();
+        came_to_nothing(shop, &dirs, &file, &SignInWindow::new()).unwrap();
+        assert!(session.join("cookies").exists(), "{shop:?}");
+        // A sign-in opened over it, and closed.
+        let app = App::new(dirs.clone(), Arc::new(Gog));
+        assert_eq!(ask(shop, Way::Window, &app).answer.unwrap(), None);
+        came_to_nothing(shop, &dirs, &file, &SignInWindow::new()).unwrap();
+        assert!(session.join("cookies").exists(), "{shop:?}: it was there before");
+    }
+}
+
+/// Signed out with no network: the session stays, for the key Steam made to be taken away with.
+/// Whoever signs in next does not come in as the one before, and is not asked for their own.
+#[test]
+fn the_session_kept_for_steams_key_is_not_for_the_next_person() {
+    let Some(dirs) = epics::device("one-next") else { return };
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let file = dirs.config.join("library.json");
+    Library::default().save(&file).unwrap();
     steam_key::keep(&dirs.config, "1", true).unwrap();
     assert!(steam_key::forget(&dirs.config));
-    let session = left(Shop::Steam);
+    let session = Shop::Steam.session(&dirs);
+    std::fs::create_dir_all(&session).unwrap();
+    std::fs::write(session.join("cookies"), "Ada's").unwrap();
     came_to_nothing(Shop::Steam, &dirs, &file, &SignInWindow::new()).unwrap();
-    assert!(session.exists());
+    assert!(session.exists(), "the key goes first, as that account");
+    let app = App::new(dirs.clone(), Arc::new(Gog));
+    assert_eq!(ask(Shop::Steam, Way::Window, &app).answer.unwrap(), None);
+    assert!(!window::session_kept(&session), "the window clears it before it opens");
+    // Somebody else's, half signed in.
+    SignInWindow::new().settle("steam", &session).unwrap();
+    std::fs::create_dir_all(&session).unwrap();
+    std::fs::write(session.join("cookies"), "Grace's").unwrap();
+    assert_eq!(steam_key::owed(&dirs.config, None, true), steam_key::Owed::Tell);
+    came_to_nothing(Shop::Steam, &dirs, &file, &SignInWindow::new()).unwrap();
+    assert!(!session.exists());
 }
 
 /// Steam, whose code changes once, is scanned, and is approved.
@@ -450,9 +525,25 @@ fn with_the_steam_app_every_new_code_is_shown_and_stopping_is_heard() {
     assert_eq!(app.steps(), []);
 }
 
-/// (Whether there is a network another device could answer over depends on where this runs.)
 #[test]
-fn with_another_device_the_code_or_that_there_is_none_is_said_before_anything_is_waited_for() {
+fn what_another_device_sends_signs_in_and_what_somebody_made_up_does_not() {
+    let Some(dirs) = epics::device("one-phone-answers") else { return };
+    let mut app = App::new(dirs, Arc::new(Gog));
+    app.phone = Some("agoodcode");
+    let new = signed_in(ask(Shop::Gog, Way::Elsewhere, &app));
+    assert!(matches!(&new.account, Account::Gog(account) if account.owned.len() == 3), "{new:?}");
+    let codes =
+        |name: &str| Step::Codes { address: format!("https://example.invalid/{name}"), letters: Some("ABCD".into()) };
+    assert_eq!(app.steps(), [codes("gog"), Step::Answered]);
+    app.http = Arc::new(epics::NoNet);
+    app.phone = Some(CODE);
+    let new = signed_in(ask(Shop::Epic, Way::Elsewhere, &app));
+    assert!(matches!(&new.account, Account::Epic(_)), "{new:?}");
+    assert_eq!(app.steps(), [codes("epic"), Step::Answered]);
+}
+
+#[test]
+fn where_no_other_device_can_answer_that_is_said_before_anything_is_waited_for() {
     let Some(dirs) = epics::device("one-phone") else { return };
     let mut app = App::new(dirs, Arc::new(Gog));
     app.patience = Duration::from_millis(20);
@@ -460,7 +551,7 @@ fn with_another_device_the_code_or_that_there_is_none_is_said_before_anything_is
         let why = ask(shop, Way::Elsewhere, &app).answer.unwrap_err().to_string();
         assert!(why.contains("Nothing came from your phone"), "{why}");
         let steps = app.steps();
-        assert!(matches!(steps[..], [Step::Codes { .. } | Step::NoOtherDevice]), "{steps:?}");
+        assert_eq!(steps, [Step::NoOtherDevice]);
     }
     app.going.store(false, SeqCst);
     assert_eq!(ask(Shop::Gog, Way::Elsewhere, &app).answer.unwrap(), None);
