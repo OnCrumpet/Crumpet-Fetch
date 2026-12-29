@@ -446,27 +446,34 @@ pub fn look(places: &Places) -> Found {
     finder.found
 }
 
-/// How a copy is started, or in plain words why it cannot be.
-pub fn start(places: &Places, through: &Through) -> Result<Start, Told> {
-    if through.folder.as_ref().is_some_and(|folder| !folder.exists()) {
-        return Err(Told::new("{name} is not where it was installed any more.")
-            .plain("This game is not where it was installed any more.")
-            .detail(format!("{} had put it in a folder that is not there now.", through.launcher.name())));
+/// How a copy is started, or in plain words why it cannot be ([`why_not`]).
+pub fn start(places: &Places, through: &Through) -> crate::error::Result<Start> {
+    match why_not(places, through) {
+        Some(told) => Err(told.into()),
+        None => how(places, through).ok_or_else(|| gone(places, through).into()),
     }
-    how(places, through).ok_or_else(|| {
-        let launcher = through.launcher;
-        let told = Told::new(format!("{} was not found on this device.", launcher.name()))
-            .detail(format!("The game was installed with {} and starts only through it.", launcher.name()));
-        match launcher.page(places.os) {
-            Some(page) => told.action(Action::OpenPage(page)),
-            None => told,
-        }
-    })
 }
 
 /// Why a copy cannot be started, or `None` where it can.
 pub fn why_not(places: &Places, through: &Through) -> Option<Told> {
-    start(places, through).err()
+    if through.folder.as_ref().is_some_and(|folder| !folder.exists()) {
+        let told = Told::new("{name} is not where it was installed any more.")
+            .plain("This game is not where it was installed any more.")
+            .detail(format!("{} had put it in a folder that is not there now.", through.launcher.name()));
+        return Some(told);
+    }
+    how(places, through).is_none().then(|| gone(places, through))
+}
+
+/// What is said where the launcher itself is not here.
+fn gone(places: &Places, through: &Through) -> Told {
+    let launcher = through.launcher;
+    let told = Told::new(format!("{} was not found on this device.", launcher.name()))
+        .detail(format!("The game was installed with {} and starts only through it.", launcher.name()));
+    match launcher.page(places.os) {
+        Some(page) => told.action(Action::OpenPage(page)),
+        None => told,
+    }
 }
 
 fn how(places: &Places, through: &Through) -> Option<Start> {
@@ -635,7 +642,7 @@ fn whole_path(said: &str) -> Option<PathBuf> {
     (!said.is_empty() && Path::new(said).is_absolute()).then(|| PathBuf::from(said))
 }
 
-/// A picture as a [`Copy`] names one, where the file is there.
+/// A picture as a copy of a game names one, where the file is there.
 fn picture(path: Option<PathBuf>) -> String {
     path.filter(|path| path.is_file()).map(|path| path.display().to_string()).unwrap_or_default()
 }
@@ -669,7 +676,7 @@ fn said<'a>(value: &'a serde_json::Value, key: &str) -> &'a str {
 }
 
 /// The entries of a list, or none.
-fn listed<'a>(value: Option<&'a serde_json::Value>) -> impl Iterator<Item = &'a serde_json::Value> {
+fn listed(value: Option<&serde_json::Value>) -> impl Iterator<Item = &serde_json::Value> {
     value.and_then(|value| value.as_array()).into_iter().flatten().take(MOST_ENTRIES)
 }
 

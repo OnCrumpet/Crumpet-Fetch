@@ -100,7 +100,7 @@ fn exported(key: &str, scratch: &Path) -> Option<String> {
 fn utf16(bytes: &[u8]) -> String {
     match bytes.strip_prefix(b"\xFF\xFE") {
         Some(rest) => {
-            let units: Vec<u16> = rest.chunks_exact(2).map(|two| u16::from_le_bytes([two[0], two[1]])).collect();
+            let units: Vec<u16> = rest.as_chunks().0.iter().map(|two| u16::from_le_bytes(*two)).collect();
             String::from_utf16_lossy(&units)
         }
         None => String::from_utf8_lossy(bytes).into_owned(),
@@ -177,7 +177,7 @@ fn number_or_bytes(said: &str) -> Option<String> {
         .map(|byte| byte.trim_matches(|c: char| c == '\\' || c.is_whitespace())) // (not shown)
         .filter_map(|byte| u8::from_str_radix(byte, 16).ok())
         .collect();
-    let units: Vec<u16> = bytes.chunks_exact(2).map(|two| u16::from_le_bytes([two[0], two[1]])).collect();
+    let units: Vec<u16> = bytes.as_chunks().0.iter().map(|two| u16::from_le_bytes(*two)).collect();
     Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string())
 }
 

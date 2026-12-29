@@ -1666,7 +1666,7 @@ fn elsewhere(
         (Some("start"), Some(id)) => {
             let (copy, through) =
                 games.into_iter().find(|(copy, _)| copy.id.to_string() == *id).ok_or("No launcher here has it.")?;
-            let how = start(&places, through).map_err(|told| told.about(&copy.name).summary)?;
+            let how = start(&places, through).map_err(|e| e.told(&copy.name).summary)?;
             install::launch_through(&how).map_err(|e| e.to_string())?;
             println!("Asked {} to start {}.", through.launcher.name(), copy.name);
             Ok(())
@@ -1683,7 +1683,7 @@ fn elsewhere(
                 match start(&places, through) {
                     Ok(Start::Address(address)) => println!("    Starts by {address}"),
                     Ok(Start::Program { program, args, .. }) => println!("    Starts by {program:?} {args:?}"),
-                    Err(told) => println!("    {}", told.about(&copy.name).summary),
+                    Err(e) => println!("    {}", e.told(&copy.name).summary),
                 }
             }
             if found.copies.is_empty() {
