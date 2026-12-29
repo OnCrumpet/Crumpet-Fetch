@@ -135,6 +135,8 @@ pub struct Card {
     pub score: Option<Score>,
     /// The person has it on their own server.
     pub own: bool,
+    /// For adults: an app covers it, and asks before it is opened.
+    pub adult: bool,
     /// An episode's name, or how many are new; nothing for a title.
     pub episode: Option<Fresh>,
     pub opens: Opens,
@@ -229,8 +231,30 @@ impl Row {
         Some(super::credits(place))
     }
 
-    /// Ask for a page of it, from 1. Only [`Row::Popular`] has more than one.
+    /// It stands on the front page, not in a search.
+    fn is_on_the_front(&self) -> bool {
+        !matches!(self, Row::OwnFound(_) | Row::Found(..))
+    }
+
+    /// Ask for a page of it, from 1. Only [`Row::Popular`] has more than one. What is for
+    /// adults is left out on the front page unless the person wants it there.
     pub fn read(
+        &self,
+        http: &dyn Http,
+        ask: &Ask,
+        shelves: &[Shelf],
+        followed: &[Followed],
+        page: u32,
+    ) -> Result<Shown> {
+        let mut shown = self.read_all(http, ask, shelves, followed, page)?;
+        if self.is_on_the_front() && !ask.policy.adult_on_home {
+            shown.cards.retain(|card| !card.adult);
+        }
+        shown.cards.truncate(MOST);
+        Ok(shown)
+    }
+
+    fn read_all(
         &self,
         http: &dyn Http,
         ask: &Ask,
@@ -252,7 +276,7 @@ impl Row {
             Row::Own => {
                 // The last read come last in a server's own list; which came last is not
                 // known of all of them, so each server's are in its own order.
-                Shown { cards: own(ask, shelves).take(MOST).map(Card::own).collect(), ..Shown::default() }
+                Shown { cards: own(ask, shelves).map(Card::own).collect(), ..Shown::default() }
             }
             Row::OwnFound(words) => {
                 let mut found: Vec<(u8, &Item)> = own(ask, shelves)
@@ -262,10 +286,7 @@ impl Row {
                     })
                     .collect();
                 found.sort_by_key(|(fit, _)| *fit);
-                Shown {
-                    cards: found.into_iter().take(MOST).map(|(_, item)| Card::own(item)).collect(),
-                    ..Shown::default()
-                }
+                Shown { cards: found.into_iter().map(|(_, item)| Card::own(item)).collect(), ..Shown::default() }
             }
             Row::Popular(kind) => of_titles(popular(http, ask, *kind, page)?),
             Row::Found(kind, words) => of_titles(find(http, ask, *kind, words)?),
@@ -276,6 +297,11 @@ impl Row {
             }
         })
     }
+}
+
+/// (A book for adults says so by its age. One without an age is not marked by anybody.)
+pub fn is_for_adults(min_age: Option<u8>) -> bool {
+    min_age.is_some_and(|age| age >= 18)
 }
 
 fn own<'a>(ask: &'a Ask, shelves: &'a [Shelf]) -> impl Iterator<Item = &'a Item> {
@@ -292,6 +318,7 @@ impl Card {
             cover: title.cover.clone(),
             score: title.score,
             own: shelves.iter().any(|shelf| !shelf.find(title, &[]).is_empty()),
+            adult: is_for_adults(title.min_age),
             episode: None,
             opens: Opens::Page(title.id),
         }
@@ -307,6 +334,7 @@ impl Card {
             cover: item.cover.clone(),
             score: None,
             own: true,
+            adult: is_for_adults(item.min_age),
             episode: None,
             opens: Opens::Own(item.page.clone()),
         }
@@ -322,6 +350,7 @@ impl Card {
             cover: new.series.cover.clone(),
             score: None,
             own: false,
+            adult: false,
             episode: Some(Fresh {
                 name: newest.name.clone(),
                 published: newest.published,
@@ -348,6 +377,7 @@ impl Card {
             cover: entry.cover,
             score: None,
             own: false,
+            adult: false,
             episode: None,
             opens: Opens::Address(page),
         })

@@ -902,3 +902,40 @@ fn every_place_is_a_source_the_person_can_switch_off() {
         assert_eq!(source.map(|source| source.name), Some(catalogue.name));
     }
 }
+
+#[test]
+fn only_a_page_of_the_persons_own_server_is_opened_as_one() {
+    let shelf = |address: &str| Shelf { address: address.into(), ..shelf_of(Vec::new()) };
+    let home = shelf("http://192.168.1.20:8083/opds");
+    assert!(home.has_page("http://192.168.1.20:8083/book/12"));
+    for other in [
+        "http://192.168.1.20/book/12",
+        "https://192.168.1.20:8083/book/12",
+        "http://192.168.1.20:8083@evil.example/book",
+        "http://192.168.1.20:80835/book",
+        "http://evil.example/http://192.168.1.20:8083/",
+        "file:///etc/passwd",
+        "http://192.168.1.20:8083/a b",
+        "",
+    ] {
+        assert!(!home.has_page(other), "{other}");
+    }
+    assert!(shelf("https://books.example.org").has_page("https://books.example.org/item/1"));
+    assert!(!shelf("http://books.example.org").has_page("http://books.example.org/item/1"));
+}
+
+#[test]
+fn what_is_for_adults_is_on_the_front_page_only_where_the_person_wants_it_and_marked_in_a_search() {
+    let mut ask = made_up();
+    let grown = Item { min_age: Some(18), ..item(Kind::Comic, "Something for adults", &[]) };
+    let shelves = [shelf_of(vec![grown, item(Kind::Comic, "Something else", &[])])];
+    let read = |ask: &Ask, row: front::Row| -> Vec<(String, bool)> {
+        let shown = row.read(&Web::default(), ask, &shelves, &[], 1).unwrap();
+        shown.cards.into_iter().map(|card| (card.name, card.adult)).collect()
+    };
+    let (marked, plain) = (("Something for adults".to_string(), true), ("Something else".to_string(), false));
+    assert_eq!(read(&ask, front::Row::Own), std::slice::from_ref(&plain));
+    assert_eq!(read(&ask, front::Row::OwnFound("something".into())), [marked.clone(), plain.clone()]);
+    ask.0.policy.adult_on_home = true;
+    assert_eq!(read(&ask, front::Row::Own), [marked, plain]);
+}

@@ -633,6 +633,15 @@ impl Shelf {
         self.items.iter().filter(|item| (item.kind == Kind::Comic) == comic && item.is(&names, &by)).collect()
     }
 
+    /// Is this address a page of this server, and one to open in a browser? At home, servers
+    /// have no `https`; anywhere else only `https` is opened. (Whoever runs a server could
+    /// otherwise name any address at all as a book's page.)
+    pub fn has_page(&self, url: &str) -> bool {
+        let safe = url.starts_with("https://") || (url.starts_with("http://") && crate::http::is_local(url));
+        safe && !url.contains(|c: char| c.is_whitespace() || c.is_control() || c == '\\')
+            && origin(url) == origin(&self.address)
+    }
+
     /// What of it may be shown.
     pub fn shown<'a>(&'a self, ask: &'a Ask) -> impl Iterator<Item = &'a Item> {
         self.items.iter().filter(|item| !ask.leaves_out(item.min_age))
