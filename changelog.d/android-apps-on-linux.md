@@ -10,6 +10,13 @@
   to know which are Android's: a client gives `teacake::here(&dirs, &library)` to
   `Catalog::know_android_here` when it starts, and again whenever the library changed. An
   Android app from a project's releases that the catalog was not told of gets no updates.
+- `Catalog::new_android_apps`, on unless a client switches it off, says whether Android apps
+  that are not here yet are offered: for a person who switched them off while some are here.
+- `Catalog::kept_from_installing` says, as an install begins, whether the file would put an
+  Android app over a version made for Linux or the other way round. A client that keeps an
+  app's page open asks it, since what is here may have changed since the page was read.
+- `safety::before_first_android_app` has the word before the first Android app from GitHub,
+  GitLab or Codeberg on Linux, which is held apart as their other files are not.
 - Where `install::remove_app` did not remove an app, a client asks `teacake::is_still_here`:
   an Android app that Teacake could not remove, and its entry, are then to stay.
 - An APK from a project's own releases is installed with whoever signed it written down,

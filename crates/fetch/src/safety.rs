@@ -845,6 +845,19 @@ pub fn before_first_install(kind: SourceKind, system: &str) -> Option<(String, S
     Some((title, text))
 }
 
+/// The same before the first Android app from such a source on a Linux, where Teacake holds it
+/// apart. It says nothing of that source's other files, which are asked about on their own.
+/// `None` for the sources that need no such word, and for those that are not a project's own
+/// releases: what is said before anything else from them ([`before_first_install`]) goes for
+/// this too.
+pub fn before_first_android_app(kind: SourceKind) -> Option<(String, String)> {
+    let text = format!(
+        "{} has no review process. The app comes straight from the developer. Teacake keeps it apart from your files, but install only what you trust.",
+        kind.label()
+    );
+    kind.is_forge().then(|| (format!("Your first Android app from {}", kind.label()), text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1026,6 +1039,16 @@ mod tests {
         // On Android, Android holds the app apart: never "without a sandbox" there.
         let android = before_first_install(SourceKind::GitHub, "Android TV").unwrap().1;
         assert!(android.contains("Android keeps it apart") && !android.contains("without a sandbox"), "{android}");
+        // Nor on a Linux, for an Android app. (A list somebody added has its own word, for all it has.)
+        let through = before_first_android_app(SourceKind::Codeberg).unwrap();
+        assert!(
+            through.1.contains("Teacake keeps it apart") && !through.1.contains("without a sandbox"),
+            "{through:?}"
+        );
+        assert!(before_first_android_app(SourceKind::FDroid).is_none());
+        assert!(
+            before_first_android_app(SourceKind::Own).is_none() && before_first_install(SourceKind::Own, "").is_some()
+        );
         let reach = &of_source(SourceKind::GitHub, "Android")[3];
         assert!(reach.text.starts_with("Sandboxed by Android"), "{}", reach.text);
     }

@@ -95,6 +95,9 @@ pub const NO_CHECKSUM: &str = "Made for Android, and published without the check
 /// could not keep it apart (see `teacake::keeps_apart`).
 pub const NOT_KEPT_APART: &str = "Outside Droidloom, this computer can't keep Android apps apart from your files";
 
+/// Why an Android app is not offered where the person switched them off, and others are here.
+pub const ANDROID_OFF: &str = "Made for Android, whose apps are switched off here";
+
 /// Why the Android version is not offered to somebody who has another (made for Linux, or
 /// for Windows), and the other way round.
 pub const HAVE_ANOTHER: &str = "You have another version of this app. Remove that first to install the Android app.";

@@ -100,6 +100,10 @@ pub struct Catalog {
     /// Count what Crumpet's own testers found (`tested`) in a search. On unless the
     /// person switched it off.
     pub own_tests: bool,
+    /// On a Linux that runs Android apps: offer those that are not here yet. Off for a person
+    /// who switched them off while some are here (see [`Catalog::know_android_here`]), which
+    /// get their updates still.
+    pub new_android_apps: bool,
     /// The kind of app the person asked to be offered first, where there is a choice.
     pub prefer: crate::compat::Prefer,
     /// Family mode and whether adult things may be on the home page. See `parental`.
@@ -420,6 +424,7 @@ impl Catalog {
             disabled: Vec::new(),
             essentials: true,
             own_tests: true,
+            new_android_apps: true,
             prefer: Default::default(),
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
@@ -490,6 +495,7 @@ impl Catalog {
             disabled: Vec::new(),
             essentials: true,
             own_tests: true,
+            new_android_apps: true,
             prefer: Default::default(),
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
@@ -1221,7 +1227,9 @@ impl Catalog {
         plugin: Option<crate::plugins::Kind>,
     ) -> Result<crate::stores::Offer> {
         if crate::fdroid::link::parse(text).is_some() {
-            if self.platform.os != crate::platform::Os::Android && !self.platform.runs_android() {
+            // (Nor where they are switched off, and only those that are here are looked after.)
+            let offered = self.platform.runs_android() && self.new_android_apps;
+            if self.platform.os != crate::platform::Os::Android && !offered {
                 return Err(crate::stores::for_android().into());
             }
             let http: Arc<dyn Http> = match plugin {
@@ -1806,14 +1814,8 @@ impl Catalog {
                 None => evaluate(&info, platform),
             };
             if platform.linux.is_some() && verdict.usable() {
-                match (came, info.format == Format::Apk) {
-                    (CameAs::MadeForHere, true) => {
-                        verdict = crate::compat::Verdict::no(crate::compat::HAVE_ANOTHER);
-                    }
-                    (CameAs::Android(_), false) => {
-                        verdict = crate::compat::Verdict::no(crate::compat::HAVE_FOR_ANDROID);
-                    }
-                    _ => {}
+                if let Some(why) = self.kept_from(came, info.format == Format::Apk) {
+                    verdict = crate::compat::Verdict::no(why);
                 }
             }
             if verdict.usable() && self.prefer.wants(info.format) {
@@ -2760,6 +2762,29 @@ impl Catalog {
     /// are never Android apps: so one that is left out here gets none.
     pub fn know_android_here(&self, apps: Vec<AndroidHere>) {
         *self.android_here.write().unwrap() = apps;
+    }
+
+    /// Why an app that is here as `came` is not offered as a file of this kind, on a Linux: an
+    /// Android app (`apk`), or anything else.
+    fn kept_from(&self, came: &CameAs, apk: bool) -> Option<&'static str> {
+        match (came, apk) {
+            (CameAs::MadeForHere, true) => Some(crate::compat::HAVE_ANOTHER),
+            (CameAs::Unknown, true) if !self.new_android_apps => Some(crate::compat::ANDROID_OFF),
+            (CameAs::Android(_), false) => Some(crate::compat::HAVE_FOR_ANDROID),
+            _ => None,
+        }
+    }
+
+    /// The same, asked as an install begins: a page that was read before the app was installed,
+    /// or removed, still offers what it did then. `installed` is that it is here now.
+    pub fn kept_from_installing(
+        &self,
+        id: &AppId,
+        installed: bool,
+        format: crate::asset::Format,
+    ) -> Option<&'static str> {
+        self.platform.linux.as_ref()?;
+        self.kept_from(&self.came_as(id, installed), format == crate::asset::Format::Apk)
     }
 
     /// What the app `id` came as, where it is here. (One that only the library has is
@@ -4272,6 +4297,32 @@ mod tests {
         assert!(
             matches!(catalog.came_as(&id("fdroid:org.example.mines"), true), CameAs::Android(app) if app.droidloom)
         );
+    }
+
+    /// Switched off while some are here: those get their updates, and no other is offered.
+    #[test]
+    fn with_android_apps_switched_off_only_those_that_are_here_get_any() {
+        let mut catalog = project_of_both(with_teacake(), &[("2.0", &["mines-2.0.apk"])]);
+        catalog.new_android_apps = false;
+        let details = catalog.details_for(&id("github:example/mines"), None).unwrap();
+        assert!(details.release.is_none_or(|release| release.options.is_empty()));
+        assert!(details.versions.is_empty());
+        let mines = id("github:example/mines");
+        let refused = |catalog: &Catalog, installed, format| catalog.kept_from_installing(&mines, installed, format);
+        assert_eq!(refused(&catalog, false, Format::Apk), Some(crate::compat::ANDROID_OFF));
+        assert_eq!(refused(&catalog, false, Format::AppImage), None);
+        assert_eq!(refused(&catalog, true, Format::Apk), Some(crate::compat::HAVE_ANOTHER));
+        // Nor is a store of them added, which nothing could then be installed from.
+        let added = catalog.look_at_store("https://apps.example.org/fdroid/repo", &Default::default());
+        assert!(added.unwrap_err().to_string().contains("Android"));
+        catalog.know_android_here(mines_here("mines-1.0.apk", false));
+        assert_eq!(page(&catalog, Some("1.0")).1, ["mines-2.0.apk"]);
+        assert_eq!(refused(&catalog, true, Format::Apk), None);
+        assert_eq!(refused(&catalog, true, Format::AppImage), Some(crate::compat::HAVE_FOR_ANDROID));
+        assert!(matches!(
+            catalog.check_update(&id("github:example/mines"), "1.0"),
+            UpdateStatus::Available { version, .. } if version == "2.0"
+        ));
     }
 
     /// A project can build one app twice, under two names for Android: the one that is here
