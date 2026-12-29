@@ -287,8 +287,11 @@ pub(super) fn get(url: &str) -> Option<Result<String>> {
         if let Some(search) = asked(url, "srsearch") {
             let by_id = |made: &&Made| {
                 let property = if made.show { "P4983" } else { "P4947" };
+                // (Shows go by TVmaze's own number too, P8600.)
+                let at_tvmaze = made.show.then(|| format!("P8600={}", made.number));
                 [format!("{property}={}", made.number), format!("P345={}", made.imdb())]
                     .iter()
+                    .chain(&at_tvmaze)
                     .any(|id| search.ends_with(id.as_str()))
             };
             let words: Vec<&str> = search.split(' ').take_while(|word| !word.contains("haswbstatement")).collect();
