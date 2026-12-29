@@ -108,14 +108,19 @@ pub fn carry_out(
     let linux_game = |game: u64| dirs.applications.join("GOG").join(game.to_string());
     let windows_game = |game: u64| crate::winrun::folder_for(dirs, &name_of(game, "windows"));
     if let (Some(game), false, true) = (game, only_saved, cfg!(target_os = "linux")) {
-        let here = match os {
-            "linux" => linux_game(game).join("start.sh").is_file(),
-            "windows" => crate::winrun::is_set_up(&windows_game(game)),
-            _ => true,
+        let for_linux = linux_game(game).join("start.sh").is_file();
+        let for_windows = crate::winrun::is_set_up(&windows_game(game));
+        let (here, other) = match os {
+            "linux" => (for_linux, for_windows),
+            "windows" => (for_windows, for_linux),
+            _ => (true, false),
         };
+        if !here && other {
+            return Err(crate::said::for_the_other_build(os == "windows"));
+        }
         if !here {
             let game = AppId::new(SourceKind::Gog, game.to_string());
-            return Err(crate::said::needs_game(Some(game)));
+            return Err(crate::said::needs_game(Some((game, os))));
         }
     }
     let all = gog_account::installers(id, &http.get(&gog_account::product_url(id))?)?;

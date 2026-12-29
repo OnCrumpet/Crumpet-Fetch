@@ -209,7 +209,9 @@ pub fn to_install(platform: &Platform, helper: Helper) -> Vec<AppId> {
 /// ([`Action::InstallFirst`](crumpet_fetch::told::Action), or `Install`).
 pub fn first(platform: &Platform, dirs: &Dirs, option: &InstallOption) -> Option<First> {
     let python = || match platform.os == Os::Linux && crate::winrun::python(dirs).is_none() {
-        true => Some(First { name: "Python".to_string(), any: to_install(platform, Helper::Python) }),
+        true => {
+            Some(First { name: "Python".to_string(), any: to_install(platform, Helper::Python), ..First::default() })
+        }
         false => None,
     };
     match option.plan.action {
@@ -218,7 +220,11 @@ pub fn first(platform: &Platform, dirs: &Dirs, option: &InstallOption) -> Option
             if crate::install::launcher::is_here(dirs, program) {
                 return None;
             }
-            Some(First { name: option.asset.name.clone(), any: program.page(platform).into_iter().collect() })
+            Some(First {
+                name: option.asset.name.clone(),
+                any: program.page(platform).into_iter().collect(),
+                ..First::default()
+            })
         }
         Action::WindowsApp if crate::winrun::find_runner(dirs).is_none() => python(),
         Action::EpicGame => python(),
