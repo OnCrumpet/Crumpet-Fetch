@@ -1296,3 +1296,58 @@ fn what_is_for_luanti_goes_among_its_kind_and_says_what_to_do_next() {
     let named = super::games::luanti_folders(Os::Windows, &home, Some(&home), Some(home.join("mine")));
     assert_eq!(named, [home.join("mine")]);
 }
+
+/// What an add-on needs comes with it, and goes with the last one that needs it. What the
+/// person asked for by itself stays.
+#[test]
+fn an_add_on_comes_with_what_it_needs_and_takes_it_along_again() {
+    use crate::community;
+    let device = device("brings-along");
+    let folder = device.unity();
+    let id = |name: &str| AppId::new(SourceKind::AddOns, format!("thunderstore/valheim/a/{name}"));
+    let make = |name: &str, needs: &[&str]| Package {
+        id: id(name),
+        name: name.to_string(),
+        version: "1.0.0".to_string(),
+        url: format!("https://site/{name}.zip"),
+        file_name: format!("{name}.zip"),
+        size: None,
+        sha256: None,
+        place: Place::BepInEx(892970),
+        needs: needs.iter().map(|name| (id(name), "1.0.0".to_string())).collect(),
+        others: Vec::new(),
+    };
+    let all = [make("One", &["Library"]), make("Two", &["Library", "Asked"]), make("Library", &["Deep"])];
+    let all = [&all[..], &[make("Deep", &[]), make("Asked", &[])]].concat();
+    let find = |id: &AppId, _: Option<&str>| Ok(all.iter().find(|one| one.id == *id).unwrap().clone());
+    let site = Site(plain_zip(&[("plugins/mod.dll", "MZ")]));
+    let mut shares = Vec::new();
+    let mut add = |name: &str| {
+        let package = find(&id(name), None).unwrap();
+        let mut progress = |done: u64, total: Option<u64>| {
+            shares.push(done * 100 / total.unwrap());
+            true
+        };
+        community::into_its_game(&site, &device.dirs, &find, package, &folder, false, &mut progress).unwrap().message
+    };
+    let there = || {
+        let mut names: Vec<String> = installed(&device.dirs).unwrap().into_iter().map(|one| one.name).collect();
+        names.sort();
+        names.join(" ")
+    };
+    let said = add("One");
+    assert!(said.contains("came with what it needs: Deep, Library."), "{said}");
+    assert_eq!(there(), "Deep Library One");
+    assert!(!add("Asked").contains("came with"));
+    add("Two");
+    assert!(shares.iter().all(|share| *share <= 100) && shares.iter().any(|share| *share >= 50), "{shares:?}");
+
+    let platform = Platform::preset("arch-desktop").unwrap_or_else(Platform::detect);
+    let remove = |name: &str| community::remove(&device.dirs, &platform, &id(name), &mut || true).unwrap();
+    remove("One");
+    assert_eq!(there(), "Asked Deep Library Two");
+    remove("Two");
+    assert_eq!(there(), "Asked");
+    remove("Asked");
+    assert_eq!(there(), "");
+}

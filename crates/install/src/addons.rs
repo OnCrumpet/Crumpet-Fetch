@@ -114,6 +114,13 @@ pub struct Installed {
     /// Where what it took the place of is kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaced: Option<PathBuf>,
+    /// The ids of what it does not work without.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
+    /// Nobody asked for it: it came with another that needs it, and goes with the last one
+    /// that does (see [`crate::community`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub brought: bool,
 }
 
 impl Installed {
@@ -875,6 +882,8 @@ fn put_in(
         installed_at: now_unix(),
         needs_launch_option: None,
         replaced: aside.folder.is_dir().then(|| aside.folder.clone()),
+        needs: package.needs.iter().map(|(id, _)| id.to_string()).collect(),
+        brought: before.iter().any(|one| one.brought),
     };
     let mut result = done.clone();
     let doing = Doing { game: root.clone(), staging, moves: laid.moves, folders: laid.folders.into_iter().collect() };
@@ -1148,6 +1157,16 @@ fn still_used(root: &Path, folders: &[String]) -> Vec<String> {
 /// Every add-on Crumpet put into a game on this device.
 pub fn installed(dirs: &Dirs) -> Result<Vec<Installed>> {
     Ok(Kept::open(dirs)?.installed)
+}
+
+/// Write down of these add-ons in this game whether they only came with another.
+pub(crate) fn mark_brought(dirs: &Dirs, game: &Path, ids: &[String], brought: bool) -> Result<()> {
+    let _turn = Turn::wait(&Kept::file(dirs));
+    let mut kept = Kept::open(dirs)?;
+    for one in kept.installed.iter_mut().filter(|one| same_folder(&one.game, game) && ids.contains(&one.id)) {
+        one.brought = brought;
+    }
+    kept.save(dirs)
 }
 
 /// Take an add-on out of its game: the files that were put there for it and the folders

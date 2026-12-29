@@ -5,6 +5,7 @@
 //! a store asks for one.
 
 pub mod addons;
+pub mod community;
 pub mod extensions;
 pub mod galaxy;
 pub mod gog_play;

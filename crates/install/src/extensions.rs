@@ -83,7 +83,7 @@ impl Installed {
         }
     }
 
-    fn is_in(&self, copy: &AppCopy) -> bool {
+    pub(crate) fn is_in(&self, copy: &AppCopy) -> bool {
         self.program == copy.here.program && self.flatpak.as_deref() == copy.here.flatpak
     }
 }

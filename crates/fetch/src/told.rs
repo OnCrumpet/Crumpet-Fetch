@@ -118,6 +118,9 @@ pub enum Action {
     /// (`addons::install` with `take_over`). What was there is kept in a folder of
     /// Crumpet's.
     TakeOver(String),
+    /// World of Warcraft is not where it usually is: the person may choose its folder
+    /// (`addons::remember_folder`), and the install is tried again.
+    FindGame,
     /// Turn on a source that is set up here but off.
     TurnOn(Switched),
     /// Switch off the system's software sources that could not be read and stop
