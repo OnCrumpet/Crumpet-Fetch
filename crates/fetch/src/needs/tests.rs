@@ -59,6 +59,7 @@ fn steams_lists_are_read_as_they_are_written() {
         apple: false,
         memory: Some(gib(12.0)),
         graphics_memory: None,
+        memory_of_one: false,
         space: Some(70_000_000_000),
         ssd: true,
         directx: "12".into(),
@@ -132,7 +133,7 @@ fn what_falls_short_is_named() {
     let mut old = desktop();
     old.processor = "Intel(R) Core(TM) i5-2500K CPU @ 3.30GHz".into();
     old.memory = Some(gib(7.6));
-    old.graphics = vec![Graphics { name: "NVIDIA GeForce GTX 760".into(), memory: Some(gib(2.0)) }];
+    old.graphics = vec![Graphics { name: "NVIDIA GeForce GTX 960".into(), memory: Some(gib(2.0)) }];
     old.ssd = Some(false);
     let short = vec![Part::Processor, Part::Memory, Part::Graphics, Part::Ssd];
     assert_eq!(game.on(&old).overall, Overall::TooWeak(short));
@@ -306,9 +307,12 @@ fn what_is_said_of_something_else_is_not_held_against_a_computer() {
     here.graphics = vec![Graphics { name: "NVIDIA GeForce GTX 1060 6GB".into(), memory: Some(gib(6.0)) }];
     let two = of("GTX 1060 6GB or AMD Radeon RX 580 with 8GB VRAM", "i5-2500K");
     assert_eq!(verdict(&two, &here, Part::Graphics), Some(Verdict::Enough));
-    assert_eq!(verdict(&two, &here, Part::GraphicsMemory), None);
+    assert_eq!(verdict(&two, &here, Part::GraphicsMemory), Some(Verdict::CannotTell));
     let all = of("Nvidia RTX 2060 / RX 5700 (8GB VRAM)", "i5-2500K");
     assert_eq!(verdict(&all, &here, Part::GraphicsMemory), Some(Verdict::CannotTell));
+    let line = "<li>Graphics: GTX 1060 or RX 580</li><li>VRAM: 8 GB</li>";
+    let own_line = read(Os::Windows, line, "").unwrap();
+    assert_eq!(verdict(&own_line, &here, Part::GraphicsMemory), Some(Verdict::NotEnough), "asked of every card");
     let one = of("Video card with 8GB VRAM", "i5-2500K");
     assert_eq!(verdict(&one, &here, Part::GraphicsMemory), Some(Verdict::NotEnough));
 
@@ -319,6 +323,9 @@ fn what_is_said_of_something_else_is_not_held_against_a_computer() {
     handheld.graphics = vec![Graphics { name: "AMD Radeon Graphics".into(), memory: Some(gib(4.0)) }];
     assert_eq!(verdict(&one, &handheld, Part::Memory), Some(Verdict::CannotTell));
 
+    handheld.graphics = vec![Graphics { name: "NVIDIA Quadro P4000".into(), memory: Some(gib(8.0)) }];
+    assert_eq!(verdict(&one, &handheld, Part::Memory), Some(Verdict::NotEnough), "a card's own is no one else's");
+
     let mut four = desktop();
     (four.processor, four.cores, four.threads, four.mhz) = ("Intel Celeron".into(), Some(4), Some(4), Some(4000));
     for (asked, enough) in [
@@ -326,6 +333,9 @@ fn what_is_said_of_something_else_is_not_held_against_a_computer() {
         ("4 physical cores at 3.0 GHz", Verdict::CannotTell),
         ("4-core at 3.0 GHz", Verdict::Enough),
         ("Intel Core 2 Duo 2.4 GHz", Verdict::Enough),
+        ("Intel(R) Core(TM) 2 Quad or Core2 Duo 2.4 GHz", Verdict::Enough),
+        ("Quad Core 2 GHz", Verdict::Enough),
+        ("8 core 2 GHz", Verdict::CannotTell),
         ("Dual core from Intel or AMD at 2.8 GHz", Verdict::Enough),
     ] {
         assert_eq!(verdict(&of("256 mb video memory", asked), &four, Part::Processor), Some(enough), "{asked}");

@@ -275,15 +275,23 @@ mod system {
 
     /// What a program says, if it is done in time: with a driver that hangs, one that asks
     /// it never is. (For a few lines: more than a pipe holds would keep it waiting.)
+    /// One that was not is not asked again while this program runs.
     fn said_within(program: &mut std::process::Command, most: std::time::Duration) -> Option<String> {
         use std::io::Read;
         use std::process::Stdio;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static HANGS: AtomicBool = AtomicBool::new(false);
+        if HANGS.load(Ordering::Relaxed) {
+            return None;
+        }
         let started = std::time::Instant::now();
         let mut running = program.stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
         while running.try_wait().ok()?.is_none() {
             if started.elapsed() > most {
-                // (Not waited for: one stuck in the driver does not end when told to.)
+                // (Waited for elsewhere: one stuck in the driver does not end when told to.)
+                HANGS.store(true, Ordering::Relaxed);
                 let _ = running.kill();
+                std::thread::spawn(move || running.wait());
                 return None;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
