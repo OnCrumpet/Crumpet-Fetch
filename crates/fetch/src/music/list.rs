@@ -47,7 +47,7 @@ impl Id {
     }
 
     /// As the list writes it, in 22 letters.
-    pub(super) fn short(self) -> String {
+    pub(crate) fn short(self) -> String {
         const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
         let number = u128::from_be_bytes(self.0);
         // (128 bits in sixes: 21 whole ones, and the last two bits with four noughts.)

@@ -29,8 +29,8 @@
 //! [Run against Jellyfin 12.4.0 and Emby 4.10.3 in containers on 2026-12-29: both ways in,
 //! the list, and signing out. At Plex a code was asked for; nobody signed in with it, so
 //! what follows is written from how Seerr reads it, and the list was read from a server of
-//! Plex's that needs no sign-in. OpenSubsonic is written from its description, and was not
-//! run against a real server yet.]
+//! Plex's that needs no sign-in. The music was read from the same three, and from Navidrome
+//! 0.66.0 and Gonic 0.23.0 with a password; a key was not tried with a real one.]
 
 use crate::secrets::{Keeper, MEDIA_SERVERS};
 use crate::sync::new_device_id;

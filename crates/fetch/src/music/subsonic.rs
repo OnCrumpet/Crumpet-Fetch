@@ -13,7 +13,10 @@
 //! ([`ask`]). A salted sum cannot be read back, but a short password can be guessed from it,
 //! and it ends only when the password is changed: a key is the better one of the two.
 //!
-//! [Written from the protocol's description. Not run against a real server yet: 2026-12-29.]
+//! [Run on 2026-12-29 against Navidrome 0.66.0 and Gonic 0.23.0 in containers, with 1,215
+//! albums of made-up music: found, signed in with a password, a wrong one told, all of it
+//! read, and signed out. Signing in with a key is written from the protocol's description:
+//! nobody has made one there yet.]
 
 use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};

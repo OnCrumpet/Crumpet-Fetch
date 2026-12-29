@@ -198,3 +198,33 @@ fn signing_out_forgets_the_music_as_well_as_the_movies() {
     assert_eq!(std::fs::read_dir(&shelves).unwrap().count(), 0);
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+#[test]
+fn another_server_at_the_same_address_is_not_shown_the_sign_in() {
+    let folder = folder("another");
+    let shelves = folder.join("shelves");
+    let (http, keeper) = (music(NAVIDROME), keeper(&folder));
+    let server = with_password(&http, &keeper, &look_subsonic(&http, "nas").unwrap(), "me", PASSWORD).unwrap();
+    let another = music(r#""version":"1.15.0","type":"gonic","openSubsonic":true"#);
+    let gone = refresh_music(&another, &keeper, &shelves, &server).unwrap_err().to_string();
+    assert!(gone.starts_with("Navidrome could not be reached."), "{gone}");
+    let asked = another.asked.lock().unwrap().join("\n");
+    assert!(!asked.contains("t=") && !asked.contains("u=me"), "{asked}");
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn music_of_a_server_nobody_is_signed_in_to_goes_and_other_files_stay() {
+    let folder = folder("left");
+    let shelves = folder.join("shelves");
+    let (http, keeper) = (music(NAVIDROME), keeper(&folder));
+    let server = with_password(&http, &keeper, &look_subsonic(&http, "nas").unwrap(), "me", PASSWORD).unwrap();
+    refresh_music(&http, &keeper, &shelves, &server).unwrap();
+    for name in ["music-plex-1234.json", "watch.json", "music-notes.txt"] {
+        std::fs::write(shelves.join(name), "{}").unwrap();
+    }
+    assert_eq!(music_shelves(&keeper, &shelves).len(), 1);
+    let there = |name: &str| shelves.join(name).exists();
+    assert!(!there("music-plex-1234.json") && there("watch.json") && there("music-notes.txt"));
+    std::fs::remove_dir_all(&folder).unwrap();
+}

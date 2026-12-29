@@ -132,6 +132,13 @@ fn a_search_finds_it_as_people_type() {
     assert_eq!(found("daf pun").0, ["Daft Punk"]);
     assert_eq!(found("hoppipolla").2, ["Hoppípolla"]);
     assert_eq!(found("takk").1, ["Takk…"]);
+    for (typed, name) in [("Tiësto Beyoncé", "tiesto beyonce"), ("Mónica Ångström", "monica angstrom")] {
+        assert_eq!(list::folded(typed).trim(), name);
+    }
+    for (letters, plain) in [("àçďèĝĥìĵķłñ", "acdeghijkln"), ("òóôõöøōŏőơọỏốồổỗộớờợ", "oooooooooooooooooooo")]
+    {
+        assert_eq!(list::folded(letters).trim(), plain);
+    }
     // By who it is by, but not everything they made for their name alone.
     assert_eq!(found("discovery daft punk").1, ["Discovery"]);
     assert_eq!(found("daft punk").1, Vec::<String>::new());
