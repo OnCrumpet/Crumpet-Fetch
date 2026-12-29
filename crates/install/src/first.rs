@@ -50,7 +50,7 @@ pub fn for_helper(helper: Helper, platform: &Platform, sources: &[SourceKind]) -
         Helper::Browser => vec![AppId::new(SourceKind::GitHub, crumpet_fetch::source::web::BROWSER)],
         _ => needs::to_install(platform, helper),
     };
-    First { name: name_of(helper).to_string(), any }
+    First { name: name_of(helper).to_string(), any, ..First::default() }
 }
 
 /// What installing `id` from `option` cannot do without and is not on this device, where
@@ -96,13 +96,13 @@ pub struct Found {
 }
 
 /// The first of `first`'s apps that a source here has a file of for this device. `pieces`
-/// says what the run recipe of a Windows program puts in with it, by the installer's name
-/// and address: their licences are owed too.
+/// says what the run recipe of a Windows program puts in with it, by the app, and the
+/// installer's name and address: their licences are owed too.
 pub fn look_up(
     first: &First,
     catalog: &Catalog,
     accepted: &[Accepted],
-    pieces: &dyn Fn(&str, &str) -> Vec<String>,
+    pieces: &dyn Fn(&AppId, &str, &str) -> Vec<String>,
 ) -> Result<Found, Box<Told>> {
     let mut why = None;
     for id in &first.any {
@@ -114,7 +114,11 @@ pub fn look_up(
             }
         };
         let Some(release) = details.release.clone().filter(|release| !release.options.is_empty()) else { continue };
-        let option = release.options[0].clone();
+        let fits = |option: &&InstallOption| {
+            let built_for = crumpet_fetch::gog_titles::parts_of(&option.asset.url).map(|(_, system)| system);
+            first.build.is_empty() || built_for == Some(first.build.as_str())
+        };
+        let Some(option) = release.options.iter().find(fits).cloned() else { continue };
         let name = match first.name.is_empty() {
             true => details.summary.name.clone(),
             false => first.name.clone(),
@@ -133,12 +137,12 @@ fn licences(
     app: &AppSummary,
     option: &InstallOption,
     accepted: &[Accepted],
-    pieces: &dyn Fn(&str, &str) -> Vec<String>,
+    pieces: &dyn Fn(&AppId, &str, &str) -> Vec<String>,
 ) -> Vec<Agreement> {
     match option.plan.action {
         Action::WindowsApp => {
             let mut all = agreements::of_app(app, How::QuietInstaller);
-            let pieces = pieces(&option.asset.name, &option.asset.url);
+            let pieces = pieces(&app.id, &option.asset.name, &option.asset.url);
             all.extend(pieces.iter().map(|piece| agreements::of_winetricks(piece)));
             agreements::not_yet(&all, accepted).into_iter().cloned().collect()
         }
@@ -272,6 +276,15 @@ impl<T> Line<T> {
         }
     }
 
+    /// Would this app still be waited for, or something that waits for it, if this page let
+    /// go of all it waits for?
+    pub fn needed_elsewhere(&self, id: &str, page: &str) -> bool {
+        self.waiting.iter().filter(|after| same(&after.id, id)).any(|after| {
+            let on = after.app.as_deref().filter(|app| !same(app, id));
+            !same(&after.page, page) || on.is_some_and(|app| self.needed_elsewhere(app, page))
+        })
+    }
+
     /// Everything that waits for this app.
     pub fn waiting_for<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a After<T>> {
         self.waiting.iter().filter(move |after| same(&after.id, id))
@@ -342,8 +355,10 @@ mod tests {
     fn what_another_page_needs_too_is_not_let_go_of() {
         let mut line = line();
         let other = "launcher:battle-net/hearthstone";
+        assert!(!line.needed_elsewhere("apt:python3", "launcher:battle-net/wow"));
         let key = line.wait("Battle.net", other, Some(other.to_string()), "the other game");
         assert!(line.found(key, "winget:Blizzard.BattleNet", "Battle.net"));
+        assert!(line.needed_elsewhere("apt:python3", "launcher:battle-net/wow"));
         let gone = line.let_go_of_page("launcher:battle-net/wow");
         assert_eq!(gone.iter().map(|after| after.then).collect::<Vec<_>>(), ["the game"]);
         assert_eq!(line.of_page(other).unwrap().name, "Python");

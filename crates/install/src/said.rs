@@ -327,7 +327,8 @@ pub fn sign_in_to_amazon_again() -> Error {
 /// A game is played through its maker's launcher, which is not on the device. `page` is
 /// what the launcher is installed as from here: a client puts it in and goes on.
 pub fn needs_launcher(launcher: &str, page: Option<crumpet_fetch::model::AppId>) -> Error {
-    let first = page.map(|id| Action::InstallFirst(First { name: launcher.to_string(), any: vec![id] }));
+    let first =
+        page.map(|id| Action::InstallFirst(First { name: launcher.to_string(), any: vec![id], ..First::default() }));
     Told::new(format!("{NAME} needs {launcher}."))
         .plain(format!("This game needs {launcher}."))
         .detail(format!("{launcher} installs this game and runs it, and it isn't on this device."))
@@ -374,13 +375,25 @@ pub fn already_downloading() -> Error {
 
 /// Extra content, and the game it goes into is not on the device. `game` is that game,
 /// where it is known which: a client puts it in and goes on.
-pub fn needs_game(game: Option<crumpet_fetch::model::AppId>) -> Error {
-    let first = game.map(|id| Action::InstallFirst(First { name: String::new(), any: vec![id] }));
+pub fn needs_game(game: Option<(crumpet_fetch::model::AppId, &str)>) -> Error {
+    let first = game.map(|(id, build)| {
+        Action::InstallFirst(First { name: String::new(), any: vec![id], build: build.to_string() })
+    });
     Told::new(format!("{NAME} needs its game."))
         .plain("This needs its game.")
         .detail("This is extra content for a game that isn't installed here.")
         .action(first.unwrap_or(Action::None))
         .into()
+}
+
+/// Extra content made for the game's other build: that one would take the place of the
+/// build that is here.
+pub fn for_the_other_build(windows: bool) -> Error {
+    Told::new(match windows {
+        true => "This is for the game's Windows version, and its Linux version is installed here.",
+        false => "This is for the game's Linux version, and its Windows version is installed here.",
+    })
+    .into()
 }
 
 /// Something this needs is not on the device, and can be put there.

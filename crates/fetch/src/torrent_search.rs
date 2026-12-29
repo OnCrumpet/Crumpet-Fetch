@@ -182,21 +182,28 @@ fn helpers_in(folder: &Path) -> Result<PathBuf> {
     Ok(folder.join("run.py")) // (not shown)
 }
 
+#[cfg(target_os = "linux")]
 fn on_path(program: &str) -> Option<PathBuf> {
-    let folders = std::env::var_os("PATH")?;
-    std::env::split_paths(&folders).map(|folder| folder.join(program)).find(|path| path.is_file())
+    all_on_path(program).next()
+}
+
+/// Every one of that name on the path, in its order.
+fn all_on_path(program: &str) -> impl Iterator<Item = PathBuf> {
+    let folders = std::env::var_os("PATH").unwrap_or_default();
+    let all: Vec<PathBuf> = std::env::split_paths(&folders).map(|folder| folder.join(program)).collect();
+    all.into_iter().filter(|path| path.is_file())
 }
 
 /// Python, where the device has it.
 pub fn python() -> Option<PathBuf> {
-    let found = on_path("python3")
-        .or_else(|| on_path("python"))
-        .or_else(|| on_path("python3.exe"))
-        .or_else(|| on_path("python.exe")); // (not shown)
-                                            // Windows itself puts a "python.exe" on the path that only opens the Microsoft Store;
-                                            // and one installed since this program started is not on the path it was given.
+    let mut found = ["python3", "python", "python3.exe", "python.exe"].into_iter().flat_map(all_on_path); // (not shown)
+                                                                                                          // Windows itself puts both of those on the path, to open nothing but the Microsoft
+                                                                                                          // Store: a real one may come after them. And one installed since this program started
+                                                                                                          // is not on the path it was given.
     #[cfg(windows)]
-    let found = found.filter(|path| !is_only_an_offer(path)).or_else(put_in_since);
+    let found = found.find(|path| !is_only_an_offer(path)).or_else(put_in_since);
+    #[cfg(not(windows))]
+    let found = found.next();
     found
 }
 
