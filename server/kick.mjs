@@ -18,6 +18,10 @@ const HOUR = 60 * 60 * 1000;
 // read, and the most watched of them given: of a game with more, a new one may be missing.
 const READ = 200;
 const ENOUGH = 12;
+// How long all of it may take, and how long Kick is then left alone: Twitch's streams wait
+// for it.
+const PATIENCE = 3000;
+const LEFT_ALONE = 60 * 1000;
 const MOST_NAMES = 5000;
 
 let token = { value: "", until: 0 };
@@ -89,9 +93,28 @@ async function known(name, env) {
   return id;
 }
 
-// The streams of the games with these names, as live.mjs gives them.
+// The streams of the games with these names, as live.mjs gives them. None where Kick is in
+// trouble or takes long: it takes nothing from what Twitch says.
 export async function onKick(names, language, env) {
-  if (!env.KICK_CLIENT_ID || !env.KICK_CLIENT_SECRET) return [];
+  if (!env.KICK_CLIENT_ID || !env.KICK_CLIENT_SECRET || quiet > Date.now()) return [];
+  let late;
+  const tooLong = new Promise((_, no) => {
+    late = setTimeout(() => no(new Trouble(503, "Kick did not answer.")), PATIENCE);
+  });
+  const asked = streaming(names, language, env);
+  // (What comes of it after that is nobody's.)
+  asked.catch(() => {});
+  try {
+    return await Promise.race([asked, tooLong]);
+  } catch {
+    quiet = Math.max(quiet, Date.now() + LEFT_ALONE);
+    return [];
+  } finally {
+    clearTimeout(late);
+  }
+}
+
+async function streaming(names, language, env) {
   const ids = [];
   for (const name of new Set(names.map(String))) if (plain(name)) ids.push(await known(name, env));
   const games = [...new Set(ids.filter(Boolean))].map((id) => ["category_id", String(id)]);
@@ -101,7 +124,10 @@ export async function onKick(names, language, env) {
   const all = near.length >= ENOUGH ? near : [...near, ...(await kick("livestreams", asked, env))];
   const live = new Map();
   for (const one of all) if (one?.channel?.slug && !live.has(one.channel.slug)) live.set(one.channel.slug, one);
-  return [...live.values()].map((one) => ({
+  // Kick has one word for all that is not for everybody. Those are left out here already, and
+  // so are those it does not say it of: the app shows none, and they would take the places
+  // of others.
+  return [...live.values()].filter((one) => one.has_mature_content === false).map((one) => ({
     service: "kick",
     channel: String(one.channel.slug),
     name: String(one.broadcaster_user?.username ?? ""),
@@ -109,8 +135,6 @@ export async function onKick(names, language, env) {
     viewers: Number(one.viewer_count) || 0,
     language: String(one.language_code ?? ""),
     picture: String(one.thumbnail ?? ""),
-    // Kick has one word for all that is not for everybody. Not said, it goes on without
-    // `labels`, and the app leaves it out.
-    labels: typeof one.has_mature_content === "boolean" ? (one.has_mature_content ? ["Mature"] : []) : undefined,
+    labels: [],
   }));
 }

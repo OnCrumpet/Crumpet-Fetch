@@ -193,6 +193,36 @@ fn a_channel_at_youtube_is_the_items_own_and_else_a_games_makers() {
     assert!(read(&web).is_empty() && web.asked("wbgetclaims") == 0);
 }
 
+#[test]
+fn a_makers_channel_that_did_not_come_is_asked_for_again_soon() {
+    let dir = temp("channels");
+    let known = Known { app: "own:lantern".into(), name: "Lantern".into(), ..Known::default() };
+    let choices = dir.join("choices.json");
+    choose(&choices, &known.app, Some(Choice::Item("Q2".into()))).unwrap();
+    let ask = Ask { language: "en".into(), country: "US".into(), choices, ..Ask::default() };
+    let id = format!("UC{:022}", 5);
+    let game = r#"{"entities":{"Q2":{"id":"Q2","labels":{"en":{"value":"Lantern"}},"claims":{
+        "P31":[{"rank":"normal","mainsnak":{"datavalue":{"value":{"id":"Q7889"}}}}],
+        "P178":[{"rank":"normal","mainsnak":{"datavalue":{"value":{"id":"Q31"}}}}]}}}}"#;
+    let made =
+        format!(r#"{{"claims":{{"P2397":[{{"rank":"normal","mainsnak":{{"datavalue":{{"value":"{id}"}}}}}}]}}}}"#);
+    let well = || Web::with(&[("wbgetentities", game), ("entity=Q31&", &made)]);
+    let ill = || Web { down: vec!["wbgetclaims".into()], ..well() };
+    let channels =
+        |web: &Web, now: u64| gather_at(web, &dir, &known, &ask, now, &|_| {}).identity.unwrap().ids.youtube.len();
+
+    let now = 1_800_000_000;
+    assert_eq!(channels(&ill(), now), 0);
+    let soon = well();
+    assert_eq!((channels(&soon, now + 60), soon.asked("wbget")), (0, 0), "not at every page opened");
+    assert_eq!(channels(&well(), now + 3600), 1);
+    // It is known now, for as long as the rest is, and stays where asking again fails.
+    let later = well();
+    assert_eq!((channels(&later, now + 3 * 3600), later.asked("wbget")), (1, 0));
+    assert_eq!(channels(&ill(), now + 30 * DAY), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A made-up item, as Wikidata writes one.
 fn item(
     id: &str,
@@ -363,6 +393,8 @@ fn gathering_asks_each_part_when_due_and_keeps_what_it_had_when_a_place_fails() 
     let dir = temp("gather");
     let mut pages: Vec<(&str, &str)> = HADES_PAGES.to_vec();
     pages.push(("protondb.com/api/v1/reports/summaries/1145360.json", fixture!("protondb_hades.json")));
+    // (Its maker has no channel at YouTube.)
+    pages.push(("wbgetclaims", r#"{"claims":{}}"#));
     let found = r#"{"found":true,"game":{"id":"018d937f-33f0-7200-80fc-87f769196c84","slug":"hades","title":"Hades"}}"#;
     pages.push(("api.isthereanydeal.com/games/lookup/v1?key=the-key&appid=1145360", found));
     pages.push(("api.isthereanydeal.com/games/prices/v3?key=the-key&country=US", ITAD_PRICES));

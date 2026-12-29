@@ -63,6 +63,28 @@ export async function fairly(request, env) {
   }
 }
 
+// The same for what is asked of somebody who counts by the day: at most `most` times an hour
+// from one address. (Counted in the memory of whichever copy of this server answers, and
+// gone from it after that hour, so it is a brake and not a wall.)
+const HOUR = 60 * 60 * 1000;
+const MOST_ADDRESSES = 20_000;
+const counted = new Map();
+
+export function sparingly(about, request, most) {
+  const from = request.headers.get("cf-connecting-ip");
+  if (!from) return;
+  const key = `${about} ${from}`;
+  const now = Date.now();
+  for (const [old, { until }] of counted) {
+    if (until > now && counted.size < MOST_ADDRESSES) break;
+    counted.delete(old);
+  }
+  const here = counted.get(key) ?? { times: 0, until: now + HOUR };
+  if (here.times >= most) throw new Trouble(429, "Too many questions.", Math.ceil((here.until - now) / 1000));
+  here.times += 1;
+  counted.set(key, here);
+}
+
 // ---- asking others ----
 
 // How many seconds they want to be left alone.
@@ -81,6 +103,6 @@ export async function ask(url, options, who) {
 
 // ---- for the tests: as though the server had just started ----
 
-const afresh = [() => answers.clear()];
+const afresh = [() => answers.clear(), () => counted.clear()];
 export const forgetAlso = (what) => afresh.push(what);
 export const forget = () => afresh.forEach((what) => what());

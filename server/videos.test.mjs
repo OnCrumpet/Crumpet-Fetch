@@ -99,13 +99,46 @@ test("what is not for everyone, or has not begun, is left out", async () => {
   assert.deepEqual((await videos()).map((one) => one.id), ["fine"]);
 });
 
-test("a channel with nothing, or that is gone, has no videos", async () => {
+test("a channel with nothing, or that is gone, has no videos", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   youtube.playlistItems = () => [];
   assert.deepEqual(await videos(), []);
   forget();
   youtube.playlistItems = () => Response.json({ error: { errors: [{ reason: "playlistNotFound" }] } }, { status: 404 });
   assert.deepEqual(await videos(), []);
   assert.equal(sent.length, 2);
+  // One that is gone is not asked for again that day.
+  t.mock.timers.tick(23 * 60 * 60 * 1000);
+  assert.deepEqual(await videos(), []);
+  assert.equal(sent.length, 2);
+  t.mock.timers.tick(60 * 60 * 1000);
+  await videos();
+  assert.equal(sent.length, 3);
+});
+
+test("one address can have so many channels asked for in an hour, and no more", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const channel = (n) => `https://server.example.com/v1/videos?channel=UC${String(n).padStart(22, "0")}`;
+  const from = (n, address) => get(channel(n), KEY, { "cf-connecting-ip": address });
+  for (let n = 0; n < 40; n += 1) assert.equal((await from(n, "192.0.2.7")).status, 200);
+  const refused = await from(40, "192.0.2.7");
+  assert.deepEqual([refused.status, refused.headers.get("retry-after")], [429, "3600"]);
+  assert.equal(sent.length, 80);
+  // What is in memory is still given, and others are still answered.
+  assert.equal((await from(3, "192.0.2.7")).status, 200);
+  assert.equal((await from(40, "192.0.2.8")).status, 200);
+  t.mock.timers.tick(60 * 60 * 1000);
+  assert.equal((await from(41, "192.0.2.7")).status, 200);
+});
+
+test("told that it asked too much, in whatever words, it leaves YouTube alone for an hour", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  youtube.playlistItems = () => new Response("", { status: 429 });
+  const answer = await get();
+  assert.deepEqual([answer.status, answer.headers.get("retry-after")], [429, "3600"]);
+  t.mock.timers.tick(3599 * 1000);
+  assert.equal((await get()).status, 429);
+  assert.equal(sent.length, 1);
 });
 
 test("an answer is kept for a quarter of an hour", async (t) => {

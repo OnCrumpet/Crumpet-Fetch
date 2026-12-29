@@ -41,7 +41,7 @@ beforeEach(() => {
     sent.push({ url, headers: options.headers, body: options.body });
     if (url.pathname.endsWith("/token")) return Response.json({ access_token: `token${(tokens += 1)}`, expires_in: 5000 });
     if (url.host === "api.kick.com") {
-      const said = kick[url.pathname.replace("/public/v2/", "")](url.searchParams);
+      const said = await kick[url.pathname.replace("/public/v2/", "")](url.searchParams);
       return Array.isArray(said) ? Response.json({ data: said, message: "OK", pagination: { next_cursor: "" } }) : said;
     }
     const data = {
@@ -119,15 +119,48 @@ test("which game a name is is asked for once a day", async (t) => {
   assert.equal(asked("livestreams").length, 4);
 });
 
-test("what is not for everybody is said, and what is not said is not made up", async () => {
+test("what is not for everybody, or not said to be, is left out and takes no other's place", async () => {
   kick.livestreams = () => [
     stream("adults", 3, "de", { has_mature_content: true }),
     stream("unsaid", 2, "de", { has_mature_content: undefined }),
     null,
     { title: "no channel" },
   ];
-  const kicks = (await streams()).filter((one) => one.service === "kick");
-  assert.deepEqual(kicks.map((one) => [one.channel, one.labels]), [["adults", ["Mature"]], ["unsaid", undefined]]);
+  assert.deepEqual((await streams()).map((one) => one.service), ["twitch"]);
+
+  // However many there are, and however many watch them, Twitch's is still among them.
+  forget();
+  kick.livestreams = () => Array.from({ length: 60 }, (_, n) => stream(`many${n}`, 1000 + n, "de"));
+  const all = await streams();
+  assert.equal(all.filter((one) => one.service === "twitch").length, 1);
+  assert.deepEqual([all.length, all[0].channel, all[0].labels], [21, "many59", []]);
+});
+
+test("Kick's token that has run out is replaced, once", async () => {
+  const well = kick.categories;
+  kick.categories = (query) => (tokens < 3 ? new Response("", { status: 401 }) : well(query));
+  assert.ok((await streams()).some((one) => one.service === "kick"));
+  // (One of the three is Twitch's.)
+  assert.equal(tokens, 3);
+});
+
+test("a Kick that takes long is not waited for, and left alone for a minute", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
+  let begun;
+  const waiting = new Promise((yes) => (begun = yes));
+  kick.categories = () => (begun(), new Promise(() => {}));
+  const answer = streams();
+  await waiting;
+  t.mock.timers.tick(3000);
+  assert.deepEqual((await answer).map((one) => one.service), ["twitch"]);
+  kick.categories = () => [{ id: 7, name: "Example Quest" }];
+  sent = [];
+  t.mock.timers.tick(59 * 1000);
+  const another = "https://server.example.com/v1/live?igdb=113112&language=fr";
+  await get(another);
+  assert.equal(asked("categories").length, 0);
+  t.mock.timers.tick(61 * 1000);
+  assert.ok((await streams(another)).some((one) => one.service === "kick"));
 });
 
 test("without Kick's key, or with Kick in trouble, Twitch's are still given", async (t) => {

@@ -54,6 +54,10 @@ pub struct Identity {
     /// A link to its page at HowLongToBeat, which is all that is taken from there.
     pub how_long_to_beat: String,
     pub ids: OtherIds,
+    /// Not every maker's channel at YouTube could be asked for just now: `ids.youtube` may
+    /// lack some, and is worth asking for again soon.
+    #[serde(skip)]
+    pub channels_unsure: bool,
     /// Its articles on Wikipedia, by language (`en` → `Cyberpunk 2077`): only the
     /// person's language and English are asked for.
     pub wikipedia: BTreeMap<String, String>,
@@ -603,24 +607,25 @@ fn channels(entity: &Value, makers: bool) -> Vec<Channel> {
 }
 
 /// The channels of a game's makers: one small question for each of the first few, as their
-/// items are large and nothing else of them is wanted. One that is not answered is one
-/// without a channel: this is extra.
-fn makers_channels(http: &dyn Http, makers: &[&String]) -> Vec<Channel> {
+/// items are large and nothing else of them is wanted. And whether every one was answered.
+fn makers_channels(http: &dyn Http, makers: &[&String]) -> (Vec<Channel>, bool) {
     let mut asked: Vec<&String> = Vec::new();
     for maker in makers.iter().filter(|maker| is_item(maker)) {
         if !asked.contains(maker) && asked.len() < MOST_CHANNELS {
             asked.push(maker);
         }
     }
-    let mut found: Vec<Channel> = Vec::new();
+    let (mut found, mut all) = (Vec::<Channel>::new(), true);
     for maker in asked {
         let url = format!("{API}?action=wbgetclaims&entity={maker}&property={YOUTUBE}&format=json");
-        let Ok(text) = super::get(http, &url) else { continue };
-        let Ok(answer) = serde_json::from_str::<Value>(&text) else { continue };
+        let answer = super::get(http, &url).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
         // (One of each: a large publisher has a channel for every country.)
-        found.extend(channels(&answer, true).into_iter().take(1));
+        match answer.filter(|answer| answer.get("claims").is_some()) {
+            Some(answer) => found.extend(channels(&answer, true).into_iter().take(1)),
+            None => all = false,
+        }
     }
-    found
+    (found, all)
 }
 
 /// Everything read from the item, with the names of what it points to.
@@ -704,9 +709,9 @@ fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Re
         }
     }
     let game = items(entity, INSTANCE_OF).iter().any(|class| class == VIDEO_GAME);
-    let mut youtube = channels(entity, false);
+    let (mut youtube, mut channels_known) = (channels(entity, false), true);
     if youtube.is_empty() && game {
-        youtube = makers_channels(http, &developers.iter().chain(&publishers).collect::<Vec<_>>());
+        (youtube, channels_known) = makers_channels(http, &developers.iter().chain(&publishers).collect::<Vec<_>>());
     }
     youtube.truncate(MOST_CHANNELS);
     let ids = OtherIds {
@@ -747,6 +752,7 @@ fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Re
             .map(|id| format!("https://howlongtobeat.com/game/{id}"))
             .unwrap_or_default(),
         ids,
+        channels_unsure: !channels_known,
         wikipedia,
         game,
         credit: Credit::new("Wikidata", format!("https://www.wikidata.org/wiki/{item}"), CC0, matched),

@@ -53,7 +53,9 @@ name Twitch has for them, so Kick alone gives none.
 make a project, switch **YouTube Data API v3** on for it, and under **Credentials** create an
 **API key**, limited to that one API ([Google's own steps](https://developers.google.com/youtube/v3/getting-started)).
 A key may ask 10,000 things a day, and two go into each channel. As an answer is kept a quarter
-of an hour, about 50 channels can be watched all day long, or 5,000 looked at once.
+of an hour, about 50 channels can be watched all day long, or 5,000 looked at once. (Fewer where
+people ask from all over the world: Cloudflare keeps the answers of each of its places apart.) One
+address can have 40 channels asked for in an hour.
 
 ## On Cloudflare
 

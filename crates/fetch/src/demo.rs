@@ -829,6 +829,12 @@ fn flatpak_appstream(app: &DemoFlatpak) -> Value {
     })
 }
 
+thread_local! {
+    /// How often the made-up server was asked for videos, on this thread: for tests, of
+    /// what must not be asked before somebody agreed to it.
+    pub static VIDEOS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Delay per tenth of a demo download, so progress is visible. Tests set it to 0.
 pub static DOWNLOAD_STEP_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(60);
 
@@ -2055,6 +2061,7 @@ impl Http for DemoHttp {
                 .ok_or_else(|| Error::Status { code: 503, url: url.to_string() });
         }
         if let Some((_, channel)) = url.split_once("/v1/videos?channel=") {
+            VIDEOS_ASKED.with(|asked| asked.set(asked.get() + 1));
             return videos(channel)
                 .map(|answer| answer.to_string())
                 .ok_or_else(|| Error::Status { code: 503, url: url.to_string() });

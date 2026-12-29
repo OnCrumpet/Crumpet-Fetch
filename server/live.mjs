@@ -105,14 +105,15 @@ async function streaming({ igdb, language }, env) {
   if (!games.length) return [];
   const [twitchs, kicks] = await Promise.all([
     onTwitch(games.map((game) => game.id), language, env),
-    // (Kick in trouble takes nothing from what Twitch says.)
-    onKick(games.map((game) => game.name).filter(Boolean), language, env).catch(() => []),
+    onKick(games.map((game) => game.name).filter(Boolean), language, env),
   ]);
   if (!kicks.length) return twitchs;
   // One list of both, in the order each has: the person's language first, then the most
-  // watched. (The app shows a dozen, so each is given a few more than that.)
+  // watched. (The app shows a dozen, and Twitch's are few enough already. Kick's are cut
+  // before they are joined, so that no number of them takes the place of Twitch's.)
   const near = (one) => (one.language.slice(0, 2).toLowerCase() === language ? 0 : 1);
-  return [...twitchs, ...kicks].sort((a, b) => near(a) - near(b) || b.viewers - a.viewers).slice(0, 2 * MOST);
+  const order = (a, b) => near(a) - near(b) || b.viewers - a.viewers;
+  return [...twitchs, ...kicks.sort(order).slice(0, MOST)].sort(order);
 }
 
 async function onTwitch(ids, language, env) {

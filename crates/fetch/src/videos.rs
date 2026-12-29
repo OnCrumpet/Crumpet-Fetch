@@ -12,8 +12,8 @@
 //!
 //! What YouTube's rules (read on 2026-12-29,
 //! <https://developers.google.com/youtube/terms/developer-policies>) ask, and what is done
-//! here: nobody is shown any before agreeing to YouTube's terms and Google's privacy policy
-//! ([`agreements`]), which can be taken back; they are said to be YouTube's, never mixed with those of others, and
+//! here: nobody is shown any before agreeing to YouTube's terms ([`agreements`]), with
+//! Google's privacy policy beside them, which can be taken back; they are said to be YouTube's, never mixed with those of others, and
 //! each leads to its page there, whose own player is the only one that may play it; nothing
 //! of an answer is written to disk.
 //!
@@ -76,16 +76,21 @@ pub fn allowed(family_mode: bool) -> bool {
     !family_mode
 }
 
-/// What the person agrees to before the first are shown, each to be read there.
+/// What the person agrees to before the first are shown, to be read there.
 pub fn agreements() -> Vec<Agreement> {
-    let one = |key: &str, name: &str, url: &str| Agreement { key: key.into(), name: name.into(), url: url.into() };
-    vec![
-        one("youtube:terms", "YouTube's terms of service", "https://www.youtube.com/t/terms"),
-        one("youtube:privacy", "Google's privacy policy", "https://www.google.com/policies/privacy"),
-    ]
+    vec![one("youtube:terms", "YouTube's terms of service", "https://www.youtube.com/t/terms")]
 }
 
-/// Whether they agreed to all of it. Nothing is asked for before they have.
+/// What they can read beside it, as YouTube wants it: nobody is asked to agree to this.
+pub fn also_to_read() -> Agreement {
+    one("youtube:privacy", "Google's privacy policy", "https://www.google.com/policies/privacy")
+}
+
+fn one(key: &str, name: &str, url: &str) -> Agreement {
+    Agreement { key: key.into(), name: name.into(), url: url.into() }
+}
+
+/// Whether they agreed to that. Nothing is asked for before they have.
 pub fn agreed(accepted: &[Accepted]) -> bool {
     not_yet(&agreements(), accepted).is_empty()
 }
@@ -221,7 +226,8 @@ fn names_it(title: &str, name: &str) -> bool {
     // (Thai, then kana, Chinese characters and Korean.)
     let unspaced = |c: char| matches!(c, '\u{e00}'..='\u{e7f}' | '\u{3040}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}');
     if name.chars().any(unspaced) {
-        return name.chars().count() > 1 && squash(title).contains(&squash(name));
+        let name = squash(name);
+        return name.chars().count() > 1 && squash(title).contains(&name);
     }
     let straight = |text: &str| words(&text.replace(['\'', '’'], ""));
     let (title, name) = (straight(title), straight(name));

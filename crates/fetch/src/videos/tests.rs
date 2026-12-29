@@ -85,7 +85,7 @@ fn a_makers_videos_are_given_only_where_they_name_the_game() {
     assert!(names_it("Baldur’s Gate 3 is out", "Baldur's Gate 3") && !names_it("Baldur's Gate", "Baldur's Gate 3"));
     assert!(names_it("Brutal Legend turns ten", "Brütal Legend"));
     assert!(names_it("『ランタンの旅』最新映像を公開", "ランタンの旅") && !names_it("最新映像を公開", "ランタンの旅"));
-    assert!(!names_it("旅の映像", "旅"), "one letter is in too much");
+    assert!(!names_it("旅の映像", "旅") && !names_it("旅の映像", "旅!"), "one letter is in too much");
 }
 
 #[test]
@@ -139,15 +139,15 @@ fn an_answer_can_lead_only_to_youtube_and_a_bad_one_does_not_lose_the_rest() {
 }
 
 #[test]
-fn both_agreements_are_needed_and_can_be_taken_back() {
+fn an_agreement_is_needed_and_can_be_taken_back() {
     let accept = |agreement: Agreement| Accepted { agreement, on: "2026-12-29".into() };
     let font = accept(Agreement { key: "winetricks:arial".into(), ..Default::default() });
     let mut accepted = vec![font.clone()];
     assert!(!agreed(&accepted));
-    let mut two = agreements().into_iter().map(accept);
-    accepted.extend(two.next());
-    assert!(!agreed(&accepted), "one of the two is not enough");
-    accepted.extend(two.next());
+    accepted.push(accept(also_to_read()));
+    assert!(!agreed(&accepted), "that is nothing to agree to");
+    accepted.pop();
+    accepted.extend(agreements().into_iter().map(accept));
     assert!(agreed(&accepted));
     no_longer_agreed(&mut accepted);
     assert_eq!(accepted, [font], "and what else they accepted stays");
