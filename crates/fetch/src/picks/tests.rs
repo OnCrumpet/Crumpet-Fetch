@@ -295,6 +295,25 @@ fn family_mode_holds_for_what_only_an_apps_own_page_tells() {
     }
 }
 
+/// Steam is asked for ages only where Family mode goes by one: what was picked before that
+/// has none, and is no longer a pick, though its list has said since that it is for adults.
+#[test]
+fn a_change_of_family_mode_chooses_anew() {
+    let (mut catalog, dir) = (catalog(false), Folder::new("steam"));
+    catalog.essentials = false;
+    // (A website stands in for the game: this catalog has no Steam.)
+    let game = |age: Option<u8>| {
+        let mut game = app("web:bloody.example.org", "Bloody", "games", "A game.");
+        game.min_age = age;
+        [section("New on Steam", vec![game])]
+    };
+    let (unasked, asked) = (game(None), game(Some(18)));
+    let from = From { rows: &[], lists: &unasked, all_in: true, all_here: true, have: &[], day: 1, how_many: 5 };
+    assert_eq!(catalog.picks_of_the_day(Some(&dir.0), from).len(), 1);
+    catalog.set_parental(crate::parental::Policy { family_mode: true, up_to_age: Some(12), ..Default::default() });
+    assert_eq!(catalog.picks_of_the_day(Some(&dir.0), From { lists: &asked, ..from }), []);
+}
+
 /// "Recommend the most used apps", switched off, holds for the picks at once.
 #[test]
 fn switched_off_nothing_is_picked_for_being_much_used() {
@@ -333,6 +352,8 @@ fn a_reason_goes_with_what_it_was_and_is_not_kept_on_record() {
     assert!(because(&catalog.picks_of_the_day(Some(&dir.0), start)));
     let removed = catalog.picks_of_the_day(Some(&dir.0), From { have: &[], ..from });
     assert!(!because(&removed) && removed.len() == 5, "{:?}", said(&removed));
+    // Installed again, its pick is fit once more: still five.
+    assert_eq!(catalog.picks_of_the_day(Some(&dir.0), from).len(), 5);
     // Another day's file names nothing the person had.
     let other = Folder::new("record");
     catalog.picks_kept = Default::default();

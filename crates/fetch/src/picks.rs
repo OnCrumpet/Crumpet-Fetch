@@ -117,6 +117,10 @@ struct KeptDay {
     /// Chosen without a single list of a store's: there was no network, most likely.
     #[serde(default)]
     bare: bool,
+    /// Whom they were chosen for: whether Family mode was on, and up to which age. (Steam
+    /// is asked for a game's age only where that is needed, so a pick may lack one.)
+    #[serde(default)]
+    family: (bool, Option<u8>),
 }
 
 /// The days' picks as kept, the last day last.
@@ -299,13 +303,16 @@ impl Catalog {
             Why::Rising(store) => !self.disabled.iter().any(|off| off.label() == store),
             _ => true,
         };
+        let family = (self.parental.family_mode, self.parental.up_to_age);
+        let otherwise = |last: &KeptDay| last.by_use != self.essentials || last.family != family;
         let still_good = |day: &KeptDay| -> Vec<Pick> {
-            let picks = day.picks.iter().filter(|_| day.by_use == self.essentials).filter_map(KeptPick::pick);
-            picks.filter(|pick| fits(&pick.app) && holds(&pick.why)).collect()
+            let picks = day.picks.iter().filter(|_| !otherwise(day)).filter_map(KeptPick::pick);
+            // (No more than there are places: one that had gone may be fit again.)
+            picks.filter(|pick| fits(&pick.app) && holds(&pick.why)).take(from.how_many).collect()
         };
-        // Today's are chosen anew where the person has since switched what they go by on or
-        // off, and where the stores' lists have come that there were none of.
-        let anew = |last: &KeptDay| last.by_use != self.essentials || (last.bare && !from.lists.is_empty());
+        // Today's are chosen anew where the person has since changed what they go by or whom
+        // they are for, and where the stores' lists have come that there were none of.
+        let anew = |last: &KeptDay| otherwise(last) || (last.bare && !from.lists.is_empty());
         if kept.days.last().is_some_and(|last| last.day == from.day && anew(last)) {
             kept.days.pop();
         }
@@ -348,7 +355,7 @@ impl Catalog {
                         }
                     }
                     let (by_use, bare) = (self.essentials, from.lists.is_empty());
-                    kept.days.push(KeptDay { day: from.day, picks: picked.collect(), by_use, bare });
+                    kept.days.push(KeptDay { day: from.day, picks: picked.collect(), by_use, bare, family });
                 }
             }
             if let Some(dir) = dir {
@@ -543,7 +550,9 @@ impl Catalog {
                     others
                         .filter_map(|other| {
                             let listed = known().find(|app| other.is(&app.id) || other.name == app.name).cloned();
-                            listed.or_else(|| other.here(&sources, &self.platform).filter(new))
+                            // (Nobody has asked for the age of what is on no list.)
+                            let asked = !self.parental.family_mode;
+                            listed.or_else(|| other.here(&sources, &self.platform).filter(|app| asked && new(app)))
                         })
                         .collect()
                 }
