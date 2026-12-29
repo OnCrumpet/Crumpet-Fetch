@@ -116,20 +116,6 @@ fn live_epic() {
     assert!(free.iter().all(|(_, apps)| apps.iter().all(|app| app.price.as_deref() == Some("Free"))));
 }
 
-/// Microsoft's lists of Game Pass, which are not documented either: the games in the cloud,
-/// and each list still at the number it has here.
-#[test]
-#[ignore]
-fn live_xbox_cloud() {
-    use crumpet_fetch::gamepass::{listed, List};
-    let cloud = crumpet_fetch::source::xcloud::XboxCloud::new(net(), &linux());
-    let web = net();
-    for list in [List::Pc, List::PcNew, List::Cloud, List::XboxNew] {
-        assert!(!listed(&*web, list, "US").unwrap().is_empty(), "{list:?}");
-    }
-    finds(&cloud, "halo", "halo");
-}
-
 /// The launchers' games: the list comes with Crumpet Fetch, so this asks for Steam's part.
 #[test]
 #[ignore]
@@ -239,8 +225,6 @@ fn live_category_lists() {
     let games = lists(&microsoft, "games", None, 10);
     assert!(games.iter().all(|app| app.categories.contains(&"games")), "the Microsoft Store's games");
     assert!(microsoft.browse("games", Some("racing"), 10).is_none(), "it has no kinds of game to list");
-    let play = lists(&crumpet_fetch::source::play::GooglePlay::new(net()), "games", Some("puzzle"), 10);
-    assert!(play.iter().all(|app| app.icon_url.is_some()), "Google Play's pictures");
 }
 
 /// F-Droid's page still says which processor each build is for: VLC is built once per

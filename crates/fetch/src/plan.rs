@@ -48,8 +48,6 @@ pub enum Action {
     GogGame,
     /// Have Legendary download a game the person owns at Epic.
     EpicGame,
-    /// Have Nile download a game the person owns at Amazon.
-    AmazonGame,
     /// Open the launcher of the game's maker on it, which installs and runs it.
     OpenLauncher,
     /// Hand a downloaded package file (`.deb`, `.rpm`, pacman's) to the system's own
@@ -358,22 +356,6 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                     format!("Crumpet Market opens the app's page at {}, where you can buy it", asset.name),
                     "You pay there, in your browser: Crumpet Market has no part in it".to_string(),
                     "Signed in to that store in Settings, you can then install it from here".to_string(),
-                ],
-                command: None,
-            };
-        }
-        Format::AmazonGame => {
-            let last = match p.os {
-                crate::platform::Os::Linux => "It is set up to run on Linux through Proton, in a folder of its own",
-                _ => "It is put into a folder of its own in your Applications folder",
-            };
-            return InstallPlan {
-                action: Action::AmazonGame,
-                verb: "Install".to_string(),
-                steps: vec![
-                    "Nile, an open program for Amazon's games, downloads it with your sign-in there".to_string(),
-                    "Each file is checked against Amazon's list".to_string(),
-                    last.to_string(),
                 ],
                 command: None,
             };

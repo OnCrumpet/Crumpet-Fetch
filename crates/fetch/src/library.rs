@@ -353,7 +353,7 @@ pub struct Library {
     /// The Epic account the person signed in to, and what it owns.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub epic: Option<crate::account::EpicAccount>,
-    /// The Amazon account the person signed in to, and the games it owns.
+    /// An Amazon account the person signed in to once, until it is forgotten.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub amazon: Option<crate::account::AmazonAccount>,
     pub library: Vec<InstalledApp>,
