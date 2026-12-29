@@ -274,7 +274,7 @@ impl SourceKind {
             SourceKind::AppImageHub => "Linux apps that are one file each, from their makers",
             SourceKind::DebGet => "Packages for Debian and Ubuntu, from the makers themselves",
             SourceKind::Obtainium => "Android apps from their makers, by a list Obtainium's users keep",
-            SourceKind::Fonts => "Open-source fonts, free to use anywhere",
+            SourceKind::Fonts => "Open-source fonts for every app on this device",
             SourceKind::Sparkle => "Newer versions of the apps already on your Mac, from their makers",
         }
     }
