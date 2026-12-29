@@ -131,6 +131,10 @@ fn reach(http: &dyn Http, address: &str, from: u64, plain: bool) -> Result<Heard
         };
     }
     if !plain {
+        // (No connection at all is no reason to ask for a plain one.)
+        if let (Err(Error::Network(_)), false) = (&first, http.is_there(address)) {
+            return first;
+        }
         let host = address.split("://").nth(1).unwrap_or(address).split(['/', '?', '#']).next().unwrap_or_default();
         return Err(Error::PlainHttp { url: address.to_string(), host: host.to_string() });
     }
@@ -332,9 +336,11 @@ fn pieces(http: &Arc<dyn Http>, list: &str, text: &str, plain: bool) -> Result<S
         asked: Instant::now(),
         ready: VecDeque::new(),
         demux: Demux::default(),
+        silent: None,
+        lost: 0,
     };
     // (What is in them is only known once there is one.)
-    joined.more().map_err(broke_off)?;
+    while joined.ready.is_empty() && joined.more().map_err(broke_off)? {}
     let codec = joined.demux.codec;
     let playing = Arc::default();
     Ok(Sound { codec, address: list, whole: None, from: 0, playing, body: Box::new(joined) })
@@ -353,40 +359,42 @@ struct Joined {
     asked: Instant,
     ready: VecDeque<u8>,
     demux: Demux,
+    /// Since when no sound came, and how many pieces could not be had since.
+    silent: Option<Instant>,
+    lost: u32,
 }
 
 /// How long nothing new may come before the stream counts as gone.
-const SILENT: Duration = Duration::from_secs(45);
+const SILENT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 45 });
 
 impl Joined {
-    /// Have something ready to read, or reach the end.
-    fn more(&mut self) -> std::io::Result<()> {
-        let since = Instant::now();
-        let mut lost = 0;
-        while self.ready.is_empty() {
-            let Some(piece) = self.waiting.pop_front() else {
-                if self.over {
-                    return Ok(());
-                }
-                if since.elapsed() > SILENT {
-                    return Err(std::io::ErrorKind::TimedOut.into());
-                }
+    /// Fetch the next piece, or look whether there is one. False at the end.
+    fn more(&mut self) -> std::io::Result<bool> {
+        // (Counted from when it is waited for: whoever reads may pause for an hour.)
+        if self.silent.get_or_insert_with(Instant::now).elapsed() > SILENT {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let Some(piece) = self.waiting.pop_front() else {
+            if !self.over {
                 self.look_again()?;
-                continue;
-            };
-            self.next += 1;
-            match whole(self.http.as_ref(), &piece, self.plain, PIECE) {
-                Ok((bytes, _)) => self.ready.extend(self.demux.sound_of(&bytes)),
-                // A piece that is gone is gone: the next may be there.
-                Err(e) => {
-                    lost += 1;
-                    if lost > 3 {
-                        return Err(std::io::Error::other(e.to_string()));
-                    }
+            }
+            return Ok(!self.over || !self.waiting.is_empty());
+        };
+        self.next += 1;
+        match whole(self.http.as_ref(), &piece, self.plain, PIECE) {
+            Ok((bytes, _)) => self.ready.extend(self.demux.sound_of(&bytes)),
+            // A piece that is gone is gone: the next may be there.
+            Err(e) => {
+                self.lost += 1;
+                if self.lost > 3 {
+                    return Err(std::io::Error::other(e.to_string()));
                 }
             }
         }
-        Ok(())
+        if !self.ready.is_empty() {
+            (self.silent, self.lost) = (None, 0);
+        }
+        Ok(true)
     }
 
     /// Ask for the list again, once it is time to: half as long as a piece lasts.
@@ -410,8 +418,9 @@ impl Joined {
 
 impl Read for Joined {
     fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
-        if self.ready.is_empty() {
-            self.more()?;
+        if self.ready.is_empty() && self.more()? && self.ready.is_empty() {
+            // Whoever reads may have been told to stop meanwhile, and is to look.
+            return Err(std::io::ErrorKind::Interrupted.into());
         }
         self.ready.read(into)
     }

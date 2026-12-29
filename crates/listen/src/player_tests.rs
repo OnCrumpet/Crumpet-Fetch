@@ -103,6 +103,30 @@ fn it_goes_on_where_it_was_left_and_skips() {
 }
 
 #[test]
+fn an_episode_whose_length_nobody_says_ends_and_is_gone_back_in() {
+    let room = Room::new();
+    let server = Arc::new(Serves { live: true, ..Serves::new("audio/mpeg") });
+    for name in ["tones.mp3", "tones.aac"] {
+        room.ear.heard.lock().unwrap().clear();
+        room.ask.send(Do::Play(Item { from: from(&server, name), live: false, at: 0.0 })).unwrap();
+        room.until(|now| now.is == Is::Playing && now.at >= 4.0);
+        room.ask.send(Do::Seek(1.3)).unwrap();
+        let now = room.until(|now| matches!(now.is, Is::Ended | Is::Failed));
+        assert!(now.is == Is::Ended && now.at > 7.0, "{name}: {now:?}");
+        assert!(room.seconds().ends_with(&[1, 2, 3, 4, 5, 6, 7]), "{name}: {:?}", room.seconds());
+    }
+}
+
+/// Whatever is wrong with a file, it is said, and not waited for for ever.
+#[test]
+fn a_decoder_that_falls_over_is_said_to_have() {
+    let room = Room::new();
+    let from = crate::decode::From::new(|_| panic!("(a file made to do this)"));
+    room.ask.send(Do::Play(Item { from, live: false, at: 0.0 })).unwrap();
+    assert!(room.until(|now| now.is == Is::Failed).why.is_some());
+}
+
+#[test]
 fn a_pause_keeps_the_place_and_lets_go_of_the_speakers() {
     let (room, server) = (Room::new(), Arc::new(Serves::new("audio/mpeg")));
     room.play(&server, "tones.mp3", 0.0);

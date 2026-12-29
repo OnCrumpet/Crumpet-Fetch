@@ -9,6 +9,7 @@ use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::listen::stream::{self, Codec, Sound};
 use std::io::{Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use symphonia_bundle_mp3::{MpaDecoder, MpaReader};
 use symphonia_codec_aac::{AacDecoder, AdtsReader};
@@ -75,6 +76,13 @@ impl From {
 /// station begins in the middle of one, and a lost piece damages a few.
 const DAMAGED: usize = 100;
 
+/// How many samples a second a recording may have.
+const RATES: std::ops::RangeInclusive<u32> = 4_000..=400_000;
+
+/// So much may be read with no sound in it before it is said to be none. (What is not
+/// recognised is taken for MP3, whose reader looks for a beginning for ever.)
+const NO_SOUND: u64 = if cfg!(test) { 2 << 20 } else { 16 << 20 };
+
 pub struct Reading {
     reader: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
@@ -88,6 +96,8 @@ pub struct Reading {
     pub playing: Arc<Mutex<String>>,
     /// Why the network gave no more, where it did not.
     lost: Arc<Mutex<Option<Error>>>,
+    /// How much was read since there last was sound in it.
+    silent: Arc<AtomicU64>,
     even: Even,
     samples: Vec<f32>,
 }
@@ -99,13 +109,24 @@ fn not_read(what: &str) -> Error {
 
 impl Reading {
     /// Open it, and find out how it is written. (Waits for the network.)
-    pub fn open(from: &From) -> Result<Reading> {
-        let sound = (from.0)(0)?;
+    ///
+    /// `live`: it is a station, which has no end and no place to go to, whatever its server
+    /// says of a length.
+    pub fn open(from: &From, live: bool) -> Result<Reading> {
+        Reading::open_while(from, live, Arc::default())
+    }
+
+    /// The same, until nobody `gone` wants it any more: then the next read ends it.
+    pub(crate) fn open_while(from: &From, live: bool, gone: Arc<AtomicBool>) -> Result<Reading> {
+        let mut sound = (from.0)(0)?;
+        sound.whole = sound.whole.filter(|_| !live);
         let playing = sound.playing.clone();
         let (is_file, declared) = (sound.whole.is_some(), sound.codec);
         let lost = Arc::new(Mutex::new(None));
+        let silent = Arc::new(AtomicU64::new(0));
         let mut source = Source::new(from.clone(), sound, lost.clone());
-        let kind = source.kind().map_err(network)?;
+        (source.ends, source.gone, source.silent) = (!live, gone, silent.clone());
+        let kind = source.kind().map_err(|e| lost.lock().unwrap().take().unwrap_or_else(|| network(e)))?;
         let bytes = MediaSourceStream::new(Box::new(source), MediaSourceStreamOptions::default());
         let options = FormatOptions::default();
         let opened: std::result::Result<Box<dyn FormatReader>, Broken> = match kind {
@@ -118,7 +139,8 @@ impl Reading {
         let reader = opened.map_err(|e| said(&lost, &e))?;
         let (decoder, track, base, seconds) = decoder_for(reader.as_ref())?;
         let even = Even::new(RATE);
-        Ok(Reading { reader, decoder, track, base, seconds, is_file, playing, lost, even, samples: Vec::new() })
+        let samples = Vec::new();
+        Ok(Reading { reader, decoder, track, base, seconds, is_file, playing, lost, silent, even, samples })
     }
 
     /// Add the next stretch to `out`, and say how many seconds in it begins. `None` at the
@@ -156,10 +178,16 @@ impl Reading {
                 Err(e) => return Err(said(&self.lost, &e)),
             };
             let (rate, sides) = (decoded.spec().rate(), decoded.spec().channels().count());
+            // (Nothing is recorded so. A file that says it is would become hours of sound
+            // from a few bytes, all at once.)
+            if !RATES.contains(&rate) {
+                return Err(not_read(&format!("{rate} samples a second"))); // (not shown)
+            }
             decoded.copy_to_vec_interleaved(&mut self.samples);
             if self.samples.is_empty() || sides == 0 {
                 continue;
             }
+            self.silent.store(0, Ordering::Relaxed);
             self.even.put(&self.samples, sides, rate, out);
             let at = self.base.and_then(|base| base.calc_time(packet.pts)).map_or(0.0, |time| time.as_secs_f64());
             return Ok(Some(at.max(0.0)));
@@ -173,9 +201,9 @@ impl Reading {
         let most = self.seconds.map_or(f64::MAX, |whole| (whole - 1.0).max(0.0));
         let time = Time::try_from_secs_f64(seconds.clamp(0.0, most)).unwrap_or(Time::ZERO);
         let to = || SeekTo::Time { time, track_id: Some(self.track) };
-        // Coarse: by the share of the file. To the exact place would be to read all before it.
+        // Coarse: by the share of the file. To the exact place would be to read all before it,
+        // which is the only way where the server does not say how long the file is.
         let gone = self.reader.seek(SeekMode::Coarse, to()).or_else(|e| match e {
-            Broken::SeekError(_) if !self.is_file => Err(e),
             Broken::SeekError(_) => self.reader.seek(SeekMode::Accurate, to()),
             e => Err(e),
         });
@@ -247,7 +275,7 @@ impl Read for Body {
 /// when it is first read, or a station, which only goes on.
 struct Source {
     from: From,
-    /// The bytes of the whole file. `None` for a station.
+    /// The bytes of the whole file. `None` for a station, and where the server does not say.
     whole: Option<u64>,
     /// How much at the front is no sound (titles and a picture), and counts as not there.
     skipped: u64,
@@ -261,6 +289,12 @@ struct Source {
     /// How often it broke off since something last came.
     broke: usize,
     lost: Arc<Mutex<Option<Error>>>,
+    /// It has an end: an episode whose server does not say how long it is ends where no more
+    /// comes, where a station has broken off.
+    ends: bool,
+    /// Nobody wants it any more.
+    gone: Arc<AtomicBool>,
+    silent: Arc<AtomicU64>,
 }
 
 impl Source {
@@ -275,7 +309,16 @@ impl Source {
             ahead: Vec::new(),
             broke: 0,
             lost,
+            ends: true,
+            gone: Arc::default(),
+            silent: Arc::default(),
         }
+    }
+
+    /// Give up, for this reason. (It is kept: Symphonia has room for little of it.)
+    fn give_up(&self, why: Error) -> std::io::Error {
+        *self.lost.lock().unwrap() = Some(why);
+        std::io::Error::other("lost")
     }
 
     /// Look at the next `most` bytes without using them up.
@@ -386,11 +429,15 @@ impl Read for Source {
             return Ok(0);
         }
         loop {
+            if self.gone.load(Ordering::Relaxed) {
+                return Err(self.give_up(Error::Cancelled));
+            }
+            if self.silent.load(Ordering::Relaxed) > NO_SOUND {
+                return Err(self.give_up(not_read("nothing that is sound"))); // (not shown)
+            }
             if self.body.is_none() || self.body_at != self.at {
                 if let Err(why) = self.open() {
-                    // (What it was is kept: Symphonia has room for little of it.)
-                    *self.lost.lock().unwrap() = Some(why);
-                    return Err(std::io::Error::other("lost"));
+                    return Err(self.give_up(why));
                 }
             }
             let Some(body) = &mut self.body else { return Ok(0) };
@@ -399,12 +446,17 @@ impl Read for Source {
                     self.at += read as u64;
                     self.body_at = self.at;
                     self.broke = 0;
+                    self.silent.fetch_add(read as u64, Ordering::Relaxed);
                     return Ok(read);
+                }
+                Ok(_) if end.is_none() && self.ends => {
+                    self.whole = Some(self.skipped + self.at);
+                    return Ok(0);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 // A station that ends has broken off as well: it is the player that begins again.
                 ended => {
-                    if end.is_none() || self.broke >= AGAIN {
+                    if !self.ends || self.broke >= AGAIN {
                         let why = ended.err().map_or_else(|| "it ended".to_string(), |e| e.to_string()); // (not shown)
                         let why = format!("The connection was lost: {why}"); // (not shown)
                         *self.lost.lock().unwrap() = Some(Error::Network(why));

@@ -11,7 +11,9 @@ use super::{left_out, podcasts, Ask};
 use crate::error::{Error, Result};
 use crate::library::{self, Opened};
 use crate::turn::Turn;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 /// Of episodes, so many are remembered: the ones listened to last.
@@ -36,9 +38,55 @@ pub struct Kept {
     pub plain: Vec<String>,
     /// What is switched off, by its plugin's id ([`super::RADIO`], [`super::PODCASTS`]).
     pub off: Vec<String>,
-    /// What a newer app wrote here, which this one does not know: kept as it is.
-    #[serde(flatten)]
-    pub other: serde_json::Map<String, serde_json::Value>,
+    /// The file could not be made sense of, and was put aside here: for the person to be told.
+    #[serde(skip)]
+    pub set_aside: Option<PathBuf>,
+}
+
+/// What the file has, as it is written. Another app may be newer, and keep more in it than
+/// this one knows: whatever this one does not know, or cannot read, stays as it is.
+type Written = Map<String, Value>;
+
+/// A list of things in the file, each read by itself: one that cannot be read does not cost
+/// the others.
+fn each<T: DeserializeOwned>(written: &Written, name: &str) -> Vec<T> {
+    let all = written.get(name).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    all.iter().filter_map(read_one).collect()
+}
+
+fn read_one<T: DeserializeOwned>(one: &Value) -> Option<T> {
+    // (Something that is not there is written in two ways: by leaving it out, or as `null`.)
+    fn said(one: &Value) -> Value {
+        match one {
+            Value::Object(fields) => {
+                fields.iter().filter(|(_, value)| !value.is_null()).map(|(k, v)| (k.clone(), said(v))).collect()
+            }
+            other => other.clone(),
+        }
+    }
+    serde_json::from_value(said(one)).ok()
+}
+
+/// What tells a thing in one of the lists apart from the others there.
+fn id_of(name: &str, one: &Value) -> [String; 2] {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    match name {
+        "stations" => [text(&one["id"]), String::new()],
+        "shows" => [text(&one["feed"]), String::new()],
+        _ => [text(&one["episode"]["id"]), text(&one["show"]["feed"])],
+    }
+}
+
+/// Add to `now` what only `was` has.
+fn add_unknown(now: &mut Value, was: &Value) {
+    if let (Value::Object(now), Value::Object(was)) = (now, was) {
+        for (name, value) in was {
+            match now.get_mut(name) {
+                Some(known) => add_unknown(known, value),
+                None => _ = now.insert(name.clone(), value.clone()),
+            }
+        }
+    }
 }
 
 /// An episode that somebody began to listen to.
@@ -65,7 +113,67 @@ impl Kept {
 
     /// What is in the file. Nothing, where there is none or it cannot be read.
     pub fn read(file: &Path) -> Kept {
-        library::read(file).ok().flatten().unwrap_or_default()
+        match std::fs::read(file) {
+            // (Put aside only in turn: another app may be writing there.)
+            Ok(bytes) if serde_json::from_slice::<Written>(&bytes).is_err() => {
+                let _turn = Turn::wait(file);
+                Kept::written(file).map_or_else(|_| Kept::default(), |(kept, _)| kept)
+            }
+            Ok(bytes) => Kept::of(&serde_json::from_slice(&bytes).unwrap_or_default()),
+            Err(_) => Kept::default(),
+        }
+    }
+
+    /// The file as it is read and as it is written. For whoever has the turn.
+    fn written(file: &Path) -> Result<(Kept, Written)> {
+        match library::read::<Written>(file) {
+            Ok(written) => {
+                let written = written.unwrap_or_default();
+                Ok((Kept::of(&written), written))
+            }
+            Err(Opened::Unreadable(why)) => Err(Error::Unsupported(why)),
+            Err(Opened::SetAside(aside)) => Ok((Kept { set_aside: Some(aside), ..Kept::default() }, Map::new())),
+            Err(_) => Ok(Default::default()),
+        }
+    }
+
+    fn of(written: &Written) -> Kept {
+        Kept {
+            stations: each(written, "stations"),
+            shows: each(written, "shows"),
+            episodes: each(written, "episodes"),
+            plain: each(written, "plain"),
+            off: each(written, "off"),
+            set_aside: None,
+        }
+    }
+
+    /// As it is to be written, over what was there.
+    fn over(&self, was: &Written) -> Result<Value> {
+        let mut now = serde_json::to_value(self)?;
+        for name in ["stations", "shows", "episodes"] {
+            let (Some(now), Some(was)) = (now[name].as_array_mut(), was.get(name).and_then(Value::as_array)) else {
+                continue;
+            };
+            for one in now.iter_mut() {
+                let id = id_of(name, one);
+                if let Some(was) = was.iter().find(|was| id_of(name, was) == id) {
+                    add_unknown(one, was);
+                }
+            }
+            let known = |one: &Value| match name {
+                "stations" => read_one::<Station>(one).is_some(),
+                "shows" => read_one::<Show>(one).is_some(),
+                _ => read_one::<Begun>(one).is_some(),
+            };
+            now.extend(was.iter().filter(|one| !known(one)).cloned());
+        }
+        if let Value::Object(now) = &mut now {
+            for (name, value) in was {
+                now.entry(name.clone()).or_insert_with(|| value.clone());
+            }
+        }
+        Ok(now)
     }
 
     /// Change what is in the file, and give what it says then. It is read anew each time:
@@ -76,13 +184,9 @@ impl Kept {
             std::fs::create_dir_all(folder)?;
         }
         let _turn = Turn::wait(file);
-        let mut kept = match library::read::<Kept>(file) {
-            Ok(kept) => kept.unwrap_or_default(),
-            Err(Opened::Unreadable(why)) => return Err(Error::Unsupported(why)),
-            Err(_) => Kept::default(),
-        };
+        let (mut kept, was) = Kept::written(file)?;
         change(&mut kept);
-        library::write_private(file, serde_json::to_string(&kept)?.as_bytes())?;
+        library::write_private(file, serde_json::to_string(&kept.over(&was)?)?.as_bytes())?;
         Ok(kept)
     }
 

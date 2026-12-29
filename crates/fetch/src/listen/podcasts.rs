@@ -169,6 +169,8 @@ impl List {
     pub fn find(&self, ask: &Ask, wanted: &Wanted, from: usize, most: usize) -> (Vec<Show>, bool) {
         let words = folded(&wanted.words);
         let words: Vec<&str> = words.split_whitespace().collect();
+        // (A name of nothing but signs, such as "!!!", is looked for as it is.)
+        let signs = Some(wanted.words.trim()).filter(|typed| words.is_empty() && !typed.is_empty());
         let language = wanted.language.as_deref().map(|language| two(language).to_ascii_lowercase());
         let fits = |show: &&Show| {
             let spoken = language.as_deref().is_none_or(|language| two(&show.language) == language);
@@ -179,6 +181,7 @@ impl List {
             .shows
             .iter()
             .filter(fits)
+            .filter(|show| signs.is_none_or(|signs| show.title.contains(signs)))
             .filter_map(|show| Some((if words.is_empty() { 0 } else { nearness(show, &words)? }, show)))
             .collect();
         // (The nearest first; among those, the best known, which is how the list is kept.)
@@ -201,28 +204,26 @@ fn two(language: &str) -> &str {
 /// Letters without what is above or below them, in small ones, and nothing between words but
 /// a space: "Les Grosses Têtes" is found by "grosses tetes".
 fn folded(text: &str) -> String {
-    let plain = |c: char| match c {
-        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' | 'ą' => 'a',
-        'ç' | 'ć' | 'č' => 'c',
-        'ď' => 'd',
-        'é' | 'è' | 'ê' | 'ë' | 'ē' | 'ę' | 'ě' => 'e',
-        'ğ' => 'g',
-        'í' | 'ì' | 'î' | 'ï' | 'ī' | 'ı' => 'i',
-        'ł' => 'l',
-        'ñ' | 'ń' | 'ň' => 'n',
-        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'ō' | 'ő' => 'o',
-        'ř' => 'r',
-        'ś' | 'š' | 'ş' | 'ș' => 's',
-        'ť' | 'ţ' | 'ț' => 't',
-        'ú' | 'ù' | 'û' | 'ü' | 'ū' | 'ů' | 'ű' => 'u',
-        'ý' | 'ÿ' => 'y',
-        'ź' | 'ż' | 'ž' => 'z',
-        // (An apostrophe is part of its word in some spellings and left out in others.)
-        '\'' | '’' => '\u{0}',
-        c if c.is_alphanumeric() => c,
-        _ => ' ',
-    };
-    text.chars().flat_map(char::to_lowercase).map(plain).filter(|c| *c != '\u{0}').collect()
+    use unicode_normalization::UnicodeNormalization;
+    let mut out = String::with_capacity(text.len());
+    // (Taken apart: a letter, then what is above it. A wide letter becomes the plain one.)
+    for c in text.nfkd().flat_map(char::to_lowercase) {
+        match c {
+            // What is above and below, and an apostrophe, which is part of its word in some
+            // spellings and left out in others.
+            '\u{300}'..='\u{36f}' | '\'' | '’' => {}
+            'ı' => out.push('i'),
+            'ł' => out.push('l'),
+            'ø' => out.push('o'),
+            'đ' => out.push('d'),
+            'ß' => out.push_str("ss"),
+            'æ' => out.push_str("ae"),
+            'œ' => out.push_str("oe"),
+            c if c.is_alphanumeric() || unicode_normalization::char::is_combining_mark(c) => out.push(c),
+            _ => out.push(' '),
+        }
+    }
+    out
 }
 
 /// How near a show is to what was typed, 0 the nearest. `None` where it is not what was

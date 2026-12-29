@@ -21,8 +21,11 @@ than English the next step down is kept too: fewer shows are made in them. A sho
 Wikidata knows is kept whatever the index thinks of it, and has 400 days: some of the best
 known take their time.
 
-What is left out: shows in pictures, which this is not a player for, and a show with the name of another and as many episodes, give or take a tenth.
-Those are somebody's upload of another's show. The one that has been listed longest stays.
+What is left out: shows in pictures, which this is not a player for, and a show with the name
+of another and as many episodes, give or take a tenth. Those are somebody's upload of
+another's show. The one that has been listed longest stays.
+
+podcasts-weekly.yml beside this file is what makes the list each week.
 
 Reading the whole index takes a few minutes, nearly all of them spent by the disk.
 """
@@ -58,7 +61,8 @@ def field(text, most):
 
 
 def folded(title):
-    return re.sub(r"\W+", " ", title.lower()).strip()
+    # (One of nothing but signs is its signs.)
+    return re.sub(r"\W+", " ", title.lower()).strip() or title.strip()
 
 
 def known(path):
@@ -72,12 +76,12 @@ def known(path):
 
 
 def is_kept(show, made, wikipedias):
-    if show["newestEnclosureUrl"].split("?")[0].lower().endswith(PICTURES):
+    if (show["newestEnclosureUrl"] or "").split("?")[0].lower().endswith(PICTURES):
         return False
     if show["itunesId"] in wikipedias:
         return True
     english = (show["language"] or "en").lower().startswith("en")
-    return show["newestItemPubdate"] > made - ALIVE_FOR and show["priority"] >= (4 if english else 3)
+    return show["newestItemPubdate"] > made - ALIVE_FOR and (show["priority"] or 0) >= (4 if english else 3)
 
 
 def standing(show, wikipedias):

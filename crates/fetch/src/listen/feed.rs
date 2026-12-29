@@ -9,6 +9,7 @@ use super::podcasts::Show;
 use super::{line, may_ask, over_https, picture};
 use crate::error::{Error, Result};
 use crate::http::Http;
+use crate::news::moment;
 use quick_xml::events::{BytesStart, Event};
 use serde::{Deserialize, Serialize};
 
@@ -106,7 +107,7 @@ impl Said {
             // (One without a title is known by how what it says begins, or by its day.)
             title: title.unwrap_or_else(|| line(about.lines().next().unwrap_or_default(), 80)),
             about,
-            published: crate::news::moment(&self.published).filter(|at| *at > 0),
+            published: day(&self.published),
             seconds: seconds(&self.duration),
             address,
             picture: picture(&self.picture),
@@ -119,6 +120,28 @@ impl Said {
 
 fn is_yes(text: &str) -> bool {
     ["yes", "true", "explicit"].contains(&text.trim().to_lowercase().as_str()) // (not shown)
+}
+
+/// When it came out. (The seconds are often left out, and the hour has one digit in some.)
+fn day(text: &str) -> Option<i64> {
+    let words: Vec<String> = text
+        .split_whitespace()
+        .map(|word| match word.split(':').collect::<Vec<_>>()[..] {
+            [hour, minute] => format!("{hour:0>2}:{minute}:00"),
+            [hour, minute, second] if hour.len() == 1 => format!("0{hour}:{minute}:{second}"),
+            _ => word.to_string(),
+        })
+        .collect();
+    // (Zones of North America, which the standard names, and the way they are said in numbers.)
+    let zone = match words.last().map(String::as_str) {
+        Some("EDT") => "-0400",
+        Some("EST" | "CDT") => "-0500",
+        Some("CST" | "MDT") => "-0600",
+        Some("MST" | "PDT") => "-0700",
+        Some("PST") => "-0800",
+        _ => return moment(&words.join(" ")).filter(|at| *at > 0),
+    };
+    moment(&format!("{} {zone}", words[..words.len() - 1].join(" "))).filter(|at| *at > 0)
 }
 
 /// "3723", "62:03" or "1:02:03".
@@ -186,8 +209,9 @@ pub fn read(text: &str, address: &str) -> Option<Feed> {
             Event::Start(tag) => {
                 let name = String::from_utf8_lossy(tag.name().as_ref()).to_lowercase();
                 match name.as_str() {
-                    "rss" | "rdf:rdf" => a_feed = true,     // (not shown)
-                    "item" => item = Some(Said::default()), // (not shown)
+                    "rss" | "rdf:rdf" => a_feed = true, // (not shown)
+                    // (What is on live at some hour is announced as if it were an episode.)
+                    "item" | "podcast:liveitem" => item = Some(Said::default()), // (not shown)
                     _ => {}
                 }
                 // (Nothing real is this deep.)
@@ -203,6 +227,12 @@ pub fn read(text: &str, address: &str) -> Option<Feed> {
             }
             Event::End(tag) => {
                 let name = String::from_utf8_lossy(tag.name().as_ref()).to_lowercase();
+                if name == "podcast:liveitem" {
+                    // (not shown)
+                    item = None;
+                    inside.truncate(inside.iter().rposition(|open| *open == name).unwrap_or(inside.len()));
+                    continue;
+                }
                 if name == "item" {
                     // (not shown)
                     episodes.extend(item.take().and_then(Said::episode));
@@ -223,10 +253,15 @@ pub fn read(text: &str, address: &str) -> Option<Feed> {
     if !a_feed || title.is_empty() {
         return None;
     }
-    // (Most feeds are in this order already. One without a day stays where it is.)
-    if episodes.iter().all(|episode| episode.published.is_some()) {
-        episodes.sort_by_key(|episode| std::cmp::Reverse(episode.published));
+    // (Most feeds are in this order already. One without a day stays with the one before it.)
+    let mut before = i64::MAX;
+    let mut dated: Vec<(i64, Episode)> = Vec::with_capacity(episodes.len());
+    for episode in episodes {
+        before = episode.published.unwrap_or(before);
+        dated.push((before, episode));
     }
+    dated.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let episodes = dated.into_iter().map(|(_, episode)| episode).collect();
     let about = plain(&show.about);
     let author = if show.author.trim().is_empty() { &show.owner } else { &show.author };
     let site = over_https(show.link.trim());

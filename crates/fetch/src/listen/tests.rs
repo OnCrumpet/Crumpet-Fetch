@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex};
 struct Air {
     answers: Mutex<HashMap<String, Vec<Answer>>>,
     asked: Mutex<Vec<String>>,
+    /// There is no connection.
+    offline: bool,
 }
 
 #[derive(Clone, Default)]
@@ -61,6 +63,9 @@ impl Http for Air {
 
     fn listen(&self, url: &str, fits: &dyn Fn(&str) -> bool, from: u64, _: bool) -> Result<Heard> {
         assert!(fits(url), "{url} was asked, which does not fit");
+        if self.offline {
+            return Err(Error::Network("offline".into()));
+        }
         let answer = self.answer(url)?;
         Ok(Heard {
             landed: url.into(),
@@ -70,6 +75,10 @@ impl Http for Air {
             names_every: answer.names_every,
             body: Box::new(Cursor::new(answer.bytes[from as usize..].to_vec())),
         })
+    }
+
+    fn is_there(&self, _: &str) -> bool {
+        !self.offline
     }
 
     fn download(
@@ -265,6 +274,20 @@ fn a_list_of_podcasts_is_read_the_best_known_first() {
 }
 
 #[test]
+fn a_podcast_is_found_however_its_letters_are_written() {
+    let titles = ["İstanbul Sohbetleri", "NHK ジャーナル", "Ещё раз", "Straße", "!!!", "E\u{301}cho"];
+    let line = |(n, title): (usize, &&str)| format!("{n}\t1\ten\t\tn\t{title}\t\thttps://a.example/{n}\t\t\n");
+    let text = "crumpet podcasts 1 2026-12-26\n".to_string() + &titles.iter().enumerate().map(line).collect::<String>();
+    let list = List::read(&packed(&text)[..]).unwrap();
+    let ask = ask(&Folder::new());
+    for (words, at) in [("istanbul", 0), ("ＮＨＫ", 1), ("еще", 2), ("strasse", 3), ("!!!", 4), ("écho", 5)] {
+        let wanted = podcasts::Wanted { words: words.into(), ..Default::default() };
+        let found: Vec<_> = list.find(&ask, &wanted, 0, 9).0.into_iter().map(|show| show.title).collect();
+        assert_eq!(found, [titles[at]], "{words}");
+    }
+}
+
+#[test]
 fn a_podcast_is_found_by_its_title_or_makers_the_nearest_first() {
     let list = List::read(&packed(LIST)[..]).unwrap();
     let folder = Folder::new();
@@ -404,6 +427,7 @@ fn heard(air: Air, address: &str, plain: bool) -> Result<(Codec, Vec<u8>, String
     let mut part = [0; 7];
     loop {
         match sound.body.read(&mut part) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Ok(0) | Err(_) => break,
             Ok(some) => all.extend_from_slice(&part[..some]),
         }
@@ -431,6 +455,9 @@ fn a_station_is_asked_over_https_first_and_over_plain_http_only_once_agreed() {
     }
     let (codec, sound, _) = heard(only(), "http://a.example:8000/live", true).unwrap();
     assert_eq!((codec, &sound[..]), (Codec::Aac, &b"plain"[..]));
+    // Without a connection there is nothing to agree to.
+    let away = heard(Air { offline: true, ..only() }, "http://a.example:8000/live", false);
+    assert!(matches!(away, Err(Error::Network(_))), "{away:?}");
     // Nothing at home, whoever agreed.
     for home in
         ["http://192.168.1.1/", "http://localhost:631/", "http://[::1]/", "http://router/", "file:///etc/passwd"]
@@ -553,11 +580,17 @@ fn a_station_is_read_as_it_comes_and_plain_http_on_the_way_is_asked_about() {
     use std::io::BufRead;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
+    // One that answers, and not over https.
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let plain = other.local_addr().unwrap().to_string();
+    std::thread::spawn(move || other.incoming().for_each(drop));
+    let leads_on = format!("HTTP/1.1 302 Found\r\nLocation: http://{plain}/live\r\n");
     let server = std::thread::spawn(move || {
         let mut asked = Vec::new();
         for answer in [
             "HTTP/1.1 200 OK\r\nContent-Type: Audio/MPEG; x=y\r\nicy-metaint: 16000\r\n\r\nlive".to_string(),
             "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 5-9/10\r\nContent-Length: 5\r\nConnection: close\r\n\r\n56789".into(),
+            leads_on + "Content-Length: 0\r\nConnection: close\r\n\r\n",
             "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/live\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
         ] {
             let (stream, _) = listener.accept().unwrap();
@@ -582,7 +615,10 @@ fn a_station_is_read_as_it_comes_and_plain_http_on_the_way_is_asked_about() {
     part.body.read_to_string(&mut rest).unwrap();
     assert_eq!(rest, "56789");
     let led_on = http.listen(&address, &|_| true, 0, false).map(|heard| heard.landed);
-    assert!(matches!(&led_on, Err(Error::PlainHttp { host, .. }) if host == "127.0.0.1:1"), "{led_on:?}");
+    assert!(matches!(&led_on, Err(Error::PlainHttp { host, .. }) if *host == plain), "{led_on:?}");
+    // Where nothing answers at all there is nothing to agree to.
+    let nowhere = http.listen(&address, &|_| true, 0, false).map(|heard| heard.landed);
+    assert!(matches!(nowhere, Err(Error::Network(_))), "{nowhere:?}");
     let asked = server.join().unwrap();
     assert!(asked[0].contains("icy-metadata: 1") && !asked[0].contains("range:"));
     assert!(asked[1].contains("range: bytes=5-\r\n"));
@@ -621,6 +657,94 @@ fn a_picture_is_fetched_once_and_never_from_the_persons_own_network() {
     assert_eq!(fetch_picture(&air, &ask(&folder), "https://a.example/i.png"), Some(file));
     assert_eq!(fetch_picture(&air, &ask(&folder), "https://192.168.1.1/i.png"), None);
     assert_eq!(air.asked(), ["https://a.example/i.png"]);
+}
+
+/// A name on the internet may lead to the router: what counts is where it leads.
+#[cfg(feature = "net")]
+#[test]
+fn a_name_that_leads_home_is_not_asked() {
+    let router = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    router.set_nonblocking(true).unwrap();
+    let port = router.local_addr().unwrap().port();
+    let http = crate::http::NetHttp::with_options(None, "https://api.example", false);
+    let address = format!("http://localhost:{port}/reboot");
+    assert!(http.listen(&address, &|_| true, 0, true).is_err());
+    assert!(!http.is_there(&address));
+    assert!(router.accept().is_err(), "it was asked");
+}
+
+/// One thing this app cannot read, or does not know, costs none of the others.
+#[test]
+fn what_a_newer_app_wrote_of_a_thing_stays_with_it() {
+    use kept::Kept;
+    let folder = Folder::new();
+    let file = Kept::file(&folder.path().join("library.json"));
+    let written = r#"{"stations":[{"id":"a","tags":null,"name":"A","colour":"red"},{"id":7,"name":"odd"},{"id":"b"}],
+        "episodes":[{"at":5.0,"episode":{"id":"e","chapters":[1]},"show":{"feed":"f"}}],"off":["listen:radio"]}"#;
+    std::fs::write(&file, written).unwrap();
+    let ids = |kept: &Kept| kept.stations.iter().map(|station| station.id.clone()).collect::<Vec<_>>();
+    let kept = Kept::read(&file);
+    assert_eq!((ids(&kept), kept.is_on(RADIO)), (vec!["a".to_string(), "b".into()], false));
+    let (show, episode) = (kept.episodes[0].show.clone(), kept.episodes[0].episode.clone());
+    let b = kept.stations[1].clone();
+    Kept::change(&file, |kept| {
+        kept.turn_station(&b);
+        kept.listened(&show, &episode, 9.0, None);
+    })
+    .unwrap();
+    let said: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!((&said["stations"][0]["colour"], said["stations"].as_array().unwrap().len()), (&"red".into(), 2));
+    assert_eq!(said["stations"][1], serde_json::json!({"id": 7, "name": "odd"}));
+    assert_eq!((&said["episodes"][0]["at"], &said["episodes"][0]["episode"]["chapters"]), (&9.0.into(), &[1].into()));
+    // One that is broken is put aside, and whoever finds it is told, also who only looked.
+    std::fs::write(&file, "{").unwrap();
+    assert!(Kept::read(&file).set_aside.is_some_and(|aside| aside.exists()));
+}
+
+#[test]
+fn a_feed_with_odd_days_is_still_the_newest_first() {
+    let item = |name: &str, day: &str| {
+        let sound = format!(r#"<enclosure url="https://c.example/{name}.mp3" type="audio/mpeg"/>"#);
+        format!("<item><title>{name}</title><pubDate>{day}</pubDate>{sound}</item>")
+    };
+    let live = r#"<podcast:liveItem status="ended"><title>Live</title><itunes:image href="https://c.example/l.png"/>
+        <enclosure url="https://c.example/live.mp3" type="audio/mpeg"/></podcast:liveItem>"#;
+    let text = format!(
+        r#"<rss><channel><title>T</title><itunes:image href="https://c.example/t.png"/>{live}{}{}{}{}</channel></rss>"#,
+        item("old", "Mon, 01 Dec 2025 15:42 +0000"),
+        item("beside", ""),
+        item("east", "Tue, 02 Dec 2025 6:00:00 EST"),
+        item("new", "Tue, 02 Dec 2025 10:59:00 GMT"),
+    );
+    let feed = feed::read(&text, "https://c.example/f").unwrap();
+    let titles: Vec<_> = feed.episodes.iter().map(|episode| episode.title.as_str()).collect();
+    assert_eq!(titles, ["east", "new", "old", "beside"]);
+    assert_eq!(feed.episodes[0].published, Some(1_764_673_200));
+    assert_eq!(feed.show.picture.as_deref(), Some("https://c.example/t.png"));
+}
+
+/// Two megabytes of `&` took minutes: each was looked behind to the end.
+#[test]
+fn a_feed_of_nothing_but_signs_is_read_in_no_time() {
+    let text = format!(
+        r#"<rss><channel><title>T</title><description><![CDATA[{}]]></description></channel></rss>"#,
+        "&".repeat(2 << 20)
+    );
+    let begun = std::time::Instant::now();
+    assert!(feed::read(&text, "https://c.example/f").unwrap().about.starts_with("&&"));
+    assert!(begun.elapsed() < Duration::from_secs(20), "{:?}", begun.elapsed());
+}
+
+#[test]
+fn a_live_stream_with_no_sound_in_its_pieces_comes_to_an_end() {
+    let list = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:1\n1.ts\n2.ts\n";
+    let air = Air::default().with("https://a.example/l", "audio/mpegurl", list).with(
+        "https://a.example/1.ts",
+        "",
+        packet(0x102, true, b"pictures"),
+    );
+    let air = air.with("https://a.example/2.ts", "", packet(0x102, true, b"pictures"));
+    assert!(matches!(heard(air, "https://a.example/l", false), Err(Error::Network(_))));
 }
 
 #[test]

@@ -7,6 +7,7 @@
 use super::decode::{From, Reading, RATE};
 use crate::speakers::{Listens, Speakers, Took, AHEAD, BLOCK};
 use crumpet_fetch::error::Error;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -113,6 +114,15 @@ enum Fed {
 struct Feed {
     coming: Receiver<Fed>,
     seek: Sender<(u32, f64)>,
+    /// Nobody listens to it any more.
+    gone: Arc<AtomicBool>,
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        // (It may be fetching for long before it has something to give, and finds out then.)
+        self.gone.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Begin to fetch and decode. It ends by itself once nobody listens any more.
@@ -120,22 +130,32 @@ fn feed(item: &Item) -> Feed {
     let (give, coming) = sync_channel(READY);
     let (seek, sought) = channel();
     let item = item.clone();
+    let gone = Arc::new(AtomicBool::new(false));
+    let stop = gone.clone();
     let _ = std::thread::Builder::new().name("listen-ahead".into()).spawn(move || {
         // (not shown)
-        if let Err(why) = decode(&item, &give, &sought) {
+        if let Err(why) = decode(&item, &give, &sought, &stop) {
             let _ = give.send(Fed::Failed(why));
         }
     });
-    Feed { coming, seek }
+    Feed { coming, seek, gone }
 }
 
-fn decode(item: &Item, give: &SyncSender<Fed>, sought: &Receiver<(u32, f64)>) -> Result<(), Error> {
-    let mut reading = Reading::open(&item.from)?;
+fn decode(
+    item: &Item,
+    give: &SyncSender<Fed>,
+    sought: &Receiver<(u32, f64)>,
+    gone: &Arc<AtomicBool>,
+) -> Result<(), Error> {
+    let open = || Reading::open_while(&item.from, item.live, gone.clone());
+    let mut reading = open()?;
     if give.send(Fed::Is(reading.seconds, reading.playing.clone())).is_err() {
         return Ok(());
     }
     let (mut turn, mut to) = (0, (item.at > 0.0 && !item.live).then_some(item.at));
     let mut some: Vec<f32> = Vec::new();
+    // Where the sound has come to, for the end of what says nowhere how long it is.
+    let mut come = 0.0;
     loop {
         // (Only the last of several counts.)
         while let Ok((asked, place)) = sought.try_recv() {
@@ -143,11 +163,19 @@ fn decode(item: &Item, give: &SyncSender<Fed>, sought: &Receiver<(u32, f64)>) ->
         }
         if let Some(place) = to.take() {
             some.clear();
-            reading.seek(place)?;
+            if let Err(why) = reading.seek(place) {
+                // (Where the server does not say how long it is, the way back is from its
+                // beginning.)
+                if reading.is_file || matches!(why, Error::Network(_) | Error::Cancelled) {
+                    return Err(why);
+                }
+                reading = open()?;
+                reading.seek(place)?;
+            }
         }
         let Some(mut at) = reading.next(&mut some)? else {
             some.resize(BLOCK * 2, 0.0);
-            let last = Fed::Block { turn, at: reading.seconds.unwrap_or(0.0), sound: std::mem::take(&mut some) };
+            let last = Fed::Block { turn, at: reading.seconds.unwrap_or(come), sound: std::mem::take(&mut some) };
             if give.send(last).is_err() || give.send(Fed::Ended(turn)).is_err() {
                 return Ok(());
             }
@@ -157,17 +185,19 @@ fn decode(item: &Item, give: &SyncSender<Fed>, sought: &Receiver<(u32, f64)>) ->
                 Err(_) => return Ok(()),
             }
             // (From its end Symphonia does not find the way back in every kind of file.)
-            reading = Reading::open(&item.from)?;
+            reading = open()?;
             continue;
         };
-        while some.len() >= BLOCK * 2 {
-            let rest = some.split_off(BLOCK * 2);
-            let sound = std::mem::replace(&mut some, rest);
-            if give.send(Fed::Block { turn, at, sound }).is_err() {
+        let (whole, _) = some.as_chunks::<{ BLOCK * 2 }>();
+        let given = whole.len() * BLOCK * 2;
+        for block in whole {
+            if give.send(Fed::Block { turn, at, sound: block.to_vec() }).is_err() {
                 return Ok(());
             }
             at += BLOCK as f64 / f64::from(RATE);
         }
+        some.drain(..given);
+        come = at;
     }
 }
 
@@ -407,9 +437,10 @@ impl<Device: Listens, Tell: FnMut(Now), Open: FnMut() -> Option<Device>> Playing
                     return self.failed(why);
                 }
                 Err(TryRecvError::Empty) => return,
+                // (It says why it ends, always. This one fell over something in the file.)
                 Err(TryRecvError::Disconnected) => {
-                    self.feed = None;
-                    return;
+                    let why = crumpet_fetch::told::Told::new("This kind of sound cannot be played here.");
+                    return self.stop_for(why.into());
                 }
             }
         }

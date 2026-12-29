@@ -1,7 +1,7 @@
 //! Decode so many seconds of an address, and say what came of it: to try a station or an
 //! episode with no speakers.
 //!
-//!     cargo run -p crumpet-fetch-listen --example ear -- 20 <address> [plain] [at=600] [wav=out.wav]
+//!     cargo run -p crumpet-fetch-listen --example ear -- 20 <address> [live] [plain] [at=600] [wav=out.wav]
 
 use crumpet_fetch_listen::{From, Reading, RATE};
 use std::sync::Arc;
@@ -13,10 +13,11 @@ fn main() {
     let to: Option<f64> = args.iter().find_map(|a| a.strip_prefix("at=")).map(|a| a.parse().unwrap());
     let http: Arc<dyn crumpet_fetch::http::Http> = Arc::new(crumpet_fetch::http::NetHttp::new(None));
     let begun = Instant::now();
-    let mut reading = match Reading::open(&match args[1].contains("://") {
+    let from = match args[1].contains("://") {
         true => From::address(http, args[1].clone(), plain),
         false => From::file(&args[1]),
-    }) {
+    };
+    let mut reading = match Reading::open(&from, args.iter().any(|a| a == "live")) {
         Ok(r) => r,
         Err(e) => {
             println!("NOT OPENED {e:?} {}", args[1]);

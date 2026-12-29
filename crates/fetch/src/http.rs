@@ -9,6 +9,11 @@ use crate::error::{Error, Result};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+#[cfg(feature = "net")]
+use ureq::unversioned::{
+    resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
+    transport::DefaultConnector,
+};
 
 /// How much of a source's request allowance is left, as the source last reported it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +95,12 @@ pub trait Http: Send + Sync {
         _plain: bool,
     ) -> Result<crate::listen::stream::Heard> {
         Err(Error::Unsupported(format!("cannot listen to {url}"))) // (not shown)
+    }
+
+    /// Does anything answer at this address, without asking it for something? Where a stranger's
+    /// address has no https, that tells one that only has plain http from no connection at all.
+    fn is_there(&self, _url: &str) -> bool {
+        true
     }
 
     /// Stream a file to `dest`, reporting `(bytes so far, total if known)`. The callback
@@ -327,6 +338,60 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn is_local_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            // Unique local (fc00::/7) and link-local (fe80::/10).
+            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Does a name that leads here lead to the person's own device or network, or to nowhere on
+/// the internet? The same as [`is_local_ip`], and what no website has: "this device"
+/// (`0.0.0.0`), many at once, and what a provider or a private network such as Tailscale
+/// gives to those within it (100.64.0.0/10).
+#[cfg(feature = "net")]
+fn is_at_home(ip: std::net::IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    let within = match ip {
+        std::net::IpAddr::V4(v4) => v4.is_broadcast() || (v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64),
+        std::net::IpAddr::V6(_) => false,
+    };
+    is_local_ip(ip) || ip.is_unspecified() || ip.is_multicast() || within
+}
+
+/// Looks up names, and passes over the addresses that are on the person's own network: a
+/// stranger's name may lead there, where being asked is enough to change something. (What is
+/// written as a number has been looked at before it is asked.)
+#[cfg(feature = "net")]
+#[derive(Debug, Default)]
+struct Outside(DefaultResolver);
+
+#[cfg(feature = "net")]
+impl Resolver for Outside {
+    fn resolve(
+        &self,
+        url: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> std::result::Result<ResolvedSocketAddrs, ureq::Error> {
+        let found = self.0.resolve(url, config, timeout)?;
+        let host = url.host().unwrap_or_default().trim_matches(['[', ']']);
+        if host.parse::<std::net::IpAddr>().is_ok() {
+            return Ok(found);
+        }
+        let mut outside = self.empty();
+        found.iter().filter(|at| !is_at_home(at.ip())).for_each(|at| outside.push(*at));
+        match outside.is_empty() {
+            true => Err(ureq::Error::HostNotFound),
+            false => Ok(outside),
+        }
+    }
+}
+
 /// Whether an address is on the person's own device or network: `localhost`, a
 /// private or link-local IP address, a name with no dot (`nas`), or one under
 /// `.local`, `.lan`, `.internal` or `.home.arpa`. Only such addresses are asked over
@@ -346,14 +411,7 @@ pub fn is_local(url: &str) -> bool {
         return false;
     }
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        return match ip {
-            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-            std::net::IpAddr::V6(v6) => {
-                let first = v6.segments()[0];
-                // Unique local (fc00::/7) and link-local (fe80::/10).
-                v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
-            }
-        };
+        return is_local_ip(ip);
     }
     host == "localhost"
         || !host.contains('.')
@@ -429,6 +487,12 @@ pub struct NetHttp {
     /// http (see `allow_plain_http`): through the proxy, if there is one.
     plain: ureq::Agent,
     plain_stopping: ureq::Agent,
+    /// For a stranger's address that is asked over plain http (see [`Http::listen`]): never
+    /// one on the person's own network, whatever its name leads to.
+    outside: ureq::Agent,
+    outside_direct: ureq::Agent,
+    /// The environment names a proxy.
+    has_proxy: bool,
     /// What `NO_PROXY` says not to send through the proxy, as it was at start.
     no_proxy: Vec<String>,
     github_token: Option<String>,
@@ -530,7 +594,7 @@ impl NetHttp {
     pub fn with_options(github_token: Option<String>, github_api: &str, proxy_from_env: bool) -> NetHttp {
         // Each agent: whether through the proxy the environment names, whether only
         // https, and whether redirects are followed.
-        let make = |proxy: bool, https_only: bool, follow: bool| -> ureq::Agent {
+        let config = |proxy: bool, https_only: bool, follow: bool| {
             ureq::Agent::config_builder()
                 .timeout_connect(Some(Duration::from_secs(15)))
                 // A server that goes quiet for this long, mid-answer or mid-download,
@@ -544,7 +608,15 @@ impl NetHttp {
                 // comes back as an answer, and `status_of` sorts them.
                 .http_status_as_error(false)
                 .build()
-                .new_agent()
+        };
+        let make = |proxy, https_only, follow| config(proxy, https_only, follow).new_agent();
+        let outside = |proxy: bool| {
+            let config = config(proxy, false, false);
+            match config.proxy() {
+                // (The one address looked up is then the proxy's own.)
+                Some(_) => config.new_agent(),
+                None => ureq::Agent::with_parts(config, DefaultConnector::default(), Outside::default()),
+            }
         };
         // The person's own devices are never reached through a proxy: it is out on
         // the internet, and they are not.
@@ -559,6 +631,9 @@ impl NetHttp {
             direct_stopping: make(false, true, false),
             plain: make(true, false, true),
             plain_stopping: make(true, false, false),
+            outside: outside(true),
+            outside_direct: outside(false),
+            has_proxy: proxy_from_env && ureq::Proxy::try_from_env().is_some(),
             no_proxy: no_proxy_from_env(),
             github_token: github_token.filter(|t| !t.trim().is_empty()),
             github_api: format!("{}/", github_api.trim_end_matches('/')),
@@ -698,8 +773,8 @@ impl NetHttp {
         for _ in 0..8 {
             fitting(&here, fits)?;
             let agent = match plain && !bypasses_proxy(&self.no_proxy, &here) {
-                true => &self.plain_stopping,
-                false if plain => &self.local_stopping,
+                true => &self.outside,
+                false if plain => &self.outside_direct,
                 false => self.stopping_for(&here),
             };
             let ask = || {
@@ -727,6 +802,10 @@ impl NetHttp {
             };
             let answer = match asked {
                 Ok(answer) if answer.status().as_u16() < 400 => answer,
+                // (No connection at all is no reason to ask for a plain one.)
+                Err(e) if only_plain.as_deref().is_some_and(|url| !self.is_there(url)) => {
+                    return Err(Error::Network(describe_transport_error(&here, &e)))
+                }
                 _ if only_plain.is_some() => return Err(ask_first(only_plain.unwrap_or_default())),
                 Ok(answer) => answer,
                 Err(e) => return Err(Error::Network(describe_transport_error(&here, &e))),
@@ -1080,6 +1159,19 @@ impl Http for NetHttp {
             names_every: number("icy-metaint").and_then(|every| usize::try_from(every).ok()).filter(|every| *every > 0),
             body: Box::new(answer.into_body().into_reader()),
         })
+    }
+
+    fn is_there(&self, url: &str) -> bool {
+        if self.has_proxy && !bypasses_proxy(&self.no_proxy, url) {
+            return true;
+        }
+        let Ok(url) = url.parse::<ureq::http::Uri>() else { return false };
+        let port = url.port_u16().unwrap_or(if url.scheme_str() == Some("https") { 443 } else { 80 });
+        let Some(host) = url.host().map(|host| host.trim_matches(['[', ']'])) else { return false };
+        let Ok(found) = std::net::ToSocketAddrs::to_socket_addrs(&(host, port)) else { return false };
+        let as_written = host.parse::<std::net::IpAddr>().is_ok();
+        let mut found = found.filter(|at| as_written || !is_at_home(at.ip())).take(3);
+        found.any(|at| std::net::TcpStream::connect_timeout(&at, Duration::from_secs(5)).is_ok())
     }
 
     fn get_range(&self, url: &str, from: u64, length: u64) -> Result<Vec<u8>> {
@@ -1821,6 +1913,10 @@ impl<H: Http> Http for CachedHttp<H> {
         self.inner.listen(url, fits, from, plain)
     }
 
+    fn is_there(&self, url: &str) -> bool {
+        self.inner.is_there(url)
+    }
+
     fn get(&self, url: &str) -> Result<String> {
         self.cached(url, || self.inner.get(url))
     }
@@ -1982,6 +2078,10 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
         plain: bool,
     ) -> Result<crate::listen::stream::Heard> {
         (**self).listen(url, fits, from, plain)
+    }
+
+    fn is_there(&self, url: &str) -> bool {
+        (**self).is_there(url)
     }
 
     fn get_range(&self, url: &str, from: u64, length: u64) -> Result<Vec<u8>> {
