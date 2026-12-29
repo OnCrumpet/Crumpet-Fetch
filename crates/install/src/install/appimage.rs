@@ -169,6 +169,10 @@ pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
     if let Some(folder) = super::amazon::folder_of(dirs, program) {
         return std::fs::remove_dir_all(folder).is_ok();
     }
+    // One from itch.io.
+    if let Some(folder) = super::itch::folder_of(dirs, program) {
+        return std::fs::remove_dir_all(folder).is_ok();
+    }
     match unpacked_folder(program) {
         Some(folder) => std::fs::remove_dir_all(folder).is_ok(),
         None => std::fs::remove_file(program).is_ok(),

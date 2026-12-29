@@ -28,6 +28,7 @@ pub mod finish;
 mod flatpak;
 mod flatpak_size;
 pub mod gog;
+pub mod itch;
 pub mod journal;
 mod launch;
 pub mod launcher;
@@ -353,7 +354,7 @@ fn execute_step(
     }
 
     if plan.action == Action::ItchGame {
-        return Err(Error::Unsupported("Games from itch.io can't be installed from here yet.".to_string()));
+        return itch::carry_out(app, http, dirs, asset, open, accepted, progress);
     }
 
     if plan.action == Action::Torrent {
@@ -574,7 +575,11 @@ fn execute_step(
                 let address = crumpet_fetch_accounts::store_account::file_address(http, &bought)?;
                 http.download_resuming(&address, &staged, progress)?
             }
-            None => http.download_resuming(&asset.url, &staged, progress)?,
+            // The same with itch.io, for the account that signed in.
+            None => match crumpet_fetch::account::ItchDownload::read(&asset.url) {
+                Some(file) => http.download_resuming(&itch::address_of(http, &file)?, &staged, progress)?,
+                None => http.download_resuming(&asset.url, &staged, progress)?,
+            },
         },
     };
     let size = std::fs::metadata(&staged).map(|file| file.len()).unwrap_or(0);

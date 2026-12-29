@@ -1091,6 +1091,24 @@ fn written_in(folder: &Path, at_home: bool, passing: bool, depth: usize) -> u64 
     total
 }
 
+/// The launcher, before anything is set up with it: fetched where it is not here, and said
+/// to be out of reach where this device cannot run it.
+pub(crate) fn get_ready(
+    http: &dyn Http,
+    dirs: &Dirs,
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<PathBuf> {
+    if python(dirs).is_none() && find_runner(dirs).is_none() {
+        return Err(crate::said::needs(
+            "Install Python 3 to set up Windows programs.",
+            "Windows programs need Python 3 to be set up here, and it isn't on this device.",
+            crumpet_fetch::told::Helper::Python,
+        ));
+    }
+    crate::install::stage::on(Stage::GettingReady);
+    runner_to_install_with(http, dirs, progress)
+}
+
 /// Set a downloaded Windows installer up as an app: the whole of it, start to finish.
 /// Returns what starts the app. In the folder its address gives (see [`folder_for`]).
 pub fn install(
@@ -1115,15 +1133,7 @@ pub fn install_in(
     accepted: &[String],
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<PathBuf> {
-    if python(dirs).is_none() && find_runner(dirs).is_none() {
-        return Err(crate::said::needs(
-            "Install Python 3 to set up Windows programs.",
-            "Windows programs need Python 3 to be set up here, and it isn't on this device.",
-            crumpet_fetch::told::Helper::Python,
-        ));
-    }
-    crate::install::stage::on(Stage::GettingReady);
-    let runner = runner_to_install_with(http, dirs, progress)?;
+    let runner = get_ready(http, dirs, progress)?;
     let prefix = folder.join("prefix");
     std::fs::create_dir_all(&prefix)?;
     let before = Before::of(folder);

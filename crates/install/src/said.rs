@@ -297,6 +297,18 @@ pub fn sign_in_to_epic() -> Error {
         .into()
 }
 
+/// itch.io gives a game's files to other programs only for somebody who signed in, a free
+/// one's too.
+pub fn sign_in_to_itch() -> Error {
+    use crumpet_fetch::told::Account;
+    Told::new("Sign in to itch.io to install this game.")
+        .detail(
+            "itch.io gives a game's files only to somebody who is signed in. You can also get it on its page there.",
+        )
+        .action(Action::SignIn(Account::Itch))
+        .into()
+}
+
 /// Epic no longer takes the sign-in that was kept.
 pub fn sign_in_to_epic_again() -> Error {
     use crumpet_fetch::told::Account;
