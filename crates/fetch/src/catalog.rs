@@ -604,7 +604,8 @@ impl Catalog {
         catalog.sources.push(Arc::new(
             crate::source::amazon::Amazon::new(catalog.amazon_owned.clone(), &platform).in_country(country),
         ));
-        catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared).in_country(country)));
+        catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared.clone()).in_country(country)));
+        catalog.sources.push(Arc::new(crate::source::huggingface::HuggingFace::new(shared, &platform)));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
         let (own, _) = crate::recipe::read_folder(&dirs.config.join("recipes"));
@@ -1749,6 +1750,7 @@ impl Catalog {
                 None if self.platform.runs_android() && crate::source::fdroid::is_its_own(asset) => {
                     crate::compat::through_teacake(&info, &self.platform)
                 }
+                None if info.format == crate::asset::Format::AiModel => crate::compat::model(asset, &self.platform),
                 None => evaluate(&info, &self.platform),
             };
             if verdict.usable() && self.prefer.wants(info.format) {
@@ -2081,6 +2083,7 @@ impl Catalog {
             | SourceKind::Amazon
             | SourceKind::Launchers
             | SourceKind::XboxCloud
+            | SourceKind::HuggingFace
             | SourceKind::GooglePlay
             | SourceKind::Own
             | SourceKind::Repo
@@ -2249,6 +2252,14 @@ impl Catalog {
             .chain(
                 (kind == SourceKind::Epic)
                     .then(|| source.browse("games", None, limit))
+                    .flatten()
+                    .into_iter()
+                    .flat_map(|b| b.apps),
+            )
+            // (Hugging Face's list is not for the home page: only for who goes there.)
+            .chain(
+                (kind == SourceKind::HuggingFace)
+                    .then(|| source.browse("ai", None, limit))
                     .flatten()
                     .into_iter()
                     .flat_map(|b| b.apps),

@@ -264,6 +264,7 @@ pub(crate) fn can_be_taken_at_its_name(app: &AppSummary) -> bool {
         // [A guess at what enough is: its well-known apps have tens of thousands.]
         SourceKind::OpenStore => app.downloads.is_some_and(|count| count >= 1_000),
         SourceKind::Torrent => app.verified,
+        SourceKind::HuggingFace => used_by(10_000),
         SourceKind::Own | SourceKind::Retro => false,
         // A test version is not the app someone typed the name of.
         SourceKind::Winget => crate::cautions::finished_of(&app.id).is_none(),
@@ -451,6 +452,8 @@ fn liked(app: &AppSummary) -> f32 {
         SourceKind::Aur => 1_500.0,
         // People who have the whole of a torrent.
         SourceKind::Torrent => 2_000.0,
+        // Downloads from Hugging Face in the last month.
+        SourceKind::HuggingFace => 1_000_000.0,
         // Epic, Amazon, makers' launchers and distribution repositories publish no such number.
         SourceKind::Epic
         | SourceKind::Amazon

@@ -61,6 +61,13 @@ impl Verdict {
         Verdict::no(reason)
     }
 
+    /// An AI model larger than the device can hold while it runs.
+    pub fn not_enough_memory(needs: u64, has: u64) -> Verdict {
+        // (Rounded up: "needs about 8 GB, this device has 8 GB" would read as a mistake.)
+        let gb = |bytes: u64| bytes.div_ceil(crate::memory::GB);
+        Verdict::no(format!("Needs about {} GB of memory free. This device has {} GB in all.", gb(needs), gb(has)))
+    }
+
     pub fn from_fedora() -> Verdict {
         Verdict {
             level: Level::Native,
@@ -71,6 +78,24 @@ impl Verdict {
     pub fn usable(&self) -> bool {
         self.level != Level::Incompatible
     }
+}
+
+/// Does an AI model run on this device? One that fits its memory, on a system that an app
+/// which runs models can be set up on.
+pub fn model(asset: &crate::model::Asset, p: &Platform) -> Verdict {
+    use crate::source::huggingface::{part_of, runner, Runner};
+    let Some(runner) = runner(p) else {
+        return Verdict::no("No app that runs AI models can be set up on this device.");
+    };
+    if runner == Runner::Jan && part_of(&asset.name).is_some() {
+        return Verdict::no("It comes in several files, which Crumpet Market does not install yet.");
+    }
+    let verdict = crate::memory::verdict(asset.size, &asset.name, p);
+    // (Last: setting Flatpak up is no way out for what would not fit with it either.)
+    if verdict.usable() && p.linux.as_ref().is_some_and(|linux| !linux.flatpak) {
+        return Verdict::no(NO_FLATPAK);
+    }
+    verdict
 }
 
 /// Why an app only in Windows' app package format is not installed here, where

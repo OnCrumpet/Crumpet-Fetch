@@ -636,10 +636,15 @@ fn start_watched(
 ) -> Result<Option<(std::process::Child, std::time::Instant)>> {
     use std::io::Read;
     use std::process::{Command, Stdio};
+    // An AI model starts nothing itself: the app that runs it does.
+    let (path, args) = match crate::ai_models::is_model(path) {
+        true => crate::ai_models::opener()?,
+        false => (path.to_path_buf(), args.iter().map(std::ffi::OsString::from).collect()),
+    };
     let mut child = not_while_busy(|| {
-        let mut command = Command::new(path);
+        let mut command = Command::new(&path);
         not_ours(&mut command);
-        command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
+        command.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
     })?;
     // What it prints as errors is read through a pipe, not a file in a shared place:
     // the start of it kept for the reason, the rest let go, for as long as it runs,

@@ -73,6 +73,8 @@ pub enum SourceKind {
     /// Games streamed from Microsoft's computers and played in the browser, with an Xbox
     /// Game Pass membership (see [`crate::gamepass`]).
     XboxCloud,
+    /// Hugging Face: AI models that run on the person's own device.
+    HuggingFace,
 }
 
 /// What kind of place a source is, for listing the many there are in a few groups.
@@ -102,7 +104,7 @@ impl SourceGroup {
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 31] = {
+    pub const ALL: [SourceKind; 32] = {
         use SourceKind::*;
         [
             GitHub,
@@ -136,6 +138,7 @@ impl SourceKind {
             Amazon,
             Launchers,
             XboxCloud,
+            HuggingFace,
         ]
     };
 
@@ -199,6 +202,7 @@ impl SourceKind {
             SourceKind::Amazon => "Amazon Games",
             SourceKind::Launchers => "Game launchers",
             SourceKind::XboxCloud => "Xbox Cloud Gaming",
+            SourceKind::HuggingFace => "Hugging Face",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -239,6 +243,7 @@ impl SourceKind {
                 "Games played through Battle.net, Ubisoft Connect, the EA app and Rockstar's launcher"
             }
             SourceKind::XboxCloud => "Games played in the browser, with an Xbox Game Pass membership",
+            SourceKind::HuggingFace => "AI models that run on your own device",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -274,6 +279,7 @@ impl SourceKind {
             SourceKind::Amazon => "amazon",
             SourceKind::Launchers => "launcher",
             SourceKind::XboxCloud => "xcloud",
+            SourceKind::HuggingFace => "hf",
         }
     }
 }
@@ -324,6 +330,7 @@ impl AppId {
             "amazon" => SourceKind::Amazon,
             "launcher" => SourceKind::Launchers,
             "xcloud" => SourceKind::XboxCloud,
+            "hf" => SourceKind::HuggingFace,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -454,6 +461,16 @@ impl AppId {
             let key = format!("{}/{}", parts.next()?, parts.next()?.trim_end_matches(".git"));
             return valid_key(SourceKind::Codeberg, &key).then(|| AppId::new(SourceKind::Codeberg, key));
         }
+        if let Some(rest) = stripped.strip_prefix("huggingface.co/").or_else(|| stripped.strip_prefix("hf.co/")) {
+            // huggingface.co/owner/model, and any page inside it. (Its data sets, its small
+            // websites and its own pages are no models.)
+            let mut parts = rest.split(['?', '#']).next().unwrap_or("").split('/').filter(|p| !p.is_empty());
+            let (owner, model) = (parts.next()?, parts.next()?);
+            let other = ["datasets", "spaces", "docs", "blog", "api", "collections", "papers", "models", "learn"]; // (not shown)
+            let key = format!("{owner}/{model}");
+            return (!other.contains(&owner) && valid_key(SourceKind::HuggingFace, &key))
+                .then(|| AppId::new(SourceKind::HuggingFace, key));
+        }
         // One of a project's several apps, as an id has it. (After a web address a `#` is
         // a place on the page, and before a number an issue.)
         let app = |(_, program): (&str, &str)| program.starts_with(|c: char| c.is_ascii_alphabetic());
@@ -487,6 +504,7 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         SourceKind::GitHub => format!("https://github.com/{key}"),
         SourceKind::Codeberg => format!("https://codeberg.org/{key}"),
         SourceKind::GitLab => format!("https://gitlab.com/{key}"),
+        SourceKind::HuggingFace => format!("https://huggingface.co/{key}"),
         SourceKind::Flathub => format!("https://flathub.org/apps/{key}"),
         SourceKind::Aur => format!("https://aur.archlinux.org/packages/{key}"),
         SourceKind::Snap => format!("https://snapcraft.io/{key}"),
@@ -599,7 +617,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         SourceKind::GitHub if key.contains('#') => key
             .split_once('#')
             .is_some_and(|(project, program)| valid_key(source, project) && crate::several::valid_word(program)),
-        SourceKind::GitHub | SourceKind::Codeberg => {
+        SourceKind::GitHub | SourceKind::Codeberg | SourceKind::HuggingFace => {
             matches!(key.split_once('/'), Some((owner, repo)) if ok(owner, &[]) && ok(repo, &[]))
         }
         SourceKind::Recipe => crate::recipe::valid_id(key),

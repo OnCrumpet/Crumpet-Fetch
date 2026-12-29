@@ -440,6 +440,15 @@ mod planning_and_installing {
         }
         assert!(store_link_ok("macappstore://apps.apple.com/app/id6746662575"));
         assert_eq!(opened.borrow().len(), 1);
+        // A model handed to PocketPal AI where that is not installed: it is what goes in first.
+        let model =
+            link("pocketpal://hub/run?repo_id=ggml-org%2FQwen3.5-4B-GGUF&filename=Qwen3.5-4B-Q4_K_M.gguf&source=hf");
+        let nobody = |_: &Path| Err(Error::Unsupported("Nothing on this device can show that address.".to_string()));
+        let missing = execute(&made, &model, &Fake(b""), &dirs, &nobody, &mut |_, _| true).unwrap_err();
+        let Error::Told(told) = missing else { panic!("{missing}") };
+        assert!(matches!(&told.action, crumpet_fetch::told::Action::InstallFirst(app) if app.name == "PocketPal AI"));
+        let outcome = execute(&made, &model, &Fake(b""), &dirs, &open, &mut |_, _| true).unwrap();
+        assert!(outcome.message.starts_with("PocketPal AI is taking it"), "{}", outcome.message);
         let mac = link("macappstore://apps.apple.com/app/id1");
         assert_eq!(plan(&mac, mac.info.as_ref().unwrap(), &platform).verb, "Get on the App Store");
         // The Microsoft Store: its own scheme and a product id, nothing else after it.
@@ -458,6 +467,11 @@ mod planning_and_installing {
         assert!(store_link_ok("https://play.google.com/store/apps/details?id=org.mozilla.firefox"));
         assert!(!store_link_ok("https://play.google.com/store/apps/details?id=org.mozilla.firefox&referrer=x"));
         assert!(!store_link_ok("https://play.google.com/store/search?q=firefox"));
+        let model = "pocketpal://hub/run?repo_id=ggml-org%2FQwen3.5-4B-GGUF&filename=Qwen3.5-4B-Q4_K_M.gguf&source=hf";
+        assert!(store_link_ok(model));
+        assert!(!store_link_ok("pocketpal://hub/run?repo_id=ggml-org%2F..%2Fx&filename=a.gguf&source=hf"));
+        assert!(!store_link_ok(&model.replace("&source", "&token=x&source")));
+        assert!(!store_link_ok("pocketpal://hub/chat?repo_id=ggml-org%2Fa&filename=a.gguf&source=hf"));
         for bad in [
             "ms-windows-store://pdp/?ProductId=",
             "ms-windows-store://pdp/?ProductId=9NCBCSZSJRSB&mode=mini",

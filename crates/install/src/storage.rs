@@ -71,11 +71,22 @@ pub fn measure(dirs: &Dirs, downloads: &Path, library: &[InstalledApp]) -> Repor
     room("Crumpet Market's cache", dirs.cache.clone());
     // The apps placed as one file, each by its own size.
     let mut placed = 0;
+    let (mut models, mut models_at) = (0, None);
     for app in library.iter().filter(|app| app.store_managed) {
         let Some(path) = app.path.as_deref().map(Path::new) else { continue };
         // (Android apps are in the folder of the Flatpak they run in, not here: what is
         // here of one is a line that starts it.)
         if crate::teacake::is_launcher(path) {
+            continue;
+        }
+        // An AI model: what the library knows it by is a line beside the model itself.
+        if crate::ai_models::is_model(path) {
+            let bytes = crate::ai_models::size_of(path);
+            if bytes > 0 {
+                report.largest.push((app.name.clone(), bytes));
+                models += bytes;
+                models_at = models_at.or_else(|| path.ancestors().nth(3).map(Path::to_path_buf));
+            }
             continue;
         }
         // (One kept in the downloads folder is counted there already.)
@@ -91,6 +102,9 @@ pub fn measure(dirs: &Dirs, downloads: &Path, library: &[InstalledApp]) -> Repor
     report.largest.truncate(8);
     if placed > 0 {
         report.rooms.push(Room { what: "Apps that run as one file", bytes: placed, place: dirs.applications.clone() });
+    }
+    if let Some(place) = models_at {
+        report.rooms.push(Room { what: "AI models", bytes: models, place });
     }
     report.rooms.sort_by_key(|room| std::cmp::Reverse(room.bytes));
     // An installer by the name the library has for an app's file, lying in the

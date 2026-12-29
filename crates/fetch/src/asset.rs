@@ -60,6 +60,9 @@ pub enum Format {
     /// A game its maker's own launcher installs and runs: the launcher is opened on it
     /// (see `launchers`).
     LauncherGame,
+    /// An AI model (`.gguf`): numbers that an app on the device reads and runs (see
+    /// `source::huggingface`). No program itself.
+    AiModel,
 }
 
 impl Format {
@@ -94,6 +97,7 @@ impl Format {
             Format::EpicGame => "Epic download",
             Format::AmazonGame => "Amazon download",
             Format::LauncherGame => "Opens in its launcher",
+            Format::AiModel => "AI model",
         }
     }
 
@@ -123,7 +127,8 @@ impl Format {
             | Format::GogGame
             | Format::EpicGame
             | Format::AmazonGame
-            | Format::LauncherGame => return None,
+            | Format::LauncherGame
+            | Format::AiModel => return None,
         })
     }
 }
@@ -195,7 +200,7 @@ impl AssetInfo {
         let mut label = self.format.label().to_string();
         let arch = self.arch_label();
         // A website has no processor to be built for, and Flatpak picks the right build itself.
-        if !arch.is_empty() && !matches!(self.format, Format::WebApp | Format::FlathubApp) {
+        if !arch.is_empty() && !matches!(self.format, Format::WebApp | Format::FlathubApp | Format::AiModel) {
             label.push_str(" · ");
             label.push_str(&arch);
         }

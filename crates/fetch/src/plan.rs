@@ -61,6 +61,9 @@ pub enum Action {
     /// program aside, puts the new one there and starts it (see the store's
     /// `packaging/windows/installer.nsi`). Chosen by the store for its own update only.
     RunSilently,
+    /// Put a downloaded AI model where the app that runs it keeps its own (see
+    /// `install::model`).
+    AiModel,
 }
 
 /// Which package manager installs a package file here, as the plan's command names it.
@@ -280,6 +283,24 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
         Format::Archive | Format::Binary | Format::ApkBundle => {
             steps.push("Show it in your downloads folder; unpack and run it from there".to_string());
             (Action::Reveal, "Download", None)
+        }
+        Format::AiModel if asset.url.starts_with(crate::source::huggingface::POCKETPAL) => {
+            return InstallPlan {
+                action: Action::OpenStore,
+                verb: "Get it in PocketPal AI".to_string(),
+                steps: vec![
+                    "Crumpet Market opens PocketPal AI, a free and open app that runs AI models, on this one"
+                        .to_string(),
+                    "There you choose the file and press download".to_string(),
+                    "From then on it runs on this device, and what you write stays on it".to_string(),
+                ],
+                command: None,
+            };
+        }
+        Format::AiModel => {
+            steps.push("Put it into Jan, a free and open app that runs AI models".to_string());
+            steps.push("From then on it runs on this device, and what you write stays on it".to_string());
+            (Action::AiModel, "Install", None)
         }
         Format::WebApp => {
             return InstallPlan {
@@ -576,4 +597,5 @@ pub fn store_link_ok(url: &str) -> bool {
             .strip_prefix("https://play.google.com/store/apps/details?id=")
             .is_some_and(|name| crate::model::valid_key(crate::model::SourceKind::GooglePlay, name))
         || crate::source::live::buying_page(url).is_some()
+        || crate::source::huggingface::pocketpal_link_ok(url)
 }

@@ -1,0 +1,8 @@
+- AI models that run on the person's own device, from Hugging Face
+  (`SourceKind::HuggingFace`, ids `hf:owner/model`): search, browse, pages and pasted links.
+  Only GGUF files are offered, which hold no program. Each is checked against the device's
+  memory and its graphics card's (`Platform::memory`, `memory::verdict`), and one that would
+  not run is hidden with what it needs. A licence with terms of its own is named to be agreed to.
+- Installing a model puts it into Jan on a computer (`Action::AiModel`, `ai_models`), checked
+  against its published SHA-256, and removing it takes it out again. A model the person got in
+  Jan themselves is never touched. On Android, PocketPal AI is opened on the model.

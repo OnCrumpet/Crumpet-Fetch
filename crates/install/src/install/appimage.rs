@@ -32,7 +32,7 @@ pub(super) fn place_of_program(folder: &Path, name: &str, mine: Option<&Path>) -
 /// Copy a program to where it is started from, in one step: written beside it under
 /// another name and moved there whole. A copy that fails (the disk is full) leaves the
 /// version that was there, and one that is running is replaced all the same.
-pub(super) fn copy_into_place(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_into_place(from: &Path, to: &Path) -> std::io::Result<()> {
     let name = to.file_name().unwrap_or_default().to_string_lossy();
     let beside = to.with_file_name(format!(".{name}.{}.coming", std::process::id())); // (not shown)
     let copied = std::fs::copy(from, &beside).and_then(|_| {
@@ -138,8 +138,13 @@ pub fn remove_replaced(dirs: &Dirs, library: &Library, id: &str, old: &Path) -> 
 }
 
 /// Remove what the store placed for an app: the file, or the whole folder of an app
-/// that was unpacked. Only ever inside the store's own Applications folder.
+/// that was unpacked. Only ever inside the store's own Applications folder,
+/// but for an AI model the store put in Jan's (see `ai_models`).
 pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
+    // An AI model: among those of the app that runs it, not in the Applications folder.
+    if crate::ai_models::is_model(program) {
+        return crate::ai_models::remove(program);
+    }
     if !program.starts_with(&dirs.applications) {
         return false;
     }

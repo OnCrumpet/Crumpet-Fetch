@@ -4,6 +4,7 @@
 //! words wherever it happens.
 
 use crumpet_fetch::error::Error;
+use crumpet_fetch::platform::Os;
 use crumpet_fetch::told::{Action, First, Told, NAME};
 
 /// The password was asked for and not given: the prompt was closed, or the system
@@ -399,6 +400,28 @@ pub fn for_the_other_build(windows: bool) -> Error {
 /// Something this needs is not on the device, and can be put there.
 pub fn needs(summary: &str, detail: &str, helper: crumpet_fetch::told::Helper) -> Error {
     Told::new(summary).detail(detail).action(Action::Install(helper)).into()
+}
+
+/// The app that runs AI models is not on the device.
+pub fn no_jan() -> Error {
+    let os = match std::env::consts::OS {
+        "windows" => Os::Windows,
+        "macos" => Os::MacOs,
+        _ => Os::Linux,
+    };
+    runs_in(crate::needs::jan(os))
+}
+
+/// The same on an Android, found out as the model was handed to it.
+pub fn no_pocketpal() -> Error {
+    runs_in(crate::needs::pocketpal())
+}
+
+fn runs_in(app: First) -> Error {
+    Told::new(format!("This needs {}, which runs AI models.", app.name))
+        .detail(format!("{} is free and open source. The model runs in it, on this device.", app.name))
+        .action(Action::InstallFirst(app))
+        .into()
 }
 
 /// A downloaded Flatpak file goes by the name of an app the device has from somewhere

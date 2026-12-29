@@ -12,6 +12,7 @@
 //! * [`catalog`]  – glue: browse / search / details, filtered to this machine
 //! * [`categories`] – the kinds of app there are: video, music, games, office, ...
 //! * [`icons`]    – app pictures, fetched from the source and cached
+//! * [`memory`]   – how much memory there is, and whether an AI model fits in it
 //! * [`plan`]     – what installing a given file would mean on this machine
 //! * [`retro`]    – the person's own files of games for older consoles, and RetroArch
 //! * [`reviewing`] – writing a review, and the places that take one
@@ -61,6 +62,7 @@ pub mod indexers;
 pub mod launchers;
 pub mod library;
 pub mod makers;
+pub mod memory;
 pub mod merge;
 pub mod meta;
 pub mod model;

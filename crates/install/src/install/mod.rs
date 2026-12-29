@@ -18,7 +18,7 @@ use crumpet_fetch::model::Asset;
 use std::path::{Path, PathBuf};
 
 pub mod amazon;
-mod appimage;
+pub(crate) mod appimage;
 pub mod aur;
 mod browser;
 mod bundle;
@@ -409,7 +409,15 @@ fn execute_step(
             return Err(Error::Unsupported(format!("Refusing to open \"{}\": not a store link", asset.url)));
         }
         let page = crumpet_fetch::source::live::buying_page(&asset.url);
-        open(Path::new(page.unwrap_or(&asset.url)))?;
+        let opened = open(Path::new(page.unwrap_or(&asset.url)));
+        if asset.url.starts_with(crumpet_fetch::source::huggingface::POCKETPAL) {
+            opened.map_err(|e| {
+                journal::note(format!("PocketPal AI did not open: {e}")); // (not shown)
+                crate::said::no_pocketpal()
+            })?;
+        } else {
+            opened?;
+        }
         let store = if asset.url.starts_with("steam://") {
             "Steam"
         } else if asset.url.starts_with("macappstore://") {
@@ -418,6 +426,8 @@ fn execute_step(
             "The Microsoft Store"
         } else if asset.url.starts_with("https://play.google.com/") {
             "Google Play"
+        } else if asset.url.starts_with(crumpet_fetch::source::huggingface::POCKETPAL) {
+            "PocketPal AI"
         } else {
             "Your browser"
         };
@@ -556,6 +566,30 @@ fn execute_step(
             package: None,
             source: None,
         });
+    }
+
+    // The app that runs AI models has to be here first: where it keeps them is known then.
+    let jan = match plan.action == Action::AiModel {
+        true => Some(crate::ai_models::Jan::here(dirs).ok_or_else(crate::said::no_jan)?),
+        false => None,
+    };
+    // Nor is a model fetched that nobody gives a checksum for, or that is there already.
+    if let Some(jan) = &jan {
+        if checkable_digest(asset).is_none() {
+            return Err(Error::Unsupported(
+                "There is no checksum for this model, so it was not installed.".to_string(),
+            ));
+        }
+        if let Some(theirs) = crate::ai_models::already_theirs(jan, asset) {
+            return Ok(Outcome {
+                message: "Jan has this model already. Open it there.".to_string(),
+                file: Some(theirs),
+                store_managed: false,
+                flatpak_app: None,
+                package: None,
+                source: None,
+            });
+        }
     }
 
     // Teacake checks that a file is signed, not who by: only F-Droid's signed list says that
@@ -825,6 +859,19 @@ fn execute_step(
                 source: None,
             })
         }
+        Action::AiModel => {
+            let jan = jan.as_ref().expect("looked for above"); // (not shown)
+            let placed = crate::ai_models::put(jan, asset, &actual, &dest);
+            let _ = std::fs::remove_file(&dest);
+            Ok(Outcome {
+                message: format!("{verified}It is in Jan now. If Jan is open, close it and open it again to see it."),
+                file: Some(placed?),
+                store_managed: true,
+                flatpak_app: None,
+                package: None,
+                source: None,
+            })
+        }
         Action::ShowCommand
         | Action::RunCommand
         | Action::BuildFromAur
@@ -876,10 +923,10 @@ fn staged_for(folder: &Path, asset: &Asset) -> PathBuf {
 }
 
 /// Where the file for this install is fetched to. Most go to the downloads folder,
-/// where the person finds them. Three are only parcels, kept in Crumpet Market's own folder and
+/// where the person finds them. Some are only parcels, kept in Crumpet Market's own folder and
 /// thrown away afterwards: a Flatpak bundle (Flatpak copies the app out of it), a
-/// package file for the system's package manager, and an APK about to be
-/// installed. The downloads folder there is storage other apps may write to (on
+/// package file for the system's package manager, an AI model (moved to where the app that
+/// runs it keeps its own), and an APK about to be installed. The downloads folder there is storage other apps may write to (on
 /// Android 7 to 10, any app allowed at shared storage), and a file swapped between
 /// its check and Android's installer would be installed in its place; nothing else
 /// can write where Crumpet Market keeps its own. A package file is installed as
@@ -889,6 +936,7 @@ fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
         Action::FlatpakBundle => dirs.cache.join("bundles"),
         Action::SystemPackage | Action::Click => dirs.cache.join("packages"),
         Action::AndroidInstaller if cfg!(target_os = "android") => dirs.cache.join("apks"), // (not shown)
+        Action::AiModel => dirs.cache.join("models"),                                       // (not shown)
         Action::AndroidApp => dirs.cache.join("apks"),                                      // (not shown)
         _ => dirs.downloads.clone(),
     }

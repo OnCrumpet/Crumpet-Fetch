@@ -14,6 +14,7 @@ pub mod github;
 pub mod gitlab;
 pub mod gog;
 pub mod homebrew;
+pub mod huggingface;
 pub mod launchers;
 pub mod live;
 pub mod msstore;

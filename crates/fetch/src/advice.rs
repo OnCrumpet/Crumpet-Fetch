@@ -246,6 +246,10 @@ pub fn licence_kind(licence: &str) -> &'static str {
     if closed.iter().any(|word| small.contains(word)) {
         return "Proprietary";
     }
+    // Free to pass on, and not for everybody or not to be changed: neither of the two.
+    if ["cc-by-nc", "cc-by-nd", "-nc-", "-nd-"].iter().any(|part| small.contains(part)) {
+        return "";
+    }
     // The licences nearly all open-source software uses, by how their names begin.
     let open = [
         "gpl",
@@ -476,7 +480,9 @@ mod tests {
         for closed in ["LicenseRef-proprietary=https://example.com/terms", "Proprietary", "Freeware"] {
             assert_eq!(licence_kind(closed), "Proprietary", "{closed}");
         }
-        for unknown in ["", "custom", "LicenseRef-something", "Mitsubishi"] {
+        for unknown in
+            ["", "custom", "LicenseRef-something", "Mitsubishi", "CC-BY-NC-4.0", "cc-by-nc-sa-4.0", "CC-BY-ND-4.0"]
+        {
             assert_eq!(licence_kind(unknown), "", "{unknown}");
         }
     }
