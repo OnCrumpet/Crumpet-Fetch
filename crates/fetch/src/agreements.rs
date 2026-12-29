@@ -110,6 +110,15 @@ pub fn of_winetricks(piece: &str) -> Agreement {
     Agreement { key: format!("winetricks:{piece}"), name, url: url.to_string() }
 }
 
+/// The person has read these and accepted them, on this day (`2026-12-02`): once each.
+pub fn accept(accepted: &mut Vec<Accepted>, read: &[Agreement], on: &str) {
+    for agreement in read {
+        if !accepted.iter().any(|done| done.agreement.key == agreement.key) {
+            accepted.push(Accepted { agreement: agreement.clone(), on: on.to_string() });
+        }
+    }
+}
+
 /// Those of `wanted` that are not among `accepted` yet.
 pub fn not_yet<'a>(wanted: &'a [Agreement], accepted: &[Accepted]) -> Vec<&'a Agreement> {
     wanted.iter().filter(|a| !accepted.iter().any(|done| done.agreement.key == a.key)).collect()

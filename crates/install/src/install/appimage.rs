@@ -123,6 +123,30 @@ pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool 
     gone
 }
 
+/// Is what the store placed for `entry`, and [`remove_app`] was to remove, on the disk still,
+/// all of it or some?
+pub fn is_still_placed(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool {
+    let own = entry.path.as_deref().filter(|_| entry.store_managed).map(Path::new);
+    own.filter(|path| !started_by_another(library, &entry.id, path))
+        .and_then(|path| whole_of(dirs, path))
+        .is_some_and(|whole| std::fs::symlink_metadata(whole).is_ok())
+}
+
+/// All that goes with a program the store placed: its folder, where it has one of its own,
+/// or the file. None where the store did not put it there.
+fn whole_of(dirs: &Dirs, program: &Path) -> Option<PathBuf> {
+    if !program.starts_with(&dirs.applications) {
+        return None;
+    }
+    let folder = crate::winrun::folder_of(dirs, program)
+        .or_else(|| crate::teacake::folder_of(dirs, program))
+        .or_else(|| super::gog::folder_of(dirs, program))
+        .or_else(|| super::epic::folder_of(dirs, program))
+        .or_else(|| super::amazon::folder_of(dirs, program))
+        .or_else(|| unpacked_folder(program));
+    Some(folder.unwrap_or_else(|| program.to_path_buf()))
+}
+
 /// Is this what another app in the library than `id` is started by? Earlier versions
 /// could put two apps in one place.
 fn started_by_another(library: &Library, id: &str, path: &Path) -> bool {
@@ -140,14 +164,7 @@ pub fn remove_replaced(dirs: &Dirs, library: &Library, id: &str, old: &Path) -> 
 /// Remove what the store placed for an app: the file, or the whole folder of an app
 /// that was unpacked. Only ever inside the store's own Applications folder.
 pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
-    if !program.starts_with(&dirs.applications) {
-        return false;
-    }
-    // A Windows program: its folder holds its whole Windows, and goes with it.
-    if let Some(folder) = crate::winrun::folder_of(dirs, program) {
-        let _ = std::fs::remove_file(folder.join("prefix.log"));
-        return std::fs::remove_dir_all(folder).is_ok();
-    }
+    let Some(whole) = whole_of(dirs, program) else { return false };
     // An Android app: Teacake has it, and is asked to remove it. (Where it could not, the
     // app is still there: see `teacake::remove`.)
     if crate::teacake::folder_of(dirs, program).is_some() {
@@ -157,20 +174,9 @@ pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
         }
         return removed.is_ok();
     }
-    // A game unpacked from one of GOG's installers: its folder is the game.
-    if let Some(folder) = super::gog::folder_of(dirs, program) {
-        return std::fs::remove_dir_all(folder).is_ok();
-    }
-    // A game Legendary put into a folder of its own.
-    if let Some(folder) = super::epic::folder_of(dirs, program) {
-        return std::fs::remove_dir_all(folder).is_ok();
-    }
-    // Or Nile.
-    if let Some(folder) = super::amazon::folder_of(dirs, program) {
-        return std::fs::remove_dir_all(folder).is_ok();
-    }
-    match unpacked_folder(program) {
-        Some(folder) => std::fs::remove_dir_all(folder).is_ok(),
-        None => std::fs::remove_file(program).is_ok(),
+    // (A Windows program's folder holds its whole Windows; a game's, the game.)
+    match whole == program {
+        true => std::fs::remove_file(program).is_ok(),
+        false => std::fs::remove_dir_all(whole).is_ok(),
     }
 }

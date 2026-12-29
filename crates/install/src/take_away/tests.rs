@@ -39,14 +39,19 @@ fn each_app_is_taken_off_by_what_put_it_there() {
     assert_eq!(by_whom("gog:7", Some(&entry("gog:7"))), Some(By::Files));
 }
 
-struct Shelf(RefCell<Library>);
+/// The library in memory, and whether it can be written down: the app's own copy has the
+/// change either way.
+struct Shelf(RefCell<Library>, std::cell::Cell<bool>);
 impl Shelf {
     fn of(entries: Vec<InstalledApp>) -> Shelf {
-        Shelf(RefCell::new(Library { library: entries, ..Library::default() }))
+        Shelf(RefCell::new(Library { library: entries, ..Library::default() }), true.into())
     }
     fn save(&self, change: &mut dyn FnMut(&mut Library)) -> Result<()> {
         change(&mut self.0.borrow_mut());
-        Ok(())
+        match self.1.get() {
+            true => Ok(()),
+            false => Err(Error::Unsupported("The disk is full.".into())),
+        }
     }
     fn ids(&self) -> Vec<String> {
         self.0.borrow().library.iter().map(|app| app.id.clone()).collect()
@@ -101,10 +106,51 @@ fn a_games_files_go_and_its_extra_content_leaves_the_library_with_it() {
     shelf.save(&mut |library| library.library.push(game.clone())).unwrap();
     assert_eq!((take("gog:7"), take("gog:7")), (Gone::OutOfTheLibrary, Gone::OutOfTheLibrary));
     assert!(own.exists());
-    // Not written down: nothing goes.
-    std::fs::write(&file, "").unwrap();
-    assert!(files("gog:8", &dirs, &|_| Err(Error::Cancelled)).is_err());
-    assert!(file.exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Neither where it could not be written down nor where files stay is the app gone: it is in
+/// the library as before, with its extra content, and a second try takes it off.
+#[test]
+fn what_could_not_be_taken_off_is_there_to_be_tried_again() {
+    let (root, dirs) = dirs_in("stays");
+    let folder = root.join("apps/GOG/Kestrel");
+    std::fs::create_dir_all(folder.join("data")).unwrap();
+    let mut game = entry("gog:7");
+    game.store_managed = true;
+    game.path = Some(folder.join("start.sh").display().to_string());
+    let mut extra = entry("gog:9");
+    extra.inside = "gog:7".into();
+    let shelf = Shelf::of(vec![game, extra]);
+    let take = || files("gog:7", &dirs, &|change| shelf.save(change));
+    let there = || {
+        let mut ids = shelf.ids();
+        ids.sort();
+        ids == ["gog:7", "gog:9"]
+    };
+    std::fs::write(folder.join("start.sh"), "").unwrap();
+    shelf.1.set(false);
+    assert_eq!(take().unwrap_err().to_string(), "The disk is full.");
+    assert!(there() && folder.join("start.sh").exists());
+    shelf.1.set(true);
+    // Some of it may not be removed.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locks =
+            |mode| std::fs::set_permissions(folder.join("data"), std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::write(folder.join("data/world"), "").unwrap();
+        locks(0o555);
+        // (Whoever may do everything is not stopped by it.)
+        if std::fs::write(folder.join("data/probe"), "").is_err() {
+            let why = take().unwrap_err().told("Kestrel");
+            assert_eq!(why.summary, "Kestrel could not be uninstalled.");
+            assert!(there() && folder.join("data/world").exists());
+        }
+        locks(0o755);
+    }
+    assert_eq!(take().unwrap(), Gone::Uninstalled);
+    assert!(shelf.ids().is_empty() && !folder.exists());
     let _ = std::fs::remove_dir_all(&root);
 }
 

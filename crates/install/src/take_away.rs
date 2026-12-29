@@ -113,18 +113,41 @@ pub fn flatpak(
 
 /// The same for what is in the store's own folder. Out of the library first, so that what
 /// is half gone is not offered to be opened; with a game goes the extra content put into it.
+/// Where that could not be written down, or files stay, it is in the library again, to be
+/// tried another time, and the error says so.
 pub fn files(id: &str, dirs: &Dirs, save: crate::carry::Save) -> Result<Gone> {
     let mut removed = None;
-    let mut left = Library::default();
-    save(&mut |library| {
+    let (mut before, mut left) = (Vec::new(), Library::default());
+    let written = save(&mut |library| {
+        before = library.library.clone();
         removed = library.remove(id);
         left = library.clone();
-    })?;
+    });
+    let put_back = || {
+        let went = before.iter().filter(|app| left.installed(&app.id).is_none());
+        let went: Vec<InstalledApp> = went.cloned().collect();
+        // (In the app's own copy at least, which is what it shows.)
+        let _ = save(&mut |library| {
+            for app in &went {
+                if library.installed(&app.id).is_none() {
+                    library.library.push(app.clone());
+                }
+            }
+        });
+    };
+    if let Err(why) = written {
+        put_back();
+        return Err(why);
+    }
     let Some(entry) = removed else { return Ok(Gone::OutOfTheLibrary) };
     if !entry.inside.is_empty() {
         return Ok(Gone::StaysInTheGame);
     }
     let gone = install::remove_app(dirs, &left, &entry);
+    if !gone && install::is_still_placed(dirs, &left, &entry) {
+        put_back();
+        return Err(crate::said::files_stay());
+    }
     install::remove_menu_entry(dirs, id);
     // (Nothing there any more is as gone as was asked.)
     let nothing_there = entry.store_managed && entry.path.as_deref().is_some_and(|path| !Path::new(path).exists());

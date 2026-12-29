@@ -17,13 +17,16 @@
 //! the client's.
 
 use crate::install::Dirs;
-use crate::needs;
+use crate::{needs, winrun};
 use crumpet_fetch::agreements::{self, Accepted, Agreement, How};
 use crumpet_fetch::catalog::Catalog;
 use crumpet_fetch::error::Error;
+use crumpet_fetch::http::Http;
+use crumpet_fetch::library::InstalledApp;
 use crumpet_fetch::model::{AppDetails, AppId, AppSummary, InstallOption, SourceKind};
 use crumpet_fetch::plan::{Action, InstallPlan};
 use crumpet_fetch::platform::Platform;
+use crumpet_fetch::runrecipe;
 use crumpet_fetch::source::steam;
 use crumpet_fetch::told::{self, First, Helper, Told};
 
@@ -133,7 +136,9 @@ pub fn look_up(
     Err(Box::new(why.unwrap_or_else(|| Told::new(nowhere))))
 }
 
-fn licences(
+/// The licences installing this accepts that the person has not accepted yet: its own, and
+/// those of the `pieces` its run recipe puts in (see [`look_up`]).
+pub fn licences(
     app: &AppSummary,
     option: &InstallOption,
     accepted: &[Accepted],
@@ -148,6 +153,27 @@ fn licences(
         }
         _ => owed_by_plan(app, &option.plan, accepted),
     }
+}
+
+/// What the run recipe that an install of this Windows program would follow puts in with it,
+/// for [`licences`] and [`look_up`]: `name` and `url` are its installer's, `here` the
+/// library's entry for it, and `system` as [`runrecipe::system_of`] names it. Asks the
+/// published list, so not on the window's thread.
+pub fn pieces_put_in(
+    http: &dyn Http,
+    dirs: &Dirs,
+    system: &str,
+    (id, here): (&AppId, Option<&InstalledApp>),
+    name: &str,
+    url: &str,
+) -> Vec<String> {
+    let (own, kept) = (dirs.config.join("run-recipes"), dirs.cache.join("run-recipes-kept.json"));
+    let offers = runrecipe::offers_kept(http, &own, Some(&kept), name, url);
+    // (One they chose before is followed again.)
+    let folder = winrun::folder_for_app(dirs, &id.to_string(), here);
+    let chosen = winrun::chosen_recipe(dirs, &folder, url);
+    let picked = runrecipe::pick(&offers, chosen.as_deref(), system);
+    picked.map(|offer| offer.recipe.winetricks.clone()).unwrap_or_default()
 }
 
 /// The licences this plan tells winget to accept that the person has not accepted yet.

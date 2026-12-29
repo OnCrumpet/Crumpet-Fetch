@@ -4,7 +4,7 @@ use super::*;
 use crate::os::FakeHost;
 use crumpet_fetch::catalog::UpdateStatus;
 use crumpet_fetch::compat::{Level, Verdict};
-use crumpet_fetch::model::Asset;
+use crumpet_fetch::model::{Asset, ResolvedRelease};
 use crumpet_fetch_accounts::gog_account::lent;
 use std::cell::RefCell;
 use std::sync::Mutex;
@@ -19,6 +19,20 @@ impl Http for Nothing {
     }
     fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
         Err(Error::NotFound(url.to_string()))
+    }
+}
+
+/// A file that is there to be fetched. (The list of run recipes is not.)
+struct Gives(&'static [u8]);
+impl Http for Gives {
+    fn get(&self, url: &str) -> Result<String> {
+        Err(Error::NotFound(url.to_string()))
+    }
+    fn download(&self, _: &str, to: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        std::fs::create_dir_all(to.parent().unwrap())?;
+        std::fs::write(to, self.0)?;
+        assert!(progress(1, Some(2)) && progress(2, Some(2)));
+        Ok(String::new())
     }
 }
 
@@ -46,6 +60,14 @@ struct Person {
     instead: Instead,
     /// Packages that were looked up.
     looked_up: RefCell<Vec<String>>,
+    http: Arc<dyn Http>,
+    /// What a package is installed by, where its source is there.
+    package: Option<InstallOption>,
+    accepted: Vec<String>,
+    /// GOG's new key could not be kept, for this reason.
+    not_kept: Option<String>,
+    /// Whether FUSE goes into the system's image, and how often it was asked to.
+    layers: (bool, Cell<u32>),
 }
 
 impl Person {
@@ -60,6 +82,11 @@ impl Person {
             going: Cell::new(true),
             instead: Box::new(instead),
             looked_up: RefCell::default(),
+            http: Arc::new(Nothing),
+            package: None,
+            accepted: Vec::new(),
+            not_kept: None,
+            layers: (true, Cell::new(0)),
         }
     }
 
@@ -81,7 +108,14 @@ impl Drop for Person {
 
 impl Carrier for Person {
     fn http(&self) -> Arc<dyn Http> {
-        Arc::new(Nothing)
+        self.http.clone()
+    }
+    fn accepted(&self) -> Vec<String> {
+        self.accepted.clone()
+    }
+    fn layer_fuse(&self, _: &Path) -> bool {
+        self.layers.1.set(self.layers.1.get() + 1);
+        self.layers.0
     }
     fn host(&self) -> &dyn crate::os::Host {
         &self.host
@@ -93,6 +127,8 @@ impl Carrier for Person {
             menu: self.root.join("menu"),
             downloads: self.root.join("downloads"),
             config: self.root.join("config"),
+            elevate: self.root.join("elevate"),
+            programs: vec![self.root.join("bin")],
             ..Dirs::for_current_user()
         }
     }
@@ -104,11 +140,28 @@ impl Carrier for Person {
     }
     fn details(&self, id: &AppId) -> Result<AppDetails> {
         self.looked_up.borrow_mut().push(id.to_string());
-        Err(Error::NotFound(id.to_string()))
+        let option = self.package.clone().ok_or_else(|| Error::NotFound(id.to_string()))?;
+        Ok(AppDetails {
+            summary: AppSummary::new(id.clone(), "fuse2"),
+            release: Some(ResolvedRelease {
+                version: "2.9".into(),
+                published: String::new(),
+                prerelease: false,
+                notes: String::new(),
+                options: vec![option],
+                hidden: Vec::new(),
+            }),
+            unavailable_reason: None,
+            versions: Vec::new(),
+            history: Vec::new(),
+        })
     }
     fn gog_key(&self) -> Result<Working> {
         match self.signed_in {
-            true => Ok(Working { access: "for one install".into(), not_kept: None }),
+            true => Ok(Working {
+                access: "for one install".into(),
+                not_kept: self.not_kept.clone().map(Error::Unsupported),
+            }),
             false => Err(crate::said::sign_in_to_gog()),
         }
     }
@@ -253,6 +306,103 @@ fn without_fuse_an_appimage_is_unpacked_where_its_package_does_not_come() {
     }
 }
 
+/// The install itself, not a stand-in for it: fetched, put in place, and told of.
+#[test]
+fn an_app_is_fetched_and_put_in_place() {
+    let mut person = Person::new("real", |_| None);
+    person.http = Arc::new(Gives(b"an app"));
+    let wanted = wanted("github:kestrel-sh/kestrel", Action::PlaceAppImage);
+    let (carried, told) = person.installs(&wanted);
+    let file = carried.result.unwrap().file.unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"an app");
+    assert!(file.starts_with(person.root.join("apps")) && !carried.restart);
+    let percents: Vec<&News> = told.iter().filter(|news| matches!(news, News::Percent(_))).collect();
+    assert_eq!(percents, [&News::Percent(50), &News::Percent(100)]);
+    // Another Crumpet app is at the same one: it is left to that.
+    let theirs = Turn::now(&place_in_line(&person.dirs(), "GitHub:kestrel-sh/kestrel")).unwrap();
+    let why = person.installs(&wanted).0.result.unwrap_err().told("Kestrel");
+    assert_eq!(why.summary, "This is already being installed.");
+    drop(theirs);
+    assert!(person.installs(&wanted).0.result.is_ok());
+}
+
+/// (The package goes in through a stand-in for the system's question for the password.)
+#[cfg(unix)]
+#[test]
+fn fuse_that_goes_in_leaves_the_app_as_it_is() {
+    const NEEDS_IT: &[u8] = b"looks for libfuse.so.2";
+    let installs = |tag: &str, file: &'static [u8], way: WithoutFuse, layers: bool| {
+        let mut person = Person::new(tag, |_| None);
+        person.http = Arc::new(Gives(file));
+        person.layers.0 = layers;
+        crate::test_program::a_program(&person.root.join("elevate"), "#!/bin/sh\necho \"$*\" > \"$0.asked\"\n");
+        let mut package = wanted("pacman:fuse2", Action::RunCommand).option;
+        package.plan.command = Some("sudo dnf install fuse2".into());
+        person.package = Some(package);
+        let wanted = Wanted { without_fuse: way, ..wanted("github:kestrel-sh/kestrel", Action::PlaceAppImage) };
+        let carried = person.installs(&wanted).0;
+        let message = carried.result.unwrap().message;
+        // (The file is no real AppImage: that it was to be unpacked is said all the same.)
+        let whole =
+            message == format!("Installed to {}.", person.root.join("apps").display()) || !message.contains("npack");
+        let asked = std::fs::read_to_string(person.root.join("elevate.asked")).unwrap_or_default();
+        (whole, carried.restart, person.layers.1.get(), asked.trim().to_string())
+    };
+    let package = WithoutFuse::Install(AppId::parse("pacman:fuse2").unwrap());
+    assert_eq!(installs("fuse-in", NEEDS_IT, package, true), (true, false, 0, "dnf install fuse2".into()));
+    let layer = || WithoutFuse::Layer("rpm-ostree".into());
+    assert_eq!(installs("fuse-layer", NEEDS_IT, layer(), true), (true, true, 1, String::new()));
+    assert_eq!(installs("fuse-no-layer", NEEDS_IT, layer(), false), (false, false, 1, String::new()));
+    assert_eq!(installs("fuse-not-needed", b"needs nothing", layer(), true), (true, false, 0, String::new()));
+}
+
+/// Once it is on a step with a name, that is told and no longer how much has come in; and
+/// what comes with licences of its own goes in only where those were accepted.
+#[cfg(unix)]
+#[test]
+fn a_windows_program_goes_in_with_the_licences_that_were_accepted() {
+    let mut person = Person::new("windows", |_| None);
+    person.http = Arc::new(Gives(b"MZ..some installer of no known kind.."));
+    for folder in ["bin", "config/run-recipes"] {
+        std::fs::create_dir_all(person.root.join(folder)).unwrap();
+    }
+    let puts_in = "#!/bin/sh\n[ \"$1\" = winetricks ] && exit 0\nmkdir -p \"$WINEPREFIX/drive_c/Program Files/Kestrel\"\nprintf app > \"$WINEPREFIX/drive_c/Program Files/Kestrel/Kestrel.exe\"\n";
+    crate::test_program::a_program(&person.root.join("bin/umu-run"), puts_in);
+    let recipe =
+        r#"{"format":1,"id":"kestrel","name":"Kestrel","installers":["KestrelSetup.exe"],"winetricks":["corefonts"]}"#;
+    std::fs::write(person.root.join("config/run-recipes/kestrel.json"), recipe).unwrap();
+    let mut wanted = wanted("github:kestrel-sh/kestrel", Action::WindowsApp);
+    wanted.option.asset.name = "KestrelSetup.exe".into();
+    wanted.option.asset.url = "https://example.invalid/KestrelSetup.exe".into();
+    let owed = first::pieces_put_in(
+        &Nothing,
+        &person.dirs(),
+        "arch",
+        (&wanted.app.id, None),
+        "KestrelSetup.exe",
+        &wanted.option.asset.url,
+    );
+    assert_eq!(owed, ["corefonts"]);
+    let why = person.installs(&wanted).0.result.unwrap_err().told("");
+    assert_eq!(why.summary, "Open its page to install it: its licences are shown there first.");
+    person.accepted = vec![crumpet_fetch::agreements::of_winetricks("corefonts").key];
+    let (carried, told) = person.installs(&wanted);
+    assert!(carried.result.unwrap().file.unwrap().is_file());
+    let begun = told.iter().position(|news| *news == News::Stage(Stage::GettingReady)).expect("said what it is on");
+    assert!(told[..begun].contains(&News::Percent(100)));
+    assert!(!told[begun..].iter().any(|news| matches!(news, News::Percent(_))), "{told:?}");
+}
+
+#[test]
+fn a_gog_key_that_could_not_be_kept_is_told_and_the_install_goes_on() {
+    let _one_at_a_time = LENDING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut person = Person::new("not-kept", |_| Some(Ok(Outcome::default())));
+    person.not_kept = Some("the keyring is locked".into());
+    let carried = person.installs(&wanted("gog:7", Action::GogGame)).0;
+    assert!(carried.result.is_ok());
+    assert!(carried.lines.iter().any(|line| line.contains("could not be kept (the keyring is locked)")));
+}
+
 /// The library, changed as a client does it.
 struct Shelf(RefCell<Library>, bool);
 impl Shelf {
@@ -289,6 +439,9 @@ fn what_went_through_is_in_the_library_and_the_version_before_it_goes() {
     let shelf = Shelf(library.into(), true);
     let Put::InTheLibrary(put) = shelf.put(&person, &wanted, &placed(&new)).unwrap() else { panic!("not kept") };
     assert!(!old.exists() && new.exists());
+    // It stands in the app menu, and is said to only where it does.
+    let in_menu = |person: &Person| std::fs::read_dir(person.root.join("menu")).is_ok_and(|menu| menu.count() > 0);
+    assert_eq!(in_menu(&person), cfg!(target_os = "linux"));
     let library = shelf.0.borrow();
     let entry = library.installed("github:kestrel-sh/kestrel").unwrap();
     assert_eq!((entry.name.as_str(), entry.version.as_str()), ("Kestrel", "2.1.0"));
@@ -373,17 +526,18 @@ fn what_an_app_needs_is_lined_up_before_it() {
             owed: vec![licence.clone()],
         })
     };
-    let lined = line_up(game.clone(), &missing, &found).unwrap();
+    let own = Agreement { key: "own".into(), ..licence.clone() };
+    let lined = line_up(game.clone(), vec![own.clone()], &missing, &found).unwrap();
     let order: Vec<String> = lined.all.iter().map(Wanted::id).collect();
     assert_eq!(order, ["pacman:python", "github:kestrel-sh/launcher", "gog:7"]);
-    assert_eq!(lined.owed, std::slice::from_ref(&licence), "asked for once");
+    assert_eq!(lined.owed, [own, licence.clone()], "each asked for once, its own too");
     // Still missing though it was put in line: the app is tried, and says so itself.
     let always = |_: &Wanted| Some(need("Python", "pacman:python"));
-    assert_eq!(line_up(game.clone(), &always, &found).unwrap().all.len(), 2);
+    assert_eq!(line_up(game.clone(), Vec::new(), &always, &found).unwrap().all.len(), 2);
     // Nothing is known to install for it.
     let nothing = |_: &Wanted| Some(First { name: "Python".into(), ..First::default() });
-    assert_eq!(line_up(game.clone(), &nothing, &found).unwrap().all.len(), 1);
+    assert_eq!(line_up(game.clone(), Vec::new(), &nothing, &found).unwrap().all.len(), 1);
     // Not to be found: nothing is begun.
     let nowhere = |_: &First| Err(Box::new(Told::new("Python isn't here.")));
-    assert!(line_up(game, &missing, &nowhere).is_err());
+    assert!(line_up(game, Vec::new(), &missing, &nowhere).is_err());
 }

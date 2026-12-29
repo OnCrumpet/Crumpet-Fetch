@@ -22,6 +22,7 @@ use crumpet_fetch::http::Http;
 use crumpet_fetch::library::{InstalledApp, Library};
 use crumpet_fetch::model::{AppDetails, AppId, AppSummary, InstallOption};
 use crumpet_fetch::told::{First, Told};
+use crumpet_fetch::turn::Turn;
 use crumpet_fetch_accounts::gog_keys::Working;
 use crumpet_fetch_accounts::{epic_account, gog_account, store_account};
 use std::cell::Cell;
@@ -40,7 +41,8 @@ pub struct Wanted {
     /// The version the store would offer, and how ("AppImage"): an older one chosen on
     /// purpose leaves that update to come.
     pub offered: Option<(String, String)>,
-    /// What the person has said yes to for it (see [`install::execute_accepting`]).
+    /// What the person has said yes to for this one alone, a copy that is replaced say (see
+    /// [`install::execute_accepting`]). The licences they accepted are [`Carrier::accepted`].
     pub accepted: Vec<String>,
     pub without_fuse: WithoutFuse,
     /// Who published it and what its build did, where that was looked up.
@@ -75,21 +77,24 @@ impl Wanted {
 #[derive(Debug, Clone)]
 pub struct LinedUp {
     pub all: Vec<Wanted>,
-    /// The licences this accepts that the person has not accepted yet: to be read and
-    /// accepted before the first of them.
+    /// The licences all of this accepts that the person has not accepted yet: to be read
+    /// before the first of them, and once accepted written into [`Library::accepted`]
+    /// ([`crumpet_fetch::agreements::accept`]), from where each install has them.
     pub owed: Vec<Agreement>,
 }
 
-/// Work that out for `wanted`. `missing` is what one of them needs that is not here
-/// ([`first::missing`]), and `look_up` finds it ([`first::look_up`]). The error says what
-/// could not be found. For a client that puts them in one after another; one that shows
-/// each on a page of its own keeps a [`first::Line`].
+/// Work that out for `wanted`, whose own licences are `owed` ([`first::licences`]).
+/// `missing` is what one of them needs that is not here ([`first::missing`]), and `look_up`
+/// finds it ([`first::look_up`]). The error says what could not be found. For a client that
+/// puts them in one after another; one that shows each on a page of its own keeps a
+/// [`first::Line`].
 pub fn line_up(
     wanted: Wanted,
+    owed: Vec<Agreement>,
     missing: &dyn Fn(&Wanted) -> Option<First>,
     look_up: &dyn Fn(&First) -> std::result::Result<first::Found, Box<Told>>,
 ) -> std::result::Result<LinedUp, Box<Told>> {
-    let mut lined = LinedUp { all: vec![wanted], owed: Vec::new() };
+    let mut lined = LinedUp { all: vec![wanted], owed };
     let mut had: Vec<String> = Vec::new();
     // (Each thing once: where it is still missing after it went in, the app's own error is
     // what the person reads. With nothing to install for it, likewise.)
@@ -151,6 +156,9 @@ pub trait Carrier {
     fn epic_account(&self) -> Result<Arc<dyn epic_account::Kept>>;
     /// The sign-in at a store the person added themselves, for a file bought there.
     fn store_key(&self, address: &str) -> Result<store_account::Loan>;
+    /// The keys of the licences the person has accepted ([`Library::accepted`]). What goes
+    /// in with one that is not among them is refused.
+    fn accepted(&self) -> Vec<String>;
     /// False once the person has pressed Cancel or Pause.
     fn going(&self) -> bool;
     /// Add FUSE to a read-only system's image with this program ([`needs::layering_here`]),
@@ -193,6 +201,8 @@ pub fn carry_out(wanted: &Wanted, with: &dyn Carrier, tell: Rc<dyn Fn(News)>) ->
 }
 
 fn steps(wanted: &Wanted, with: &dyn Carrier, tell: &Rc<dyn Fn(News)>, restart: &mut bool) -> Result<Outcome> {
+    // (Another Crumpet app may be at the same one, and both would unpack into one folder.)
+    let _alone = Turn::now(&place_in_line(&with.dirs(), &wanted.id())).ok_or_else(crate::said::already_installing)?;
     // (Where the package does not come, whatever the reason, the app is unpacked: the
     // person is not sent to do anything.)
     let mut unpack = match &wanted.without_fuse {
@@ -247,6 +257,13 @@ fn steps(wanted: &Wanted, with: &dyn Carrier, tell: &Rc<dyn Fn(News)>, restart: 
     Ok(outcome)
 }
 
+/// What is locked while this app is being installed, in the settings every Crumpet app shares.
+fn place_in_line(dirs: &Dirs, id: &str) -> PathBuf {
+    let folder = dirs.config.join("installing"); // (not shown)
+    let _ = std::fs::create_dir_all(&folder);
+    folder.join(crumpet_fetch::plan::safe_file_name(&id.to_ascii_lowercase()))
+}
+
 fn execute(wanted: &Wanted, with: &dyn Carrier, progress: &mut Progress) -> Result<Outcome> {
     let (http, dirs, id) = (with.http(), with.dirs(), wanted.id());
     if wanted.option.plan.action == Action::BuildFromAur {
@@ -254,6 +271,7 @@ fn execute(wanted: &Wanted, with: &dyn Carrier, progress: &mut Progress) -> Resu
         return install::aur::carry_out(with.host(), http.as_ref(), &dirs, name, progress);
     }
     let here = with.installed(&id);
+    let accepted = [&wanted.accepted[..], &with.accepted()].concat();
     install::execute_for(
         Some(install::ForApp { id: &id, here: here.as_ref() }),
         with.host(),
@@ -262,7 +280,7 @@ fn execute(wanted: &Wanted, with: &dyn Carrier, progress: &mut Progress) -> Resu
         http.as_ref(),
         &dirs,
         &|what| with.open(what),
-        &wanted.accepted,
+        &accepted,
         progress,
     )
 }
@@ -384,7 +402,8 @@ pub fn put_away(
     entry.inside = install::gog::put_into(&wanted.option.asset.url, outcome).unwrap_or_default();
     let mut message = message.unwrap_or_else(|| outcome.message.clone());
     // In the library first: what is on the disk is then never without an entry, and the
-    // version before it stays until the new one is written down.
+    // version before it stays until the new one is written down. (A copy of the person's own
+    // has the new one in its place by now.)
     save(&mut |library| library.record_install(entry.clone()))?;
     for step in steps {
         match step {
