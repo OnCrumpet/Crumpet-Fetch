@@ -871,9 +871,27 @@ impl Catalog {
             };
             found.extend(source.summary(&id.key).ok().filter(|hit| crate::merge::names_project(hit, app)));
         }
+        // The other packages of it in the AUR ("wowup-bin" beside "wowup"): a source is
+        // asked for one listing of an app above, and this one may have several.
+        let packaged = std::iter::once(app).chain(&found).find(|known| known.id.source == SourceKind::Aur).cloned();
+        if let Some(packaged) = packaged {
+            let source = self.sources.iter().find(|s| s.kind() == SourceKind::Aur && self.uses(s.as_ref()));
+            let mut more = source.map(|source| source.packagings(&packaged.id.key)).unwrap_or_default();
+            more.retain(|other| {
+                crate::merge::same_app(&packaged, other)
+                    && !found.iter().any(|known| known.id == other.id)
+                    // (On a project's page only those that name the project: see
+                    // `merge::names_project`.)
+                    && (!app.id.source.is_forge() || crate::merge::same_app(app, other))
+                    && !self.left_out(other)
+            });
+            found.extend(more);
+        }
         // Known to every page from now on, not only to the one that asked; and none
         // of them is asked about in its turn.
-        crate::merge::remember(std::iter::once(app).chain(&found));
+        let mut together: Vec<AppSummary> = std::iter::once(app).chain(&found).cloned().collect();
+        crate::merge::best_packages_first(&mut together);
+        crate::merge::remember(&together);
         let mut asked = ASKED.lock().unwrap();
         for other in &found {
             asked.get_or_insert_with(Default::default).insert(other.id.to_string().to_lowercase());

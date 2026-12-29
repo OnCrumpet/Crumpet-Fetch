@@ -211,24 +211,203 @@ fn names(app: &AppSummary) -> Vec<String> {
         .filter(|_| app.id.source != SourceKind::Epic)
         .unwrap_or("");
     // An AUR package is named for how it is packaged as well: "heroic-games-launcher-bin"
-    // is Heroic Games Launcher as its makers built it. (Not "-git": that is built from
-    // their latest code, not the release, and is a choice of its own.) So is one of
-    // a repository's built from the same: CachyOS's "brave-bin" is Brave.
+    // is Heroic Games Launcher as its makers built it, "-git" the same from their newest
+    // code (which never leads: see `best_packages_first`). So is one of a repository's:
+    // CachyOS's "brave-bin" is Brave.
     // [Not looked into: whether a repository names a package "-bin" for anything else.]
     let packaged = |name: &str| -> String {
         let lower = name.trim().to_lowercase();
-        let ends = ["-bin", "-appimage"]; // (not shown)
-        match app.id.source {
-            SourceKind::Aur | SourceKind::Pacman => {
-                ends.iter().find_map(|end| lower.strip_suffix(end)).unwrap_or(&lower).to_string()
-            }
-            _ => lower,
+        match arch_package(app.id.source) {
+            true => without_packaging(&lower).0.to_string(),
+            false => lower,
         }
     };
     let mut names = vec![squash(&packaged(&app.name)), squash(&packaged(tail))];
     names.retain(|n| n.chars().count() >= 3);
     names.dedup();
     names
+}
+
+/// Ends of an Arch package's name that say how the program is packaged, and what each is
+/// called beside the app's others: ready to use as its makers built it, or built from
+/// their code as it is today.
+const PACKAGINGS: &[(&str, &str)] = &[
+    ("-bin", "prebuilt"),
+    ("-appimage", "AppImage"),
+    ("-git", "newest code"),
+    ("-svn", "newest code"),
+    ("-hg", "newest code"),
+];
+
+/// Editions of an app that its makers publish beside it, for a few apps on the list
+/// below ([`ONE_APP`]): what each is called beside the app's others. (WowUp's makers have
+/// one that can also fetch addons from CurseForge.)
+const EDITIONS_OF: &[(&str, &str)] = &[
+    ("aur:wowup-cf", "CurseForge"),               // (not shown)
+    ("aur:wowup-cf-bin", "CurseForge"),           // (not shown)
+    ("aur:wowup-cf-beta-bin", "CurseForge beta"), // (not shown)
+    ("aur:wowup-native", "system Electron"),
+    ("github:WowUp/WowUp.CF", "CurseForge"),    // (not shown)
+    ("winget:WowUp.CF", "CurseForge"),          // (not shown)
+    ("winget:WowUp.CFbeta", "CurseForge beta"), // (not shown)
+];
+
+/// Does this source name its packages the way Arch does?
+fn arch_package(kind: SourceKind) -> bool {
+    matches!(kind, SourceKind::Aur | SourceKind::Pacman)
+}
+
+/// An Arch package's name without the ends that say how it is packaged, and what those
+/// say: "brave-bin" is "brave", prebuilt.
+fn without_packaging(name: &str) -> (&str, Vec<&'static str>) {
+    let (mut name, mut said) = (name, Vec::new());
+    while let Some((rest, what)) =
+        PACKAGINGS.iter().find_map(|(end, what)| Some((name.strip_suffix(end).filter(|rest| !rest.is_empty())?, *what)))
+    {
+        name = rest;
+        if !said.contains(&what) {
+            said.insert(0, what);
+        }
+    }
+    (name, said)
+}
+
+/// Which of an app's packages from one source this is, in a few words for each thing that
+/// sets it apart ("CurseForge", "prebuilt"); empty for the plain one. The words are
+/// English: a client passes each through its translations.
+pub fn which_package(id: &AppId) -> Vec<&'static str> {
+    let text = id.to_string();
+    let edition = EDITIONS_OF.iter().find(|(known, _)| known.eq_ignore_ascii_case(&text)).map(|(_, name)| *name);
+    let packaged = match arch_package(id.source) {
+        true => without_packaging(&id.key.to_lowercase()).1,
+        false => Vec::new(),
+    };
+    edition.into_iter().chain(packaged).collect()
+}
+
+/// The words that [`which_package`] may say and that are the same in no other language.
+pub const PACKAGE_WORDS: [&str; 3] = ["prebuilt", "newest code", "system Electron"];
+
+/// The other names this Arch package's app may be packaged under, for asking a source
+/// whether it has them.
+pub(crate) fn other_packagings(id: &AppId) -> Vec<String> {
+    if !arch_package(id.source) {
+        return Vec::new();
+    }
+    let own = id.key.to_lowercase();
+    let stem = without_packaging(&own).0;
+    let mut found = vec![stem.to_string()];
+    found.extend(PACKAGINGS.iter().map(|(end, _)| format!("{stem}{end}")));
+    let text = id.to_string();
+    let listed = ONE_APP.iter().filter(|app| app.iter().any(|known| known.eq_ignore_ascii_case(&text)));
+    found.extend(listed.flat_map(|app| app.iter()).filter_map(|known| {
+        let known = AppId::parse(known)?;
+        (known.source == id.source).then_some(known.key)
+    }));
+    let mut seen = std::collections::HashSet::new();
+    found.retain(|name| *name != own && seen.insert(name.clone()));
+    found
+}
+
+/// Two packages of one app in the AUR, or in a system's repositories: "wowup" and
+/// "wowup-bin". The name alone does not say it (the AUR's "parsec" is a library for
+/// scheduling and its "parsec-bin" a remote desktop), so one more thing must: the same
+/// home page, the same packager, the same description, the same owner at a code host, or
+/// a website named like the other's project and words in common.
+/// [Read on 2026-12-29 in the AUR's own list: of 20,000 such pairs, three in four name the
+/// same home page, and of those looked at that agree on none of these, most were two
+/// programs.]
+fn arch_siblings(a: &AppSummary, b: &AppSummary) -> Likeness {
+    if a.id.source != b.id.source || !arch_package(a.id.source) || something_else(a) != something_else(b) {
+        return Likeness::No;
+    }
+    let (one, other) = (a.id.key.to_lowercase(), b.id.key.to_lowercase());
+    if without_packaging(&one).0 != without_packaging(&other).0 {
+        return Likeness::No;
+    }
+    let same = |x: &str, y: &str| x.trim().chars().count() >= 3 && x.trim().eq_ignore_ascii_case(y.trim());
+    let packager = a.id.source == SourceKind::Aur && a.author != NOBODY && same(&a.author, &b.author);
+    if packager || (a.summary.split_whitespace().count() >= 3 && same(&a.summary, &b.summary)) {
+        return Likeness::Yes;
+    }
+    let (Some(one_home), Some(other_home)) = (home(a), home(b)) else { return Likeness::Unsure };
+    if one_home == other_home {
+        return Likeness::Yes;
+    }
+    let (x, y): (Vec<&str>, Vec<&str>) = (one_home.split('/').collect(), other_home.split('/').collect());
+    let (site, project) = match (x.as_slice(), y.as_slice()) {
+        ([host, owner, _], [host_b, owner_b, _]) => return (host == host_b && owner == owner_b).into(),
+        ([site], [_, owner, project]) | ([_, owner, project], [site]) => (*site, [squash(owner), squash(project)]),
+        _ => return Likeness::No,
+    };
+    let labels: Vec<String> = site.split('.').rev().skip(1).map(squash).collect();
+    let named_alike = project.iter().any(|name| {
+        labels.iter().any(|label| {
+            label.chars().count() >= 4 && name.chars().count() >= 4 && (label.contains(name) || name.contains(label))
+        })
+    });
+    let told = |app: &AppSummary| crate::similar::telling_words(&app.summary);
+    let own = squash(without_packaging(&one).0);
+    let theirs = told(b);
+    let in_common = told(a).iter().any(|word| !own.contains(&squash(word)) && theirs.contains(word));
+    // (Named alike and nothing more: another of the app's packages may say it.)
+    match (named_alike, in_common) {
+        (true, true) => Likeness::Yes,
+        (true, false) => Likeness::Unsure,
+        (false, _) => Likeness::No,
+    }
+}
+
+/// What the AUR's packages that nobody looks after have for an author.
+pub(crate) const NOBODY: &str = "orphaned";
+
+/// Put an app's Arch packages in the order they suit most people, in the places they have
+/// among its other entries: the makers' own release before their newest code or a test
+/// version, one that is kept up to date before one that is not, the app itself before
+/// an edition of it, then the one more people use.
+pub(crate) fn best_packages_first(all: &mut [AppSummary]) {
+    for kind in [SourceKind::Aur, SourceKind::Pacman] {
+        let places: Vec<usize> = (0..all.len()).filter(|&at| all[at].id.source == kind).collect();
+        let mut packages: Vec<AppSummary> = places.iter().map(|&at| all[at].clone()).collect();
+        let last = |app: &AppSummary| {
+            let which = which_package(&app.id);
+            let unfinished = which.iter().any(|what| what.ends_with("beta")); // (not shown)
+            let edition = EDITIONS_OF.iter().any(|(known, _)| known.eq_ignore_ascii_case(&app.id.to_string()));
+            (crate::rank::from_newest_code(app), unfinished, app.warning.is_some(), edition)
+        };
+        let used = |app: &AppSummary| (app.momentum.unwrap_or(0.0), app.popularity.unwrap_or(0));
+        packages.sort_by(|a, b| {
+            let ((now_a, votes_a), (now_b, votes_b)) = (used(a), used(b));
+            last(a).cmp(&last(b)).then(now_b.total_cmp(&now_a)).then(votes_b.cmp(&votes_a))
+        });
+        for (&at, package) in places.iter().zip(packages) {
+            all[at] = package;
+        }
+    }
+}
+
+/// The entries that say this code host's `project` is their app. Where all there is are
+/// packages of the AUR, which anyone may write, the one most people voted for speaks for
+/// the app's other packages too: "freetube" names FreeTube's website and "freetube-bin"
+/// its project. Never one that fewer did: a stranger's "-bin" would bring a project of
+/// their own to the app's page.
+fn that_name<'a>(project: &AppSummary, entries: &[&'a AppSummary]) -> Vec<&'a AppSummary> {
+    let says_so = |entry: &&AppSummary| entry.id != project.id && same_app(project, entry);
+    let mut found: Vec<&AppSummary> = entries.iter().copied().filter(says_so).collect();
+    let voted = |entry: &AppSummary| entry.popularity.unwrap_or(0);
+    let aurs = || entries.iter().copied().filter(|entry| entry.id.source == SourceKind::Aur);
+    let most = aurs().map(voted).max().unwrap_or(0);
+    // (Two with as many votes: both must say so.)
+    let mut leading = aurs().filter(|entry| voted(entry) == most).peekable();
+    if leading.peek().is_some() && leading.all(|entry| found.contains(&entry)) {
+        let leads: Vec<&AppSummary> = found.iter().copied().filter(|entry| voted(entry) == most).collect();
+        for entry in aurs().filter(|entry| leads.iter().any(|lead| same_app(lead, entry))).collect::<Vec<_>>() {
+            if !found.contains(&entry) {
+                found.push(entry);
+            }
+        }
+    }
+    found
 }
 
 /// A game's name as both game stores would have it, squashed. One store sells "The
@@ -414,8 +593,10 @@ pub fn remember<'a>(members: impl IntoIterator<Item = &'a AppSummary>) {
             noted.get_or_insert_with(Default::default).entry(id.to_lowercase()).or_default().join(said);
         }
         // (Two of them are never one app for what a project says of itself.)
-        let ties = |other: &&&AppSummary| app.id.source.is_forge() && other.id != app.id && same_app(app, other);
-        let named_by = members.iter().filter(ties).map(|other| other.id.to_string()).collect();
+        let named_by = match app.id.source.is_forge() {
+            true => that_name(app, &members).iter().map(|other| other.id.to_string()).collect(),
+            false => Vec::new(),
+        };
         add(Member { label: source_label(app), id: id.clone(), named_by });
         for known in index.get(&id.to_lowercase()).map(|known| known.to_vec()).unwrap_or_default() {
             add(known);
@@ -521,7 +702,29 @@ pub fn restore(groups: Vec<Vec<Member>>) {
 /// it is known at one only.
 pub fn sources_of(id: &str) -> Vec<Member> {
     let index = SAME.lock().unwrap();
-    index.as_ref().and_then(|index| index.get(&id.to_lowercase())).map(|members| members.to_vec()).unwrap_or_default()
+    let members = index
+        .as_ref()
+        .and_then(|index| index.get(&id.to_lowercase()))
+        .map(|members| members.to_vec())
+        .unwrap_or_default();
+    drop(index);
+    told_apart(members)
+}
+
+/// Several of one source's packages each say which they are: "AUR", "AUR · prebuilt",
+/// "AUR · CurseForge · prebuilt". Said as it is read, and not kept with them.
+fn told_apart(mut members: Vec<Member>) -> Vec<Member> {
+    let ids: Vec<Option<AppId>> = members.iter().map(|member| AppId::parse(&member.id)).collect();
+    for (member, id) in members.iter_mut().zip(&ids) {
+        let Some(id) = id else { continue };
+        if ids.iter().flatten().filter(|other| other.source == id.source).count() > 1 {
+            for what in which_package(id) {
+                member.label.push_str(" · ");
+                member.label.push_str(what);
+            }
+        }
+    }
+    members
 }
 
 /// What a torrent's title calls the app, squashed: the words before its version,
@@ -745,6 +948,21 @@ const ONE_APP: &[&[&str]] = &[
     &["winget:M2Team.NanaZip", "msstore:9N8G7TSCL18R"],
     &["winget:M2Team.NanaZip.Preview", "msstore:9NZL0LRP1BNL"],
     &["flathub:org.apache.netbeans", "winget:FriendsOfApacheNetBeans.NetBeans"],
+    // (Its makers publish one with CurseForge's addons beside the one without: see
+    // `EDITIONS_OF`. Andrew, 2026-12-29: "all these should be 1 app".)
+    &[
+        "github:WowUp/WowUp",
+        "github:WowUp/WowUp.CF",
+        "winget:WowUp.Wowup",
+        "winget:WowUp.CF",
+        "winget:WowUp.CFbeta",
+        "aur:wowup",
+        "aur:wowup-bin",
+        "aur:wowup-native",
+        "aur:wowup-cf",
+        "aur:wowup-cf-bin",
+        "aur:wowup-cf-beta-bin",
+    ],
 ];
 
 /// Regions a game is published for one by one in winget ("RiotGames.LeagueOfLegends.EUW"):
@@ -1217,7 +1435,18 @@ const SOMETHING_ELSE: &[&str] = &[
 
 fn something_else(app: &AppSummary) -> bool {
     let (id, project) = (app.id.to_string(), app.id.of_whole_project().to_string());
-    SOMETHING_ELSE.iter().any(|one| one.eq_ignore_ascii_case(&id) || one.eq_ignore_ascii_case(&project))
+    // (The newest code of one is that same thing, in the AUR as in a repository:
+    // "nextcloud-git" is the server too.)
+    let key = app.id.key.to_lowercase();
+    let newest =
+        PACKAGINGS.iter().filter(|(_, what)| *what == "newest code").find_map(|(end, _)| key.strip_suffix(end));
+    let of_newest = |one: &str| {
+        let known = AppId::parse(one).filter(|known| arch_package(known.source) && arch_package(app.id.source));
+        known.is_some_and(|known| newest == Some(known.key.as_str()))
+    };
+    SOMETHING_ELSE
+        .iter()
+        .any(|one| one.eq_ignore_ascii_case(&id) || one.eq_ignore_ascii_case(&project) || of_newest(one))
 }
 
 /// A Linux package's name without the word that says it is the part with a window:
@@ -1259,7 +1488,7 @@ pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
 
 fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
     // A source lists each app once; two entries from it are two apps, but for one
-    // game published once per region.
+    // game published once per region, and one program packaged in several ways.
     if a.id.source == b.id.source {
         // Torrents of one app, as their titles call it: one card with each as a source.
         if a.id.source == SourceKind::Torrent {
@@ -1271,7 +1500,11 @@ fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
             let stem = torrent_stem(&a.name);
             return (stem.chars().count() >= 3 && stem == torrent_stem(&b.name)).into();
         }
-        return winget_siblings(a, b).into();
+        // (Or one that is on the list below as one app of several packages.)
+        if winget_siblings(a, b) || listed_as_one(&a.id, &b.id) {
+            return Likeness::Yes;
+        }
+        return arch_siblings(a, b);
     }
     // What the store's own lists say comes before any guessing from names.
     if known_same(&a.id, &b.id) {
@@ -1464,7 +1697,8 @@ fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
             if torrent(&app) && !stores.is_empty() {
                 stores.iter().any(|m| same_app(m, &app))
             } else if app.id.source.is_forge() && !entries.is_empty() {
-                vouched(&entries, |entry| same_app(entry, &app), |entry| Some(entry.id.source))
+                let naming = that_name(&app, &entries);
+                vouched(&entries, |entry| naming.contains(entry), |entry| Some(entry.id.source))
             } else {
                 agree(&members().collect::<Vec<_>>())
             }
@@ -1500,8 +1734,14 @@ fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
     }
     // Of one app's packages in winget the newest stands before the rest: SketchUp 2027
     // before 2023, whichever of them the search put first.
+    // (And of its packages in the AUR, the one that suits most people.)
     for group in &mut groups {
         newest_first(group);
+        let mut all: Vec<AppSummary> = vec![group.lead.clone()];
+        all.append(&mut group.others);
+        best_packages_first(&mut all);
+        group.lead = all.remove(0);
+        group.others = all;
     }
     // What was found to be one piece of software is known to every page from now on.
     for group in groups.iter().filter(|group| !group.others.is_empty()) {
@@ -1677,8 +1917,10 @@ fn windows_build(app: &AppSummary) -> bool {
         || [Format::Exe, Format::Msi, Format::Msix, Format::WingetPackage].iter().any(|f| label.starts_with(f.label()))
 }
 
+/// Does it install here? (Never said of one built from its makers' newest code, where this
+/// is asked to put one entry before another: that one is for those who choose it.)
 fn runs_here(app: &AppSummary) -> bool {
-    app.install_label.as_deref() != Some(crate::catalog::NOT_HERE)
+    app.install_label.as_deref() != Some(crate::catalog::NOT_HERE) && !crate::rank::from_newest_code(app)
 }
 
 /// How to say where an entry comes from when choosing between sources.
@@ -2406,10 +2648,185 @@ mod tests {
 
     #[test]
     fn a_repositorys_bin_package_is_the_app_it_packages() {
-        // CachyOS's "brave-bin" and Flathub's Brave; never a "-git" build.
+        // CachyOS's "brave-bin" and Flathub's Brave.
         let bin = app("pacman:brave-bin", "brave-bin");
         assert!(same_app(&bin, &app("flathub:com.brave.Browser", "Brave")));
-        assert!(!same_app(&app("pacman:brave-git", "brave-git"), &app("flathub:com.brave.Browser", "Brave")));
+        // Its newest code as well, which is never what the app is installed from first.
+        let mut git = app("pacman:brave-git", "brave-git");
+        git.popularity = Some(9_000);
+        let mut brave = app("github:brave/brave-browser", "Brave");
+        brave.homepage = "https://github.com/brave/brave-browser".into();
+        git.links = vec![("source", brave.homepage.clone())];
+        let groups = group_on(vec![git, brave], false);
+        assert_eq!(groups.len(), 1);
+    }
+
+    /// A package of the AUR as its search gives it: name, home page, description, packager, votes.
+    fn aur(name: &str, home: &str, says: &str, packager: &str, votes: u64) -> AppSummary {
+        let mut one = app(&format!("aur:{name}"), name);
+        one.homepage = format!("https://aur.archlinux.org/packages/{name}");
+        one.links = vec![("website", home.to_string())];
+        one.summary = says.into();
+        one.author = packager.into();
+        one.popularity = Some(votes);
+        one
+    }
+
+    fn ids(group: &Group) -> Vec<String> {
+        group.members().map(|member| member.id.to_string()).collect()
+    }
+
+    /// As the AUR and GitHub had it on 2026-12-29, when Andrew saw four apps.
+    fn wowup() -> Vec<AppSummary> {
+        let (plain, cf) = ("https://github.com/WowUp/WowUp", "https://github.com/WowUp/WowUp.CF");
+        let mut old = aur("wowup-bin", plain, "WowUp the World of Warcraft addon updater", "Gigas002", 4);
+        old.warning = Some("Flagged out of date on the AUR".into());
+        let mut most = aur(
+            "wowup-cf-bin",
+            cf,
+            "WowUp the World of Warcraft addon updater (with CurseForge support)",
+            "Gigas002",
+            6,
+        );
+        most.momentum = Some(0.02);
+        vec![
+            most,
+            aur("wowup", plain, "World of Warcraft addon updater", "cyano", 8),
+            aur("wowup-cf", plain, "World of Warcraft addon updater", "cyano", 8),
+            old,
+            aur("wowup-native", plain, "World of Warcraft addon updater (system Electron)", "cyano", 1),
+            aur("wowup-cf-beta-bin", cf, "WowUp the World of Warcraft addon updater - Beta version", "Edu4rdSHL", 1),
+        ]
+    }
+
+    #[test]
+    fn wowups_packages_are_one_app_that_says_which_is_which() {
+        let groups = group_on(wowup(), false);
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        // The app itself first, then its editions; what is out of date and the test
+        // version last.
+        let order = ["wowup", "wowup-cf-bin", "wowup-native", "wowup-cf", "wowup-bin", "wowup-cf-beta-bin"];
+        let mut found = ids(&groups[0]);
+        assert_eq!(found[0], "aur:wowup");
+        assert_eq!(found[1], "aur:wowup-cf-bin", "the edition more people use");
+        assert_eq!(found[4..], ["aur:wowup-bin", "aur:wowup-cf-beta-bin"]);
+        found.sort();
+        let mut all = order.map(|name| format!("aur:{name}"));
+        all.sort();
+        assert_eq!(found, all);
+        // What each is called on the app's page.
+        let labels: std::collections::HashMap<String, String> =
+            sources_of("aur:wowup-cf").into_iter().map(|member| (member.id, member.label)).collect();
+        for (name, label) in [
+            ("wowup", "AUR"),
+            ("wowup-bin", "AUR · prebuilt"),
+            ("wowup-native", "AUR · system Electron"),
+            ("wowup-cf", "AUR · CurseForge"),
+            ("wowup-cf-bin", "AUR · CurseForge · prebuilt"),
+            ("wowup-cf-beta-bin", "AUR · CurseForge beta · prebuilt"),
+        ] {
+            assert_eq!(labels[&format!("aur:{name}")], label);
+        }
+        // What is kept for the next run says none of it: it is worked out as it is read.
+        let kept = known().into_iter().flatten().find(|member| member.id == "aur:wowup-cf-bin").unwrap();
+        assert_eq!(kept.label, "AUR");
+        // Its makers' two projects are the same app too, and both editions at winget.
+        for (one, other) in [
+            ("github:WowUp/WowUp", "github:WowUp/WowUp.CF"),
+            ("github:WowUp/WowUp.CF", "aur:wowup"),
+            ("winget:WowUp.Wowup", "winget:WowUp.CF"),
+        ] {
+            assert!(same_app(&app(one, "WowUp"), &app(other, "WowUp")), "{one} {other}");
+        }
+    }
+
+    #[test]
+    fn an_app_packaged_in_several_ways_is_one_app() {
+        // The website of one is named like the other's project, and they say the same of it.
+        let site = aur("freetube", "https://freetubeapp.io", "An open source desktop YouTube player", "a", 3);
+        let code = "https://github.com/FreeTubeApp/FreeTube";
+        let bin = aur("freetube-bin", code, "A desktop YouTube player built with privacy in mind", "b", 70);
+        let git = aur("freetube-git", "https://freetubeapp.io", "Newest FreeTube", "c", 900);
+        let groups = group_on(vec![git.clone(), site.clone(), bin.clone()], false);
+        assert_eq!(
+            groups.iter().map(ids).collect::<Vec<_>>(),
+            [["aur:freetube-bin", "aur:freetube", "aur:freetube-git"]]
+        );
+        // The same packager, or the same description, is enough as well.
+        let one = |home: &str, says: &str, who: &str| aur("lumen", home, says, who, 1);
+        let two = |home: &str, says: &str, who: &str| aur("lumen-bin", home, says, who, 1);
+        let (here, there) = ("https://lumen.example", "https://github.com/ada/light");
+        assert!(same_app(&one(here, "Lights", "ada"), &two(there, "A lamp", "ada")));
+        assert!(same_app(&one(here, "Dims the lights", "ada"), &two(there, "dims the lights", "bo")));
+        assert!(
+            !same_app(&one(here, "Dims the lights", NOBODY), &two(there, "A lamp", NOBODY)),
+            "nobody is no packager"
+        );
+        // Two names that differ by more than how they are packaged are two apps.
+        assert!(!same_app(&aur("lumen", here, "Lights", "ada", 1), &aur("lumen-cli", here, "Lights", "ada", 1)));
+    }
+
+    #[test]
+    fn two_programs_of_one_name_in_the_aur_stay_two() {
+        // As the AUR has them: a library and a remote desktop; a shell and a system setup.
+        let library = aur(
+            "parsec",
+            "https://github.com/ICLDisco/parsec",
+            "Generic framework for architecture aware scheduling and management",
+            "a",
+            1,
+        );
+        let desktop = aur(
+            "parsec-bin",
+            "https://parsec.app",
+            "Remotely connect to a gaming pc for a low latency remote computing experience",
+            "b",
+            200,
+        );
+        assert_eq!(group_on(vec![desktop, library], false).len(), 2);
+        let setup = aur("oh", "https://github.com/otechdo/oh", "A archlinux setup and manager", "a", 1);
+        let shell =
+            aur("oh-git", "https://github.com/michaelmacinnis/oh", "A surprisingly powerful Unix shell.", "b", 1);
+        assert_eq!(group_on(vec![setup, shell], false).len(), 2);
+        // One of an address made to look like the makers'.
+        let real = aur("skylark-ide", "https://skylark.example/", "A development platform", "a", 90);
+        let look = aur("skylark-ide-bin", "https://official-skylark.example", "Skylark development IDE", "b", 90);
+        assert_eq!(group_on(vec![real, look], false).len(), 2);
+    }
+
+    #[test]
+    fn a_server_and_the_app_for_the_desk_stay_two() {
+        // Andrew, 2026-12-29: shown side by side, each installed for itself.
+        let home = "https://jellyfin.org/";
+        let says = "The Free Software Media System";
+        let server = aur("jellyfin-server-git", home, says, "a", 9);
+        let desk = aur("jellyfin-desktop-git", home, says, "a", 9);
+        let web = aur("jellyfin-web-git", home, says, "a", 9);
+        assert_eq!(group_on(vec![server, desk, web], false).len(), 3);
+        let flathub = app("flathub:com.nextcloud.desktopclient.nextcloud", "Nextcloud");
+        for server in ["pacman:nextcloud", "aur:nextcloud-git"] {
+            assert!(!same_app(&flathub, &app(server, server.split_once(':').unwrap().1)), "{server}");
+        }
+    }
+
+    #[test]
+    fn a_package_few_voted_for_brings_no_project_to_an_apps_page() {
+        let project = |repo: &str| {
+            let mut one = app(&format!("github:{repo}"), "lumen");
+            one.homepage = format!("https://github.com/{repo}");
+            one.popularity = Some(9_000);
+            one
+        };
+        let real = aur("lumen", "https://lumen.example", "Dims the lights at night", "ada", 40);
+        let strangers = aur("lumen-bin", "https://github.com/stranger/lumen", "Dims the lights at night", "eve", 2);
+        let groups = group_on(vec![project("stranger/lumen"), strangers, real.clone()], false);
+        assert_eq!(groups.len(), 2, "{groups:?}");
+        assert!(sources_of("github:stranger/lumen").is_empty());
+        // The one most people voted for does, for all of them.
+        let known = aur("lumen-bin", "https://github.com/lumen/lumen", "Dims the lights at night", "bo", 90);
+        let groups = group_on(vec![project("lumen/lumen"), known, real], false);
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert!(sources_of("aur:lumen").iter().any(|member| member.id == "github:lumen/lumen"));
     }
 
     #[test]

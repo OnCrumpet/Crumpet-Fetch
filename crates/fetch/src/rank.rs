@@ -242,7 +242,7 @@ pub fn is_named(query: &str, app: &AppSummary) -> bool {
 
 /// Is it built from its makers' newest code, not from a release: the AUR's
 /// "alacritty-git"? Never what someone who typed "alacritty" means.
-fn from_newest_code(app: &AppSummary) -> bool {
+pub(crate) fn from_newest_code(app: &AppSummary) -> bool {
     matches!(app.id.source, SourceKind::Aur | SourceKind::Pacman)
         && [app.name.as_str(), &app.id.key].iter().any(|name| name.to_lowercase().ends_with("-git"))
 }
