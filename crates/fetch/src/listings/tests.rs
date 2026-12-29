@@ -79,6 +79,7 @@ fn what_cannot_be_held_is_left_out() {
         "Example Quest 3 (Pre-owned)",
         "Example Quest 3 Deluxe Edition Xbox with Stickers & Soundtrack",
         "PS4 Example Quest 3 (Japanese Cover)",
+        "Example Quest 3 (PC, Big Box)",
     ] {
         assert!(kept(held, &wanted), "{held}");
     }
@@ -86,6 +87,7 @@ fn what_cannot_be_held_is_left_out() {
         "Example Quest 3 (Xbox Series X/S) - Xbox Live Key EUROPE",
         "Example Quest 3 (Xbox Series X|S) - Digital Code",
         "Example Quest 3 PC Steam",
+        "Example Quest 3 - PC",
         "Example Quest 3 PS5 account",
         "Example Quest 3 - Digital Deluxe Edition PS5",
         "Example Quest 3 Download PS5",
@@ -96,6 +98,8 @@ fn what_cannot_be_held_is_left_out() {
         !sorted(vec![with(one("Example Quest 3 PS5", 4000), "seller", json!(seller))], &wanted).is_empty()
     };
     assert!(from("Keystone Games") && !from("24EXAMPLEKEYS") && !from("Juegos Digitales Ejemplo"));
+    let sent = json!([{"name": "Post", "amount": 900, "currency": "CAD"}]);
+    assert!(!sorted(vec![with(one("Example Quest 3 - PC", 4000), "shipping", sent)], &wanted).is_empty());
     // A film's disc comes with a code too, a record with a card.
     let film = film("Example Night");
     assert!(kept("Example Night [Includes Digital Copy] [4K Ultra HD Blu-ray]", &film));
@@ -110,6 +114,8 @@ fn another_thing_of_the_same_name_is_left_out() {
     for not in [
         "Example Quest II - PS5",
         "Example Quest 2 PS5",
+        "Example Quest Nightfall Switch 2",
+        "Example Quest: Nightfall (PS5)",
         "Example Quest The Board Game",
         "Example Quest Plush",
         "Example Quest PS5 case only",
@@ -126,6 +132,13 @@ fn another_thing_of_the_same_name_is_left_out() {
     assert!(kept("Example Night 1963 Blu-ray", &film("Example Night")));
     assert!(kept("Example Quest Switch 2 Edition", &wanted));
     assert!(kept("Example Night: Part 2 (4K)", &film("Example Night: Part Two")));
+    // The film's next part, in the shop's own language too; an edition with a name of its own.
+    for not in
+        ["Example Night Part Two 4K", "EXAMPLE NIGHT: PARTE DUE (4K Ultra HD + Blu-ray)", "Example Night - Part 2 DVD"]
+    {
+        assert!(!kept(not, &film("Example Night")), "{not}");
+    }
+    assert!(kept("Example Quest: Nightfall Edition - PS5", &wanted));
     // An album is told by who made it, where the shop says.
     let wanted = album("Blue Example", "Test Player");
     assert!(kept("Test Player - Blue Example (180g LP)", &wanted));
@@ -178,7 +191,7 @@ fn money_near_the_person_comes_first_and_far_money_not_at_all() {
     };
     let all = sorted(
         vec![
-            priced("Example Quest Nightfall - PS5", 1000, "CAD"),
+            priced("Example Quest Nightfall Edition - PS5", 1000, "CAD"),
             priced("Example Quest PS5", 2000, "USD"),
             priced("Example Quest", 3000, "CAD"),
             priced("Example Quest PS5", 15900, "KWD"),
@@ -200,7 +213,7 @@ fn money_near_the_person_comes_first_and_far_money_not_at_all() {
         [
             ("Example Quest Switch", 6000),
             ("Example Quest PS4", 5000),
-            ("Example Quest Nightfall - PS5", 1000),
+            ("Example Quest Nightfall Edition - PS5", 1000),
             ("Example Quest PS5", 2000),
             ("Example Quest", 3000),
         ]

@@ -1913,7 +1913,9 @@ impl Http for DemoHttp {
         _max_bytes: u64,
     ) -> Result<Option<Changed>> {
         let Some(seed) = url.strip_prefix(BOXES).and_then(|name| name.strip_suffix(".png")?.parse().ok()) else {
-            return Err(Error::NotFound(url.to_string()));
+            // (As where nothing is said of it: a repository looked for here goes on to ask
+            // for the older form of its list.)
+            return Err(Error::Unsupported(url.to_string()));
         };
         Ok(Some(Changed { bytes: mock_screenshot(seed, 0), etag: None, modified: None }))
     }

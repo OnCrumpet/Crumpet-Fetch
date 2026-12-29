@@ -273,7 +273,21 @@ fn look_at(given: Given, wanted: &Wanted, own: &str) -> Option<(bool, Listing)> 
             return None;
         }
     }
-    let plain = follows_plainly(&title, &name) && !(wanted.kind == Kind::Game && format.is_empty()) && at <= 4;
+    let follows = after_the_name(&title, &name);
+    // "Example Quest Nightfall" is the next game, "Example Quest Nightfall Edition" is not:
+    // better a copy too few than another game's on this one's page. (Records have no next one.)
+    let known = |word: &String| is_plain(word) || is_edition(word) || by.contains(word);
+    let an_edition = |word: &String| ["edition", "version", "pressing"].contains(&word.as_str());
+    if wanted.kind != Kind::Album && !follows.iter().all(known) && !follows.iter().any(an_edition) {
+        return None;
+    }
+    // ("Example Film: Part Two", wherever the title says so.)
+    let a_part = |word: &String| ["part", "parte", "partie", "teil", "chapter", "sequel"].contains(&word.as_str()); // (not shown)
+    if wanted.kind == Kind::Film && rest.iter().any(a_part) {
+        return None;
+    }
+    let plain =
+        follows.iter().all(|word| is_plain(word)) && !(wanted.kind == Kind::Game && format.is_empty()) && at <= 4;
     let used = given.condition == "used"
         || rest.iter().any(|word| ["used", "preowned", "secondhand"].contains(&word.as_str()))
         || rest.windows(2).any(|two| two == ["pre", "owned"] || two == ["second", "hand"]);
@@ -290,6 +304,12 @@ fn look_at(given: Given, wanted: &Wanted, own: &str) -> Option<(bool, Listing)> 
         .filter_map(|way| money(&way.cost))
         .filter(|cost| cost.hundredths > 0 && cost.currency == price.currency)
         .min_by_key(|cost| cost.hundredths);
+    // Hardly any game for a PC is sold in a box now: without a word of one, or what it costs
+    // to send, "- PC" is mostly a code that comes by mail.
+    const IN_A_BOX: &[&str] = &["disc", "dvd", "cd", "box", "boxed", "sealed", "physical", "cib", "used", "preowned"];
+    if format == "PC" && shipping.is_none() && !rest.iter().any(|word| IN_A_BOX.contains(&word.as_str())) {
+        return None;
+    }
     let picture = if web(&given.picture) { given.picture } else { String::new() };
     let listing = Listing {
         title,
@@ -743,6 +763,7 @@ fn is_plain(word: &str) -> bool {
 fn is_edition(word: &str) -> bool {
     const EDITIONS: &[&str] = &[
         "deluxe",
+        "super",
         "limited",
         "special",
         "collectors",
@@ -770,6 +791,15 @@ fn is_edition(word: &str) -> bool {
         "mono",
         "stereo",
         "reissue",
+        "remix",
+        "half",
+        "speed",
+        "mastered",
+        "master",
+        "gatefold",
+        "heavyweight",
+        "picture",
+        "double",
         "colored",
         "coloured",
         "black",
@@ -781,16 +811,16 @@ fn is_edition(word: &str) -> bool {
     EDITIONS.contains(&word) || ["st", "nd", "rd", "th"].iter().any(|end| word.strip_suffix(end).is_some_and(is_number))
 }
 
-/// Does nothing else come straight after its name in a listing's title, up to the next
-/// dash or bracket? "Example Quest Nightfall - PS5" is probably another game.
-fn follows_plainly(title: &str, name: &[String]) -> bool {
-    let parts: Vec<Vec<String>> = title.split(['(', ')', '[', ']', '|', '–', '—', '-', '/', ',']).map(words).collect();
-    let at = parts.iter().find_map(|part| {
-        part.windows(name.len().max(1)).position(|some| some == name).map(|at| &part[at + name.len()..])
-    });
+/// What comes straight after its name in a listing's title, up to the next dash or bracket.
+fn after_the_name(title: &str, name: &[String]) -> Vec<String> {
+    let parts = title.split(['(', ')', '[', ']', '|', '–', '—', '-', '/', ',']).map(words);
     // (A name with a dash in it is in no part whole: nothing is known, nothing is held
     // against it.)
-    at.is_none_or(|after| after.iter().all(|word| is_plain(word)))
+    let after = |part: Vec<String>| {
+        let at = part.windows(name.len().max(1)).position(|some| some == name)?;
+        Some(part[at + name.len()..].to_vec())
+    };
+    parts.filter_map(after).next().unwrap_or_default()
 }
 
 /// A way to get it that is fetching it oneself, by what the shop calls it.
