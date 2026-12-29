@@ -40,7 +40,7 @@ const LARGEST_UNPACKED: u64 = 200 << 20;
 
 /// What shows are about, with the letter the list has for each.
 pub const KINDS: &[(char, &str)] = &[
-    ('n', "News"),
+    ('n', "The news"),
     ('c', "Comedy"),
     ('t', "True crime"),
     ('s', "Society"),

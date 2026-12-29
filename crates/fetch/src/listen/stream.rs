@@ -67,7 +67,7 @@ pub struct Sound {
 
 impl std::fmt::Debug for Sound {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Sound({:?}, {}/{:?}, {:?})", self.codec, self.from, self.whole, self.address)
+        write!(f, "({:?}, {}/{:?}, {:?})", self.codec, self.from, self.whole, self.address)
     }
 }
 
@@ -249,7 +249,7 @@ struct Pieces {
     each: f32,
     /// No more will come.
     over: bool,
-    /// They cannot be read here, and why.
+    /// They cannot be read here: what is said of it.
     not_read: Option<&'static str>,
 }
 
@@ -289,10 +289,10 @@ fn pieces_in(text: &str, list: &str) -> Pieces {
             found.over = true;
         } else if line.starts_with("#EXT-X-KEY") && !line.contains("METHOD=NONE") {
             // (not shown)
-            found.not_read = Some("its sound is encrypted"); // (not shown)
+            found.not_read = Some("This station cannot be played here: its sound is encrypted.");
         } else if line.starts_with("#EXT-X-MAP") {
             // (not shown)
-            found.not_read = Some("its sound comes in MP4 pieces"); // (not shown)
+            found.not_read = Some("This station cannot be played here: its sound comes in MP4 pieces.");
         } else if !line.starts_with('#') {
             found.addresses.extend(beside(list, line));
         }
@@ -316,7 +316,7 @@ fn pieces(http: &Arc<dyn Http>, list: &str, text: &str, plain: bool) -> Result<S
     }
     let now = pieces_in(&text, &list);
     if let Some(why) = now.not_read {
-        return Err(Error::Unsupported(format!("This station cannot be played here: {why}.")));
+        return Err(Error::Unsupported(why.to_string()));
     }
     // A station is begun near its end, which is what is on now: three pieces back, as the
     // standard asks, so that there is something in hand.

@@ -442,11 +442,10 @@ fn a_station_is_asked_over_https_first_and_over_plain_http_only_once_agreed() {
 #[test]
 fn playlists_lead_to_the_sound_and_never_home_or_round_and_round() {
     let air = |list: &str| {
-        Air::default().with("https://a.example/l.m3u", "audio/x-mpegurl", list).with(
-            "https://a.example/s/live.ogg",
-            "application/octet-stream",
-            "sound",
-        )
+        Air::default()
+            .with("https://a.example/l.m3u", "audio/x-mpegurl", list)
+            .with("https://a.example/s/live.ogg", "application/octet-stream", "sound")
+            .with("http://192.168.1.1/reboot", "audio/mpeg", "home")
     };
     let (codec, sound, _) =
         heard(air("#EXTM3U\n#EXTINF:-1,A\r\n\r\ns/live.ogg\r\n"), "https://a.example/l.m3u", false).unwrap();

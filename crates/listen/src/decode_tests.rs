@@ -243,6 +243,9 @@ fn a_file_on_the_device_is_read_as_well() {
     let mut reading = Reading::open(&From::file("tests/sounds/tones.m4a")).unwrap();
     reading.seek(4.4).unwrap();
     assert_eq!(second(&some(&mut reading).1[HALF / 4..][..HALF / 2]), Some(4));
+    // (Back, for which it is opened once more.)
+    reading.seek(1.4).unwrap();
+    assert_eq!(second(&some(&mut reading).1[HALF / 4..][..HALF / 2]), Some(1));
     assert!(Reading::open(&From::file("tests/sounds/missing.m4a")).is_err());
 }
 

@@ -50,7 +50,7 @@ pub struct Station {
 /// Kinds of station, with the word the directory files them under. These are the ones many
 /// stations have [counted among the 10,000 most played, 2026-12-29].
 pub const KINDS: &[(&str, &str)] = &[
-    ("news", "News"),
+    ("news", "The news"),
     ("talk", "Talk"),
     ("pop", "Pop"),
     ("rock", "Rock"),
