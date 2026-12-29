@@ -105,14 +105,15 @@ fn fits(service: &str, id: &str) -> bool {
     }
 }
 
-/// How to open a title at one of the services that have it.
-pub fn way(offer: &Offer, details: &Details) -> Way {
+/// How to open a title at one of the services that have it. `None` for a service that is not
+/// known here, and whose address of the title was none to open.
+pub fn way(offer: &Offer, details: &Details) -> Option<Way> {
     if let Some(url) = &offer.url {
-        return Way { url: url.clone(), leads: Leads::Title };
+        return Some(Way { url: url.clone(), leads: Leads::Title });
     }
     let service = offer.service.as_str();
     if let Some(url) = details.pages.get(service) {
-        return Way { url: url.clone(), leads: Leads::Title };
+        return Some(Way { url: url.clone(), leads: Leads::Title });
     }
     match known_by(service) {
         Some(Known { search: Some(search), .. }) => {
@@ -122,10 +123,9 @@ pub fn way(offer: &Offer, details: &Details) -> Way {
             if service == "youtube" && details.title.id.kind == Kind::Movie {
                 url.push_str("&sp=EgIQBA%253D%253D"); // (not shown)
             }
-            Way { url, leads: Leads::Search }
+            Some(Way { url, leads: Leads::Search })
         }
-        Some(known) => Way { url: format!("https://{}/", known.front), leads: Leads::Front },
-        // (Only one with an address of its own is not known here.)
-        None => Way { url: details.offers_page.clone().unwrap_or_default(), leads: Leads::List },
+        Some(known) => Some(Way { url: format!("https://{}/", known.front), leads: Leads::Front }),
+        None => details.offers_page.clone().map(|url| Way { url, leads: Leads::List }),
     }
 }

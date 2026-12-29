@@ -1074,7 +1074,14 @@ impl Http for NetHttp {
         // (Stopping at a redirect: a header of any name would go along to wherever it leads.)
         let request = self.stopping_for(url).get(url).header(header, key).header("Accept", "application/json");
         let request = request.config().timeout_global(Some(ANSWER_DEADLINE)).build();
-        text_of(url, request.call())
+        let answer = request.call();
+        // (And what a redirect itself says is no answer: any key would seem to be taken.)
+        match &answer {
+            Ok(answer) if answer.status().is_redirection() => {
+                Err(Error::Status { code: answer.status().as_u16(), url: url.to_string() })
+            }
+            _ => text_of(url, answer),
+        }
     }
 
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {

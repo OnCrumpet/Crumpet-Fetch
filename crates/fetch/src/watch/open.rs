@@ -53,6 +53,8 @@ const PAGE: u32 = 40;
 /// second is for adults.
 const PORNOGRAPHIC: &str = "Q185529"; // (not shown)
 const EROTIC: &str = "Q599558"; // (not shown)
+/// What TVmaze calls the first of these.
+const ADULT: &str = "Adult"; // (not shown)
 
 /// Held while Wikidata makes a list, so that it makes one at a time.
 static LISTING: Mutex<()> = Mutex::new(());
@@ -61,7 +63,7 @@ fn exact_for(known: &Known, kind: Kind) -> impl Iterator<Item = &'static Exact> 
     known.exact.iter().filter(move |(_, only, _)| only.is_none_or(|only| only == kind))
 }
 
-/// The services of [`KNOWN`] there is a list for: by the ids Wikidata has of theirs, or by
+/// The services of `KNOWN` there is a list for: by the ids Wikidata has of theirs, or by
 /// the shows made for them.
 pub fn services(country: &str) -> Vec<Service> {
     let has = |known: &Known, kind| exact_for(known, kind).next().is_some();
@@ -78,14 +80,18 @@ pub fn services(country: &str) -> Vec<Service> {
     KNOWN.iter().filter(in_reach).enumerate().map(service).filter(|service| service.movies || service.shows).collect()
 }
 
+/// `pt-br`: Portuguese and Chinese are written in two ways, each with labels of its own.
+fn written(language: &str) -> String {
+    let full = language.to_lowercase().replace('_', "-");
+    match full.contains('-') && full.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        true => full,
+        false => language_code(language),
+    }
+}
+
 /// `de,en,mul`: the languages names are taken in, the first there is.
 fn languages(ask: &Ask) -> String {
-    let mut all = Vec::new();
-    // Portuguese and Chinese are written in two ways, each with labels of its own.
-    let full = ask.language.to_lowercase().replace('_', "-");
-    if full.contains('-') && full.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        all.push(full);
-    }
+    let mut all = vec![written(&ask.language)];
     all.push(language_code(&ask.language));
     all.push("en".into());
     all.push("mul".into());
@@ -174,10 +180,24 @@ struct Row {
 }
 
 fn listed(http: &dyn Http, ask: &Ask, which: &str) -> Result<Vec<Row>> {
-    listed_with(http, ask, which, false)
+    Ok(apart(read_all(http, ask, which, false)?.0))
 }
 
-fn listed_with(http: &dyn Http, ask: &Ask, which: &str, film: bool) -> Result<Vec<Row>> {
+/// Two items with one number: it is neither's, and each is known by its own instead. (By
+/// that number neither could be opened.)
+fn apart(mut rows: Vec<Row>) -> Vec<Row> {
+    let mut seen = BTreeMap::new();
+    rows.iter().for_each(|row| *seen.entry(row.title.id).or_insert(0) += 1);
+    for row in rows.iter_mut().filter(|row| seen[&row.title.id] > 1) {
+        let title = &mut row.title;
+        title.ids = Ids { wikidata: title.ids.wikidata.take(), ..Ids::default() };
+        title.id = TitleId::of(title.id.kind, &title.ids).unwrap_or(title.id);
+    }
+    rows
+}
+
+/// The titles of a list, and how many it had with those that could not be read.
+fn read_all(http: &dyn Http, ask: &Ask, which: &str, film: bool) -> Result<(Vec<Row>, usize)> {
     let kept = ask.keeping(http, 7 * 24 * HOUR);
     let url = format!("{LISTS}?format=json&query={}", url_encode(&list(ask, which, film)));
     // (What is kept already is not waited for.)
@@ -185,7 +205,7 @@ fn listed_with(http: &dyn Http, ask: &Ask, which: &str, film: bool) -> Result<Ve
     let answer: Value = serde_json::from_str(&kept.get(&url)?)?;
     let rows = answer.pointer("/results/bindings").and_then(Value::as_array);
     let rows = rows.ok_or_else(|| Error::Parse("Wikidata's list was not one".into()))?; // (not shown)
-    Ok(rows.iter().filter_map(|row| read(row, ask)).collect())
+    Ok((rows.iter().filter_map(|row| read(row, ask)).collect(), rows.len()))
 }
 
 fn read(row: &Value, ask: &Ask) -> Option<Row> {
@@ -262,8 +282,9 @@ pub fn on(http: &dyn Http, ask: &Ask, service: &Service, wanted: Wanted) -> Resu
     let Some(which) = known_by(&service.id).and_then(|known| which(known, kind, sort, block)) else {
         return Ok(nothing);
     };
-    let rows = listed_with(http, ask, &format!("{{ {which} }}"), free.is_some())?;
-    let (full, start) = (rows.len() as u32 > BLOCK * 9 / 10, (within * PAGE) as usize);
+    let (rows, all) = read_all(http, ask, &format!("{{ {which} }}"), free.is_some())?;
+    let rows = apart(rows);
+    let (full, start) = (all >= BLOCK as usize, (within * PAGE) as usize);
     let more = rows.len() > start + PAGE as usize || full;
     let rows: Vec<Row> = rows.into_iter().skip(start).take(PAGE as usize).collect();
     let left_out = rows.iter().filter(|row| !row.shown).count() as u32;
@@ -275,9 +296,21 @@ pub fn on(http: &dyn Http, ask: &Ask, service: &Service, wanted: Wanted) -> Resu
 /// Movies and shows by name: Wikidata's, and TVmaze's shows, which come with a picture.
 pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Result<Page> {
     let (known, shows) = (find_known(http, ask, words), find_shows(http, ask, words));
-    let (known, shows) = match (known, shows) {
-        (Err(e), Err(_)) => return Err(e),
-        (known, shows) => (known.unwrap_or_default(), shows.unwrap_or_default()),
+    let (known, shows, failed) = match (known, shows) {
+        // (Who the shows are for is Wikidata's to say, so in Family mode nothing is known then.)
+        (Err(e), shows) if shows.is_err() || ask.policy.family_mode => return Err(e),
+        (known, shows) => {
+            let mut failed = None;
+            let known = known.unwrap_or_else(|e| {
+                failed = Some(e);
+                Vec::new()
+            });
+            let shows = shows.unwrap_or_else(|e| {
+                failed = Some(e);
+                Vec::new()
+            });
+            (known, shows, failed)
+        }
     };
     let mut left_out = known.iter().filter(|row| !row.shown).count() as u32;
     // What Wikidata knows is left out stays so when TVmaze, which rates nothing, has it too.
@@ -298,15 +331,22 @@ pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Result<Page> {
         }
     }
     let mut titles: Vec<Title> = all.into_iter().filter(|row| row.shown).map(|row| row.title).collect();
+    let note = match failed {
+        // (Nothing was found where it could be looked: that is not that there is nothing.)
+        Some(e) if titles.is_empty() => return Err(e),
+        failed => failed.map(|e| e.told("")),
+    };
     // The ones called exactly that first; the order is kept otherwise.
     let said = crate::meta::plain_name(words);
     titles.sort_by_key(|title| crate::meta::plain_name(&title.name) != said);
-    Ok(Page { titles, page: 1, left_out, ..Page::default() })
+    Ok(Page { titles, page: 1, left_out, note, ..Page::default() })
 }
 
 fn find_known(http: &dyn Http, ask: &Ask, words: &str) -> Result<Vec<Row>> {
-    // (Its search has a language of its own: only the words are taken from what was typed.)
-    let words: String = words.chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
+    // (Its search has a language of its own, all in ASCII's signs: only the words are taken from
+    // what was typed. A mark that is set on a letter by itself is part of a word.)
+    let of_a_word = |c: char| c.is_alphanumeric() || c == '\'' || (!c.is_ascii() && !c.is_control());
+    let words: String = words.chars().map(|c| if of_a_word(c) { c } else { ' ' }).collect();
     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
     if words.is_empty() {
         return Ok(Vec::new());
@@ -349,7 +389,7 @@ pub(super) fn by_number(http: &dyn Http, ask: &Ask, titles: &[Title]) -> Result<
     if at.is_empty() {
         return Ok(Vec::new());
     }
-    let rows = listed(http, ask, &format!("{} ?i wikibase:sitelinks ?n .", at.join(" UNION ")))?;
+    let (rows, _) = read_all(http, ask, &format!("{} ?i wikibase:sitelinks ?n .", at.join(" UNION ")), false)?;
     Ok(rows.into_iter().map(|row| (row.title, row.shown)).collect())
 }
 
@@ -370,6 +410,8 @@ struct Show {
     weight: u32,
     #[serde(rename = "webChannel")]
     web_channel: Option<Channel>,
+    /// The broadcaster, for a show that is made for one: some of the services are one's.
+    network: Option<Channel>,
     externals: Option<Externals>,
     image: Option<Image>,
     summary: Option<String>,
@@ -403,6 +445,9 @@ struct Image {
 
 impl Show {
     fn title(&self) -> Option<Title> {
+        if self.genres.iter().any(|genre| genre == ADULT) {
+            return None;
+        }
         let ids = Ids {
             tvmaze: Some(self.id).filter(|id| *id > 0),
             imdb: self.externals.as_ref().and_then(|other| other.imdb.clone()).filter(|id| imdb(id)),
@@ -431,9 +476,10 @@ impl Show {
         first.clone().or_else(|| second.clone()).filter(|url| url.starts_with("https://static.tvmaze.com/"))
     }
 
-    /// The service it is made for, as [`KNOWN`] has it.
+    /// The service it is made for, as `KNOWN` has it.
     fn service(&self) -> Option<&'static Known> {
-        called(&self.web_channel.as_ref()?.name)
+        let of = |channel: &Option<Channel>| called(&channel.as_ref()?.name);
+        of(&self.web_channel).or_else(|| of(&self.network))
     }
 }
 
@@ -447,9 +493,10 @@ fn find_shows(http: &dyn Http, ask: &Ask, words: &str) -> Result<Vec<Title>> {
     // (One entry that is not as expected does not lose the others.)
     // (It finds what is spelt a little like it too: "Sister" for "Sintel". What goes by
     // another name in the person's language is found at Wikidata, by that name.)
-    let said: Vec<String> = words.split_whitespace().map(crate::meta::plain_name).collect();
+    let plain = |text: &str| crate::meta::plain_name(&crate::absent::folded(text));
+    let said: Vec<String> = words.split_whitespace().map(plain).collect();
     let named = |title: &Title| {
-        let name = crate::meta::plain_name(&title.name);
+        let name = plain(&title.name);
         said.iter().all(|word| name.contains(word.as_str()))
     };
     let show = |hit: Hit| serde_json::from_value::<Show>(hit.show).ok()?.title().filter(named);
@@ -469,7 +516,7 @@ pub struct Episode {
     pub name: String,
 }
 
-/// The shows with a new episode today on the services of [`KNOWN`], the best known first,
+/// The shows with a new episode today on the services of `KNOWN`, the best known first,
 /// each once. Empty in Family mode: TVmaze does not say who a show is for.
 pub fn new_episodes(http: &dyn Http, ask: &Ask, unix: u64) -> Result<Vec<Episode>> {
     #[derive(Deserialize)]
@@ -552,7 +599,7 @@ fn show(http: &dyn Http, ask: &Ask, ids: &Ids) -> Result<Option<Show>> {
 
 /// The Wikidata item of a title, by whichever id is known.
 pub(super) fn entity(http: &dyn Http, ids: &Ids, kind: Kind, language: &str) -> Result<Option<Value>> {
-    let language = language_code(language);
+    let language = written(language);
     let item = match ids.wikidata.clone().filter(|item| is_item(item)) {
         Some(item) => Some(item),
         None => {
@@ -610,7 +657,8 @@ fn amount(entity: &Value, property: &str) -> Option<u32> {
 }
 
 /// A title's page, from Wikidata, with TVmaze's and Wikipedia's words where they answer.
-pub fn details(http: &dyn Http, ask: &Ask, id: TitleId) -> Result<Details> {
+/// (Whoever asks here looks at who it is for: [`super::details`] does.)
+pub(super) fn details(http: &dyn Http, ask: &Ask, id: TitleId) -> Result<Details> {
     let kept = ask.keeping(http, 3 * 24 * HOUR);
     let entity = entity(&kept, &ids_of(id), id.kind, &ask.language)?;
     let mut known = entity.as_ref().map(|entity| ids(entity, id.kind)).unwrap_or_else(|| ids_of(id));
@@ -689,7 +737,7 @@ pub(super) fn bare(title: Title) -> Details {
 }
 
 fn of_entity(http: &dyn Http, ask: &Ask, entity: &Value, id: TitleId, ids: &Ids) -> Result<Details> {
-    let language = language_code(&ask.language);
+    let language = written(&ask.language);
     let name = wikidata::text_in(entity, "labels", &language);
     let name = name.ok_or_else(|| Error::NotFound("This title could not be found.".into()))?;
     let items = |property: &str, most: usize| -> Vec<String> {
@@ -704,7 +752,9 @@ fn of_entity(http: &dyn Http, ask: &Ask, entity: &Value, id: TitleId, ids: &Ids)
     let names = wikidata::labels(http, &all, &language).unwrap_or_default();
     let named = |items: &[String]| items.iter().filter_map(|item| names.get(item).cloned()).collect::<Vec<_>>();
     let rated = boards::of_items(&items("P1657", 9), &items("P1981", 9), &ask.country); // (not shown)
-    let adult = items("P136", 50).iter().any(|genre| genre == EROTIC || genre == PORNOGRAPHIC);
+    let marks = [items("P136", 50), items("P31", 50)].concat(); // (not shown)
+    let adult = marks.iter().any(|mark| mark == EROTIC || mark == PORNOGRAPHIC);
+    let made_for = items("P449", 9); // (not shown)
     let released = match id.kind {
         Kind::Movie => wikidata::earliest(entity, "P577"), // (not shown)
         Kind::Show => wikidata::earliest(entity, "P580").or_else(|| wikidata::earliest(entity, "P577")), // (not shown)
@@ -717,14 +767,15 @@ fn of_entity(http: &dyn Http, ask: &Ask, entity: &Value, id: TitleId, ids: &Ids)
     let commons = |property: &str, wide: u32| {
         wikidata::strings(entity, property).into_iter().next().map(|name| drawn(&name, wide))
     };
-    let articles: BTreeMap<String, String> = [language.as_str(), "en"]
+    let spoken = language_code(&language);
+    let articles: BTreeMap<String, String> = [spoken.as_str(), "en"]
         .iter()
         .filter_map(|code| {
             let title = entity.pointer(&format!("/sitelinks/{code}wiki/title"))?.as_str()?;
             Some((code.to_string(), title.to_string()))
         })
         .collect();
-    let article = crate::meta::wikipedia::opening(http, &articles, &language).ok().flatten();
+    let article = crate::meta::wikipedia::opening(http, &articles, &spoken).ok().flatten();
     let mut from = Vec::new();
     from.extend(ids.wikidata.as_ref().map(|item| ("Wikidata".into(), format!("https://www.wikidata.org/wiki/{item}"))));
     from.extend(article.as_ref().map(|article| ("Wikipedia".into(), article.credit.link.clone())));
@@ -763,9 +814,12 @@ fn of_entity(http: &dyn Http, ask: &Ask, entity: &Value, id: TitleId, ids: &Ids)
         cast: named(&cast),
         offers: {
             let pages = &pages;
-            let has = |free: bool| {
-                KNOWN.iter().filter(move |known| known.free.is_some() == free && pages.contains_key(known.id))
+            // (A list has what was made for a service too, so its page names that one.)
+            let made_for = |known: &Known| {
+                id.kind == Kind::Show && known.item.is_some_and(|item| made_for.iter().any(|on| on == item))
             };
+            let on = |known: &Known| pages.contains_key(known.id) || made_for(known);
+            let has = |free: bool| KNOWN.iter().filter(move |known| known.free.is_some() == free && on(known));
             // What is sure, and costs nothing, comes first.
             has(true).chain(has(false)).map(offer).collect()
         },

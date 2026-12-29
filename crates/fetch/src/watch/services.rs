@@ -2,8 +2,8 @@
 //!
 //! With a key, which there are in a country is the Streaming Availability API's word
 //! (`streaming::services`), so one nobody has heard of here is offered in the country it is
-//! in. Without one they are those of [`KNOWN`] that Wikidata has ids or shows for. What
-//! neither has a word for is in [`KNOWN`] too: where a service's site is, and how to search
+//! in. Without one they are those of `KNOWN` that Wikidata has ids or shows for. What
+//! neither has a word for is in `KNOWN` too: where a service's site is, and how to search
 //! it.
 
 use super::Kind;
@@ -96,7 +96,7 @@ pub(super) struct Known {
 #[derive(Clone, Copy)]
 pub(super) enum Free {
     /// Wikidata names the film's file at Wikimedia Commons, and says that it is the whole
-    /// film ([`WHOLE_FILM`]).
+    /// film.
     Commons,
     /// These: a film's Wikidata item, and its page there with `{}` for this.
     These(&'static [(&'static str, &'static str)], &'static str),

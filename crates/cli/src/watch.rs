@@ -132,19 +132,19 @@ fn page(http: &dyn Http, ask: &Ask, details: &Details) {
         &details.title.score.map(|score| format!("{} ({})", score.of_100, score.from.label())).unwrap_or_default(),
     );
     list("Poster", details.title.poster.as_deref().unwrap_or_default());
-    println!(
-        "\n{}",
-        if details.here { "In your country:" } else { "Known to be on these, or to have been, somewhere:" }
-    );
-    for offer in &details.offers {
+    for (n, offer) in details.offers.iter().enumerate() {
+        let unsure = offer.deals.is_empty();
+        if n == 0 || unsure != details.offers[n - 1].deals.is_empty() {
+            println!("\n{}", if unsure { "Known to be on these, or to have been, somewhere:" } else { "Here:" });
+        }
         let deal = |deal: &Deal| match &deal.price {
             Some((amount, currency)) => format!("{} {amount} {currency}", deal.how.label()),
             None => deal.how.label().to_string(),
         };
         let deals: Vec<String> = offer.deals.iter().map(deal).collect();
         let channel = offer.channel.as_ref().map(|channel| format!(" ({channel})")).unwrap_or_default();
-        let way = links::way(offer, details);
-        println!("  {:<20} {} {:?} {}", format!("{}{channel}", offer.name), deals.join(", "), way.leads, way.url);
+        let way = links::way(offer, details).map(|way| format!("{:?} {}", way.leads, way.url)).unwrap_or_default();
+        println!("  {:<20} {} {way}", format!("{}{channel}", offer.name), deals.join(", "));
     }
     list("But", &details.note.as_ref().map(|note| note.plainly().to_string()).unwrap_or_default());
     list("Who has it", details.offers_page.as_deref().unwrap_or_default());

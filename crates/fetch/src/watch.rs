@@ -4,7 +4,7 @@
 //! Nothing is played or downloaded here. A title is opened where it is: in the service's
 //! own app or website, or on the person's own server.
 //!
-//! * [`services`] – the streaming services, each a plugin of its own that can be switched
+//! * [`mod@services`] – the streaming services, each a plugin of its own that can be switched
 //!   off (`watch:netflix`)
 //! * [`open`]     – what is known of them without a key: Wikidata, TVmaze and Wikipedia
 //! * [`streaming`] – with the person's own key: the Streaming Availability API by Movie of
@@ -249,7 +249,7 @@ struct Lent<'a>(&'a dyn Http);
 
 impl Http for Lent<'_> {
     fn get(&self, url: &str) -> Result<String> {
-        crate::meta::get(self.0, url)
+        whole(crate::meta::get(self.0, url)?)
     }
 
     fn download(
@@ -259,6 +259,18 @@ impl Http for Lent<'_> {
         progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
     ) -> Result<String> {
         self.0.download(url, dest, progress)
+    }
+}
+
+/// An answer worth keeping: a whole one, and no word of trouble sent as one (Wikimedia says
+/// "too busy" with a status that says all is well). Else what was kept before is given, and
+/// it is asked again the next time.
+fn whole(text: String) -> Result<String> {
+    let odd = || Error::Network("The answer could not be read. Try again later.".into());
+    let read: serde_json::Value = serde_json::from_str(&text).map_err(|_| odd())?;
+    match read.get("error").is_none_or(serde_json::Value::is_null) {
+        true => Ok(text),
+        false => Err(odd()),
     }
 }
 
@@ -418,7 +430,8 @@ pub struct Page {
     pub left_out: u32,
     /// The service has them in the person's country now, not just somewhere or once.
     pub here: bool,
-    /// Why this is only what is known without a key, though there is one: to be shown.
+    /// Why this is not all there would be, to be shown: the key did not help, or somebody
+    /// did not answer.
     pub note: Option<Told>,
 }
 
@@ -484,8 +497,9 @@ pub struct Offer {
     /// is not the service itself.
     pub channel: Option<String>,
     pub logo: Option<Logo>,
-    /// Every way it has it, the cheapest to the person first. Empty where that is not
-    /// known, without a key.
+    /// Every way it has it, the cheapest to the person first. Empty where nobody said that
+    /// it has it now and here, only that it did once, somewhere, or that it was made for it:
+    /// a client says so of each such offer, whatever [`Details::here`] is.
     pub deals: Vec<Deal>,
     /// The title's own page there, for this country.
     pub url: Option<String>,
@@ -522,7 +536,8 @@ pub struct Details {
     pub pages: links::Pages,
     /// Where this title's own words and picture are from, by name and page.
     pub from: Vec<(String, String)>,
-    /// Why this is only what is known without a key, though there is one: to be shown.
+    /// Why this is not all there would be, to be shown: the key did not help, or somebody
+    /// did not answer.
     pub note: Option<Told>,
 }
 
@@ -558,6 +573,10 @@ pub fn on(http: &dyn Http, ask: &Ask, service: &Service, wanted: Wanted) -> Resu
         },
         Err(e) => e,
     };
+    // (A later page of the one list is not the next page of the other.)
+    if wanted.page > 1 {
+        return Err(e);
+    }
     match open::on(http, ask, service, wanted) {
         Ok(page) if !page.titles.is_empty() => Ok(Page { note: Some(e.told("")), ..page }),
         _ => Err(e),
@@ -577,7 +596,10 @@ pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Result<Page> {
     let (theirs, known) = (streaming::find(http, ask, &words), open::find(http, ask, &words));
     let (theirs, known) = match (theirs, known) {
         (Ok(theirs), Ok(known)) => (theirs, known),
-        (Ok(theirs), Err(_)) => return Ok(theirs),
+        // (That one found nothing is not that there is nothing, while the other did not answer.)
+        (Ok(theirs), Err(e)) if theirs.titles.is_empty() => return Err(e),
+        (Ok(theirs), Err(e)) => return Ok(Page { note: theirs.note.or(Some(e.told(""))), ..theirs }),
+        (Err(e), Ok(known)) if known.titles.is_empty() => return Err(e),
         (Err(e), Ok(known)) => return Ok(Page { note: Some(e.told("")), ..known }),
         (Err(e), Err(_)) => return Err(e),
     };
@@ -592,7 +614,7 @@ pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Result<Page> {
     }
     let said = crate::meta::plain_name(&words);
     titles.sort_by_key(|title| crate::meta::plain_name(&title.name) != said);
-    Ok(Page { titles, page: 1, left_out, ..Page::default() })
+    Ok(Page { titles, page: 1, left_out, note: theirs.note.or(known.note), ..Page::default() })
 }
 
 /// A title's page. `None` where Family mode leaves it out.

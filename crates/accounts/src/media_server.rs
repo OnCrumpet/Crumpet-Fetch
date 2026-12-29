@@ -31,7 +31,7 @@ use crate::sync::new_device_id;
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::{is_local, url_encode, Http};
 use crumpet_fetch::told::Told;
-use crumpet_fetch::watch::shelf::{self, authorization, plex_address, Server, Shelf, Software};
+use crumpet_fetch::watch::shelf::{self, ask_plex, authorization, plex_address, Server, Shelf, Software};
 use serde::Deserialize;
 use std::path::Path;
 use std::sync::Mutex;
@@ -85,7 +85,7 @@ pub enum Poll {
 }
 
 /// The addresses to try for what the person typed: "192.168.1.10", "nas:8096",
-/// "https://films.example.org/jellyfin". In the home, servers answer over http; elsewhere
+/// "films.example.org/jellyfin". In the home, servers answer over http; elsewhere
 /// only https is tried, whatever was typed.
 fn addresses(typed: &str) -> Vec<String> {
     let typed = typed.trim();
@@ -237,7 +237,7 @@ pub fn start_plex(http: &dyn Http) -> Result<Code> {
         expires_in: u64,
     }
     let device = new_device_id();
-    let url = plex_address(PLEX, "/pins?strong=false", &device, "");
+    let url = plex_address(PLEX, "/pins?strong=false", &device);
     let text = http.post_form(&url, "").map_err(|e| unreachable("Plex", e))?;
     let pin: Pin = serde_json::from_str(&text).map_err(|_| odd("Plex"))?;
     if !short(&pin.code) || pin.id == 0 {
@@ -269,7 +269,7 @@ pub fn poll(http: &dyn Http, keeper: &Keeper, code: &Code) -> Result<Poll> {
         Err(e) => return Err(e),
     };
     for server in &servers {
-        keep(keeper, server)?;
+        keep_or_end(http, keeper, server)?;
     }
     Ok(Poll::Done(servers))
 }
@@ -307,7 +307,7 @@ pub fn with_password(http: &dyn Http, keeper: &Keeper, server: &Found, name: &st
         e => unreachable(&server.name, e),
     })?;
     let server = signed_in(server, &text, &device)?;
-    keep(keeper, &server)?;
+    keep_or_end(http, keeper, &server)?;
     Ok(server)
 }
 
@@ -344,7 +344,7 @@ fn poll_plex(http: &dyn Http, id: u64, device: &str) -> Result<Option<Vec<Server
         #[serde(default)]
         title: String,
     }
-    let get = |path: &str, token: &str| http.get_signed(&plex_address(PLEX, path, device, token), "Crumpet"); // (not shown)
+    let get = |path: &str, token: &str| ask_plex(http, PLEX, path, device, token);
     let told = |e| unreachable("Plex", e);
     let pin: Pin = serde_json::from_str(&get(&format!("/pins/{id}"), "").map_err(told)?).map_err(|_| odd("Plex"))?;
     let Some(token) = pin.auth_token.filter(|token| !token.is_empty()) else { return Ok(None) };
@@ -358,6 +358,10 @@ fn poll_plex(http: &dyn Http, id: u64, device: &str) -> Result<Option<Vec<Server
     for resource in &servers {
         // (One that is off now is not lost: it is kept with the address Plex names first.)
         let Some(address) = resource.answers(http).or_else(|| resource.first()) else { continue };
+        // (The account's own key opens all of the person's servers, and is for no one else's:
+        // a friend's comes with a key of its own.)
+        let own = resource.owned.then(|| token.clone());
+        let Some(token) = resource.access_token.clone().filter(|key| !key.is_empty()).or(own) else { continue };
         reached.push(Server {
             software: Software::Plex,
             id: resource.client_identifier.clone(),
@@ -365,7 +369,7 @@ fn poll_plex(http: &dyn Http, id: u64, device: &str) -> Result<Option<Vec<Server
             address,
             user: account.id.to_string(),
             who: who.clone(),
-            token: resource.access_token.clone().unwrap_or_else(|| token.clone()),
+            token,
             device: device.to_string(),
         });
     }
@@ -388,6 +392,8 @@ struct Resource {
     #[serde(default)]
     access_token: Option<String>,
     #[serde(default)]
+    owned: bool,
+    #[serde(default)]
     connections: Vec<Connection>,
 }
 
@@ -401,8 +407,8 @@ struct Connection {
 }
 
 fn plex_servers(http: &dyn Http, device: &str, token: &str) -> Result<Vec<Resource>> {
-    let url = plex_address(PLEX, "/resources?includeHttps=1&includeRelay=0", device, token);
-    let text = http.get_signed(&url, "Crumpet").map_err(|e| unreachable("Plex", e))?; // (not shown)
+    let text = ask_plex(http, PLEX, "/resources?includeHttps=1&includeRelay=0", device, token);
+    let text = text.map_err(|e| unreachable("Plex", e))?;
     let all: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|_| odd("Plex"))?;
     let all = all.into_iter().filter_map(|one| serde_json::from_value::<Resource>(one).ok());
     let plain = |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
@@ -428,39 +434,77 @@ impl Resource {
     /// The first address the server itself answers at. Asked without the key: another
     /// machine may have the address now.
     fn answers(&self, http: &dyn Http) -> Option<String> {
-        self.addresses().into_iter().find(|address| {
-            let said = http.get_signed(&format!("{address}/identity"), "Crumpet"); // (not shown)
-            let said = said.ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-            let id = said.as_ref().and_then(|said| said.pointer("/MediaContainer/machineIdentifier")?.as_str());
-            id == Some(self.client_identifier.as_str())
-        })
+        self.addresses().into_iter().find(|address| is_at(http, Software::Plex, &self.client_identifier, address))
     }
 }
 
-fn read(keeper: &Keeper) -> Option<Vec<Server>> {
+/// Does this server answer at this address? Asked without the key: on another network, or
+/// another day, it may be another machine's address, which is not to be shown it.
+fn is_at(http: &dyn Http, software: Software, id: &str, address: &str) -> bool {
+    let (said, at) = match software {
+        Software::Plex => {
+            (http.get_signed(&format!("{address}/identity"), "Crumpet"), "/MediaContainer/machineIdentifier")
+        } // (not shown)
+        _ => (http.get_private(&format!("{address}/System/Info/Public")), "/Id"), // (not shown)
+    };
+    let said = said.ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    said.as_ref().and_then(|said| said.pointer(at)?.as_str()) == Some(id)
+}
+
+/// The sign-ins that are kept, and what else is among them that this version cannot read (a
+/// newer one's), which stays as it is.
+fn read(keeper: &Keeper) -> Option<(Vec<Server>, Vec<serde_json::Value>)> {
     // (A keyring that does not answer is not one with nothing in it.)
     let kept = keeper.look(MEDIA_SERVERS)?;
-    Some(kept.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
+    let all: Vec<serde_json::Value> = kept.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let (mut servers, mut others) = (Vec::new(), Vec::new());
+    for one in all {
+        match Server::deserialize(&one) {
+            Ok(server) => servers.push(server),
+            Err(_) => others.push(one),
+        }
+    }
+    Some((servers, others))
 }
 
 fn change(keeper: &Keeper, with: impl FnOnce(&mut Vec<Server>)) -> Result<()> {
     let _alone = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
-    let mut all = read(keeper).ok_or_else(|| Error::Unsupported("The system's keyring did not answer.".into()))?;
+    let kept = read(keeper).ok_or_else(|| Error::Unsupported("The system's keyring did not answer.".into()))?;
+    let (mut all, mut others) = kept;
     let before = all.clone();
     with(&mut all);
     if all == before {
         return Ok(());
     }
-    if all.is_empty() {
+    if all.is_empty() && others.is_empty() {
         keeper.forget(MEDIA_SERVERS);
         return Ok(());
     }
-    keeper.put(MEDIA_SERVERS, &serde_json::to_string(&all)?)
+    let written: std::result::Result<Vec<_>, _> = all.iter().map(serde_json::to_value).collect();
+    others.splice(0..0, written?);
+    keeper.put(MEDIA_SERVERS, &serde_json::to_string(&others)?)
 }
 
 /// The servers the person is signed in to. Asks the keyring, not the servers.
 pub fn servers(keeper: &Keeper) -> Vec<Server> {
-    read(keeper).unwrap_or_default()
+    read(keeper).unwrap_or_default().0
+}
+
+/// Keep a sign-in that was just made; where that fails, end it at the server too, or a key
+/// nobody has would go on working there.
+fn keep_or_end(http: &dyn Http, keeper: &Keeper, server: &Server) -> Result<()> {
+    keep(keeper, server).inspect_err(|_| {
+        end(http, server);
+    })
+}
+
+/// Ask a server to end a sign-in. Says whether it did. (Plex has no such question.)
+fn end(http: &dyn Http, server: &Server) -> bool {
+    if server.software == Software::Plex || !is_at(http, server.software, &server.id, &server.address) {
+        return false;
+    }
+    let signed = authorization(server.software, &server.device, &server.token);
+    http.post_signed(&format!("{}/Sessions/Logout", server.address), &signed, "").is_ok()
 }
 
 /// One sign-in to each server: a new one takes the old one's place.
@@ -477,28 +521,29 @@ fn keep(keeper: &Keeper, server: &Server) -> Result<()> {
 /// this device in their list, where the person can take it out.
 pub fn sign_out(http: &dyn Http, keeper: &Keeper, shelves: &Path, server: &Server) -> Result<bool> {
     change(keeper, |all| all.retain(|other| (other.software, &other.id) != (server.software, &server.id)))?;
-    Shelf::forget(shelves, server)?;
-    if server.software == Software::Plex {
-        return Ok(false);
-    }
-    let signed = authorization(server.software, &server.device, &server.token);
-    Ok(http.post_signed(&format!("{}/Sessions/Logout", server.address), &signed, "").is_ok())
+    // (Both are done whatever comes of the other: the sign-in is gone from here, and there is
+    // nothing left to press again.)
+    let forgotten = Shelf::forget(shelves, server);
+    let ended = end(http, server);
+    forgotten.map(|_| ended)
 }
 
 /// Read what is on a server again and keep it. Of a Plex server that does not answer where
 /// it was, Plex is asked where it is now.
 pub fn refresh(http: &dyn Http, keeper: &Keeper, shelves: &Path, server: &Server) -> Result<Shelf> {
     let mut server = server.clone();
-    let mut shelf = shelf::read(http, &server);
-    if let (Err(Error::Network(_)), Software::Plex) = (&shelf, server.software) {
-        let known = plex_servers(http, &server.device, &server.token).unwrap_or_default();
-        let known = known.iter().find(|one| one.client_identifier == server.id);
-        if let Some(address) = known.and_then(|one| one.answers(http)).filter(|address| *address != server.address) {
-            server.address = address;
-            shelf = shelf::read(http, &server);
-        }
+    if !is_at(http, server.software, &server.id, &server.address) {
+        let moved = match server.software {
+            Software::Plex => {
+                let known = plex_servers(http, &server.device, &server.token).unwrap_or_default();
+                known.iter().find(|one| one.client_identifier == server.id).and_then(|one| one.answers(http))
+            }
+            _ => None,
+        };
+        let gone = || format!("{} could not be reached. It may be off, or on another network.", server.name);
+        server.address = moved.ok_or_else(|| Error::Network(gone()))?;
     }
-    let shelf = shelf?;
+    let shelf = shelf::read(http, &server)?;
     // Only for a sign-in that is still there: the person may have signed out meanwhile. (The
     // list is written before anybody else has a turn, or signing out just then would leave it.)
     let mut written = Ok(());
@@ -514,7 +559,12 @@ pub fn refresh(http: &dyn Http, keeper: &Keeper, shelves: &Path, server: &Server
 
 /// What is known of each server from before, for a title's page to look in at once.
 pub fn shelves(keeper: &Keeper, folder: &Path) -> Vec<Shelf> {
-    servers(keeper).iter().filter_map(|server| Shelf::kept(folder, server)).collect()
+    // (Of a keyring that does not answer it is not known what is to go.)
+    let Some((servers, others)) = read(keeper) else { return Vec::new() };
+    if others.is_empty() {
+        Shelf::only(folder, &servers);
+    }
+    servers.iter().filter_map(|server| Shelf::kept(folder, server)).collect()
 }
 
 #[cfg(test)]

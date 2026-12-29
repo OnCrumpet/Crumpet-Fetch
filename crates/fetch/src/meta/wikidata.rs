@@ -325,18 +325,22 @@ pub(crate) fn entities(http: &dyn Http, items: &[String], language: &str) -> Res
 }
 
 /// `de|en|mul`, or `en|mul`: the person's language, English, and the name an item
-/// has in every language (`mul`), which many now have instead of an English one.
+/// has in every language (`mul`), which many now have instead of an English one. Of a
+/// language written in two ways (`pt-br`), that way first.
 fn languages(language: &str) -> String {
-    if language == "en" {
-        "en|mul".to_string()
-    } else {
-        format!("{language}|en|mul")
-    }
+    in_order(language).join("|")
+}
+
+fn in_order(language: &str) -> Vec<String> {
+    let mut codes = vec![language.to_string(), language_code(language), "en".to_string(), "mul".to_string()];
+    codes.dedup();
+    codes
 }
 
 /// The wikis of the person's language and English, for the articles.
 fn wikis(language: &str) -> Vec<String> {
-    let mut codes = vec![language.to_string()];
+    let language = language_code(language);
+    let mut codes = vec![language.clone()];
     if language != "en" {
         codes.push("en".to_string());
     }
@@ -371,9 +375,7 @@ pub(crate) fn labels(http: &dyn Http, items: &[String], language: &str) -> Resul
 /// A label or description, in the person's language, else English.
 pub(crate) fn text_in(entity: &Value, field: &str, language: &str) -> Option<String> {
     let texts = entity.get(field)?;
-    [language, "en", "mul"]
-        .iter()
-        .find_map(|code| texts.pointer(&format!("/{code}/value"))?.as_str().map(str::to_string))
+    in_order(language).iter().find_map(|code| texts.pointer(&format!("/{code}/value"))?.as_str().map(str::to_string))
 }
 
 /// The statements of a property that count: the preferred ones where there are any,
