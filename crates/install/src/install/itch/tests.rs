@@ -17,7 +17,7 @@ impl Http for Itch {
     fn signed_leads_to(&self, url: &str, authorization: &str) -> Result<String> {
         assert_eq!(
             (url, authorization),
-            (&*format!("https://api.itch.io/uploads/81/download?download_key_id=91"), &*format!("Bearer {KEY}"))
+            ("https://api.itch.io/uploads/81/download?download_key_id=91", format!("Bearer {KEY}").as_str())
         );
         Ok("https://files.example.net/one?good=1".into())
     }

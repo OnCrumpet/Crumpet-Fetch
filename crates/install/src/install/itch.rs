@@ -122,7 +122,7 @@ impl Setting<'_> {
         std::fs::create_dir_all(&fresh)?;
         let start = match crumpet_fetch::source::itch::unpacks(&name) {
             true => unpack(staged, &name, &fresh, progress)
-                .and_then(|()| Ok(said_by_its_maker(&fresh, self.os).or_else(|| guess(&fresh, self.os, self.id)))),
+                .map(|()| said_by_its_maker(&fresh, self.os).or_else(|| guess(&fresh, self.os, self.id))),
             // One program that is the whole game, or its installer.
             false => move_to(staged, &fresh.join(&name)).and_then(|()| {
                 starts(&fresh.join(&name), self.os).ok_or_else(|| {
