@@ -17,6 +17,8 @@
 //! * [`reviewing`] – writing a review, and the places that take one
 //! * [`region`]   – which country's prices to ask a store for
 //! * [`library`]  – what the person has and has marked, shared by every client
+//! * [`listings`] – physical copies for sale: games, films and records, from shops
+//! * [`server`]   – Crumpet's server, which has the keys an app cannot keep, and where it is
 //! * [`makers`]   – `crumpet.json`, what an app's makers say of it in their project
 //! * [`meta`]     – what other places know of an app (Wikidata, Wikipedia, OSV.dev, ...)
 //! * [`version`]  – is this release newer than the installed one?
@@ -60,6 +62,7 @@ pub mod index;
 pub mod indexers;
 pub mod launchers;
 pub mod library;
+pub mod listings;
 pub mod makers;
 pub mod merge;
 pub mod meta;
@@ -86,6 +89,7 @@ pub mod reviewing;
 pub mod runrecipe;
 pub mod safety;
 pub mod screenshots;
+pub mod server;
 pub(crate) mod several;
 pub mod shelves;
 pub mod similar;

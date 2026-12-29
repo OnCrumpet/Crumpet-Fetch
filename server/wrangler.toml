@@ -1,0 +1,17 @@
+# Cloudflare's settings for this server (see README.md). The keys are never in here.
+name = "crumpet-server"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+
+# Nothing about who asked for what is written down.
+[observability]
+enabled = false
+
+# At most 30 questions a minute from one address, at each of Cloudflare's places.
+[[ratelimits]]
+name = "LIMITER"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 30
+  period = 60

@@ -1248,6 +1248,28 @@ fn meadow_says(question: &str) -> Option<String> {
     Some(said.to_string())
 }
 
+/// Copies of a game in shops that do not exist, as the listings server answers.
+fn copies(game: &str, currency: &str) -> Value {
+    let amount = |amount: u64| json!({ "amount": amount, "currency": currency });
+    let one = |on: &str, seller: &str, price: u64, condition: &str| {
+        json!({ "title": format!("{game} - {on}"), "seller": seller, "price": amount(price), "condition": condition,
+            "link": format!("https://shop.example.com/{price}?_gsid=demo"), "from": "Shopify" })
+    };
+    let mut sale = one("Nintendo Switch", "Corner Cartridges", 3499, "new");
+    sale["usual"] = amount(4999);
+    sale["shipping"] = json!([{ "name": "Standard", "amount": 599, "currency": currency }]);
+    let mut abroad = one("PlayStation 5", "Discs by the Sea", 2999, "new");
+    abroad["price"]["currency"] = json!(if currency == "USD" { "EUR" } else { "USD" });
+    json!({ "listings": [
+        sale,
+        one("PlayStation 5 (Collector's Edition with an Art Book and a Cloth Map)", "The Second Shelf", 8999, "new"),
+        one("PlayStation 5", "The Second Shelf", 2499, "used"),
+        abroad,
+        one("Nintendo Switch", "Example Games", 4499, "new"),
+        one("Xbox Live Key", "24EXAMPLEKEYS", 999, "new"),
+    ] })
+}
+
 impl Http for DemoHttp {
     fn get(&self, url: &str) -> Result<String> {
         // Harbor Linux's folder of torrents, and its checksum list of them.
@@ -1880,6 +1902,16 @@ impl Http for DemoHttp {
     }
 
     fn get_private(&self, url: &str) -> Result<String> {
+        // Copies of a game in made-up shops: Lanternlight when the server is busy, none of
+        // Starfall Tactics.
+        if let Some((_, asked)) = url.split_once("/v1/listings?q=") {
+            let currency = asked.split("&currency=").nth(1).unwrap_or("USD");
+            return match asked.split("%20video%20game").next().unwrap_or("").replace("%20", " ").as_str() {
+                "Lanternlight" => Err(Error::Status { code: 429, url: url.to_string() }),
+                "Starfall Tactics" => Ok(json!({ "listings": [] }).to_string()),
+                game => Ok(copies(game, currency).to_string()),
+            };
+        }
         // Which of a game's achievements the fictional Steam account has, asked with its
         // own key, and which of them are hidden until earned.
         if url.starts_with(crate::achievements::STEAM_PLAYER_URL)
