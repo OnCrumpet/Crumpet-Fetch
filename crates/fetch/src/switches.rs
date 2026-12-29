@@ -111,6 +111,17 @@ impl Switches {
         }
     }
 
+    /// What counts just now, for a program that has no window to tell of a damaged file in:
+    /// nothing is set aside or written.
+    pub fn look(library: &Path) -> Switches {
+        Switches::read(&Switches::file(library)).or_else(|| Switches::of_market(library)).unwrap_or_default()
+    }
+
+    /// The sources that are off, for `Catalog::disabled`.
+    pub fn disabled(&self) -> Vec<SourceKind> {
+        SourceKind::ALL.into_iter().filter(|kind| !self.source_on(*kind)).collect()
+    }
+
     /// The file itself: `None` where there is none, or it cannot be read.
     pub fn read(file: &Path) -> Option<Switches> {
         serde_json::from_slice(&std::fs::read(file).ok()?).ok()
@@ -298,6 +309,13 @@ mod tests {
         let (switches, opened) = Switches::open(&library);
         assert!(matches!(opened, Opened::SetAside(_)), "{opened:?}");
         assert_eq!(switches.left_out(), [Section::About]);
+        // Only looked at, it stays where it is.
+        std::fs::write(Switches::file(&library), "{").unwrap();
+        assert_eq!(Switches::look(&library).left_out(), [Section::About]);
+        assert!(Switches::file(&library).exists());
+        std::fs::write(Switches::file(&library), r#"{"sources_off":["snap","a newer one"]}"#).unwrap();
+        assert_eq!(Switches::look(&library).disabled(), [SourceKind::Snap]);
+        assert!(Switches::look(&library).windows_apps, "what is not said is as at first");
     }
 
     #[test]

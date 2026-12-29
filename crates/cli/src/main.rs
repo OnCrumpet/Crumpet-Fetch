@@ -6,6 +6,7 @@ use crumpet_fetch::library::{now_unix, Files, InstalledApp, Library, Opened};
 use crumpet_fetch::model::{human_count, human_size, AppId, SourceKind};
 use crumpet_fetch::parental::Family;
 use crumpet_fetch::platform::PRESETS;
+use crumpet_fetch::switches::{self, Switches};
 use crumpet_fetch::{Catalog, Platform};
 use crumpet_fetch_install::install::{self, Dirs};
 use std::path::Path;
@@ -330,6 +331,14 @@ fn main() -> ExitCode {
     if !demo && !for_an_assistant {
         own.stores.use_in(&mut catalog, &dirs);
     }
+    // The sources and the places asked about an app that the person switched off in a
+    // Crumpet app are off here too. (Windows and Android apps have settings of the
+    // command's own, from before.)
+    let switches = Switches::look(&state_path.library);
+    catalog.disabled = switches.disabled();
+    catalog.ask_protondb(switches.asks(switches::PROTONDB));
+    catalog.anticheat &= switches.asks(switches::ANTICHEAT);
+    catalog.own_tests &= switches.asks(switches::OWN_TESTS);
 
     // (Before the system's keyring is reached: an assistant has no use for it.)
     if for_an_assistant && args.len() == 1 {
@@ -420,7 +429,7 @@ fn main() -> ExitCode {
         Some("tested") if args.len() >= 8 && args[1] == "new" => tested_new(&catalog, demo, &args[2..]),
         Some("tested") if args.len() >= 3 && args[1] == "check" => tested_check(&args[2..]),
         Some("tested") if (3..=4).contains(&args.len()) && args[1] == "index" => tested_index(&args[2], args.get(3)),
-        Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
+        Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &switches, &args[1..]),
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
         Some("makers") => makers(&catalog, &args[1..]),
         Some("store") if !demo => stores::run(&catalog, &own.stores, &dirs, &keeper, &state_path.settings, &args[1..]),
