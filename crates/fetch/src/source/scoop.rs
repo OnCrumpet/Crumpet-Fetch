@@ -121,7 +121,7 @@ fn known_by(names: &[String], key: &str) -> String {
     names.iter().find(like).or_else(|| names.iter().find(near)).or(names.first()).cloned().unwrap_or_default()
 }
 
-/// The projects on code hosts an entry's addresses lead to ("https://github.com/a/b").
+/// The projects on code hosts an entry's addresses lead to (`https://github.com/a/b`).
 fn projects(manifest: &Manifest) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let of_arches = manifest.architecture.values().filter_map(|of| of.get("url"));

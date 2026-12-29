@@ -8,7 +8,7 @@ use crate::model::{valid_key, AppId, Release, SourceKind};
 use std::sync::Arc;
 
 /// The project an address leads to, on a code host that is a source here:
-/// "https://github.com/ann/lamps/releases/latest" is Ann's Lamps. Only over https.
+/// `https://github.com/ann/lamps/releases/latest` is Ann's Lamps. Only over https.
 pub(crate) fn project_at(url: &str) -> Option<AppId> {
     let rest = url.trim().strip_prefix("https://")?;
     let rest = rest.strip_prefix("www.").unwrap_or(rest);

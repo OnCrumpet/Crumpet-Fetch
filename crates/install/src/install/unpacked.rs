@@ -13,11 +13,11 @@
 //!
 //! An archive says nothing of which file in it is the program: that is worked out here
 //! from the names, from a menu entry that came with it, and from the files themselves
-//! (see [`choose`]). Where nothing can be made out, nothing is guessed at: the archive
+//! (see `choose`). Where nothing can be made out, nothing is guessed at: the archive
 //! is kept in the downloads folder and the person is told.
 //!
 //! Many such programs save their settings beside themselves. So an update moves across
-//! what the archive did not bring, and what was changed since (see [`carry_over`]).
+//! what the archive did not bring, and what was changed since (see `carry_over`).
 
 use crate::winrun::{as_folder, short_sum};
 use crumpet_fetch::dirs::Dirs;

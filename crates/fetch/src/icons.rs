@@ -64,6 +64,7 @@ pub fn icon_key(id: &AppId) -> Option<String> {
         | SourceKind::DebGet
         | SourceKind::Obtainium
         | SourceKind::Fonts
+        | SourceKind::Sparkle
         | SourceKind::Recipe => None,
     }
 }

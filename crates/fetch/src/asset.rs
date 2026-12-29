@@ -66,6 +66,8 @@ pub enum Format {
     BrewFormula,
     /// The files of a font, put among the person's own.
     Font,
+    /// A newer version of an app that is on this Mac, as its maker signed it.
+    MacUpdate,
 }
 
 impl Format {
@@ -103,6 +105,7 @@ impl Format {
             Format::ScoopPackage => "Scoop package",
             Format::BrewFormula => "Homebrew package",
             Format::Font => "Font",
+            Format::MacUpdate => "Update from its maker",
         }
     }
 
@@ -124,7 +127,7 @@ impl Format {
             | Format::Click
             | Format::BrewFormula
             | Format::FlathubApp => Os::Linux,
-            Format::Dmg | Format::MacPkg => Os::MacOs,
+            Format::Dmg | Format::MacPkg | Format::MacUpdate => Os::MacOs,
             Format::Ipa => Os::Ios,
             Format::Archive
             | Format::Binary

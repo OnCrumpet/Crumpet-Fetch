@@ -8,3 +8,6 @@
 - `SourceKind` has `Scoop`, `AppImageHub`, `DebGet`, `Obtainium` and `Fonts`; `Format` has
   `ScoopPackage`, `BrewFormula` and `Font`; `plan::Action` has `PlaceFont`. A Homebrew
   program for Linux goes by `brew:formula/<name>`.
+- On a Mac, the apps that are there and carry Sparkle are brought up to date from their
+  makers' own feeds (`SourceKind::Sparkle`, `plan::Action::UpdateMacApp`): each download is
+  checked against the key the app itself carries before it takes the app's place.

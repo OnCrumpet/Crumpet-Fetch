@@ -39,6 +39,7 @@ pub mod package;
 pub mod providers;
 mod remove;
 pub mod scoop;
+pub mod sparkle;
 pub mod stage;
 mod start_menu;
 pub mod unpacked;
@@ -147,6 +148,7 @@ pub fn unattended(plan: &InstallPlan) -> bool {
         Action::PlaceAppImage
         | Action::PlaceArchive
         | Action::PlaceFont
+        | Action::UpdateMacApp
         | Action::Flatpak
         | Action::FlatpakBundle
         | Action::Click
@@ -347,6 +349,13 @@ fn execute_step(
             package: None,
             source: None,
         });
+    }
+    if plan.action == Action::UpdateMacApp {
+        let id = app.and_then(|app| crumpet_fetch::model::AppId::parse(app.id));
+        let id = id.filter(|id| id.source == crumpet_fetch::model::SourceKind::Sparkle);
+        let id = id.ok_or_else(|| Error::Unsupported("It was not said which app to update.".to_string()))?; // (not shown)
+        sparkle::update(http, dirs, &id.key, progress)?;
+        return Ok(Outcome { message: "Signature verified. Updated.".to_string(), ..Outcome::default() });
     }
     if plan.action == Action::PlaceFont {
         let folder = fonts::install(http, dirs, &asset.url, progress)?;
@@ -870,6 +879,7 @@ fn execute_step(
         Action::ShowCommand
         | Action::RunCommand
         | Action::PlaceFont
+        | Action::UpdateMacApp
         | Action::BuildFromAur
         | Action::WebApp
         | Action::Flatpak

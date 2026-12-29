@@ -477,6 +477,7 @@ fn liked(app: &AppSummary) -> f32 {
         | SourceKind::DebGet
         | SourceKind::Obtainium
         | SourceKind::Fonts
+        | SourceKind::Sparkle
         | SourceKind::Recipe => return UNKNOWN_POPULARITY,
     };
     match app.popularity {

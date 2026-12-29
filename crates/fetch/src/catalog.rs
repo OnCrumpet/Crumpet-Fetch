@@ -562,6 +562,7 @@ impl Catalog {
             crate::source::debget::System::here(),
         )));
         catalog.sources.push(Arc::new(crate::source::obtainium::Obtainium::new(shared.clone(), lists.clone(), hosts)));
+        catalog.sources.push(Arc::new(crate::source::sparkle::Sparkle::new(shared.clone(), &platform)));
         catalog.sources.push(Arc::new(crate::source::fonts::Fonts::new(shared.clone(), lists, platform.os)));
         catalog.sources.push(Arc::new(crate::source::snap::SnapStore::new(shared.clone()).for_arch(platform.arch)));
         // Ubuntu Touch's own store, on Ubuntu Touch.
@@ -2114,6 +2115,7 @@ impl Catalog {
             | SourceKind::DebGet
             | SourceKind::Obtainium
             | SourceKind::Fonts
+            | SourceKind::Sparkle
             | SourceKind::Recipe => return None,
         };
         Some(appstream_id.to_string())

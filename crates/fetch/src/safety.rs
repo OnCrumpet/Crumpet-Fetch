@@ -321,6 +321,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
             (Note, "Volunteers check that a listing leads to the app's own maker. Nobody reviews the app itself.")
         }
         S::Fonts => (Good, "A font is not a program. Nothing in it is run."),
+        S::Sparkle => (Risk, "Nobody reviews it. It comes straight from the developer of the app you have."),
         S::MacAppStore => (Good, "Apple reviews every release."),
         S::MicrosoftStore | S::XboxCloud => (Good, "Microsoft reviews apps before listing them."),
         S::GooglePlay => (Good, "Google reviews apps before listing them."),
@@ -367,6 +368,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Flathub | S::Snap | S::FDroid => (Good, signed.as_str()),
         S::FlatpakStore => (Good, "Signed by the store and checked before it is installed."),
         S::Launchers => (Note, "Its launcher downloads it. Crumpet Market does not see the files."),
+        S::Sparkle => (Good, "Signed by its developer and checked before it is installed."),
         S::Scoop => (Good, "Scoop checks that the download matches its listing."),
         S::Homebrew if !system.starts_with("macOS") => (Good, "Homebrew checks that the download matches its listing."),
         S::Homebrew | S::Winget | S::OpenStore | S::Fonts => {
@@ -399,7 +401,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
             "Not sandboxed. It can access your files and anything else you can, and installing needs administrator rights.",
         )
         }
-        S::Homebrew | S::Steam | S::Gog | S::Epic | S::Amazon | S::Launchers | S::Scoop => (Note, LOOSE),
+        S::Homebrew | S::Steam | S::Gog | S::Epic | S::Amazon | S::Launchers | S::Scoop | S::Sparkle => (Note, LOOSE),
         S::Fonts => (Good, "It can access nothing. Your apps only draw letters with it."),
         S::DebGet => (
             Note,

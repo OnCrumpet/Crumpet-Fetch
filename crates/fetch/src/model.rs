@@ -84,6 +84,8 @@ pub enum SourceKind {
     Obtainium,
     /// Open fonts, from Fontsource (see `source::fonts`).
     Fonts,
+    /// Newer versions of the apps already on a Mac, from their makers' own feeds.
+    Sparkle,
 }
 
 /// What kind of place a source is, for listing the many there are in a few groups.
@@ -113,7 +115,7 @@ impl SourceGroup {
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 36] = {
+    pub const ALL: [SourceKind; 37] = {
         use SourceKind::*;
         [
             GitHub,
@@ -152,6 +154,7 @@ impl SourceKind {
             DebGet,
             Obtainium,
             Fonts,
+            Sparkle,
         ]
     };
 
@@ -220,6 +223,7 @@ impl SourceKind {
             SourceKind::DebGet => "deb-get",
             SourceKind::Obtainium => "Obtainium",
             SourceKind::Fonts => "Fontsource",
+            SourceKind::Sparkle => "Mac app updates",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -265,6 +269,7 @@ impl SourceKind {
             SourceKind::DebGet => "Packages for Debian and Ubuntu, from the makers themselves",
             SourceKind::Obtainium => "Android apps from their makers, by a list Obtainium's users keep",
             SourceKind::Fonts => "Open-source fonts, free to use anywhere",
+            SourceKind::Sparkle => "Newer versions of the apps already on your Mac, from their makers",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -305,6 +310,7 @@ impl SourceKind {
             SourceKind::DebGet => "debget",
             SourceKind::Obtainium => "obtainium",
             SourceKind::Fonts => "font",
+            SourceKind::Sparkle => "sparkle",
         }
     }
 }
@@ -360,6 +366,7 @@ impl AppId {
             "debget" => SourceKind::DebGet,
             "obtainium" => SourceKind::Obtainium,
             "font" => SourceKind::Fonts,
+            "sparkle" => SourceKind::Sparkle,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -546,6 +553,8 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         SourceKind::DebGet => format!("https://github.com/wimpysworld/deb-get/blob/main/01-main/packages/{key}"),
         SourceKind::Obtainium => "https://apps.obtainium.imranr.dev/".to_string(),
         SourceKind::Fonts => format!("https://fontsource.org/fonts/{key}"),
+        // (An app's own feed is no page, and where its maker's site is it does not say.)
+        SourceKind::Sparkle => return None,
         SourceKind::Winget => format!("https://winget.run/pkg/{}", key.replacen('.', "/", 1)),
         SourceKind::Steam => format!("https://store.steampowered.com/app/{key}"),
         SourceKind::MacAppStore => format!("https://apps.apple.com/app/id{key}"),
@@ -681,6 +690,8 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         SourceKind::AppImageHub | SourceKind::DebGet => {
             key.len() <= 128 && ok(key, &['+']) && !key.starts_with('-') && !key.contains("..")
         }
+        // A Mac app's bundle identifier.
+        SourceKind::Sparkle => key.len() <= 155 && ok(key, &[]) && !key.starts_with('-') && !key.contains(".."),
         SourceKind::Fonts => {
             key.len() <= 80
                 && key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')

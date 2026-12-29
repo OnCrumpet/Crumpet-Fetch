@@ -32,6 +32,7 @@ pub mod repos;
 pub mod scoop;
 pub mod signed;
 pub mod snap;
+pub mod sparkle;
 pub mod steam;
 pub mod system;
 pub mod torrent;

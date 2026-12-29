@@ -18,6 +18,9 @@ pub enum Action {
     PlaceArchive,
     /// Put a font's files among the person's own fonts, where every app finds them.
     PlaceFont,
+    /// Fetch a newer version of an app that is on this Mac, check its maker's signature,
+    /// and put it in place of the one that is there.
+    UpdateMacApp,
     /// Nothing to run: show the file in the downloads folder.
     Reveal,
     /// Ask Android's package installer to install the APK.
@@ -518,6 +521,17 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 steps: vec![
                     "Crumpet Market downloads its files and checks each against its SHA-256".to_string(),
                     "They go among your own fonts, with their licence, and every app can use them".to_string(),
+                ],
+                command: None,
+            };
+        }
+        Format::MacUpdate => {
+            return InstallPlan {
+                action: Action::UpdateMacApp,
+                verb: "Update".to_string(),
+                steps: vec![
+                    "Crumpet Market downloads it from the app's maker and checks the maker's signature".to_string(),
+                    "It takes the place of the version you have, with your settings kept".to_string(),
                 ],
                 command: None,
             };
