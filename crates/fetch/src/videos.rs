@@ -20,6 +20,7 @@
 //! [Written from YouTube's published description of its interface, and never run against
 //! YouTube itself: that takes a key, which only the maintainer can ask for.]
 
+use crate::absent::{squash, words};
 use crate::agreements::{not_yet, Accepted, Agreement};
 use crate::error::{Error, Result};
 use crate::http::Http;
@@ -213,17 +214,17 @@ fn is_day(text: &str) -> bool {
     text.bytes().enumerate().all(|(at, b)| if at == 4 || at == 7 { b == b'-' } else { b.is_ascii_digit() })
 }
 
-/// Whether a title names the game: all the words of its name, one after the other. ("Hades"
-/// is not in "Shades of blue".)
+/// Whether a title names the game: all the words of its name, one after the other, whatever
+/// their accents. ("Hades" is not in "Shades of blue".) What is written without spaces
+/// between words, as Japanese and Chinese are, is looked for as it stands.
 fn names_it(title: &str, name: &str) -> bool {
-    let words = |text: &str| -> Vec<String> {
-        text.to_lowercase()
-            .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’')
-            .filter(|word| !word.is_empty())
-            .map(|word| word.replace(['\'', '’'], ""))
-            .collect()
-    };
-    let (title, name) = (words(title), words(name));
+    // (Thai, then kana, Chinese characters and Korean.)
+    let unspaced = |c: char| matches!(c, '\u{e00}'..='\u{e7f}' | '\u{3040}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}');
+    if name.chars().any(unspaced) {
+        return name.chars().count() > 1 && squash(title).contains(&squash(name));
+    }
+    let straight = |text: &str| words(&text.replace(['\'', '’'], ""));
+    let (title, name) = (straight(title), straight(name));
     !name.is_empty() && title.windows(name.len()).any(|part| part == name)
 }
 

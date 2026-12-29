@@ -83,6 +83,9 @@ fn a_makers_videos_are_given_only_where_they_name_the_game() {
     assert_eq!(titles(&["Quest für Laternen", "Lantern Quest™"]).len(), 2, "by either of its names");
     assert!(titles(&["Shade", "Quest Lantern", "", "!"]).is_empty());
     assert!(names_it("Baldur’s Gate 3 is out", "Baldur's Gate 3") && !names_it("Baldur's Gate", "Baldur's Gate 3"));
+    assert!(names_it("Brutal Legend turns ten", "Brütal Legend"));
+    assert!(names_it("『ランタンの旅』最新映像を公開", "ランタンの旅") && !names_it("最新映像を公開", "ランタンの旅"));
+    assert!(!names_it("旅の映像", "旅"), "one letter is in too much");
 }
 
 #[test]
