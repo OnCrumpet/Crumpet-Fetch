@@ -31,7 +31,7 @@ mod luanti;
 use super::github::{GitHub, Repo, SearchResponse};
 use super::Source;
 use crate::addons::games::{self, Game, Key, Site, GAMES};
-use crate::addons::{Package, Place, Warcraft};
+use crate::addons::{is_meant, Package, Place, Warcraft};
 use crate::asset::{AssetInfo, Format, TargetArch, TargetOs};
 use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};
@@ -152,6 +152,11 @@ trait OneList: Send + Sync {
     fn all(&self) -> Result<Vec<AppSummary>>;
     /// The same as far as it is here already. Nobody is asked.
     fn known(&self) -> Vec<AppSummary>;
+    /// Does it come with Crumpet Fetch, so that `known` has it on every device? (The others
+    /// are only where somebody looked at their game.)
+    fn is_everywhere(&self) -> bool {
+        false
+    }
     /// The newest version of one.
     fn version(&self, whose: &str, name: &str) -> Option<String>;
     fn package(&self, id: AppId, whose: &str, name: &str, wanted: Option<&str>) -> Result<Package>;
@@ -303,7 +308,7 @@ struct Asked {
 }
 
 /// Its words, in small letters, apart at everything that is no letter or digit.
-pub(super) fn words(text: &str) -> Vec<String> {
+pub(crate) fn words(text: &str) -> Vec<String> {
     let text = super::searched(text);
     text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_string).collect()
 }
@@ -330,6 +335,11 @@ impl Asked {
             }
         }
         Asked { game: None, words: typed }
+    }
+
+    /// What was typed, without the game.
+    fn typed(&self) -> String {
+        self.words.join(" ")
     }
 
     /// Is it in this name? ("big wigs" is in "BigWigs", "quick slots" in
@@ -443,9 +453,15 @@ impl AddOns {
         self.lists.iter().find(|(one, _)| *one == site).map(|(_, list)| list.as_ref())
     }
 
-    /// Those of the lists that are here already whose name holds what was typed.
-    fn known_on_lists(&self, asked: &Asked) -> Vec<AppSummary> {
-        self.lists.iter().flat_map(|(_, list)| list.known()).filter(|app| asked.is_in(&app.name)).collect()
+    /// Those of the lists that are here already which somebody who named no game means by
+    /// this (see `addons::is_meant`). A list that everybody has holds names that begin with
+    /// "Reddit" and "Minecraft": of one of those, the whole name.
+    fn known_on_lists(&self, typed: &str) -> Vec<AppSummary> {
+        let of_one = |list: &dyn OneList| -> Vec<AppSummary> {
+            let is_it = if list.is_everywhere() { crate::addons::is_whole } else { is_meant };
+            list.known().into_iter().filter(|app| is_it(typed, &app.name)).collect()
+        };
+        self.lists.iter().flat_map(|(_, list)| of_one(list.as_ref())).collect()
     }
 
     /// The add-on a key is of, and its game.
@@ -505,44 +521,40 @@ impl AddOns {
     }
 
     /// The same, asking: with its version, where it can.
-    fn fits(&self, mut app: AppSummary) -> Option<AppSummary> {
-        let Some(Key::GitHub { project, .. }) = Key::read(&app.id.key) else { return None };
+    fn fits(&self, mut app: AppSummary) -> Result<Option<AppSummary>> {
+        let Some(Key::GitHub { project, .. }) = Key::read(&app.id.key) else { return Ok(None) };
         if self.known_to_fit(project) == Some(false) {
-            return None;
+            return Ok(None);
         }
         let packed = match self.http.get(&self.packed_at(project)) {
             Ok(text) => serde_json::from_str::<Packed>(&text).ok(),
             Err(Error::NotFound(_)) => None,
             // (Nothing is known of it now. It is asked about again next time.)
-            Err(_) => return None,
+            Err(e) => return Err(e),
         };
         let Some((zip, _)) = packed.as_ref().and_then(Packed::best) else {
             self.without.lock().unwrap_or_else(|gone| gone.into_inner()).insert(project.to_lowercase());
-            return None;
+            return Ok(None);
         };
         app.version = zip.version.clone().filter(|version| !version.is_empty());
-        Some(app)
+        Ok(Some(app))
     }
 
     /// Add-ons for World of Warcraft that can be installed from here, most starred first.
+    /// None at all is an error where something was not answered: it may have been the answer
+    /// that had some.
     fn for_warcraft(&self, limit: usize) -> Result<Vec<AppSummary>> {
         let answers: Vec<Result<String>> = std::thread::scope(|scope| {
             let asked: Vec<_> = self.lists().into_iter().map(|url| scope.spawn(move || self.http.get(&url))).collect();
             asked.into_iter().filter_map(|one| one.join().ok()).collect()
         });
         let mut all: Vec<AppSummary> = Vec::new();
-        let (mut heard, mut failed) = (false, None);
+        let mut failed = None;
         for answer in answers {
             match answer {
-                Ok(answer) => {
-                    heard = true;
-                    all.extend(self.read_projects(&answer));
-                }
+                Ok(answer) => all.extend(self.read_projects(&answer)),
                 Err(e) => failed = failed.or(Some(e)),
             }
-        }
-        if let (false, Some(e)) = (heard, failed) {
-            return Err(e);
         }
         all.sort_by_key(|app| std::cmp::Reverse(app.popularity));
         let mut seen = HashSet::new();
@@ -554,22 +566,56 @@ impl AddOns {
             }
             std::thread::scope(|scope| {
                 let asked: Vec<_> = some.iter().map(|app| scope.spawn(|| self.fits(app.clone()))).collect();
-                fitting.extend(asked.into_iter().filter_map(|one| one.join().ok().flatten()));
+                for answer in asked.into_iter().filter_map(|one| one.join().ok()) {
+                    match answer {
+                        Ok(app) => fitting.extend(app),
+                        Err(e) => failed = failed.take().or(Some(e)),
+                    }
+                }
             });
+        }
+        if let (true, Some(e)) = (fitting.is_empty(), failed) {
+            return Err(e);
         }
         fitting.truncate(limit);
         Ok(fitting)
     }
 
-    /// Those whose name holds what was typed: of the ones known already, else by one
-    /// search on GitHub. And whether it answered.
+    /// A well-known project as far as it is known without asking anybody.
+    fn well_known(&self, project: &str) -> Option<AppSummary> {
+        let mut app = AppSummary::new(AppId::new(SourceKind::GitHub, project), project);
+        app.author = project.split('/').next().unwrap_or_default().to_string();
+        app.homepage = format!("{GITHUB_SITE}/{project}");
+        self.project(app)
+    }
+
+    /// Those for World of Warcraft that somebody who did not name it means by this: of what
+    /// its page has listed before, and of the well-known. Nobody is asked: such a search is
+    /// mostly for something else, and GitHub is asked for that already.
+    fn known_for_warcraft(&self, typed: &str) -> Vec<AppSummary> {
+        let kept = self.lists().iter().filter_map(|url| self.http.kept(url)).collect::<Vec<_>>();
+        let listed = kept.iter().flat_map(|answer| self.read_projects(answer));
+        let well_known = WELL_KNOWN.iter().filter_map(|(project, _)| self.well_known(project));
+        let mut found: Vec<AppSummary> = listed.chain(well_known).collect();
+        let is_it = |app: &AppSummary| {
+            project_of(app).is_some_and(|project| {
+                let repository = project.rsplit('/').next().unwrap_or_default();
+                (is_meant(typed, &app.name) || is_meant(typed, repository)) && self.known_to_fit(project) != Some(false)
+            })
+        };
+        found.retain(is_it);
+        found.sort_by_key(|app| std::cmp::Reverse(app.popularity));
+        let mut seen = HashSet::new();
+        found.retain(|app| seen.insert(app.id.key.to_lowercase()));
+        found
+    }
+
+    /// Those whose name holds what was typed beside the game: of the ones known already, else
+    /// by one search on GitHub. And whether it answered.
     fn search_warcraft(&self, asked: &Asked) -> (Vec<AppSummary>, bool) {
         let named = |app: &AppSummary| {
             asked.is_in(&app.name)
-                || Key::read(&app.id.key).is_some_and(|key| match key {
-                    Key::GitHub { project, .. } => asked.is_in(project.rsplit('/').next().unwrap_or_default()),
-                    Key::Thunderstore { .. } | Key::Listed { .. } => false,
-                })
+                || project_of(app).is_some_and(|project| asked.is_in(project.rsplit('/').next().unwrap_or_default()))
         };
         let lists = self.lists();
         let mut found: Vec<AppSummary> =
@@ -583,7 +629,7 @@ impl AddOns {
             let url = match WELL_KNOWN.iter().any(well_known) {
                 true => lists[0].clone(),
                 false => self.found_at(
-                    &format!("{} in:name {} stars:>={STARS}", asked.words.join(" "), topic_query(TOPICS[0])), // (not shown)
+                    &format!("{} in:name {} stars:>={STARS}", asked.typed(), topic_query(TOPICS[0])), // (not shown)
                     20,
                 ),
             };
@@ -597,10 +643,7 @@ impl AddOns {
         }
         // What is known to have nothing to install is left out. What was not looked into
         // yet is not: a request for each would make a search wait, and its page says it.
-        found.retain(|app| match Key::read(&app.id.key) {
-            Some(Key::GitHub { project, .. }) => self.known_to_fit(project) != Some(false),
-            _ => false,
-        });
+        found.retain(|app| project_of(app).is_some_and(|project| self.known_to_fit(project) != Some(false)));
         found.sort_by_key(|app| std::cmp::Reverse(app.popularity));
         (found, heard)
     }
@@ -730,15 +773,15 @@ impl AddOns {
         Ok(all)
     }
 
-    /// Those whose name holds what was typed among the lists that a game's page has
-    /// fetched already. Nobody is asked: each game's list is a request of its own.
-    fn known_at_thunderstore(&self, asked: &Asked) -> Vec<AppSummary> {
+    /// The same among the lists that a game's page has fetched already. Nobody is asked: each
+    /// game's list is a request of its own.
+    fn known_at_thunderstore(&self, typed: &str) -> Vec<AppSummary> {
         let mut found: Vec<AppSummary> = Vec::new();
         for game in GAMES.iter().filter(|game| matches!(game.site, Site::Thunderstore { .. }) && self.asks_for(game)) {
             for page in 1..=PAGES {
                 let Some(answer) = self.http.kept(&self.listing_at(game, "", page)) else { break };
                 let some = self.read_listing(game, &answer).map(|(some, _)| some).unwrap_or_default();
-                found.extend(some.into_iter().filter(|app| asked.is_in(&app.name)));
+                found.extend(some.into_iter().filter(|app| is_meant(typed, &app.name)));
             }
         }
         let mut seen = HashSet::new();
@@ -854,6 +897,14 @@ fn has_packed(release: &Release) -> bool {
     release.assets.iter().any(|asset| asset.name == PACKED)
 }
 
+/// The project on GitHub that this add-on is.
+fn project_of(app: &AppSummary) -> Option<&str> {
+    match Key::read(&app.id.key)? {
+        Key::GitHub { project, .. } => Some(project),
+        Key::Thunderstore { .. } | Key::Listed { .. } => None,
+    }
+}
+
 /// The likeliest file of a release for the game as it is today, by the names alone: the
 /// others have more to say in theirs ("-nolib", "-classic").
 fn plain_zip(assets: &[Asset]) -> Option<&Asset> {
@@ -948,17 +999,24 @@ impl Source for AddOns {
         self.search_in_full(query, limit).map(|(found, _)| found)
     }
 
-    /// One request, or none. A list that is had whole is looked through where it is here, and
-    /// asked for where its game is typed too. Thunderstore is searched one game at a time, so it is asked
-    /// where the game is typed too ("valheim inventory"). Otherwise what is known of it is
-    /// what a game's page has listed before. That something was not heard is no word for
-    /// the person: they searched for apps. (The game itself is put before its add-ons by the
-    /// catalog, which has the store it is from.)
     fn search_in_full(&self, query: &str, limit: usize) -> Result<(Vec<AppSummary>, bool)> {
+        self.search_without(query, limit, &[])
+    }
+
+    /// Where a game is named too ("valheim inventory"), one request to the site that has its
+    /// add-ons, or none where the list is here: all whose name holds the rest. Where none is,
+    /// no request: of what is known already, only what was plainly meant (see
+    /// `addons::is_meant`), since most searches are for something else. That something was
+    /// not heard is no word for the person: they searched for apps. (For what is found, the
+    /// catalog may ask the store of each game for the game itself, to put it before its
+    /// add-ons: see `Catalog::with_their_games`.)
+    fn search_without(&self, query: &str, limit: usize, off: &[SourceKind]) -> Result<(Vec<AppSummary>, bool)> {
         let asked = Asked::read(query);
+        let github = !off.contains(&SourceKind::GitHub);
         let letters = asked.words.iter().map(|word| word.chars().count()).sum::<usize>();
         let (mut found, heard) = match asked.game {
             Some(game) if !self.asks_for(game) => (Vec::new(), true),
+            Some(game) if game.site == Site::GitHub && !github => (Vec::new(), true),
             Some(game) if game.site.is_one_list() => {
                 let all = self.list(game.site).map(|list| list.all());
                 match all {
@@ -967,7 +1025,7 @@ impl Source for AddOns {
                 }
             }
             Some(game) if game.site != Site::GitHub => {
-                let answer = self.http.get(&self.listing_at(game, &asked.words.join(" "), 1));
+                let answer = self.http.get(&self.listing_at(game, &asked.typed(), 1));
                 match answer.and_then(|answer| self.read_listing(game, &answer)) {
                     Ok((some, _)) => (some, true),
                     Err(_) => (Vec::new(), false),
@@ -980,11 +1038,13 @@ impl Source for AddOns {
             // (Two letters are in hundreds of names, and five words are a question.)
             _ if letters < 3 || asked.words.len() > 4 => (Vec::new(), true),
             Some(_) => self.search_warcraft(&asked),
+            None if letters < 4 => (Vec::new(), true),
             None => {
-                let (mut found, heard) = self.search_warcraft(&asked);
-                found.extend(self.known_on_lists(&asked));
-                found.extend(self.known_at_thunderstore(&asked));
-                (found, heard)
+                let typed = asked.typed();
+                let mut found = if github { self.known_for_warcraft(&typed) } else { Vec::new() };
+                found.extend(self.known_on_lists(&typed));
+                found.extend(self.known_at_thunderstore(&typed));
+                (found, true)
             }
         };
         found.truncate(limit);
@@ -1073,13 +1133,18 @@ impl Source for AddOns {
             .collect())
     }
 
-    /// A project's newest version is where its "latest" address leads: none of GitHub's
-    /// sixty requests an hour are spent on a list of add-ons.
+    /// A project's newest version is where its "latest" address leads, if what can be put
+    /// into the game is there too: none of GitHub's sixty requests an hour are spent on a
+    /// list of add-ons.
     fn versions(&self, keys: &[String]) -> Vec<(String, String)> {
         let newest = |key: &String| match self.read(key).ok()? {
             (Key::GitHub { project, .. }, _) => {
                 let there = self.http.lands_at(&format!("{GITHUB_SITE}/{project}/releases/latest")).ok()?;
                 let tag = there.split_once("/releases/tag/")?.1;
+                // (A release without it can't be installed from here: see `project_package`.)
+                let packed =
+                    self.http.get(&format!("{GITHUB_SITE}/{project}/releases/download/{tag}/{PACKED}")).ok()?;
+                serde_json::from_str::<Packed>(&packed).ok()?.best()?;
                 // (A plus is written as it is there.)
                 Some(version(&crate::torrent::percent_decoded(&tag.replace('+', "%2B"))).to_string())
             }
@@ -1117,6 +1182,10 @@ impl Source for AddOns {
     fn add_on_to(&self, key: &str) -> Option<AppSummary> {
         let (_, game) = self.read(key).ok()?;
         Some(AppSummary::new(game.id(), game.name))
+    }
+
+    fn made_at(&self, game: &AppId) -> Option<SourceKind> {
+        games::game(game).filter(|game| game.site == Site::GitHub).map(|_| SourceKind::GitHub)
     }
 
     fn community_add_ons(&self, game: &AppId, limit: usize) -> Result<Vec<AppSummary>> {
@@ -1452,6 +1521,7 @@ mod tests {
         let web = Web::with(&[
             ("/listing/valheim/RandyKnapp/EpicLoot/", EPIC_LOOT),
             ("/package/RandyKnapp/EpicLoot/versions/", versions),
+            ("Questie/Questie/releases/download/bundle/v12.23.0+v1.1.18/release.json", BIGWIGS),
             (
                 "/EpicLoot/latest/readme/",
                 r#"{"html":"<h1>Epic Loot</h1>\n<p>Author: <a href=\"x\">RandyKnapp</a></p>"}"#,
@@ -1472,6 +1542,12 @@ mod tests {
             source.versions(&[key.to_string(), questie.to_string(), "github/world-of-warcraft/a/b".to_string()]),
             [(key.to_string(), "0.16.4".to_string()), (questie.to_string(), "v12.23.0+v1.1.18".to_string())]
         );
+        // One that can't be installed from here is no newer version.
+        let old = r#"{"releases":[{"filename":"a.zip","metadata":[{"flavor":"wrath"}]}]}"#;
+        for answers in [&[][..], &[("/release.json", old)], &[("/release.json", "offline")]] {
+            let source = AddOns::with_api(Arc::new(Web::with(answers)), "https://api");
+            assert_eq!(source.versions(&[questie.to_string()]), []);
+        }
     }
 
     #[test]
@@ -1488,7 +1564,7 @@ mod tests {
         };
         let answers = Arc::new(web());
         let source = AddOns::with_api(answers.clone(), "https://api").asking_thunderstore();
-        assert_eq!(names(&source, "big wigs"), ["BigWigs"]);
+        assert_eq!(names(&source, "wow big wigs"), ["BigWigs"]);
         assert_eq!(answers.asked().len(), 1, "GitHub alone");
         assert_eq!(names(&source, "wow pawn"), ["Pawn"]);
         assert_eq!(source.search("wow pawn", 10).unwrap()[0].summary, "", "an address says nothing of it");
@@ -1508,12 +1584,175 @@ mod tests {
         // What a game's page has listed is found without asking Thunderstore.
         let kept = Arc::new(Web { kept: vec!["/listing/valheim/"], ..web() });
         let source = AddOns::with_api(kept.clone(), "https://api").asking_thunderstore();
-        assert_eq!(names(&source, "quick slots"), ["EquipmentAndQuickSlots"]);
-        assert!(kept.asked().iter().all(|url| url.starts_with("https://api/")));
+        assert_eq!(names(&source, "equipment and quick slots"), ["EquipmentAndQuickSlots"]);
+        assert!(names(&source, "quick slots").is_empty(), "a part of a name, and no game");
+        assert!(kept.asked().is_empty());
         // A site that does not answer is no word for the person, but it is not "nothing there".
         let offline = AddOns::with_api(Arc::new(Web::with(&[("search/repositories", "offline")])), "https://api")
             .asking_thunderstore();
-        assert_eq!(offline.search_in_full("bartender", 10).unwrap(), (Vec::new(), false));
+        assert_eq!(offline.search_in_full("warcraft bartender", 10).unwrap(), (Vec::new(), false));
+    }
+
+    /// Most searches are for something else than a mod.
+    #[test]
+    fn a_search_that_names_no_game_asks_nobody_and_finds_only_what_was_meant() {
+        let web = Arc::new(Web::with(&[("search/repositories", PROJECTS)]));
+        let source = AddOns::with_api(web.clone(), "https://api");
+        let names = |query: &str| -> Vec<String> {
+            source.search(query, 10).unwrap().into_iter().map(|app| app.name).collect()
+        };
+        // Each is in the names of some of Balatro's mods, and some begin one.
+        for query in ["steam", "video", "clock", "art", "reddit", "minecraft", "twitch", "mobile", "d6 jokers extra"] {
+            assert_eq!(names(query), Vec::<String>::new(), "{query}");
+        }
+        assert_eq!(names("steamodded"), ["Steamodded"]);
+        assert_eq!(names("Talisman"), ["Talisman"]);
+        // World of Warcraft's best known, by the list that is in this file.
+        let [bartender] = source.search("bartender", 10).unwrap().try_into().unwrap();
+        assert_eq!(bartender.id.to_string(), "addon:github/world-of-warcraft/Nevcairiel/Bartender4");
+        assert_eq!((bartender.author.as_str(), bartender.beside), ("Nevcairiel", Some(Beside::AddOn)));
+        assert_eq!(names("deadly boss mods"), ["Deadly Boss Mods"]);
+        assert_eq!(web.asked(), Vec::<String>::new());
+        // With the game named, whatever holds the word is found.
+        let clocks = names("balatro clock");
+        assert!(!clocks.is_empty() && clocks.iter().all(|name| name.to_lowercase().contains("clock")), "{clocks:?}");
+        assert_eq!(web.asked(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn github_switched_off_is_not_asked_for_add_ons_either() {
+        let web = Arc::new(Web::with(&[("search/repositories", PROJECTS), ("/release.json", BIGWIGS)]));
+        let store = Arc::new(Shop::default());
+        let sources: Vec<Arc<dyn Source>> = vec![store, Arc::new(AddOns::with_api(web.clone(), "https://api"))];
+        let linux = Platform::preset("linux-x64-arch").unwrap();
+        let mut catalog = crate::Catalog::with_sources(linux, web.clone(), sources, Default::default());
+        let warcraft = world_of_warcraft().id();
+        assert!(!catalog.search("wow big wigs").apps.is_empty() && !web.asked().is_empty());
+        assert!(!catalog.community_add_ons(&warcraft).apps.is_empty() && !web.asked().is_empty());
+        catalog.disabled = vec![SourceKind::GitHub];
+        for query in ["wow big wigs", "wow addons", "bigwigs"] {
+            assert_eq!(catalog.search(query).apps, Vec::new(), "{query}");
+        }
+        assert_eq!(catalog.community_add_ons(&warcraft).apps, Vec::new());
+        assert_eq!(web.asked(), Vec::<String>::new());
+        assert_eq!(catalog.search("steamodded").apps.len(), 2, "what is on no other source is still there");
+    }
+
+    /// A store that has an app of any name, and writes down what it was asked.
+    #[derive(Default)]
+    struct Shop(Mutex<Vec<String>>);
+    impl Shop {
+        fn asked(&self) -> Vec<String> {
+            std::mem::take(&mut *self.0.lock().unwrap())
+        }
+    }
+    impl Source for Shop {
+        fn kind(&self) -> SourceKind {
+            SourceKind::Steam
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            true
+        }
+        fn search(&self, query: &str, _: usize) -> Result<Vec<AppSummary>> {
+            self.0.lock().unwrap().push(query.to_string());
+            Ok(Vec::new())
+        }
+        fn search_hits_are_final(&self) -> Option<&'static str> {
+            Some("Steam")
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            self.0.lock().unwrap().push(key.to_string());
+            Ok(AppSummary::new(AppId::new(SourceKind::Steam, key), "Balatro"))
+        }
+        fn releases(&self, _: &str) -> Result<Vec<Release>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn the_store_is_asked_for_a_game_only_where_one_of_its_mods_is_shown() {
+        let shop = Arc::new(Shop::default());
+        let web = Arc::new(Web::default());
+        let sources: Vec<Arc<dyn Source>> = vec![shop.clone(), Arc::new(AddOns::new(web.clone()))];
+        let linux = Platform::preset("linux-x64-arch").unwrap();
+        let mut catalog = crate::Catalog::with_sources(linux, web, sources, Default::default());
+        let names = |catalog: &crate::Catalog, query: &str| -> Vec<String> {
+            catalog.search(query).apps.into_iter().map(|app| app.name).collect()
+        };
+        assert_eq!(names(&catalog, "steam"), Vec::<String>::new());
+        assert_eq!(shop.asked(), ["steam"]);
+        assert_eq!(names(&catalog, "steamodded"), ["Balatro", "Steamodded"]);
+        assert_eq!(shop.asked(), ["steamodded", "2379780"]);
+        // Left out by Family mode, it needs no game either.
+        catalog.set_parental(crate::parental::Policy { family_mode: true, adult_on_home: false, up_to_age: Some(12) });
+        assert_eq!(names(&catalog, "steamodded"), Vec::<String>::new());
+        assert_eq!(shop.asked(), ["steamodded"]);
+    }
+
+    #[test]
+    fn no_answer_is_not_no_add_ons() {
+        let warcraft = world_of_warcraft().id();
+        let list = |answers: &[(&'static str, &str)]| {
+            let community = catalog(false, answers).community_add_ons(&warcraft);
+            (community.apps.into_iter().map(|app| app.name).collect::<Vec<_>>(), community.whole)
+        };
+        let known = ("BigWigsMods/BigWigs/releases/latest/download/release.json", BIGWIGS);
+        let silent = ("/releases/latest/download/release.json", "offline");
+        let found = ("search/repositories", PROJECTS);
+        assert_eq!(list(&[("search/repositories", "offline")]), (Vec::new(), false));
+        assert_eq!(list(&[found, silent]), (Vec::new(), false), "found, and none could be looked into");
+        assert_eq!(list(&[found, known, silent]), (vec!["BigWigs".to_string()], true));
+        assert_eq!(list(&[found]), (Vec::new(), true), "none of them has anything to install");
+        // One of the three lists was not heard, and the others had nothing.
+        let nothing = ("search/repositories", r#"{"items":[]}"#);
+        assert_eq!(list(&[("q=repo:", "offline"), nothing]), (Vec::new(), false));
+        assert!(catalog(false, &[]).community_add_ons(&AppId::new(SourceKind::Steam, "10")).whole);
+    }
+
+    /// Something on GitHub, as a source of add-ons shows it: one like any other, and one
+    /// that says of itself what is not listed.
+    struct Made;
+    impl Source for Made {
+        fn kind(&self) -> SourceKind {
+            SourceKind::AddOns
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            true
+        }
+        fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+            let bars = AppSummary::new(AppId::new(SourceKind::AddOns, "github/world-of-warcraft/ann/Bars"), "Bars");
+            let mut round =
+                AppSummary::new(AppId::new(SourceKind::AddOns, "github/world-of-warcraft/b/Bars"), "Bars B");
+            round.summary = "Bypasses the licence check.".to_string();
+            assert!(crate::declined::declined(&round));
+            Ok(vec![bars, round])
+        }
+        fn community_add_ons(&self, _: &AppId, limit: usize) -> Result<Vec<AppSummary>> {
+            self.search("", limit)
+        }
+        fn search_hits_are_final(&self) -> Option<&'static str> {
+            Some("Game add-on")
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            Err(Error::NotFound(key.to_string()))
+        }
+        fn releases(&self, _: &str) -> Result<Vec<Release>> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn with_made(shop: Arc<Shop>) -> crate::Catalog {
+        let sources: Vec<Arc<dyn Source>> = vec![shop, Arc::new(Made)];
+        let linux = Platform::preset("linux-x64-arch").unwrap();
+        crate::Catalog::with_sources(linux, Arc::new(Web::default()), sources, Default::default())
+    }
+
+    #[test]
+    fn what_says_it_gets_round_a_check_is_not_among_the_add_ons() {
+        let catalog = with_made(Arc::default());
+        let names = |apps: Vec<AppSummary>| apps.into_iter().map(|app| app.name).collect::<Vec<_>>();
+        assert_eq!(names(catalog.search("bars").apps), ["Bars"]);
+        assert_eq!(names(catalog.community_add_ons(&world_of_warcraft().id()).apps), ["Bars"]);
     }
 
     #[test]
@@ -1596,19 +1835,21 @@ mod tests {
         let loot = AppId::parse("addon:thunderstore/valheim/RandyKnapp/EpicLoot").unwrap();
         let loader = AppId::parse("addon:thunderstore/valheim/denikson/BepInExPack_Valheim").unwrap();
         let mut catalog = catalog(true, &answers);
-        assert_eq!(catalog.community_add_ons(&valheim()).len(), 1);
-        assert!(catalog.add_on_package(&loot, None).is_ok());
+        assert_eq!(catalog.community_add_ons(&valheim()).apps.len(), 1);
+        assert!(catalog.add_on_package(&loot, None, false).is_ok());
         let family = |up_to_age| crate::parental::Policy { family_mode: true, adult_on_home: false, up_to_age };
         catalog.set_parental(family(None));
-        assert!(catalog.add_on_package(&loot, None).is_err() && catalog.details(&loot).is_err());
-        assert!(catalog.add_on_package(&loader, None).is_ok());
+        assert!(catalog.add_on_package(&loot, None, false).is_err() && catalog.details(&loot).is_err());
+        assert!(catalog.add_on_package(&loot, None, true).is_err(), "marked for adults by the site");
+        assert!(catalog.add_on_package(&loader, None, false).is_ok());
         // What is for a game that is left out is left out with it, and not shown alone.
         assert!(catalog.search("valheim quick slots").apps.is_empty());
         // With an age chosen, nobody says for whom any of these is.
         catalog.set_parental(family(Some(12)));
-        assert!(catalog.community_add_ons(&valheim()).is_empty());
+        assert!(catalog.community_add_ons(&valheim()).apps.is_empty());
         assert!(catalog.details(&loader).is_err());
-        assert!(catalog.add_on_package(&loader, None).is_ok(), "one that is there is still brought up to date");
+        assert!(catalog.add_on_package(&loader, None, false).is_err(), "a new one is refused");
+        assert!(catalog.add_on_package(&loader, None, true).is_ok(), "one that is there is still brought up to date");
     }
 
     #[test]
@@ -1645,6 +1886,44 @@ mod tests {
         let mut same = AppSummary::new(AppId::new(SourceKind::Flathub, "org.example.Bars"), "Bars");
         same.homepage = bars.summary.homepage.clone();
         assert!(!crate::merge::same_app(&bars.summary, &same) && !crate::merge::is_shop_game(&bars.summary));
-        assert!(catalog.elsewhere(&bars.summary).is_empty());
+    }
+
+    /// What an add-on is called is asked at no store, and an app's name not among add-ons.
+    #[test]
+    fn an_add_on_and_an_app_of_its_name_are_not_looked_for_at_each_other() {
+        struct Apps(SourceKind, Mutex<Vec<String>>);
+        impl Source for Apps {
+            fn kind(&self) -> SourceKind {
+                self.0
+            }
+            fn available_on(&self, _: &Platform) -> bool {
+                true
+            }
+            fn search(&self, query: &str, _: usize) -> Result<Vec<AppSummary>> {
+                self.1.lock().unwrap().push(query.to_string());
+                Ok(Vec::new())
+            }
+            fn summary(&self, key: &str) -> Result<AppSummary> {
+                Err(Error::NotFound(key.to_string()))
+            }
+            fn releases(&self, _: &str) -> Result<Vec<Release>> {
+                Ok(Vec::new())
+            }
+        }
+        use SourceKind::{AddOns, Extensions, Flathub, Snap, Steam};
+        let all = [AddOns, Extensions, Flathub, Snap, Steam].map(|kind| Arc::new(Apps(kind, Mutex::default())));
+        let asked = || -> Vec<SourceKind> {
+            all.iter().filter(|one| !std::mem::take(&mut *one.1.lock().unwrap()).is_empty()).map(|one| one.0).collect()
+        };
+        let sources = all.iter().map(|one| one.clone() as Arc<dyn Source>).collect();
+        let linux = Platform::preset("linux-x64-arch").unwrap();
+        let catalog = crate::Catalog::with_sources(linux, Arc::new(Web::default()), sources, Default::default());
+        // (Each id is asked for once in a run: these are in no other test.)
+        for add_on in ["addon:github/world-of-warcraft/apart/Bars", "ext:open-vsx/apart/bars"] {
+            catalog.elsewhere(&AppSummary::new(AppId::parse(add_on).unwrap(), "Bars"));
+            assert_eq!(asked(), [], "{add_on}");
+        }
+        catalog.elsewhere(&AppSummary::new(AppId::parse("flathub:org.apart.Bars").unwrap(), "Bars"));
+        assert_eq!(asked(), [Snap]);
     }
 }

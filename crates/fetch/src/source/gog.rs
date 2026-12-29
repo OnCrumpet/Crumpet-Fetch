@@ -430,8 +430,6 @@ fn price_text(price: &str) -> Option<String> {
     Some(if nothing { "Free".to_string() } else { price.to_string() })
 }
 
-/// "1499 USD", as the prices service writes it, is $14.99. The country's own money
-/// comes first in its answer, so that is the one read.
 /// A product's number, what it costs, and the cut where it is on sale.
 type Priced = (String, Option<String>, Option<crate::model::Discount>);
 
@@ -449,6 +447,8 @@ fn price_and_cut(now: &str, usual: &str) -> (Option<String>, Option<crate::model
     (cents_text(now), cut)
 }
 
+/// "1499 USD", as the prices service writes it, is $14.99. The country's own money
+/// comes first in its answer, so that is the one read.
 fn cents_text(price: &str) -> Option<String> {
     let (amount, currency) = price.trim().split_once(' ')?;
     let cents: u64 = amount.parse().ok()?;
@@ -1340,7 +1340,8 @@ impl Source for Gog {
         struct WithAddOns {
             #[serde(default)]
             title: Option<String>,
-            #[serde(default)]
+            // (Each by itself: an odd one must not lose the rest.)
+            #[serde(default, deserialize_with = "super::each")]
             expanded_dlcs: Vec<Product>,
         }
         if !crate::model::valid_key(SourceKind::Gog, key) {
@@ -1362,7 +1363,8 @@ impl Source for Gog {
         let (said, prices, ratings) = std::thread::scope(|scope| {
             let said = scope.spawn(|| -> Vec<Product> {
                 let url = format!("{}/products?ids={}&expand=description", self.api, keys.join(","));
-                self.http.get(&url).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+                let answer = self.http.get(&url).unwrap_or_default();
+                super::each(&mut serde_json::Deserializer::from_str(&answer)).unwrap_or_default()
             });
             let prices = scope.spawn(|| self.prices_named(&keys.iter().collect::<Vec<_>>()));
             let ratings: Vec<_> = keys.iter().map(|key| scope.spawn(|| self.average_of(key))).collect();
@@ -1835,12 +1837,13 @@ mod tests {
                         "/products/1423049311?expand=expanded_dlcs",
                         r#"{"id":1423049311,"title":"Cyberpunk 2077","expanded_dlcs":[
                             {"id":1256837418,"title":"Phantom Liberty","slug":"cyberpunk_2077_phantom_liberty","release_date":"2023-09-26T00:50:00+0200","images":{"logo2x":"//images-2.gog-statics.com/ab12_glx_logo_2x.jpg"}},
+                            {"id":7,"title":"Odd","content_system_compatibility":{"windows":null}},
                             {"id":5,"title":"Undated","release_date":null},
                             {"id":6,"title":"Far off","release_date":"2099-01-02T00:00:00+0200"}]}"#,
                     ),
                     (
                         "/products?ids=1256837418,5,6&expand=description",
-                        r#"[{"id":1256837418,"description":{"lead":"<p>Freedom always comes at a price, and this one is a spy-thriller expansion.</p>"}}]"#,
+                        r#"[{"id":5,"content_system_compatibility":{"windows":null}},{"id":1256837418,"description":{"lead":"<p>Freedom always comes at a price, and this one is a spy-thriller expansion.</p>"}}]"#,
                     ),
                     (
                         "/products/prices?ids=1256837418,5,6&",

@@ -2294,38 +2294,46 @@ impl Catalog {
     /// What others made for this game or app and published on the sites that are known here
     /// (see `source::addons` and `source::extensions`), most used first where the site says:
     /// the page of each is opened by its id, as any other. Empty for one that has none here,
-    /// or where that source is switched off.
-    pub fn community_add_ons(&self, game: &AppId) -> Vec<AppSummary> {
+    /// or where that source is switched off, or the one that has them (GitHub for World of
+    /// Warcraft's).
+    pub fn community_add_ons(&self, game: &AppId) -> crate::addons::Community {
         /// Of the thousands some games have: enough to look through.
         const MOST: usize = 48;
         let having = self.sources.iter().filter(|source| {
-            matches!(source.kind(), SourceKind::AddOns | SourceKind::Extensions) && self.uses(source.as_ref())
+            matches!(source.kind(), SourceKind::AddOns | SourceKind::Extensions)
+                && self.uses(source.as_ref())
+                && !source.made_at(game).is_some_and(|at| self.disabled.contains(&at))
         });
-        let mut found: Vec<AppSummary> =
-            having.filter_map(|source| source.community_add_ons(game, MOST).ok()).flatten().collect();
-        found.retain(|app| !crate::declined::declined(app) && !self.left_out(app));
-        found
+        let (mut apps, mut whole) = (Vec::new(), true);
+        for source in having {
+            match source.community_add_ons(game, MOST) {
+                Ok(some) => apps.extend(some),
+                Err(_) => whole = false,
+            }
+        }
+        apps.retain(|app| !crate::declined::declined(app) && !self.left_out(app));
+        crate::addons::Community { apps, whole }
     }
 
     /// The file of a community add-on to install, of this version or the newest, where in
     /// its game it goes, and what else it needs. An error where it cannot be installed from
-    /// here, which says why.
-    pub fn add_on_package(&self, id: &AppId, version: Option<&str>) -> Result<crate::addons::Package> {
+    /// here, which says why. `here`: it is on this device already, so this is an update.
+    /// (Family mode holds on this way in too, but for that: one that is there is still
+    /// brought up to date where nobody says for whom it is.)
+    pub fn add_on_package(&self, id: &AppId, version: Option<&str>, here: bool) -> Result<crate::addons::Package> {
         let source = self.source(id.source)?;
-        // (Family mode holds on this way in too. One that is there already is still brought
-        // up to date where only nobody says for whom it is.)
         if self.parental.family_mode {
-            self.for_this_family(&source.summary(&id.key)?, true)?;
+            self.for_this_family(&source.summary(&id.key)?, here)?;
         }
         source.add_on_package(&id.key, version)
     }
 
     /// The same for an app's add-on (`SourceKind::Extensions`): what `crumpet_fetch_install`'s
     /// `extensions::install` hands to the app.
-    pub fn extension(&self, id: &AppId, version: Option<&str>) -> Result<crate::addons::apps::Extension> {
+    pub fn extension(&self, id: &AppId, version: Option<&str>, here: bool) -> Result<crate::addons::apps::Extension> {
         let source = self.source(id.source)?;
         if self.parental.family_mode {
-            self.for_this_family(&source.summary(&id.key)?, true)?;
+            self.for_this_family(&source.summary(&id.key)?, here)?;
         }
         source.extension(&id.key, version)
     }
@@ -2334,12 +2342,13 @@ impl Catalog {
     /// own, as Steam's own search does it (see `source::steam`): someone who finds
     /// "Bartender" is to see first that it is for World of Warcraft. The game is as its own
     /// store has it, and not asked for where that store is switched off. Where Family mode
-    /// leaves the game out, so it does what is for it.
+    /// leaves the game out, so it does what is for it; nor is a store asked for the game of
+    /// an add-on that is not shown.
     fn with_their_games(&self, kind: SourceKind, hits: Vec<AppSummary>) -> Vec<AppSummary> {
         /// Each is a request to its store, in a search that has already asked it once.
         const MOST: usize = 3;
         let mut games: Vec<AppId> = Vec::new();
-        for game in hits.iter().filter_map(|app| Some(&app.adds_to.as_ref()?.id)) {
+        for game in hits.iter().filter(|app| !self.left_out(app)).filter_map(|app| Some(&app.adds_to.as_ref()?.id)) {
             let its_own = |source: &Arc<dyn Source>| source.kind() == game.source && self.uses(source.as_ref());
             let here = game.source != kind && self.sources.iter().any(its_own);
             if here && games.len() < MOST && !games.contains(game) && !hits.iter().any(|app| app.id == *game) {
@@ -3242,7 +3251,7 @@ impl Catalog {
     /// wrong, if anything.
     fn answer_of(&self, source: &dyn Source, query: &str) -> Answer {
         let kind = source.kind();
-        let (hits, in_full) = match source.search_in_full(query, self.check_limit) {
+        let (hits, in_full) = match source.search_without(query, self.check_limit, &self.disabled) {
             Ok(said) => said,
             Err(e) => {
                 return Answer {
@@ -3265,7 +3274,7 @@ impl Catalog {
         // winget lists a build for ARM processors beside the usual one, and says so only
         // in its id. An ordinary PC cannot run it.
         let arm = self.platform.arch == crate::platform::Arch::Aarch64;
-        let (hits, for_arm): (Vec<AppSummary>, Vec<AppSummary>) =
+        let (mut hits, for_arm): (Vec<AppSummary>, Vec<AppSummary>) =
             hits.into_iter().partition(|app| arm || self.show_everything || !crate::merge::for_arm_only(&app.id));
         let not_here = for_arm.len();
         let mut left_out: Vec<String> = for_arm.into_iter().map(|app| app.name).collect();
@@ -3273,7 +3282,11 @@ impl Catalog {
         let here = source.available_on(&self.platform);
         if let Some(label) = source.search_hits_are_final().or((!here).then_some(NOT_HERE)) {
             let label = if here { label } else { NOT_HERE };
-            let mut hits: Vec<AppSummary> = hits.into_iter().take(self.check_limit).collect();
+            // (Steam cuts its own, and then puts the games of its add-ons among them: those
+            // don't push another hit off the list.)
+            if kind != SourceKind::Steam {
+                hits.truncate(self.check_limit);
+            }
             if matches!(kind, SourceKind::AddOns | SourceKind::Extensions) {
                 hits = self.with_their_games(kind, hits);
             }
@@ -3582,7 +3595,7 @@ impl Catalog {
         // What does not run here comes after everything that does.
         apps.sort_by_key(|app| (app.install_label.as_deref() == Some(NOT_HERE), for_a_desk(app)));
         // And last of all an add-on goes straight under its game.
-        let placed = crate::addons::under_their_games(apps, |app| vec![app]);
+        let placed = crate::addons::under_their_games(query, apps, |app| vec![app]);
         outcome.apps = placed.into_iter().map(|(app, _)| app).collect();
         outcome
     }

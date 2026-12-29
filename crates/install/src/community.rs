@@ -38,9 +38,12 @@ pub fn add(
 ) -> Result<Outcome> {
     let http = catalog.http();
     if id.source == SourceKind::Extensions {
-        return into_its_app(http.as_ref(), dirs, platform, &catalog.extension(id, version)?, progress);
+        let here = extensions::installed(dirs)?.iter().any(|one| one.id == id.to_string());
+        return into_its_app(http.as_ref(), dirs, platform, &catalog.extension(id, version, here)?, progress);
     }
-    let find = |id: &AppId, version: Option<&str>| catalog.add_on_package(id, version);
+    let there = addons::installed(dirs)?;
+    let here = |id: &AppId| there.iter().any(|one| one.id == id.to_string());
+    let find = |id: &AppId, version: Option<&str>| catalog.add_on_package(id, version, here(id));
     let package = find(id, version)?;
     let games = addons::find_game(dirs, platform, &package.place);
     let Some(folder) = chosen(dirs, id, &games)? else { return Err(not_here(id, platform)) };

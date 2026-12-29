@@ -652,6 +652,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_add_on_does_not_lead_by_its_name_alone() {
+        let add_ons = ["addon:github/world-of-warcraft/enderneko/Cell", "ext:open-vsx/someone/cell"];
+        for add_on in add_ons {
+            let add_on = app(add_on, "Cell", "Frames.", Some(900_000));
+            assert!(!can_be_taken_at_its_name(&add_on), "{}", add_on.id);
+            let mut apps = vec![add_on, app("flathub:org.example.Cell", "Cell", "Spreadsheets.", None)];
+            assert_eq!(named_first("cell", &mut apps, false, &|_| false), 1);
+            assert_eq!(apps[0].id.to_string(), "flathub:org.example.Cell");
+        }
+    }
+
     fn order(query: &str, apps: Vec<AppSummary>) -> Vec<String> {
         let of = apps.len();
         let hits =

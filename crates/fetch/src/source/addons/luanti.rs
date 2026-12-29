@@ -29,7 +29,7 @@ use crate::model::{AppId, AppSummary};
 
 use crate::told::Told;
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 const SITE: &str = "https://content.luanti.org"; // (not shown)
@@ -171,7 +171,18 @@ fn entries(list: &str) -> Result<Vec<Entry>> {
     // (One that is written in a way not known here doesn't take the others with it.)
     let all: Vec<serde_json::Value> = serde_json::from_str(list)?;
     let all = all.into_iter().filter_map(|one| serde_json::from_value::<Entry>(one).ok());
-    Ok(all.filter(Entry::is_good).collect())
+    Ok(told_apart(all.filter(Entry::is_good).collect()))
+}
+
+/// Without those whose author's name had to be changed for the key, where another has that
+/// key: "A B" and "A-B" are two people, and one id is one add-on.
+fn told_apart(mut all: Vec<Entry>) -> Vec<Entry> {
+    let mut having: HashMap<AppId, usize> = HashMap::new();
+    for entry in &all {
+        *having.entry(entry.id()).or_default() += 1;
+    }
+    all.retain(|entry| key_of(&entry.author) == entry.author || having[&entry.id()] == 1);
+    all
 }
 
 pub(super) struct Luanti {
@@ -368,6 +379,19 @@ mod tests {
         assert!(!all[0].restricted && all[2].restricted);
         // Not the list but a page: nothing is taken for one.
         assert!(Luanti::new(Arc::new(ContentDb("<html>Making sure you're not a bot</html>"))).all().is_err());
+    }
+
+    #[test]
+    fn two_authors_with_one_key_are_not_taken_for_one() {
+        let names = |authors: &[&str]| -> Vec<String> {
+            let all = authors.iter().map(|author| {
+                serde_json::json!({"author":author,"name":"nodes","release":1,"title":format!("By {author}"),"type":"mod"})
+            });
+            let list = serde_json::Value::from_iter(all).to_string();
+            entries(&list).unwrap().into_iter().map(|entry| entry.title).collect()
+        };
+        assert_eq!(names(&["A B", "A-B", "C D"]), ["By A-B", "By C D"]);
+        assert_eq!(names(&["A B", "A+B"]), Vec::<String>::new(), "nobody can say whose it is");
     }
 
     #[test]

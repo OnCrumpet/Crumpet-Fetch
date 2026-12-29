@@ -12,11 +12,18 @@
   list is fetched once a day at most, and only where that game or its mods are looked at.
 - Luanti (once Minetest) has its games, mods and texture packs, from its own site ContentDB,
   whichever store its page is from.
-- `Catalog::community_add_ons` lists what players made for a game, the most used first. A
-  search finds them by name and has their game before them. Family mode holds for both.
+- `Catalog::community_add_ons` lists what players made for a game, the most used first. Its
+  answer is an `addons::Community`: the `apps`, and whether every site in use that has some
+  answered (`whole`). With no apps and `whole` false, "no add-ons" would be untrue.
+- A search that names the game finds its add-ons by any word of their names ("balatro
+  clock"). One that names none finds only what it plainly means ("steamodded", "ferram") and
+  asks nobody for it. The game stands before its add-ons. Family mode holds for all of it.
+- World of Warcraft's add-ons are not asked for where GitHub is switched off.
 - `Catalog::add_on_package` tells everything that is needed to put an add-on into its game:
   each file, its checksum where the site publishes one, which edition of World of Warcraft
-  it is for, and the add-ons it needs itself.
+  it is for, and the add-ons it needs itself. Its last argument, `here`, says that the
+  add-on is on this device already: in Family mode, one that is new is refused where nobody
+  says for whom it is, and one that is there is still brought up to date.
 - `Action::AddOn` and `Format::AddOn` are new: a program that matches on either has one more
   case.
 - `addons::Place` has new kinds: a program that matches on it has more cases. In

@@ -98,7 +98,7 @@ pub const GAMES: &[Game] = &[
         key: "battle-net/world-of-warcraft",
         name: "World of Warcraft", // (not shown)
         word: "world-of-warcraft",
-        short: &["wow"],
+        short: &["wow", "warcraft"],
         everyday: false,
         site: Site::GitHub,
         also: &[],

@@ -1,8 +1,7 @@
 //! Add-ons: what is of no use without the game it is for, and where a list shows it.
 //!
 //! A search finds an add-on by its own name, and what somebody needs to know first is
-//! which game it is for. So a list has the game first and its add-ons straight under it,
-//! wherever each would have stood by itself.
+//! which game it is for. So a list has the game first and its add-ons straight under it.
 
 pub mod apps;
 pub mod games;
@@ -10,6 +9,15 @@ pub mod kerbal;
 
 use crate::model::{AppId, AppSummary};
 use crate::platform::Os;
+
+/// What others made for a game or an app (see `Catalog::community_add_ons`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Community {
+    pub apps: Vec<AppSummary>,
+    /// Every site in use that has something for this game answered. Where one did not, there
+    /// may be more: with no `apps`, that is not "there are none".
+    pub whole: bool,
+}
 
 /// One version of a community add-on, as its site offers it for one game: what finding
 /// hands to installing.
@@ -136,47 +144,140 @@ fn is_for(add_on: &AppSummary, game: &AppSummary) -> bool {
     add_on.adds_to.as_ref().is_some_and(|to| to.id == game.id || crate::merge::known_same(&to.id, &game.id))
 }
 
-/// Put each add-on straight under the game it is for, and say which are (`true`). The two
-/// stand where the first of them did, and a game's add-ons keep their order. One whose
-/// game is not in the list stays where it is. `of` is every listing that one entry stands
-/// for: one app from several stores is one entry.
-pub fn under_their_games<T>(all: Vec<T>, of: impl for<'a> Fn(&'a T) -> Vec<&'a AppSummary>) -> Vec<(T, bool)> {
+/// From how many letters on the first words of a name are enough to mean it.
+const TELLING: usize = 6;
+
+/// A name, or what was typed for one, in small letters and apart at everything that is no
+/// letter, and where a number begins or ends ("Bartender4" is two).
+fn parts(text: &str) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for word in crate::source::addons::words(text) {
+        let mut before = None;
+        for c in word.chars() {
+            let number = c.is_numeric();
+            match parts.last_mut().filter(|_| before == Some(number)) {
+                Some(part) => part.push(c),
+                None => parts.push(c.to_string()),
+            }
+            before = Some(number);
+        }
+    }
+    parts
+}
+
+/// Is this name what was typed, and no more? However its words are joined: "big wigs" is
+/// BigWigs.
+pub(crate) fn is_whole(typed: &str, name: &str) -> bool {
+    let typed = parts(typed).concat();
+    !typed.is_empty() && typed == parts(name).concat()
+}
+
+/// Did somebody who typed this mean the add-on of this name, though they named no game?
+/// Where it is the whole name, or, from six letters on, the whole words that the name begins
+/// with: "ferram" is Ferram Aerospace Research, "bartender" is Bartender4. A shorter
+/// beginning is an everyday word more often than not ("steam", "clock", "video"), and one in
+/// the middle of a word or a name says nothing: "steam" does not mean Steamodded.
+pub(crate) fn is_meant(typed: &str, name: &str) -> bool {
+    begins_with(&parts(typed).concat(), &parts(name))
+}
+
+/// The same with both taken apart.
+fn begins_with(typed: &str, name: &[String]) -> bool {
+    let ends_a_word = (1..=name.len()).any(|count| name[..count].concat() == typed);
+    ends_a_word && (typed.chars().count() >= TELLING || name.concat() == typed)
+}
+
+/// Is the game or app that this add-on is for named in what was typed, by its whole name or
+/// one of those that people type for it?
+fn is_named(typed: &[String], add_on: &AppSummary, game: &AppSummary) -> bool {
+    let Some(to) = &add_on.adds_to else { return false };
+    let short = games::game(&to.id).filter(|game| !game.everyday).map_or(&[][..], |game| game.short);
+    let words = apps::app(&to.id).map_or(&[][..], |app| app.words);
+    let names = [to.name.as_str(), game.name.as_str()].into_iter().chain(short.iter().chain(words).copied());
+    names.map(parts).any(|name| !name.is_empty() && typed.windows(name.len()).any(|some| some == name))
+}
+
+/// Is the add-on itself what was typed? Its game's words count in neither: "blood and wine"
+/// is The Witcher 3: Wild Hunt - Blood and Wine.
+fn is_strong(typed: &[String], add_on: &AppSummary, game: &AppSummary) -> bool {
+    let its = parts(&game.name);
+    let rest = |all: &[String]| all.iter().filter(|part| !its.contains(part)).cloned().collect::<Vec<_>>();
+    begins_with(&rest(typed).concat(), &rest(&parts(&add_on.name)))
+}
+
+/// What an add-on is to its game in a search.
+#[derive(Clone, Copy)]
+struct Under {
+    /// The place of the game in the list.
+    game: usize,
+    /// The game was named, so all that is for it is wanted.
+    named: bool,
+    /// It brings its game up to where it stands itself.
+    lifts: bool,
+}
+
+/// How many add-ons a search shows under a game or app that was not named in it.
+const UNDER_ONE: usize = 3;
+
+/// Put each add-on straight under the game or app it is for, and say which are (`true`).
+/// Where what was `typed` names the game, the two stand where the first of them did, with
+/// all its add-ons in their order. Where it does not, no more than the first three are kept,
+/// and they go down to where the game stands: it comes up to an add-on only where that is
+/// itself what was typed ("blood and wine"). An add-on whose game is not in the list stays
+/// where it is. `of` is every listing that one entry stands for: one app from several stores
+/// is one entry.
+pub fn under_their_games<T>(
+    typed: &str,
+    all: Vec<T>,
+    of: impl for<'a> Fn(&'a T) -> Vec<&'a AppSummary>,
+) -> Vec<(T, bool)> {
+    let typed = parts(typed);
     // For each entry, the place of its game. (Never one that is itself under a game: an
     // add-on's add-on stands beside it.)
-    let game_of = |at: usize| -> Option<usize> {
+    let game_of = |at: usize| -> Option<Under> {
         let mine = of(&all[at]);
-        (0..all.len()).filter(|other| *other != at).find(|other| {
-            let theirs = of(&all[*other]);
-            mine.iter().any(|add_on| theirs.iter().any(|game| is_for(add_on, game)))
+        (0..all.len()).filter(|other| *other != at).find_map(|other| {
+            let theirs = of(&all[other]);
+            let (add_on, game) =
+                mine.iter().find_map(|add_on| Some((add_on, theirs.iter().find(|game| is_for(add_on, game))?)))?;
+            let named = is_named(&typed, add_on, game);
+            Some(Under { game: other, named, lifts: named || is_strong(&typed, add_on, game) })
         })
     };
-    let named: Vec<Option<usize>> = (0..all.len()).map(game_of).collect();
-    let games: Vec<Option<usize>> = named
+    let first: Vec<Option<Under>> = (0..all.len()).map(game_of).collect();
+    let games: Vec<Option<Under>> = first
         .iter()
-        .map(|game| {
-            let mut game = (*game)?;
+        .map(|under| {
+            let mut under = (*under)?;
             // (As far as the list goes, and no further than it is long.)
-            for _ in 0..named.len() {
-                match named[game] {
-                    Some(next) => game = next,
-                    None => return Some(game),
+            for _ in 0..first.len() {
+                match first[under.game] {
+                    Some(next) => under.game = next.game,
+                    None => return Some(under),
                 }
             }
             None
         })
         .collect();
-    // Where each game stands: its own place, or that of its first add-on.
+    // Where each game stands: its own place, or that of the first add-on that lifts it.
     let mut places: Vec<usize> = (0..all.len()).collect();
-    for (at, game) in games.iter().enumerate() {
-        if let Some(game) = game {
-            places[*game] = places[*game].min(at);
+    for (at, under) in games.iter().enumerate() {
+        if let Some(under) = under.filter(|under| under.lifts) {
+            places[under.game] = places[under.game].min(at);
         }
     }
-    let mut placed: Vec<((usize, bool, usize), T)> = all
-        .into_iter()
-        .enumerate()
-        .map(|(at, one)| ((places[games[at].unwrap_or(at)], games[at].is_some(), at), one))
-        .collect();
+    let mut kept = vec![0; all.len()];
+    let mut placed: Vec<((usize, bool, usize), T)> = Vec::with_capacity(all.len());
+    for (at, one) in all.into_iter().enumerate() {
+        let Some(under) = games[at] else {
+            placed.push(((places[at], false, at), one));
+            continue;
+        };
+        kept[under.game] += 1;
+        if under.named || kept[under.game] <= UNDER_ONE {
+            placed.push(((places[under.game], true, at), one));
+        }
+    }
     placed.sort_by_key(|(place, _)| *place);
     placed.into_iter().map(|((_, under, _), one)| (one, under)).collect()
 }
@@ -192,8 +293,8 @@ mod tests {
         app
     }
 
-    fn placed(all: Vec<AppSummary>) -> Vec<(String, bool)> {
-        let placed = under_their_games(all, |app| vec![app]);
+    fn placed(typed: &str, all: Vec<AppSummary>) -> Vec<(String, bool)> {
+        let placed = under_their_games(typed, all, |app| vec![app]);
         placed.into_iter().map(|(app, under)| (app.id.to_string(), under)).collect()
     }
 
@@ -201,33 +302,116 @@ mod tests {
         list.iter().map(|(id, under)| (id.to_string(), *under)).collect()
     }
 
+    /// The same, called something, for a game that is called something.
+    fn called(id: &str, name: &str, to: Option<(&str, &str)>) -> AppSummary {
+        let mut app = AppSummary::new(AppId::parse(id).unwrap(), name);
+        app.adds_to = to.map(|(to, name)| AddsTo { id: AppId::parse(to).unwrap(), name: name.to_string() });
+        app
+    }
+
     #[test]
-    fn a_game_comes_first_and_its_add_ons_straight_under_it() {
+    fn a_game_that_is_named_comes_first_and_its_add_ons_straight_under_it() {
         // The add-on was found first: its game comes up to it, and what stood between
         // them goes after both.
-        let found = vec![
-            app("steam:1", None),
-            app("steam:21", Some("steam:2")),
-            app("steam:3", None),
-            app("steam:2", None),
-            app("steam:22", Some("steam:2")),
+        let found = || {
+            vec![
+                app("steam:1", None),
+                app("steam:21", Some("steam:2")),
+                app("steam:3", None),
+                app("steam:2", None),
+                app("steam:22", Some("steam:2")),
+                app("steam:23", Some("steam:2")),
+                app("steam:24", Some("steam:2")),
+            ]
+        };
+        let wanted = [
+            ("steam:1", false),
+            ("steam:2", false),
+            ("steam:21", true),
+            ("steam:22", true),
+            ("steam:23", true),
+            ("steam:24", true),
+            ("steam:3", false),
         ];
-        let wanted =
-            [("steam:1", false), ("steam:2", false), ("steam:21", true), ("steam:22", true), ("steam:3", false)];
-        assert_eq!(placed(found), said(&wanted));
+        assert_eq!(placed("bars for steam:2", found()), said(&wanted));
         // Its game is not in the list: it stays where it was, and is under nothing.
         let alone = vec![app("steam:1", None), app("steam:21", Some("steam:2")), app("steam:3", None)];
-        assert_eq!(placed(alone), said(&[("steam:1", false), ("steam:21", false), ("steam:3", false)]));
+        assert_eq!(placed("steam:2", alone), said(&[("steam:1", false), ("steam:21", false), ("steam:3", false)]));
+        // By another of its names, and not by a part of one.
+        let kerbal = || {
+            let mut game = called("steam:220200", "Kerbal Space Program", None);
+            game.summary = "Space".into();
+            let to = Some(("steam:220200", "Kerbal Space Program"));
+            vec![called("steam:9", "Sky", to), called("steam:3", "Other", None), game]
+        };
+        assert_eq!(placed("ksp sky", kerbal())[0].0, "steam:220200");
+        assert_eq!(placed("space", kerbal())[0].0, "steam:3");
+    }
+
+    #[test]
+    fn a_game_nobody_named_is_not_brought_up_by_a_weak_hit_and_shows_three_add_ons() {
+        let codium = Some(("flathub:com.vscodium.codium", "VSCodium"));
+        let add_on = |at: usize, name: &str| called(&format!("ext:open-vsx/a/{at}"), name, codium);
+        let found = |first: &str| {
+            let mut all = vec![add_on(0, first)];
+            all.extend((1..=6).map(|at| called(&format!("steam:{at}"), &format!("Docker {at}"), None)));
+            all.push(called("flathub:com.vscodium.codium", "VSCodium", None));
+            all.extend((1..=11).map(|at| add_on(at, "Tools for Docker")));
+            placed("docker", all).into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+        };
+        let apps: Vec<String> = (1..=6).map(|at| format!("steam:{at}")).collect();
+        let block = ["flathub:com.vscodium.codium", "ext:open-vsx/a/0", "ext:open-vsx/a/1", "ext:open-vsx/a/2"];
+        let block = block.map(str::to_string).to_vec();
+        assert_eq!(found("Tools for Docker"), [apps.clone(), block.clone()].concat());
+        // One that is what was typed brings it up, and no more of the others with it.
+        assert_eq!(found("Docker"), [block, apps].concat());
+        // Its name without its game's is what counts.
+        let witcher = "The Witcher 3: Wild Hunt";
+        let wine = called("steam:378648", &format!("{witcher} - Blood and Wine"), Some(("steam:292030", witcher)));
+        let all = |typed: &str| {
+            let others = [called("steam:5", "Blood", None), called("steam:292030", witcher, None)];
+            placed(typed, std::iter::once(wine.clone()).chain(others).collect())[0].0.clone()
+        };
+        assert_eq!(all("blood and wine"), "steam:292030");
+        assert_eq!(all("witcher blood and wine"), "steam:292030");
+        assert_eq!(all("blood"), "steam:5");
+    }
+
+    #[test]
+    fn a_name_is_meant_by_all_of_it_or_by_a_telling_beginning() {
+        for (typed, name) in [
+            ("steamodded", "Steamodded"),
+            ("big wigs", "BigWigs"),
+            ("ferram", "Ferram Aerospace Research"),
+            ("Ferram aero-space", "Ferram Aero-Space Research"),
+            ("bartender", "Bartender4"),
+            ("clock", "Clock"),
+        ] {
+            assert!(is_meant(typed, name), "{typed}: {name}");
+        }
+        for (typed, name) in [
+            ("steam", "Steamodded"),
+            ("steam", "Steam Rails"),
+            ("steamo", "Steamodded"),
+            ("clock", "Balatro Clock"),
+            ("discord", "My Discord"),
+            ("art", "Art Box"),
+            ("", "Anything"),
+            ("!", "Anything"),
+        ] {
+            assert!(!is_meant(typed, name), "{typed}: {name}");
+        }
+        assert!(is_whole("Fools pack", "Fools-Pack") && !is_whole("reddit", "Reddit Jokers") && !is_whole("", ""));
     }
 
     #[test]
     fn add_ons_that_name_each_other_are_listed_once_each() {
         let round = vec![app("steam:1", Some("steam:2")), app("steam:2", Some("steam:1")), app("steam:3", None)];
-        assert_eq!(placed(round), said(&[("steam:1", false), ("steam:2", false), ("steam:3", false)]));
+        assert_eq!(placed("steam:1", round), said(&[("steam:1", false), ("steam:2", false), ("steam:3", false)]));
         // An add-on's add-on is under the game as well, and so is one that names itself
         // left where it is.
         let chain = vec![app("steam:12", Some("steam:11")), app("steam:11", Some("steam:1")), app("steam:1", None)];
-        assert_eq!(placed(chain), said(&[("steam:1", false), ("steam:12", true), ("steam:11", true)]));
-        assert_eq!(placed(vec![app("steam:9", Some("steam:9"))]), said(&[("steam:9", false)]));
+        assert_eq!(placed("steam:1", chain), said(&[("steam:1", false), ("steam:12", true), ("steam:11", true)]));
+        assert_eq!(placed("steam:9", vec![app("steam:9", Some("steam:9"))]), said(&[("steam:9", false)]));
     }
 }

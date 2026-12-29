@@ -303,7 +303,12 @@ impl Catalog {
                         && !kind.is_forge()
                         && !matches!(
                             kind,
-                            SourceKind::Torrent | SourceKind::Web | SourceKind::Own | SourceKind::FlatpakStore
+                            SourceKind::Torrent
+                                | SourceKind::Web
+                                | SourceKind::Own
+                                | SourceKind::FlatpakStore
+                                | SourceKind::AddOns
+                                | SourceKind::Extensions
                         )
                         && games(kind) == games(app.id.source)
                 })
@@ -387,5 +392,45 @@ mod tests {
         // And nothing is ever said of a torrent.
         let torrent = AppSummary::new(AppId::parse(&format!("torrent:{}", "a".repeat(40))).unwrap(), "Quillpad");
         assert!(catalog.similar(&torrent, &[], 6).apps.is_empty());
+        // Nor of an add-on, though it says what Quillpad does.
+        for add_on in ["addon:github/world-of-warcraft/someone/jotter", "ext:open-vsx/someone/jotter"] {
+            let mut add_on = AppSummary::new(AppId::parse(add_on).unwrap(), "Jotter");
+            add_on.summary = "Notes and lists for your computer.".to_string();
+            assert_eq!(catalog.similar(&add_on, &[], 6), Similar::default());
+        }
+    }
+
+    #[test]
+    fn a_guess_is_not_made_among_add_ons() {
+        use crate::error::{Error, Result};
+        struct Everything(SourceKind);
+        impl crate::source::Source for Everything {
+            fn kind(&self) -> SourceKind {
+                self.0
+            }
+            fn available_on(&self, _: &Platform) -> bool {
+                true
+            }
+            fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+                let mut app = AppSummary::new(AppId::new(self.0, "a/b/c/d"), self.0.label());
+                app.summary = "Notes and lists for your computer.".to_string();
+                Ok(vec![app])
+            }
+            fn summary(&self, key: &str) -> Result<AppSummary> {
+                Err(Error::NotFound(key.to_string()))
+            }
+            fn releases(&self, key: &str) -> Result<Vec<crate::model::Release>> {
+                Err(Error::NotFound(key.to_string()))
+            }
+        }
+        use SourceKind::{AddOns, Extensions, Flathub};
+        let sources = [AddOns, Extensions, Flathub].map(|kind| std::sync::Arc::new(Everything(kind)) as _).to_vec();
+        let linux = Platform::preset("linux-x64-arch").unwrap();
+        let http = std::sync::Arc::new(crate::demo::DemoHttp);
+        let catalog = Catalog::with_sources(linux, http, sources, Default::default());
+        let mut app = AppSummary::new(AppId::parse("github:someone/jotter").unwrap(), "Jotter");
+        app.summary = "Notes and lists for your computer.".to_string();
+        let found: Vec<SourceKind> = catalog.similar(&app, &[], 6).apps.into_iter().map(|app| app.id.source).collect();
+        assert_eq!(found, [Flathub]);
     }
 }

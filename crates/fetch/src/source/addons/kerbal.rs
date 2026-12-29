@@ -50,6 +50,11 @@ const CKAN: &str = "ckan"; // (not shown)
 
 /// How old the list may be, in seconds.
 const FRESH: u64 = 24 * 60 * 60;
+/// How long after a try that failed the list is not asked for again, in seconds: each caller
+/// would otherwise wait for a download of its own, up to five minutes. Without an old list to go by
+/// the wait is short, for the person is looking at an error, and may have mended what was wrong.
+const AGAIN: u64 = 15 * 60;
+const AGAIN_WITHOUT: u64 = 60;
 /// The most that is fetched, that it may unpack to, and that one file of it may be.
 const MOST_FETCHED: u64 = 64 << 20;
 const MOST_UNPACKED: u64 = 512 << 20;
@@ -406,6 +411,8 @@ pub(super) struct Kerbal {
     /// Where the list is kept from one time to the next.
     kept: Option<PathBuf>,
     last: Mutex<Option<Arc<List>>>,
+    /// When the last try to fetch it failed, and what was said.
+    failed: Mutex<Option<(u64, String)>>,
 }
 
 fn id_of(identifier: &str) -> AppId {
@@ -429,7 +436,7 @@ impl Mod {
 
 impl Kerbal {
     pub(super) fn new(http: Arc<dyn Http>, kept: Option<PathBuf>) -> Kerbal {
-        Kerbal { http, kept, last: Mutex::default() }
+        Kerbal { http, kept, last: Mutex::default(), failed: Mutex::default() }
     }
 
     /// The list from the disk, whatever its age.
@@ -449,6 +456,11 @@ impl Kerbal {
         if let Some(list) = last.as_ref().filter(|list| list.at <= now && now - list.at < FRESH) {
             return Ok(list.clone());
         }
+        let mut failed = self.failed.lock().unwrap_or_else(|gone| gone.into_inner());
+        let wait = if last.is_some() { AGAIN } else { AGAIN_WITHOUT };
+        if let Some((_, why)) = failed.as_ref().filter(|(at, _)| *at <= now && now - at < wait) {
+            return last.clone().ok_or_else(|| Error::Network(why.clone()));
+        }
         let fetched = self.http.get_only_now(LIST, &|url| url.starts_with(HOST), MOST_FETCHED);
         match fetched.and_then(|packed| read(&packed, now)) {
             Ok(list) => {
@@ -458,10 +470,14 @@ impl Kerbal {
                 }
                 let list = Arc::new(list);
                 *last = Some(list.clone());
+                *failed = None;
                 Ok(list)
             }
             // (An old one is better than none.)
-            Err(e) => last.clone().ok_or(e),
+            Err(e) => {
+                *failed = Some((now_unix(), e.to_string()));
+                last.clone().ok_or(e)
+            }
         }
     }
 }
@@ -682,6 +698,19 @@ mod tests {
         let offline = Arc::new(Ckan(Vec::new(), AtomicUsize::new(0)));
         assert_eq!(Kerbal::new(offline.clone(), Some(kept.clone())).all().unwrap().len(), 1);
         assert!(Kerbal::new(offline, None).all().is_err());
+        // A try that failed is not made again by each that asks, but a while later it is.
+        let offline = Arc::new(Ckan(Vec::new(), AtomicUsize::new(0)));
+        let tried = || offline.1.load(Counted::Relaxed);
+        for (kept, wait) in [(Some(kept.clone()), AGAIN), (None, AGAIN_WITHOUT)] {
+            let before = tried();
+            let source = Kerbal::new(offline.clone(), kept.clone());
+            let ask = || (0..3).filter(|_| source.all().is_ok()).count();
+            assert_eq!((ask(), tried() - before), (if kept.is_some() { 3 } else { 0 }, 1));
+            assert_eq!(source.all().is_ok(), source.version("ckan", "A").is_some());
+            source.failed.lock().unwrap().as_mut().unwrap().0 -= wait;
+            ask();
+            assert_eq!(tried() - before, 2);
+        }
 
         let package = |name: &str| kerbal().package(id_of(name), "ckan", name, None);
         let a = package("A").unwrap();

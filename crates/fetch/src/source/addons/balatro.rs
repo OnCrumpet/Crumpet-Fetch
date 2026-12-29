@@ -112,7 +112,7 @@ impl Mod {
         let mut app = super::made_for(AppSummary::new(id, &self.name), game, "Balatro Mod Index"); // (not shown)
         app.author = self.author.clone();
         app.summary = self.about.clone();
-        app.icon_url = Some(format!("{PICTURES}/{}/thumbnail.jpg", self.picture)).filter(|_| !self.picture.is_empty());
+        app.icon_url = (!self.picture.is_empty()).then(|| format!("{PICTURES}/{}/thumbnail.jpg", self.picture));
         app.homepage = self.file().map(|(project, _)| format!("https://github.com/{project}")).unwrap_or_default();
         app.version = Some(self.listed()).filter(|version| !version.is_empty());
         app.restricted = crate::parental::speaks_of_adult_things([self.name.as_str(), self.about.as_str()]);
@@ -193,6 +193,10 @@ impl OneList for Balatro {
 
     fn known(&self) -> Vec<AppSummary> {
         mods().iter().map(Mod::shown).collect()
+    }
+
+    fn is_everywhere(&self) -> bool {
+        true
     }
 
     fn version(&self, whose: &str, name: &str) -> Option<String> {

@@ -215,6 +215,12 @@ pub trait Source: Send + Sync {
         self.search(query, limit).map(|hits| (hits, true))
     }
 
+    /// The same, by which nothing may be asked of the sources that the person has switched
+    /// `off`: World of Warcraft's add-ons are projects on GitHub.
+    fn search_without(&self, query: &str, limit: usize, _off: &[SourceKind]) -> Result<(Vec<AppSummary>, bool)> {
+        self.search_in_full(query, limit)
+    }
+
     /// What its build script downloads from and runs, for a package that is built
     /// on this computer (see `guard`). `None` for everything else.
     fn build(&self, _key: &str) -> Option<crate::guard::Build> {
@@ -400,6 +406,12 @@ pub trait Source: Send + Sync {
     /// [`Source::add_ons`].)
     fn community_add_ons(&self, _game: &crate::model::AppId, _limit: usize) -> Result<Vec<AppSummary>> {
         Ok(Vec::new())
+    }
+
+    /// The other source that those of this game are had from, where that is one: they are not
+    /// asked for where the person has switched it off.
+    fn made_at(&self, _game: &crate::model::AppId) -> Option<SourceKind> {
+        None
     }
 
     /// The file of one of those to install, of this version or the newest, and where in

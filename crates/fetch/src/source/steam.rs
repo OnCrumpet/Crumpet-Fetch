@@ -491,7 +491,6 @@ impl Steam {
             mac: bool,
             steamos_linux: bool,
         }
-        // (Each field on its own: one odd value must not lose the rating beside it.)
         #[derive(Deserialize, Default)]
         #[serde(default)]
         struct Out {
@@ -508,6 +507,7 @@ impl Steam {
         struct Related {
             parent_appid: Option<serde_json::Value>,
         }
+        // (Each field on its own: one odd value must not lose the rating beside it.)
         #[derive(Deserialize, Default)]
         #[serde(default)]
         struct GameRating {
@@ -3220,12 +3220,13 @@ mod tests {
                 "include_release\":true",
                 r#"{"response":{"store_items":[
                     {"appid":2138330,"name":"Cyberpunk 2077: Phantom Liberty","type":4,"related_items":{"parent_appid":1091500},
+                     "platforms":{"windows":true},
                      "release":{"steam_release_date":1695683076},
                      "assets":{"asset_url_format":"steam/apps/2138330/${FILENAME}?t=1","main_capsule":"ab/capsule_616x353.jpg","header":"cd/header.jpg"},
                      "basic_info":{"short_description":"A spy-thriller\r\nexpansion."},
                      "reviews":{"summary_filtered":{"review_count":23132,"percent_positive":89}},
                      "best_purchase_option":{"formatted_final_price":"$17.99","formatted_original_price":"$29.99","discount_pct":40,"final_price_in_cents":"1799","original_price_in_cents":"2999"}},
-                    {"appid":9,"name":"Soon","type":11,"release":{"steam_release_date":1798704000,"is_coming_soon":true,"coming_soon_display":"date_year"}},
+                    {"appid":9,"name":"Soon","type":11,"platforms":{"windows":true,"steamos_linux":true},"release":{"steam_release_date":1798704000,"is_coming_soon":true,"coming_soon_display":"date_year"}},
                     {"appid":10,"name":"Sooner","type":4,"release":{"steam_release_date":1798549200,"is_coming_soon":true,"coming_soon_display":"date_full"}}
                 ]}}"#,
             ),
@@ -3242,6 +3243,7 @@ mod tests {
             "{:?}",
             liberty.icon_url
         );
+        assert!(liberty.through_proton && !soon.through_proton, "as its game: for Windows alone, or for Linux too");
         let of = liberty.adds_to.as_ref().map(|to| (to.id.to_string(), to.name.as_str()));
         assert_eq!(of, Some(("steam:1091500".to_string(), "Cyberpunk 2077")));
         // A year is not a day: only that it is to come is said.
@@ -3286,6 +3288,14 @@ mod tests {
             ]
         );
         assert_eq!(found[1].summary, "Hunt monsters.");
+        // The game is one more than was asked for, and pushes nothing off the list.
+        let http: Arc<dyn Http> = Arc::new(Answers(&[]));
+        let linux = Platform::preset("linux-x64-debian").unwrap();
+        let mut catalog = crate::catalog::Catalog::with_sources(linux, http, vec![Arc::new(steam)], Default::default());
+        catalog.check_limit = 3;
+        let mut listed: Vec<String> = catalog.search("blood and wine").apps.into_iter().map(|app| app.name).collect();
+        listed.sort();
+        assert_eq!(listed, ["Blood and Wine", "Blood and Wine Soundtrack", "The Hunt", "Wine Maker"]);
     }
 
     /// No price in a search says nothing by itself: a game that is not out has none.

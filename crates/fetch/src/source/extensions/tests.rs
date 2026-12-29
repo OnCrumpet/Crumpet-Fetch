@@ -327,8 +327,7 @@ fn a_search_and_an_apps_page_show_its_add_ons() {
         vec![Arc::new(Flathub(asked.clone())), Arc::new(source(web, "catalog", LINUX, None))];
     let mut catalog = Catalog::with_sources(platform, Arc::new(DemoHttp), sources, Index::default());
     let found = |catalog: &Catalog, typed: &str| -> Vec<String> {
-        let apps = catalog.search(typed).apps;
-        crate::addons::under_their_games(apps, |app| vec![app]).into_iter().map(|(app, _)| app.name).collect()
+        catalog.search(typed).apps.into_iter().map(|app| app.name).collect()
     };
     assert_eq!(found(&catalog, "vscodium python"), ["VSCodium", "Python"]);
     assert_eq!(*asked.lock().unwrap(), 1);
@@ -336,16 +335,17 @@ fn a_search_and_an_apps_page_show_its_add_ons() {
     assert_eq!(found(&catalog, "python"), Vec::<String>::new());
     assert_eq!(*asked.lock().unwrap(), 1);
     let codium = id("flathub:com.vscodium.codium");
-    assert_eq!(names(&catalog.community_add_ons(&codium)), ["Python", "Jupyter"]);
-    assert!(catalog.community_add_ons(&id("flathub:org.gimp.GIMP")).is_empty());
+    assert_eq!(names(&catalog.community_add_ons(&codium).apps), ["Python", "Jupyter"]);
+    assert!(catalog.community_add_ons(&id("flathub:org.gimp.GIMP")).apps.is_empty());
     let java = id("ext:open-vsx/redhat/java");
     let page = catalog.details(&java).unwrap();
     let offered = page.release.unwrap().options.remove(0);
     assert_eq!((offered.label().as_str(), offered.plan.action), ("App add-on", crate::plan::Action::Extension));
     assert_eq!(catalog.add_on_to(&java).map(|app| app.id), Some(codium.clone()));
-    assert!(catalog.extension(&java, None).is_ok());
+    assert!(catalog.extension(&java, None, false).is_ok());
     catalog.set_parental(crate::parental::Policy { family_mode: true, adult_on_home: false, up_to_age: Some(12) });
-    assert!(catalog.community_add_ons(&codium).is_empty(), "nobody says for whom they are");
+    assert!(catalog.community_add_ons(&codium).apps.is_empty(), "nobody says for whom they are");
+    assert!(catalog.extension(&java, None, false).is_err() && catalog.extension(&java, None, true).is_ok());
 }
 
 /// The whole of what the sites answered, where somebody has put it into this folder.

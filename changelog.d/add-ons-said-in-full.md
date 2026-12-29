@@ -3,4 +3,6 @@
   much is off its usual price. Steam's are asked for in one request where it was one each.
 - `AppSummary::adds_to` names the game an add-on is for. A search that finds an add-on has
   its game before it, asked for where the search did not find it, and
-  `addons::under_their_games` puts a list in that order.
+  `addons::under_their_games` puts a list in that order. It is told what was `typed`: of a
+  game that was not named, it keeps three add-ons, and brings the game up only to one that is
+  itself what was typed.
