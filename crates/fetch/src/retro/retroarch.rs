@@ -90,7 +90,7 @@ impl Core {
 }
 
 /// Lines of `name = "value"`, as RetroArch's settings and its notes on cores have them.
-fn settings(text: &str) -> HashMap<String, String> {
+pub(super) fn settings(text: &str) -> HashMap<String, String> {
     let line = |line: &str| {
         let (name, value) = line.trim().split_once('=')?;
         let value = value.trim();

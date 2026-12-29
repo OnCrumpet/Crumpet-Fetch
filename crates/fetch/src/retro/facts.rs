@@ -270,11 +270,11 @@ mod tests {
         to.finish().unwrap()
     }
 
-    /// Names, each with a maker's number, a genre's, a year and players.
-    fn made(games: &[(&str, &str, u16, u16, u16, u16)]) -> Part {
-        let column = |of: &dyn Fn(&(&str, &str, u16, u16, u16, u16)) -> String| {
-            games.iter().map(of).collect::<Vec<_>>().join("\t")
-        };
+    /// A name and a word, and the numbers of a maker and a genre, a year and players.
+    type Game = (&'static str, &'static str, u16, u16, u16, u16);
+
+    fn made(games: &[Game]) -> Part {
+        let column = |of: &dyn Fn(&Game) -> String| games.iter().map(of).collect::<Vec<_>>().join("\t");
         let lines = [
             "\tHarbour Works\tMoss & Kite".to_string(),
             column(&|game| game.1.to_string()),
