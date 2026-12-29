@@ -168,6 +168,9 @@ pub(super) fn way(number: u64, language: &str) -> Way {
 }
 
 pub(super) fn find(http: &dyn Http, ask: &Ask, words: &str, most: usize) -> Result<Vec<Title>> {
+    if !ask.uses(Place::Gutenberg) {
+        return Ok(Vec::new());
+    }
     let own = crate::meta::wikidata::language_code(&ask.language);
     let books = all(http, ask)?;
     let mut found: Vec<(u8, bool, &Book)> = books
@@ -184,7 +187,7 @@ pub fn details(http: &dyn Http, ask: &Ask, id: BookId) -> Result<Details> {
     let way = way(book.number, &book.language);
     let page = way.url.clone();
     let mut ways = vec![way];
-    ways.extend(librivox::of(&book.name, &book.by, &book.language));
+    ways.extend(librivox::of(ask, &book.name, &book.by, &book.language));
     Ok(Details {
         title: book.title(),
         also: Vec::new(),

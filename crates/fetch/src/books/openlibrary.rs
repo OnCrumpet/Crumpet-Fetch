@@ -31,8 +31,12 @@ struct Row {
     called: &'static str,
 }
 
-fn all() -> &'static [Row] {
+fn all(ask: &Ask) -> &'static [Row] {
     static LIST: OnceLock<Vec<Row>> = OnceLock::new();
+    static MADE_UP: OnceLock<Vec<Row>> = OnceLock::new();
+    if ask.made_up {
+        return MADE_UP.get_or_init(|| crate::demo::books::BOOKS.lines().filter_map(row).collect());
+    }
     LIST.get_or_init(|| super::table(include_bytes!("../../data/books.tsv.gz")).filter_map(row).collect())
 }
 
@@ -92,7 +96,7 @@ pub fn popular(ask: &Ask, page: u32) -> Page {
     let family = ask.policy.family_mode;
     let fits = |row: &&Row| row.age.map_or(!family, |age| age < 18);
     let start = (page as usize - 1).saturating_mul(AT_ONCE);
-    let mut rows = all().iter().filter(fits).skip(start).peekable();
+    let mut rows = all(ask).iter().filter(fits).skip(start).peekable();
     let titles = rows.by_ref().take(AT_ONCE).map(|row| row.title(&language)).collect();
     Page::of(titles, ask, page, rows.peek().is_some())
 }
@@ -104,7 +108,8 @@ pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Page {
         let names = std::iter::once(row.name).chain(row.names().map(|(_, name)| name));
         names.filter_map(|name| super::fits(name, &row.makers(), words)).min()
     };
-    let mut found: Vec<(u8, &Row)> = all().iter().filter_map(|row| Some((fit(row)?, row))).collect();
+    let list = if ask.uses(Place::OpenLibrary) { all(ask) } else { &[] };
+    let mut found: Vec<(u8, &Row)> = list.iter().filter_map(|row| Some((fit(row)?, row))).collect();
     found.sort_by_key(|(fit, _)| *fit);
     found.truncate(AT_ONCE);
     let known: Vec<u64> = found.iter().filter_map(|(_, row)| row.gutenberg).collect();
@@ -116,7 +121,7 @@ pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Page {
 }
 
 pub fn details(http: &dyn Http, ask: &Ask, id: BookId) -> Result<Details> {
-    let row = all().iter().find(|row| row.number == id.number).ok_or_else(|| super::gone(id))?;
+    let row = all(ask).iter().find(|row| row.number == id.number).ok_or_else(|| super::gone(id))?;
     let mut details = Details {
         title: row.title(&wikidata::language_code(&ask.language)),
         also: Vec::new(),
@@ -131,7 +136,7 @@ pub fn details(http: &dyn Http, ask: &Ask, id: BookId) -> Result<Details> {
         page: row.page(),
     };
     details.ways.extend(row.gutenberg.map(|number| gutenberg::way(number, "")));
-    details.ways.extend(librivox::of(row.name, &row.makers(), &ask.language));
+    details.ways.extend(librivox::of(ask, row.name, &row.makers(), &ask.language));
     details.ways.push(Way { name: Place::OpenLibrary.label().into(), url: row.page(), language: String::new() });
     // Its name and what it is about in the person's language. Without an answer the page is
     // there all the same.

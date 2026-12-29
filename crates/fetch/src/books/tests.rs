@@ -746,3 +746,159 @@ fn a_shelf_is_kept_for_the_account_it_was_read_as_and_forgotten_whole() {
     assert_eq!(Shelf::kept(&ask.cache, &there), None);
     assert_eq!((shelf.shown(&ask).count(), shelf.shown(&Asks::new().family(None)).count()), (1, 0));
 }
+
+// ---- The front page
+
+/// The demo's made-up lists, so that these say nothing of what is most read this month.
+fn made_up() -> Asks {
+    let mut asks = Asks::new();
+    asks.0.made_up = true;
+    asks
+}
+
+fn keys(rows: &[front::Row]) -> Vec<String> {
+    rows.iter().map(front::Row::key).collect()
+}
+
+fn followed(feed: &str, seen: i64) -> following::Followed {
+    following::Followed { feed: feed.into(), name: "Tower of God".into(), cover: None, id: None, seen }
+}
+
+#[test]
+fn what_is_the_persons_own_comes_first_and_what_is_not_there_has_no_row() {
+    let ask = made_up();
+    let all = ["popular-comic", "popular-book", "popular-audiobook", "free-0", "free-1"];
+    assert_eq!(keys(&front::rows(&ask, &[], &[])), all);
+    assert_eq!(keys(&front::rows(&ask, &[shelf_of(Vec::new())], &[])), all);
+
+    let shelves = [shelf_of(vec![item(Kind::Book, "Middlemarch", &["George Eliot"])])];
+    let rows = keys(&front::rows(&ask, &shelves, &[followed("feed", 0)]));
+    assert_eq!(rows[..2], ["new", "own"]);
+    assert_eq!(rows[2..], all);
+}
+
+#[test]
+fn a_place_switched_off_has_no_row_is_not_asked_and_nothing_leads_there() {
+    let web = Web::default();
+    for source in front::SOURCES {
+        let mut ask = made_up();
+        ask.0.key = "the-key".into();
+        ask.0.off = vec![source.plugin.into()];
+        let shown = keys(&front::rows(&ask, &[], &[followed("feed", 0)]));
+        let gone = match source.plugin {
+            "books:mangaupdates" => "popular-comic",
+            "books:webtoon" => "new",
+            "books:open-library" => "popular-book",
+            "books:librivox" => "popular-audiobook",
+            "books:standard-ebooks" => "free-0",
+            "books:kiwix" => "free-1",
+            "books:gutenberg" | "books:hardcover" => continue,
+            other => panic!("{other} is nowhere on the front page"),
+        };
+        assert!(!shown.contains(&gone.to_string()), "{}", source.plugin);
+        assert_eq!(shown.len(), 5, "{}", source.plugin);
+    }
+
+    let mut ask = made_up();
+    ask.0.off = front::SOURCES.iter().map(|source| source.plugin.to_string()).collect();
+    assert!(front::rows(&ask, &[], &[followed("feed", 0)]).is_empty());
+    assert!(front::found(&ask, &[], "sherlock").is_empty());
+    for kind in Kind::ALL {
+        assert!(popular(&web, &ask, kind, 1).unwrap().titles.is_empty());
+        assert!(find(&web, &ask, kind, "a").unwrap().titles.is_empty());
+    }
+    for title in ["comic:mu-1", "audiobook:lv-47", "book:ol-1", "book:pg-84", "book:hc-1"] {
+        assert!(matches!(details(&web, &ask, id(title)), Err(Error::NotFound(_))), "{title}");
+    }
+    assert!(web.asked().is_empty());
+}
+
+#[test]
+fn a_page_of_a_book_does_not_lead_to_a_place_switched_off() {
+    let ways = |ask: &Ask| -> Vec<(BookId, Vec<String>)> {
+        let web = Web::default();
+        let titles = popular(&web, ask, Kind::Book, 1).unwrap().titles;
+        let of = |title: &Title| details(&web, ask, title.id).unwrap().unwrap().ways;
+        titles.iter().map(|title| (title.id, of(title).into_iter().map(|way| way.name).collect())).collect()
+    };
+    let mut ask = made_up();
+    let led = |all: &[(BookId, Vec<String>)], to: &str| all.iter().any(|(_, ways)| ways.iter().any(|way| way == to));
+    let before = ways(&ask);
+    assert!(led(&before, "Project Gutenberg") && led(&before, "LibriVox"));
+    ask.0.off = vec!["books:gutenberg".into(), "books:librivox".into()];
+    let after = ways(&ask);
+    assert!(!led(&after, "Project Gutenberg") && !led(&after, "LibriVox"));
+    assert!(led(&after, "Open Library"));
+}
+
+#[test]
+fn a_small_child_sees_only_rows_whose_titles_have_an_age() {
+    let ask = made_up().family(Some(9));
+    let own = item(Kind::Book, "Middlemarch", &["George Eliot"]);
+    let rows = keys(&front::rows(&ask, &[shelf_of(vec![own.clone()])], &[]));
+    assert_eq!(rows, ["popular-comic", "popular-book", "popular-audiobook"]);
+    let known = Item { min_age: Some(6), ..own };
+    let shelves = [shelf_of(vec![known, item(Kind::Book, "Something else", &[])])];
+    let shown = front::Row::Own.read(&Web::default(), &ask, &shelves, &[], 1).unwrap();
+    assert_eq!(shown.cards.iter().map(|card| card.name.as_str()).collect::<Vec<_>>(), ["Middlemarch"]);
+}
+
+#[test]
+fn a_card_says_whether_the_person_has_it_and_opens_the_right_thing() {
+    let (ask, web) = (made_up(), Web::default());
+    let titles = popular(&web, &ask, Kind::Book, 1).unwrap().titles;
+    let first = &titles[0];
+    let by: Vec<&str> = first.by.iter().map(String::as_str).collect();
+    let shelves = [shelf_of(vec![item(Kind::Book, &first.name, &by)])];
+    let shown = front::Row::Popular(Kind::Book).read(&web, &ask, &shelves, &[], 1).unwrap();
+    assert_eq!(shown.cards.iter().filter(|card| card.own).count(), 1);
+    assert!(shown.cards[0].own);
+    assert_eq!(shown.cards[0].opens, front::Opens::Page(first.id));
+
+    // Its page leads to the person's own server too, and what is there opens there at once.
+    let page = front::page(&web, &ask, &shelves, &[], first.id).unwrap().unwrap();
+    assert_eq!(page.own.len(), 1);
+    assert_eq!(page.own[0].address, shelves[0].items[0].page);
+    let words = first.name.to_uppercase();
+    let found = front::found(&ask, &shelves, &format!("  {words} "));
+    assert_eq!(found[0], front::Row::OwnFound(words));
+    let own = found[0].read(&web, &ask, &shelves, &[], 1).unwrap();
+    assert_eq!(own.cards.len(), 1);
+    assert_eq!(own.cards[0].opens, front::Opens::Own(shelves[0].items[0].page.clone()));
+}
+
+#[test]
+fn what_is_switched_off_is_kept_and_a_file_that_cannot_be_read_is_not_written_over() {
+    let ask = Asks::new();
+    let files = front::Files::beside(&ask.cache.join("library.json"), &ask.cache);
+    assert_eq!(front::Choices::open(&files.choices).unwrap(), front::Choices::default());
+    front::Choices::switch(&files.choices, "books:kiwix", false).unwrap();
+    front::Choices::switch(&files.choices, "books:kiwix", false).unwrap();
+    front::Choices::switch(&files.choices, "books:librivox", false).unwrap();
+    front::Choices::switch(&files.choices, "books:librivox", true).unwrap();
+    assert_eq!(front::Choices::open(&files.choices).unwrap().off, ["books:kiwix"]);
+
+    std::fs::write(&files.choices, "{ broken").unwrap();
+    assert!(front::Choices::switch(&files.choices, "books:kiwix", true).is_err());
+    assert_eq!(std::fs::read_to_string(&files.choices).unwrap(), "{ broken");
+
+    // A demonstration's are its own.
+    let demo = front::Files::beside(&ask.cache.join("demo-library.json"), &ask.cache);
+    for (one, other) in
+        [(&files.choices, &demo.choices), (&files.following, &demo.following), (&files.shelves, &demo.shelves)]
+    {
+        assert_ne!(one, other);
+    }
+}
+
+#[test]
+fn every_place_is_a_source_the_person_can_switch_off() {
+    for place in Place::ALL {
+        let source = front::SOURCES.iter().find(|source| source.plugin == place.plugin());
+        assert_eq!(source.map(|source| source.name), Some(place.label()));
+    }
+    for catalogue in opds::PUBLIC {
+        let source = front::SOURCES.iter().find(|source| source.plugin == catalogue.plugin);
+        assert_eq!(source.map(|source| source.name), Some(catalogue.name));
+    }
+}

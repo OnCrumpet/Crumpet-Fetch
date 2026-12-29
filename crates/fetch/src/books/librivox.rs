@@ -30,8 +30,12 @@ struct Row {
     cover: &'static str,
 }
 
-fn all() -> &'static [Row] {
+fn all(ask: &Ask) -> &'static [Row] {
     static LIST: OnceLock<Vec<Row>> = OnceLock::new();
+    static MADE_UP: OnceLock<Vec<Row>> = OnceLock::new();
+    if ask.made_up {
+        return MADE_UP.get_or_init(|| crate::demo::books::AUDIOBOOKS.lines().filter_map(row).collect());
+    }
     LIST.get_or_init(|| super::table(include_bytes!("../../data/librivox.tsv.gz")).filter_map(row).collect())
 }
 
@@ -83,8 +87,8 @@ impl Row {
 pub fn popular(ask: &Ask, page: u32) -> Page {
     let own = language_code(&ask.language);
     let english = (own != "en").then_some("en"); // (not shown)
-    let spoken = |language: &'static str| all().iter().filter(move |row| row.language == language);
-    let theirs = all().iter().filter(|row| row.language == own);
+    let spoken = |language: &'static str| all(ask).iter().filter(move |row| row.language == language);
+    let theirs = all(ask).iter().filter(|row| row.language == own);
     let rows: Vec<&Row> = theirs.chain(english.into_iter().flat_map(spoken)).collect();
     let start = (page as usize - 1).saturating_mul(AT_ONCE);
     let titles = rows.iter().skip(start).take(AT_ONCE).map(|row| row.title()).collect();
@@ -95,7 +99,7 @@ pub fn find(ask: &Ask, words: &str) -> Page {
     let own = language_code(&ask.language);
     let fit = |row: &&'static Row| super::fits(row.name, &row.makers(), words);
     let mut found: Vec<(u8, bool, &Row)> =
-        all().iter().filter_map(|row| Some((fit(&row)?, row.language != own, row))).collect();
+        all(ask).iter().filter_map(|row| Some((fit(&row)?, row.language != own, row))).collect();
     // (What fits equally well stays in the list's order, the best known first.)
     found.sort_by_key(|(fit, foreign, _)| (*fit, *foreign));
     let more = found.len() > AT_ONCE;
@@ -103,14 +107,17 @@ pub fn find(ask: &Ask, words: &str) -> Page {
 }
 
 /// A recording of this book, by its name and one of its writers.
-pub(super) fn of(name: &str, by: &[String], language: &str) -> Option<Way> {
+pub(super) fn of(ask: &Ask, name: &str, by: &[String], language: &str) -> Option<Way> {
+    if !ask.uses(Place::LibriVox) {
+        return None;
+    }
     let (name, own) = (crate::meta::plain_name(name), language_code(language));
     let writers: Vec<String> = by.iter().map(|by| crate::meta::plain_name(by)).collect();
     let same = |row: &&Row| {
         crate::meta::plain_name(row.name) == name
             && row.makers().iter().any(|by| writers.contains(&crate::meta::plain_name(by)))
     };
-    let mut found: Vec<&Row> = all().iter().filter(same).collect();
+    let mut found: Vec<&Row> = all(ask).iter().filter(same).collect();
     found.sort_by_key(|row| (row.language != own, row.language != "en")); // (not shown)
     found.first().map(|row| row.way())
 }
@@ -129,7 +136,7 @@ struct Genre {
 }
 
 pub fn details(http: &dyn Http, ask: &Ask, id: BookId) -> Result<Details> {
-    let row = all().iter().find(|row| row.number == id.number).ok_or_else(|| super::gone(id))?;
+    let row = all(ask).iter().find(|row| row.number == id.number).ok_or_else(|| super::gone(id))?;
     // What is said about it is asked for. Without an answer the page is there all the same.
     let url = format!("{SITE}api/feed/audiobooks/?id={}&format=json&extended=1", id.number);
     let answer = ask.keeping(http, 7 * 24 * HOUR).get(&url).ok();

@@ -97,7 +97,7 @@ def asked(keys, more, fields, **others):
         words = urllib.parse.urlencode({
             "q": "key:(" + " OR ".join(keys[start:start + 100]) + ")" + more, "fields": fields, "limit": 100, **others,
         })
-        for _ in range(5):
+        for _ in range(8):
             try:
                 books += json.loads(fetched(f"https://openlibrary.org/search.json?{words}").communicate()[0])["docs"]
                 break
@@ -121,16 +121,14 @@ def openlibrary():
     ]
 
 
-def names(shelved):
-    """What each is called in the languages it has come out in, by its editions."""
-    keys = [book["key"] for book in shelved]
-    known = collections.defaultdict(dict)
-    for language, written in EDITIONS.items():
-        fields = "key,editions,editions.title,editions.language"
-        for book in asked(keys, f" AND language:{written}", fields, lang=language):
-            for edition in (book.get("editions") or {}).get("docs", []):
-                if edition.get("language") == [written] and edition.get("title"):
-                    known[book["key"]].setdefault(language, edition["title"])
+def names(keys, language, written):
+    """What they are called in a language they have come out in, by their editions."""
+    known = {}
+    fields = "key,editions,editions.title,editions.language"
+    for book in asked(keys, f" AND language:{written}", fields, lang=language):
+        for edition in (book.get("editions") or {}).get("docs", []):
+            if edition.get("language") == [written] and edition.get("title"):
+                known.setdefault(book["key"], edition["title"])
     return known
 
 
@@ -193,7 +191,11 @@ def main():
     folder.mkdir(parents=True, exist_ok=True)
     spoken, shelved, free = (step(folder, make.__name__, make) for make in (librivox, openlibrary, gutenberg))
     shelved.sort(key=lambda book: -book["readers"])
-    called = step(folder, "names", lambda: names(shelved))
+    keys = [book["key"] for book in shelved]
+    called = collections.defaultdict(dict)
+    for language, written in EDITIONS.items():
+        for key, name in step(folder, f"names-{language}", lambda: names(keys, language, written)).items():
+            called[key][language] = name
 
     readers = {}
     for book in shelved:

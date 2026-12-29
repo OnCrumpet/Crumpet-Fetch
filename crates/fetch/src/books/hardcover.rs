@@ -137,7 +137,7 @@ pub fn details(http: &dyn Http, ask: &Ask, id: BookId) -> Result<Details> {
     let free = if old { gutenberg::find(http, ask, &title.name, 10).unwrap_or_default() } else { Vec::new() };
     let mut ways: Vec<Way> =
         free.iter().find(|other| same(other)).map(|other| gutenberg::way(other.id.number, "")).into_iter().collect();
-    ways.extend(librivox::of(&title.name, &title.by, &ask.language));
+    ways.extend(librivox::of(ask, &title.name, &title.by, &ask.language));
     ways.push(Way { name: Place::Hardcover.label().into(), url: page.clone(), language: String::new() });
     Ok(Details {
         title,

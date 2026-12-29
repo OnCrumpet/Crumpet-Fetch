@@ -18,18 +18,22 @@
 //! * [`opds`]         - the catalogues of free libraries, and of book servers
 //! * [`shelf`]        - what is on the person's own server: Audiobookshelf, Kavita, Komga,
 //!   Calibre and others
+//! * [`front`]        - which of this an app's front page, search and title's page have
 //!
 //! Every place here allows use in an app that earns money (read on 2026-12-29).
 //! MyAnimeList, AniList and MangaDex do not, or only under conditions, and are not asked.
 //!
 //! # For a client
 //!
-//! 1. [`popular`] for a row or a page, [`find`] to search, [`details`] for a title's page.
-//! 2. [`shelf::Shelf::find`] first: what the person has already is the first way to open it.
-//!    [`Details::ways`] are the other places, those in the person's language first.
+//! 1. [`front::rows`] for the front page, [`front::found`] for a search and [`front::page`]
+//!    for a title's page. They put the person's own server first and leave out what is
+//!    switched off, the same in every Crumpet app.
+//! 2. [`popular`], [`find`] and [`details`] are what those are made of. [`Details::ways`]
+//!    are the places that have a title, those in the person's language first.
 //! 3. The words in [`credits`] are shown wherever any of this is, with their links.
 
 pub mod following;
+pub mod front;
 pub mod gutenberg;
 pub mod hardcover;
 pub mod librivox;
@@ -183,6 +187,11 @@ pub struct Ask {
     pub policy: Policy,
     /// Where answers are kept: a folder of their own in Crumpet's cache. Never a key.
     pub cache: PathBuf,
+    /// The demo: its made-up books in place of the lists that come with Fetch.
+    pub made_up: bool,
+    /// The places the person switched off, by [`front::Source::plugin`]. None of them is
+    /// asked, and nothing leads there.
+    pub off: Vec<String>,
 }
 
 /// (The key is left out, so that no log has it.)
@@ -195,6 +204,16 @@ impl fmt::Debug for Ask {
 impl Ask {
     fn keeping<'a>(&self, http: &'a dyn Http, long: Duration) -> CachedHttp<Lent<'a>> {
         CachedHttp::new(Lent(http), self.cache.clone(), long)
+    }
+
+    /// Is this place switched on, by its plugin's name?
+    pub fn has(&self, plugin: &str) -> bool {
+        self.off.iter().all(|off| off != plugin)
+    }
+
+    /// May this place be asked? Hardcover only with the person's own key.
+    pub fn uses(&self, place: Place) -> bool {
+        self.has(place.plugin()) && (place != Place::Hardcover || !self.key.trim().is_empty())
     }
 
     /// Does Family mode leave this out? Nobody rates books, so unlike a movie one without
@@ -323,6 +342,14 @@ pub fn credits(place: Place) -> (&'static str, &'static str) {
 pub fn popular(http: &dyn Http, ask: &Ask, kind: Kind, page: u32) -> Result<Page> {
     crate::http::forget_older_than(&ask.cache, FORGOTTEN);
     let page = page.max(1);
+    let place = match kind {
+        Kind::Comic => Place::MangaUpdates,
+        Kind::Audiobook => Place::LibriVox,
+        Kind::Book => Place::OpenLibrary,
+    };
+    if !ask.uses(place) {
+        return Ok(Page { page, ..Page::default() });
+    }
     match kind {
         Kind::Comic => mangaupdates::popular(http, ask, page),
         Kind::Audiobook => Ok(librivox::popular(ask, page)),
@@ -337,22 +364,29 @@ pub fn find(http: &dyn Http, ask: &Ask, kind: Kind, words: &str) -> Result<Page>
         return Ok(Page { page: 1, ..Page::default() });
     }
     match kind {
-        Kind::Comic => mangaupdates::find(http, ask, &words),
-        Kind::Audiobook => Ok(librivox::find(ask, &words)),
-        Kind::Book if ask.key.trim().is_empty() => Ok(openlibrary::find(http, ask, &words)),
-        Kind::Book => hardcover::find(http, ask, &words),
+        Kind::Comic if ask.uses(Place::MangaUpdates) => mangaupdates::find(http, ask, &words),
+        Kind::Audiobook if ask.uses(Place::LibriVox) => Ok(librivox::find(ask, &words)),
+        Kind::Book if ask.uses(Place::Hardcover) => hardcover::find(http, ask, &words),
+        Kind::Book => Ok(openlibrary::find(http, ask, &words)),
+        Kind::Comic | Kind::Audiobook => Ok(Page { page: 1, ..Page::default() }),
     }
 }
 
 /// A title's page. `None` where Family mode leaves it out.
 pub fn details(http: &dyn Http, ask: &Ask, id: BookId) -> Result<Option<Details>> {
-    let found = match id.place {
+    if !ask.uses(id.place) {
+        return Err(gone(id));
+    }
+    let mut found = match id.place {
         Place::MangaUpdates => mangaupdates::details(http, ask, id)?,
         Place::LibriVox => librivox::details(http, ask, id)?,
         Place::OpenLibrary => openlibrary::details(http, ask, id)?,
         Place::Gutenberg => gutenberg::details(http, ask, id)?,
         Place::Hardcover => hardcover::details(http, ask, id)?,
     };
+    let off = |place: &Place| !ask.has(place.plugin());
+    let off: Vec<&str> = Place::ALL.iter().filter(|place| off(place)).map(|place| place.label()).collect();
+    found.ways.retain(|way| !off.contains(&way.name.as_str()));
     Ok(Some(found).filter(|found| !ask.leaves_out(found.title.min_age)))
 }
 

@@ -2,7 +2,7 @@
 //! them would show them.
 
 use crumpet_fetch::books::{
-    self, following, mangaupdates, opds, webtoon, Ask, BookId, Details, Kind, Page, Place, Title,
+    self, following, front, mangaupdates, opds, webtoon, Ask, BookId, Details, Kind, Page, Place, Title,
 };
 use crumpet_fetch::http::Http;
 use crumpet_fetch::parental::Policy;
@@ -22,8 +22,12 @@ pub fn run(
         language: language.to_string(),
         policy,
         cache: cache.join("books"),
+        off: Vec::new(),
+        made_up: false,
     };
-    let file = config.join("following.json");
+    let files = front::Files::beside(&config.join("library.json"), cache);
+    let ask = Ask { off: front::Choices::open(&files.choices).map_err(|e| e.to_string())?.off, ..ask };
+    let file = files.following.clone();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let kind = |word: &str| match word {
         "books" => Some(Kind::Book),
@@ -33,6 +37,28 @@ pub fn run(
     };
     let said = |e: crumpet_fetch::Error| e.to_string();
     match words.as_slice() {
+        [] => {
+            let followed = following::all(&file).map_err(said)?;
+            for row in front::rows(&ask, &[], &followed) {
+                show(&row, row.read(http, &ask, &[], &followed, 1).map_err(said)?, row.credit(&ask));
+            }
+        }
+        ["find", words @ ..] if !words.is_empty() && (words.len() == 1 || kind(words[0]).is_none()) => {
+            for row in front::found(&ask, &[], &words.join(" ")) {
+                show(&row, row.read(http, &ask, &[], &[], 1).map_err(said)?, row.credit(&ask));
+            }
+        }
+        ["sources"] => {
+            for source in front::SOURCES {
+                let on = if ask.has(source.plugin) { "on " } else { "off" };
+                println!("{on} {:<22} {:<18} {}", source.plugin, source.name, source.about);
+            }
+        }
+        [switch @ ("switch-on" | "switch-off"), plugin] => {
+            let source = front::SOURCES.iter().find(|source| source.plugin == *plugin);
+            let source = source.ok_or("there is no such source: see books sources")?;
+            front::Choices::switch(&files.choices, source.plugin, *switch == "switch-on").map_err(said)?;
+        }
         [what, rest @ ..] if kind(what).is_some() && rest.len() < 2 => {
             let page = rest.first().map_or(Some(1), |page| page.parse().ok()).ok_or("a page is a number")?;
             print(&books::popular(http, &ask, kind(what).unwrap_or(Kind::Book), page).map_err(said)?);
@@ -91,10 +117,28 @@ pub fn run(
             }
         }
         _ => {
-            return Err("books books|audiobooks|comics [page], books find books|audiobooks|comics <words>, books show <id>, books follow <id|address>, books unfollow <address>, books new, books on <address> [name] or books free".into())
+            return Err("books, books books|audiobooks|comics [page], books find [books|audiobooks|comics] <words>, books sources, books switch-on|switch-off <source>, books show <id>, books follow <id|address>, books unfollow <address>, books new, books on <address> [name] or books free".into())
         }
     }
     Ok(())
+}
+
+/// A row of the front page or of a search.
+fn show(row: &front::Row, shown: front::Shown, credit: Option<(&str, &str)>) {
+    if shown.cards.is_empty() {
+        return;
+    }
+    println!("{}", row.title());
+    for card in shown.cards {
+        let leads = match card.opens {
+            front::Opens::Page(id) => id.to_string(),
+            front::Opens::Address(address) | front::Opens::Own(address) => address,
+        };
+        println!("  {} [{}] {} {leads}", card.name, card.by.join(", "), card.form.label());
+    }
+    if let Some((words, address)) = credit {
+        println!("  {words} {address}");
+    }
 }
 
 /// What is on the person's own server. The sign-in is good for this once: it goes into a
