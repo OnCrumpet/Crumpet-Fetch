@@ -45,9 +45,9 @@ fn enough(version: libc::c_long) -> bool {
 /// only a computer that has Teacake already is offered Android apps.]
 pub fn release(arch: Arch) -> Option<Release> {
     (arch == Arch::X86_64).then_some(Release {
-        version: "0.1.1",
-        url: "https://github.com/OnCrumpet/Teacake/releases/download/v0.1.1/teacake-0.1.1-x86_64.tar.gz",
-        sha256: "08b4a095d3290775bdf46721f5158be0d3df49d883afd6a326dcec12b9e69892",
+        version: "0.1.2",
+        url: "https://github.com/OnCrumpet/Teacake/releases/download/v0.1.2/teacake-0.1.2-x86_64.tar.gz",
+        sha256: "a5e3b6bb0b1825fee1006fecb0f7b05ece1b47bb0200e90e131338d3b2768bbe",
     })
 }
 

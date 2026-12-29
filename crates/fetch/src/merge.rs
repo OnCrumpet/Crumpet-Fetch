@@ -1433,11 +1433,19 @@ pub fn group_for(apps: Vec<AppSummary>, platform: &crate::platform::Platform) ->
     grouped(apps, platform.os == crate::platform::Os::Windows, platform.runs_android())
 }
 
-/// `teacake`: this is a Linux that runs F-Droid's games through it.
+/// Is this an app made for Android: from a store that has no others, or a project's whose
+/// file for this device is an APK (see `Catalog::checked`)?
+pub fn for_android(app: &AppSummary) -> bool {
+    let is_apk = |label: &str| label.split(" · ").next() == Some(crate::asset::Format::Apk.label());
+    matches!(app.id.source, SourceKind::FDroid | SourceKind::Repo | SourceKind::Obtainium)
+        || app.install_label.as_deref().is_some_and(is_apk)
+}
+
+/// `teacake`: this is a Linux that runs Android apps through it.
 fn grouped(apps: Vec<AppSummary>, windows: bool, teacake: bool) -> Vec<Group> {
     // Made for another system than this one, which is set up to run it here. (An app of
     // F-Droid's on a phone is at home there, and gives way to none.)
-    let android = |app: &AppSummary| teacake && app.id.source == SourceKind::FDroid;
+    let android = |app: &AppSummary| teacake && for_android(app);
     let borrowed = |app: &AppSummary| windows_build(app) || android(app);
     // Each with its place among the results. The catalogs' entries are put together
     // first, then the code hosts' projects with those that name them, then the
@@ -2183,10 +2191,10 @@ mod tests {
         assert_eq!(groups[0].why, Why::Native);
     }
 
-    /// Nor does an Android game on a Linux that runs it through Teacake. On a phone it is
+    /// Nor does an Android app on a Linux that runs it through Teacake. On a phone it is
     /// the one at home.
     #[test]
-    fn an_android_game_gives_way_on_linux_and_not_on_a_phone() {
+    fn an_android_app_gives_way_on_linux_and_not_on_a_phone() {
         let found = || {
             let mut flathub = app("flathub:org.example.Mines", "Example Mines");
             flathub.install_label = Some("Flathub app".into());
@@ -2196,6 +2204,14 @@ mod tests {
         linux.linux.as_mut().unwrap().android = true;
         let groups = group_for(found(), &linux);
         assert_eq!(groups.len(), 1);
+        assert_eq!((groups[0].lead.id.source, groups[0].why), (SourceKind::Flathub, Why::NotAndroid));
+        // The same of a project whose file for here is an APK.
+        let mut project = found();
+        project[0] = app("github:harbor/harbor", "Harbor");
+        project[0].install_label = Some("APK · Universal".into());
+        project[1] = app("flathub:io.github.harbor.harbor", "Harbor");
+        project[1].install_label = Some("Flathub app".into());
+        let groups = group_for(project, &linux);
         assert_eq!((groups[0].lead.id.source, groups[0].why), (SourceKind::Flathub, Why::NotAndroid));
         // One that carries a warning still stands before it.
         let mut warned = found();
