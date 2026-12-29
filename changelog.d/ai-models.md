@@ -6,3 +6,6 @@
 - Installing a model puts it into Jan on a computer (`Action::AiModel`, `ai_models`), checked
   against its published SHA-256, and removing it takes it out again. A model the person got in
   Jan themselves is never touched. On Android, PocketPal AI is opened on the model.
+- A model's file that is newer than the app that runs it is hidden with that as its reason
+  (`Format::NewerAiModel`): its engine may not know it yet.
+- `memory::fit` says what a model takes of the device's memory and whether it is quick there.

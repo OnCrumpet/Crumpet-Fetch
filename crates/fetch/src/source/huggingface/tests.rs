@@ -23,6 +23,13 @@ fn listed(id: &str, downloads: u64, numbers: u64, rest: &str) -> String {
 impl Http for Site {
     fn get(&self, url: &str) -> Result<String> {
         self.asked.lock().unwrap().push(url.to_string());
+        // Jan's newest version came out on 28 October 2026: files up to 7 October are read.
+        if url == "https://flathub.org/api/v2/appstream/ai.jan.Jan" {
+            return Ok(r#"{"releases": [{"timestamp": "1793145600"}, {"timestamp": 1790000000}]}"#.to_string());
+        }
+        if url.starts_with("https://api.github.com/repos/a-ghorbani/pocketpal-ai/") {
+            return Err(Error::NotFound(url.to_string()));
+        }
         let path = url.strip_prefix(SITE).expect("only Hugging Face is asked");
         if path.starts_with("/api/models?search=llama%203.2&") {
             return Ok(format!(
@@ -47,6 +54,30 @@ impl Http for Site {
                 ]
                 .join(",")
             ));
+        }
+        // Three copies of one model: one made anew since Jan came out, one from before, and one
+        // of the next model, which there was not yet then.
+        let changed = |day: &str| format!(r#", "lastModified": "{day}T09:22:37.000Z""#);
+        if path.starts_with("/api/models?search=heron") {
+            return Ok(format!(
+                "[{},{},{}]",
+                listed("ggml-org/Heron-1B-GGUF", 90_000, 1_000_000_000, &changed("2026-11-26")),
+                listed("bartowski/Heron-1B-GGUF", 20_000, 1_000_000_000, &changed("2026-10-02")),
+                listed("bartowski/Heron-2B-GGUF", 90_000, 2_000_000_000, "").replace("2026-10-01T", "2026-11-12T"),
+            ));
+        }
+        if path.starts_with("/api/models/ggml-org/Heron-1B-GGUF/tree/") {
+            let sum = "6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83";
+            let file = |name: &str, day: &str| {
+                format!(
+                    r#"{{"path": "Heron-1B-{name}.gguf", "size": 600000000, "lfs": {{"oid": "{sum}"}}, "lastCommit": {{"date": "{day}T09:22:37.000Z"}}}}"#
+                )
+            };
+            return Ok(format!("[{},{}]", file("Q4_K_M", "2026-10-07"), file("Q8_0", "2026-10-08")));
+        }
+        if path.starts_with("/api/models/ggml-org/Heron-1B-GGUF?") {
+            let state = format!(r#", "sha": "{STATE}"{}"#, changed("2026-11-26"));
+            return Ok(listed("ggml-org/Heron-1B-GGUF", 90_000, 1_000_000_000, &state));
         }
         if path.starts_with("/api/models?search=huge") {
             return Ok(format!("[{}]", listed("bartowski/Huge-400B-GGUF", 90_000, 400_000_000_000, "")));
@@ -80,7 +111,7 @@ impl Http for Site {
                 Ok("---\nlicense: llama3.2\ntags:\n- a\n---\n\n# Llama\n\nWords.\n".to_string())
             }
             path if path.starts_with("/api/models/bartowski/Llama-3.2-1B-Instruct-GGUF/tree/") => {
-                assert!(path.ends_with(&format!("/tree/{STATE}?recursive=true")), "{path}");
+                assert!(path.ends_with(&format!("/tree/{STATE}?recursive=true&expand=true")), "{path}");
                 let file = |path: &str, size: u64| {
                     let sum = "6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83";
                     format!(
@@ -154,6 +185,19 @@ fn a_model_too_large_for_the_device_is_found_only_where_nothing_else_is() {
     assert_eq!(names(&source.search("huge", 10).unwrap()), ["bartowski/Huge-400B-GGUF"]);
 }
 
+/// Seen with Jan 0.8.8 and a model whose files were made anew a month after it: Jan lists it
+/// and then cannot start it.
+#[test]
+fn a_file_newer_than_the_app_that_would_open_it_is_not_offered() {
+    let (_, source, device) = on("linux-x64-debian", 16);
+    assert_eq!(names(&source.search("heron", 10).unwrap()), ["bartowski/Heron-1B-GGUF"]);
+    let files = &source.releases("ggml-org/Heron-1B-GGUF").unwrap()[0].assets;
+    let on_device = |at: usize| crate::compat::model(&files[at], &device);
+    assert!(on_device(0).usable(), "made three weeks before Jan came out");
+    assert!(!on_device(1).usable());
+    assert!(on_device(1).note.unwrap().contains("newer than Jan"));
+}
+
 #[test]
 fn asking_for_the_kind_of_thing_gives_the_models_of_makers_people_know() {
     let (site, source, _) = on("linux-x64-arch", 16);
@@ -213,6 +257,16 @@ fn the_file_that_suits_the_device_is_the_one_to_install() {
 }
 
 #[test]
+fn nothing_says_that_what_is_written_never_leaves_the_device() {
+    // Jan searches the web unless it is told not to: that is said, and how to stop it.
+    let (_, source, device) = on("linux-x64-arch", 16);
+    let site = crate::Catalog::new(device, on("linux-x64-arch", 16).0, crate::index::Index::default());
+    let steps = site.resolve_release(&source.releases(LLAMA).unwrap()[0]).options[0].plan.steps.join("\n");
+    assert!(steps.contains("Jan may search the web") && steps.contains("switches that off"), "{steps}");
+    assert!(!steps.contains("stays on it"), "{steps}");
+}
+
+#[test]
 fn on_a_phone_pocketpal_is_opened_on_the_model() {
     let (site, source, device) = on("android-arm64", 8);
     assert!(source.available_on(&device));
@@ -224,6 +278,8 @@ fn on_a_phone_pocketpal_is_opened_on_the_model() {
         "pocketpal://hub/run?repo_id=bartowski%2FLlama-3.2-1B-Instruct-GGUF&filename=Llama-3.2-1B-Instruct-Q8_0.gguf&source=hf"
     );
     assert_eq!(first.plan.action, crate::plan::Action::OpenStore);
+    // PocketPal AI fetches it: nothing of it is checked here, so nothing says it is.
+    assert_eq!(first.asset.digest, None);
 }
 
 #[test]

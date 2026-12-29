@@ -615,6 +615,63 @@ pub(crate) fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Made-up AI models: the name, how many numbers it is made of, its downloads, and its
+/// licence's short name. The last has terms of its own.
+const AI_MODELS: [(&str, u64, u64, &str); 3] = [
+    ("heronmark/Heron-1.2B-Instruct-GGUF", 1_200_000_000, 1_900_000, "apache-2.0"),
+    ("heronmark/Heron-8B-Instruct-GGUF", 8_000_000_000, 640_000, "apache-2.0"),
+    ("heronmark/Heron-3B-Instruct-GGUF", 3_000_000_000, 410_000, "other"),
+];
+
+/// What a made-up Hugging Face says at this address.
+fn ai_models(rest: &str) -> Option<String> {
+    let short = |id: &str| id.split_once('/').map(|(_, name)| name.trim_end_matches("-GGUF").to_string());
+    let model = |&(id, numbers, downloads, licence): &(&str, u64, u64, &str)| {
+        json!({
+            "id": id, "sha": "0123456789abcdef0123456789abcdef01234567", "createdAt": "2026-06-14T09:00:00.000Z",
+            "downloads": downloads, "gated": false, "pipeline_tag": "text-generation",
+            "tags": ["gguf", "conversational", format!("license:{licence}")],
+            "gguf": { "total": numbers },
+            "cardData": match licence {
+                "other" => json!({
+                    "license": licence, "license_name": "Heron Community License",
+                    "license_link": "https://example.com/heron-license",
+                }),
+                _ => json!({ "license": licence }),
+            },
+        })
+    };
+    if let Some(asked) = rest.strip_prefix("/api/models?") {
+        let words = asked.split('&').find_map(|part| part.strip_prefix("search=")).map(url_decode);
+        let found: Vec<Value> = AI_MODELS
+            .iter()
+            .filter(|(id, ..)| words.as_deref().is_none_or(|words| matches(words, &[&id.replace('-', " ")])))
+            .map(model)
+            .collect();
+        return Some(Value::from(found).to_string());
+    }
+    let one = |id: &str| AI_MODELS.iter().find(|model| model.0 == id);
+    if let Some(id) = rest.strip_suffix("/raw/main/README.md").and_then(|id| id.strip_prefix('/')) {
+        let name = short(one(id)?.0)?.replace('-', " ");
+        return Some(format!(
+            "# {name}\n\nA small model to talk with: it answers questions, helps with writing and sums up long texts. It can be wrong, so check what matters.\n\n(Fictional model: this is demo data.)\n"
+        ));
+    }
+    let asked = rest.strip_prefix("/api/models/")?;
+    let (id, files) = asked.split_once("/tree/").map_or((asked, false), |(id, _)| (id, true));
+    let this = one(id.split('?').next()?)?;
+    if !files {
+        return Some(model(this).to_string());
+    }
+    // (Four bits for each number, or eight, and a little.)
+    let file = |ending: &str, bits: u64| {
+        let name = format!("{}-{ending}.gguf", short(this.0).unwrap_or_default());
+        let sum = hex(&Sha256::digest(payload_of(&name)));
+        json!({ "type": "file", "path": name, "size": this.1 * bits / 80, "lfs": { "oid": sum } })
+    };
+    Some(Value::from(vec![file("Q4_K_M", 49), file("Q5_K_M", 57), file("Q8_0", 85)]).to_string())
+}
+
 fn matches(query: &str, haystacks: &[&str]) -> bool {
     let q = query.to_lowercase();
     q.split_whitespace().all(|word| haystacks.iter().any(|h| h.to_lowercase().contains(word)))
@@ -1587,6 +1644,10 @@ impl Http for DemoHttp {
             let results: Vec<Value> = AUR.iter().filter(|p| p.name == name).map(aur_json).collect();
             return Ok(json!({ "resultcount": results.len(), "results": results, "type": "multiinfo", "version": 5 })
                 .to_string());
+        }
+        // The made-up AI models on a made-up Hugging Face.
+        if let Some(rest) = url.strip_prefix(crate::source::huggingface::SITE) {
+            return ai_models(rest).ok_or_else(not_found);
         }
         // What a made-up Epic gives away this week.
         if url.starts_with("https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?") {

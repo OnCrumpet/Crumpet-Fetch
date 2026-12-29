@@ -39,6 +39,18 @@ fn a_model_too_large_for_the_device_is_not_offered_and_says_what_it_needs() {
 }
 
 #[test]
+fn what_a_model_takes_of_the_device_is_told_in_whole_gigabytes() {
+    // (A device of 16 GB says a little less than that of itself.)
+    let mut laptop = device("windows-x64", 16, Graphics::Unknown);
+    laptop.memory = Some(Memory { ram: 16 * GB - GB / 3, graphics: Graphics::Unknown });
+    assert_eq!(fit(5 * GB, &laptop), Some(Fit { needs: 7, has: 16, quick: false }));
+    assert_eq!(fit(40 * GB, &laptop), None);
+    let pc = device("linux-x64-arch", 32, Graphics::Own(12 * GB));
+    assert_eq!(fit(8 * GB, &pc), Some(Fit { needs: 10, has: 32, quick: true }));
+    assert_eq!(fit(GB, &Platform { memory: None, ..pc }), None);
+}
+
+#[test]
 fn the_card_and_the_devices_own_memory_hold_a_model_together() {
     let alone = device("linux-x64-arch", 16, Graphics::Unknown);
     let both = device("linux-x64-arch", 16, Graphics::Own(8 * GB));

@@ -63,6 +63,8 @@ pub enum Format {
     /// An AI model (`.gguf`): numbers that an app on the device reads and runs (see
     /// `source::huggingface`). No program itself.
     AiModel,
+    /// One made after the app that would open it here, which may not read it yet.
+    NewerAiModel,
 }
 
 impl Format {
@@ -97,7 +99,7 @@ impl Format {
             Format::EpicGame => "Epic download",
             Format::AmazonGame => "Amazon download",
             Format::LauncherGame => "Opens in its launcher",
-            Format::AiModel => "AI model",
+            Format::AiModel | Format::NewerAiModel => "AI model",
         }
     }
 
@@ -128,7 +130,8 @@ impl Format {
             | Format::EpicGame
             | Format::AmazonGame
             | Format::LauncherGame
-            | Format::AiModel => return None,
+            | Format::AiModel
+            | Format::NewerAiModel => return None,
         })
     }
 }
@@ -200,7 +203,9 @@ impl AssetInfo {
         let mut label = self.format.label().to_string();
         let arch = self.arch_label();
         // A website has no processor to be built for, and Flatpak picks the right build itself.
-        if !arch.is_empty() && !matches!(self.format, Format::WebApp | Format::FlathubApp | Format::AiModel) {
+        if !arch.is_empty()
+            && !matches!(self.format, Format::WebApp | Format::FlathubApp | Format::AiModel | Format::NewerAiModel)
+        {
             label.push_str(" · ");
             label.push_str(&arch);
         }

@@ -109,8 +109,7 @@ pub fn verdict(file: u64, name: &str, platform: &Platform) -> Verdict {
         return Verdict::not_enough_memory(needs, memory.ram);
     }
     if needs <= memory.quick() {
-        let note = "Quick here: it fits in the graphics card's memory.";
-        return Verdict { level: Level::Native, note: Some(note.to_string()), score: 200 + liked(file, name) };
+        return Verdict { level: Level::Native, note: None, score: 200 + liked(file, name) };
     }
     let note = match platform.os {
         // (A small one is quick enough on any processor.)
@@ -123,6 +122,28 @@ pub fn verdict(file: u64, name: &str, platform: &Platform) -> Verdict {
     // (Slow as it is, a smaller one is the better choice.)
     let score = 100 + liked(file, name) - (file / GB).min(60) as i32;
     Verdict { level: Level::Compatible, note, score }
+}
+
+/// What a model's file takes of this device, for its page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fit {
+    /// The memory it needs once it runs, and all this device has, in whole gigabytes.
+    pub needs: u64,
+    pub has: u64,
+    /// All of it fits on the graphics card, where it answers quickly.
+    pub quick: bool,
+}
+
+/// How a model of this size fits this device. `None` where it does not, or where the
+/// device's memory is not known.
+pub fn fit(file: u64, platform: &Platform) -> Option<Fit> {
+    let memory = platform.memory?;
+    let needs = needed(file);
+    (needs <= memory.most(platform.os)).then(|| Fit {
+        needs: needs.div_ceil(GB),
+        has: memory.ram.div_ceil(GB),
+        quick: needs <= memory.quick(),
+    })
 }
 
 /// How well a model's file does for its size, 0 to 99. The same model is published many times

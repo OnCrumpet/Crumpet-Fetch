@@ -358,6 +358,9 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Flathub | S::Snap | S::FDroid => (Good, signed.as_str()),
         S::FlatpakStore => (Good, "Signed by the store and checked before it is installed."),
         S::Launchers => (Note, "Its launcher downloads it. Crumpet Market does not see the files."),
+        S::HuggingFace if on_android(system) => {
+            (Note, "PocketPal AI downloads it. Crumpet Market does not see the file.")
+        }
         S::Homebrew | S::Winget | S::OpenStore | S::HuggingFace => {
             (Good, "Crumpet Market checks that the download matches its listing.")
         }
@@ -1027,6 +1030,9 @@ mod tests {
         assert!(android.contains("Android keeps it apart") && !android.contains("without a sandbox"), "{android}");
         let reach = &of_source(SourceKind::GitHub, "Android")[3];
         assert!(reach.text.starts_with("Sandboxed by Android"), "{}", reach.text);
+        // A model on Android is fetched by the app that runs it: not said to be checked here.
+        let model = |system| of_source(SourceKind::HuggingFace, system)[2].mark;
+        assert_eq!((model("Arch Linux"), model("Android")), (Mark::Good, Mark::Note));
     }
 
     #[test]

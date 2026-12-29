@@ -62,6 +62,13 @@ pub fn runner(platform: &Platform) -> Option<Runner> {
     }
 }
 
+/// When the last version of each that was looked at came out: what is gone by where the
+/// newest cannot be asked for.
+const JAN_OUT: &str = "2026-10-28"; // (not shown)
+const POCKETPAL_OUT: &str = "2026-12-02"; // (not shown)
+/// How many days before a version comes out what runs the models in it is settled, about.
+const SETTLED: i64 = 21;
+
 /// The address that opens a model in PocketPal AI, which fetches it itself.
 /// [Read from its source, `src/services/hubRunLink.ts`, 2026-12-29.]
 pub const POCKETPAL: &str = "pocketpal://hub/run?"; // (not shown)
@@ -116,7 +123,7 @@ const PREPARERS: [&str; 5] = ["ggml-org", "unsloth", "bartowski", "lmstudio-comm
 const BROWSED: [&str; 3] = ["ggml-org", "unsloth", "bartowski"]; // (not shown)
 
 /// What is asked of each model in a list.
-const ASKED: [&str; 7] = ["createdAt", "downloads", "gated", "gguf", "likes", "pipeline_tag", "tags"];
+const ASKED: [&str; 8] = ["createdAt", "downloads", "gated", "gguf", "lastModified", "likes", "pipeline_tag", "tags"];
 
 pub struct HuggingFace {
     http: Arc<dyn Http>,
@@ -160,9 +167,46 @@ impl HuggingFace {
     /// The files of a model as it is now, all from the one state of it.
     fn files(&self, model: &Model) -> Result<Vec<File>> {
         let state = model.state()?;
-        let url = format!("{}/api/models/{}/tree/{state}?recursive=true", self.site, model.id);
+        let url = format!("{}/api/models/{}/tree/{state}?recursive=true&expand=true", self.site, model.id);
         let files: Files = serde_json::from_str(&self.http.get(&url)?)?;
         Ok(files.0)
+    }
+
+    /// The day up to which a model's file must have been made for the app here to open it.
+    /// The format changes: Jan 0.8.8 (28 October 2026) lists a file of 26 November and
+    /// then cannot start it, "tensor not found". An older file is always read. So this goes
+    /// by when that app's newest version came out, which Market keeps it at.
+    fn read_until(&self) -> String {
+        let out = match runner(&self.platform) {
+            Some(Runner::PocketPal) => self.pocketpal_out().unwrap_or_else(|| POCKETPAL_OUT.to_string()),
+            _ => self.jan_out().unwrap_or_else(|| JAN_OUT.to_string()),
+        };
+        let day = crate::model::days_from_date(&out).unwrap_or(0);
+        crate::model::date_from_unix((day - SETTLED) * 86_400)
+    }
+
+    fn jan_out(&self) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Page {
+            releases: Vec<serde_json::Value>,
+        }
+        let page = self.http.get("https://flathub.org/api/v2/appstream/ai.jan.Jan").ok()?;
+        let page: Page = serde_json::from_str(&page).ok()?;
+        let when = |release: &serde_json::Value| match release.get("timestamp")? {
+            serde_json::Value::String(text) => text.parse::<i64>().ok(),
+            number => number.as_i64(),
+        };
+        page.releases.iter().filter_map(when).max().map(crate::model::date_from_unix)
+    }
+
+    fn pocketpal_out(&self) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Release {
+            published_at: String,
+        }
+        let latest = self.http.get("https://api.github.com/repos/a-ghorbani/pocketpal-ai/releases/latest").ok()?;
+        let latest: Release = serde_json::from_str(&latest).ok()?;
+        latest.published_at.get(..10).filter(|day| crate::model::days_from_date(day).is_some()).map(str::to_string)
     }
 
     /// Would the smallest version of it worth having run here?
@@ -213,16 +257,18 @@ impl HuggingFace {
     }
 
     /// Each model once, from whoever is best known for preparing it, the known makers'
-    /// before the rest and what has had its manners taken out last.
-    fn sorted(&self, mut models: Vec<Model>) -> Vec<AppSummary> {
+    /// before the rest and what has had its manners taken out last. A copy that may be too
+    /// new to be read here comes after the others.
+    fn sorted(&self, mut models: Vec<Model>, until: &str) -> Vec<AppSummary> {
+        let new = |model: &Model| model.may_be_after(until);
         models.sort_by_key(|model| {
-            (model.has_no_manners(), !model.is_known(), std::cmp::Reverse(model.downloads.unwrap_or(0)))
+            (model.has_no_manners(), !model.is_known(), new(model), std::cmp::Reverse(model.downloads.unwrap_or(0)))
         });
         let mut chosen: Vec<Model> = Vec::new();
         for model in models {
             let name = model.called().to_lowercase();
             match chosen.iter_mut().find(|had| had.called().to_lowercase() == name) {
-                Some(had) if model.standing() < had.standing() => *had = model,
+                Some(had) if (new(&model), model.standing()) < (new(had), had.standing()) => *had = model,
                 Some(_) => {}
                 None => chosen.push(model),
             }
@@ -243,7 +289,10 @@ impl HuggingFace {
         if let (true, Some(e)) = (found.is_empty(), failed) {
             return Err(e);
         }
-        found.retain(|model| !model.has_no_manners() && !model.is_for_adults() && self.fits(model));
+        let until = self.read_until();
+        found.retain(|model| {
+            !model.has_no_manners() && !model.is_for_adults() && !model.is_after(&until) && self.fits(model)
+        });
         // (These prepare models by others too: those of the makers people know.)
         found.retain(|model| known_maker(&maker_of(model.base().unwrap_or(&model.id))));
         // The ones that answer quickly here first: a larger one is cleverer, and no use to
@@ -254,7 +303,7 @@ impl HuggingFace {
                 size >= memory::SMALL && here.level != crate::compat::Level::Native
             })
         };
-        let mut apps = self.sorted(found);
+        let mut apps = self.sorted(found, &until);
         apps.sort_by_key(slow);
         apps.truncate(limit);
         Ok(apps)
@@ -269,6 +318,9 @@ struct Model {
     sha: Option<String>,
     #[serde(default, rename = "createdAt")]
     created: Option<String>,
+    /// When anything in it last changed, its description too.
+    #[serde(default, rename = "lastModified")]
+    changed: Option<String>,
     #[serde(default)]
     downloads: Option<u64>,
     /// `false`, or how the maker lets people in ("auto", "manual"): only with an account.
@@ -334,6 +386,14 @@ struct File {
     size: u64,
     #[serde(default)]
     lfs: Option<Lfs>,
+    /// When it was put there as it is now.
+    #[serde(default, rename = "lastCommit")]
+    put: Option<Put>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Put {
+    date: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -482,6 +542,15 @@ impl Model {
     /// its description would be offered as an update of many gigabytes.
     fn day(&self) -> Option<String> {
         self.created.as_ref().and_then(|when| when.get(..10)).map(str::to_string)
+    }
+
+    /// Was it published after this day, or may its files have been made anew since?
+    fn is_after(&self, day: &str) -> bool {
+        self.created.as_deref().is_some_and(|when| later(when, day))
+    }
+
+    fn may_be_after(&self, day: &str) -> bool {
+        self.is_after(day) || self.changed.as_deref().is_some_and(|when| later(when, day))
     }
 
     /// Its licence, by the name people know. `None` where it does not say.
@@ -637,6 +706,11 @@ fn is_a_model(path: &str) -> bool {
             .any(|part| name.contains(part)) // (not shown)
 }
 
+/// Is this time ("2026-11-26T09:22:37.000Z") on a later day than that one?
+fn later(when: &str, day: &str) -> bool {
+    when.get(..10).is_some_and(|when| when > day)
+}
+
 /// Which part of how many, for a model too large for one file:
 /// "gpt-oss-120b-Q4_K_M-00001-of-00002.gguf".
 pub(crate) fn part_of(name: &str) -> Option<(u32, u32)> {
@@ -689,14 +763,20 @@ impl Source for HuggingFace {
             words.iter().all(|word| parts.iter().any(|part| part.starts_with(word))) || together.contains(&typed)
         };
         found.retain(|model| holds(model));
-        let (mut fit, large): (Vec<Model>, Vec<Model>) = found.into_iter().partition(|model| self.fits(model));
-        // One too large for this device is found where nothing else is: its page says why.
+        if found.is_empty() {
+            return Ok(Vec::new());
+        }
+        let until = self.read_until();
+        let runs = |model: &Model| self.fits(model) && !model.is_after(&until);
+        let (mut fit, not): (Vec<Model>, Vec<Model>) = found.into_iter().partition(runs);
+        // One too large or too new for this device is found where nothing else is: its page
+        // says why.
         if fit.is_empty() {
-            fit = large.into_iter().take(2).collect();
+            fit = not.into_iter().take(2).collect();
         }
         // Of those nobody is known to vouch for, only what many people fetch.
         fit.retain(|model| model.is_known() || model.downloads.unwrap_or(0) >= 10_000);
-        let mut apps = self.sorted(fit);
+        let mut apps = self.sorted(fit, &until);
         apps.truncate(limit);
         Ok(apps)
     }
@@ -730,6 +810,7 @@ impl Source for HuggingFace {
         let files = self.files(&model)?;
         let flagged: Vec<&str> =
             model.looked_at.iter().flat_map(|looked| &looked.found).map(|found| found.path.as_str()).collect();
+        let until = self.read_until();
         let mut assets: Vec<Asset> = Vec::new();
         for file in files.iter().filter(|file| is_a_model(&file.path)) {
             // Nothing Hugging Face's own scanners warn of, and nothing it gives no checksum for.
@@ -760,9 +841,13 @@ impl Source for HuggingFace {
                     ), // (not shown)
                     _ => format!("{}/{}/resolve/{state}/{}", self.site, model.id, super::path_encode(&file.path)),
                 },
-                digest: Some(format!("sha256:{sum}")), // (not shown)
+                // (Nothing is checked here of what PocketPal AI fetches.)
+                digest: (runner(&self.platform) != Some(Runner::PocketPal)).then(|| format!("sha256:{sum}")), // (not shown)
                 info: Some(AssetInfo {
-                    format: Format::AiModel,
+                    format: match file.put.as_ref().map(|put| &put.date).or(model.created.as_ref()) {
+                        Some(when) if later(when, &until) => Format::NewerAiModel,
+                        _ => Format::AiModel,
+                    },
                     os: TargetOs::Unknown,
                     arch: TargetArch::Any,
                     libc: None,

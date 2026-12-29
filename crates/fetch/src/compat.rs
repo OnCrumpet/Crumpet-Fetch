@@ -90,6 +90,9 @@ pub fn model(asset: &crate::model::Asset, p: &Platform) -> Verdict {
     if runner == Runner::Jan && part_of(&asset.name).is_some() {
         return Verdict::no("It comes in several files, which Crumpet Market does not install yet.");
     }
+    if asset.info.as_ref().is_some_and(|info| info.format == crate::asset::Format::NewerAiModel) {
+        return Verdict::no(format!("This file is newer than {}, which may not open it yet.", runner.name()));
+    }
     let verdict = crate::memory::verdict(asset.size, &asset.name, p);
     // (Last: setting Flatpak up is no way out for what would not fit with it either.)
     if verdict.usable() && p.linux.as_ref().is_some_and(|linux| !linux.flatpak) {

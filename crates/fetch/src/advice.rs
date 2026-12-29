@@ -113,6 +113,8 @@ pub fn health(kind: SourceKind, warning: Option<&str>, dates: &[String], now_uni
             | S::MacAppStore
             | S::GooglePlay
             | S::Web
+            // (A model is trained once: the next one is another.)
+            | S::HuggingFace
     ) {
         return None;
     }
@@ -467,6 +469,7 @@ mod tests {
         // Not a question for a shop's game, a torrent, or something with no dates.
         assert_eq!(said(SourceKind::Steam, None, &[3000]), None);
         assert_eq!(said(SourceKind::Torrent, None, &[3000]), None);
+        assert_eq!(said(SourceKind::HuggingFace, None, &[5, 40]), None, "a model is trained once");
         assert_eq!(said(SourceKind::GitHub, None, &[]), None);
     }
 

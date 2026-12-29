@@ -669,6 +669,7 @@ impl Catalog {
         let launchers = crate::source::launchers::Launchers::new(shared_github.clone(), &platform).without_bundled();
         catalog.sources.push(Arc::new(launchers));
         catalog.sources.push(Arc::new(crate::source::xcloud::XboxCloud::new(shared_github.clone(), &platform)));
+        catalog.sources.push(Arc::new(crate::source::huggingface::HuggingFace::new(shared_github.clone(), &platform)));
         // Its GitHub has no topics to list at the end of the home page.
         if let Some(at) = catalog.sources.iter().position(|source| source.kind() == SourceKind::GitHub) {
             catalog.sources[at] = Arc::new(GitHub::new(shared_github).without_lists());
@@ -1750,7 +1751,9 @@ impl Catalog {
                 None if self.platform.runs_android() && crate::source::fdroid::is_its_own(asset) => {
                     crate::compat::through_teacake(&info, &self.platform)
                 }
-                None if info.format == crate::asset::Format::AiModel => crate::compat::model(asset, &self.platform),
+                None if matches!(info.format, crate::asset::Format::AiModel | crate::asset::Format::NewerAiModel) => {
+                    crate::compat::model(asset, &self.platform)
+                }
                 None => evaluate(&info, &self.platform),
             };
             if verdict.usable() && self.prefer.wants(info.format) {

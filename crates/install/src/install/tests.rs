@@ -1988,10 +1988,12 @@ fn a_program_that_closes_at_once_says_why_and_leaves_no_file() {
 fn parcels_left_from_an_earlier_run_are_thrown_away_and_nothing_else() {
     let dirs = planning_and_installing::temp_dirs("sweep");
     let (bundles, apks) = (dirs.cache.join("bundles"), dirs.cache.join("apks"));
-    for folder in [&bundles, &apks, &dirs.downloads, &dirs.cache.join("http")] {
+    let model = dirs.cache.join("models/.left.gguf.0123456789ab.download.part");
+    for folder in [&bundles, &apks, model.parent().unwrap(), &dirs.downloads, &dirs.cache.join("http")] {
         std::fs::create_dir_all(folder).unwrap();
     }
     std::fs::write(bundles.join("left.flatpak"), "x").unwrap();
+    std::fs::write(&model, "x").unwrap();
     std::fs::write(apks.join(".left.apk.0123456789ab.download.part"), "x").unwrap();
     std::fs::write(dirs.downloads.join("mine.apk"), "x").unwrap();
     std::fs::write(dirs.cache.join("http").join("kept.json"), "x").unwrap();
@@ -2012,6 +2014,7 @@ fn parcels_left_from_an_earlier_run_are_thrown_away_and_nothing_else() {
     assert!(
         std::fs::read_dir(&bundles).unwrap().next().is_none() && std::fs::read_dir(&apks).unwrap().next().is_none()
     );
+    assert!(!model.exists(), "a model may be gigabytes");
     assert!(dirs.downloads.join("mine.apk").exists(), "the person's own downloads are theirs");
     assert!(dirs.cache.join("http").join("kept.json").exists());
     // Nothing there to sweep is nothing to do.

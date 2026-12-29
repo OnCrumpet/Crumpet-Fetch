@@ -292,14 +292,18 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                     "Crumpet Market opens PocketPal AI, a free and open app that runs AI models, on this one"
                         .to_string(),
                     "There you choose the file and press download".to_string(),
-                    "From then on it runs on this device, and what you write stays on it".to_string(),
+                    "From then on it runs on this device".to_string(),
                 ],
                 command: None,
             };
         }
-        Format::AiModel => {
+        Format::AiModel | Format::NewerAiModel => {
             steps.push("Put it into Jan, a free and open app that runs AI models".to_string());
-            steps.push("From then on it runs on this device, and what you write stays on it".to_string());
+            steps.push("From then on it runs on this device".to_string());
+            // [On by default in Jan, through a service called Exa: docs.jan.ai/desktop/web-search]
+            steps.push(
+                "Jan may search the web for its answers. The globe below what you write switches that off".to_string(),
+            );
             (Action::AiModel, "Install", None)
         }
         Format::WebApp => {

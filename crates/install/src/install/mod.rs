@@ -947,7 +947,8 @@ fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
 /// before anything is fetched. Only Crumpet Market's own folders for them, and only files.
 pub fn sweep_parcels(dirs: &Dirs) {
     click::sweep(Path::new(click::OPEN_TO_ALL), click::LEFT_BEHIND);
-    for folder in [dirs.cache.join("bundles"), dirs.cache.join("apks"), dirs.cache.join("packages")] {
+    for folder in ["bundles", "apks", "packages", "models"].map(|name| dirs.cache.join(name)) {
+        // (not shown)
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             let file = entry.path();
             // (One the command line is fetching just now is not from before.)

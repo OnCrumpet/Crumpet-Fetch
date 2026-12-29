@@ -170,8 +170,12 @@ fn licences(
     }
 }
 
-/// The licences this plan tells winget to accept that the person has not accepted yet.
+/// The licences this plan tells winget to accept that the person has not accepted yet, or
+/// the terms an AI model's maker has for it.
 pub fn owed_by_plan(app: &AppSummary, plan: &InstallPlan, accepted: &[Accepted]) -> Vec<Agreement> {
+    if app.id.source == SourceKind::HuggingFace {
+        return agreements::not_yet(&app.agreements, accepted).into_iter().cloned().collect();
+    }
     if plan.action != Action::RunCommand || app.id.source != SourceKind::Winget {
         return Vec::new();
     }
