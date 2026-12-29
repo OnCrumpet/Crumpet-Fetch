@@ -28,7 +28,7 @@ pub fn update(
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<PathBuf> {
     if !cfg!(target_os = "macos") {
-        return Err(Error::Unsupported("This is only for a Mac.".to_string()));
+        return Err(only_on_a_mac());
     }
     put_back_what_was_cut_off(&folders());
     let here = find(bundle)?;
@@ -51,6 +51,10 @@ pub fn update(
     done.map(|_| here.path)
 }
 
+pub(super) fn only_on_a_mac() -> Error {
+    Error::Unsupported("This is only for a Mac.".to_string())
+}
+
 /// Put a fetched file in the app's place, if it is its maker's.
 fn take(file: &Path, here: &Installed, signature: &str, build: &str) -> Result<()> {
     // Before anything of it is opened.
@@ -66,24 +70,51 @@ fn take(file: &Path, here: &Installed, signature: &str, build: &str) -> Result<(
 
 /// The power went between the two moves of an update: the app is there under our name for
 /// the old one only, and nowhere to be seen. Given its own again. (To be asked as a client
-/// starts, too: the person finds the app gone, and does not think of updating it.)
+/// starts, too: the person finds the app gone, and does not think of updating it.) An old
+/// one whose new one is there, or that was being deleted already, is deleted.
 pub fn put_back_what_was_cut_off(folders: &[PathBuf]) {
     let inside = |folder: &PathBuf| -> Vec<PathBuf> {
         std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect()
     };
     let there: Vec<PathBuf> = folders.iter().flat_map(inside).collect();
     // (An app may be in its maker's folder in there: see finding's `apps_in`.)
-    let deeper = there.iter().filter(|path| path.extension().is_none() && path.is_dir()).flat_map(inside);
-    for old in there.iter().cloned().chain(deeper) {
-        let name = old.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let app = name.strip_prefix('.').and_then(|name| name.strip_suffix(".crumpet-old")); // (not shown)
-        let Some(app) = app.filter(|app| app.ends_with(".app")).map(|app| old.with_file_name(app)) else { continue };
-        if std::fs::symlink_metadata(&app).is_err() {
-            let done = std::fs::rename(&old, &app);
-            journal::note(format!("An update was cut off: {} put back: {done:?}", app.display()));
+    let is_app = |path: &Path| path.extension().is_some_and(|ending| ending == "app");
+    let is_plain = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|there| there.is_dir());
+    let is_makers = |path: &Path| !is_app(path) && !name_of(path).starts_with('.') && is_plain(path);
+    let deeper = there.iter().filter(|path| is_makers(path)).flat_map(inside);
+    for left in there.iter().cloned().chain(deeper) {
+        let name = name_of(&left);
+        let Some(name) = name.strip_prefix('.') else { continue };
+        if name.strip_suffix(".crumpet-gone").is_some_and(|app| app.ends_with(".app")) {
             // (not shown)
+            let _ = std::fs::remove_dir_all(&left);
+            continue;
         }
+        let app = name.strip_suffix(".crumpet-old").filter(|app| app.ends_with(".app")); // (not shown)
+        let Some(app) = app.map(|app| left.with_file_name(app)) else { continue };
+        if std::fs::symlink_metadata(&app).is_ok() {
+            delete_old(&app, &left);
+            continue;
+        }
+        let done = std::fs::rename(&left, &app);
+        journal::note(format!("An update was cut off: {} put back: {done:?}", app.display()));
+        // (not shown)
     }
+}
+
+/// Delete the version before of `app`. Under another name first: deleting takes a while, and
+/// one that is cut off in the middle of it is not to be taken for an app to put back.
+fn delete_old(app: &Path, old: &Path) {
+    let gone = place_beside(app, "gone"); // (not shown)
+    let _ = std::fs::remove_dir_all(&gone);
+    if let Err(why) = std::fs::rename(old, &gone).and_then(|_| std::fs::remove_dir_all(&gone)) {
+        journal::note(format!("The version before was left at {}: {why}", gone.display()));
+        // (not shown)
+    }
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 fn not_updated(why: &str) -> Error {
@@ -105,12 +136,10 @@ fn say(program: &str, words: &[&std::ffi::OsStr]) -> Result<Output> {
 
 /// Nothing is put in the place of an app that is open: it would lose what it runs from.
 fn is_closed(here: &Installed) -> Result<()> {
-    let programs = here.path.join("Contents/MacOS"); // (not shown)
-                                                     // (Every program there runs by its whole path: `ps` writes them out. Asked by exact
-                                                     // text, since a path can hold anything a pattern would read as a sign.)
-    let running = say("/bin/ps", &["-axo".as_ref(), "comm=".as_ref()])?; // (not shown)
-    let inside = format!("{}/", programs.display());
-    if String::from_utf8_lossy(&running.stdout).lines().any(|line| line.trim_start().starts_with(&inside)) {
+    // (The system says where each program's file is, in full, with every link followed.
+    // `ps` would cut a long one short, and write letters it does not know as signs.)
+    let app = std::fs::canonicalize(&here.path)?;
+    if running().iter().any(|program| program.starts_with(&app)) {
         return Err(Told::new(format!("Close {NAME} to update it."))
             .plain("Close the app to update it.")
             .detail("The new version takes the place of the one you have, which cannot be done while it is open.")
@@ -118,6 +147,32 @@ fn is_closed(here: &Installed) -> Result<()> {
             .into());
     }
     Ok(())
+}
+
+/// The files of all programs that run now.
+#[cfg(target_os = "macos")]
+fn running() -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    // Safe: the list is as long as it is said to be, and room is left for those that
+    // start between the two questions.
+    let mut pids =
+        vec![0 as libc::pid_t; unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) }.max(0) as usize + 64];
+    let bytes = std::mem::size_of_val(&pids[..]) as libc::c_int;
+    let known = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) }.max(0) as usize;
+    pids.truncate(known);
+    let file = |pid: libc::pid_t| {
+        let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // Safe: it writes no more than it is told there is room for.
+        let long = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+        path.truncate(long.max(0) as usize);
+        (!path.is_empty()).then(|| PathBuf::from(std::ffi::OsString::from_vec(path)))
+    };
+    pids.into_iter().filter_map(file).collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn running() -> Vec<PathBuf> {
+    Vec::new()
 }
 
 /// Is it closed, and may this person change it?
@@ -154,8 +209,7 @@ fn is_mine(app: &Path) -> bool {
 /// A hidden name of our own in the folder the app is in, so that going from one to the
 /// other is one move.
 fn place_beside(app: &Path, what: &str) -> PathBuf {
-    let name = app.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    app.with_file_name(format!(".{name}.crumpet-{what}")) // (not shown)
+    app.with_file_name(format!(".{}.crumpet-{what}", name_of(app))) // (not shown)
 }
 
 /// Unpack `file`, find the app `here` in it at its version `build`, and put it in place.
@@ -167,7 +221,7 @@ fn put_in_place(file: &Path, here: &Installed, build: &str) -> Result<()> {
     // the app itself.
     if old.exists() {
         match here.path.exists() {
-            true => std::fs::remove_dir_all(&old)?,
+            true => delete_old(&here.path, &old),
             false => std::fs::rename(&old, &here.path)?,
         }
     }
@@ -186,10 +240,7 @@ fn put_in_place(file: &Path, here: &Installed, build: &str) -> Result<()> {
             std::fs::rename(&old, &here.path)?;
             return Err(why.into());
         }
-        if let Err(why) = std::fs::remove_dir_all(&old) {
-            journal::note(format!("The version before was left at {}: {why}", old.display()));
-            // (not shown)
-        }
+        delete_old(&here.path, &old);
         Ok(())
     });
     let _ = std::fs::remove_dir_all(&work);

@@ -170,10 +170,21 @@ fn every_usual_way_of_packing_is_read() {
     let zip = zip.finish().unwrap().into_inner();
     let xz = include_bytes!("hx.tar.xz").to_vec();
     let zst = ruzstd::encoding::compress_to_vec(&tar[..], ruzstd::encoding::CompressionLevel::Fastest);
-    let bz2 = include_bytes!("hx.tar.bz2").to_vec();
+    let bz = |bytes: &[u8]| {
+        let mut packed = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
+        packed.write_all(bytes).unwrap();
+        packed.finish().unwrap()
+    };
+    // (With something in it that does not get smaller, as pictures and music do not.)
+    let mut seed = 7u32;
+    let noise = std::iter::repeat_with(|| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 24) as u8
+    });
+    let bz2 = bz(&tar_of(&[Runs("hx", &hx), File("song.ogg", &noise.take(2_000_000).collect::<Vec<u8>>())]));
     // Several one after the other, as what compresses on all processors at once writes them:
     // `pbzip2`'s, and `pzstd`'s with a note of its own before each.
-    let two_bz2 = include_bytes!("hx-two.tar.bz2").to_vec();
+    let two_bz2: Vec<u8> = tar.chunks(tar.len() / 2 + 1).flat_map(bz).collect();
     let mut two_zst = Vec::new();
     for half in tar.chunks(tar.len() / 2 + 1) {
         two_zst.extend(b"\x50\x2a\x4d\x18\x04\0\0\0note");
@@ -191,8 +202,8 @@ fn every_usual_way_of_packing_is_read() {
     ] {
         let id = format!("github:helix/{}", name.replace('.', "-"));
         let done = unpack(&home, &dirs, &id, &bytes, "hx-linux").unwrap();
-        // (Those made beforehand, by `bzip2` and `xz`, are for one processor alone.)
-        if (name.ends_with("bz2") || name == "tar.xz") && std::env::consts::ARCH != "x86_64" {
+        // (The one made beforehand, by `xz`, is for one processor alone.)
+        if name == "tar.xz" && std::env::consts::ARCH != "x86_64" {
             assert_eq!(done, Unpacked::NoProgram);
             continue;
         }
@@ -486,6 +497,38 @@ fn a_folder_the_person_moved_away_stays_where_it_is() {
     assert_eq!(std::fs::read_to_string(app.join("maps/a")).unwrap(), "newer");
     assert_eq!(std::fs::read_to_string(app.join("maps.yours/one.sav")).unwrap(), "saved");
     assert_eq!(std::fs::read_to_string(home.join("maps/a")).unwrap(), "1", "and nothing is written there");
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// The power went after the new version was in place, and they went on using it: what they
+/// saved in it since is not lost for what they had before.
+#[test]
+#[cfg(unix)]
+fn what_was_saved_after_an_update_was_cut_short_is_kept_too() {
+    let (home, dirs) = home("used-since");
+    let one = program(WINDOW);
+    let version = |text: &[u8]| {
+        tar_of(&[Runs("lumen", &one), File("saves/none", b"-"), File("same.ini", b"as it comes"), File("a", text)])
+    };
+    unpack(&home, &dirs, LUMEN, &version(b"1"), "lumen").unwrap();
+    let (folder, app) = (folder_for(&dirs, LUMEN), app(&dirs, LUMEN));
+    // As it is where the update to another version was cut off: both are there.
+    unpack(&home, &dirs, "github:ann/other", &version(b"1"), "lumen").unwrap();
+    std::fs::rename(&app, folder.join("before")).unwrap();
+    std::fs::copy(folder.join(CAME_WITH), folder.join(BEFORE_WITH)).unwrap();
+    std::fs::rename(self::app(&dirs, "github:ann/other"), &app).unwrap();
+    let before = folder.join("before");
+    std::fs::rename(before.join("saves"), home.join("saves")).unwrap();
+    std::fs::write(home.join("saves/old.sav"), "old").unwrap();
+    std::os::unix::fs::symlink(home.join("saves"), before.join("saves")).unwrap();
+    std::fs::write(before.join("same.ini"), "mine, before").unwrap();
+    std::fs::write(app.join("saves/new.sav"), "new").unwrap();
+    std::fs::write(app.join("same.ini"), "mine, since").unwrap();
+
+    unpack(&home, &dirs, LUMEN, &version(b"2"), "lumen").unwrap();
+    let read = |name: &str| std::fs::read_to_string(app.join(name)).unwrap_or_default();
+    assert_eq!((read("saves/new.sav").as_str(), read("saves.yours/old.sav").as_str()), ("new", "old"));
+    assert_eq!((read("same.ini").as_str(), read("same.ini.yours").as_str()), ("mine, since", "mine, before"));
     let _ = std::fs::remove_dir_all(home);
 }
 

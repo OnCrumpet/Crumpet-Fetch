@@ -187,6 +187,20 @@ fn a_homebrew_that_others_can_change_is_not_run() {
     }
     linux.install("quay").unwrap();
     assert!(!linux.said().is_empty(), "their own is asked again");
+    // Nor is it set up in a folder that others can change.
+    std::fs::remove_dir_all(linux.dir.join("home/.linuxbrew")).unwrap();
+    linux.said();
+    may("home", 0o777);
+    assert!(linux.install("quay").unwrap_err().told("Quay").detail.contains("another account"));
+    assert!(linux.said().is_empty(), "not even its installer is run");
+    may("home", 0o755);
+    std::fs::create_dir(linux.dir.join("home/.linuxbrew")).unwrap();
+    may("home/.linuxbrew", 0o777);
+    assert!(linux.install("quay").unwrap_err().told("Quay").detail.contains("another account"));
+    assert!(linux.said().is_empty());
+    may("home/.linuxbrew", 0o755);
+    linux.install("quay").unwrap();
+    linux.said();
     // (Only an administrator can give a file away.)
     if std::os::unix::fs::chown(linux.dir.join("home/.linuxbrew/bin/brew"), Some(4321), None).is_ok() {
         assert!(linux.install("quay").unwrap_err().told("Quay").detail.contains("another account"));

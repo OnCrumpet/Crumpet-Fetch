@@ -154,6 +154,19 @@ fn a_list_that_is_only_half_there_is_fetched_again() {
     );
 }
 
+/// A list that only lacks the program is as good as it was: Scoop has the rest from it.
+#[test]
+fn a_list_that_lacks_a_program_is_left_as_it_is() {
+    let windows = Windows::new("lacks");
+    windows.install("extras/harbor").unwrap();
+    std::fs::remove_file(windows.root().join("buckets/extras/bucket/quay.json")).unwrap();
+    windows.said();
+    let why = windows.install("extras/quay").unwrap_err().told("Quay");
+    assert!(why.detail.contains("does not have it"), "{why:?}");
+    assert_eq!(windows.said(), ["scoop update"]);
+    assert!(windows.root().join("buckets/extras/bucket/harbor.json").is_file());
+}
+
 #[test]
 fn stop_stops_it_and_a_git_that_did_not_come_is_said() {
     let mut windows = Windows::new("stop");

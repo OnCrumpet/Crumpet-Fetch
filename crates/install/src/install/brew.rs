@@ -127,8 +127,11 @@ impl Brew<'_> {
     }
 
     fn set_up(&self, http: &dyn Http, cache: &Path, who: Option<String>, progress: &mut Progress) -> Result<()> {
+        // (Also where it is not set up yet: what is put in a folder that others can change
+        // is theirs to change before it is run.)
+        self.is_not_anothers()?;
         if self.program().is_file() {
-            return self.is_not_anothers();
+            return Ok(());
         }
         journal::note("Setting up Homebrew"); // (not shown)
         let room = self.prefix.parent().unwrap_or(&self.prefix);
@@ -165,6 +168,7 @@ impl Brew<'_> {
         if !self.program().is_file() {
             return Err(could_not("Its own installer ended without putting it in place."));
         }
+        self.is_not_anothers()?;
         self.name_its_folder();
         Ok(())
     }

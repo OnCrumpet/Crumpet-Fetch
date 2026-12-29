@@ -134,7 +134,8 @@ pub(crate) mod tests {
             };
             Ok(self.0.iter().map(release).collect())
         }
-        fn release_titles(&self, _: &str, _: usize) -> Result<Vec<(String, String)>> {
+        fn release_titles(&self, _: &str, among: usize) -> Result<Vec<(String, String)>> {
+            assert_eq!(among, self.0.len(), "the names of all of them are asked for");
             Ok(self.0.iter().map(|(version, title, _)| (version.to_string(), title.to_string())).collect())
         }
     }

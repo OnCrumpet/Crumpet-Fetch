@@ -298,10 +298,10 @@ impl Source for Obtainium {
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
         let (entry, project) = (self.entry(key)?, self.project(key)?);
-        let mut releases = self.hosts.releases(&project)?;
-        releases.retain(|release| entry.test_builds || !release.prerelease);
-        // (The names are asked for only where they say something.)
-        let mine = match entry.releases.is_empty() {
+        let releases = self.hosts.releases(&project)?;
+        // (The names are asked for only where they say something, and of all of them: a
+        // host gives as many names as there are releases in hand.)
+        let mut mine: Vec<Release> = match entry.releases.is_empty() {
             true => releases,
             false => {
                 let titles = self.hosts.titles(&project, &releases)?;
@@ -309,6 +309,7 @@ impl Source for Obtainium {
                 named.filter(|(_, title)| entry.is_its_release(title)).map(|(release, _)| release).collect()
             }
         };
+        mine.retain(|release| entry.test_builds || !release.prerelease);
         Ok(only(mine, |name| entry.is_its_file(name)))
     }
 }

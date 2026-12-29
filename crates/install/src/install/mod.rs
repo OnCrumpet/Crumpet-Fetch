@@ -168,6 +168,13 @@ pub fn unattended(plan: &InstallPlan) -> bool {
     }
 }
 
+/// Can the update of `here` finish with nobody there? As [`unattended`]; and an archive in
+/// which nothing was found to start went to the person's downloads, and another would only
+/// be put beside it.
+pub fn unattended_update(plan: &InstallPlan, here: &crumpet_fetch::library::InstalledApp) -> bool {
+    unattended(plan) && (plan.action != Action::PlaceArchive || here.store_managed)
+}
+
 /// The plan for a file the store would not install here: fetch it, check it, and show
 /// where it was put. Nothing is run.
 pub fn save_only() -> InstallPlan {
@@ -370,6 +377,10 @@ fn execute_step(
         let id = app.and_then(|app| crumpet_fetch::model::AppId::parse(app.id));
         let id = id.filter(|id| id.source == crumpet_fetch::model::SourceKind::Sparkle);
         let id = id.ok_or_else(|| Error::Unsupported("It was not said which app to update.".to_string()))?; // (not shown)
+                                                                                                            // (A made-up Mac's apps are not looked for among this one's.)
+        if !host.is_this_computer() {
+            return Err(sparkle::only_on_a_mac());
+        }
         sparkle::update(http, dirs, &id.key, progress)?;
         return Ok(Outcome { message: "Signature verified. Updated.".to_string(), ..Outcome::default() });
     }

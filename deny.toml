@@ -49,6 +49,8 @@ allow = [
   "Unlicense",
   "CC0-1.0",
   "CDLA-Permissive-2.0",
+  # bzip2's own, short and much like BSD's: what unpacks `.tar.bz2` archives.
+  "bzip2-1.0.6",
 ]
 confidence-threshold = 0.9
 
