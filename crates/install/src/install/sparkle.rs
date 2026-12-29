@@ -5,7 +5,8 @@
 //! The app that is there is not touched until the new one is whole beside it, and comes
 //! back if the last step fails. What an app keeps for the person is not in it on a Mac, so
 //! settings and documents are not part of this.
-//! [Tried on GitHub's Macs with an app made for it, not yet with a maker's own.]
+//! [Tried on GitHub's Macs: with an app made for it, and with a maker's own (Rectangle,
+//! from an old version) on an Intel one.]
 
 use super::journal;
 use crumpet_fetch::dirs::Dirs;

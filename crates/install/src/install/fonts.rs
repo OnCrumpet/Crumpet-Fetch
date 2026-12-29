@@ -4,7 +4,8 @@
 //! Where that is: on Linux `~/.local/share/fonts`, which every program looks through; on
 //! a Mac `~/Library/Fonts`; on Windows the folder it keeps a person's own fonts in, where
 //! each file must also be named in the registry to be found.
-//! [Not tried on a Mac: the Lab has none.]
+//! [Tried on all three; on a Mac, an Intel one of GitHub's, whose programs saw the font
+//! within a second.]
 
 use super::journal;
 use crumpet_fetch::dirs::Dirs;

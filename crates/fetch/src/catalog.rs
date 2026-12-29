@@ -5076,7 +5076,7 @@ mod tests {
             [(SourceKind::AppImageHub, "appimage:Harbor", false), (SourceKind::GitHub, "github:harbor/harbor", true)]
         {
             let source = Told::new(kind, 0, vec![("Harbor", from(app, "Harbor", ""))]);
-            let answer = listed_by(&[source.clone()]).answer_of(source.as_ref(), "Harbor");
+            let answer = listed_by(std::slice::from_ref(&source)).answer_of(source.as_ref(), "Harbor");
             assert_eq!((answer.hits.len(), answer.error.is_some()), (0, fault), "{app}");
             assert_eq!(answer.left_out, if fault { vec![] } else { vec!["Harbor".to_string()] });
         }
