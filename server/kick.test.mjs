@@ -156,6 +156,17 @@ test("a name Kick will not have leaves other games their streams, and is not ask
   name = "Example Quest II";
   const other = "https://server.example.com/v1/live?igdb=113113&language=de";
   assert.ok((await streams(other)).some((one) => one.service === "kick"));
+
+  // Nor does a language it does not know; but a question it never has is trouble.
+  forget();
+  kick.livestreams = (query) => (query.get("language_code") ? new Response("", { status: 422 }) : [stream("busiest", 900)]);
+  assert.deepEqual((await streams()).map((one) => one.channel), ["busiest", "tw"]);
+  kick.livestreams = () => new Response("", { status: 400 });
+  t.mock.timers.tick(61 * 1000);
+  assert.deepEqual((await streams()).map((one) => one.channel), ["tw"]);
+  sent = [];
+  await get(PAGE.replace("language=de", "language=fr"));
+  assert.equal(asked("s").length, 0, "left alone for a minute");
 });
 
 test("Kick's token that has run out is replaced, once", async () => {

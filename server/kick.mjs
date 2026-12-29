@@ -53,7 +53,9 @@ async function signedIn(env) {
   return token.value;
 }
 
-async function kick(what, query, env) {
+// What Kick answers. A question that it `may` refuse (a name it will not have, a language it
+// does not know) then has nothing for an answer; any other it refuses is one we ask wrongly.
+async function kick(what, query, env, may = false) {
   for (let again = false; ; again = true) {
     if (quiet > Date.now()) throw new Trouble(429, "Too many questions.", Math.ceil((quiet - Date.now()) / 1000));
     const response = await ask(`${API}/${what}?${new URLSearchParams(query)}`, {
@@ -68,8 +70,7 @@ async function kick(what, query, env) {
       quiet = Date.now() + wait * 1000;
       throw new Trouble(429, "Too many questions.", wait);
     }
-    // (It will not have this question, whoever asks it, and is not in trouble.)
-    if ([400, 404, 422].includes(response.status)) return [];
+    if (may && [400, 422].includes(response.status)) return [];
     const answer = response.ok ? await response.json().catch(() => undefined) : undefined;
     if (!Array.isArray(answer?.data)) throw new Trouble(503, "Kick did not answer.");
     return answer.data;
@@ -86,7 +87,7 @@ async function known(name, env) {
   // (A comma parts one name from the next there, so a name with one is asked for in pieces,
   // and the whole looked for in what comes. A piece of under three letters is refused.)
   const pieces = name.split(",").map((piece) => piece.trim()).filter((piece) => piece.length >= 3 && piece.length <= 100);
-  const found = pieces.length ? await kick("categories", { name: pieces.join(","), limit: "100" }, env) : [];
+  const found = pieces.length ? await kick("categories", { name: pieces.join(","), limit: "100" }, env, true) : [];
   const same = found.filter((one) => plain(one?.name) === wanted && Number.isSafeInteger(one.id));
   const id = same.length === 1 ? same[0].id : undefined;
   categories.delete(wanted);
@@ -125,9 +126,9 @@ async function streaming(names, language, env) {
   // Kick has one word for all that is not for everybody. Those are left out here already, and
   // so are those it does not say it of: the app shows none, and they would take the places
   // of others.
-  const listed = async (query) =>
-    (await kick("livestreams", query, env)).filter((one) => one?.channel?.slug && one.has_mature_content === false);
-  const near = await listed([...asked, ["language_code", language]]);
+  const listed = async (query, may) =>
+    (await kick("livestreams", query, env, may)).filter((one) => one?.channel?.slug && one.has_mature_content === false);
+  const near = await listed([...asked, ["language_code", language]], true);
   const all = near.length >= ENOUGH ? near : [...near, ...(await listed(asked))];
   const live = new Map();
   for (const one of all) if (!live.has(one.channel.slug)) live.set(one.channel.slug, one);
