@@ -1,7 +1,7 @@
 //! Wikidata: the item an app is, found by an id the app already has, and what the item
 //! says: who made it and published it, when it came out, its series, its website, its
 //! age ratings, and the ids other places know it by (HowLongToBeat,
-//! Repology, SteamGridDB, IsThereAnyDeal, its Wikipedia articles).
+//! Repology, SteamGridDB, IsThereAnyDeal, IGDB, its Wikipedia articles).
 //!
 //! * The item holding an id: `api.php?action=query&list=search&srsearch=haswbstatement:P1733=1091500`
 //!   (CirrusSearch's statement keyword; `|` between statements is "or").
@@ -90,6 +90,10 @@ pub struct OtherIds {
     pub steamgriddb: Option<String>,
     /// IsThereAnyDeal's name for it (`cyberpunk-2077`).
     pub itad: Option<String>,
+    /// IGDB's numbers for it (`113112`), which Twitch knows its games by too (see
+    /// [`crate::live`]). More than one where Wikidata files its editions together:
+    /// they are all the same game, so all are kept, unlike the ids above.
+    pub igdb: Vec<String>,
 }
 
 /// What identifying an app came to: the item, or else what it might be.
@@ -118,6 +122,11 @@ const HLTB: &str = "P2816"; // (not shown)
 const REPOLOGY: &str = "P6931"; // (not shown)
 const STEAMGRIDDB: &str = "P12561"; // (not shown)
 const ITAD: &str = "P12570"; // (not shown)
+const IGDB: &str = "P5794"; // (not shown)
+/// IGDB's number, said beside its name for the game.
+const IGDB_NUMBER: &str = "P9043"; // (not shown)
+/// The most of IGDB's numbers kept for one game.
+const MOST_IGDB: usize = 5;
 /// The boards whose ratings are read, by property: PEGI, ESRB, USK.
 const BOARDS: [(&str, &str); 3] = [("P908", "PEGI"), ("P852", "ESRB"), ("P914", "USK")]; // (not shown)
 /// What makes an item software or a game for matching by name: a developer, a
@@ -151,7 +160,16 @@ pub fn inputs(known: &Known, language: &str, choice: Option<&Choice>) -> String 
         &known.website,
     ];
     let ids: Vec<&str> = ids.iter().map(|id| id.as_deref().unwrap_or("")).collect();
-    format!("{}|{}|{}|{}|{choice}|{language}", known.name, known.developer, known.year.unwrap_or(0), ids.join(","))
+    // What is read of an item, by a number raised when more is: what was kept before
+    // lacks the new part, and would for weeks.
+    const READ: u8 = 2;
+    format!(
+        "{READ}|{}|{}|{}|{}|{choice}|{language}",
+        known.name,
+        known.developer,
+        known.year.unwrap_or(0),
+        ids.join(",")
+    )
 }
 
 /// The two letters of a language, for Wikidata and Wikipedia (`pt-BR` is `pt`).
@@ -620,6 +638,15 @@ fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Re
     let gog = statements(entity, GOG_PAGE)
         .into_iter()
         .find_map(|s| s.pointer(&format!("/qualifiers/{GOG_PRODUCT}/0/datavalue/value"))?.as_str().map(str::to_string));
+    let mut igdb: Vec<String> = Vec::new();
+    for number in statements(entity, IGDB)
+        .into_iter()
+        .filter_map(|s| s.pointer(&format!("/qualifiers/{IGDB_NUMBER}/0/datavalue/value"))?.as_str())
+    {
+        if crate::live::is_number(number) && !igdb.iter().any(|known| known == number) && igdb.len() < MOST_IGDB {
+            igdb.push(number.to_string());
+        }
+    }
     let ids = OtherIds {
         steam: only(STEAM),
         gog,
@@ -632,6 +659,7 @@ fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Re
         repology: only(REPOLOGY),
         steamgriddb: only(STEAMGRIDDB),
         itad: only(ITAD),
+        igdb,
     };
     let mut wikipedia = BTreeMap::new();
     for code in wikis(language) {

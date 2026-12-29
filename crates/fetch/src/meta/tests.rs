@@ -107,6 +107,7 @@ fn a_game_is_found_by_its_steam_id_and_read_through() {
     assert_eq!(identity.series, ["Hades"]);
     assert_eq!(identity.how_long_to_beat, "https://howlongtobeat.com/game/62941");
     assert_eq!(identity.ids.itad.as_deref(), Some("hades"));
+    assert_eq!(identity.ids.igdb, ["113112"], "the number, not IGDB's name for it");
     assert!(identity.game);
     let pegi = identity.ratings.iter().find(|rating| rating.board == "PEGI").unwrap();
     assert_eq!((pegi.rating.as_str(), pegi.age), ("PEGI 12", Some(12)));
@@ -122,6 +123,23 @@ fn a_game_is_found_by_its_steam_id_and_read_through() {
     assert!(about.text.starts_with("Hades is a 2020 roguelike"));
     assert_eq!(about.credit.link, "https://en.wikipedia.org/wiki/Hades_(video_game)");
     assert_eq!((about.credit.licence.as_str(), about.credit.matched), ("CC BY-SA 4.0", Matched::Wikidata));
+}
+
+#[test]
+fn every_number_igdb_has_for_a_game_is_kept_once() {
+    let one = |number: &str| {
+        format!(
+            r#"{{"rank":"normal","mainsnak":{{"datavalue":{{"value":"x"}}}},"qualifiers":{{"P9043":[{{"datavalue":{{"value":"{number}"}}}}]}}}}"#
+        )
+    };
+    let numbers = ["103329", "136604", "103329", "not a number"].map(one).join(",");
+    let all = format!(
+        r#"{{"entities":{{"Q2":{{"id":"Q2","labels":{{"en":{{"value":"Lantern"}}}},"claims":{{"P5794":[{numbers}]}}}}}}}}"#
+    );
+    let web = Web::with(&[("wbgetentities", &all)]);
+    let lantern = Known { app: "own:lantern".into(), name: "Lantern".into(), ..Known::default() };
+    let found = wikidata::identify(&web, &lantern, "en", Some(&Choice::Item("Q2".into()))).unwrap();
+    assert_eq!(found.identity.unwrap().ids.igdb, ["103329", "136604"]);
 }
 
 /// A made-up item, as Wikidata writes one.

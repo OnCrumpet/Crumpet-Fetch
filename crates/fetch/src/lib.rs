@@ -18,6 +18,7 @@
 //! * [`region`]   – which country's prices to ask a store for
 //! * [`library`]  – what the person has and has marked, shared by every client
 //! * [`listings`] – physical copies for sale: games, films and records, from shops
+//! * [`live`]     – who is streaming a game right now, on Twitch
 //! * [`server`]   – Crumpet's server, which has the keys an app cannot keep, and where it is
 //! * [`makers`]   – `crumpet.json`, what an app's makers say of it in their project
 //! * [`meta`]     – what other places know of an app (Wikidata, Wikipedia, OSV.dev, ...)
@@ -63,6 +64,7 @@ pub mod indexers;
 pub mod launchers;
 pub mod library;
 pub mod listings;
+pub mod live;
 pub mod makers;
 pub mod merge;
 pub mod meta;
