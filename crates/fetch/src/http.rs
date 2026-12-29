@@ -2077,6 +2077,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A key goes to the address it is for and no further, and being sent on from there is
+    /// not an answer to it: any key would seem to be a good one.
+    #[test]
+    #[cfg(feature = "net")]
+    fn a_key_is_not_carried_on_to_where_a_redirect_leads() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (mut stream, mut bytes) = (stream.unwrap(), [0; 2048]);
+                let read = stream.read(&mut bytes).unwrap_or(0);
+                let request = String::from_utf8_lossy(&bytes[..read]).to_string();
+                let answer = match request.starts_with("GET /there ") {
+                    true => "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n[]",
+                    false => {
+                        "HTTP/1.1 302 Found\r\nlocation: /there\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}"
+                    }
+                };
+                heard.lock().unwrap().push(request);
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        let http = NetHttp::with_options(None, "https://api.github.com", false);
+        let sent_on = http.get_with_key(&format!("http://127.0.0.1:{port}/here"), "X-Key", "s3cret");
+        assert!(matches!(sent_on, Err(Error::Status { code: 302, .. })), "{sent_on:?}");
+        assert_eq!(asked.lock().unwrap().len(), 1, "it went on");
+        assert_eq!(http.get_with_key(&format!("http://127.0.0.1:{port}/there"), "X-Key", "s3cret").unwrap(), "[]");
+        assert!(asked.lock().unwrap()[1].to_lowercase().contains("x-key: s3cret"));
+    }
+
     /// A stand-in GitHub that says the hour's allowance is used up, and another
     /// store that says "too many requests": each is known to be spent, until when.
     #[test]

@@ -51,6 +51,11 @@ impl Service {
         }
     }
 
+    /// Its films are free for everyone, in every country.
+    pub fn is_free_for_everyone(&self) -> bool {
+        known_by(&self.id).is_some_and(|known| known.free.is_some())
+    }
+
     /// Is there anything on it that is paid for so? A client offers only those: Netflix
     /// sells nothing by the piece, and Fandango at Home little else. `true` for everything
     /// included where nobody has said.

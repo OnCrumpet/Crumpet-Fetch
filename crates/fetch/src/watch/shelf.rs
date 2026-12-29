@@ -221,7 +221,7 @@ fn of_jellyfin(http: &dyn Http, server: &Server) -> Result<Vec<Item>> {
     for start in (0..MOST).step_by(AT_ONCE) {
         let url = format!(
             "{}/Users/{}/Items?Recursive=true&IncludeItemTypes=Movie,Series&Fields=ProviderIds,RecursiveItemCount,\
-             ProductionYear,OfficialRating&EnableImageTypes=Primary&SortBy=SortName&StartIndex={start}&Limit={AT_ONCE}",
+             ProductionYear,OfficialRating&EnableImageTypes=Primary&SortBy=DateCreated&SortOrder=Descending&StartIndex={start}&Limit={AT_ONCE}",
             server.address,
             url_encode(&server.user)
         );
@@ -339,7 +339,7 @@ fn of_plex(http: &dyn Http, server: &Server) -> Result<Vec<Item>> {
         }
         for start in (0..MOST).step_by(AT_ONCE) {
             let path = format!(
-                "/library/sections/{}/all?includeGuids=1&X-Plex-Container-Start={start}&X-Plex-Container-Size={AT_ONCE}",
+                "/library/sections/{}/all?includeGuids=1&sort=addedAt%3Adesc&X-Plex-Container-Start={start}&X-Plex-Container-Size={AT_ONCE}",
                 section.key
             );
             let answer: Answer<Listed> = serde_json::from_str(&get(&path)?)?;

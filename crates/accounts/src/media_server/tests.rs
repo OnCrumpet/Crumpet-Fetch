@@ -653,6 +653,20 @@ fn a_plex_server_is_asked_at_home_first_then_from_outside_and_never_through_a_re
     assert_eq!(plex_with(&web, &Home::new().keeper()).unwrap()[0].address, "http://192.168.1.20:32400");
 }
 
+/// (Plex writes an empty key for a server that has none of its own.)
+#[test]
+fn an_empty_key_is_none() {
+    let with = |owned: bool| {
+        let server = json!([{ "name": "Attic", "clientIdentifier": "m1", "provides": "server", "owned": owned,
+            "accessToken": "", "connections": [{ "uri": AT_HOME, "local": true }] }]);
+        let (web, home) = (approved(server), Home::new());
+        web.now(&format!("{AT_HOME}/identity"), identity("m1"));
+        plex_with(&web, &home.keeper()).map(|all| all[0].token.clone())
+    };
+    assert_eq!(with(true).unwrap(), "acc0unt", "the account's own server takes the account's key");
+    assert!(with(false).is_err(), "somebody else's is not shown it");
+}
+
 /// On another network the server's address at home may be somebody else's.
 #[test]
 fn another_machine_at_a_plex_servers_address_is_passed_over_and_never_sees_the_key() {
@@ -777,11 +791,11 @@ fn signing_out_tells_the_server_and_forgets_its_key_and_its_list() {
     // The other one stays as it was.
     assert_eq!(servers(&home.keeper()), std::slice::from_ref(&attic));
     assert_eq!(shelves(&home.keeper(), &home.shelves())[0].items[0].name, "Kerze");
-    // The last one leaves nothing.
+    // The last one leaves nothing but that there is none.
     web.now("http://attic:8096/Sessions/Logout", Says::This(String::new()));
     assert!(sign_out(&web, &home.keeper(), &home.shelves(), &attic).unwrap());
-    assert_eq!(home.written(), "");
-    assert!(!home.secrets().exists());
+    assert!(!home.written().contains("t0ken") && !home.written().contains("Kerze"), "{}", home.written());
+    assert_eq!(std::fs::read_dir(home.shelves()).unwrap().count(), 0);
 }
 
 #[test]
@@ -804,7 +818,7 @@ fn signing_out_of_a_server_that_does_not_answer_forgets_it_here_and_says_so() {
     let plex = server(Software::Plex, "m1", "own1");
     keep_all(&home.keeper(), &[&plex]);
     assert!(!sign_out(&web, &home.keeper(), &home.shelves(), &plex).unwrap());
-    assert!(web.urls().is_empty() && !home.secrets().exists());
+    assert!(web.urls().is_empty() && !home.written().contains("own1"));
 }
 
 // ---- Reading the list again
@@ -953,6 +967,53 @@ fn a_sign_in_this_version_cannot_read_stays_for_the_one_that_can() {
     sign_out(&Web::default(), &keeper, &home.shelves(), &one).unwrap();
     assert_eq!(servers(&keeper).len(), 1);
     assert!(home.written().contains("t0ken9") && !home.written().contains("t0ken1"));
+}
+
+#[test]
+fn sign_ins_in_a_newer_versions_form_are_not_written_over() {
+    let home = Home::new();
+    let keeper = home.keeper();
+    keeper.put(MEDIA_SERVERS, r#"{"version": 2, "servers": [{"token": "t0ken9"}]}"#).unwrap();
+    std::fs::write(home.shelves().join("jellyfin-zzz.json"), "{}").unwrap();
+    assert!(servers(&keeper).is_empty() && shelves(&keeper, &home.shelves()).is_empty());
+    assert!(home.shelves().join("jellyfin-zzz.json").exists());
+    assert!(keep(&keeper, &server(Software::Emby, "def456", "t0ken2")).is_err());
+    assert!(home.written().contains("t0ken9"));
+    // What nobody can read is in nobody's way.
+    keeper.put(MEDIA_SERVERS, "[{").unwrap();
+    keep(&keeper, &server(Software::Emby, "def456", "t0ken2")).unwrap();
+    assert_eq!(servers(&keeper).len(), 1);
+}
+
+/// (Where no keyring answers as the app starts, a file stands in for it, with nothing in it.)
+#[test]
+fn a_list_is_only_dropped_where_it_is_known_that_its_server_was_signed_out_of() {
+    let home = Home::new();
+    let (_, cellar, attic) = two_read(&home);
+    let there = || std::fs::read_dir(home.shelves()).unwrap().count();
+    let empty = Keeper::new(Arc::new(Keyring::default()));
+    assert!(shelves(&empty, &home.shelves()).is_empty());
+    let locked = Keyring::default();
+    *locked.locked.lock().unwrap() = true;
+    assert!(shelves(&Keeper::new(Arc::new(locked)), &home.shelves()).is_empty());
+    assert_eq!(there(), 2);
+    // Signed out of both elsewhere, by another of the Crumpet apps.
+    change(&home.keeper(), |all| all.retain(|one| *one != cellar && *one != attic)).unwrap();
+    assert!(shelves(&home.keeper(), &home.shelves()).is_empty());
+    assert_eq!(there(), 0);
+}
+
+#[test]
+fn a_key_from_a_code_that_could_not_be_kept_is_ended_too() {
+    let (keyring, web) = (Arc::new(Keyring::default()), with_a_code());
+    let code = code(start(&web, &found(Software::Jellyfin)));
+    web.now(&format!("{NAS}/QuickConnect/Connect"), says(json!({ "Authenticated": true })));
+    web.now(&format!("{NAS}/System/Info/Public"), public("abc123"));
+    web.now(&format!("{NAS}/Sessions/Logout"), Says::This(String::new()));
+    *keyring.locked.lock().unwrap() = true;
+    assert!(poll(&web, &Keeper::new(keyring), &code).is_err());
+    let last = web.asked().pop().unwrap();
+    assert!(last.url.ends_with("/Sessions/Logout") && last.signed.contains("t0ken1"), "{last:?}");
 }
 
 /// The narrower case: signed out after the sign-in was seen to be there, and before the

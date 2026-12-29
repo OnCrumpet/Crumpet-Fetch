@@ -27,8 +27,8 @@
 
 use super::services::{Service, There, KNOWN};
 use super::{
-    open, positive, Ask, Deal, Details, How, Ids, Kind, Logo, Offer, Page, Rater, Score, Sort, Title, TitleId, Wanted,
-    HOUR,
+    open, positive, Ask, Deal, Details, Guide, How, Ids, Kind, Logo, Offer, Page, Place, Rater, Score, Sort, Title,
+    TitleId, Wanted, HOUR,
 };
 use crate::error::{Error, Result};
 use crate::http::{url_encode, CachedHttp, Http};
@@ -278,17 +278,24 @@ impl Show {
         }
     }
 
+    /// Its number at TMDB. (`movie/155`, `tv/87108`)
+    fn number(&self) -> Option<u64> {
+        self.tmdb_id.split_once('/').and_then(|(_, number)| positive(number))
+    }
+
+    fn ids(&self) -> Ids {
+        let imdb = Some(self.imdb_id.clone()).filter(|id| open::imdb(id));
+        Ids { tmdb: self.number(), imdb, ..Ids::default() }
+    }
+
     fn title(&self, large: bool) -> Option<Title> {
-        let kind = self.kind()?;
-        // (`movie/155`, `tv/87108`)
-        let ids = Ids {
-            tmdb: self.tmdb_id.split_once('/').and_then(|(_, number)| positive(number)),
-            imdb: Some(self.imdb_id.clone()).filter(|id| open::imdb(id)),
-            ..Ids::default()
-        };
+        self.title_of(TitleId::of(self.kind()?, &self.ids())?, large)
+    }
+
+    fn title_of(&self, id: TitleId, large: bool) -> Option<Title> {
         let size = |all: &BTreeMap<String, String>, wide: &str| all.get(wide).and_then(|url| picture(url));
         Some(Title {
-            id: TitleId::of(kind, &ids)?,
+            id,
             name: Some(self.title.trim().to_string()).filter(|name| !name.is_empty())?,
             year: self.release_year.or(self.first_air_year),
             about: self.overview.trim().to_string(),
@@ -299,7 +306,7 @@ impl Show {
                 .filter(|of_100| (1..=100).contains(of_100))
                 .map(|of_100| Score { of_100, from: Rater::MovieOfTheNight }),
             min_age: None,
-            ids,
+            ids: self.ids(),
         })
     }
 
@@ -404,8 +411,8 @@ pub fn on(http: &dyn Http, ask: &Ask, there: &There, wanted: Wanted) -> Result<P
         #[serde(default)]
         next_cursor: Option<String>,
     }
-    let Wanted { kind, sort, paid, page } = wanted;
-    let nothing = Page { page, here: true, ..Page::default() };
+    let Wanted { kind, sort, paid, page, .. } = wanted;
+    let nothing = Page { page, here: true, guide: Guide::Streaming, ..Page::default() };
     let catalogs: Vec<String> =
         there.how.iter().filter(|how| how.paid() == paid).map(|how| format!("{}.{}", there.id, word(*how))).collect();
     if catalogs.is_empty() {
@@ -455,30 +462,42 @@ pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Result<Page> {
 
 /// A title by its ids, and whether that is an old answer. `None` where it is not known
 /// there. Its number first, which is what it was opened by: a slip among the ids Wikidata
-/// has for a title would show another one's services.
+/// has for a title would show another one's services. Where that number is not known there,
+/// by the id at IMDb, unless what is found has another number.
 pub(super) fn show(http: &dyn Http, ask: &Ask, kind: Kind, ids: &Ids) -> Result<Option<(Show, bool)>> {
-    let id = match (kind, ids.tmdb, ids.imdb.as_deref().filter(|id| open::imdb(id))) {
-        (Kind::Movie, Some(number), _) => format!("movie/{number}"), // (not shown)
-        (Kind::Show, Some(number), _) => format!("tv/{number}"),     // (not shown)
-        (_, None, Some(id)) => id.to_string(),
-        _ => return Ok(None),
-    };
-    let url = format!(
-        "{API}/shows/{id}?country={}&series_granularity=show&output_language={}",
-        country(ask),
-        in_language(ask)
-    );
-    match ask_for::<Show>(http, ask, &url, LISTS) {
-        Ok(show) => Ok(Some(show).filter(|(show, _)| show.kind() == Some(kind))),
-        Err(Error::NotFound(_) | Error::Status { code: 404, .. }) => Ok(None),
-        Err(e) => Err(e),
+    let numbered = ids.tmdb.map(|number| match kind {
+        Kind::Movie => format!("movie/{number}"), // (not shown)
+        Kind::Show => format!("tv/{number}"),     // (not shown)
+    });
+    let at_imdb = ids.imdb.clone().filter(|id| open::imdb(id));
+    let ways = [(numbered, false), (at_imdb, true)];
+    for (id, by_imdb) in ways.into_iter().filter_map(|(id, by_imdb)| Some((id?, by_imdb))) {
+        let url = format!(
+            "{API}/shows/{id}?country={}&series_granularity=show&output_language={}",
+            country(ask),
+            in_language(ask)
+        );
+        let (show, old) = match ask_for::<Show>(http, ask, &url, LISTS) {
+            Ok(found) => found,
+            Err(Error::NotFound(_) | Error::Status { code: 404, .. }) => continue,
+            Err(e) => return Err(e),
+        };
+        let another = by_imdb && ids.tmdb.zip(show.number()).is_some_and(|(one, other)| one != other);
+        if show.kind() == Some(kind) && !another {
+            return Ok(Some((show, old)));
+        }
     }
+    Ok(None)
 }
 
 /// What it adds to what is known of a title without it: who has it in the person's country,
 /// how, and at what address; a poster; and what else the page has no word for.
 pub(super) fn add(ask: &Ask, page: Option<Details>, (show, old): (Show, bool)) -> Option<Details> {
-    let title = show.title(true)?;
+    // (One found by its id at IMDb need not have a number there.)
+    let title = match &page {
+        Some(page) => show.title_of(page.title.id, true)?,
+        None => show.title(true)?,
+    };
     let known = page.is_some();
     let mut page = page.unwrap_or_else(|| open::bare(title.clone()));
     let mine = &mut page.title;
@@ -486,7 +505,8 @@ pub(super) fn add(ask: &Ask, page: Option<Details>, (show, old): (Show, bool)) -
     mine.backdrop = title.backdrop.or(mine.backdrop.take());
     mine.score = title.score.or(mine.score);
     mine.year = mine.year.or(title.year);
-    mine.ids.tmdb = mine.ids.tmdb.or(title.ids.tmdb);
+    // (Of one that is known by its item, the number is another title's too.)
+    mine.ids.tmdb = mine.ids.tmdb.or(title.ids.tmdb.filter(|_| mine.id.place != Place::Wikidata));
     mine.ids.imdb = mine.ids.imdb.take().or(title.ids.imdb);
     // (An article's opening, in the person's language, is better than a line in English.)
     let article = page.from.iter().any(|(name, _)| name == "Wikipedia" || name == "TVmaze");

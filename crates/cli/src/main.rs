@@ -99,6 +99,7 @@ COMMANDS:
     meta <id> choose <Q…|none|forget>
                            Say which of the offered candidates an app is
     watch                  The streaming services there are (Netflix, Disney+, ...)
+    watch front            A front page of them, as an app would show it
     watch on <service> [movies|shows] [newest] [buy] [page]
                            What one has: with your own key in your country now, without
                            one what is known to be on it, or to have been, somewhere.

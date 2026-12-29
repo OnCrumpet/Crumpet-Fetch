@@ -9,5 +9,7 @@
 - `watch::shelf` finds a title on the person's own Jellyfin, Emby or Plex, so that a client
   can offer that first. `crumpet_fetch_accounts::media_server` signs in to them, with
   Quick Connect or a code where the server has it.
+- `watch::front` has what every app's page of movies and TV shows and in what order, the
+  services switched off and the watchlist, kept beside the shared library for all of them.
 - `Http::get_with_key` sends a key in a header, never to another address and never kept.
 - `crumpet-fetch watch` shows all of it in a terminal.

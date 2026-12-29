@@ -451,35 +451,53 @@ fn is_at(http: &dyn Http, software: Software, id: &str, address: &str) -> bool {
     said.as_ref().and_then(|said| said.pointer(at)?.as_str()) == Some(id)
 }
 
-/// The sign-ins that are kept, and what else is among them that this version cannot read (a
-/// newer one's), which stays as it is.
-fn read(keeper: &Keeper) -> Option<(Vec<Server>, Vec<serde_json::Value>)> {
+/// The sign-ins that are kept.
+#[derive(Default)]
+struct Kept {
+    servers: Vec<Server>,
+    /// What else is among them that this version cannot read (a newer one's), which stays
+    /// as it is.
+    others: Vec<serde_json::Value>,
+    /// These are all there are: a list was there, and all of it was read.
+    whole: bool,
+}
+
+fn read(keeper: &Keeper) -> Result<Kept> {
     // (A keyring that does not answer is not one with nothing in it.)
-    let kept = keeper.look(MEDIA_SERVERS)?;
-    let all: Vec<serde_json::Value> = kept.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-    let (mut servers, mut others) = (Vec::new(), Vec::new());
+    let kept = keeper.look(MEDIA_SERVERS);
+    let kept = kept.ok_or_else(|| Error::Unsupported("The system's keyring did not answer.".into()))?;
+    let all: Vec<serde_json::Value> = match kept.map(|text| serde_json::from_str(&text)) {
+        Some(Ok(serde_json::Value::Array(all))) => all,
+        // (Some later version's way to write them. Written over, they would be lost to it.)
+        Some(Ok(_)) => {
+            return Err(Error::Unsupported("Your sign-ins to media servers were saved by a newer version.".into()))
+        }
+        // (Nothing there, or nothing that anybody could read.)
+        Some(Err(_)) | None => return Ok(Kept::default()),
+    };
+    let mut kept = Kept { whole: true, ..Kept::default() };
     for one in all {
         match Server::deserialize(&one) {
-            Ok(server) => servers.push(server),
-            Err(_) => others.push(one),
+            Ok(server) => kept.servers.push(server),
+            Err(_) => {
+                kept.others.push(one);
+                kept.whole = false;
+            }
         }
     }
-    Some((servers, others))
+    Ok(kept)
 }
 
 fn change(keeper: &Keeper, with: impl FnOnce(&mut Vec<Server>)) -> Result<()> {
     let _alone = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
-    let kept = read(keeper).ok_or_else(|| Error::Unsupported("The system's keyring did not answer.".into()))?;
-    let (mut all, mut others) = kept;
+    let Kept { servers: mut all, mut others, .. } = read(keeper)?;
     let before = all.clone();
     with(&mut all);
     if all == before {
         return Ok(());
     }
-    if all.is_empty() && others.is_empty() {
-        keeper.forget(MEDIA_SERVERS);
-        return Ok(());
-    }
+    // (An empty list is written too: it says that the person is signed in nowhere, which
+    // nothing being there does not. See `shelves`.)
     let written: std::result::Result<Vec<_>, _> = all.iter().map(serde_json::to_value).collect();
     others.splice(0..0, written?);
     keeper.put(MEDIA_SERVERS, &serde_json::to_string(&others)?)
@@ -487,7 +505,7 @@ fn change(keeper: &Keeper, with: impl FnOnce(&mut Vec<Server>)) -> Result<()> {
 
 /// The servers the person is signed in to. Asks the keyring, not the servers.
 pub fn servers(keeper: &Keeper) -> Vec<Server> {
-    read(keeper).unwrap_or_default().0
+    read(keeper).unwrap_or_default().servers
 }
 
 /// Keep a sign-in that was just made; where that fails, end it at the server too, or a key
@@ -559,12 +577,13 @@ pub fn refresh(http: &dyn Http, keeper: &Keeper, shelves: &Path, server: &Server
 
 /// What is known of each server from before, for a title's page to look in at once.
 pub fn shelves(keeper: &Keeper, folder: &Path) -> Vec<Shelf> {
-    // (Of a keyring that does not answer it is not known what is to go.)
-    let Some((servers, others)) = read(keeper) else { return Vec::new() };
-    if others.is_empty() {
-        Shelf::only(folder, &servers);
+    // (Of a keyring that does not answer it is not known what is to go; nor of the file that
+    // stands in for it, in which there may be nothing yet.)
+    let kept = read(keeper).unwrap_or_default();
+    if kept.whole {
+        Shelf::only(folder, &kept.servers);
     }
-    servers.iter().filter_map(|server| Shelf::kept(folder, server)).collect()
+    kept.servers.iter().filter_map(|server| Shelf::kept(folder, server)).collect()
 }
 
 #[cfg(test)]

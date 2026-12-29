@@ -154,15 +154,19 @@ fn list(ask: &Ask, which: &str, film: bool) -> String {
     };
     // (Each is one property: P4947 and P4983 TMDB's numbers, P345 IMDb's, P4835 TheTVDB's,
     // P8600 TVmaze's, P1657 and P1981 the ratings of America and Germany, P3383 a poster
-    // and P154 a logo at Commons.)
+    // and P154 a logo at Commons. `om` and `os` are another item with the same number: about
+    // one show in fifty has one.)
     format!(
         "SELECT ?i ?iLabel ?iDescription ?n (MIN(?d) AS ?day) (SAMPLE(?m) AS ?movie) (SAMPLE(?s) AS ?show) \
          (SAMPLE(?im) AS ?imdb) (SAMPLE(?tv) AS ?tvdb) (SAMPLE(?mz) AS ?maze) \
          (GROUP_CONCAT(DISTINCT ?us; separator=\" \") AS ?american) \
          (GROUP_CONCAT(DISTINCT ?de; separator=\" \") AS ?german) \
          (GROUP_CONCAT(DISTINCT ?ad; separator=\" \") AS ?adult) \
+         (SAMPLE(?om) AS ?othermovie) (SAMPLE(?os) AS ?othershow) \
          (SAMPLE(?po) AS ?poster) (SAMPLE(?lo) AS ?logo){frame} WHERE {{ {which} \
-         OPTIONAL {{ ?i wdt:P577|wdt:P580 ?d }} OPTIONAL {{ ?i wdt:P4947 ?m }} OPTIONAL {{ ?i wdt:P4983 ?s }} \
+         OPTIONAL {{ ?i wdt:P577|wdt:P580 ?d }} \
+         OPTIONAL {{ ?i wdt:P4947 ?m OPTIONAL {{ ?om wdt:P4947 ?m FILTER(?om != ?i) }} }} \
+         OPTIONAL {{ ?i wdt:P4983 ?s OPTIONAL {{ ?os wdt:P4983 ?s FILTER(?os != ?i) }} }} \
          OPTIONAL {{ ?i wdt:P345 ?im }} OPTIONAL {{ ?i wdt:P4835 ?tv }} OPTIONAL {{ ?i wdt:P8600 ?mz }} \
          OPTIONAL {{ ?i wdt:P1657 ?us }} OPTIONAL {{ ?i wdt:P1981 ?de }} \
          OPTIONAL {{ VALUES ?ad {{ wd:{PORNOGRAPHIC} wd:{EROTIC} }} ?i wdt:P136|wdt:P31 ?ad }} \
@@ -177,6 +181,8 @@ fn list(ask: &Ask, which: &str, film: bool) -> String {
 struct Row {
     title: Title,
     shown: bool,
+    /// Another item has its number too.
+    shared: bool,
 }
 
 fn listed(http: &dyn Http, ask: &Ask, which: &str) -> Result<Vec<Row>> {
@@ -184,13 +190,10 @@ fn listed(http: &dyn Http, ask: &Ask, which: &str) -> Result<Vec<Row>> {
 }
 
 /// Two items with one number: it is neither's, and each is known by its own instead. (By
-/// that number neither could be opened.)
+/// that number neither could be opened, whether or not the other is on the same list.)
 fn apart(mut rows: Vec<Row>) -> Vec<Row> {
-    let mut seen = BTreeMap::new();
-    rows.iter().for_each(|row| *seen.entry(row.title.id).or_insert(0) += 1);
-    for row in rows.iter_mut().filter(|row| seen[&row.title.id] > 1) {
-        let title = &mut row.title;
-        title.ids = Ids { wikidata: title.ids.wikidata.take(), ..Ids::default() };
+    for title in rows.iter_mut().filter(|row| row.shared).map(|row| &mut row.title) {
+        title.ids.tmdb = None;
         title.id = TitleId::of(title.id.kind, &title.ids).unwrap_or(title.id);
     }
     rows
@@ -246,7 +249,8 @@ fn read(row: &Value, ask: &Ask) -> Option<Row> {
         ids,
     };
     let shown = !adult.iter().any(|genre| genre == PORNOGRAPHIC) && !ask.leaves_out(min_age);
-    Some(Row { title, shown })
+    let shared = text(if kind == Kind::Show { "othershow" } else { "othermovie" }).is_some();
+    Some(Row { title, shown, shared })
 }
 
 pub(super) fn imdb(id: &str) -> bool {
@@ -299,6 +303,8 @@ pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Result<Page> {
     let (known, shows, failed) = match (known, shows) {
         // (Who the shows are for is Wikidata's to say, so in Family mode nothing is known then.)
         (Err(e), shows) if shows.is_err() || ask.policy.family_mode => return Err(e),
+        // (Nor would TVmaze add a title then: pictures alone.)
+        (Ok(known), Err(_)) if ask.policy.family_mode => (known, Vec::new(), None),
         (known, shows) => {
             let mut failed = None;
             let known = known.unwrap_or_else(|e| {
@@ -326,7 +332,7 @@ pub fn find(http: &dyn Http, ask: &Ask, words: &str) -> Result<Page> {
             None => {
                 let shown = !ask.leaves_out(show.min_age);
                 left_out += u32::from(!shown);
-                all.push(Row { title: show, shown });
+                all.push(Row { title: show, shown, shared: false });
             }
         }
     }
@@ -579,22 +585,31 @@ pub fn picture(http: &dyn Http, ask: &Ask, title: &Title) -> Result<Option<Strin
     if title.poster.is_some() || title.id.kind == Kind::Movie {
         return Ok(title.poster.clone());
     }
-    Ok(show(http, ask, &title.ids)?.and_then(|show| show.picture(false)))
+    Ok(show(http, ask, &title.ids, &[&title.name], title.year)?.and_then(|show| show.picture(false)))
 }
 
-/// TVmaze's own entry of a show, by any of the ids it is known by there.
-fn show(http: &dyn Http, ask: &Ask, ids: &Ids) -> Result<Option<Show>> {
+/// TVmaze's own entry of a show, by any of the ids it is known by there. One found by
+/// another place's id has to be called the same or be of the same time too: a slip among
+/// the ids Wikidata has would show another one's picture.
+fn show(http: &dyn Http, ask: &Ask, ids: &Ids, names: &[&str], from: Option<u16>) -> Result<Option<Show>> {
     let url = match (ids.tvmaze, ids.imdb.as_deref().filter(|id| imdb(id)), ids.tvdb) {
         (Some(id), _, _) => format!("{MAZE}/shows/{id}"),
         (_, Some(id), _) => format!("{MAZE}/lookup/shows?imdb={id}"),
         (_, _, Some(id)) => format!("{MAZE}/lookup/shows?thetvdb={id}"),
         _ => return Ok(None),
     };
-    match ask.keeping(http, 7 * 24 * HOUR).get(&url) {
-        Ok(text) => Ok(Some(serde_json::from_str(&text)?)),
-        Err(Error::NotFound(_) | Error::Status { code: 404, .. }) => Ok(None),
-        Err(e) => Err(e),
-    }
+    let found: Show = match ask.keeping(http, 7 * 24 * HOUR).get(&url) {
+        Ok(text) => serde_json::from_str(&text)?,
+        Err(Error::NotFound(_) | Error::Status { code: 404, .. }) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let plain = |name: &str| crate::meta::plain_name(&crate::absent::folded(name));
+    let named = names.iter().any(|name| plain(name) == plain(&found.name));
+    let of_then =
+        from.zip(found.premiered.as_deref().and_then(year)).is_some_and(|(one, other)| one.abs_diff(other) < 2);
+    let both = ids.imdb.is_some() && ids.tvdb.is_some();
+    let other_id = both && found.externals.as_ref().is_some_and(|other| other.thetvdb == ids.tvdb);
+    Ok((ids.tvmaze.is_some() || named || of_then || other_id).then_some(found))
 }
 
 /// The Wikidata item of a title, by whichever id is known.
@@ -603,9 +618,8 @@ pub(super) fn entity(http: &dyn Http, ids: &Ids, kind: Kind, language: &str) -> 
     let item = match ids.wikidata.clone().filter(|item| is_item(item)) {
         Some(item) => Some(item),
         None => {
-            let tmdb = if kind == Kind::Movie { "P4947" } else { "P4983" }; // (not shown)
             let mut by = Vec::new();
-            by.extend(ids.tmdb.map(|number| format!("{tmdb}={number}")));
+            by.extend(ids.tmdb.map(|number| format!("{}={number}", numbered(kind))));
             by.extend(ids.tvmaze.map(|number| format!("P8600={number}")));
             by.extend(ids.imdb.as_deref().filter(|id| imdb(id)).map(|id| format!("P345={id}")));
             let mut found = None;
@@ -623,6 +637,14 @@ pub(super) fn entity(http: &dyn Http, ids: &Ids, kind: Kind, language: &str) -> 
     Ok(wikidata::entities(http, &[item], &language)?.into_iter().next())
 }
 
+/// Where Wikidata has TMDB's number of a movie, and of a show.
+fn numbered(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Movie => "P4947", // (not shown)
+        Kind::Show => "P4983",  // (not shown)
+    }
+}
+
 pub(super) fn ids_of(id: TitleId) -> Ids {
     let mut ids = Ids::default();
     match id.place {
@@ -635,9 +657,8 @@ pub(super) fn ids_of(id: TitleId) -> Ids {
 
 fn ids(entity: &Value, kind: Kind) -> Ids {
     let first = |property: &str| wikidata::strings(entity, property).into_iter().next();
-    let tmdb = if kind == Kind::Movie { "P4947" } else { "P4983" }; // (not shown)
     Ids {
-        tmdb: first(tmdb).and_then(|id| positive(&id)),
+        tmdb: first(numbered(kind)).and_then(|id| positive(&id)),
         imdb: first("P345").filter(|id| imdb(id)),
         tvdb: first("P4835").and_then(|id| positive(&id)),
         tvmaze: first("P8600").and_then(|id| positive(&id)),
@@ -662,9 +683,24 @@ pub(super) fn details(http: &dyn Http, ask: &Ask, id: TitleId) -> Result<Details
     let kept = ask.keeping(http, 3 * 24 * HOUR);
     let entity = entity(&kept, &ids_of(id), id.kind, &ask.language)?;
     let mut known = entity.as_ref().map(|entity| ids(entity, id.kind)).unwrap_or_else(|| ids_of(id));
+    match (id.place, known.tmdb) {
+        // (An item can have two: the one it was opened by is the one that goes on.)
+        (Place::Tmdb, _) => known.tmdb = Some(id.number),
+        // Its number, if no other item has it too: else the page would be the other's the
+        // next time, and with a key it would have the other's services now.
+        (_, Some(number)) => {
+            let held = wikidata::holding(&kept, &[format!("{}={number}", numbered(id.kind))]);
+            known.tmdb = known.tmdb.filter(|_| !held.is_ok_and(|items| items.len() > 1));
+        }
+        _ => {}
+    }
+    let page = entity.as_ref().map(|entity| of_entity(&kept, ask, entity, id, &known)).transpose()?;
     // (A title without an item can still be a show of TVmaze's.)
+    let english = entity.as_ref().and_then(|entity| wikidata::text_in(entity, "labels", "en"));
+    let title = page.as_ref().map(|page| &page.title);
+    let names: Vec<&str> = title.map(|title| title.name.as_str()).into_iter().chain(english.as_deref()).collect();
     let show = match id.kind {
-        Kind::Show => show(http, ask, &known),
+        Kind::Show => show(http, ask, &known, &names, title.and_then(|title| title.year)),
         Kind::Movie => Ok(None),
     };
     let show = match (show, &entity) {
@@ -673,8 +709,8 @@ pub(super) fn details(http: &dyn Http, ask: &Ask, id: TitleId) -> Result<Details
         (Err(e), None) => return Err(e),
     };
     let from_show = show.as_ref().and_then(Show::title);
-    let mut page = match (&entity, from_show.clone()) {
-        (Some(entity), _) => of_entity(&kept, ask, entity, id, &known)?,
+    let mut page = match (page, from_show.clone()) {
+        (Some(page), _) => page,
         (None, Some(title)) => bare(title),
         (None, None) => return Err(Error::NotFound("This title could not be found.".into())),
     };

@@ -5,7 +5,7 @@
 use crumpet_fetch::http::Http;
 use crumpet_fetch::parental::Policy;
 use crumpet_fetch::watch::{
-    self, links, open, Ask, Deal, Details, Guide, Kind, Page, Paid, Sort, Title, TitleId, Wanted,
+    self, front, links, open, Ask, Deal, Details, Guide, Kind, Page, Paid, Sort, Title, TitleId, Wanted,
 };
 use std::path::Path;
 
@@ -27,6 +27,7 @@ pub fn run(
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         [] => services(http, &ask)?,
+        ["front"] => home(http, &ask),
         ["on", service, rest @ ..] => on(http, &ask, service, rest)?,
         ["find", words @ ..] if !words.is_empty() => {
             print(&watch::find(http, &ask, &words.join(" ")).map_err(|e| e.to_string())?)
@@ -45,7 +46,7 @@ pub fn run(
                 println!("{:<18} {} (season {}{number}) {}", episode.on, episode.show.name, episode.season, episode.name);
             }
         }
-        _ => return Err("watch, watch on <service> [movies|shows] [newest] [buy] [page], watch find <words>, watch show <id> or watch new".into()),
+        _ => return Err("watch, watch front, watch on <service> [movies|shows] [newest] [buy] [page], watch find <words>, watch show <id> or watch new".into()),
     }
     println!();
     for (words, link) in watch::credits(ask.guide()) {
@@ -66,6 +67,19 @@ fn services(http: &dyn Http, ask: &Ask) -> Result<(), String> {
     Ok(())
 }
 
+/// The front page's rows, each with its first titles.
+fn home(http: &dyn Http, ask: &Ask) {
+    let theirs = front::Theirs::default();
+    for row in front::rows(ask, &watch::services(http, ask), &theirs, None) {
+        let service = row.service().map(|service| format!("{}: ", service.name)).unwrap_or_default();
+        let said = match row.read(http, ask, &theirs, crumpet_fetch::library::now_unix()) {
+            Ok(shown) => shown.cards.iter().take(6).map(|card| card.name.clone()).collect::<Vec<_>>().join(", "),
+            Err(e) => e.to_string(),
+        };
+        println!("{service}{}\n    {said}", row.title());
+    }
+}
+
 fn on(http: &dyn Http, ask: &Ask, service: &str, rest: &[&str]) -> Result<(), String> {
     let services = watch::services(http, ask);
     let service = services.iter().find(|known| known.id == service || known.plugin() == service);
@@ -74,7 +88,8 @@ fn on(http: &dyn Http, ask: &Ask, service: &str, rest: &[&str]) -> Result<(), St
     let sort = if rest.contains(&"newest") { Sort::Newest } else { Sort::Popular };
     let paid = if rest.contains(&"buy") { Paid::RentOrBuy } else { Paid::Included };
     let page = rest.iter().find_map(|word| word.parse().ok()).unwrap_or(1);
-    let page = watch::on(http, ask, service, Wanted { kind, sort, paid, page }).map_err(|e| e.to_string())?;
+    let page =
+        watch::on(http, ask, service, Wanted { sort, paid, page, ..Wanted::first(kind) }).map_err(|e| e.to_string())?;
     print(&page);
     if let Some(note) = &page.note {
         println!("\n{}", note.plainly());
