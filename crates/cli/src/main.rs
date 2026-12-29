@@ -1106,6 +1106,8 @@ fn library(catalog: &Catalog, state_path: &Files, check: bool) {
     }
     for (i, app) in state.library.iter().enumerate() {
         let status = match statuses[i].as_ref() {
+            // (Nobody here can look, so nobody says that it is up to date.)
+            Some(_) if app.id.starts_with("amazon:") => "updates come from Amazon's own app".to_string(),
             Some(UpdateStatus::Available { version, .. }) if *version == app.skipped_version => {
                 format!("up to date (skipping {version})")
             }
