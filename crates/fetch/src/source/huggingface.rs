@@ -731,18 +731,18 @@ impl Source for HuggingFace {
         let typed = query.trim().to_lowercase();
         // What kind of thing it is, not the name of one.
         const KIND: [&str; 12] = [
-            "ai",
-            "ai model",
-            "ai models",
-            "ai chat",
-            "chatbot",
-            "llm",
-            "llms",
-            "local ai",
-            "local llm",
-            "gguf",
-            "language model",
-            "language models",
+            "ai",              // (not shown)
+            "ai model",        // (not shown)
+            "ai models",       // (not shown)
+            "ai chat",         // (not shown)
+            "chatbot",         // (not shown)
+            "llm",             // (not shown)
+            "llms",            // (not shown)
+            "local ai",        // (not shown)
+            "local llm",       // (not shown)
+            "gguf",            // (not shown)
+            "language model",  // (not shown)
+            "language models", // (not shown)
         ];
         if KIND.contains(&typed.as_str()) {
             return self.well_known(limit);

@@ -51,6 +51,7 @@ impl Jan {
                 let app = app.into_iter().find(|app| app.is_dir())?;
                 let start = (PathBuf::from("open"), vec!["-a".into(), app.into()]); // (not shown)
                 Some(Jan { own: home.join("Library/Application Support/Jan"), start })
+                // (not shown)
             }
             // [Where its two installers put it, as the tool that builds them does by
             // itself; not seen on a Windows.]
