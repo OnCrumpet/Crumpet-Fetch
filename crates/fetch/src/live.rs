@@ -11,7 +11,7 @@
 //!
 //! What Twitch's terms (read on 2026-12-29,
 //! <https://legal.twitch.com/legal/developer-agreement/>) ask, and what is done here:
-//! nothing of an answer is written to disk, as a stream is over soon; each one leads to
+//! nothing of an answer, nor its pictures, is written to disk, as a stream is over soon; each one leads to
 //! its page on Twitch, whose own player is the only one that may play it; and it is said
 //! to be Twitch's.
 //!
@@ -31,6 +31,8 @@ use serde_json::Value;
 pub const MOST: usize = 12;
 /// The longest answer read: far more than [`MOST`] streams are.
 const MOST_BYTES: usize = 256 * 1024;
+/// The largest picture fetched: one of 440 by 248 is about 30 kB.
+const MOST_PICTURE: u64 = 1024 * 1024;
 /// The most letters of a stream's title and of a channel's name.
 const LONGEST_TITLE: usize = 140;
 const LONGEST_NAME: usize = 50;
@@ -168,6 +170,15 @@ fn picture(address: &str) -> String {
     address.replace("{width}x{height}", "440x248")
 }
 
+/// The picture itself, to be decoded by whoever shows it. Kept nowhere: it is another one
+/// in a few minutes, at the same address. None where there is none or it did not come.
+pub fn picture_of(http: &dyn Http, stream: &Stream) -> Option<Vec<u8>> {
+    if stream.picture.is_empty() {
+        return None;
+    }
+    http.get_only_now(&stream.picture, &|url| url.starts_with(PICTURES), MOST_PICTURE).ok()
+}
+
 /// Somebody's words as one line of at most `most` letters, without the marks that turn
 /// the writing around or hide in it: they would reach into the text beside it.
 fn line(text: &str, most: usize) -> String {
@@ -201,8 +212,12 @@ mod tests {
                 Err(_) => Err(Error::Network("offline".into())),
             }
         }
+        fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, max: u64) -> Result<Vec<u8>> {
+            assert!(fits(url) && !fits("https://192.168.1.1/a.jpg") && max < 5_000_000);
+            Ok(b"a picture".to_vec())
+        }
         fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
-            Err(Error::NotFound(url.into()))
+            panic!("{url} was put on the disk")
         }
     }
 
@@ -239,6 +254,9 @@ mod tests {
         assert_eq!((found[1].name.as_str(), found[1].link.as_str()), ("トレイル", "https://www.twitch.tv/trailmix"));
         assert_eq!((found[1].language.as_str(), found[1].picture.as_str()), ("", ""));
         assert_eq!(found.len(), 2);
+        // Its picture is fetched without being kept, and from nowhere else.
+        assert_eq!(picture_of(&web, &found[0]).as_deref(), Some(b"a picture".as_slice()));
+        assert_eq!(picture_of(&web, &found[1]), None);
     }
 
     #[test]
@@ -318,5 +336,6 @@ mod tests {
         assert_eq!(names, ["Lantern Lena", "Trailmix", "Slow Sunday", "Nadia Plays"]);
         assert!(ask("4100020").unwrap().is_empty());
         assert!(ask("4100030").is_err());
+        assert!(picture_of(&crate::demo::DemoHttp, &ask("4100010").unwrap()[0]).unwrap().starts_with(b"\x89PNG"));
     }
 }

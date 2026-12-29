@@ -98,8 +98,9 @@ async function streaming({ igdb, language }, env) {
   // Those in the person's language first, then the most watched in any.
   const near = await twitch("streams", [...asked, ["language", language]], env);
   const all = near.length >= ENOUGH ? near : [...near, ...(await twitch("streams", asked, env))];
+  // (One in both is there once, at its first place.)
   const live = new Map();
-  for (const one of all) if (one?.user_id && one.type === "live" && !live.has(one.user_id)) live.set(one.user_id, one);
+  for (const one of all) if (one?.user_id && one.type === "live") live.set(one.user_id, one);
   if (!live.size) return [];
   // What a channel says is in its streams (gambling, sexual themes...) is not with the
   // streams. One without an answer goes on without `labels`, and the app leaves it out.

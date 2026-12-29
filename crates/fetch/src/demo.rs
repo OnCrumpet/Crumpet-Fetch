@@ -1016,6 +1016,14 @@ fn steam_details(game: &(u64, &str, &str, &str, u64, u64, bool)) -> Value {
     } } })
 }
 
+/// The drawn stand-in for a screenshot that this is the address of.
+fn drawn(url: &str) -> Option<Vec<u8>> {
+    let at = url.find("/docs/screenshot-")?;
+    let variant = url[at..].bytes().filter(u8::is_ascii_digit).map(|d| (d - b'0') as usize).next().unwrap_or(1);
+    let seed = url.bytes().take(at).fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+    Some(mock_screenshot(seed, variant))
+}
+
 pub struct DemoHttp;
 
 /// The fictional GOG account's saves in GOG's cloud, by name: each as it is, and the
@@ -1955,6 +1963,13 @@ impl Http for DemoHttp {
         Err(Error::NotFound("that address".to_string()))
     }
 
+    fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, _: u64) -> Result<Vec<u8>> {
+        match drawn(url).filter(|_| fits(url)) {
+            Some(picture) => Ok(picture),
+            None => Ok(self.get_only(url, fits)?.0.into_bytes()),
+        }
+    }
+
     fn get_private(&self, url: &str) -> Result<String> {
         if let Some((_, asked)) = url.split_once("/v1/live?igdb=") {
             let language = asked.split("&language=").nth(1).unwrap_or("en");
@@ -2197,13 +2212,10 @@ impl Http for DemoHttp {
             return Err(Error::NotFound(url.to_string()));
         }
         // Their READMEs do show the app: a drawn stand-in for a screenshot.
-        if let Some(at) = url.find("/docs/screenshot-") {
-            let variant = url[at..].bytes().filter(u8::is_ascii_digit).map(|d| (d - b'0') as usize).next().unwrap_or(1);
-            let seed = url.bytes().take(at).fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+        if let Some(bytes) = drawn(url) {
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let bytes = mock_screenshot(seed, variant);
             progress(bytes.len() as u64, Some(bytes.len() as u64));
             std::fs::write(dest, &bytes)?;
             return Ok(hex(&Sha256::digest(&bytes)));

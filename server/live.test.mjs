@@ -100,6 +100,19 @@ test("a game with two numbers is asked for by both, and one Twitch does not have
   assert.equal(asked("streams").length, 0);
 });
 
+test("a game Twitch does not have is looked for again after an hour", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const { games } = twitch;
+  twitch.games = () => [];
+  await get();
+  t.mock.timers.tick(59 * 60 * 1000);
+  await get();
+  assert.equal(asked("games").length, 1);
+  t.mock.timers.tick(60 * 1000);
+  twitch.games = games;
+  assert.equal((await (await get()).json()).streams.length, 4);
+});
+
 test("nobody streaming it is an answer", async () => {
   twitch.streams = () => [];
   const answer = await get();
