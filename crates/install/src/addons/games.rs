@@ -1,0 +1,233 @@
+//! Where the games that add-ons go into are on this device. Only looked at here: nothing
+//! is written, and nothing of another launcher's is changed.
+
+use super::{Kept, Told};
+use crate::install::Dirs;
+use crumpet_fetch::addons::{Place, Warcraft};
+use crumpet_fetch::error::Result;
+use crumpet_fetch::platform::{Os, Platform};
+use crumpet_fetch::source::steam;
+use std::path::{Path, PathBuf};
+
+/// Which game a folder holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Game {
+    /// World of Warcraft, and which of its versions are in the folder.
+    Warcraft(Vec<Warcraft>),
+    /// A game made with Unity, by its number at Steam.
+    Steam(u64),
+}
+
+/// Which system the game in a folder is built for, and how it runs here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Build {
+    Windows,
+    /// Built for Windows, and run on Linux by Proton.
+    Proton,
+    Linux,
+    Mac,
+}
+
+/// A game on this device, for add-ons to go into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameFolder {
+    pub game: Game,
+    pub name: String,
+    pub path: PathBuf,
+    pub build: Build,
+    /// The person said where it is (see [`super::remember_folder`]).
+    pub chosen: bool,
+}
+
+const WARCRAFT: &str = "World of Warcraft"; // (not shown)
+
+/// The places games are looked for in, in one value, so that a test can name its own.
+#[derive(Debug, Clone)]
+pub(super) struct Places {
+    pub os: Os,
+    /// Where World of Warcraft may be, each a folder that may not be there.
+    pub warcraft: Vec<PathBuf>,
+    /// Steam's `steamapps` folders.
+    pub steam: Vec<PathBuf>,
+}
+
+impl Places {
+    pub(super) fn of(dirs: &Dirs, platform: &Platform) -> Places {
+        let steam = steam::default_libraries(platform.os);
+        let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+        let warcraft = match platform.os {
+            Os::Windows => {
+                let named = ["ProgramFiles(x86)", "ProgramFiles"].iter().filter_map(|name| var(name)); // (not shown)
+                let mut roots: Vec<PathBuf> = named.collect();
+                // (Not every letter: a drive on the network that is away takes long to say so.)
+                for drive in 'C'..='G' {
+                    let drive = PathBuf::from(format!("{drive}:\\")); // (not shown)
+                    let below = ["Program Files (x86)", "Program Files", "Games"].map(|name| drive.join(name)); // (not shown)
+                    roots.push(drive);
+                    roots.extend(below);
+                }
+                roots.into_iter().map(|root| root.join(WARCRAFT)).collect()
+            }
+            Os::MacOs => vec![Path::new("/Applications").join(WARCRAFT)], // (not shown)
+            Os::Linux => {
+                let home = var("HOME").unwrap_or_default();
+                in_prefixes(&prefixes(&crate::winrun::root(dirs), &home, &steam))
+            }
+            _ => Vec::new(),
+        };
+        Places { os: platform.os, warcraft, steam }
+    }
+}
+
+/// The Windows folders ("prefixes") of programs on Linux: Crumpet's own, and where other
+/// launchers keep theirs unless told otherwise.
+/// \[Where each keeps them is as its documentation says. None was tried with the game.\]
+pub(super) fn prefixes(own: &Path, home: &Path, steam: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found = vec![home.join(".wine")]; // (not shown)
+    let inside = |folder: PathBuf| -> Vec<PathBuf> {
+        let mut all: Vec<PathBuf> =
+            std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+        all.sort();
+        all
+    };
+    found.extend(inside(own.to_path_buf()).into_iter().map(|folder| folder.join("prefix"))); // (not shown)
+    let others = [
+        "Games",                                                // (not shown) Lutris
+        "Games/Heroic/Prefixes",                                // (not shown)
+        "Games/Heroic/Prefixes/default",                        // (not shown)
+        ".local/share/bottles/bottles",                         // (not shown)
+        ".var/app/com.usebottles.bottles/data/bottles/bottles", // (not shown)
+        ".local/share/wineprefixes",                            // (not shown)
+        "Faugus",                                               // (not shown)
+    ];
+    let steam = steam.iter().map(|library| library.join("compatdata")); // (not shown)
+    for folder in others.iter().map(|other| home.join(other)).chain(steam).flat_map(inside) {
+        // (Proton keeps its Windows one folder further down.)
+        found.push(folder.join("pfx")); // (not shown)
+        found.push(folder);
+    }
+    found.retain(|prefix| prefix.join("drive_c").is_dir()); // (not shown)
+    found
+}
+
+/// Where World of Warcraft would be in each of these.
+pub(super) fn in_prefixes(prefixes: &[PathBuf]) -> Vec<PathBuf> {
+    let below = ["Program Files (x86)", "Program Files", "Games", ""]; // (not shown)
+    prefixes.iter().flat_map(|prefix| below.map(|name| prefix.join("drive_c").join(name).join(WARCRAFT))).collect()
+}
+
+/// The names in a folder, as they are written on the disk.
+fn names_in(folder: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.filter_map(|entry| entry.file_name().into_string().ok()).collect()
+}
+
+/// The versions of World of Warcraft in this folder: each has the game's program in it. A
+/// folder of the right name alone is left behind by an uninstall, with the person's
+/// settings in it.
+pub(super) fn warcraft_in(folder: &Path) -> Vec<Warcraft> {
+    const PROGRAMS: [&str; 4] = ["wow.exe", "wowclassic.exe", "wow-arm64.exe", "wowclassic-arm64.exe"]; // (not shown)
+    const MAC: [&str; 2] = ["world of warcraft.app", "world of warcraft classic.app"]; // (not shown)
+    let has = |version: &Warcraft| {
+        let folder = folder.join(version.folder());
+        names_in(&folder).iter().any(|name| {
+            let (low, path) = (name.to_lowercase(), folder.join(name));
+            (PROGRAMS.contains(&low.as_str()) && path.is_file()) || (MAC.contains(&low.as_str()) && path.is_dir())
+        })
+    };
+    Warcraft::ALL.into_iter().filter(has).collect()
+}
+
+/// A game made with Unity in this folder: what it is built for and its program. Unity
+/// keeps a game's data in a folder named after the program.
+pub(super) fn unity_in(folder: &Path, os: Os) -> Option<(Build, PathBuf)> {
+    let names = names_in(folder);
+    let data = "_Data"; // (not shown)
+    let windows = if os == Os::Linux { Build::Proton } else { Build::Windows };
+    let on_windows = names.iter().filter_map(|name| name.strip_suffix(data)).find_map(|game| {
+        let program = names.iter().find(|name| name.eq_ignore_ascii_case(&format!("{game}.exe")))?;
+        Some((windows, folder.join(program)))
+    });
+    let on_linux = || {
+        names.iter().filter_map(|name| name.strip_suffix(data)).find_map(|game| {
+            let program = [".x86_64", ".x86", ""].map(|end| folder.join(format!("{game}{end}"))); // (not shown)
+            Some((Build::Linux, program.into_iter().find(|program| program.is_file())?))
+        })
+    };
+    let on_a_mac = || {
+        let app = names.iter().map(|name| folder.join(name)).find(|app| {
+            app.extension().is_some_and(|end| end == "app") && app.join("Contents/Resources/Data").is_dir()
+            // (not shown)
+        })?;
+        Some((Build::Mac, app))
+    };
+    on_windows.or_else(on_linux).or_else(on_a_mac)
+}
+
+fn warcraft(places: &Places, chosen: &[PathBuf]) -> Vec<GameFolder> {
+    let build = match places.os {
+        Os::Windows => Build::Windows,
+        Os::MacOs => Build::Mac,
+        _ => Build::Proton,
+    };
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let all = chosen.iter().map(|path| (path, true)).chain(places.warcraft.iter().map(|path| (path, false)));
+    all.filter_map(|(path, chosen)| {
+        let versions = warcraft_in(path);
+        // (One folder can be reached by several ways: Steam's own is linked to.)
+        let real = std::fs::canonicalize(path).ok().filter(|real| !versions.is_empty() && !seen.contains(real))?;
+        seen.push(real);
+        let name = WARCRAFT.to_string();
+        Some(GameFolder { game: Game::Warcraft(versions), name, path: path.clone(), build, chosen })
+    })
+    .collect()
+}
+
+fn from_steam(places: &Places, number: u64) -> Option<GameFolder> {
+    let (path, name) = steam::installed_folder(&places.steam, &number.to_string())?;
+    let (build, _) = unity_in(&path, places.os)?;
+    Some(GameFolder { game: Game::Steam(number), name, path, build, chosen: false })
+}
+
+/// Where the game that `place` names is on this device: none, one, or several (World of
+/// Warcraft in two launchers).
+pub fn find_game(dirs: &Dirs, platform: &Platform, place: &Place) -> Vec<GameFolder> {
+    find_in(&Places::of(dirs, platform), &chosen(dirs), place)
+}
+
+pub(super) fn find_in(places: &Places, chosen: &[PathBuf], place: &Place) -> Vec<GameFolder> {
+    match place {
+        Place::Warcraft(_) => warcraft(places, chosen),
+        Place::BepInEx(number) | Place::BepInExItself(number) => from_steam(places, *number).into_iter().collect(),
+    }
+}
+
+/// Every game on this device that add-ons can go into: World of Warcraft, and Steam's games
+/// made with Unity. (Whether anybody publishes add-ons for one is for finding to say.)
+pub fn games_here(dirs: &Dirs, platform: &Platform) -> Vec<GameFolder> {
+    all_in(&Places::of(dirs, platform), &chosen(dirs))
+}
+
+pub(super) fn all_in(places: &Places, chosen: &[PathBuf]) -> Vec<GameFolder> {
+    let steams = steam::installed_games(&places.steam);
+    let numbers = steams.iter().filter_map(|(id, _)| id.parse().ok());
+    warcraft(places, chosen).into_iter().chain(numbers.filter_map(|number| from_steam(places, number))).collect()
+}
+
+/// The folders the person chose. (With a list that cannot be read, the usual places are
+/// still looked in; installing says what is wrong.)
+fn chosen(dirs: &Dirs) -> Vec<PathBuf> {
+    Kept::open(dirs).map(|kept| kept.folders).unwrap_or_default()
+}
+
+/// The World of Warcraft that somebody means by `path`: that folder, the one it is in, or
+/// one inside it. People choose `_retail_`, or the folder all their games are in.
+pub(super) fn meant_by(path: &Path) -> Result<PathBuf> {
+    let near = [Some(path.to_path_buf()), Some(path.join(WARCRAFT))];
+    let above = path.ancestors().skip(1).take(3).map(|folder| Some(folder.to_path_buf()));
+    near.into_iter().chain(above).flatten().find(|folder| !warcraft_in(folder).is_empty()).ok_or_else(|| {
+        Told::new("World of Warcraft isn't in that folder.")
+            .detail("Choose the folder that has _retail_, _classic_ or _classic_era_ in it, with the game installed.")
+            .into()
+    })
+}

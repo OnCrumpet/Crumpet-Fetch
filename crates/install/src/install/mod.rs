@@ -951,7 +951,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The SHA-256 of a file on the disk, as a download's is given.
-fn sha256_of(file: &Path) -> Result<String> {
+pub(crate) fn sha256_of(file: &Path) -> Result<String> {
     digest_of::<sha2::Sha256>(file)
 }
 

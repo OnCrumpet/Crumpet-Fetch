@@ -240,6 +240,23 @@ pub fn is_installed(libraries: &[PathBuf], id: &str) -> bool {
     manifest_state(libraries, id).is_some_and(|state| state.installed)
 }
 
+/// Where Steam has put game `id`, wholly installed, and its name: the folder its manifest
+/// names under `common`, beside that manifest. Only a plain name is followed: one that
+/// led out of the library would be somebody else's writing.
+pub fn installed_folder(libraries: &[PathBuf], id: &str) -> Option<(PathBuf, String)> {
+    if !crate::model::valid_key(SourceKind::Steam, id) {
+        return None;
+    }
+    libraries.iter().find_map(|library| {
+        let text = std::fs::read_to_string(library.join(format!("appmanifest_{id}.acf"))).ok()?;
+        let named = manifest_value(&text, "installdir")?;
+        let plain = !matches!(named.as_str(), "" | "." | "..") && !named.contains(['/', '\\', ':']);
+        let folder = library.join("common").join(&named);
+        (plain && ManifestState::read(&text).installed && folder.is_dir())
+            .then(|| (folder, manifest_value(&text, "name").unwrap_or(named)))
+    })
+}
+
 /// Everything Steam has installed: its number at Steam and its name, read from the
 /// files Steam keeps beside its library. Steam's own tools and runtimes are left out.
 pub fn installed_games(libraries: &[PathBuf]) -> Vec<(String, String)> {

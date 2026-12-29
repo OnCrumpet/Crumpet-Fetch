@@ -1,0 +1,875 @@
+use super::games::{all_in, find_in, in_prefixes, prefixes, Places};
+use super::*;
+use crumpet_fetch::model::SourceKind;
+use crumpet_fetch::platform::Platform;
+use std::io::Write;
+
+/// One file of a zip, as a hostile one may be written: any name, kind and flags.
+struct Raw {
+    name: Vec<u8>,
+    data: Vec<u8>,
+    mode: u32,
+    flags: u16,
+    /// What it says it unpacks to, where that is not true.
+    says: Option<u32>,
+}
+
+fn raw(name: &str, data: &[u8]) -> Raw {
+    Raw { name: name.as_bytes().to_vec(), data: data.to_vec(), mode: 0, flags: 0x800, says: None }
+}
+
+fn crc(data: &[u8]) -> u32 {
+    !data.iter().fold(!0u32, |crc, byte| {
+        (0..8).fold(crc ^ u32::from(*byte), |crc, _| if crc & 1 == 1 { crc >> 1 ^ 0xEDB8_8320 } else { crc >> 1 })
+    })
+}
+
+/// A zip written by hand: a library would not write the ones that matter here.
+fn zip_of(files: &[Raw]) -> Vec<u8> {
+    let (mut out, mut list) = (Vec::new(), Vec::new());
+    for file in files {
+        let at = out.len() as u32;
+        let mut both = Vec::new();
+        both.extend(file.flags.to_le_bytes());
+        both.extend([0, 0, 0, 0, 0x21, 0x5a]);
+        both.extend(crc(&file.data).to_le_bytes());
+        both.extend((file.data.len() as u32).to_le_bytes());
+        both.extend(file.says.unwrap_or(file.data.len() as u32).to_le_bytes());
+        both.extend((file.name.len() as u16).to_le_bytes());
+        both.extend([0, 0]);
+        out.extend(b"PK\x03\x04\x14\x00");
+        out.extend(&both);
+        out.extend(&file.name);
+        out.extend(&file.data);
+        list.extend(b"PK\x01\x02\x14\x03\x14\x00");
+        list.extend(&both);
+        list.extend([0; 6]);
+        list.extend((file.mode << 16).to_le_bytes());
+        list.extend(at.to_le_bytes());
+        list.extend(&file.name);
+    }
+    let (at, count) = (out.len() as u32, (files.len() as u16).to_le_bytes());
+    out.extend(&list);
+    out.extend(b"PK\x05\x06\0\0\0\0");
+    out.extend(count);
+    out.extend(count);
+    out.extend((list.len() as u32).to_le_bytes());
+    out.extend(at.to_le_bytes());
+    out.extend([0, 0]);
+    out
+}
+
+fn plain_zip(files: &[(&str, &str)]) -> Vec<u8> {
+    zip_of(&files.iter().map(|(name, text)| raw(name, text.as_bytes())).collect::<Vec<_>>())
+}
+
+/// A site that has one file.
+struct Site(Vec<u8>);
+
+impl Http for Site {
+    fn get(&self, url: &str) -> Result<String> {
+        panic!("nothing is asked but the file: {url}")
+    }
+    fn download(&self, _: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        use sha2::Digest;
+        std::fs::create_dir_all(dest.parent().unwrap())?;
+        if !progress(self.0.len() as u64, None) {
+            return Err(Error::Cancelled);
+        }
+        std::fs::write(dest, &self.0)?;
+        Ok(crumpet_fetch::http::hex(&sha2::Sha256::digest(&self.0)))
+    }
+}
+
+/// A device of its own for one test, gone when the test is over.
+struct Device {
+    root: PathBuf,
+    dirs: Dirs,
+}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn write(path: PathBuf, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn device(tag: &str) -> Device {
+    let root = std::env::temp_dir().join(format!("crumpet-addons-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut dirs = Dirs::for_current_user();
+    dirs.config = root.join("config");
+    dirs.cache = root.join("cache");
+    dirs.applications = root.join("Applications");
+    dirs.downloads = root.join("Downloads");
+    std::fs::create_dir_all(&root).unwrap();
+    Device { root, dirs }
+}
+
+const ADDONS: &str = "_retail_/Interface/AddOns";
+
+impl Device {
+    /// World of Warcraft, as it is today and as it first was, with the person's settings.
+    fn warcraft(&self) -> GameFolder {
+        let path = self.root.join("World of Warcraft");
+        write(path.join("_retail_/Wow.exe"), "MZ");
+        write(path.join("_classic_era_/WowClassic.exe"), "MZ");
+        write(path.join("_retail_/WTF/Config.wtf"), "SET mine");
+        // Left by an uninstall: no program, so not the game.
+        write(path.join("_classic_/WTF/Config.wtf"), "SET old");
+        let places = Places { os: Os::Windows, warcraft: vec![path], steam: vec![] };
+        find_in(&places, &[], &Place::Warcraft(vec![])).pop().unwrap()
+    }
+
+    /// A game from Steam made with Unity, for Windows, on Linux.
+    fn unity(&self) -> GameFolder {
+        let steam = self.root.join("steamapps");
+        write(
+            steam.join("appmanifest_892970.acf"),
+            "\"AppState\"\n{\n\"name\" \"Vikings\"\n\"StateFlags\" \"4\"\n\"installdir\" \"Vikings Game\"\n}",
+        );
+        write(steam.join("common/Vikings Game/vikings.exe"), "MZ");
+        write(steam.join("common/Vikings Game/vikings_Data/level0"), "a level");
+        let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam] };
+        find_in(&places, &[], &Place::BepInEx(892970)).pop().unwrap()
+    }
+
+    fn put(&self, package: &Package, folder: &GameFolder, zip: Vec<u8>) -> Result<Installed> {
+        install(&Site(zip), &self.dirs, package, folder, false, &mut |_, _| true)
+    }
+
+    fn take_over(&self, package: &Package, folder: &GameFolder, zip: Vec<u8>) -> Result<Installed> {
+        install(&Site(zip), &self.dirs, package, folder, true, &mut |_, _| true)
+    }
+}
+
+fn package(id: &str, version: &str, place: Place) -> Package {
+    Package {
+        id: AppId::new(SourceKind::Own, id),
+        name: id.rsplit('/').next().unwrap().to_string(),
+        version: version.into(),
+        url: "https://files.example/one.zip".into(),
+        file_name: "one.zip".into(),
+        size: None,
+        sha256: None,
+        place,
+        needs: vec![],
+    }
+}
+
+fn retail(id: &str, version: &str) -> Package {
+    package(id, version, Place::Warcraft(vec![Warcraft::Retail]))
+}
+
+/// Everything in a folder, with what is in each file: to tell whether anything changed.
+fn all_of(folder: &Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut waiting = vec![folder.to_path_buf()];
+    while let Some(next) = waiting.pop() {
+        for entry in std::fs::read_dir(next).unwrap().flatten() {
+            let path = entry.path();
+            let name = path.strip_prefix(folder).unwrap().to_string_lossy().replace('\\', "/");
+            if entry.file_type().unwrap().is_dir() {
+                waiting.push(path);
+                found.push((format!("{name}/"), String::new()));
+            } else {
+                found.push((name, std::fs::read_to_string(&path).unwrap_or_default()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    all_of(folder).into_iter().map(|(name, _)| name).filter(|name| !name.ends_with('/')).collect()
+}
+
+fn said(result: Result<Installed>) -> Told {
+    result.expect_err("it was installed").told("it")
+}
+
+const BAGS: [(&str, &str); 3] =
+    [("Bags/Bags.toc", "## Title: Bags"), ("Bags/bags.lua", "print(1)"), ("Bags/art/bag.tga", "picture")];
+
+#[test]
+fn an_add_on_goes_into_the_versions_it_is_for_and_leaves_no_trace_when_removed() {
+    let device = device("warcraft");
+    let game = device.warcraft();
+    assert_eq!(game.game, Game::Warcraft(vec![Warcraft::Retail, Warcraft::ClassicEra]));
+    let before = all_of(&game.path);
+    let mut files = BAGS.to_vec();
+    files.extend([("Bags/LICENSE", "free"), ("Bags/thing.xyz", "?"), ("README.md", "hello"), ("docs/a.txt", "hello")]);
+    let every = package("bags", "1.0", Place::Warcraft(Warcraft::ALL.to_vec()));
+    let done = device.put(&every, &game, plain_zip(&files)).unwrap();
+    assert_eq!(done.versions, ["_retail_", "_classic_era_"]);
+    assert_eq!(done.needs_launch_option, None);
+    assert!(done.next_step().contains("/reload"));
+    for version in ["_retail_", "_classic_era_"] {
+        let addons = game.path.join(version).join("Interface/AddOns");
+        // Its own folder and nothing beside it; what the game cannot use stays out.
+        assert_eq!(names(&addons), ["Bags/Bags.toc", "Bags/LICENSE", "Bags/art/bag.tga", "Bags/bags.lua"]);
+    }
+    assert!(!game.path.join("_classic_/Interface").exists());
+    assert_eq!(installed(&device.dirs).unwrap(), std::slice::from_ref(&done));
+    assert!(names(&device.dirs.cache).is_empty(), "the download is gone");
+    assert_eq!(remove(&device.dirs, &done).unwrap(), Removed::default());
+    assert_eq!(all_of(&game.path), before);
+    assert!(installed(&device.dirs).unwrap().is_empty());
+    assert!(matches!(remove(&device.dirs, &done), Err(Error::NotFound(_))));
+}
+
+#[test]
+fn a_file_made_to_do_harm_is_refused_whole_and_the_game_is_as_it_was() {
+    let device = device("hostile");
+    let (warcraft, unity) = (device.warcraft(), device.unity());
+    let before = all_of(&device.root);
+    let mode = |name: &str, mode: u32| Raw { mode, ..raw(name, b"../../WTF") };
+    let locked = Raw { flags: 0x801, ..raw("Bags/a.lua", b"0123456789abcdef") };
+    let larger = Raw { says: Some(3), ..raw("Bags/a.lua", b"more than it says") };
+    let long = format!("Bags/{}.lua", "a".repeat(241));
+    let deep = format!("Bags/{}a.lua", "a/".repeat(30));
+    let mut hostile: Vec<(&str, Vec<Raw>)> = [
+        "/etc/cron.d/x.lua",
+        "../x.lua",
+        "Bags/../../../WTF/Config.wtf",
+        "Bags/./a.lua",
+        "Bags//a.lua",
+        "C:/x.lua",
+        "Bags/C:x.lua",
+        "Bags/a.lua:hidden",
+        "..\\..\\WTF\\Config.wtf",
+        "Bags\\a.lua",
+        "\\\\server\\share\\a.lua",
+        "Bags/aux.lua",
+        "Bags/NUL",
+        "Bags/com1.lua",
+        "Bags/LPT¹.txt",
+        "Bags/a.lua ",
+        "Bags/a.lua.",
+        "Bags /a.lua",
+        "Bags/a\0.lua",
+        "Bags/a\n.lua",
+        "Bags/a?.lua",
+        long.as_str(),
+        deep.as_str(),
+    ]
+    .into_iter()
+    .map(|name| (name, vec![raw(name, b"x")]))
+    .collect();
+    hostile.extend([
+        ("a link", vec![mode("Bags/link.lua", 0o120777)]),
+        ("a link to a folder, and a file through it", vec![mode("Bags/art", 0o120777), raw("Bags/art/a.lua", b"x")]),
+        ("a device", vec![mode("Bags/a.lua", 0o020666)]),
+        ("a pipe", vec![mode("Bags/a.lua", 0o010666)]),
+        ("a folder that is a file", vec![mode("Bags/a.lua", 0o040755)]),
+        ("a file that is a folder", vec![mode("Bags/a.lua/", 0o100644)]),
+        ("two that differ in capitals", vec![raw("Bags/A.lua", b"x"), raw("Bags/a.lua", b"y")]),
+        ("two folders that differ in capitals", vec![raw("Bags/Art/a.lua", b"x"), raw("Bags/art/b.lua", b"y")]),
+        ("two of one name", vec![raw("Bags/a.lua", b"x"), raw("Bags/a.lua", b"y")]),
+        ("a file in a file", vec![raw("Bags/a.lua", b"x"), raw("Bags/a.lua/b.lua", b"y")]),
+        ("one that is locked", vec![locked]),
+        ("one larger than it says", vec![larger]),
+    ]);
+    let loader = [("P/BepInEx/core/BepInEx.dll", "MZ"), ("P/winhttp.dll", "MZ")];
+    for (what, files) in hostile {
+        // Each into every kind of game: beside what would be a good add-on by itself.
+        let with = |good: &[(&str, &str)]| {
+            let mut all: Vec<Raw> = good.iter().map(|(name, text)| raw(name, text.as_bytes())).collect();
+            all.extend(files.iter().map(|one| Raw { name: one.name.clone(), data: one.data.clone(), ..*one }));
+            zip_of(&all)
+        };
+        let told = said(device.put(&retail("bags", "1"), &warcraft, with(&BAGS)));
+        assert!(told.summary.contains("nothing was installed"), "{what}: {told:?}");
+        for place in [Place::BepInEx(892970), Place::BepInExItself(892970)] {
+            // (That one shows once it is unpacked, and a pack's other files never are.)
+            if what == "one larger than it says" && place == Place::BepInExItself(892970) {
+                continue;
+            }
+            let told = said(device.put(&package("a/Mod", "1", place), &unity, with(&loader)));
+            assert!(told.summary.contains("nothing was installed"), "{what}: {told:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&device.dirs.config);
+    let _ = std::fs::remove_dir_all(&device.dirs.cache);
+    assert_eq!(all_of(&device.root), before);
+}
+
+#[test]
+fn a_small_file_that_unpacks_to_a_huge_one_is_refused_before_it_does() {
+    let device = device("bomb");
+    let game = device.warcraft();
+    let packed = |sizes: &[usize]| {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let how = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("Bags/Bags.toc", how).unwrap();
+        for (at, size) in sizes.iter().enumerate() {
+            zip.start_file(format!("Bags/{at}.tga"), how).unwrap();
+            zip.write_all(&vec![0u8; *size]).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    };
+    let mib = 1024 * 1024;
+    let bomb = packed(&[50 * mib, 50 * mib]);
+    assert!(bomb.len() < mib / 4, "{}", bomb.len());
+    let told = said(device.put(&retail("bags", "1"), &game, bomb));
+    assert!(told.summary.contains("larger than an add-on should be"), "{told:?}");
+    // A picture that is all one colour packs as well, and is no bomb.
+    device.put(&retail("bags", "1"), &game, packed(&[20 * mib])).unwrap();
+    // The same, saying that it unpacks to three bytes: found out while it is unpacked, and
+    // not once it has filled the disk.
+    let mut lying = packed(&[20 * mib]);
+    let size = (20 * mib as u32).to_le_bytes();
+    while let Some(at) = lying.windows(4).position(|four| four == size) {
+        lying[at..at + 4].copy_from_slice(&3u32.to_le_bytes());
+    }
+    let mut pieces = 0;
+    let result = install(&Site(lying), &device.dirs, &retail("bags", "2"), &game, false, &mut |_, _| {
+        pieces += 1;
+        true
+    });
+    assert!(said(result).summary.contains("nothing was installed") && pieces < 5, "{pieces}");
+    // Too many files.
+    let many: Vec<Raw> = (0..30_001).map(|n| raw(&format!("Bags/{n}.lua"), b"")).collect();
+    assert_eq!(said(device.put(&retail("many", "1"), &game, zip_of(&many))).summary, told.summary);
+    // Two entries of the list that are one and the same piece of the file.
+    let mut shared = zip_of(&[raw("Bags/Bags.toc", b"x"), raw("Bags/a.lua", b"12345"), raw("Bags/b.lua", b"12345")]);
+    let last = shared.windows(4).rposition(|four| four == b"PK\x01\x02").unwrap();
+    let middle = shared[..last].windows(4).rposition(|four| four == b"PK\x01\x02").unwrap();
+    let where_it_is: Vec<u8> = shared[middle + 42..middle + 46].to_vec();
+    shared[last + 42..last + 46].copy_from_slice(&where_it_is);
+    let told = said(device.put(&retail("shared", "1"), &game, shared));
+    assert!(told.detail.contains("overlap"), "{told:?}");
+}
+
+#[test]
+fn a_program_among_an_add_ons_files_refuses_all_of_it_and_is_named() {
+    let device = device("programs");
+    let (game, unity) = (device.warcraft(), device.unity());
+    let before = all_of(&game.path);
+    let ends = "exe dll bat cmd ps1 js vbs lnk so dylib sh scr msi com jar hta reg EXE so.1";
+    for end in ends.split(' ') {
+        // Also in a folder that would not have been put in at all.
+        for name in [format!("Bags/deep/run.{end}"), format!("other/run.{end}"), format!("run.{end}")] {
+            let mut files = BAGS.to_vec();
+            files.push((&name, "x"));
+            let told = said(device.put(&retail("bags", "1"), &game, plain_zip(&files)));
+            assert!(told.detail.ends_with(&name), "{name}: {told:?}");
+        }
+    }
+    assert_eq!(all_of(&game.path), before);
+    // A plug-in for BepInEx is a library, and may be; what a person would start may not.
+    let mod_of = package("maker/Mod", "1", Place::BepInEx(892970));
+    let told = said(device.put(&mod_of, &unity, plain_zip(&[("Mod.dll", "MZ"), ("setup.bat", "x")])));
+    assert!(told.detail.ends_with("setup.bat"), "{told:?}");
+    // Nor may a pack of the loader bring a library or a script the loader does not have.
+    let pack = package("maker/BepInExPack", "1", Place::BepInExItself(892970));
+    for more in ["P/version.dll", "P/other.sh", "P/BepInEx/core/run.exe", "P/vikings_Data/Managed/a.dll"] {
+        let files = [("P/BepInEx/core/BepInEx.dll", "MZ"), ("P/winhttp.dll", "MZ"), (more, "MZ")];
+        assert!(said(device.put(&pack, &unity, plain_zip(&files))).detail.ends_with(more), "{more}");
+    }
+}
+
+#[test]
+fn only_folders_with_a_toc_of_their_own_name_are_add_ons() {
+    let device = device("toc");
+    let game = device.warcraft();
+    let zip = plain_zip(&[
+        ("Bags_Options/Bags_Options-Classic.toc", "x"),
+        ("Bags_Data/bags_data_Mainline.toc", "x"),
+        ("Wrapped-1.0/Bags/Bags.toc", "x"),
+        ("Other/Bags.toc", "x"),
+        ("Bags/BagsMore.toc", "x"),
+    ]);
+    device.put(&retail("bags", "1"), &game, zip).unwrap();
+    let put = ["Bags_Data/bags_data_Mainline.toc", "Bags_Options/Bags_Options-Classic.toc"];
+    assert_eq!(names(&game.path.join(ADDONS)), put);
+    for none in [&[("Bags.toc", "x")][..], &[("Bags/readme.txt", "x")], &[("Bags-1.0/Bags.toc", "x")]] {
+        let told = said(device.put(&retail("none", "1"), &game, plain_zip(none)));
+        assert!(told.summary.starts_with("There is no add-on"), "{told:?}");
+    }
+}
+
+#[test]
+fn a_newer_version_takes_the_place_of_the_older_and_keeps_what_is_the_persons() {
+    let device = device("update");
+    let game = device.warcraft();
+    let addons = game.path.join(ADDONS);
+    device.put(&retail("bags", "1"), &game, plain_zip(&BAGS)).unwrap();
+    // The person changed one file, and put one there of their own.
+    write(addons.join("Bags/bags.lua"), "print('mine')");
+    write(addons.join("Bags/art/own.tga"), "my picture");
+    let newer = [("Bags/Bags.toc", "2"), ("Bags/bags.lua", "print(2)"), ("Bags/new.lua", "new")];
+    let done = device.put(&retail("bags", "2"), &game, plain_zip(&newer)).unwrap();
+    let read = |name: &str| std::fs::read_to_string(addons.join(name)).unwrap();
+    assert_eq!(names(&addons), ["Bags/Bags.toc", "Bags/art/own.tga", "Bags/bags.lua", "Bags/new.lua"]);
+    assert_eq!((read("Bags/Bags.toc"), read("Bags/bags.lua")), ("2".into(), "print(2)".into()));
+    let kept = done.replaced.clone().unwrap().join(ADDONS).join("Bags/bags.lua");
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "print('mine')");
+    assert_eq!(installed(&device.dirs).unwrap(), std::slice::from_ref(&done), "one entry, the newer");
+    // Theirs stays when the add-on goes, and what they changed is kept elsewhere.
+    write(addons.join("Bags/new.lua"), "changed");
+    let removed = remove(&device.dirs, &done).unwrap();
+    assert_eq!(names(&addons), ["Bags/art/own.tga"]);
+    let kept = removed.kept.unwrap().join(ADDONS).join("Bags/new.lua");
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "changed");
+}
+
+#[test]
+fn one_version_of_the_game_is_updated_without_the_others() {
+    let device = device("parted");
+    let game = device.warcraft();
+    let era = game.path.join("_classic_era_/Interface/AddOns/Bags/Bags.toc");
+    let both = Place::Warcraft(vec![Warcraft::Retail, Warcraft::ClassicEra]);
+    device.put(&package("bags", "1", both), &game, plain_zip(&[("Bags/Bags.toc", "one")])).unwrap();
+    let newer = device.put(&retail("bags", "2"), &game, plain_zip(&[("Bags/Bags.toc", "two")])).unwrap();
+    assert_eq!(std::fs::read_to_string(&era).unwrap(), "one");
+    let all = installed(&device.dirs).unwrap();
+    let kept: Vec<_> = all.iter().map(|one| (one.version.as_str(), one.versions.join(","), one.files.len())).collect();
+    assert_eq!(kept, [("1", "_classic_era_".to_string(), 1), ("2", "_retail_".to_string(), 1)]);
+    remove(&device.dirs, &newer).unwrap();
+    assert!(era.is_file() && !game.path.join("_retail_/Interface").exists());
+}
+
+#[test]
+fn what_somebody_else_put_there_is_only_replaced_with_a_yes_and_then_kept() {
+    let device = device("take-over");
+    let game = device.warcraft();
+    // (As Windows would spell it: the same folder there, and to the game on Linux.)
+    let addons = game.path.join("_retail_/interface/addons");
+    write(addons.join("bags/bags.toc"), "by hand");
+    write(addons.join("bags/Own.lua"), "work of years");
+    let before = all_of(&game.path);
+    let told = said(device.put(&retail("bags", "1"), &game, plain_zip(&BAGS)));
+    assert_eq!(told.action, Action::TakeOver("bags".into()));
+    assert_eq!(all_of(&game.path), before);
+    assert!(!device.dirs.config.join("addons-replaced").exists());
+
+    let done = device.take_over(&retail("bags", "1"), &game, plain_zip(&BAGS)).unwrap();
+    assert_eq!(names(&addons), ["bags/Bags.toc", "bags/art/bag.tga", "bags/bags.lua"]);
+    let kept = done.replaced.clone().unwrap();
+    assert_eq!(names(&kept), ["_retail_/interface/addons/bags/Own.lua", "_retail_/interface/addons/bags/bags.toc"]);
+    remove(&device.dirs, &done).unwrap();
+    assert!(addons.is_dir() && names(&addons).is_empty() && !addons.join("bags").exists());
+
+    // What another of Crumpet's add-ons put there is not taken over with any yes.
+    device.put(&retail("bags", "1"), &game, plain_zip(&BAGS)).unwrap();
+    let told = said(device.take_over(&retail("copy", "1"), &game, plain_zip(&BAGS)));
+    assert_eq!(told.summary, "Remove bags first: it has files in the same place.");
+}
+
+#[test]
+fn a_move_that_fails_half_way_is_taken_back() {
+    let device = device("half-way");
+    let game = device.warcraft();
+    device.put(&retail("bags", "1"), &game, plain_zip(&BAGS)).unwrap();
+    let addons = game.path.join(ADDONS);
+    let (before, kept) = (all_of(&game.path), installed(&device.dirs).unwrap());
+    // While it is being unpacked, something comes to stand where the last file goes: the
+    // old ones are out and others are in by the time that is found.
+    let last = addons.join("Bags/z/last.lua");
+    let newer = plain_zip(&[("Bags/Bags.toc", "2"), ("Bags/bags.lua", "2"), ("Bags/z/last.lua", "2")]);
+    let mut turn = 0;
+    let done = install(&Site(newer.clone()), &device.dirs, &retail("bags", "2"), &game, false, &mut |_, _| {
+        turn += 1;
+        if turn == 3 {
+            write(last.clone(), "from elsewhere");
+        }
+        true
+    });
+    assert_eq!(said(done).summary, "The game's folder changed meanwhile, so nothing was installed.");
+    std::fs::remove_dir_all(addons.join("Bags/z")).unwrap();
+    assert_eq!(all_of(&game.path), before);
+    assert_eq!(installed(&device.dirs).unwrap(), kept);
+    // Stopped by the person, at any moment before the moves.
+    for stop in 0..4 {
+        let mut turn = 0;
+        let done = install(&Site(newer.clone()), &device.dirs, &retail("bags", "2"), &game, false, &mut |_, _| {
+            turn += 1;
+            turn <= stop
+        });
+        assert!(matches!(done, Err(Error::Cancelled)), "{stop}: {done:?}");
+        assert_eq!(all_of(&game.path), before);
+    }
+}
+
+#[test]
+fn a_change_the_power_cut_off_is_taken_back_by_the_next_one() {
+    let device = device("power");
+    let game = device.warcraft();
+    device.put(&retail("bags", "1"), &game, plain_zip(&BAGS)).unwrap();
+    let before = all_of(&game.path);
+    let root = std::fs::canonicalize(&game.path).unwrap();
+    let (staging, new) = (format!("{STAGING}cut"), format!("{ADDONS}/New/New.toc"));
+    let toc = format!("{ADDONS}/Bags/Bags.toc");
+    let doing = Doing {
+        game: root.clone(),
+        staging: staging.clone(),
+        moves: vec![
+            (toc.clone(), format!("{staging}/old/{toc}")),
+            (format!("{staging}/new/{new}"), new.clone()),
+            (format!("{staging}/new/{toc}"), toc.clone()),
+        ],
+        folders: vec![format!("{ADDONS}/New")],
+    };
+    // Two of its three moves were made, and then nothing more.
+    write(root.join(&staging).join("new").join(&toc), "never arrived");
+    write(root.join(&new), "new");
+    std::fs::create_dir_all(root.join(&staging).join("old").join(ADDONS).join("Bags")).unwrap();
+    std::fs::rename(root.join(&toc), root.join(&staging).join("old").join(&toc)).unwrap();
+    let mut kept = Kept::open(&device.dirs).unwrap();
+    kept.doing.push(doing);
+    // And another of a disk that is not here: it waits.
+    let away = Doing { game: device.root.join("away"), staging, ..Doing::default() };
+    kept.doing.push(away.clone());
+    kept.save(&device.dirs).unwrap();
+
+    kept.mend(&device.dirs).unwrap();
+    assert_eq!(all_of(&game.path), before);
+    assert_eq!(Kept::open(&device.dirs).unwrap(), kept);
+    assert_eq!((kept.doing, kept.spent), (vec![away], vec![]));
+}
+
+#[test]
+fn a_list_that_cannot_be_read_stops_everything_and_is_not_written_over() {
+    let device = device("damaged");
+    let game = device.warcraft();
+    let done = device.put(&retail("bags", "1"), &game, plain_zip(&BAGS)).unwrap();
+    let file = Kept::file(&device.dirs);
+    std::fs::write(&file, "{\"installed\":[").unwrap();
+    assert!(installed(&device.dirs).is_err() && remove(&device.dirs, &done).is_err());
+    let told = said(device.put(&retail("bags", "2"), &game, plain_zip(&BAGS)));
+    assert!(told.summary.contains("can't be read"), "{told:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"installed\":[");
+}
+
+#[cfg(unix)]
+#[test]
+fn links_in_the_games_folder_are_never_followed() {
+    use std::os::unix::fs::symlink;
+    let device = device("links");
+    let game = device.warcraft();
+    let elsewhere = device.root.join("elsewhere");
+    write(elsewhere.join("Bags/bags.lua"), "print(1)");
+    std::fs::create_dir_all(game.path.join("_retail_/Interface")).unwrap();
+    symlink(&elsewhere, game.path.join(ADDONS)).unwrap();
+    for result in [
+        device.put(&retail("bags", "1"), &game, plain_zip(&BAGS)),
+        device.take_over(&retail("bags", "1"), &game, plain_zip(&BAGS)),
+    ] {
+        assert!(said(result).summary.starts_with("A folder of the game leads somewhere else"));
+    }
+    std::fs::remove_file(game.path.join(ADDONS)).unwrap();
+    // An add-on's folder that is a link, as those who write add-ons have theirs.
+    std::fs::create_dir_all(game.path.join(ADDONS)).unwrap();
+    symlink(elsewhere.join("Bags"), game.path.join(ADDONS).join("Bags")).unwrap();
+    assert!(device.put(&retail("bags", "1"), &game, plain_zip(&BAGS)).is_err());
+    assert!(device.take_over(&retail("bags", "1"), &game, plain_zip(&BAGS)).is_err());
+    std::fs::remove_file(game.path.join(ADDONS).join("Bags")).unwrap();
+
+    // One that came to be a link after it was put there: what it leads to stays, though
+    // it is the same to the letter.
+    let done = device.put(&retail("bags", "1"), &game, plain_zip(&BAGS)).unwrap();
+    std::fs::remove_dir_all(game.path.join(ADDONS).join("Bags")).unwrap();
+    symlink(elsewhere.join("Bags"), game.path.join(ADDONS).join("Bags")).unwrap();
+    remove(&device.dirs, &done).unwrap();
+    assert_eq!(names(&elsewhere), ["Bags/bags.lua"]);
+    // A record that somebody changed leads nowhere else either.
+    let mut kept = Kept::open(&device.dirs).unwrap();
+    let mut astray = done.clone();
+    astray.files = vec![Put {
+        path: "../elsewhere/Bags/bags.lua".into(),
+        size: 8,
+        sha256: sha256_of(&elsewhere.join("Bags/bags.lua")).unwrap(),
+        settings: false,
+    }];
+    kept.installed.push(astray.clone());
+    kept.save(&device.dirs).unwrap();
+    remove(&device.dirs, &astray).unwrap();
+    assert_eq!(names(&elsewhere), ["Bags/bags.lua"]);
+}
+
+#[test]
+fn a_download_that_is_not_what_was_offered_is_not_opened() {
+    let device = device("download");
+    let game = device.warcraft();
+    let (zip, before) = (plain_zip(&BAGS), all_of(&game.path));
+    let right = zip.len() as u64;
+    for size in [right - 1, right + 1] {
+        let wrong = Package { size: Some(size), ..retail("bags", "1") };
+        assert!(device.put(&wrong, &game, zip.clone()).is_err(), "{size} of {right}");
+    }
+    let wrong = Package { sha256: Some("0".repeat(64)), ..retail("bags", "1") };
+    assert!(matches!(device.put(&wrong, &game, zip.clone()), Err(Error::DigestMismatch { .. })));
+    for url in ["http://files.example/one.zip", "file:///etc/passwd", "HTTPS.example"] {
+        let wrong = Package { url: url.into(), ..retail("bags", "1") };
+        assert!(said(device.put(&wrong, &game, zip.clone())).summary.contains("no secure address"), "{url}");
+    }
+    assert!(device.put(&retail("bags", "1"), &game, b"<html>Not found</html>".to_vec()).is_err());
+    // For another game, or for a version of this one that is not here.
+    let elsewhere = package("a/Mod", "1", Place::BepInEx(1));
+    assert_eq!(said(device.put(&elsewhere, &game, zip.clone())).summary, "This add-on is for another game.");
+    let classic = package("bags", "1", Place::Warcraft(vec![Warcraft::Classic]));
+    assert!(said(device.put(&classic, &game, zip.clone())).summary.contains("isn't on this device"));
+    assert_eq!(all_of(&game.path), before);
+    let good = Package { size: Some(right), sha256: Some(sum(&zip).to_uppercase()), ..retail("bags", "1") };
+    device.put(&good, &game, zip).unwrap();
+}
+
+fn sum(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    crumpet_fetch::http::hex(&sha2::Sha256::digest(bytes))
+}
+
+/// As the pack for Valheim is laid out (5.4.2202, looked into on 2026-12-29).
+const PACK: [(&str, &str); 11] = [
+    ("BepInExPack_V/BepInEx/config/BepInEx.cfg", "the pack's settings"),
+    ("BepInExPack_V/BepInEx/core/BepInEx.dll", "MZ core"),
+    ("BepInExPack_V/BepInEx/plugins/Shows.dll", "MZ shows"),
+    ("BepInExPack_V/changelog.txt", "x"),
+    ("BepInExPack_V/doorstop_config.ini", "[General]"),
+    ("BepInExPack_V/doorstop_libs/libdoorstop_x64.so", "ELF"),
+    ("BepInExPack_V/start_game_bepinex.sh", "#!/bin/sh"),
+    ("BepInExPack_V/winhttp.dll", "MZ loader"),
+    ("README.md", "x"),
+    ("icon.png", "x"),
+    ("manifest.json", "{}"),
+];
+
+#[test]
+fn the_loader_goes_into_the_games_folder_and_plug_ins_into_the_loaders() {
+    let device = device("bepinex");
+    let game = device.unity();
+    assert_eq!((game.name.as_str(), game.build), ("Vikings", Build::Proton));
+    let before = all_of(&game.path);
+    assert!(!loader_is_here(&game));
+    let pack = package("v/maker/BepInExPack_V", "5.4", Place::BepInExItself(892970));
+    let loader = device.put(&pack, &game, plain_zip(&PACK)).unwrap();
+    assert!(loader_is_here(&game));
+    let theirs = ["vikings.exe", "vikings_Data/level0"];
+    let mut there = vec![
+        "BepInEx/config/BepInEx.cfg",
+        "BepInEx/core/BepInEx.dll",
+        "BepInEx/plugins/Shows.dll",
+        "doorstop_config.ini",
+        "doorstop_libs/libdoorstop_x64.so",
+        "start_game_bepinex.sh",
+    ];
+    there.extend(theirs);
+    there.push("winhttp.dll");
+    assert_eq!(names(&game.path), there);
+    let option = "WINEDLLOVERRIDES=\"winhttp=n,b\" %command%";
+    assert_eq!(loader.needs_launch_option.as_deref(), Some(option));
+
+    // The game has written its own settings since.
+    write(game.path.join("BepInEx/config/BepInEx.cfg"), "mine");
+    write(game.path.join("BepInEx/config/theirs.cfg"), "mine too");
+    let files = [
+        ("manifest.json", "{}"),
+        ("Mod.dll", "MZ"),
+        ("assets/bundle", "x"),
+        ("Hook.mm.dll", "MZ"),
+        ("BepInEx/Plugins/sub/More.dll", "MZ"),
+        ("patchers/Patch.dll", "MZ"),
+        ("core/Lib.dll", "MZ"),
+        ("config/BepInEx.cfg", "the mod's"),
+        ("config/theirs.cfg", "the mod's"),
+        ("config/mod.cfg", "the mod's"),
+    ];
+    let plug_in = package("v/maker/Mod", "1", Place::BepInEx(892970));
+    let done = device.put(&plug_in, &game, plain_zip(&files)).unwrap();
+    assert_eq!(done.needs_launch_option.as_deref(), Some(option));
+    let mut put: Vec<&str> = done.files.iter().map(|put| put.path.as_str()).collect();
+    put.sort();
+    let wanted = [
+        "BepInEx/config/mod.cfg",
+        "BepInEx/core/maker-Mod/Lib.dll",
+        "BepInEx/monomod/maker-Mod/Hook.mm.dll",
+        "BepInEx/patchers/maker-Mod/Patch.dll",
+        "BepInEx/plugins/maker-Mod/Mod.dll",
+        "BepInEx/plugins/maker-Mod/bundle",
+        "BepInEx/plugins/maker-Mod/manifest.json",
+        "BepInEx/plugins/maker-Mod/sub/More.dll",
+    ];
+    assert_eq!(put, wanted);
+    let read = |name: &str| std::fs::read_to_string(game.path.join(name)).unwrap();
+    assert_eq!(
+        (read("BepInEx/config/BepInEx.cfg"), read("BepInEx/config/theirs.cfg")),
+        ("mine".into(), "mine too".into())
+    );
+
+    // A newer loader goes in around what the plug-in has in the loader's own folder.
+    let newer = Package { version: "5.5".into(), ..pack.clone() };
+    let loader = device.put(&newer, &game, plain_zip(&PACK)).unwrap();
+    assert!(read("BepInEx/core/maker-Mod/Lib.dll") == "MZ" && loader.replaced.is_none());
+
+    // The plug-in's settings are changed by the game, and outlive an update and a removal.
+    write(game.path.join("BepInEx/config/mod.cfg"), "changed");
+    let newer = Package { version: "2".into(), ..plug_in };
+    let done = device.put(&newer, &game, plain_zip(&[("Mod.dll", "MZ 2"), ("config/mod.cfg", "new")])).unwrap();
+    assert_eq!(
+        (read("BepInEx/config/mod.cfg"), read("BepInEx/plugins/maker-Mod/Mod.dll")),
+        ("changed".into(), "MZ 2".into())
+    );
+    assert!(!game.path.join("BepInEx/patchers").exists());
+    let root = std::fs::canonicalize(&game.path).unwrap();
+    let removed = remove(&device.dirs, &done).unwrap();
+    assert_eq!(removed.left, [root.join("BepInEx/config/mod.cfg")]);
+    remove(&device.dirs, &loader).unwrap();
+    let left = ["BepInEx/config/BepInEx.cfg", "BepInEx/config/mod.cfg", "BepInEx/config/theirs.cfg"];
+    assert_eq!(names(&game.path), [&left[..], &theirs[..]].concat());
+    std::fs::remove_dir_all(game.path.join("BepInEx")).unwrap();
+    assert_eq!(all_of(&game.path), before);
+}
+
+#[test]
+fn a_loader_of_the_persons_own_is_left_and_counts_as_there() {
+    let device = device("own-loader");
+    let game = device.unity();
+    let pack = package("v/maker/BepInExPack_V", "5.4", Place::BepInExItself(892970));
+    let plug_in = Package {
+        needs: vec![(pack.id.clone(), "5.4".into()), (AppId::new(SourceKind::Own, "v/maker/Lib"), "2.0".into())],
+        ..package("v/maker/Mod", "1", Place::BepInEx(892970))
+    };
+    assert_eq!(missing(&device.dirs, &plug_in, &game).unwrap(), plug_in.needs);
+    write(game.path.join("winhttp.dll"), "theirs");
+    write(game.path.join("BepInEx/core/BepInEx.dll"), "theirs");
+    write(game.path.join("BepInEx/plugins/Other.dll"), "theirs");
+    assert_eq!(missing(&device.dirs, &plug_in, &game).unwrap(), plug_in.needs[1..]);
+    assert!(matches!(said(device.put(&pack, &game, plain_zip(&PACK))).action, Action::TakeOver(_)));
+    let done = device.take_over(&pack, &game, plain_zip(&PACK)).unwrap();
+    assert_eq!(names(&done.replaced.unwrap()), ["BepInEx/core/BepInEx.dll", "winhttp.dll"]);
+    assert!(game.path.join("BepInEx/plugins/Other.dll").is_file(), "other plug-ins are not the loader's");
+    // An older one than is needed is missing; a newer one is not.
+    let lib = |version: &str| package("v/maker/Lib", version, Place::BepInEx(892970));
+    for (version, there) in [("1.9", false), ("2.0.1", true)] {
+        device.put(&lib(version), &game, plain_zip(&[("Lib.dll", version)])).unwrap();
+        assert_eq!(missing(&device.dirs, &plug_in, &game).unwrap().is_empty(), there, "{version}");
+    }
+}
+
+#[test]
+fn a_game_built_for_linux_needs_a_pack_with_a_start_script() {
+    let device = device("native");
+    let mut game = device.unity();
+    std::fs::rename(game.path.join("vikings.exe"), game.path.join("vikings.x86_64")).unwrap();
+    game.build = Build::Linux;
+    let pack = package("v/maker/BepInExPack_V", "5.4", Place::BepInExItself(892970));
+    let only_windows: Vec<_> = PACK.into_iter().filter(|(name, _)| !name.ends_with(".sh")).collect();
+    let told = said(device.put(&pack, &game, plain_zip(&only_windows)));
+    assert!(told.summary.contains("isn't made for the version of the game"), "{told:?}");
+    let done = device.put(&pack, &game, plain_zip(&PACK)).unwrap();
+    assert_eq!(done.needs_launch_option.as_deref(), Some("./start_game_bepinex.sh %command%"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |name: &str| std::fs::metadata(game.path.join(name)).unwrap().permissions().mode() & 0o111;
+        assert!(mode("start_game_bepinex.sh") != 0 && mode("BepInEx/core/BepInEx.dll") == 0);
+    }
+}
+
+#[test]
+fn two_files_of_a_plug_in_do_not_take_each_others_place() {
+    let device = device("flat");
+    let game = device.unity();
+    let plug_in = package("maker/Mod", "1", Place::BepInEx(892970));
+    let told = said(device.put(&plug_in, &game, plain_zip(&[("en/words.json", "a"), ("fr/words.json", "b")])));
+    assert!(told.detail.contains("same place"), "{told:?}");
+    for name in ["..", "maker/..", "a b/c", ".git/x", "maker/CON:"] {
+        let id = AppId::new(SourceKind::Own, name);
+        assert!(full_name(&id).is_err() || !full_name(&id).unwrap().starts_with('.'), "{name}");
+    }
+    assert_eq!(full_name(&AppId::new(SourceKind::Own, "game/maker-Mod_1")).unwrap(), "maker-Mod_1");
+}
+
+#[test]
+fn games_are_found_where_launchers_put_them_and_only_with_their_program() {
+    let device = device("found");
+    let game = "drive_c/Program Files (x86)/World of Warcraft/_retail_/Wow.exe";
+    let home = device.root.join("home");
+    let own = crate::winrun::root(&device.dirs);
+    let steam = home.join("steamapps");
+    let at = [
+        own.join("battle.net/prefix"),
+        home.join("Games/battlenet"),
+        home.join("Games/Heroic/Prefixes/default/wow/pfx"),
+        home.join(".var/app/com.usebottles.bottles/data/bottles/bottles/wow"),
+        steam.join("compatdata/123/pfx"),
+        home.join(".wine"),
+    ];
+    at.iter().for_each(|prefix| write(prefix.join(game), "MZ"));
+    write(home.join("Games/other/drive_c/Program Files/World of Warcraft/_retail_/WTF/x"), "no game");
+    let warcraft = in_prefixes(&prefixes(&own, &home, std::slice::from_ref(&steam)));
+    let places = Places { os: Os::Linux, warcraft, steam: vec![steam] };
+    let mut found: Vec<PathBuf> = all_in(&places, &[]).into_iter().map(|game| game.path).collect();
+    let mut wanted: Vec<PathBuf> =
+        at.iter().map(|prefix| prefix.join("drive_c/Program Files (x86)/World of Warcraft")).collect();
+    found.sort();
+    wanted.sort();
+    assert_eq!(found, wanted);
+
+    // By hand: the folder itself, one in it, or the one it is in; never one without the game.
+    let platform = Platform::preset("windows-x64").unwrap();
+    let mine = device.warcraft();
+    for choice in [mine.path.clone(), mine.path.join("_retail_"), device.root.clone()] {
+        let folder = remember_folder(&device.dirs, &platform, &choice).unwrap();
+        assert!(folder.chosen && folder.path == mine.path, "{choice:?}");
+    }
+    assert_eq!(Kept::open(&device.dirs).unwrap().folders, [mine.path]);
+    assert!(remember_folder(&device.dirs, &platform, &home).is_err());
+}
+
+#[test]
+fn a_manifest_that_leads_out_of_steams_folder_is_not_followed() {
+    let device = device("manifest");
+    let game = device.unity();
+    let steam = device.root.join("steamapps");
+    let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam.clone()] };
+    assert_eq!(all_in(&places, &[]), [game]);
+    write(device.root.join("steamapps/other/x.exe"), "MZ");
+    write(device.root.join("steamapps/other/x_Data/a"), "x");
+    for (flags, folder, found) in [(4, "Vikings Game", 1), (1026, "Vikings Game", 0), (4, "../other", 0), (4, "..", 0)]
+    {
+        let text = format!("\"name\" \"V\"\n\"StateFlags\" \"{flags}\"\n\"installdir\" \"{folder}\"\n");
+        write(steam.join("appmanifest_892970.acf"), &text);
+        assert_eq!(find_in(&places, &[], &Place::BepInExItself(892970)).len(), found, "{flags} {folder}");
+    }
+}
+
+#[test]
+fn what_is_needed_is_installed_first_and_a_circle_ends() {
+    let with = |id: &str, version: &str, needs: &[&str]| Package {
+        needs: needs.iter().map(|need| (AppId::new(SourceKind::Own, *need), "1".to_string())).collect(),
+        ..retail(id, version)
+    };
+    let all = [
+        with("mod", "1", &["lib", "loader", "elsewhere"]),
+        with("lib", "1", &["loader"]),
+        with("loader", "1", &[]),
+        with("lib", "2", &["loader"]),
+        with("round", "1", &["about"]),
+        with("about", "1", &["round"]),
+    ];
+    let order: Vec<(&str, &str)> = plan(&all).iter().map(|one| (one.name.as_str(), one.version.as_str())).collect();
+    assert_eq!(order, [("loader", "1"), ("lib", "2"), ("mod", "1"), ("about", "1"), ("round", "1")]);
+}
+
+/// Windows says no to whoever would write to a program that is open; a stand-in for that
+/// is a file somebody else has for themselves.
+#[cfg(windows)]
+#[test]
+fn a_game_that_is_open_is_not_changed() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let device = device("open");
+    let game = device.unity();
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(game.path.join("vikings.exe")).unwrap();
+    let plug_in = package("maker/Mod", "1", Place::BepInEx(892970));
+    let zip = plain_zip(&[("Mod.dll", "MZ")]);
+    assert_eq!(said(device.put(&plug_in, &game, zip.clone())).summary, "Close the game first.");
+    drop(held);
+    device.put(&plug_in, &game, zip).unwrap();
+}
