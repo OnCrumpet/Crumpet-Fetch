@@ -50,8 +50,8 @@ impl Jan {
                 let app = [PathBuf::from("/Applications/Jan.app"), home.join("Applications/Jan.app")];
                 let app = app.into_iter().find(|app| app.is_dir())?;
                 let start = (PathBuf::from("open"), vec!["-a".into(), app.into()]); // (not shown)
-                Some(Jan { own: home.join("Library/Application Support/Jan"), start })
-                // (not shown)
+                let own = home.join("Library/Application Support/Jan"); // (not shown)
+                Some(Jan { own, start })
             }
             // [Where its two installers put it, as the tool that builds them does by
             // itself; not seen on a Windows.]
@@ -65,19 +65,20 @@ impl Jan {
                 let program = program.into_iter().find(|program| program.is_file())?;
                 Some(Jan { own: set("APPDATA")?.join("Jan"), start: (program, Vec::new()) })
             }
-            _ => Jan::on_linux(dirs, &home, set("XDG_DATA_HOME")),
+            _ => Jan::on_linux(dirs, &home),
         }
     }
 
     /// From Flathub, or its own package.
-    fn on_linux(dirs: &Dirs, home: &Path, data: Option<PathBuf>) -> Option<Jan> {
+    fn on_linux(dirs: &Dirs, home: &Path) -> Option<Jan> {
         if crumpet_fetch::source::flathub::is_installed(&dirs.flatpak_roots, JAN) {
             let own = home.join(".var/app").join(JAN).join("data/Jan"); // (not shown)
-            return Some(Jan { own, start: (dirs.flatpak.clone(), vec!["run".into(), JAN.into()]) });
-            // (not shown)
+            let start = (dirs.flatpak.clone(), vec!["run".into(), JAN.into()]); // (not shown)
+            return Some(Jan { own, start });
         }
         let program = dirs.programs.iter().map(|folder| folder.join("Jan-Desktop")).find(|file| file.is_file())?; // (not shown)
-        let own = data.unwrap_or_else(|| home.join(".local/share")).join("Jan"); // (not shown)
+                                                                                                                  // (Beside the menu's entries: the person's own folder for what programs keep.)
+        let own = dirs.menu.parent()?.join("Jan");
         Some(Jan { own, start: (program, Vec::new()) })
     }
 

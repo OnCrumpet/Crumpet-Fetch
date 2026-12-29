@@ -102,15 +102,16 @@ fn jan_from_flathub_comes_before_a_program_of_its_name() {
     let mut dirs = Dirs::for_current_user();
     dirs.flatpak_roots = vec![at.0.join("system"), at.0.join("own")];
     dirs.programs = vec![at.0.join("bin")];
-    assert_eq!(Jan::on_linux(&dirs, &at.0, None), None);
+    dirs.menu = at.0.join(".local/share/applications");
+    assert_eq!(Jan::on_linux(&dirs, &at.0), None);
 
     std::fs::create_dir_all(at.0.join("bin")).unwrap();
     std::fs::write(at.0.join("bin/Jan-Desktop"), "").unwrap();
-    let own = Jan::on_linux(&dirs, &at.0, None).unwrap();
+    let own = Jan::on_linux(&dirs, &at.0).unwrap();
     assert_eq!(own, Jan { own: at.0.join(".local/share/Jan"), start: (at.0.join("bin/Jan-Desktop"), vec![]) });
 
     std::fs::create_dir_all(at.0.join("own/app").join(JAN)).unwrap();
-    let flathubs = Jan::on_linux(&dirs, &at.0, None).unwrap();
+    let flathubs = Jan::on_linux(&dirs, &at.0).unwrap();
     assert_eq!(flathubs.own, at.0.join(".var/app/ai.jan.Jan/data/Jan"));
     assert_eq!(flathubs.start, (dirs.flatpak.clone(), vec!["run".into(), JAN.into()]));
 }
