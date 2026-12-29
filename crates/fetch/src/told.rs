@@ -164,6 +164,9 @@ pub struct First {
     pub name: String,
     /// Best first: the first of them that the sources here have is the one to install.
     pub any: Vec<AppId>,
+    /// Where only its build for one system will do ("linux", "windows"): a game's extra
+    /// content goes into the build it was made for. Empty where its best file here does.
+    pub build: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
