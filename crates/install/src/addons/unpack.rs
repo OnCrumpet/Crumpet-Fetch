@@ -492,6 +492,19 @@ pub(super) fn for_luanti(all: &[Entry], kind: Luanti, folder: &str) -> Result<So
     }
 }
 
+/// Kerbal Space Program's own folders that mods put files into: none is ever one of a mod's
+/// files.
+const FOLDERS_THERE: [&str; 8] = [
+    "GameData",
+    "Ships",
+    "Ships/VAB",
+    "Ships/SPH",
+    "Ships/Script",
+    "Ships/@thumbs",
+    "Ships/@thumbs/VAB",
+    "Ships/@thumbs/SPH",
+]; // (not shown)
+
 /// Where a mod for Kerbal Space Program goes, by the rules that came with it. What they don't
 /// name is left out. Folders are shared between mods there, so none is this one's alone.
 pub(super) fn for_kerbal(all: &[Entry], rules: &[kerbal::Rule]) -> Result<Sorted> {
@@ -509,6 +522,9 @@ pub(super) fn for_kerbal(all: &[Entry], rules: &[kerbal::Rule]) -> Result<Sorted
             return Err(can_be_run(&entry.whole()));
         }
         let low = to.to_lowercase();
+        if FOLDERS_THERE.iter().chain(&kerbal::GAMES_OWN).any(|folder| low == folder.to_lowercase()) {
+            return Err(unsafe_file(&entry.whole(), "It would take the place of one of the game's own folders."));
+        }
         if kerbal::GAMES_OWN.iter().any(|own| low.starts_with(&format!("{}/", own.to_lowercase()))) {
             return Err(unsafe_file(&entry.whole(), "It would go among the game's own files."));
         }

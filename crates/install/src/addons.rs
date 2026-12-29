@@ -111,10 +111,11 @@ pub struct Installed {
     /// not loaded. For the person to do: Steam's settings are not changed from here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub needs_launch_option: Option<String>,
-    /// Where what it took the place of is kept.
+    /// Where what it took the place of is kept, the first time and with each new version.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaced: Option<PathBuf>,
-    /// The ids of what it does not work without.
+    /// The ids of what it does not work without: where another did as well when it was put in,
+    /// of that one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
     /// Nobody asked for it: it came with another that needs it, and goes with the last one
@@ -174,12 +175,21 @@ struct Doing {
 impl Doing {
     /// Take back every move that was made, the last one first. False where something could
     /// not be put back: what was there is then still in the staging folder, which stays.
-    fn undo(&self) -> bool {
+    ///
+    /// Somebody may have put another there since, as Steam does when it checks the game's
+    /// files: that one stays, and what was there before goes to the folder for what was
+    /// replaced.
+    fn undo(&self, dirs: &Dirs) -> bool {
         let there = |path: &Path| std::fs::symlink_metadata(path).is_ok();
+        let aside = Aside::new(dirs, &self.game.file_name().unwrap_or_default().to_string_lossy());
         let mut whole = true;
-        for (from, to) in self.moves.iter().rev() {
+        for (place, to) in self.moves.iter().rev() {
             let old = to.starts_with(&self.staging) || to.starts_with(ORIGINALS);
-            let (from, to) = (self.game.join(from), self.game.join(to));
+            let (from, to) = (self.game.join(place), self.game.join(to));
+            if old && there(&from) {
+                // (Folders that were made for the add-on are where the old one was.)
+                still_used(&self.game, &self.folders);
+            }
             match (there(&from), there(&to)) {
                 (false, true) => {
                     let made = from.parent().map_or(Ok(()), std::fs::create_dir_all);
@@ -187,8 +197,9 @@ impl Doing {
                         whole = false;
                     }
                 }
-                // Somebody put another there since: neither is thrown away.
-                (true, true) if old => whole = false,
+                // (Where something of the new add-on could not be taken out, that may be what
+                // stands there: all waits for the next time.)
+                (true, true) if old && whole => whole = move_aside(&to, &aside.folder.join(place)).is_ok(),
                 _ => {}
             }
         }
@@ -208,6 +219,100 @@ struct Kept {
     doing: Vec<Doing>,
     /// Staging folders whose work is done, or never began: to be deleted.
     spent: Vec<PathBuf>,
+    /// What the person was asked about last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    asked: Option<Asked>,
+}
+
+/// What stands where an add-on goes, and was not put there by Crumpet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct InTheWay {
+    /// The add-on it is in the way of.
+    id: String,
+    /// The folder that the paths begin at.
+    root: PathBuf,
+    paths: Vec<String>,
+    /// What the person is told that each is called.
+    names: Vec<String>,
+}
+
+/// A question whether what is in the way may be replaced: exactly what it was about, since
+/// its words name only some of many, and a yes to it is a yes to nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Asked {
+    text: String,
+    about: Vec<InTheWay>,
+}
+
+impl Asked {
+    fn about(about: Vec<InTheWay>) -> Asked {
+        let names: Vec<&str> = about.iter().flat_map(|one| &one.names).map(String::as_str).collect();
+        Asked { text: named(&names), about }
+    }
+
+    fn told(&self) -> Error {
+        let name = &self.text;
+        let mut paths = self.about.iter().flat_map(|one| one.paths.iter().map(|path| one.root.join(path)));
+        let first = paths.next().unwrap_or_default();
+        let several = paths.next().is_some();
+        let summary = match several {
+            false => format!("{name} is already in the game, and something else put it there."),
+            true => format!("{name} are already in the game, and something else put them there."),
+        };
+        let detail = match several {
+            false => format!(
+                "It is in {}. It can be replaced: the one there now is then moved to a folder of Crumpet's, not deleted.",
+                first.display()
+            ),
+            true => format!(
+                "The first is in {}. They can be replaced: those there now are then moved to a folder of Crumpet's, not deleted.",
+                first.display()
+            ),
+        };
+        Told::new(summary).detail(detail).action(Action::TakeOver(self.text.clone())).into()
+    }
+}
+
+/// What the person said yes to (the text of a `told::Action::TakeOver`), and what stood in
+/// the way of the add-ons that were put in with it so far.
+pub(crate) struct Yes<'a> {
+    to: Option<&'a str>,
+    met: Vec<InTheWay>,
+}
+
+impl<'a> Yes<'a> {
+    pub(crate) fn to(to: Option<&'a str>) -> Yes<'a> {
+        Yes { to, met: Vec::new() }
+    }
+
+    /// Go on where the person was told of exactly this, and ask them otherwise. The question
+    /// names what they said yes to before as well: by the time it is answered, that is back in
+    /// its place, and is to be replaced with the same yes.
+    fn is_for(&mut self, dirs: &Dirs, kept: &mut Kept, this: InTheWay) -> Result<()> {
+        let said = kept.asked.as_ref().filter(|asked| self.to == Some(asked.text.as_str()));
+        let told_of = said.is_some_and(|asked| asked.about.contains(&this));
+        self.met.push(this);
+        if told_of {
+            return Ok(());
+        }
+        let asked = Asked::about(self.met.clone());
+        let told = asked.told();
+        kept.asked = Some(asked);
+        kept.save(dirs)?;
+        Err(told)
+    }
+}
+
+/// These, as they are named in a sentence: three of them at the most.
+pub(crate) fn named(names: &[impl AsRef<str>]) -> String {
+    let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+    match names[..] {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [one, two] => format!("{one} and {two}"),
+        [one, two, three] => format!("{one}, {two} and {three}"),
+        [one, two, three, ..] => format!("{one}, {two}, {three} and {} more", names.len() - 3),
+    }
 }
 
 const STAGING: &str = ".crumpet-addon-"; // (not shown)
@@ -248,7 +353,7 @@ impl Kept {
         let before = self.clone();
         for doing in std::mem::take(&mut self.doing) {
             let named = doing.staging.starts_with(STAGING) && !doing.staging.contains(['/', '\\']);
-            if doing.game.is_dir() && named && doing.undo() {
+            if doing.game.is_dir() && named && doing.undo(dirs) {
                 self.spent.push(doing.game.join(&doing.staging));
             } else {
                 self.doing.push(doing);
@@ -397,6 +502,17 @@ fn copy_aside(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The same, and it is gone from where it was once all of it is there.
+fn move_aside(from: &Path, to: &Path) -> Result<()> {
+    copy_aside(from, to)?;
+    match from.is_dir() {
+        true => std::fs::remove_dir_all(from)?,
+        false => std::fs::remove_file(from)?,
+    }
+    journal::note(format!("Moved {} to {}", from.display(), to.display())); // (not shown)
+    Ok(())
+}
+
 /// Carry out what `doing` says, or nothing of it. `after` is what is kept once it is done.
 fn carry_out(dirs: &Dirs, kept: &mut Kept, doing: Doing, after: impl FnOnce(&mut Kept)) -> Result<()> {
     let staging = doing.game.join(&doing.staging);
@@ -430,7 +546,7 @@ fn carry_out(dirs: &Dirs, kept: &mut Kept, doing: Doing, after: impl FnOnce(&mut
         Ok(())
     });
     if let Err(e) = done {
-        let whole = doing.undo();
+        let whole = doing.undo(dirs);
         if whole {
             kept.doing.retain(|one| *one != doing);
             kept.spent.push(staging.clone());
@@ -438,15 +554,10 @@ fn carry_out(dirs: &Dirs, kept: &mut Kept, doing: Doing, after: impl FnOnce(&mut
             let _ = kept.mend(dirs);
         }
         return Err(match (whole, e) {
-            (false, _) => {
-                Told::new("The add-on could not be put in, and the game's folder could not be put back as it was.")
-                    .detail(format!(
-                        "What is missing is kept in {}. Close the game, then try again.",
-                        staging.display()
-                    ))
-                    .action(Action::OpenFolder(staging))
-                    .into()
-            }
+            (false, _) => Told::new("The game's folder could not be changed as it should be, nor put back as it was.")
+                .detail(format!("What is missing is kept in {}. Close the game, then try again.", staging.display()))
+                .action(Action::OpenFolder(staging))
+                .into(),
             (true, Error::Io(e)) => could_not(e),
             (true, e) => e,
         });
@@ -467,16 +578,16 @@ fn could_not(e: std::io::Error) -> Error {
 }
 
 fn changed_meanwhile() -> Error {
-    Told::new("The game's folder changed meanwhile, so nothing was installed.").action(Action::TryAgain).into()
+    Told::new("Something else changed the game's folder meanwhile, so nothing was done.")
+        .action(Action::TryAgain)
+        .into()
 }
 
-fn in_the_way(name: &str, path: &Path) -> Error {
-    Told::new(format!("{name} is already in the game, and something else put it there."))
-        .detail(format!(
-            "It is in {}. It can be replaced: the one there now is then moved to a folder of Crumpet's, not deleted.",
-            path.display()
-        ))
-        .action(Action::TakeOver(name.to_string()))
+/// A folder is never moved away for a file: it is no older copy of what the add-on has, and
+/// may be the game's own. (Nor is a file for a folder: see [`stays_in`].)
+fn a_folder_is_there(path: &Path) -> Error {
+    Told::new("The add-on has a file where a folder is already, so nothing was installed.")
+        .detail(path.display().to_string())
         .into()
 }
 
@@ -648,18 +759,40 @@ fn launch_option(place: &Place, root: &Path, build: Build) -> Option<String> {
 /// Fetch an add-on, check it, and put it into the game in `folder`. A version of it that is
 /// there already is replaced by this one: updating is this too.
 ///
-/// `take_over`: the person said that what Crumpet did not put there may be replaced (see
-/// `told::Action::TakeOver`). `progress` is given how much has come, of how much, and stops
-/// it by answering false. To have it in some versions of World of Warcraft only, name only
-/// those in the package's `place`. What it needs is not looked at: see [`missing`].
+/// `take_over`: what the person said may be replaced, as `told::Action::TakeOver` named it to
+/// them. It holds for what that question was about and nothing else: where another thing is
+/// in the way by now, that is a new question.
+///
+/// `progress` is given how much has come, of how much, and stops it by answering false. To
+/// have it in some versions of World of Warcraft only, name only those in the package's
+/// `place`. What it needs is not looked at: see [`missing`].
 pub fn install(
     http: &dyn Http,
     dirs: &Dirs,
     package: &Package,
     folder: &GameFolder,
-    take_over: bool,
+    take_over: Option<&str>,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Installed> {
+    Ok(install_with(http, dirs, package, folder, &mut Yes::to(take_over), progress)?.add_on)
+}
+
+/// An add-on that was put in just now.
+pub(crate) struct Done {
+    pub add_on: Installed,
+    /// Where what it took the place of this time is kept.
+    pub aside: Option<PathBuf>,
+}
+
+/// [`install`], for one of several that are put in with one yes.
+pub(crate) fn install_with(
+    http: &dyn Http,
+    dirs: &Dirs,
+    package: &Package,
+    folder: &GameFolder,
+    yes: &mut Yes,
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<Done> {
     // Said before anything is fetched, where it can be known.
     let here = target(&package.place, folder)?;
     against(&Kept::open(dirs)?, package, &here.root)?;
@@ -677,7 +810,7 @@ pub fn install(
     let file = dirs.cache.join("addons").join(format!("{}.zip", new_name()));
     let done = fetch(http, package, &file, progress).and_then(|()| {
         let packed = unpack::packed(&file, &package.file_name)?;
-        let done = put_in(dirs, package, folder, take_over, packed.as_ref().unwrap_or(&file), progress);
+        let done = put_in(dirs, package, folder, yes, packed.as_ref().unwrap_or(&file), progress);
         let _ = packed.map(std::fs::remove_file);
         done
     });
@@ -746,10 +879,10 @@ fn put_in(
     dirs: &Dirs,
     package: &Package,
     folder: &GameFolder,
-    take_over: bool,
+    yes: &mut Yes,
     file: &Path,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
-) -> Result<Installed> {
+) -> Result<Done> {
     let size = std::fs::metadata(file)?.len();
     let mut zip = zip::ZipArchive::new(std::fs::File::open(file)?).map_err(|_| unpack::unreadable())?;
     let entries = unpack::look(&mut zip, size)?;
@@ -795,7 +928,7 @@ fn put_in(
     let versions = folders_of(&versions);
     let (before, others) = parted(&kept.installed, &package.id, &root, &versions);
     let staging = format!("{STAGING}{}", new_name());
-    let aside = Aside::new(dirs, &package.name);
+    let (first, aside) = Aside::beside(dirs, &package.name, &before);
     let work = root.join(&staging);
     kept.spent.push(work.clone());
     kept.save(dirs)?;
@@ -807,18 +940,20 @@ fn put_in(
         // (Somebody else's, which may be newer or older: theirs is replaced with their yes,
         // and put back as the game's own would be.)
         let code = originals.iter().find(|path| path.ends_with(games::CODE) && stay.contains(*path));
-        if let Some(code) = code.filter(|code| !take_over && games::code_holds(&root.join(code), "ModHooks")) {
-            // (not shown)
-            return Err(in_the_way(&package.name, &root.join(code)));
-        }
+        let code = code.filter(|code| games::code_holds(&root.join(code), "ModHooks")); // (not shown)
         moves.extend(leaving(&root, &before, &staging, &aside, &stay)?);
         moves.extend(back);
         let mut away: HashSet<String> = moves.iter().map(|(from, _)| from.to_lowercase()).collect();
         let in_way = standing_there(&root, &own, &sorted.files, &before, &others, &away)?;
+        let named = code.map(|code| (code, package.name.as_str()));
+        let named = named.into_iter().chain(in_way.iter().map(|path| (path, path.rsplit('/').next().unwrap_or(path))));
+        let (paths, names): (Vec<String>, Vec<String>) =
+            named.map(|(path, name)| (path.clone(), name.to_string())).unzip();
+        if !paths.is_empty() {
+            let this = InTheWay { id: package.id.to_string(), root: root.clone(), paths, names };
+            yes.is_for(dirs, &mut kept, this)?;
+        }
         for path in &in_way {
-            if !take_over {
-                return Err(in_the_way(path.rsplit('/').next().unwrap_or(path), &root.join(path)));
-            }
             copy_aside(&root.join(path), &aside.folder.join(path))?;
             moves.push((path.clone(), format!("{staging}/old/{path}"))); // (not shown)
             away.insert(path.to_lowercase());
@@ -881,8 +1016,8 @@ fn put_in(
         folders: folders.into_iter().collect(),
         installed_at: now_unix(),
         needs_launch_option: None,
-        replaced: aside.folder.is_dir().then(|| aside.folder.clone()),
-        needs: package.needs.iter().map(|(id, _)| id.to_string()).collect(),
+        replaced: first.or_else(|| aside.made()),
+        needs: what_meets(&others, package, folder),
         brought: before.iter().any(|one| one.brought),
     };
     let mut result = done.clone();
@@ -901,7 +1036,7 @@ fn put_in(
         aside.forget();
         return Err(e);
     }
-    Ok(result)
+    Ok(Done { add_on: result, aside: aside.made() })
 }
 
 /// See what was unpacked onto the disk before it takes the place of what was there: all at
@@ -937,6 +1072,26 @@ impl Aside {
         let name: String = name.chars().filter(char::is_ascii_alphanumeric).take(40).collect();
         let folder = format!("{}-{name}-{}", now_unix(), &new_name()[..6]);
         Aside { folder: dirs.config.join("addons-replaced").join(folder) } // (not shown)
+    }
+
+    /// For the next version of an add-on that is there already (`its`): in the folder where
+    /// what the first one took the place of is kept, so that this stays known. That folder,
+    /// and the one for now.
+    fn beside(dirs: &Dirs, name: &str, its: &[Installed]) -> (Option<PathBuf>, Aside) {
+        let Aside { folder } = Aside::new(dirs, name);
+        // (What the record says is only written to where it is one of Crumpet's.)
+        let ours = |first: &&PathBuf| first.parent() == folder.parent() && first.is_dir();
+        let first = its.iter().find_map(|one| one.replaced.as_ref().filter(ours)).cloned();
+        let folder = match (&first, folder.file_name()) {
+            (Some(first), Some(name)) => first.join(name),
+            _ => folder,
+        };
+        (first, Aside { folder })
+    }
+
+    /// The folder, if anything went into it.
+    fn made(&self) -> Option<PathBuf> {
+        self.folder.is_dir().then(|| self.folder.clone())
     }
 
     /// Nothing came of it: what was copied is still where it was.
@@ -1077,7 +1232,8 @@ fn in_folder(path: &str, folder: &str) -> bool {
 
 /// What stands where the add-on goes and is not Crumpet's: each folder of the add-on's own
 /// that is there already, or the single files in the way. What another of Crumpet's add-ons
-/// has put there is never replaced: that one has to go first.
+/// has put there is never replaced: that one has to go first. Nor is a folder for a single
+/// file.
 fn standing_there(
     root: &Path,
     own: &[String],
@@ -1110,9 +1266,12 @@ fn standing_there(
         if found.iter().any(|folder| in_folder(&going.to, folder)) || away.contains(&going.to.to_lowercase()) {
             continue;
         }
-        if std::fs::symlink_metadata(root.join(&going.to)).is_ok() {
+        if let Ok(there) = std::fs::symlink_metadata(root.join(&going.to)) {
             if let Some(one) = taken_by(&going.to) {
                 return Err(another(one));
+            }
+            if there.is_dir() {
+                return Err(a_folder_is_there(&root.join(&going.to)));
             }
             found.push(going.to.clone());
         }
@@ -1230,8 +1389,55 @@ pub fn remove(dirs: &Dirs, add_on: &Installed) -> Result<Removed> {
             e => e,
         });
     }
-    removed.kept = aside.folder.is_dir().then_some(aside.folder);
+    removed.kept = aside.made();
     Ok(removed)
+}
+
+/// Put back what an add-on took the place of, once that add-on is out of the game again.
+pub(crate) fn put_back(dirs: &Dirs, add_on: &Installed, aside: &Path) -> Result<()> {
+    let _turn = Turn::wait(&Kept::file(dirs));
+    let mut kept = Kept::open(dirs)?;
+    kept.mend(dirs)?;
+    let root = std::fs::canonicalize(add_on.root())?;
+    let staging = format!("{STAGING}{}", new_name());
+    let work = root.join(&staging);
+    kept.spent.push(work.clone());
+    kept.save(dirs)?;
+    let (files, folders) = inside(aside)?;
+    let made = missing_folders(&root, files.iter().map(String::as_str), &[]).into_iter().collect();
+    let moves = files.into_iter().map(|path| (format!("{staging}/new/{path}"), path)).collect(); // (not shown)
+    if let Err(e) = copy_aside(aside, &work.join("new")) {
+        let _ = kept.mend(dirs);
+        return Err(e);
+    }
+    carry_out(dirs, &mut kept, Doing { game: root.clone(), staging, moves, folders: made }, |_| {})?;
+    for folder in folders.iter().filter(|folder| stays_in(&root, folder)) {
+        std::fs::create_dir_all(root.join(folder))?;
+    }
+    let _ = std::fs::remove_dir_all(aside);
+    Ok(())
+}
+
+/// The files in a folder and the folders in it, however deep, by their paths from there.
+fn inside(folder: &Path) -> Result<(Vec<String>, Vec<String>)> {
+    let (mut files, mut folders) = (Vec::new(), Vec::new());
+    let mut waiting = vec![String::new()];
+    while let Some(next) = waiting.pop() {
+        for entry in std::fs::read_dir(folder.join(&next))? {
+            let entry = entry?;
+            let name =
+                entry.file_name().into_string().map_err(|_| std::io::Error::other("a name that can't be read"))?; // (not shown)
+            let path = if next.is_empty() { name } else { format!("{next}/{name}") };
+            match entry.file_type()?.is_dir() {
+                true => {
+                    waiting.push(path.clone());
+                    folders.push(path);
+                }
+                false => files.push(path),
+            }
+        }
+    }
+    Ok((files, folders))
 }
 
 /// Remember where the person has World of Warcraft, if it really is there. They may choose
@@ -1270,7 +1476,9 @@ pub fn loader_is_here(folder: &GameFolder) -> bool {
 }
 
 /// Is this add-on among the game's mods, put there by somebody else? By the name of its
-/// folder, which people leave as it was when they unpacked it: `smods-main` is `smods`.
+/// folder, which people leave as it was when they unpacked it: `smods-main` is `smods`. In
+/// Kerbal it may be a library by itself (`ModuleManager.4.2.3.dll`). No other file counts:
+/// `ModuleManager.ConfigCache` stays behind when ModuleManager is taken out.
 fn put_by_somebody(folder: &GameFolder, id: &AppId) -> bool {
     let mods = match folder.game {
         Game::Steam(HOLLOW_KNIGHT) => {
@@ -1286,12 +1494,29 @@ fn put_by_somebody(folder: &GameFolder, id: &AppId) -> bool {
     // (Steamodded's project has a short name, and its folder often the long one.)
     let names = [name.as_str(), if name == "smods" { "steamodded" } else { &name }]; // (not shown)
     let entries = mods.into_iter().flat_map(std::fs::read_dir).flatten().flatten();
-    entries.filter_map(|entry| entry.file_name().into_string().ok()).any(|there| {
+    entries.filter_map(|entry| Some((entry.path().is_dir(), entry.file_name().into_string().ok()?))).any(|there| {
+        let (is_folder, there) = (there.0, there.1.to_lowercase());
+        let library = there.strip_suffix(".dll").filter(|_| folder.game == Game::Steam(KERBAL)); // (not shown)
+        let Some(there) = (if is_folder { Some(there.as_str()) } else { library }) else { return false };
         // (A key has a dash where a name has what a key can't hold: `Pale Court` is `Pale-Court`.)
-        let there = there.to_lowercase().replace(|c: char| !(c.is_alphanumeric() || "-_.".contains(c)), "-");
-        let is = |name: &str| there.strip_prefix(name).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric));
-        names.into_iter().any(is)
+        let there = there.replace(|c: char| !(c.is_alphanumeric() || "-_.".contains(c)), "-");
+        names.into_iter().any(|name| there.strip_prefix(name).is_some_and(only_says_which))
     })
+}
+
+/// Is what follows an add-on's name there no more than which of its versions it is: `-main`,
+/// as GitHub packs a project, or a version (`-1.2.3`, `_v2`)? Another add-on may begin with the
+/// same name: `mobs_sky` is not `mobs`.
+fn only_says_which(rest: &str) -> bool {
+    let Some(rest) = rest.strip_prefix(['-', '_', '.']) else { return rest.is_empty() };
+    let number = rest.strip_prefix('v').unwrap_or(rest);
+    let (number, more) =
+        number.split_at(number.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(number.len()));
+    // (A figure alone may be part of a name: `mobs_2`.)
+    let is_version =
+        number.starts_with(|c: char| c.is_ascii_digit()) && (number.contains('.') || rest.starts_with('v'));
+    matches!(rest, "main" | "master")
+        || (is_version && (more.is_empty() || crumpet_fetch::version::is_prerelease(more)))
 }
 
 /// Which add-ons this one needs that Crumpet has not put into the game in `folder`, or only
@@ -1308,29 +1533,15 @@ pub fn missing(dirs: &Dirs, package: &Package, folder: &GameFolder) -> Result<Ve
         _ => Vec::new(),
     };
     let here: Vec<&Installed> = kept.installed.iter().filter(|one| same_folder(&one.game, &folder.path)).collect();
-    // (Kerbal's list has rules of its own for which of two versions is the older.)
-    let older = |is: &str, than: &str| match package.place {
-        Place::Kerbal(_) => crumpet_fetch::version::compare_deb(is, than).is_lt(),
-        _ => crumpet_fetch::version::is_newer(than, is),
-    };
-    // Another that does as well is as good, whatever its version.
-    let does_as_well = |id: &AppId| match &package.place {
-        Place::Kerbal(install) => {
-            let instead = install.instead.iter().filter(|(needed, _)| needed == id).map(|(_, other)| other);
-            let mut instead = instead.map(AppId::to_string);
-            instead.any(|other| here.iter().any(|one| one.id == other))
-        }
-        _ => false,
-    };
     let is_there = |(id, version): &&(AppId, String)| {
-        if does_as_well(id) {
+        if does_as_well(&here, &package.place, id).is_some() {
             return true;
         }
         let id_text = id.to_string();
         let new_enough: Vec<&&Installed> = here
             .iter()
             .filter(|one| one.id == id_text)
-            .filter(|one| version.is_empty() || !older(&one.version, version))
+            .filter(|one| version.is_empty() || !older(&package.place, &one.version, version))
             .collect();
         let known = here.iter().any(|one| one.id == id_text);
         let is_loader = ["bepinexpack", "/lovely-injector", "/hk-modding/api"]
@@ -1345,6 +1556,37 @@ pub fn missing(dirs: &Dirs, package: &Package, folder: &GameFolder) -> Result<Ve
         }
     };
     Ok(package.needs.iter().filter(|need| !is_there(need)).cloned().collect())
+}
+
+/// Is this version of an add-on older than that one? Kerbal's list has rules of its own.
+pub(crate) fn older(place: &Place, is: &str, than: &str) -> bool {
+    match place {
+        Place::Kerbal(_) => crumpet_fetch::version::compare_deb(is, than).is_lt(),
+        _ => crumpet_fetch::version::is_newer(than, is),
+    }
+}
+
+/// Another add-on that is there and does as well as the one that is needed, whatever its
+/// version.
+fn does_as_well<'a>(here: &[&'a Installed], place: &Place, needed: &AppId) -> Option<&'a Installed> {
+    let Place::Kerbal(install) = place else { return None };
+    let instead = install.instead.iter().filter(|(id, _)| id == needed);
+    let mut instead = instead.map(|(_, other)| other.to_string());
+    instead.find_map(|other| here.iter().find(|one| one.id == other).copied())
+}
+
+/// The ids of what this add-on does not work without, each as what it is met by in this game:
+/// that itself, or another that does as well. While this one is there, those are to stay.
+fn what_meets(all: &[Installed], package: &Package, folder: &GameFolder) -> Vec<String> {
+    let here: Vec<&Installed> = all.iter().filter(|one| same_folder(&one.game, &folder.path)).collect();
+    let met_by = |(id, version): &(AppId, String)| {
+        let text = id.to_string();
+        let good =
+            |one: &&Installed| one.id == text && (version.is_empty() || !older(&package.place, &one.version, version));
+        let itself = here.iter().any(good);
+        does_as_well(&here, &package.place, id).filter(|_| !itself).map_or(text, |other| other.id.clone())
+    };
+    package.needs.iter().map(met_by).collect()
 }
 
 /// The order to install these in: each after what it needs, as far as that is among them.
