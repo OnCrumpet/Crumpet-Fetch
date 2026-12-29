@@ -2,18 +2,22 @@
 //! page in Crumpet Market lists them.
 
 use crumpet_fetch::listings::{self, Kind, Wanted};
-use crumpet_fetch::Catalog;
+use crumpet_fetch::{server, Catalog};
 
-pub fn run(catalog: &Catalog, country: &str, args: &[String]) -> Result<(), String> {
+pub fn run(catalog: &Catalog, library: &std::path::Path, country: &str, args: &[String]) -> Result<(), String> {
     let kind = match args.first().map(String::as_str) {
         Some("game") => Kind::Game,
         Some("film") => Kind::Film,
         Some("album") => Kind::Album,
         _ => return Err("copies of what: a game, a film or an album?".into()),
     };
-    let own = std::env::var("CRUMPET_SERVER").unwrap_or_default();
-    let Some(server) = crumpet_fetch::server::chosen(&own) else {
-        return Err("Say which server to ask, in CRUMPET_SERVER (see server/README.md).".into());
+    // The one named for this command, or else what the person chose for every Crumpet app.
+    let server = match std::env::var("CRUMPET_SERVER") {
+        Ok(typed) => server::address(&typed),
+        Err(_) => server::to_ask(library),
+    };
+    let Some(server) = server else {
+        return Err("There is no server to ask. Name one in CRUMPET_SERVER (see server/README.md).".into());
     };
     let (title, by) = match args[1..].iter().position(|word| word == "by") {
         Some(at) if kind == Kind::Album => (args[1..=at].join(" "), args[at + 2..].join(" ")),
