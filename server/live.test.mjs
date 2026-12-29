@@ -61,6 +61,7 @@ test("a game's streams are given with what the app reads, the person's language 
   assert.equal(answer.headers.get("cache-control"), "no-store");
   const { streams } = await answer.json();
   assert.deepEqual(streams[0], {
+    service: "twitch",
     channel: "channel_1",
     name: "Channel 1",
     title: "First time in the mines",

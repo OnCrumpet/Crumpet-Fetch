@@ -1,10 +1,11 @@
-// Who is streaming a game right now, from Twitch. What the app does with the answer is in
+// Who is streaming a game right now, from Twitch, and from Kick (kick.mjs). What the app does with the answer is in
 // crates/fetch/src/live.rs.
 //
 // [Written from Twitch's reference, https://dev.twitch.tv/docs/api/reference/, as it was on
 // 2026-12-29. It was never run against Twitch itself: that takes a key.]
 
 import { answered, ask, fairly, forgetAlso, Trouble } from "./common.mjs";
+import { onKick } from "./kick.mjs";
 
 const API = "https://api.twitch.tv/helix";
 const TOKENS = "https://id.twitch.tv/oauth2/token";
@@ -78,7 +79,7 @@ async function twitch(what, query, env) {
   }
 }
 
-// Twitch's own numbers for the games with these numbers at IGDB.
+// What Twitch has of the games with these numbers at IGDB: its own number, and the name.
 async function known(igdb, env) {
   // (What this question needs is held here too: what is forgotten below to make room may be
   // part of it.)
@@ -87,21 +88,34 @@ async function known(igdb, env) {
   if (unknown.length) {
     const found = await twitch("games", unknown.map((number) => ["igdb_id", number]), env);
     for (const number of unknown) {
-      const id = found.find((game) => String(game?.igdb_id) === number)?.id;
-      const game = { id, until: Date.now() + (id ? DAY : HOUR) };
+      const { id, name } = found.find((game) => String(game?.igdb_id) === number) ?? {};
+      const game = { id, name, until: Date.now() + (id ? DAY : HOUR) };
       ids.set(number, game);
       games.delete(number);
       if (games.size >= MOST_GAMES) games.delete(games.keys().next().value);
       games.set(number, game);
     }
   }
-  return igdb.map((number) => ids.get(number)?.id).filter(Boolean);
+  return igdb.map((number) => ids.get(number)).filter((game) => game?.id);
 }
 
 async function streaming({ igdb, language }, env) {
   if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET) throw new Trouble(503, "This server has no key yet.");
-  const ids = await known(igdb, env);
-  if (!ids.length) return [];
+  const games = await known(igdb, env);
+  if (!games.length) return [];
+  const [twitchs, kicks] = await Promise.all([
+    onTwitch(games.map((game) => game.id), language, env),
+    // (Kick in trouble takes nothing from what Twitch says.)
+    onKick(games.map((game) => game.name).filter(Boolean), language, env).catch(() => []),
+  ]);
+  if (!kicks.length) return twitchs;
+  // One list of both, in the order each has: the person's language first, then the most
+  // watched. (The app shows a dozen, so each is given a few more than that.)
+  const near = (one) => (one.language.slice(0, 2).toLowerCase() === language ? 0 : 1);
+  return [...twitchs, ...kicks].sort((a, b) => near(a) - near(b) || b.viewers - a.viewers).slice(0, 2 * MOST);
+}
+
+async function onTwitch(ids, language, env) {
   const asked = [...ids.map((id) => ["game_id", id]), ["first", String(MOST)]];
   // Those in the person's language first, then the most watched in any.
   const near = await twitch("streams", [...asked, ["language", language]], env);
@@ -115,6 +129,7 @@ async function streaming({ igdb, language }, env) {
   const channels = await twitch("channels", [...live.keys()].map((id) => ["broadcaster_id", id]), env);
   const labels = new Map(channels.map((one) => [one?.broadcaster_id, one?.content_classification_labels]));
   return [...live.values()].map((one) => ({
+    service: "twitch",
     channel: String(one.user_login ?? ""),
     name: String(one.user_name ?? ""),
     title: String(one.title ?? ""),

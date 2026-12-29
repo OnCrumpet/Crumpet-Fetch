@@ -1,0 +1,174 @@
+// node --test. Every channel and video here is made up, and YouTube is never really asked.
+
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, test } from "node:test";
+import { forget } from "./common.mjs";
+import { KEPT, seconds } from "./videos.mjs";
+import worker from "./worker.mjs";
+
+const CHANNEL = "UCexample-channel_000001";
+const PAGE = `https://server.example.com/v1/videos?channel=${CHANNEL}`;
+const KEY = { YOUTUBE_KEY: "hidden" };
+
+const video = (id, more = {}) => ({
+  id,
+  snippet: {
+    title: `Video ${id}`,
+    channelTitle: "Example Quest",
+    publishedAt: "2026-12-20T10:00:00Z",
+    liveBroadcastContent: "none",
+    thumbnails: { medium: { url: `https://i.ytimg.com/vi/${id}/mqdefault.jpg` } },
+    ...more.snippet,
+  },
+  contentDetails: { duration: "PT2M5S", ...more.contentDetails },
+  status: { privacyStatus: "public", ...more.status },
+  liveStreamingDetails: more.live,
+});
+
+let sent;
+let youtube;
+const outside = globalThis.fetch;
+beforeEach(() => {
+  forget();
+  sent = [];
+  youtube = {
+    playlistItems: () => ["a", "b"].map((videoId) => ({ contentDetails: { videoId } })),
+    videos: (query) => query.get("id").split(",").map((id) => video(id)),
+  };
+  globalThis.fetch = async (address, options) => {
+    const url = new URL(address);
+    sent.push({ url, headers: options.headers });
+    const said = youtube[url.pathname.replace("/youtube/v3/", "")](url.searchParams);
+    return Array.isArray(said) ? Response.json({ items: said }) : said;
+  };
+});
+afterEach(() => (globalThis.fetch = outside));
+
+const get = (url = PAGE, env = KEY, headers = {}) => worker.fetch(new Request(url, { headers }), env);
+const videos = async () => (await (await get()).json()).videos;
+
+test("a channel's newest videos are listed, never searched for", async () => {
+  const answer = await get();
+  assert.equal(answer.status, 200);
+  assert.equal(answer.headers.get("cache-control"), "no-store");
+  const { videos } = await answer.json();
+  assert.equal(videos.length, 2);
+  assert.deepEqual(videos[0], {
+    id: "a",
+    title: "Video a",
+    channel: "Example Quest",
+    published: "2026-12-20T10:00:00Z",
+    picture: "https://i.ytimg.com/vi/a/mqdefault.jpg",
+    live: false,
+    seconds: 125,
+  });
+  assert.deepEqual(sent.map((one) => one.url.pathname), ["/youtube/v3/playlistItems", "/youtube/v3/videos"]);
+  assert.equal(sent[0].url.searchParams.get("playlistId"), "UUexample-channel_000001");
+  assert.equal(sent[1].url.searchParams.get("id"), "a,b");
+  for (const one of sent) {
+    assert.equal(one.url.host, "www.googleapis.com");
+    assert.deepEqual(one.headers, { "x-goog-api-key": "hidden" });
+    assert.ok(!one.url.href.includes("hidden"));
+  }
+});
+
+test("what is live says so, with how many watch where that may be seen", async () => {
+  youtube.videos = () => [
+    video("a", { snippet: { liveBroadcastContent: "live" }, contentDetails: { duration: "P0D" }, live: { concurrentViewers: "1204" } }),
+    video("b", { snippet: { liveBroadcastContent: "live" }, live: {} }),
+    video("c", { live: { concurrentViewers: "5" } }),
+  ];
+  assert.deepEqual((await videos()).map((one) => [one.live, one.viewers, one.seconds]), [
+    [true, 1204, undefined],
+    [true, undefined, undefined],
+    [false, undefined, 125],
+  ]);
+});
+
+test("what is not for everyone, or has not begun, is left out", async () => {
+  youtube.videos = () => [
+    video("adults", { contentDetails: { contentRating: { ytRating: "ytAgeRestricted" } } }),
+    video("private", { status: { privacyStatus: "private" } }),
+    video("unlisted", { status: { privacyStatus: "unlisted" } }),
+    video("unsaid", { status: { privacyStatus: undefined } }),
+    video("premiere", { snippet: { liveBroadcastContent: "upcoming" } }),
+    null,
+    { id: "bare", status: { privacyStatus: "public" } },
+    video("fine"),
+  ];
+  assert.deepEqual((await videos()).map((one) => one.id), ["fine"]);
+});
+
+test("a channel with nothing, or that is gone, has no videos", async () => {
+  youtube.playlistItems = () => [];
+  assert.deepEqual(await videos(), []);
+  forget();
+  youtube.playlistItems = () => Response.json({ error: { errors: [{ reason: "playlistNotFound" }] } }, { status: 404 });
+  assert.deepEqual(await videos(), []);
+  assert.equal(sent.length, 2);
+});
+
+test("an answer is kept for a quarter of an hour", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  await get();
+  t.mock.timers.tick((KEPT - 1) * 1000);
+  await get();
+  assert.equal(sent.length, 2);
+  t.mock.timers.tick(1000);
+  await get();
+  assert.equal(sent.length, 4);
+});
+
+test("with the day's share used up, YouTube is left alone for an hour", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  youtube.playlistItems = () => Response.json({ error: { errors: [{ reason: "quotaExceeded" }], message: "secret detail" } }, { status: 403 });
+  const answer = await get();
+  assert.equal(answer.status, 429);
+  assert.equal(answer.headers.get("retry-after"), "3600");
+  assert.ok(!(await answer.text()).includes("secret"));
+  youtube.playlistItems = () => [];
+  t.mock.timers.tick(3599 * 1000);
+  assert.equal((await get()).status, 429);
+  assert.equal(sent.length, 1);
+  t.mock.timers.tick(1000);
+  assert.equal((await get()).status, 200);
+});
+
+test("YouTube in trouble is said to be, and is not remembered", async () => {
+  const troubles = [
+    () => new Response("<html>", { status: 502 }),
+    () => new Response("<html>"),
+    () => Response.json({ message: "secret detail" }),
+    () => Response.json({ error: { errors: [{ reason: "forbidden" }], message: "secret detail" } }, { status: 403 }),
+    () => {
+      throw new Error("secret detail");
+    },
+  ];
+  for (const what of ["playlistItems", "videos"]) {
+    const well = youtube[what];
+    for (const trouble of troubles) {
+      youtube[what] = trouble;
+      const answer = await get();
+      assert.equal(answer.status, 503, what);
+      assert.ok(!(await answer.text()).includes("secret"));
+    }
+    youtube[what] = well;
+  }
+  assert.equal((await get()).status, 200);
+});
+
+test("without a key, for no channel, or for somebody who asks too much, nothing is asked", async () => {
+  assert.equal((await get(PAGE, {})).status, 503);
+  for (const channel of ["", "UC", "@example", `${CHANNEL}toolong`, "UUexample-channel_000001", "UCexample%26id=1_000001"]) {
+    assert.equal((await get(`https://server.example.com/v1/videos?channel=${channel}`)).status, 400, channel);
+  }
+  const LIMITER = { limit: async () => ({ success: false }) };
+  assert.equal((await get(PAGE, { ...KEY, LIMITER }, { "cf-connecting-ip": "192.0.2.7" })).status, 429);
+  assert.equal(sent.length, 0);
+});
+
+test("a length is read as YouTube writes it", () => {
+  assert.deepEqual(["PT45S", "PT1H", "PT1H2M3S", "P1DT1S", "P0D", "", undefined, "2:05"].map(seconds), [
+    45, 3600, 3723, 86401, undefined, undefined, undefined, undefined,
+  ]);
+});

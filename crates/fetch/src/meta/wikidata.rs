@@ -1,7 +1,8 @@
 //! Wikidata: the item an app is, found by an id the app already has, and what the item
 //! says: who made it and published it, when it came out, its series, its website, its
 //! age ratings, and the ids other places know it by (HowLongToBeat,
-//! Repology, SteamGridDB, IsThereAnyDeal, IGDB, its Wikipedia articles).
+//! Repology, SteamGridDB, IsThereAnyDeal, IGDB, its channel at YouTube, its Wikipedia
+//! articles).
 //!
 //! * The item holding an id: `api.php?action=query&list=search&srsearch=haswbstatement:P1733=1091500`
 //!   (CirrusSearch's statement keyword; `|` between statements is "or").
@@ -94,6 +95,19 @@ pub struct OtherIds {
     /// [`crate::live`]). More than one where Wikidata files its editions together:
     /// they are all the same game, so all are kept, unlike the ids above.
     pub igdb: Vec<String>,
+    /// Where its videos may be found on YouTube (see [`crate::videos`]): its own channels,
+    /// or for a game that has none those of whoever made and published it.
+    pub youtube: Vec<Channel>,
+}
+
+/// A channel at YouTube.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Channel {
+    /// Its id (`UC` and 22 more letters).
+    pub id: String,
+    /// It is its maker's or publisher's, and so about their other games too.
+    pub makers: bool,
 }
 
 /// What identifying an app came to: the item, or else what it might be.
@@ -127,6 +141,9 @@ const IGDB: &str = "P5794"; // (not shown)
 const IGDB_NUMBER: &str = "P9043"; // (not shown)
 /// The most of IGDB's numbers kept for one game.
 const MOST_IGDB: usize = 5;
+const YOUTUBE: &str = "P2397"; // (not shown)
+/// The most channels at YouTube kept for one app, and the most makers asked for theirs.
+const MOST_CHANNELS: usize = 3;
 /// The boards whose ratings are read, by property: PEGI, ESRB, USK.
 const BOARDS: [(&str, &str); 3] = [("P908", "PEGI"), ("P852", "ESRB"), ("P914", "USK")]; // (not shown)
 /// What makes an item software or a game for matching by name: a developer, a
@@ -162,7 +179,7 @@ pub fn inputs(known: &Known, language: &str, choice: Option<&Choice>) -> String 
     let ids: Vec<&str> = ids.iter().map(|id| id.as_deref().unwrap_or("")).collect();
     // What is read of an item, by a number raised when more is: what was kept before
     // lacks the new part, and would for weeks.
-    const READ: u8 = 2;
+    const READ: u8 = 3;
     format!(
         "{READ}|{}|{}|{}|{}|{choice}|{language}",
         known.name,
@@ -567,6 +584,45 @@ fn by_name(http: &dyn Http, known: &Known, language: &str) -> Result<Found> {
     })
 }
 
+/// The channels at YouTube an item has now, those that are somebody's own: YouTube makes
+/// some up by itself ("Minecraft - Topic"), which upload nothing.
+fn channels(entity: &Value, makers: bool) -> Vec<Channel> {
+    let mut found: Vec<Channel> = Vec::new();
+    for one in statements(entity, YOUTUBE) {
+        let ended = one.pointer("/qualifiers/P582").is_some(); // (not shown)
+        let named = one.pointer("/qualifiers/P1810/0/datavalue/value").and_then(Value::as_str); // (not shown)
+        let made_up = named.is_some_and(|name| name.ends_with(" - Topic")); // (not shown)
+        let Some(id) = value_of(one).and_then(Value::as_str).filter(|id| crate::videos::is_channel(id)) else {
+            continue;
+        };
+        if !ended && !made_up && found.iter().all(|known| known.id != id) {
+            found.push(Channel { id: id.to_string(), makers });
+        }
+    }
+    found
+}
+
+/// The channels of a game's makers: one small question for each of the first few, as their
+/// items are large and nothing else of them is wanted. One that is not answered is one
+/// without a channel: this is extra.
+fn makers_channels(http: &dyn Http, makers: &[&String]) -> Vec<Channel> {
+    let mut asked: Vec<&String> = Vec::new();
+    for maker in makers.iter().filter(|maker| is_item(maker)) {
+        if !asked.contains(maker) && asked.len() < MOST_CHANNELS {
+            asked.push(maker);
+        }
+    }
+    let mut found: Vec<Channel> = Vec::new();
+    for maker in asked {
+        let url = format!("{API}?action=wbgetclaims&entity={maker}&property={YOUTUBE}&format=json");
+        let Ok(text) = super::get(http, &url) else { continue };
+        let Ok(answer) = serde_json::from_str::<Value>(&text) else { continue };
+        // (One of each: a large publisher has a channel for every country.)
+        found.extend(channels(&answer, true).into_iter().take(1));
+    }
+    found
+}
+
 /// Everything read from the item, with the names of what it points to.
 fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Result<Identity> {
     let item = entity
@@ -647,6 +703,12 @@ fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Re
             igdb.push(number.to_string());
         }
     }
+    let game = items(entity, INSTANCE_OF).iter().any(|class| class == VIDEO_GAME);
+    let mut youtube = channels(entity, false);
+    if youtube.is_empty() && game {
+        youtube = makers_channels(http, &developers.iter().chain(&publishers).collect::<Vec<_>>());
+    }
+    youtube.truncate(MOST_CHANNELS);
     let ids = OtherIds {
         steam: only(STEAM),
         gog,
@@ -660,6 +722,7 @@ fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Re
         steamgriddb: only(STEAMGRIDDB),
         itad: only(ITAD),
         igdb,
+        youtube,
     };
     let mut wikipedia = BTreeMap::new();
     for code in wikis(language) {
@@ -685,7 +748,7 @@ fn read(http: &dyn Http, entity: &Value, language: &str, matched: Matched) -> Re
             .unwrap_or_default(),
         ids,
         wikipedia,
-        game: items(entity, INSTANCE_OF).iter().any(|class| class == VIDEO_GAME),
+        game,
         credit: Credit::new("Wikidata", format!("https://www.wikidata.org/wiki/{item}"), CC0, matched),
         item,
     })

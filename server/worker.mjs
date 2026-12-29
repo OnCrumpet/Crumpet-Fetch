@@ -8,11 +8,13 @@
 import { said, Trouble } from "./common.mjs";
 import { listings, profile } from "./listings.mjs";
 import { live } from "./live.mjs";
+import { videos } from "./videos.mjs";
 
 // What it can be asked, each in a file of its own: `(request, url, env, ctx) => Response`.
 const ASKED = {
   "/v1/listings": listings,
   "/v1/live": live,
+  "/v1/videos": videos,
   // (Shopify reads it.)
   "/agent.json": () => said(200, profile(), { "cache-control": "max-age=3600" }),
   "/": () => said(200, { about: "Crumpet's server, for apps built on Crumpet Fetch." }),

@@ -142,6 +142,57 @@ fn every_number_igdb_has_for_a_game_is_kept_once() {
     assert_eq!(found.identity.unwrap().ids.igdb, ["103329", "136604"]);
 }
 
+#[test]
+fn a_channel_at_youtube_is_the_items_own_and_else_a_games_makers() {
+    let id = |n: usize| format!("UC{n:022}");
+    let channel = |n: usize, more: &str| {
+        format!(r#"{{"rank":"normal","mainsnak":{{"datavalue":{{"value":"{}"}}}}{more}}}"#, id(n))
+    };
+    let named = |name: &str| format!(r#","qualifiers":{{"P1810":[{{"datavalue":{{"value":"{name}"}}}}]}}"#);
+    let ended = r#","qualifiers":{"P582":[{"datavalue":{"value":{"time":"+2020-01-01T00:00:00Z"}}}]}"#;
+    let points = |to: &str| format!(r#"{{"rank":"normal","mainsnak":{{"datavalue":{{"value":{{"id":"{to}"}}}}}}}}"#);
+    let page = |channels: &[String], class: &str| {
+        format!(
+            r#"{{"entities":{{"Q2":{{"id":"Q2","labels":{{"en":{{"value":"Lantern"}}}},"claims":{{"P31":[{}],"P178":[{}],"P123":[{},{}],"P2397":[{}]}}}}}}}}"#,
+            points(class),
+            points("Q31"),
+            points("Q31"),
+            points("Q32"),
+            channels.join(",")
+        )
+    };
+    let lantern = Known { app: "own:lantern".into(), name: "Lantern".into(), ..Known::default() };
+    let read = |web: &Web| {
+        let found = wikidata::identify(web, &lantern, "en", Some(&Choice::Item("Q2".into()))).unwrap();
+        let channels = found.identity.unwrap().ids.youtube;
+        channels.into_iter().map(|channel| (channel.id, channel.makers)).collect::<Vec<_>>()
+    };
+    // One YouTube made up, one that is no more, one that is no id, and its own two.
+    let own = [
+        channel(1, &named("Lantern - Topic")),
+        channel(2, ended),
+        r#"{"rank":"normal","mainsnak":{"datavalue":{"value":"@lantern"}}}"#.to_string(),
+        channel(3, &named("Lantern")),
+        channel(4, ""),
+        channel(3, ""),
+    ];
+    let with_own = page(&own, "Q7889");
+    let web = Web::with(&[("wbgetentities", &with_own)]);
+    assert_eq!(read(&web), [(id(3), false), (id(4), false)]);
+    assert_eq!(web.asked("wbgetclaims"), 0, "nobody else's is wanted");
+
+    // Without its own: whoever made it, then whoever published it, one of each and asked once.
+    let made = format!(r#"{{"claims":{{"P2397":[{},{}]}}}}"#, channel(5, ""), channel(6, ""));
+    let none = page(&own[..2], "Q7889");
+    let web = Web::with(&[("wbgetentities", &none), ("entity=Q31&", &made)]);
+    assert_eq!(read(&web), [(id(5), true)], "and one that does not answer loses nothing");
+    assert_eq!((web.asked("entity=Q31&property=P2397"), web.asked("entity=Q32&")), (1, 1));
+    // An app's makers make much else, and are not asked.
+    let app = page(&[], "Q7397");
+    let web = Web::with(&[("wbgetentities", &app), ("entity=Q31&", &made)]);
+    assert!(read(&web).is_empty() && web.asked("wbgetclaims") == 0);
+}
+
 /// A made-up item, as Wikidata writes one.
 fn item(
     id: &str,

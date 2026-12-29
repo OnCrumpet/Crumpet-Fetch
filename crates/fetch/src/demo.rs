@@ -1282,8 +1282,9 @@ fn copies(game: &str, currency: &str) -> Value {
     ] })
 }
 
-/// A made-up Wikidata, which knows Steam's made-up games and one thing of each: its
-/// number at IGDB, here the same as Steam's.
+/// A made-up Wikidata, which knows Steam's made-up games and two things of each: its
+/// number at IGDB, here the same as Steam's, and its channel at YouTube, named by the same
+/// number. Copper Road has none: its maker does.
 fn wikidata(url: &str) -> Option<Value> {
     let asked = url.strip_prefix(crate::meta::wikidata::API)?;
     let game = |id: &str| STEAM_GAMES.iter().find(|game| game.0.to_string() == id);
@@ -1291,13 +1292,33 @@ fn wikidata(url: &str) -> Option<Value> {
         let game = game(id.split('&').next()?)?;
         return Some(json!({ "query": { "search": [{ "title": format!("Q{}", game.0) }] } }));
     }
-    let item = asked.strip_prefix("?action=wbgetentities&ids=")?.split('&').next()?;
-    let game = game(item.strip_prefix('Q')?)?;
     let text = |property: &str, value: &str| json!({ "snaktype": "value", "property": property, "datavalue": { "value": value, "type": "string" } });
+    let channel = |whose: &str| {
+        let id = format!("UC{whose:0>22}");
+        json!([{ "mainsnak": text("P2397", &id), "type": "statement", "rank": "normal" }])
+    };
+    if asked.starts_with("?action=wbgetclaims&entity=Q41&") {
+        return Some(json!({ "claims": { "P2397": channel("41") } }));
+    }
+    let item = asked.strip_prefix("?action=wbgetentities&ids=")?.split('&').next()?;
+    if item == "Q41" {
+        return Some(json!({ "entities": { item: { "type": "item", "id": item, "labels": {} } } }));
+    }
+    let game = game(item.strip_prefix('Q')?)?;
     let mut number = json!({ "mainsnak": text("P5794", "example"), "type": "statement", "rank": "normal" });
     number["qualifiers"]["P9043"] = json!([text("P9043", &game.0.to_string())]);
+    let points = |property: &str, to: &str| {
+        json!([{ "mainsnak": { "snaktype": "value", "property": property,
+            "datavalue": { "value": { "entity-type": "item", "id": to }, "type": "wikibase-entityid" } },
+            "type": "statement", "rank": "normal" }])
+    };
+    let mut claims = json!({ "P5794": [number], "P31": points("P31", "Q7889") });
+    match game.0 {
+        4100020 => claims["P178"] = points("P178", "Q41"),
+        steam => claims["P2397"] = channel(&steam.to_string()),
+    }
     Some(json!({ "entities": { item: { "type": "item", "id": item,
-        "labels": { "en": { "language": "en", "value": game.1 } }, "claims": { "P5794": [number] } } } }))
+        "labels": { "en": { "language": "en", "value": game.1 } }, "claims": claims } } }))
 }
 
 /// Who streams a made-up game, as Crumpet's server answers. Nobody streams Copper Road,
@@ -1307,9 +1328,13 @@ fn live(igdb: &str, language: &str) -> Option<Value> {
         return None;
     }
     let one = |n: usize, name: &str, title: &str, viewers: u64, language: &str, labels: &[&str]| {
-        json!({ "channel": name.replace(' ', "").to_lowercase(), "name": name, "title": title, "viewers": viewers,
+        let (service, pictures) = match name {
+            "Slow Sunday" => ("kick", "https://images.kick.com"),
+            _ => ("twitch", "https://static-cdn.jtvnw.net"),
+        };
+        json!({ "service": service, "channel": name.replace(' ', "").to_lowercase(), "name": name, "title": title, "viewers": viewers,
             "language": language, "labels": labels,
-            "picture": format!("https://static-cdn.jtvnw.net/{name}/docs/screenshot-{n}.png").replace(' ', "") })
+            "picture": format!("{pictures}/{name}/docs/screenshot-{n}.png").replace(' ', "") })
     };
     let all = if igdb == "4100020" {
         Vec::new()
@@ -1331,6 +1356,39 @@ fn live(igdb: &str, language: &str) -> Option<Value> {
         ]
     };
     Some(json!({ "streams": all }))
+}
+
+/// The videos of a made-up channel, as Crumpet's server answers. It does not for
+/// Tidewright's. (Fictional videos.)
+fn videos(channel: &str) -> Option<Value> {
+    let whose = channel.trim_start_matches("UC").trim_start_matches('0');
+    if whose == "4100030" {
+        return None;
+    }
+    let one = |n: usize, title: &str, day: &str, seconds: u64| {
+        json!({ "id": format!("demo{:0>6}{n}", &whose[whose.len().saturating_sub(6)..]), "title": title, "published": format!("{day}T15:00:00Z"),
+            "channel": if whose == "41" { "Copperline Games" } else { "Tarn Studio" }, "live": false, "seconds": seconds,
+            "picture": format!("https://i.ytimg.com/{whose}{n}/docs/screenshot-{}.png", n % 3 + 1) })
+    };
+    let all = match whose {
+        "4100050" => Vec::new(),
+        "41" => vec![
+            one(1, "Our next game, a first look", "2026-11-30", 94),
+            one(2, "Copper Road: what the new bridges do", "2026-10-02", 412),
+        ],
+        _ => {
+            let mut live = one(1, "The team plays the new trail, with your questions", "2026-12-20", 0);
+            (live["live"], live["viewers"]) = (true.into(), 860.into());
+            vec![
+                one(2, "The way back down: every change in the winter update", "2026-12-11", 754),
+                live,
+                one(3, "How the weather was made", "2026-11-19", 1_322),
+                one(4, "Launch trailer", "2025-03-06", 88),
+                one(5, "Ten small things to look for near the summit", "2025-02-20", 301),
+            ]
+        }
+    };
+    Some(json!({ "videos": all }))
 }
 
 impl Http for DemoHttp {
@@ -1993,6 +2051,11 @@ impl Http for DemoHttp {
         if let Some((_, asked)) = url.split_once("/v1/live?igdb=") {
             let language = asked.split("&language=").nth(1).unwrap_or("en");
             return live(asked.split('&').next().unwrap_or(""), language)
+                .map(|answer| answer.to_string())
+                .ok_or_else(|| Error::Status { code: 503, url: url.to_string() });
+        }
+        if let Some((_, channel)) = url.split_once("/v1/videos?channel=") {
+            return videos(channel)
                 .map(|answer| answer.to_string())
                 .ok_or_else(|| Error::Status { code: 503, url: url.to_string() });
         }

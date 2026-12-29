@@ -1,4 +1,4 @@
-//! Who is streaming a game right now, on Twitch.
+//! Who is streaming a game right now, on Twitch and on Kick.
 //!
 //! * Which game it is goes by its number at IGDB, never by its name: Twitch knows its
 //!   games by the same numbers, and "Control" or "Inside" by name would bring anything
@@ -9,18 +9,22 @@
 //!   `GET {server}/v1/live?igdb=113112&language=de`. Without a server's address nothing is
 //!   asked, and everything else works as it did.
 //!
+//! Kick knows its games by no number of anybody else's. The server looks a game up there by
+//! the name Twitch has for it, and takes one of that very name only, so nothing more is
+//! told or asked here.
+//!
 //! What Twitch's terms (read on 2026-12-29,
 //! <https://legal.twitch.com/legal/developer-agreement/>) ask, and what is done here:
 //! nothing of an answer, nor its pictures, is written to disk, as a stream is over soon; each one leads to
 //! its page on Twitch, whose own player is the only one that may play it; and it is said
-//! to be Twitch's.
+//! to be Twitch's. Kick's (<https://dev.kick.com/>, read the same day) ask the same.
 //!
 //! Live pictures are nobody's to check beforehand. A client in Family mode asks for none
 //! of this ([`allowed`]), and streams their makers marked for adults are left out for
 //! everybody ([`KEPT_LABELS`]).
 //!
-//! [Written from Twitch's published description of its interface, and never run against
-//! Twitch itself: that takes a key, which only the maintainer can ask for.]
+//! [Written from the published descriptions of both, and never run against Twitch or Kick
+//! themselves: that takes a key of each, which only the maintainer can ask for.]
 
 use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};
@@ -38,24 +42,67 @@ const MOST_PICTURE: u64 = 1024 * 1024;
 const LONGEST_TITLE: usize = 140;
 const LONGEST_NAME: usize = 50;
 /// Where Twitch keeps the pictures of streams.
-const PICTURES: &str = "https://static-cdn.jtvnw.net/";
+const TWITCHS: [&str; 1] = ["https://static-cdn.jtvnw.net/"];
+/// And Kick. [Its description gives examples only at `kick.com`; the others are where its
+/// website has them, from memory. A picture from anywhere else is not fetched, and the
+/// stream shown without one.]
+const KICKS: [&str; 3] = ["https://images.kick.com/", "https://files.kick.com/", "https://kick.com/img/"];
 /// What a channel may say of its stream and still be listed: that the game itself is for
 /// adults (which its page here says already), strong language, and politics. Any other
 /// label is of something to be asked about first: sexual themes, gambling, drugs,
 /// violence, and whatever Twitch adds after this was written.
 const KEPT_LABELS: [&str; 3] = ["MatureGame", "ProfanityVulgarity", "DebatedSocialIssuesAndPolitics"]; // (not shown)
 
+/// Where a stream is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Service {
+    #[default]
+    Twitch,
+    Kick,
+}
+
+impl Service {
+    /// Its name, the same in every language.
+    pub fn name(self) -> &'static str {
+        match self {
+            Service::Twitch => "Twitch", // (not shown)
+            Service::Kick => "Kick",     // (not shown)
+        }
+    }
+
+    fn pictures(self) -> &'static [&'static str] {
+        match self {
+            Service::Twitch => &TWITCHS,
+            Service::Kick => &KICKS,
+        }
+    }
+
+    /// The page of the channel with this name, or None for what is no such name. The
+    /// address is made here, so that an answer can lead nowhere but to a channel there.
+    fn page(self, channel: &str) -> Option<String> {
+        let (most, also, site) = match self {
+            Service::Twitch => (25, "_", "https://www.twitch.tv/"),
+            Service::Kick => (50, "_-", "https://kick.com/"),
+        };
+        let named = (1..=most).contains(&channel.len())
+            && channel.bytes().all(|b| b.is_ascii_alphanumeric() || also.as_bytes().contains(&b));
+        named.then(|| format!("{site}{channel}"))
+    }
+}
+
 /// One stream of a game, live when it was asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stream {
-    /// The channel's name as Twitch writes it ("Lantern Lena").
+    pub service: Service,
+    /// The channel's name as it writes it ("Lantern Lena").
     pub name: String,
     /// What the streamer calls the stream. Anybody's words.
     pub title: String,
     pub viewers: u64,
-    /// The language spoken, as two letters; empty where Twitch does not say.
+    /// The language spoken, as two letters; empty where nobody says.
     pub language: String,
-    /// A picture of the last few minutes, 440 by 248. Empty for none.
+    /// A picture of the last few minutes, 440 by 248 or in that shape. Empty for none.
     pub picture: String,
     /// The channel's page, where it plays.
     pub link: String,
@@ -83,8 +130,8 @@ pub fn numbers(identity: &Identity) -> &[String] {
 }
 
 /// Who streams the game with these numbers at IGDB now, those in the person's language
-/// first and the most watched first among them. Empty where nobody does, where Twitch
-/// does not have the game, and where there is nothing to ask by.
+/// first and the most watched first among them. Empty where nobody does, where neither
+/// has the game, and where there is nothing to ask by.
 ///
 /// `server` is the address of Crumpet's server, without a slash at the end. An error is
 /// one of not having been able to ask, never "nobody streams it".
@@ -111,6 +158,8 @@ pub fn streams(http: &dyn Http, server: &str, igdb: &[String], language: &str) -
 
 #[derive(Deserialize)]
 struct Told {
+    #[serde(default)]
+    service: Service,
     channel: String,
     #[serde(default)]
     name: String,
@@ -151,15 +200,12 @@ fn stream(told: Told) -> Option<Stream> {
         return None;
     }
     let channel = told.channel.to_ascii_lowercase();
-    // The address is made here of the channel's name alone, so that an answer can lead
-    // nowhere but to a channel on Twitch.
-    let named = (1..=25).contains(&channel.len()) && channel.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    if !named {
-        return None;
-    }
+    let link = told.service.page(&channel)?;
     let name = line(&told.name, LONGEST_NAME);
-    let language = told.language.to_ascii_lowercase();
+    // ("pt-BR" is "pt".)
+    let language = told.language.split('-').next().unwrap_or_default().to_ascii_lowercase();
     Some(Stream {
+        service: told.service,
         name: if name.is_empty() { channel.clone() } else { name },
         title: line(&told.title, LONGEST_TITLE),
         viewers: told.viewers,
@@ -168,15 +214,15 @@ fn stream(told: Told) -> Option<Stream> {
         } else {
             String::new()
         },
-        picture: picture(&told.picture),
-        link: format!("https://www.twitch.tv/{channel}"),
+        picture: picture(told.service, &told.picture),
+        link,
     })
 }
 
-/// The picture's address in the size wanted, or nothing if it is not Twitch's.
-fn picture(address: &str) -> String {
+/// The picture's address in the size wanted, or nothing if it is not the service's own.
+fn picture(service: Service, address: &str) -> String {
     let plain = address.len() < 500 && address.bytes().all(|b| b.is_ascii_graphic());
-    if !plain || !address.starts_with(PICTURES) {
+    if !plain || !service.pictures().iter().any(|own| address.starts_with(own)) {
         return String::new();
     }
     address.replace("{width}x{height}", "440x248")
@@ -188,12 +234,13 @@ pub fn picture_of(http: &dyn Http, stream: &Stream) -> Option<Vec<u8>> {
     if stream.picture.is_empty() {
         return None;
     }
-    http.get_only_now(&stream.picture, &|url| url.starts_with(PICTURES), MOST_PICTURE).ok()
+    let own = stream.service.pictures();
+    http.get_only_now(&stream.picture, &|url| own.iter().any(|own| url.starts_with(own)), MOST_PICTURE).ok()
 }
 
 /// Somebody's words as one line of at most `most` letters, without the marks that turn
 /// the writing around or hide in it: they would reach into the text beside it.
-fn line(text: &str, most: usize) -> String {
+pub(crate) fn line(text: &str, most: usize) -> String {
     let hidden = |c: char| matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
     let plain: String = text.chars().filter(|c| !hidden(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
     let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -255,6 +302,7 @@ mod tests {
         assert_eq!(
             found[0],
             Stream {
+                service: Service::Twitch,
                 name: "Lantern_Lena".into(),
                 title: "First time in the mines".into(),
                 viewers: 1204,
@@ -309,6 +357,26 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!((found[0].name.as_str(), found[0].title.as_str()), ("plain", "ab c"));
         assert_eq!(found[0].picture, "", "a picture from elsewhere");
+    }
+
+    #[test]
+    fn a_stream_on_kick_leads_there_and_has_its_picture_from_there() {
+        let web = server(
+            r#"{"streams":[
+            {"service":"kick","channel":"Slow-Sunday_2","name":"Slow Sunday","viewers":4,"language":"pt-BR",
+             "picture":"https://images.kick.com/video_thumbnails/a/720.webp","labels":[]},
+            {"service":"twitch","channel":"slow-sunday","viewers":4,"labels":[]},
+            {"service":"kick","channel":"a/b","viewers":4,"labels":[]},
+            {"service":"elsewhere","channel":"plain","viewers":4,"labels":[]},
+            {"service":"kick","channel":"adults","viewers":4,"labels":["Mature"]},
+            {"service":"kick","channel":"mixed","viewers":4,"picture":"https://static-cdn.jtvnw.net/a.jpg","labels":[]}]}"#,
+        );
+        let found = streams(&web, "https://server.example", &numbers(&["1"]), "pt").unwrap();
+        let links: Vec<&str> = found.iter().map(|stream| stream.link.as_str()).collect();
+        assert_eq!(links, ["https://kick.com/slow-sunday_2", "https://kick.com/mixed"]);
+        assert_eq!((found[0].service.name(), found[0].language.as_str()), ("Kick", "pt"));
+        assert_eq!(found[1].picture, "", "Twitch's picture is not Kick's");
+        assert!(picture_of(&web, &found[0]).is_some());
     }
 
     #[test]
