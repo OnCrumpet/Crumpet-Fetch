@@ -275,13 +275,14 @@ mod system {
 
     /// What a program says, if it is done in time: with a driver that hangs, one that asks
     /// it never is. (For a few lines: more than a pipe holds would keep it waiting.)
-    /// One that was not is not asked again while this program runs.
+    /// One that was not is not asked again for ten minutes.
     fn said_within(program: &mut std::process::Command, most: std::time::Duration) -> Option<String> {
         use std::io::Read;
         use std::process::Stdio;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        static HANGS: AtomicBool = AtomicBool::new(false);
-        if HANGS.load(Ordering::Relaxed) {
+        use std::sync::{Mutex, PoisonError};
+        static HUNG: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+        let hung = *HUNG.lock().unwrap_or_else(PoisonError::into_inner);
+        if hung.is_some_and(|then| then.elapsed() < std::time::Duration::from_secs(600)) {
             return None;
         }
         let started = std::time::Instant::now();
@@ -289,7 +290,7 @@ mod system {
         while running.try_wait().ok()?.is_none() {
             if started.elapsed() > most {
                 // (Waited for elsewhere: one stuck in the driver does not end when told to.)
-                HANGS.store(true, Ordering::Relaxed);
+                *HUNG.lock().unwrap_or_else(PoisonError::into_inner) = Some(std::time::Instant::now());
                 let _ = running.kill();
                 std::thread::spawn(move || running.wait());
                 return None;

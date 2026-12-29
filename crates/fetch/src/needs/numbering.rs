@@ -328,10 +328,16 @@ fn card_at_least(a: &Card, b: &Card) -> bool {
     }
     let newer = a.generation - b.generation;
     let same = same_card(a, b);
-    // A laptop's can be a good deal slower than its number: two generations make up for it.
+    // A laptop's can be a good deal slower than its number: two generations make up for it
+    // (four before the GTX 10s: a 960M is behind a GTX 660; and no number of them for an old
+    // Radeon's).
+    let made_up = match a.maker {
+        Maker::Nvidia if a.generation < 13 => newer >= 4,
+        _ => newer >= 2 && a.old.is_none(),
+    };
     // Against another laptop's, or a desktop's below it, it stands as the desktop's does
     // only where both are the same.
-    if a.laptop && !(same && b.laptop) && newer < 2 {
+    if a.laptop && !(same && b.laptop) && !made_up {
         return false;
     }
     if same {
@@ -340,19 +346,57 @@ fn card_at_least(a: &Card, b: &Card) -> bool {
     if a.loose || b.loose {
         return b.loose && !a.loose && newer >= 1 && a.tier >= b.tier;
     }
-    // Two old Radeons of one tier can be far apart: an HD 5450 and an HD 5670. Their own
-    // numbers tell, where both are of the same way of numbering.
-    if let (Some((way, number)), Some((other, least))) = (a.old, b.old) {
-        // (The HD 6800s came after the 5800s and are the slower ones.)
-        let renamed = way == 'h' && (a.generation, b.generation) == (5, 4) && (800..900).contains(&number);
-        if a.tier.0 == b.tier.0 {
-            return way == other && newer >= 0 && !renamed && (number, a.tier.1) >= (least, b.tier.1);
-        }
+    if let (Some(one), Some(other)) = (a.old, b.old) {
+        return old_radeon_at_least(a, one, b, other);
     }
     // Six generations are more than ten years: any of today's from the 50 up is faster
     // than the best of then.
     let long_ago = a.maker == Maker::Nvidia && newer >= 6 && a.tier.0 >= 50;
     (newer >= 0 && a.tier >= b.tier) || long_ago
+}
+
+/// Is an old Radeon certainly at least as fast as another? Two of one tier can be far apart
+/// (an HD 5450 and an HD 5670), and a newer one is often an older one under its next name.
+fn old_radeon_at_least(a: &Card, (way, number): (char, u32), b: &Card, (other, least): (char, u32)) -> bool {
+    let newer = a.generation - b.generation;
+    let by_number = newer >= 0 && (number, a.tier.1) >= (least, b.tier.1);
+    match (way, other) {
+        // (The HD 6800s came after the 5800s and are the slower ones.)
+        ('h', 'h') => by_number && !((a.generation, b.generation) == (5, 4) && (800..900).contains(&number)),
+        ('x', 'x') => by_number,
+        // (An R7 370 is slower than an R9 270, an R9 380 no slower than an R9 280.)
+        ('r', 'r') if number == least && (newer == 0 || number >= 80) => by_number,
+        _ => old_radeon_place(a, way, number).0 >= old_radeon_place(b, other, least).1,
+    }
+}
+
+/// Between which numbers of the HD 7000s an old Radeon stands: at the least, and at the most
+/// (850 is an HD 7850; from 976 on, above all of them). Set wide on purpose, from what these
+/// cards are known to be, not measured: where two overlap, nothing is said of them.
+fn old_radeon_place(card: &Card, way: char, number: u32) -> (u32, u32) {
+    match (way, number) {
+        // (Two chips on one card, which few games use.)
+        ('h', 971..) => (0, 1100),
+        ('h', _) if card.generation == 6 => (number, number),
+        // Older ones: only how fast they are at the most.
+        ('h', 900..) => (0, 870),
+        ('h', 800..) => (0, if card.generation == 3 { 775 } else { 800 }),
+        ('h', 700..) => (0, 760),
+        ('h', _) => (0, 700),
+        ('r', 50) if card.tier.1 > 0 => (770, 775),
+        ('r', 50) => (650, 750),
+        ('r', 60) => (775, 810),
+        ('r', 70) => (850, 880),
+        ('r', 80) if card.tier.1 == 0 => (950, 960),
+        ('r', 80 | 85) => (950, 975),
+        ('r', 90) => (985, 1100),
+        ('r', _) => (0, 700),
+        ('x', 50) => (750, 775),
+        ('x', 60) => (790, 870),
+        ('x', 70) => (976, 1000),
+        ('x', 80 | 90) => (990, 1050),
+        _ => (0, 1100),
+    }
 }
 
 /// Whether this card does what is asked of it. `None` where the numbers do not say.
@@ -369,9 +413,16 @@ pub fn card_does(here: &Card, asked: &Card) -> Option<bool> {
         _ => asked.tier.0 >= here.tier.0 + 10,
     };
     let newer = asked.generation - here.generation;
-    // (From the GTX 900s to the 1000s was as far as two of the others.)
-    let leap = asked.maker == Maker::Nvidia && asked.generation == 13;
-    let behind = newer >= 2 || step || (newer == 1 && asked.old.is_none() && (leap || asked.tier > here.tier));
+    // (From a GTX 960 to a 1060 was as far as two generations are elsewhere; not from a 950
+    // to a 1050.)
+    let leap = asked.maker == Maker::Nvidia && asked.generation == 13 && asked.tier.0 >= 60;
+    let behind = match (here.old, asked.old) {
+        (Some((way, number)), Some((other, wanted))) if way == other => step || (newer >= 2 && wanted > number),
+        (Some((way, number)), Some((other, wanted))) => {
+            old_radeon_place(asked, other, wanted).0 >= old_radeon_place(here, way, number).1 + 20
+        }
+        _ => newer >= 2 || step || (newer == 1 && asked.old.is_none() && (leap || asked.tier > here.tier)),
+    };
     (!asked.laptop && behind && !same_card(here, asked) && card_at_least(asked, here)).then_some(false)
 }
 
@@ -537,8 +588,10 @@ pub fn processor_does(here: &Processor, asked: &Processor) -> Option<bool> {
         (Maker::Apple, _) => newer >= 2,
         (Maker::Intel, 0) => newer >= 3,
         (_, 0) => newer >= 2,
-        // (An i5 and an i7 of one generation can be near each other; an i3 is not near either.)
-        (_, 1..=3) => newer >= 1 || here.tier <= 3,
+        // (An i5 and an i7 of one generation can be near each other. An i3 is not near either,
+        // but for the first ones; a Ryzen 3 can be near a Ryzen 5.)
+        (Maker::Intel, 1..=3) => newer >= 1 || (here.tier <= 3 && here.generation >= 2),
+        (_, 1..=3) => newer >= 1,
         _ => true,
     };
     (behind && asked.build == Build::Desktop && processor_at_least(asked, here)).then_some(false)
@@ -612,17 +665,50 @@ mod tests {
             ("AMD Radeon RX 550X", "RX 560"),
             ("AMD Radeon R7 250X", "HD 7790"),
             ("AMD Radeon R7 250X", "R7 260"),
+            ("AMD Radeon R7 250", "HD 5770"),
+            ("AMD Radeon R7 250", "HD 4870"),
+            ("AMD Radeon RX 550", "HD 7790"),
+            ("AMD Radeon R7 370", "R9 270"),
+            ("AMD Radeon R7 360", "R7 260X"),
+            ("AMD Radeon R9 285", "R9 280X"),
+            ("AMD Radeon RX 470", "R9 290"),
+            ("AMD Radeon HD 7970M", "HD 7950"),
+            ("NVIDIA GeForce GTX 960M", "GTX 660"),
+            ("NVIDIA GeForce GTX 960M", "GTX 760"),
         ] {
             assert_ne!(card(here, asked), Some(true), "{here} for {asked}");
         }
         for (here, asked) in [
-            ("AMD Radeon HD 7970", "R9 280 3GB"),
+            ("AMD Radeon HD 7950", "R9 280 3GB"),
             ("AMD Radeon RX 480", "RX 580 8GB"),
             ("ATI Radeon HD 5770", "HD 6450"),
+            ("ATI Radeon HD 5770", "HD 7750"),
+            ("AMD Radeon HD 7950", "R9 380"),
+            ("AMD Radeon HD 7850", "RX 460"),
+            ("AMD Radeon R9 390", "RX 480"),
+            ("NVIDIA GeForce GTX 950", "GTX 1050"),
             ("NVIDIA GeForce GTX 1660 SUPER", "GTX 1660 Ti"),
             ("NVIDIA GeForce RTX 2060", "Nvidia 2060 Super"),
         ] {
             assert_eq!(card(here, asked), None, "{here} for {asked}");
+        }
+        for (here, asked) in [
+            ("AMD Radeon RX 480", "HD 7870"),
+            ("AMD Radeon RX 570", "R9 280"),
+            ("AMD Radeon RX 560", "HD 7770"),
+            ("AMD Radeon R9 380", "R9 270X"),
+            ("AMD Radeon R9 390", "R9 290"),
+            ("AMD Radeon R9 270", "HD 7850"),
+            ("AMD Radeon HD 7850", "HD 6850"),
+            ("AMD Radeon HD 7970", "HD 5870"),
+            ("AMD Radeon HD 7970", "R9 280 3GB"),
+        ] {
+            assert_eq!(card(here, asked), Some(true), "{here} for {asked}");
+        }
+        for (here, asked) in
+            [("AMD Radeon HD 7770", "R9 270X"), ("AMD Radeon HD 5670", "HD 7850"), ("AMD Radeon R7 250", "RX 460")]
+        {
+            assert_eq!(card(here, asked), Some(false), "{here} for {asked}");
         }
         assert_eq!(card("AMD Radeon RX 580", "Radeon RX 480"), Some(true));
         assert_eq!(card("AMD Radeon RX 480", "Radeon RX 480"), Some(true));
@@ -638,6 +724,9 @@ mod tests {
             ("Intel(R) Core(TM) i7-4770 CPU @ 3.40GHz", "i7-4790"),
             ("Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz", "i7-9700"),
             ("AMD Ryzen 7 8700F 8-Core Processor", "Ryzen 7 7700X"),
+            ("AMD Ryzen 3 3300X 4-Core Processor", "Ryzen 5 3600"),
+            ("AMD Ryzen 3 1300X Quad-Core Processor", "Ryzen 5 1400"),
+            ("Intel(R) Core(TM) i3 CPU 560 @ 3.33GHz", "i5-650"),
         ] {
             assert_eq!(processor(here, asked), None, "{here} for {asked}");
         }

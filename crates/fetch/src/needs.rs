@@ -637,6 +637,14 @@ fn speed(text: &str, here: &Computer) -> Verdict {
                 },
             };
             cores = cores.max(many);
+        } else if named {
+            // (Core 2 Quad, Core 2 Duo, Core 2 Extreme.)
+            let of = [after(2), after(3)].into_iter().find(|word| model(word)); // (not shown)
+            cores = cores.max(match of {
+                Some("quad" | "extreme") => 4,
+                Some("solo") => 1,
+                _ => 2,
+            });
         }
     }
     let Some(asked) = mhz else { return Verdict::CannotTell };
