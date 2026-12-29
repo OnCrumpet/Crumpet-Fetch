@@ -186,7 +186,7 @@ pub(crate) fn folded(text: &str) -> String {
     out
 }
 
-fn squash(text: &str) -> String {
+pub(crate) fn squash(text: &str) -> String {
     folded(text).chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
