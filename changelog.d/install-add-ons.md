@@ -21,7 +21,8 @@
 - `crumpet_fetch_install::community` does all of it in one call, for an add-on of a game or
   an app: `add` finds what it is for on this device, puts in what the add-on needs (the newest
   of each) and then the add-on, and says what is left to do and where anything it replaced is
-  kept. If it fails or is stopped half way, what it put in is taken out again. `remove` takes
-  an add-on out, with what only came along for it, and says what stays on the device. Where a
+  kept. If it fails or is stopped half way, what it put in is taken out again, except what
+  another add-on needs by now; the error's detail names what stays. `remove` takes an add-on
+  out, with what only came along for it, and says what stays on the device. Where a
   game is not found, `told::Action::FindGame` asks for its folder, and
   `addons::remember_folder` keeps the answer.

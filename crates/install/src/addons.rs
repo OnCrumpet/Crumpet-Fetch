@@ -66,7 +66,7 @@ use crumpet_fetch::platform::Os;
 use crumpet_fetch::told::{Action, Told};
 use crumpet_fetch::turn::Turn;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// One file that was put into a game.
@@ -170,6 +170,10 @@ struct Doing {
     moves: Vec<(String, String)>,
     /// The folders it makes in the game's.
     folders: Vec<String>,
+    /// The new files, as they were when they were unpacked. (An older version of Crumpet wrote
+    /// none down.)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    new: Vec<Put>,
 }
 
 impl Doing {
@@ -177,13 +181,15 @@ impl Doing {
     /// not be put back: what was there is then still in the staging folder, which stays.
     ///
     /// Somebody may have put another there since, as Steam does when it checks the game's
-    /// files: that one stays, and what was there before goes to the folder for what was
+    /// files or updates them: that one stays, also where a new file of the add-on's was already, and what was there before goes to the folder for what was
     /// replaced.
     fn undo(&self, dirs: &Dirs) -> bool {
         let there = |path: &Path| std::fs::symlink_metadata(path).is_ok();
         let aside = Aside::new(dirs, &self.game.file_name().unwrap_or_default().to_string_lossy());
+        let new: HashMap<&str, &Put> = self.new.iter().map(|put| (put.path.as_str(), put)).collect();
         let mut whole = true;
         for (place, to) in self.moves.iter().rev() {
+            let is_now = new.get(to.as_str()).map_or(Ok(Now::AsPut), |put| now(&self.game, put));
             let old = to.starts_with(&self.staging) || to.starts_with(ORIGINALS);
             let (from, to) = (self.game.join(place), self.game.join(to));
             if old && there(&from) {
@@ -191,6 +197,8 @@ impl Doing {
                 still_used(&self.game, &self.folders);
             }
             match (there(&from), there(&to)) {
+                (false, true) if is_now.is_err() => whole = false,
+                (false, true) if !matches!(is_now, Ok(Now::AsPut)) => {}
                 (false, true) => {
                     let made = from.parent().map_or(Ok(()), std::fs::create_dir_all);
                     if made.and_then(|()| std::fs::rename(&to, &from)).is_err() {
@@ -875,6 +883,13 @@ struct Laid {
     originals: Vec<String>,
 }
 
+impl Laid {
+    fn doing(&self, game: &Path, staging: String) -> Doing {
+        let (moves, folders) = (self.moves.clone(), self.folders.iter().cloned().collect());
+        Doing { game: game.to_path_buf(), staging, moves, folders, new: self.files.clone() }
+    }
+}
+
 fn put_in(
     dirs: &Dirs,
     package: &Package,
@@ -1000,6 +1015,7 @@ fn put_in(
 
     let mut folders = laid.folders.clone();
     folders.extend(before.iter().flat_map(|one| one.folders.iter().cloned()));
+    let doing = laid.doing(&root, staging);
     let done = Installed {
         id: package.id.to_string(),
         name: package.name.clone(),
@@ -1021,7 +1037,6 @@ fn put_in(
         brought: before.iter().any(|one| one.brought),
     };
     let mut result = done.clone();
-    let doing = Doing { game: root.clone(), staging, moves: laid.moves, folders: laid.folders.into_iter().collect() };
     let carried = carry_out(dirs, &mut kept, doing, |kept| {
         // (Which script there is to start it with is known once it is there.)
         result.needs_launch_option = match folder.game {
@@ -1377,7 +1392,7 @@ pub fn remove(dirs: &Dirs, add_on: &Installed) -> Result<Removed> {
         Ok(moves)
     })();
     let done = moves.and_then(|moves| {
-        carry_out(dirs, &mut kept, Doing { game: root.clone(), staging, moves, folders: Vec::new() }, |kept| {
+        carry_out(dirs, &mut kept, Doing { game: root.clone(), staging, moves, ..Doing::default() }, |kept| {
             kept.installed.retain(|one| !its(one));
             still_used(&root, &one.folders);
         })
@@ -1410,7 +1425,7 @@ pub(crate) fn put_back(dirs: &Dirs, add_on: &Installed, aside: &Path) -> Result<
         let _ = kept.mend(dirs);
         return Err(e);
     }
-    carry_out(dirs, &mut kept, Doing { game: root.clone(), staging, moves, folders: made }, |_| {})?;
+    carry_out(dirs, &mut kept, Doing { game: root.clone(), staging, moves, folders: made, new: Vec::new() }, |_| {})?;
     for folder in folders.iter().filter(|folder| stays_in(&root, folder)) {
         std::fs::create_dir_all(root.join(folder))?;
     }
@@ -1478,7 +1493,8 @@ pub fn loader_is_here(folder: &GameFolder) -> bool {
 /// Is this add-on among the game's mods, put there by somebody else? By the name of its
 /// folder, which people leave as it was when they unpacked it: `smods-main` is `smods`. In
 /// Kerbal it may be a library by itself (`ModuleManager.4.2.3.dll`). No other file counts:
-/// `ModuleManager.ConfigCache` stays behind when ModuleManager is taken out.
+/// `ModuleManager.ConfigCache` stays behind when ModuleManager is taken out. So may a folder,
+/// with the settings that the game wrote into it: it has to hold a mod.
 fn put_by_somebody(folder: &GameFolder, id: &AppId) -> bool {
     let mods = match folder.game {
         Game::Steam(HOLLOW_KNIGHT) => {
@@ -1494,14 +1510,40 @@ fn put_by_somebody(folder: &GameFolder, id: &AppId) -> bool {
     // (Steamodded's project has a short name, and its folder often the long one.)
     let names = [name.as_str(), if name == "smods" { "steamodded" } else { &name }]; // (not shown)
     let entries = mods.into_iter().flat_map(std::fs::read_dir).flatten().flatten();
-    entries.filter_map(|entry| Some((entry.path().is_dir(), entry.file_name().into_string().ok()?))).any(|there| {
-        let (is_folder, there) = (there.0, there.1.to_lowercase());
+    entries.filter_map(|entry| Some((entry.path(), entry.file_name().into_string().ok()?))).any(|(path, there)| {
+        let (is_folder, there) = (path.is_dir(), there.to_lowercase());
         let library = there.strip_suffix(".dll").filter(|_| folder.game == Game::Steam(KERBAL)); // (not shown)
         let Some(there) = (if is_folder { Some(there.as_str()) } else { library }) else { return false };
         // (A key has a dash where a name has what a key can't hold: `Pale Court` is `Pale-Court`.)
         let there = there.replace(|c: char| !(c.is_alphanumeric() || "-_.".contains(c)), "-");
-        names.into_iter().any(|name| there.strip_prefix(name).is_some_and(only_says_which))
+        let is_named = names.into_iter().any(|name| there.strip_prefix(name).is_some_and(only_says_which));
+        is_named && (!is_folder || holds(&path, "", 6, &|path| is_of_a_mod(&folder.game, path)))
     })
+}
+
+/// Is a file of the wanted kind in this folder, or in one so many deeper? Each is asked about
+/// by its path from the first, in small letters; `within` is the way there.
+fn holds(folder: &Path, within: &str, deeper: usize, wanted: &dyn Fn(&str) -> bool) -> bool {
+    std::fs::read_dir(folder).into_iter().flatten().flatten().any(|entry| {
+        let path = format!("{within}{}", entry.file_name().to_string_lossy().to_lowercase());
+        match entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            true => deeper > 0 && holds(&entry.path(), &format!("{path}/"), deeper - 1, wanted),
+            false => wanted(&path),
+        }
+    })
+}
+
+/// Is this the file of a mod, by which the game knows that there is one? (What the game writes
+/// for a mod of Kerbal's is in the mod's folder `PluginData`.)
+fn is_of_a_mod(game: &Game, path: &str) -> bool {
+    let ends = |end: &str| path.ends_with(end);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match game {
+        Game::Steam(KERBAL) => (ends(".dll") || ends(".cfg")) && !path.split('/').any(|part| part == "plugindata"), // (not shown)
+        Game::Steam(HOLLOW_KNIGHT) => ends(".dll"), // (not shown)
+        Game::Luanti => matches!(name, "init.lua" | "mod.conf" | "modpack.conf" | "modpack.txt"), // (not shown)
+        _ => ends(".lua") || (ends(".toml") && path.contains("lovely")), // (not shown)
+    }
 }
 
 /// Is what follows an add-on's name there no more than which of its versions it is: `-main`,

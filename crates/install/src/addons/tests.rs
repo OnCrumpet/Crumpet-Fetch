@@ -520,6 +520,7 @@ fn a_change_the_power_cut_off_is_taken_back_by_the_next_one() {
             (format!("{staging}/new/{toc}"), toc.clone()),
         ],
         folders: vec![format!("{ADDONS}/New")],
+        new: vec![],
     };
     // Two of its three moves were made, and then nothing more.
     write(root.join(&staging).join("new").join(&toc), "never arrived");
@@ -935,12 +936,14 @@ fn a_mod_for_balatro_goes_where_the_game_saves_and_its_loader_beside_the_game() 
 
     // What the person unpacked there counts as there; a name that only begins alike does not.
     assert_eq!(missing(&device.dirs, &fox, &game).unwrap().len(), 1);
-    std::fs::create_dir_all(saves.join("Mods/smodsextra")).unwrap();
+    write(saves.join("Mods/smodsextra/main.lua"), "x");
     assert_eq!(missing(&device.dirs, &fox, &game).unwrap().len(), 1);
-    std::fs::create_dir_all(saves.join("Mods/smods-main")).unwrap();
+    write(saves.join("Mods/smods-main/config.toml"), "left behind");
+    assert_eq!(missing(&device.dirs, &fox, &game).unwrap().len(), 1);
+    write(saves.join("Mods/smods-main/lovely/core.toml"), "x");
     assert_eq!(missing(&device.dirs, &fox, &game).unwrap(), []);
     for name in ["smodsextra", "smods-main"] {
-        std::fs::remove_dir(saves.join("Mods").join(name)).unwrap();
+        std::fs::remove_dir_all(saves.join("Mods").join(name)).unwrap();
     }
 
     // Two mods in one file, a mod without a folder around it, and one with a library in it.
@@ -1113,9 +1116,11 @@ fn a_mod_for_hollow_knight_has_its_library_straight_in_its_own_folder() {
         needs: vec![(AppId::new(SourceKind::Own, id), String::new())],
         ..package("m/M", "1", Place::HollowKnight { folder: "M".into() })
     };
-    std::fs::create_dir_all(game.path.join(MANAGED).join("Mods/Isma's Embrace")).unwrap();
+    write(game.path.join(MANAGED).join("Mods/Isma's Embrace/settings.json"), "left behind");
+    assert_eq!(missing(&device.dirs, &need("l/mods/Isma-s-Embrace"), &game).unwrap().len(), 1);
+    write(game.path.join(MANAGED).join("Mods/Isma's Embrace/a.dll"), "MZ");
     assert_eq!(missing(&device.dirs, &need("l/mods/Isma-s-Embrace"), &game).unwrap(), []);
-    std::fs::remove_dir(game.path.join(MANAGED).join("Mods/Isma's Embrace")).unwrap();
+    std::fs::remove_dir_all(game.path.join(MANAGED).join("Mods/Isma's Embrace")).unwrap();
     assert_eq!(missing(&device.dirs, &need("l/mods/Isma-s-Embrace"), &game).unwrap().len(), 1);
 
     // A mod that is one library and no zip, and its file for the system the game is built for.
@@ -1468,6 +1473,18 @@ fn a_name_that_begins_alike_or_a_file_left_behind_does_not_count_as_there() {
         std::fs::remove_file(data.join(name)).unwrap();
     }
 
+    // A folder stays behind too, with what the game wrote into it.
+    for (file, counts) in [
+        ("PluginData/settings.cfg", false),
+        ("readme.txt", false),
+        ("Parts/Engine/part.cfg", true),
+        ("Plugins/Engine.dll", true),
+    ] {
+        write(data.join("Engine").join(file), "x");
+        assert_eq!(there(&kerbal, "ckan/kerbal/ckan/Engine"), counts, "{file}");
+        std::fs::remove_file(data.join("Engine").join(file)).unwrap();
+    }
+
     let home = device.root.join("luanti");
     let luanti = GameFolder { game: Game::Luanti, path: home.clone(), ..kerbal };
     for (folder, counts) in [
@@ -1484,9 +1501,11 @@ fn a_name_that_begins_alike_or_a_file_left_behind_does_not_count_as_there() {
         ("mobs-1.0.0-beta-0827a", true),
     ] {
         let path = home.join("mods").join(folder);
-        std::fs::create_dir_all(&path).unwrap();
+        write(path.join("notes.txt"), "left behind");
+        assert!(!there(&luanti, "contentdb/luanti/ann/mobs"), "{folder}");
+        write(path.join("init.lua"), "--");
         assert_eq!(there(&luanti, "contentdb/luanti/ann/mobs"), counts, "{folder}");
-        std::fs::remove_dir(&path).unwrap();
+        std::fs::remove_dir_all(&path).unwrap();
     }
     // A packed one that lies beside them is none that Luanti has.
     write(home.join("mods/mobs"), "x");
@@ -1619,6 +1638,85 @@ fn an_add_on_that_fails_takes_out_again_what_came_for_it() {
 }
 
 #[test]
+fn what_was_updated_for_an_add_on_that_fails_is_said() {
+    let device = device("fails-updated");
+    let folder = device.unity();
+    let with = |version: &str| vec![shelved("One", "1", &[("Library", version)]), shelved("Library", version, &[])];
+    Shelf::new(&device, &folder, with("1")).add("Library", None).unwrap();
+    write(folder.path.join("BepInEx/plugins/a-Library/mod.dll"), "changed");
+    let mut shelf = Shelf::new(&device, &folder, with("2"));
+    shelf.gone = Some(("One", |_| {}));
+    let told = shelf.add("One", None).unwrap_err().told("it");
+    assert_eq!((shelf.there().as_str(), installed(&device.dirs).unwrap()[0].version.as_str()), ("Library", "2"));
+    let kept = installed(&device.dirs).unwrap()[0].replaced.clone().unwrap();
+    assert!(told.detail.contains("stay updated: Library."), "{told:?}");
+    assert!(told.detail.ends_with(&format!("kept in {}.", kept.display())), "{told:?}");
+}
+
+#[test]
+fn what_another_needs_by_now_is_not_taken_out_after_a_failure() {
+    let device = device("fails-needed");
+    let folder = device.unity();
+    let all = vec![
+        shelved("One", "1", &[("Library", ""), ("Alone", "")]),
+        shelved("Library", "1", &[("Deep", "")]),
+        shelved("Deep", "1", &[]),
+        shelved("Alone", "1", &[]),
+    ];
+    let mut shelf = Shelf::new(&device, &folder, all);
+    // Another window puts one in that needs the library, while the first is still fetching.
+    shelf.gone = Some(("One", |dirs| {
+        let mut kept = Kept::open(dirs).unwrap();
+        let other = Installed {
+            id: "other".into(),
+            name: "Other".into(),
+            needs: vec![on_the_shelf("Library").to_string()],
+            brought: true,
+            files: vec![],
+            ..kept.installed[0].clone()
+        };
+        kept.installed.push(other);
+        kept.save(dirs).unwrap();
+    }));
+    let told = shelf.add("One", None).unwrap_err().told("it");
+    assert_eq!(shelf.there(), "(Deep) (Library) (Other)");
+    assert!(told.detail.ends_with("needs it by now: Library, Deep."), "{told:?}");
+}
+
+#[test]
+fn what_nothing_reaches_any_more_goes_with_an_update_and_in_a_circle() {
+    let device = device("unreached");
+    let folder = device.unity();
+    let with = |version: &str, needs: &[(&str, &str)]| {
+        vec![
+            shelved("One", version, needs),
+            shelved("Two", "1", &[("Shared", "")]),
+            shelved("X", "1", &[("Y", ""), ("Shared", "")]),
+            shelved("Y", "1", &[("X", "")]),
+            shelved("Shared", "1", &[]),
+            shelved("Stray", "1", &[]),
+        ]
+    };
+    let mut shelf = Shelf::new(&device, &folder, with("1", &[("X", "")]));
+    for name in ["One", "Two", "Stray"] {
+        shelf.add(name, None).unwrap();
+    }
+    mark_brought(&device.dirs, &folder.path, &[on_the_shelf("Stray").to_string()], true).unwrap();
+    assert_eq!(shelf.there(), "(Shared) (Stray) (X) (Y) One Two");
+    // An update that needs neither of the two that need each other.
+    shelf.all = with("2", &[]);
+    let said = shelf.add("One", None).unwrap();
+    assert_eq!(shelf.there(), "(Shared) (Stray) One Two");
+    assert!(said.contains("nothing needs it any more: ") && said.contains('X') && said.contains('Y'), "{said}");
+    // And the same when the one that they came for goes.
+    shelf.all = with("3", &[("X", "")]);
+    shelf.add("One", None).unwrap();
+    assert_eq!(shelf.there(), "(Shared) (Stray) (X) (Y) One Two");
+    shelf.remove("One");
+    assert_eq!(shelf.there(), "(Shared) (Stray) Two");
+}
+
+#[test]
 fn no_mod_for_kerbal_takes_the_place_of_a_folder() {
     let device = device("kerbal-folders");
     let game = device.kerbal();
@@ -1660,7 +1758,7 @@ fn a_cut_off_change_ends_also_where_steam_put_the_games_file_back() {
         let (from, to) = (root.join(&moves[0].0), root.join(&moves[0].1));
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
         std::fs::rename(from, to).unwrap();
-        kept.doing.push(Doing { game: root.clone(), staging: staging.clone(), moves, folders: vec![] });
+        kept.doing.push(Doing { game: root.clone(), staging: staging.clone(), moves, ..Doing::default() });
         kept.save(&device.dirs).unwrap();
         std::fs::write(root.join(&own), &again).unwrap();
         kept.mend(&device.dirs).unwrap();
@@ -1678,6 +1776,40 @@ fn a_cut_off_change_ends_also_where_steam_put_the_games_file_back() {
     assert!(kept().any(|text| text.contains("ModHooks 77")));
     remove(&device.dirs, &installed(&device.dirs).unwrap()[0]).unwrap();
     assert_eq!(read(), again);
+}
+
+#[test]
+fn a_file_that_steam_updated_after_a_cut_is_not_taken_for_the_add_ons() {
+    let device = device("cut-and-updated");
+    let game = device.hollow_knight();
+    let root = std::fs::canonicalize(&game.path).unwrap();
+    let own = format!("{MANAGED}/Assembly-CSharp.dll");
+    let read = || std::fs::read_to_string(root.join(&own)).unwrap();
+    let (first, staging) = (read(), format!("{STAGING}cut"));
+    let moves = vec![(own.clone(), store(&own)), (format!("{staging}/new/{own}"), own.clone())];
+    // Both moves were made, and then nothing more; `after` is what is there now.
+    let cut_off = |new: Vec<Put>, after: &str| {
+        write(root.join(store(&own)), &first);
+        std::fs::create_dir_all(root.join(&staging)).unwrap();
+        std::fs::write(root.join(&own), after).unwrap();
+        let mut kept = Kept::open(&device.dirs).unwrap();
+        let laid = Laid { files: new, folders: BTreeSet::new(), moves: moves.clone(), originals: vec![] };
+        kept.doing.push(laid.doing(&root, staging.clone()));
+        kept.save(&device.dirs).unwrap();
+        let mut kept = Kept::open(&device.dirs).unwrap();
+        kept.mend(&device.dirs).unwrap();
+        assert!(kept.doing.is_empty() && !root.join(store(&own)).exists() && !root.join(&staging).exists());
+        read()
+    };
+    let put = Put { path: own.clone(), size: 3, sha256: sum(b"api"), settings: false };
+    let aside = device.dirs.config.join("addons-replaced");
+    assert_eq!(cut_off(vec![put.clone()], "api"), first);
+    // (An older version of Crumpet did not write down what it put there.)
+    assert_eq!(cut_off(vec![], "api"), first);
+    assert!(!aside.exists());
+    assert!(!serde_json::to_string(&Doing::default()).unwrap().contains("new"));
+    assert_eq!(cut_off(vec![put], "newer"), "newer");
+    assert!(all_of(&aside).into_iter().any(|(_, text)| text == first));
 }
 
 #[test]

@@ -15,7 +15,7 @@ use crumpet_fetch::platform::Platform;
 use crumpet_fetch::told::{Action, Told};
 use crumpet_fetch::Catalog;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// How many add-ons one may bring along. [A guess: the longest seen, a mod for Kerbal Space
 /// Program, needs 25.]
@@ -87,13 +87,17 @@ impl IntoGame<'_> {
         let mut done = Vec::new();
         let all_in = self.each(&packages, &before, take_over, &mut done, progress);
         let is_new = |one: &addons::Done| self.known(&before, &one.add_on.id).is_none();
-        match all_in {
-            Ok(()) => Ok(outcome(self.said(&name, &done, is_new))),
-            Err(why) => {
-                done.retain(is_new);
-                Err(taken_back(self.dirs, done, why))
-            }
+        if let Err(why) = all_in {
+            let (new, updated) = done.into_iter().partition(is_new);
+            return Err(self.taken_back(new, updated, why));
         }
+        let is_in = |one: &addons::Installed| done.iter().any(|done| done.add_on.id == one.id);
+        // What the older versions needed, and nothing does any more. (Where that can't be taken
+        // out, the add-on is in all the same.)
+        let needed_before = with_all_they_need(&before, &self.folder.path, is_in);
+        let mut gone = Vec::new();
+        let _ = take_out_unused(self.dirs, &self.folder.path, &needed_before, is_in, &mut gone);
+        Ok(outcome(self.said(&name, &done, is_new, &gone)))
     }
 
     fn known<'b>(&self, before: &'b [addons::Installed], id: &str) -> Option<&'b addons::Installed> {
@@ -166,7 +170,13 @@ impl IntoGame<'_> {
     }
 
     /// What is said once all of them are in: the last is the one that was asked for.
-    fn said(&self, name: &str, done: &[addons::Done], is_new: impl Fn(&addons::Done) -> bool) -> Vec<String> {
+    fn said(
+        &self,
+        name: &str,
+        done: &[addons::Done],
+        is_new: impl Fn(&addons::Done) -> bool,
+        gone: &[Gone],
+    ) -> Vec<String> {
         let game = &self.folder.name;
         let mut said = vec![match self.only_one {
             true => format!("{name} is in {game}."),
@@ -178,6 +188,11 @@ impl IntoGame<'_> {
             said.push(format!("It came with what it needs: {}.", brought.join(", ")));
         }
         said.extend(kept_in(done.iter().filter_map(|one| one.aside.as_ref())));
+        if !gone.is_empty() {
+            let names: Vec<&str> = gone.iter().map(|one| one.name.as_str()).collect();
+            said.push(format!("Taken out, because nothing needs it any more: {}.", names.join(", ")));
+        }
+        said.extend(what_is_left(gone));
         let option = done.iter().rev().find_map(|one| one.add_on.needs_launch_option.as_ref());
         said.extend(match option {
             Some(option) => Some(format!(
@@ -187,6 +202,57 @@ impl IntoGame<'_> {
         });
         said
     }
+
+    /// Take out what was put in just now for an add-on that failed in the end, the newest
+    /// first, and put back what it took the place of. Gives why it failed, with what stays all
+    /// the same: what was only `updated`, what something else needs by now (another window may
+    /// have put it in meanwhile), and what could not be undone.
+    fn taken_back(&self, mut new: Vec<addons::Done>, updated: Vec<addons::Done>, why: Error) -> Error {
+        let ours: HashSet<String> = new.iter().map(|one| one.add_on.id.clone()).collect();
+        let somebodys = |one: &addons::Installed| !one.brought || !ours.contains(&one.id);
+        let mut kept: Vec<PathBuf> = updated.iter().filter_map(|one| one.aside.clone()).collect();
+        let mut needed = Vec::new();
+        while let Some(one) = new.last() {
+            let Ok(there) = addons::installed(self.dirs) else { break };
+            if with_all_they_need(&there, &self.folder.path, somebodys).contains(&one.add_on.id) {
+                needed.push(one.add_on.name.clone());
+                kept.extend(one.aside.clone());
+            } else if addons::remove(self.dirs, &one.add_on).is_ok() {
+                let put_back = |aside: &&PathBuf| addons::put_back(self.dirs, &one.add_on, aside).is_ok();
+                kept.extend(one.aside.as_ref().filter(|aside| !put_back(aside)).cloned());
+            } else {
+                // (What it needs stays with it, or the game may not start.)
+                break;
+            }
+            new.pop();
+        }
+        kept.extend(new.iter().filter_map(|one| one.aside.clone()));
+        let names = |all: &[addons::Done]| all.iter().map(|one| one.add_on.name.clone()).collect::<Vec<_>>().join(", ");
+        let updated = names(&updated);
+        let (stayed, needed) = (names(&new), needed.join(", "));
+        let lines = [
+            (!updated.is_empty()).then(|| format!("These were updated first, and stay updated: {updated}.")),
+            (!needed.is_empty()).then(|| format!("Still there, because another add-on needs it by now: {needed}.")),
+            (!stayed.is_empty())
+                .then(|| format!("What was put in first could not be taken out again and is still there: {stayed}.")),
+            kept_in(kept.iter()),
+        ];
+        with_more(why, lines.into_iter().flatten().collect())
+    }
+}
+
+/// An error with more to say after its reason, if there is more.
+fn with_more(why: Error, more: Vec<String>) -> Error {
+    if more.is_empty() {
+        return why;
+    }
+    let mut told = match why {
+        Error::Told(told) => *told,
+        other => other.told("this add-on"),
+    };
+    let reason = Some(told.detail).filter(|detail| !detail.is_empty());
+    told.detail = reason.into_iter().chain(more).collect::<Vec<_>>().join(" ");
+    told.into()
 }
 
 /// Where what add-ons took the place of is kept, if they did.
@@ -206,36 +272,6 @@ fn too_old(newest: &Package, least: &str) -> Error {
     Told::new(format!("This add-on needs {name} {least} or newer, which can't be had yet, so nothing was installed."))
         .detail(format!("The newest version of {name} that can be installed from here is {}.", newest.version))
         .into()
-}
-
-/// Take out what was put in just now for an add-on that failed in the end, the newest first,
-/// and put back what it took the place of. Gives why it failed, with what could not be undone.
-fn taken_back(dirs: &Dirs, mut new: Vec<addons::Done>, why: Error) -> Error {
-    let mut kept = Vec::new();
-    while let Some(one) = new.last() {
-        // (What it needs stays with it, or the game may not start.)
-        if addons::remove(dirs, &one.add_on).is_err() {
-            break;
-        }
-        let aside = one.aside.as_ref().filter(|aside| addons::put_back(dirs, &one.add_on, aside).is_err());
-        kept.extend(aside.cloned());
-        new.pop();
-    }
-    if new.is_empty() && kept.is_empty() {
-        return why;
-    }
-    let mut told = match why {
-        Error::Told(told) => *told,
-        other => other.told("this add-on"),
-    };
-    let stayed: Vec<&str> = new.iter().map(|one| one.add_on.name.as_str()).collect();
-    let stayed = (!stayed.is_empty()).then(|| {
-        format!("What was put in first could not be taken out again and is still there: {}.", stayed.join(", "))
-    });
-    let kept = kept_in(kept.iter().chain(new.iter().filter_map(|one| one.aside.as_ref())));
-    let lines = [Some(told.detail).filter(|detail| !detail.is_empty()), stayed, kept];
-    told.detail = lines.into_iter().flatten().collect::<Vec<_>>().join(" ");
-    told.into()
 }
 
 fn into_its_app(
@@ -276,43 +312,67 @@ pub fn remove(dirs: &Dirs, platform: &Platform, id: &AppId, going: &mut dyn FnMu
         }
         return Ok(None);
     }
-    let mut removed = Vec::new();
+    let mut gone = Vec::new();
     for one in addons::installed(dirs)?.iter().filter(|one| one.id == text) {
-        let its = all_it_needs(&addons::installed(dirs)?, one);
-        removed.push(addons::remove(dirs, one)?);
-        // One at a time, since what goes may be the last that needed another.
-        loop {
-            let there = addons::installed(dirs)?;
-            let needed = |other: &addons::Installed| {
-                there.iter().any(|one| one.game == other.game && one.id != other.id && one.needs.contains(&other.id))
-            };
-            let came_along = |other: &&addons::Installed| {
-                other.brought && other.game == one.game && its.contains(&other.id) && !needed(other)
-            };
-            let Some(alone) = there.iter().find(came_along) else { break };
-            removed.push(addons::remove(dirs, alone)?);
-        }
+        let its = with_all_they_need(&addons::installed(dirs)?, &one.game, |other| other.id == one.id);
+        gone.push(take_out(dirs, one)?);
+        take_out_unused(dirs, &one.game, &its, |_| false, &mut gone)?;
     }
-    Ok(what_is_left(&removed))
+    Ok(what_is_left(&gone))
 }
 
-/// The ids of what an add-on needs, and of what those need, as far as it is in its game.
-fn all_it_needs(there: &[addons::Installed], add_on: &addons::Installed) -> HashSet<String> {
+/// An add-on that was taken out.
+struct Gone {
+    name: String,
+    removed: addons::Removed,
+}
+
+fn take_out(dirs: &Dirs, one: &addons::Installed) -> Result<Gone> {
+    Ok(Gone { name: one.name.clone(), removed: addons::remove(dirs, one)? })
+}
+
+/// Of the add-ons `among` these ids, take out of the game each that only came along with
+/// another and that nothing the person asked for needs any more, also not through others.
+/// `also`: what counts as asked for besides. `gone` has those that are out, also where the
+/// next one fails.
+fn take_out_unused(
+    dirs: &Dirs,
+    game: &Path,
+    among: &HashSet<String>,
+    also: impl Fn(&addons::Installed) -> bool,
+    gone: &mut Vec<Gone>,
+) -> Result<()> {
+    let there = addons::installed(dirs)?;
+    let used = with_all_they_need(&there, game, |one| !one.brought || also(one));
+    // (The last that was put in first: what it needs was there before it.)
+    for one in there.iter().rev().filter(|one| one.game == game && among.contains(&one.id) && !used.contains(&one.id)) {
+        gone.push(take_out(dirs, one)?);
+    }
+    Ok(())
+}
+
+/// The ids of the add-ons in this game that are among the `first`, of what those need, and of
+/// what that needs, and so on.
+fn with_all_they_need(
+    there: &[addons::Installed],
+    game: &Path,
+    first: impl Fn(&addons::Installed) -> bool,
+) -> HashSet<String> {
+    let here = || there.iter().filter(|one| one.game == game);
     let mut found = HashSet::new();
-    let mut waiting = add_on.needs.clone();
+    let mut waiting: Vec<&String> = here().filter(|one| first(one)).map(|one| &one.id).collect();
     while let Some(id) = waiting.pop() {
         if found.insert(id.clone()) {
-            let its = there.iter().filter(|one| one.id == id && one.game == add_on.game);
-            waiting.extend(its.flat_map(|one| one.needs.iter().cloned()));
+            waiting.extend(here().filter(|one| one.id == *id).flat_map(|one| &one.needs));
         }
     }
     found
 }
 
 /// What is said of what stays on the device once add-ons are out, if anything does.
-fn what_is_left(removed: &[addons::Removed]) -> Option<String> {
-    let kept = paths(removed.iter().filter_map(|one| one.kept.as_ref()));
-    let left = paths(removed.iter().flat_map(|one| &one.left));
+fn what_is_left(gone: &[Gone]) -> Option<String> {
+    let kept = paths(gone.iter().filter_map(|one| one.removed.kept.as_ref()));
+    let left = paths(gone.iter().flat_map(|one| &one.removed.left));
     let kept = (!kept.is_empty()).then(|| format!("What you changed in it is kept in {kept}."));
     let left = (!left.is_empty()).then(|| format!("Settings that were changed since stay in the game: {left}."));
     let said: Vec<String> = kept.into_iter().chain(left).collect();
