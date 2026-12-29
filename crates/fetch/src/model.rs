@@ -73,6 +73,9 @@ pub enum SourceKind {
     /// Games streamed from Microsoft's computers and played in the browser, with an Xbox
     /// Game Pass membership (see [`crate::gamepass`]).
     XboxCloud,
+    /// itch.io, where makers put up their own games (see `source::itch`): the key is
+    /// `<maker>/<game>`, as its page's address has them.
+    Itch,
 }
 
 /// What kind of place a source is, for listing the many there are in a few groups.
@@ -102,7 +105,7 @@ impl SourceGroup {
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 31] = {
+    pub const ALL: [SourceKind; 32] = {
         use SourceKind::*;
         [
             GitHub,
@@ -136,6 +139,7 @@ impl SourceKind {
             Amazon,
             Launchers,
             XboxCloud,
+            Itch,
         ]
     };
 
@@ -159,6 +163,7 @@ impl SourceKind {
                 | SourceKind::Amazon
                 | SourceKind::Launchers
                 | SourceKind::XboxCloud
+                | SourceKind::Itch
         )
     }
 
@@ -199,6 +204,7 @@ impl SourceKind {
             SourceKind::Amazon => "Amazon Games",
             SourceKind::Launchers => "Game launchers",
             SourceKind::XboxCloud => "Xbox Cloud Gaming",
+            SourceKind::Itch => "itch.io",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -239,6 +245,7 @@ impl SourceKind {
                 "Games played through Battle.net, Ubisoft Connect, the EA app and Rockstar's launcher"
             }
             SourceKind::XboxCloud => "Games played in the browser, with an Xbox Game Pass membership",
+            SourceKind::Itch => "Independent games, put up by the people who make them",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -274,6 +281,7 @@ impl SourceKind {
             SourceKind::Amazon => "amazon",
             SourceKind::Launchers => "launcher",
             SourceKind::XboxCloud => "xcloud",
+            SourceKind::Itch => "itch",
         }
     }
 }
@@ -324,6 +332,7 @@ impl AppId {
             "amazon" => SourceKind::Amazon,
             "launcher" => SourceKind::Launchers,
             "xcloud" => SourceKind::XboxCloud,
+            "itch" => SourceKind::Itch,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -409,6 +418,10 @@ impl AppId {
         if let Some(rest) = stripped.strip_prefix("store.steampowered.com/app/") {
             let id = rest.split(['/', '?', '#']).next().unwrap_or("");
             return valid_key(SourceKind::Steam, id).then(|| AppId::new(SourceKind::Steam, id));
+        }
+        // glasswing.itch.io/tidewater: the maker is in the name of the place.
+        if let Some(key) = crate::source::itch::key_of(input) {
+            return Some(AppId::new(SourceKind::Itch, key));
         }
         if let Some(rest) = stripped.strip_prefix("apps.apple.com/") {
             // apps.apple.com/us/app/some-name/id123456789
@@ -499,6 +512,7 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         SourceKind::MicrosoftStore => format!("https://apps.microsoft.com/detail/{key}"),
         SourceKind::GooglePlay => format!("https://play.google.com/store/apps/details?id={key}"),
         SourceKind::Web => format!("https://{key}/"),
+        SourceKind::Itch => return crate::source::itch::page(key),
         // A system package: the page of that name in the distribution's own list.
         SourceKind::Pacman => format!("https://archlinux.org/packages/?name={key}"),
         SourceKind::Apt if ["ubuntu", "mint", "pop", "zorin", "elementary"].iter().any(|d| distro.contains(d)) => {
@@ -630,6 +644,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
             (1..=12).contains(&key.len()) && key.chars().all(|c| c.is_ascii_digit())
         }
         SourceKind::Amazon => crate::account::amazon_key_ok(key),
+        SourceKind::Itch => crate::account::itch_key_ok(key),
         SourceKind::Launchers => crate::launchers::key_ok(key),
         // A namespace of Epic's: 32 letters and digits, or a word for its oldest games.
         SourceKind::Epic => {
@@ -700,6 +715,7 @@ impl AppSummary {
                     | SourceKind::Amazon
                     | SourceKind::Launchers
                     | SourceKind::XboxCloud
+                    | SourceKind::Itch
             )
     }
 

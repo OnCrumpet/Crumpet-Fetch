@@ -57,6 +57,9 @@ pub enum Format {
     /// A game from the person's own Amazon Games library: Nile downloads it with their
     /// sign-in (see `install::amazon`).
     AmazonGame,
+    /// A game's own files from itch.io, zipped or as one program, for a person who is
+    /// signed in there: put into a folder of its own (see `install::itch`).
+    ItchGame,
     /// A game its maker's own launcher installs and runs: the launcher is opened on it
     /// (see `launchers`).
     LauncherGame,
@@ -93,6 +96,7 @@ impl Format {
             Format::GogGame => "GOG installer",
             Format::EpicGame => "Epic download",
             Format::AmazonGame => "Amazon download",
+            Format::ItchGame => "itch.io download",
             Format::LauncherGame => "Opens in its launcher",
         }
     }
@@ -123,6 +127,7 @@ impl Format {
             | Format::GogGame
             | Format::EpicGame
             | Format::AmazonGame
+            | Format::ItchGame
             | Format::LauncherGame => return None,
         })
     }

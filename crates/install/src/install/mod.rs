@@ -352,6 +352,10 @@ fn execute_step(
         return amazon::carry_out(http, dirs, asset, progress);
     }
 
+    if plan.action == Action::ItchGame {
+        return Err(Error::Unsupported("Games from itch.io can't be installed from here yet.".to_string()));
+    }
+
     if plan.action == Action::Torrent {
         // Only ever a magnet link this store wrote out itself (see `torrent`).
         if crumpet_fetch::torrent::from_magnet(&asset.url).is_none() {
@@ -799,6 +803,7 @@ fn execute_step(
         | Action::GogGame
         | Action::EpicGame
         | Action::AmazonGame
+        | Action::ItchGame
         | Action::OpenLauncher
         | Action::OpenStore => unreachable!("handled above"), // (not shown)
     }

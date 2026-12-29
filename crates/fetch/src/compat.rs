@@ -201,7 +201,10 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
     }
     // 0. A Windows installer on a Linux where the store can set Windows programs up
     //    (see `winrun`): usable, said plainly, and below anything made for Linux.
-    if p.runs_windows() && info.os == TargetOs::Known(Os::Windows) && matches!(info.format, Format::Exe | Format::Msi) {
+    if p.runs_windows()
+        && info.os == TargetOs::Known(Os::Windows)
+        && matches!(info.format, Format::Exe | Format::Msi | Format::ItchGame)
+    {
         let score = match &info.arch {
             // The one that says it is 64-bit first, then one that does not say.
             TargetArch::One(Arch::X86_64) => 6,
@@ -398,7 +401,7 @@ fn format_preference(format: Format, p: &Platform) -> i32 {
             Msi => 30,
             Exe => 28,
             Msix => 24,
-            Archive => 15,
+            Archive | ItchGame => 15,
             _ => 5,
         },
         Os::MacOs => match format {
@@ -426,7 +429,7 @@ fn format_preference(format: Format, p: &Platform) -> i32 {
                     Click => 32,
                     Flatpak => 30,
                     AppImage => 24,
-                    Archive => 14,
+                    Archive | ItchGame => 14,
                     Binary => 12,
                     Snap | SnapStore => 10,
                     Deb | Rpm | PacmanPkg | RepoPackage | AurBuild => 6,
@@ -452,7 +455,7 @@ fn format_preference(format: Format, p: &Platform) -> i32 {
                 // Building from the AUR is slower and runs a build script, so a
                 // prebuilt package from the same project wins when both exist.
                 AurBuild => 20,
-                Archive => 14,
+                Archive | ItchGame => 14,
                 Binary => 12,
                 Snap | SnapStore => 10,
                 _ => 5,

@@ -156,6 +156,7 @@ pub enum Account {
     Steam,
     Epic,
     Amazon,
+    Itch,
 }
 
 /// A part of a client's settings.
