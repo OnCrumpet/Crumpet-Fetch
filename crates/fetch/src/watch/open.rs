@@ -109,7 +109,7 @@ fn which(known: &Known, kind: Kind, sort: Sort, block: u32) -> Option<String> {
     at.extend(made_for);
     let free = known.free.filter(|_| kind == Kind::Movie);
     at.extend(free.map(|free| match free {
-        Free::Commons => format!("{{ ?i p:P10 ?whole . ?whole pq:P3831 wd:{WHOLE_FILM} }}"),
+        Free::Commons => format!("{{ ?i p:P10 ?whole . ?whole pq:P3831 wd:{WHOLE_FILM} }}"), // (not shown)
         Free::These(films, _) => {
             let items: Vec<String> = films.iter().map(|(item, _)| format!("wd:{item}")).collect();
             format!("{{ VALUES ?i {{ {} }} }}", items.join(" "))
@@ -132,7 +132,7 @@ fn which(known: &Known, kind: Kind, sort: Sort, block: u32) -> Option<String> {
     Some(match sort {
         Sort::Popular => format!(
             "SELECT ?i (MAX(?links) AS ?n) WHERE {{ {at} ?i {numbered}wikibase:sitelinks ?links }} \
-             GROUP BY ?i ORDER BY DESC(?n) ?i LIMIT {BLOCK} OFFSET {skip}"
+             GROUP BY ?i ORDER BY DESC(?n) ?i LIMIT {BLOCK} OFFSET {skip}" // (not shown)
         ),
         Sort::Newest => format!(
             "SELECT ?i (MIN(?d) AS ?n) WHERE {{ {at} ?i {numbered}{dated} ?d }} \
@@ -148,7 +148,7 @@ fn list(ask: &Ask, which: &str, film: bool) -> String {
     let (frame, file) = match film {
         true => (
             " (SAMPLE(?fi) AS ?film)",
-            format!(" OPTIONAL {{ ?i p:P10 ?all . ?all pq:P3831 wd:{WHOLE_FILM} ; ps:P10 ?fi }}"),
+            format!(" OPTIONAL {{ ?i p:P10 ?all . ?all pq:P3831 wd:{WHOLE_FILM} ; ps:P10 ?fi }}"), // (not shown)
         ),
         false => ("", String::new()),
     };
@@ -882,7 +882,9 @@ pub fn similar(http: &dyn Http, ask: &Ask, title: &Title) -> Result<Vec<Title>> 
     for (property, first) in [("P179", 1000), (by, 0)] {
         let all = items(property);
         if !all.is_empty() {
-            at.push(format!("{{ VALUES ?x {{ {} }} ?i wdt:{property} ?x . BIND({first} AS ?same) }}", all.join(" ")));
+            let shared = format!("VALUES ?x {{ {} }}", all.join(" ")); // (not shown)
+            at.push(format!("{{ {shared} ?i wdt:{property} ?x . BIND({first} AS ?same) }}"));
+            // (not shown)
         }
     }
     let Some(own) = entity.get("id").and_then(Value::as_str).filter(|item| is_item(item) && !at.is_empty()) else {

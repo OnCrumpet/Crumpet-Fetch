@@ -41,7 +41,7 @@ impl Files {
         Files {
             choices: named("watch.json"),
             watchlist: named("watchlist.json"),
-            shelves: cache.join(format!("{before}watch-shelves")),
+            shelves: cache.join(format!("{before}watch-shelves")), // (not shown)
         }
     }
 }

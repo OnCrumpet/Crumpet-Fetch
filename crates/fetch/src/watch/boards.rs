@@ -12,7 +12,7 @@ pub fn age(rating: &str) -> Option<u8> {
     // Plex puts the country first: "de/12", "gb/15".
     let said = said.rsplit('/').next().unwrap_or_default().trim();
     let letters = match said {
-        "G" | "TV-G" | "TV-Y" | "U" | "UC" | "AL" | "ALL" | "TP" | "T" | "TOUS PUBLICS" | "L" | "0" => Some(0),
+        "G" | "TV-G" | "TV-Y" | "U" | "UC" | "AL" | "ALL" | "TP" | "T" | "TOUS PUBLICS" | "L" | "0" => Some(0), // (not shown)
         "TV-Y7" | "TV-Y7-FV" => Some(7),
         "PG" | "TV-PG" | "GP" | "M/PG" => Some(8),
         // (Fourteen in one Canadian list, fifteen in Australia's.)
