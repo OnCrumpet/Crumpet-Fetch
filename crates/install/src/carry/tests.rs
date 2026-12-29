@@ -323,7 +323,8 @@ fn what_an_app_needs_is_lined_up_before_it() {
         "github:kestrel-sh/launcher" => Some(("Python", "pacman:python")),
         _ => None,
     };
-    let need = |name: &str, id: &str| First { name: name.into(), any: vec![AppId::parse(id).unwrap()] };
+    let need =
+        |name: &str, id: &str| First { name: name.into(), any: vec![AppId::parse(id).unwrap()], ..First::default() };
     let missing = |wanted: &Wanted| chain(&wanted.id()).map(|(name, id)| need(name, id));
     let licence = Agreement { key: "licence".into(), name: "A licence".into(), url: String::new() };
     let found = |first: &First| {
@@ -345,12 +346,12 @@ fn what_an_app_needs_is_lined_up_before_it() {
     let lined = line_up(game.clone(), &missing, &found).unwrap();
     let order: Vec<String> = lined.all.iter().map(Wanted::id).collect();
     assert_eq!(order, ["pacman:python", "github:kestrel-sh/launcher", "gog:7"]);
-    assert_eq!(lined.owed, [licence.clone()], "asked for once");
+    assert_eq!(lined.owed, std::slice::from_ref(&licence), "asked for once");
     // Still missing though it was put in line: the app is tried, and says so itself.
     let always = |_: &Wanted| Some(need("Python", "pacman:python"));
     assert_eq!(line_up(game.clone(), &always, &found).unwrap().all.len(), 2);
     // Nothing is known to install for it.
-    let nothing = |_: &Wanted| Some(First { name: "Python".into(), any: Vec::new() });
+    let nothing = |_: &Wanted| Some(First { name: "Python".into(), ..First::default() });
     assert_eq!(line_up(game.clone(), &nothing, &found).unwrap().all.len(), 1);
     // Not to be found: nothing is begun.
     let nowhere = |_: &First| Err(Box::new(Told::new("Python isn't here.")));

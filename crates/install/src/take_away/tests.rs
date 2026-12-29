@@ -132,8 +132,16 @@ fn a_flatpak_stays_in_the_library_until_flatpak_has_taken_it_off() {
     program(&format!("rm -r '{}'", there.display()));
     assert_eq!(take().unwrap(), Gone::Uninstalled);
     assert!(shelf.ids().is_empty());
-    let asked = std::fs::read_to_string(&log).unwrap();
-    assert!(asked.trim_end().ends_with("uninstall --unused --noninteractive --assumeyes"), "{asked}");
+    // (That one is not waited for.)
+    let runtimes = "uninstall --unused --noninteractive --assumeyes";
+    let asked = || std::fs::read_to_string(&log).unwrap();
+    for _ in 0..200 {
+        if asked().trim_end().ends_with(runtimes) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(asked().trim_end().ends_with(runtimes), "{}", asked());
     // Gone already, by another way: that is no failure.
     shelf.save(&mut |library| library.library.push(entry(id))).unwrap();
     program("exit 1");

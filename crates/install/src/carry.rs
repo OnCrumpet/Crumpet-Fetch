@@ -153,8 +153,15 @@ pub trait Carrier {
     fn store_key(&self, address: &str) -> Result<store_account::Loan>;
     /// False once the person has pressed Cancel or Pause.
     fn going(&self) -> bool;
+    /// Add FUSE to a read-only system's image with this program ([`needs::layering_here`]),
+    /// for the next restart. True once that is done. A client that has done it already says
+    /// so here.
+    fn layer_fuse(&self, tool: &Path) -> bool {
+        needs::layer_fuse(tool).is_ok()
+    }
     /// An install this client does in a way of its own (a torrent client it has inside,
-    /// say), in place of the usual one. None: the usual one.
+    /// say), in place of the usual one, or the error that nothing is to be installed for.
+    /// None: the usual one, which begins once this has returned.
     fn instead(&self, _wanted: &Wanted, _progress: &mut Progress) -> Option<Result<Outcome>> {
         None
     }
@@ -223,7 +230,7 @@ fn steps(wanted: &Wanted, with: &dyn Carrier, tell: &Rc<dyn Fn(News)>, restart: 
     if let (WithoutFuse::Layer(tool), Some(file)) = (&wanted.without_fuse, &outcome.file) {
         // (Only now is it known whether this one needs it.)
         if needs::wants_fuse_library(file) != Some(false) {
-            *restart = needs::layer_fuse(tool).is_ok();
+            *restart = with.layer_fuse(tool);
             unpack = !*restart;
         }
     }
@@ -262,7 +269,7 @@ fn execute(wanted: &Wanted, with: &dyn Carrier, progress: &mut Progress) -> Resu
 
 /// A package the app needs, from the system's own repositories and with the system's own
 /// question for the password.
-fn install_package(package: &AppId, with: &dyn Carrier) -> Result<()> {
+pub fn install_package(package: &AppId, with: &dyn Carrier) -> Result<()> {
     let details = with.details(package)?;
     let nothing =
         || Error::Unsupported(format!("{} could not be installed: nothing to install was found.", package.key));

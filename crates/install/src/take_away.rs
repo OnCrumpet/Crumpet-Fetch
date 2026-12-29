@@ -104,9 +104,10 @@ pub fn flatpak(
     save(&mut |library| {
         library.remove(id);
     })?;
-    // The runtimes nothing else uses go after it, as the system's own app stores do.
-    let unused = ["uninstall", "--unused", "--noninteractive", "--assumeyes"];
-    let _ = install::run_flatpak(dirs, &unused, &mut |_, _| true);
+    // The runtimes nothing else uses go after it, as the system's own app stores do. Not
+    // waited for: the app is gone, and that can take a minute.
+    let unused = ["uninstall", "--unused", "--noninteractive", "--assumeyes"].map(String::from);
+    let _ = install::launch_with(&dirs.flatpak, &unused);
     Ok(Gone::Uninstalled)
 }
 
