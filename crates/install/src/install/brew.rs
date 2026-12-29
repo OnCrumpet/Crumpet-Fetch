@@ -196,8 +196,8 @@ impl Brew<'_> {
             return;
         }
         if let Err(why) = std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(&file, text)) {
-            journal::note(format!("Homebrew's folder was not named to the session: {why}"));
-            // (not shown)
+            let line = format!("Homebrew's folder was not named to the session: {why}"); // (not shown)
+            journal::note(line);
         }
     }
 
